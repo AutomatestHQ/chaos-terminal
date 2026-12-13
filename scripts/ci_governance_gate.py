@@ -426,7 +426,7 @@ def check_budget(repo_root: Path) -> list[str]:
         if not fpath.is_file():
             errors.append(f"Budget-tracked file does not exist: {rel_path}")
             return None
-        raw_bytes = fpath.read_bytes()
+        raw_bytes = fpath.read_bytes().replace(b"\r\n", b"\n")
         lines = raw_bytes.replace(b"\r\n", b"\n").replace(b"\r", b"\n").splitlines()
         return raw_bytes, lines
 
@@ -1033,7 +1033,7 @@ def check_hygiene(
                 errors.append(f"{rel} contains binary Java KeyStore (JKS/JCEKS) magic header")
             continue
 
-        raw_bytes = fpath.read_bytes()
+        raw_bytes = fpath.read_bytes().replace(b"\r\n", b"\n")
         if len(raw_bytes) >= 4 and raw_bytes[:4] in (b"\xfe\xed\xfe\xed", b"\xce\xce\xce\xce"):
             errors.append(f"{rel} contains binary Java KeyStore (JKS/JCEKS) magic header")
             continue

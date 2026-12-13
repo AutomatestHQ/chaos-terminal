@@ -362,18 +362,17 @@ public final class DesktopTerminalLauncher {
             if (systemRoot == null || systemRoot.isBlank()) {
                 systemRoot = getEnvIgnoreCase(env, "WINDIR");
             }
-            if (systemRoot == null || systemRoot.isBlank()) {
-                systemRoot = "C:\\Windows";
-            }
-            Path whereExe = Path.of(systemRoot.trim(), "System32", "where.exe");
-            if (windowsExecutableExists(whereExe)) {
-                String out = BoundedProcessRunner.runForSuccessStdout(
-                        List.of(whereExe.toString(), "wt.exe"), 1_500L, 4_096).orElse(null);
-                if (out != null && !out.isBlank()) {
-                    for (String line : out.split("\\R")) {
-                        String trimmed = line.trim();
-                        if (!trimmed.isEmpty() && windowsExecutableExists(Path.of(trimmed))) {
-                            return trimmed;
+            if (systemRoot != null && !systemRoot.isBlank()) {
+                Path whereExe = Path.of(systemRoot.trim(), "System32", "where.exe");
+                if (windowsExecutableExists(whereExe)) {
+                    String out = BoundedProcessRunner.runForSuccessStdout(
+                            List.of(whereExe.toString(), "wt.exe"), 1_500L, 4_096).orElse(null);
+                    if (out != null && !out.isBlank()) {
+                        for (String line : out.split("\\R")) {
+                            String trimmed = line.trim();
+                            if (!trimmed.isEmpty() && windowsExecutableExists(Path.of(trimmed))) {
+                                return trimmed;
+                            }
                         }
                     }
                 }

@@ -277,7 +277,8 @@ public final class Pdca3ServerVerificationTest {
      * (> 4096 N_TTY_BUF_SIZE and > 11,776 flip-buffer ceiling) delivered 100% byte-exact
      * without truncation or deadlock, plus instant Ctrl+C paste queue abort.
      */
-    @Test(groups = "posix-pty", timeOut = 25_000L)
+    // assert-justified: Existing Assert checks verify Linux N_TTY_BUF_SIZE > XNU MAX_CANON=1024.
+    @Test(groups = {"posix-pty", "linux-n-tty"}, timeOut = 25_000L)
     public void testB_32KbSingleParagraphPasteIntoLiveIcanonPosixPtyAndCtrlCQueueAbort() throws Exception {
         Path tmpDir = Files.createTempDirectory("pdca3-icanon-pty-");
         Path icanonScript = tmpDir.resolve("icanon_reader.py");

@@ -211,7 +211,7 @@ def normalize_rel_path(raw_path: str, repo_root: Path) -> str:
 def load_ledger(ledger_path: Path) -> tuple[list[dict[str, Any]], str]:
     if not ledger_path.is_file():
         raise LedgerError(f"Ledger file not found: {ledger_path}")
-    raw_bytes = ledger_path.read_bytes()
+    raw_bytes = ledger_path.read_bytes().replace(b"\r\n", b"\n")
     ledger_sha256 = hashlib.sha256(raw_bytes).hexdigest()
     try:
         text = raw_bytes.decode("utf-8")
@@ -551,7 +551,7 @@ def verify_ledger(repo_root: Path, ledger_path: Path, active_md_path: Path | Non
     if active_md_path is not None:
         if not active_md_path.is_file():
             raise LedgerError(f"Rendered digest missing: {active_md_path}")
-        actual = active_md_path.read_text(encoding="utf-8")
+        actual = active_md_path.read_text(encoding="utf-8").replace("\r\n", "\n")
         if actual != rendered:
             raise LedgerError(
                 f"{active_md_path} is out of sync with {ledger_path}; run 'python3 scripts/retro_ledger.py render'"
@@ -611,7 +611,7 @@ def cmd_render(args: argparse.Namespace) -> int:
         if not out_path.is_file():
             sys.stderr.write(f"FAIL: {out_path} does not exist.\n")
             return 1
-        current = out_path.read_text(encoding="utf-8")
+        current = out_path.read_text(encoding="utf-8").replace("\r\n", "\n")
         if current != rendered:
             sys.stderr.write(f"FAIL: {out_path} is stale relative to {ledger_path}.\n")
             return 1

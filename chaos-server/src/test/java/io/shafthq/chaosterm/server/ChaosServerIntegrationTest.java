@@ -575,10 +575,10 @@ public final class ChaosServerIntegrationTest {
         String deskSock = isolatedTmuxSocket + "_desk";
         String deskSessionName = "rogdesk54";
         String visiblePrompt = "dev@workstation-linux-host-node-01-alpha-server:/home/dev/workdir/shafthq.github.io2$ ";
-        String bashInit = "env TERM=xterm-256color HISTFILE= "
+        String bashInit = "env TERM=xterm-256color HISTFILE= BASH_SILENCE_DEPRECATION_WARNING=1 "
                 + "PS1='\\[\\e[01;32m\\]dev@workstation-linux-host-node-01-alpha-server\\[\\e[00m\\]:"
                 + "\\[\\e[01;34m\\]/home/dev/workdir/shafthq.github.io2\\[\\e[00m\\]$ ' "
-                + "/bin/bash --norc --noprofile -i";
+                + resolveBashBinary() + " --norc --noprofile -i";
         runCheckedCommand(List.of(
                 "tmux", "-L", deskSock, "new-session", "-d",
                 "-s", deskSessionName, "-x", "140", "-y", "36", bashInit));
@@ -1477,6 +1477,15 @@ public final class ChaosServerIntegrationTest {
             return false;
         }
         return proc.exitValue() == 0 && !out.isEmpty();
+    }
+
+    private static String resolveBashBinary() {
+        for (String candidate : List.of("/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/bin/bash")) {
+            if (Files.isExecutable(Path.of(candidate))) {
+                return candidate;
+            }
+        }
+        return "/bin/bash";
     }
 
     private static String resolveSystemBinary(String name) {

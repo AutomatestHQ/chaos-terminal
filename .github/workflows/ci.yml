@@ -102,10 +102,11 @@ jobs:
           which tmux || (sudo apt-get update -qq && sudo apt-get install -y -qq tmux)
           tmux -V
 
-      - name: Ensure tmux Runtime Is Available on macOS
+      - name: Ensure tmux & GNU bash Runtime Is Available on macOS
         if: matrix.os == 'macos-latest'
         run: |
           command -v tmux >/dev/null 2>&1 || brew install tmux
+          [ -x /opt/homebrew/bin/bash ] || [ -x /usr/local/bin/bash ] || brew install bash
           tmux -V
 
       - name: Single-Pass Maven TestNG Suites, Shaded Daemon JAR & Archive Purity Gate
@@ -114,6 +115,8 @@ jobs:
         run: |
           if [ "$RUNNER_MATRIX_OS" = "windows-latest" ]; then
             mvn -B -ntp clean package -DexcludedGroups=posix-pty
+          elif [ "$RUNNER_MATRIX_OS" = "macos-latest" ]; then
+            mvn -B -ntp clean package -DexcludedGroups=linux-n-tty
           else
             mvn -B -ntp clean package
           fi
