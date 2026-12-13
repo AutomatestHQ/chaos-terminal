@@ -26,12 +26,72 @@ public static class HostWinConPtyBridge {
     private const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
     private static readonly IntPtr PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = (IntPtr)0x00020016;
     private const uint HANDLE_FLAG_INHERIT = 0x00000001;
+    private const int STARTF_USESTDHANDLES = 0x00000100;
     private const uint INFINITE = 0xFFFFFFFF;
 
     private const byte OP_DATA = 0x01;
     private const byte OP_RESIZE = 0x02;
     private const byte OP_SIGNAL = 0x03;
     private const byte OP_CLOSE = 0x04;
+
+    private static readonly byte[] PM_9001_ON = new byte[] { 0x1B, 0x5B, 0x3F, 0x39, 0x30, 0x30, 0x31, 0x68 };
+    private static readonly byte[] PM_9001_OFF = new byte[] { 0x1B, 0x5B, 0x3F, 0x39, 0x30, 0x30, 0x31, 0x6C };
+    private static readonly byte[] PM_1004_ON = new byte[] { 0x1B, 0x5B, 0x3F, 0x31, 0x30, 0x30, 0x34, 0x68 };
+    private static readonly byte[] PM_1004_OFF = new byte[] { 0x1B, 0x5B, 0x3F, 0x31, 0x30, 0x30, 0x34, 0x6C };
+    private static readonly byte[][] STRIPPED_PRIVATE_MODES = new byte[][] { PM_9001_ON, PM_9001_OFF, PM_1004_ON, PM_1004_OFF };
+
+    private static bool BytesEqualAt(byte[] buf, int offset, byte[] pattern, int count) {
+        for (int k = 0; k < count; k++) {
+            if (buf[offset + k] != pattern[k]) return false;
+        }
+        return true;
+    }
+
+    private static bool MatchesStrippedPrivateMode(byte[] buf, int offset, int rem) {
+        if (rem < 8) return false;
+        for (int p = 0; p < STRIPPED_PRIVATE_MODES.Length; p++) {
+            if (BytesEqualAt(buf, offset, STRIPPED_PRIVATE_MODES[p], 8)) return true;
+        }
+        return false;
+    }
+
+    private static bool IsStrippedPrivateModePrefix(byte[] buf, int offset, int rem) {
+        if (rem <= 0 || rem >= 8) return false;
+        for (int p = 0; p < STRIPPED_PRIVATE_MODES.Length; p++) {
+            if (BytesEqualAt(buf, offset, STRIPPED_PRIVATE_MODES[p], rem)) return true;
+        }
+        return false;
+    }
+
+    private static int FilterConPtyPrivateModes(
+            byte[] readBuf, int readLen, byte[] carry, ref int carryLen, byte[] workBuf, byte[] outBuf) {
+        int total = carryLen + readLen;
+        if (carryLen > 0) {
+            Buffer.BlockCopy(carry, 0, workBuf, 0, carryLen);
+        }
+        if (readLen > 0) {
+            Buffer.BlockCopy(readBuf, 0, workBuf, carryLen, readLen);
+        }
+        carryLen = 0;
+        int outLen = 0;
+        int i = 0;
+        while (i < total) {
+            if (workBuf[i] == 0x1B) {
+                int rem = total - i;
+                if (MatchesStrippedPrivateMode(workBuf, i, rem)) {
+                    i += 8;
+                    continue;
+                }
+                if (IsStrippedPrivateModePrefix(workBuf, i, rem)) {
+                    Buffer.BlockCopy(workBuf, i, carry, 0, rem);
+                    carryLen = rem;
+                    break;
+                }
+            }
+            outBuf[outLen++] = workBuf[i++];
+        }
+        return outLen;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct COORD {
@@ -219,6 +279,10 @@ public static class HostWinConPtyBridge {
 
             STARTUPINFOEX si = new STARTUPINFOEX();
             si.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
+            si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            si.StartupInfo.hStdInput = IntPtr.Zero;
+            si.StartupInfo.hStdOutput = IntPtr.Zero;
+            si.StartupInfo.hStdError = IntPtr.Zero;
             si.lpAttributeList = attrList;
 
             StringBuilder cmdLine = new StringBuilder();
@@ -247,11 +311,22 @@ public static class HostWinConPtyBridge {
 
             Thread outPump = new Thread(() => {
                 byte[] buf = new byte[16384];
+                byte[] work = new byte[buf.Length + 8];
+                byte[] filtered = new byte[buf.Length + 8];
+                byte[] carry = new byte[8];
+                int carryLen = 0;
                 try {
                     while (true) {
                         int n = ptyOut.Read(buf, 0, buf.Length);
                         if (n <= 0) break;
-                        stdOut.Write(buf, 0, n);
+                        int outLen = FilterConPtyPrivateModes(buf, n, carry, ref carryLen, work, filtered);
+                        if (outLen > 0) {
+                            stdOut.Write(filtered, 0, outLen);
+                            stdOut.Flush();
+                        }
+                    }
+                    if (carryLen > 0) {
+                        stdOut.Write(carry, 0, carryLen);
                         stdOut.Flush();
                     }
                 } catch {
@@ -280,11 +355,18 @@ public static class HostWinConPtyBridge {
                             rz.X = ClampShort(((payload[0] & 0xFF) << 8) | (payload[1] & 0xFF), 20, 240);
                             rz.Y = ClampShort(((payload[2] & 0xFF) << 8) | (payload[3] & 0xFF), 5, 200);
                             ResizePseudoConsole(hPcCopy, rz);
-                        } else if (op == OP_SIGNAL && len == 4) {
-                            int sig = ((payload[0] & 0xFF) << 24) | ((payload[1] & 0xFF) << 16) | ((payload[2] & 0xFF) << 8) | (payload[3] & 0xFF);
+                        } else if (op == OP_SIGNAL && (len == 1 || len == 4)) {
+                            int sig = (len == 1)
+                                ? (payload[0] & 0xFF)
+                                : (((payload[0] & 0xFF) << 24) | ((payload[1] & 0xFF) << 16) | ((payload[2] & 0xFF) << 8) | (payload[3] & 0xFF));
                             if (sig == 2) {
                                 lock (ptyWriteLock) {
                                     ptyIn.WriteByte(0x03);
+                                    ptyIn.Flush();
+                                }
+                            } else if (sig == 3) {
+                                lock (ptyWriteLock) {
+                                    ptyIn.WriteByte(0x1C);
                                     ptyIn.Flush();
                                 }
                             } else if (sig == 9 || sig == 15) {

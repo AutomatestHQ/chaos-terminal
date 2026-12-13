@@ -9,7 +9,7 @@ import org.testng.annotations.Test;
 public final class TerminalCopyFormatterTest {
 
     private static final String EXPECTED_REFLECTION_COMMAND =
-            "cd /media/mohab/Data/SHAFT_ENGINE && python3 .chaos-engine/hooks/reflection.py"
+            "cd /workspace/repos/chaosterm-dev && python3 .chaos-engine/hooks/reflection.py"
                     + " receipt --session-id 5f0079fe-af69-4ade-9658-d44f41982a34"
                     + " --assumption \"Large multiline edit_file Targets missed alignment whitespace\""
                     + " --alternative \"Use smaller verified line-range Targets\""
@@ -22,7 +22,7 @@ public final class TerminalCopyFormatterTest {
         String tuiBoxWrapped =
                 "\n"
                         + "╭──────────────────────────────────────────────────────────────────────────╮\n"
-                        + "│   cd /media/mohab/Data/SHAFT_ENGINE && python3                           │\n"
+                        + "│   cd /workspace/repos/chaosterm-dev && python3                           │\n"
                         + "┃     .chaos-engine/hooks/reflection.py receipt                            ┃\n"
                         + "▎     --session-id 5f0079fe-af69-4ade-9658-d44f41982a34                    ▎\n"
                         + "╎     --assumption \"Large                                                  ╎\n"
@@ -46,7 +46,7 @@ public final class TerminalCopyFormatterTest {
     @Test
     public void testSingleLineAndSmartMultilineStripUnescapedTrailingPosixBackslashes() {
         String backslashContinued =
-                "  cd /media/mohab/Data/SHAFT_ENGINE && python3 .chaos-engine/hooks/reflection.py \\\n"
+                "  cd /workspace/repos/chaosterm-dev && python3 .chaos-engine/hooks/reflection.py \\\n"
                         + "    receipt --session-id 5f0079fe-af69-4ade-9658-d44f41982a34 \\\r\n"
                         + "    --assumption \"Large   \n"
                         + "    multiline edit_file Targets missed alignment whitespace\" \\\n"
@@ -68,7 +68,7 @@ public final class TerminalCopyFormatterTest {
         List<StyledLine> lines =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(
-                                1L, "cd /media/mohab/Data/SHAFT_ENGINE && pytho", true),
+                                1L, "cd /workspace/repos/chaosterm-dev && pytho", true),
                         TerminalCopyFormatter.plainStyledLine(
                                 2L,
                                 "n3 .chaos-engine/hooks/reflection.py receipt --session-id 5f0079fe-af69-",
@@ -115,5 +115,42 @@ public final class TerminalCopyFormatterTest {
         Assert.assertEquals(
                 TerminalCopyFormatter.format(raw, Mode.PRESERVE_LINE_BREAKS),
                 "echo literal\\\\\necho second");
+    }
+
+    @Test
+    public void testBackslashParityAndCurlContinuationJoinCleanly() {
+        Assert.assertTrue(TerminalCopyFormatter.hasUnescapedTrailingBackslash("echo a\\"));
+        Assert.assertFalse(TerminalCopyFormatter.hasUnescapedTrailingBackslash("echo a\\\\"));
+        Assert.assertTrue(TerminalCopyFormatter.hasUnescapedTrailingBackslash("echo a\\\\\\"));
+        Assert.assertFalse(TerminalCopyFormatter.hasUnescapedTrailingBackslash("echo a\\\\\\\\"));
+
+        String raw = "curl -s \\\n  https://example.com/api/\\\n  v1/health";
+        Assert.assertEquals(
+                TerminalCopyFormatter.format(raw, Mode.SMART_MULTILINE),
+                "curl -s https://example.com/api/ v1/health");
+    }
+
+    @Test
+    public void testSoftWrappedUrlAndSha256SpliceWithoutExtraSpacesAndWidthMetrics() {
+        List<StyledLine> wrapped =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "https://example.com/releases/v3.5.0/", true),
+                        TerminalCopyFormatter.plainStyledLine(
+                                2L, "sha256-0123456789abcdef0123456789abcdef", true),
+                        TerminalCopyFormatter.plainStyledLine(
+                                3L, "0123456789abcdef0123456789abcdef", false));
+        Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(wrapped, 1, 80), new int[] {0, 2});
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(wrapped, 0, 2, 80, Mode.SMART_MULTILINE),
+                "https://example.com/releases/v3.5.0/sha256-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+
+        Assert.assertEquals(TerminalCopyFormatter.displayColumnWidth("A\u4E2D\u6587"), 5);
+        Assert.assertEquals(TerminalCopyFormatter.displayColumnWidth("\uD83D\uDE80"), 2);
+        Assert.assertEquals(TerminalCopyFormatter.displayColumnWidth("e\u0301"), 1);
+        Assert.assertEquals(TerminalCopyFormatter.stripTrailingWhitespace("abc \t\u2003"), "abc");
+        Assert.assertEquals(TerminalCopyFormatter.stripWhitespace(" \t abc \u2003 "), "abc");
+        Assert.assertEquals(TerminalCopyFormatter.stripTrailingWhitespace(null), "");
+        Assert.assertEquals(TerminalCopyFormatter.stripWhitespace(null), "");
     }
 }

@@ -686,4 +686,56 @@ public final class CarbonAndroidPolicyAndStoreTest {
         String finalText = model.buffer().snapshotPlainText();
         Assert.assertTrue(finalText.contains("live-bottom-ready$"));
     }
+
+    @Test
+    public void testFrozenPreReplayViewportClearedOnDisconnectAndQuietWatch() {
+        TerminalSessionModel model =
+                new TerminalSessionModel(
+                        "sess-15b", "chaos-shell", "tmux", "~", "/bin/bash", true, 0, false, 80, 24);
+        model.seedCachedRawAnsiTail(
+                "stale-prompt$ ".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        model.prepareForReplayGeneration(10L);
+        Assert.assertTrue(model.isReplayInProgress());
+        Assert.assertTrue(model.isHoldingFrozenViewport());
+
+        model.onTransportDisconnected();
+        Assert.assertFalse(model.isReplayInProgress());
+        Assert.assertFalse(model.isHoldingFrozenViewport());
+
+        model.seedCachedRawAnsiTail(
+                "stale-prompt-2$ ".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        model.prepareForReplayGeneration(11L);
+        Assert.assertTrue(model.isReplayInProgress());
+        Assert.assertTrue(model.isHoldingFrozenViewport());
+
+        model.onQuietWatchArmed();
+        Assert.assertFalse(model.isReplayInProgress());
+        Assert.assertFalse(model.isHoldingFrozenViewport());
+    }
+
+    @Test
+    public void testReconnectInputBufferByteCapEvictsOldestFifoAndClearResets() {
+        MtlsWsClient.ReconnectInputBuffer buf =
+                new MtlsWsClient.ReconnectInputBuffer(256, 5_000_000_000L);
+        byte[] first = new byte[150];
+        java.util.Arrays.fill(first, (byte) 'a');
+        byte[] second = new byte[150];
+        java.util.Arrays.fill(second, (byte) 'b');
+
+        Assert.assertTrue(buf.enqueue("s1", first, 100L));
+        Assert.assertTrue(buf.enqueue("s1", second, 200L));
+        Assert.assertEquals(buf.size(), 1);
+
+        List<MtlsWsClient.QueuedSessionInput> drained =
+                buf.drainValid(300L, Set.of("s1"), "s1");
+        Assert.assertEquals(drained.size(), 1);
+        Assert.assertEquals(drained.get(0).utf8Bytes(), second);
+        Assert.assertEquals(buf.size(), 0);
+
+        Assert.assertTrue(buf.enqueue("s1", "hi".getBytes(StandardCharsets.UTF_8), 400L));
+        Assert.assertEquals(buf.size(), 1);
+        buf.clear();
+        Assert.assertEquals(buf.size(), 0);
+        Assert.assertTrue(buf.drainValid(500L, Set.of("s1"), "s1").isEmpty());
+    }
 }

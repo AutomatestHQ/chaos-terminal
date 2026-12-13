@@ -1,6 +1,10 @@
 package io.shafthq.chaosterm.server;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import org.testng.Assert;
@@ -84,5 +88,69 @@ public final class WindowsCompatibilityTest {
         Assert.assertEquals(
                 HostHardwareGuard.parseWindowsRegQueryValue(regOut, "BaseBoardProduct"),
                 "WS-BOARD-X1");
+    }
+
+    @Test
+    public void windowsTerminalDetectionHandlesAppExecutionAliasReparsePoints() throws IOException {
+        Path tmp = Files.createTempDirectory("chaosterm-wt-alias");
+        try {
+            Path windowsApps = tmp.resolve("Microsoft").resolve("WindowsApps");
+            Files.createDirectories(windowsApps);
+            Path missingTarget = tmp.resolve("nonexistent-target-wt.exe");
+            Path aliasWt = windowsApps.resolve("wt.exe");
+            Files.createSymbolicLink(aliasWt, missingTarget);
+
+            String detectedFromLocalAppData =
+                    DesktopTerminalLauncher.findWindowsTerminalExecutable(
+                            Map.of("LOCALAPPDATA", tmp.toString()));
+            Assert.assertEquals(detectedFromLocalAppData, aliasWt.toString());
+
+            Path pathDir = tmp.resolve("path-bin");
+            Files.createDirectories(pathDir);
+            Path pathAliasWt = pathDir.resolve("wt.exe");
+            Files.createSymbolicLink(pathAliasWt, missingTarget);
+
+            String detectedFromPath =
+                    DesktopTerminalLauncher.findWindowsTerminalExecutable(
+                            Map.of("PATH", pathDir.toString()));
+            Assert.assertEquals(detectedFromPath, pathAliasWt.toString());
+        } finally {
+            Files.deleteIfExists(tmp.resolve("path-bin").resolve("wt.exe"));
+            Files.deleteIfExists(tmp.resolve("path-bin"));
+            Files.deleteIfExists(tmp.resolve("Microsoft").resolve("WindowsApps").resolve("wt.exe"));
+            Files.deleteIfExists(tmp.resolve("Microsoft").resolve("WindowsApps"));
+            Files.deleteIfExists(tmp.resolve("Microsoft"));
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    @Test
+    public void windowsBridgeScriptsEnforceConPtyStdHandlesSignalLenPrivateModesAndDisableQuickEdit()
+            throws IOException {
+        String conptyScript;
+        try (InputStream in =
+                WindowsCompatibilityTest.class.getResourceAsStream(
+                        PtySessionManager.WINDOWS_CONPTY_BRIDGE_RESOURCE)) {
+            Assert.assertNotNull(in);
+            conptyScript = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        Assert.assertTrue(conptyScript.contains("STARTF_USESTDHANDLES = 0x00000100"));
+        Assert.assertTrue(conptyScript.contains("si.StartupInfo.hStdInput = IntPtr.Zero"));
+        Assert.assertTrue(conptyScript.contains("op == OP_SIGNAL && (len == 1 || len == 4)"));
+        Assert.assertTrue(conptyScript.contains("ptyIn.WriteByte(0x1C)"));
+        Assert.assertTrue(conptyScript.contains("FilterConPtyPrivateModes"));
+        Assert.assertTrue(conptyScript.contains("PM_9001_ON"));
+        Assert.assertTrue(conptyScript.contains("PM_1004_ON"));
+
+        String attachScript;
+        try (InputStream in =
+                WindowsCompatibilityTest.class.getResourceAsStream(
+                        PtySessionManager.WINDOWS_DESKTOP_ATTACH_RESOURCE)) {
+            Assert.assertNotNull(in);
+            attachScript = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        Assert.assertTrue(attachScript.contains("ENABLE_QUICK_EDIT_MODE = 0x0040"));
+        Assert.assertTrue(attachScript.contains("ENABLE_EXTENDED_FLAGS = 0x0080"));
+        Assert.assertTrue(attachScript.contains("origInMode | ENABLE_EXTENDED_FLAGS"));
     }
 }

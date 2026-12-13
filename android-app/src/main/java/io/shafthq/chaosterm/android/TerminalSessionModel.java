@@ -456,6 +456,7 @@ public final class TerminalSessionModel {
         this.activeReplayStreamOpen = false;
         this.preResetForNextReplayStream = false;
         this.replayInProgress = false;
+        this.frozenPreReplayLines = null;
     }
 
     private void captureFrozenViewportIfNonEmpty() {
@@ -519,6 +520,7 @@ public final class TerminalSessionModel {
         this.preResetForNextReplayStream = false;
         this.replayInProgress = false;
         this.pendingExplicitAttachReset = false;
+        this.frozenPreReplayLines = null;
     }
 
     public synchronized void armExplicitAttachReplay() {
@@ -613,6 +615,7 @@ public final class TerminalSessionModel {
         }
         if (System.nanoTime() - replayStartedNanos > REPLAY_IN_PROGRESS_MAX_NS) {
             replayInProgress = false;
+            frozenPreReplayLines = null;
             return false;
         }
         return true;

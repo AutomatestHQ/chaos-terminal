@@ -338,6 +338,13 @@ public final class DesktopTerminalLauncher {
         return isSsh && !hasAqua;
     }
 
+    private static boolean windowsExecutableExists(Path candidate) {
+        if (candidate == null) {
+            return false;
+        }
+        return Files.exists(candidate) || Files.exists(candidate, LinkOption.NOFOLLOW_LINKS);
+    }
+
     static String findWindowsTerminalExecutable(Map<String, String> env) {
         String onPath = findWindowsBinaryOnPath("wt.exe", env);
         if (onPath != null) {
@@ -346,8 +353,30 @@ public final class DesktopTerminalLauncher {
         String localAppData = getEnvIgnoreCase(env, "LOCALAPPDATA");
         if (localAppData != null && !localAppData.isBlank()) {
             Path candidate = Path.of(localAppData.trim(), "Microsoft", "WindowsApps", "wt.exe");
-            if (Files.exists(candidate)) {
+            if (windowsExecutableExists(candidate)) {
                 return candidate.toString();
+            }
+        }
+        if (System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
+            String systemRoot = getEnvIgnoreCase(env, "SystemRoot");
+            if (systemRoot == null || systemRoot.isBlank()) {
+                systemRoot = getEnvIgnoreCase(env, "WINDIR");
+            }
+            if (systemRoot == null || systemRoot.isBlank()) {
+                systemRoot = "C:\\Windows";
+            }
+            Path whereExe = Path.of(systemRoot.trim(), "System32", "where.exe");
+            if (windowsExecutableExists(whereExe)) {
+                String out = BoundedProcessRunner.runForSuccessStdout(
+                        List.of(whereExe.toString(), "wt.exe"), 1_500L, 4_096).orElse(null);
+                if (out != null && !out.isBlank()) {
+                    for (String line : out.split("\\R")) {
+                        String trimmed = line.trim();
+                        if (!trimmed.isEmpty() && windowsExecutableExists(Path.of(trimmed))) {
+                            return trimmed;
+                        }
+                    }
+                }
             }
         }
         return null;
@@ -840,7 +869,7 @@ public final class DesktopTerminalLauncher {
             String trimmed = dir.trim();
             if (!trimmed.isEmpty()) {
                 Path candidate = Path.of(trimmed, binaryName);
-                if (Files.exists(candidate)) {
+                if (windowsExecutableExists(candidate)) {
                     return candidate.toString();
                 }
             }

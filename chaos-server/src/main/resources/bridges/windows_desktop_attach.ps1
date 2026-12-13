@@ -49,6 +49,9 @@ public static class HostWinConsoleAttach {
     private const uint ENABLE_PROCESSED_INPUT = 0x0001;
     private const uint ENABLE_LINE_INPUT = 0x0002;
     private const uint ENABLE_ECHO_INPUT = 0x0004;
+    private const uint ENABLE_MOUSE_INPUT = 0x0010;
+    private const uint ENABLE_QUICK_EDIT_MODE = 0x0040;
+    private const uint ENABLE_EXTENDED_FLAGS = 0x0080;
     private const uint ENABLE_VIRTUAL_TERMINAL_INPUT = 0x0200;
 
     private const uint ENABLE_PROCESSED_OUTPUT = 0x0001;
@@ -229,7 +232,8 @@ public static class HostWinConsoleAttach {
                 }
             }
             if (hasInMode) {
-                uint desiredIn = (origInMode | ENABLE_VIRTUAL_TERMINAL_INPUT) & ~(ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
+                uint desiredIn = (origInMode | ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_EXTENDED_FLAGS)
+                    & ~(ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_QUICK_EDIT_MODE | ENABLE_MOUSE_INPUT);
                 SetConsoleMode(hIn, desiredIn);
             }
 
@@ -351,7 +355,7 @@ public static class HostWinConsoleAttach {
             if (sCtrlHandler != null) {
                 SetConsoleCtrlHandler(sCtrlHandler, false);
             }
-            if (hasInMode) SetConsoleMode(hIn, origInMode);
+            if (hasInMode) SetConsoleMode(hIn, origInMode | ENABLE_EXTENDED_FLAGS);
             if (hasOutMode) SetConsoleMode(hOut, origOutMode);
             if (origInCp != 0) SetConsoleCP(origInCp);
             if (origOutCp != 0) SetConsoleOutputCP(origOutCp);

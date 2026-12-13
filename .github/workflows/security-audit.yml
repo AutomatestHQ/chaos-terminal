@@ -61,7 +61,7 @@ jobs:
       - name: Compile protocol-core, chaos-server & android-app Under CodeQL Tracer
         if: matrix.language == 'java-kotlin'
         run: |
-          mvn -B -ntp -U clean package -DskipTests
+          mvn -B -ntp clean package -DskipTests
           bash android-app/build-apk.sh --run-jvm-tests
 
       - name: Perform CodeQL Analysis

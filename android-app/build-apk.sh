@@ -212,10 +212,49 @@ echo "[2/7] Linking staged AndroidManifest.merged.xml + resources against API 35
   "$RES_ZIP"
 
 echo "[3/7] Compiling Java 17 sources against android.jar (API 35)..."
+write_javac_argfile() {
+  local out_file="$1"
+  shift
+  : > "$out_file"
+  local src host_src
+  for src in "$@"; do
+    host_src="$(to_host_path "$src")"
+    host_src="${host_src//\\/\\\\}"
+    host_src="${host_src//\"/\\\"}"
+    printf '"%s"\n' "$host_src" >> "$out_file"
+  done
+}
+
+pack_classes_jar() {
+  local classes_dir="$1"
+  local out_jar="$2"
+  rm -f "$out_jar"
+  python3 -c '
+import os, sys, zipfile
+src_dir, out_jar = sys.argv[1], sys.argv[2]
+entries = []
+for root, _, files in os.walk(src_dir):
+    for name in files:
+        if name.endswith(".class"):
+            full = os.path.join(root, name)
+            rel = os.path.relpath(full, src_dir).replace(os.sep, "/")
+            entries.append((rel, full))
+entries.sort(key=lambda item: item[0])
+with zipfile.ZipFile(out_jar, "w", compression=zipfile.ZIP_STORED) as zf:
+    for rel, full in entries:
+        info = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
+        with open(full, "rb") as fh:
+            zf.writestr(info, fh.read())
+' "$(to_host_path "$classes_dir")" "$(to_host_path "$out_jar")"
+}
+
 JAVA_SOURCES=()
 while IFS= read -r -d '' file; do
   JAVA_SOURCES+=("$file")
 done < <(find "$GEN_SRC_DIR" "$SCRIPT_DIR/src/main/java" -name "*.java" -print0 | sort -z)
+
+JAVA_ARGFILE="$BUILD_DIR/java-sources.argfile"
+write_javac_argfile "$JAVA_ARGFILE" "${JAVA_SOURCES[@]}"
 
 CLASSPATH="$(to_host_path "$ANDROID_JAR")${CP_SEP}$(to_host_path "$CHAOSTERM_CORE_CLASSES")"
 
@@ -225,8 +264,8 @@ javac \
   -Xlint:all,-serial \
   -Werror \
   -cp "$CLASSPATH" \
-  -d "$CLASSES_DIR" \
-  "${JAVA_SOURCES[@]}"
+  -d "$(to_host_path "$CLASSES_DIR")" \
+  "@$(to_host_path "$JAVA_ARGFILE")"
 
 if [ "$RUN_JVM_TESTS" -eq 1 ]; then
   TEST_SRC_ROOT="$SCRIPT_DIR/src/test/java"
@@ -263,14 +302,16 @@ if [ "$RUN_JVM_TESTS" -eq 1 ]; then
     done
 
     mkdir -p "$TEST_CLASSES_DIR"
+    TEST_ARGFILE="$BUILD_DIR/test-sources.argfile"
+    write_javac_argfile "$TEST_ARGFILE" "${TEST_SOURCES[@]}"
     javac \
       --release 17 \
       -encoding UTF-8 \
       -Xlint:all,-serial \
       -Werror \
       -cp "$TEST_CP" \
-      -d "$TEST_CLASSES_DIR" \
-      "${TEST_SOURCES[@]}"
+      -d "$(to_host_path "$TEST_CLASSES_DIR")" \
+      "@$(to_host_path "$TEST_ARGFILE")"
 
     TEST_CLASSES=()
     while IFS= read -r fqcn; do
@@ -299,24 +340,23 @@ PY
 fi
 
 echo "[4/7] Dexing Java 17 bytecode with d8 (--min-api 29)..."
-D8_INPUTS=()
-while IFS= read -r -d '' cls; do
-  D8_INPUTS+=("$cls")
-done < <(find "$CLASSES_DIR" -name "*.class" -print0 | sort -z)
+APP_CLASSES_JAR="$BUILD_DIR/app-classes.jar"
+pack_classes_jar "$CLASSES_DIR" "$APP_CLASSES_JAR"
+D8_INPUTS=("$(to_host_path "$APP_CLASSES_JAR")")
 
 if [ -f "$CHAOSTERM_CORE_CLASSES" ]; then
-  D8_INPUTS+=("$CHAOSTERM_CORE_CLASSES")
+  D8_INPUTS+=("$(to_host_path "$CHAOSTERM_CORE_CLASSES")")
 elif [ -d "$CHAOSTERM_CORE_CLASSES" ]; then
-  while IFS= read -r -d '' core_cls; do
-    D8_INPUTS+=("$core_cls")
-  done < <(find "$CHAOSTERM_CORE_CLASSES" -name "*.class" -print0 | sort -z)
+  CORE_CLASSES_JAR="$BUILD_DIR/core-classes.jar"
+  pack_classes_jar "$CHAOSTERM_CORE_CLASSES" "$CORE_CLASSES_JAR"
+  D8_INPUTS+=("$(to_host_path "$CORE_CLASSES_JAR")")
 fi
 
 "$D8" \
   --release \
   --min-api 29 \
-  --lib "$ANDROID_JAR" \
-  --output "$DEX_DIR" \
+  --lib "$(to_host_path "$ANDROID_JAR")" \
+  --output "$(to_host_path "$DEX_DIR")" \
   "${D8_INPUTS[@]}"
 
 echo "[5/7] Packaging classes.dex into APK (reproducible zip -X / python zipfile)..."
