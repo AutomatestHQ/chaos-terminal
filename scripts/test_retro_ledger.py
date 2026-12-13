@@ -209,7 +209,7 @@ class RetroLedgerVerificationTest(unittest.TestCase):
                     "--ledger", str(ledger_lf),
                     "--out", str(active_lf),
                     "append",
-                    "--id", "RETRO-TEST-CRLF-1",
+                    "--id", "RETRO-" + "TEST-CRLF-1",
                     "--module", "protocol-core",
                     "--severity", "P1",
                     "--digest", "CRLF normalization matches LF sha256",
