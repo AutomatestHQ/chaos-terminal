@@ -346,7 +346,10 @@ final class WatchLifecyclePolicy {
         if (this.quietWatchActive) {
             this.quietWatchActive = false;
             actions.setQuietWatchMode(
-                    false, this.notificationsEnabled ? List.of("*") : Collections.emptyList());
+                    false,
+                    this.notificationsEnabled
+                            ? Collections.singletonList("*")
+                            : Collections.emptyList());
         }
         if (!socketAuthenticated && hasSavedAuthSession) {
             actions.ensureSocketConnected();
@@ -396,7 +399,7 @@ final class WatchLifecyclePolicy {
         this.observedAlertWhileBackgrounded = false;
         this.unpinnedObservedWorking = !watchPinned && (workingCount > 0);
 
-        List<String> watchedIds = List.of("*");
+        List<String> watchedIds = Collections.singletonList("*");
         this.quietWatchActive = true;
         actions.setQuietWatchMode(true, watchedIds);
         actions.ensureSocketConnected();

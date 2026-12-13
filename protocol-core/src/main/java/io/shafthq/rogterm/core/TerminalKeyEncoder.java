@@ -266,7 +266,7 @@ public final class TerminalKeyEncoder {
     }
 
     public static List<String> extractActionableTokens(String plainLine) {
-        if (plainLine == null || plainLine.isBlank()) {
+        if (isBlankString(plainLine)) {
             return Collections.emptyList();
         }
         LinkedHashSet<String> extracted = new LinkedHashSet<>();
@@ -332,7 +332,21 @@ public final class TerminalKeyEncoder {
         if (extracted.isEmpty()) {
             return Collections.emptyList();
         }
-        return List.copyOf(extracted);
+        return Collections.unmodifiableList(new ArrayList<>(extracted));
+    }
+
+    private static boolean isBlankString(String s) {
+        if (s == null || s.isEmpty()) {
+            return true;
+        }
+        for (int i = 0; i < s.length(); ) {
+            int cp = s.codePointAt(i);
+            if (!Character.isWhitespace(cp)) {
+                return false;
+            }
+            i += Character.charCount(cp);
+        }
+        return true;
     }
 
     private static boolean overlapsAny(List<int[]> ranges, int start, int end) {

@@ -318,7 +318,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         policy.setNotificationsEnabled(enabled);
         syncNetworkCallbackRegistration();
         if (enabled && wsClient.isAuthenticated() && !policy.isQuietWatchActive()) {
-            wsClient.setQuietWatchMode(false, List.of("*"));
+            wsClient.setQuietWatchMode(false, Collections.singletonList("*"));
         }
         if (!enabled && notificationManager != null) {
             try {

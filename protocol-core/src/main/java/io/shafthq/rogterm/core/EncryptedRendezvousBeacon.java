@@ -17,6 +17,7 @@ import java.security.spec.X509EncodedKeySpec;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -395,9 +396,9 @@ public final class EncryptedRendezvousBeacon {
             }
             rawBuf.write(chunk, 0, n);
         }
-        String text = rawBuf.toString(StandardCharsets.UTF_8);
+        String text = new String(rawBuf.toByteArray(), StandardCharsets.UTF_8);
         if (text.isEmpty()) {
-            return List.of();
+            return Collections.emptyList();
         }
         List<String> beaconLines = new ArrayList<>();
         int totalNonEmptyLines = 0;
