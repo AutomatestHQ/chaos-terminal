@@ -49,7 +49,7 @@ public final class TerminalCopyFormatter {
         List<StyledSpan> spans =
                 (text == null || text.isEmpty())
                         ? Collections.emptyList()
-                        : List.of(
+                        : Collections.singletonList(
                                 new StyledSpan(
                                         text,
                                         AnsiTerminalBuffer.DEFAULT_FG_ARGB,
@@ -174,13 +174,13 @@ public final class TerminalCopyFormatter {
                 if (i > firstNonBlank) {
                     sb.append('\n');
                 }
-                String rowTxt = cleaned.get(i).rawContent.stripTrailing();
+                String rowTxt = stripTrailingWhitespace(cleaned.get(i).rawContent);
                 if (stripPrefix > 0 && rowTxt.length() >= stripPrefix) {
                     rowTxt = rowTxt.substring(stripPrefix);
                 }
                 sb.append(rowTxt);
             }
-            return sb.toString().strip();
+            return stripWhitespace(sb.toString());
         }
 
         StringBuilder out = new StringBuilder(cleaned.size() * 64);
@@ -282,7 +282,7 @@ public final class TerminalCopyFormatter {
         if (prev.commandBubble || next.commandBubble) {
             return false;
         }
-        String prevTrim = prev.rawContent.stripTrailing();
+        String prevTrim = stripTrailingWhitespace(prev.rawContent);
         String nextTrim = next.rawContent.trim();
         if (prevTrim.isEmpty() || nextTrim.isEmpty()) {
             return false;
@@ -408,7 +408,7 @@ public final class TerminalCopyFormatter {
         if (line == null || line.isEmpty()) {
             return false;
         }
-        String trimmedRight = line.stripTrailing();
+        String trimmedRight = stripTrailingWhitespace(line);
         if (trimmedRight.isEmpty() || trimmedRight.charAt(trimmedRight.length() - 1) != '\\') {
             return false;
         }
@@ -420,11 +420,11 @@ public final class TerminalCopyFormatter {
     }
 
     private static String stripUnescapedTrailingBackslash(String line) {
-        String trimmedRight = line.stripTrailing();
+        String trimmedRight = stripTrailingWhitespace(line);
         if (!hasUnescapedTrailingBackslash(trimmedRight)) {
             return trimmedRight;
         }
-        return trimmedRight.substring(0, trimmedRight.length() - 1).stripTrailing();
+        return stripTrailingWhitespace(trimmedRight.substring(0, trimmedRight.length() - 1));
     }
 
     private static int countLeadingSpaces(String s) {
@@ -535,6 +535,45 @@ public final class TerminalCopyFormatter {
             }
         }
         return count;
+    }
+
+    public static String stripTrailingWhitespace(String s) {
+        if (s == null || s.isEmpty()) {
+            return "";
+        }
+        int end = s.length();
+        while (end > 0) {
+            int cp = Character.codePointBefore(s, end);
+            if (!Character.isWhitespace(cp)) {
+                break;
+            }
+            end -= Character.charCount(cp);
+        }
+        return (end == s.length()) ? s : s.substring(0, end);
+    }
+
+    static String stripWhitespace(String s) {
+        if (s == null || s.isEmpty()) {
+            return "";
+        }
+        int start = 0;
+        int len = s.length();
+        while (start < len) {
+            int cp = Character.codePointAt(s, start);
+            if (!Character.isWhitespace(cp)) {
+                break;
+            }
+            start += Character.charCount(cp);
+        }
+        int end = len;
+        while (end > start) {
+            int cp = Character.codePointBefore(s, end);
+            if (!Character.isWhitespace(cp)) {
+                break;
+            }
+            end -= Character.charCount(cp);
+        }
+        return (start == 0 && end == len) ? s : s.substring(start, end);
     }
 
     private static String stripCrLf(String s) {

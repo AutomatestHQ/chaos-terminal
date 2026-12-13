@@ -281,7 +281,7 @@ final class TerminalCopySheetController {
 
     void showQuantumContextSheet(final StyledLine line, final int anchorPosition) {
         final String rawLineText = (line != null && line.plainText() != null) ? line.plainText() : "";
-        final String trimmedLine = rawLineText.stripTrailing();
+        final String trimmedLine = TerminalLineCopyHelper.stripTrailingWhitespace(rawLineText);
         final ThemePalette pal = host.currentPalette();
 
         final Dialog sheet = new Dialog(activity);
@@ -539,7 +539,7 @@ final class TerminalCopySheetController {
                 if (sb.length() > 0) {
                     sb.append('\n');
                 }
-                sb.append(item.plainText().stripTrailing());
+                sb.append(TerminalLineCopyHelper.stripTrailingWhitespace(item.plainText()));
             }
         }
         return sb.toString();
@@ -917,7 +917,7 @@ final class TerminalCopySheetController {
                         StyledLine sl = snapshot.get(pos);
                         String txt =
                                 (sl != null && sl.plainText() != null)
-                                        ? sl.plainText().stripTrailing()
+                                        ? TerminalLineCopyHelper.stripTrailingWhitespace(sl.plainText())
                                         : "";
                         lineTextTv.setText(txt.isEmpty() ? " " : txt);
                         lineTextTv.setTextColor(selected ? pal.textPrimary : pal.terminalFg);

@@ -220,7 +220,7 @@ public final class WsEnvelopeCodec {
                     watchedSessionIds.add(ws.trim());
                 }
             }
-        } else if (WsEnvelope.TYPE_WATCH_MODE_SET.equals(type) && data != null && !data.isBlank()) {
+        } else if (WsEnvelope.TYPE_WATCH_MODE_SET.equals(type) && !isBlankString(data)) {
             explicitWatchedSessionIds = true;
             watchedSessionIds = new ArrayList<>();
             for (String tok : data.split(",")) {
@@ -409,5 +409,19 @@ public final class WsEnvelopeCodec {
         StrictJson.appendEscapedString(sb, key);
         sb.append(':').append(value.booleanValue());
         return false;
+    }
+
+    private static boolean isBlankString(String s) {
+        if (s == null || s.isEmpty()) {
+            return true;
+        }
+        for (int i = 0; i < s.length(); ) {
+            int cp = s.codePointAt(i);
+            if (!Character.isWhitespace(cp)) {
+                return false;
+            }
+            i += Character.charCount(cp);
+        }
+        return true;
     }
 }

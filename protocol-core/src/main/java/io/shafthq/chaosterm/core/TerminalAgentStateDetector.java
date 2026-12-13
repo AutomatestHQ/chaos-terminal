@@ -3,6 +3,7 @@ package io.shafthq.chaosterm.core;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -422,7 +423,7 @@ public final class TerminalAgentStateDetector {
     private long lastSpinnerChangeAtMs = -1L;
 
     private long cachedViewportRevision = -1L;
-    private List<String> cachedViewportLines = List.of();
+    private List<String> cachedViewportLines = Collections.emptyList();
     private long cachedSubstantiveFpRevision = -1L;
     private String cachedSubstantiveFp = "";
     private long cachedW2Revision = -1L;
@@ -1901,7 +1902,7 @@ public final class TerminalAgentStateDetector {
                 if (opt2Idx >= 0 && opt2Idx >= tLen - 2) {
                     String header = (i > 0) ? tail.get(i - 1) : "";
                     String unquotedHeader = stripInlineCodeAndDoubleQuotes(header);
-                    boolean headerLooksLikePrompt = !unquotedHeader.isBlank()
+                    boolean headerLooksLikePrompt = !isBlankString(unquotedHeader)
                             && (NI1_APPROVAL_QUESTION.matcher(unquotedHeader).find()
                                     || unquotedHeader.trim().endsWith("?"));
                     if (strictCursorFocused
@@ -1949,7 +1950,7 @@ public final class TerminalAgentStateDetector {
             if (anyFocused && optCount >= 2 && lastOpt >= tLen - 2) {
                 String header = (i > 0) ? tail.get(i - 1) : "";
                 String unquotedHeader = stripInlineCodeAndDoubleQuotes(header);
-                boolean headerIsApprovalOrChoice = !unquotedHeader.isBlank()
+                boolean headerIsApprovalOrChoice = !isBlankString(unquotedHeader)
                         && (NI1_APPROVAL_QUESTION.matcher(unquotedHeader).find()
                                 || NI2_HEADER.matcher(unquotedHeader).matches());
                 boolean allowed = strictCursorFocused
@@ -2104,7 +2105,7 @@ public final class TerminalAgentStateDetector {
     }
 
     private static String resolveActiveCommandLabel(ProcSnapshot proc, AgentKind effectiveAgent, String latestTitle) {
-        if (proc.agentKind() != AgentKind.NONE && !proc.agentCommand().isBlank()) {
+        if (proc.agentKind() != AgentKind.NONE && !isBlankString(proc.agentCommand())) {
             return proc.agentCommand();
         }
         if (effectiveAgent == AgentKind.AGY) return "agy";
@@ -2117,15 +2118,29 @@ public final class TerminalAgentStateDetector {
                 if (low.contains("codex")) return "codex";
                 if (low.contains("antigravity")) return "agy";
             }
-            return !proc.foregroundCommand().isBlank() ? proc.foregroundCommand() : "agent";
+            return !isBlankString(proc.foregroundCommand()) ? proc.foregroundCommand() : "agent";
         }
-        if (!proc.activeToolCommand().isBlank()) {
+        if (!isBlankString(proc.activeToolCommand())) {
             return proc.activeToolCommand();
         }
-        if (!proc.foregroundCommand().isBlank()) {
+        if (!isBlankString(proc.foregroundCommand())) {
             return proc.foregroundCommand();
         }
         return "";
+    }
+
+    private static boolean isBlankString(String s) {
+        if (s == null || s.isEmpty()) {
+            return true;
+        }
+        for (int i = 0; i < s.length(); ) {
+            int cp = s.codePointAt(i);
+            if (!Character.isWhitespace(cp)) {
+                return false;
+            }
+            i += Character.charCount(cp);
+        }
+        return true;
     }
 
     private boolean isActivePausePromptLatched() {

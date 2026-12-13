@@ -59,4 +59,8 @@ public final class TerminalLineCopyHelper {
     public static int countLineBreaks(String text) {
         return TerminalCopyFormatter.countLineBreaks(text);
     }
+
+    static String stripTrailingWhitespace(String s) {
+        return TerminalCopyFormatter.stripTrailingWhitespace(s);
+    }
 }

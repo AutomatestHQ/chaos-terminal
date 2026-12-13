@@ -389,11 +389,11 @@ class CiGovernanceGateTests(unittest.TestCase):
             _seed_valid_synthetic_repo(root)
 
             # Construct synthetic payloads at runtime so this test file itself stays 100% clean under hygiene scan
-            synthetic_banned_token = "syntheticbannedbrand42"
-            extra_digest = frozenset({cgg.hash_denylist_token(synthetic_banned_token)})
+            synthetic_banned_marker = "syntheticbannedbrand42"
+            extra_digest = frozenset({cgg.hash_denylist_token(synthetic_banned_marker)})
             synth_email = "leak" + "@" + "personalmail.io"
             synth_home = "/" + "home" + "/realperson/.ssh"
-            synth_rev_oauth = "com.googleusercontent.apps." + "123456789012-abcdef1234567890"
+            synth_rev_scheme = "com.googleusercontent.apps." + "123456789012-abcdef1234567890"
 
             (root / ".github/workflows/ci.yml").write_text(
                 "name: Bad\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n",
@@ -401,8 +401,8 @@ class CiGovernanceGateTests(unittest.TestCase):
             )
             (root / "android-app/src/main/AndroidManifest.xml").write_text(
                 '<manifest package="io.shafthq.chaosterm.android">'
-                f'<data android:scheme="{synth_rev_oauth}" />'
-                f"<!-- {synthetic_banned_token} {synth_email} {synth_home} -->"
+                f'<data android:scheme="{synth_rev_scheme}" />'
+                f"<!-- {synthetic_banned_marker} {synth_email} {synth_home} -->"
                 "</manifest>\n",
                 encoding="utf-8",
             )
