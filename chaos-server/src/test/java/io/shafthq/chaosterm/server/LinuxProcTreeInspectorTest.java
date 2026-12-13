@@ -235,8 +235,12 @@ public final class LinuxProcTreeInspectorTest {
         }
         Files.writeString(chFile, sb.toString(), StandardCharsets.UTF_8);
         if (!readable) {
-            Files.setPosixFilePermissions(
-                    chFile, java.nio.file.attribute.PosixFilePermissions.fromString("---------"));
+            if (chFile.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+                Files.setPosixFilePermissions(
+                        chFile, java.nio.file.attribute.PosixFilePermissions.fromString("---------"));
+            } else {
+                Files.deleteIfExists(chFile);
+            }
         }
     }
 

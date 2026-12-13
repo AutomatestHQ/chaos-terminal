@@ -67,7 +67,7 @@ public final class QuietWatchModeIntegrationTest {
     private MtlsWebSocketServer wsServer;
     private int serverPort;
 
-    @BeforeClass
+    @BeforeClass(groups = "posix-pty")
     public void setUpMtlsServer() throws Exception {
         tempDir = Files.createTempDirectory("chaosterm-quiet-watch-it-");
         Path serverKsPath = tempDir.resolve("server.p12");
@@ -123,7 +123,7 @@ public final class QuietWatchModeIntegrationTest {
         serverPort = wsServer.boundPort();
     }
 
-    @AfterClass(alwaysRun = true)
+    @AfterClass(groups = "posix-pty", alwaysRun = true)
     public void tearDownMtlsServer() throws Exception {
         if (wsServer != null) {
             wsServer.close();
@@ -142,7 +142,7 @@ public final class QuietWatchModeIntegrationTest {
 
     // T12: Quiet Watch suppresses SESSION_OUTPUT, delivers SESSION_ALERT(NEEDS_INPUT),
     // and replays exact 40 KiB delta [W, C) with isReplay=false, partialReplay=false, 0 missing/duplicate lines.
-    @Test
+    @Test(groups = "posix-pty")
     public void quietWatchSuppressesOutputDeliversAlertAndReplaysExactDelta() throws Exception {
         try (MaskedMtlsWsClient client = connectAndAuthenticate()) {
             String sid = startBashSession(client, "q-delta");
@@ -225,7 +225,7 @@ public final class QuietWatchModeIntegrationTest {
 
     // T13: Quiet Watch > 256 KiB overflow (600 KiB with multibyte Arabic & box-drawing UTF-8)
     // triggers clean 256 KiB UTF-8-aligned partial tail replay (isReplay=true, partialReplay=true, 0 U+FFFD).
-    @Test
+    @Test(groups = "posix-pty")
     public void quietWatchRingOverflowAbove256KiB_triggersCleanTailPartialReplay() throws Exception {
         try (MaskedMtlsWsClient client = connectAndAuthenticate()) {
             String sid = startBashSession(client, "q-overflow");
@@ -304,7 +304,7 @@ public final class QuietWatchModeIntegrationTest {
     }
 
     // T14: Unsent outputQueue bytes right before WATCH_MODE_SET(quiet=true) roll back watermark seamlessly
-    @Test
+    @Test(groups = "posix-pty")
     public void quietWatchUnsentQueueRollback_zeroDroppedBytesOnTransition() throws Exception {
         try (MaskedMtlsWsClient client = connectAndAuthenticate()) {
             String sid = startBashSession(client, "q-rollback");
@@ -375,7 +375,7 @@ public final class QuietWatchModeIntegrationTest {
 
     // T15: Quiet Watch suppresses OSC/tmux title-spinner SESSION_LIST churn, delivers state-transition
     // SESSION_LIST updates, and validates 45s PING vs 120,000ms POST_AUTH_READ_TIMEOUT_MS invariant.
-    @Test
+    @Test(groups = "posix-pty")
     public void quietWatchSuppressesTitleSpinnerSessionListChurnAndSurvives45sKeepalive() throws Exception {
         Assert.assertEquals(MtlsWebSocketServer.POST_AUTH_READ_TIMEOUT_MS, 120_000);
         Assert.assertTrue(2 * 45_000 < MtlsWebSocketServer.POST_AUTH_READ_TIMEOUT_MS,
@@ -487,7 +487,7 @@ public final class QuietWatchModeIntegrationTest {
         }
     }
 
-    @Test
+    @Test(groups = "posix-pty")
     public void pdca2QuietWatchDeadlockFreeLosslessTransitionsExitAlertsAndTmuxBootstrap() throws Exception {
         assertPreAuthDeepJsonRejectedWithoutWorkerCrash();
 
@@ -710,7 +710,7 @@ public final class QuietWatchModeIntegrationTest {
         }
     }
 
-    @Test
+    @Test(groups = "posix-pty")
     public void watchModeSetOmittingWatchedSessionIdsPreservesClientMute() throws Exception {
         try (MaskedMtlsWsClient client = connectAndAuthenticate()) {
             String sid = startBashSession(client, "q-mute-preserve");

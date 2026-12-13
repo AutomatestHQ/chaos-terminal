@@ -182,7 +182,7 @@ public final class CarbonServerSecurityAndReplayTest {
         }
     }
 
-    @Test
+    @Test(groups = "posix-pty")
     public void causalOutputBeforeExitResumeWatermarksRenameHealthAndHeartbeatTest() throws Exception {
         // RETRO-CARBON-08 & ADV1-09: Causal output-before-exit ordering, single SESSION_LIST on start,
         // resumeWatermarks 0-frame & delta & offline-exited catchup, SESSION_RENAME lock, SERVER_HEALTH,
@@ -932,8 +932,10 @@ public final class CarbonServerSecurityAndReplayTest {
 
                 Path dockSeal = fakeHome.resolve(".config").resolve("chaos-terminal").resolve("host-dock-seal.hmac");
                 Assert.assertTrue(Files.exists(dockSeal, LinkOption.NOFOLLOW_LINKS));
-                Set<PosixFilePermission> perms = Files.getPosixFilePermissions(dockSeal, LinkOption.NOFOLLOW_LINKS);
-                Assert.assertEquals(perms, PosixFilePermissions.fromString("rw-------"));
+                if (dockSeal.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+                    Set<PosixFilePermission> perms = Files.getPosixFilePermissions(dockSeal, LinkOption.NOFOLLOW_LINKS);
+                    Assert.assertEquals(perms, PosixFilePermissions.fromString("rw-------"));
+                }
             } finally {
                 if (prevHome != null) {
                     System.setProperty("user.home", prevHome);
@@ -944,7 +946,7 @@ public final class CarbonServerSecurityAndReplayTest {
         }
     }
 
-    @Test
+    @Test(groups = "posix-pty")
     public void configPrecedenceExtractedBridgesRetrospectiveStoreAndDoctorCliTest() throws Exception {
         // RETRO-CARBON-12: External 0600 config & daemon.properties precedence, extracted 0500 Python bridges,
         // 0600 rolling ServerRetrospectiveStore with PII redaction, zero-argv cloudflared command, --version & --doctor.
@@ -1636,7 +1638,7 @@ public final class CarbonServerSecurityAndReplayTest {
         private record RawFrame(int opcode, byte[] payload) {}
     }
 
-    @Test
+    @Test(groups = "posix-pty")
     public void zeroByteEndOffsetPreservedOnWireDuplicateAutoAttachGuardAndRetroRedactionTest() throws Exception {
         // Stage5-A02: Zero-byte session MUST serialize endOffset == 0L (not null) on SESSION_REPLAY_COMPLETE
         // when reconnecting with a stale watermark > 0L, enabling client watermark-regression healing.

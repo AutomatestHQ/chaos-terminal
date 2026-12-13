@@ -71,7 +71,7 @@ public final class Pdca3ServerVerificationTest {
      * - > 256 KiB truncated tail replay preserves ?2004h, ?1049h, ?1h, ?25l
      * - 0 false SESSION_ALERT emissions during paste
      */
-    @Test(timeOut = 28_000L)
+    @Test(groups = "posix-pty", timeOut = 28_000L)
     public void testA_64KbBracketedPasteOver16x4KiBE2eeIntoLiveTmuxAnd256KiBModePreservation() throws Exception {
         String tmuxSock = "pdca3_a_" + UUID.randomUUID().toString().substring(0, 8);
         Path tmpDir = Files.createTempDirectory("pdca3-tmux-e2ee-");
@@ -277,7 +277,7 @@ public final class Pdca3ServerVerificationTest {
      * (> 4096 N_TTY_BUF_SIZE and > 11,776 flip-buffer ceiling) delivered 100% byte-exact
      * without truncation or deadlock, plus instant Ctrl+C paste queue abort.
      */
-    @Test(timeOut = 25_000L)
+    @Test(groups = "posix-pty", timeOut = 25_000L)
     public void testB_32KbSingleParagraphPasteIntoLiveIcanonPosixPtyAndCtrlCQueueAbort() throws Exception {
         Path tmpDir = Files.createTempDirectory("pdca3-icanon-pty-");
         Path icanonScript = tmpDir.resolve("icanon_reader.py");
@@ -388,7 +388,7 @@ public final class Pdca3ServerVerificationTest {
      * (split pane exit 77 never poisons main exit code 42) + daemon close/SIGKILL cleanup leaves
      * desktop tmux session with remain-on-exit OFF so exit closes in < 250ms.
      */
-    @Test(timeOut = 25_000L)
+    @Test(groups = "posix-pty", timeOut = 25_000L)
     public void testC_adv2Srv03_paneScopedRemainOnExitSplitPaneIsolationAndCloseCleanup() throws Exception {
         String tmuxSock = "pdca3_c_" + UUID.randomUUID().toString().substring(0, 8);
         try {
@@ -552,7 +552,7 @@ public final class Pdca3ServerVerificationTest {
      * is retained in {@code recentlyExitedScrollbacks} and delivered in full upon {@code WATCH_MODE_SET(quiet=false)},
      * and exited session IDs are cleaned from {@code ClientConnection} maps.
      */
-    @Test(timeOut = 25_000L)
+    @Test(groups = "posix-pty", timeOut = 25_000L)
     public void testE_adv2Srv06_quietWatchPreExitCrashOutputRetentionAndClientMapCleanup() throws Exception {
         Path tmpDir = Files.createTempDirectory("pdca3-quiet-exit-");
         E2eeHarness harness = buildE2eeHarness(tmpDir, null, false);
@@ -665,7 +665,7 @@ public final class Pdca3ServerVerificationTest {
      * (nowMillis - lastProcWalkMillis) < 200ms even while WORKING/NEEDS_INPUT (eliminating
      * up to 16 redundant /proc subtree walks in a single multi-OSC chunk), and refreshes >= 200ms.
      */
-    @Test(timeOut = 15_000L)
+    @Test(groups = "posix-pty", timeOut = 15_000L)
     public void testF_adv2Srv08_procWalkThrottledWithin200msEvenWhileWorking() throws Exception {
         try (PtySessionManager mgr = new PtySessionManager(false, null)) {
             SessionSummary s = mgr.startSession("osc-burst", "/tmp", 80, 24, "/bin/sh", "pty", Boolean.FALSE);

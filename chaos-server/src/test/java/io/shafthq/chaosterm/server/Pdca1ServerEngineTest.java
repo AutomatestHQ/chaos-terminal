@@ -129,7 +129,7 @@ public final class Pdca1ServerEngineTest {
         }
     }
 
-    @Test
+    @Test(groups = "posix-pty")
     public void ptySessionManager_hookSignalFileEndToEnd_blocksFinishDuringSubagentsAndAlertsOnCompleteAndNeedsInput()
             throws Exception {
         Path signalsDir = Files.createTempDirectory("chaosterm-e2e-signals-");

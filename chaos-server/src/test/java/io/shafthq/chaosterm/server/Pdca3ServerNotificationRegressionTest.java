@@ -45,7 +45,7 @@ public final class Pdca3ServerNotificationRegressionTest {
 
     // F7: WATCH_MODE_SET(quiet=false) when already in foreground must update watchedSessionIds
     // and short-circuit without triggering a 256 KiB scrollback replay.
-    @Test(timeOut = 25_000L)
+    @Test(groups = "posix-pty", timeOut = 25_000L)
     public void f7_watchModeSetQuietFalseWhenAlreadyForegroundSkipsScrollbackReplay() throws Exception {
         Path tmpDir = Files.createTempDirectory("pdca3-f7-ws-");
         TestRelayHarness harness = TestRelayHarness.start(tmpDir);

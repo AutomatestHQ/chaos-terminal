@@ -48,7 +48,7 @@ public final class AndroidClientWireCompatibilityTest {
     private static final String GOOGLE_EMAIL = "owner.host@example.com";
     private static final String OAUTH_CLIENT_ID = "987654321-mobileclient.apps.googleusercontent.com";
 
-    @Test
+    @Test(groups = "posix-pty")
     public void verifyAndroidMtlsWsClientProtocolEndToEnd() throws Exception {
         Path tmpDir = Files.createTempDirectory("chaosterm-e2e-wire");
         Path serverP12 = tmpDir.resolve("server.p12");
@@ -210,7 +210,7 @@ public final class AndroidClientWireCompatibilityTest {
     }
 
 
-    @Test
+    @Test(groups = "posix-pty")
     public void verifyInternetRelayPinnedEcdhAes256GcmEndToEndAndMitmRejection() throws Exception {
         Path tmpDir = Files.createTempDirectory("chaosterm-internet-e2ee");
         Path serverP12 = tmpDir.resolve("server.p12");
@@ -546,7 +546,7 @@ public final class AndroidClientWireCompatibilityTest {
         }
     }
 
-    @Test
+    @Test(groups = "posix-pty")
     public void verifyCycle3AuthOkStrictOrderingAndFairMultiTabQueueIsolation() throws Exception {
         // TC-ADV2-04a: Spawn unattached tmux session inside poll window right before AUTH_HELLO -> frame[0] MUST be AUTH_OK!
         String raceSock = "chaosterm_auth_race_" + java.util.UUID.randomUUID().toString().substring(0, 8);
@@ -696,7 +696,7 @@ public final class AndroidClientWireCompatibilityTest {
         }
     }
 
-    @Test
+    @Test(groups = "posix-pty")
     public void verifyCycle3ForceDiscoveryTruePartialReplayAndPreExistingDeskOrphanReap() throws Exception {
         String sock = "adv3-act-" + java.util.UUID.randomUUID().toString().substring(0, 8);
         try (PtySessionManager pty = new PtySessionManager(true, sock)) {

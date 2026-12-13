@@ -222,7 +222,7 @@ public final class DesktopConsoleMirrorAndLauncherTest {
         }
     }
 
-    @Test
+    @Test(groups = "posix-pty")
     public void testWindowCloseFromClientPosixAttachScriptAndPtySessionManagerMirror() throws Exception {
         Path tempDir = Files.createTempDirectory("chaosterm-mirror-close-");
         try {

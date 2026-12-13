@@ -26,7 +26,7 @@ public final class ReadOnlyInputRegressionTest {
         Assert.assertFalse(PtySessionManager.isPaneInCopyModeFromTmuxList(listing, "%11"));
     }
 
-    @Test
+    @Test(groups = "posix-pty")
     public void testEnsureLiveOutputSubscriptionReceivesEchoBeforeExplicitAttach() throws Exception {
         try (PtySessionManager mgr = new PtySessionManager(false, null)) {
             SessionSummary started =
@@ -53,7 +53,7 @@ public final class ReadOnlyInputRegressionTest {
         }
     }
 
-    @Test
+    @Test(groups = "posix-pty")
     public void testTmuxBaseIndexOneCopyModeAutoExitAndDirectSendKeysFallback() throws Exception {
         boolean hasTmux =
                 BoundedProcessRunner.run(List.of("tmux", "-V"), 1_500L, 4_096)

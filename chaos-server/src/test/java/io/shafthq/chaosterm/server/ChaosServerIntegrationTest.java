@@ -50,7 +50,7 @@ import javax.net.ssl.SSLSocket;
  */
 public final class ChaosServerIntegrationTest {
 
-    @Test
+    @Test(groups = "posix-pty")
     public void runFullHostServerVerificationSuite() throws Exception {
         main(new String[0]);
     }
@@ -1425,7 +1425,7 @@ public final class ChaosServerIntegrationTest {
             while (System.currentTimeMillis() < cwdDeadline) {
                 Thread.sleep(250);
                 for (SessionSummary s : mgr.listSessions(true)) {
-                    if ("desk".equals(s.backend()) && "/tmp".equals(s.cwd())) {
+                    if ("desk".equals(s.backend()) && ("/tmp".equals(s.cwd()) || "/private/tmp".equals(s.cwd()))) {
                         sawTmpCwd = true;
                         break;
                     }

@@ -63,6 +63,19 @@ if [ "$IS_WINDOWS" -eq 1 ]; then
   CP_SEP=";"
 fi
 
+resolve_python_bin() {
+  local cand
+  for cand in python3 python; do
+    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import sys; assert sys.version_info >= (3, 10)" >/dev/null 2>&1; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+PYTHON_BIN="${PYTHON_BIN:-$(resolve_python_bin || true)}"
+
 AAPT2="$(resolve_sdk_bin "$ANDROID_SDK_ROOT/build-tools/$BUILD_TOOLS_VERSION/aapt2")"
 D8="$(resolve_sdk_bin "$ANDROID_SDK_ROOT/build-tools/$BUILD_TOOLS_VERSION/d8")"
 ZIPALIGN="${ZIPALIGN_BIN:-$(command -v zipalign 2>/dev/null || resolve_sdk_bin "$ANDROID_SDK_ROOT/build-tools/$BUILD_TOOLS_VERSION/zipalign")}"
@@ -84,12 +97,16 @@ for sdk_tool in "$AAPT2" "$D8" "$ZIPALIGN" "$APKSIGNER"; do
     exit 1
   fi
 done
-for host_tool in javac java keytool python3; do
+for host_tool in javac java keytool; do
   if ! command -v "$host_tool" >/dev/null 2>&1; then
     echo "ERROR: Required build tool '$host_tool' is not installed on PATH." >&2
     exit 1
   fi
 done
+if [ -z "$PYTHON_BIN" ] || ! "$PYTHON_BIN" -c "import sys; assert sys.version_info >= (3, 10)" >/dev/null 2>&1; then
+  echo "ERROR: Required Python 3.10+ interpreter not found on PATH." >&2
+  exit 1
+fi
 
 discover_protocol_core_jar() {
   local candidate
@@ -118,7 +135,7 @@ else
       exit 1
     fi
     echo "[preflight] Building protocol-core JAR via Maven..."
-    mvn -B -ntp "-Dmaven.repo.local=$M2_REPO" -f "$REPO_ROOT/pom.xml" -pl protocol-core package -DskipTests
+    mvn -B -ntp "-Dmaven.repo.local=$(to_host_path "$M2_REPO")" -f "$(to_host_path "$REPO_ROOT/pom.xml")" -pl protocol-core package -DskipTests
     if ! CHAOSTERM_CORE_CLASSES="$(discover_protocol_core_jar)"; then
       echo "ERROR: Failed to locate built protocol-core-*.jar in $REPO_ROOT/protocol-core/target/" >&2
       exit 1
@@ -145,7 +162,7 @@ rm -rf "$BUILD_DIR"
 mkdir -p "$GEN_SRC_DIR" "$CLASSES_DIR" "$DEX_DIR" "$SCRIPT_DIR/src/main/assets"
 
 # Stage 0600 AndroidManifest.merged.xml inside $BUILD_DIR without mutating tracked src/main/AndroidManifest.xml.
-python3 - "$SCRIPT_DIR/src/main/AndroidManifest.xml" "$SCRIPT_DIR/src/main/assets/chaosterm-lock.properties" "$MERGED_MANIFEST" << 'PY'
+"$PYTHON_BIN" - "$(to_host_path "$SCRIPT_DIR/src/main/AndroidManifest.xml")" "$(to_host_path "$SCRIPT_DIR/src/main/assets/chaosterm-lock.properties")" "$(to_host_path "$MERGED_MANIFEST")" << 'PY'
 import os, pathlib, re, sys
 
 src_manifest = pathlib.Path(sys.argv[1])
@@ -197,19 +214,19 @@ PY
 
 echo "[1/7] Compiling Android resources with aapt2..."
 "$AAPT2" compile \
-  --dir "$SCRIPT_DIR/src/main/res" \
-  -o "$RES_ZIP"
+  --dir "$(to_host_path "$SCRIPT_DIR/src/main/res")" \
+  -o "$(to_host_path "$RES_ZIP")"
 
 echo "[2/7] Linking staged AndroidManifest.merged.xml + resources against API 35..."
 "$AAPT2" link \
-  -I "$ANDROID_JAR" \
-  --manifest "$MERGED_MANIFEST" \
-  --java "$GEN_SRC_DIR" \
+  -I "$(to_host_path "$ANDROID_JAR")" \
+  --manifest "$(to_host_path "$MERGED_MANIFEST")" \
+  --java "$(to_host_path "$GEN_SRC_DIR")" \
   --min-sdk-version 29 \
   --target-sdk-version 35 \
-  -A "$SCRIPT_DIR/src/main/assets" \
-  -o "$UNALIGNED_APK" \
-  "$RES_ZIP"
+  -A "$(to_host_path "$SCRIPT_DIR/src/main/assets")" \
+  -o "$(to_host_path "$UNALIGNED_APK")" \
+  "$(to_host_path "$RES_ZIP")"
 
 echo "[3/7] Compiling Java 17 sources against android.jar (API 35)..."
 write_javac_argfile() {
@@ -229,7 +246,7 @@ pack_classes_jar() {
   local classes_dir="$1"
   local out_jar="$2"
   rm -f "$out_jar"
-  python3 -c '
+  "$PYTHON_BIN" -c '
 import os, sys, zipfile
 src_dir, out_jar = sys.argv[1], sys.argv[2]
 entries = []
@@ -282,7 +299,7 @@ if [ "$RUN_JVM_TESTS" -eq 1 ]; then
     echo "[jvm-tests] Compiling & executing pure-JVM Android TestNG suite (${#TEST_SOURCES[@]} source file(s))..."
     TESTNG_JAR="$(find "$M2_REPO/org/testng/testng" -name "testng-*.jar" ! -name "*-sources.jar" ! -name "*-javadoc.jar" 2>/dev/null | sort -V | tail -n 1 || true)"
     if [ -z "$TESTNG_JAR" ] && command -v mvn >/dev/null 2>&1; then
-      mvn -B -ntp "-Dmaven.repo.local=$M2_REPO" -f "$REPO_ROOT/pom.xml" -pl protocol-core test-compile >/dev/null
+      mvn -B -ntp "-Dmaven.repo.local=$(to_host_path "$M2_REPO")" -f "$(to_host_path "$REPO_ROOT/pom.xml")" -pl protocol-core test-compile >/dev/null
       TESTNG_JAR="$(find "$M2_REPO/org/testng/testng" -name "testng-*.jar" ! -name "*-sources.jar" ! -name "*-javadoc.jar" 2>/dev/null | sort -V | tail -n 1 || true)"
     fi
     if [ -z "$TESTNG_JAR" ]; then
@@ -315,9 +332,10 @@ if [ "$RUN_JVM_TESTS" -eq 1 ]; then
 
     TEST_CLASSES=()
     while IFS= read -r fqcn; do
+      fqcn="${fqcn%$'\r'}"
       [ -n "$fqcn" ] && TEST_CLASSES+=("$fqcn")
     done < <(
-      python3 - "$TEST_SRC_ROOT" << 'PY'
+      "$PYTHON_BIN" - "$(to_host_path "$TEST_SRC_ROOT")" << 'PY'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
 for jf in sorted(root.rglob("*Test.java")):
@@ -334,7 +352,7 @@ PY
     java -ea \
       -cp "$(to_host_path "$TEST_CLASSES_DIR")${CP_SEP}${TEST_CP}" \
       org.testng.TestNG \
-      -d "$BUILD_DIR/testng-reports" \
+      -d "$(to_host_path "$BUILD_DIR/testng-reports")" \
       -testclass "$(IFS=,; echo "${TEST_CLASSES[*]}")"
   fi
 fi
@@ -360,10 +378,10 @@ fi
   "${D8_INPUTS[@]}"
 
 echo "[5/7] Packaging classes.dex into APK (reproducible zip -X / python zipfile)..."
-if command -v zip >/dev/null 2>&1; then
+if [ "$IS_WINDOWS" -eq 0 ] && command -v zip >/dev/null 2>&1; then
   (cd "$DEX_DIR" && TZ=UTC zip -q -X -0 -u "$UNALIGNED_APK" classes*.dex)
 else
-  python3 - "$DEX_DIR" "$UNALIGNED_APK" << 'PY'
+  "$PYTHON_BIN" - "$(to_host_path "$DEX_DIR")" "$(to_host_path "$UNALIGNED_APK")" << 'PY'
 import pathlib, sys, zipfile
 dex_dir = pathlib.Path(sys.argv[1])
 apk_path = pathlib.Path(sys.argv[2])
@@ -376,8 +394,8 @@ PY
 fi
 
 echo "[6/7] Page-aligning APK (4-byte / page alignment) with zipalign..."
-"$ZIPALIGN" -f -p 4 "$UNALIGNED_APK" "$ALIGNED_APK"
-"$ZIPALIGN" -c -v 4 "$ALIGNED_APK" >/dev/null
+"$ZIPALIGN" -f -p 4 "$(to_host_path "$UNALIGNED_APK")" "$(to_host_path "$ALIGNED_APK")"
+"$ZIPALIGN" -c -v 4 "$(to_host_path "$ALIGNED_APK")" >/dev/null
 
 echo "[7/7] Signing APK (v2 + v3 schemes via env: secrets) & verifying with apksigner..."
 if [ ! -f "$KEYSTORE_PATH" ]; then
@@ -386,7 +404,7 @@ if [ ! -f "$KEYSTORE_PATH" ]; then
     CHAOSTERM_BUILD_KS_PASS="$STORE_PASS" \
     CHAOSTERM_BUILD_KEY_PASS="$KEY_PASS" \
     keytool -genkeypair \
-      -keystore "$KEYSTORE_PATH" \
+      -keystore "$(to_host_path "$KEYSTORE_PATH")" \
       -storetype PKCS12 \
       -storepass:env CHAOSTERM_BUILD_KS_PASS \
       -keypass:env CHAOSTERM_BUILD_KEY_PASS \
@@ -402,16 +420,16 @@ fi
 CHAOSTERM_BUILD_KS_PASS="$STORE_PASS" \
 CHAOSTERM_BUILD_KEY_PASS="$KEY_PASS" \
 "$APKSIGNER" sign \
-  --ks "$KEYSTORE_PATH" \
+  --ks "$(to_host_path "$KEYSTORE_PATH")" \
   --ks-pass env:CHAOSTERM_BUILD_KS_PASS \
   --key-pass env:CHAOSTERM_BUILD_KEY_PASS \
   --ks-key-alias "$KEY_ALIAS" \
   --v1-signing-enabled false \
   --v2-signing-enabled true \
   --v3-signing-enabled true \
-  --out "$SIGNED_APK" \
-  "$ALIGNED_APK"
+  --out "$(to_host_path "$SIGNED_APK")" \
+  "$(to_host_path "$ALIGNED_APK")"
 
-"$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK"
+"$APKSIGNER" verify --verbose --print-certs "$(to_host_path "$SIGNED_APK")"
 APK_BYTES="$(wc -c < "$SIGNED_APK" | tr -d '[:space:]')"
 echo "=== BUILD SUCCEEDED: $SIGNED_APK (${APK_BYTES} bytes) ==="
