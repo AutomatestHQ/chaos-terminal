@@ -1,4 +1,4 @@
-# Chaos Pocket Terminal — Documentation Index
+# Chaos Terminal — Documentation Index
 
 L1 navigation hub ([AGENTS.md](../AGENTS.md) holds L0 rules).
 
@@ -25,7 +25,7 @@ L1 navigation hub ([AGENTS.md](../AGENTS.md) holds L0 rules).
 
 ## Scripts & Workflows
 
-- Setup: [rog_phone_fingerprint.py](../scripts/rog_phone_fingerprint.py),
+- Setup: [chaos_phone_fingerprint.py](../scripts/chaos_phone_fingerprint.py),
   [provision_and_lock.py](../scripts/provision_and_lock.py),
   [install_autostart.py](../scripts/install_autostart.py),
   [test_provisioning_parity.py](../scripts/test_provisioning_parity.py),

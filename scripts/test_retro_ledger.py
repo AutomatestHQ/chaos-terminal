@@ -40,9 +40,9 @@ class RetroLedgerVerificationTest(unittest.TestCase):
 
     def test_query_plain_and_json_stay_under_800_bytes(self) -> None:
         targets = [
-            "protocol-core/src/main/java/io/shafthq/rogterm/core/AnsiTerminalBuffer.java",
-            "rog-server/src/main/java/io/shafthq/rogterm/server/MtlsWebSocketServer.java",
-            "android-app/src/main/java/io/shafthq/rogterm/android/MainActivity.java",
+            "protocol-core/src/main/java/io/shafthq/chaosterm/core/AnsiTerminalBuffer.java",
+            "chaos-server/src/main/java/io/shafthq/chaosterm/server/MtlsWebSocketServer.java",
+            "android-app/src/main/java/io/shafthq/chaosterm/android/MainActivity.java",
             "*",
             "nonexistent/NoSuchFile.java",
         ]
@@ -142,7 +142,7 @@ class RetroLedgerVerificationTest(unittest.TestCase):
     def test_unregistered_code_tag_and_missing_gate_symbol_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_root = Path(tmp)
-            src_file = tmp_root / "rog-server" / "GateSample.java"
+            src_file = tmp_root / "chaos-server" / "GateSample.java"
             src_file.parent.mkdir(parents=True, exist_ok=True)
             reg_tag = "RE" + "TRO-UNIT-02"
             rogue_tag = "AD" + "V9-UNREGISTERED"
@@ -160,13 +160,13 @@ class RetroLedgerVerificationTest(unittest.TestCase):
                     "--out", str(active_md),
                     "append",
                     "--id", reg_tag,
-                    "--module", "rog-server",
+                    "--module", "chaos-server",
                     "--severity", "P1",
                     "--digest", "Verify GateSample.validSymbol",
                     "--invariant", "GateSample must keep validSymbol.",
                     "--root-cause", "Negative test setup.",
-                    "--path", "rog-server/GateSample.java",
-                    "--gate-path", "rog-server/GateSample.java",
+                    "--path", "chaos-server/GateSample.java",
+                    "--gate-path", "chaos-server/GateSample.java",
                     "--gate-symbol", "validSymbol",
                 ])
 

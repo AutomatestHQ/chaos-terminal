@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.shafthq.rogterm.android"
+    package="io.shafthq.chaosterm.android"
     android:versionCode="12"
     android:versionName="3.5.0">
 
@@ -9,7 +9,7 @@
         android:targetSdkVersion="35" />
 
     <permission
-        android:name="io.shafthq.rogterm.android.permission.INTERNAL_WATCH_CONTROL"
+        android:name="io.shafthq.chaosterm.android.permission.INTERNAL_WATCH_CONTROL"
         android:protectionLevel="signature" />
 
     <uses-permission android:name="android.permission.INTERNET" />
@@ -17,7 +17,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="io.shafthq.rogterm.android.permission.INTERNAL_WATCH_CONTROL" />
+    <uses-permission android:name="io.shafthq.chaosterm.android.permission.INTERNAL_WATCH_CONTROL" />
 
     <uses-feature
         android:name="android.hardware.strongbox_keystore"
@@ -39,10 +39,10 @@
         android:fullBackupContent="false"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
-        android:label="Chaos Pocket Terminal"
+        android:label="Chaos Terminal"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.RogTerm.QuantumMandate"
+        android:theme="@style/Theme.ChaosTerm.QuantumMandate"
         android:usesCleartextTraffic="false">
 
         <activity
@@ -63,14 +63,14 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:noHistory="true"
-            android:theme="@style/Theme.RogTerm.QuantumMandate">
+            android:theme="@style/Theme.ChaosTerm.QuantumMandate">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:path="/oauth2redirect"
-                    android:scheme="io.shafthq.rogterm.android" />
+                    android:scheme="io.shafthq.chaosterm.android" />
             </intent-filter>
         </activity>
 
@@ -79,7 +79,7 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync"
-            android:permission="io.shafthq.rogterm.android.permission.INTERNAL_WATCH_CONTROL" />
+            android:permission="io.shafthq.chaosterm.android.permission.INTERNAL_WATCH_CONTROL" />
     </application>
 
 </manifest>

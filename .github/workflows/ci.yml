@@ -1,4 +1,4 @@
-name: Chaos Pocket Terminal CI & Cryptographic Parity Gate
+name: Chaos Terminal CI & Cryptographic Parity Gate
 
 on:
   push:
@@ -48,7 +48,7 @@ jobs:
             scripts/test_retro_ledger.py \
             scripts/publish_surefire_metrics.py \
             scripts/install_autostart.py \
-            scripts/rog_phone_fingerprint.py \
+            scripts/chaos_phone_fingerprint.py \
             scripts/provision_and_lock.py \
             scripts/test_provisioning_parity.py
           bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh
@@ -60,7 +60,7 @@ jobs:
         run: |
           python3 scripts/test_provisioning_parity.py
 
-  jvm-protocol-and-rog-server:
+  jvm-protocol-and-chaos-server:
     name: Build & Test protocol-core and Workstation Daemon Fat JAR
     needs: security-governance-and-provisioning-parity
     runs-on: ubuntu-latest
@@ -86,9 +86,9 @@ jobs:
       - name: Single-Pass Maven TestNG Suites, Shaded Daemon JAR & Archive Purity Gate
         run: |
           mvn -B -ntp clean package
-          java -jar rog-server/target/rog-pocket-term-daemon.jar --version
+          java -jar chaos-server/target/chaos-terminal-daemon.jar --version
           python3 scripts/ci_governance_gate.py \
-            --check-archive rog-server/target/rog-pocket-term-daemon.jar
+            --check-archive chaos-server/target/chaos-terminal-daemon.jar
 
       - name: Publish CI & Security Proof Metrics to Job Summary
         run: |
@@ -119,12 +119,12 @@ jobs:
         run: |
           bash android-app/build-apk.sh --run-jvm-tests
           python3 scripts/ci_governance_gate.py \
-            --check-archive android-app/build/standalone/rogterm-android-release-signed.apk
+            --check-archive android-app/build/standalone/chaosterm-android-release-signed.apk
 
       - name: Upload Verified CI APK Artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: chaos-pocket-terminal-ci-verified-apk
-          path: android-app/build/standalone/rogterm-android-release-signed.apk
+          name: chaos-terminal-ci-verified-apk
+          path: android-app/build/standalone/chaosterm-android-release-signed.apk
           if-no-files-found: error
           retention-days: 7

@@ -35,7 +35,7 @@ VALID_SEVERITIES = ("P0", "P1", "P2")
 SEVERITY_RANK = {"P0": 0, "P1": 1, "P2": 2}
 MODULE_HEADINGS: tuple[tuple[str, str], ...] = (
     ("protocol-core", "protocol-core"),
-    ("rog-server", "rog-server"),
+    ("chaos-server", "chaos-server"),
     ("android-app", "android-app"),
     ("scripts-ci", "scripts & ci"),
 )
@@ -47,7 +47,7 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 # Frozen cross-swimlane peer paths & symbols (Section 1.2 & Section 2 of master plan)
 FROZEN_PEER_CONTRACTS: dict[str, set[str]] = {
-    "protocol-core/src/main/java/io/shafthq/rogterm/core/StrictJson.java": {
+    "protocol-core/src/main/java/io/shafthq/chaosterm/core/StrictJson.java": {
         "StrictJson",
         "parse",
         "parseObject",
@@ -63,14 +63,14 @@ FROZEN_PEER_CONTRACTS: dict[str, set[str]] = {
         "optList",
         "optMap",
     },
-    "protocol-core/src/main/java/io/shafthq/rogterm/core/ClockSkewValidator.java": {
+    "protocol-core/src/main/java/io/shafthq/chaosterm/core/ClockSkewValidator.java": {
         "ClockSkewValidator",
         "isWithinWindow",
         "isWithinSymmetricWindow",
         "NonceReplayCache",
         "recordIfFresh",
     },
-    "protocol-core/src/main/java/io/shafthq/rogterm/core/AnsiTerminalBuffer.java": {
+    "protocol-core/src/main/java/io/shafthq/chaosterm/core/AnsiTerminalBuffer.java": {
         "MIN_TERMINAL_COLS",
         "MAX_TERMINAL_COLS",
         "MIN_TERMINAL_ROWS",
@@ -82,11 +82,11 @@ FROZEN_PEER_CONTRACTS: dict[str, set[str]] = {
         "sgrMouseEncoding",
         "focusReportingEnabled",
     },
-    "protocol-core/src/main/java/io/shafthq/rogterm/core/BottomLockStateMachine.java": {
+    "protocol-core/src/main/java/io/shafthq/chaosterm/core/BottomLockStateMachine.java": {
         "onAutoFollowPausedAwayFromBottom",
         "onNewOutputLines",
     },
-    "protocol-core/src/main/java/io/shafthq/rogterm/core/LockHashEngine.java": {
+    "protocol-core/src/main/java/io/shafthq/chaosterm/core/LockHashEngine.java": {
         "PBKDF2_MIN_ITERATIONS",
         "PBKDF2_MAX_ITERATIONS",
         "computeSaltedHashHex",
@@ -94,19 +94,19 @@ FROZEN_PEER_CONTRACTS: dict[str, set[str]] = {
         "matchesConstantTime",
         "matchesConstantTimeMasked",
     },
-    "protocol-core/src/main/java/io/shafthq/rogterm/core/PinnedEcdhE2eeChannel.java": {
+    "protocol-core/src/main/java/io/shafthq/chaosterm/core/PinnedEcdhE2eeChannel.java": {
         "acceptClientHandshake",
     },
-    "protocol-core/src/main/java/io/shafthq/rogterm/core/EncryptedRendezvousBeacon.java": {
+    "protocol-core/src/main/java/io/shafthq/chaosterm/core/EncryptedRendezvousBeacon.java": {
         "publishBeaconHttps",
         "fetchLatestVerifiedBeaconHttps",
     },
-    "protocol-core/src/main/java/io/shafthq/rogterm/core/SessionSummary.java": {
+    "protocol-core/src/main/java/io/shafthq/chaosterm/core/SessionSummary.java": {
         "outputWatermark",
         "exitedAtMs",
         "customTitleLocked",
     },
-    "protocol-core/src/main/java/io/shafthq/rogterm/core/WsEnvelope.java": {
+    "protocol-core/src/main/java/io/shafthq/chaosterm/core/WsEnvelope.java": {
         "TYPE_SESSION_RENAME",
         "TYPE_SERVER_HEALTH_REQUEST",
         "TYPE_SERVER_HEALTH",
@@ -126,48 +126,48 @@ FROZEN_PEER_CONTRACTS: dict[str, set[str]] = {
         "serverHealthRequest",
         "pongWithServerTime",
     },
-    "protocol-core/src/test/java/io/shafthq/rogterm/core/CarbonProtocolCoreRegressionTest.java": {
+    "protocol-core/src/test/java/io/shafthq/chaosterm/core/CarbonProtocolCoreRegressionTest.java": {
         "CarbonProtocolCoreRegressionTest",
     },
-    "rog-server/src/main/java/io/shafthq/rogterm/server/RuntimeDaemonConfig.java": {
+    "chaos-server/src/main/java/io/shafthq/chaosterm/server/RuntimeDaemonConfig.java": {
         "RuntimeDaemonConfig",
     },
-    "rog-server/src/main/java/io/shafthq/rogterm/server/ServerRetrospectiveStore.java": {
+    "chaos-server/src/main/java/io/shafthq/chaosterm/server/ServerRetrospectiveStore.java": {
         "ServerRetrospectiveStore",
     },
-    "rog-server/src/main/java/io/shafthq/rogterm/server/BoundedProcessRunner.java": {
+    "chaos-server/src/main/java/io/shafthq/chaosterm/server/BoundedProcessRunner.java": {
         "BoundedProcessRunner",
     },
-    "rog-server/src/main/resources/bridges/posix_pty_bridge.py": set(),
-    "rog-server/src/main/resources/bridges/tmux_raw_bridge.py": set(),
-    "rog-server/src/test/java/io/shafthq/rogterm/server/CarbonServerSecurityAndReplayTest.java": {
+    "chaos-server/src/main/resources/bridges/posix_pty_bridge.py": set(),
+    "chaos-server/src/main/resources/bridges/tmux_raw_bridge.py": set(),
+    "chaos-server/src/test/java/io/shafthq/chaosterm/server/CarbonServerSecurityAndReplayTest.java": {
         "CarbonServerSecurityAndReplayTest",
     },
-    "android-app/src/main/java/io/shafthq/rogterm/android/DiagnosticRetrospectiveStore.java": {
+    "android-app/src/main/java/io/shafthq/chaosterm/android/DiagnosticRetrospectiveStore.java": {
         "DiagnosticRetrospectiveStore",
     },
-    "android-app/src/main/java/io/shafthq/rogterm/android/RawTerminalEditText.java": {
+    "android-app/src/main/java/io/shafthq/chaosterm/android/RawTerminalEditText.java": {
         "RawTerminalEditText",
     },
-    "android-app/src/main/java/io/shafthq/rogterm/android/TerminalKeyDockController.java": {
+    "android-app/src/main/java/io/shafthq/chaosterm/android/TerminalKeyDockController.java": {
         "TerminalKeyDockController",
     },
-    "android-app/src/main/java/io/shafthq/rogterm/android/TerminalCopySheetController.java": {
+    "android-app/src/main/java/io/shafthq/chaosterm/android/TerminalCopySheetController.java": {
         "TerminalCopySheetController",
     },
-    "android-app/src/main/java/io/shafthq/rogterm/android/WorkspaceSettingsController.java": {
+    "android-app/src/main/java/io/shafthq/chaosterm/android/WorkspaceSettingsController.java": {
         "WorkspaceSettingsController",
     },
-    "android-app/src/main/java/io/shafthq/rogterm/android/ViewportScrollAndZoomController.java": {
+    "android-app/src/main/java/io/shafthq/chaosterm/android/ViewportScrollAndZoomController.java": {
         "ViewportScrollAndZoomController",
     },
-    "android-app/src/main/java/io/shafthq/rogterm/android/AuthAndLockScreensController.java": {
+    "android-app/src/main/java/io/shafthq/chaosterm/android/AuthAndLockScreensController.java": {
         "AuthAndLockScreensController",
     },
-    "android-app/src/main/java/io/shafthq/rogterm/android/TerminalUiKit.java": {
+    "android-app/src/main/java/io/shafthq/chaosterm/android/TerminalUiKit.java": {
         "TerminalUiKit",
     },
-    "android-app/src/test/java/io/shafthq/rogterm/android/CarbonAndroidPolicyAndStoreTest.java": {
+    "android-app/src/test/java/io/shafthq/chaosterm/android/CarbonAndroidPolicyAndStoreTest.java": {
         "CarbonAndroidPolicyAndStoreTest",
     },
     "scripts/ci_governance_gate.py": {
@@ -183,7 +183,7 @@ SKIP_WALK_DIRS = {
     "build",
     "dist",
     "__pycache__",
-    ".rogterm-secrets",
+    ".chaosterm-secrets",
     ".idea",
     ".gradle",
 }

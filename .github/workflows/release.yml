@@ -1,4 +1,4 @@
-name: Chaos Pocket Terminal GitHub Release Pipeline
+name: Chaos Terminal GitHub Release Pipeline
 
 on:
   push:
@@ -80,7 +80,7 @@ jobs:
             scripts/test_retro_ledger.py \
             scripts/publish_surefire_metrics.py \
             scripts/install_autostart.py \
-            scripts/rog_phone_fingerprint.py \
+            scripts/chaos_phone_fingerprint.py \
             scripts/provision_and_lock.py \
             scripts/test_provisioning_parity.py
           bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh
@@ -89,13 +89,13 @@ jobs:
           python3 scripts/ci_governance_gate.py --all
           python3 - << 'EOF'
           import pathlib, sys
-          for res_dir in ("rog-server/src/main/resources", "android-app/src/main/assets"):
+          for res_dir in ("chaos-server/src/main/resources", "android-app/src/main/assets"):
               root = pathlib.Path(res_dir)
               if root.exists():
                   leaked = [
                       str(p) for p in root.rglob("*")
                       if p.is_file() and (
-                          p.name == "rogterm-lock.properties"
+                          p.name == "chaosterm-lock.properties"
                           or p.suffix in (".p12", ".pfx", ".jks", ".keystore")
                       )
                   ]
@@ -109,7 +109,7 @@ jobs:
       - name: Single-Pass Maven TestNG Suite & Build Shaded Daemon JAR
         run: |
           mvn -B -ntp clean package
-          java -jar rog-server/target/rog-pocket-term-daemon.jar --version
+          java -jar chaos-server/target/chaos-terminal-daemon.jar --version
 
       - name: Generate CycloneDX Release SBOM
         env:
@@ -118,31 +118,31 @@ jobs:
           mkdir -p dist
           mvn -B -ntp org.cyclonedx:cyclonedx-maven-plugin:2.9.1:makeAggregateBom \
             -DoutputFormat=json \
-            -DoutputName=chaos-pocket-terminal-sbom
-          cp target/chaos-pocket-terminal-sbom.json "dist/chaos-pocket-terminal-${RELEASE_TAG}-sbom.cdx.json"
+            -DoutputName=chaos-terminal-sbom
+          cp target/chaos-terminal-sbom.json "dist/chaos-terminal-${RELEASE_TAG}-sbom.cdx.json"
 
       - name: Package Unsealed Workstation Daemon Template ZIP
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           mkdir -p dist
-          STAGE_DIR="$RUNNER_TEMP/chaos-pocket-terminal-daemon-template-${RELEASE_TAG}"
+          STAGE_DIR="$RUNNER_TEMP/chaos-terminal-daemon-template-${RELEASE_TAG}"
           rm -rf "$STAGE_DIR"
           mkdir -p "$STAGE_DIR/scripts" "$STAGE_DIR/docs"
 
-          cp rog-server/target/rog-pocket-term-daemon.jar "$STAGE_DIR/"
-          cp scripts/rog_phone_fingerprint.py "$STAGE_DIR/scripts/"
+          cp chaos-server/target/chaos-terminal-daemon.jar "$STAGE_DIR/"
+          cp scripts/chaos_phone_fingerprint.py "$STAGE_DIR/scripts/"
           cp scripts/provision_and_lock.py "$STAGE_DIR/scripts/"
           cp scripts/install_autostart.py "$STAGE_DIR/scripts/"
           cp scripts/desktop-terminal-hook.sh "$STAGE_DIR/scripts/"
           cp README.md LICENSE "$STAGE_DIR/"
           cp docs/CONFIGURABLE-PAIRING-PLAN.md "$STAGE_DIR/docs/"
 
-          ZIP_PATH="$PWD/dist/chaos-pocket-terminal-${RELEASE_TAG}-daemon-template.zip"
+          ZIP_PATH="$PWD/dist/chaos-terminal-${RELEASE_TAG}-daemon-template.zip"
           (cd "$STAGE_DIR" && TZ=UTC zip -q -X -r "$ZIP_PATH" .)
 
           python3 scripts/ci_governance_gate.py \
-            --check-archive rog-server/target/rog-pocket-term-daemon.jar \
+            --check-archive chaos-server/target/chaos-terminal-daemon.jar \
             --check-archive "$ZIP_PATH"
           echo "Packaged & audited clean daemon template: $ZIP_PATH"
 
@@ -168,22 +168,22 @@ jobs:
               chmod 600 "$KS_FILE"
             )
 
-            export ROGTERM_RELEASE_STORE_FILE="$KS_FILE"
-            export ROGTERM_RELEASE_STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
-            export ROGTERM_RELEASE_KEY_ALIAS="$ANDROID_KEY_ALIAS"
-            export ROGTERM_RELEASE_KEY_PASSWORD="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+            export CHAOSTERM_RELEASE_STORE_FILE="$KS_FILE"
+            export CHAOSTERM_RELEASE_STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+            export CHAOSTERM_RELEASE_KEY_ALIAS="$ANDROID_KEY_ALIAS"
+            export CHAOSTERM_RELEASE_KEY_PASSWORD="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
 
             bash android-app/build-apk.sh --run-jvm-tests
-            APK_OUT="dist/chaos-pocket-terminal-${RELEASE_TAG}-android-release-signed.apk"
+            APK_OUT="dist/chaos-terminal-${RELEASE_TAG}-android-release-signed.apk"
             SIGNING_MODE="release-signed"
           else
             echo "Optional Android signing secrets not configured; building verifiable template/debug-signed APK."
             bash android-app/build-apk.sh --run-jvm-tests
-            APK_OUT="dist/chaos-pocket-terminal-${RELEASE_TAG}-android-template-debug-signed.apk"
+            APK_OUT="dist/chaos-terminal-${RELEASE_TAG}-android-template-debug-signed.apk"
             SIGNING_MODE="template-debug-signed"
           fi
 
-          cp android-app/build/standalone/rogterm-android-release-signed.apk "$APK_OUT"
+          cp android-app/build/standalone/chaosterm-android-release-signed.apk "$APK_OUT"
 
           python3 scripts/ci_governance_gate.py --check-archive "$APK_OUT"
 
@@ -209,7 +209,7 @@ jobs:
       - name: Upload Release Artifacts to Workflow Run
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: chaos-pocket-terminal-${{ steps.meta.outputs.tag }}-release-bundle
+          name: chaos-terminal-${{ steps.meta.outputs.tag }}-release-bundle
           path: dist/*
           if-no-files-found: error
           retention-days: 14
@@ -224,12 +224,12 @@ jobs:
         run: |
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat <<EOF > "$NOTES_FILE"
-          ## Chaos Pocket Terminal ${RELEASE_TAG}
+          ## Chaos Terminal ${RELEASE_TAG}
 
           ### Included Artifacts (Unsealed Zero-PII Templates & Supply-Chain Proofs)
-          - **Workstation Daemon Template:** \`chaos-pocket-terminal-${RELEASE_TAG}-daemon-template.zip\`
+          - **Workstation Daemon Template:** \`chaos-terminal-${RELEASE_TAG}-daemon-template.zip\`
           - **Android API 35 APK (${SIGNING_MODE}):** \`${APK_FILE}\`
-          - **CycloneDX SBOM:** \`chaos-pocket-terminal-${RELEASE_TAG}-sbom.cdx.json\`
+          - **CycloneDX SBOM:** \`chaos-terminal-${RELEASE_TAG}-sbom.cdx.json\`
           - **Checksums:** \`SHA256SUMS.txt\`
           - **SLSA Build Provenance:** Cryptographically attested via GitHub Artifact Attestations (\`gh attestation verify\`).
 
@@ -246,7 +246,7 @@ jobs:
             gh release upload "$RELEASE_TAG" dist/* --clobber
           else
             gh release create "$RELEASE_TAG" dist/* \
-              --title "Chaos Pocket Terminal ${RELEASE_TAG}" \
+              --title "Chaos Terminal ${RELEASE_TAG}" \
               --notes-file "$NOTES_FILE" \
               --generate-notes \
               "${EXTRA_FLAGS[@]}"

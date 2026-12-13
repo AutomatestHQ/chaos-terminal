@@ -3,12 +3,12 @@
 publish_surefire_metrics.py — Deduplicated TestNG / Maven Surefire & CycloneDX SBOM Metrics Publisher.
 
 Supports:
-  - `--mode ci`            : Aggregates `protocol-core` and `rog-server` Surefire XML suites,
-                             computes `rog-pocket-term-daemon.jar` SHA-256, renders Markdown table to
+  - `--mode ci`            : Aggregates `protocol-core` and `chaos-server` Surefire XML suites,
+                             computes `chaos-terminal-daemon.jar` SHA-256, renders Markdown table to
                              stdout + `$GITHUB_STEP_SUMMARY`, and fails on 0 tests or any failure/skip.
   - `--mode security-audit`: Aggregates targeted `*SecurityProofVerificationTest` Surefire XML suites,
-                             inspects `target/chaos-pocket-terminal-sbom.json`, emits structured JSON
-                             to `target/security-metrics/chaos-pocket-terminal-security-metrics.json`,
+                             inspects `target/chaos-terminal-sbom.json`, emits structured JSON
+                             to `target/security-metrics/chaos-terminal-security-metrics.json`,
                              and renders the Threat-Model Verification Scorecard to `$GITHUB_STEP_SUMMARY`.
 """
 
@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ET
 
 MODULES: tuple[tuple[str, str], ...] = (
     ("protocol-core", "protocol-core/target/surefire-reports"),
-    ("rog-server", "rog-server/target/surefire-reports"),
+    ("chaos-server", "chaos-server/target/surefire-reports"),
 )
 
 PROOF_SUITE_NAMES: tuple[str, ...] = (
@@ -83,7 +83,7 @@ def _run_ci_mode(repo_root: Path) -> int:
         total_skipped += m_skip
         module_rows.append((mod_name, m_tests, m_fail, m_err, m_skip))
 
-    jar_path = repo_root / "rog-server" / "target" / "rog-pocket-term-daemon.jar"
+    jar_path = repo_root / "chaos-server" / "target" / "chaos-terminal-daemon.jar"
     jar_sha256 = (
         hashlib.sha256(jar_path.read_bytes()).hexdigest()
         if jar_path.is_file()
@@ -113,7 +113,7 @@ def _run_ci_mode(repo_root: Path) -> int:
         [
             f"| **Total (All Maven Suites)** | **{total_tests}** | **{total_failures}** | **{total_errors}** | **{total_skipped}** | **{total_st}** |",
             "",
-            f"- **Daemon Fat JAR SHA-256 (`rog-pocket-term-daemon.jar`):** `{jar_sha256}`",
+            f"- **Daemon Fat JAR SHA-256 (`chaos-terminal-daemon.jar`):** `{jar_sha256}`",
         ]
     )
     summary_md = "\n".join(lines) + "\n"
@@ -149,7 +149,7 @@ def _run_security_audit_mode(repo_root: Path) -> int:
             total_errors += e
             total_skipped += s
 
-    sbom_rel = Path("target/chaos-pocket-terminal-sbom.json")
+    sbom_rel = Path("target/chaos-terminal-sbom.json")
     sbom_path = repo_root / sbom_rel
     sbom_sha256 = (
         hashlib.sha256(sbom_path.read_bytes()).hexdigest()
@@ -182,7 +182,7 @@ def _run_security_audit_mode(repo_root: Path) -> int:
             "sha256": sbom_sha256,
         },
     }
-    metrics_file = out_dir / "chaos-pocket-terminal-security-metrics.json"
+    metrics_file = out_dir / "chaos-terminal-security-metrics.json"
     metrics_file.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
 
     lines = [
@@ -202,7 +202,7 @@ def _run_security_audit_mode(repo_root: Path) -> int:
         lines.append(f"| `{s['suite']}` | {t} | {f} | {e} | {sk} | {st} |")
     lines.extend(
         [
-            f"| CycloneDX SBOM Components (`chaos-pocket-terminal-sbom.json`) | {sbom_components} | — | — | — | VERIFIED |",
+            f"| CycloneDX SBOM Components (`chaos-terminal-sbom.json`) | {sbom_components} | — | — | — | VERIFIED |",
             "",
             f"- **SBOM SHA-256:** `{sbom_sha256}`",
         ]

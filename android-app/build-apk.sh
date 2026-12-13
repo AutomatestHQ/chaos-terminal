@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deterministic zero-Gradle / zero-AAR standalone Android API 35 APK builder for io.shafthq.rogterm.android.
+# Deterministic zero-Gradle / zero-AAR standalone Android API 35 APK builder for io.shafthq.chaosterm.android.
 # Pipeline: stage 0600 AndroidManifest.merged.xml -> aapt2 compile -> aapt2 link -> javac --release 17 -> d8 --min-api 29 -> zip -X -> zipalign -> apksigner (env: secrets, RETRO-CARBON-16)
 set -euo pipefail
 
@@ -106,20 +106,20 @@ discover_protocol_core_jar() {
   return 1
 }
 
-if [ -n "${ROGTERM_CORE_CLASSES:-}" ]; then
-  if [ ! -e "$ROGTERM_CORE_CLASSES" ]; then
-    echo "ERROR: Explicit ROGTERM_CORE_CLASSES path does not exist: $ROGTERM_CORE_CLASSES" >&2
+if [ -n "${CHAOSTERM_CORE_CLASSES:-}" ]; then
+  if [ ! -e "$CHAOSTERM_CORE_CLASSES" ]; then
+    echo "ERROR: Explicit CHAOSTERM_CORE_CLASSES path does not exist: $CHAOSTERM_CORE_CLASSES" >&2
     exit 1
   fi
 else
-  if ! ROGTERM_CORE_CLASSES="$(discover_protocol_core_jar)"; then
+  if ! CHAOSTERM_CORE_CLASSES="$(discover_protocol_core_jar)"; then
     if ! command -v mvn >/dev/null 2>&1; then
       echo "ERROR: protocol-core JAR not found under protocol-core/target/ and 'mvn' is unavailable to build it." >&2
       exit 1
     fi
     echo "[preflight] Building protocol-core JAR via Maven..."
     mvn -B -ntp "-Dmaven.repo.local=$M2_REPO" -f "$REPO_ROOT/pom.xml" -pl protocol-core package -DskipTests
-    if ! ROGTERM_CORE_CLASSES="$(discover_protocol_core_jar)"; then
+    if ! CHAOSTERM_CORE_CLASSES="$(discover_protocol_core_jar)"; then
       echo "ERROR: Failed to locate built protocol-core-*.jar in $REPO_ROOT/protocol-core/target/" >&2
       exit 1
     fi
@@ -133,19 +133,19 @@ GEN_SRC_DIR="$BUILD_DIR/gen"
 CLASSES_DIR="$BUILD_DIR/classes"
 TEST_CLASSES_DIR="$BUILD_DIR/test-classes"
 DEX_DIR="$BUILD_DIR/dex"
-UNALIGNED_APK="$BUILD_DIR/rogterm-android-unaligned.apk"
-ALIGNED_APK="$BUILD_DIR/rogterm-android-aligned.apk"
-SIGNED_APK="$BUILD_DIR/rogterm-android-release-signed.apk"
-KEYSTORE_PATH="${ROGTERM_RELEASE_STORE_FILE:-$BUILD_DIR/rogterm-build.p12}"
-STORE_PASS="${ROGTERM_RELEASE_STORE_PASSWORD:-rogterm-quantum-2026}"
-KEY_PASS="${ROGTERM_RELEASE_KEY_PASSWORD:-$STORE_PASS}"
-KEY_ALIAS="${ROGTERM_RELEASE_KEY_ALIAS:-chaos-pocket-terminal}"
+UNALIGNED_APK="$BUILD_DIR/chaosterm-android-unaligned.apk"
+ALIGNED_APK="$BUILD_DIR/chaosterm-android-aligned.apk"
+SIGNED_APK="$BUILD_DIR/chaosterm-android-release-signed.apk"
+KEYSTORE_PATH="${CHAOSTERM_RELEASE_STORE_FILE:-$BUILD_DIR/chaosterm-build.p12}"
+STORE_PASS="${CHAOSTERM_RELEASE_STORE_PASSWORD:-chaosterm-quantum-2026}"
+KEY_PASS="${CHAOSTERM_RELEASE_KEY_PASSWORD:-$STORE_PASS}"
+KEY_ALIAS="${CHAOSTERM_RELEASE_KEY_ALIAS:-chaos-terminal}"
 
 rm -rf "$BUILD_DIR"
 mkdir -p "$GEN_SRC_DIR" "$CLASSES_DIR" "$DEX_DIR" "$SCRIPT_DIR/src/main/assets"
 
 # Stage 0600 AndroidManifest.merged.xml inside $BUILD_DIR without mutating tracked src/main/AndroidManifest.xml.
-python3 - "$SCRIPT_DIR/src/main/AndroidManifest.xml" "$SCRIPT_DIR/src/main/assets/rogterm-lock.properties" "$MERGED_MANIFEST" << 'PY'
+python3 - "$SCRIPT_DIR/src/main/AndroidManifest.xml" "$SCRIPT_DIR/src/main/assets/chaosterm-lock.properties" "$MERGED_MANIFEST" << 'PY'
 import os, pathlib, re, sys
 
 src_manifest = pathlib.Path(sys.argv[1])
@@ -172,12 +172,12 @@ if lock_props.is_file():
 suffix = ".apps.googleusercontent.com"
 if oauth_client_id.endswith(suffix):
     prefix = oauth_client_id[: -len(suffix)]
-    if prefix and not prefix.startswith(("rogterm-", "unsealed-")):
+    if prefix and not prefix.startswith(("chaosterm-", "unsealed-")):
         if not re.fullmatch(r"[A-Za-z0-9._-]+", prefix):
             raise SystemExit(f"ERROR: Invalid characters in GOOGLE_OAUTH_CLIENT_ID prefix: {prefix!r}")
         rev_scheme = f"com.googleusercontent.apps.{prefix}"
         if rev_scheme not in xml:
-            anchor = 'android:scheme="io.shafthq.rogterm.android" />'
+            anchor = 'android:scheme="io.shafthq.chaosterm.android" />'
             if anchor not in xml:
                 raise SystemExit("ERROR: Expected OAuth scheme anchor missing from AndroidManifest.xml")
             overlay = anchor + f'\n                <data android:path="/oauth2redirect" android:scheme="{rev_scheme}" />'
@@ -217,7 +217,7 @@ while IFS= read -r -d '' file; do
   JAVA_SOURCES+=("$file")
 done < <(find "$GEN_SRC_DIR" "$SCRIPT_DIR/src/main/java" -name "*.java" -print0 | sort -z)
 
-CLASSPATH="$(to_host_path "$ANDROID_JAR")${CP_SEP}$(to_host_path "$ROGTERM_CORE_CLASSES")"
+CLASSPATH="$(to_host_path "$ANDROID_JAR")${CP_SEP}$(to_host_path "$CHAOSTERM_CORE_CLASSES")"
 
 javac \
   --release 17 \
@@ -255,7 +255,7 @@ if [ "$RUN_JVM_TESTS" -eq 1 ]; then
     SLF4J_SIMPLE_JAR="$(find "$M2_REPO/org/slf4j/slf4j-simple" -name "slf4j-simple-*.jar" ! -name "*-sources.jar" 2>/dev/null | sort -V | tail -n 1 || true)"
     JQUERY_JAR="$(find "$M2_REPO/org/webjars/jquery" -name "jquery-*.jar" ! -name "*-sources.jar" 2>/dev/null | sort -V | tail -n 1 || true)"
 
-    TEST_CP="$(to_host_path "$CLASSES_DIR")${CP_SEP}$(to_host_path "$ROGTERM_CORE_CLASSES")${CP_SEP}$(to_host_path "$ANDROID_JAR")${CP_SEP}$(to_host_path "$TESTNG_JAR")"
+    TEST_CP="$(to_host_path "$CLASSES_DIR")${CP_SEP}$(to_host_path "$CHAOSTERM_CORE_CLASSES")${CP_SEP}$(to_host_path "$ANDROID_JAR")${CP_SEP}$(to_host_path "$TESTNG_JAR")"
     for extra_jar in "$JCOMMANDER_JAR" "$SLF4J_API_JAR" "$SLF4J_SIMPLE_JAR" "$JQUERY_JAR"; do
       if [ -n "$extra_jar" ] && [ -f "$extra_jar" ]; then
         TEST_CP="${TEST_CP}${CP_SEP}$(to_host_path "$extra_jar")"
@@ -304,12 +304,12 @@ while IFS= read -r -d '' cls; do
   D8_INPUTS+=("$cls")
 done < <(find "$CLASSES_DIR" -name "*.class" -print0 | sort -z)
 
-if [ -f "$ROGTERM_CORE_CLASSES" ]; then
-  D8_INPUTS+=("$ROGTERM_CORE_CLASSES")
-elif [ -d "$ROGTERM_CORE_CLASSES" ]; then
+if [ -f "$CHAOSTERM_CORE_CLASSES" ]; then
+  D8_INPUTS+=("$CHAOSTERM_CORE_CLASSES")
+elif [ -d "$CHAOSTERM_CORE_CLASSES" ]; then
   while IFS= read -r -d '' core_cls; do
     D8_INPUTS+=("$core_cls")
-  done < <(find "$ROGTERM_CORE_CLASSES" -name "*.class" -print0 | sort -z)
+  done < <(find "$CHAOSTERM_CORE_CLASSES" -name "*.class" -print0 | sort -z)
 fi
 
 "$D8" \
@@ -343,28 +343,28 @@ echo "[7/7] Signing APK (v2 + v3 schemes via env: secrets) & verifying with apks
 if [ ! -f "$KEYSTORE_PATH" ]; then
   (
     umask 077
-    ROGTERM_BUILD_KS_PASS="$STORE_PASS" \
-    ROGTERM_BUILD_KEY_PASS="$KEY_PASS" \
+    CHAOSTERM_BUILD_KS_PASS="$STORE_PASS" \
+    CHAOSTERM_BUILD_KEY_PASS="$KEY_PASS" \
     keytool -genkeypair \
       -keystore "$KEYSTORE_PATH" \
       -storetype PKCS12 \
-      -storepass:env ROGTERM_BUILD_KS_PASS \
-      -keypass:env ROGTERM_BUILD_KEY_PASS \
+      -storepass:env CHAOSTERM_BUILD_KS_PASS \
+      -keypass:env CHAOSTERM_BUILD_KEY_PASS \
       -alias "$KEY_ALIAS" \
       -keyalg EC \
       -keysize 256 \
       -sigalg SHA256withECDSA \
       -validity 3650 \
-      -dname "CN=Chaos Pocket Terminal Build Signer, OU=MobileSecurity, O=ShaftHQ" >/dev/null 2>&1
+      -dname "CN=Chaos Terminal Build Signer, OU=MobileSecurity, O=ShaftHQ" >/dev/null 2>&1
   )
 fi
 
-ROGTERM_BUILD_KS_PASS="$STORE_PASS" \
-ROGTERM_BUILD_KEY_PASS="$KEY_PASS" \
+CHAOSTERM_BUILD_KS_PASS="$STORE_PASS" \
+CHAOSTERM_BUILD_KEY_PASS="$KEY_PASS" \
 "$APKSIGNER" sign \
   --ks "$KEYSTORE_PATH" \
-  --ks-pass env:ROGTERM_BUILD_KS_PASS \
-  --key-pass env:ROGTERM_BUILD_KEY_PASS \
+  --ks-pass env:CHAOSTERM_BUILD_KS_PASS \
+  --key-pass env:CHAOSTERM_BUILD_KEY_PASS \
   --ks-key-alias "$KEY_ALIAS" \
   --v1-signing-enabled false \
   --v2-signing-enabled true \

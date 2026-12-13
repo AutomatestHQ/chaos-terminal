@@ -10,18 +10,18 @@ local.properties
 *.idsig
 
 # Private hardware lock secrets, generated mTLS keystores & runtime state (NEVER commit live keys!)
-.rogterm-secrets/
+.chaosterm-secrets/
 *.p12
 *.pfx
 *.jks
 *.keystore
-rogterm-lock.properties
-android-app/src/main/assets/rogterm-client.p12
-android-app/src/main/assets/rogterm-lock.properties
+chaosterm-lock.properties
+android-app/src/main/assets/chaosterm-client.p12
+android-app/src/main/assets/chaosterm-lock.properties
 android-app/src/main/assets/certs/
-rog-server/src/main/resources/rogterm-server.p12
-rog-server/src/main/resources/rogterm-lock.properties
-rog-server/src/main/resources/certs/
+chaos-server/src/main/resources/chaosterm-server.p12
+chaos-server/src/main/resources/chaosterm-lock.properties
+chaos-server/src/main/resources/certs/
 lock-bundle.json
 lock-bundle*.json
 pairing.yaml
