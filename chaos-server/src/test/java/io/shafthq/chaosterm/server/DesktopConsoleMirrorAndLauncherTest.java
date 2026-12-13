@@ -128,10 +128,10 @@ public final class DesktopConsoleMirrorAndLauncherTest {
                     badOut.writeShort(100);
                     badOut.writeShort(30);
                     badOut.flush();
-                    byte[] ack = new byte[8];
+                    byte[] ack = new byte[10];
                     badIn.readFully(ack);
-                    assertEquals(new String(ack, 0, 6, StandardCharsets.US_ASCII), "CHAOSDOK");
-                    assertEquals(ack[6], (byte) 0x01);
+                    assertEquals(new String(ack, 0, 8, StandardCharsets.US_ASCII), "CHAOSDOK");
+                    assertEquals(ack[8], (byte) 0x01);
                 }
 
                 // Valid handshake succeeds and deletes token file on server side too
@@ -144,10 +144,10 @@ public final class DesktopConsoleMirrorAndLauncherTest {
                     out.writeShort(42);
                     out.flush();
 
-                    byte[] ack = new byte[8];
+                    byte[] ack = new byte[10];
                     in.readFully(ack);
-                    assertEquals(new String(ack, 0, 6, StandardCharsets.US_ASCII), "CHAOSDOK");
-                    assertEquals(ack[6], (byte) 0x00);
+                    assertEquals(new String(ack, 0, 8, StandardCharsets.US_ASCII), "CHAOSDOK");
+                    assertEquals(ack[8], (byte) 0x00);
                     assertFalse(Files.exists(grant.tokenFile()), "Consumed token file must be deleted");
 
                     // Replay attempt with the same token must be rejected
@@ -159,9 +159,9 @@ public final class DesktopConsoleMirrorAndLauncherTest {
                         rOut.writeShort(80);
                         rOut.writeShort(24);
                         rOut.flush();
-                        byte[] rAck = new byte[8];
+                        byte[] rAck = new byte[10];
                         rIn.readFully(rAck);
-                        assertEquals(rAck[6], (byte) 0x01);
+                        assertEquals(rAck[8], (byte) 0x01);
                     }
 
                     // Read initial scrollback OP_DATA
@@ -240,9 +240,9 @@ public final class DesktopConsoleMirrorAndLauncherTest {
                     out.writeShort(80);
                     out.writeShort(24);
                     out.flush();
-                    byte[] ack = new byte[8];
+                    byte[] ack = new byte[10];
                     in.readFully(ack);
-                    assertEquals(ack[6], (byte) 0x00);
+                    assertEquals(ack[8], (byte) 0x00);
 
                     out.writeByte(DesktopConsoleMirrorServer.OP_WINDOW_CLOSED);
                     out.writeInt(0);
@@ -363,7 +363,7 @@ public final class DesktopConsoleMirrorAndLauncherTest {
                 DesktopTerminalLauncher.MODE_WINDOWS_CONHOST);
         assertEquals(
                 DesktopTerminalLauncher.probeCapability(
-                                "", "Mac OS X", Map.of("TERM_PCHAOSRAM", "Apple_Terminal"))
+                                "", "Mac OS X", Map.of("TERM_PROGRAM", "Apple_Terminal"))
                         .desktopGuiMode(),
                 DesktopTerminalLauncher.MODE_MACOS_OSASCRIPT);
         assertEquals(

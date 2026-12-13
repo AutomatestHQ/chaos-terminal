@@ -908,6 +908,43 @@ final class TerminalUiKit {
             return topHandshakeBannerView;
         }
 
+        LinearLayout buildSyncSpinnerPill(ThemePalette pal) {
+            syncSpinnerPill = new LinearLayout(activity);
+            syncSpinnerPill.setOrientation(LinearLayout.HORIZONTAL);
+            syncSpinnerPill.setGravity(Gravity.CENTER_VERTICAL);
+            syncSpinnerPill.setPadding(d(10), d(4), d(10), d(4));
+            syncSpinnerPill.setElevation(d(6));
+            syncSpinnerPillBg =
+                    roundedSurface(pal.deepIonTint, d(14), d(1), pal.accentBlue);
+            syncSpinnerPill.setBackground(syncSpinnerPillBg);
+            syncSpinnerPill.setContentDescription("Syncing terminal output");
+            syncSpinnerPill.setVisibility(View.GONE);
+
+            ProgressBar miniPb = new ProgressBar(activity);
+            LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(d(14), d(14));
+            pbLp.setMarginEnd(d(6));
+            syncSpinnerPill.addView(miniPb, pbLp);
+
+            syncSpinnerPillText = new TextView(activity);
+            syncSpinnerPillText.setText("Syncing...");
+            syncSpinnerPillText.setTextColor(pal.accentCyan);
+            syncSpinnerPillText.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            syncSpinnerPillText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            syncSpinnerPillText.setSingleLine(true);
+            syncSpinnerPill.addView(syncSpinnerPillText);
+            return syncSpinnerPill;
+        }
+
+        void setSyncSpinnerVisible(boolean visible) {
+            if (syncSpinnerPill == null) {
+                return;
+            }
+            int nextVis = visible ? View.VISIBLE : View.GONE;
+            if (syncSpinnerPill.getVisibility() != nextVis) {
+                syncSpinnerPill.setVisibility(nextVis);
+            }
+        }
+
         LinearLayout buildEmptySessionsCard(ThemePalette pal) {
             emptySessionsCard = new LinearLayout(activity);
             emptySessionsCard.setOrientation(LinearLayout.VERTICAL);
@@ -1305,6 +1342,11 @@ final class TerminalUiKit {
                 topHandshakeBannerView.setBackground(
                         roundedSurface(pal.deepIonTint, d(12), d(1), pal.accentBlue));
                 topHandshakeBannerText.setTextColor(pal.accentCyan);
+            }
+            if (syncSpinnerPillBg != null && syncSpinnerPillText != null) {
+                syncSpinnerPillBg.setColor(pal.deepIonTint);
+                syncSpinnerPillBg.setStroke(d(1), pal.accentBlue);
+                syncSpinnerPillText.setTextColor(pal.accentCyan);
             }
             if (emptySessionsCard != null) {
                 emptySessionsCard.setBackground(

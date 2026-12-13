@@ -332,7 +332,7 @@ public final class DesktopTerminalLauncher {
             return false;
         }
         boolean isSsh = hasNonBlank(env, "SSH_CONNECTION") || hasNonBlank(env, "SSH_TTY");
-        boolean hasAqua = hasNonBlank(env, "TERM_PCHAOSRAM")
+        boolean hasAqua = hasNonBlank(env, "TERM_PROGRAM")
                 || hasNonBlank(env, "Apple_PubSub_Socket_Render")
                 || hasNonBlank(env, "__CFBundleIdentifier");
         return isSsh && !hasAqua;

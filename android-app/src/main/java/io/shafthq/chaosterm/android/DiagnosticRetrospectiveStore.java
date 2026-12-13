@@ -26,7 +26,7 @@ import java.util.regex.Pattern;
 /**
  * Persistent zero-PII rolling diagnostic & retrospective store ({@code chaosterm_diagnostics_v1.jsonl})
  * with {@link ApplicationExitInfo} history, latest {@code SERVER_HEALTH} telemetry snapshot, and
- * targeted {@code CACHE_RESTORE_IN_PCHAOSRESS} poison-pill quarantine ({@code RETRO-CARBON-14}).
+ * targeted {@code CACHE_RESTORE_IN_PROGRESS} poison-pill quarantine ({@code RETRO-CARBON-14}).
  *
  * <p>Never wipes {@code getCacheDir()}, {@code getCodeCacheDir()}, or {@code session_cache_v3.json}
  * on general runtime exceptions; quarantines {@code session_cache_v3.json} exclusively when an

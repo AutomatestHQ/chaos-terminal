@@ -1241,7 +1241,7 @@ final class ViewportScrollAndZoomController {
                     syncJumpPillUi();
                     if (!atBottom
                             && lock.state()
-                                    == BottomLockStateMachine.PinState.PCHAOSRAMMATIC_JUMPING
+                                    == BottomLockStateMachine.PinState.PROGRAMMATIC_JUMPING
                             && expectedEpoch == lock.currentEpoch()) {
                         scheduleCoalescedBottomClamp(lock, targetSid, expectedEpoch);
                     }

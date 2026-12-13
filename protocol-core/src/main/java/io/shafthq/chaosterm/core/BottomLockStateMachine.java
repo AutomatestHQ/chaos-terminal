@@ -11,7 +11,7 @@ public final class BottomLockStateMachine {
     public static final int BOTTOM_LOCK_TOLERANCE_PX = 2;
     public static final long JUMP_GUARD_DURATION_MS = 350L;
 
-    public enum PinState { PINNED_BOTTOM, USER_SCROLLED_UP, PCHAOSRAMMATIC_JUMPING }
+    public enum PinState { PINNED_BOTTOM, USER_SCROLLED_UP, PROGRAMMATIC_JUMPING }
 
     private final LongSupplier uptimeClockMs;
     private PinState pinState = PinState.PINNED_BOTTOM;
@@ -56,7 +56,7 @@ public final class BottomLockStateMachine {
 
     public long beginProgrammaticJump() {
         long epoch = ++jumpEpoch;
-        this.pinState = PinState.PCHAOSRAMMATIC_JUMPING;
+        this.pinState = PinState.PROGRAMMATIC_JUMPING;
         this.jumpDeadlineMs = uptimeClockMs.getAsLong() + JUMP_GUARD_DURATION_MS;
         this.unreadLines = 0;
         return epoch;
@@ -87,7 +87,7 @@ public final class BottomLockStateMachine {
             boolean userScrollOrFlingActive,
             boolean activeFingerDown) {
         switch (pinState) {
-            case PCHAOSRAMMATIC_JUMPING -> {
+            case PROGRAMMATIC_JUMPING -> {
                 if (activeFingerDown && !atExactPixelBottom) {
                     jumpEpoch++;
                     pinState = PinState.USER_SCROLLED_UP;
@@ -130,7 +130,7 @@ public final class BottomLockStateMachine {
             }
             return;
         }
-        if (pinState == PinState.PCHAOSRAMMATIC_JUMPING) {
+        if (pinState == PinState.PROGRAMMATIC_JUMPING) {
             if (atExactPixelBottom || uptimeClockMs.getAsLong() >= jumpDeadlineMs) {
                 pinState = PinState.PINNED_BOTTOM;
                 unreadLines = 0;

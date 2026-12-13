@@ -19,7 +19,7 @@ public final class TerminalSessionModel {
     private static final int DEFAULT_ROWS = 24;
     private static final int MAX_SCROLLBACK_LINES = 20_000;
     private static final int RAW_ANSI_TAIL_CAPACITY = 64 * 1024;
-    private static final long REPLAY_IN_PCHAOSRESS_MAX_NS = 1_800_000_000L;
+    private static final long REPLAY_IN_PROGRESS_MAX_NS = 1_800_000_000L;
 
     public static final String STATE_IDLE = "IDLE";
     public static final String STATE_WORKING = "WORKING";
@@ -611,7 +611,7 @@ public final class TerminalSessionModel {
         if (!replayInProgress) {
             return false;
         }
-        if (System.nanoTime() - replayStartedNanos > REPLAY_IN_PCHAOSRESS_MAX_NS) {
+        if (System.nanoTime() - replayStartedNanos > REPLAY_IN_PROGRESS_MAX_NS) {
             replayInProgress = false;
             return false;
         }

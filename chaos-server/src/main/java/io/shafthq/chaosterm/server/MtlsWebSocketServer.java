@@ -2030,7 +2030,6 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                         }
                     }
                     case WsEnvelope.TYPE_SESSION_INPUT -> {
-                        if (this.quietWatchMode) { this.quietWatchMode = false; }
                         if (frame.sessionId() != null && !frame.sessionId().isBlank()) {
                             ptyManager.ensureLiveOutputSubscription(frame.sessionId(), this.outputListener);
                         }

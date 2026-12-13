@@ -16,7 +16,7 @@ if [[ $- == *i* ]] \
    && [ -z "${VSCODE_INJECTION:-}" ] \
    && [ -z "${CURSOR_TRACE_ID:-}" ] \
    && [ -z "${TERMINAL_EMULATOR:-}" ] \
-   && [ "${TERM_PCHAOSRAM:-}" != "vscode" ] \
+   && [ "${TERM_PROGRAM:-}" != "vscode" ] \
    && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } \
    && command -v tmux >/dev/null 2>&1; then
   export CHAOSTERM_HOOK_ACTIVE=1

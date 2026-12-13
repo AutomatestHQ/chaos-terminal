@@ -244,24 +244,24 @@ public static class HostWinConsoleAttach {
             sClient.Connect("127.0.0.1", port);
             sStream = sClient.GetStream();
 
-            byte[] hs = new byte[74];
+            byte[] hs = new byte[76];
             byte[] magic = Encoding.ASCII.GetBytes("CHAOSDM1");
             byte[] tokBytes = Encoding.ASCII.GetBytes(tokenHex);
-            Buffer.BlockCopy(magic, 0, hs, 0, 6);
-            Buffer.BlockCopy(tokBytes, 0, hs, 6, 64);
-            hs[70] = (byte)((initCols >> 8) & 0xFF);
-            hs[71] = (byte)(initCols & 0xFF);
-            hs[72] = (byte)((initRows >> 8) & 0xFF);
-            hs[73] = (byte)(initRows & 0xFF);
+            Buffer.BlockCopy(magic, 0, hs, 0, 8);
+            Buffer.BlockCopy(tokBytes, 0, hs, 8, 64);
+            hs[72] = (byte)((initCols >> 8) & 0xFF);
+            hs[73] = (byte)(initCols & 0xFF);
+            hs[74] = (byte)((initRows >> 8) & 0xFF);
+            hs[75] = (byte)(initRows & 0xFF);
             Array.Clear(tokBytes, 0, tokBytes.Length);
 
-            sStream.Write(hs, 0, 74);
+            sStream.Write(hs, 0, 76);
             sStream.Flush();
 
-            byte[] ack = new byte[8];
-            ReadFully(sStream, ack, 8);
-            string ackMagic = Encoding.ASCII.GetString(ack, 0, 6);
-            if (ackMagic != "CHAOSDOK" || ack[6] != 0x00) {
+            byte[] ack = new byte[10];
+            ReadFully(sStream, ack, 10);
+            string ackMagic = Encoding.ASCII.GetString(ack, 0, 8);
+            if (ackMagic != "CHAOSDOK" || ack[8] != 0x00) {
                 return 78;
             }
 

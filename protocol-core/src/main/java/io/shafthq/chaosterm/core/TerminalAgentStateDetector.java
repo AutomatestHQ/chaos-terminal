@@ -39,7 +39,7 @@ public final class TerminalAgentStateDetector {
     public static final long HOOK_SIGNAL_MAX_AGE_MS = 600_000L;
     public static final long HOOK_SIGNAL_FUTURE_SKEW_MS = 60_000L;
     public static final long HOOK_STALE_SUBAGENT_IDLE_OVERRIDE_MS = 60_000L;
-    private static final long OSC_PCHAOSRESS_TTL_MS = 30_000L;
+    private static final long OSC_PROGRESS_TTL_MS = 30_000L;
     private static final long SPINNER_ANIM_TTL_MS = 3_000L;
     private static final long STREAMING_OUTPUT_ACTIVE_WINDOW_MS = 3_000L;
     private static final long USER_TYPING_QUIESCENCE_MS = 400L;
@@ -888,7 +888,7 @@ public final class TerminalAgentStateDetector {
                 persistentFooterAllowed && w2Raw.brailleSpinner);
         boolean w3OscProgress = (activeOscProgressState == 1 || activeOscProgressState == 3)
                 && activeOscProgressUpdatedAtMs >= 0L
-                && (nowMillis - activeOscProgressUpdatedAtMs) <= OSC_PCHAOSRESS_TTL_MS;
+                && (nowMillis - activeOscProgressUpdatedAtMs) <= OSC_PROGRESS_TTL_MS;
 
         // F3: Expire crashed-subagent hook lock after ~60s of complete silence at a clean idle prompt
         if (hookHasActiveSubagents

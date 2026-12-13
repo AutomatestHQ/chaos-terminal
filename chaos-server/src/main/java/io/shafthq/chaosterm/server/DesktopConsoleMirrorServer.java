@@ -62,7 +62,7 @@ public final class DesktopConsoleMirrorServer implements AutoCloseable {
     public static final byte OP_PONG = 0x05;
     public static final byte OP_WINDOW_CLOSED = 0x06;
 
-    public static final int HANDSHAKE_BYTES = 74;
+    public static final int HANDSHAKE_BYTES = 76;
     public static final int TOKEN_ASCII_BYTES = 64;
     public static final int MAX_FRAME_PAYLOAD_BYTES = 1_048_576;
     public static final int HANDSHAKE_SO_TIMEOUT_MS = 3_000;
@@ -515,8 +515,8 @@ public final class DesktopConsoleMirrorServer implements AutoCloseable {
             byte[] hs = new byte[HANDSHAKE_BYTES];
             in.readFully(hs);
 
-            byte[] magic = Arrays.copyOfRange(hs, 0, 6);
-            byte[] receivedToken64 = Arrays.copyOfRange(hs, 6, 70);
+            byte[] magic = Arrays.copyOfRange(hs, 0, 8);
+            byte[] receivedToken64 = Arrays.copyOfRange(hs, 8, 72);
             boolean magicOk = MessageDigest.isEqual(CLIENT_MAGIC, magic);
 
             PendingAttachGrant matched = verifyAndConsumeGrantConstantTime(receivedToken64, magicOk);
@@ -532,8 +532,8 @@ public final class DesktopConsoleMirrorServer implements AutoCloseable {
                 return;
             }
 
-            int rawCols = ((hs[70] & 0xFF) << 8) | (hs[71] & 0xFF);
-            int rawRows = ((hs[72] & 0xFF) << 8) | (hs[73] & 0xFF);
+            int rawCols = ((hs[72] & 0xFF) << 8) | (hs[73] & 0xFF);
+            int rawRows = ((hs[74] & 0xFF) << 8) | (hs[75] & 0xFF);
             int safeCols = clampCols(rawCols);
             int safeRows = clampRows(rawRows);
 

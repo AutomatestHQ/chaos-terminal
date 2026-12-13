@@ -422,14 +422,14 @@ public final class TerminalUiCoreVerificationTest {
 
         long ep1 = sm.beginProgrammaticJump();
         assertTrue(ep1 > 0L);
-        assertEquals(sm.state(), PinState.PCHAOSRAMMATIC_JUMPING);
+        assertEquals(sm.state(), PinState.PROGRAMMATIC_JUMPING);
         assertTrue(sm.shouldAutoFollow());
         assertFalse(sm.isJumpPillVisible());
         assertEquals(sm.unreadLines(), 0);
 
         clock.set(10_349L);
         sm.onScrollObserved(false, true, false);
-        assertEquals(sm.state(), PinState.PCHAOSRAMMATIC_JUMPING);
+        assertEquals(sm.state(), PinState.PROGRAMMATIC_JUMPING);
 
         sm.onScrollObserved(false, true, true);
         assertEquals(sm.state(), PinState.USER_SCROLLED_UP);
@@ -540,18 +540,18 @@ public final class TerminalUiCoreVerificationTest {
 
         // ADV1-UX-01B: Explicit programmatic jump survives non-finger inertia before deadline, but cancels immediately on activeFingerDown=true
         long jumpEpoch = sm.beginProgrammaticJump();
-        assertEquals(sm.state(), PinState.PCHAOSRAMMATIC_JUMPING);
+        assertEquals(sm.state(), PinState.PROGRAMMATIC_JUMPING);
         clock.set(50_016L);
         sm.onScrollObserved(false, true, false);
-        assertEquals(sm.state(), PinState.PCHAOSRAMMATIC_JUMPING);
+        assertEquals(sm.state(), PinState.PROGRAMMATIC_JUMPING);
 
-        // User finger touches and scrolls away from bottom during 60Hz output -> cancels PCHAOSRAMMATIC_JUMPING immediately
+        // User finger touches and scrolls away from bottom during 60Hz output -> cancels PROGRAMMATIC_JUMPING immediately
         sm.onScrollObserved(false, true, true);
         assertEquals(sm.state(), PinState.USER_SCROLLED_UP);
         assertNotEquals(sm.currentEpoch(), jumpEpoch);
         assertTrue(sm.isJumpPillVisible());
 
-        // 2-arg backward-compatible overload also cancels PCHAOSRAMMATIC_JUMPING when userScrollOrFlingActive=true
+        // 2-arg backward-compatible overload also cancels PROGRAMMATIC_JUMPING when userScrollOrFlingActive=true
         long jumpEpoch2 = sm.beginProgrammaticJump();
         clock.set(50_032L);
         sm.onScrollObserved(false, true);

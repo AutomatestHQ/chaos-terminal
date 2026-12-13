@@ -123,8 +123,8 @@ def main():
     try:
         hs = b"CHAOSDM1" + token_hex.encode("ascii") + struct.pack(">HH", cols, rows)
         sock.sendall(hs)
-        ack = recv_exact(sock, 8)
-        if ack[:6] != b"CHAOSDOK" or ack[6] != 0:
+        ack = recv_exact(sock, 10)
+        if ack[:8] != b"CHAOSDOK" or ack[8] != 0:
             return 78
 
         if is_tty and safe_title:
