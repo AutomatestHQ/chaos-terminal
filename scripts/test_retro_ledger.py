@@ -194,6 +194,61 @@ class RetroLedgerVerificationTest(unittest.TestCase):
             self.assertEqual(rc_broken_gate, 1)
             self.assertIn("validSymbol", err_buf2.getvalue())
 
+    def test_crlf_ledger_and_active_invariants_match_lf_sha256(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "protocol-core").mkdir(parents=True)
+            src_file = tmp_root / "protocol-core" / "CrlfSample.java"
+            src_file.write_text("class CrlfSample { void ok() {} }\n", encoding="utf-8")
+
+            ledger_lf = tmp_root / "ledger.jsonl"
+            active_lf = tmp_root / "ACTIVE_INVARIANTS.md"
+            with redirect_stdout(io.StringIO()):
+                rc_append = rl.main([
+                    "--repo-root", str(tmp_root),
+                    "--ledger", str(ledger_lf),
+                    "--out", str(active_lf),
+                    "append",
+                    "--id", "RETRO-" + "TEST-CRLF-1",
+                    "--module", "protocol-core",
+                    "--severity", "P1",
+                    "--digest", "CRLF normalization matches LF sha256",
+                    "--invariant", "Ledger verification must ignore Git CRLF checkout conversions.",
+                    "--root-cause", "Windows Git autocrlf altered SHA-256 bytes.",
+                    "--path", "protocol-core/CrlfSample.java",
+                    "--gate-path", "protocol-core/CrlfSample.java",
+                    "--gate-symbol", "ok",
+                ])
+            self.assertEqual(rc_append, 0)
+            lf_stats = rl.verify_ledger(
+                repo_root=tmp_root,
+                ledger_path=ledger_lf,
+                active_md_path=active_lf,
+                scan_code_tags=False,
+            )
+
+            ledger_crlf = tmp_root / "ledger_crlf.jsonl"
+            active_crlf = tmp_root / "ACTIVE_INVARIANTS_CRLF.md"
+            ledger_crlf.write_bytes(ledger_lf.read_bytes().replace(b"\n", b"\r\n"))
+            active_crlf.write_bytes(active_lf.read_bytes().replace(b"\n", b"\r\n"))
+
+            crlf_stats = rl.verify_ledger(
+                repo_root=tmp_root,
+                ledger_path=ledger_crlf,
+                active_md_path=active_crlf,
+                scan_code_tags=False,
+            )
+            self.assertEqual(crlf_stats["ledger_sha256"], lf_stats["ledger_sha256"])
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc_check = rl.main([
+                    "--repo-root", str(tmp_root),
+                    "--ledger", str(ledger_crlf),
+                    "--out", str(active_crlf),
+                    "render", "--check",
+                ])
+            self.assertEqual(rc_check, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
