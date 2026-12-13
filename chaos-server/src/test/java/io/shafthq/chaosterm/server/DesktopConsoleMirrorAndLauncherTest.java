@@ -388,12 +388,12 @@ public final class DesktopConsoleMirrorAndLauncherTest {
             assertFalse(joined.contains(".tok"));
         }
 
-        List<String> osaTerm = DesktopTerminalLauncher.buildMacOsOsascriptCommand(
-                false, Path.of("/tmp/macos-launch-1.sh"));
+        Path macScript = Path.of("/tmp/macos-launch-1.sh");
+        List<String> osaTerm = DesktopTerminalLauncher.buildMacOsOsascriptCommand(false, macScript);
         assertEquals(osaTerm.get(0), "/usr/bin/osascript");
         assertTrue(osaTerm.contains("on run argv"));
         assertEquals(osaTerm.get(osaTerm.size() - 2), "--");
-        assertEquals(osaTerm.get(osaTerm.size() - 1), "/tmp/macos-launch-1.sh");
+        assertEquals(osaTerm.get(osaTerm.size() - 1), macScript.toString());
 
         assertEquals(PtySessionManager.windowsConptyBridgeResourceSha256().length(), 64);
         assertEquals(PtySessionManager.windowsDesktopAttachResourceSha256().length(), 64);

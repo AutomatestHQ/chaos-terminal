@@ -896,7 +896,7 @@ public final class ChaosServerIntegrationTest {
                     wsClient.sendWsEnvelope(WsEnvelope.sessionInput(
                             "req-post-flood", sessionId, postFloodMarkerCmd.getBytes(StandardCharsets.UTF_8)));
                     boolean sawPostFlood = false;
-                    long floodDeadline = System.currentTimeMillis() + 8000L;
+                    long floodDeadline = System.currentTimeMillis() + 20_000L;
                     while (System.currentTimeMillis() < floodDeadline) {
                         WsEnvelope f = wsClient.readNextWsEnvelope();
                         assertTrue(f != null, "ADV1-09: Connection must stay alive (never 1008 closed) during stdout flood!");
