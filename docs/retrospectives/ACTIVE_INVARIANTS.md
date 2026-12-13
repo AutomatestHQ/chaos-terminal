@@ -1,5 +1,5 @@
 <!-- DO NOT EDIT MANUALLY: rendered by scripts/retro_ledger.py -->
-<!-- LEDGER-SHA256: edb7d10ef79ab1c7d7079d9d0bd9d2d3124fa8df0d8c7f750a5f36581205b9dc -->
+<!-- LEDGER-SHA256: 52ad7471967a3b35b0911c92a6b1dc1cd17a7ce1189d654ff5de0e2d63c38989 -->
 # Active Engineering Invariants
 
 Digested from [ledger.jsonl](ledger.jsonl) | Hub: [docs/INDEX.md](../INDEX.md)
@@ -35,7 +35,9 @@ Digested from [ledger.jsonl](ledger.jsonl) | Hub: [docs/INDEX.md](../INDEX.md)
 - `RETRO-CARBON-13`: Shared ciphertext-checked PhoneDeviceGuard & OAuth retain
 - `RETRO-CARBON-14`: Watch clock offset, dual LAN/WSS slots & sync onStop save
 - `RETRO-CARBON-15`: Zero-copy submitLines, plain-String rows & span LruCache
+- `RETRO-CARBON-18`: API 29 stdlib cap & clear frozen view
 
 ## scripts & ci
 - `ADV2-03.1`: Desktop hook falls back to bash on non-zero tmux exit
 - `RETRO-CARBON-16`: Staged build-dir OAuth manifest, env: pass & CI gov gate
+- `RETRO-CARBON-19`: Win ConPTY/MSIX/d8 JAR, LF & 3-OS CI

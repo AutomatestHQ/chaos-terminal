@@ -435,6 +435,49 @@ class CiGovernanceGateTests(unittest.TestCase):
             errs = cgg.check_archive(dirty_apk)
             self.assertEqual(len(errs), 3, errs)
 
+    def test_hygiene_blocks_android_api29_forbidden_stdlib_and_personal_media_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            and_dir = root / "android-app/src/main/java/io/shafthq/chaosterm/android"
+            core_dir = root / "protocol-core/src/main/java/io/shafthq/chaosterm/core"
+            srv_dir = root / "chaos-server/src/main/java/io/shafthq/chaosterm/server"
+            docs_dir = root / "docs"
+            for d in (and_dir, core_dir, srv_dir, docs_dir):
+                d.mkdir(parents=True, exist_ok=True)
+
+            (and_dir / "BadApi.java").write_text(
+                "// Files.readString() in a comment is ignored\n"
+                'class BadApi { String f(String x) { String u = "https://x"; '
+                'return x.isBlank() ? u : List.of("a").get(0); } }\n',
+                encoding="utf-8",
+            )
+            (core_dir / "BadCore.java").write_text(
+                "class BadCore { String g(String x) { return x.stripTrailing(); } }\n",
+                encoding="utf-8",
+            )
+            (srv_dir / "ServerOk.java").write_text(
+                'class ServerOk { boolean ok(String x) { return x.isBlank() && List.of("ok").size() == 1; } }\n',
+                encoding="utf-8",
+            )
+            synth_media = "/" + "media" + "/jdoe/Data/repo"
+            (docs_dir / "note.md").write_text(
+                f"bad={synth_media}\n" "good=/media/dev/workspace\n",
+                encoding="utf-8",
+            )
+
+            prelisted = [
+                "android-app/src/main/java/io/shafthq/chaosterm/android/BadApi.java",
+                "protocol-core/src/main/java/io/shafthq/chaosterm/core/BadCore.java",
+                "chaos-server/src/main/java/io/shafthq/chaosterm/server/ServerOk.java",
+                "docs/note.md",
+            ]
+            errs = cgg.check_hygiene(root, prelisted_files=prelisted)
+            self.assertEqual(len(errs), 4, errs)
+            self.assertTrue(any("BadApi.java:2" in e and ".isBlank" in e for e in errs), errs)
+            self.assertTrue(any("BadApi.java:2" in e and "List.of" in e for e in errs), errs)
+            self.assertTrue(any("BadCore.java:1" in e and ".stripTrailing" in e for e in errs), errs)
+            self.assertTrue(any("note.md:1" in e and "/media/<username>" in e for e in errs), errs)
+
     def test_live_repository_hygiene_gate_passes(self) -> None:
         errs = cgg.check_hygiene(REPO_ROOT)
         self.assertEqual(errs, [], f"Live repository hygiene errors: {errs}")

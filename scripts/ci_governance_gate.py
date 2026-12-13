@@ -173,9 +173,30 @@ _FORWARD_OAUTH_RE = re.compile(r"\b[0-9]{8,16}-[A-Za-z0-9_-]{8,48}\.apps\.google
 _REVERSE_OAUTH_RE = re.compile(r"\bcom\.googleusercontent\.apps\.[0-9]{8,16}-[A-Za-z0-9_-]{8,48}\b")
 _EMAIL_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9/@._-])([A-Za-z0-9._%+-]{1,64})@([A-Za-z0-9.-]+\.[A-Za-z]{2,24})\b")
 _HOME_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])/home/([A-Za-z0-9._-]+)")
+_MEDIA_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])/media/([A-Za-z0-9._-]+)/")
+ANDROID_API29_FORBIDDEN_STDLIB_RE = re.compile(
+    r"\.isBlank\s*\(|\.strip(?:Leading|Trailing)?\s*\("
+    r"|\b(?:List|Set|Map)\.(?:of|copyOf|ofEntries)\s*\("
+    r"|\bFiles\.(?:readString|writeString)\s*\("
+    r"|\.repeat\s*\(|\.lines\s*\("
+)
+_JAVA_COMMENT_OR_STRING_RE = re.compile(
+    r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*'
+)
 _WORD_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 _HYPHEN_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+")
 _CAMEL_SUBTOKEN_RE = re.compile(r"[A-Z]?[a-z]+[0-9]*|[A-Z]+(?=[A-Z][a-z]|[^A-Za-z0-9]|$)|[0-9]+[A-Za-z]+")
+
+
+def _strip_java_comments_preserving_lines(source: str) -> str:
+    """Strip /* ... */ and // ... comments while preserving line count and string literals."""
+    def _repl(match: re.Match[str]) -> str:
+        tok = match.group(0)
+        if tok.startswith(("/*", "//")):
+            return "\n" * tok.count("\n")
+        return tok
+
+    return _JAVA_COMMENT_OR_STRING_RE.sub(_repl, source)
 
 
 def compute_agents_contract_sha256(agents_md_text: str) -> str:
@@ -1081,6 +1102,22 @@ def check_hygiene(
                     if uname not in ALLOWED_GENERIC_HOME_USERS:
                         ln = content.count("\n", 0, m_home.start()) + 1
                         errors.append(f"{rel}:{ln} -> Personal /home/<username> path detected")
+
+            if "/media/" in content:
+                for m_media in _MEDIA_PATH_RE.finditer(content):
+                    uname = m_media.group(1).lower()
+                    if uname not in ALLOWED_GENERIC_HOME_USERS:
+                        ln = content.count("\n", 0, m_media.start()) + 1
+                        errors.append(f"{rel}:{ln} -> Personal /media/<username> path detected")
+
+            if rel.endswith(".java") and rel.startswith(("protocol-core/src/main/", "android-app/src/main/")):
+                code_only = _strip_java_comments_preserving_lines(content)
+                for m_api29 in ANDROID_API29_FORBIDDEN_STDLIB_RE.finditer(code_only):
+                    ln = code_only.count("\n", 0, m_api29.start()) + 1
+                    errors.append(
+                        f"{rel}:{ln} -> Android API 30+ stdlib call '{m_api29.group(0).strip()}' "
+                        f"forbidden under minSdk 29 zero-desugar"
+                    )
 
     return errors
 
