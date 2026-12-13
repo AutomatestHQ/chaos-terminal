@@ -3,12 +3,12 @@ project_doc_max_bytes = 16384
 
 [governance]
 protected_globs = [
-  ".rogterm-secrets/**",
+  ".chaosterm-secrets/**",
   "**/*.p12",
   "**/*.pfx",
   "**/*.jks",
   "**/*.keystore",
-  "**/rogterm-lock.properties",
+  "**/chaosterm-lock.properties",
   "lock-bundle*.json",
   "pairing.yaml",
   "devices.json",

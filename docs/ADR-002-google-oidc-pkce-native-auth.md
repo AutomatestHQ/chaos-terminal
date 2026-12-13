@@ -3,12 +3,12 @@
 - **Navigation:** [Documentation Index](INDEX.md) | [Architecture](../ARCHITECTURE.md) | [Security](../SECURITY.md) | [Glossary](../GLOSSARY.md) | [ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md) | [ADR-003](ADR-003-posix-pty-and-tmux-live-multiplexer.md)
 - **Status:** Accepted (Updated `2026-12-12`)
 - **Date:** 2026-12-10
-- **Deciders:** ShaftHQ Architecture & Security Audit Guild (`Chaos Pocket Terminal` / `ShaftHQ/chaos-pocket-terminal`)
+- **Deciders:** ShaftHQ Architecture & Security Audit Guild (`Chaos Terminal` / `ShaftHQ/chaos-pocket-terminal`)
 - **Related Controls:** RFC 8252, RFC 7636, OpenID Connect Core 1.0, OWASP ASVS v5.0.0 (V2, V3, V6), OWASP API2:2023, OWASP MASVS v2.1.0 (`MASVS-AUTH-1/2`, `MASVS-PLATFORM-1`), `CWE-287`, `CWE-347`
 
 ## Context and Problem Statement
 
-Even after `rog-server` verifies its own hardware seal (`RogHardwareGuard`), validates local LAN neighbor MACs (`KernelArpMacGate`), and establishes the leaf SPKI-pinned `TLSv1.3` or `PinnedEcdhE2eeChannel` transport ([ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md)), an explicit **human-identity authentication gate** is required before opening or attaching a shell ([ADR-003](ADR-003-posix-pty-and-tmux-live-multiplexer.md)):
+Even after `chaos-server` verifies its own hardware seal (`HostHardwareGuard`), validates local LAN neighbor MACs (`KernelArpMacGate`), and establishes the leaf SPKI-pinned `TLSv1.3` or `PinnedEcdhE2eeChannel` transport ([ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md)), an explicit **human-identity authentication gate** is required before opening or attaching a shell ([ADR-003](ADR-003-posix-pty-and-tmux-live-multiplexer.md)):
 
 1. **Physical Phone Possession:** Device-bound mTLS keys authenticate the handset hardware, whereas an OIDC `id_token` proves possession of the owner's authenticated Google session.
 2. **Zero Third-Party Auth Relays or Closed SDKs:** Third-party OAuth token brokers or closed BaaS SDKs add external telemetry, mutable dependencies, and unnecessary attack surface.
@@ -16,11 +16,11 @@ Even after `rog-server` verifies its own hardware seal (`RogHardwareGuard`), val
 
 ## Decision
 
-We implement **standards-pure RFC 8252 + RFC 7636 (`PKCE S256`) Native Google OpenID Connect** on Android (`GooglePkceAuthManager`) coupled with **zero-dependency pure-Java `RS256` and `ES256` JWKS verification** inside `rog-server` (`GoogleOidcVerifier`), locked to the owner's salted `sub|email` PBKDF2 digest (`ALLOWED_GOOGLE_IDENTITY_HASH`):
+We implement **standards-pure RFC 8252 + RFC 7636 (`PKCE S256`) Native Google OpenID Connect** on Android (`GooglePkceAuthManager`) coupled with **zero-dependency pure-Java `RS256` and `ES256` JWKS verification** inside `chaos-server` (`GoogleOidcVerifier`), locked to the owner's salted `sub|email` PBKDF2 digest (`ALLOWED_GOOGLE_IDENTITY_HASH`):
 
 ### 1. Google Cloud Android OAuth Client Binding (Zero `client_secret`, Immutable Tracked Manifest)
-- During provisioning, `scripts/provision_and_lock.py` generates (or reuses) a persistent `RSA-4096` Android release signing keystore (`.rogterm-secrets/android-release-signing.p12`) and prints its `SHA-1` and `SHA-256` certificate fingerprints.
-- The operator registers an **Android OAuth 2.0 Client ID** (`<YOUR_CLIENT_ID>.apps.googleusercontent.com`) bound to package `io.shafthq.rogterm.android` and the release signing `SHA-1`.
+- During provisioning, `scripts/provision_and_lock.py` generates (or reuses) a persistent `RSA-4096` Android release signing keystore (`.chaosterm-secrets/android-release-signing.p12`) and prints its `SHA-1` and `SHA-256` certificate fingerprints.
+- The operator registers an **Android OAuth 2.0 Client ID** (`<YOUR_CLIENT_ID>.apps.googleusercontent.com`) bound to package `io.shafthq.chaosterm.android` and the release signing `SHA-1`.
 - During APK packaging, `android-app/build-apk.sh` stages the reverse-DNS redirect scheme (`com.googleusercontent.apps.<client_prefix>:/oauth2redirect`) into `$BUILD_DIR/AndroidManifest.merged.xml` (`0600`) without mutating tracked `android-app/src/main/AndroidManifest.xml`.
 
 ### 2. Android System-Browser `PKCE S256` Authorization Flow (`GooglePkceAuthManager` & `OAuthRedirectActivity`)
@@ -49,5 +49,5 @@ We implement **standards-pure RFC 8252 + RFC 7636 (`PKCE S256`) Native Google Op
 
 ## Consequences
 
-- **Positive:** Zero plaintext identity storage in `rogterm-lock.properties`, zero extractable OAuth client secrets in the APK, instant first-login vault visibility across activities and background watch service, and hardware Passkey/biometric browser compatibility.
-- **Operational Trade-offs:** Minting or refreshing an OIDC token requires brief HTTPS reachability from the handset to `oauth2.googleapis.com` and cached/live JWKS keys on `rog-server` (mitigated by `24h` pinned-`kid` stale-if-error caching).
+- **Positive:** Zero plaintext identity storage in `chaosterm-lock.properties`, zero extractable OAuth client secrets in the APK, instant first-login vault visibility across activities and background watch service, and hardware Passkey/biometric browser compatibility.
+- **Operational Trade-offs:** Minting or refreshing an OIDC token requires brief HTTPS reachability from the handset to `oauth2.googleapis.com` and cached/live JWKS keys on `chaos-server` (mitigated by `24h` pinned-`kid` stale-if-error caching).

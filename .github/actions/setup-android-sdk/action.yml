@@ -28,18 +28,28 @@ runs:
         echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
         echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
 
+        SDK_ROOT_POSIX="$SDK_ROOT"
+        case "$(uname -s 2>/dev/null || echo unknown)" in
+          MINGW*|MSYS*|CYGWIN*)
+            if command -v cygpath >/dev/null 2>&1; then
+              SDK_ROOT_POSIX="$(cygpath -u "$SDK_ROOT")"
+            fi
+            ;;
+        esac
+
         NEED_INSTALL=0
-        if [ ! -f "${SDK_ROOT}/platforms/${INPUT_PLATFORM}/android.jar" ]; then
+        if [ ! -f "${SDK_ROOT_POSIX}/platforms/${INPUT_PLATFORM}/android.jar" ]; then
           NEED_INSTALL=1
         fi
         for tool_bin in aapt2 d8 zipalign apksigner; do
-          if [ ! -x "${SDK_ROOT}/build-tools/${INPUT_BUILD_TOOLS}/${tool_bin}" ]; then
+          BIN_BASE="${SDK_ROOT_POSIX}/build-tools/${INPUT_BUILD_TOOLS}/${tool_bin}"
+          if [ ! -x "$BIN_BASE" ] && [ ! -f "${BIN_BASE}.exe" ] && [ ! -f "${BIN_BASE}.bat" ]; then
             NEED_INSTALL=1
           fi
         done
 
         if [ "$NEED_INSTALL" -eq 1 ]; then
-          yes | sdkmanager --licenses >/dev/null || true
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager "platforms;${INPUT_PLATFORM}" "build-tools;${INPUT_BUILD_TOOLS}"
         else
           echo "Preinstalled/cached Android SDK ${INPUT_PLATFORM} + Build-Tools ${INPUT_BUILD_TOOLS} detected at ${SDK_ROOT}."

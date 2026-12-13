@@ -1,4 +1,4 @@
-name: Chaos Pocket Terminal Security Audit & CodeQL
+name: Chaos Terminal Security Audit & CodeQL
 
 on:
   push:
@@ -58,7 +58,7 @@ jobs:
           languages: ${{ matrix.language }}
           queries: +security-extended
 
-      - name: Compile protocol-core, rog-server & android-app Under CodeQL Tracer
+      - name: Compile protocol-core, chaos-server & android-app Under CodeQL Tracer
         if: matrix.language == 'java-kotlin'
         run: |
           mvn -B -ntp clean package -DskipTests
@@ -209,7 +209,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: chaos-pocket-terminal-trivy-reports
+          name: chaos-terminal-trivy-reports
           path: |
             trivy-results.sarif
             trivy-results.json
@@ -257,7 +257,7 @@ jobs:
         run: |
           mvn -B -ntp org.cyclonedx:cyclonedx-maven-plugin:2.9.1:makeAggregateBom \
             -DoutputFormat=json \
-            -DoutputName=chaos-pocket-terminal-sbom
+            -DoutputName=chaos-terminal-sbom
 
       - name: Emit Security Metrics & Threat-Model Verification Scorecard
         run: |
@@ -266,9 +266,9 @@ jobs:
       - name: Upload Security Metrics & CycloneDX SBOM Artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: chaos-pocket-terminal-security-metrics
+          name: chaos-terminal-security-metrics
           path: |
-            target/chaos-pocket-terminal-sbom.json
-            target/security-metrics/chaos-pocket-terminal-security-metrics.json
+            target/chaos-terminal-sbom.json
+            target/security-metrics/chaos-terminal-security-metrics.json
           if-no-files-found: error
           retention-days: 30

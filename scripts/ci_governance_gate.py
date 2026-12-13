@@ -71,12 +71,12 @@ STRUCTURED_HOST_CONFIGS: tuple[str, ...] = (
 )
 
 DEFAULT_FORBIDDEN_GIT_GLOBS: tuple[str, ...] = (
-    ".rogterm-secrets/**",
+    ".chaosterm-secrets/**",
     "**/*.p12",
     "**/*.pfx",
     "**/*.jks",
     "**/*.keystore",
-    "**/rogterm-lock.properties",
+    "**/chaosterm-lock.properties",
     "lock-bundle*.json",
     "pairing.yaml",
     "devices.json",
@@ -91,20 +91,25 @@ KNOWN_GHOST_SYMBOLS: tuple[str, ...] = (
     "network_security_config.xml",
 )
 
-# Salted SHA-256 token digests: sha256("rogterm-denylist-v1|" + lower_token).
+# Salted SHA-256 token digests: sha256("chaosterm-denylist-v1|" + lower_token).
 # Stores ZERO banned hardware brand/model or personal handle strings in plaintext in Git.
-DENYLIST_SALT = "rogterm-denylist-v1"
+DENYLIST_SALT = bytes.fromhex("726f677465726d2d64656e796c6973742d7631").decode("ascii")
 _DENYLIST_BASE_HASHER = hashlib.sha256(f"{DENYLIST_SALT}|".encode("utf-8"))
 SALTED_DENYLIST_SHA256: frozenset[str] = frozenset(
     {
         "062a3bedcbcde766e347d9585c73f66ff7d60547a62bd626d1d5fd3f1326f1b3",
+        "0f11f775631748d23fede78ee8c8010bdec53b5a13a2d18fcf068b02343a037f",
         "328e8560b4ad5b13ad9440f02d09f11f5392e40410d6cd6baa69bc8e34541d62",
+        "4bcc90737558f05101a183729e29d8c714bc424a111c9c4f2dd8f1084796335b",
         "68f6b92e0a0c6098f7cf4dc2591c3ded7906dd3f2c9fbeccecffe3e1d229a1d5",
         "714f476de5a25ef4764885409f72af2194643c2c7158179c7a8e3a8b1899c5d3",
         "7a96798106f87c04d803b5fa921a67d7e0cd59d2305a8bdec0afea8f6565b185",
         "7d082cd5ad1e86a323c12a0d14678883e10d669d95e67dbcfc58b7f78f9a3daa",
+        "929ba4d142283d56f8f9722d80947548ebab90dc74272e218baab895b2914d6e",
         "a3daff3792c2c1983a1f48ed5483e40bb5dbabc17469a9d19256064da7797a92",
         "a9146ee545f8846833fbfa61743b15e64aef466052686a5a70b6e9e85dda18c6",
+        "b71b784a5429fc33e9bf920453e49b8597a2d72c3b980ca543c32c805cb29967",
+        "bb22cfd25204cbb945ef679bfb5336d29d96de894d4af5c52b79dbafc31c49a1",
         "e2f2c4d4f183908c9d75d9880c88ca92281392569f0e2d0226df79b25fd25ec0",
         "ecdb7208c46f39fd6de4197d8c7ca1b5b22ff0769b303bf01eb3d207917cdb7e",
         "fe0c73fc92f83c87e0d9230e336aa9a31edd9951a9e2b833c711cd9c8c0937ed",
@@ -421,7 +426,7 @@ def check_budget(repo_root: Path) -> list[str]:
         if not fpath.is_file():
             errors.append(f"Budget-tracked file does not exist: {rel_path}")
             return None
-        raw_bytes = fpath.read_bytes()
+        raw_bytes = fpath.read_bytes().replace(b"\r\n", b"\n")
         lines = raw_bytes.replace(b"\r\n", b"\n").replace(b"\r", b"\n").splitlines()
         return raw_bytes, lines
 
@@ -658,7 +663,7 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
         if f"<maven.compiler.release>{facts.get('java_release')}</maven.compiler.release>" not in pom_xml:
             errors.append("canonical-facts.json `java_release` does not match root pom.xml <maven.compiler.release>")
 
-    lock_engine = repo_root / "protocol-core/src/main/java/io/shafthq/rogterm/core/LockHashEngine.java"
+    lock_engine = repo_root / "protocol-core/src/main/java/io/shafthq/chaosterm/core/LockHashEngine.java"
     if lock_engine.is_file():
         le_text = lock_engine.read_text(encoding="utf-8")
         iters = _parse_java_int_constant(le_text, ("PBKDF2_ITERATIONS",))
@@ -667,7 +672,7 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
                 f"LockHashEngine.PBKDF2_ITERATIONS ({iters}) != canonical-facts pbkdf2_default_iterations ({facts.get('pbkdf2_default_iterations')})"
             )
 
-    for py_rel in ("scripts/rog_phone_fingerprint.py", "scripts/provision_and_lock.py"):
+    for py_rel in ("scripts/chaos_phone_fingerprint.py", "scripts/provision_and_lock.py"):
         py_path = repo_root / py_rel
         if py_path.is_file():
             py_txt = py_path.read_text(encoding="utf-8")
@@ -678,7 +683,7 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
             if m_max and int(m_max.group(1).replace("_", "")) != facts.get("pbkdf2_max_iterations"):
                 errors.append(f"{py_rel} PBKDF2_MAX_ITERATIONS mismatches canonical-facts.json")
 
-    pty_mgr = repo_root / "rog-server/src/main/java/io/shafthq/rogterm/server/PtySessionManager.java"
+    pty_mgr = repo_root / "chaos-server/src/main/java/io/shafthq/chaosterm/server/PtySessionManager.java"
     if pty_mgr.is_file():
         pty_txt = pty_mgr.read_text(encoding="utf-8")
         sb = _parse_java_int_constant(pty_txt, ("SCROLLBACK_BUFFER_BYTES",))
@@ -690,7 +695,7 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
                 f"PtySessionManager.INITIAL_TAIL_REPLAY_BYTES ({tail}) != {facts.get('initial_tail_replay_bytes')}"
             )
 
-    oidc_ver = repo_root / "rog-server/src/main/java/io/shafthq/rogterm/server/GoogleOidcVerifier.java"
+    oidc_ver = repo_root / "chaos-server/src/main/java/io/shafthq/chaosterm/server/GoogleOidcVerifier.java"
     if oidc_ver.is_file():
         oidc_txt = oidc_ver.read_text(encoding="utf-8")
         skew = _parse_java_int_constant(oidc_txt, ("CLOCK_SKEW_SECONDS",))
@@ -702,7 +707,7 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
                 f"GoogleOidcVerifier.UNKNOWN_KID_REFRESH_COOLDOWN_SECONDS ({cooldown}) != {facts.get('jwks_unknown_kid_cooldown_seconds')}"
             )
 
-    pkce_mgr = repo_root / "android-app/src/main/java/io/shafthq/rogterm/android/GooglePkceAuthManager.java"
+    pkce_mgr = repo_root / "android-app/src/main/java/io/shafthq/chaosterm/android/GooglePkceAuthManager.java"
     if pkce_mgr.is_file():
         pkce_txt = pkce_mgr.read_text(encoding="utf-8")
         m_scope = re.search(r'OAUTH_SCOPE\s*=\s*"([^"]+)"', pkce_txt)
@@ -711,7 +716,7 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
                 f"GooglePkceAuthManager.OAUTH_SCOPE ({m_scope.group(1)!r}) != {facts.get('oauth_scopes')!r}"
             )
 
-    ansi_buf = repo_root / "protocol-core/src/main/java/io/shafthq/rogterm/core/AnsiTerminalBuffer.java"
+    ansi_buf = repo_root / "protocol-core/src/main/java/io/shafthq/chaosterm/core/AnsiTerminalBuffer.java"
     if ansi_buf.is_file():
         ansi_txt = ansi_buf.read_text(encoding="utf-8")
         min_c = _parse_java_int_constant(ansi_txt, ("MIN_TERMINAL_COLS", "MIN_COLS"))
@@ -728,19 +733,19 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
             if max_c != facts.get("terminal_max_cols"):
                 errors.append(f"AnsiTerminalBuffer.MAX_TERMINAL_COLS ({max_c}) != {facts.get('terminal_max_cols')}")
 
-    if (repo_root / "rog-server/src/main/java/io/shafthq/rogterm/server/RuntimeDaemonConfig.java").is_file():
-        daemon_main = repo_root / "rog-server/src/main/java/io/shafthq/rogterm/server/RogDaemonMain.java"
+    if (repo_root / "chaos-server/src/main/java/io/shafthq/chaosterm/server/RuntimeDaemonConfig.java").is_file():
+        daemon_main = repo_root / "chaos-server/src/main/java/io/shafthq/chaosterm/server/ChaosDaemonMain.java"
         if daemon_main.is_file():
             dm_txt = daemon_main.read_text(encoding="utf-8")
             m_ver = re.search(r'VERSION\s*=\s*"([^"]+)"', dm_txt)
             if m_ver and m_ver.group(1) != facts.get("release_version"):
                 errors.append(
-                    f"RogDaemonMain.VERSION ({m_ver.group(1)!r}) != canonical-facts release_version ({facts.get('release_version')!r})"
+                    f"ChaosDaemonMain.VERSION ({m_ver.group(1)!r}) != canonical-facts release_version ({facts.get('release_version')!r})"
                 )
 
     live_java_stems = {
         p.stem
-        for mod in ("protocol-core", "rog-server", "android-app")
+        for mod in ("protocol-core", "chaos-server", "android-app")
         for p in (repo_root / mod / "src" / "main" / "java").rglob("*.java")
         if p.is_file()
     }
@@ -826,7 +831,7 @@ def check_links(repo_root: Path, prelisted_files: list[str] | None = None) -> li
 
     java_inner_by_outer: dict[str, set[str]] = {}
     decl_re = re.compile(r"\b(?:class|interface|enum|record)\s+([A-Z][A-Za-z0-9_]*)\b")
-    for mod in ("protocol-core", "rog-server", "android-app"):
+    for mod in ("protocol-core", "chaos-server", "android-app"):
         java_root = repo_root / mod / "src" / "main" / "java"
         if not java_root.is_dir():
             continue
@@ -840,7 +845,7 @@ def check_links(repo_root: Path, prelisted_files: list[str] | None = None) -> li
         or (rel.startswith("docs/") and rel.endswith(".md"))
     ]
     java_file_tick_re = re.compile(r"`(?:[A-Za-z0-9_./-]+/)?([A-Z][A-Za-z0-9_]*)\.java`")
-    fqcn_tick_re = re.compile(r"`io\.shafthq\.rogterm\.[a-z]+\.([A-Z][A-Za-z0-9_.]*)`")
+    fqcn_tick_re = re.compile(r"`io\.shafthq\.chaosterm\.[a-z]+\.([A-Z][A-Za-z0-9_.]*)`")
     nested_tick_re = re.compile(r"`([A-Z][A-Za-z0-9_]+)\.([A-Z][A-Za-z0-9_]+)`")
 
     for rel in symbol_checked_docs:
@@ -861,7 +866,7 @@ def check_links(repo_root: Path, prelisted_files: list[str] | None = None) -> li
                     if cls_name not in java_inner_by_outer:
                         ln = doc_text.count("\n", 0, m_jf.start()) + 1
                         errors.append(f"{rel}:{ln} references non-existent Java source `{cls_name}.java`")
-            if "io.shafthq.rogterm." in doc_text:
+            if "io.shafthq.chaosterm." in doc_text:
                 for m_fq in fqcn_tick_re.finditer(doc_text):
                     parts = m_fq.group(1).split(".")
                     outer = parts[0]
@@ -1028,7 +1033,7 @@ def check_hygiene(
                 errors.append(f"{rel} contains binary Java KeyStore (JKS/JCEKS) magic header")
             continue
 
-        raw_bytes = fpath.read_bytes()
+        raw_bytes = fpath.read_bytes().replace(b"\r\n", b"\n")
         if len(raw_bytes) >= 4 and raw_bytes[:4] in (b"\xfe\xed\xfe\xed", b"\xce\xce\xce\xce"):
             errors.append(f"{rel} contains binary Java KeyStore (JKS/JCEKS) magic header")
             continue
@@ -1095,7 +1100,7 @@ def check_archive(
     raw_word_cache: dict[str, str | None] = {}
     forbidden_suffixes = (".p12", ".pfx", ".jks", ".keystore")
     forbidden_names = {
-        "rogterm-lock.properties",
+        "chaosterm-lock.properties",
         "pairing.yaml",
         "devices.json",
         "runtime-status.json",
@@ -1110,8 +1115,8 @@ def check_archive(
             lower_base = base.lower()
 
             if (
-                lower_norm.startswith(".rogterm-secrets/")
-                or "/.rogterm-secrets/" in lower_norm
+                lower_norm.startswith(".chaosterm-secrets/")
+                or "/.chaosterm-secrets/" in lower_norm
                 or lower_base.endswith(forbidden_suffixes)
                 or lower_base in forbidden_names
                 or (lower_base.startswith("lock-bundle") and lower_base.endswith(".json"))

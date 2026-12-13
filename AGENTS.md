@@ -1,14 +1,14 @@
-# Chaos Pocket Terminal — Canonical Agent Contract
-<!-- GOVERNANCE-CONTRACT-SHA256: d23010925d3d7399add4f913f4b6d1329a50371f86df7a512e61bb687ca3e814 -->
+# Chaos Terminal — Canonical Agent Contract
+<!-- GOVERNANCE-CONTRACT-SHA256: ba717d593c2055fc69ecebbaa94b099596ec743e3944019a61b938b8be6d71ce -->
 
 Single L0 contract for all coding agents in `ShaftHQ/chaos-pocket-terminal`.
 
 ## Identity & Naming Bridge
 
-- **Product:** **Chaos Pocket Terminal** (`ShaftHQ/chaos-pocket-terminal`, `v3.5.0`).
-- **Java Packages:** `io.shafthq.rogterm.{core,server,android}`.
-- **Maven Modules:** `protocol-core` + `rog-server` (`rog-pocket-term-daemon.jar`).
-- **Android Module:** `android-app` (`package="io.shafthq.rogterm.android"`,
+- **Product:** **Chaos Terminal** (`ShaftHQ/chaos-pocket-terminal`, `v3.5.0`).
+- **Java Packages:** `io.shafthq.chaosterm.{core,server,android}`.
+- **Maven Modules:** `protocol-core` + `chaos-server` (`chaos-terminal-daemon.jar`).
+- **Android Module:** `android-app` (`package="io.shafthq.chaosterm.android"`,
   `versionCode=12`, API `29..35`), frozen for zero-relogin Keystore & OAuth.
 
 ## Module & Entry-Point Map
@@ -16,7 +16,7 @@ Single L0 contract for all coding agents in `ShaftHQ/chaos-pocket-terminal`.
 | Path | Scope & Key Entry Points |
 | :--- | :--- |
 | `protocol-core/` | Java 17 crypto, codecs, VT100 (`AnsiTerminalBuffer`), `LockHashEngine`, `PinnedMtlsFactory`, `PinnedEcdhE2eeChannel`. |
-| `rog-server/` | Daemon (`RogDaemonMain`, `RogHardwareGuard`, `KernelArpMacGate`, `GoogleOidcVerifier`, `MtlsWebSocketServer`, `PtySessionManager`). |
+| `chaos-server/` | Daemon (`ChaosDaemonMain`, `HostHardwareGuard`, `KernelArpMacGate`, `GoogleOidcVerifier`, `MtlsWebSocketServer`, `PtySessionManager`). |
 | `android-app/` | Android client (`MainActivity`, `TerminalWatchController`, `PhoneDeviceGuard`, `GooglePkceAuthManager`, `build-apk.sh`). |
 | `scripts/` | Python 3.10+ stdlib provisioning, parity tests, `retro_ledger.py`, and `desktop-terminal-hook.sh`. |
 | `.github/workflows/` | 40-char SHA-pinned `ci.yml`, `security-audit.yml`, and `release.yml`. |
@@ -36,8 +36,8 @@ Single L0 contract for all coding agents in `ShaftHQ/chaos-pocket-terminal`.
 - **Zero-PII & Hardware Hygiene:** Zero personal phone/workstation brand or model
   names, serials, MACs, LAN IPs, `/home/<user>/` paths, usernames, real emails,
   or live forward/reverse-DNS Google OAuth Client IDs.
-- **Zero Secrets & Immutable Manifest:** Never stage `.rogterm-secrets/**`, `*.p12`,
-  `*.pfx`, `*.jks`, `*.keystore`, `rogterm-lock.properties`, `lock-bundle*.json`,
+- **Zero Secrets & Immutable Manifest:** Never stage `.chaosterm-secrets/**`, `*.p12`,
+  `*.pfx`, `*.jks`, `*.keystore`, `chaosterm-lock.properties`, `lock-bundle*.json`,
   `pairing.yaml`, or `devices.json`. Never mutate tracked `AndroidManifest.xml`.
 - **Toolchain:** Java 17 `-Xlint:all,-serial -Werror`, zero third-party Android AARs,
   Python 3.10+ stdlib-only scripts, 40-char SHA-pinned GitHub Actions.

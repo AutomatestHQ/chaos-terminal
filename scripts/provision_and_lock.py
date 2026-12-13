@@ -2,12 +2,12 @@
 """
 provision_and_lock.py — Ephemeral-CA-Free ECDSA P-256 mTLS Provisioner & Hardware-Lock Sealer.
 
-Consumes the redacted `=== ROG-POCKET-TERM LOCK BUNDLE ===` produced by
-`scripts/rog_phone_fingerprint.py`, generates a 1-to-1 paired ECDSA P-256 (secp256r1)
-Server PKCS#12 keystore (`rog-server-mtls.p12`) and Client PKCS#12 keystore
+Consumes the redacted `=== CHAOS-POCKET-TERM LOCK BUNDLE ===` produced by
+`scripts/chaos_phone_fingerprint.py`, generates a 1-to-1 paired ECDSA P-256 (secp256r1)
+Server PKCS#12 keystore (`chaos-server-mtls.p12`) and Client PKCS#12 keystore
 (`android-client-mtls.p12`) with independent 256-bit random passwords, extracts
 exact leaf SubjectPublicKeyInfo (SPKI) SHA-256 digests matching Java
-`cert.getPublicKey().getEncoded()` byte-for-byte, seals `rogterm-lock.properties`
+`cert.getPublicKey().getEncoded()` byte-for-byte, seals `chaosterm-lock.properties`
 atomically under `umask 077` (`0600` files, `fsync` + `os.replace`, zero tracked
 `AndroidManifest.xml` mutation — RETRO-CARBON-16), prints the Android APK signing
 keystore SHA-1 / SHA-256 fingerprints for Google Cloud OAuth setup, and triggers the
@@ -34,18 +34,18 @@ import sys
 import tempfile
 from typing import Iterator
 
-BUNDLE_BEGIN_MARKER = "=== ROG-POCKET-TERM LOCK BUNDLE ==="
-BUNDLE_END_MARKER = "=== END ROG-POCKET-TERM LOCK BUNDLE ==="
+BUNDLE_BEGIN_MARKER = "=== CHAOS-POCKET-TERM LOCK BUNDLE ==="
+BUNDLE_END_MARKER = "=== END CHAOS-POCKET-TERM LOCK BUNDLE ==="
 
-DEFAULT_PACKAGE_NAME = "io.shafthq.rogterm.android"
+DEFAULT_PACKAGE_NAME = "io.shafthq.chaosterm.android"
 DEFAULT_SERVER_PORT = 9443
 EXPECTED_PBKDF2_ITERATIONS = 210_000
 PBKDF2_MIN_ITERATIONS = 210_000
 PBKDF2_MAX_ITERATIONS = 2_000_000
 
-SERVER_ALIAS = "rog-server"
+SERVER_ALIAS = "chaos-server"
 CLIENT_ALIAS = "android-client"
-APK_SIGNING_ALIAS = "rogterm-release"
+APK_SIGNING_ALIAS = "chaosterm-release"
 
 _COMMON_NAME_RE = re.compile(r"^[A-Za-z0-9._ -]{1,64}$")
 _DNS_HOSTNAME_RE = re.compile(
@@ -283,7 +283,7 @@ def cross_check_spki_with_openssl(cert_der: bytes, expected_spki_sha256: str) ->
 
 
 def parse_lock_bundle_text(raw_text: str) -> dict[str, object]:
-    """Parse raw JSON or banner-wrapped `=== ROG-POCKET-TERM LOCK BUNDLE ===` text."""
+    """Parse raw JSON or banner-wrapped `=== CHAOS-POCKET-TERM LOCK BUNDLE ===` text."""
     stripped = raw_text.strip()
     if BUNDLE_BEGIN_MARKER in stripped:
         after_begin = stripped.split(BUNDLE_BEGIN_MARKER, 1)[1]
@@ -367,7 +367,7 @@ def generate_ecdsa_p256_leaf_p12(
         staged_p12 = tmp / "leaf.p12"
 
         if keytool_bin:
-            env = {**os.environ, "ROGTERM_KT_PASS": password}
+            env = {**os.environ, "CHAOSTERM_KT_PASS": password}
             cmd = [
                 keytool_bin,
                 "-genkeypair",
@@ -376,9 +376,9 @@ def generate_ecdsa_p256_leaf_p12(
                 "-storetype",
                 "PKCS12",
                 "-storepass:env",
-                "ROGTERM_KT_PASS",
+                "CHAOSTERM_KT_PASS",
                 "-keypass:env",
-                "ROGTERM_KT_PASS",
+                "CHAOSTERM_KT_PASS",
                 "-alias",
                 safe_alias,
                 "-keyalg",
@@ -424,7 +424,7 @@ def generate_ecdsa_p256_leaf_p12(
                     "-storetype",
                     "PKCS12",
                     "-storepass:env",
-                    "ROGTERM_KT_PASS",
+                    "CHAOSTERM_KT_PASS",
                     "-alias",
                     safe_alias,
                 ],
@@ -484,7 +484,7 @@ def generate_ecdsa_p256_leaf_p12(
                 check=True,
                 capture_output=True,
             )
-            env = {**os.environ, "ROGTERM_OSSL_PASS": password}
+            env = {**os.environ, "CHAOSTERM_OSSL_PASS": password}
             ossl_p12_cmd = [
                 openssl_bin,
                 "pkcs12",
@@ -496,7 +496,7 @@ def generate_ecdsa_p256_leaf_p12(
                 "-name",
                 safe_alias,
                 "-passout",
-                "env:ROGTERM_OSSL_PASS",
+                "env:CHAOSTERM_OSSL_PASS",
                 "-out",
                 str(staged_p12),
             ]
@@ -551,7 +551,7 @@ def _export_apk_cert_der(
     openssl_bin: str | None,
 ) -> bytes:
     if keytool_bin:
-        env = {**os.environ, "ROGTERM_APK_PASS": password}
+        env = {**os.environ, "CHAOSTERM_APK_PASS": password}
         export_proc = subprocess.run(
             [
                 keytool_bin,
@@ -561,7 +561,7 @@ def _export_apk_cert_der(
                 "-storetype",
                 "PKCS12",
                 "-storepass:env",
-                "ROGTERM_APK_PASS",
+                "CHAOSTERM_APK_PASS",
                 "-alias",
                 alias,
             ],
@@ -572,7 +572,7 @@ def _export_apk_cert_der(
         return export_proc.stdout
 
     assert openssl_bin is not None
-    env = {**os.environ, "ROGTERM_APK_PASS": password}
+    env = {**os.environ, "CHAOSTERM_APK_PASS": password}
     pem_proc = subprocess.run(
         [
             openssl_bin,
@@ -580,7 +580,7 @@ def _export_apk_cert_der(
             "-in",
             str(keystore_path),
             "-passin",
-            "env:ROGTERM_APK_PASS",
+            "env:CHAOSTERM_APK_PASS",
             "-nokeys",
             "-clcerts",
         ],
@@ -653,7 +653,7 @@ def ensure_apk_release_keystore(
             staged_ks = tmp / "android-release-signing.p12"
 
             if keytool_bin:
-                env = {**os.environ, "ROGTERM_APK_PASS": password}
+                env = {**os.environ, "CHAOSTERM_APK_PASS": password}
                 proc = subprocess.run(
                     [
                         keytool_bin,
@@ -663,9 +663,9 @@ def ensure_apk_release_keystore(
                         "-storetype",
                         "PKCS12",
                         "-storepass:env",
-                        "ROGTERM_APK_PASS",
+                        "CHAOSTERM_APK_PASS",
                         "-keypass:env",
-                        "ROGTERM_APK_PASS",
+                        "CHAOSTERM_APK_PASS",
                         "-alias",
                         APK_SIGNING_ALIAS,
                         "-keyalg",
@@ -677,7 +677,7 @@ def ensure_apk_release_keystore(
                         "-validity",
                         "9125",
                         "-dname",
-                        "CN=Chaos Pocket Terminal Release Signer, OU=MobileSecurity, O=ShaftHQ",
+                        "CN=Chaos Terminal Release Signer, OU=MobileSecurity, O=ShaftHQ",
                     ],
                     env=env,
                     capture_output=True,
@@ -706,12 +706,12 @@ def ensure_apk_release_keystore(
                         "-days",
                         "9125",
                         "-subj",
-                        "/O=ShaftHQ/OU=MobileSecurity/CN=Chaos Pocket Terminal Release Signer",
+                        "/O=ShaftHQ/OU=MobileSecurity/CN=Chaos Terminal Release Signer",
                     ],
                     check=True,
                     capture_output=True,
                 )
-                env = {**os.environ, "ROGTERM_APK_PASS": password}
+                env = {**os.environ, "CHAOSTERM_APK_PASS": password}
                 subprocess.run(
                     [
                         openssl_bin,
@@ -724,7 +724,7 @@ def ensure_apk_release_keystore(
                         "-name",
                         APK_SIGNING_ALIAS,
                         "-passout",
-                        "env:ROGTERM_APK_PASS",
+                        "env:CHAOSTERM_APK_PASS",
                         "-out",
                         str(staged_ks),
                     ],
@@ -820,7 +820,7 @@ def resolve_default_android_assets_dir(project_root: Path) -> Path:
 def resolve_default_external_config_dir() -> Path:
     xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
     base = Path(xdg) if xdg else (Path.home() / ".config")
-    return base / "rog-pocket-term"
+    return base / "chaos-terminal"
 
 
 def run_locked_gradle_build(
@@ -831,7 +831,7 @@ def run_locked_gradle_build(
     skip_tests: bool = False,
 ) -> None:
     """
-    Build the locked `protocol-core` + `rog-server` fat `.jar` via Maven (running unit & security
+    Build the locked `protocol-core` + `chaos-server` fat `.jar` via Maven (running unit & security
     proof suites by default unless `skip_tests=True`) and sign the API 35 `.apk` via `build-apk.sh`,
     passing APK release signing secrets strictly via environment variables (`CWE-214`).
     """
@@ -846,15 +846,15 @@ def run_locked_gradle_build(
 
     env = {
         **os.environ,
-        "ROGTERM_RELEASE_STORE_FILE": str(apk_signing.keystore_path.resolve()),
-        "ROGTERM_RELEASE_STORE_PASSWORD": apk_signing.keystore_password,
-        "ROGTERM_RELEASE_KEY_ALIAS": apk_signing.alias,
-        "ROGTERM_RELEASE_KEY_PASSWORD": apk_signing.keystore_password,
+        "CHAOSTERM_RELEASE_STORE_FILE": str(apk_signing.keystore_path.resolve()),
+        "CHAOSTERM_RELEASE_STORE_PASSWORD": apk_signing.keystore_password,
+        "CHAOSTERM_RELEASE_KEY_ALIAS": apk_signing.alias,
+        "CHAOSTERM_RELEASE_KEY_PASSWORD": apk_signing.keystore_password,
     }
     mvn_cmd = [mvn_bin, "-B", "-ntp", "package"]
     if skip_tests:
         mvn_cmd.append("-DskipTests")
-    print("[provision-and-lock] Building & verifying locked protocol-core + rog-server fat .jar via Maven...")
+    print("[provision-and-lock] Building & verifying locked protocol-core + chaos-server fat .jar via Maven...")
     subprocess.run(mvn_cmd, cwd=str(project_root), env=env, check=True)
     print("[provision-and-lock] Building & signing locked Android API 35 .apk via build-apk.sh...")
     subprocess.run(["bash", str(apk_script)], cwd=str(project_root / "android-app"), env=env, check=True)
@@ -864,42 +864,42 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Generate 1-to-1 paired ECDSA P-256 mTLS PKCS#12 keystores, extract leaf SPKI SHA-256 pins, "
-            "seal rogterm-lock.properties for rog-server and android-app (or ~/.config/rog-pocket-term "
+            "seal chaosterm-lock.properties for chaos-server and android-app (or ~/.config/chaos-terminal "
             "with --config-only), print APK OAuth SHA-1/SHA-256 fingerprints, and build the locked .jar + signed .apk."
         )
     )
     parser.add_argument(
         "--bundle",
         default="-",
-        help="Path to the Lock Bundle JSON file produced by rog_phone_fingerprint.py, or '-' for stdin.",
+        help="Path to the Lock Bundle JSON file produced by chaos_phone_fingerprint.py, or '-' for stdin.",
     )
     parser.add_argument(
         "--project-root",
         type=Path,
         default=Path(__file__).resolve().parent.parent,
-        help="Root directory of rog-pocket-term repository.",
+        help="Root directory of chaos-terminal repository.",
     )
     parser.add_argument(
         "--secrets-dir",
         type=Path,
-        help="Directory for local private keystores & APK signing metadata (default: <project-root>/.rogterm-secrets).",
+        help="Directory for local private keystores & APK signing metadata (default: <project-root>/.chaosterm-secrets).",
     )
-    parser.add_argument("--server-resources-dir", type=Path, help="Override rog-server resources directory.")
+    parser.add_argument("--server-resources-dir", type=Path, help="Override chaos-server resources directory.")
     parser.add_argument("--android-assets-dir", type=Path, help="Override android-app assets directory.")
     parser.add_argument(
         "--config-only",
         action="store_true",
         help=(
-            "Write external 0600 server mTLS keystore & rogterm-lock.properties into ~/.config/rog-pocket-term/ "
+            "Write external 0600 server mTLS keystore & chaosterm-lock.properties into ~/.config/chaos-terminal/ "
             "(or --config-dir) with SERVER_KEYSTORE_PATH without mutating repository resource directories."
         ),
     )
     parser.add_argument(
         "--config-dir",
         type=Path,
-        help="Override external 0700 config directory for --config-only (default: $XDG_CONFIG_HOME/rog-pocket-term or ~/.config/rog-pocket-term).",
+        help="Override external 0700 config directory for --config-only (default: $XDG_CONFIG_HOME/chaos-terminal or ~/.config/chaos-terminal).",
     )
-    parser.add_argument("--rog-ip", help="Override ROG_LAN_IP from bundle.")
+    parser.add_argument("--host-ip", help="Override CHAOS_LAN_IP from bundle.")
     parser.add_argument(
         "--internet-endpoint",
         help="Optional default Internet WSS tunnel URL (wss://...) or WAN/Tailscale host.",
@@ -924,7 +924,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--skip-build",
         action="store_true",
-        help="Provision keystores and sealed rogterm-lock.properties without invoking Maven / build-apk.sh.",
+        help="Provision keystores and sealed chaosterm-lock.properties without invoking Maven / build-apk.sh.",
     )
     parser.add_argument(
         "--skip-tests",
@@ -934,7 +934,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--gradle-tasks",
         nargs="+",
-        default=[":protocol-core:test", ":rog-server:build", ":android-app:assembleRelease"],
+        default=[":protocol-core:test", ":chaos-server:build", ":android-app:assembleRelease"],
         help=argparse.SUPPRESS,
     )
     return parser
@@ -949,7 +949,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.bundle == "-":
                 if sys.stdin.isatty():
                     print(
-                        "[provision-and-lock] Paste the `=== ROG-POCKET-TERM LOCK BUNDLE ===` block and press Ctrl-D (Ctrl-Z on Windows):",
+                        "[provision-and-lock] Paste the `=== CHAOS-POCKET-TERM LOCK BUNDLE ===` block and press Ctrl-D (Ctrl-Z on Windows):",
                         file=sys.stderr,
                     )
                 raw_bundle_text = sys.stdin.read()
@@ -959,23 +959,23 @@ def main(argv: list[str] | None = None) -> int:
             bundle = parse_lock_bundle_text(raw_bundle_text)
 
             salt_hex = validate_hex64(bundle.get("INSTALLATION_SALT_HEX"), "INSTALLATION_SALT_HEX")
-            rog_hw_hash = validate_hex64(bundle.get("ROG_HARDWARE_LOCK_HASH"), "ROG_HARDWARE_LOCK_HASH")
+            host_hw_hash = validate_hex64(bundle.get("CHAOS_HARDWARE_LOCK_HASH"), "CHAOS_HARDWARE_LOCK_HASH")
             phone_mac_hash = validate_hex64(bundle.get("ALLOWED_PHONE_MAC_HASH"), "ALLOWED_PHONE_MAC_HASH")
             phone_dev_hash = validate_hex64(bundle.get("ALLOWED_PHONE_DEVICE_HASH"), "ALLOWED_PHONE_DEVICE_HASH")
             google_id_hash = validate_hex64(bundle.get("ALLOWED_GOOGLE_IDENTITY_HASH"), "ALLOWED_GOOGLE_IDENTITY_HASH")
 
             iterations = validate_pbkdf2_iterations(bundle.get("PBKDF2_ITERATIONS", EXPECTED_PBKDF2_ITERATIONS))
 
-            rog_ip = str(ipaddress.IPv4Address((args.rog_ip or str(bundle.get("ROG_LAN_IP", ""))).strip()))
+            host_ip = str(ipaddress.IPv4Address((args.host_ip or str(bundle.get("CHAOS_LAN_IP", ""))).strip()))
             if not (1 <= args.port <= 65535):
                 raise ValueError(f"Invalid --port {args.port}: expected 1..65535.")
 
-            model_label = str(bundle.get("ROG_MODEL_LABEL", "Workstation")).strip() or "Workstation"
-            rog_nic_iface = str(bundle.get("ROG_NIC_INTERFACE", "")).strip()
+            model_label = str(bundle.get("CHAOS_MODEL_LABEL", "Workstation")).strip() or "Workstation"
+            host_nic_iface = str(bundle.get("CHAOS_NIC_INTERFACE", "")).strip()
             internet_endpoint = (
                 args.internet_endpoint
                 if args.internet_endpoint is not None
-                else str(bundle.get("ROG_INTERNET_ENDPOINT", ""))
+                else str(bundle.get("CHAOS_INTERNET_ENDPOINT", ""))
             ).strip()
             oauth_client_id = (
                 args.oauth_client_id
@@ -992,7 +992,7 @@ def main(argv: list[str] | None = None) -> int:
             project_root = args.project_root.resolve()
             if args.config_only:
                 ext_cfg_dir = ensure_private_dir((args.config_dir or resolve_default_external_config_dir()).resolve())
-                secrets_dir = ensure_private_dir((args.secrets_dir or (ext_cfg_dir / ".rogterm-secrets")).resolve())
+                secrets_dir = ensure_private_dir((args.secrets_dir or (ext_cfg_dir / ".chaosterm-secrets")).resolve())
                 server_res_dir = ext_cfg_dir
                 android_assets_dir = (
                     args.android_assets_dir.resolve()
@@ -1000,21 +1000,21 @@ def main(argv: list[str] | None = None) -> int:
                     else ensure_private_dir(ext_cfg_dir / "android-client")
                 )
             else:
-                secrets_dir = ensure_private_dir((args.secrets_dir or (project_root / ".rogterm-secrets")).resolve())
+                secrets_dir = ensure_private_dir((args.secrets_dir or (project_root / ".chaosterm-secrets")).resolve())
                 server_res_dir = (
-                    args.server_resources_dir or (project_root / "rog-server" / "src" / "main" / "resources")
+                    args.server_resources_dir or (project_root / "chaos-server" / "src" / "main" / "resources")
                 ).resolve()
                 android_assets_dir = (args.android_assets_dir or resolve_default_android_assets_dir(project_root)).resolve()
 
             # 1. Generate ephemeral-CA-free 1-to-1 paired ECDSA P-256 (secp256r1) Server & Client PKCS#12 keystores
-            staged_server_p12 = secrets_dir / "rog-server-mtls.p12"
+            staged_server_p12 = secrets_dir / "chaos-server-mtls.p12"
             staged_client_p12 = secrets_dir / "android-client-mtls.p12"
 
-            san_spec = f"ip:{rog_ip},ip:127.0.0.1,dns:rog-pocket-term.local,dns:localhost"
+            san_spec = f"ip:{host_ip},ip:127.0.0.1,dns:chaos-terminal.local,dns:localhost"
             server_leaf = generate_ecdsa_p256_leaf_p12(
                 output_p12=staged_server_p12,
                 alias=SERVER_ALIAS,
-                common_name="rog-pocket-term-server",
+                common_name="chaos-terminal-server",
                 ext_key_usage="serverAuth",
                 san_spec=san_spec,
             )
@@ -1030,32 +1030,32 @@ def main(argv: list[str] | None = None) -> int:
             # 2. Ensure persistent Android APK Release Signing Keystore & compute SHA-1 / SHA-256 fingerprints
             apk_signing = ensure_apk_release_keystore(secrets_dir=secrets_dir, rotate=args.rotate_apk_keystore)
 
-            # 3. Copy partitioned keystores and write sealed rogterm-lock.properties atomically (0600)
+            # 3. Copy partitioned keystores and write sealed chaosterm-lock.properties atomically (0600)
             ensure_private_dir(server_res_dir / "certs")
             ensure_private_dir(android_assets_dir / "certs")
-            server_cert_target = server_res_dir / "certs" / "rog-server-mtls.p12"
+            server_cert_target = server_res_dir / "certs" / "chaos-server-mtls.p12"
             android_cert_target = android_assets_dir / "certs" / "android-client-mtls.p12"
             write_private_bytes(server_cert_target, staged_server_p12.read_bytes())
             write_private_bytes(android_cert_target, staged_client_p12.read_bytes())
 
             server_entries: dict[str, str | int] = {
                 "SCHEMA_VERSION": "1.0",
-                "ROG_MODEL_LABEL": model_label,
-                "ROG_NIC_INTERFACE": rog_nic_iface,
-                "ROG_SERVER_HOST": rog_ip,
-                "ROG_INTERNET_ENDPOINT": internet_endpoint,
-                "ROG_SERVER_PORT": args.port,
+                "CHAOS_MODEL_LABEL": model_label,
+                "CHAOS_NIC_INTERFACE": host_nic_iface,
+                "CHAOS_SERVER_HOST": host_ip,
+                "CHAOS_INTERNET_ENDPOINT": internet_endpoint,
+                "CHAOS_SERVER_PORT": args.port,
                 "PBKDF2_ALGORITHM": "PBKDF2WithHmacSHA256",
                 "PBKDF2_ITERATIONS": iterations,
                 "INSTALLATION_SALT_HEX": salt_hex,
-                "ROG_HARDWARE_LOCK_HASH": rog_hw_hash,
+                "CHAOS_HARDWARE_LOCK_HASH": host_hw_hash,
                 "ALLOWED_PHONE_MAC_HASH": phone_mac_hash,
                 "ALLOWED_PHONE_DEVICE_HASH": phone_dev_hash,
                 "ALLOWED_GOOGLE_IDENTITY_HASH": google_id_hash,
                 "GOOGLE_OAUTH_CLIENT_ID": oauth_client_id,
                 "ANDROID_PACKAGE_NAME": args.package_name,
                 "TLS_PROTOCOL": "TLSv1.3",
-                "SERVER_KEYSTORE_RESOURCE": "certs/rog-server-mtls.p12",
+                "SERVER_KEYSTORE_RESOURCE": "certs/chaos-server-mtls.p12",
                 "SERVER_KEYSTORE_TYPE": "PKCS12",
                 "SERVER_KEY_ALIAS": SERVER_ALIAS,
                 "SERVER_KEYSTORE_PASSWORD": server_leaf.keystore_password,
@@ -1066,25 +1066,25 @@ def main(argv: list[str] | None = None) -> int:
                 server_entries["SERVER_KEYSTORE_PATH"] = str(server_cert_target.resolve())
 
             server_props = format_java_properties(
-                "rog-pocket-term Sealed Server Hardware & mTLS Lock Configuration",
+                "chaos-terminal Sealed Server Hardware & mTLS Lock Configuration",
                 server_entries,
             )
-            server_lock_file = server_res_dir / "rogterm-lock.properties"
+            server_lock_file = server_res_dir / "chaosterm-lock.properties"
             write_private_text(server_lock_file, server_props)
 
             android_props = format_java_properties(
-                "rog-pocket-term Sealed Android Client mTLS & Identity Pin Configuration",
+                "chaos-terminal Sealed Android Client mTLS & Identity Pin Configuration",
                 {
                     "SCHEMA_VERSION": "1.0",
                     "LOCKED_PRODUCTION_BUILD": "true",
-                    "ROG_MODEL_LABEL": model_label,
-                    "ROG_SERVER_HOST": rog_ip,
-                    "ROG_INTERNET_ENDPOINT": internet_endpoint,
-                    "ROG_SERVER_PORT": args.port,
+                    "CHAOS_MODEL_LABEL": model_label,
+                    "CHAOS_SERVER_HOST": host_ip,
+                    "CHAOS_INTERNET_ENDPOINT": internet_endpoint,
+                    "CHAOS_SERVER_PORT": args.port,
                     "PBKDF2_ALGORITHM": "PBKDF2WithHmacSHA256",
                     "PBKDF2_ITERATIONS": iterations,
                     "INSTALLATION_SALT_HEX": salt_hex,
-                    "ROG_HARDWARE_LOCK_HASH": rog_hw_hash,
+                    "CHAOS_HARDWARE_LOCK_HASH": host_hw_hash,
                     "ALLOWED_PHONE_DEVICE_HASH": phone_dev_hash,
                     "ALLOWED_GOOGLE_IDENTITY_HASH": google_id_hash,
                     "GOOGLE_OAUTH_CLIENT_ID": oauth_client_id,
@@ -1098,15 +1098,15 @@ def main(argv: list[str] | None = None) -> int:
                     "SERVER_SPKI_SHA256_HEX": server_leaf.spki_sha256_hex,
                 },
             )
-            android_lock_file = android_assets_dir / "rogterm-lock.properties"
+            android_lock_file = android_assets_dir / "chaosterm-lock.properties"
             write_private_text(android_lock_file, android_props)
 
             # Note: Tracked `android-app/src/main/AndroidManifest.xml` is NEVER mutated in-place (RETRO-CARBON-16).
             # `android-app/build-apk.sh` synthesizes `$BUILD_DIR/AndroidManifest.merged.xml` (`0600`) at build time.
 
             # 4. Print provisioned cryptographic summary & 15-second Google Cloud Console OAuth setup card
-            print("=== ROG-POCKET-TERM PROVISIONING & SPKI SEAL COMPLETE ===")
-            print(f"  Host Endpoint           : {rog_ip}:{args.port} ({model_label})")
+            print("=== CHAOS-POCKET-TERM PROVISIONING & SPKI SEAL COMPLETE ===")
+            print(f"  Host Endpoint           : {host_ip}:{args.port} ({model_label})")
             print(f"  PBKDF2 Iterations       : {iterations}")
             print(f"  Server mTLS Keystore    : {server_cert_target} (ECDSA P-256 / secp256r1, CA:FALSE)")
             print(f"  Server Leaf SPKI SHA256 : {server_leaf.spki_sha256_hex}")

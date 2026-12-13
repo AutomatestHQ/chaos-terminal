@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "release_version": "3.5.0",
-  "android_package": "io.shafthq.rogterm.android",
+  "android_package": "io.shafthq.chaosterm.android",
   "android_version_code": 12,
   "java_release": 17,
   "android_min_sdk": 29,
@@ -19,18 +19,18 @@
   "terminal_min_rows": 5,
   "terminal_max_rows": 200,
   "forbidden_git_globs": [
-    ".rogterm-secrets/**",
+    ".chaosterm-secrets/**",
     "**/*.p12",
     "**/*.pfx",
     "**/*.jks",
     "**/*.keystore",
-    "**/rogterm-lock.properties",
+    "**/chaosterm-lock.properties",
     "lock-bundle*.json",
     "pairing.yaml",
     "devices.json"
   ],
   "security_component_map": {
-    "GATE_0_HOST": "RogHardwareGuard",
+    "GATE_0_HOST": "HostHardwareGuard",
     "GATE_1_LAN": "KernelArpMacGate",
     "GATE_2_MTLS": "PinnedMtlsFactory",
     "GATE_2_E2EE": "PinnedEcdhE2eeChannel",

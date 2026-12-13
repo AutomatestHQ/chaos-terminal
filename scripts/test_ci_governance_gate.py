@@ -26,7 +26,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 import ci_governance_gate as cgg  # noqa: E402
 import install_autostart as ia  # noqa: E402
 import provision_and_lock as pal  # noqa: E402
-import rog_phone_fingerprint as rpf  # noqa: E402
+import chaos_phone_fingerprint as rpf  # noqa: E402
 
 
 def _seed_valid_synthetic_repo(root: Path) -> None:
@@ -35,10 +35,10 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
 
     agents_body = "\n".join(
         [
-            "# Chaos Pocket Terminal — Canonical Agent Governance",
+            "# Chaos Terminal — Canonical Agent Governance",
             "",
             "## Identity & Naming Bridge",
-            "Maps Chaos Pocket Terminal to `io.shafthq.rogterm`.",
+            "Maps Chaos Terminal to `io.shafthq.chaosterm`.",
             "",
             "## Module & Entry-Point Map",
             "- See [docs/INDEX.md](docs/INDEX.md) and [ARCHITECTURE.md](ARCHITECTURE.md).",
@@ -67,7 +67,7 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
     )
     prose_shim = (
         f"<!-- GOVERNANCE-CONTRACT-SHA256: {sha} -->\n"
-        "# Chaos Pocket Terminal\n"
+        "# Chaos Terminal\n"
         "Read and enforce `AGENTS.md` (zero duplicate rules).\n"
     )
     cursor_shim = (
@@ -131,7 +131,7 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
     )
 
     (root / "llms.txt").write_text(
-        "# Chaos Pocket Terminal\n\n"
+        "# Chaos Terminal\n\n"
         "> Zero-trust hardware-locked mobile terminal multiplexer.\n\n"
         "## Core Governance\n"
         "- [AGENTS.md](AGENTS.md)\n"
@@ -143,7 +143,7 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
     )
 
     (root / "README.md").write_text(
-        "# Chaos Pocket Terminal\n\n"
+        "# Chaos Terminal\n\n"
         "## One-Line Agentic Setup Prompt\n"
         "See [docs/INDEX.md](docs/INDEX.md#overview) and [AGENTS.md](AGENTS.md).\n\n"
         "## Manual Pairing & Setup\n"
@@ -158,7 +158,7 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
     )
     (root / "SECURITY.md").write_text(
         "# Security\n\n"
-        "Gates: `RogHardwareGuard.java`, `KernelArpMacGate.java`, `PinnedMtlsFactory.java`, "
+        "Gates: `HostHardwareGuard.java`, `KernelArpMacGate.java`, `PinnedMtlsFactory.java`, "
         "`PinnedEcdhE2eeChannel.java`, `GoogleOidcVerifier.java`, `PhoneDeviceGuard.java`.\n"
         "Contact placeholder: `owner@example.com`. Home dir example: `/home/user/.config`.\n"
         "See [docs/INDEX.md](docs/INDEX.md).\n",
@@ -229,7 +229,7 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
     facts_json = {
         "schema_version": "1.0",
         "release_version": "3.5.0",
-        "android_package": "io.shafthq.rogterm.android",
+        "android_package": "io.shafthq.chaosterm.android",
         "android_version_code": 12,
         "java_release": 17,
         "android_min_sdk": 29,
@@ -248,7 +248,7 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
         "terminal_max_rows": 200,
         "forbidden_git_globs": forbidden_globs,
         "security_component_map": {
-            "GATE_0_HOST": "RogHardwareGuard",
+            "GATE_0_HOST": "HostHardwareGuard",
             "GATE_1_LAN": "KernelArpMacGate",
             "GATE_2_MTLS": "PinnedMtlsFactory",
             "GATE_2_E2EE": "PinnedEcdhE2eeChannel",
@@ -268,14 +268,14 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
     )
     (root / "android-app/src/main").mkdir(parents=True, exist_ok=True)
     (root / "android-app/src/main/AndroidManifest.xml").write_text(
-        '<manifest package="io.shafthq.rogterm.android" android:versionCode="12" android:versionName="3.5.0">'
+        '<manifest package="io.shafthq.chaosterm.android" android:versionCode="12" android:versionName="3.5.0">'
         '<uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/></manifest>\n',
         encoding="utf-8",
     )
 
-    core_pkg = root / "protocol-core/src/main/java/io/shafthq/rogterm/core"
-    srv_pkg = root / "rog-server/src/main/java/io/shafthq/rogterm/server"
-    and_pkg = root / "android-app/src/main/java/io/shafthq/rogterm/android"
+    core_pkg = root / "protocol-core/src/main/java/io/shafthq/chaosterm/core"
+    srv_pkg = root / "chaos-server/src/main/java/io/shafthq/chaosterm/server"
+    and_pkg = root / "android-app/src/main/java/io/shafthq/chaosterm/android"
     core_pkg.mkdir(parents=True, exist_ok=True)
     srv_pkg.mkdir(parents=True, exist_ok=True)
     and_pkg.mkdir(parents=True, exist_ok=True)
@@ -295,7 +295,7 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
         "public static final int MAX_TERMINAL_ROWS = 200; }\n",
         encoding="utf-8",
     )
-    (srv_pkg / "RogHardwareGuard.java").write_text("public class RogHardwareGuard {}\n", encoding="utf-8")
+    (srv_pkg / "HostHardwareGuard.java").write_text("public class HostHardwareGuard {}\n", encoding="utf-8")
     (srv_pkg / "KernelArpMacGate.java").write_text("public class KernelArpMacGate {}\n", encoding="utf-8")
     (srv_pkg / "PtySessionManager.java").write_text(
         "public class PtySessionManager { public static final int SCROLLBACK_BUFFER_BYTES = 2 * 1024 * 1024; "
@@ -372,7 +372,7 @@ class CiGovernanceGateTests(unittest.TestCase):
                 "# Security\nBroken [link](README.md#missing-anchor), ghost `L2ArpMacGate`, missing `GhostThing.java`.\n",
                 encoding="utf-8",
             )
-            (root / "protocol-core/src/main/java/io/shafthq/rogterm/core/LockHashEngine.java").write_text(
+            (root / "protocol-core/src/main/java/io/shafthq/chaosterm/core/LockHashEngine.java").write_text(
                 "public class LockHashEngine { public static final int PBKDF2_ITERATIONS = 100_000; }\n",
                 encoding="utf-8",
             )
@@ -389,20 +389,20 @@ class CiGovernanceGateTests(unittest.TestCase):
             _seed_valid_synthetic_repo(root)
 
             # Construct synthetic payloads at runtime so this test file itself stays 100% clean under hygiene scan
-            synthetic_banned_token = "syntheticbannedbrand42"
-            extra_digest = frozenset({cgg.hash_denylist_token(synthetic_banned_token)})
+            synthetic_banned_marker = "syntheticbannedbrand42"
+            extra_digest = frozenset({cgg.hash_denylist_token(synthetic_banned_marker)})
             synth_email = "leak" + "@" + "personalmail.io"
             synth_home = "/" + "home" + "/realperson/.ssh"
-            synth_rev_oauth = "com.googleusercontent.apps." + "123456789012-abcdef1234567890"
+            synth_rev_scheme = "com.googleusercontent.apps." + "123456789012-abcdef1234567890"
 
             (root / ".github/workflows/ci.yml").write_text(
                 "name: Bad\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n",
                 encoding="utf-8",
             )
             (root / "android-app/src/main/AndroidManifest.xml").write_text(
-                '<manifest package="io.shafthq.rogterm.android">'
-                f'<data android:scheme="{synth_rev_oauth}" />'
-                f"<!-- {synthetic_banned_token} {synth_email} {synth_home} -->"
+                '<manifest package="io.shafthq.chaosterm.android">'
+                f'<data android:scheme="{synth_rev_scheme}" />'
+                f"<!-- {synthetic_banned_marker} {synth_email} {synth_home} -->"
                 "</manifest>\n",
                 encoding="utf-8",
             )
@@ -422,13 +422,13 @@ class CiGovernanceGateTests(unittest.TestCase):
             clean_jar = tmp / "clean-daemon.jar"
             with zipfile.ZipFile(clean_jar, "w") as zf:
                 zf.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
-                zf.writestr("io/shafthq/rogterm/server/RogDaemonMain.class", b"\xca\xfe\xba\xbe")
+                zf.writestr("io/shafthq/chaosterm/server/ChaosDaemonMain.class", b"\xca\xfe\xba\xbe")
             self.assertEqual(cgg.check_archive(clean_jar), [])
 
             dirty_apk = tmp / "dirty.apk"
             with zipfile.ZipFile(dirty_apk, "w") as zf:
                 zf.writestr("assets/certs/android-client-mtls.p12", b"secret")
-                zf.writestr("assets/rogterm-lock.properties", "CLIENT_KEYSTORE_PASSWORD=abc\n")
+                zf.writestr("assets/chaosterm-lock.properties", "CLIENT_KEYSTORE_PASSWORD=abc\n")
                 axml_leak = ("com.googleusercontent.apps." + "987654321098-zyxwvut987654321").encode("utf-16le")
                 zf.writestr("AndroidManifest.xml", b"\x03\x00\x08\x00" + axml_leak)
 
@@ -443,7 +443,7 @@ class CiGovernanceGateTests(unittest.TestCase):
 class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
     def test_fingerprint_refuses_silent_placeholder_and_supports_route_metric_and_darwin_arp(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "Refusing to silently seal a placeholder identity"):
-            env_backup = {k: os.environ.pop(k, None) for k in ("ROGTERM_OWNER_EMAIL", "ROGTERM_OWNER_GOOGLE_SUB")}
+            env_backup = {k: os.environ.pop(k, None) for k in ("CHAOSTERM_OWNER_EMAIL", "CHAOSTERM_OWNER_GOOGLE_SUB")}
             try:
                 rpf.resolve_google_identity_inputs(
                     google_email_arg=None,
@@ -477,7 +477,7 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
 
         self.assertEqual(len(rpf.VIRTUAL_IFACE_PREFIXES), 18)
         darwin_arp = "? (192.168.1.55) at 24:fc:e5:a:b:c on en0 ifscope [ethernet]\n"
-        parsed = rpf.parse_darwin_arp(darwin_arp, rog_iface="en0")
+        parsed = rpf.parse_darwin_arp(darwin_arp, host_iface="en0")
         self.assertEqual(parsed["192.168.1.55"], ("24:fc:e5:0a:0b:0c", "en0", "REACHABLE"))
 
     def test_provision_keystore_safeguard_x509_validation_properties_escaping_and_600k_pbkdf2(self) -> None:
@@ -485,16 +485,16 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             pal.validate_x509_common_name("bad, OU=Injected")
         with self.assertRaises(ValueError):
             pal.validate_and_normalize_san_spec("dns:bad\n[injected]")
-        norm_san, ossl_san = pal.validate_and_normalize_san_spec("ip:192.168.1.10,dns:rog-pocket-term.local")
-        self.assertEqual(norm_san, "ip:192.168.1.10,dns:rog-pocket-term.local")
-        self.assertIn("IP:192.168.1.10,DNS:rog-pocket-term.local", ossl_san)
+        norm_san, ossl_san = pal.validate_and_normalize_san_spec("ip:192.168.1.10,dns:chaos-terminal.local")
+        self.assertEqual(norm_san, "ip:192.168.1.10,dns:chaos-terminal.local")
+        self.assertIn("IP:192.168.1.10,DNS:chaos-terminal.local", ossl_san)
 
         props_txt = pal.format_java_properties("Header", {"LEADING_SPACE": "  hello\tworld"})
         self.assertIn("LEADING_SPACE=\\  hello\\tworld", props_txt)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            secrets_dir = tmp / ".rogterm-secrets"
+            secrets_dir = tmp / ".chaosterm-secrets"
             pal.ensure_private_dir(secrets_dir)
             if os.name != "nt":
                 self.assertEqual(stat.S_IMODE(secrets_dir.stat().st_mode), 0o700)
@@ -506,13 +506,13 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             self.assertEqual(orphan_p12.read_bytes(), b"PRECIOUS_25_YEAR_SIGNING_KEY")
 
             bundle_600k = rpf.build_lock_bundle(
-                rog_mac="a8:5e:45:11:22:33",
+                host_mac="a8:5e:45:11:22:33",
                 machine_id="0123456789abcdef0123456789abcdef",
                 product_name="Workstation 14",
                 board_name="WS14",
-                rog_lan_ip="192.168.1.20",
-                rog_iface="eth0",
-                rog_medium="ethernet",
+                host_lan_ip="192.168.1.20",
+                host_iface="eth0",
+                host_medium="ethernet",
                 phone_mac="24:fc:e5:44:55:66",
                 phone_device_payload="strongbox-token-1234",
                 phone_binding_mode="phone_seal",
@@ -533,8 +533,8 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
     def test_cross_os_autostart_rendering_and_0600_permissions(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            fake_jar = tmp / "rog-pocket-term-daemon.jar"
-            fake_cfg = tmp / "rogterm-lock.properties"
+            fake_jar = tmp / "chaos-terminal-daemon.jar"
+            fake_cfg = tmp / "chaosterm-lock.properties"
             fake_tok = tmp / "cf.token"
             ia.atomic_write_private_bytes(fake_jar, b"PK\x03\x04")
             ia.atomic_write_private_bytes(fake_cfg, b"LOCKED_PRODUCTION_BUILD=true\n")
@@ -592,7 +592,7 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
 
             _, exec_argv = ia.build_daemon_command_Lists(
                 java_bin=Path("C:/Java/bin/java.exe"),
-                daemon_jar=Path("C:/cpt/rog-pocket-term-daemon.jar"),
+                daemon_jar=Path("C:/cpt/chaos-terminal-daemon.jar"),
                 mode="lan-only",
             )
             win_cmd = ia.build_windows_schtasks_create_argv(exec_argv=exec_argv)

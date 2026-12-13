@@ -1,5 +1,5 @@
 <!-- DO NOT EDIT MANUALLY: rendered by scripts/retro_ledger.py -->
-<!-- LEDGER-SHA256: b7a2d70b24cddd6e0d55398389eaa35fef30f6e25ea3bc14b9cd0012f0d32727 -->
+<!-- LEDGER-SHA256: edb7d10ef79ab1c7d7079d9d0bd9d2d3124fa8df0d8c7f750a5f36581205b9dc -->
 # Active Engineering Invariants
 
 Digested from [ledger.jsonl](ledger.jsonl) | Hub: [docs/INDEX.md](../INDEX.md)
@@ -16,7 +16,7 @@ Digested from [ledger.jsonl](ledger.jsonl) | Hub: [docs/INDEX.md](../INDEX.md)
 - `RETRO-CARBON-05`: Unified 5..200x20..240 bounds & Auto-Follow OFF jump pill
 - `RETRO-CARBON-06`: Single RFC 8259 StrictJson parser with depth & char caps
 
-## rog-server
+## chaos-server
 - `ADV1-03`: Keep desktop tmux width/mouse; priority PONG under flood
 - `ADV2-04a`: Emit AUTH_OK at frame 0, fair multi-tab & orphan reaping
 - `ADV2-SRV-01`: Non-blocking PTY stdin, root-pane exit & Quiet Watch tail

@@ -1,4 +1,4 @@
-name: Chaos Pocket Terminal CI & Cryptographic Parity Gate
+name: Chaos Terminal CI & Cryptographic Parity Gate
 
 on:
   push:
@@ -18,9 +18,16 @@ concurrency:
 
 jobs:
   security-governance-and-provisioning-parity:
-    name: Governance, Budget, Ledger, Salted-Hash Hygiene & Crypto Parity
-    runs-on: ubuntu-latest
+    name: Governance, Ledger, Hygiene & Crypto Parity (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,35 +48,46 @@ jobs:
 
       - name: Run Unified CI Governance, L0/L1 Budget, Link/Ledger & Salted-Hash Hygiene Gate
         run: |
-          python3 -m py_compile \
+          python -m py_compile \
             scripts/ci_governance_gate.py \
             scripts/test_ci_governance_gate.py \
             scripts/retro_ledger.py \
             scripts/test_retro_ledger.py \
             scripts/publish_surefire_metrics.py \
             scripts/install_autostart.py \
-            scripts/rog_phone_fingerprint.py \
+            scripts/chaos_phone_fingerprint.py \
             scripts/provision_and_lock.py \
             scripts/test_provisioning_parity.py
           bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh
-          python3 scripts/test_retro_ledger.py
-          python3 scripts/test_ci_governance_gate.py
-          python3 scripts/ci_governance_gate.py --all
+          python scripts/test_retro_ledger.py
+          python scripts/test_ci_governance_gate.py
+          python scripts/ci_governance_gate.py --all
 
       - name: Execute Python + Java PBKDF2 / SPKI / TLSv1.3 mTLS Parity Suite
         run: |
-          python3 scripts/test_provisioning_parity.py
+          python scripts/test_provisioning_parity.py
 
-  jvm-protocol-and-rog-server:
-    name: Build & Test protocol-core and Workstation Daemon Fat JAR
-    needs: security-governance-and-provisioning-parity
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  jvm-protocol-and-chaos-server:
+    name: Build & Test protocol-core and Daemon JAR (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
 
       - name: Set up Temurin JDK 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -78,32 +96,59 @@ jobs:
           java-version: "17"
           cache: "maven"
 
-      - name: Ensure tmux Runtime Is Available
+      - name: Ensure tmux Runtime Is Available on Ubuntu
+        if: matrix.os == 'ubuntu-latest'
         run: |
           which tmux || (sudo apt-get update -qq && sudo apt-get install -y -qq tmux)
           tmux -V
 
-      - name: Single-Pass Maven TestNG Suites, Shaded Daemon JAR & Archive Purity Gate
+      - name: Ensure tmux & GNU bash Runtime Is Available on macOS
+        if: matrix.os == 'macos-latest'
         run: |
-          mvn -B -ntp clean package
-          java -jar rog-server/target/rog-pocket-term-daemon.jar --version
-          python3 scripts/ci_governance_gate.py \
-            --check-archive rog-server/target/rog-pocket-term-daemon.jar
+          command -v tmux >/dev/null 2>&1 || brew install tmux
+          [ -x /opt/homebrew/bin/bash ] || [ -x /usr/local/bin/bash ] || brew install bash
+          tmux -V
+
+      - name: Single-Pass Maven TestNG Suites, Shaded Daemon JAR & Archive Purity Gate
+        env:
+          RUNNER_MATRIX_OS: ${{ matrix.os }}
+        run: |
+          if [ "$RUNNER_MATRIX_OS" = "windows-latest" ]; then
+            mvn -B -ntp clean package -DexcludedGroups=posix-pty
+          elif [ "$RUNNER_MATRIX_OS" = "macos-latest" ]; then
+            mvn -B -ntp clean package -DexcludedGroups=linux-n-tty
+          else
+            mvn -B -ntp clean package
+          fi
+          java -jar chaos-server/target/chaos-terminal-daemon.jar --version
+          python scripts/ci_governance_gate.py \
+            --check-archive chaos-server/target/chaos-terminal-daemon.jar
 
       - name: Publish CI & Security Proof Metrics to Job Summary
         run: |
-          python3 scripts/publish_surefire_metrics.py --mode ci
+          python scripts/publish_surefire_metrics.py --mode ci
 
   android-apk-verification:
-    name: Build & Verify Android API 35 APK + JVM Policy Tests (Zero Secrets)
-    needs: security-governance-and-provisioning-parity
-    runs-on: ubuntu-latest
+    name: Build & Verify Android API 35 APK + JVM Policy Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
 
       - name: Set up Temurin JDK 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -118,13 +163,14 @@ jobs:
       - name: Build Native Android API 35 APK, Run JVM Tests & Audit Archive Purity
         run: |
           bash android-app/build-apk.sh --run-jvm-tests
-          python3 scripts/ci_governance_gate.py \
-            --check-archive android-app/build/standalone/rogterm-android-release-signed.apk
+          python scripts/ci_governance_gate.py \
+            --check-archive android-app/build/standalone/chaosterm-android-release-signed.apk
 
       - name: Upload Verified CI APK Artifact
+        if: matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: chaos-pocket-terminal-ci-verified-apk
-          path: android-app/build/standalone/rogterm-android-release-signed.apk
+          name: chaos-terminal-ci-verified-apk
+          path: android-app/build/standalone/chaosterm-android-release-signed.apk
           if-no-files-found: error
           retention-days: 7

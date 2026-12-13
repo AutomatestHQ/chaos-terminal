@@ -3,13 +3,13 @@
 - **Navigation:** [Documentation Index](INDEX.md) | [Architecture](../ARCHITECTURE.md) | [Security](../SECURITY.md) | [Glossary](../GLOSSARY.md) | [ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md) | [ADR-002](ADR-002-google-oidc-pkce-native-auth.md)
 - **Status:** Accepted (Updated `2026-12-12`)
 - **Date:** 2026-12-10
-- **Deciders:** ShaftHQ Architecture & Security Audit Guild (`Chaos Pocket Terminal` / `ShaftHQ/chaos-pocket-terminal`)
+- **Deciders:** ShaftHQ Architecture & Security Audit Guild (`Chaos Terminal` / `ShaftHQ/chaos-pocket-terminal`)
 - **Related Controls:** POSIX.1-2017 `pty(7)` / `termios(3)`, Win32 ConPTY, OWASP ASVS v5.0.0 (V5, V12), OWASP API4:2023, `CWE-78`, `CWE-208`, `CWE-214`
 
 ## Context and Problem Statement
 
 Standard Java `ProcessBuilder` pipelines attach anonymous FIFO pipes (`pipe(2)`) to child `stdin`, `stdout`, and
-`stderr`. For **Chaos Pocket Terminal** driving AI coding agents (`agy`, `claude`, `codex`, `gemini`, `grok`,
+`stderr`. For **Chaos Terminal** driving AI coding agents (`agy`, `claude`, `codex`, `gemini`, `grok`,
 `opencode`, `copilot`, `cursor`), editors (`nvim`), monitors (`htop`), and Git TUIs (`lazygit`, `fzf`) on a paired
 workstation after clearing Gates 0–3 ([ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md),
 [ADR-002](ADR-002-google-oidc-pkce-native-auth.md)), pipe-backed subprocesses fail fatally:
@@ -49,7 +49,7 @@ around five tightly integrated mechanisms:
   detaching `pipe-pane` delivers instant kernel `EOF` while reaping exact non-zero exit statuses (`#{pane_dead_status}`).
 - **Strict Identifier Validation & Custom Title Persistence:** Session identifiers are validated against
   `^[A-Za-z0-9._-]{1,64}$` (no leading `-`), preserving desktop `tmux` width until mobile input/attach requires resize
-  (`ADV1-03`) and never forcing `mouse on` onto desktop `rog-desk-*` sessions (`ADV2-03c`). User-assigned custom tab
+  (`ADV1-03`) and never forcing `mouse on` onto desktop `chaos-desk-*` sessions (`ADV2-03c`). User-assigned custom tab
   titles (`SESSION_RENAME`) set `customTitleLocked` so periodic `tmux` discovery polling never overwrites user names.
 
 ### 3. Per-Session `2 MiB` Circular Scrollback Ring & Sequence-Watermarked Delta Replay
@@ -82,16 +82,16 @@ To guarantee instant, zero-duplicate visual continuity across Wi-Fi and 5G recon
   whenever exiting Quiet Watch.
 
 ### 5. Cross-OS Desktop Window Multiplexing (`headed = true`) & `--doctor` GUI Probe
-- **Loopback `ROGDM1` Mirror & Zero-`argv` Single-Use Token (`DesktopConsoleMirrorServer`):** On Windows or non-`tmux`
+- **Loopback `CHAOSDM1` Mirror & Zero-`argv` Single-Use Token (`DesktopConsoleMirrorServer`):** On Windows or non-`tmux`
   POSIX hosts, `DesktopConsoleMirrorServer` binds `127.0.0.1:0` (rejecting non-loopback peers, `maxSessions * 2` cap)
   and mints a 256-bit (`64`-hex) single-use token (`20 s` TTL) written to a `0600` (`NOFOLLOW_LINKS`) or Windows
-  owner-only `AclFileAttributeView` file passed solely via `ROG_DESKTOP_ATTACH_TOKEN_FILE` (`CWE-214`). Clients
-  immediately unlink the token file and complete a 74-byte `ROGDM1` handshake verified in constant time via
+  owner-only `AclFileAttributeView` file passed solely via `CHAOS_DESKTOP_ATTACH_TOKEN_FILE` (`CWE-214`). Clients
+  immediately unlink the token file and complete a 74-byte `CHAOSDM1` handshake verified in constant time via
   `MessageDigest.isEqual` (`CWE-208`) before exchanging framed `DATA`, `RESIZE`, `EXIT`, `PING`/`PONG`, and
   `WINDOW_CLOSED` packets.
-- **Per-OS Launcher Cascade (`DesktopTerminalLauncher`) & `ROG_DESKTOP_TERMINAL`:** Window titles are stripped of all
+- **Per-OS Launcher Cascade (`DesktopTerminalLauncher`) & `CHAOS_DESKTOP_TERMINAL`:** Window titles are stripped of all
   shell/PowerShell/AppleScript metacharacters (`sanitizeWindowTitle`, `CWE-78`) and terminal overrides resolve via
-  `defaults < daemon.properties (desktopTerminal / desktop.terminal) < ROG_DESKTOP_TERMINAL env < --desktop-terminal`:
+  `defaults < daemon.properties (desktopTerminal / desktop.terminal) < CHAOS_DESKTOP_TERMINAL env < --desktop-terminal`:
   - **Windows:** Skips non-interactive Session 0 (`Services` / `NT AUTHORITY\SYSTEM`), cascading across `wt.exe`,
     `conhost.exe`, and `cmd.exe /d /c start` executing `windows_desktop_attach.ps1` (inline C# `kernel32.dll`
     `ReadConsoleW`/`WriteFile` under UTF-8 codepage `65001` with `ENABLE_VIRTUAL_TERMINAL_INPUT` and `CTRL_CLOSE_EVENT`).
@@ -99,7 +99,7 @@ To guarantee instant, zero-duplicate visual continuity across Wi-Fi and 5G recon
     interpolation) against a `0700` self-deleting launcher running `tmux` or `posix_desktop_attach.py`.
   - **Linux / BSD:** Cascades across active X11/Wayland terminal emulators attaching via `tmux` or
     `posix_desktop_attach.py`.
-- **`--doctor` Capability Reporting:** `RogDaemonMain` `--doctor` and `--doctor --json` report `desktopGuiMode`
+- **`--doctor` Capability Reporting:** `ChaosDaemonMain` `--doctor` and `--doctor --json` report `desktopGuiMode`
   (`linux-x11-wayland`, `windows-wt`, `windows-conhost`, `macos-osascript`, or `headless-only`) alongside
   `pty_and_tmux` detail without failing headless CI hosts (`EX_OK = 0`).
 

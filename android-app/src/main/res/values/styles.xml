@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.RogTerm.QuantumMandate" parent="@android:style/Theme.Material.NoActionBar">
+    <style name="Theme.ChaosTerm.QuantumMandate" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/qm_void</item>
         <item name="android:colorBackground">@color/qm_void</item>
         <item name="android:colorPrimary">@color/qm_ion_blue</item>

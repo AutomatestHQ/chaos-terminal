@@ -5,10 +5,10 @@ test_provisioning_parity.py — Automated Cryptographic Parity & mTLS Integratio
 Verifies:
   1. MAC normalization, Android 02:00:00:00:00:00 placeholder rejection, LAA/mobile vendor OUI classification,
      and Linux `/proc/net/arp` + `ip neigh show` neighbor parsing.
-  2. Strict zero-raw-PII guarantee in `rog_phone_fingerprint.py` output bundle.
+  2. Strict zero-raw-PII guarantee in `chaos_phone_fingerprint.py` output bundle.
   3. 100% byte-for-byte parity between Python `pbkdf2_hmac('sha256', ..., 210_000)` and
      Java `SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")` across all 4 lock hashes.
-  4. End-to-end pipeline `rog_phone_fingerprint.py` -> `provision_and_lock.py --skip-build`.
+  4. End-to-end pipeline `chaos_phone_fingerprint.py` -> `provision_and_lock.py --skip-build`.
   5. 100% byte-for-byte parity between Python/OpenSSL SPKI SHA-256 extraction and Java
      `MessageDigest.getInstance("SHA-256").digest(cert.getPublicKey().getEncoded())`.
   6. Live loopback TLSv1.3 mutual-authenticated socket handshake using the generated
@@ -34,7 +34,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import provision_and_lock as pal  # noqa: E402
-import rog_phone_fingerprint as rpf  # noqa: E402
+import chaos_phone_fingerprint as rpf  # noqa: E402
 
 
 JAVA_PARITY_AND_MTLS_HARNESS = r"""
@@ -144,7 +144,7 @@ public class JavaCryptoAndMtlsVerifier {
         String clientP12Path = args[3];
         String rogueP12Path = args[4];
         String roguePass = args[5];
-        String rawRogPayload = args[6];
+        String rawHostPayload = args[6];
         String rawPhoneMac = args[7];
         String rawPhoneSeal = args[8];
         String rawGooglePayload = args[9];
@@ -157,13 +157,13 @@ public class JavaCryptoAndMtlsVerifier {
         String salt = sProps.getProperty("INSTALLATION_SALT_HEX");
         int iters = Integer.parseInt(sProps.getProperty("PBKDF2_ITERATIONS"));
 
-        String jRogHash = pbkdf2Hex(salt, rawRogPayload, iters);
+        String jHostHash = pbkdf2Hex(salt, rawHostPayload, iters);
         String jMacHash = pbkdf2Hex(salt, rawPhoneMac, iters);
         String jDevHash = pbkdf2Hex(salt, rawPhoneSeal, iters);
         String jGidHash = pbkdf2Hex(salt, rawGooglePayload, iters);
 
-        if (!MessageDigest.isEqual(hexToBytes(jRogHash), hexToBytes(sProps.getProperty("ROG_HARDWARE_LOCK_HASH"))))
-            throw new AssertionError("ROG_HARDWARE_LOCK_HASH mismatch");
+        if (!MessageDigest.isEqual(hexToBytes(jHostHash), hexToBytes(sProps.getProperty("CHAOS_HARDWARE_LOCK_HASH"))))
+            throw new AssertionError("CHAOS_HARDWARE_LOCK_HASH mismatch");
         if (!MessageDigest.isEqual(hexToBytes(jMacHash), hexToBytes(sProps.getProperty("ALLOWED_PHONE_MAC_HASH"))))
             throw new AssertionError("ALLOWED_PHONE_MAC_HASH mismatch");
         if (!MessageDigest.isEqual(hexToBytes(jDevHash), hexToBytes(sProps.getProperty("ALLOWED_PHONE_DEVICE_HASH"))))
@@ -310,7 +310,7 @@ class ProvisioningParityTests(unittest.TestCase):
             "192.168.1.105 dev wlp4s0 FAILED\n"
         )
         merged = rpf.parse_linux_arp_and_neigh(
-            rog_iface="wlp4s0",
+            host_iface="wlp4s0",
             proc_arp_text=sample_proc_arp,
             ip_neigh_text=sample_ip_neigh,
         )
@@ -327,7 +327,7 @@ class ProvisioningParityTests(unittest.TestCase):
         self.assertIsNotNone(java_bin, "java must be available for Java parity verification")
         self.assertIsNotNone(keytool_bin, "keytool must be available for PKCS#12 fingerprint verification")
 
-        raw_rog_mac = "a8:5e:45:aa:bb:cc"
+        raw_host_mac = "a8:5e:45:aa:bb:cc"
         raw_machine_id = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
         raw_product_name = "Workstation Pro 14 WS403"
         raw_board_name = "WS403"
@@ -344,13 +344,13 @@ class ProvisioningParityTests(unittest.TestCase):
             fp_proc = subprocess.run(
                 [
                     sys.executable,
-                    str(SCRIPTS_DIR / "rog_phone_fingerprint.py"),
-                    "--rog-iface",
+                    str(SCRIPTS_DIR / "chaos_phone_fingerprint.py"),
+                    "--host-iface",
                     "wlp4s0",
-                    "--rog-ip",
+                    "--host-ip",
                     "192.168.1.42",
-                    "--rog-mac",
-                    raw_rog_mac.upper(),
+                    "--host-mac",
+                    raw_host_mac.upper(),
                     "--machine-id",
                     raw_machine_id.upper(),
                     "--product-name",
@@ -381,8 +381,8 @@ class ProvisioningParityTests(unittest.TestCase):
             self.assertIn(rpf.BUNDLE_END_MARKER, stdout_bundle)
 
             forbidden_raw_secrets = [
-                raw_rog_mac,
-                raw_rog_mac.upper(),
+                raw_host_mac,
+                raw_host_mac.upper(),
                 raw_machine_id,
                 raw_machine_id.upper(),
                 raw_phone_mac,
@@ -400,7 +400,7 @@ class ProvisioningParityTests(unittest.TestCase):
             if os.name != "nt":
                 self.assertEqual(stat.S_IMODE(os.stat(bundle_file).st_mode), 0o600)
 
-            fake_repo = tmp / "rog-pocket-term"
+            fake_repo = tmp / "chaos-terminal"
             prov_proc = subprocess.run(
                 [
                     sys.executable,
@@ -419,11 +419,11 @@ class ProvisioningParityTests(unittest.TestCase):
 
             prov_out = prov_proc.stdout
             self.assertIn("GOOGLE CLOUD CONSOLE -> CREATE ANDROID OAUTH CLIENT ID", prov_out)
-            self.assertIn("io.shafthq.rogterm.android", prov_out)
+            self.assertIn("io.shafthq.chaosterm.android", prov_out)
 
-            server_props_path = fake_repo / "rog-server" / "src" / "main" / "resources" / "rogterm-lock.properties"
-            server_p12_path = fake_repo / "rog-server" / "src" / "main" / "resources" / "certs" / "rog-server-mtls.p12"
-            android_props_path = fake_repo / "android-app" / "src" / "main" / "assets" / "rogterm-lock.properties"
+            server_props_path = fake_repo / "chaos-server" / "src" / "main" / "resources" / "chaosterm-lock.properties"
+            server_p12_path = fake_repo / "chaos-server" / "src" / "main" / "resources" / "certs" / "chaos-server-mtls.p12"
+            android_props_path = fake_repo / "android-app" / "src" / "main" / "assets" / "chaosterm-lock.properties"
             client_p12_path = fake_repo / "android-app" / "src" / "main" / "assets" / "certs" / "android-client-mtls.p12"
 
             for artifact in (server_props_path, server_p12_path, android_props_path, client_p12_path):
@@ -446,8 +446,8 @@ class ProvisioningParityTests(unittest.TestCase):
             self.assertIn("CLIENT_KEYSTORE_PASSWORD=", a_text)
             self.assertNotIn("SERVER_KEYSTORE_PASSWORD=", a_text)
 
-            apk_meta = json.loads((fake_repo / ".rogterm-secrets" / "android-release-signing.json").read_text(encoding="utf-8"))
-            apk_p12 = fake_repo / ".rogterm-secrets" / "android-release-signing.p12"
+            apk_meta = json.loads((fake_repo / ".chaosterm-secrets" / "android-release-signing.json").read_text(encoding="utf-8"))
+            apk_p12 = fake_repo / ".chaosterm-secrets" / "android-release-signing.p12"
             kt_list = subprocess.run(
                 [
                     keytool_bin,
@@ -497,7 +497,7 @@ class ProvisioningParityTests(unittest.TestCase):
                     str(client_p12_path),
                     str(rogue_leaf.keystore_path),
                     rogue_leaf.keystore_password,
-                    f"{raw_rog_mac}|{raw_machine_id}|{raw_product_name}",
+                    f"{raw_host_mac}|{raw_machine_id}|{raw_product_name}",
                     raw_phone_mac,
                     raw_phone_seal,
                     f"{raw_google_sub}|{raw_google_email.lower()}",
@@ -521,12 +521,12 @@ class ProvisioningParityTests(unittest.TestCase):
             subprocess.run(
                 [
                     sys.executable,
-                    str(SCRIPTS_DIR / "rog_phone_fingerprint.py"),
-                    "--rog-iface",
+                    str(SCRIPTS_DIR / "chaos_phone_fingerprint.py"),
+                    "--host-iface",
                     "enp2s0",
-                    "--rog-ip",
+                    "--host-ip",
                     "10.20.30.40",
-                    "--rog-mac",
+                    "--host-mac",
                     "A8:5E:45:11:22:33",
                     "--machine-id",
                     "0123456789abcdef0123456789abcdef",
@@ -573,8 +573,8 @@ class ProvisioningParityTests(unittest.TestCase):
 
             if os.name != "nt":
                 self.assertEqual(stat.S_IMODE(os.stat(ext_cfg_dir).st_mode), 0o700)
-            ext_props = ext_cfg_dir / "rogterm-lock.properties"
-            ext_p12 = ext_cfg_dir / "certs" / "rog-server-mtls.p12"
+            ext_props = ext_cfg_dir / "chaosterm-lock.properties"
+            ext_p12 = ext_cfg_dir / "certs" / "chaos-server-mtls.p12"
             self.assertTrue(ext_props.is_file())
             self.assertTrue(ext_p12.is_file())
             if os.name != "nt":
@@ -582,9 +582,9 @@ class ProvisioningParityTests(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(os.stat(ext_p12).st_mode), 0o600)
             props_text = ext_props.read_text(encoding="utf-8")
             self.assertIn("PBKDF2_ITERATIONS=600000", props_text)
-            self.assertIn("ROG_NIC_INTERFACE=enp2s0", props_text)
+            self.assertIn("CHAOS_NIC_INTERFACE=enp2s0", props_text)
             self.assertIn("SERVER_KEYSTORE_PATH=", props_text)
-            self.assertFalse((tmp / "clean-worktree" / "rog-server").exists())
+            self.assertFalse((tmp / "clean-worktree" / "chaos-server").exists())
 
         self.assertEqual(tracked_manifest.read_bytes(), manifest_before)
 

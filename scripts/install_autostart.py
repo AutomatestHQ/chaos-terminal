@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-install_autostart.py — Cross-OS User-Level Workstation Autostart Manager for Chaos Pocket Terminal.
+install_autostart.py — Cross-OS User-Level Workstation Autostart Manager for Chaos Terminal.
 
 Manages unprivileged per-user login autostart across:
-  - Linux   : `systemd --user` (`~/.config/systemd/user/chaos-pocket-terminal.service`, `UMask=0077`,
+  - Linux   : `systemd --user` (`~/.config/systemd/user/chaos-terminal.service`, `UMask=0077`,
               `NoNewPrivileges=true`, `ExecStartPre=... --doctor --quiet --offline`)
-  - macOS   : `LaunchAgents` (`~/Library/LaunchAgents/io.shafthq.rogterm.daemon.plist`, `Umask=63` [0077])
+  - macOS   : `LaunchAgents` (`~/Library/LaunchAgents/io.shafthq.chaosterm.daemon.plist`, `Umask=63` [0077])
   - Windows : `schtasks` (`ChaosPocketTerminalDaemon`, `/SC ONLOGON /RL LIMITED`)
 
 Zero external pip dependencies (Python 3.10+ stdlib only). Writes all service definitions
@@ -30,8 +30,8 @@ import subprocess
 import sys
 from typing import Iterator
 
-SYSTEMD_SERVICE_NAME = "chaos-pocket-terminal.service"
-LAUNCHD_LABEL = "io.shafthq.rogterm.daemon"
+SYSTEMD_SERVICE_NAME = "chaos-terminal.service"
+LAUNCHD_LABEL = "io.shafthq.chaosterm.daemon"
 WINDOWS_TASK_NAME = "ChaosPocketTerminalDaemon"
 
 _UNSAFE_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -118,8 +118,8 @@ def resolve_java_binary(explicit_java: Path | None = None) -> Path:
 
 def resolve_default_daemon_jar(repo_root: Path) -> Path:
     candidates = [
-        repo_root / "rog-server" / "target" / "rog-pocket-term-daemon.jar",
-        repo_root / "rog-pocket-term-daemon.jar",
+        repo_root / "chaos-server" / "target" / "chaos-terminal-daemon.jar",
+        repo_root / "chaos-terminal-daemon.jar",
     ]
     for candidate in candidates:
         if candidate.is_file():
@@ -208,7 +208,7 @@ def render_systemd_user_unit(
     exec_cmd = " ".join(_systemd_escape_arg(a) for a in exec_argv)
     lines = [
         "[Unit]",
-        "Description=Chaos Pocket Terminal Hardware-Locked mTLS 1.3 Workstation Daemon",
+        "Description=Chaos Terminal Hardware-Locked mTLS 1.3 Workstation Daemon",
         "After=network-online.target",
         "Wants=network-online.target",
         "",
@@ -290,14 +290,14 @@ def resolve_service_path(target_os: str, home_dir: Path | None = None) -> Path:
     if target_os == "darwin":
         return home / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
     if target_os == "windows":
-        return home / ".config" / "rog-pocket-term" / f"{WINDOWS_TASK_NAME}.cmd"
+        return home / ".config" / "chaos-terminal" / f"{WINDOWS_TASK_NAME}.cmd"
     raise ValueError(f"Unsupported OS {target_os!r}")
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Install, uninstall, or inspect user-level login autostart for the Chaos Pocket Terminal "
+            "Install, uninstall, or inspect user-level login autostart for the Chaos Terminal "
             "workstation daemon across Linux (systemd --user), macOS (LaunchAgents), and Windows (schtasks)."
         )
     )
@@ -312,12 +312,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         choices=("auto", "linux", "darwin", "windows"),
         help="Target OS backend (default: auto-detect host OS).",
     )
-    parser.add_argument("--daemon-jar", type=Path, help="Path to rog-pocket-term-daemon.jar.")
+    parser.add_argument("--daemon-jar", type=Path, help="Path to chaos-terminal-daemon.jar.")
     parser.add_argument("--java-bin", type=Path, help="Explicit path to Java 17+ executable.")
     parser.add_argument(
         "--config",
         type=Path,
-        help="Optional external 0600 rogterm-lock.properties path (e.g. ~/.config/rog-pocket-term/rogterm-lock.properties).",
+        help="Optional external 0600 chaosterm-lock.properties path (e.g. ~/.config/chaos-terminal/chaosterm-lock.properties).",
     )
     parser.add_argument(
         "--daemon-props",
@@ -510,7 +510,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             if target_os == "darwin":
-                log_dir = home / ".local" / "state" / "rog-pocket-term"
+                log_dir = home / ".local" / "state" / "chaos-terminal"
                 plist_bytes = render_launchd_plist_bytes(
                     working_dir=working_dir,
                     exec_argv=exec_argv,

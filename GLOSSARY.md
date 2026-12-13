@@ -1,16 +1,16 @@
-# Canonical Glossary — Chaos Pocket Terminal
+# Canonical Glossary — Chaos Terminal
 
 - **Canonical Governance:** [AGENTS.md](AGENTS.md) | **Architecture:** [ARCHITECTURE.md](ARCHITECTURE.md) | **Security:** [SECURITY.md](SECURITY.md) | **Docs Hub:** [docs/INDEX.md](docs/INDEX.md)
 - **Architecture Decision Records:** [ADR-001](docs/ADR-001-defense-in-depth-mtls-and-mac-binding.md) | [ADR-002](docs/ADR-002-google-oidc-pkce-native-auth.md) | [ADR-003](docs/ADR-003-posix-pty-and-tmux-live-multiplexer.md)
 - **Last Verified:** `2026-12-12`
-- **Scope:** Shared cryptographic, networking, terminal multiplexing, context-governance, and mobile UX terminology across `protocol-core`, `rog-server`, `android-app` (`io.shafthq.rogterm.android`), and `scripts/`.
+- **Scope:** Shared cryptographic, networking, terminal multiplexing, context-governance, and mobile UX terminology across `protocol-core`, `chaos-server`, `android-app` (`io.shafthq.chaosterm.android`), and `scripts/`.
 
 ## Core Domain Terms
 
-### 1. Workstation Hardware Seal (`RogHardwareGuard`)
-- **Definition:** Startup hardware-attestation lock that cryptographically binds a `rog-server` daemon instance and its sealed `rogterm-lock.properties` exclusively to a single physical Linux, Windows, or macOS workstation.
+### 1. Workstation Hardware Seal (`HostHardwareGuard`)
+- **Definition:** Startup hardware-attestation lock that cryptographically binds a `chaos-server` daemon instance and its sealed `chaosterm-lock.properties` exclusively to a single physical Linux, Windows, or macOS workstation.
 - **Cryptographic Formula:**
-  $$\text{ROG\_HARDWARE\_LOCK\_HASH} = \text{PBKDF2-HMAC-SHA256}\left(\text{salt}=\text{INSTALLATION\_SALT\_HEX},\ \text{payload}=\text{nic\_mac}\,\|\,\text{machine\_id}\,\|\,\text{product\_name},\ c=210{,}000,\ \text{dkLen}=32\right)$$
+  $$\text{CHAOS\_HARDWARE\_LOCK\_HASH} = \text{PBKDF2-HMAC-SHA256}\left(\text{salt}=\text{INSTALLATION\_SALT\_HEX},\ \text{payload}=\text{nic\_mac}\,\|\,\text{machine\_id}\,\|\,\text{product\_name},\ c=210{,}000,\ \text{dkLen}=32\right)$$
   *(Default and minimum iteration floor `c = 210,000`, configurable up to `2,000,000` via `PBKDF2_ITERATIONS` in `LockHashEngine`.)*
 - **Canonical Inputs:**
   - `nic_mac`: Active physical Wi-Fi/Ethernet NIC hardware MAC normalized to lowercase `aa:bb:cc:dd:ee:ff` (ignoring virtual/tunnel interfaces).
@@ -19,8 +19,8 @@
 - **Failure Mode:** Constant-time comparison (`MessageDigest.isEqual`) runs before opening any socket; any mismatch aborts server startup immediately (`Exit Code 78 / EX_CONFIG`).
 
 ### 2. Layer-2 Neighbor MAC Gate (`KernelArpMacGate`)
-- **Definition:** Kernel-backed Layer-2 admission control enforced on `rog-server` for local LAN peers (same-subnet IPv4 plus IPv6 link-local `fe80::/10` and ULA `fc00::/7`).
-- **Mechanism:** Resolves the peer IP against `/proc/net/arp` and `ip neigh` / `ip -6 neigh` (optionally scoped to `ROG_NIC_INTERFACE`), derives `PBKDF2-HMAC-SHA256(INSTALLATION_SALT_HEX, peer_l2_mac, iterations)`, and verifies `ALLOWED_PHONE_MAC_HASH` in constant time (`ADR-001`).
+- **Definition:** Kernel-backed Layer-2 admission control enforced on `chaos-server` for local LAN peers (same-subnet IPv4 plus IPv6 link-local `fe80::/10` and ULA `fc00::/7`).
+- **Mechanism:** Resolves the peer IP against `/proc/net/arp` and `ip neigh` / `ip -6 neigh` (optionally scoped to `CHAOS_NIC_INTERFACE`), derives `PBKDF2-HMAC-SHA256(INSTALLATION_SALT_HEX, peer_l2_mac, iterations)`, and verifies `ALLOWED_PHONE_MAC_HASH` in constant time (`ADR-001`).
 - **Security Role:** Blocks unauthorized local LAN devices at Layer 2 while circumventing Android 10–16's userspace `02:00:00:00:00:00` MAC sandbox by inspecting the kernel neighbor table directly on the workstation.
 
 ### 3. Leaf `SPKI Pinning` & Relay E2EE (`PinnedMtlsFactory` & `PinnedEcdhE2eeChannel`)
@@ -31,7 +31,7 @@
 
 ### 4. Native OIDC `PKCE S256` (`GooglePkceAuthManager` & `GoogleOidcVerifier`)
 - **Definition:** RFC 7636 Proof Key for Code Exchange (`S256`) combined with RFC 8252 native Custom Tabs OAuth 2.0 / OpenID Connect authentication (`ADR-002`).
-- **Mechanism:** `android-app` requests `"openid email profile"` scopes with a 256-bit `code_verifier` and exchanges the code via the reverse-DNS redirect bound to `io.shafthq.rogterm.android` + APK signing `SHA-1`. `rog-server` verifies the `RS256` or `ES256` JWT signature (`<= 16 KiB`) against Google's HTTPS JWKS (`±30s` clock skew, `30s` unknown-`kid` refresh cooldown, `aud` & `azp` checks) and validates `PBKDF2(salt, sub + "|" + email.lower()) == ALLOWED_GOOGLE_IDENTITY_HASH`.
+- **Mechanism:** `android-app` requests `"openid email profile"` scopes with a 256-bit `code_verifier` and exchanges the code via the reverse-DNS redirect bound to `io.shafthq.chaosterm.android` + APK signing `SHA-1`. `chaos-server` verifies the `RS256` or `ES256` JWT signature (`<= 16 KiB`) against Google's HTTPS JWKS (`±30s` clock skew, `30s` unknown-`kid` refresh cooldown, `aud` & `azp` checks) and validates `PBKDF2(salt, sub + "|" + email.lower()) == ALLOWED_GOOGLE_IDENTITY_HASH`.
 
 ### 5. PTY Multiplexer & `2 MiB` Watermarked Scrollback Ring (`PtySessionManager`)
 - **Definition:** Server-side POSIX pseudo-terminal (`pty(7)`) session manager and shell-free `tmux` bridge (`ADR-003`).
@@ -51,7 +51,7 @@
   - **L2 (Deep Domain Specs & ADRs):** [SECURITY.md](SECURITY.md), [GLOSSARY.md](GLOSSARY.md), [README.md](README.md), [docs/setup/AGENTIC-SETUP-PROMPT.md](docs/setup/AGENTIC-SETUP-PROMPT.md), and `docs/ADR-001..003`, loaded only when modifying those domains.
 
 ### 8. Quantum Mandate UI
-- **Definition:** Mobile-first terminal design system for `io.shafthq.rogterm.android` (`MainActivity`, `ThemePalette`, `VerticalTabDrawerView`).
+- **Definition:** Mobile-first terminal design system for `io.shafthq.chaosterm.android` (`MainActivity`, `ThemePalette`, `VerticalTabDrawerView`).
 - **Core UX Invariants:** Adaptive AMOLED Dark & high-contrast Light palettes, 24-bit TrueColor rendering (`TerminalSessionAdapter`), chained 3-state `Ctrl`/`Alt`/`Shift` dock + 23-key `Fn` tray (`ModifierStateMachine`), `⏎ Line` vs. `⚡ Raw` modes, and `BottomLockStateMachine` `Auto-Follow` unread jump pill.
 
 ## Supporting Provisioning Vocabulary
@@ -59,6 +59,6 @@
 | Term | Artifact / Key | Purpose |
 | :--- | :--- | :--- |
 | **`Installation Salt`** | `INSTALLATION_SALT_HEX` | Per-provisioning 32-byte (`64`-hex-char) CSPRNG salt shared across all PBKDF2 locks. |
-| **`Lock Bundle`** | `lock-bundle.json` (`0600`) | Zero-PII JSON bundle emitted by `scripts/rog_phone_fingerprint.py` containing only the salt, salted PBKDF2 digests, and LAN parameters. |
+| **`Lock Bundle`** | `lock-bundle.json` (`0600`) | Zero-PII JSON bundle emitted by `scripts/chaos_phone_fingerprint.py` containing only the salt, salted PBKDF2 digests, and LAN parameters. |
 | **`Phone Device Seal`** | `ALLOWED_PHONE_DEVICE_HASH` | Salted PBKDF2 digest of the handset serial / StrongBox seal verified by `PhoneDeviceGuard` and `MtlsWebSocketServer`. |
 | **`Per-SSID Randomized MAC`** | IEEE 802 LAA bit (`octet[0] & 0x02 != 0`) | Android 10–16 per-SSID Locally Administered MAC mode; contrasts with factory `Phone MAC` mode. |
