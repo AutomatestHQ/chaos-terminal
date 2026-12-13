@@ -82,23 +82,23 @@ public final class TerminalLineCopyHelper {
                 String piece =
                         (cur != null && cur.softWrapped())
                                 ? stripCrLf(raw)
-                                : stripCrLf(raw).stripTrailing();
+                                : stripTrailingWhitespace(stripCrLf(raw));
                 sb.append(piece);
             } else if (effectiveMode == CopyMode.UNBROKEN_SMART) {
                 if (continuesToNext) {
                     String piece =
                             (cur != null && cur.softWrapped())
                                     ? stripCrLf(raw)
-                                    : stripCrLf(raw).stripTrailing();
+                                    : stripTrailingWhitespace(stripCrLf(raw));
                     sb.append(piece);
                 } else {
-                    sb.append(stripCrLf(raw).stripTrailing());
+                    sb.append(stripTrailingWhitespace(stripCrLf(raw)));
                     if (hasNext) {
                         sb.append('\n');
                     }
                 }
             } else {
-                sb.append(stripCrLf(raw).stripTrailing());
+                sb.append(stripTrailingWhitespace(stripCrLf(raw)));
                 if (hasNext) {
                     sb.append('\n');
                 }
@@ -123,7 +123,7 @@ public final class TerminalLineCopyHelper {
         if (prevText == null || nextText == null) {
             return false;
         }
-        String prevTrim = stripCrLf(prevText).stripTrailing();
+        String prevTrim = stripTrailingWhitespace(stripCrLf(prevText));
         String nextClean = stripCrLf(nextText);
         if (prevTrim.isEmpty() || nextClean.trim().isEmpty()) {
             return false;
@@ -239,6 +239,21 @@ public final class TerminalLineCopyHelper {
             }
         }
         return count;
+    }
+
+    static String stripTrailingWhitespace(String s) {
+        if (s == null || s.isEmpty()) {
+            return "";
+        }
+        int end = s.length();
+        while (end > 0) {
+            int cp = Character.codePointBefore(s, end);
+            if (!Character.isWhitespace(cp)) {
+                break;
+            }
+            end -= Character.charCount(cp);
+        }
+        return (end == s.length()) ? s : s.substring(0, end);
     }
 
     private static String stripCrLf(String s) {

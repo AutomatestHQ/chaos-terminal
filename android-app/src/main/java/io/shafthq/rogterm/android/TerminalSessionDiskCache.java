@@ -682,7 +682,8 @@ public final class TerminalSessionDiskCache {
                 return null;
             }
             try {
-                String text = Files.readString(cacheFile.toPath(), StandardCharsets.UTF_8);
+                String text =
+                        new String(Files.readAllBytes(cacheFile.toPath()), StandardCharsets.UTF_8);
                 return StrictJson.parseObject(text, MAX_CACHE_FILE_CHARS, MAX_CACHE_JSON_DEPTH);
             } catch (Throwable corruptRootJsonEx) {
                 deleteCacheFilesLocked();

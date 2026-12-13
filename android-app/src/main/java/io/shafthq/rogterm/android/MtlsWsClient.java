@@ -427,7 +427,7 @@ public final class MtlsWsClient implements AutoCloseable {
 
     private static List<String> sanitizeWatchedSessionIds(boolean quiet, List<String> rawIds) {
         if (rawIds == null || rawIds.isEmpty()) {
-            return quiet ? List.of("*") : Collections.emptyList();
+            return quiet ? Collections.singletonList("*") : Collections.emptyList();
         }
         List<String> out = new ArrayList<>(rawIds.size());
         for (String id : rawIds) {
@@ -439,7 +439,7 @@ public final class MtlsWsClient implements AutoCloseable {
             }
         }
         if (out.isEmpty() && quiet) {
-            return List.of("*");
+            return Collections.singletonList("*");
         }
         return Collections.unmodifiableList(out);
     }
