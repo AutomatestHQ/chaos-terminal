@@ -600,7 +600,7 @@ public final class AndroidClientWireCompatibilityTest {
              MtlsWebSocketServer ws = new MtlsWebSocketServer(
                      cfg, srvSsl, 0, java.net.InetAddress.getByName("127.0.0.1"), arpGate, oidc, pty, srvId)) {
             int relayPort = ws.startLoopbackInternetRelay(0);
-            new ProcessBuilder("tmux", "-L", raceSock, "new-session", "-d", "-s", "chaos-desk-213412-5501", "-x", "180", "-y", "44", "/bin/sh")
+            new ProcessBuilder(resolveSystemBinary("tmux"), "-L", raceSock, "new-session", "-d", "-s", "chaos-desk-213412-5501", "-x", "180", "-y", "44", "/bin/sh")
                     .redirectErrorStream(true).start().waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
 
             try (java.net.Socket s = new java.net.Socket("127.0.0.1", relayPort)) {
@@ -692,7 +692,7 @@ public final class AndroidClientWireCompatibilityTest {
             }
             Assert.assertTrue(sawVictimHeal, "TC-ADV2-11: Cross-session eviction must emit PARSER_SELF_HEAL_SYNC on victim's next chunk");
         } finally {
-            new ProcessBuilder("tmux", "-L", raceSock, "kill-server").start().waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+            new ProcessBuilder(resolveSystemBinary("tmux"), "-L", raceSock, "kill-server").start().waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
         }
     }
 
@@ -701,7 +701,7 @@ public final class AndroidClientWireCompatibilityTest {
         String sock = "adv3-act-" + java.util.UUID.randomUUID().toString().substring(0, 8);
         try (PtySessionManager pty = new PtySessionManager(true, sock)) {
             // ADV3-01: Immediate tmux session created within <50ms of constructor's t=0 poll MUST be returned by listSessions(true)
-            int rc = new ProcessBuilder("tmux", "-L", sock, "new-session", "-d", "-s", "chaos-desk-instant", "-x", "180", "-y", "44")
+            int rc = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", sock, "new-session", "-d", "-s", "chaos-desk-instant", "-x", "180", "-y", "44")
                     .start().waitFor();
             if (rc == 0) {
                 java.util.List<io.shafthq.chaosterm.core.SessionSummary> forced = pty.listSessions(true);
@@ -712,7 +712,7 @@ public final class AndroidClientWireCompatibilityTest {
                 long deadline = System.currentTimeMillis() + 2500L;
                 boolean stillExists = true;
                 while (System.currentTimeMillis() < deadline) {
-                    int hasRc = new ProcessBuilder("tmux", "-L", sock, "has-session", "-t", "chaos-desk-instant")
+                    int hasRc = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", sock, "has-session", "-t", "chaos-desk-instant")
                             .start().waitFor();
                     if (hasRc != 0) {
                         stillExists = false;
@@ -766,7 +766,17 @@ public final class AndroidClientWireCompatibilityTest {
             Assert.assertTrue(cappedOut.truncated(), "ADV3-02: Capped history > maxReplayBytes MUST be marked truncated");
             Assert.assertTrue(cappedPartialFlag.get(), "ADV3-02: Capped replay chunk must carry partialReplay=true");
         } finally {
-            new ProcessBuilder("tmux", "-L", sock, "kill-server").start().waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+            new ProcessBuilder(resolveSystemBinary("tmux"), "-L", sock, "kill-server").start().waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
         }
+    }
+
+    private static String resolveSystemBinary(String name) {
+        for (String dir : List.of("/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin")) {
+            Path candidate = Path.of(dir, name);
+            if (Files.isExecutable(candidate)) {
+                return candidate.toString();
+            }
+        }
+        throw new IllegalStateException("Required test binary not found in standard paths: " + name);
     }
 }

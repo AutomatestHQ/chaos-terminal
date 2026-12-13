@@ -1374,9 +1374,9 @@ public final class ChaosServerIntegrationTest {
                 + "try: os.kill(p,signal.SIGHUP);os.waitpid(p,0)\n"
                 + "except Exception: pass\n";
 
-        Process extGuiClient1 = new ProcessBuilder("python3", "-u", "-c", attachPy, c3Sock, "chaos-desk-213412-5501")
+        Process extGuiClient1 = new ProcessBuilder(resolveSystemBinary("python3"), "-u", "-c", attachPy, c3Sock, "chaos-desk-213412-5501")
                 .redirectErrorStream(true).start();
-        Process extGuiClient2 = new ProcessBuilder("python3", "-u", "-c", attachPy, c3Sock, "chaos-desk-213455-5602")
+        Process extGuiClient2 = new ProcessBuilder(resolveSystemBinary("python3"), "-u", "-c", attachPy, c3Sock, "chaos-desk-213455-5602")
                 .redirectErrorStream(true).start();
 
         // Wait deterministically until both simulated desktop clients have registered with tmux
@@ -1407,7 +1407,7 @@ public final class ChaosServerIntegrationTest {
             assertTrue(!deskTabs.get(0).title().substring(0, 8).equals(deskTabs.get(1).title().substring(0, 8)),
                     "TC-ADV2-05: desk tab titles must be distinct in their first 8 chars: " + deskTabs);
 
-            Process mouseQuery = new ProcessBuilder("tmux", "-L", c3Sock, "show-options", "-v", "-t", "chaos-desk-213412-5501", "mouse")
+            Process mouseQuery = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", c3Sock, "show-options", "-v", "-t", "chaos-desk-213412-5501", "mouse")
                     .redirectErrorStream(true).start();
             String mouseVal = new String(mouseQuery.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
             mouseQuery.waitFor(2, TimeUnit.SECONDS);
@@ -1448,7 +1448,7 @@ public final class ChaosServerIntegrationTest {
             long reapDeadline = System.currentTimeMillis() + 2000;
             boolean reaped = false;
             while (System.currentTimeMillis() < reapDeadline) {
-                Process hasProc = new ProcessBuilder("tmux", "-L", c3Sock, "has-session", "-t", "chaos-desk-213412-5501")
+                Process hasProc = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", c3Sock, "has-session", "-t", "chaos-desk-213412-5501")
                         .redirectErrorStream(true).start();
                 hasProc.waitFor(1, TimeUnit.SECONDS);
                 boolean inList = mgr.listSessions().stream().anyMatch(s -> s.sessionId().equals(desk1.sessionId()));
@@ -1464,12 +1464,12 @@ public final class ChaosServerIntegrationTest {
         } finally {
             if (extGuiClient1.isAlive()) extGuiClient1.destroyForcibly();
             if (extGuiClient2.isAlive()) extGuiClient2.destroyForcibly();
-            new ProcessBuilder("tmux", "-L", c3Sock, "kill-server").start().waitFor(2, TimeUnit.SECONDS);
+            new ProcessBuilder(resolveSystemBinary("tmux"), "-L", c3Sock, "kill-server").start().waitFor(2, TimeUnit.SECONDS);
         }
     }
 
     private static boolean hasTmuxAttachedClient(String socket, String sessionName) throws Exception {
-        Process proc = new ProcessBuilder("tmux", "-L", socket, "list-clients", "-t", sessionName, "-F", "#{client_tty}")
+        Process proc = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", socket, "list-clients", "-t", sessionName, "-F", "#{client_tty}")
                 .redirectErrorStream(true).start();
         String out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
         if (!proc.waitFor(2, TimeUnit.SECONDS)) {
@@ -1477,5 +1477,15 @@ public final class ChaosServerIntegrationTest {
             return false;
         }
         return proc.exitValue() == 0 && !out.isEmpty();
+    }
+
+    private static String resolveSystemBinary(String name) {
+        for (String dir : List.of("/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin")) {
+            Path candidate = Path.of(dir, name);
+            if (Files.isExecutable(candidate)) {
+                return candidate.toString();
+            }
+        }
+        throw new IllegalStateException("Required test binary not found in standard paths: " + name);
     }
 }
