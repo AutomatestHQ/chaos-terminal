@@ -4,7 +4,7 @@
 # so any non-zero tmux startup failure drops cleanly into interactive bash instead of
 # crashing the host terminal emulator (ADV2-03.1, RETRO-CARBON-16).
 _chaosterm_managed_pty=0
-if [ -n "${CHAOSTERM_MANAGED_PTY:-}" ]; then
+if [ -n "${CHAOSTERM_MANAGED_PTY:-}" ] || [ -n "${CHAOS_TERM_SESSION_ID:-}" ]; then
   _chaosterm_managed_pty=1
 else
   for _chaosterm_var in $(compgen -v 2>/dev/null); do
@@ -29,6 +29,7 @@ if [[ $- == *i* ]] \
    && [ -z "${VIMRUNTIME:-}" ] \
    && [ -z "${NVIM:-}" ] \
    && [ -z "${CHAOSTERM_MANAGED_PTY:-}" ] \
+   && [ -z "${CHAOS_TERM_SESSION_ID:-}" ] \
    && [ -z "${CHAOSTERM_HOOK_ACTIVE:-}" ] \
    && [ -z "${SSH_CONNECTION:-}" ] \
    && [ -z "${VSCODE_INJECTION:-}" ] \
@@ -39,7 +40,9 @@ if [[ $- == *i* ]] \
    && command -v tmux >/dev/null 2>&1; then
   unset _chaosterm_managed_pty
   export CHAOSTERM_HOOK_ACTIVE=1
-  printf -v _chaosterm_hms '%(%H%M%S)T' -1
+  if ! printf -v _chaosterm_hms '%(%H%M%S)T' -1 2>/dev/null; then
+    _chaosterm_hms="$(date +%H%M%S 2>/dev/null || echo 000000)"
+  fi
   if tmux new-session -s "chaos-desk-${_chaosterm_hms}-$$-${RANDOM:-0}"; then
     exit 0
   fi

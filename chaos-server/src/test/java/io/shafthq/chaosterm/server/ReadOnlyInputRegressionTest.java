@@ -56,7 +56,7 @@ public final class ReadOnlyInputRegressionTest {
     @Test(groups = "posix-pty")
     public void testTmuxBaseIndexOneCopyModeAutoExitAndDirectSendKeysFallback() throws Exception {
         boolean hasTmux =
-                BoundedProcessRunner.run(List.of("tmux", "-V"), 1_500L, 4_096)
+                BoundedProcessRunner.run(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-V"), 1_500L, 4_096)
                         .map(BoundedProcessRunner.ProcessResult::isSuccess)
                         .orElse(false);
         if (!hasTmux) {
@@ -73,7 +73,7 @@ public final class ReadOnlyInputRegressionTest {
             String sessName = "desk-ro17";
             BoundedProcessRunner.run(
                     List.of(
-                            "tmux",
+                            PtySessionManager.resolveTmuxBinaryPath(),
                             "-L",
                             sock,
                             "-f",
@@ -86,13 +86,13 @@ public final class ReadOnlyInputRegressionTest {
                     3_000L,
                     8_192);
             BoundedProcessRunner.run(
-                    List.of("tmux", "-L", sock, "split-window", "-t", sessName, "/bin/sh"),
+                    List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "split-window", "-t", sessName, "/bin/sh"),
                     3_000L,
                     8_192);
             String activeBefore =
                     BoundedProcessRunner.runForSuccessStdout(
                                     List.of(
-                                            "tmux",
+                                            PtySessionManager.resolveTmuxBinaryPath(),
                                             "-L",
                                             sock,
                                             "display-message",
@@ -106,7 +106,7 @@ public final class ReadOnlyInputRegressionTest {
                             .trim();
             Assert.assertTrue(activeBefore.startsWith("%"));
             BoundedProcessRunner.run(
-                    List.of("tmux", "-L", sock, "copy-mode", "-t", activeBefore),
+                    List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "copy-mode", "-t", activeBefore),
                     1_500L,
                     4_096);
 
@@ -154,7 +154,7 @@ public final class ReadOnlyInputRegressionTest {
                 Assert.assertEquals(fileContent, "FALLBACK_OK_17");
             }
         } finally {
-            BoundedProcessRunner.run(List.of("tmux", "-L", sock, "kill-server"), 1_500L, 4_096);
+            BoundedProcessRunner.run(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server"), 1_500L, 4_096);
             Files.deleteIfExists(tmpCfg);
             Files.deleteIfExists(outMarker);
         }
@@ -174,7 +174,7 @@ public final class ReadOnlyInputRegressionTest {
         for (String sock : TRACKED_TEST_TMUX_SOCKETS) {
             if (sock != null && !sock.isBlank()) {
                 try {
-                    new ProcessBuilder("tmux", "-L", sock, "kill-server")
+                    new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server")
                             .redirectErrorStream(true)
                             .start()
                             .waitFor(2, java.util.concurrent.TimeUnit.SECONDS);

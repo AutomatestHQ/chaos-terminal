@@ -50,7 +50,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
-                <version>3.6.1</version>
+                <version>${maven.surefire.plugin.version}</version>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -88,7 +88,7 @@
                                     <mainClass>io.shafthq.chaosterm.server.ChaosDaemonMain</mainClass>
                                     <manifestEntries>
                                         <Implementation-Title>Chaos Terminal Server Daemon</Implementation-Title>
-                                        <Implementation-Version>3.5.0</Implementation-Version>
+                                        <Implementation-Version>4.1.1</Implementation-Version>
                                     </manifestEntries>
                                 </transformer>
                             </transformers>
@@ -98,4 +98,26 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <profile>
+            <id>local-safe-tests</id>
+            <activation>
+                <property>
+                    <name>!env.CI</name>
+                </property>
+            </activation>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <excludedGroups>ci-only</excludedGroups>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

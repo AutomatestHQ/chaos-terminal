@@ -35,6 +35,29 @@ import install_autostart as ia  # noqa: E402
 import provision_and_lock as pal  # noqa: E402
 
 
+def _to_bash_posix_path(path: Path) -> str:
+    s = str(path)
+    if os.name == "nt":
+        cygpath_bin = shutil.which("cygpath")
+        if cygpath_bin:
+            cp = subprocess.run([cygpath_bin, "-u", s], capture_output=True, text=True, check=False)
+            if cp.returncode == 0 and cp.stdout.strip():
+                return cp.stdout.strip()
+        norm = s.replace("\\", "/")
+        if len(norm) >= 2 and norm[0].isalpha() and norm[1] == ":":
+            return f"/{norm[0].lower()}{norm[2:]}"
+        return norm
+    return path.as_posix()
+
+
+def _bash_env_with_current_python(extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = dict(os.environ)
+    env["CHAOSTERM_PYTHON_BIN"] = _to_bash_posix_path(Path(sys.executable).resolve())
+    if extra:
+        env.update(extra)
+    return env
+
+
 class AutostartUpgradeHardeningTests(unittest.TestCase):
     def test_systemd_unit_enforces_killmode_process(self) -> None:
         doctor_argv, exec_argv = ia.build_daemon_command_Lists(
@@ -58,8 +81,8 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
 
     def test_persistent_jar_staging_survives_tmp_deletion_across_os_backends(self) -> None:
         with tempfile.TemporaryDirectory() as home_tmp, tempfile.TemporaryDirectory() as upgrade_tmp:
-            home = Path(home_tmp)
-            tmp_upgrade_dir = Path(upgrade_tmp)
+            home = Path(home_tmp).resolve()
+            tmp_upgrade_dir = Path(upgrade_tmp).resolve()
             ephemeral_jar = tmp_upgrade_dir / "chaos-terminal-daemon.jar"
             jar_payload = b"PK\x03\x04FAKE_CHAOS_DAEMON_JAR_V4_PAYLOAD"
             ia.atomic_write_private_bytes(ephemeral_jar, jar_payload)
@@ -197,8 +220,8 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
         self.assertTrue(wrapper_src.is_file())
 
         with tempfile.TemporaryDirectory() as pkg_tmp, tempfile.TemporaryDirectory() as home_tmp:
-            pkg_dir = Path(pkg_tmp)
-            home = Path(home_tmp)
+            pkg_dir = Path(pkg_tmp).resolve()
+            home = Path(home_tmp).resolve()
 
             # Simulate extracted flat daemon release bundle where install-chaos-autostart.sh,
             # chaos-terminal-daemon.jar, and scripts/install_autostart.py sit together
@@ -208,11 +231,14 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             shutil.copy2(SCRIPTS_DIR / "desktop-terminal-hook.sh", pkg_dir / "scripts" / "desktop-terminal-hook.sh")
             ia.atomic_write_private_bytes(pkg_dir / "chaos-terminal-daemon.jar", b"PK\x03\x04WRAPPER_JAR")
 
+            wrapper_bash_path = _to_bash_posix_path(pkg_dir / "install-chaos-autostart.sh")
+            wrapper_env = _bash_env_with_current_python()
+
             # 1) Default invocation -> --mode internet-tunnel & staged persistent JAR
             default_run = subprocess.run(
                 [
                     "bash",
-                    str(pkg_dir / "install-chaos-autostart.sh"),
+                    wrapper_bash_path,
                     "--os",
                     "linux",
                     "--home-dir",
@@ -220,6 +246,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
                     "--no-activate",
                     "--skip-doctor-preflight",
                 ],
+                env=wrapper_env,
                 capture_output=True,
                 text=True,
                 check=True,
@@ -235,7 +262,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             override_run = subprocess.run(
                 [
                     "bash",
-                    str(pkg_dir / "install-chaos-autostart.sh"),
+                    wrapper_bash_path,
                     "--os",
                     "linux",
                     "--home-dir",
@@ -244,6 +271,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
                     "default",
                     "--dry-run",
                 ],
+                env=wrapper_env,
                 capture_output=True,
                 text=True,
                 check=True,
@@ -255,7 +283,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             status_run = subprocess.run(
                 [
                     "bash",
-                    str(pkg_dir / "install-chaos-autostart.sh"),
+                    wrapper_bash_path,
                     "status",
                     "--os",
                     "linux",
@@ -263,6 +291,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
                     str(home),
                     "--no-activate",
                 ],
+                env=wrapper_env,
                 capture_output=True,
                 text=True,
                 check=True,
@@ -271,7 +300,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
 
     def test_legacy_systemd_retirement_bashrc_migration_idempotency_and_hook_pty_guard(self) -> None:
         with tempfile.TemporaryDirectory() as home_tmp:
-            home = Path(home_tmp)
+            home = Path(home_tmp).resolve()
             systemd_dir = home / ".config" / "systemd" / "user"
             wants_dir = systemd_dir / "default.target.wants"
             wants_dir.mkdir(parents=True, exist_ok=True)
@@ -282,7 +311,11 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             legacy_unit_a.write_text("[Unit]\nDescription=Legacy A\n", encoding="utf-8")
             legacy_unit_b.write_text("[Unit]\nDescription=Legacy B\n", encoding="utf-8")
             unrelated_unit.write_text("[Unit]\nDescription=Unrelated\n", encoding="utf-8")
-            os.symlink(str(legacy_unit_a), str(wants_dir / legacy_unit_a.name))
+            want_link = wants_dir / legacy_unit_a.name
+            try:
+                os.symlink(str(legacy_unit_a), str(want_link))
+            except OSError:
+                want_link.write_text("[Unit]\n", encoding="utf-8")
 
             bashrc = home / ".bashrc"
             bashrc.write_text(
@@ -294,7 +327,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
                 "source ~/.config/other-pocket-term/desktop-terminal-hook.sh\n",
                 encoding="utf-8",
             )
-            os.chmod(bashrc, 0o640)
+            os.chmod(bashrc, 0o600)
 
             fake_jar = home / "source-daemon.jar"
             ia.atomic_write_private_bytes(fake_jar, b"PK\x03\x04")
@@ -326,7 +359,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             # Verify legacy units disabled & deleted BEFORE daemon-reload and enable --now chaos-terminal.service
             self.assertFalse(legacy_unit_a.exists())
             self.assertFalse(legacy_unit_b.exists())
-            self.assertFalse((wants_dir / legacy_unit_a.name).is_symlink())
+            self.assertFalse((wants_dir / legacy_unit_a.name).exists() or (wants_dir / legacy_unit_a.name).is_symlink())
             self.assertTrue(unrelated_unit.is_file())
             self.assertTrue((systemd_dir / ia.SYSTEMD_SERVICE_NAME).is_file())
 
@@ -344,12 +377,13 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             self.assertLess(disable_b_idx, reload_idx)
             self.assertLess(reload_idx, enable_idx)
 
-            # Verify desktop-terminal-hook.sh deployed to ~/.config/chaos-terminal/desktop-terminal-hook.sh (0755)
+            # Verify desktop-terminal-hook.sh deployed to ~/.config/chaos-terminal/desktop-terminal-hook.sh (owner-only 0700)
             deployed_hook = home / ".config" / "chaos-terminal" / "desktop-terminal-hook.sh"
             self.assertTrue(deployed_hook.is_file())
+            first_hook_mtime_ns = deployed_hook.stat().st_mtime_ns
             if os.name != "nt":
-                self.assertEqual(stat.S_IMODE(deployed_hook.stat().st_mode), 0o755)
-                self.assertEqual(stat.S_IMODE(bashrc.stat().st_mode), 0o640)
+                self.assertEqual(stat.S_IMODE(deployed_hook.stat().st_mode), 0o700)
+                self.assertEqual(stat.S_IMODE(bashrc.stat().st_mode), 0o600)
 
             migrated_bashrc = bashrc.read_text(encoding="utf-8")
             self.assertIn(
@@ -380,10 +414,11 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             )
             self.assertEqual(rc_second, 0)
             self.assertEqual(bashrc.read_text(encoding="utf-8"), migrated_bashrc)
+            self.assertEqual(deployed_hook.stat().st_mtime_ns, first_hook_mtime_ns)
 
         # Clean machine without prior hook must NOT have ~/.bashrc modified unless --install-shell-hook is passed
         with tempfile.TemporaryDirectory() as clean_home_tmp:
-            clean_home = Path(clean_home_tmp)
+            clean_home = Path(clean_home_tmp).resolve()
             clean_bashrc = clean_home / ".bashrc"
             clean_bashrc.write_text("export EDITOR=vim\n", encoding="utf-8")
             fake_jar = clean_home / "daemon.jar"
@@ -439,15 +474,17 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
 
         # Verify desktop-terminal-hook.sh skips tmux under CHAOSTERM_MANAGED_PTY and legacy *_MANAGED_PTY
         with tempfile.TemporaryDirectory() as fake_bin_tmp:
-            fake_bin = Path(fake_bin_tmp)
+            fake_bin = Path(fake_bin_tmp).resolve()
             marker_file = fake_bin / "tmux_invoked.marker"
+            marker_posix = _to_bash_posix_path(marker_file)
+            fake_bin_posix = _to_bash_posix_path(fake_bin)
             fake_tmux = fake_bin / "tmux"
             fake_tmux.write_text(
-                f"#!/usr/bin/env bash\necho INVOKED >> '{marker_file}'\nexit 0\n",
+                f"#!/usr/bin/env bash\necho INVOKED >> '{marker_posix}'\nexit 0\n",
                 encoding="utf-8",
             )
-            os.chmod(fake_tmux, 0o755)
-            hook_script = REPO_ROOT / "scripts" / "desktop-terminal-hook.sh"
+            os.chmod(fake_tmux, 0o700)
+            hook_script = _to_bash_posix_path(REPO_ROOT / "scripts" / "desktop-terminal-hook.sh")
 
             base_env = {
                 k: v
@@ -461,6 +498,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
                     "ASCIINEMA_REC",
                     "VIMRUNTIME",
                     "NVIM",
+                    "CHAOS_TERM_SESSION_ID",
                     "CHAOSTERM_HOOK_ACTIVE",
                     "SSH_CONNECTION",
                     "SSH_CLIENT",
@@ -474,11 +512,15 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
                     "TERM_PROGRAM",
                 )
             }
-            base_env["PATH"] = f"{fake_bin}:{base_env.get('PATH', '/usr/bin:/bin')}"
+            if os.name == "nt":
+                bash_bin_dir = _to_bash_posix_path(Path(shutil.which("bash") or "/usr/bin/bash").resolve().parent)
+                base_env["PATH"] = f"{fake_bin_posix}:{bash_bin_dir}:/usr/bin:/bin"
+            else:
+                base_env["PATH"] = f"{fake_bin_posix}:{base_env.get('PATH', '/usr/bin:/bin')}"
             base_env["DISPLAY"] = ":0"
             base_env["TERM"] = "xterm-256color"
 
-            for env_key in ("CHAOSTERM_MANAGED_PTY", "LEGACYCLIENT_MANAGED_PTY"):
+            for env_key in ("CHAOSTERM_MANAGED_PTY", "LEGACYCLIENT_MANAGED_PTY", "CHAOS_TERM_SESSION_ID"):
                 env_managed = {**base_env, env_key: "1"}
                 proc = subprocess.run(
                     ["bash", "--norc", "--noprofile", "-i", "-c", f"source '{hook_script}'; echo MANAGED_SKIP_OK"],
@@ -545,7 +587,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
         self.assertIsNotNone(java_bin)
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
+            tmp = Path(tmpdir).resolve()
             java_file = tmp / "DiagParityCheck.java"
             java_file.write_text(
                 "import java.nio.charset.StandardCharsets;\n"
@@ -648,18 +690,19 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
 
     def test_issue32_active_systemd_runtime_killmode_dropin_verified_before_restart_and_cleaned(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp) / "home"
+            tmp_root = Path(tmp).resolve()
+            home = tmp_root / "home"
             home.mkdir(parents=True)
             systemd_dir = home / ".config" / "systemd" / "user"
             systemd_dir.mkdir(parents=True)
             (systemd_dir / "chaos-terminal.service").write_text("[Service]\nExecStart=/bin/true\n", encoding="utf-8")
             (systemd_dir / "legacy-pocket-term.service").write_text("[Service]\nExecStart=/bin/true\n", encoding="utf-8")
 
-            jar = Path(tmp) / "chaos-terminal-daemon.jar"
+            jar = tmp_root / "chaos-terminal-daemon.jar"
             jar.write_bytes(b"PK\x03\x04fake-jar")
-            java_bin = Path(tmp) / "java"
+            java_bin = tmp_root / "java"
             java_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            os.chmod(java_bin, 0o755)
+            os.chmod(java_bin, 0o700)
 
             events: list[str] = []
             main_dropin = systemd_dir / "chaos-terminal.service.d" / "killmode.conf"
@@ -700,6 +743,22 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             self.assertLess(show_leg_idx, disable_leg_idx)
             self.assertLess(show_main_idx, restart_main_idx)
             self.assertEqual(events[-1], "/usr/bin/systemctl --user daemon-reload")
+
+    def test_simulated_windows_and_darwin_platform_modes_and_owner_only_mask(self) -> None:
+        self.assertEqual(ia._owner_only_file_mode(0o755), 0o700)
+        self.assertEqual(ia._owner_only_file_mode(0o644), 0o600)
+        self.assertEqual(
+            ia.normalize_cli_path(Path("/c/Users/tester/daemon.jar"), is_windows_host=True),
+            Path("C:/Users/tester/daemon.jar"),
+        )
+        self.assertEqual(
+            ia.normalize_cli_path(Path("/var/tmp/daemon.jar"), is_windows_host=False),
+            Path("/var/tmp/daemon.jar"),
+        )
+        with mock.patch("install_autostart.platform.system", return_value="Windows"):
+            self.assertEqual(ia.detect_target_os("auto"), "windows")
+        with mock.patch("install_autostart.platform.system", return_value="Darwin"):
+            self.assertEqual(ia.detect_target_os("auto"), "darwin")
 
 
 if __name__ == "__main__":

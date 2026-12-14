@@ -626,11 +626,27 @@ public final class PhoneDeviceGuard {
         return loadLanPort();
     }
 
+    static final String PREF_MIGRATED_DEFAULT_BACKGROUND_SPAWN_V411 =
+            "migrated_default_background_spawn_v411";
+
+    static boolean resolveStartupHeadedModeWithV411Migration(
+            boolean currentHeadedMode,
+            boolean alreadyMigratedV411,
+            Runnable onMigratedCallback) {
+        if (alreadyMigratedV411) {
+            return currentHeadedMode;
+        }
+        if (onMigratedCallback != null) {
+            onMigratedCallback.run();
+        }
+        return false;
+    }
+
     public boolean loadDefaultHeadedMode() {
         if (endpointPrefs.contains(KEY_DEFAULT_HEADED_MODE)) {
-            return endpointPrefs.getBoolean(KEY_DEFAULT_HEADED_MODE, true);
+            return endpointPrefs.getBoolean(KEY_DEFAULT_HEADED_MODE, false);
         }
-        return prefs.getBoolean(KEY_DEFAULT_HEADED_MODE, true);
+        return prefs.getBoolean(KEY_DEFAULT_HEADED_MODE, false);
     }
 
     public void saveDefaultHeadedMode(boolean headed) {

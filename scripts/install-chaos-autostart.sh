@@ -16,19 +16,40 @@ else
   exit 2
 fi
 
-if command -v python3 >/dev/null 2>&1; then
-  PYTHON_BIN="python3"
-elif command -v python >/dev/null 2>&1; then
-  PYTHON_BIN="python"
-else
-  echo "[install-chaos-autostart] ERROR: Python 3.10+ (python3) is required on PATH." >&2
+PYTHON_BIN=""
+for _cand in "${CHAOSTERM_PYTHON_BIN:-}" python3 python; do
+  if [ -n "$_cand" ] && (command -v "$_cand" >/dev/null 2>&1 || [ -x "$_cand" ]); then
+    if "$_cand" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >/dev/null 2>&1; then
+      PYTHON_BIN="$_cand"
+      break
+    fi
+  fi
+done
+
+if [ -z "$PYTHON_BIN" ]; then
+  echo "[install-chaos-autostart] ERROR: Python 3.10+ (python3 or python) is required on PATH." >&2
   exit 2
 fi
+
+to_python_path() {
+  local raw_path="$1"
+  if command -v cygpath >/dev/null 2>&1; then
+    case "$(uname -s 2>/dev/null || echo unknown)" in
+      MINGW*|MSYS*|CYGWIN*)
+        cygpath -w "$raw_path"
+        return
+        ;;
+    esac
+  fi
+  printf '%s\n' "$raw_path"
+}
+
+INSTALL_PY_HOST="$(to_python_path "$INSTALL_PY")"
 
 if [ "$#" -gt 0 ]; then
   case "$1" in
     uninstall|status|-h|--help)
-      exec "$PYTHON_BIN" "$INSTALL_PY" "$@"
+      exec "$PYTHON_BIN" "$INSTALL_PY_HOST" "$@"
       ;;
     install)
       shift
@@ -60,11 +81,11 @@ done
 
 cmd_args=("install")
 if [ "$has_jar" -eq 0 ]; then
-  cmd_args+=("--daemon-jar" "$DAEMON_JAR")
+  cmd_args+=("--daemon-jar" "$(to_python_path "$DAEMON_JAR")")
 fi
 if [ "$has_mode" -eq 0 ]; then
   cmd_args+=("--mode" "internet-tunnel")
 fi
 cmd_args+=("$@")
 
-exec "$PYTHON_BIN" "$INSTALL_PY" "${cmd_args[@]}"
+exec "$PYTHON_BIN" "$INSTALL_PY_HOST" "${cmd_args[@]}"

@@ -118,7 +118,7 @@ jobs:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           mkdir -p dist
-          mvn -B -ntp org.cyclonedx:cyclonedx-maven-plugin:2.9.1:makeAggregateBom \
+          mvn -B -ntp org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeAggregateBom \
             -DoutputFormat=json \
             -DoutputName=chaos-terminal-sbom
           cp target/chaos-terminal-sbom.json "dist/chaos-terminal-${RELEASE_TAG}-sbom.cdx.json"

@@ -399,11 +399,45 @@ public final class DiagnosticRetrospectiveStore {
         return sanitizeZeroPii(sb.toString());
     }
 
+    static final String FALLBACK_APP_VERSION_NAME = "4.1.1";
+
+    static String resolveAppVersionName(Context context) {
+        if (context != null) {
+            try {
+                android.content.pm.PackageManager pm = context.getPackageManager();
+                String pkg = context.getPackageName();
+                if (pm != null && pkg != null && !pkg.isEmpty()) {
+                    android.content.pm.PackageInfo pi = getPackageInfoCompat(pm, pkg);
+                    if (pi != null && pi.versionName != null && !pi.versionName.trim().isEmpty()) {
+                        return sanitizeZeroPii(pi.versionName.trim());
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return FALLBACK_APP_VERSION_NAME;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static android.content.pm.PackageInfo getPackageInfoCompat(
+            android.content.pm.PackageManager pm, String packageName)
+            throws android.content.pm.PackageManager.NameNotFoundException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return pm.getPackageInfo(
+                    packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0L));
+        }
+        return pm.getPackageInfo(packageName, 0);
+    }
+
     public String buildRedactedDiagnosticReport(
             Context context, String transportSummary, long pingRttMs) {
         StringBuilder sb = new StringBuilder(4096);
         sb.append("=== Chaos Terminal Diagnostics & Retrospectives ===\n");
-        sb.append("Version: 3.5.0 · Android API ").append(Build.VERSION.SDK_INT).append('\n');
+        sb.append("Version: ")
+                .append(resolveAppVersionName(context))
+                .append(" · Android API ")
+                .append(Build.VERSION.SDK_INT)
+                .append('\n');
         sb.append("Transport: ")
                 .append(
                         transportSummary != null && !transportSummary.isEmpty()

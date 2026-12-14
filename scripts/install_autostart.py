@@ -81,6 +81,30 @@ def ensure_private_dir(path: Path) -> Path:
     return path
 
 
+def _owner_only_file_mode(mode: int) -> int:
+    owner_bits = int(mode) & 0o700
+    return 0o700 if (owner_bits & 0o100) else 0o600
+
+
+def _apply_owner_only_chmod(target: Path, mode: int) -> None:
+    safe_mode = _owner_only_file_mode(mode)
+    try:
+        if safe_mode == 0o700:
+            os.chmod(target, 0o700)
+        else:
+            os.chmod(target, 0o600)
+    except OSError:
+        pass
+
+
+def normalize_cli_path(raw: Path, *, is_windows_host: bool | None = None) -> Path:
+    win_host = (os.name == "nt") if is_windows_host is None else is_windows_host
+    s = str(raw)
+    if win_host and len(s) >= 3 and s[0] == "/" and s[1].isalpha() and s[2] == "/":
+        return Path(f"{s[1].upper()}:/{s[3:]}")
+    return raw
+
+
 def atomic_write_mode_bytes(path: Path, payload: bytes, mode: int = 0o600) -> None:
     if path.is_symlink():
         raise RuntimeError(f"Refusing to overwrite symlinked file: {path}")
@@ -99,15 +123,9 @@ def atomic_write_mode_bytes(path: Path, payload: bytes, mode: int = 0o600) -> No
                 handle.write(payload)
                 handle.flush()
                 os.fsync(handle.fileno())
-            try:
-                os.chmod(tmp_path, mode)
-            except OSError:
-                pass
+            _apply_owner_only_chmod(tmp_path, mode)
             os.replace(tmp_path, path)
-            try:
-                os.chmod(path, mode)
-            except OSError:
-                pass
+            _apply_owner_only_chmod(path, mode)
         except BaseException:
             try:
                 tmp_path.unlink(missing_ok=True)
@@ -132,10 +150,7 @@ def atomic_copy_file(source: Path, destination: Path, mode: int = 0o600) -> Path
     if destination.exists():
         try:
             if os.path.samefile(source, destination):
-                try:
-                    os.chmod(destination, mode)
-                except OSError:
-                    pass
+                _apply_owner_only_chmod(destination, mode)
                 return destination.resolve()
         except OSError:
             pass
@@ -149,15 +164,9 @@ def atomic_copy_file(source: Path, destination: Path, mode: int = 0o600) -> Path
                 shutil.copyfileobj(src_fh, dst_fh, length=65536)
                 dst_fh.flush()
                 os.fsync(dst_fh.fileno())
-            try:
-                os.chmod(tmp_path, mode)
-            except OSError:
-                pass
+            _apply_owner_only_chmod(tmp_path, mode)
             os.replace(tmp_path, destination)
-            try:
-                os.chmod(destination, mode)
-            except OSError:
-                pass
+            _apply_owner_only_chmod(destination, mode)
         except BaseException:
             try:
                 tmp_path.unlink(missing_ok=True)
@@ -371,7 +380,19 @@ def deploy_desktop_terminal_hook(
         return None
     target_dir = ensure_private_dir(resolve_config_base_dir(home_dir=home_dir) / "chaos-terminal")
     target_hook = target_dir / DESKTOP_HOOK_FILENAME
-    return atomic_copy_file(src, target_hook, mode=0o755)
+    if target_hook.is_symlink():
+        raise RuntimeError(f"Refusing to overwrite symlinked destination file: {target_hook}")
+    if target_hook.is_file():
+        try:
+            if target_hook.read_bytes() == src.read_bytes():
+                if platform.system().lower() != "windows":
+                    cur_mode = stat.S_IMODE(target_hook.stat().st_mode)
+                    if cur_mode != 0o700:
+                        _apply_owner_only_chmod(target_hook, 0o700)
+                return target_hook.resolve()
+        except OSError:
+            pass
+    return atomic_copy_file(src, target_hook, mode=0o700)
 
 
 def migrate_bashrc_hook_text(
@@ -428,7 +449,7 @@ def migrate_or_install_bashrc_hook(
         raise RuntimeError(f"Refusing to modify symlinked shell rc file: {bashrc_path}")
 
     if bashrc_path.is_file():
-        orig_mode = stat.S_IMODE(bashrc_path.stat().st_mode) or 0o600
+        orig_mode = _owner_only_file_mode(stat.S_IMODE(bashrc_path.stat().st_mode) or 0o600)
         original_text = bashrc_path.read_text(encoding="utf-8")
     else:
         if not opt_in_install:
@@ -776,8 +797,12 @@ def main(argv: list[str] | None = None) -> int:
 
             # action == "install"
             java_bin = resolve_java_binary(args.java_bin)
+            if args.home_dir is not None:
+                args.home_dir = normalize_cli_path(args.home_dir)
+            if args.java_bin is not None:
+                args.java_bin = normalize_cli_path(args.java_bin)
             source_daemon_jar = (
-                args.daemon_jar.expanduser().resolve()
+                normalize_cli_path(args.daemon_jar).expanduser().resolve()
                 if args.daemon_jar is not None
                 else resolve_default_daemon_jar(repo_root)
             )

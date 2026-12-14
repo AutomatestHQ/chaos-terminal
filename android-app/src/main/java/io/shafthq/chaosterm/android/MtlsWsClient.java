@@ -114,6 +114,8 @@ public final class MtlsWsClient implements AutoCloseable {
 
         default void onServerCustomTitleSynced(
                 String sessionId, String customTitle, boolean customTitleLocked) {}
+
+        default void onSessionExited(String sessionId, String title, int exitCode) {}
     }
 
     public record SessionAlertEvent(
@@ -666,7 +668,13 @@ public final class MtlsWsClient implements AutoCloseable {
 
     public void startSession(
             String title, String cwd, String shell, String backend, int cols, int rows) {
-        startSession(title, cwd, shell, backend, true, cols, rows);
+        startSession(title, cwd, shell, backend, false, cols, rows);
+    }
+
+    public int countPendingOfflineCatchupSessions() {
+        synchronized (sessionsById) {
+            return pendingOfflineCatchupIds.size();
+        }
     }
 
     public void startSession(
@@ -1940,6 +1948,8 @@ public final class MtlsWsClient implements AutoCloseable {
                     int exitCode = msg.exitCode() != null ? msg.exitCode() : 0;
                     pendingOfflineCatchupIds.remove(sessionId);
                     TerminalSessionModel session = sessionsById.get(sessionId);
+                    final String exitTitle =
+                            (session != null) ? session.displayTitle() : sessionId;
                     if (session != null) {
                         session.markExited(exitCode);
                         session.buffer()
@@ -1949,6 +1959,10 @@ public final class MtlsWsClient implements AutoCloseable {
                                                 + "]\u001B[0m\r\n");
                         notifySessionsUpdated(null);
                         scheduleCoalescedTerminalFrame();
+                    }
+                    if (!sessionId.isEmpty()) {
+                        mainHandler.post(
+                                () -> listener.onSessionExited(sessionId, exitTitle, exitCode));
                     }
                     break;
                 }

@@ -120,7 +120,7 @@ public final class Pdca3ServerVerificationTest {
 
         E2eeHarness harness = buildE2eeHarness(tmpDir, tmuxSock, true);
         try {
-            runBoundedCommand(5_000L, "tmux", "-L", tmuxSock, "new-session", "-d",
+            runBoundedCommand(5_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "new-session", "-d",
                     "-s", "claude", "-x", "120", "-y", "36",
                     "python3", "-u", tuiScript.toString(), readyFlag.toString(), resultFile.toString());
 
@@ -394,7 +394,7 @@ public final class Pdca3ServerVerificationTest {
         String tmuxSock = "pdca3_c_" + UUID.randomUUID().toString().substring(0, 8);
         try {
             // 1. Split-pane exit-code isolation test
-            runBoundedCommand(5_000L, "tmux", "-L", tmuxSock, "new-session", "-d",
+            runBoundedCommand(5_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "new-session", "-d",
                     "-s", "split-iso", "-x", "120", "-y", "36", "/bin/sh");
 
             CountDownLatch exitLatch = new CountDownLatch(1);
@@ -415,7 +415,7 @@ public final class Pdca3ServerVerificationTest {
 
                 Thread.sleep(250L);
                 // Open a split pane in split-iso that exits with status 77
-                runBoundedCommand(5_000L, "tmux", "-L", tmuxSock, "split-window", "-t", "split-iso", "/bin/sh -c 'exit 77'");
+                runBoundedCommand(5_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "split-window", "-t", "split-iso", "/bin/sh -c 'exit 77'");
                 Thread.sleep(300L);
 
                 // Verify split pane closed immediately (NOT stuck as "Pane is dead") and only 1 pane remains
@@ -433,7 +433,7 @@ public final class Pdca3ServerVerificationTest {
             }
 
             // 2. Daemon shutdown / close() cleanup test: live external session must revert remain-on-exit off
-            runBoundedCommand(5_000L, "tmux", "-L", tmuxSock, "new-session", "-d",
+            runBoundedCommand(5_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "new-session", "-d",
                     "-s", "desktop-live", "-x", "120", "-y", "36", "/bin/sh");
             try (PtySessionManager mgr2 = new PtySessionManager(true, tmuxSock)) {
                 List<SessionSummary> d2 = mgr2.listSessions(true);
@@ -452,10 +452,10 @@ public final class Pdca3ServerVerificationTest {
 
             // Typing `exit` on desktop after daemon shutdown must close session in < 250ms (never "Pane is dead")
             long tExit0 = System.currentTimeMillis();
-            runBoundedCommand(5_000L, "tmux", "-L", tmuxSock, "send-keys", "-t", "desktop-live", "exit", "Enter");
+            runBoundedCommand(5_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "send-keys", "-t", "desktop-live", "exit", "Enter");
             boolean closedFast = false;
             while ((System.currentTimeMillis() - tExit0) < 1_000L) {
-                Process hp = new ProcessBuilder("tmux", "-L", tmuxSock, "has-session", "-t", "desktop-live")
+                Process hp = new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "has-session", "-t", "desktop-live")
                         .redirectErrorStream(true).start();
                 hp.waitFor(500, TimeUnit.MILLISECONDS);
                 if (hp.exitValue() != 0) {
@@ -1067,7 +1067,7 @@ public final class Pdca3ServerVerificationTest {
         for (String sock : TRACKED_TEST_TMUX_SOCKETS) {
             if (sock != null && !sock.isBlank()) {
                 try {
-                    new ProcessBuilder("tmux", "-L", sock, "kill-server")
+                    new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server")
                             .redirectErrorStream(true)
                             .start()
                             .waitFor(2, java.util.concurrent.TimeUnit.SECONDS);

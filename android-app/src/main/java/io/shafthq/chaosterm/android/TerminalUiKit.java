@@ -475,7 +475,7 @@ final class TerminalUiKit {
             }
         }
 
-        private void syncHeaderSlotVisibility() {
+        void syncHeaderSlotVisibility() {
             if (topHudHeaderSlot == null) {
                 return;
             }
@@ -1295,6 +1295,7 @@ final class TerminalUiKit {
             foregroundAlertHudBg.setColor(needsInput ? pal.amberTint : pal.emeraldTint);
             foregroundAlertHudChip.setContentDescription(text);
             foregroundAlertHudChip.setVisibility(View.VISIBLE);
+            syncHeaderSlotVisibility();
             foregroundAlertHudChip.postDelayed(
                     hideForegroundAlertHudRunnable, FOREGROUND_ALERT_HUD_AUTO_HIDE_MS);
         }
@@ -1305,6 +1306,7 @@ final class TerminalUiKit {
                 foregroundAlertHudChip.removeCallbacks(hideForegroundAlertHudRunnable);
                 foregroundAlertHudChip.setVisibility(View.GONE);
             }
+            syncHeaderSlotVisibility();
         }
 
         void applyTheme(

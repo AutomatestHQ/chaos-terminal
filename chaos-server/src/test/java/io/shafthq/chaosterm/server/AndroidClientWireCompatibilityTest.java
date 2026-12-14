@@ -794,7 +794,7 @@ public final class AndroidClientWireCompatibilityTest {
         for (String sock : TRACKED_TEST_TMUX_SOCKETS) {
             if (sock != null && !sock.isBlank()) {
                 try {
-                    new ProcessBuilder("tmux", "-L", sock, "kill-server")
+                    new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server")
                             .redirectErrorStream(true)
                             .start()
                             .waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
