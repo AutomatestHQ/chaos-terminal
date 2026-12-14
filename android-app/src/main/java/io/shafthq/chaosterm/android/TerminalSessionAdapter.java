@@ -87,7 +87,17 @@ public final class TerminalSessionAdapter extends BaseAdapter {
             };
 
     public record ScrollAnchor(
-            String sessionId, int firstVisiblePos, long anchorLineNumber, int topOffsetPx) {}
+            String sessionId,
+            int firstVisiblePos,
+            long anchorLineNumber,
+            int topOffsetPx,
+            long oldMaxLineNumber,
+            boolean wasAtBottom) {
+        public ScrollAnchor(
+                String sessionId, int firstVisiblePos, long anchorLineNumber, int topOffsetPx) {
+            this(sessionId, firstVisiblePos, anchorLineNumber, topOffsetPx, -1L, false);
+        }
+    }
 
     static final class ScrollPauseCoordinator {
         private List<StyledLine> committedLines = Collections.emptyList();
@@ -210,6 +220,8 @@ public final class TerminalSessionAdapter extends BaseAdapter {
     private int deferredLayoutRetryCount = 0;
     private WeakReference<ListView> attachedListViewRef = null;
     private Runnable postDeferredCommitCallback = null;
+    private Runnable postFullRebuildBottomKeepCallback = null;
+    private boolean forceWasAtBottomOverride = false;
     private float fontSizeSp = DEFAULT_FONT_SP;
     private ThemePalette themePalette = ThemePalette.DARK;
 
@@ -229,6 +241,14 @@ public final class TerminalSessionAdapter extends BaseAdapter {
 
     public void setPostDeferredCommitCallback(Runnable callback) {
         this.postDeferredCommitCallback = callback;
+    }
+
+    public void setPostFullRebuildBottomKeepCallback(Runnable callback) {
+        this.postFullRebuildBottomKeepCallback = callback;
+    }
+
+    public void setForceWasAtBottomOverride(boolean forceAtBottom) {
+        this.forceWasAtBottomOverride = forceAtBottom;
     }
 
     public void attachListView(ListView listView) {
@@ -302,7 +322,8 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                         ? captureScrollAnchor(
                                 attachedListView,
                                 this.pauseCoordinator.currentSessionId(),
-                                this.pauseCoordinator.committedLines())
+                                this.pauseCoordinator.committedLines(),
+                                this.forceWasAtBottomOverride)
                         : null;
         this.deferredLayoutLines = null;
         this.hasDeferredLayoutLines = false;
@@ -314,8 +335,52 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                 attachedListView, anchor, this.pauseCoordinator.committedLines());
     }
 
+    static long findMaxLineNumber(List<StyledLine> lines) {
+        if (lines == null || lines.isEmpty()) {
+            return -1L;
+        }
+        for (int i = lines.size() - 1; i >= 0; i--) {
+            StyledLine sl = lines.get(i);
+            if (sl != null && sl.lineNumber() >= 0L) {
+                return sl.lineNumber();
+            }
+        }
+        return -1L;
+    }
+
+    static boolean isFullTranscriptLineNumberReplacement(
+            List<StyledLine> nextLines, long anchorLineNumber, long oldMaxLineNumber) {
+        if (nextLines == null || nextLines.isEmpty() || anchorLineNumber < 0L) {
+            return false;
+        }
+        long headLineNum = -1L;
+        for (int i = 0, n = nextLines.size(); i < n; i++) {
+            StyledLine sl = nextLines.get(i);
+            if (sl != null && sl.lineNumber() >= 0L) {
+                headLineNum = sl.lineNumber();
+                break;
+            }
+        }
+        long tailLineNum = findMaxLineNumber(nextLines);
+        if (headLineNum < 0L) {
+            return false;
+        }
+        if (oldMaxLineNumber >= 0L && headLineNum > oldMaxLineNumber) {
+            return true;
+        }
+        return tailLineNum >= 0L && tailLineNum < anchorLineNumber;
+    }
+
     static ScrollAnchor captureScrollAnchor(
             ListView lv, String sessionId, List<StyledLine> oldLines) {
+        return captureScrollAnchor(lv, sessionId, oldLines, false);
+    }
+
+    static ScrollAnchor captureScrollAnchor(
+            ListView lv,
+            String sessionId,
+            List<StyledLine> oldLines,
+            boolean forceWasAtBottom) {
         if (lv == null || oldLines == null || oldLines.isEmpty() || lv.getChildCount() <= 0) {
             return null;
         }
@@ -330,11 +395,29 @@ public final class TerminalSessionAdapter extends BaseAdapter {
         int topPx = firstChild.getTop() - lv.getListPaddingTop();
         StyledLine item = oldLines.get(firstPos);
         long lineNum = (item != null) ? item.lineNumber() : -1L;
-        return new ScrollAnchor(sessionId, firstPos, lineNum, topPx);
+        long oldMaxLineNum = findMaxLineNumber(oldLines);
+        int childCount = lv.getChildCount();
+        int lastVis = lv.getLastVisiblePosition();
+        boolean wasAtBottom = forceWasAtBottom;
+        if (!wasAtBottom && childCount > 0 && lastVis >= oldLines.size() - 1) {
+            View lastChild = lv.getChildAt(childCount - 1);
+            int bottomEdge = lv.getHeight() - lv.getListPaddingBottom();
+            wasAtBottom = (lastChild != null) && (lastChild.getBottom() <= bottomEdge + 2);
+        }
+        return new ScrollAnchor(sessionId, firstPos, lineNum, topPx, oldMaxLineNum, wasAtBottom);
     }
 
     public static int resolveAnchoredPosition(
             List<StyledLine> nextLines, int oldFirstPos, long anchorLineNumber) {
+        return resolveAnchoredPosition(nextLines, oldFirstPos, anchorLineNumber, -1L, false);
+    }
+
+    public static int resolveAnchoredPosition(
+            List<StyledLine> nextLines,
+            int oldFirstPos,
+            long anchorLineNumber,
+            long oldMaxLineNumber,
+            boolean wasAtBottom) {
         if (nextLines == null || nextLines.isEmpty()) {
             return 0;
         }
@@ -362,23 +445,59 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                     }
                 }
             }
+            if (isFullTranscriptLineNumberReplacement(
+                    nextLines, anchorLineNumber, oldMaxLineNumber)) {
+                return wasAtBottom ? (size - 1) : clampedOld;
+            }
             StyledLine head = nextLines.get(0);
             if (head != null && head.lineNumber() > anchorLineNumber) {
-                return 0;
+                if (oldMaxLineNumber >= 0L
+                        || size >= TerminalSessionModel.configuredScrollbackLines()
+                        || oldFirstPos == 0) {
+                    return 0;
+                }
+                return wasAtBottom ? (size - 1) : clampedOld;
             }
         }
         return clampedOld;
     }
 
-    private static void restoreScrollAnchorIfShifted(
+    private void restoreScrollAnchorIfShifted(
             ListView lv, ScrollAnchor anchor, List<StyledLine> nextLines) {
         if (lv == null || anchor == null || nextLines == null || nextLines.isEmpty()) {
             return;
         }
+        boolean fullReplaced =
+                isFullTranscriptLineNumberReplacement(
+                        nextLines, anchor.anchorLineNumber(), anchor.oldMaxLineNumber());
         int newFirstPos =
                 resolveAnchoredPosition(
-                        nextLines, anchor.firstVisiblePos(), anchor.anchorLineNumber());
-        if (newFirstPos != anchor.firstVisiblePos()) {
+                        nextLines,
+                        anchor.firstVisiblePos(),
+                        anchor.anchorLineNumber(),
+                        anchor.oldMaxLineNumber(),
+                        anchor.wasAtBottom());
+        if ((fullReplaced || this.forceWasAtBottomOverride) && anchor.wasAtBottom()) {
+            int lastIdx = nextLines.size() - 1;
+            int availH =
+                    Math.max(
+                            0,
+                            lv.getHeight() - lv.getListPaddingTop() - lv.getListPaddingBottom());
+            int estLastRowH = 0;
+            if (lv.getChildCount() > 0) {
+                View lastChild = lv.getChildAt(lv.getChildCount() - 1);
+                if (lastChild != null && lastChild.getHeight() > 0) {
+                    estLastRowH = lastChild.getHeight();
+                }
+            }
+            int finiteBottomTopPx = Math.max(0, availH - Math.max(1, estLastRowH));
+            lv.setSelectionFromTop(lastIdx, finiteBottomTopPx);
+            if (this.postFullRebuildBottomKeepCallback != null) {
+                this.postFullRebuildBottomKeepCallback.run();
+            }
+            return;
+        }
+        if (fullReplaced || newFirstPos != anchor.firstVisiblePos()) {
             lv.setSelectionFromTop(newFirstPos, anchor.topOffsetPx());
         }
     }
@@ -437,7 +556,8 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                         captureScrollAnchor(
                                 attachedListView,
                                 this.pauseCoordinator.currentSessionId(),
-                                this.pauseCoordinator.committedLines());
+                                this.pauseCoordinator.committedLines(),
+                                this.forceWasAtBottomOverride);
             }
             this.pauseCoordinator.forceCommitLines(this.deferredLayoutLines);
             this.deferredLayoutLines = null;

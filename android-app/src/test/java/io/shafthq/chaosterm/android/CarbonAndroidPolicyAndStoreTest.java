@@ -1051,4 +1051,276 @@ public final class CarbonAndroidPolicyAndStoreTest {
                 225,
                 "Deferred output lines must flush cleanly as soon as scroll state returns to IDLE");
     }
+
+    @Test
+    public void testPromptAndImeMultiChunk1200LineCsi3jRedrawNeverTransportsNearTopV403() {
+        // -------------------------------------------------------------------------
+        // PART A: Prompt submission in a 1,200-line Gemini CLI session ("hrsd-automation-tests")
+        // reproducing 1797236391633.jpeg (25 slow chunks over >600ms with 70ms cellular jitter
+        // and brand-new StyledLine.lineNumber() IDs after CSI 2 J + CSI 3 J + CSI H).
+        // -------------------------------------------------------------------------
+        TerminalSessionModel model =
+                new TerminalSessionModel(
+                        "sess-hrsd-1200",
+                        "hrsd-automation-tests",
+                        "PTY",
+                        "/workspace/hrsd-automation-tests",
+                        "/bin/bash",
+                        true,
+                        0,
+                        true,
+                        80,
+                        35);
+
+        StringBuilder initial1200 = new StringBuilder();
+        for (int i = 0; i < 1200; i++) {
+            if (i > 0) {
+                initial1200.append("\r\n");
+            }
+            initial1200.append(String.format("orig-line-%04d: gemini transcript row", i));
+        }
+        long tMs = 10_000L;
+        model.feedLiveChunkAtForTest(
+                initial1200.toString().getBytes(StandardCharsets.UTF_8), tMs);
+
+        List<StyledLine> preEraseLines = model.snapshotDisplayLinesAt(tMs);
+        Assert.assertEquals(preEraseLines.size(), 1200);
+        model.consumeNewlyCommittedPrimaryLines();
+
+        long oldMaxLineNum = TerminalSessionAdapter.findMaxLineNumber(preEraseLines);
+        long bottomViewerAnchorLineNum = preEraseLines.get(1165).lineNumber();
+        long midHistoryReaderAnchorLineNum = preEraseLines.get(600).lineNumber();
+
+        int totalRebuiltLines = 1220;
+        int chunks = 25;
+        int emittedLines = 0;
+        for (int c = 0; c < chunks; c++) {
+            tMs += (c % 3 == 1) ? 70L : 20L; // 25 chunks spanning ~930 ms with 70 ms cellular jitter
+            int targetEnd = ((c + 1) * totalRebuiltLines) / chunks;
+            StringBuilder chunkSb = new StringBuilder();
+            if (c == 0) {
+                chunkSb.append("\u001b[2J\u001b[3J\u001b[H");
+            }
+            while (emittedLines < targetEnd) {
+                if (emittedLines > 0) {
+                    chunkSb.append("\r\n");
+                }
+                chunkSb.append(String.format("rebuilt-line-%04d: updated gemini row", emittedLines));
+                emittedLines++;
+            }
+            model.feedLiveChunkAtForTest(
+                    chunkSb.toString().getBytes(StandardCharsets.UTF_8), tMs);
+
+            List<StyledLine> midStreamDisplay = model.snapshotDisplayLinesAt(tMs);
+            Assert.assertTrue(
+                    midStreamDisplay.size() >= 1200,
+                    "Prompt redraw chunk "
+                            + c
+                            + " must never expose truncated ~50-line list (got "
+                            + midStreamDisplay.size()
+                            + ")");
+        }
+
+        // Advance past fast recovery once >= 1,200 lines arrived -> atomic swap to 1,220 lines
+        tMs += 40L;
+        Assert.assertFalse(model.isHoldingRedrawFreezeAt(tMs));
+        List<StyledLine> rebuiltLines = model.snapshotDisplayLinesAt(tMs);
+        Assert.assertEquals(rebuiltLines.size(), 1220);
+        Assert.assertTrue(
+                rebuiltLines.get(0).lineNumber() > oldMaxLineNum,
+                "CSI 3 J must mint brand-new lineNumbers > oldMaxLineNum");
+
+        // Net committed primary lines must be exact delta (+20), never +1,200 bogus 999+ new!
+        Assert.assertEquals(model.consumeNewlyCommittedPrimaryLines(), 20);
+
+        // Viewer at bottom (1165, wasAtBottom=true) lands at bottom (1219), never 0 or 49
+        Assert.assertEquals(
+                TerminalSessionAdapter.resolveAnchoredPosition(
+                        rebuiltLines, 1165, bottomViewerAnchorLineNum, oldMaxLineNum, true),
+                1219);
+        // Reader scrolled up mid-history (600, wasAtBottom=false) stays at 600, never 0, 49, or 1219
+        Assert.assertEquals(
+                TerminalSessionAdapter.resolveAnchoredPosition(
+                        rebuiltLines, 600, midHistoryReaderAnchorLineNum, oldMaxLineNum, false),
+                600);
+
+        // -------------------------------------------------------------------------
+        // PART B: Soft-keyboard (IME) open (height 1800 -> 900, rows 35 -> 18) and
+        // close (height 900 -> 1800, rows 18 -> 35) + SIGWINCH 1,220-line CSI 3 J redraws.
+        // -------------------------------------------------------------------------
+        ViewportScrollAndZoomController.HeightTransitionViewportGuard bottomImeGuard =
+                new ViewportScrollAndZoomController.HeightTransitionViewportGuard();
+        ViewportScrollAndZoomController.HeightTransitionViewportGuard midHistoryImeGuard =
+                new ViewportScrollAndZoomController.HeightTransitionViewportGuard();
+
+        // 1. IME opens (height: 1800 -> 1350 -> 900):
+        // At 1800px before shrink, bottom viewer was at bottom (true), mid-history reader at 600 (false).
+        bottomImeGuard.onHeightTransitionStep(tMs, true, 1185, 0);
+        midHistoryImeGuard.onHeightTransitionStep(tMs, false, 600, -14);
+
+        // Frame 2 of IME open (height=900px): ListView shrinks with stackFromBottom=false, so raw
+        // isAtBottom transiently becomes false before re-layout — guard MUST preserve pre-IME state!
+        tMs += 60L;
+        bottomImeGuard.onHeightTransitionStep(tMs, false, 1185, 0);
+        midHistoryImeGuard.onHeightTransitionStep(tMs, false, 600, -14);
+        Assert.assertTrue(
+                bottomImeGuard.shouldKeepBottomAligned(tMs),
+                "Bottom viewer must stay bottom-aligned as IME shrinks height 1800->900");
+        Assert.assertTrue(
+                bottomImeGuard.effectiveWasAtBottom(tMs, false),
+                "Transient rawAtBottom=false during IME shrink must not clobber pre-IME bottom state");
+        Assert.assertFalse(
+                midHistoryImeGuard.shouldKeepBottomAligned(tMs),
+                "Mid-history reader at line 600 must never snap to bottom when IME opens");
+        Assert.assertFalse(midHistoryImeGuard.effectiveWasAtBottom(tMs, false));
+
+        // 140 ms debounced height-only resize fires: local resize(80, 18) + remote SESSION_RESIZE(80, 18)
+        tMs += 140L;
+        List<StyledLine> beforeImeOpenResize = model.snapshotDisplayLinesAt(tMs);
+        long preImeOpenMaxLine = TerminalSessionAdapter.findMaxLineNumber(beforeImeOpenResize);
+        long preImeOpenBottomAnchor = beforeImeOpenResize.get(1185).lineNumber();
+        long preImeOpenMidAnchor = beforeImeOpenResize.get(600).lineNumber();
+
+        Assert.assertTrue(model.resizeBufferIfIdle(80, 18));
+        Assert.assertEquals(
+                model.consumeNewlyCommittedPrimaryLines(),
+                0,
+                "Height-only local buffer shrink (rows 35->18) must not emit phantom unseen lines");
+
+        // Workstation PTY receives SIGWINCH (80x18) -> Gemini CLI emits CSI 2 J + CSI 3 J + 1,220 lines
+        // across 25 slow chunks with 70 ms jitter
+        emittedLines = 0;
+        for (int c = 0; c < chunks; c++) {
+            tMs += (c % 3 == 1) ? 70L : 20L;
+            int targetEnd = ((c + 1) * totalRebuiltLines) / chunks;
+            StringBuilder chunkSb = new StringBuilder();
+            if (c == 0) {
+                chunkSb.append("\u001b[2J\u001b[3J\u001b[H");
+            }
+            while (emittedLines < targetEnd) {
+                if (emittedLines > 0) {
+                    chunkSb.append("\r\n");
+                }
+                chunkSb.append(String.format("ime-open-line-%04d: sigwinch 80x18 row", emittedLines));
+                emittedLines++;
+            }
+            model.feedLiveChunkAtForTest(
+                    chunkSb.toString().getBytes(StandardCharsets.UTF_8), tMs);
+            Assert.assertTrue(
+                    model.snapshotDisplayLinesAt(tMs).size() >= 1220,
+                    "IME open SIGWINCH chunk " + c + " must never expose truncated ~50-line list");
+        }
+        tMs += 40L;
+        Assert.assertFalse(model.isHoldingRedrawFreezeAt(tMs));
+        List<StyledLine> afterImeOpenLines = model.snapshotDisplayLinesAt(tMs);
+        Assert.assertEquals(afterImeOpenLines.size(), 1220);
+        Assert.assertEquals(model.consumeNewlyCommittedPrimaryLines(), 0);
+
+        Assert.assertEquals(
+                TerminalSessionAdapter.resolveAnchoredPosition(
+                        afterImeOpenLines,
+                        1185,
+                        preImeOpenBottomAnchor,
+                        preImeOpenMaxLine,
+                        bottomImeGuard.effectiveWasAtBottom(tMs - 800L, true)),
+                1219,
+                "Bottom viewer must remain anchored at bottom (1219) after IME open SIGWINCH");
+        Assert.assertEquals(
+                TerminalSessionAdapter.resolveAnchoredPosition(
+                        afterImeOpenLines,
+                        600,
+                        preImeOpenMidAnchor,
+                        preImeOpenMaxLine,
+                        midHistoryImeGuard.effectiveWasAtBottom(tMs - 800L, false)),
+                600,
+                "Mid-history reader must remain at line 600 after IME open SIGWINCH");
+
+        // 2. IME closes (height: 900 -> 1800, rows 18 -> 35) + SIGWINCH CSI 2 J + CSI 3 J redraw:
+        tMs += 1_000L;
+        bottomImeGuard.onHeightTransitionStep(tMs, true, 1202, 0);
+        midHistoryImeGuard.onHeightTransitionStep(tMs, false, 600, -14);
+        tMs += 140L;
+        long preImeCloseMaxLine = TerminalSessionAdapter.findMaxLineNumber(afterImeOpenLines);
+        long preImeCloseBottomAnchor = afterImeOpenLines.get(1202).lineNumber();
+        long preImeCloseMidAnchor = afterImeOpenLines.get(600).lineNumber();
+
+        Assert.assertTrue(model.resizeBufferIfIdle(80, 35));
+        Assert.assertEquals(model.consumeNewlyCommittedPrimaryLines(), 0);
+
+        emittedLines = 0;
+        for (int c = 0; c < chunks; c++) {
+            tMs += (c % 3 == 1) ? 70L : 20L;
+            int targetEnd = ((c + 1) * totalRebuiltLines) / chunks;
+            StringBuilder chunkSb = new StringBuilder();
+            if (c == 0) {
+                chunkSb.append("\u001b[2J\u001b[3J\u001b[H");
+            }
+            while (emittedLines < targetEnd) {
+                if (emittedLines > 0) {
+                    chunkSb.append("\r\n");
+                }
+                chunkSb.append(String.format("ime-close-line-%04d: sigwinch 80x35 row", emittedLines));
+                emittedLines++;
+            }
+            model.feedLiveChunkAtForTest(
+                    chunkSb.toString().getBytes(StandardCharsets.UTF_8), tMs);
+            Assert.assertTrue(
+                    model.snapshotDisplayLinesAt(tMs).size() >= 1220,
+                    "IME close SIGWINCH chunk " + c + " must never expose truncated ~50-line list");
+        }
+        tMs += 40L;
+        Assert.assertFalse(model.isHoldingRedrawFreezeAt(tMs));
+        List<StyledLine> afterImeCloseLines = model.snapshotDisplayLinesAt(tMs);
+        Assert.assertEquals(afterImeCloseLines.size(), 1220);
+        Assert.assertEquals(
+                TerminalSessionAdapter.resolveAnchoredPosition(
+                        afterImeCloseLines, 1202, preImeCloseBottomAnchor, preImeCloseMaxLine, true),
+                1219);
+        Assert.assertEquals(
+                TerminalSessionAdapter.resolveAnchoredPosition(
+                        afterImeCloseLines, 600, preImeCloseMidAnchor, preImeCloseMaxLine, false),
+                600);
+    }
+
+    @Test
+    public void selectActiveDeviceSealHashPrefersDiagnosticSealOverStaleStoredToken() {
+        String saltHex = "9f4c8e21a7d34b60c5e1827394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d";
+        int iterations = AndroidLockConfig.MIN_PBKDF2_ITERATIONS;
+        String diagnosticCode = "ABCD-1234-EF56-7890";
+        String staleHardwareSerial = "LEGACY-V400-SERIAL-TOKEN";
+        String expectedDiagSealHash =
+                io.shafthq.chaosterm.core.LockHashEngine.computeSaltedHashHex(
+                        saltHex, diagnosticCode, iterations);
+
+        String chosenHash =
+                PhoneDeviceGuard.selectActiveDeviceSealHash(
+                        saltHex,
+                        iterations,
+                        expectedDiagSealHash,
+                        diagnosticCode,
+                        staleHardwareSerial);
+
+        Assert.assertEquals(chosenHash, expectedDiagSealHash);
+    }
+
+    @Test
+    public void selectActiveDeviceSealHashPreservesMatchingProvisionedSerialToken() {
+        String saltHex = "9f4c8e21a7d34b60c5e1827394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d";
+        int iterations = AndroidLockConfig.MIN_PBKDF2_ITERATIONS;
+        String diagnosticCode = "ABCD-1234-EF56-7890";
+        String provisionedSerial = "ACTIVE-SERIAL-TOKEN";
+        String expectedSerialSealHash =
+                io.shafthq.chaosterm.core.LockHashEngine.computeSaltedHashHex(
+                        saltHex, provisionedSerial, iterations);
+
+        String chosenHash =
+                PhoneDeviceGuard.selectActiveDeviceSealHash(
+                        saltHex,
+                        iterations,
+                        expectedSerialSealHash,
+                        diagnosticCode,
+                        provisionedSerial);
+
+        Assert.assertEquals(chosenHash, expectedSerialSealHash);
+    }
 }

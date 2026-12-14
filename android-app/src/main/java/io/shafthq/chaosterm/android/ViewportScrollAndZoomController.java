@@ -88,6 +88,66 @@ final class ViewportScrollAndZoomController {
     private boolean postSnapAdjustScheduled = false;
     private String pendingLayoutSnapSessionId = null;
     private int snapLayoutRetries = 0;
+    static final class HeightTransitionViewportGuard {
+        static final long TRANSITION_HOLD_MS = 750L;
+        private boolean active = false;
+        private boolean wasAtBottomBeforeTransition = false;
+        private int anchorFirstPos = 0;
+        private int anchorTopOffsetPx = 0;
+        private long expiresAtMs = 0L;
+
+        void onHeightTransitionStep(
+                long nowMs,
+                boolean preTransitionWasAtBottom,
+                int currentFirstPos,
+                int currentTopOffsetPx) {
+            if (!this.active || nowMs > this.expiresAtMs) {
+                this.active = true;
+                this.wasAtBottomBeforeTransition = preTransitionWasAtBottom;
+                this.anchorFirstPos = Math.max(0, currentFirstPos);
+                this.anchorTopOffsetPx = currentTopOffsetPx;
+            }
+            this.expiresAtMs = nowMs + TRANSITION_HOLD_MS;
+        }
+
+        void cancelOnUserGesture() {
+            this.active = false;
+            this.wasAtBottomBeforeTransition = false;
+        }
+
+        boolean isActiveAt(long nowMs) {
+            if (this.active && nowMs > this.expiresAtMs) {
+                this.active = false;
+                this.wasAtBottomBeforeTransition = false;
+            }
+            return this.active;
+        }
+
+        boolean shouldKeepBottomAligned(long nowMs) {
+            return isActiveAt(nowMs) && this.wasAtBottomBeforeTransition;
+        }
+
+        boolean effectiveWasAtBottom(long nowMs, boolean rawAtBottomNow) {
+            if (isActiveAt(nowMs)) {
+                return this.wasAtBottomBeforeTransition;
+            }
+            return rawAtBottomNow;
+        }
+
+        int anchorFirstPos() {
+            return this.anchorFirstPos;
+        }
+
+        int anchorTopOffsetPx() {
+            return this.anchorTopOffsetPx;
+        }
+    }
+
+    private final HeightTransitionViewportGuard heightTransitionGuard =
+            new HeightTransitionViewportGuard();
+    private boolean lastStableAtExactBottom = true;
+    private int lastObservedListHeightPx = -1;
+    private boolean heightBottomKeepPosted = false;
     private boolean heightSettleResizePending = false;
     private final Runnable settledHeightResizeRunnable =
             new Runnable() {
@@ -97,8 +157,17 @@ final class ViewportScrollAndZoomController {
                     if (activity.isFinishing() || activity.isDestroyed()) {
                         return;
                     }
+                    long now = SystemClock.uptimeMillis();
+                    boolean keepBottom =
+                            heightTransitionGuard.shouldKeepBottomAligned(now)
+                                    && !activeListTouchDown
+                                    && !userGestureOrFlingActive;
+                    terminalAdapter.setForceWasAtBottomOverride(keepBottom);
                     recalculateViewportAndArbitrate(false, false);
                     host.refreshActiveSessionViewport(false, true);
+                    if (keepBottom) {
+                        scheduleKeepBottomDuringHeightTransition();
+                    }
                 }
             };
     private boolean activeListTouchDown = false;
@@ -133,6 +202,12 @@ final class ViewportScrollAndZoomController {
         this.mainHandler = mainHandler;
         this.host = host;
         this.terminalAdapter.setPostDeferredCommitCallback(this::syncJumpPillUi);
+        this.terminalAdapter.setPostFullRebuildBottomKeepCallback(
+                () -> {
+                    if (!activeListTouchDown && !userGestureOrFlingActive) {
+                        snapActiveSessionToBottomOnce();
+                    }
+                });
     }
 
     float baseFontSp() {
@@ -211,8 +286,58 @@ final class ViewportScrollAndZoomController {
         }
     }
 
+    private int currentFirstChildTopOffsetPx(AbsListView view) {
+        if (view == null || view.getChildCount() <= 0) {
+            return 0;
+        }
+        View first = view.getChildAt(0);
+        return (first != null) ? (first.getTop() - view.getListPaddingTop()) : 0;
+    }
+
+    private void scheduleKeepBottomDuringHeightTransition() {
+        if (terminalListView == null || terminalAdapter == null || heightBottomKeepPosted) {
+            return;
+        }
+        heightBottomKeepPosted = true;
+        terminalListView.post(
+                () -> {
+                    heightBottomKeepPosted = false;
+                    long now = SystemClock.uptimeMillis();
+                    if (terminalListView == null
+                            || terminalAdapter == null
+                            || activeListTouchDown
+                            || userGestureOrFlingActive) {
+                        return;
+                    }
+                    boolean keepBottom = heightTransitionGuard.shouldKeepBottomAligned(now);
+                    terminalAdapter.setForceWasAtBottomOverride(keepBottom);
+                    if (keepBottom && terminalAdapter.getCount() > 0 && !terminalListView.isInLayout()) {
+                        applyFiniteBottomSelection(terminalAdapter.getCount() - 1);
+                        lastStableAtExactBottom = true;
+                        if (!isActiveInAltScreen()) {
+                            activeBottomLock().onPostLayoutClampVerified(true);
+                        }
+                        syncJumpPillUi();
+                    }
+                });
+    }
+
     void onWindowInsetsPaddingChanged() {
         if (viewportMeasured) {
+            long now = SystemClock.uptimeMillis();
+            if (!activeListTouchDown && !userGestureOrFlingActive && terminalListView != null) {
+                boolean preAtBottom =
+                        heightTransitionGuard.isActiveAt(now)
+                                ? heightTransitionGuard.shouldKeepBottomAligned(now)
+                                : isListViewAtExactPixelBottom(terminalListView);
+                heightTransitionGuard.onHeightTransitionStep(
+                        now,
+                        preAtBottom,
+                        terminalListView.getFirstVisiblePosition(),
+                        currentFirstChildTopOffsetPx(terminalListView));
+                terminalAdapter.setForceWasAtBottomOverride(
+                        heightTransitionGuard.shouldKeepBottomAligned(now));
+            }
             scheduleDebouncedHeightOnlyResize();
         }
     }
@@ -271,6 +396,8 @@ final class ViewportScrollAndZoomController {
                             activeListTouchDown = true;
                             userGestureOrFlingActive = true;
                             pendingLayoutSnapSessionId = null;
+                            heightTransitionGuard.cancelOnUserGesture();
+                            terminalAdapter.setForceWasAtBottomOverride(false);
                             touchDownY = ev.getY();
                             host.onUserScrollGestureStarted();
                             syncAdapterScrollPauseState();
@@ -327,10 +454,22 @@ final class ViewportScrollAndZoomController {
                             userGestureOrFlingActive = false;
                         }
                         syncAdapterScrollPauseState();
+                        long now = SystemClock.uptimeMillis();
+                        if (userGestureOrFlingActive || activeListTouchDown) {
+                            heightTransitionGuard.cancelOnUserGesture();
+                            terminalAdapter.setForceWasAtBottomOverride(false);
+                        }
+                        boolean rawAtBottom = isListViewAtExactPixelBottom(view);
+                        boolean effectiveAtBottom =
+                                heightTransitionGuard.effectiveWasAtBottom(now, rawAtBottom);
+                        if (!heightTransitionGuard.isActiveAt(now)) {
+                            lastStableAtExactBottom = rawAtBottom;
+                            terminalAdapter.setForceWasAtBottomOverride(false);
+                        }
                         if (!isActiveInAltScreen()) {
                             activeBottomLock()
                                     .onScrollObserved(
-                                            isListViewAtExactPixelBottom(view),
+                                            effectiveAtBottom,
                                             userGestureOrFlingActive,
                                             activeListTouchDown);
                         }
@@ -351,10 +490,41 @@ final class ViewportScrollAndZoomController {
                                                         .SCROLL_STATE_TOUCH_SCROLL
                                         || currentListScrollState
                                                 == AbsListView.OnScrollListener.SCROLL_STATE_FLING;
+                        long now = SystemClock.uptimeMillis();
+                        int vh = (view != null) ? view.getHeight() : 0;
+                        boolean listHeightChangedNow =
+                                (lastObservedListHeightPx > 0
+                                        && vh > 0
+                                        && vh != lastObservedListHeightPx);
+                        if (vh > 0) {
+                            lastObservedListHeightPx = vh;
+                        }
+                        if (gestureActive) {
+                            heightTransitionGuard.cancelOnUserGesture();
+                            terminalAdapter.setForceWasAtBottomOverride(false);
+                        } else if (listHeightChangedNow) {
+                            heightTransitionGuard.onHeightTransitionStep(
+                                    now,
+                                    lastStableAtExactBottom,
+                                    firstVisibleItem,
+                                    currentFirstChildTopOffsetPx(view));
+                            terminalAdapter.setForceWasAtBottomOverride(
+                                    heightTransitionGuard.shouldKeepBottomAligned(now));
+                        }
+                        boolean rawAtBottom = isListViewAtExactPixelBottom(view);
+                        boolean effectiveAtBottom =
+                                heightTransitionGuard.effectiveWasAtBottom(now, rawAtBottom);
+                        if (!heightTransitionGuard.isActiveAt(now)) {
+                            lastStableAtExactBottom = rawAtBottom;
+                            terminalAdapter.setForceWasAtBottomOverride(false);
+                        } else if (listHeightChangedNow
+                                && heightTransitionGuard.shouldKeepBottomAligned(now)) {
+                            scheduleKeepBottomDuringHeightTransition();
+                        }
                         if (!isActiveInAltScreen()) {
                             activeBottomLock()
                                     .onScrollObserved(
-                                            isListViewAtExactPixelBottom(view),
+                                            effectiveAtBottom,
                                             gestureActive,
                                             activeListTouchDown);
                         }
@@ -454,6 +624,26 @@ final class ViewportScrollAndZoomController {
                     boolean wasUnmeasured = !viewportMeasured;
                     boolean heightOnlyChange = !wasUnmeasured && oldW > 0 && newW == oldW && newH > 0;
                     if (heightOnlyChange) {
+                        long now = SystemClock.uptimeMillis();
+                        if (!activeListTouchDown && !userGestureOrFlingActive) {
+                            boolean preAtBottom =
+                                    heightTransitionGuard.isActiveAt(now)
+                                            ? heightTransitionGuard.shouldKeepBottomAligned(now)
+                                            : lastStableAtExactBottom;
+                            heightTransitionGuard.onHeightTransitionStep(
+                                    now,
+                                    preAtBottom,
+                                    terminalListView != null
+                                            ? terminalListView.getFirstVisiblePosition()
+                                            : 0,
+                                    currentFirstChildTopOffsetPx(terminalListView));
+                            boolean keepBottom =
+                                    heightTransitionGuard.shouldKeepBottomAligned(now);
+                            terminalAdapter.setForceWasAtBottomOverride(keepBottom);
+                            if (keepBottom) {
+                                scheduleKeepBottomDuringHeightTransition();
+                            }
+                        }
                         scheduleDebouncedHeightOnlyResize();
                         return;
                     }
@@ -1145,6 +1335,7 @@ final class ViewportScrollAndZoomController {
         pendingLayoutSnapSessionId = null;
         final int lastIdx = count - 1;
         applyFiniteBottomSelection(lastIdx);
+        lastStableAtExactBottom = true;
         lock.onPostLayoutClampVerified(true);
         syncJumpPillUi();
 
