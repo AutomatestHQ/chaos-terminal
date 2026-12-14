@@ -27,6 +27,7 @@ import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledSpan;
 import java.lang.ref.WeakReference;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Virtualized 60 Hz {@link ListView} adapter rendering {@link StyledLine} snapshots into
@@ -85,10 +86,124 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                 }
             };
 
-    private List<StyledLine> lines = Collections.emptyList();
-    private boolean viewportFrozen = false;
+    public record ScrollAnchor(
+            String sessionId, int firstVisiblePos, long anchorLineNumber, int topOffsetPx) {}
+
+    static final class ScrollPauseCoordinator {
+        private List<StyledLine> committedLines = Collections.emptyList();
+        private String currentSessionId = null;
+        private boolean viewportFrozen = false;
+        private boolean scrollPaused = false;
+        private List<StyledLine> pendingPausedLines = null;
+        private boolean hasPendingPausedLines = false;
+        private boolean pendingPausedNotify = false;
+
+        List<StyledLine> committedLines() {
+            return this.committedLines;
+        }
+
+        String currentSessionId() {
+            return this.currentSessionId;
+        }
+
+        boolean isViewportFrozen() {
+            return this.viewportFrozen;
+        }
+
+        void setViewportFrozen(boolean frozen) {
+            this.viewportFrozen = frozen;
+        }
+
+        boolean isScrollPaused() {
+            return this.scrollPaused;
+        }
+
+        boolean hasPendingPausedUpdate() {
+            return this.hasPendingPausedLines || this.pendingPausedNotify;
+        }
+
+        void markPendingPausedNotify() {
+            this.pendingPausedNotify = true;
+        }
+
+        void forceCommitLines(List<StyledLine> next) {
+            this.committedLines = (next != null) ? next : Collections.emptyList();
+        }
+
+        void resetOnDetach() {
+            this.scrollPaused = false;
+            this.pendingPausedNotify = false;
+            if (this.hasPendingPausedLines) {
+                this.committedLines =
+                        (this.pendingPausedLines != null)
+                                ? this.pendingPausedLines
+                                : Collections.emptyList();
+                this.pendingPausedLines = null;
+                this.hasPendingPausedLines = false;
+            }
+        }
+
+        record SubmitDisposition(
+                boolean shouldCommitNow,
+                boolean sessionChanged,
+                List<StyledLine> snapshotToCommit) {}
+
+        SubmitDisposition onSubmit(String sessionId, List<StyledLine> nextLines) {
+            boolean sessionChanged = !Objects.equals(this.currentSessionId, sessionId);
+            this.currentSessionId = sessionId;
+            if (!sessionChanged
+                    && this.viewportFrozen
+                    && !this.committedLines.isEmpty()
+                    && nextLines != null
+                    && !nextLines.isEmpty()) {
+                return new SubmitDisposition(false, false, this.committedLines);
+            }
+            List<StyledLine> snapshot =
+                    (nextLines == null || nextLines.isEmpty())
+                            ? Collections.emptyList()
+                            : nextLines;
+            if (sessionChanged && this.scrollPaused) {
+                this.scrollPaused = false;
+                this.pendingPausedLines = null;
+                this.hasPendingPausedLines = false;
+                this.pendingPausedNotify = false;
+            }
+            if (this.scrollPaused) {
+                this.pendingPausedLines = snapshot;
+                this.hasPendingPausedLines = true;
+                return new SubmitDisposition(false, false, snapshot);
+            }
+            return new SubmitDisposition(true, sessionChanged, snapshot);
+        }
+
+        record UnpauseFlush(boolean flushLines, List<StyledLine> latestLines, boolean flushNotifyOnly) {}
+
+        UnpauseFlush setScrollPaused(boolean paused) {
+            if (this.scrollPaused == paused) {
+                return new UnpauseFlush(false, Collections.emptyList(), false);
+            }
+            this.scrollPaused = paused;
+            if (!paused) {
+                if (this.hasPendingPausedLines) {
+                    List<StyledLine> latest = this.pendingPausedLines;
+                    this.pendingPausedLines = null;
+                    this.hasPendingPausedLines = false;
+                    this.pendingPausedNotify = false;
+                    return new UnpauseFlush(true, latest, false);
+                }
+                if (this.pendingPausedNotify) {
+                    this.pendingPausedNotify = false;
+                    return new UnpauseFlush(false, Collections.emptyList(), true);
+                }
+            }
+            return new UnpauseFlush(false, Collections.emptyList(), false);
+        }
+    }
+
+    private final ScrollPauseCoordinator pauseCoordinator = new ScrollPauseCoordinator();
     private List<StyledLine> deferredLayoutLines = null;
     private boolean hasDeferredLayoutLines = false;
+    private boolean deferredSessionChanged = false;
     private static final int MAX_DEFERRED_LAYOUT_RETRIES = 4;
 
     private boolean pendingLayoutNotify = false;
@@ -120,11 +235,9 @@ public final class TerminalSessionAdapter extends BaseAdapter {
         this.attachedListViewRef = (listView != null) ? new WeakReference<>(listView) : null;
         if (listView == null) {
             this.pendingLayoutNotify = false;
+            this.pauseCoordinator.resetOnDetach();
             if (this.hasDeferredLayoutLines) {
-                this.lines =
-                        (this.deferredLayoutLines != null)
-                                ? this.deferredLayoutLines
-                                : Collections.emptyList();
+                this.pauseCoordinator.forceCommitLines(this.deferredLayoutLines);
                 this.deferredLayoutLines = null;
                 this.hasDeferredLayoutLines = false;
             }
@@ -137,31 +250,137 @@ public final class TerminalSessionAdapter extends BaseAdapter {
      * {@code ArrayList} allocations on 60 Hz output frames.
      */
     public void setViewportFrozen(boolean frozen) {
-        this.viewportFrozen = frozen;
+        this.pauseCoordinator.setViewportFrozen(frozen);
     }
 
     public boolean isViewportFrozen() {
-        return this.viewportFrozen;
+        return this.pauseCoordinator.isViewportFrozen();
+    }
+
+    public boolean isScrollPaused() {
+        return this.pauseCoordinator.isScrollPaused();
+    }
+
+    public boolean hasPendingPausedUpdate() {
+        return this.pauseCoordinator.hasPendingPausedUpdate();
+    }
+
+    public void setScrollPaused(boolean paused) {
+        ScrollPauseCoordinator.UnpauseFlush flush = this.pauseCoordinator.setScrollPaused(paused);
+        if (flush.flushLines()) {
+            commitSnapshotWithAnchorPreservation(flush.latestLines(), false);
+        } else if (flush.flushNotifyOnly()) {
+            safeNotifyDataSetChanged();
+        }
     }
 
     public void submitLines(List<StyledLine> nextLines) {
-        if (this.viewportFrozen && !this.lines.isEmpty() && nextLines != null && !nextLines.isEmpty()) {
-            return;
+        submitLines(this.pauseCoordinator.currentSessionId(), nextLines);
+    }
+
+    public void submitLines(String sessionId, List<StyledLine> nextLines) {
+        ScrollPauseCoordinator.SubmitDisposition disp =
+                this.pauseCoordinator.onSubmit(sessionId, nextLines);
+        if (disp.shouldCommitNow()) {
+            commitSnapshotWithAnchorPreservation(disp.snapshotToCommit(), disp.sessionChanged());
         }
-        List<StyledLine> snapshot =
-                (nextLines == null || nextLines.isEmpty()) ? Collections.emptyList() : nextLines;
+    }
+
+    private void commitSnapshotWithAnchorPreservation(
+            List<StyledLine> snapshot, boolean sessionChanged) {
         ListView attachedListView =
                 (this.attachedListViewRef != null) ? this.attachedListViewRef.get() : null;
         if (attachedListView != null && attachedListView.isInLayout()) {
             this.deferredLayoutLines = snapshot;
             this.hasDeferredLayoutLines = true;
+            this.deferredSessionChanged |= sessionChanged;
             safeNotifyDataSetChanged();
             return;
         }
+        ScrollAnchor anchor =
+                (!sessionChanged)
+                        ? captureScrollAnchor(
+                                attachedListView,
+                                this.pauseCoordinator.currentSessionId(),
+                                this.pauseCoordinator.committedLines())
+                        : null;
         this.deferredLayoutLines = null;
         this.hasDeferredLayoutLines = false;
-        this.lines = snapshot;
-        safeNotifyDataSetChanged();
+        this.deferredSessionChanged = false;
+        this.pauseCoordinator.forceCommitLines(snapshot);
+        this.deferredLayoutRetryCount = 0;
+        super.notifyDataSetChanged();
+        restoreScrollAnchorIfShifted(
+                attachedListView, anchor, this.pauseCoordinator.committedLines());
+    }
+
+    static ScrollAnchor captureScrollAnchor(
+            ListView lv, String sessionId, List<StyledLine> oldLines) {
+        if (lv == null || oldLines == null || oldLines.isEmpty() || lv.getChildCount() <= 0) {
+            return null;
+        }
+        int firstPos = lv.getFirstVisiblePosition();
+        if (firstPos < 0 || firstPos >= oldLines.size()) {
+            return null;
+        }
+        View firstChild = lv.getChildAt(0);
+        if (firstChild == null) {
+            return null;
+        }
+        int topPx = firstChild.getTop() - lv.getListPaddingTop();
+        StyledLine item = oldLines.get(firstPos);
+        long lineNum = (item != null) ? item.lineNumber() : -1L;
+        return new ScrollAnchor(sessionId, firstPos, lineNum, topPx);
+    }
+
+    public static int resolveAnchoredPosition(
+            List<StyledLine> nextLines, int oldFirstPos, long anchorLineNumber) {
+        if (nextLines == null || nextLines.isEmpty()) {
+            return 0;
+        }
+        int size = nextLines.size();
+        int clampedOld = Math.max(0, Math.min(oldFirstPos, size - 1));
+        if (anchorLineNumber >= 0L) {
+            StyledLine direct = nextLines.get(clampedOld);
+            if (direct != null && direct.lineNumber() == anchorLineNumber) {
+                return clampedOld;
+            }
+            int maxDelta = Math.max(clampedOld, (size - 1) - clampedOld);
+            for (int d = 1; d <= maxDelta; d++) {
+                int left = clampedOld - d;
+                if (left >= 0) {
+                    StyledLine lItem = nextLines.get(left);
+                    if (lItem != null && lItem.lineNumber() == anchorLineNumber) {
+                        return left;
+                    }
+                }
+                int right = clampedOld + d;
+                if (right < size) {
+                    StyledLine rItem = nextLines.get(right);
+                    if (rItem != null && rItem.lineNumber() == anchorLineNumber) {
+                        return right;
+                    }
+                }
+            }
+            StyledLine head = nextLines.get(0);
+            if (head != null && head.lineNumber() > anchorLineNumber) {
+                return 0;
+            }
+        }
+        return clampedOld;
+    }
+
+    private static void restoreScrollAnchorIfShifted(
+            ListView lv, ScrollAnchor anchor, List<StyledLine> nextLines) {
+        if (lv == null || anchor == null || nextLines == null || nextLines.isEmpty()) {
+            return;
+        }
+        int newFirstPos =
+                resolveAnchoredPosition(
+                        nextLines, anchor.firstVisiblePos(), anchor.anchorLineNumber());
+        if (newFirstPos != anchor.firstVisiblePos()) {
+            lv.setSelectionFromTop(newFirstPos, anchor.topOffsetPx());
+        }
     }
 
     public void clearCache() {
@@ -210,18 +429,29 @@ public final class TerminalSessionAdapter extends BaseAdapter {
         safeNotifyDataSetChanged();
     }
 
-    private void commitDeferredLinesIfAny() {
+    private ScrollAnchor commitDeferredLinesAndCaptureAnchor(ListView attachedListView) {
+        ScrollAnchor anchor = null;
         if (this.hasDeferredLayoutLines) {
-            this.lines =
-                    (this.deferredLayoutLines != null)
-                            ? this.deferredLayoutLines
-                            : Collections.emptyList();
+            if (!this.deferredSessionChanged) {
+                anchor =
+                        captureScrollAnchor(
+                                attachedListView,
+                                this.pauseCoordinator.currentSessionId(),
+                                this.pauseCoordinator.committedLines());
+            }
+            this.pauseCoordinator.forceCommitLines(this.deferredLayoutLines);
             this.deferredLayoutLines = null;
             this.hasDeferredLayoutLines = false;
+            this.deferredSessionChanged = false;
         }
+        return anchor;
     }
 
     private void safeNotifyDataSetChanged() {
+        if (this.pauseCoordinator.isScrollPaused()) {
+            this.pauseCoordinator.markPendingPausedNotify();
+            return;
+        }
         ListView attachedListView =
                 (this.attachedListViewRef != null) ? this.attachedListViewRef.get() : null;
         if (attachedListView != null
@@ -233,6 +463,10 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                 Runnable deferredFlush =
                         () -> {
                             this.pendingLayoutNotify = false;
+                            if (this.pauseCoordinator.isScrollPaused()) {
+                                this.pauseCoordinator.markPendingPausedNotify();
+                                return;
+                            }
                             ListView currentLv =
                                     (this.attachedListViewRef != null)
                                             ? this.attachedListViewRef.get()
@@ -246,8 +480,9 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                             }
                             this.deferredLayoutRetryCount = 0;
                             boolean hadDeferred = this.hasDeferredLayoutLines;
-                            commitDeferredLinesIfAny();
+                            ScrollAnchor anchor = commitDeferredLinesAndCaptureAnchor(currentLv);
                             super.notifyDataSetChanged();
+                            restoreScrollAnchorIfShifted(currentLv, anchor, this.pauseCoordinator.committedLines());
                             if (hadDeferred && this.postDeferredCommitCallback != null) {
                                 this.postDeferredCommitCallback.run();
                             }
@@ -259,25 +494,27 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                 if (!posted) {
                     this.pendingLayoutNotify = false;
                     this.deferredLayoutRetryCount = 0;
-                    commitDeferredLinesIfAny();
+                    ScrollAnchor anchor = commitDeferredLinesAndCaptureAnchor(attachedListView);
                     super.notifyDataSetChanged();
+                    restoreScrollAnchorIfShifted(attachedListView, anchor, this.pauseCoordinator.committedLines());
                 }
             }
             return;
         }
         this.deferredLayoutRetryCount = 0;
-        commitDeferredLinesIfAny();
+        ScrollAnchor anchor = commitDeferredLinesAndCaptureAnchor(attachedListView);
         super.notifyDataSetChanged();
+        restoreScrollAnchorIfShifted(attachedListView, anchor, this.pauseCoordinator.committedLines());
     }
 
     @Override
     public int getCount() {
-        return lines.size();
+        return this.pauseCoordinator.committedLines().size();
     }
 
     @Override
     public StyledLine getItem(int position) {
-        List<StyledLine> snapshot = this.lines;
+        List<StyledLine> snapshot = this.pauseCoordinator.committedLines();
         if (position < 0 || position >= snapshot.size()) {
             return EMPTY_STYLED_LINE;
         }
@@ -287,7 +524,7 @@ public final class TerminalSessionAdapter extends BaseAdapter {
 
     @Override
     public long getItemId(int position) {
-        List<StyledLine> snapshot = this.lines;
+        List<StyledLine> snapshot = this.pauseCoordinator.committedLines();
         if (position < 0 || position >= snapshot.size()) {
             return -1L;
         }
@@ -340,7 +577,7 @@ public final class TerminalSessionAdapter extends BaseAdapter {
             holder.appliedFontSp = fontSizeSp;
         }
 
-        List<StyledLine> snapshot = this.lines;
+        List<StyledLine> snapshot = this.pauseCoordinator.committedLines();
         if (position < 0 || position >= snapshot.size()) {
             row.setText("", TextView.BufferType.NORMAL);
             return row;

@@ -61,8 +61,6 @@ final class TerminalKeyDockController {
 
         boolean recalculateViewportOnUserInput();
 
-        void jumpToBottomDeterministically();
-
         void onQuickNewTerminal();
 
         void onPasteToTerminalRequested(String pasteText);
@@ -1913,7 +1911,6 @@ final class TerminalKeyDockController {
                     enterWire,
                     (!isInterrupt && sentResize) ? SIGWINCH_SETTLE_DELAY_MS : 0L,
                     isInterrupt);
-            host.jumpToBottomDeterministically();
             return;
         }
 
@@ -1929,7 +1926,6 @@ final class TerminalKeyDockController {
             clearComposerDraftQuietlyIfPresent();
             enqueueOrderedSessionInput(
                     sid, wireFrames.get(0), sentResize ? SIGWINCH_SETTLE_DELAY_MS : 0L, false);
-            host.jumpToBottomDeterministically();
             return;
         }
 
@@ -1946,7 +1942,6 @@ final class TerminalKeyDockController {
         showSessionScopedCommandEcho(escapedSingleLine);
         clearComposerDraftQuietlyIfPresent();
         final boolean sentWireResize = host.recalculateViewportOnUserInput();
-        host.jumpToBottomDeterministically();
 
         final int utf8Bytes = escapedSingleLine.getBytes(StandardCharsets.UTF_8).length;
         final long submitCrDelayMs = computePostPayloadCrDelayMs(utf8Bytes);
@@ -1976,7 +1971,6 @@ final class TerminalKeyDockController {
             boolean sentResize = host.recalculateViewportOnUserInput();
             enqueueOrderedSessionInput(
                     sid, "\r", sentResize ? SIGWINCH_SETTLE_DELAY_MS : 0L, false);
-            host.jumpToBottomDeterministically();
             return;
         }
 
@@ -1988,7 +1982,6 @@ final class TerminalKeyDockController {
                 wsClient != null ? wsClient.getSession(sid) : null;
         final boolean useBp = shouldUseBracketedPasteForSession(activeSession, true);
         final String wirePayload = TerminalKeyEncoder.encodePaste(cleanText, useBp);
-        host.jumpToBottomDeterministically();
 
         final int utf8Bytes = wirePayload.getBytes(StandardCharsets.UTF_8).length;
         final long submitCrDelayMs = computePostPayloadCrDelayMs(utf8Bytes);
@@ -2223,7 +2216,6 @@ final class TerminalKeyDockController {
         final String sid = activeSessionId;
         boolean isInterrupt = isInterruptWireSequence(wireSeq);
         boolean sentResize = host.recalculateViewportOnUserInput();
-        host.jumpToBottomDeterministically();
         long minDelayMs = (!isInterrupt && sentResize) ? SIGWINCH_SETTLE_DELAY_MS : 0L;
         enqueueOrderedSessionInput(sid, wireSeq, minDelayMs, isInterrupt);
     }

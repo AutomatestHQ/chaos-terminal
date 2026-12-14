@@ -909,4 +909,146 @@ public final class CarbonAndroidPolicyAndStoreTest {
         Assert.assertEquals(echoSummary, "First line\\nSecond line\\nThird line");
         Assert.assertEquals(echoSummary.indexOf('\n'), -1);
     }
+
+    @Test
+    public void testStrictTwoTriggerSnapPolicyTabSwitchAndForegroundOnlyV402() {
+        SnapToBottomPolicy policy = new SnapToBottomPolicy();
+
+        // 1. Cold launch snaps once on initial session open (+ at most one post-connect replay settle)
+        policy.onActivityCreated(true);
+        Assert.assertTrue(policy.hasPendingSnap());
+        // Offline cached render on cold start snaps immediately and awaits live connect settle
+        Assert.assertTrue(
+                policy.consumePendingSnapForRender("tab-a", false, true, false),
+                "Cold launch must snap cached session to bottom immediately");
+        Assert.assertFalse(
+                policy.consumePendingSnapForRender("tab-a", false, true, false),
+                "Must not re-snap while still offline after initial cold-launch snap");
+        // Live reconnect arrives while replay still streaming -> waits until replay settles
+        Assert.assertFalse(policy.consumePendingSnapForRender("tab-a", true, false, false));
+        // Initial replay completes -> single settle snap, then completely disarmed
+        Assert.assertTrue(policy.consumePendingSnapForRender("tab-a", true, true, false));
+        Assert.assertFalse(policy.hasPendingSnap());
+
+        // 2. Subsequent SESSION_OUTPUT, prompt send, IME keyboard open/close, and zoom NEVER snap
+        for (int frame = 0; frame < 5; frame++) {
+            Assert.assertFalse(
+                    policy.consumePendingSnapForRender("tab-a", true, true, true),
+                    "Live SESSION_OUTPUT must never auto-snap");
+        }
+
+        // 3. Selecting the ALREADY-active tab is a no-op (never snaps)
+        Assert.assertFalse(policy.onTabSwitched("tab-a", "tab-a", true, false));
+        Assert.assertFalse(policy.consumePendingSnapForRender("tab-a", true, true, false));
+
+        // 4. Trigger 1: Switching to a different tab snaps once and immediately disarms
+        Assert.assertTrue(policy.onTabSwitched("tab-a", "tab-b", true, false));
+        Assert.assertTrue(policy.consumePendingSnapForRender("tab-b", true, true, false));
+        Assert.assertFalse(policy.hasPendingSnap());
+        Assert.assertFalse(policy.consumePendingSnapForRender("tab-b", true, true, true));
+
+        // 5. Configuration change (rotation / dark mode) or in-app dialog (no onStop) NEVER snaps
+        policy.onActivityStopped(true); // isChangingConfigurations = true
+        Assert.assertFalse(policy.onActivityForegrounded(true));
+        policy.onActivityCreated(false); // savedInstanceState != null
+        Assert.assertFalse(policy.consumePendingSnapForRender("tab-b", true, true, false));
+
+        // 6. Trigger 2: Backgrounding app (onStop with !isChangingConfigurations) -> foreground resume snaps once
+        policy.onActivityStopped(false);
+        Assert.assertTrue(policy.onActivityForegrounded(true));
+        Assert.assertTrue(policy.consumePendingSnapForRender("tab-b", true, true, false));
+        Assert.assertFalse(policy.hasPendingSnap());
+        Assert.assertFalse(policy.consumePendingSnapForRender("tab-b", true, true, true));
+
+        // 7. User touch scroll cancels any pending post-connect settle immediately
+        policy.onActivityStopped(false);
+        Assert.assertTrue(policy.onActivityForegrounded(false));
+        Assert.assertTrue(policy.consumePendingSnapForRender("tab-b", false, true, false));
+        Assert.assertTrue(policy.hasPendingSnap());
+        policy.onUserScrollGestureStarted();
+        Assert.assertFalse(policy.hasPendingSnap());
+        Assert.assertFalse(policy.consumePendingSnapForRender("tab-b", true, true, false));
+    }
+
+    @Test
+    public void testPermanentNormalListViewScrollingGesturePauseAndAnchorPreservationV402() {
+        // 1. stackFromBottom is permanently false; bottom offset math is strictly finite (never -99999)
+        Assert.assertFalse(
+                ViewportScrollAndZoomController.PERMANENT_STACK_FROM_BOTTOM,
+                "ListView stackFromBottom must remain permanently false to prevent AOSP resetList() jump to index 0");
+        int finiteOffsetNormal =
+                ViewportScrollAndZoomController.computeFiniteBottomSelectionTopOffset(12, 1412, 36);
+        Assert.assertEquals(finiteOffsetNormal, 1364);
+        int finiteOffsetTallRow =
+                ViewportScrollAndZoomController.computeFiniteBottomSelectionTopOffset(12, 1412, 1800);
+        Assert.assertEquals(finiteOffsetTallRow, -400);
+        Assert.assertTrue(finiteOffsetTallRow > -10_000);
+
+        // 2. Anchor index resolution across live appends and scrollback ring-buffer top eviction
+        List<StyledLine> beforeEviction = new ArrayList<>();
+        for (long ln = 100L; ln < 300L; ln++) {
+            beforeEviction.add(
+                    new StyledLine(
+                            ln,
+                            List.of(new StyledSpan("row-" + ln, 0xFFF2F7FF, 0, false, false, false, false, false)),
+                            false,
+                            ""));
+        }
+        // User is scrolled mid-history at index 80 (lineNumber = 180)
+        Assert.assertEquals(beforeEviction.get(80).lineNumber(), 180L);
+
+        // Live append at bottom without top eviction: index remains 80 (zero jump)
+        List<StyledLine> afterBottomAppend = new ArrayList<>(beforeEviction);
+        for (long ln = 300L; ln < 325L; ln++) {
+            afterBottomAppend.add(
+                    new StyledLine(
+                            ln,
+                            List.of(new StyledSpan("row-" + ln, 0xFFF2F7FF, 0, false, false, false, false, false)),
+                            false,
+                            ""));
+        }
+        Assert.assertEquals(
+                TerminalSessionAdapter.resolveAnchoredPosition(afterBottomAppend, 80, 180L),
+                80,
+                "Bottom append without eviction must keep exact index 80");
+
+        // Ring-buffer top eviction drops 35 oldest lines (100..134): lineNumber 180 shifts to index 45 (never 0!)
+        List<StyledLine> afterTopEviction = new ArrayList<>(afterBottomAppend.subList(35, afterBottomAppend.size()));
+        int resolvedAfterEviction =
+                TerminalSessionAdapter.resolveAnchoredPosition(afterTopEviction, 80, 180L);
+        Assert.assertEquals(resolvedAfterEviction, 45);
+        Assert.assertEquals(afterTopEviction.get(resolvedAfterEviction).lineNumber(), 180L);
+        Assert.assertNotEquals(resolvedAfterEviction, 0, "Scrollback eviction must never jump mid-history user to index 0");
+
+        // 3. Touch/fling scroll pause defers dataset mutation mid-gesture and commits atomically at IDLE
+        TerminalSessionAdapter.ScrollPauseCoordinator coordinator =
+                new TerminalSessionAdapter.ScrollPauseCoordinator();
+        TerminalSessionAdapter.ScrollPauseCoordinator.SubmitDisposition initDisp =
+                coordinator.onSubmit("tab-a", beforeEviction);
+        Assert.assertTrue(initDisp.shouldCommitNow());
+        coordinator.forceCommitLines(initDisp.snapshotToCommit());
+        Assert.assertEquals(coordinator.committedLines().size(), 200);
+
+        coordinator.setScrollPaused(true);
+        Assert.assertTrue(coordinator.isScrollPaused());
+        TerminalSessionAdapter.ScrollPauseCoordinator.SubmitDisposition pausedDisp =
+                coordinator.onSubmit("tab-a", afterBottomAppend);
+        Assert.assertFalse(pausedDisp.shouldCommitNow());
+        Assert.assertTrue(coordinator.hasPendingPausedUpdate());
+        Assert.assertEquals(
+                coordinator.committedLines().size(),
+                200,
+                "Adapter count must stay immutable while touch drag or fling is active");
+
+        TerminalSessionAdapter.ScrollPauseCoordinator.UnpauseFlush flush =
+                coordinator.setScrollPaused(false);
+        Assert.assertTrue(flush.flushLines());
+        coordinator.forceCommitLines(flush.latestLines());
+        Assert.assertFalse(coordinator.isScrollPaused());
+        Assert.assertFalse(coordinator.hasPendingPausedUpdate());
+        Assert.assertEquals(
+                coordinator.committedLines().size(),
+                225,
+                "Deferred output lines must flush cleanly as soon as scroll state returns to IDLE");
+    }
 }
