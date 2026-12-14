@@ -98,4 +98,18 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <profile>
+            <id>local-safe-tests</id>
+            <activation>
+                <property>
+                    <name>!env.CI</name>
+                </property>
+            </activation>
+            <properties>
+                <excludedGroups>ci-only</excludedGroups>
+            </properties>
+        </profile>
+    </profiles>
 </project>

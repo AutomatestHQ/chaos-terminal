@@ -31,6 +31,7 @@ import java.util.Optional;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import org.testng.Assert;
+import org.testng.SkipException;
 import org.testng.annotations.Test;
 
 /**
@@ -48,8 +49,16 @@ public final class AndroidClientWireCompatibilityTest {
     private static final String GOOGLE_EMAIL = "owner.host@example.com";
     private static final String OAUTH_CLIENT_ID = "987654321-mobileclient.apps.googleusercontent.com";
 
-    @Test(groups = "posix-pty")
+    private static void requireCiEnvironment(String testName) {
+        if (!"true".equalsIgnoreCase(System.getenv("CI"))) {
+            throw new SkipException(
+                    testName + " touches the default tmux server and is restricted to CI (CI=true); see #24.");
+        }
+    }
+
+    @Test(groups = {"posix-pty", "ci-only"})
     public void verifyAndroidMtlsWsClientProtocolEndToEnd() throws Exception {
+        requireCiEnvironment("verifyAndroidMtlsWsClientProtocolEndToEnd");
         Path tmpDir = Files.createTempDirectory("chaosterm-e2e-wire");
         Path serverP12 = tmpDir.resolve("server.p12");
         Path clientP12 = tmpDir.resolve("client.p12");
@@ -210,8 +219,9 @@ public final class AndroidClientWireCompatibilityTest {
     }
 
 
-    @Test(groups = "posix-pty")
+    @Test(groups = {"posix-pty", "ci-only"})
     public void verifyInternetRelayPinnedEcdhAes256GcmEndToEndAndMitmRejection() throws Exception {
+        requireCiEnvironment("verifyInternetRelayPinnedEcdhAes256GcmEndToEndAndMitmRejection");
         Path tmpDir = Files.createTempDirectory("chaosterm-internet-e2ee");
         Path serverP12 = tmpDir.resolve("server.p12");
         Path clientP12 = tmpDir.resolve("client.p12");
