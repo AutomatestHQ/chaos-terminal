@@ -265,6 +265,49 @@ public final class TerminalKeyEncoder {
         return "\033[200~" + sanitized + "\033[201~";
     }
 
+    /**
+     * Normalizes {@code \r\n} and {@code \r} line breaks to {@code \n}, strips trailing {@code \n}
+     * characters at the end of the composer draft (returning {@code ""} when empty or newline-only),
+     * and encodes every remaining internal {@code \n} ({@code 0x0A}) as the literal two-character
+     * escaped sequence {@code "\\n"} ({@code \} + {@code n}). Guaranteed to contain zero raw
+     * {@code 0x0A} ({@code \n}) or {@code 0x0D} ({@code \r}) control characters.
+     */
+    public static String encodeComposerPromptToSingleEscapedLine(String rawText) {
+        if (rawText == null || rawText.isEmpty()) {
+            return "";
+        }
+        int len = rawText.length();
+        StringBuilder normalized = new StringBuilder(len);
+        for (int i = 0; i < len; i++) {
+            char c = rawText.charAt(i);
+            if (c == '\r') {
+                if (i + 1 < len && rawText.charAt(i + 1) == '\n') {
+                    i++;
+                }
+                normalized.append('\n');
+            } else {
+                normalized.append(c);
+            }
+        }
+        int trimmedLen = normalized.length();
+        while (trimmedLen > 0 && normalized.charAt(trimmedLen - 1) == '\n') {
+            trimmedLen--;
+        }
+        if (trimmedLen == 0) {
+            return "";
+        }
+        StringBuilder escaped = new StringBuilder(trimmedLen + 16);
+        for (int i = 0; i < trimmedLen; i++) {
+            char c = normalized.charAt(i);
+            if (c == '\n') {
+                escaped.append('\\').append('n');
+            } else {
+                escaped.append(c);
+            }
+        }
+        return escaped.toString();
+    }
+
     public static List<String> extractActionableTokens(String plainLine) {
         if (isBlankString(plainLine)) {
             return Collections.emptyList();

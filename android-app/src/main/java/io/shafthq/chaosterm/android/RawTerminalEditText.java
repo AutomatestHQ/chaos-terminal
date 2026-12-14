@@ -44,8 +44,6 @@ final class RawTerminalEditText extends EditText {
 
         void onPasteRequest(String pasteText);
 
-        void onLineSubmitAction();
-
         boolean onKeyEvent(KeyEvent event);
     }
 
@@ -445,6 +443,12 @@ final class RawTerminalEditText extends EditText {
         if (outAttrs != null) {
             outAttrs.imeOptions |=
                     EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
+            if (imeCallback == null || !imeCallback.isRawModeActive()) {
+                outAttrs.imeOptions =
+                        (outAttrs.imeOptions & ~EditorInfo.IME_MASK_ACTION)
+                                | EditorInfo.IME_ACTION_NONE
+                                | EditorInfo.IME_FLAG_NO_ENTER_ACTION;
+            }
         }
         if (base == null) {
             return null;
@@ -494,15 +498,9 @@ final class RawTerminalEditText extends EditText {
                             }
                             if (tailPeek.shift()) {
                                 if (tailCp == '\n' || tailCp == '\r') {
-                                    ModifierStateMachine.Chord chord =
-                                            imeCallback.consumeChordForKeyDispatch();
-                                    imeCallback.dispatchRawWire(
-                                            TerminalKeyEncoder.encodeSpecialKey(
-                                                    SpecialKey.ENTER,
-                                                    chord,
-                                                    imeCallback.isDecckm(),
-                                                    imeCallback.kittyFlags()));
-                                    return true;
+                                    preArmComposingWord = null;
+                                    imeCallback.consumeChordForKeyDispatch();
+                                    return super.commitText("\n", newCursorPosition);
                                 }
                                 int shiftedTail =
                                         TerminalKeyEncoder.applyUsQwertyShift(tailCp);
@@ -528,15 +526,9 @@ final class RawTerminalEditText extends EditText {
                             ModifierStateMachine.Chord tailPeek = imeCallback.peekChord();
                             if (!imeCallback.isRawModeActive() && tailPeek.shift()) {
                                 if (tailCp == '\n' || tailCp == '\r') {
-                                    ModifierStateMachine.Chord chord =
-                                            imeCallback.consumeChordForKeyDispatch();
-                                    imeCallback.dispatchRawWire(
-                                            TerminalKeyEncoder.encodeSpecialKey(
-                                                    SpecialKey.ENTER,
-                                                    chord,
-                                                    imeCallback.isDecckm(),
-                                                    imeCallback.kittyFlags()));
-                                    return true;
+                                    preArmComposingWord = null;
+                                    imeCallback.consumeChordForKeyDispatch();
+                                    return super.commitText("\n", newCursorPosition);
                                 }
                                 int shiftedTail =
                                         TerminalKeyEncoder.applyUsQwertyShift(tailCp);
@@ -587,18 +579,14 @@ final class RawTerminalEditText extends EditText {
                         return true;
                     }
 
-                    // Dock Shift ONLY in ⏎ Line mode
+                    // Dock Shift ONLY in ⏎ Line mode (Enter still inserts '\n', never submits)
                     if (peek.shift()) {
-                        if ("\n".equals(textStr) || "\r".equals(textStr)) {
-                            ModifierStateMachine.Chord chord =
-                                    imeCallback.consumeChordForKeyDispatch();
-                            imeCallback.dispatchRawWire(
-                                    TerminalKeyEncoder.encodeSpecialKey(
-                                            SpecialKey.ENTER,
-                                            chord,
-                                            imeCallback.isDecckm(),
-                                            imeCallback.kittyFlags()));
-                            return true;
+                        if ("\n".equals(textStr)
+                                || "\r".equals(textStr)
+                                || "\r\n".equals(textStr)) {
+                            preArmComposingWord = null;
+                            imeCallback.consumeChordForKeyDispatch();
+                            return super.commitText("\n", newCursorPosition);
                         }
                         int singleCp = extractSingleNewlyTypedCodePoint(text);
                         if (singleCp >= 0
@@ -863,7 +851,10 @@ final class RawTerminalEditText extends EditText {
                 lastShiftedComposingSource = null;
                 if (imeCallback != null) {
                     ModifierStateMachine.Chord peek = imeCallback.peekChord();
-                    if (imeCallback.isRawModeActive() || peek.anyActive()) {
+                    if (TerminalKeyDockController.classifyEnterKeyDisposition(
+                                    imeCallback.isRawModeActive(), peek)
+                            == TerminalKeyDockController.EnterKeyDisposition
+                                    .DISPATCH_RAW_PTY_ENTER) {
                         ModifierStateMachine.Chord chord =
                                 imeCallback.consumeChordForKeyDispatch();
                         inInternalImeDispatch = true;
@@ -879,10 +870,14 @@ final class RawTerminalEditText extends EditText {
                         }
                         return true;
                     }
-                    imeCallback.onLineSubmitAction();
-                    return true;
+                    if (peek.shift()) {
+                        imeCallback.consumeChordForKeyDispatch();
+                    }
+                    preArmComposingWord = null;
+                    clearActiveComposingSpansInPlace();
+                    return super.commitText("\n", 1);
                 }
-                return super.performEditorAction(editorAction);
+                return super.commitText("\n", 1);
             }
 
             @Override

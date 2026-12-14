@@ -3,6 +3,7 @@ package io.shafthq.chaosterm.android;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.os.Build;
@@ -205,6 +206,7 @@ public final class MainActivity extends Activity
                             this);
             watchController.attachUi(this, settingsController::notifyWatchRefresh);
 
+            final boolean[] migratedLineComposerNow = new boolean[] {false};
             diagStore.armCacheRestoreBreadcrumb();
             try {
                 TerminalSessionDiskCache.WorkspacePrefs prefs = diskCache.loadPrefs();
@@ -231,6 +233,28 @@ public final class MainActivity extends Activity
                             keepaliveProfile.pingIntervalSeconds());
                     watchController.setAutoWatchEnabled(autoWatchEnabled);
                 }
+                SharedPreferences migrationPrefs =
+                        getSharedPreferences(
+                                TerminalKeyDockController.PREFS_WORKSPACE_MIGRATIONS,
+                                MODE_PRIVATE);
+                boolean alreadyMigratedV401 =
+                        migrationPrefs.getBoolean(
+                                TerminalKeyDockController.PREF_MIGRATED_DEFAULT_LINE_COMPOSER_V401,
+                                false);
+                defaultRawInputMode =
+                        TerminalKeyDockController.resolveStartupRawInputModeWithV401Migration(
+                                defaultRawInputMode,
+                                alreadyMigratedV401,
+                                () -> {
+                                    migratedLineComposerNow[0] = true;
+                                    migrationPrefs
+                                            .edit()
+                                            .putBoolean(
+                                                    TerminalKeyDockController
+                                                            .PREF_MIGRATED_DEFAULT_LINE_COMPOSER_V401,
+                                                    true)
+                                            .apply();
+                                });
 
                 // ADV1-AND-05: Bind identity-tracked field cleared in onDestroy() (zero Activity leak)
                 wsClient.setAllowAutoViewportResize(autoViewportResizeGuard);
@@ -269,8 +293,12 @@ public final class MainActivity extends Activity
                         restored.sessionId(), restored.buffer().outputRevision());
             }
 
+            if (migratedLineComposerNow[0]) {
+                persistWorkspacePrefsAsync();
+            }
             buildRootUiHierarchy();
-            keyDockController.restoreInstanceState(savedInstanceState, defaultRawInputMode);
+            keyDockController.restoreInstanceState(
+                    migratedLineComposerNow[0] ? null : savedInstanceState, defaultRawInputMode);
             terminalAdapter.attachListView(viewportController.terminalListView());
             terminalAdapter.setThemePalette(activePalette);
             terminalAdapter.setFontSizeSp(viewportController.effectiveFontSp());

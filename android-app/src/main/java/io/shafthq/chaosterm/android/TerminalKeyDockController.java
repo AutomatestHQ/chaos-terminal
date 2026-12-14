@@ -28,6 +28,7 @@ import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowInsetsController;
 import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
@@ -39,6 +40,8 @@ import io.shafthq.chaosterm.core.TerminalKeyEncoder;
 import io.shafthq.chaosterm.core.TerminalKeyEncoder.SpecialKey;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -73,6 +76,79 @@ final class TerminalKeyDockController {
     private static final long KEY_REPEAT_INTERVAL_MS = 55L;
     static final long SIGWINCH_SETTLE_DELAY_MS = 70L;
     static final long LINE_SUBMIT_CR_DELAY_MS = 45L;
+
+    static final String PREFS_WORKSPACE_MIGRATIONS = "chaosterm_workspace_migrations";
+    static final String PREF_MIGRATED_DEFAULT_LINE_COMPOSER_V401 =
+            "migrated_default_line_composer_v401";
+    static final int LINE_COMPOSER_MAX_LINES = 5;
+    static final int LINE_COMPOSER_MULTILINE_INPUT_TYPE =
+            InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+    static final int LINE_COMPOSER_IME_OPTIONS =
+            EditorInfo.IME_ACTION_NONE
+                    | EditorInfo.IME_FLAG_NO_ENTER_ACTION
+                    | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                    | EditorInfo.IME_FLAG_NO_FULLSCREEN;
+
+    enum EnterKeyDisposition {
+        INSERT_COMPOSER_NEWLINE,
+        DISPATCH_RAW_PTY_ENTER
+    }
+
+    /**
+     * Enforces {@code ⏎ Line} multiline composer mode ({@code rawInputMode = false}) by default
+     * and performs a one-time v4.0.1 migration for installs upgrading in place from v4.0.0 that
+     * previously persisted {@code rawInputMode = true}.
+     */
+    static boolean resolveStartupRawInputModeWithV401Migration(
+            boolean persistedDefaultRawMode,
+            boolean alreadyMigratedV401,
+            Runnable onPerformOneTimeMigration) {
+        if (!alreadyMigratedV401) {
+            if (onPerformOneTimeMigration != null) {
+                onPerformOneTimeMigration.run();
+            }
+            return false;
+        }
+        return persistedDefaultRawMode;
+    }
+
+    /**
+     * Classifies soft/hardware {@code Enter} key behavior: in {@code ⏎ Line} composer mode without
+     * Ctrl/Alt chords, {@code Enter} strictly inserts {@code '\n'} into {@code commandEditText}
+     * and never submits the prompt (only clicking the Send button submits).
+     */
+    static EnterKeyDisposition classifyEnterKeyDisposition(
+            boolean isRawInputMode, ModifierStateMachine.Chord effectiveChord) {
+        ModifierStateMachine.Chord eff =
+                (effectiveChord == null) ? ModifierStateMachine.Chord.NONE : effectiveChord;
+        if (isRawInputMode || eff.ctrlOrAltActive()) {
+            return EnterKeyDisposition.DISPATCH_RAW_PTY_ENTER;
+        }
+        return EnterKeyDisposition.INSERT_COMPOSER_NEWLINE;
+    }
+
+    /**
+     * Builds the outbound wire frame sequence when clicking the explicit Send button in
+     * {@code ⏎ Line} composer mode: bare {@code "\r"} when empty/newline-only, or the single-line
+     * escaped payload (zero raw {@code \n}/{@code \r}) followed by one submit {@code "\r"}.
+     */
+    static List<String> buildLineComposerSendWireFrames(String rawComposerDraft) {
+        String prelim =
+                TerminalKeyEncoder.encodeComposerPromptToSingleEscapedLine(rawComposerDraft);
+        if (prelim.isEmpty()) {
+            return Collections.singletonList("\r");
+        }
+        // ADV2-KEY-03: Strip unsafe C0/C1 control bytes before encoding single-line escaped payload + +45ms CR
+        String sanitized = TerminalKeyEncoder.sanitizePastePayload(rawComposerDraft);
+        String escapedSingleLine =
+                TerminalKeyEncoder.encodeComposerPromptToSingleEscapedLine(sanitized);
+        if (escapedSingleLine.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return Collections.unmodifiableList(Arrays.asList(escapedSingleLine, "\r"));
+    }
 
     private static final String STATE_RAW_INPUT_MODE = "chaosterm_state_raw_input_mode";
     private static final String STATE_FN_TRAY_EXPANDED = "chaosterm_state_fn_tray_expanded";
@@ -413,11 +489,6 @@ final class TerminalKeyDockController {
                             }
 
                             @Override
-                            public void onLineSubmitAction() {
-                                dispatchComposerCommand();
-                            }
-
-                            @Override
                             public boolean onKeyEvent(KeyEvent event) {
                                 return handleHardwareOrImeKeyEvent(event);
                             }
@@ -425,22 +496,53 @@ final class TerminalKeyDockController {
         commandEditText.setHint(R.string.composer_hint);
         commandEditText.setHintTextColor(pal.textMuted);
         commandEditText.setTextColor(pal.textPrimary);
+        commandEditText.setSingleLine(false);
+        commandEditText.setInputType(LINE_COMPOSER_MULTILINE_INPUT_TYPE);
+        commandEditText.setImeOptions(LINE_COMPOSER_IME_OPTIONS);
         commandEditText.setTypeface(Typeface.MONOSPACE);
         commandEditText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         commandEditText.setBackground(null);
+        commandEditText.setHorizontallyScrolling(false);
+        commandEditText.setVerticalScrollBarEnabled(true);
+        commandEditText.setScrollBarStyle(View.SCROLLBARS_INSIDE_INSET);
+        commandEditText.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         commandEditText.setMinLines(1);
-        commandEditText.setMaxLines(4);
+        commandEditText.setMaxLines(LINE_COMPOSER_MAX_LINES);
         commandEditText.setMinHeight(dp(48));
         commandEditText.setMinimumHeight(dp(48));
         commandEditText.setFocusable(true);
         commandEditText.setFocusableInTouchMode(true);
         commandEditText.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         commandEditText.setPadding(dp(8), dp(10), dp(6), dp(10));
-        commandEditText.setInputType(
-                InputType.TYPE_CLASS_TEXT
-                        | InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                        | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        commandEditText.setMaxLines(4);
+        commandEditText.setOnTouchListener(
+                (v, event) -> {
+                    if (!rawInputMode
+                            && v.getParent() != null
+                            && (commandEditText.getLineCount() > LINE_COMPOSER_MAX_LINES
+                                    || commandEditText.canScrollVertically(-1)
+                                    || commandEditText.canScrollVertically(1))) {
+                        v.getParent().requestDisallowInterceptTouchEvent(true);
+                        int masked = event.getActionMasked();
+                        if (masked == MotionEvent.ACTION_UP
+                                || masked == MotionEvent.ACTION_CANCEL) {
+                            v.getParent().requestDisallowInterceptTouchEvent(false);
+                        }
+                    }
+                    return false;
+                });
+        commandEditText.setOnEditorActionListener(
+                (v, actionId, event) -> {
+                    if (!rawInputMode) {
+                        if (event == null || event.getAction() == KeyEvent.ACTION_DOWN) {
+                            if (modMachine.peekChord().shift()) {
+                                consumeActiveModifierChord();
+                            }
+                            insertTextIntoLineComposer("\n");
+                        }
+                        return true;
+                    }
+                    return false;
+                });
 
         commandEditText.setOnFocusChangeListener(
                 (v, hasFocus) -> {
@@ -1165,13 +1267,24 @@ final class TerminalKeyDockController {
                                 | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
                                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                                 | (rawInputMode ? 0 : InputType.TYPE_TEXT_FLAG_MULTI_LINE))
-                        : (InputType.TYPE_CLASS_TEXT
-                                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+                        : LINE_COMPOSER_MULTILINE_INPUT_TYPE;
+        int targetImeOptions =
+                rawInputMode
+                        ? (EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN)
+                        : LINE_COMPOSER_IME_OPTIONS;
 
         int prevInputType = commandEditText.getInputType();
+        int prevImeOptions = commandEditText.getImeOptions();
+        commandEditText.setImeOptions(targetImeOptions);
         if (prevInputType != targetInputType) {
             commandEditText.setInputType(targetInputType);
+            commandEditText.setImeOptions(targetImeOptions);
+        } else if (prevImeOptions != targetImeOptions) {
+            InputMethodManager imm =
+                    (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && commandEditText.hasFocus()) {
+                imm.restartInput(commandEditText);
+            }
         } else {
             InputMethodManager imm =
                     (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -1181,8 +1294,10 @@ final class TerminalKeyDockController {
         }
         commandEditText.setTypeface(Typeface.MONOSPACE);
         if (!rawInputMode) {
+            commandEditText.setHorizontallyScrolling(false);
+            commandEditText.setVerticalScrollBarEnabled(true);
             commandEditText.setMinLines(1);
-            commandEditText.setMaxLines(4);
+            commandEditText.setMaxLines(LINE_COMPOSER_MAX_LINES);
             commandEditText.setMinHeight(dp(48));
             commandEditText.setMinimumHeight(dp(48));
         }
@@ -1311,12 +1426,18 @@ final class TerminalKeyDockController {
 
         SpecialKey special = mapKeyCodeToSpecialKey(keyCode);
         if (special != null) {
-            if (!rawInputMode && !effective.anyActive()) {
-                if (special == SpecialKey.ENTER) {
-                    consumedDownKeyCode = keyCode;
-                    dispatchComposerCommand();
-                    return true;
+            if (special == SpecialKey.ENTER
+                    && classifyEnterKeyDisposition(rawInputMode, effective)
+                            == EnterKeyDisposition.INSERT_COMPOSER_NEWLINE) {
+                if (dockChord.shift()) {
+                    consumeActiveModifierChord();
                 }
+                consumedDownKeyCode = keyCode;
+                ensureEditorFocusedForModifierChord();
+                insertTextIntoLineComposer("\n");
+                return true;
+            }
+            if (!rawInputMode && !effective.anyActive()) {
                 // ADV2-KEY-06: Stop held hardware Backspace/Delete cleanly at empty composer
                 if (special == SpecialKey.BACKSPACE || special == SpecialKey.DELETE) {
                     if (hasLineDraft) {
@@ -1796,56 +1917,43 @@ final class TerminalKeyDockController {
             return;
         }
 
-        String rawText =
+        String rawDraft =
                 commandEditText.getText() != null ? commandEditText.getText().toString() : "";
-        rawText = rawText.replace("\r\n", "\n").replace('\r', '\n');
-        while (rawText.endsWith("\n")) {
-            rawText = rawText.substring(0, rawText.length() - 1);
+        List<String> wireFrames = buildLineComposerSendWireFrames(rawDraft);
+        if (wireFrames.isEmpty()) {
+            clearComposerDraftQuietlyIfPresent();
+            return;
         }
-
-        if (rawText.isEmpty()) {
+        if (wireFrames.size() == 1) {
             boolean sentResize = host.recalculateViewportOnUserInput();
-            commandEditText.setText("");
+            clearComposerDraftQuietlyIfPresent();
             enqueueOrderedSessionInput(
-                    sid, "\r", sentResize ? SIGWINCH_SETTLE_DELAY_MS : 0L, false);
+                    sid, wireFrames.get(0), sentResize ? SIGWINCH_SETTLE_DELAY_MS : 0L, false);
             host.jumpToBottomDeterministically();
             return;
         }
 
-        // ADV2-KEY-03: Strip unsafe C0/C1 control bytes and wrap multi-line or TAB-indented scripts
-        // in ?2004h bracketed paste before scheduling payload + +45ms CR!
-        String cleanText = TerminalKeyEncoder.sanitizePastePayload(rawText);
-        cleanText = cleanText.replace("\r\n", "\n").replace('\r', '\n');
-        while (cleanText.endsWith("\n")) {
-            cleanText = cleanText.substring(0, cleanText.length() - 1);
+        final String escapedSingleLine = wireFrames.get(0);
+        final String submitCr = wireFrames.get(1);
+        String historyDraft =
+                TerminalKeyEncoder.sanitizePastePayload(rawDraft)
+                        .replace("\r\n", "\n")
+                        .replace('\r', '\n');
+        while (historyDraft.endsWith("\n")) {
+            historyDraft = historyDraft.substring(0, historyDraft.length() - 1);
         }
-        if (cleanText.isEmpty()) {
-            commandEditText.setText("");
-            return;
-        }
-
-        recordCommandHistoryIfBounded(cleanText);
-        showSessionScopedCommandEcho(cleanText);
-        commandEditText.setText("");
+        recordCommandHistoryIfBounded(historyDraft);
+        showSessionScopedCommandEcho(escapedSingleLine);
+        clearComposerDraftQuietlyIfPresent();
         final boolean sentWireResize = host.recalculateViewportOnUserInput();
-        final TerminalSessionModel activeSession =
-                wsClient != null ? wsClient.getSession(sid) : null;
-        final boolean multiLineOrTabOrLarge =
-                cleanText.indexOf('\n') >= 0
-                        || cleanText.indexOf('\t') >= 0
-                        || cleanText.length() > TerminalUiKit.LARGE_PASTE_CHAR_THRESHOLD;
-        final boolean useBracketedSubmit =
-                multiLineOrTabOrLarge && shouldUseBracketedPasteForSession(activeSession, true);
-        final String wirePayload =
-                useBracketedSubmit ? TerminalKeyEncoder.encodePaste(cleanText, true) : cleanText;
         host.jumpToBottomDeterministically();
 
-        final int utf8Bytes = wirePayload.getBytes(StandardCharsets.UTF_8).length;
+        final int utf8Bytes = escapedSingleLine.getBytes(StandardCharsets.UTF_8).length;
         final long submitCrDelayMs = computePostPayloadCrDelayMs(utf8Bytes);
         final long payloadDelayMs = sentWireResize ? SIGWINCH_SETTLE_DELAY_MS : 0L;
-        enqueueOrderedSessionInput(sid, wirePayload, payloadDelayMs, 0L, false);
+        enqueueOrderedSessionInput(sid, escapedSingleLine, payloadDelayMs, 0L, false);
         enqueueOrderedSessionInput(
-                sid, "\r", payloadDelayMs + submitCrDelayMs, submitCrDelayMs, false);
+                sid, submitCr, payloadDelayMs + submitCrDelayMs, submitCrDelayMs, false);
     }
 
     void submitPasteAndEnterToPty(final String normalizedClip) {
@@ -2044,6 +2152,7 @@ final class TerminalKeyDockController {
             int rawPx = Math.max(2, dp(2));
             commandEditText.setVisibility(View.VISIBLE);
             commandEditText.setAlpha(0.02f);
+            commandEditText.setVerticalScrollBarEnabled(false);
             commandEditText.setMinLines(0);
             commandEditText.setMinHeight(rawPx);
             commandEditText.setMinimumHeight(rawPx);
@@ -2067,12 +2176,18 @@ final class TerminalKeyDockController {
             inputModeToggleChip.setContentDescription(
                     "Input mode: Line buffered. Tap to switch to live Raw terminal mode");
 
+            commandEditText.setSingleLine(false);
+            commandEditText.setInputType(LINE_COMPOSER_MULTILINE_INPUT_TYPE);
+            commandEditText.setImeOptions(LINE_COMPOSER_IME_OPTIONS);
+            commandEditText.setTypeface(Typeface.MONOSPACE);
+            commandEditText.setHorizontallyScrolling(false);
+            commandEditText.setVerticalScrollBarEnabled(true);
             commandEditText.setVisibility(View.VISIBLE);
             commandEditText.setAlpha(1f);
             commandEditText.setCursorVisible(true);
             commandEditText.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
             commandEditText.setMinLines(1);
-            commandEditText.setMaxLines(4);
+            commandEditText.setMaxLines(LINE_COMPOSER_MAX_LINES);
             commandEditText.setMinHeight(dp(48));
             commandEditText.setMinimumHeight(dp(48));
             commandEditText.setPadding(dp(8), dp(10), dp(6), dp(10));

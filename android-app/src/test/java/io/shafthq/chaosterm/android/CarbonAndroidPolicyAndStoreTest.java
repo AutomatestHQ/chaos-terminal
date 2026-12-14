@@ -3,8 +3,12 @@ package io.shafthq.chaosterm.android;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledSpan;
+import android.text.InputType;
+import android.view.inputmethod.EditorInfo;
 import io.shafthq.chaosterm.core.LockHashEngine;
+import io.shafthq.chaosterm.core.ModifierStateMachine;
 import io.shafthq.chaosterm.core.SessionSummary;
+import io.shafthq.chaosterm.core.TerminalKeyEncoder;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -809,5 +813,100 @@ public final class CarbonAndroidPolicyAndStoreTest {
         List<StyledLine> finalLines = model.snapshotDisplayLines();
         Assert.assertTrue(finalLines.size() >= 125, "Expected >=125 final lines, got " + finalLines.size());
         Assert.assertEquals(finalLines.get(0).plainText(), "redrawn-line-1");
+    }
+
+    @Test
+    public void testMultilineComposerDefaultV401MigrationEnterNewlineAndEscapedSend() throws Exception {
+        // 1. Fresh install WorkspacePrefs defaults to ⏎ Line composer mode (defaultRawInputMode == false)
+        Path tempDir = Files.createTempDirectory("cpt_v401_composer_test_");
+        try {
+            TerminalSessionDiskCache freshCache =
+                    new TerminalSessionDiskCache(tempDir.resolve("session_cache_v3.json").toFile());
+            Assert.assertFalse(
+                    freshCache.loadPrefs().defaultRawInputMode(),
+                    "Fresh WorkspacePrefs must default to ⏎ Line composer mode (rawInputMode=false)");
+        } finally {
+            deleteDirQuietly(tempDir.toFile());
+        }
+
+        // 2. One-time v4.0.1 migration switches v4.0.0 installs with persisted rawInputMode=true to ⏎ Line once
+        AtomicLong migrationRuns = new AtomicLong(0L);
+        boolean firstLaunchRawMode =
+                TerminalKeyDockController.resolveStartupRawInputModeWithV401Migration(
+                        true, false, migrationRuns::incrementAndGet);
+        Assert.assertFalse(
+                firstLaunchRawMode,
+                "First launch of v4.0.1 must migrate persisted v4.0.0 rawInputMode=true to ⏎ Line mode");
+        Assert.assertEquals(migrationRuns.get(), 1L);
+
+        // Subsequent v4.0.1 launches after migration flag is set preserve explicit user choice
+        Assert.assertFalse(
+                TerminalKeyDockController.resolveStartupRawInputModeWithV401Migration(
+                        false, true, migrationRuns::incrementAndGet));
+        Assert.assertTrue(
+                TerminalKeyDockController.resolveStartupRawInputModeWithV401Migration(
+                        true, true, migrationRuns::incrementAndGet));
+        Assert.assertEquals(
+                migrationRuns.get(),
+                1L,
+                "One-time v4.0.1 migration callback must not re-fire once alreadyMigratedV401=true");
+
+        // 3. Multiline composer InputType, IME_FLAG_NO_ENTER_ACTION, and maxLines=5 invariants
+        Assert.assertEquals(TerminalKeyDockController.LINE_COMPOSER_MAX_LINES, 5);
+        int inputType = TerminalKeyDockController.LINE_COMPOSER_MULTILINE_INPUT_TYPE;
+        Assert.assertNotEquals(inputType & InputType.TYPE_CLASS_TEXT, 0);
+        Assert.assertNotEquals(inputType & InputType.TYPE_TEXT_FLAG_MULTI_LINE, 0);
+        Assert.assertNotEquals(inputType & InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 0);
+
+        int imeOpts = TerminalKeyDockController.LINE_COMPOSER_IME_OPTIONS;
+        Assert.assertNotEquals(imeOpts & EditorInfo.IME_FLAG_NO_ENTER_ACTION, 0);
+        Assert.assertEquals(
+                imeOpts & EditorInfo.IME_MASK_ACTION,
+                EditorInfo.IME_ACTION_NONE,
+                "Composer imeOptions must not advertise IME_ACTION_SEND or IME_ACTION_DONE");
+
+        // 4. Keyboard Enter in ⏎ Line mode (plain or Shift+Enter) strictly inserts '\n', never submits
+        Assert.assertEquals(
+                TerminalKeyDockController.classifyEnterKeyDisposition(
+                        false, ModifierStateMachine.Chord.NONE),
+                TerminalKeyDockController.EnterKeyDisposition.INSERT_COMPOSER_NEWLINE);
+        Assert.assertEquals(
+                TerminalKeyDockController.classifyEnterKeyDisposition(
+                        false, new ModifierStateMachine.Chord(false, false, true)),
+                TerminalKeyDockController.EnterKeyDisposition.INSERT_COMPOSER_NEWLINE);
+        Assert.assertEquals(
+                TerminalKeyDockController.classifyEnterKeyDisposition(
+                        true, ModifierStateMachine.Chord.NONE),
+                TerminalKeyDockController.EnterKeyDisposition.DISPATCH_RAW_PTY_ENTER);
+        Assert.assertEquals(
+                TerminalKeyDockController.classifyEnterKeyDisposition(
+                        false, new ModifierStateMachine.Chord(true, false, false)),
+                TerminalKeyDockController.EnterKeyDisposition.DISPATCH_RAW_PTY_ENTER);
+
+        // 5. Explicit Send button wire framing: empty -> bare "\r"; single-line unchanged; multiline -> single escaped line + "\r"
+        Assert.assertEquals(
+                TerminalKeyDockController.buildLineComposerSendWireFrames(""), List.of("\r"));
+        Assert.assertEquals(
+                TerminalKeyDockController.buildLineComposerSendWireFrames("\n\r\n"),
+                List.of("\r"));
+        Assert.assertEquals(
+                TerminalKeyDockController.buildLineComposerSendWireFrames("git status"),
+                List.of("git status", "\r"));
+
+        String multilineDraft = "First line\nSecond line\r\nThird line\n";
+        List<String> frames =
+                TerminalKeyDockController.buildLineComposerSendWireFrames(multilineDraft);
+        Assert.assertEquals(frames.size(), 2);
+        Assert.assertEquals(frames.get(0), "First line\\nSecond line\\nThird line");
+        Assert.assertEquals(frames.get(1), "\r");
+        Assert.assertEquals(frames.get(0).indexOf('\n'), -1);
+        Assert.assertEquals(frames.get(0).indexOf('\r'), -1);
+        Assert.assertEquals(
+                TerminalKeyEncoder.encodeComposerPromptToSingleEscapedLine(multilineDraft),
+                frames.get(0));
+
+        String echoSummary = TerminalKeyDockController.formatCommandEchoSummary(frames.get(0));
+        Assert.assertEquals(echoSummary, "First line\\nSecond line\\nThird line");
+        Assert.assertEquals(echoSummary.indexOf('\n'), -1);
     }
 }
