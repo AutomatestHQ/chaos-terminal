@@ -56,6 +56,7 @@ final class ViewportScrollAndZoomController {
     }
 
     private static final long PINCH_WIRE_THROTTLE_MS = 80L;
+    static final long HEIGHT_ONLY_RESIZE_DEBOUNCE_MS = 140L;
     private static final int MAX_SCROLL_LAYOUT_RETRIES = 4;
 
     private final Activity activity;
@@ -84,6 +85,23 @@ final class ViewportScrollAndZoomController {
     private boolean jumpVerifyScheduled = false;
     private boolean passiveFollowScheduled = false;
     private boolean preDrawBottomPinScheduled = false;
+    private int preDrawCancelStreak = 0;
+    private boolean heightSettleResizePending = false;
+    private final Runnable settledHeightResizeRunnable =
+            new Runnable() {
+                @Override
+                public void run() {
+                    heightSettleResizePending = false;
+                    if (activity.isFinishing() || activity.isDestroyed()) {
+                        return;
+                    }
+                    recalculateViewportAndArbitrate(false, false);
+                    host.refreshActiveSessionViewport(false, true);
+                    if (shouldAutoFollowNow() && !activeListTouchDown && !userGestureOrFlingActive) {
+                        clampListViewToExactBottomImmediate();
+                    }
+                }
+            };
     private boolean activeListTouchDown = false;
     private boolean userGestureOrFlingActive = false;
     private int currentListScrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
@@ -117,6 +135,12 @@ final class ViewportScrollAndZoomController {
         this.terminalAdapter = terminalAdapter;
         this.mainHandler = mainHandler;
         this.host = host;
+        this.terminalAdapter.setPostDeferredCommitCallback(
+                () -> {
+                    if (shouldAutoFollowNow() && !activeListTouchDown && !userGestureOrFlingActive) {
+                        clampListViewToExactBottomImmediate();
+                    }
+                });
     }
 
     float baseFontSp() {
@@ -178,7 +202,50 @@ final class ViewportScrollAndZoomController {
     }
 
     void resetResizeArbitratorOnReconnect() {
+        cancelPendingHeightOnlyResize();
         resizeArbitrator.reset();
+    }
+
+    void scheduleDebouncedHeightOnlyResize() {
+        heightSettleResizePending = true;
+        mainHandler.removeCallbacks(settledHeightResizeRunnable);
+        mainHandler.postDelayed(settledHeightResizeRunnable, HEIGHT_ONLY_RESIZE_DEBOUNCE_MS);
+    }
+
+    void cancelPendingHeightOnlyResize() {
+        if (heightSettleResizePending) {
+            heightSettleResizePending = false;
+            mainHandler.removeCallbacks(settledHeightResizeRunnable);
+        }
+    }
+
+    void onWindowInsetsPaddingChanged() {
+        if (shouldAutoFollowNow() && !activeListTouchDown && !userGestureOrFlingActive) {
+            clampListViewToExactBottomImmediate();
+            pinListViewToBottomPreDraw();
+        }
+        if (viewportMeasured) {
+            scheduleDebouncedHeightOnlyResize();
+        }
+    }
+
+    boolean recalculateViewportOnUserInput() {
+        String activeSessionId = host.activeSessionId();
+        TerminalSessionModel active =
+                (wsClient != null && activeSessionId != null)
+                        ? wsClient.getSession(activeSessionId)
+                        : null;
+        if (viewportMeasured
+                && active != null
+                && active.isMobilePtySynced()
+                && activeSessionId.equals(resizeArbitrator.mobileSizedSessionId())
+                && active.buffer().cols() == basePhoneCols) {
+            if (heightSettleResizePending) {
+                scheduleDebouncedHeightOnlyResize();
+            }
+            return false;
+        }
+        return recalculateViewportAndArbitrate(true, false);
     }
 
     void releaseMobileSizeOnTabSwitch(String nextSessionId) {
@@ -252,6 +319,10 @@ final class ViewportScrollAndZoomController {
         terminalListView.setVerticalScrollBarEnabled(true);
         terminalListView.setScrollbarFadingEnabled(false);
         terminalListView.setFastScrollEnabled(false);
+        terminalListView.setTranscriptMode(AbsListView.TRANSCRIPT_MODE_DISABLED);
+        terminalListView.setLayoutAnimation(null);
+        terminalListView.setScrollingCacheEnabled(false);
+        terminalListView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         terminalListView.setStackFromBottom(true);
 
         terminalListView.setOnScrollListener(
@@ -387,15 +458,26 @@ final class ViewportScrollAndZoomController {
                     int newH = bottom - top;
                     int oldW = oldR - oldL;
                     int oldH = oldB - oldT;
-                    if (newW != oldW || newH != oldH) {
-                        boolean wasUnmeasured = !viewportMeasured;
-                        recalculateViewportAndArbitrate(false, false);
-                        if (wasUnmeasured && viewportMeasured) {
-                            host.refreshActiveSessionViewport(false, true);
+                    if (newW == oldW && newH == oldH) {
+                        return;
+                    }
+                    boolean wasUnmeasured = !viewportMeasured;
+                    boolean heightOnlyChange = !wasUnmeasured && oldW > 0 && newW == oldW && newH > 0;
+                    if (heightOnlyChange) {
+                        if (shouldAutoFollowNow() && !activeListTouchDown && !userGestureOrFlingActive) {
+                            clampListViewToExactBottomImmediate();
+                            pinListViewToBottomPreDraw();
                         }
-                        if (newH < oldH && oldH > 0 && shouldAutoFollowNow()) {
-                            jumpToBottomDeterministically();
-                        }
+                        scheduleDebouncedHeightOnlyResize();
+                        return;
+                    }
+                    cancelPendingHeightOnlyResize();
+                    recalculateViewportAndArbitrate(false, false);
+                    if (wasUnmeasured && viewportMeasured) {
+                        host.refreshActiveSessionViewport(false, true);
+                    }
+                    if (shouldAutoFollowNow() && !activeListTouchDown && !userGestureOrFlingActive) {
+                        clampListViewToExactBottomImmediate();
                     }
                 });
     }
@@ -1009,19 +1091,65 @@ final class ViewportScrollAndZoomController {
         }
     }
 
+    /**
+     * Synchronously positions {@code terminalListView} at the exact pixel bottom with zero animation
+     * and zero redundant {@code requestLayout()} calls when the final item is already flush with
+     * {@code viewportBottom}.
+     */
+    boolean clampListViewToExactBottomImmediate() {
+        if (terminalListView == null || terminalAdapter == null) {
+            return false;
+        }
+        if (!isActiveInAltScreen() && !terminalListView.isStackFromBottom()) {
+            terminalListView.setStackFromBottom(true);
+        }
+        int count = terminalAdapter.getCount();
+        if (count <= 0) {
+            return false;
+        }
+        if (terminalListView.isInLayout()) {
+            return false;
+        }
+        int lastIdx = count - 1;
+        int cc = terminalListView.getChildCount();
+        int firstVis = terminalListView.getFirstVisiblePosition();
+        int listHeight = terminalListView.getHeight();
+        int viewportBottom = listHeight - terminalListView.getPaddingBottom();
+        if (cc > 0 && listHeight > 0 && (firstVis + cc - 1) == lastIdx) {
+            View lastChild = terminalListView.getChildAt(cc - 1);
+            if (lastChild != null && lastChild.getHeight() > 0) {
+                int deltaPx = lastChild.getBottom() - viewportBottom;
+                if (Math.abs(deltaPx) <= BottomLockStateMachine.BOTTOM_LOCK_TOLERANCE_PX
+                        && !terminalListView.isLayoutRequested()) {
+                    return false;
+                }
+                int exactRelativeTop =
+                        BottomLockStateMachine.computeExactRelativeTopOffset(
+                                terminalListView.getPaddingTop(),
+                                viewportBottom,
+                                lastChild.getHeight());
+                try {
+                    terminalListView.setSelectionFromTop(lastIdx, exactRelativeTop);
+                    return true;
+                } catch (RuntimeException ignored) {
+                    return false;
+                }
+            }
+        }
+        try {
+            terminalListView.setSelectionFromTop(lastIdx, -99999);
+            return true;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
     void pinListViewToBottomPreDraw() {
         if (terminalListView == null || terminalAdapter == null) {
             return;
         }
         if (!isActiveInAltScreen() && shouldAutoFollowNow() && !terminalListView.isStackFromBottom()) {
             terminalListView.setStackFromBottom(true);
-        }
-        int count = terminalAdapter.getCount();
-        if (count > 0) {
-            try {
-                terminalListView.setSelection(count - 1);
-            } catch (RuntimeException ignored) {
-            }
         }
         if (!preDrawBottomPinScheduled) {
             ViewTreeObserver vto = terminalListView.getViewTreeObserver();
@@ -1032,28 +1160,27 @@ final class ViewportScrollAndZoomController {
                             @Override
                             public boolean onPreDraw() {
                                 preDrawBottomPinScheduled = false;
-                                if (terminalListView != null) {
-                                    ViewTreeObserver curVto = terminalListView.getViewTreeObserver();
-                                    if (curVto != null && curVto.isAlive()) {
-                                        curVto.removeOnPreDrawListener(this);
-                                    }
-                                    if (terminalAdapter != null
-                                             && !activeListTouchDown
-                                             && !userGestureOrFlingActive
-                                             && shouldAutoFollowNow()) {
-                                        if (!isActiveInAltScreen()
-                                                && !terminalListView.isStackFromBottom()) {
-                                            terminalListView.setStackFromBottom(true);
-                                        }
-                                        int c = terminalAdapter.getCount();
-                                        if (c > 0) {
-                                            try {
-                                                terminalListView.setSelection(c - 1);
-                                            } catch (RuntimeException ignored) {
-                                            }
-                                        }
+                                if (terminalListView == null) {
+                                    preDrawCancelStreak = 0;
+                                    return true;
+                                }
+                                ViewTreeObserver curVto = terminalListView.getViewTreeObserver();
+                                if (curVto != null && curVto.isAlive()) {
+                                    curVto.removeOnPreDrawListener(this);
+                                }
+                                if (terminalAdapter != null
+                                        && !activeListTouchDown
+                                        && !userGestureOrFlingActive
+                                        && shouldAutoFollowNow()
+                                        && !isListViewAtExactPixelBottom(terminalListView)) {
+                                    boolean adjusted = clampListViewToExactBottomImmediate();
+                                    if (adjusted && preDrawCancelStreak < 1) {
+                                        preDrawCancelStreak++;
+                                        pinListViewToBottomPreDraw();
+                                        return false;
                                     }
                                 }
+                                preDrawCancelStreak = 0;
                                 return true;
                             }
                         });
@@ -1072,12 +1199,12 @@ final class ViewportScrollAndZoomController {
             followBottomLayoutRetries = 0;
             return;
         }
-        pinListViewToBottomPreDraw();
         if (!host.isActivityStarted() || !terminalListView.isAttachedToWindow()) {
             followBottomLayoutRetries = 0;
             return;
         }
         if (terminalListView.isInLayout()) {
+            pinListViewToBottomPreDraw();
             if (followBottomLayoutRetries < MAX_SCROLL_LAYOUT_RETRIES) {
                 followBottomLayoutRetries++;
                 terminalListView.post(this::followBottomIfPinned);
@@ -1087,13 +1214,12 @@ final class ViewportScrollAndZoomController {
             return;
         }
         followBottomLayoutRetries = 0;
-        int count = terminalAdapter.getCount();
-        if (count <= 0) {
+        if (terminalAdapter.getCount() <= 0) {
             return;
         }
-        try {
-            terminalListView.setSelectionFromTop(count - 1, -99999);
-        } catch (RuntimeException ignored) {
+        boolean requestedLayout = clampListViewToExactBottomImmediate();
+        if (requestedLayout || terminalListView.isLayoutRequested()) {
+            pinListViewToBottomPreDraw();
         }
         if (passiveFollowScheduled) {
             return;
@@ -1109,31 +1235,8 @@ final class ViewportScrollAndZoomController {
                             || !shouldAutoFollowNow()) {
                         return;
                     }
-                    int curCount = terminalAdapter.getCount();
-                    if (curCount <= 0) {
-                        return;
-                    }
-                    int lastIdx = curCount - 1;
-                    int cc = terminalListView.getChildCount();
-                    int lastVis = terminalListView.getFirstVisiblePosition() + cc - 1;
-                    if (cc > 0 && lastVis == lastIdx) {
-                        View lastChild = terminalListView.getChildAt(cc - 1);
-                        if (lastChild == null) {
-                            return;
-                        }
-                        int viewportBottom =
-                                terminalListView.getHeight() - terminalListView.getPaddingBottom();
-                        int slackPx = lastChild.getBottom() - viewportBottom;
-                        if (slackPx > BottomLockStateMachine.BOTTOM_LOCK_TOLERANCE_PX) {
-                            int exactRelativeTop =
-                                    BottomLockStateMachine.computeExactRelativeTopOffset(
-                                            terminalListView.getPaddingTop(),
-                                            viewportBottom,
-                                            lastChild.getHeight());
-                            terminalListView.setSelectionFromTop(lastIdx, exactRelativeTop);
-                        }
-                    } else {
-                        terminalListView.setSelectionFromTop(lastIdx, -99999);
+                    if (!isListViewAtExactPixelBottom(terminalListView)) {
+                        clampListViewToExactBottomImmediate();
                     }
                 });
     }
@@ -1150,7 +1253,6 @@ final class ViewportScrollAndZoomController {
         final BottomLockStateMachine lock = activeBottomLock();
         final String targetSid = host.activeSessionId();
         final long epoch = lock.beginProgrammaticJump();
-        pinListViewToBottomPreDraw();
         syncJumpPillUi();
         if (!terminalListView.isAttachedToWindow()) {
             jumpBottomLayoutRetries = 0;
@@ -1158,6 +1260,7 @@ final class ViewportScrollAndZoomController {
         }
 
         if (terminalListView.isInLayout()) {
+            pinListViewToBottomPreDraw();
             if (jumpBottomLayoutRetries < MAX_SCROLL_LAYOUT_RETRIES) {
                 jumpBottomLayoutRetries++;
                 terminalListView.post(this::jumpToBottomDeterministically);
@@ -1167,9 +1270,11 @@ final class ViewportScrollAndZoomController {
             return;
         }
         jumpBottomLayoutRetries = 0;
-        try {
-            terminalListView.smoothScrollBy(0, 0);
-        } catch (RuntimeException ignored) {
+        if (currentListScrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
+            try {
+                terminalListView.smoothScrollBy(0, 0);
+            } catch (RuntimeException ignored) {
+            }
         }
 
         int count = terminalAdapter.getCount();
@@ -1179,11 +1284,8 @@ final class ViewportScrollAndZoomController {
             return;
         }
 
-        try {
-            terminalListView.setSelectionFromTop(count - 1, -99999);
-        } catch (RuntimeException ignored) {
-        }
-
+        clampListViewToExactBottomImmediate();
+        pinListViewToBottomPreDraw();
         scheduleCoalescedBottomClamp(lock, targetSid, epoch);
     }
 

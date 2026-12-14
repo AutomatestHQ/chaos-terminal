@@ -984,14 +984,25 @@ def resolve_phone_device_anchor(
     android_id: str | None,
     phone_seal: str | None,
     phone_serial: str | None = None,
+    phone_diagnostic_code: str | None = None,
 ) -> tuple[str, str]:
     """
     Return (secret_payload_for_hash, redacted_binding_mode_label).
-    Priority: --phone-serial > --phone-seal > --android-id > normalized phone_mac fallback.
+    Priority: --phone-diagnostic-code > --phone-serial > --phone-seal > --android-id > normalized phone_mac fallback.
+    Note: Android 8+ Settings.Secure.ANDROID_ID (SSAID) is scoped to the APK release signing certificate.
     """
-    provided = sum(1 for x in (phone_serial, phone_seal, android_id) if x)
+    provided = sum(1 for x in (phone_diagnostic_code, phone_serial, phone_seal, android_id) if x)
     if provided > 1:
-        raise ValueError("Pass only one of --phone-serial, --phone-seal, or --android-id.")
+        raise ValueError(
+            "Pass only one of --phone-diagnostic-code, --phone-serial, --phone-seal, or --android-id."
+        )
+    if phone_diagnostic_code:
+        cleaned = phone_diagnostic_code.strip()
+        if not re.fullmatch(r"[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}", cleaned):
+            raise ValueError(
+                "--phone-diagnostic-code must match 4-4-4-4 uppercase hexadecimal format (XXXX-XXXX-XXXX-XXXX)."
+            )
+        return cleaned, "phone_diagnostic_code"
     if phone_serial:
         cleaned = phone_serial.strip().upper()
         if not re.fullmatch(r"[A-Z0-9]{6,32}", cleaned):
@@ -1265,6 +1276,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--phone-seal", help="Optional high-entropy phone application seal secret.")
     parser.add_argument(
+        "--phone-diagnostic-code",
+        metavar="XXXX-XXXX-XXXX-XXXX",
+        help="4-4-4-4 uppercase hex diagnostic code from PhoneDeviceGuard lock card (Android 8+ SSAID is scoped per APK signing keystore).",
+    )
+    parser.add_argument(
         "--google-email",
         default=None,
         help="Authorized Google account email (or set CHAOSTERM_OWNER_EMAIL).",
@@ -1397,6 +1413,7 @@ def main(argv: list[str] | None = None) -> int:
                 android_id=args.android_id,
                 phone_seal=args.phone_seal,
                 phone_serial=args.phone_serial,
+                phone_diagnostic_code=args.phone_diagnostic_code,
             )
 
             bundle = build_lock_bundle(

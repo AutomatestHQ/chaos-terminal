@@ -94,6 +94,7 @@ public final class TerminalSessionAdapter extends BaseAdapter {
     private boolean pendingLayoutNotify = false;
     private int deferredLayoutRetryCount = 0;
     private WeakReference<ListView> attachedListViewRef = null;
+    private Runnable postDeferredCommitCallback = null;
     private float fontSizeSp = DEFAULT_FONT_SP;
     private ThemePalette themePalette = ThemePalette.DARK;
 
@@ -109,6 +110,10 @@ public final class TerminalSessionAdapter extends BaseAdapter {
             // Pure-JVM unit test fallback against stubbed android.jar
         }
         this.mainHandler = resolvedHandler;
+    }
+
+    public void setPostDeferredCommitCallback(Runnable callback) {
+        this.postDeferredCommitCallback = callback;
     }
 
     public void attachListView(ListView listView) {
@@ -240,8 +245,12 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                                 return;
                             }
                             this.deferredLayoutRetryCount = 0;
+                            boolean hadDeferred = this.hasDeferredLayoutLines;
                             commitDeferredLinesIfAny();
                             super.notifyDataSetChanged();
+                            if (hadDeferred && this.postDeferredCommitCallback != null) {
+                                this.postDeferredCommitCallback.run();
+                            }
                         };
                 boolean posted = attachedListView.post(deferredFlush);
                 if (!posted && mainHandler != null) {

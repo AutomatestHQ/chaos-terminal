@@ -55,12 +55,14 @@ jobs:
             scripts/test_retro_ledger.py \
             scripts/publish_surefire_metrics.py \
             scripts/install_autostart.py \
+            scripts/test_install_autostart.py \
             scripts/chaos_phone_fingerprint.py \
             scripts/provision_and_lock.py \
             scripts/test_provisioning_parity.py
-          bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh
+          bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh scripts/install-chaos-autostart.sh
           python scripts/test_retro_ledger.py
           python scripts/test_ci_governance_gate.py
+          python scripts/test_install_autostart.py
           python scripts/ci_governance_gate.py --all
 
       - name: Execute Python + Java PBKDF2 / SPKI / TLSv1.3 mTLS Parity Suite

@@ -1,0 +1,650 @@
+#!/usr/bin/env python3
+"""
+test_install_autostart.py — Unit & Integration Verification Suite for Autostart Upgrade Hardening,
+Zero-Drop systemd KillMode=process, Persistent JAR Staging, Legacy Service/Hook Migration, and
+Diagnostic-Code PBKDF2-HMAC-SHA256 Enrollment Parity.
+
+100% pure-offline Python 3.10+ stdlib `unittest` suite (zero network calls, zero banned brand tokens).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPTS_DIR.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import chaos_phone_fingerprint as cpf  # noqa: E402
+import ci_governance_gate as cgg  # noqa: E402
+import install_autostart as ia  # noqa: E402
+import provision_and_lock as pal  # noqa: E402
+
+
+class AutostartUpgradeHardeningTests(unittest.TestCase):
+    def test_systemd_unit_enforces_killmode_process(self) -> None:
+        doctor_argv, exec_argv = ia.build_daemon_command_Lists(
+            java_bin=Path("/usr/bin/java"),
+            daemon_jar=Path("/home/user/chaos-terminal-bin/chaos-terminal-daemon.jar"),
+            mode="internet-tunnel",
+        )
+        unit_text = ia.render_systemd_user_unit(
+            working_dir=Path("/home/user/chaos-terminal-bin"),
+            doctor_argv=doctor_argv,
+            exec_argv=exec_argv,
+        )
+        lines = unit_text.splitlines()
+        service_idx = lines.index("[Service]")
+        install_idx = lines.index("[Install]")
+        service_block = lines[service_idx:install_idx]
+        self.assertIn("KillMode=process", service_block)
+        self.assertIn("UMask=0077", service_block)
+        self.assertIn("NoNewPrivileges=true", service_block)
+        self.assertTrue(any("--internet-tunnel" in ln and ln.startswith("ExecStart=") for ln in service_block))
+
+    def test_persistent_jar_staging_survives_tmp_deletion_across_os_backends(self) -> None:
+        with tempfile.TemporaryDirectory() as home_tmp, tempfile.TemporaryDirectory() as upgrade_tmp:
+            home = Path(home_tmp)
+            tmp_upgrade_dir = Path(upgrade_tmp)
+            ephemeral_jar = tmp_upgrade_dir / "chaos-terminal-daemon.jar"
+            jar_payload = b"PK\x03\x04FAKE_CHAOS_DAEMON_JAR_V4_PAYLOAD"
+            ia.atomic_write_private_bytes(ephemeral_jar, jar_payload)
+
+            rc = ia.main(
+                [
+                    "install",
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(home),
+                    "--daemon-jar",
+                    str(ephemeral_jar),
+                    "--mode",
+                    "internet-tunnel",
+                    "--no-activate",
+                    "--skip-doctor-preflight",
+                ]
+            )
+            self.assertEqual(rc, 0)
+
+            # Delete ephemeral /tmp upgrade bundle and confirm staged JAR remains intact and referenced
+            ephemeral_jar.unlink()
+            self.assertFalse(ephemeral_jar.exists())
+
+            staged_linux_jar = home / "chaos-terminal-bin" / "chaos-terminal-daemon.jar"
+            self.assertTrue(staged_linux_jar.is_file())
+            self.assertEqual(staged_linux_jar.read_bytes(), jar_payload)
+
+            unit_path = home / ".config" / "systemd" / "user" / ia.SYSTEMD_SERVICE_NAME
+            unit_text = unit_path.read_text(encoding="utf-8")
+            self.assertIn(str(staged_linux_jar), unit_text)
+            self.assertIn(f"WorkingDirectory={staged_linux_jar.parent}", unit_text)
+            self.assertNotIn(str(tmp_upgrade_dir), unit_text)
+            self.assertIn("KillMode=process", unit_text)
+
+            # In-place re-install when source == destination must also succeed cleanly
+            rc_inplace = ia.main(
+                [
+                    "install",
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(home),
+                    "--daemon-jar",
+                    str(staged_linux_jar),
+                    "--no-activate",
+                    "--skip-doctor-preflight",
+                ]
+            )
+            self.assertEqual(rc_inplace, 0)
+            self.assertEqual(staged_linux_jar.read_bytes(), jar_payload)
+
+            # macOS LaunchAgent persistent staging check
+            ephemeral_mac_jar = tmp_upgrade_dir / "mac-daemon.jar"
+            ia.atomic_write_private_bytes(ephemeral_mac_jar, jar_payload + b"_MAC")
+            rc_mac = ia.main(
+                [
+                    "--os",
+                    "darwin",
+                    "--home-dir",
+                    str(home),
+                    "--jar",
+                    str(ephemeral_mac_jar),
+                    "--no-activate",
+                    "--skip-doctor-preflight",
+                ]
+            )
+            self.assertEqual(rc_mac, 0)
+            ephemeral_mac_jar.unlink()
+            plist_path = home / "Library" / "LaunchAgents" / f"{ia.LAUNCHD_LABEL}.plist"
+            plist_data = plistlib.loads(plist_path.read_bytes())
+            self.assertIn(str(staged_linux_jar), plist_data["ProgramArguments"])
+            self.assertEqual(staged_linux_jar.read_bytes(), jar_payload + b"_MAC")
+
+            # Windows persistent staging check (%LOCALAPPDATA%\ChaosTerminal\bin\chaos-terminal-daemon.jar)
+            ephemeral_win_jar = tmp_upgrade_dir / "win-daemon.jar"
+            ia.atomic_write_private_bytes(ephemeral_win_jar, jar_payload + b"_WIN")
+            rc_win = ia.main(
+                [
+                    "install",
+                    "--os",
+                    "windows",
+                    "--home-dir",
+                    str(home),
+                    "--daemon-jar",
+                    str(ephemeral_win_jar),
+                    "--no-activate",
+                    "--skip-doctor-preflight",
+                ]
+            )
+            self.assertEqual(rc_win, 0)
+            ephemeral_win_jar.unlink()
+            staged_win_jar = home / "AppData" / "Local" / "ChaosTerminal" / "bin" / "chaos-terminal-daemon.jar"
+            self.assertTrue(staged_win_jar.is_file())
+            self.assertEqual(staged_win_jar.read_bytes(), jar_payload + b"_WIN")
+
+            # --no-copy-jar opt-out preserves direct source path
+            direct_jar = tmp_upgrade_dir / "direct-in-place.jar"
+            ia.atomic_write_private_bytes(direct_jar, jar_payload)
+            out_buf = io.StringIO()
+            with redirect_stdout(out_buf):
+                rc_nocopy = ia.main(
+                    [
+                        "install",
+                        "--os",
+                        "linux",
+                        "--home-dir",
+                        str(home),
+                        "--daemon-jar",
+                        str(direct_jar),
+                        "--no-copy-jar",
+                        "--dry-run",
+                    ]
+                )
+            self.assertEqual(rc_nocopy, 0)
+            self.assertIn(str(direct_jar.resolve()), out_buf.getvalue())
+
+    def test_cli_jar_alias_implicit_install_and_wrapper_internet_tunnel_default(self) -> None:
+        parser = ia.build_arg_parser()
+
+        args_explicit = parser.parse_args(["install", "--daemon-jar", "/tmp/a.jar"])
+        self.assertEqual(args_explicit.action, "install")
+        self.assertEqual(args_explicit.daemon_jar, Path("/tmp/a.jar"))
+
+        args_implicit_alias = parser.parse_args(["--jar", "/tmp/b.jar"])
+        self.assertEqual(args_implicit_alias.action, "install")
+        self.assertEqual(args_implicit_alias.daemon_jar, Path("/tmp/b.jar"))
+
+        args_implicit_daemon = parser.parse_args(["--daemon-jar", "/tmp/c.jar"])
+        self.assertEqual(args_implicit_daemon.action, "install")
+        self.assertEqual(args_implicit_daemon.daemon_jar, Path("/tmp/c.jar"))
+
+        wrapper_src = SCRIPTS_DIR / "install-chaos-autostart.sh"
+        self.assertTrue(wrapper_src.is_file())
+
+        with tempfile.TemporaryDirectory() as pkg_tmp, tempfile.TemporaryDirectory() as home_tmp:
+            pkg_dir = Path(pkg_tmp)
+            home = Path(home_tmp)
+
+            # Simulate extracted flat daemon release bundle where install-chaos-autostart.sh,
+            # chaos-terminal-daemon.jar, and scripts/install_autostart.py sit together
+            (pkg_dir / "scripts").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(wrapper_src, pkg_dir / "install-chaos-autostart.sh")
+            shutil.copy2(SCRIPTS_DIR / "install_autostart.py", pkg_dir / "scripts" / "install_autostart.py")
+            shutil.copy2(SCRIPTS_DIR / "desktop-terminal-hook.sh", pkg_dir / "scripts" / "desktop-terminal-hook.sh")
+            ia.atomic_write_private_bytes(pkg_dir / "chaos-terminal-daemon.jar", b"PK\x03\x04WRAPPER_JAR")
+
+            # 1) Default invocation -> --mode internet-tunnel & staged persistent JAR
+            default_run = subprocess.run(
+                [
+                    "bash",
+                    str(pkg_dir / "install-chaos-autostart.sh"),
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(home),
+                    "--no-activate",
+                    "--skip-doctor-preflight",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("Installed 0600 systemd user service", default_run.stdout)
+            unit_path = home / ".config" / "systemd" / "user" / ia.SYSTEMD_SERVICE_NAME
+            unit_txt = unit_path.read_text(encoding="utf-8")
+            self.assertIn("--internet-tunnel", unit_txt)
+            self.assertNotIn("--no-beacon", unit_txt)
+            self.assertIn(str(home / "chaos-terminal-bin" / "chaos-terminal-daemon.jar"), unit_txt)
+
+            # 2) Explicit `--mode default` overrides `--mode internet-tunnel`
+            override_run = subprocess.run(
+                [
+                    "bash",
+                    str(pkg_dir / "install-chaos-autostart.sh"),
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(home),
+                    "--mode",
+                    "default",
+                    "--dry-run",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertNotIn("--internet-tunnel", override_run.stdout)
+            self.assertIn("KillMode=process", override_run.stdout)
+
+            # 3) `status` subcommand passes through without injecting install flags
+            status_run = subprocess.run(
+                [
+                    "bash",
+                    str(pkg_dir / "install-chaos-autostart.sh"),
+                    "status",
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(home),
+                    "--no-activate",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("installed=True", status_run.stdout)
+
+    def test_legacy_systemd_retirement_bashrc_migration_idempotency_and_hook_pty_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as home_tmp:
+            home = Path(home_tmp)
+            systemd_dir = home / ".config" / "systemd" / "user"
+            wants_dir = systemd_dir / "default.target.wants"
+            wants_dir.mkdir(parents=True, exist_ok=True)
+
+            legacy_unit_a = systemd_dir / "legacy-pocket-term.service"
+            legacy_unit_b = systemd_dir / "chaos-pocket-terminal.service"
+            unrelated_unit = systemd_dir / "syncthing.service"
+            legacy_unit_a.write_text("[Unit]\nDescription=Legacy A\n", encoding="utf-8")
+            legacy_unit_b.write_text("[Unit]\nDescription=Legacy B\n", encoding="utf-8")
+            unrelated_unit.write_text("[Unit]\nDescription=Unrelated\n", encoding="utf-8")
+            os.symlink(str(legacy_unit_a), str(wants_dir / legacy_unit_a.name))
+
+            bashrc = home / ".bashrc"
+            bashrc.write_text(
+                "# User aliases\n"
+                "alias ll='ls -la'\n"
+                "# Commented ~/.config/old-pocket-term/desktop-terminal-hook.sh stays untouched\n"
+                '[ -f "$HOME/.config/old-pocket-term/desktop-terminal-hook.sh" ] '
+                '&& source "$HOME/.config/old-pocket-term/desktop-terminal-hook.sh"\n'
+                "source ~/.config/other-pocket-term/desktop-terminal-hook.sh\n",
+                encoding="utf-8",
+            )
+            os.chmod(bashrc, 0o640)
+
+            fake_jar = home / "source-daemon.jar"
+            ia.atomic_write_private_bytes(fake_jar, b"PK\x03\x04")
+
+            recorded_cmds: list[list[str]] = []
+
+            def _fake_run(cmd: list[str], *args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+                recorded_cmds.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with (
+                mock.patch("install_autostart.shutil.which", side_effect=lambda name: f"/usr/bin/{name}"),
+                mock.patch("install_autostart.subprocess.run", side_effect=_fake_run),
+            ):
+                rc = ia.main(
+                    [
+                        "install",
+                        "--os",
+                        "linux",
+                        "--home-dir",
+                        str(home),
+                        "--jar",
+                        str(fake_jar),
+                        "--skip-doctor-preflight",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+
+            # Verify legacy units disabled & deleted BEFORE daemon-reload and enable --now chaos-terminal.service
+            self.assertFalse(legacy_unit_a.exists())
+            self.assertFalse(legacy_unit_b.exists())
+            self.assertFalse((wants_dir / legacy_unit_a.name).is_symlink())
+            self.assertTrue(unrelated_unit.is_file())
+            self.assertTrue((systemd_dir / ia.SYSTEMD_SERVICE_NAME).is_file())
+
+            disable_a_idx = recorded_cmds.index(
+                ["/usr/bin/systemctl", "--user", "disable", "--now", "chaos-pocket-terminal.service"]
+            )
+            disable_b_idx = recorded_cmds.index(
+                ["/usr/bin/systemctl", "--user", "disable", "--now", "legacy-pocket-term.service"]
+            )
+            reload_idx = recorded_cmds.index(["/usr/bin/systemctl", "--user", "daemon-reload"])
+            enable_idx = recorded_cmds.index(
+                ["/usr/bin/systemctl", "--user", "enable", "--now", ia.SYSTEMD_SERVICE_NAME]
+            )
+            self.assertLess(disable_a_idx, reload_idx)
+            self.assertLess(disable_b_idx, reload_idx)
+            self.assertLess(reload_idx, enable_idx)
+
+            # Verify desktop-terminal-hook.sh deployed to ~/.config/chaos-terminal/desktop-terminal-hook.sh (0755)
+            deployed_hook = home / ".config" / "chaos-terminal" / "desktop-terminal-hook.sh"
+            self.assertTrue(deployed_hook.is_file())
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(deployed_hook.stat().st_mode), 0o755)
+                self.assertEqual(stat.S_IMODE(bashrc.stat().st_mode), 0o640)
+
+            migrated_bashrc = bashrc.read_text(encoding="utf-8")
+            self.assertIn(
+                "# Commented ~/.config/old-pocket-term/desktop-terminal-hook.sh stays untouched",
+                migrated_bashrc,
+            )
+            self.assertNotIn('"$HOME/.config/old-pocket-term/desktop-terminal-hook.sh"', migrated_bashrc)
+            self.assertNotIn("~/.config/other-pocket-term/desktop-terminal-hook.sh", migrated_bashrc)
+            self.assertIn(
+                '[ -f "$HOME/.config/chaos-terminal/desktop-terminal-hook.sh" ] '
+                '&& source "$HOME/.config/chaos-terminal/desktop-terminal-hook.sh"',
+                migrated_bashrc,
+            )
+
+            # Re-running install must be 100% idempotent on ~/.bashrc
+            rc_second = ia.main(
+                [
+                    "install",
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(home),
+                    "--jar",
+                    str(fake_jar),
+                    "--no-activate",
+                    "--skip-doctor-preflight",
+                ]
+            )
+            self.assertEqual(rc_second, 0)
+            self.assertEqual(bashrc.read_text(encoding="utf-8"), migrated_bashrc)
+
+        # Clean machine without prior hook must NOT have ~/.bashrc modified unless --install-shell-hook is passed
+        with tempfile.TemporaryDirectory() as clean_home_tmp:
+            clean_home = Path(clean_home_tmp)
+            clean_bashrc = clean_home / ".bashrc"
+            clean_bashrc.write_text("export EDITOR=vim\n", encoding="utf-8")
+            fake_jar = clean_home / "daemon.jar"
+            ia.atomic_write_private_bytes(fake_jar, b"PK\x03\x04")
+
+            ia.main(
+                [
+                    "install",
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(clean_home),
+                    "--jar",
+                    str(fake_jar),
+                    "--no-activate",
+                    "--skip-doctor-preflight",
+                ]
+            )
+            self.assertEqual(clean_bashrc.read_text(encoding="utf-8"), "export EDITOR=vim\n")
+
+            # Opting in via --install-shell-hook adds the canonical hook once and stays idempotent
+            ia.main(
+                [
+                    "install",
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(clean_home),
+                    "--jar",
+                    str(fake_jar),
+                    "--install-shell-hook",
+                    "--no-activate",
+                    "--skip-doctor-preflight",
+                ]
+            )
+            opted_in_text = clean_bashrc.read_text(encoding="utf-8")
+            self.assertIn(ia.CANONICAL_BASHRC_HOOK_LINE, opted_in_text)
+            ia.main(
+                [
+                    "install",
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(clean_home),
+                    "--jar",
+                    str(fake_jar),
+                    "--install-shell-hook",
+                    "--no-activate",
+                    "--skip-doctor-preflight",
+                ]
+            )
+            self.assertEqual(clean_bashrc.read_text(encoding="utf-8"), opted_in_text)
+
+        # Verify desktop-terminal-hook.sh skips tmux under CHAOSTERM_MANAGED_PTY and legacy *_MANAGED_PTY
+        with tempfile.TemporaryDirectory() as fake_bin_tmp:
+            fake_bin = Path(fake_bin_tmp)
+            marker_file = fake_bin / "tmux_invoked.marker"
+            fake_tmux = fake_bin / "tmux"
+            fake_tmux.write_text(
+                f"#!/usr/bin/env bash\necho INVOKED >> '{marker_file}'\nexit 0\n",
+                encoding="utf-8",
+            )
+            os.chmod(fake_tmux, 0o755)
+            hook_script = REPO_ROOT / "scripts" / "desktop-terminal-hook.sh"
+
+            base_env = {
+                k: v
+                for k, v in os.environ.items()
+                if not k.endswith("_MANAGED_PTY")
+                and k
+                not in (
+                    "TMUX",
+                    "STY",
+                    "ZELLIJ",
+                    "ASCIINEMA_REC",
+                    "VIMRUNTIME",
+                    "NVIM",
+                    "CHAOSTERM_HOOK_ACTIVE",
+                    "SSH_CONNECTION",
+                    "SSH_CLIENT",
+                    "SSH_TTY",
+                    "INSIDE_EMACS",
+                    "JUPYTER_SERVER_ROOT",
+                    "VSCODE_INJECTION",
+                    "VSCODE_PID",
+                    "CURSOR_TRACE_ID",
+                    "TERMINAL_EMULATOR",
+                    "TERM_PROGRAM",
+                )
+            }
+            base_env["PATH"] = f"{fake_bin}:{base_env.get('PATH', '/usr/bin:/bin')}"
+            base_env["DISPLAY"] = ":0"
+            base_env["TERM"] = "xterm-256color"
+
+            for env_key in ("CHAOSTERM_MANAGED_PTY", "LEGACYCLIENT_MANAGED_PTY"):
+                env_managed = {**base_env, env_key: "1"}
+                proc = subprocess.run(
+                    ["bash", "--norc", "--noprofile", "-i", "-c", f"source '{hook_script}'; echo MANAGED_SKIP_OK"],
+                    env=env_managed,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0)
+                self.assertIn("MANAGED_SKIP_OK", proc.stdout + proc.stderr)
+                self.assertFalse(marker_file.exists(), f"tmux should not have been spawned when {env_key}=1")
+
+            # Without *_MANAGED_PTY, desktop terminal invokes tmux
+            proc_unmanaged = subprocess.run(
+                ["bash", "--norc", "--noprofile", "-i", "-c", f"source '{hook_script}'; echo AFTER_HOOK"],
+                env=base_env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(proc_unmanaged.returncode, 0)
+            self.assertTrue(marker_file.is_file(), "Expected desktop hook to invoke tmux when unmanaged")
+
+    def test_diagnostic_code_pbkdf2_210k_derivation_matches_phone_device_guard_and_java(self) -> None:
+        # Reject malformed / lowercase / non-hex diagnostic codes
+        for bad_code in (
+            "a1b2-c3d4-e5f6-0123",
+            "A1B2C3D4E5F60123",
+            "A1B2-C3D4-E5F6-012",
+            "G1B2-C3D4-E5F6-0123",
+            "",
+        ):
+            with self.assertRaises(ValueError):
+                pal.validate_phone_diagnostic_code(bad_code)
+
+        # Simulate PhoneDeviceGuard.computeEnrollmentDiagnosticCode(context)
+        android_id = "89abcdef01234567"
+        manufacturer = "genericvendor"
+        model = "PocketModelX"
+        enroll_payload = f"CHAOSTERM_DEVICE_ENROLL_V1|{android_id}|{manufacturer}|{model}"
+        digest_upper = hashlib.sha256(enroll_payload.encode("utf-8")).hexdigest().upper()
+        diag_code = f"{digest_upper[0:4]}-{digest_upper[4:8]}-{digest_upper[8:12]}-{digest_upper[12:16]}"
+
+        self.assertEqual(pal.validate_phone_diagnostic_code(f"  {diag_code}  "), diag_code)
+
+        salt_hex = "9f4c8e21a7d34b60c5e1827394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d"
+        derived_hash = pal.derive_diagnostic_code_device_hash(salt_hex, diag_code, 210_000)
+        expected_hash = hashlib.pbkdf2_hmac(
+            "sha256",
+            diag_code.encode("utf-8"),
+            bytes.fromhex(salt_hex),
+            210_000,
+            dklen=32,
+        ).hex()
+        self.assertEqual(derived_hash, expected_hash)
+        self.assertEqual(cpf.pbkdf2_sha256_hex(salt_hex, diag_code, 210_000), derived_hash)
+
+        # Cross-verify against Java LockHashEngine / SecretKeyFactory PBKDF2WithHmacSHA256
+        javac_bin = shutil.which("javac")
+        java_bin = shutil.which("java")
+        self.assertIsNotNone(javac_bin)
+        self.assertIsNotNone(java_bin)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            java_file = tmp / "DiagParityCheck.java"
+            java_file.write_text(
+                "import java.nio.charset.StandardCharsets;\n"
+                "import java.security.MessageDigest;\n"
+                "import java.util.Locale;\n"
+                "import javax.crypto.SecretKeyFactory;\n"
+                "import javax.crypto.spec.PBEKeySpec;\n"
+                "public class DiagParityCheck {\n"
+                "  static byte[] hexToBytes(String h) {\n"
+                "    byte[] out = new byte[h.length() / 2];\n"
+                "    for (int i = 0; i < out.length; i++)\n"
+                "      out[i] = (byte) Integer.parseInt(h.substring(i * 2, i * 2 + 2), 16);\n"
+                "    return out;\n"
+                "  }\n"
+                "  static String bytesToHex(byte[] b) {\n"
+                "    StringBuilder sb = new StringBuilder(b.length * 2);\n"
+                "    for (byte x : b) sb.append(String.format(\"%02x\", x & 0xff));\n"
+                "    return sb.toString();\n"
+                "  }\n"
+                "  public static void main(String[] args) throws Exception {\n"
+                "    String payload = \"CHAOSTERM_DEVICE_ENROLL_V1|\" + args[0] + \"|\" + args[1] + \"|\" + args[2];\n"
+                "    String sha = bytesToHex(MessageDigest.getInstance(\"SHA-256\")\n"
+                "        .digest(payload.getBytes(StandardCharsets.UTF_8))).toUpperCase(Locale.ROOT);\n"
+                "    String diag = sha.substring(0,4) + \"-\" + sha.substring(4,8) + \"-\"\n"
+                "        + sha.substring(8,12) + \"-\" + sha.substring(12,16);\n"
+                "    PBEKeySpec spec = new PBEKeySpec(diag.toCharArray(), hexToBytes(args[3]), 210_000, 256);\n"
+                "    String hash = bytesToHex(SecretKeyFactory.getInstance(\"PBKDF2WithHmacSHA256\")\n"
+                "        .generateSecret(spec).getEncoded());\n"
+                "    System.out.println(diag + \"|\" + hash);\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            subprocess.run([javac_bin, str(java_file)], check=True)
+            j_proc = subprocess.run(
+                [java_bin, "-cp", str(tmp), "DiagParityCheck", android_id, manufacturer, model, salt_hex],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            java_diag, java_hash = j_proc.stdout.strip().split("|", 1)
+            self.assertEqual(java_diag, diag_code)
+            self.assertEqual(java_hash, derived_hash)
+
+            # Verify end-to-end provision_and_lock.py --phone-diagnostic-code override & SSAID rotation warning
+            bundle = cpf.build_lock_bundle(
+                host_mac="a8:5e:45:11:22:33",
+                machine_id="0123456789abcdef0123456789abcdef",
+                product_name="Workstation 14",
+                board_name="WS14",
+                host_lan_ip="192.168.1.20",
+                host_iface="eth0",
+                host_medium="ethernet",
+                phone_mac="24:fc:e5:44:55:66",
+                phone_device_payload="stale-old-signer-android-id",
+                phone_binding_mode="phone_seal",
+                google_sub="100000000000000000000",
+                google_email="owner@example.com",
+                salt_hex=salt_hex,
+                iterations=210_000,
+            )
+            self.assertNotEqual(bundle["ALLOWED_PHONE_DEVICE_HASH"], derived_hash)
+            bundle_path = tmp / "bundle.json"
+            cpf.write_private_file(bundle_path, json.dumps(bundle))
+
+            fake_repo = tmp / "sealed-worktree"
+            err_buf = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err_buf):
+                rc_seal = pal.main(
+                    [
+                        "--bundle",
+                        str(bundle_path),
+                        "--project-root",
+                        str(fake_repo),
+                        "--phone-diagnostic-code",
+                        diag_code,
+                        "--rotate-apk-keystore",
+                        "--skip-build",
+                    ]
+                )
+            self.assertEqual(rc_seal, 0)
+            self.assertIn("ANDROID_ID", err_buf.getvalue())
+            self.assertIn("SSAID", err_buf.getvalue())
+
+            srv_props = (
+                fake_repo / "chaos-server" / "src" / "main" / "resources" / "chaosterm-lock.properties"
+            ).read_text(encoding="utf-8")
+            and_props = (
+                fake_repo / "android-app" / "src" / "main" / "assets" / "chaosterm-lock.properties"
+            ).read_text(encoding="utf-8")
+            self.assertIn(f"ALLOWED_PHONE_DEVICE_HASH={derived_hash}", srv_props)
+            self.assertIn(f"ALLOWED_PHONE_DEVICE_HASH={derived_hash}", and_props)
+
+    def test_release_workflow_packages_wrapper_and_hook_cleanly(self) -> None:
+        release_yml = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        self.assertIn("scripts/install-chaos-autostart.sh", release_yml)
+        self.assertIn("scripts/desktop-terminal-hook.sh", release_yml)
+        self.assertEqual(cgg.check_hygiene(REPO_ROOT), [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

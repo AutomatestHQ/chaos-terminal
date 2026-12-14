@@ -874,8 +874,8 @@ public final class MainActivity extends Activity
             lastInsetRight = right;
             lastInsetBottom = bottom;
             v.setPadding(left, top, right, bottom);
-            if (activityStarted && viewportController.shouldAutoFollowNow()) {
-                viewportController.jumpToBottomDeterministically();
+            if (activityStarted) {
+                viewportController.onWindowInsetsPaddingChanged();
             }
         }
     }
@@ -1005,8 +1005,11 @@ public final class MainActivity extends Activity
                     && wsClient.isAuthenticated()) {
                 viewportController.clearPendingPostReplayMobileSync();
                 viewportController.performMobilePtySync(active, true);
-            } else {
+            } else if (forceViewportUpdate
+                    || !active.sessionId().equals(lastRenderedSessionId)) {
                 viewportController.recalculateViewportAndArbitrate(false, false);
+            } else {
+                viewportController.updateZoomAndFitUi(active);
             }
         } else {
             viewportController.updateZoomAndFitUi(active);
@@ -1553,7 +1556,7 @@ public final class MainActivity extends Activity
     @Override public void openDrawerIfOverlay() { if (verticalTabDrawer != null && !verticalTabDrawer.isPinnedMode()) verticalTabDrawer.openDrawer(); }
     @Override public void closeDrawerIfOverlay() { if (verticalTabDrawer != null && !verticalTabDrawer.isPinnedMode()) verticalTabDrawer.closeDrawer(); }
     @Override public void onLongPressTerminalLine(StyledLine line, int position) { copySheetController.showQuantumContextSheet(line, position); }
-    @Override public boolean recalculateViewportOnUserInput() { return viewportController.recalculateViewportAndArbitrate(true, false); }
+    @Override public boolean recalculateViewportOnUserInput() { return viewportController.recalculateViewportOnUserInput(); }
     @Override public void jumpToBottomDeterministically() { viewportController.jumpToBottomDeterministically(); }
     @Override public void onPasteToTerminalRequested(String pasteText) { copySheetController.handlePasteToTerminalRequest(pasteText); }
     @Override public void onSessionTitleChanged() { chromeViews.invalidateCachedTitle(); refreshActiveSessionViewport(true, true); }

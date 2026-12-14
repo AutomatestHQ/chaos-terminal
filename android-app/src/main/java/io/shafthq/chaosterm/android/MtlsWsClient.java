@@ -901,8 +901,55 @@ public final class MtlsWsClient implements AutoCloseable {
         if (!authenticated.get()) {
             return;
         }
+        if (sessionId.equals(this.lastWireResizeSessionId)) {
+            this.lastWireResizeSessionId = null;
+            this.lastWireResizeCols = -1;
+            this.lastWireResizeRows = -1;
+            this.lastWireResizeGen = -1L;
+        }
         enqueueEnvelopeIfConnected(
                 WsEnvelope.sessionDetach("detach-" + requestSeq.incrementAndGet(), sessionId));
+    }
+
+    private volatile String lastWireResizeSessionId = null;
+    private volatile int lastWireResizeCols = -1;
+    private volatile int lastWireResizeRows = -1;
+    private volatile long lastWireResizeGen = -1L;
+    private final AtomicBoolean redrawFreezeCheckScheduled = new AtomicBoolean(false);
+    private final Runnable redrawFreezeSettleDispatch =
+            new Runnable() {
+                @Override
+                public void run() {
+                    redrawFreezeCheckScheduled.set(false);
+                    boolean anyReleased = false;
+                    boolean anyStillHolding = false;
+                    synchronized (sessionsById) {
+                        for (TerminalSessionModel model : sessionsById.values()) {
+                            if (model == null) {
+                                continue;
+                            }
+                            if (model.pollAndReleaseRedrawFreezeIfReady()) {
+                                anyReleased = true;
+                            } else if (model.isHoldingRedrawFreeze()) {
+                                anyStillHolding = true;
+                            }
+                        }
+                    }
+                    if (anyReleased) {
+                        scheduleCoalescedTerminalFrame();
+                    }
+                    if (anyStillHolding) {
+                        scheduleRedrawFreezeSettleCheck();
+                    }
+                }
+            };
+
+    private void scheduleRedrawFreezeSettleCheck() {
+        if (redrawFreezeCheckScheduled.compareAndSet(false, true)) {
+            mainHandler.postDelayed(
+                    redrawFreezeSettleDispatch,
+                    TerminalSessionModel.REDRAW_FREEZE_QUIET_SETTLE_MS + 4L);
+        }
     }
 
     public void resizeSessionAsync(
@@ -926,6 +973,19 @@ public final class MtlsWsClient implements AutoCloseable {
         if (!sendToServer || !authenticated.get()) {
             return;
         }
+        final ActiveTransport tp = this.activeTransport;
+        final long curGen = (tp != null) ? tp.generation : -1L;
+        if (curGen > 0L
+                && curGen == this.lastWireResizeGen
+                && sessionId.equals(this.lastWireResizeSessionId)
+                && safeC == this.lastWireResizeCols
+                && safeR == this.lastWireResizeRows) {
+            return;
+        }
+        this.lastWireResizeGen = curGen;
+        this.lastWireResizeSessionId = sessionId;
+        this.lastWireResizeCols = safeC;
+        this.lastWireResizeRows = safeR;
         enqueueEnvelopeIfConnected(
                 WsEnvelope.sessionResize(
                         "resize-" + requestSeq.incrementAndGet(), sessionId, safeC, safeR));
@@ -1756,6 +1816,9 @@ public final class MtlsWsClient implements AutoCloseable {
                                 allowResize,
                                 msg.startOffset(),
                                 msg.endOffset());
+                        if (session.isHoldingRedrawFreeze()) {
+                            scheduleRedrawFreezeSettleCheck();
+                        }
                         scheduleCoalescedTerminalFrame();
                     }
                     break;

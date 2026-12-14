@@ -738,4 +738,76 @@ public final class CarbonAndroidPolicyAndStoreTest {
         Assert.assertEquals(buf.size(), 0);
         Assert.assertTrue(buf.drainValid(500L, Set.of("s1"), "s1").isEmpty());
     }
+
+    @Test
+    public void testPrimaryScreenFullEraseRedrawFreezePreventsTopToBottomSweep() {
+        Assert.assertTrue(
+                TerminalSessionModel.containsPrimaryFullEraseSequence(
+                        "\u001B[2J\u001B[3J\u001B[H".getBytes(StandardCharsets.UTF_8)));
+        Assert.assertTrue(
+                TerminalSessionModel.containsPrimaryFullEraseSequence(
+                        "\u001B[3J".getBytes(StandardCharsets.UTF_8)));
+        Assert.assertTrue(
+                TerminalSessionModel.containsPrimaryFullEraseSequence(
+                        "\u001Bc".getBytes(StandardCharsets.UTF_8)));
+        Assert.assertFalse(
+                TerminalSessionModel.containsPrimaryFullEraseSequence(
+                        "\u001B[0J\u001B[Khello".getBytes(StandardCharsets.UTF_8)));
+
+        TerminalSessionModel model =
+                new TerminalSessionModel(
+                        "sid-scroll-guard",
+                        "agent-cli",
+                        "tmux",
+                        "/work",
+                        "/bin/bash",
+                        true,
+                        0,
+                        false,
+                        80,
+                        24);
+
+        StringBuilder initialTranscript = new StringBuilder();
+        for (int i = 1; i <= 120; i++) {
+            initialTranscript.append("line-").append(i).append("\r\n");
+        }
+        byte[] initBytes = initialTranscript.toString().getBytes(StandardCharsets.UTF_8);
+        model.applySessionOutputFrame(1L, initBytes, "", false, false, false, 80, 24, false, 0L, (long) initBytes.length);
+        int preEraseCount = model.snapshotDisplayLines().size();
+        Assert.assertTrue(preEraseCount >= 120, "Expected >=120 initial lines, got " + preEraseCount);
+
+        // Chunk 1 of an Ink / coding-agent full-transcript redraw: CSI 2J + CSI 3J + CSI H + first 10 lines (start of transcript)
+        StringBuilder chunk1Sb = new StringBuilder("\u001B[2J\u001B[3J\u001B[H");
+        for (int i = 1; i <= 10; i++) {
+            chunk1Sb.append("redrawn-line-").append(i).append("\r\n");
+        }
+        byte[] chunk1 = chunk1Sb.toString().getBytes(StandardCharsets.UTF_8);
+        long off1 = initBytes.length;
+        model.applySessionOutputFrame(
+                1L, chunk1, "", false, false, false, 80, 24, false, off1, off1 + chunk1.length);
+
+        // While multi-chunk redraw is in flight, snapshotDisplayLines() MUST hold pre-erase viewport (no jump to line 0!)
+        Assert.assertTrue(model.isHoldingRedrawFreeze());
+        List<StyledLine> duringChunk1 = model.snapshotDisplayLines();
+        Assert.assertEquals(duringChunk1.size(), preEraseCount);
+        Assert.assertEquals(duringChunk1.get(0).plainText(), "line-1");
+
+        // Chunk 2 & Chunk 3 finish re-streaming lines 11..125
+        StringBuilder chunk2Sb = new StringBuilder();
+        for (int i = 11; i <= 125; i++) {
+            chunk2Sb.append("redrawn-line-").append(i).append("\r\n");
+        }
+        byte[] chunk2 = chunk2Sb.toString().getBytes(StandardCharsets.UTF_8);
+        long off2 = off1 + chunk1.length;
+        model.applySessionOutputFrame(
+                1L, chunk2, "", false, false, false, 80, 24, false, off2, off2 + chunk2.length);
+
+        // Simulate quiet settle elapsed -> atomic swap directly to complete 125-line transcript
+        long futureMs = (System.nanoTime() / 1_000_000L) + 500_000L;
+        Assert.assertTrue(model.pollAndReleaseRedrawFreezeIfReadyAt(futureMs));
+        Assert.assertFalse(model.isHoldingRedrawFreeze());
+        List<StyledLine> finalLines = model.snapshotDisplayLines();
+        Assert.assertTrue(finalLines.size() >= 125, "Expected >=125 final lines, got " + finalLines.size());
+        Assert.assertEquals(finalLines.get(0).plainText(), "redrawn-line-1");
+    }
 }
