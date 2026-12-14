@@ -314,7 +314,7 @@ public final class Pdca3ServerVerificationTest {
                 StandardCharsets.UTF_8);
         launcherSh.toFile().setExecutable(true);
 
-        try (PtySessionManager mgr = new PtySessionManager(false, null)) {
+        try (PtySessionManager mgr = new PtySessionManager(false, newIsolatedTestTmuxSocket())) {
             SessionSummary s = mgr.startSession("icanon-32k", tmpDir.toString(), 100, 30,
                     launcherSh.toString(), "pty", Boolean.FALSE);
 
@@ -668,7 +668,7 @@ public final class Pdca3ServerVerificationTest {
      */
     @Test(groups = "posix-pty", timeOut = 15_000L)
     public void testF_adv2Srv08_procWalkThrottledWithin200msEvenWhileWorking() throws Exception {
-        try (PtySessionManager mgr = new PtySessionManager(false, null)) {
+        try (PtySessionManager mgr = new PtySessionManager(false, newIsolatedTestTmuxSocket())) {
             SessionSummary s = mgr.startSession("osc-burst", "/tmp", 80, 24, "/bin/sh", "pty", Boolean.FALSE);
             Field sessionsF = PtySessionManager.class.getDeclaredField("sessionsById");
             sessionsF.setAccessible(true);
@@ -925,7 +925,7 @@ public final class Pdca3ServerVerificationTest {
                 false);
         SSLContext srvSsl = PinnedMtlsFactory.createServerSslContext(srvKs, pass, cliId.spkiSha256Hex());
 
-        PtySessionManager ptyMgr = new PtySessionManager(enableTmuxDiscovery, tmuxSock);
+        PtySessionManager ptyMgr = new PtySessionManager(enableTmuxDiscovery, tmuxSock != null ? tmuxSock : newIsolatedTestTmuxSocket());
         MtlsWebSocketServer ws = new MtlsWebSocketServer(
                 cfg, srvSsl, 0, InetAddress.getLoopbackAddress(), arpGate, oidc, ptyMgr, srvId);
         ws.start();
@@ -1051,5 +1051,30 @@ public final class Pdca3ServerVerificationTest {
                 return new String(buf, StandardCharsets.UTF_8);
             }
         }
+    }
+
+    private static final java.util.Set<String> TRACKED_TEST_TMUX_SOCKETS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static String newIsolatedTestTmuxSocket() {
+        String s = "chaosterm-test-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        TRACKED_TEST_TMUX_SOCKETS.add(s);
+        return s;
+    }
+
+    @org.testng.annotations.AfterMethod(alwaysRun = true)
+    public void cleanupIsolatedTestTmuxSocketsAfterMethod() {
+        for (String sock : TRACKED_TEST_TMUX_SOCKETS) {
+            if (sock != null && !sock.isBlank()) {
+                try {
+                    new ProcessBuilder("tmux", "-L", sock, "kill-server")
+                            .redirectErrorStream(true)
+                            .start()
+                            .waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        TRACKED_TEST_TMUX_SOCKETS.clear();
     }
 }

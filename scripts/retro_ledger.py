@@ -82,9 +82,10 @@ FROZEN_PEER_CONTRACTS: dict[str, set[str]] = {
         "sgrMouseEncoding",
         "focusReportingEnabled",
     },
-    "protocol-core/src/main/java/io/shafthq/chaosterm/core/BottomLockStateMachine.java": {
-        "onAutoFollowPausedAwayFromBottom",
-        "onNewOutputLines",
+    "protocol-core/src/main/java/io/shafthq/chaosterm/core/TerminalScrollController.java": {
+        "onGlobalAutoFollowChanged",
+        "onOutputSnapshotCommitted",
+        "formatJumpPillText",
     },
     "protocol-core/src/main/java/io/shafthq/chaosterm/core/LockHashEngine.java": {
         "PBKDF2_MIN_ITERATIONS",

@@ -3,7 +3,8 @@ package io.shafthq.chaosterm.core;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.CursorClusterHit;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.OscNotification;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
-import io.shafthq.chaosterm.core.BottomLockStateMachine.PinState;
+import io.shafthq.chaosterm.core.TerminalScrollController.Mode;
+import io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction;
 import io.shafthq.chaosterm.core.ClockSkewValidator.NonceReplayCache;
 import io.shafthq.chaosterm.core.ClockSkewValidator.NonceReplayCache.Verdict;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector.ActivityState;
@@ -506,29 +507,25 @@ public final class CarbonProtocolCoreRegressionTest {
         Assert.assertFalse(rawEncoded.contains("\u009B"));
         Assert.assertEquals(rawEncoded, "echo ok[2J201~safe\n");
 
-        // 7. BottomLockStateMachine Auto-Follow OFF unread line counting & jump-pill visibility
-        AtomicLong clock = new AtomicLong(1_000L);
-        BottomLockStateMachine lockSm = new BottomLockStateMachine(clock::get);
-        Assert.assertEquals(lockSm.state(), PinState.PINNED_BOTTOM);
+        // 7. TerminalScrollController Auto-Follow OFF unread line counting & jump-pill visibility
+        TerminalScrollController lockSm = new TerminalScrollController();
+        Assert.assertEquals(lockSm.mode(), Mode.FOLLOWING_TAIL);
         Assert.assertFalse(lockSm.isJumpPillVisible());
 
-        // Auto-Follow disabled while new lines push bottom below viewport
-        lockSm.onNewOutputLines(7, false, false);
-        Assert.assertEquals(lockSm.state(), PinState.USER_SCROLLED_UP);
+        lockSm.setGlobalAutoFollow(false);
+        Assert.assertEquals(lockSm.onOutputSnapshotCommitted(7, false), ScrollAction.RESTORE_ANCHOR);
+        Assert.assertEquals(lockSm.mode(), Mode.USER_BROWSED_UP);
         Assert.assertTrue(lockSm.isJumpPillVisible());
         Assert.assertEquals(lockSm.unreadLines(), 7);
         Assert.assertEquals(lockSm.formatJumpPillText(), "↓ 7 new");
 
-        lockSm.onNewOutputLines(5, false, false);
+        lockSm.onOutputSnapshotCommitted(5, false);
         Assert.assertEquals(lockSm.unreadLines(), 12);
         Assert.assertEquals(lockSm.formatJumpPillText(), "↓ 12 new");
 
-        // Explicit pause transition when already away from bottom
-        BottomLockStateMachine pausedSm = new BottomLockStateMachine(clock::get);
-        long epBefore = pausedSm.currentEpoch();
-        pausedSm.onAutoFollowPausedAwayFromBottom();
-        Assert.assertEquals(pausedSm.state(), PinState.USER_SCROLLED_UP);
-        Assert.assertTrue(pausedSm.currentEpoch() > epBefore);
+        TerminalScrollController pausedSm = new TerminalScrollController();
+        pausedSm.onGlobalAutoFollowChanged(false, false);
+        Assert.assertEquals(pausedSm.mode(), Mode.USER_BROWSED_UP);
         Assert.assertTrue(pausedSm.isJumpPillVisible());
     }
 

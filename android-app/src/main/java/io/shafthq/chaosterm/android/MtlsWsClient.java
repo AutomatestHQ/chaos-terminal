@@ -2183,6 +2183,9 @@ public final class MtlsWsClient implements AutoCloseable {
             } else {
                 target.setCachedOfflineSnapshot(false);
                 target.updateMetadata(title, backend, cwd, shell, running, exitCode, partial);
+                if (WsEnvelope.TYPE_SESSION_STARTED.equals(env.type())) {
+                    target.setMobileOriginSession(true);
+                }
                 target.updateServerGeometry(cols, rows);
             }
             boolean wasCustomLocked = target.isCustomTitleLocked();

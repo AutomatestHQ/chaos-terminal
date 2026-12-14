@@ -3,11 +3,12 @@ package io.shafthq.chaosterm.android;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.text.TextPaint;
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
 
 /**
- * Exact monospace cell-advance & {@code solveExactFitSp} calculator locked strictly to fixed-pitch
- * {@link Typeface#MONOSPACE} (immune to OEM Android ROMs {@code Typeface.create(MONOSPACE, BOLD)}
- * proportional sans-serif fallback that overestimated capital 'M' width by 1.33x).
+ * Exact monospace cell-advance, {@code COMPLEX_UNIT_PX} glyph sizing, & {@code solveExactFitSp}
+ * calculator locked strictly to fixed-pitch {@link Typeface#MONOSPACE}.
  */
 public final class ViewportMetricsCalculator {
     public enum ScalePolicy { AUTO_FIT_UNTIL_INPUT, ALWAYS_SYNC_ON_FOCUS, LOCK_AUTO_FIT }
@@ -17,9 +18,9 @@ public final class ViewportMetricsCalculator {
     public static final int MIN_ROWS = 5;
     public static final int MAX_ROWS = 200;
 
-    public static final float MIN_AUTO_FIT_SP = 6.0f;
+    public static final float MIN_AUTO_FIT_SP = 9.5f;
     public static final float MIN_BASE_FONT_SP = 7.5f;
-    public static final float DEFAULT_BASE_FONT_SP = 11.5f;
+    public static final float DEFAULT_BASE_FONT_SP = 13.0f;
     public static final float MAX_FONT_SP = 22.0f;
     public static final int ROW_HORIZ_PAD_DP = 4;
 
@@ -47,18 +48,47 @@ public final class ViewportMetricsCalculator {
         return sanitizeSp(candidateSp, MIN_BASE_FONT_SP, MAX_FONT_SP, DEFAULT_BASE_FONT_SP);
     }
 
+    /**
+     * Converts {@code fontSp} to exact device pixels via {@link TypedValue#applyDimension}
+     * ({@link TypedValue#COMPLEX_UNIT_SP}) so cell-advance math and {@code TextView.setTextSize(COMPLEX_UNIT_PX)}
+     * share identical pixel sizing even under Android 14+ non-linear {@code FontScaleConverter}.
+     */
+    public static float resolveExactFontPx(float fontSp, DisplayMetrics dm) {
+        float clampedSp = sanitizeSp(fontSp, MIN_BASE_FONT_SP, MAX_FONT_SP, DEFAULT_BASE_FONT_SP);
+        if (dm != null) {
+            try {
+                float exactPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, clampedSp, dm);
+                if (exactPx > 0f && !Float.isNaN(exactPx) && !Float.isInfinite(exactPx)) {
+                    return exactPx;
+                }
+            } catch (Throwable ignored) {
+                // Pure-JVM unit test fallback against stubbed android.jar
+            }
+            float fallbackScale = sanitizeDensity(dm.density, 1.0f);
+            return clampedSp * fallbackScale;
+        }
+        return clampedSp * 2.75f;
+    }
+
+    public static float maxMonospaceCellAdvanceForPx(float exactFontPx) {
+        float safePx = sanitizeDensity(exactFontPx, DEFAULT_BASE_FONT_SP * 2.75f);
+        float measured = measureWithTextPaint(safePx);
+        if (measured > 0f && !Float.isNaN(measured) && !Float.isInfinite(measured)) {
+            return measured;
+        }
+        return 0.60f * safePx;
+    }
+
     public static float maxMonospaceCellAdvancePx(
             float fontSp, float scaledDensity, float density) {
         float safeDensity = sanitizeDensity(density, 1.0f);
         float safeScaled = sanitizeDensity(scaledDensity, safeDensity);
-        float clampedSp = sanitizeSp(fontSp, MIN_AUTO_FIT_SP, MAX_FONT_SP, DEFAULT_BASE_FONT_SP);
-        float pxSize = clampedSp * safeScaled;
+        float clampedSp = sanitizeSp(fontSp, MIN_BASE_FONT_SP, MAX_FONT_SP, DEFAULT_BASE_FONT_SP);
+        return maxMonospaceCellAdvanceForPx(clampedSp * safeScaled);
+    }
 
-        float measured = measureWithTextPaint(pxSize);
-        if (measured > 0f && !Float.isNaN(measured) && !Float.isInfinite(measured)) {
-            return measured;
-        }
-        return 0.60f * pxSize;
+    public static float maxMonospaceCellAdvancePx(float fontSp, DisplayMetrics dm) {
+        return maxMonospaceCellAdvanceForPx(resolveExactFontPx(fontSp, dm));
     }
 
     public static int computeUsableRowWidthPx(
@@ -77,6 +107,22 @@ public final class ViewportMetricsCalculator {
         return Math.max(0, usable);
     }
 
+    public static int computeColsForExactFontPx(int usableWidthPx, float exactFontPx) {
+        if (usableWidthPx <= 0) {
+            return 0;
+        }
+        float advance = maxMonospaceCellAdvanceForPx(exactFontPx);
+        if (advance <= 0f) {
+            return 80;
+        }
+        int cols = (int) Math.floor((double) usableWidthPx / (double) advance);
+        return clampCols(cols);
+    }
+
+    public static int computeColsForFontSp(int usableWidthPx, float fontSp, DisplayMetrics dm) {
+        return computeColsForExactFontPx(usableWidthPx, resolveExactFontPx(fontSp, dm));
+    }
+
     public static int computeColsForFontSp(
             int usableWidthPx, float fontSp, float scaledDensity, float density) {
         if (usableWidthPx <= 0) {
@@ -90,18 +136,15 @@ public final class ViewportMetricsCalculator {
         return clampCols(cols);
     }
 
-    public static int computeRowsForFontSp(
-            int usableHeightPx, float fontSp, float scaledDensity, float density) {
+    public static int computeRowsForExactFontPx(int usableHeightPx, float exactFontPx, float density) {
         if (usableHeightPx <= 0) {
             return 0;
         }
         float safeDensity = sanitizeDensity(density, 1.0f);
-        float safeScaled = sanitizeDensity(scaledDensity, safeDensity);
-        float clampedSp = sanitizeSp(fontSp, MIN_AUTO_FIT_SP, MAX_FONT_SP, DEFAULT_BASE_FONT_SP);
-        float pxSize = clampedSp * safeScaled;
-        float glyphHeightPx = measureFontHeightWithTextPaint(pxSize);
+        float safePx = sanitizeDensity(exactFontPx, DEFAULT_BASE_FONT_SP * safeDensity);
+        float glyphHeightPx = measureFontHeightWithTextPaint(safePx);
         if (glyphHeightPx <= 0f || Float.isNaN(glyphHeightPx) || Float.isInfinite(glyphHeightPx)) {
-            glyphHeightPx = 1.18f * pxSize;
+            glyphHeightPx = 1.18f * safePx;
         }
         int vPadPx = Math.round(1.5f * safeDensity);
         float rowHeightPx = (float) Math.ceil(glyphHeightPx) + (2 * vPadPx);
@@ -110,6 +153,48 @@ public final class ViewportMetricsCalculator {
         }
         int rows = (int) Math.floor((double) usableHeightPx / (double) rowHeightPx);
         return clampRows(rows);
+    }
+
+    public static int computeRowsForFontSp(int usableHeightPx, float fontSp, DisplayMetrics dm) {
+        float density = (dm != null) ? sanitizeDensity(dm.density, 1.0f) : 1.0f;
+        return computeRowsForExactFontPx(usableHeightPx, resolveExactFontPx(fontSp, dm), density);
+    }
+
+    public static int computeRowsForFontSp(
+            int usableHeightPx, float fontSp, float scaledDensity, float density) {
+        if (usableHeightPx <= 0) {
+            return 0;
+        }
+        float safeDensity = sanitizeDensity(density, 1.0f);
+        float safeScaled = sanitizeDensity(scaledDensity, safeDensity);
+        float clampedSp = sanitizeSp(fontSp, MIN_BASE_FONT_SP, MAX_FONT_SP, DEFAULT_BASE_FONT_SP);
+        return computeRowsForExactFontPx(usableHeightPx, clampedSp * safeScaled, safeDensity);
+    }
+
+    public static float solveExactFitSp(
+            int usableWidthPx,
+            int targetCols,
+            float baseFontSp,
+            DisplayMetrics dm) {
+        float maxSp = sanitizeSp(baseFontSp, MIN_AUTO_FIT_SP, MAX_FONT_SP, DEFAULT_BASE_FONT_SP);
+        if (usableWidthPx <= 0 || targetCols <= 0) {
+            return maxSp;
+        }
+        float baseAdvance = maxMonospaceCellAdvancePx(maxSp, dm);
+        if (Math.ceil((double) baseAdvance * targetCols) <= usableWidthPx) {
+            return maxSp;
+        }
+        int minStep = Math.round(MIN_AUTO_FIT_SP * 50.0f);
+        int step = Math.round(maxSp * 50.0f);
+        while (step > minStep) {
+            float candidateSp = step * 0.02f;
+            float adv = maxMonospaceCellAdvancePx(candidateSp, dm);
+            if (Math.ceil((double) adv * targetCols) <= usableWidthPx) {
+                return Math.min(maxSp, candidateSp);
+            }
+            step--;
+        }
+        return MIN_AUTO_FIT_SP;
     }
 
     public static float solveExactFitSp(
@@ -131,7 +216,7 @@ public final class ViewportMetricsCalculator {
                 Math.min(
                         maxSp,
                         maxSp * ((float) usableWidthPx / (baseAdvance * targetCols)) + 0.06f);
-        int minStep = Math.round(MIN_AUTO_FIT_SP * 50.0f); // 300 -> 6.00sp
+        int minStep = Math.round(MIN_AUTO_FIT_SP * 50.0f);
         int maxStep = Math.round(maxSp * 50.0f);
         int step = Math.min(maxStep, Math.max(minStep, Math.round(linearEst * 50.0f)));
 

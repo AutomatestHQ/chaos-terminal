@@ -38,6 +38,8 @@ import sys
 from typing import Iterator
 
 SYSTEMD_SERVICE_NAME = "chaos-terminal.service"
+KILLMODE_DROPIN_FILENAME = "killmode.conf"
+KILLMODE_DROPIN_CONTENT = b"[Service]\nKillMode=process\n"
 LEGACY_SYSTEMD_SERVICE_NAMES: tuple[str, ...] = ("chaos-pocket-terminal.service",)
 LEGACY_SYSTEMD_SERVICE_GLOBS: tuple[str, ...] = ("*-pocket-term*.service",)
 LAUNCHD_LABEL = "io.shafthq.chaosterm.daemon"
@@ -240,6 +242,76 @@ def is_legacy_systemd_unit_name(unit_name: str) -> bool:
     if unit_name in LEGACY_SYSTEMD_SERVICE_NAMES:
         return True
     return any(fnmatch.fnmatchcase(unit_name, pat) for pat in LEGACY_SYSTEMD_SERVICE_GLOBS)
+
+
+def list_legacy_systemd_unit_names(systemd_user_dir: Path) -> list[str]:
+    if not systemd_user_dir.is_dir():
+        return []
+    return sorted(
+        entry.name
+        for entry in systemd_user_dir.iterdir()
+        if (entry.is_file() or entry.is_symlink()) and is_legacy_systemd_unit_name(entry.name)
+    )
+
+
+def is_systemd_unit_active(systemctl_bin: str, unit_name: str) -> bool:
+    proc = subprocess.run(
+        [systemctl_bin, "--user", "is-active", unit_name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode == 0 and proc.stdout.strip() == "active"
+
+
+def stage_and_verify_runtime_killmode_dropins(
+    systemd_user_dir: Path,
+    systemctl_bin: str,
+    active_units: list[str],
+) -> list[Path]:
+    staged_files: list[Path] = []
+    for unit_name in active_units:
+        dropin_dir = ensure_private_dir(systemd_user_dir / f"{unit_name}.d")
+        dropin_file = dropin_dir / KILLMODE_DROPIN_FILENAME
+        atomic_write_private_bytes(dropin_file, KILLMODE_DROPIN_CONTENT)
+        staged_files.append(dropin_file)
+    if not staged_files:
+        return []
+    subprocess.run([systemctl_bin, "--user", "daemon-reload"], check=True)
+    for unit_name in active_units:
+        show_proc = subprocess.run(
+            [systemctl_bin, "--user", "show", unit_name, "-p", "KillMode", "--value"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        raw_val = show_proc.stdout.strip()
+        if raw_val.startswith("KillMode="):
+            raw_val = raw_val.split("=", 1)[1].strip()
+        if raw_val != "process":
+            raise RuntimeError(
+                f"Refusing to stop or restart {unit_name}: live systemd KillMode={raw_val!r} (expected 'process')."
+            )
+    return staged_files
+
+
+def cleanup_runtime_killmode_dropins(
+    staged_dropins: list[Path],
+    systemctl_bin: str | None,
+) -> None:
+    if not staged_dropins:
+        return
+    for dropin_file in staged_dropins:
+        dropin_file.unlink(missing_ok=True)
+        parent = dropin_file.parent
+        if parent.is_dir():
+            try:
+                if not any(parent.iterdir()):
+                    parent.rmdir()
+            except OSError:
+                pass
+    if systemctl_bin:
+        subprocess.run([systemctl_bin, "--user", "daemon-reload"], check=True)
 
 
 def retire_legacy_systemd_units(
@@ -796,12 +868,30 @@ def main(argv: list[str] | None = None) -> int:
                     sys.stdout.write(unit_text)
                     return 0
                 ensure_private_dir(service_path.parent)
-                retire_legacy_systemd_units(service_path.parent, activate=not args.no_activate)
-                atomic_write_private_bytes(service_path, unit_text.encode("utf-8"))
                 systemctl_bin = shutil.which("systemctl") if not args.no_activate else None
-                if systemctl_bin:
-                    subprocess.run([systemctl_bin, "--user", "daemon-reload"], check=True)
-                    subprocess.run([systemctl_bin, "--user", "enable", "--now", SYSTEMD_SERVICE_NAME], check=True)
+                staged_dropins: list[Path] = []
+                main_was_active = False
+                try:
+                    if systemctl_bin:
+                        candidate_units = [SYSTEMD_SERVICE_NAME, *list_legacy_systemd_unit_names(service_path.parent)]
+                        active_units = [u for u in candidate_units if is_systemd_unit_active(systemctl_bin, u)]
+                        main_was_active = SYSTEMD_SERVICE_NAME in active_units
+                        if active_units:
+                            staged_dropins = stage_and_verify_runtime_killmode_dropins(
+                                service_path.parent,
+                                systemctl_bin,
+                                active_units,
+                            )
+                    retire_legacy_systemd_units(service_path.parent, activate=not args.no_activate)
+                    atomic_write_private_bytes(service_path, unit_text.encode("utf-8"))
+                    if systemctl_bin:
+                        subprocess.run([systemctl_bin, "--user", "daemon-reload"], check=True)
+                        subprocess.run([systemctl_bin, "--user", "enable", "--now", SYSTEMD_SERVICE_NAME], check=True)
+                        if main_was_active:
+                            subprocess.run([systemctl_bin, "--user", "restart", SYSTEMD_SERVICE_NAME], check=True)
+                finally:
+                    if staged_dropins:
+                        cleanup_runtime_killmode_dropins(staged_dropins, systemctl_bin)
                 print(f"[install-autostart] Installed 0600 systemd user service: {service_path}")
                 return 0
 

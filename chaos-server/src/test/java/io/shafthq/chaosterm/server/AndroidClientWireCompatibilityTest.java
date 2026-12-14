@@ -95,7 +95,7 @@ public final class AndroidClientWireCompatibilityTest {
         SSLContext srvSsl = PinnedMtlsFactory.createServerSslContext(srvKs, ksPass, clientSpkiHex);
         SSLContext cliSsl = PinnedMtlsFactory.createClientSslContext(cliKs, ksPass, serverSpkiHex);
 
-        try (PtySessionManager ptyMgr = new PtySessionManager();
+        try (PtySessionManager ptyMgr = new PtySessionManager(false, newIsolatedTestTmuxSocket());
              MtlsWebSocketServer server = new MtlsWebSocketServer(
                      serverCfg, srvSsl, 0, InetAddress.getLoopbackAddress(), arpGate, oidcVerifier, ptyMgr)) {
             server.start();
@@ -272,7 +272,7 @@ public final class AndroidClientWireCompatibilityTest {
                 Clock.systemUTC());
         SSLContext srvSsl = PinnedMtlsFactory.createServerSslContext(srvKs, ksPass, cliId.spkiSha256Hex());
 
-        try (PtySessionManager ptyMgr = new PtySessionManager();
+        try (PtySessionManager ptyMgr = new PtySessionManager(false, newIsolatedTestTmuxSocket());
              MtlsWebSocketServer server = new MtlsWebSocketServer(
                      serverCfg, srvSsl, 0, InetAddress.getLoopbackAddress(), hybridGate, oidcVerifier, ptyMgr, srvId)) {
             server.start();
@@ -778,5 +778,30 @@ public final class AndroidClientWireCompatibilityTest {
             }
         }
         throw new IllegalStateException("Required test binary not found in standard paths: " + name);
+    }
+
+    private static final java.util.Set<String> TRACKED_TEST_TMUX_SOCKETS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static String newIsolatedTestTmuxSocket() {
+        String s = "chaosterm-test-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        TRACKED_TEST_TMUX_SOCKETS.add(s);
+        return s;
+    }
+
+    @org.testng.annotations.AfterMethod(alwaysRun = true)
+    public void cleanupIsolatedTestTmuxSocketsAfterMethod() {
+        for (String sock : TRACKED_TEST_TMUX_SOCKETS) {
+            if (sock != null && !sock.isBlank()) {
+                try {
+                    new ProcessBuilder("tmux", "-L", sock, "kill-server")
+                            .redirectErrorStream(true)
+                            .start()
+                            .waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        TRACKED_TEST_TMUX_SOCKETS.clear();
     }
 }

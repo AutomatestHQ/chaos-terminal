@@ -646,5 +646,61 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
         self.assertEqual(cgg.check_hygiene(REPO_ROOT), [])
 
 
+    def test_issue32_active_systemd_runtime_killmode_dropin_verified_before_restart_and_cleaned(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir(parents=True)
+            systemd_dir = home / ".config" / "systemd" / "user"
+            systemd_dir.mkdir(parents=True)
+            (systemd_dir / "chaos-terminal.service").write_text("[Service]\nExecStart=/bin/true\n", encoding="utf-8")
+            (systemd_dir / "legacy-pocket-term.service").write_text("[Service]\nExecStart=/bin/true\n", encoding="utf-8")
+
+            jar = Path(tmp) / "chaos-terminal-daemon.jar"
+            jar.write_bytes(b"PK\x03\x04fake-jar")
+            java_bin = Path(tmp) / "java"
+            java_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(java_bin, 0o755)
+
+            events: list[str] = []
+            main_dropin = systemd_dir / "chaos-terminal.service.d" / "killmode.conf"
+            leg_dropin = systemd_dir / "legacy-pocket-term.service.d" / "killmode.conf"
+
+            def fake_run(argv, **kwargs):
+                cmd = list(argv)
+                events.append(" ".join(cmd))
+                if "is-active" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="active\n", stderr="")
+                if "show" in cmd and "KillMode" in cmd:
+                    unit = cmd[cmd.index("show") + 1]
+                    target_dropin = main_dropin if unit == "chaos-terminal.service" else leg_dropin
+                    self.assertTrue(target_dropin.is_file())
+                    self.assertIn("KillMode=process", target_dropin.read_text(encoding="utf-8"))
+                    return subprocess.CompletedProcess(cmd, 0, stdout="process\n", stderr="")
+                if "disable" in cmd or "restart" in cmd:
+                    self.assertTrue(main_dropin.is_file())
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with unittest.mock.patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"), \
+                 unittest.mock.patch("subprocess.run", side_effect=fake_run):
+                rc = ia.main([
+                    "install",
+                    "--os", "linux",
+                    "--home-dir", str(home),
+                    "--daemon-jar", str(jar),
+                    "--java-bin", str(java_bin),
+                    "--skip-doctor-preflight",
+                ])
+            self.assertEqual(rc, 0)
+            self.assertFalse(main_dropin.exists())
+            self.assertFalse(leg_dropin.exists())
+            show_main_idx = events.index("/usr/bin/systemctl --user show chaos-terminal.service -p KillMode --value")
+            show_leg_idx = events.index("/usr/bin/systemctl --user show legacy-pocket-term.service -p KillMode --value")
+            disable_leg_idx = events.index("/usr/bin/systemctl --user disable --now legacy-pocket-term.service")
+            restart_main_idx = events.index("/usr/bin/systemctl --user restart chaos-terminal.service")
+            self.assertLess(show_leg_idx, disable_leg_idx)
+            self.assertLess(show_main_idx, restart_main_idx)
+            self.assertEqual(events[-1], "/usr/bin/systemctl --user daemon-reload")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

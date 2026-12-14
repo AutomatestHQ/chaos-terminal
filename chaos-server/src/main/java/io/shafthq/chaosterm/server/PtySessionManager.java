@@ -389,6 +389,46 @@ public final class PtySessionManager implements AutoCloseable {
         return sessionsById.size();
     }
 
+    String configuredTmuxSocketName() {
+        return tmuxSocketName;
+    }
+
+    public static List<SessionSummary> probeReadOnlyTmuxSessions(String tmuxSocketName) {
+        if (isWindowsHost()) {
+            return List.of();
+        }
+        List<String> cmd = new ArrayList<>(6);
+        cmd.add("tmux");
+        if (tmuxSocketName != null && !tmuxSocketName.isBlank()) {
+            cmd.add("-L");
+            cmd.add(tmuxSocketName.trim());
+        }
+        cmd.add("list-sessions");
+        cmd.add("-F");
+        cmd.add("#{session_name}\t#{pane_current_path}\t#{pane_current_command}\t#{window_width}\t#{window_height}");
+        Optional<BoundedProcessRunner.ProcessResult> res = BoundedProcessRunner.run(cmd, 1_500L, 65_536);
+        if (res.isEmpty() || !res.get().isSuccess()) {
+            return List.of();
+        }
+        List<SessionSummary> discovered = new ArrayList<>();
+        for (String line : res.get().stdout().split("\\R")) {
+            if (line.isBlank()) {
+                continue;
+            }
+            String[] parts = line.split("\t", -1);
+            String name = parts[0].trim();
+            if (name.isEmpty() || !isSafeTmuxSessionName(name)) {
+                continue;
+            }
+            String cwd = (parts.length >= 2 && !parts[1].trim().isEmpty()) ? parts[1].trim() : "~";
+            String shell = (parts.length >= 3 && !parts[2].trim().isEmpty()) ? parts[2].trim() : "bash";
+            int cols = (parts.length >= 4) ? parsePositiveIntOrDefault(parts[3].trim(), 100) : 100;
+            int rows = (parts.length >= 5) ? parsePositiveIntOrDefault(parts[4].trim(), 36) : 36;
+            discovered.add(new SessionSummary("tmux:" + name, name, cwd, cols, rows, "tmux", true, 0, "", System.currentTimeMillis(), SessionSummary.STATE_IDLE, shell));
+        }
+        return Collections.unmodifiableList(discovered);
+    }
+
     public int retainedExitedSessionsCount() {
         return recentlyExitedScrollbacks.size();
     }
@@ -1905,6 +1945,23 @@ public final class PtySessionManager implements AutoCloseable {
         return armRes.isPresent() && armRes.get().isSuccess();
     }
 
+    public static String formatStartupDiscoverySummary(List<SessionSummary> sessions) {
+        if (sessions == null || sessions.isEmpty()) {
+            return "Discovered tmux sessions: count=0 []";
+        }
+        StringBuilder sb = new StringBuilder(128);
+        sb.append("Discovered tmux sessions: count=").append(sessions.size()).append(" [");
+        for (int i = 0; i < sessions.size(); i++) {
+            if (i > 0) {
+                sb.append(", ");
+            }
+            SessionSummary s = sessions.get(i);
+            sb.append(s.sessionId()).append(" (").append(s.title()).append(')');
+        }
+        sb.append(']');
+        return sb.toString();
+    }
+
     private void discoverAndAttachTmuxSessionsSafe() {
         if (closed.get() || !enableTmuxDiscovery || !isTmuxAvailable()) {
             return;
@@ -1922,9 +1979,17 @@ public final class PtySessionManager implements AutoCloseable {
                 return;
             }
             if (!res.get().isSuccess()) {
+                boolean wasFirst = !initialDiscoveryCompleted;
                 detachedTmuxNames.clear();
+            boolean wasFirstDiscovery = !initialDiscoveryCompleted;
                 initialDiscoveryCompleted = true;
+            if (wasFirstDiscovery) {
+                retroStore.recordInfo("TMUX", "STARTUP_DISCOVERY", formatStartupDiscoverySummary(snapshotSummariesInternal()));
+            }
                 lastDiscoveryFinishNanos = System.nanoTime();
+                if (wasFirst) {
+                    retroStore.recordInfo("TMUX", "STARTUP_DISCOVERY", "count=0 sessions=[]");
+                }
                 return;
             }
             String output = res.get().stdout();

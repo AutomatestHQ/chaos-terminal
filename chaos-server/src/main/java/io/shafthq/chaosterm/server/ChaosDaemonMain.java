@@ -3,6 +3,7 @@ package io.shafthq.chaosterm.server;
 import io.shafthq.chaosterm.core.EncryptedRendezvousBeacon;
 import io.shafthq.chaosterm.core.PinnedEcdhE2eeChannel;
 import io.shafthq.chaosterm.core.PinnedMtlsFactory;
+import io.shafthq.chaosterm.core.SessionSummary;
 import io.shafthq.chaosterm.core.StrictJson;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -55,7 +56,7 @@ import javax.net.ssl.SSLContext;
  */
 public final class ChaosDaemonMain {
 
-    public static final String VERSION = "4.0.3";
+    public static final String VERSION = "4.1.0";
     public static final int DEFAULT_PORT = RuntimeDaemonConfig.DEFAULT_PORT;
     public static final int DEFAULT_RELAY_PORT = RuntimeDaemonConfig.DEFAULT_RELAY_PORT;
 
@@ -730,6 +731,12 @@ public final class ChaosDaemonMain {
             default -> "UNAVAILABLE";
         };
 
+        List<SessionSummary> doctorTrackedSessions =
+                (runtimeConfig != null && !runtimeConfig.tmuxDiscovery())
+                        ? List.of()
+                        : PtySessionManager.probeReadOnlyTmuxSessions(
+                                runtimeConfig != null ? runtimeConfig.tmuxSocket() : null);
+
         if (!options.doctorQuiet()) {
             if (options.doctorJson()) {
                 out.println(formatDoctorJson(
@@ -738,7 +745,8 @@ public final class ChaosDaemonMain {
                         options.doctorOffline(),
                         config == null || config.lockedBuild(),
                         desktopProbe.desktopGuiMode(),
-                        gates));
+                        gates,
+                        doctorTrackedSessions));
             } else {
                 PrintStream target = (finalExitCode == EX_OK) ? out : err;
                 target.println("=== chaos-term server v" + VERSION + " Doctor ("
@@ -774,13 +782,36 @@ public final class ChaosDaemonMain {
         }
     }
 
-    private static String formatDoctorJson(
+    static void appendTrackedSessionsJsonFields(StringBuilder sb, List<SessionSummary> trackedSessions) {
+        List<SessionSummary> safeList = (trackedSessions != null) ? trackedSessions : List.of();
+        sb.append(",\"trackedSessionsCount\":").append(safeList.size());
+        sb.append(",\"trackedSessions\":[");
+        for (int i = 0; i < safeList.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            SessionSummary s = safeList.get(i);
+            sb.append("{\"sessionId\":");
+            StrictJson.appendEscapedString(sb, s.sessionId() != null ? s.sessionId() : "");
+            sb.append(",\"title\":");
+            StrictJson.appendEscapedString(sb, s.title() != null ? s.title() : "");
+            sb.append(",\"backend\":");
+            StrictJson.appendEscapedString(sb, s.backend() != null ? s.backend() : "PTY");
+            sb.append(",\"cols\":").append(s.cols());
+            sb.append(",\"rows\":").append(s.rows());
+            sb.append('}');
+        }
+        sb.append(']');
+    }
+
+    static String formatDoctorJson(
             String overallStatus,
             int exitCode,
             boolean offline,
             boolean lockedBuild,
             String desktopGuiMode,
-            Map<String, DoctorGateResult> gates) {
+            Map<String, DoctorGateResult> gates,
+            List<SessionSummary> trackedSessions) {
         StringBuilder sb = new StringBuilder(704);
         sb.append("{\"version\":");
         StrictJson.appendEscapedString(sb, VERSION);
@@ -808,7 +839,9 @@ public final class ChaosDaemonMain {
             StrictJson.appendEscapedString(sb, ServerRetrospectiveStore.redactSensitiveTokens(gr.detail()));
             sb.append('}');
         }
-        sb.append("}}");
+        sb.append('}');
+        appendTrackedSessionsJsonFields(sb, trackedSessions);
+        sb.append('}');
         return sb.toString();
     }
 
@@ -853,6 +886,8 @@ public final class ChaosDaemonMain {
         long startedAtMs = System.currentTimeMillis();
 
         PtySessionManager ptyManager = new PtySessionManager(runtimeConfig);
+        List<SessionSummary> startupSessions = ptyManager.listSessions(true);
+        out.println("[chaos-term] " + PtySessionManager.formatStartupDiscoverySummary(startupSessions));
         MtlsWebSocketServer wsServer = null;
         try {
             wsServer = new MtlsWebSocketServer(
@@ -916,7 +951,8 @@ public final class ChaosDaemonMain {
                     runtimeConfig,
                     activeTunnelProc.get() != null && activeTunnelProc.get().isAlive(),
                     lastBeaconPublishAtMs.get(),
-                    lastBeaconStatus.get());
+                    lastBeaconStatus.get(),
+                    ptyManager.listSessions(false));
             retroStore.recordInfo("DAEMON", "LISTENER_ACTIVE", "mTLS port=" + wsServer.boundPort());
 
             final MtlsWebSocketServer serverRef = wsServer;
@@ -942,7 +978,7 @@ public final class ChaosDaemonMain {
         }
     }
 
-    private static void writeRuntimeStatusFileQuietly(
+    static void writeRuntimeStatusFileQuietly(
             Path stateDir,
             long startedAtMs,
             String directBind,
@@ -952,6 +988,30 @@ public final class ChaosDaemonMain {
             boolean cloudflaredAlive,
             long lastBeaconAtMs,
             String beaconStatus) {
+        writeRuntimeStatusFileQuietly(
+                stateDir,
+                startedAtMs,
+                directBind,
+                directPort,
+                relayPort,
+                runtimeConfig,
+                cloudflaredAlive,
+                lastBeaconAtMs,
+                beaconStatus,
+                List.of());
+    }
+
+    static void writeRuntimeStatusFileQuietly(
+            Path stateDir,
+            long startedAtMs,
+            String directBind,
+            int directPort,
+            int relayPort,
+            RuntimeDaemonConfig runtimeConfig,
+            boolean cloudflaredAlive,
+            long lastBeaconAtMs,
+            String beaconStatus,
+            List<SessionSummary> trackedSessions) {
         if (stateDir == null) {
             return;
         }
@@ -978,6 +1038,7 @@ public final class ChaosDaemonMain {
             sb.append(",\"lastBeaconPublishAtMs\":").append(lastBeaconAtMs);
             sb.append(",\"lastBeaconStatus\":");
             StrictJson.appendEscapedString(sb, beaconStatus == null ? "IDLE" : beaconStatus);
+            appendTrackedSessionsJsonFields(sb, trackedSessions);
             sb.append("}\n");
             ServerRetrospectiveStore.writeAtomicOwnerOnlyText(
                     stateDir.resolve("runtime-status.json"), sb.toString());

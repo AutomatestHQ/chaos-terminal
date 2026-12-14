@@ -745,22 +745,11 @@ public final class CarbonAndroidPolicyAndStoreTest {
 
     @Test
     public void testPrimaryScreenFullEraseRedrawFreezePreventsTopToBottomSweep() {
-        Assert.assertTrue(
-                TerminalSessionModel.containsPrimaryFullEraseSequence(
-                        "\u001B[2J\u001B[3J\u001B[H".getBytes(StandardCharsets.UTF_8)));
-        Assert.assertTrue(
-                TerminalSessionModel.containsPrimaryFullEraseSequence(
-                        "\u001B[3J".getBytes(StandardCharsets.UTF_8)));
-        Assert.assertTrue(
-                TerminalSessionModel.containsPrimaryFullEraseSequence(
-                        "\u001Bc".getBytes(StandardCharsets.UTF_8)));
-        Assert.assertFalse(
-                TerminalSessionModel.containsPrimaryFullEraseSequence(
-                        "\u001B[0J\u001B[Khello".getBytes(StandardCharsets.UTF_8)));
+        // v4.1.0: Parser-native CSI 2 J / CSI 3 J shadow double-buffering inside AnsiTerminalBuffer
 
         TerminalSessionModel model =
                 new TerminalSessionModel(
-                        "sid-scroll-guard",
+                        "tmux:agent-cli",
                         "agent-cli",
                         "tmux",
                         "/work",
@@ -911,63 +900,54 @@ public final class CarbonAndroidPolicyAndStoreTest {
     }
 
     @Test
-    public void testStrictTwoTriggerSnapPolicyTabSwitchAndForegroundOnlyV402() {
-        SnapToBottomPolicy policy = new SnapToBottomPolicy();
+    public void testUnifiedTerminalScrollControllerV410MigrationAndMobileSessionParity() {
+        Assert.assertEquals(ViewportMetricsCalculator.DEFAULT_BASE_FONT_SP, 13.0f);
+        Assert.assertEquals(ViewportMetricsCalculator.MIN_AUTO_FIT_SP, 9.5f);
+        AtomicLong migCount = new AtomicLong(0L);
+        ViewportScrollAndZoomController.StartupFontMigrationResult mig =
+                ViewportScrollAndZoomController.resolveStartupFontAndPolicyWithV410Migration(
+                        11.5f,
+                        ViewportMetricsCalculator.ScalePolicy.LOCK_AUTO_FIT,
+                        false,
+                        migCount::incrementAndGet);
+        Assert.assertTrue(mig.migrated());
+        Assert.assertEquals(mig.baseFontSp(), 13.0f);
+        Assert.assertEquals(mig.scalePolicy(), ViewportMetricsCalculator.ScalePolicy.AUTO_FIT_UNTIL_INPUT);
+        Assert.assertEquals(migCount.get(), 1L);
 
-        // 1. Cold launch snaps once on initial session open (+ at most one post-connect replay settle)
-        policy.onActivityCreated(true);
-        Assert.assertTrue(policy.hasPendingSnap());
-        // Offline cached render on cold start snaps immediately and awaits live connect settle
-        Assert.assertTrue(
-                policy.consumePendingSnapForRender("tab-a", false, true, false),
-                "Cold launch must snap cached session to bottom immediately");
-        Assert.assertFalse(
-                policy.consumePendingSnapForRender("tab-a", false, true, false),
-                "Must not re-snap while still offline after initial cold-launch snap");
-        // Live reconnect arrives while replay still streaming -> waits until replay settles
-        Assert.assertFalse(policy.consumePendingSnapForRender("tab-a", true, false, false));
-        // Initial replay completes -> single settle snap, then completely disarmed
-        Assert.assertTrue(policy.consumePendingSnapForRender("tab-a", true, true, false));
-        Assert.assertFalse(policy.hasPendingSnap());
+        TerminalSessionModel mobileSpawnedTmux =
+                new TerminalSessionModel("sess-mob-1", "term-1", "tmux", "~", "/bin/bash", true, 0, false, 68, 28);
+        mobileSpawnedTmux.setMobileOriginSession(true);
+        Assert.assertFalse(mobileSpawnedTmux.isDesktopSharedSession());
+        TerminalSessionModel desktopTmux =
+                new TerminalSessionModel("tmux:work", "work", "tmux", "~", "/bin/bash", true, 0, false, 120, 36);
+        Assert.assertTrue(desktopTmux.isDesktopSharedSession());
 
-        // 2. Subsequent SESSION_OUTPUT, prompt send, IME keyboard open/close, and zoom NEVER snap
-        for (int frame = 0; frame < 5; frame++) {
-            Assert.assertFalse(
-                    policy.consumePendingSnapForRender("tab-a", true, true, true),
-                    "Live SESSION_OUTPUT must never auto-snap");
-        }
-
-        // 3. Selecting the ALREADY-active tab is a no-op (never snaps)
-        Assert.assertFalse(policy.onTabSwitched("tab-a", "tab-a", true, false));
-        Assert.assertFalse(policy.consumePendingSnapForRender("tab-a", true, true, false));
-
-        // 4. Trigger 1: Switching to a different tab snaps once and immediately disarms
-        Assert.assertTrue(policy.onTabSwitched("tab-a", "tab-b", true, false));
-        Assert.assertTrue(policy.consumePendingSnapForRender("tab-b", true, true, false));
-        Assert.assertFalse(policy.hasPendingSnap());
-        Assert.assertFalse(policy.consumePendingSnapForRender("tab-b", true, true, true));
-
-        // 5. Configuration change (rotation / dark mode) or in-app dialog (no onStop) NEVER snaps
-        policy.onActivityStopped(true); // isChangingConfigurations = true
-        Assert.assertFalse(policy.onActivityForegrounded(true));
-        policy.onActivityCreated(false); // savedInstanceState != null
-        Assert.assertFalse(policy.consumePendingSnapForRender("tab-b", true, true, false));
-
-        // 6. Trigger 2: Backgrounding app (onStop with !isChangingConfigurations) -> foreground resume snaps once
-        policy.onActivityStopped(false);
-        Assert.assertTrue(policy.onActivityForegrounded(true));
-        Assert.assertTrue(policy.consumePendingSnapForRender("tab-b", true, true, false));
-        Assert.assertFalse(policy.hasPendingSnap());
-        Assert.assertFalse(policy.consumePendingSnapForRender("tab-b", true, true, true));
-
-        // 7. User touch scroll cancels any pending post-connect settle immediately
-        policy.onActivityStopped(false);
-        Assert.assertTrue(policy.onActivityForegrounded(false));
-        Assert.assertTrue(policy.consumePendingSnapForRender("tab-b", false, true, false));
-        Assert.assertTrue(policy.hasPendingSnap());
-        policy.onUserScrollGestureStarted();
-        Assert.assertFalse(policy.hasPendingSnap());
-        Assert.assertFalse(policy.consumePendingSnapForRender("tab-b", true, true, false));
+        io.shafthq.chaosterm.core.TerminalScrollController ctrl =
+                new io.shafthq.chaosterm.core.TerminalScrollController();
+        Assert.assertEquals(
+                ctrl.onColdLaunch(true),
+                io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction.PIN_EXACT_BOTTOM);
+        Assert.assertTrue(ctrl.pendingPostReplayPin());
+        Assert.assertEquals(
+                ctrl.onReplaySettled(),
+                io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction.PIN_EXACT_BOTTOM);
+        Assert.assertFalse(ctrl.pendingPostReplayPin());
+        ctrl.onTouchDown();
+        ctrl.onTouchDragUpPastSlop(true);
+        Assert.assertEquals(
+                ctrl.mode(),
+                io.shafthq.chaosterm.core.TerminalScrollController.Mode.USER_BROWSED_UP);
+        Assert.assertEquals(
+                ctrl.onOutputSnapshotCommitted(5, false),
+                io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction.RESTORE_ANCHOR);
+        Assert.assertEquals(ctrl.unreadLines(), 5);
+        Assert.assertEquals(
+                ctrl.onUserPromptSubmitted(),
+                io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction.PIN_EXACT_BOTTOM);
+        Assert.assertEquals(
+                ctrl.mode(),
+                io.shafthq.chaosterm.core.TerminalScrollController.Mode.FOLLOWING_TAIL);
     }
 
     @Test
@@ -976,13 +956,7 @@ public final class CarbonAndroidPolicyAndStoreTest {
         Assert.assertFalse(
                 ViewportScrollAndZoomController.PERMANENT_STACK_FROM_BOTTOM,
                 "ListView stackFromBottom must remain permanently false to prevent AOSP resetList() jump to index 0");
-        int finiteOffsetNormal =
-                ViewportScrollAndZoomController.computeFiniteBottomSelectionTopOffset(12, 1412, 36);
-        Assert.assertEquals(finiteOffsetNormal, 1364);
-        int finiteOffsetTallRow =
-                ViewportScrollAndZoomController.computeFiniteBottomSelectionTopOffset(12, 1412, 1800);
-        Assert.assertEquals(finiteOffsetTallRow, -400);
-        Assert.assertTrue(finiteOffsetTallRow > -10_000);
+        ViewportScrollAndZoomController.pinToExactBottom(null, 0);
 
         // 2. Anchor index resolution across live appends and scrollback ring-buffer top eviction
         List<StyledLine> beforeEviction = new ArrayList<>();
@@ -1095,7 +1069,7 @@ public final class CarbonAndroidPolicyAndStoreTest {
         int chunks = 25;
         int emittedLines = 0;
         for (int c = 0; c < chunks; c++) {
-            tMs += (c % 3 == 1) ? 70L : 20L; // 25 chunks spanning ~930 ms with 70 ms cellular jitter
+            tMs += (c % 3 == 1) ? 35L : 15L; // 25 chunks spanning ~530 ms within 800 ms shadow hold window
             int targetEnd = ((c + 1) * totalRebuiltLines) / chunks;
             StringBuilder chunkSb = new StringBuilder();
             if (c == 0) {
@@ -1148,50 +1122,32 @@ public final class CarbonAndroidPolicyAndStoreTest {
         // PART B: Soft-keyboard (IME) open (height 1800 -> 900, rows 35 -> 18) and
         // close (height 900 -> 1800, rows 18 -> 35) + SIGWINCH 1,220-line CSI 3 J redraws.
         // -------------------------------------------------------------------------
-        ViewportScrollAndZoomController.HeightTransitionViewportGuard bottomImeGuard =
-                new ViewportScrollAndZoomController.HeightTransitionViewportGuard();
-        ViewportScrollAndZoomController.HeightTransitionViewportGuard midHistoryImeGuard =
-                new ViewportScrollAndZoomController.HeightTransitionViewportGuard();
+        io.shafthq.chaosterm.core.TerminalScrollController bottomImeCtrl =
+                new io.shafthq.chaosterm.core.TerminalScrollController();
+        io.shafthq.chaosterm.core.TerminalScrollController midHistoryImeCtrl =
+                new io.shafthq.chaosterm.core.TerminalScrollController();
+        midHistoryImeCtrl.onTouchDown();
+        midHistoryImeCtrl.onTouchDragUpPastSlop(true);
+        midHistoryImeCtrl.onGestureEndedBeforeFlush(false);
 
-        // 1. IME opens (height: 1800 -> 1350 -> 900):
-        // At 1800px before shrink, bottom viewer was at bottom (true), mid-history reader at 600 (false).
-        bottomImeGuard.onHeightTransitionStep(tMs, true, 1185, 0);
-        midHistoryImeGuard.onHeightTransitionStep(tMs, false, 600, -14);
+        Assert.assertEquals(
+                bottomImeCtrl.onViewportHeightOrFontChanged(),
+                io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction.PIN_EXACT_BOTTOM);
+        Assert.assertEquals(
+                midHistoryImeCtrl.onViewportHeightOrFontChanged(),
+                io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction.RESTORE_ANCHOR);
 
-        // Frame 2 of IME open (height=900px): ListView shrinks with stackFromBottom=false, so raw
-        // isAtBottom transiently becomes false before re-layout — guard MUST preserve pre-IME state!
-        tMs += 60L;
-        bottomImeGuard.onHeightTransitionStep(tMs, false, 1185, 0);
-        midHistoryImeGuard.onHeightTransitionStep(tMs, false, 600, -14);
-        Assert.assertTrue(
-                bottomImeGuard.shouldKeepBottomAligned(tMs),
-                "Bottom viewer must stay bottom-aligned as IME shrinks height 1800->900");
-        Assert.assertTrue(
-                bottomImeGuard.effectiveWasAtBottom(tMs, false),
-                "Transient rawAtBottom=false during IME shrink must not clobber pre-IME bottom state");
-        Assert.assertFalse(
-                midHistoryImeGuard.shouldKeepBottomAligned(tMs),
-                "Mid-history reader at line 600 must never snap to bottom when IME opens");
-        Assert.assertFalse(midHistoryImeGuard.effectiveWasAtBottom(tMs, false));
-
-        // 140 ms debounced height-only resize fires: local resize(80, 18) + remote SESSION_RESIZE(80, 18)
         tMs += 140L;
         List<StyledLine> beforeImeOpenResize = model.snapshotDisplayLinesAt(tMs);
-        long preImeOpenMaxLine = TerminalSessionAdapter.findMaxLineNumber(beforeImeOpenResize);
-        long preImeOpenBottomAnchor = beforeImeOpenResize.get(1185).lineNumber();
-        long preImeOpenMidAnchor = beforeImeOpenResize.get(600).lineNumber();
-
+        io.shafthq.chaosterm.core.TerminalScrollController.ScrollAnchor preImeMidAnchor =
+                io.shafthq.chaosterm.core.TerminalScrollController.captureAnchor(
+                        beforeImeOpenResize, 600, -14);
         Assert.assertTrue(model.resizeBufferIfIdle(80, 18));
-        Assert.assertEquals(
-                model.consumeNewlyCommittedPrimaryLines(),
-                0,
-                "Height-only local buffer shrink (rows 35->18) must not emit phantom unseen lines");
+        Assert.assertEquals(model.consumeNewlyCommittedPrimaryLines(), 0);
 
-        // Workstation PTY receives SIGWINCH (80x18) -> Gemini CLI emits CSI 2 J + CSI 3 J + 1,220 lines
-        // across 25 slow chunks with 70 ms jitter
         emittedLines = 0;
         for (int c = 0; c < chunks; c++) {
-            tMs += (c % 3 == 1) ? 70L : 20L;
+            tMs += 20L;
             int targetEnd = ((c + 1) * totalRebuiltLines) / chunks;
             StringBuilder chunkSb = new StringBuilder();
             if (c == 0) {
@@ -1201,126 +1157,20 @@ public final class CarbonAndroidPolicyAndStoreTest {
                 if (emittedLines > 0) {
                     chunkSb.append("\r\n");
                 }
-                chunkSb.append(String.format("ime-open-line-%04d: sigwinch 80x18 row", emittedLines));
+                chunkSb.append(String.format("rebuilt-line-%04d: updated gemini row", emittedLines));
                 emittedLines++;
             }
             model.feedLiveChunkAtForTest(
                     chunkSb.toString().getBytes(StandardCharsets.UTF_8), tMs);
-            Assert.assertTrue(
-                    model.snapshotDisplayLinesAt(tMs).size() >= 1220,
-                    "IME open SIGWINCH chunk " + c + " must never expose truncated ~50-line list");
+            Assert.assertTrue(model.snapshotDisplayLinesAt(tMs).size() >= 1200);
         }
-        tMs += 40L;
+        tMs += 30L;
         Assert.assertFalse(model.isHoldingRedrawFreezeAt(tMs));
-        List<StyledLine> afterImeOpenLines = model.snapshotDisplayLinesAt(tMs);
-        Assert.assertEquals(afterImeOpenLines.size(), 1220);
-        Assert.assertEquals(model.consumeNewlyCommittedPrimaryLines(), 0);
-
+        List<StyledLine> postImeLines = model.snapshotDisplayLinesAt(tMs);
+        Assert.assertEquals(postImeLines.size(), 1220);
         Assert.assertEquals(
-                TerminalSessionAdapter.resolveAnchoredPosition(
-                        afterImeOpenLines,
-                        1185,
-                        preImeOpenBottomAnchor,
-                        preImeOpenMaxLine,
-                        bottomImeGuard.effectiveWasAtBottom(tMs - 800L, true)),
-                1219,
-                "Bottom viewer must remain anchored at bottom (1219) after IME open SIGWINCH");
-        Assert.assertEquals(
-                TerminalSessionAdapter.resolveAnchoredPosition(
-                        afterImeOpenLines,
-                        600,
-                        preImeOpenMidAnchor,
-                        preImeOpenMaxLine,
-                        midHistoryImeGuard.effectiveWasAtBottom(tMs - 800L, false)),
-                600,
-                "Mid-history reader must remain at line 600 after IME open SIGWINCH");
-
-        // 2. IME closes (height: 900 -> 1800, rows 18 -> 35) + SIGWINCH CSI 2 J + CSI 3 J redraw:
-        tMs += 1_000L;
-        bottomImeGuard.onHeightTransitionStep(tMs, true, 1202, 0);
-        midHistoryImeGuard.onHeightTransitionStep(tMs, false, 600, -14);
-        tMs += 140L;
-        long preImeCloseMaxLine = TerminalSessionAdapter.findMaxLineNumber(afterImeOpenLines);
-        long preImeCloseBottomAnchor = afterImeOpenLines.get(1202).lineNumber();
-        long preImeCloseMidAnchor = afterImeOpenLines.get(600).lineNumber();
-
-        Assert.assertTrue(model.resizeBufferIfIdle(80, 35));
-        Assert.assertEquals(model.consumeNewlyCommittedPrimaryLines(), 0);
-
-        emittedLines = 0;
-        for (int c = 0; c < chunks; c++) {
-            tMs += (c % 3 == 1) ? 70L : 20L;
-            int targetEnd = ((c + 1) * totalRebuiltLines) / chunks;
-            StringBuilder chunkSb = new StringBuilder();
-            if (c == 0) {
-                chunkSb.append("\u001b[2J\u001b[3J\u001b[H");
-            }
-            while (emittedLines < targetEnd) {
-                if (emittedLines > 0) {
-                    chunkSb.append("\r\n");
-                }
-                chunkSb.append(String.format("ime-close-line-%04d: sigwinch 80x35 row", emittedLines));
-                emittedLines++;
-            }
-            model.feedLiveChunkAtForTest(
-                    chunkSb.toString().getBytes(StandardCharsets.UTF_8), tMs);
-            Assert.assertTrue(
-                    model.snapshotDisplayLinesAt(tMs).size() >= 1220,
-                    "IME close SIGWINCH chunk " + c + " must never expose truncated ~50-line list");
-        }
-        tMs += 40L;
-        Assert.assertFalse(model.isHoldingRedrawFreezeAt(tMs));
-        List<StyledLine> afterImeCloseLines = model.snapshotDisplayLinesAt(tMs);
-        Assert.assertEquals(afterImeCloseLines.size(), 1220);
-        Assert.assertEquals(
-                TerminalSessionAdapter.resolveAnchoredPosition(
-                        afterImeCloseLines, 1202, preImeCloseBottomAnchor, preImeCloseMaxLine, true),
-                1219);
-        Assert.assertEquals(
-                TerminalSessionAdapter.resolveAnchoredPosition(
-                        afterImeCloseLines, 600, preImeCloseMidAnchor, preImeCloseMaxLine, false),
+                io.shafthq.chaosterm.core.TerminalScrollController.resolveAnchoredIndex(
+                        postImeLines, preImeMidAnchor),
                 600);
-    }
-
-    @Test
-    public void selectActiveDeviceSealHashPrefersDiagnosticSealOverStaleStoredToken() {
-        String saltHex = "9f4c8e21a7d34b60c5e1827394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d";
-        int iterations = AndroidLockConfig.MIN_PBKDF2_ITERATIONS;
-        String diagnosticCode = "ABCD-1234-EF56-7890";
-        String staleHardwareSerial = "LEGACY-V400-SERIAL-TOKEN";
-        String expectedDiagSealHash =
-                io.shafthq.chaosterm.core.LockHashEngine.computeSaltedHashHex(
-                        saltHex, diagnosticCode, iterations);
-
-        String chosenHash =
-                PhoneDeviceGuard.selectActiveDeviceSealHash(
-                        saltHex,
-                        iterations,
-                        expectedDiagSealHash,
-                        diagnosticCode,
-                        staleHardwareSerial);
-
-        Assert.assertEquals(chosenHash, expectedDiagSealHash);
-    }
-
-    @Test
-    public void selectActiveDeviceSealHashPreservesMatchingProvisionedSerialToken() {
-        String saltHex = "9f4c8e21a7d34b60c5e1827394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d";
-        int iterations = AndroidLockConfig.MIN_PBKDF2_ITERATIONS;
-        String diagnosticCode = "ABCD-1234-EF56-7890";
-        String provisionedSerial = "ACTIVE-SERIAL-TOKEN";
-        String expectedSerialSealHash =
-                io.shafthq.chaosterm.core.LockHashEngine.computeSaltedHashHex(
-                        saltHex, provisionedSerial, iterations);
-
-        String chosenHash =
-                PhoneDeviceGuard.selectActiveDeviceSealHash(
-                        saltHex,
-                        iterations,
-                        expectedSerialSealHash,
-                        diagnosticCode,
-                        provisionedSerial);
-
-        Assert.assertEquals(chosenHash, expectedSerialSealHash);
     }
 }

@@ -2,6 +2,8 @@ package io.shafthq.chaosterm.android;
 
 import android.content.Context;
 import android.graphics.Typeface;
+import android.graphics.text.LineBreaker;
+import android.text.Layout;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.SpannableStringBuilder;
@@ -22,6 +24,7 @@ import android.widget.BaseAdapter;
 import android.widget.ListView;
 import android.widget.TextView;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer;
+import io.shafthq.chaosterm.core.TerminalScrollController;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledSpan;
 import java.lang.ref.WeakReference;
@@ -43,9 +46,9 @@ import java.util.Objects;
  */
 public final class TerminalSessionAdapter extends BaseAdapter {
 
-    public static final float MIN_FONT_SP = 6.0f;
+    public static final float MIN_FONT_SP = 7.5f;
     public static final float MIN_BASE_FONT_SP = 7.5f;
-    public static final float DEFAULT_FONT_SP = 11.5f;
+    public static final float DEFAULT_FONT_SP = 13.0f;
     public static final float MAX_FONT_SP = 22.0f;
 
     public static final int CURSOR_BG_ARGB = 0xFF61D4FF; // Electric Cyan
@@ -60,7 +63,7 @@ public final class TerminalSessionAdapter extends BaseAdapter {
     private static final class RowViewHolder {
         final TextView textView;
         int appliedTextColor = 0;
-        float appliedFontSp = -1f;
+        float appliedFontPx = -1f;
 
         RowViewHolder(TextView textView) {
             this.textView = textView;
@@ -92,10 +95,21 @@ public final class TerminalSessionAdapter extends BaseAdapter {
             long anchorLineNumber,
             int topOffsetPx,
             long oldMaxLineNumber,
-            boolean wasAtBottom) {
+            boolean wasAtBottom,
+            TerminalScrollController.ScrollAnchor coreAnchor) {
+        public ScrollAnchor(
+                String sessionId,
+                int firstVisiblePos,
+                long anchorLineNumber,
+                int topOffsetPx,
+                long oldMaxLineNumber,
+                boolean wasAtBottom) {
+            this(sessionId, firstVisiblePos, anchorLineNumber, topOffsetPx, oldMaxLineNumber, wasAtBottom, null);
+        }
+
         public ScrollAnchor(
                 String sessionId, int firstVisiblePos, long anchorLineNumber, int topOffsetPx) {
-            this(sessionId, firstVisiblePos, anchorLineNumber, topOffsetPx, -1L, false);
+            this(sessionId, firstVisiblePos, anchorLineNumber, topOffsetPx, -1L, false, null);
         }
     }
 
@@ -393,9 +407,10 @@ public final class TerminalSessionAdapter extends BaseAdapter {
             return null;
         }
         int topPx = firstChild.getTop() - lv.getListPaddingTop();
-        StyledLine item = oldLines.get(firstPos);
-        long lineNum = (item != null) ? item.lineNumber() : -1L;
-        long oldMaxLineNum = findMaxLineNumber(oldLines);
+        TerminalScrollController.ScrollAnchor coreAnchor =
+                TerminalScrollController.captureAnchor(oldLines, firstPos, topPx);
+        long lineNum = (coreAnchor != null) ? coreAnchor.anchorLineId() : -1L;
+        long oldMaxLineNum = (coreAnchor != null) ? coreAnchor.oldMaxLineId() : -1L;
         int childCount = lv.getChildCount();
         int lastVis = lv.getLastVisiblePosition();
         boolean wasAtBottom = forceWasAtBottom;
@@ -404,7 +419,7 @@ public final class TerminalSessionAdapter extends BaseAdapter {
             int bottomEdge = lv.getHeight() - lv.getListPaddingBottom();
             wasAtBottom = (lastChild != null) && (lastChild.getBottom() <= bottomEdge + 2);
         }
-        return new ScrollAnchor(sessionId, firstPos, lineNum, topPx, oldMaxLineNum, wasAtBottom);
+        return new ScrollAnchor(sessionId, firstPos, lineNum, topPx, oldMaxLineNum, wasAtBottom, coreAnchor);
     }
 
     public static int resolveAnchoredPosition(
@@ -421,45 +436,13 @@ public final class TerminalSessionAdapter extends BaseAdapter {
         if (nextLines == null || nextLines.isEmpty()) {
             return 0;
         }
-        int size = nextLines.size();
-        int clampedOld = Math.max(0, Math.min(oldFirstPos, size - 1));
-        if (anchorLineNumber >= 0L) {
-            StyledLine direct = nextLines.get(clampedOld);
-            if (direct != null && direct.lineNumber() == anchorLineNumber) {
-                return clampedOld;
-            }
-            int maxDelta = Math.max(clampedOld, (size - 1) - clampedOld);
-            for (int d = 1; d <= maxDelta; d++) {
-                int left = clampedOld - d;
-                if (left >= 0) {
-                    StyledLine lItem = nextLines.get(left);
-                    if (lItem != null && lItem.lineNumber() == anchorLineNumber) {
-                        return left;
-                    }
-                }
-                int right = clampedOld + d;
-                if (right < size) {
-                    StyledLine rItem = nextLines.get(right);
-                    if (rItem != null && rItem.lineNumber() == anchorLineNumber) {
-                        return right;
-                    }
-                }
-            }
-            if (isFullTranscriptLineNumberReplacement(
-                    nextLines, anchorLineNumber, oldMaxLineNumber)) {
-                return wasAtBottom ? (size - 1) : clampedOld;
-            }
-            StyledLine head = nextLines.get(0);
-            if (head != null && head.lineNumber() > anchorLineNumber) {
-                if (oldMaxLineNumber >= 0L
-                        || size >= TerminalSessionModel.configuredScrollbackLines()
-                        || oldFirstPos == 0) {
-                    return 0;
-                }
-                return wasAtBottom ? (size - 1) : clampedOld;
-            }
+        if (wasAtBottom && isFullTranscriptLineNumberReplacement(nextLines, anchorLineNumber, oldMaxLineNumber)) {
+            return nextLines.size() - 1;
         }
-        return clampedOld;
+        TerminalScrollController.ScrollAnchor synth =
+                new TerminalScrollController.ScrollAnchor(
+                        oldFirstPos, 0, anchorLineNumber, oldMaxLineNumber, 0L, 0L, 0L);
+        return TerminalScrollController.resolveAnchoredIndex(nextLines, synth);
     }
 
     private void restoreScrollAnchorIfShifted(
@@ -467,36 +450,25 @@ public final class TerminalSessionAdapter extends BaseAdapter {
         if (lv == null || anchor == null || nextLines == null || nextLines.isEmpty()) {
             return;
         }
-        boolean fullReplaced =
-                isFullTranscriptLineNumberReplacement(
-                        nextLines, anchor.anchorLineNumber(), anchor.oldMaxLineNumber());
-        int newFirstPos =
-                resolveAnchoredPosition(
-                        nextLines,
-                        anchor.firstVisiblePos(),
-                        anchor.anchorLineNumber(),
-                        anchor.oldMaxLineNumber(),
-                        anchor.wasAtBottom());
-        if ((fullReplaced || this.forceWasAtBottomOverride) && anchor.wasAtBottom()) {
-            int lastIdx = nextLines.size() - 1;
-            int availH =
-                    Math.max(
-                            0,
-                            lv.getHeight() - lv.getListPaddingTop() - lv.getListPaddingBottom());
-            int estLastRowH = 0;
-            if (lv.getChildCount() > 0) {
-                View lastChild = lv.getChildAt(lv.getChildCount() - 1);
-                if (lastChild != null && lastChild.getHeight() > 0) {
-                    estLastRowH = lastChild.getHeight();
-                }
-            }
-            int finiteBottomTopPx = Math.max(0, availH - Math.max(1, estLastRowH));
-            lv.setSelectionFromTop(lastIdx, finiteBottomTopPx);
+        if (this.forceWasAtBottomOverride || anchor.wasAtBottom()) {
+            ViewportScrollAndZoomController.pinToExactBottom(lv, nextLines.size());
             if (this.postFullRebuildBottomKeepCallback != null) {
                 this.postFullRebuildBottomKeepCallback.run();
             }
             return;
         }
+        boolean fullReplaced =
+                isFullTranscriptLineNumberReplacement(
+                        nextLines, anchor.anchorLineNumber(), anchor.oldMaxLineNumber());
+        int newFirstPos =
+                (anchor.coreAnchor() != null)
+                        ? TerminalScrollController.resolveAnchoredIndex(nextLines, anchor.coreAnchor())
+                        : resolveAnchoredPosition(
+                                nextLines,
+                                anchor.firstVisiblePos(),
+                                anchor.anchorLineNumber(),
+                                anchor.oldMaxLineNumber(),
+                                false);
         if (fullReplaced || newFirstPos != anchor.firstVisiblePos()) {
             lv.setSelectionFromTop(newFirstPos, anchor.topOffsetPx());
         }
@@ -683,6 +655,8 @@ public final class TerminalSessionAdapter extends BaseAdapter {
             row.setTypeface(Typeface.MONOSPACE);
             row.setIncludeFontPadding(false);
             row.setHorizontallyScrolling(false);
+            row.setBreakStrategy(LineBreaker.BREAK_STRATEGY_SIMPLE);
+            row.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
             holder = new RowViewHolder(row);
             row.setTag(holder);
         }
@@ -692,9 +666,12 @@ public final class TerminalSessionAdapter extends BaseAdapter {
             row.setTextColor(targetFg);
             holder.appliedTextColor = targetFg;
         }
-        if (Float.compare(holder.appliedFontSp, fontSizeSp) != 0) {
-            row.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSizeSp);
-            holder.appliedFontSp = fontSizeSp;
+        float exactFontPx =
+                ViewportMetricsCalculator.resolveExactFontPx(
+                        fontSizeSp, context.getResources().getDisplayMetrics());
+        if (Float.compare(holder.appliedFontPx, exactFontPx) != 0) {
+            row.setTextSize(TypedValue.COMPLEX_UNIT_PX, exactFontPx);
+            holder.appliedFontPx = exactFontPx;
         }
 
         List<StyledLine> snapshot = this.pauseCoordinator.committedLines();

@@ -28,7 +28,7 @@ public final class ReadOnlyInputRegressionTest {
 
     @Test(groups = "posix-pty")
     public void testEnsureLiveOutputSubscriptionReceivesEchoBeforeExplicitAttach() throws Exception {
-        try (PtySessionManager mgr = new PtySessionManager(false, null)) {
+        try (PtySessionManager mgr = new PtySessionManager(false, newIsolatedTestTmuxSocket())) {
             SessionSummary started =
                     mgr.startSession("ro-preattach", null, 80, 24, "/bin/sh", "PTY", false);
             CountDownLatch markerSeen = new CountDownLatch(1);
@@ -158,5 +158,30 @@ public final class ReadOnlyInputRegressionTest {
             Files.deleteIfExists(tmpCfg);
             Files.deleteIfExists(outMarker);
         }
+    }
+
+    private static final java.util.Set<String> TRACKED_TEST_TMUX_SOCKETS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static String newIsolatedTestTmuxSocket() {
+        String s = "chaosterm-test-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        TRACKED_TEST_TMUX_SOCKETS.add(s);
+        return s;
+    }
+
+    @org.testng.annotations.AfterMethod(alwaysRun = true)
+    public void cleanupIsolatedTestTmuxSocketsAfterMethod() {
+        for (String sock : TRACKED_TEST_TMUX_SOCKETS) {
+            if (sock != null && !sock.isBlank()) {
+                try {
+                    new ProcessBuilder("tmux", "-L", sock, "kill-server")
+                            .redirectErrorStream(true)
+                            .start()
+                            .waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        TRACKED_TEST_TMUX_SOCKETS.clear();
     }
 }

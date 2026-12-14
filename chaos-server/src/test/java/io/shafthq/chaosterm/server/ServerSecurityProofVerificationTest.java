@@ -114,7 +114,7 @@ public final class ServerSecurityProofVerificationTest {
             SSLContext validClientSslCtx = PinnedMtlsFactory.createClientSslContext(clientKs, ksPass, serverSpki);
             SSLContext rogueClientSslCtx = PinnedMtlsFactory.createClientSslContext(rogueClientKs, ksPass, serverSpki);
 
-            ptyManager = new PtySessionManager(false, null);
+            ptyManager = new PtySessionManager(false, newIsolatedTestTmuxSocket());
             server = new MtlsWebSocketServer(
                     cfg, serverSslCtx, 0, InetAddress.getByName("127.0.0.1"), arpGate, oidcVerifier, ptyManager);
             server.start();
@@ -589,5 +589,30 @@ public final class ServerSecurityProofVerificationTest {
                 Files.deleteIfExists(p);
             }
         }
+    }
+
+    private static final java.util.Set<String> TRACKED_TEST_TMUX_SOCKETS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static String newIsolatedTestTmuxSocket() {
+        String s = "chaosterm-test-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        TRACKED_TEST_TMUX_SOCKETS.add(s);
+        return s;
+    }
+
+    @org.testng.annotations.AfterMethod(alwaysRun = true)
+    public void cleanupIsolatedTestTmuxSocketsAfterMethod() {
+        for (String sock : TRACKED_TEST_TMUX_SOCKETS) {
+            if (sock != null && !sock.isBlank()) {
+                try {
+                    new ProcessBuilder("tmux", "-L", sock, "kill-server")
+                            .redirectErrorStream(true)
+                            .start()
+                            .waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        TRACKED_TEST_TMUX_SOCKETS.clear();
     }
 }

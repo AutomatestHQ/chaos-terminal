@@ -1,10 +1,8 @@
 package io.shafthq.chaosterm.android;
 
-import android.os.SystemClock;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer;
-import io.shafthq.chaosterm.core.BottomLockStateMachine;
+import io.shafthq.chaosterm.core.TerminalScrollController;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.Executor;
@@ -22,11 +20,7 @@ public final class TerminalSessionModel {
     private static final int RAW_ANSI_TAIL_CAPACITY = 64 * 1024;
     private static final long REPLAY_IN_PROGRESS_MAX_NS = 1_800_000_000L;
     static final long REDRAW_FREEZE_QUIET_SETTLE_MS = 48L;
-    static final long REDRAW_FREEZE_NEAR_COMPLETE_SETTLE_MS = 110L;
-    static final long REDRAW_FREEZE_INCOMPLETE_QUIET_SETTLE_MS = 260L;
-    static final long REDRAW_FREEZE_FAST_RECOVERY_MS = 18L;
-    static final long REDRAW_FREEZE_MAX_HOLD_MS = 280L;
-    static final long REDRAW_FREEZE_LARGE_MAX_HOLD_MS = 2_500L;
+
 
     public static final String STATE_IDLE = "IDLE";
     public static final String STATE_WORKING = "WORKING";
@@ -63,6 +57,7 @@ public final class TerminalSessionModel {
     private int desktopBaselineRows = 24;
     private volatile boolean cachedOfflineSnapshot = false;
     private volatile boolean mobilePtySynced = false;
+    private volatile boolean mobileOriginSession = false;
     private long lastReplayGeneration = -1L;
     private volatile boolean replayInProgress = false;
     private volatile long replayStartedNanos = 0L;
@@ -72,12 +67,7 @@ public final class TerminalSessionModel {
     private boolean preResetForNextReplayStream = false;
     private final AtomicBoolean cacheInvalidationPending = new AtomicBoolean(false);
     private volatile List<AnsiTerminalBuffer.StyledLine> frozenPreReplayLines = null;
-    private volatile List<AnsiTerminalBuffer.StyledLine> frozenRedrawLines = null;
-    private volatile int frozenRedrawPreLineCount = 0;
-    private volatile long frozenRedrawStartedMs = 0L;
-    private volatile long frozenRedrawLastChunkMs = 0L;
-    private final BottomLockStateMachine bottomLock =
-            new BottomLockStateMachine(TerminalSessionModel::monotonicUptimeMillis);
+    private final TerminalScrollController scrollController = new TerminalScrollController();
     private long lastObservedCommittedLines = -1L;
 
     private final Object rawTailLock = new Object();
@@ -147,24 +137,18 @@ public final class TerminalSessionModel {
         return sessionId;
     }
 
-    private static long monotonicUptimeMillis() {
-        try {
-            long up = SystemClock.uptimeMillis();
-            if (up > 0L) {
-                return up;
-            }
-        } catch (Throwable ignored) {
-            // Pure JVM tests against stubbed android.jar fall back to System.nanoTime
-        }
-        return System.nanoTime() / 1_000_000L;
-    }
+
 
     public AnsiTerminalBuffer buffer() {
         return buffer;
     }
 
-    public BottomLockStateMachine bottomLock() {
-        return bottomLock;
+    public TerminalScrollController scrollController() {
+        return scrollController;
+    }
+
+    public boolean isInAltScreen() {
+        return this.buffer.isInAltScreen();
     }
 
     public long outputWatermark() {
@@ -241,11 +225,26 @@ public final class TerminalSessionModel {
         return cleanOsc;
     }
 
+    public boolean isMobileOriginSession() {
+        return mobileOriginSession;
+    }
+
+    public void setMobileOriginSession(boolean mobileOrigin) {
+        this.mobileOriginSession = mobileOrigin;
+    }
+
     public boolean isDesktopSharedSession() {
+        if (this.mobileOriginSession) {
+            return false;
+        }
         String b = this.backend;
-        return "desk".equalsIgnoreCase(b)
-                || "tmux".equalsIgnoreCase(b)
-                || "headed".equalsIgnoreCase(b);
+        if ("desk".equalsIgnoreCase(b) || "headed".equalsIgnoreCase(b)) {
+            return true;
+        }
+        if ("tmux".equalsIgnoreCase(b)) {
+            return this.sessionId != null && this.sessionId.startsWith("tmux:");
+        }
+        return false;
     }
 
     public boolean isCachedOfflineSnapshot() {
@@ -472,186 +471,45 @@ public final class TerminalSessionModel {
     }
 
     private void clearRedrawFreezeLocked() {
-        this.frozenRedrawLines = null;
-        this.frozenRedrawPreLineCount = 0;
-        this.frozenRedrawStartedMs = 0L;
-        this.frozenRedrawLastChunkMs = 0L;
-    }
-
-    static boolean containsPrimaryFullEraseSequence(byte[] data) {
-        if (data == null || data.length < 2) {
-            return false;
-        }
-        int n = data.length;
-        for (int i = 0; i < n - 1; i++) {
-            if (data[i] != 0x1B) {
-                continue;
-            }
-            byte next = data[i + 1];
-            if (next == 'c') {
-                return true;
-            }
-            if (next != '[') {
-                continue;
-            }
-            int j = i + 2;
-            int currentParam = 0;
-            boolean hasDigit = false;
-            boolean sawFullEraseParam = false;
-            int limit = Math.min(n, j + 24);
-            while (j < limit) {
-                int b = data[j] & 0xFF;
-                if (b >= '0' && b <= '9') {
-                    currentParam = Math.min(9999, currentParam * 10 + (b - '0'));
-                    hasDigit = true;
-                    j++;
-                } else if (b == ';') {
-                    if (hasDigit && (currentParam == 2 || currentParam == 3)) {
-                        sawFullEraseParam = true;
-                    }
-                    currentParam = 0;
-                    hasDigit = false;
-                    j++;
-                } else {
-                    if (b == 'J') {
-                        if ((hasDigit && (currentParam == 2 || currentParam == 3)) || sawFullEraseParam) {
-                            return true;
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-        return false;
-    }
-
-    private synchronized void maybeArmOrRefreshRedrawFreezeBeforeChunk(byte[] payloadBytes, long nowMs) {
-        if (payloadBytes == null || payloadBytes.length == 0 || isReplayInProgress()) {
-            return;
-        }
-        if (this.buffer.isInAltScreen()) {
-            clearRedrawFreezeLocked();
-            return;
-        }
-        if (this.frozenRedrawLines != null) {
-            int preCount = this.frozenRedrawPreLineCount;
-            long maxHold =
-                    (preCount > DEFAULT_ROWS)
-                            ? REDRAW_FREEZE_LARGE_MAX_HOLD_MS
-                            : REDRAW_FREEZE_MAX_HOLD_MS;
-            this.frozenRedrawLastChunkMs = nowMs;
-            if ((nowMs - this.frozenRedrawStartedMs) < maxHold) {
-                return;
-            }
-            int liveCount = this.buffer.snapshotLines(true).size();
-            if (liveCount < preCount) {
-                // Never overwrite the full pre-erase snapshot with a truncated ~50-line mid-rebuild buffer;
-                // virtual-tail continuity keeps display line count stable until chunks finish arriving.
-                return;
-            }
-            releaseRedrawFreezeLocked();
-        }
-        if (!containsPrimaryFullEraseSequence(payloadBytes)) {
-            return;
-        }
-        List<AnsiTerminalBuffer.StyledLine> snap = this.buffer.snapshotLines(true);
-        if (snap == null || snap.size() <= 1) {
-            return;
-        }
-        boolean anyNonBlank = false;
-        for (int i = 0, sz = snap.size(); i < sz; i++) {
-            AnsiTerminalBuffer.StyledLine sl = snap.get(i);
-            if (sl != null && sl.plainText() != null && !sl.plainText().trim().isEmpty()) {
-                anyNonBlank = true;
-                break;
-            }
-        }
-        if (!anyNonBlank) {
-            return;
-        }
-        this.frozenRedrawLines = snap;
-        this.frozenRedrawPreLineCount = snap.size();
-        this.frozenRedrawStartedMs = nowMs;
-        this.frozenRedrawLastChunkMs = nowMs;
+        this.buffer.expirePendingFreezeIfDue(Long.MAX_VALUE / 2L);
     }
 
     void feedLiveChunkAtForTest(byte[] payloadBytes, long nowMs) {
         if (payloadBytes == null || payloadBytes.length == 0) {
             return;
         }
-        maybeArmOrRefreshRedrawFreezeBeforeChunk(payloadBytes, nowMs);
+        final long nanos = nowMs * 1_000_000L;
+        this.buffer.setNanoClock(() -> nanos);
         appendRawTailBytes(payloadBytes, 0, payloadBytes.length);
         this.buffer.feedBytes(payloadBytes);
     }
 
     public boolean isHoldingRedrawFreeze() {
-        return isHoldingRedrawFreezeAt(monotonicUptimeMillis());
+        return this.buffer.isHoldingShadowEraseFreeze();
     }
 
     synchronized boolean isHoldingRedrawFreezeAt(long nowMs) {
-        if (this.frozenRedrawLines == null) {
-            return false;
-        }
-        if (this.buffer.isInAltScreen()) {
-            releaseRedrawFreezeLocked();
-            return false;
-        }
-        int preCount = this.frozenRedrawPreLineCount;
-        int liveCount = this.buffer.snapshotLines(true).size();
-        long quietElapsed = Math.max(0L, nowMs - this.frozenRedrawLastChunkMs);
-        long totalElapsed = Math.max(0L, nowMs - this.frozenRedrawStartedMs);
-        boolean largeScrollbackTranscript = preCount > DEFAULT_ROWS;
-        int viewportRowMargin = Math.max(DEFAULT_ROWS, this.serverRows);
-
-        if (preCount > 0 && liveCount >= preCount && quietElapsed >= REDRAW_FREEZE_FAST_RECOVERY_MS) {
-            releaseRedrawFreezeLocked();
-            return false;
-        }
-        if (!largeScrollbackTranscript) {
-            if (totalElapsed >= REDRAW_FREEZE_MAX_HOLD_MS
-                    || quietElapsed >= REDRAW_FREEZE_QUIET_SETTLE_MS) {
-                releaseRedrawFreezeLocked();
-                return false;
-            }
-            return true;
-        }
-        if (liveCount >= Math.max(1, preCount - viewportRowMargin)
-                && quietElapsed >= REDRAW_FREEZE_NEAR_COMPLETE_SETTLE_MS) {
-            releaseRedrawFreezeLocked();
-            return false;
-        }
-        if (quietElapsed >= REDRAW_FREEZE_INCOMPLETE_QUIET_SETTLE_MS) {
-            releaseRedrawFreezeLocked();
-            return false;
-        }
-        if (totalElapsed >= REDRAW_FREEZE_LARGE_MAX_HOLD_MS && liveCount >= preCount) {
-            releaseRedrawFreezeLocked();
-            return false;
-        }
-        return true;
+        final long nanos = nowMs * 1_000_000L;
+        this.buffer.setNanoClock(() -> nanos);
+        return this.buffer.isHoldingShadowEraseFreeze(nanos);
     }
 
     public synchronized boolean pollAndReleaseRedrawFreezeIfReady() {
-        return pollAndReleaseRedrawFreezeIfReadyAt(monotonicUptimeMillis());
+        boolean released = this.buffer.expirePendingFreezeIfDue(System.nanoTime());
+        if (released) {
+            this.cacheInvalidationPending.set(true);
+        }
+        return released;
     }
 
     synchronized boolean pollAndReleaseRedrawFreezeIfReadyAt(long nowMs) {
-        if (this.frozenRedrawLines == null) {
-            return false;
-        }
-        return !isHoldingRedrawFreezeAt(nowMs);
-    }
-
-    private void releaseRedrawFreezeLocked() {
-        if (this.frozenRedrawLines != null) {
-            int preCount = this.frozenRedrawPreLineCount;
-            int postCount = this.buffer.snapshotLines(true).size();
-            int netAdded = (preCount > 0) ? Math.max(0, postCount - preCount) : 0;
-            long curCommitted = this.buffer.committedPrimaryLinesCounter();
-            clearRedrawFreezeLocked();
-            this.lastObservedCommittedLines = Math.max(0L, curCommitted - netAdded);
+        final long nanos = nowMs * 1_000_000L;
+        this.buffer.setNanoClock(() -> nanos);
+        boolean released = this.buffer.expirePendingFreezeIfDue(nanos);
+        if (released) {
             this.cacheInvalidationPending.set(true);
         }
+        return released;
     }
 
     private void captureFrozenViewportIfNonEmpty() {
@@ -677,35 +535,20 @@ public final class TerminalSessionModel {
                 && !frozen.isEmpty();
     }
 
-    public List<AnsiTerminalBuffer.StyledLine> snapshotDisplayLines() {
-        return snapshotDisplayLinesAt(monotonicUptimeMillis());
-    }
-
-    synchronized List<AnsiTerminalBuffer.StyledLine> snapshotDisplayLinesAt(long nowMs) {
+    public synchronized List<AnsiTerminalBuffer.StyledLine> snapshotDisplayLines() {
         List<AnsiTerminalBuffer.StyledLine> frozen = this.frozenPreReplayLines;
         if ((isReplayInProgress() || this.pendingExplicitAttachReset)
                 && frozen != null
                 && !frozen.isEmpty()) {
             return frozen;
         }
-        if (isHoldingRedrawFreezeAt(nowMs)) {
-            List<AnsiTerminalBuffer.StyledLine> redrawFrozen = this.frozenRedrawLines;
-            if (redrawFrozen != null && !redrawFrozen.isEmpty()) {
-                long totalElapsed = Math.max(0L, nowMs - this.frozenRedrawStartedMs);
-                if (totalElapsed >= REDRAW_FREEZE_LARGE_MAX_HOLD_MS) {
-                    List<AnsiTerminalBuffer.StyledLine> live = this.buffer.snapshotLines(true);
-                    if (live.size() > 0 && live.size() < redrawFrozen.size()) {
-                        ArrayList<AnsiTerminalBuffer.StyledLine> spliced =
-                                new ArrayList<>(redrawFrozen.size());
-                        spliced.addAll(live);
-                        spliced.addAll(redrawFrozen.subList(live.size(), redrawFrozen.size()));
-                        return spliced;
-                    }
-                }
-                return redrawFrozen;
-            }
-        }
         return this.buffer.snapshotLines(true);
+    }
+
+    synchronized List<AnsiTerminalBuffer.StyledLine> snapshotDisplayLinesAt(long nowMs) {
+        final long nanos = nowMs * 1_000_000L;
+        this.buffer.setNanoClock(() -> nanos);
+        return snapshotDisplayLines();
     }
 
     public synchronized boolean prepareForReplayGeneration(long generation) {
@@ -1033,20 +876,19 @@ public final class TerminalSessionModel {
                 }
             }
         }
-        long chunkUptimeMs = monotonicUptimeMillis();
         if (effectiveRaw != null && effectiveRaw.length > 0) {
-            if (!isReplay) {
-                maybeArmOrRefreshRedrawFreezeBeforeChunk(effectiveRaw, chunkUptimeMs);
-            }
             appendRawTailBytes(effectiveRaw, 0, effectiveRaw.length);
             this.buffer.feedBytes(effectiveRaw);
+            if (isReplay) {
+                this.buffer.expirePendingFreezeIfDue(Long.MAX_VALUE / 2L);
+            }
         } else if (ansiText != null && !ansiText.isEmpty()) {
             byte[] utf8 = ansiText.getBytes(StandardCharsets.UTF_8);
-            if (!isReplay) {
-                maybeArmOrRefreshRedrawFreezeBeforeChunk(utf8, chunkUptimeMs);
-            }
             appendRawTailBytes(utf8, 0, utf8.length);
             this.buffer.feedBytes(utf8);
+            if (isReplay) {
+                this.buffer.expirePendingFreezeIfDue(Long.MAX_VALUE / 2L);
+            }
         }
         if (endOffset != null && endOffset >= 0L) {
             if (isReplay) {

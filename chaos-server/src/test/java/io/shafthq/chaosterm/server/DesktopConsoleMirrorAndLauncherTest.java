@@ -286,7 +286,7 @@ public final class DesktopConsoleMirrorAndLauncherTest {
             }
 
             RuntimeDaemonConfig rt = new RuntimeDaemonConfig.Builder(Map.of())
-                    .tmuxDiscovery(false)
+                    .tmuxDiscovery(false).tmuxSocket(newIsolatedTestTmuxSocket())
                     .stateDir(tempDir.resolve("state"))
                     .hooksDir(tempDir.resolve("hooks"))
                     .desktopTerminal("headless")
@@ -414,5 +414,30 @@ public final class DesktopConsoleMirrorAndLauncherTest {
                     });
         } catch (IOException ignored) {
         }
+    }
+
+    private static final java.util.Set<String> TRACKED_TEST_TMUX_SOCKETS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static String newIsolatedTestTmuxSocket() {
+        String s = "chaosterm-test-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        TRACKED_TEST_TMUX_SOCKETS.add(s);
+        return s;
+    }
+
+    @org.testng.annotations.AfterMethod(alwaysRun = true)
+    public void cleanupIsolatedTestTmuxSocketsAfterMethod() {
+        for (String sock : TRACKED_TEST_TMUX_SOCKETS) {
+            if (sock != null && !sock.isBlank()) {
+                try {
+                    new ProcessBuilder("tmux", "-L", sock, "kill-server")
+                            .redirectErrorStream(true)
+                            .start()
+                            .waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        TRACKED_TEST_TMUX_SOCKETS.clear();
     }
 }

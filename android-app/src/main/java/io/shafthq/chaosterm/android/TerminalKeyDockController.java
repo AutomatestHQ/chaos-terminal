@@ -61,6 +61,8 @@ final class TerminalKeyDockController {
 
         boolean recalculateViewportOnUserInput();
 
+        void onUserPromptSubmitted();
+
         void onQuickNewTerminal();
 
         void onPasteToTerminalRequested(String pasteText);
@@ -1592,6 +1594,13 @@ final class TerminalKeyDockController {
         };
     }
 
+    private boolean isActiveSessionInAltScreen() {
+        String sid = host.activeSessionId();
+        TerminalSessionModel session =
+                (wsClient != null && sid != null) ? wsClient.getSession(sid) : null;
+        return session != null && session.isInAltScreen();
+    }
+
     boolean activeDecckm() {
         TerminalSessionModel active =
                 wsClient != null ? wsClient.getSession(host.activeSessionId()) : null;
@@ -1906,6 +1915,9 @@ final class TerminalKeyDockController {
                     TerminalKeyEncoder.encodeSpecialKey(
                             SpecialKey.ENTER, chord, activeDecckm(), activeKittyFlags());
             boolean isInterrupt = isInterruptWireSequence(enterWire);
+            if (!isInterrupt && !isActiveSessionInAltScreen()) {
+                host.onUserPromptSubmitted();
+            }
             enqueueOrderedSessionInput(
                     sid,
                     enterWire,
@@ -1924,6 +1936,9 @@ final class TerminalKeyDockController {
         if (wireFrames.size() == 1) {
             boolean sentResize = host.recalculateViewportOnUserInput();
             clearComposerDraftQuietlyIfPresent();
+            if (!isActiveSessionInAltScreen()) {
+                host.onUserPromptSubmitted();
+            }
             enqueueOrderedSessionInput(
                     sid, wireFrames.get(0), sentResize ? SIGWINCH_SETTLE_DELAY_MS : 0L, false);
             return;
@@ -1942,6 +1957,9 @@ final class TerminalKeyDockController {
         showSessionScopedCommandEcho(escapedSingleLine);
         clearComposerDraftQuietlyIfPresent();
         final boolean sentWireResize = host.recalculateViewportOnUserInput();
+        if (!isActiveSessionInAltScreen()) {
+            host.onUserPromptSubmitted();
+        }
 
         final int utf8Bytes = escapedSingleLine.getBytes(StandardCharsets.UTF_8).length;
         final long submitCrDelayMs = computePostPayloadCrDelayMs(utf8Bytes);
@@ -1969,6 +1987,9 @@ final class TerminalKeyDockController {
         clearComposerDraftQuietlyIfPresent();
         if (cleanText.isEmpty()) {
             boolean sentResize = host.recalculateViewportOnUserInput();
+            if (!isActiveSessionInAltScreen()) {
+                host.onUserPromptSubmitted();
+            }
             enqueueOrderedSessionInput(
                     sid, "\r", sentResize ? SIGWINCH_SETTLE_DELAY_MS : 0L, false);
             return;
@@ -1978,6 +1999,9 @@ final class TerminalKeyDockController {
         showSessionScopedCommandEcho(cleanText);
 
         final boolean sentWireResize = host.recalculateViewportOnUserInput();
+        if (!isActiveSessionInAltScreen()) {
+            host.onUserPromptSubmitted();
+        }
         final TerminalSessionModel activeSession =
                 wsClient != null ? wsClient.getSession(sid) : null;
         final boolean useBp = shouldUseBracketedPasteForSession(activeSession, true);
@@ -2216,6 +2240,11 @@ final class TerminalKeyDockController {
         final String sid = activeSessionId;
         boolean isInterrupt = isInterruptWireSequence(wireSeq);
         boolean sentResize = host.recalculateViewportOnUserInput();
+        if (!isInterrupt
+                && !isActiveSessionInAltScreen()
+                && ("\r".equals(wireSeq) || "\n".equals(wireSeq) || "\u001B[13u".equals(wireSeq))) {
+            host.onUserPromptSubmitted();
+        }
         long minDelayMs = (!isInterrupt && sentResize) ? SIGWINCH_SETTLE_DELAY_MS : 0L;
         enqueueOrderedSessionInput(sid, wireSeq, minDelayMs, isInterrupt);
     }
