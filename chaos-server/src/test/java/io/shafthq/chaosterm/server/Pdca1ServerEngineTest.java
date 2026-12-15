@@ -133,8 +133,11 @@ public final class Pdca1ServerEngineTest {
     public void ptySessionManager_hookSignalFileEndToEnd_blocksFinishDuringSubagentsAndAlertsOnCompleteAndNeedsInput()
             throws Exception {
         Path signalsDir = Files.createTempDirectory("chaosterm-e2e-signals-");
+        String isolatedSocket =
+                "chaosterm-test-pdca1-"
+                        + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         try (PtySessionManager mgr = new PtySessionManager(
-                false, null, new LinuxProcTreeInspector(), new HookSignalReader(signalsDir))) {
+                false, isolatedSocket, new LinuxProcTreeInspector(), new HookSignalReader(signalsDir))) {
             CopyOnWriteArrayList<WsEnvelope> alerts = new CopyOnWriteArrayList<>();
             mgr.addSessionAlertListener(alerts::add);
 
@@ -190,6 +193,17 @@ public final class Pdca1ServerEngineTest {
 
             mgr.stopSession(sid, true);
         } finally {
+            try {
+                new ProcessBuilder(
+                                PtySessionManager.resolveTmuxBinaryPath(),
+                                "-L",
+                                isolatedSocket,
+                                "kill-server")
+                        .redirectErrorStream(true)
+                        .start()
+                        .waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Exception ignored) {
+            }
             deleteRecursively(signalsDir);
         }
     }

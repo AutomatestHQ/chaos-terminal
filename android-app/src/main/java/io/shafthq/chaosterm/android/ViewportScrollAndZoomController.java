@@ -8,6 +8,7 @@ import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
+import android.view.Choreographer;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -123,8 +124,18 @@ final class ViewportScrollAndZoomController {
 
     private boolean postSnapAdjustScheduled = false;
     private String pendingLayoutPinSessionId = null;
+    private boolean pendingForceSelectionReset = false;
+    private boolean deferredPinCallbackScheduled = false;
     private int snapLayoutRetries = 0;
     private int lastObservedListHeightPx = -1;
+
+    private boolean postLayoutCoalescedScheduled = false;
+    private boolean pendingTopHudSync = false;
+    private boolean pendingBottomInsetsSync = false;
+    private boolean pendingFrameGeometrySync = false;
+    private boolean pendingFrameWasUnmeasured = false;
+    private boolean pendingFrameWidthChanged = false;
+    private boolean pendingFrameHeightOnlyChanged = false;
     private boolean heightSettleResizePending = false;
     private final Runnable settledHeightResizeRunnable =
             new Runnable() {
@@ -154,8 +165,12 @@ final class ViewportScrollAndZoomController {
     private LinearLayout bottomHudOverlay;
     private LinearLayout ultrawideSyncStrip;
     private TextView ultrawideDimLabel;
+    private TextView ultrawideSyncText;
     private TextView ultrawideFitToggleBtn;
     private TextView ultrawideSyncPtyBtn;
+    private boolean partialReplayInlineActive = false;
+    private int lastUltrawideSrvCols = 80;
+    private Runnable onUltrawideVisibilityChangedCallback = null;
     private TextView jumpLatestButton;
     private FrameLayout.LayoutParams jumpButtonLayoutParams;
     private View opaqueBottomEchoChip;
@@ -180,7 +195,7 @@ final class ViewportScrollAndZoomController {
                 () -> {
                     TerminalScrollController ctrl = activeScrollController();
                     if (ctrl.isFollowingTail() && !ctrl.isInteractionHold()) {
-                        pinActiveListToExactBottom();
+                        pinActiveListToExactBottom(true);
                     }
                     syncJumpPillUi();
                 });
@@ -378,23 +393,29 @@ final class ViewportScrollAndZoomController {
      * {@code correctTooHigh()} in the same layout pass with 0px clipping and 0 visits to line 0.
      */
     static void pinToExactBottom(ListView lv, int count) {
+        pinToExactBottom(lv, count, false);
+    }
+
+    static void pinToExactBottom(ListView lv, int count, boolean forceSelectionReset) {
         if (lv == null || count <= 0 || lv.getHeight() <= 0) {
             return;
         }
-        int cc = lv.getChildCount();
-        if (cc > 0) {
-            int firstVis = lv.getFirstVisiblePosition();
-            int lastVis = firstVis + cc - 1;
-            int paddingTop = lv.getListPaddingTop();
-            int viewportBottom = lv.getHeight() - lv.getListPaddingBottom();
-            View firstChild = lv.getChildAt(0);
-            View lastChild = lv.getChildAt(cc - 1);
-            if (lastVis == count - 1 && firstChild != null && lastChild != null) {
-                int firstTop = firstChild.getTop();
-                int lastBottom = lastChild.getBottom();
-                if ((firstVis == 0 && firstTop >= paddingTop && lastBottom <= viewportBottom)
-                        || Math.abs(lastBottom - viewportBottom) <= 1) {
-                    return;
+        if (!forceSelectionReset) {
+            int cc = lv.getChildCount();
+            if (cc > 0) {
+                int firstVis = lv.getFirstVisiblePosition();
+                int lastVis = firstVis + cc - 1;
+                int paddingTop = lv.getListPaddingTop();
+                int viewportBottom = lv.getHeight() - lv.getListPaddingBottom();
+                View firstChild = lv.getChildAt(0);
+                View lastChild = lv.getChildAt(cc - 1);
+                if (lastVis == count - 1 && firstChild != null && lastChild != null) {
+                    int firstTop = firstChild.getTop();
+                    int lastBottom = lastChild.getBottom();
+                    if ((firstVis == 0 && firstTop >= paddingTop && lastBottom <= viewportBottom)
+                            || Math.abs(lastBottom - viewportBottom) <= 1) {
+                        return;
+                    }
                 }
             }
         }
@@ -574,20 +595,47 @@ final class ViewportScrollAndZoomController {
         return terminalListView;
     }
 
+    static String formatUltrawideSyncLabelText(int srvCols, boolean inlinePartialReplay) {
+        return inlinePartialReplay
+                ? ("🖥 " + srvCols + "c PTY · ⚡ Tail replay")
+                : ("🖥 " + srvCols + "c PTY");
+    }
+
+    void setOnUltrawideVisibilityChangedCallback(Runnable callback) {
+        this.onUltrawideVisibilityChangedCallback = callback;
+    }
+
+    boolean isUltrawideSyncStripVisible() {
+        return ultrawideSyncStrip != null && ultrawideSyncStrip.getVisibility() == View.VISIBLE;
+    }
+
+    void setPartialReplayInlineIndicator(boolean active) {
+        if (this.partialReplayInlineActive == active) {
+            return;
+        }
+        this.partialReplayInlineActive = active;
+        if (ultrawideSyncText != null && isUltrawideSyncStripVisible()) {
+            ultrawideSyncText.setText(
+                    formatUltrawideSyncLabelText(lastUltrawideSrvCols, active));
+        }
+    }
+
     View buildUltrawideSyncBanner() {
         ThemePalette pal = host.currentPalette();
         ultrawideSyncStrip = new LinearLayout(activity);
         ultrawideSyncStrip.setOrientation(LinearLayout.HORIZONTAL);
         ultrawideSyncStrip.setGravity(Gravity.CENTER_VERTICAL);
-        ultrawideSyncStrip.setPadding(dp(10), dp(2), dp(8), dp(2));
+        ultrawideSyncStrip.setMinimumHeight(dp(28));
+        ultrawideSyncStrip.setPadding(dp(8), dp(2), dp(6), dp(2));
         ultrawideSyncStrip.setBackground(
-                TerminalUiKit.roundedSurface(pal.bgElevated, dp(10), dp(1), pal.divider));
+                TerminalUiKit.roundedSurface(pal.bgElevated, dp(8), dp(1), pal.divider));
         ultrawideSyncStrip.setVisibility(View.GONE);
 
         ultrawideDimLabel = new TextView(activity);
+        ultrawideSyncText = ultrawideDimLabel;
         ultrawideDimLabel.setTextColor(pal.textMuted);
         ultrawideDimLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        ultrawideDimLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        ultrawideDimLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         ultrawideDimLabel.setSingleLine(true);
         ultrawideDimLabel.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams labelLp =
@@ -598,12 +646,12 @@ final class ViewportScrollAndZoomController {
         ultrawideFitToggleBtn = new TextView(activity);
         ultrawideFitToggleBtn.setTextColor(pal.accentCyan);
         ultrawideFitToggleBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        ultrawideFitToggleBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        ultrawideFitToggleBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         ultrawideFitToggleBtn.setGravity(Gravity.CENTER);
         ultrawideFitToggleBtn.setSingleLine(true);
-        ultrawideFitToggleBtn.setMinHeight(dp(36));
-        ultrawideFitToggleBtn.setMinimumHeight(dp(36));
-        ultrawideFitToggleBtn.setPadding(dp(10), dp(4), dp(10), dp(4));
+        ultrawideFitToggleBtn.setMinHeight(dp(26));
+        ultrawideFitToggleBtn.setMinimumHeight(dp(26));
+        ultrawideFitToggleBtn.setPadding(dp(8), dp(2), dp(8), dp(2));
         ultrawideFitToggleBtn.setBackground(
                 TerminalUiKit.roundedSurface(pal.deepIonTint, dp(8), dp(1), pal.accentCyan));
         ultrawideFitToggleBtn.setOnClickListener(
@@ -629,12 +677,12 @@ final class ViewportScrollAndZoomController {
         ultrawideSyncPtyBtn.setText("Sync PTY");
         ultrawideSyncPtyBtn.setTextColor(pal.textPrimary);
         ultrawideSyncPtyBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        ultrawideSyncPtyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        ultrawideSyncPtyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         ultrawideSyncPtyBtn.setGravity(Gravity.CENTER);
         ultrawideSyncPtyBtn.setSingleLine(true);
-        ultrawideSyncPtyBtn.setMinHeight(dp(36));
-        ultrawideSyncPtyBtn.setMinimumHeight(dp(36));
-        ultrawideSyncPtyBtn.setPadding(dp(10), dp(4), dp(10), dp(4));
+        ultrawideSyncPtyBtn.setMinHeight(dp(26));
+        ultrawideSyncPtyBtn.setMinimumHeight(dp(26));
+        ultrawideSyncPtyBtn.setPadding(dp(8), dp(2), dp(8), dp(2));
         ultrawideSyncPtyBtn.setBackground(
                 TerminalUiKit.roundedSurface(pal.bgCarbon, dp(8), dp(1), pal.accentBlue));
         ultrawideSyncPtyBtn.setOnClickListener(v -> syncActivePtyToPhoneNow());
@@ -699,12 +747,22 @@ final class ViewportScrollAndZoomController {
         this.opaqueBottomChordRow = chordRow;
         this.jumpButtonLayoutParams = jumpLp;
 
+        // P0-AND-02: Never mutate View visibility, sibling LayoutParams, or ListView adapter/selection
+        // synchronously inside View.OnLayoutChangeListener.onLayoutChange() (which runs mid-layout and
+        // corrupts HWUI/Vulkan RenderNode traversal on API 37). Coalesce all layout notifications into
+        // a single deduplicated post-layout frame callback executing only after !isInLayout().
         if (topHud != null) {
             topHud.addOnLayoutChangeListener(
-                    (v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> syncTopHudVisibility());
+                    (v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
+                        pendingTopHudSync = true;
+                        scheduleCoalescedPostLayoutSync();
+                    });
         }
         bottomHud.addOnLayoutChangeListener(
-                (v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> syncViewportHudInsets());
+                (v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
+                    pendingBottomInsetsSync = true;
+                    scheduleCoalescedPostLayoutSync();
+                });
 
         frame.addOnLayoutChangeListener(
                 (v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
@@ -716,30 +774,125 @@ final class ViewportScrollAndZoomController {
                         return;
                     }
                     boolean wasUnmeasured = !viewportMeasured;
-                    boolean heightOnlyChange = !wasUnmeasured && oldW > 0 && newW == oldW && newH > 0;
-                    TerminalScrollController ctrl = activeScrollController();
-                    if (heightOnlyChange) {
-                        if (!ctrl.isInteractionHold()) {
-                            captureCurrentAnchorIfBrowsedUp(ctrl);
-                            terminalAdapter.setForceWasAtBottomOverride(ctrl.isFollowingTail());
-                            applyScrollAction(ctrl.onViewportHeightOrFontChanged());
-                        }
-                        scheduleDebouncedHeightOnlyResize();
-                        return;
+                    if (wasUnmeasured) {
+                        pendingFrameWasUnmeasured = true;
                     }
-                    cancelPendingHeightOnlyResize();
-                    recalculateViewportAndArbitrate(false, false);
-                    if (wasUnmeasured && viewportMeasured) {
-                        host.refreshActiveSessionViewport(false, true);
-                        String activeSid = host.activeSessionId();
-                        if ((Objects.equals(activeSid, pendingLayoutPinSessionId) || ctrl.isFollowingTail())
-                                && !activeListTouchDown) {
-                            pinActiveListToExactBottom();
-                        }
-                    } else if (!ctrl.isInteractionHold()) {
-                        applyScrollAction(ctrl.onViewportHeightOrFontChanged());
+                    if (wasUnmeasured || oldW <= 0 || newW != oldW) {
+                        pendingFrameWidthChanged = true;
+                    } else if (newH > 0 && newH != oldH) {
+                        pendingFrameHeightOnlyChanged = true;
                     }
+                    pendingFrameGeometrySync = true;
+                    scheduleCoalescedPostLayoutSync();
                 });
+    }
+
+    private boolean isAnyBoundContainerInLayout() {
+        return (viewportFrame != null && viewportFrame.isInLayout())
+                || (terminalListView != null && terminalListView.isInLayout())
+                || (topHudOverlay != null && topHudOverlay.isInLayout());
+    }
+
+    private boolean isViewportAttachedSafe() {
+        if (viewportFrame == null) {
+            return false;
+        }
+        try {
+            return viewportFrame.isAttachedToWindow();
+        } catch (RuntimeException ignored) {
+            return true;
+        }
+    }
+
+    private void postOnNextPostLayoutFrame(Runnable task) {
+        try {
+            Choreographer choreographer = Choreographer.getInstance();
+            if (choreographer != null) {
+                choreographer.postFrameCallback(frameTimeNanos -> task.run());
+                return;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        if (mainHandler != null && mainHandler.post(task)) {
+            return;
+        }
+        if (viewportFrame != null) {
+            viewportFrame.post(task);
+        }
+    }
+
+    private void scheduleCoalescedPostLayoutSync() {
+        if (postLayoutCoalescedScheduled) {
+            return;
+        }
+        postLayoutCoalescedScheduled = true;
+        postOnNextPostLayoutFrame(this::executeCoalescedPostLayoutSync);
+    }
+
+    private void executeCoalescedPostLayoutSync() {
+        postLayoutCoalescedScheduled = false;
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            pendingTopHudSync = false;
+            pendingBottomInsetsSync = false;
+            pendingFrameGeometrySync = false;
+            pendingFrameWasUnmeasured = false;
+            pendingFrameWidthChanged = false;
+            pendingFrameHeightOnlyChanged = false;
+            return;
+        }
+        if (isAnyBoundContainerInLayout()) {
+            if (isViewportAttachedSafe()) {
+                scheduleCoalescedPostLayoutSync();
+            }
+            return;
+        }
+
+        boolean doTopHud = pendingTopHudSync;
+        boolean doBottomInsets = pendingBottomInsetsSync;
+        boolean doFrameGeometry = pendingFrameGeometrySync;
+        boolean wasUnmeasured = pendingFrameWasUnmeasured || !viewportMeasured;
+        boolean widthChanged = pendingFrameWidthChanged;
+        boolean heightOnlyChange = !widthChanged && pendingFrameHeightOnlyChanged;
+
+        pendingTopHudSync = false;
+        pendingBottomInsetsSync = false;
+        pendingFrameGeometrySync = false;
+        pendingFrameWasUnmeasured = false;
+        pendingFrameWidthChanged = false;
+        pendingFrameHeightOnlyChanged = false;
+
+        if (doTopHud) {
+            syncTopHudVisibility();
+        }
+        if (doBottomInsets) {
+            syncViewportHudInsets();
+        }
+        if (!doFrameGeometry) {
+            return;
+        }
+
+        TerminalScrollController ctrl = activeScrollController();
+        if (heightOnlyChange && !wasUnmeasured) {
+            if (!ctrl.isInteractionHold()) {
+                captureCurrentAnchorIfBrowsedUp(ctrl);
+                terminalAdapter.setForceWasAtBottomOverride(ctrl.isFollowingTail());
+                applyScrollAction(ctrl.onViewportHeightOrFontChanged());
+            }
+            scheduleDebouncedHeightOnlyResize();
+            return;
+        }
+        cancelPendingHeightOnlyResize();
+        recalculateViewportAndArbitrate(false, false);
+        if (wasUnmeasured && viewportMeasured) {
+            host.refreshActiveSessionViewport(false, true);
+            String activeSid = host.activeSessionId();
+            if ((Objects.equals(activeSid, pendingLayoutPinSessionId) || ctrl.isFollowingTail())
+                    && !activeListTouchDown) {
+                pinActiveListToExactBottom(true);
+            }
+        } else if (!ctrl.isInteractionHold()) {
+            applyScrollAction(ctrl.onViewportHeightOrFontChanged());
+        }
     }
 
     void syncTopHudVisibility() {
@@ -756,7 +909,12 @@ final class ViewportScrollAndZoomController {
         }
         int desired = anyVisible ? View.VISIBLE : View.GONE;
         if (topHudOverlay.getVisibility() != desired) {
-            topHudOverlay.setVisibility(desired);
+            if (topHudOverlay.isInLayout() || (viewportFrame != null && viewportFrame.isInLayout())) {
+                pendingTopHudSync = true;
+                scheduleCoalescedPostLayoutSync();
+            } else {
+                topHudOverlay.setVisibility(desired);
+            }
         }
     }
 
@@ -893,33 +1051,32 @@ final class ViewportScrollAndZoomController {
             }
         }
 
-        if (nextBottomOpaqueInset == currentBottomOpaqueInsetPx) {
+        if (viewportFrame.isInLayout() || terminalListView.isInLayout()) {
+            pendingBottomInsetsSync = true;
+            scheduleCoalescedPostLayoutSync();
+            return;
+        }
+        int desiredBottomMargin = dp(8) + nextBottomOpaqueInset;
+        boolean marginDiffers =
+                jumpButtonLayoutParams != null
+                        && jumpLatestButton != null
+                        && jumpButtonLayoutParams.bottomMargin != desiredBottomMargin;
+        if (nextBottomOpaqueInset == currentBottomOpaqueInsetPx && !marginDiffers) {
             return;
         }
         currentBottomOpaqueInsetPx = nextBottomOpaqueInset;
-        if (jumpButtonLayoutParams != null && jumpLatestButton != null) {
-            jumpButtonLayoutParams.bottomMargin = dp(8) + nextBottomOpaqueInset;
+        if (marginDiffers) {
+            jumpButtonLayoutParams.bottomMargin = desiredBottomMargin;
             jumpLatestButton.setLayoutParams(jumpButtonLayoutParams);
         }
 
         final int targetPadTop = dp(6);
         final int targetPadBottom = dp(12) + nextBottomOpaqueInset;
-        Runnable applyPadding =
-                () -> {
-                    if (terminalListView == null) {
-                        return;
-                    }
-                    if (terminalListView.getPaddingTop() != targetPadTop
-                            || terminalListView.getPaddingBottom() != targetPadBottom) {
-                        terminalListView.setPadding(0, targetPadTop, 0, targetPadBottom);
-                    }
-                    syncJumpPillUi();
-                };
-        if (viewportFrame.isInLayout() || terminalListView.isInLayout()) {
-            terminalListView.post(applyPadding);
-        } else {
-            applyPadding.run();
+        if (terminalListView.getPaddingTop() != targetPadTop
+                || terminalListView.getPaddingBottom() != targetPadBottom) {
+            terminalListView.setPadding(0, targetPadTop, 0, targetPadBottom);
         }
+        syncJumpPillUi();
     }
 
     boolean measureBaseViewportMetrics() {
@@ -1219,22 +1376,32 @@ final class ViewportScrollAndZoomController {
                         : basePhoneCols;
 
         if (ultrawideSyncStrip != null) {
-            if (viewportMeasured
-                    && active != null
-                    && active.isDesktopSharedSession()
-                    && !active.isMobilePtySynced()
-                    && !active.sessionId().equals(resizeArbitrator.mobileSizedSessionId())
-                    && srvCols > basePhoneCols) {
-                ultrawideDimLabel.setText("🖥 " + srvCols + "c PTY");
+            lastUltrawideSrvCols = srvCols;
+            boolean wasVisible = (ultrawideSyncStrip.getVisibility() == View.VISIBLE);
+            boolean shouldShow =
+                    viewportMeasured
+                            && active != null
+                            && active.isDesktopSharedSession()
+                            && !active.isMobilePtySynced()
+                            && !active.sessionId().equals(resizeArbitrator.mobileSizedSessionId())
+                            && srvCols > basePhoneCols;
+            if (shouldShow) {
+                ultrawideSyncText.setText(
+                        formatUltrawideSyncLabelText(srvCols, partialReplayInlineActive));
                 if (desktopFitModeEnabled && !userExplicitFontOverride) {
                     ultrawideFitToggleBtn.setText("Aa Readable " + formatSpBadge(baseFontSp) + "sp");
                 } else {
                     ultrawideFitToggleBtn.setText("⇄ Fit Desktop");
                 }
                 ultrawideSyncPtyBtn.setText("Sync PTY");
-                ultrawideSyncStrip.setVisibility(View.VISIBLE);
-            } else {
+                if (!wasVisible) {
+                    ultrawideSyncStrip.setVisibility(View.VISIBLE);
+                }
+            } else if (wasVisible) {
                 ultrawideSyncStrip.setVisibility(View.GONE);
+            }
+            if (wasVisible != shouldShow && onUltrawideVisibilityChangedCallback != null) {
+                onUltrawideVisibilityChangedCallback.run();
             }
             syncTopHudVisibility();
         }
@@ -1301,7 +1468,13 @@ final class ViewportScrollAndZoomController {
     }
 
     void onTabSelected(boolean replayInFlight) {
-        applyScrollAction(activeScrollController().onTabSelected(replayInFlight));
+        ScrollAction action = activeScrollController().onTabSelected(replayInFlight);
+        if (action == ScrollAction.PIN_EXACT_BOTTOM) {
+            pinActiveListToExactBottom(true);
+            syncJumpPillUi();
+        } else {
+            applyScrollAction(action);
+        }
     }
 
     void onUserPromptSubmitted() {
@@ -1387,15 +1560,22 @@ final class ViewportScrollAndZoomController {
     }
 
     void pinActiveListToExactBottom() {
+        pinActiveListToExactBottom(false);
+    }
+
+    void pinActiveListToExactBottom(boolean forceSelectionReset) {
         if (activity.isFinishing()
                 || activity.isDestroyed()
                 || terminalListView == null
                 || terminalAdapter == null) {
             snapLayoutRetries = 0;
             pendingLayoutPinSessionId = null;
+            pendingForceSelectionReset = false;
+            deferredPinCallbackScheduled = false;
             return;
         }
         final String targetSid = host.activeSessionId();
+        this.pendingForceSelectionReset |= forceSelectionReset;
         if (!pinchScalingInProgress) {
             activeListTouchDown = false;
             terminalAdapter.setScrollPaused(false);
@@ -1412,40 +1592,48 @@ final class ViewportScrollAndZoomController {
         int count = terminalAdapter.getCount();
         if (count <= 0) {
             pendingLayoutPinSessionId = null;
+            pendingForceSelectionReset = false;
             snapLayoutRetries = 0;
             syncJumpPillUi();
             return;
         }
 
-        if (!terminalListView.isAttachedToWindow()
-                || terminalListView.getHeight() <= 0
-                || terminalListView.isInLayout()) {
+        boolean attached = terminalListView.isAttachedToWindow();
+        boolean inLayout = terminalListView.isInLayout();
+        if (!attached || terminalListView.getHeight() <= 0 || inLayout) {
             pendingLayoutPinSessionId = targetSid;
-            if (snapLayoutRetries < MAX_SCROLL_LAYOUT_RETRIES) {
+            if (!attached && snapLayoutRetries >= MAX_SCROLL_LAYOUT_RETRIES) {
+                snapLayoutRetries = 0;
+                return;
+            }
+            if (!attached) {
                 snapLayoutRetries++;
-                terminalListView.post(
+            }
+            if (!deferredPinCallbackScheduled) {
+                deferredPinCallbackScheduled = true;
+                postOnNextPostLayoutFrame(
                         () -> {
+                            deferredPinCallbackScheduled = false;
                             if (Objects.equals(targetSid, pendingLayoutPinSessionId)
                                     && Objects.equals(targetSid, host.activeSessionId())
                                     && !activeListTouchDown) {
-                                pinActiveListToExactBottom();
+                                pinActiveListToExactBottom(pendingForceSelectionReset);
                             }
                         });
-            } else {
-                snapLayoutRetries = 0;
-                pendingLayoutPinSessionId = null;
             }
             return;
         }
 
+        final boolean effectiveForceReset = this.pendingForceSelectionReset;
+        this.pendingForceSelectionReset = false;
         snapLayoutRetries = 0;
         pendingLayoutPinSessionId = null;
-        pinToExactBottom(terminalListView, count);
+        pinToExactBottom(terminalListView, count, effectiveForceReset);
         syncJumpPillUi();
 
         if (!postSnapAdjustScheduled) {
             postSnapAdjustScheduled = true;
-            terminalListView.post(
+            postOnNextPostLayoutFrame(
                     () -> {
                         postSnapAdjustScheduled = false;
                         TerminalScrollController ctrl = activeScrollController();
@@ -1457,10 +1645,14 @@ final class ViewportScrollAndZoomController {
                             return;
                         }
                         int latestCount = terminalAdapter.getCount();
-                        if (latestCount <= 0 || terminalListView.isInLayout()) {
+                        if (latestCount <= 0) {
                             return;
                         }
-                        pinToExactBottom(terminalListView, latestCount);
+                        if (terminalListView.isInLayout()) {
+                            pinActiveListToExactBottom(effectiveForceReset);
+                            return;
+                        }
+                        pinToExactBottom(terminalListView, latestCount, effectiveForceReset);
                         syncJumpPillUi();
                     });
         }

@@ -438,8 +438,22 @@ public final class PtySessionManager implements AutoCloseable {
         return Collections.unmodifiableList(discovered);
     }
 
+    static boolean shouldRetainExitedSessionScrollback(
+            long lifetimeMs, int tailLength, long totalBytesWritten) {
+        return !(lifetimeMs < RAPID_TMUX_BRIDGE_EXIT_WINDOW_MS
+                && tailLength <= 0
+                && totalBytesWritten <= 0L);
+    }
+
     public int retainedExitedSessionsCount() {
-        return recentlyExitedScrollbacks.size();
+        return retainedExitedSessionsCountAt(System.currentTimeMillis());
+    }
+
+    int retainedExitedSessionsCountAt(long nowMillis) {
+        synchronized (exitedSnapshotLock) {
+            pruneExpiredExitedScrollbacksLocked(nowMillis);
+            return recentlyExitedScrollbacks.size();
+        }
     }
 
     public static boolean isWindowsHost() {
@@ -2032,16 +2046,21 @@ public final class PtySessionManager implements AutoCloseable {
                 return;
             }
             if (!res.get().isSuccess()) {
-                boolean wasFirst = !initialDiscoveryCompleted;
+                boolean wasFirstDiscovery = !initialDiscoveryCompleted;
                 detachedTmuxNames.clear();
-            boolean wasFirstDiscovery = !initialDiscoveryCompleted;
                 initialDiscoveryCompleted = true;
-            if (wasFirstDiscovery) {
-                retroStore.recordInfo("TMUX", "STARTUP_DISCOVERY", formatStartupDiscoverySummary(snapshotSummariesInternal()));
-            }
                 lastDiscoveryFinishNanos = System.nanoTime();
-                if (wasFirst) {
-                    retroStore.recordInfo("TMUX", "STARTUP_DISCOVERY", "count=0 sessions=[]");
+                if (wasFirstDiscovery) {
+                    List<SessionSummary> trackedNow = snapshotSummariesInternal();
+                    retroStore.recordInfo(
+                            "TMUX",
+                            "STARTUP_DISCOVERY",
+                            formatStartupDiscoverySummary(trackedNow)
+                                    + " (listExitCode="
+                                    + res.get().exitCode()
+                                    + ", discovered=0, reattached=0, skippedInvalid=0, failed=0, activeTracked="
+                                    + trackedNow.size()
+                                    + ")");
                 }
                 return;
             }
@@ -2050,6 +2069,8 @@ public final class PtySessionManager implements AutoCloseable {
             List<String> liveTmuxNames = new ArrayList<>();
             List<String> newlyAttachedIds = new ArrayList<>();
             boolean anyMetadataUpdated = false;
+            int skippedInvalid = 0;
+            int attachFailed = 0;
 
             for (String line : output.split("\\R")) {
                 if (line.isBlank()) {
@@ -2058,6 +2079,7 @@ public final class PtySessionManager implements AutoCloseable {
                 String[] parts = line.split("\t", -1);
                 String sessionName = parts[0].trim();
                 if (sessionName.isEmpty() || !isSafeTmuxSessionName(sessionName)) {
+                    skippedInvalid++;
                     continue;
                 }
                 liveTmuxNames.add(sessionName);
@@ -2133,14 +2155,34 @@ public final class PtySessionManager implements AutoCloseable {
                     attachedTmuxSessionIds.put(sessionName, attached.sessionId);
                     newlyAttachedIds.add(attached.sessionId);
                 } catch (IOException ignored) {
+                    attachFailed++;
                 }
             }
 
+            boolean wasFirstDiscovery = !initialDiscoveryCompleted;
             detachedTmuxNames.retainAll(liveTmuxNames);
             tmuxOrdinals.keySet().retainAll(liveTmuxNames);
             rapidTmuxBridgeExits.keySet().retainAll(liveTmuxNames);
             initialDiscoveryCompleted = true;
             lastDiscoveryFinishNanos = System.nanoTime();
+            if (wasFirstDiscovery) {
+                List<SessionSummary> trackedNow = snapshotSummariesInternal();
+                retroStore.recordInfo(
+                        "TMUX",
+                        "STARTUP_DISCOVERY",
+                        formatStartupDiscoverySummary(trackedNow)
+                                + " (discovered="
+                                + liveTmuxNames.size()
+                                + ", reattached="
+                                + newlyAttachedIds.size()
+                                + ", skippedInvalid="
+                                + skippedInvalid
+                                + ", failed="
+                                + attachFailed
+                                + ", activeTracked="
+                                + trackedNow.size()
+                                + ")");
+            }
 
             if (!newlyAttachedIds.isEmpty() || anyMetadataUpdated) {
                 try {
@@ -3252,15 +3294,18 @@ public final class PtySessionManager implements AutoCloseable {
                             : new byte[0];
                     finalHealPrefix = buildTerminalModeHealPrefixLocked();
                 }
-                recordExitedSessionScrollback(
-                        sessionId,
-                        exitCode,
-                        this.title,
-                        this.cwd,
-                        finalTail,
-                        finalTotalWritten,
-                        finalHealPrefix,
-                        exitNow);
+                if (shouldRetainExitedSessionScrollback(
+                        lifetimeMs, finalTail.length, finalTotalWritten)) {
+                    recordExitedSessionScrollback(
+                            sessionId,
+                            exitCode,
+                            this.title,
+                            this.cwd,
+                            finalTail,
+                            finalTotalWritten,
+                            finalHealPrefix,
+                            exitNow);
+                }
                 boolean wasActive = sessionsById.remove(sessionId, this);
                 if (wasActive && !closed.get()) {
                     String exitDetail = "Session exited id=" + sessionId

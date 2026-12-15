@@ -71,12 +71,19 @@ public class NewTerminalSystemdSpawnRegressionTest {
             Files.deleteIfExists(tempSub);
         }
 
-        List<String> nonExistentBash =
-                PtySessionManager.resolveShellCommand("/nonexistent/path/to/bash", false);
-        Assert.assertFalse(nonExistentBash.isEmpty());
-        Assert.assertTrue(
-                Files.isExecutable(Path.of(nonExistentBash.get(0))),
-                "Fallback POSIX shell must resolve to an existing executable: " + nonExistentBash);
+        if (PtySessionManager.isWindowsHost()) {
+            List<String> winFallback =
+                    PtySessionManager.resolveShellCommand("/nonexistent/path/to/bash", true);
+            Assert.assertEquals(winFallback, List.of("cmd.exe"));
+        } else {
+            List<String> nonExistentBash =
+                    PtySessionManager.resolveShellCommand("/nonexistent/path/to/bash", false);
+            Assert.assertFalse(nonExistentBash.isEmpty());
+            Assert.assertTrue(
+                    Files.isExecutable(Path.of(nonExistentBash.get(0))),
+                    "Fallback POSIX shell must resolve to an existing executable: "
+                            + nonExistentBash);
+        }
     }
 
     @Test(groups = "posix-pty")
@@ -238,7 +245,7 @@ public class NewTerminalSystemdSpawnRegressionTest {
                                 + "os.close(m)\n";
                 Process transientGui =
                         new ProcessBuilder(
-                                        "python3",
+                                        resolveAbsolutePython3Binary(),
                                         "-c",
                                         transientGuiPy,
                                         PtySessionManager.resolveTmuxBinaryPath(),
@@ -287,6 +294,195 @@ public class NewTerminalSystemdSpawnRegressionTest {
                                 }
                             });
         }
+    }
+
+    @Test(groups = "posix-pty")
+    public void verifyP1Srv01ExpiredExitedPruningZeroByteRapidExitSkipAndP1Srv02StartupDiscoveryAudit()
+            throws Exception {
+        if (PtySessionManager.isWindowsHost()) {
+            return;
+        }
+        // Unit check for P1-SRV-01 rapid-exit 0-byte retention filter
+        Assert.assertFalse(PtySessionManager.shouldRetainExitedSessionScrollback(150L, 0, 0L));
+        Assert.assertTrue(PtySessionManager.shouldRetainExitedSessionScrollback(150L, 12, 12L));
+        Assert.assertTrue(PtySessionManager.shouldRetainExitedSessionScrollback(3_000L, 0, 0L));
+
+        Path tmpDir = Files.createTempDirectory("ct-p1-srv-audit-");
+        String emptySock = newIsolatedSocket();
+        String populatedSock = newIsolatedSocket();
+        try {
+            // 1) Empty tmux socket -> failure/no-server path must emit EXACTLY ONE TMUX/STARTUP_DISCOVERY event
+            ServerRetrospectiveStore emptyRetro = ServerRetrospectiveStore.inMemory();
+            try (PtySessionManager emptyMgr =
+                    new PtySessionManager(
+                            true,
+                            emptySock,
+                            60_000L,
+                            16,
+                            PtySessionManager.SCROLLBACK_BUFFER_BYTES,
+                            PtySessionManager.INITIAL_TAIL_REPLAY_BYTES,
+                            24,
+                            1_000L,
+                            tmpDir,
+                            null,
+                            "headless",
+                            emptyRetro,
+                            new LinuxProcTreeInspector(),
+                            new HookSignalReader(tmpDir.resolve("sig-empty")))) {
+                if (!emptyMgr.isTmuxAvailable()) {
+                    return;
+                }
+                emptyMgr.listSessions(true);
+                long discoveryLogs =
+                        emptyRetro.recentEventSummaries(20).stream()
+                                .filter(s -> s.contains("TMUX/STARTUP_DISCOVERY"))
+                                .count();
+                Assert.assertEquals(
+                        discoveryLogs,
+                        1L,
+                        "P1-SRV-02: No-server startup discovery must emit exactly 1 TMUX/STARTUP_DISCOVERY event: "
+                                + emptyRetro.recentEventSummaries(20));
+            }
+
+            // 2) Pre-existing tmux session -> success path must emit TMUX/STARTUP_DISCOVERY with discovered=1, reattached=1
+            String bashBin = Files.isExecutable(Path.of("/bin/bash")) ? "/bin/bash" : "/bin/sh";
+            Process seedTmux =
+                    new ProcessBuilder(
+                                    PtySessionManager.resolveTmuxBinaryPath(),
+                                    "-L",
+                                    populatedSock,
+                                    "new-session",
+                                    "-d",
+                                    "-s",
+                                    "preexisting-dev",
+                                    bashBin)
+                            .redirectErrorStream(true)
+                            .start();
+            Assert.assertTrue(seedTmux.waitFor(5, TimeUnit.SECONDS));
+
+            ServerRetrospectiveStore popRetro = ServerRetrospectiveStore.inMemory();
+            try (PtySessionManager popMgr =
+                    new PtySessionManager(
+                            true,
+                            populatedSock,
+                            60_000L,
+                            16,
+                            PtySessionManager.SCROLLBACK_BUFFER_BYTES,
+                            PtySessionManager.INITIAL_TAIL_REPLAY_BYTES,
+                            24,
+                            1_000L,
+                            tmpDir,
+                            null,
+                            "headless",
+                            popRetro,
+                            new LinuxProcTreeInspector(),
+                            new HookSignalReader(tmpDir.resolve("sig-pop")))) {
+                List<SessionSummary> found = popMgr.listSessions(true);
+                Assert.assertEquals(found.size(), 1);
+                List<String> events = popRetro.recentEventSummaries(20);
+                List<String> disc =
+                        events.stream()
+                                .filter(s -> s.contains("TMUX/STARTUP_DISCOVERY"))
+                                .toList();
+                Assert.assertEquals(
+                        disc.size(),
+                        1,
+                        "P1-SRV-02: Populated startup discovery must emit exactly 1 TMUX/STARTUP_DISCOVERY event: "
+                                + events);
+                Assert.assertTrue(
+                        disc.get(0).contains("discovered=1") && disc.get(0).contains("reattached=1"),
+                        "Expected discovered=1 and reattached=1 in: " + disc.get(0));
+
+                // 3) P1-SRV-01: 0-byte <2.5s rapid exit must NOT pollute retainedExitedSessionsCount()
+                Path silentFailScript = tmpDir.resolve("silent-fail.sh");
+                Files.writeString(silentFailScript, "#!/bin/sh\nexit 1\n", StandardCharsets.UTF_8);
+                silentFailScript.toFile().setExecutable(true, true);
+                SessionSummary rapidZero =
+                        popMgr.startSession(
+                                "rapid-zero",
+                                tmpDir.toString(),
+                                80,
+                                24,
+                                silentFailScript.toAbsolutePath().toString(),
+                                "pty",
+                                Boolean.FALSE);
+                long waitZeroDeadline = System.currentTimeMillis() + 3_000L;
+                while (popMgr.listSessions(false).stream()
+                                .anyMatch(s -> s.sessionId().equals(rapidZero.sessionId()))
+                        && System.currentTimeMillis() < waitZeroDeadline) {
+                    Thread.sleep(25L);
+                }
+                Thread.sleep(80L);
+                Assert.assertEquals(
+                        popMgr.retainedExitedSessionsCount(),
+                        0,
+                        "P1-SRV-01: 0-byte <2.5s rapid exit must not pollute retained scrollbacks");
+
+                // 4) Non-empty exited session IS retained, and retainedExitedSessionsCountAt(future) prunes expired entries
+                Path noisyExitScript = tmpDir.resolve("noisy-exit.sh");
+                Files.writeString(
+                        noisyExitScript,
+                        "#!/bin/sh\necho NON_EMPTY_EXIT_LOG\nexit 2\n",
+                        StandardCharsets.UTF_8);
+                noisyExitScript.toFile().setExecutable(true, true);
+                SessionSummary noisy =
+                        popMgr.startSession(
+                                "noisy-exit",
+                                tmpDir.toString(),
+                                80,
+                                24,
+                                noisyExitScript.toAbsolutePath().toString(),
+                                "pty",
+                                Boolean.FALSE);
+                long waitNoisyDeadline = System.currentTimeMillis() + 3_000L;
+                while (popMgr.getRecentExitedScrollback(noisy.sessionId(), System.currentTimeMillis())
+                                == null
+                        && System.currentTimeMillis() < waitNoisyDeadline) {
+                    Thread.sleep(25L);
+                }
+                Assert.assertEquals(popMgr.retainedExitedSessionsCount(), 1);
+                Assert.assertEquals(
+                        popMgr.retainedExitedSessionsCountAt(System.currentTimeMillis() + 5_000L),
+                        0,
+                        "P1-SRV-01: retainedExitedSessionsCount must prune expired TTL entries");
+            }
+        } finally {
+            Files.walk(tmpDir)
+                    .sorted((a, b) -> b.compareTo(a))
+                    .forEach(
+                            p -> {
+                                try {
+                                    Files.deleteIfExists(p);
+                                } catch (Exception ignored) {
+                                }
+                            });
+        }
+    }
+
+    private static String resolveAbsolutePython3Binary() {
+        for (String cand :
+                new String[] {
+                    "/usr/bin/python3",
+                    "/usr/local/bin/python3",
+                    "/opt/homebrew/bin/python3",
+                    "/bin/python3"
+                }) {
+            if (Files.isExecutable(Path.of(cand))) {
+                return cand;
+            }
+        }
+        String pathEnv = System.getenv("PATH");
+        if (pathEnv != null) {
+            for (String dir : pathEnv.split(java.io.File.pathSeparator)) {
+                if (!dir.isBlank()) {
+                    Path p = Path.of(dir.trim(), "python3").toAbsolutePath().normalize();
+                    if (Files.isExecutable(p)) {
+                        return p.toString();
+                    }
+                }
+            }
+        }
+        return "/usr/bin/python3";
     }
 
     private static Path resolveRepoHookScript() {

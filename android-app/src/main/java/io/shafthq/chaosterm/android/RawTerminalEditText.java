@@ -56,6 +56,11 @@ final class RawTerminalEditText extends EditText {
     private boolean inInternalImeDispatch = false;
     private String boundSessionId = null;
 
+    static boolean shouldRestartImeOnSessionBind(
+            boolean sessionChanged, boolean attachedToWindow, boolean viewHasFocus) {
+        return sessionChanged && attachedToWindow && viewHasFocus;
+    }
+
     void bindSessionId(String nextSessionId) {
         String normalized = (nextSessionId == null || nextSessionId.isEmpty()) ? null : nextSessionId;
         if (Objects.equals(this.boundSessionId, normalized)) {
@@ -66,7 +71,7 @@ final class RawTerminalEditText extends EditText {
         clearPreArmComposingWord();
         clearActiveComposingSpansInPlace();
         Context ctx = getContext();
-        if (ctx != null && isAttachedToWindow()) {
+        if (ctx != null && shouldRestartImeOnSessionBind(true, isAttachedToWindow(), hasFocus())) {
             InputMethodManager imm =
                     (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) {

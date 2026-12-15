@@ -114,8 +114,8 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
 
             unit_path = home / ".config" / "systemd" / "user" / ia.SYSTEMD_SERVICE_NAME
             unit_text = unit_path.read_text(encoding="utf-8")
-            self.assertIn(str(staged_linux_jar), unit_text)
-            self.assertIn(f"WorkingDirectory={staged_linux_jar.parent}", unit_text)
+            self.assertIn(ia._systemd_escape_arg(str(staged_linux_jar)), unit_text)
+            self.assertIn(f"WorkingDirectory={ia._systemd_escape_arg(str(staged_linux_jar.parent))}", unit_text)
             self.assertNotIn(str(tmp_upgrade_dir), unit_text)
             self.assertIn("KillMode=process", unit_text)
 
@@ -199,7 +199,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
                     ]
                 )
             self.assertEqual(rc_nocopy, 0)
-            self.assertIn(str(direct_jar.resolve()), out_buf.getvalue())
+            self.assertIn(ia._systemd_escape_arg(str(direct_jar.resolve())), out_buf.getvalue())
 
     def test_cli_jar_alias_implicit_install_and_wrapper_internet_tunnel_default(self) -> None:
         parser = ia.build_arg_parser()
@@ -256,7 +256,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             unit_txt = unit_path.read_text(encoding="utf-8")
             self.assertIn("--internet-tunnel", unit_txt)
             self.assertNotIn("--no-beacon", unit_txt)
-            self.assertIn(str(home / "chaos-terminal-bin" / "chaos-terminal-daemon.jar"), unit_txt)
+            self.assertIn(ia._systemd_escape_arg(str(home / "chaos-terminal-bin" / "chaos-terminal-daemon.jar")), unit_txt)
 
             # 2) Explicit `--mode default` overrides `--mode internet-tunnel`
             override_run = subprocess.run(
@@ -759,6 +759,104 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             self.assertEqual(ia.detect_target_os("auto"), "windows")
         with mock.patch("install_autostart.platform.system", return_value="Darwin"):
             self.assertEqual(ia.detect_target_os("auto"), "darwin")
+
+    def test_p0_upg_01_overwrites_legacy_hook_paths_and_strips_multiline_inline_bashrc_tmux_blocks(self) -> None:
+        canonical_hook_src = REPO_ROOT / "scripts" / "desktop-terminal-hook.sh"
+        canonical_bytes = canonical_hook_src.read_bytes()
+        stale_unguarded_hook = "#!/usr/bin/env bash\ntmux new-session -A -s chaos-desk-legacy\n"
+
+        with tempfile.TemporaryDirectory() as home_tmp:
+            home = Path(home_tmp).resolve()
+            legacy_dot_chaos = home / ".chaos-terminal" / "desktop-terminal-hook.sh"
+            legacy_dot_pocket = home / ".old-pocket-term" / "desktop-terminal-hook.sh"
+            legacy_cfg_pocket = home / ".config" / "chaos-pocket-terminal" / "desktop-terminal-hook.sh"
+            for leg in (legacy_dot_chaos, legacy_dot_pocket, legacy_cfg_pocket):
+                leg.parent.mkdir(parents=True, exist_ok=True)
+                leg.write_text(stale_unguarded_hook, encoding="utf-8")
+                if os.name != "nt":
+                    os.chmod(leg, 0o644)
+
+            bashrc = home / ".bashrc"
+            inline_v3_bashrc = (
+                "# Existing user environment\n"
+                "export PATH=\"$HOME/.local/bin:$PATH\"\n"
+                "if [ -d \"$HOME/bin\" ]; then\n"
+                "  export PATH=\"$HOME/bin:$PATH\"\n"
+                "fi\n\n"
+                "# Chaos Terminal desktop hook (legacy v3.x inline)\n"
+                "if [[ $- == *i* ]] \\\n"
+                "   && [ -z \"${TMUX:-}\" ] \\\n"
+                "   && [ -n \"${DISPLAY:-}\" ]; then\n"
+                "  if tmux new-session -A -s \"chaos-desk-$$\"; then\n"
+                "    exit 0\n"
+                "  fi\n"
+                "fi\n\n"
+                "# >>> old-pocket-term hook >>>\n"
+                "[ -z \"$TMUX\" ] && tmux new-session -A -s \"legacy-desk-0\"\n"
+                "# <<< old-pocket-term hook <<<\n"
+                "alias gs='git status -sb'\n"
+            )
+            bashrc.write_text(inline_v3_bashrc, encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(bashrc, 0o600)
+
+            fake_jar = home / "source-daemon.jar"
+            ia.atomic_write_private_bytes(fake_jar, b"PK\x03\x04")
+
+            rc = ia.main(
+                [
+                    "install",
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(home),
+                    "--jar",
+                    str(fake_jar),
+                    "--no-activate",
+                    "--skip-doctor-preflight",
+                ]
+            )
+            self.assertEqual(rc, 0)
+
+            # 1) Canonical + ALL pre-existing legacy hook paths overwritten with 0o700 guarded hook
+            canonical_deployed = home / ".config" / "chaos-terminal" / "desktop-terminal-hook.sh"
+            for target in (canonical_deployed, legacy_dot_chaos, legacy_dot_pocket, legacy_cfg_pocket):
+                self.assertTrue(target.is_file(), f"Missing deployed hook: {target}")
+                self.assertEqual(target.read_bytes(), canonical_bytes)
+                if os.name != "nt":
+                    self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o700)
+
+            # 2) Multi-line inline v3.x/v4.0.0 tmux blocks stripped, unrelated `if` & aliases preserved,
+            #    canonical guarded external source line emitted once, and .bashrc.bak created!
+            migrated = bashrc.read_text(encoding="utf-8")
+            self.assertIn('if [ -d "$HOME/bin" ]; then', migrated)
+            self.assertIn("alias gs='git status -sb'", migrated)
+            self.assertNotIn("tmux new-session", migrated)
+            self.assertNotIn("chaos-desk-", migrated)
+            self.assertNotIn("legacy-desk-", migrated)
+            self.assertEqual(migrated.count("desktop-terminal-hook.sh"), 2)  # [ -f "..." ] && . "..."
+            self.assertIn(ia.CANONICAL_BASHRC_HOOK_LINE, migrated)
+
+            bak = home / ".bashrc.bak"
+            self.assertTrue(bak.is_file())
+            self.assertEqual(bak.read_text(encoding="utf-8"), inline_v3_bashrc)
+
+            # 3) Second run is 100% idempotent
+            rc2 = ia.main(
+                [
+                    "install",
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(home),
+                    "--jar",
+                    str(fake_jar),
+                    "--no-activate",
+                    "--skip-doctor-preflight",
+                ]
+            )
+            self.assertEqual(rc2, 0)
+            self.assertEqual(bashrc.read_text(encoding="utf-8"), migrated)
 
 
 if __name__ == "__main__":

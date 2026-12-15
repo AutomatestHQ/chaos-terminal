@@ -671,6 +671,39 @@ public final class MtlsWsClient implements AutoCloseable {
         startSession(title, cwd, shell, backend, false, cols, rows);
     }
 
+    static int countLiveRunningSessions(
+            List<TerminalSessionModel> sessions, Set<String> pendingCatchupIds) {
+        if (sessions == null || sessions.isEmpty()) {
+            return 0;
+        }
+        int count = 0;
+        for (int i = 0; i < sessions.size(); i++) {
+            TerminalSessionModel s = sessions.get(i);
+            if (s != null
+                    && s.running()
+                    && (pendingCatchupIds == null
+                            || !pendingCatchupIds.contains(s.sessionId()))) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public int countLiveRunningSessions() {
+        synchronized (sessionsById) {
+            int count = 0;
+            for (Map.Entry<String, TerminalSessionModel> entry : sessionsById.entrySet()) {
+                TerminalSessionModel s = entry.getValue();
+                if (s != null
+                        && s.running()
+                        && !pendingOfflineCatchupIds.contains(entry.getKey())) {
+                    count++;
+                }
+            }
+            return count;
+        }
+    }
+
     public int countPendingOfflineCatchupSessions() {
         synchronized (sessionsById) {
             return pendingOfflineCatchupIds.size();
@@ -1597,20 +1630,31 @@ public final class MtlsWsClient implements AutoCloseable {
         }
     }
 
-    private Map<String, Long> snapshotResumeWatermarks() {
+    static Map<String, Long> collectLiveResumeWatermarks(
+            Map<String, TerminalSessionModel> sourceSessions) {
         Map<String, Long> watermarks = new LinkedHashMap<>();
-        synchronized (sessionsById) {
-            for (Map.Entry<String, TerminalSessionModel> entry : sessionsById.entrySet()) {
-                TerminalSessionModel model = entry.getValue();
-                if (model != null && entry.getKey() != null && !entry.getKey().isEmpty()) {
-                    long wm = model.outputWatermark();
-                    if (wm > 0L) {
-                        watermarks.put(entry.getKey(), wm);
-                    }
+        if (sourceSessions == null) {
+            return watermarks;
+        }
+        for (Map.Entry<String, TerminalSessionModel> entry : sourceSessions.entrySet()) {
+            TerminalSessionModel model = entry.getValue();
+            String key = entry.getKey();
+            // P1-AND-06: Exclude already-exited (!model.running()) cached tabs so dead tabs never
+            // inflate pendingOfflineCatchupIds or trigger phantom '(2 tabs)' counts on reconnect.
+            if (model != null && model.running() && key != null && !key.isEmpty()) {
+                long wm = model.outputWatermark();
+                if (wm > 0L) {
+                    watermarks.put(key, wm);
                 }
             }
         }
         return watermarks;
+    }
+
+    private Map<String, Long> snapshotResumeWatermarks() {
+        synchronized (sessionsById) {
+            return collectLiveResumeWatermarks(sessionsById);
+        }
     }
 
     private void performMutualAuthHandshake(
@@ -2122,7 +2166,7 @@ public final class MtlsWsClient implements AutoCloseable {
             for (String resumedId : sentResumeWatermarks.keySet()) {
                 if (!nextMap.containsKey(resumedId)) {
                     TerminalSessionModel prev = sessionsById.get(resumedId);
-                    if (prev != null) {
+                    if (prev != null && prev.running()) {
                         prev.setCachedOfflineSnapshot(false);
                         nextMap.put(resumedId, prev);
                         pendingOfflineCatchupIds.add(resumedId);
@@ -2133,7 +2177,7 @@ public final class MtlsWsClient implements AutoCloseable {
             for (String pendingId : new ArrayList<>(pendingOfflineCatchupIds)) {
                 if (!nextMap.containsKey(pendingId)) {
                     TerminalSessionModel prev = sessionsById.get(pendingId);
-                    if (prev != null) {
+                    if (prev != null && prev.running()) {
                         nextMap.put(pendingId, prev);
                     } else {
                         pendingOfflineCatchupIds.remove(pendingId);

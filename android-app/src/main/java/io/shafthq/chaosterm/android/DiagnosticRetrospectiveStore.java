@@ -6,9 +6,11 @@ import android.content.Context;
 import android.os.Build;
 import io.shafthq.chaosterm.core.StrictJson;
 import io.shafthq.chaosterm.core.WsEnvelope;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -41,20 +43,19 @@ public final class DiagnosticRetrospectiveStore {
     private static final int MAX_STACK_FRAMES = 8;
     private static final long MAX_DIAGNOSTICS_FILE_BYTES = 512L * 1024L;
 
-    private static final Pattern EMAIL_PATTERN =
-            Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
-    private static final Pattern JWT_PATTERN =
-            Pattern.compile("\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*");
+    private static final int MAX_TOMBSTONE_HEADER_LINES = 16;
+    private static final int MAX_TOMBSTONE_HEADER_CHARS = 1536;
+
     private static final Pattern HOME_DIR_PATTERN =
-            Pattern.compile("/" + "home/[^/\\s\"':]+");
+            Pattern.compile("/" + "home/[^/\\s\"':]++");
     private static final Pattern USERS_DIR_PATTERN =
-            Pattern.compile("/Users/[^/\\s\"':]+");
+            Pattern.compile("/Users/[^/\\s\"':]++");
     private static final Pattern IPV4_PATTERN =
-            Pattern.compile("\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b");
+            Pattern.compile("(?<![0-9])(?:\\d{1,3}\\.){3}\\d{1,3}(?![0-9])");
     private static final Pattern ENDPOINT_URL_PATTERN =
-            Pattern.compile("\\b(?:wss|https|ws|http)://[^\\s\"')\\]]+", Pattern.CASE_INSENSITIVE);
+            Pattern.compile("\\b(?:wss|https|ws|http)://[^\\s\"')\\]]++", Pattern.CASE_INSENSITIVE);
     private static final Pattern LONG_HEX_PATTERN =
-            Pattern.compile("\\b[0-9a-fA-F]{32,}\\b");
+            Pattern.compile("(?<![0-9a-fA-F])[0-9a-fA-F]{32,}+(?![0-9a-fA-F])");
 
     public record DiagnosticEntry(
             long timestampMs,
@@ -326,13 +327,173 @@ public final class DiagnosticRetrospectiveStore {
         }
     }
 
+    private static boolean isBase64UrlChar(char c) {
+        return (c >= 'A' && c <= 'Z')
+                || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9')
+                || c == '_'
+                || c == '-';
+    }
+
+    private static boolean isEmailLocalChar(char c) {
+        return (c >= 'A' && c <= 'Z')
+                || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9')
+                || c == '.'
+                || c == '_'
+                || c == '%'
+                || c == '+'
+                || c == '-';
+    }
+
+    private static boolean isEmailDomainChar(char c) {
+        return (c >= 'A' && c <= 'Z')
+                || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9')
+                || c == '.'
+                || c == '-';
+    }
+
+    private static boolean isAsciiAlpha(char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+    }
+
+    /**
+     * Strict O(N) linear-time JWT redactor (eliminates polynomial regex backtracking on adversarial
+     * repeated 'eyJ-' or 'beyJ' inputs flagged by CodeQL java/polynomial-redos).
+     */
+    static String redactJwtsLinear(String input) {
+        if (input == null || input.length() < 7 || input.indexOf("eyJ") < 0) {
+            return input == null ? "" : input;
+        }
+        int len = input.length();
+        StringBuilder out = null;
+        int copiedUpTo = 0;
+        int i = 0;
+        while (i < len) {
+            int hit = input.indexOf("eyJ", i);
+            if (hit < 0) {
+                break;
+            }
+            if (hit > 0 && isBase64UrlChar(input.charAt(hit - 1))) {
+                int skip = hit + 3;
+                while (skip < len && isBase64UrlChar(input.charAt(skip))) {
+                    skip++;
+                }
+                i = skip;
+                continue;
+            }
+            int p1 = hit + 3;
+            while (p1 < len && isBase64UrlChar(input.charAt(p1))) {
+                p1++;
+            }
+            if (p1 <= hit + 3 || p1 >= len || input.charAt(p1) != '.') {
+                i = p1;
+                continue;
+            }
+            int p2 = p1 + 1;
+            while (p2 < len && isBase64UrlChar(input.charAt(p2))) {
+                p2++;
+            }
+            if (p2 <= p1 + 1 || p2 >= len || input.charAt(p2) != '.') {
+                i = p1 + 1;
+                continue;
+            }
+            int p3 = p2 + 1;
+            while (p3 < len && isBase64UrlChar(input.charAt(p3))) {
+                p3++;
+            }
+            if (out == null) {
+                out = new StringBuilder(len);
+            }
+            out.append(input, copiedUpTo, hit).append("<redacted-jwt>");
+            copiedUpTo = p3;
+            i = p3;
+        }
+        if (out == null) {
+            return input;
+        }
+        out.append(input, copiedUpTo, len);
+        return out.toString();
+    }
+
+    /**
+     * Strict O(N) linear-time email redactor (eliminates polynomial regex backtracking on long
+     * runs of '%' or '.' characters without '@' flagged by CodeQL java/polynomial-redos).
+     */
+    static String redactEmailsLinear(String input) {
+        if (input == null || input.indexOf('@') < 0) {
+            return input == null ? "" : input;
+        }
+        int len = input.length();
+        StringBuilder out = null;
+        int copiedUpTo = 0;
+        int searchFrom = 0;
+        while (searchFrom < len) {
+            int atIdx = input.indexOf('@', searchFrom);
+            if (atIdx < 0) {
+                break;
+            }
+            int localStart = atIdx;
+            while (localStart > copiedUpTo && isEmailLocalChar(input.charAt(localStart - 1))) {
+                localStart--;
+            }
+            int domEnd = atIdx + 1;
+            while (domEnd < len && isEmailDomainChar(input.charAt(domEnd))) {
+                domEnd++;
+            }
+            while (domEnd > atIdx + 1) {
+                char tail = input.charAt(domEnd - 1);
+                if (tail == '.' || tail == '-') {
+                    domEnd--;
+                } else {
+                    break;
+                }
+            }
+            boolean validEmail = false;
+            if (localStart < atIdx && domEnd > atIdx + 3) {
+                int lastDot = -1;
+                for (int k = atIdx + 1; k < domEnd; k++) {
+                    if (input.charAt(k) == '.') {
+                        lastDot = k;
+                    }
+                }
+                if (lastDot > atIdx + 1 && (domEnd - lastDot - 1) >= 2) {
+                    boolean allAlphaTld = true;
+                    for (int k = lastDot + 1; k < domEnd; k++) {
+                        if (!isAsciiAlpha(input.charAt(k))) {
+                            allAlphaTld = false;
+                            break;
+                        }
+                    }
+                    validEmail = allAlphaTld;
+                }
+            }
+            if (validEmail) {
+                if (out == null) {
+                    out = new StringBuilder(len);
+                }
+                out.append(input, copiedUpTo, localStart).append("<redacted-email>");
+                copiedUpTo = domEnd;
+                searchFrom = domEnd;
+            } else {
+                searchFrom = atIdx + 1;
+            }
+        }
+        if (out == null) {
+            return input;
+        }
+        out.append(input, copiedUpTo, len);
+        return out.toString();
+    }
+
     public static String sanitizeZeroPii(String raw) {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
         String s = raw.replace('\r', ' ').trim();
-        s = JWT_PATTERN.matcher(s).replaceAll("<redacted-jwt>");
-        s = EMAIL_PATTERN.matcher(s).replaceAll("<redacted-email>");
+        s = redactJwtsLinear(s);
+        s = redactEmailsLinear(s);
         s = ENDPOINT_URL_PATTERN.matcher(s).replaceAll("<redacted-url>");
         s = HOME_DIR_PATTERN.matcher(s).replaceAll("~");
         s = USERS_DIR_PATTERN.matcher(s).replaceAll("~");
@@ -399,7 +560,7 @@ public final class DiagnosticRetrospectiveStore {
         return sanitizeZeroPii(sb.toString());
     }
 
-    static final String FALLBACK_APP_VERSION_NAME = "4.1.1";
+    static final String FALLBACK_APP_VERSION_NAME = "4.1.2";
 
     static String resolveAppVersionName(Context context) {
         if (context != null) {
@@ -523,6 +684,105 @@ public final class DiagnosticRetrospectiveStore {
         return sb.toString();
     }
 
+    static String decodeExitReasonSymbolicName(int reason) {
+        switch (reason) {
+            case 0:
+                return "REASON_UNKNOWN";
+            case 1:
+                return "REASON_EXIT_SELF";
+            case 2:
+                return "REASON_SIGNALED";
+            case 3:
+                return "REASON_LOW_MEMORY";
+            case 4:
+                return "REASON_CRASH";
+            case 5:
+                return "REASON_CRASH_NATIVE";
+            case 6:
+                return "REASON_ANR";
+            case 7:
+                return "REASON_INITIALIZATION_FAILURE";
+            case 8:
+                return "REASON_PERMISSION_CHANGE";
+            case 9:
+                return "REASON_EXCESSIVE_RESOURCE_USAGE";
+            case 10:
+                return "REASON_USER_REQUESTED";
+            case 11:
+                return "REASON_USER_STOPPED";
+            case 12:
+                return "REASON_DEPENDENCY_DIED";
+            case 13:
+                return "REASON_OTHER";
+            case 14:
+                return "REASON_FREEZER";
+            case 15:
+                return "REASON_PACKAGE_STATE_CHANGE";
+            case 16:
+                return "REASON_PACKAGE_UPDATED";
+            default:
+                return "REASON_" + reason;
+        }
+    }
+
+    static List<String> extractSanitizedTombstoneHeaderLines(
+            InputStream traceStream, int maxLines, int maxTotalChars) {
+        if (traceStream == null || maxLines <= 0 || maxTotalChars <= 0) {
+            return Collections.emptyList();
+        }
+        byte[] capBuf = new byte[Math.min(16_384, maxTotalChars * 4)];
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.min(4_096, capBuf.length));
+        try (InputStream in = traceStream) {
+            int remaining = capBuf.length;
+            while (remaining > 0) {
+                int n = in.read(capBuf, 0, Math.min(1024, remaining));
+                if (n < 0) {
+                    break;
+                }
+                if (n > 0) {
+                    bos.write(capBuf, 0, n);
+                    remaining -= n;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Best-effort bounded tombstone prefix read
+        }
+        byte[] rawBytes = bos.toByteArray();
+        if (rawBytes.length == 0) {
+            return Collections.emptyList();
+        }
+        // Skip binary proto tombstone magic if non-text control bytes dominate header
+        int printable = 0;
+        int sampleLen = Math.min(rawBytes.length, 128);
+        for (int i = 0; i < sampleLen; i++) {
+            int b = rawBytes[i] & 0xFF;
+            if ((b >= 0x20 && b <= 0x7E) || b == '\n' || b == '\r' || b == '\t') {
+                printable++;
+            }
+        }
+        if (sampleLen > 0 && printable * 4 < sampleLen * 3) {
+            return Collections.emptyList();
+        }
+        String decoded = new String(rawBytes, StandardCharsets.UTF_8);
+        String[] rawLines = decoded.split("\n");
+        List<String> out = new ArrayList<>(Math.min(maxLines, rawLines.length));
+        int usedChars = 0;
+        for (int i = 0; i < rawLines.length && out.size() < maxLines; i++) {
+            String sanitized = sanitizeZeroPii(rawLines[i]);
+            if (sanitized.isEmpty()) {
+                continue;
+            }
+            int budgetLeft = maxTotalChars - usedChars;
+            if (budgetLeft <= 0) {
+                break;
+            }
+            String clamped = clampLen(sanitized, Math.min(180, budgetLeft));
+            out.add(clamped);
+            usedChars += clamped.length();
+        }
+        return Collections.unmodifiableList(out);
+    }
+
     @android.annotation.TargetApi(Build.VERSION_CODES.R)
     private static final class Api30ExitInfoHelper {
         static void appendHistoricalExits(Context context, StringBuilder sb) {
@@ -537,19 +797,37 @@ public final class DiagnosticRetrospectiveStore {
                 sb.append("--- OS Process Exits (").append(exits.size()).append(") ---\n");
                 for (int i = 0; i < exits.size(); i++) {
                     ApplicationExitInfo info = exits.get(i);
+                    int reasonCode = info.getReason();
                     sb.append('#')
                             .append(i + 1)
                             .append(" ts=")
                             .append(info.getTimestamp())
                             .append(" reason=")
-                            .append(info.getReason())
-                            .append(" status=")
+                            .append(decodeExitReasonSymbolicName(reasonCode))
+                            .append('(')
+                            .append(reasonCode)
+                            .append(") status=")
                             .append(info.getStatus())
                             .append(" importance=")
                             .append(info.getImportance())
                             .append(" desc=")
                             .append(sanitizeZeroPii(info.getDescription()))
                             .append('\n');
+                    if (reasonCode == ApplicationExitInfo.REASON_CRASH_NATIVE
+                            || reasonCode == ApplicationExitInfo.REASON_ANR
+                            || reasonCode == ApplicationExitInfo.REASON_CRASH) {
+                        try {
+                            List<String> traceHeader =
+                                    extractSanitizedTombstoneHeaderLines(
+                                            info.getTraceInputStream(),
+                                            MAX_TOMBSTONE_HEADER_LINES,
+                                            MAX_TOMBSTONE_HEADER_CHARS);
+                            for (int t = 0; t < traceHeader.size(); t++) {
+                                sb.append("    trace: ").append(traceHeader.get(t)).append('\n');
+                            }
+                        } catch (Throwable ignoredTrace) {
+                        }
+                    }
                 }
                 sb.append('\n');
             } catch (Throwable ignored) {

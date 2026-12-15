@@ -99,9 +99,15 @@ def _apply_owner_only_chmod(target: Path, mode: int) -> None:
 
 def normalize_cli_path(raw: Path, *, is_windows_host: bool | None = None) -> Path:
     win_host = (os.name == "nt") if is_windows_host is None else is_windows_host
-    s = str(raw)
-    if win_host and len(s) >= 3 and s[0] == "/" and s[1].isalpha() and s[2] == "/":
-        return Path(f"{s[1].upper()}:/{s[3:]}")
+    s_posix = str(raw).replace("\\", "/")
+    if (
+        win_host
+        and len(s_posix) >= 3
+        and s_posix[0] == "/"
+        and s_posix[1].isalpha()
+        and s_posix[2] == "/"
+    ):
+        return Path(f"{s_posix[1].upper()}:/{s_posix[3:]}")
     return raw
 
 
@@ -371,20 +377,33 @@ def resolve_bundled_desktop_hook(script_dir: Path | None = None) -> Path | None:
     return None
 
 
-def deploy_desktop_terminal_hook(
-    home_dir: Path | None = None,
-    source_hook: Path | None = None,
-) -> Path | None:
-    src = source_hook if source_hook is not None else resolve_bundled_desktop_hook()
-    if src is None or not src.is_file():
-        return None
-    target_dir = ensure_private_dir(resolve_config_base_dir(home_dir=home_dir) / "chaos-terminal")
-    target_hook = target_dir / DESKTOP_HOOK_FILENAME
+_LEGACY_HOOK_HEADER_COMMENT_RE = re.compile(
+    r"^\s*#.*(?:"
+    r"chaos[\s_-]*terminal"
+    r"|pocket[\s_-]*term"
+    r"|auto-mirror\s+interactive\s+desktop\s+terminal"
+    r"|desktop[\s_-]*terminal[\s_-]*hook"
+    r")",
+    re.IGNORECASE,
+)
+_LEGACY_HOOK_FENCE_START_RE = re.compile(
+    r"^\s*#\s*(?:>>>+|BEGIN\b).*(?:chaos[\s_-]*terminal|pocket[\s_-]*term)",
+    re.IGNORECASE,
+)
+_LEGACY_HOOK_FENCE_END_RE = re.compile(
+    r"^\s*#\s*(?:<<<+|END\b).*(?:chaos[\s_-]*terminal|pocket[\s_-]*term)",
+    re.IGNORECASE,
+)
+_SHELL_IF_OPEN_RE = re.compile(r"(?:^|[;&|()\s])if(?:\s|$)")
+_SHELL_FI_CLOSE_RE = re.compile(r"(?:^|[;&|()\s])fi(?:\s|[;&|)]|$)")
+
+
+def _sync_single_hook_target(src: Path, target_hook: Path, src_bytes: bytes) -> Path:
     if target_hook.is_symlink():
         raise RuntimeError(f"Refusing to overwrite symlinked destination file: {target_hook}")
     if target_hook.is_file():
         try:
-            if target_hook.read_bytes() == src.read_bytes():
+            if target_hook.read_bytes() == src_bytes:
                 if platform.system().lower() != "windows":
                     cur_mode = stat.S_IMODE(target_hook.stat().st_mode)
                     if cur_mode != 0o700:
@@ -395,28 +414,200 @@ def deploy_desktop_terminal_hook(
     return atomic_copy_file(src, target_hook, mode=0o700)
 
 
-def migrate_bashrc_hook_text(
+def _discover_existing_legacy_hook_files(home: Path, cfg_base: Path, canonical_hook: Path) -> list[Path]:
+    candidates: list[Path] = []
+    direct_dot = home / ".chaos-terminal" / DESKTOP_HOOK_FILENAME
+    if direct_dot.is_file() and not direct_dot.is_symlink():
+        candidates.append(direct_dot)
+
+    if home.is_dir():
+        for entry in sorted(home.iterdir(), key=lambda p: p.name):
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if fnmatch.fnmatchcase(entry.name, ".*pocket-term*"):
+                hook_cand = entry / DESKTOP_HOOK_FILENAME
+                if hook_cand.is_file() and not hook_cand.is_symlink():
+                    candidates.append(hook_cand)
+
+    if cfg_base.is_dir():
+        for entry in sorted(cfg_base.iterdir(), key=lambda p: p.name):
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if entry.name == "chaos-pocket-terminal" or fnmatch.fnmatchcase(entry.name, "*pocket-term*"):
+                hook_cand = entry / DESKTOP_HOOK_FILENAME
+                if hook_cand.is_file() and not hook_cand.is_symlink():
+                    candidates.append(hook_cand)
+
+    canonical_resolved = canonical_hook.resolve()
+    seen: set[Path] = {canonical_resolved}
+    unique_targets: list[Path] = []
+    for cand in candidates:
+        resolved = cand.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            unique_targets.append(cand)
+    return unique_targets
+
+
+def deploy_desktop_terminal_hook(
+    home_dir: Path | None = None,
+    source_hook: Path | None = None,
+) -> Path | None:
+    src = source_hook if source_hook is not None else resolve_bundled_desktop_hook()
+    if src is None or not src.is_file():
+        return None
+    src_bytes = src.read_bytes()
+    home = (home_dir or Path.home()).expanduser().resolve()
+    cfg_base = resolve_config_base_dir(home_dir=home_dir)
+    target_dir = ensure_private_dir(cfg_base / "chaos-terminal")
+    target_hook = target_dir / DESKTOP_HOOK_FILENAME
+    deployed = _sync_single_hook_target(src, target_hook, src_bytes)
+
+    # P0-UPG-01: Overwrite any pre-existing legacy hook files (~/.chaos-terminal/desktop-terminal-hook.sh,
+    # ~/.<legacy>-pocket-term/desktop-terminal-hook.sh, ~/.config/*pocket-term*/desktop-terminal-hook.sh)
+    # in-place with 0o700 guarded hook content so any shell rc file still sourcing an older path
+    # immediately gains CHAOSTERM_MANAGED_PTY / *_MANAGED_PTY spawn protection.
+    for legacy_hook in _discover_existing_legacy_hook_files(home, cfg_base, deployed):
+        _sync_single_hook_target(src, legacy_hook, src_bytes)
+
+    return deployed
+
+
+def _is_legacy_inline_desk_tmux_code(code_text: str) -> bool:
+    return (
+        "tmux" in code_text
+        and "new-session" in code_text
+        and (
+            "-desk-" in code_text
+            or "CHAOSTERM_HOOK_ACTIVE" in code_text
+            or "CHAOS_TERM_SESSION_ID" in code_text
+        )
+    )
+
+
+def _pop_trailing_legacy_hook_headers(out_lines: list[str]) -> None:
+    while out_lines:
+        tail = out_lines[-1]
+        if _LEGACY_HOOK_HEADER_COMMENT_RE.match(tail):
+            out_lines.pop()
+            continue
+        break
+
+
+def _strip_legacy_inline_tmux_hook_blocks(raw_lines: list[str]) -> tuple[list[str], bool]:
+    stripped_any = False
+    out: list[str] = []
+    n = len(raw_lines)
+    idx = 0
+
+    while idx < n:
+        line = raw_lines[idx]
+        lstripped = line.lstrip()
+
+        # 1) Explicit fenced legacy hook block: # >>> ... >>> ... # <<< ... <<<
+        if _LEGACY_HOOK_FENCE_START_RE.match(line):
+            end_idx = idx + 1
+            while end_idx < n and not _LEGACY_HOOK_FENCE_END_RE.match(raw_lines[end_idx]):
+                end_idx += 1
+            if end_idx < n:
+                _pop_trailing_legacy_hook_headers(out)
+                stripped_any = True
+                idx = end_idx + 1
+                continue
+
+        # 2) Top-level shell `if ... fi` block (including multi-line `\` continuations)
+        #    that spawns a `*-desk-*` tmux desktop mirror session or sets `*_managed_pty`.
+        if not lstripped.startswith("#"):
+            code_part = lstripped.split("#", 1)[0]
+            if lstripped.startswith("if ") or lstripped.startswith("if\t") or lstripped == "if":
+                depth = 0
+                scan = idx
+                block_code_lines: list[str] = []
+                closed_at = -1
+                in_continuation = False
+                while scan < n:
+                    cur = raw_lines[scan]
+                    cur_strip = cur.lstrip()
+                    if not cur_strip.startswith("#"):
+                        cur_code = cur_strip.split("#", 1)[0].rstrip()
+                        block_code_lines.append(cur_code)
+                        if not in_continuation:
+                            opens = len(_SHELL_IF_OPEN_RE.findall(cur_code))
+                            closes = len(_SHELL_FI_CLOSE_RE.findall(cur_code))
+                            depth += opens - closes
+                        else:
+                            closes = len(_SHELL_FI_CLOSE_RE.findall(cur_code))
+                            depth -= closes
+                        in_continuation = cur_code.endswith("\\")
+                        if depth <= 0 and not in_continuation:
+                            closed_at = scan
+                            break
+                    else:
+                        in_continuation = False
+                    scan += 1
+
+                if closed_at >= idx:
+                    joined_code = "\n".join(block_code_lines)
+                    is_inline_tmux = _is_legacy_inline_desk_tmux_code(joined_code)
+                    is_pre_guard = (
+                        "_managed_pty=" in joined_code
+                        and "_MANAGED_PTY" in joined_code
+                        and (closed_at + 1) < n
+                    )
+                    if is_pre_guard and not is_inline_tmux:
+                        la = closed_at + 1
+                        while la < n and not raw_lines[la].strip():
+                            la += 1
+                        lookahead_slice = "\n".join(
+                            ln for ln in raw_lines[la : min(n, la + 45)] if not ln.lstrip().startswith("#")
+                        )
+                        if _is_legacy_inline_desk_tmux_code(lookahead_slice):
+                            while out and re.match(r"^\s*_[A-Za-z0-9_]*managed_pty=0\s*$", out[-1]):
+                                out.pop()
+                            _pop_trailing_legacy_hook_headers(out)
+                            stripped_any = True
+                            idx = closed_at + 1
+                            continue
+                    if is_inline_tmux:
+                        while out and re.match(r"^\s*_[A-Za-z0-9_]*managed_pty=0\s*$", out[-1]):
+                            out.pop()
+                        _pop_trailing_legacy_hook_headers(out)
+                        stripped_any = True
+                        idx = closed_at + 1
+                        continue
+
+            # 3) Single-line inline `[ -z "$TMUX" ] && tmux new-session -A -s ...-desk-...`
+            if "desktop-terminal-hook.sh" not in line and _is_legacy_inline_desk_tmux_code(code_part):
+                _pop_trailing_legacy_hook_headers(out)
+                stripped_any = True
+                idx += 1
+                continue
+
+        out.append(line)
+        idx += 1
+
+    return out, stripped_any
+
+
+def _migrate_bashrc_hook_text_internal(
     original_text: str,
     *,
     opt_in_install: bool = False,
-) -> tuple[str, bool]:
-    """
-    Idempotently migrate any active `*/desktop-terminal-hook.sh` source lines in `~/.bashrc`
-    to `"$HOME/.config/chaos-terminal/desktop-terminal-hook.sh"` without adding unrequested hooks
-    to clean setups unless `opt_in_install=True`.
-    """
+) -> tuple[str, bool, bool]:
     had_trailing_newline = original_text.endswith("\n") or not original_text
     raw_lines = original_text.splitlines()
-    found_active_hook = False
+    cleaned_lines, stripped_inline_hook = _strip_legacy_inline_tmux_hook_blocks(raw_lines)
+
+    found_active_external_hook = False
     seen_migrated_hook_lines: set[str] = set()
     out_lines: list[str] = []
 
-    for line in raw_lines:
+    for line in cleaned_lines:
         lstripped = line.lstrip()
         if not lstripped.startswith("#") and "desktop-terminal-hook.sh" in line:
             migrated = _BASHRC_HOOK_TOKEN_RE.sub(CANONICAL_BASHRC_HOOK_PATH_EXPR, line)
             if CANONICAL_BASHRC_HOOK_PATH_EXPR in migrated or "desktop-terminal-hook.sh" in migrated:
-                found_active_hook = True
+                found_active_external_hook = True
                 dedup_key = migrated.strip()
                 if dedup_key in seen_migrated_hook_lines:
                     continue
@@ -425,8 +616,10 @@ def migrate_bashrc_hook_text(
                 continue
         out_lines.append(line)
 
-    if not found_active_hook and opt_in_install:
-        if out_lines and out_lines[-1].strip():
+    if not found_active_external_hook and (opt_in_install or stripped_inline_hook):
+        while out_lines and not out_lines[-1].strip():
+            out_lines.pop()
+        if out_lines:
             out_lines.append("")
         out_lines.append(CANONICAL_BASHRC_HOOK_LINE)
         had_trailing_newline = True
@@ -435,7 +628,25 @@ def migrate_bashrc_hook_text(
     if out_lines and had_trailing_newline:
         updated_text += "\n"
 
-    return updated_text, (updated_text != original_text)
+    return updated_text, (updated_text != original_text), stripped_inline_hook
+
+
+def migrate_bashrc_hook_text(
+    original_text: str,
+    *,
+    opt_in_install: bool = False,
+) -> tuple[str, bool]:
+    """
+    Idempotently migrate any active `*/desktop-terminal-hook.sh` source lines AND legacy v3.x/v4.0.0
+    inline `tmux new-session ... -desk-...` blocks in `~/.bashrc` to
+    `"$HOME/.config/chaos-terminal/desktop-terminal-hook.sh"` without adding unrequested hooks to
+    clean setups unless `opt_in_install=True`.
+    """
+    updated_text, changed, _ = _migrate_bashrc_hook_text_internal(
+        original_text,
+        opt_in_install=opt_in_install,
+    )
+    return updated_text, changed
 
 
 def migrate_or_install_bashrc_hook(
@@ -457,8 +668,15 @@ def migrate_or_install_bashrc_hook(
         orig_mode = 0o600
         original_text = ""
 
-    updated_text, changed = migrate_bashrc_hook_text(original_text, opt_in_install=opt_in_install)
+    updated_text, changed, stripped_inline = _migrate_bashrc_hook_text_internal(
+        original_text,
+        opt_in_install=opt_in_install,
+    )
     if changed:
+        if stripped_inline and original_text:
+            bak_path = home / ".bashrc.bak"
+            if not bak_path.exists() and not bak_path.is_symlink():
+                atomic_write_mode_bytes(bak_path, original_text.encode("utf-8"), mode=orig_mode)
         atomic_write_mode_bytes(bashrc_path, updated_text.encode("utf-8"), mode=orig_mode)
     return changed
 

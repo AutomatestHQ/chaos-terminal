@@ -1058,6 +1058,7 @@ public final class MainActivity extends Activity
                     && prevActiveSid != null
                     && !activeSessionId.equals(prevActiveSid)) {
                 TerminalSessionModel fallbackTarget = wsClient.getSession(activeSessionId);
+                commitSessionBufferBeforeSwitch(fallbackTarget);
                 viewportController.onTabSelected(
                         !wsAuthed
                                 || (fallbackTarget != null && fallbackTarget.isReplayInProgress()));
@@ -1085,8 +1086,12 @@ public final class MainActivity extends Activity
                 }
             }
         }
+        int liveRunningTabCount =
+                wsClient != null
+                        ? wsClient.countLiveRunningSessions()
+                        : MtlsWsClient.countLiveRunningSessions(sessions, Collections.emptySet());
         chromeViews.updateTabCounterAndBadge(
-                sessions.size(),
+                liveRunningTabCount,
                 !unreadSessionIds.isEmpty(),
                 anyUnreadNeedsInput,
                 currentPalette());
@@ -1309,6 +1314,10 @@ public final class MainActivity extends Activity
                 requestedAttachNow = true;
             }
         }
+        // P0-AND-03: Bind editor session and commit new session's display lines to terminalAdapter
+        // BEFORE onTabSelected / recalculateViewportAndArbitrate so pinning and font resizing never
+        // operate against the previous session's row count.
+        commitSessionBufferBeforeSwitch(selected);
         if (previousSessionId == null || !sessionId.equals(previousSessionId)) {
             viewportController.onTabSelected(
                     !wsAuthed
@@ -1320,6 +1329,26 @@ public final class MainActivity extends Activity
         refreshActiveSessionViewport(true, true);
         keyDockController.ensureEditorFocusedForModifierChord();
         persistWorkspacePrefsAsync();
+    }
+
+    private void commitSessionBufferBeforeSwitch(TerminalSessionModel target) {
+        String targetSid = (target != null) ? target.sessionId() : null;
+        if (keyDockController != null) {
+            keyDockController.rebindActiveSession(targetSid);
+        }
+        wasHoldingFrozenViewport = false;
+        terminalAdapter.setViewportFrozen(false);
+        terminalAdapter.setForceWasAtBottomOverride(false);
+        if (target != null) {
+            target.consumeNewlyCommittedPrimaryLines();
+            lastRenderedSessionId = targetSid;
+            lastRenderedRevision = target.buffer().outputRevision();
+            terminalAdapter.submitLines(targetSid, target.snapshotDisplayLines());
+        } else {
+            lastRenderedSessionId = null;
+            lastRenderedRevision = -1L;
+            terminalAdapter.submitLines(null, null);
+        }
     }
 
     @Override
@@ -1379,15 +1408,20 @@ public final class MainActivity extends Activity
         if (isFinishing() || isDestroyed()) {
             return;
         }
-        int pendingCatchup =
-                wsClient != null ? wsClient.countPendingOfflineCatchupSessions() : 0;
-        int liveActiveCount = Math.max(0, sessions.size() - pendingCatchup);
-        String tabDesc =
-                pendingCatchup > 0
-                        ? (liveActiveCount + " tabs, " + pendingCatchup + " catch-up")
-                        : (liveActiveCount + " tabs");
-        DiagnosticRetrospectiveStore.recordEvent(
-                this, "ws_connected", "Authenticated session (" + tabDesc + ")");
+        if (watchController == null) {
+            int pendingCatchup =
+                    wsClient != null ? wsClient.countPendingOfflineCatchupSessions() : 0;
+            int liveActiveCount =
+                    wsClient != null
+                            ? wsClient.countLiveRunningSessions()
+                            : MtlsWsClient.countLiveRunningSessions(
+                                    sessions, Collections.emptySet());
+            DiagnosticRetrospectiveStore.recordEvent(
+                    this,
+                    "ws_connected",
+                    TerminalWatchController.formatAuthenticatedSessionConnectedSummary(
+                            liveActiveCount, pendingCatchup));
+        }
         viewportController.resetResizeArbitratorOnReconnect();
         Set<String> liveIds = new HashSet<>(sessions.size() * 2);
         for (int i = 0; i < sessions.size(); i++) {
@@ -1444,6 +1478,8 @@ public final class MainActivity extends Activity
                     this, "session_created", "Attached " + spawnedTitle + " (" + newlyStartedSessionId + ")");
             chromeViews.resetPartialBannerDismissed();
             keyDockController.dismissCommandEchoChipImmediate();
+            // P0-AND-03: Submit the newly created session's buffer FIRST before pinning or resizing.
+            commitSessionBufferBeforeSwitch(spawnedModel);
             viewportController.onTabSelected(!wsAuthed);
         } else if (!recentMobileSpawnUptimeById.isEmpty()) {
             Set<String> presentIds = new HashSet<>(sessions.size() * 2 + 1);
