@@ -157,22 +157,39 @@ public final class TerminalAgentStateDetector {
     private static final String PAST_TENSE_TASK_COMPLETION_NEG_LOOKAHEAD =
             "(?!\\s+(?:completed|finished|done|passed|failed|succeeded|leaked|stopped|cancelled|canceled|exited|closed|resolved|were|had|have)\\b)";
 
+    private static final Pattern COMPLETED_TOOL_CALL_LOG_HINT_PATTERN = Pattern.compile(
+            "(?i)\\(\\s*(?:ctrl|cmd|alt)\\s*[+\\-]\\s*[a-z0-9]\\s+to\\s+(?:expand|collapse|view|open|toggle)\\s*\\)");
+
+    private static final Pattern LIVE_TRAY_ELAPSED_TIMER_PATTERN = Pattern.compile(
+            "(?i)(?:[·•|]\\s*|\\(\\s*|\\[\\s*)(?:\\d+\\s*h\\s*)?(?:\\d+\\s*m\\s*)?\\d+(?:\\.\\d+)?\\s*s(?:\\s*[\\)\\]])?(?=\\s*(?:$|[·•|]))");
+
+    private static final Pattern SUBAGENT_OR_TASK_CALLOUT_TOKEN_PATTERN = Pattern.compile(
+            "(?i)^\\s*(?:[\\u2801-\\u28FF✢✳✶✻✽◐◓◑◒●•◦◉▶▸⚡⏳]\\s*)?"
+                    + "(?:Sub-?agents?|Agents?|Tasks?|Background(?:\\s+(?:Tasks?|Shells?|Commands?|Jobs?|Agents?))?|Workers?|Bash(?:es)?|Shells?)"
+                    + "\\s*\\([^)\\n]{1,160}\\)");
+
+    private static final Pattern TRAY_STATUS_LED_PREFIX_PATTERN = Pattern.compile(
+            "^\\s*[\\u2801-\\u28FF✢✳✶✻✽◐◓◑◒●•◦◉▶▸⚡⏳]\\s+\\S+");
+
     private static final Pattern ACTIVE_BACKGROUND_TASKS_PATTERN = Pattern.compile(
             "(?i)(?:\\b[1-9]\\d*\\s+task\\(s\\)" + PAST_TENSE_TASK_COMPLETION_NEG_LOOKAHEAD
                     + "|\\b[1-9]\\d*\\s+(?:running|active)\\s+tasks?\\b" + PAST_TENSE_TASK_COMPLETION_NEG_LOOKAHEAD
-                    + "|\\b[1-9]\\d*\\s+background\\s+tasks?(?:\\s+(?:running|active|in\\s+progress|pending)\\b|\\s*(?:·|•|\\||$))"
+                    + "|\\b[1-9]\\d*\\s+(?:background|bg)\\s+(?:tasks?|shells?|commands?|jobs?|processes|sub-?agents?|agents?)(?:\\s+(?:running|active|working|in\\s+progress|pending)\\b|\\s*(?:·|•|\\||$))" + PAST_TENSE_TASK_COMPLETION_NEG_LOOKAHEAD
                     + "|\\b[1-9]\\d*\\s+tasks?\\s+(?:running|active|in\\s+progress|pending)\\b"
                     + "|\\b[1-9]\\d*\\s+(?:agent|sub-?agent)\\(s\\)" + PAST_TENSE_TASK_COMPLETION_NEG_LOOKAHEAD
                     + "|\\b[1-9]\\d*\\s+(?:running|active|background|delegated)\\s+(?:sub-?agents?|agents?)\\b" + PAST_TENSE_TASK_COMPLETION_NEG_LOOKAHEAD
                     + "|\\b[1-9]\\d*\\s+(?:sub-?agents?|agents?)\\s+(?:running|active|working|in\\s+progress|pending)\\b"
+                    + "|(?:^\\s*[●•\\u2801-\\u28FF✢✳✶✻✽◐◓◑◒]\\s*|[·•|]\\s*)[1-9]\\d*\\s+(?:local\\s+|remote\\s+)?(?:sub-?agents?|agents?|bashes|shells|bg\\s+tasks?)(?=\\s*(?:$|[·•|]|running\\b|active\\b|working\\b))" + PAST_TENSE_TASK_COMPLETION_NEG_LOOKAHEAD
+                    + "|\\b(?:active\\s+sub-?agents?|running\\s+sub-?agents?|sub-?agents?|background\\s+tasks?|bg\\s+tasks?)\\s*:\\s*[1-9]\\d*\\b"
                     + "|\\bWAITING_FOR_SUBAGENTS\\b"
-                    + "|\\b(?:sub-?agents?|agents?|background\\s+(?:tasks?|commands?|jobs?|agents?))\\s+(?:running|active|working|in\\s+progress)\\b"
+                    + "|\\b(?:sub-?agents?|agents?|background\\s+(?:tasks?|shells?|commands?|jobs?|agents?))\\s+(?:running|active|working|in\\s+progress)\\b"
                     + "|^\\s*(?:[\\u2801-\\u28FF✢✳✶✻✽◐◓◑◒•·]\\s*)?Delegating(?:\\s+to\\s+\\S+|\\s*(?:\\.\\.\\.|…))\\s*(?:\\.\\.\\.|…)?\\s*$"
                     + "|\\bRunning\\s+in\\s+background\\b"
-                    + "|\\bBackground\\s+(?:task|command|job|agent)\\s+running\\b)");
+                    + "|\\bBackground\\s+(?:task|shell|command|job|agent)\\s+running\\b)");
 
     private static final Pattern REMOTE_AGENT_CHROME_PATTERN = Pattern.compile(
             "(?i)(\\bClaude\\s+Code\\b|\\bOpenAI\\s+Codex\\b|\\bCodex\\s+CLI\\b|\\bAntigravity\\b|"
+                    + "\\bGemini\\s+CLI\\b|\\bOpenCode\\b|\\bOrchestrator\\s*[·•|]\\s*Gemini\\b|"
                     + "\\b(?:esc|ctrl\\s*[+\\-]\\s*c)\\s+to\\s+(?:interrupt|cancel)\\b|"
                     + "\\?\\s+for\\s+shortcuts\\b|(?:^|\\s)/(?:model|tasks)\\b|"
                     + "\\b[0-9]{1,3}%\\s+context\\s+left\\b|"
@@ -819,50 +836,8 @@ public final class TerminalAgentStateDetector {
                     prevState, effectiveAgent, preview, fpSource, nowMillis, true);
         }
 
-        // 2. Immediate OSC 9 / 99 / 777 Notification Queue Drain (0ms quiescence delay, FIFO across 16 slots)
-        List<AnsiTerminalBuffer.OscNotification> pendingOscList =
-                shadowBuffer.drainOscNotificationsAfter(lastProcessedOscNotifSeq);
-        for (AnsiTerminalBuffer.OscNotification oscNotif : pendingOscList) {
-            lastProcessedOscNotifSeq = oscNotif.sequence();
-            String combinedOsc = (oscNotif.title() + " " + oscNotif.body()).trim();
-            if (OSC_NEEDS_INPUT_PATTERN.matcher(combinedOsc).find()) {
-                ensureTurnStarted(nowMillis);
-                String preview = sanitizeAlertPreview(
-                        oscNotif.body().isEmpty() ? combinedOsc : oscNotif.body());
-                return transitionAndMaybeEmitNeedsInput(
-                        prevState, effectiveAgent, preview, combinedOsc, nowMillis, true);
-            }
-            if (this.state == ActivityState.WORKING
-                    && !hookHasActiveSubagents
-                    && OSC_TASK_FINISHED_PATTERN.matcher(combinedOsc).find()) {
-                this.state = ActivityState.TASK_FINISHED;
-                this.cleanBellPending = false;
-                this.oscProgressClearedFastTrack = false;
-                AlertEmission alert = null;
-                boolean cooldownElapsed = lastFinishedAlertAtMs < 0L
-                        || (nowMillis - lastFinishedAlertAtMs) >= TASK_FINISHED_COOLDOWN_MS;
-                if (currentTurnId > lastFinishedAlertedTurnId && cooldownElapsed) {
-                    lastFinishedAlertedTurnId = currentTurnId;
-                    lastFinishedAlertAtMs = nowMillis;
-                    String preview = sanitizeAlertPreview(
-                            oscNotif.body().isEmpty() ? combinedOsc : oscNotif.body());
-                    if (preview.isEmpty()) {
-                        preview = extractTaskFinishedPreview(nonEmptyLines);
-                    }
-                    alert = new AlertEmission(
-                            AlertKind.TASK_FINISHED,
-                            ActivityState.TASK_FINISHED,
-                            this.activeCommand,
-                            preview,
-                            currentTurnId,
-                            nowMillis);
-                }
-                return new StepEvaluation(
-                        prevState, this.state, effectiveAgent, this.activeCommand, prevState != this.state, alert);
-            }
-        }
-
-        // 3. Evaluate Active Working Indicators (W1..W4 for Agent, S1..S2 for Shell)
+        // 2. Evaluate Active Working & Subagent/Task Indicators Up Front (W1..W4 for Agent, S1..S2 for Shell)
+        //    so premature OSC 9/99/777 or parent Stop hooks never emit Turn Done while subagents/tasks are still running.
         String currentSubstantiveFp = getCachedSubstantiveViewportFingerprint(nonEmptyLines);
         boolean settlingAttachOrResize =
                 (bootstrapped && !hasObservedLiveActivitySinceBootstrap
@@ -890,6 +865,64 @@ public final class TerminalAgentStateDetector {
         boolean w3OscProgress = (activeOscProgressState == 1 || activeOscProgressState == 3)
                 && activeOscProgressUpdatedAtMs >= 0L
                 && (nowMillis - activeOscProgressUpdatedAtMs) <= OSC_PROGRESS_TTL_MS;
+
+        boolean hasActiveTasksOrSubagentsForOscGate =
+                proc.activeToolChildCount() > 0
+                        || hookHasActiveSubagents
+                        || hookSaysWorking
+                        || w2.activeBackgroundTasks;
+
+        // 3. Immediate OSC 9 / 99 / 777 Notification Queue Drain (gated on zero running tasks/subagents for TASK_FINISHED)
+        List<AnsiTerminalBuffer.OscNotification> pendingOscList =
+                shadowBuffer.drainOscNotificationsAfter(lastProcessedOscNotifSeq);
+        for (AnsiTerminalBuffer.OscNotification oscNotif : pendingOscList) {
+            lastProcessedOscNotifSeq = oscNotif.sequence();
+            String combinedOsc = (oscNotif.title() + " " + oscNotif.body()).trim();
+            if (OSC_NEEDS_INPUT_PATTERN.matcher(combinedOsc).find()) {
+                boolean subagentWaitFalseAlarm =
+                        (w2.activeBackgroundTasks || hookHasActiveSubagents)
+                                && combinedOsc.toLowerCase(Locale.ROOT).contains("waiting")
+                                && !combinedOsc.toLowerCase(Locale.ROOT).contains("input")
+                                && !combinedOsc.toLowerCase(Locale.ROOT).contains("approv")
+                                && !combinedOsc.toLowerCase(Locale.ROOT).contains("permiss")
+                                && !combinedOsc.toLowerCase(Locale.ROOT).contains("confirm");
+                if (!subagentWaitFalseAlarm) {
+                    ensureTurnStarted(nowMillis);
+                    String preview = sanitizeAlertPreview(
+                            oscNotif.body().isEmpty() ? combinedOsc : oscNotif.body());
+                    return transitionAndMaybeEmitNeedsInput(
+                            prevState, effectiveAgent, preview, combinedOsc, nowMillis, true);
+                }
+            }
+            if (this.state == ActivityState.WORKING
+                    && !hasActiveTasksOrSubagentsForOscGate
+                    && OSC_TASK_FINISHED_PATTERN.matcher(combinedOsc).find()) {
+                this.state = ActivityState.TASK_FINISHED;
+                this.cleanBellPending = false;
+                this.oscProgressClearedFastTrack = false;
+                AlertEmission alert = null;
+                boolean cooldownElapsed = lastFinishedAlertAtMs < 0L
+                        || (nowMillis - lastFinishedAlertAtMs) >= TASK_FINISHED_COOLDOWN_MS;
+                if (currentTurnId > lastFinishedAlertedTurnId && cooldownElapsed) {
+                    lastFinishedAlertedTurnId = currentTurnId;
+                    lastFinishedAlertAtMs = nowMillis;
+                    String preview = sanitizeAlertPreview(
+                            oscNotif.body().isEmpty() ? combinedOsc : oscNotif.body());
+                    if (preview.isEmpty()) {
+                        preview = extractTaskFinishedPreview(nonEmptyLines);
+                    }
+                    alert = new AlertEmission(
+                            AlertKind.TASK_FINISHED,
+                            ActivityState.TASK_FINISHED,
+                            this.activeCommand,
+                            preview,
+                            currentTurnId,
+                            nowMillis);
+                }
+                return new StepEvaluation(
+                        prevState, this.state, effectiveAgent, this.activeCommand, prevState != this.state, alert);
+            }
+        }
 
         // F3: Expire crashed-subagent hook lock after ~60s of complete silence at a clean idle prompt
         if (hookHasActiveSubagents
@@ -950,6 +983,13 @@ public final class TerminalAgentStateDetector {
         // 3b. Deterministic Hook Signal Turn Completion (when activeSubagents == 0 and no live work remains)
         if (hookSaysTurnComplete
                 && activeHook.timestampMs() > lastProcessedHookCompleteTsMs
+                && (proc.activeToolChildCount() > 0 || w2.activeBackgroundTasks || w3OscProgress)) {
+            // Parent orchestrator emitted a turn-end hook while child tasks or TUI subagents remain active;
+            // consume this intermediate hook timestamp so it never fires mid-subagent.
+            lastProcessedHookCompleteTsMs = activeHook.timestampMs();
+        }
+        if (hookSaysTurnComplete
+                && activeHook.timestampMs() > lastProcessedHookCompleteTsMs
                 && (this.state != ActivityState.WORKING || activeHook.timestampMs() >= turnStartedAtMs)
                 && proc.activeToolChildCount() == 0
                 && !w2.hardWorkingChrome
@@ -957,6 +997,7 @@ public final class TerminalAgentStateDetector {
                 && !w2.activeBackgroundTasks
                 && !w2.brailleSpinner
                 && !w2.hardInterruptFooter
+                && !w3OscProgress
                 && !streamingActive
                 && (effectiveAgent != AgentKind.NONE || !osc133CommandActive)) {
             lastProcessedHookCompleteTsMs = activeHook.timestampMs();
@@ -1017,10 +1058,17 @@ public final class TerminalAgentStateDetector {
             }
         }
 
+        boolean agentBusyWithRunningTasksOrSubagents =
+                w2.hardWorkingChrome
+                        || w2.brailleSpinner
+                        || w2.activeBackgroundTasks
+                        || w2.softEscToCancel
+                        || hookSaysWorking
+                        || (effectiveAgent != AgentKind.NONE && proc.activeToolChildCount() > 0);
         if (!shellConfirmedIdleAtPrompt && typingSettled && outputQuiescentForPrompt) {
             PromptMatch promptMatch = getCachedPromptMatch(nonEmptyLines);
             if (promptMatch != null
-                    && ((!w2.hardWorkingChrome && !w2.brailleSpinner) || promptMatch.highConfidenceInteractive)) {
+                    && (!agentBusyWithRunningTasksOrSubagents || promptMatch.highConfidenceInteractive)) {
                 String matchFp = normalizePromptFingerprint(promptMatch.fingerprintSource);
                 boolean sameAsJustApproved = awaitingPostApprovalRedraw
                         && !matchFp.isEmpty()
@@ -1484,17 +1532,94 @@ public final class TerminalAgentStateDetector {
         return fp;
     }
 
+    private static boolean isActiveSubagentOrTaskTrayLine(String rawLine, boolean isBelowIdlePrompt) {
+        if (rawLine == null || rawLine.isEmpty()) {
+            return false;
+        }
+        if (COMPLETED_TOOL_CALL_LOG_HINT_PATTERN.matcher(rawLine).find()) {
+            return false;
+        }
+        String unquoted = stripInlineCodeAndDoubleQuotes(rawLine);
+        String trimmed = unquoted.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        if (ACTIVE_BACKGROUND_TASKS_PATTERN.matcher(unquoted).find()) {
+            return true;
+        }
+        boolean hasSubagentOrTaskCallout = SUBAGENT_OR_TASK_CALLOUT_TOKEN_PATTERN.matcher(rawLine).find();
+        boolean hasLiveElapsedTimer = LIVE_TRAY_ELAPSED_TIMER_PATTERN.matcher(rawLine).find();
+        if (hasSubagentOrTaskCallout) {
+            if (isBelowIdlePrompt || hasLiveElapsedTimer) {
+                return true;
+            }
+            String low = trimmed.toLowerCase(Locale.ROOT);
+            if (low.contains("...")
+                    || low.contains("…")
+                    || low.contains("running")
+                    || low.contains("working")
+                    || low.contains("thinking")
+                    || low.contains("executing")
+                    || low.contains("in progress")) {
+                return true;
+            }
+        }
+        if (isBelowIdlePrompt && !TUI_PASSIVE_FOOTER_LINE.matcher(trimmed).find()) {
+            if (hasLiveElapsedTimer && TRAY_STATUS_LED_PREFIX_PATTERN.matcher(rawLine).find()) {
+                return true;
+            }
+            if (TRAY_STATUS_LED_PREFIX_PATTERN.matcher(rawLine).find()
+                    && (WORKING_VERB_PATTERN.matcher(unquoted).find()
+                            || AGENT_ACTIVE_TURN_STATUS_PATTERN.matcher(unquoted).find())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int findBottomIdlePromptIndex(List<String> nonEmptyLines) {
+        if (nonEmptyLines == null || nonEmptyLines.isEmpty()) {
+            return -1;
+        }
+        int n = nonEmptyLines.size();
+        int minIdx = Math.max(0, n - 12);
+        for (int i = n - 1; i >= minIdx; i--) {
+            String line = nonEmptyLines.get(i);
+            String trimmed = line.trim();
+            if (BARE_IDLE_PROMPT_LINE.matcher(line).matches()
+                    || BOXED_IDLE_PROMPT_LINE.matcher(trimmed).matches()
+                    || IDLE_AGENT_PLACEHOLDER_LINE.matcher(trimmed).matches()) {
+                return i;
+            }
+            if (TUI_DIVIDER_OR_BOX_BORDER_LINE.matcher(trimmed).matches()
+                    || BOXED_PROMPT_TOP_BORDER_LINE.matcher(trimmed).matches()
+                    || TUI_PASSIVE_FOOTER_LINE.matcher(trimmed).find()
+                    || ONLY_CANCEL_HINTS_LINE.matcher(trimmed).matches()
+                    || INTERACTIVE_NAV_HINT_LINE.matcher(trimmed).find()
+                    || TUI_SUB_ITEM_TREE_LINE.matcher(line).find()
+                    || isActiveSubagentOrTaskTrayLine(line, true)) {
+                continue;
+            }
+            return -1;
+        }
+        return -1;
+    }
+
     private static String computeSubstantiveViewportFingerprint(List<String> nonEmptyLines) {
         if (nonEmptyLines == null || nonEmptyLines.isEmpty()) {
             return "";
         }
+        int bottomPromptIdx = findBottomIdlePromptIndex(nonEmptyLines);
         StringBuilder sb = new StringBuilder(256);
-        for (String line : nonEmptyLines) {
+        for (int i = 0; i < nonEmptyLines.size(); i++) {
+            String line = nonEmptyLines.get(i);
             String trimmed = line.trim();
+            boolean belowPrompt = bottomPromptIdx >= 0 && i > bottomPromptIdx;
             if (trimmed.isEmpty()
                     || BARE_IDLE_PROMPT_LINE.matcher(line).matches()
                     || BOXED_IDLE_PROMPT_LINE.matcher(trimmed).matches()
-                    || isPassiveTuiFooterOrChromeLine(line)) {
+                    || isPassiveTuiFooterOrChromeLine(line)
+                    || isActiveSubagentOrTaskTrayLine(line, belowPrompt)) {
                 continue;
             }
             sb.append(normalizePromptFingerprint(trimmed)).append('\n');
@@ -1565,13 +1690,25 @@ public final class TerminalAgentStateDetector {
         boolean sawIdlePromptAtBottom = false;
 
         int n = nonEmptyLines.size();
+        int bottomPromptIdx = findBottomIdlePromptIndex(nonEmptyLines);
         for (int i = n - 1; i >= 0; i--) {
             String line = nonEmptyLines.get(i);
             String trimmed = line.trim();
+            boolean isBelowIdlePrompt = bottomPromptIdx >= 0 && i > bottomPromptIdx;
             boolean isIdlePromptLine = BOXED_IDLE_PROMPT_LINE.matcher(trimmed).matches()
                     || BARE_IDLE_PROMPT_LINE.matcher(line).matches();
             if (isIdlePromptLine && !sawFinishedProseBelow) {
                 sawIdlePromptAtBottom = true;
+            }
+            if (isActiveSubagentOrTaskTrayLine(line, isBelowIdlePrompt)) {
+                activeBgTasks = true;
+                if (isBelowIdlePrompt || !sawFinishedProseBelow) {
+                    if (BRAILLE_SPINNER_PATTERN.matcher(line).find()) {
+                        hard = true;
+                        brailleSpinnerInBottomChrome = true;
+                    }
+                    continue;
+                }
             }
             if (isIdlePromptLine
                     || BOXED_PROMPT_TOP_BORDER_LINE.matcher(trimmed).matches()
@@ -1582,7 +1719,8 @@ public final class TerminalAgentStateDetector {
                 // scrolled-up historical footers above finished summary prose must NOT trap WORKING forever.
                 String unquotedFooter = stripInlineCodeAndDoubleQuotes(line);
                 if (!sawFinishedProseBelow) {
-                    if (ACTIVE_BACKGROUND_TASKS_PATTERN.matcher(unquotedFooter).find()) {
+                    if (ACTIVE_BACKGROUND_TASKS_PATTERN.matcher(unquotedFooter).find()
+                            || isActiveSubagentOrTaskTrayLine(line, isBelowIdlePrompt)) {
                         activeBgTasks = true;
                     }
                     if (SOFT_CANCEL_HINT_PATTERN.matcher(unquotedFooter).find()
@@ -1601,12 +1739,13 @@ public final class TerminalAgentStateDetector {
                 continue;
             }
 
-            boolean isStaticProseBullet = STATIC_PROSE_BULLET_LINE.matcher(line).find();
+            boolean isStaticProseBullet = !isBelowIdlePrompt && STATIC_PROSE_BULLET_LINE.matcher(line).find();
             String unquotedLine = stripInlineCodeAndDoubleQuotes(line);
             boolean hasHardInterrupt = HARD_INTERRUPT_HINT_PATTERN.matcher(unquotedLine).find();
             boolean lineHasBraille = !isStaticProseBullet && BRAILLE_SPINNER_PATTERN.matcher(unquotedLine).find();
-            boolean lineHasBgTasks = !isStaticProseBullet
-                    && ACTIVE_BACKGROUND_TASKS_PATTERN.matcher(unquotedLine).find();
+            boolean lineHasBgTasks = (!isStaticProseBullet
+                            && ACTIVE_BACKGROUND_TASKS_PATTERN.matcher(unquotedLine).find())
+                    || isActiveSubagentOrTaskTrayLine(line, isBelowIdlePrompt);
             boolean lineHasSoft = SOFT_CANCEL_HINT_PATTERN.matcher(unquotedLine).find()
                     || ACTIVE_CTRL_C_HINT_PATTERN.matcher(unquotedLine).find();
 
@@ -1822,7 +1961,7 @@ public final class TerminalAgentStateDetector {
             if (INTERACTIVE_NAV_HINT_LINE.matcher(trimmed).find()) {
                 sawInteractiveNavHintBelow = true;
             }
-            if (isPassiveTuiFooterOrChromeLine(cand)) {
+            if (isPassiveTuiFooterOrChromeLine(cand) || isActiveSubagentOrTaskTrayLine(cand, true)) {
                 effEnd--;
                 continue;
             }
@@ -2093,6 +2232,7 @@ public final class TerminalAgentStateDetector {
             if (SOFT_CANCEL_HINT_PATTERN.matcher(ln).find()
                     || HARD_INTERRUPT_HINT_PATTERN.matcher(ln).find()
                     || ACTIVE_BACKGROUND_TASKS_PATTERN.matcher(ln).find()
+                    || isActiveSubagentOrTaskTrayLine(raw, true)
                     || BRAILLE_SPINNER_PATTERN.matcher(ln).find()) {
                 continue;
             }

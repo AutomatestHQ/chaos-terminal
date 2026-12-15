@@ -2195,6 +2195,7 @@ public final class PtySessionManager implements AutoCloseable {
                 return;
             }
             String output = res.get().stdout();
+            Map<String, List<Long>> allPanePidsBySession = queryAllTmuxSessionPanePidsQuietly();
 
             List<String> liveTmuxNames = new ArrayList<>();
             List<String> newlyAttachedIds = new ArrayList<>();
@@ -2236,6 +2237,7 @@ public final class PtySessionManager implements AutoCloseable {
                         if (panePid > 0L) {
                             existing.updateRootShellPid(panePid);
                         }
+                        existing.updateExtraPanePids(allPanePidsBySession.get(sessionName), panePid);
                         String nextTitle = formatTmuxDisplayTitle(
                                 sessionName, existing.baseTitle, paneCmd, resolvedCwd, createdSec);
                         if (existing.updateLiveTmuxMetadata(nextTitle, resolvedCwd, safeCols, safeRows)) {
@@ -2282,6 +2284,7 @@ public final class PtySessionManager implements AutoCloseable {
                     if (panePid > 0L) {
                         attached.updateRootShellPid(panePid);
                     }
+                    attached.updateExtraPanePids(allPanePidsBySession.get(sessionName), panePid);
                     attachedTmuxSessionIds.put(sessionName, attached.sessionId);
                     newlyAttachedIds.add(attached.sessionId);
                 } catch (IOException ignored) {
@@ -2332,6 +2335,36 @@ public final class PtySessionManager implements AutoCloseable {
                 }
             }
         }
+    }
+
+    private Map<String, List<Long>> queryAllTmuxSessionPanePidsQuietly() {
+        if (windowsFallbackMode || !isTmuxAvailable()) {
+            return Collections.emptyMap();
+        }
+        Optional<String> raw = BoundedProcessRunner.runForSuccessStdout(
+                buildTmuxCommand("list-panes", "-a", "-F", "#{session_name}\t#{pane_pid}\t#{pane_dead}"),
+                800L,
+                65_536);
+        if (raw.isEmpty() || raw.get().isBlank()) {
+            return Collections.emptyMap();
+        }
+        Map<String, List<Long>> bySession = new java.util.HashMap<>();
+        for (String ln : raw.get().split("\\R")) {
+            if (ln.isBlank()) {
+                continue;
+            }
+            String[] cols = ln.split("\t", -1);
+            if (cols.length < 2) {
+                continue;
+            }
+            String sName = cols[0].trim();
+            long pid = parsePositiveLongOrDefault(cols[1].trim(), 0L);
+            boolean dead = cols.length >= 3 && "1".equals(cols[2].trim());
+            if (!sName.isEmpty() && pid > 0L && !dead) {
+                bySession.computeIfAbsent(sName, k -> new ArrayList<>(2)).add(pid);
+            }
+        }
+        return bySession;
     }
 
     private long queryTmuxPanePidQuietly(String tmuxName) {
@@ -3132,6 +3165,7 @@ public final class PtySessionManager implements AutoCloseable {
         private volatile int cols;
         private volatile int rows;
         private volatile long rootShellPid = 0L;
+        private volatile List<Long> extraPanePids = Collections.emptyList();
         private volatile String activityState = SessionSummary.STATE_IDLE;
         private volatile boolean testingActivityStatePinned = false;
         private volatile String activeCommand = "";
@@ -3209,6 +3243,20 @@ public final class PtySessionManager implements AutoCloseable {
             }
         }
 
+        void updateExtraPanePids(List<Long> allSessionPanePids, long primaryPid) {
+            if (allSessionPanePids == null || allSessionPanePids.size() <= 1) {
+                this.extraPanePids = Collections.emptyList();
+                return;
+            }
+            List<Long> extras = new ArrayList<>(allSessionPanePids.size());
+            for (Long p : allSessionPanePids) {
+                if (p != null && p > 0L && p != primaryPid && !extras.contains(p)) {
+                    extras.add(p);
+                }
+            }
+            this.extraPanePids = extras.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(extras);
+        }
+
         long resolveRootShellPid() {
             long cur = this.rootShellPid;
             if (cur > 0L) {
@@ -3253,7 +3301,7 @@ public final class PtySessionManager implements AutoCloseable {
             if (recentWalkThrottle || idleThrottle) {
                 procSnap = this.cachedProcSnapshot;
             } else {
-                procSnap = procInspector.inspectSessionTree(this.sessionId, shellPid, nowMillis);
+                procSnap = procInspector.inspectSessionTrees(this.sessionId, shellPid, this.extraPanePids, nowMillis);
                 this.cachedProcSnapshot = procSnap;
                 this.lastProcWalkMillis = nowMillis;
                 refreshLivePtyWorkingDirectory(shellPid, procSnap.foregroundPgid());

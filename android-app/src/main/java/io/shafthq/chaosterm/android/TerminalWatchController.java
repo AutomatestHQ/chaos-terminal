@@ -625,6 +625,25 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         return (st == null || st.isEmpty()) ? TerminalSessionModel.STATE_IDLE : st;
     }
 
+    private void retractAlertsForWorkingSessions(List<TerminalSessionModel> sessions) {
+        if (sessions == null) {
+            return;
+        }
+        for (int i = 0; i < sessions.size(); i++) {
+            TerminalSessionModel s = sessions.get(i);
+            if (s == null || s.isCachedOfflineSnapshot() || s.sessionId() == null) {
+                continue;
+            }
+            String sid = s.sessionId().trim();
+            if (!sid.isEmpty()
+                    && s.running()
+                    && TerminalSessionModel.STATE_WORKING.equals(
+                            effectiveSessionActivityState(s))) {
+                dismissAlertForSession(sid);
+            }
+        }
+    }
+
     static void clearTurnDedupForWorkingSessions(
             List<TerminalSessionModel> sessions, WatchLifecyclePolicy targetPolicy) {
         if (sessions == null || targetPolicy == null) {
@@ -1324,6 +1343,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                 "ws_connected",
                 formatAuthenticatedSessionConnectedSummary(liveRunningTabs, pendingCatchup));
         clearTurnDedupForWorkingSessions(sessions, policy);
+        retractAlertsForWorkingSessions(sessions);
         List<String> workingIds = collectWorkingSessionIds();
         if (policy.isNotificationsEnabled()
                 && !policy.isActivityForegrounded()
@@ -1357,6 +1377,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
     public void onSessionsUpdated(
             List<TerminalSessionModel> sessions, String newlyStartedSessionId) {
         clearTurnDedupForWorkingSessions(sessions, policy);
+        retractAlertsForWorkingSessions(sessions);
         List<String> workingIds = collectWorkingSessionIds();
         if (policy.isNotificationsEnabled()
                 && !policy.isActivityForegrounded()
@@ -1436,6 +1457,10 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
     @Override
     public void onSessionAlert(MtlsWsClient.SessionAlertEvent alert) {
         if (alert == null) {
+            return;
+        }
+        if (WsEnvelope.ALERT_TASK_FINISHED.equals(alert.alertKind())
+                && TerminalSessionModel.STATE_WORKING.equals(alert.activityState())) {
             return;
         }
         if (alert.sessionId() != null && !alert.sessionId().trim().isEmpty()) {

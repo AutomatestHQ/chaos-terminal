@@ -1,4 +1,4 @@
-<!-- GOVERNANCE-CONTRACT-SHA256: 4c0d8424687e0d7c83a52728e9a1ad79d74f2f7c42e5471223dff480b8c33099 -->
+<!-- GOVERNANCE-CONTRACT-SHA256: 8d366af52c4b30137994e24bf1ec97834bf41bc716e2d8f87debdb68fe90373f -->
 @AGENTS.md
 
 Follow `AGENTS.md` as the single canonical governance contract. Query `python3 scripts/retro_ledger.py query --path <file>` before editing.
