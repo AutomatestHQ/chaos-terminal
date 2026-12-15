@@ -983,8 +983,10 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
 
     def test_sourcing_install_chaos_autostart_sh_does_not_terminate_calling_shell(self) -> None:
         wrapper = Path(__file__).resolve().parent / "install-chaos-autostart.sh"
+        wrapper_posix = _to_bash_posix_path(wrapper)
         proc = subprocess.run(
-            ["bash", "-c", f'. "{wrapper}" --help >/dev/null && printf "SHELL_SURVIVED"'],
+            [_resolve_bash_executable(), "-c", f'. "{wrapper_posix}" --help >/dev/null && printf "SHELL_SURVIVED"'],
+            env=_bash_env_with_current_python(),
             capture_output=True,
             text=True,
             check=False,
