@@ -2,8 +2,8 @@
 
 - **Canonical Governance:** [AGENTS.md](AGENTS.md) | **Architecture:** [ARCHITECTURE.md](ARCHITECTURE.md) | **Security:** [SECURITY.md](SECURITY.md) | **Docs Hub:** [docs/INDEX.md](docs/INDEX.md)
 - **Architecture Decision Records:** [ADR-001](docs/ADR-001-defense-in-depth-mtls-and-mac-binding.md) | [ADR-002](docs/ADR-002-google-oidc-pkce-native-auth.md) | [ADR-003](docs/ADR-003-posix-pty-and-tmux-live-multiplexer.md)
-- **Last Verified:** `2026-12-12`
-- **Scope:** Shared cryptographic, networking, terminal multiplexing, context-governance, and mobile UX terminology across `protocol-core`, `chaos-server`, `android-app` (`io.shafthq.chaosterm.android`), and `scripts/`.
+- **Last Verified:** `2026-12-15`
+- **Scope:** Shared cryptographic, networking, privilege-isolation, terminal multiplexing, context-governance, and mobile UX terminology across **ChaosTerminal** (*by [Automatest](https://www.automatest.org/)*): `protocol-core`, `chaos-server`, `android-app` (`io.shafthq.chaosterm.android`), and `scripts/`.
 
 ## Core Domain Terms
 
@@ -51,7 +51,7 @@
   - **L2 (Deep Domain Specs & ADRs):** [SECURITY.md](SECURITY.md), [GLOSSARY.md](GLOSSARY.md), [README.md](README.md), [docs/setup/AGENTIC-SETUP-PROMPT.md](docs/setup/AGENTIC-SETUP-PROMPT.md), and `docs/ADR-001..003`, loaded only when modifying those domains.
 
 ### 8. Quantum Mandate UI
-- **Definition:** Mobile-first terminal design system for `io.shafthq.chaosterm.android` (`MainActivity`, `ThemePalette`, `VerticalTabDrawerView`).
+- **Definition:** Mobile-first terminal design system for **ChaosTerminal** (*by Automatest*, `io.shafthq.chaosterm.android`: `MainActivity`, `ThemePalette`, `VerticalTabDrawerView`).
 - **Core UX Invariants:** Adaptive AMOLED Dark & high-contrast Light palettes, 24-bit TrueColor rendering (`TerminalSessionAdapter`), chained 3-state `Ctrl`/`Alt`/`Shift` dock + 23-key `Fn` tray (`ModifierStateMachine`), `⏎ Line` vs. `⚡ Raw` modes, and `TerminalScrollController` `Auto-Follow` unread jump pill.
 
 ## Supporting Provisioning Vocabulary

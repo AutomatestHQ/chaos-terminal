@@ -413,7 +413,7 @@ if [ ! -f "$KEYSTORE_PATH" ]; then
       -keysize 256 \
       -sigalg SHA256withECDSA \
       -validity 3650 \
-      -dname "CN=ChaosTerminal Build Signer, OU=MobileSecurity, O=ShaftHQ" >/dev/null 2>&1
+      -dname "CN=ChaosTerminal Build Signer, OU=MobileSecurity, O=Automatest" >/dev/null 2>&1
   )
 fi
 

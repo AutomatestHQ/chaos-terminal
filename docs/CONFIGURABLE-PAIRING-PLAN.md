@@ -3,7 +3,7 @@
 - **Navigation:** [Documentation Index](INDEX.md) | [Architecture](../ARCHITECTURE.md) | [Security](../SECURITY.md) | [Glossary](../GLOSSARY.md) | [ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md) | [ADR-002](ADR-002-google-oidc-pkce-native-auth.md) | [ADR-003](ADR-003-posix-pty-and-tmux-live-multiplexer.md)
 - **Status:** Proposed Multi-Device Roadmap (Phase 1 External `0600` Config Foundation Active)
 - **Date:** 2026-12-12
-- **Scope:** Evolving **ChaosTerminal** (`ShaftHQ/chaos-terminal`) from static build-time sealing (`chaos_phone_fingerprint.py` + `provision_and_lock.py`) into a multi-device QR/PAKE runtime pairing workflow while preserving the four-layer fail-closed defense-in-depth security model ([ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md), [ADR-002](ADR-002-google-oidc-pkce-native-auth.md), [ADR-003](ADR-003-posix-pty-and-tmux-live-multiplexer.md)).
+- **Scope:** Evolving **ChaosTerminal** (by **[Automatest](https://www.automatest.org/)**, `ShaftHQ/chaos-terminal`) from static build-time sealing (`chaos_phone_fingerprint.py` + `provision_and_lock.py`) into a multi-device QR/PAKE runtime pairing workflow while preserving the four-layer fail-closed defense-in-depth security model ([ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md), [ADR-002](ADR-002-google-oidc-pkce-native-auth.md), [ADR-003](ADR-003-posix-pty-and-tmux-live-multiplexer.md)).
 
 ## 1. Current Baseline vs. Multi-Device Roadmap
 
@@ -14,7 +14,7 @@
 - **Operational Tuning:** Daemon operational bounds (`--daemon-props`, `CHAOSTERM_*` env vars, `--doctor`, `--no-beacon`, `--beacon-relay-url`, `--cloudflared-token-file`) are decoupled from compiled artifacts, and `android-app/build-apk.sh` stages OAuth redirect overlays inside `$BUILD_DIR` without mutating tracked `AndroidManifest.xml`.
 
 ### Target Phases 2–4 Goals
-- **Interactive QR / SPAKE2+ Bootstrap (`chaos-term pair`):** Pair an unsealed GitHub Release APK in under 60 seconds using an ephemeral 90-second single-use pairing token, 6-digit visual SAS confirmation on the workstation TTY, and non-exportable client `ECDSA P-256` key generation inside Android Keystore / StrongBox.
+- **Interactive QR / SPAKE2+ Bootstrap (`chaos-terminal pair`):** Pair an unsealed GitHub Release APK in under 60 seconds using an ephemeral 90-second single-use pairing token, 6-digit visual SAS confirmation on the workstation TTY, and non-exportable client `ECDSA P-256` key generation inside Android Keystore / StrongBox.
 - **Multi-Device Allowlist (`devices.json`):** Support multiple paired Android devices (`Primary Phone`, `Tablet`) with independent SPKI pins, L2 MAC hashes, and instant per-device revocation.
 - **Zero-Downtime Dual-Pin Certificate Rotation:** Stage `current` + `next` server SPKI pins across active client reconnects prior to cutover.
 - **Pluggable OIDC Policy:** Support `google-oidc-pkce` (default), standards-compliant self-hosted `custom-oidc`, and explicit opt-in air-gapped LAN `mtls-only`.
@@ -73,5 +73,5 @@ allowlist_path: "~/.config/chaos-terminal/devices.json"
 
 1. **Phase 1 — External `0600` Config Precedence & `--config-only` Provisioning (Foundation Active):** External `chaosterm-lock.properties` and `.p12` loading in `BuildLockConfig`, `CHAOSTERM_*` environment overrides, `--doctor` self-test in `ChaosDaemonMain`, and immutable staged manifest packaging in `android-app/build-apk.sh`.
 2. **Phase 2 — Multi-Device Allowlist & Runtime Android Server Profiles:** Expand scalar client pin checks in `MtlsWebSocketServer` and `KernelArpMacGate` to read `0600` `devices.json`, paired with multi-profile server selection in `PhoneDeviceGuard` and `MtlsWsClient`.
-3. **Phase 3 — Interactive `chaos-term pair` QR/PAKE Bootstrap & On-Device Keygen:** Time-boxed 90-second single-use pairing handshake with local TTY operator approval and hardware-backed `ECDSA P-256` key generation inside Android Keystore / StrongBox.
+3. **Phase 3 — Interactive `chaos-terminal pair` QR/PAKE Bootstrap & On-Device Keygen:** Time-boxed 90-second single-use pairing handshake with local TTY operator approval and hardware-backed `ECDSA P-256` key generation inside Android Keystore / StrongBox.
 4. **Phase 4 — Dual-Pin Certificate Rotation & Pluggable OIDC Providers:** Zero-downtime `next_server_spki_sha256` pin overlap notices and `custom-oidc` / `mtls-only` policy extensions in `GoogleOidcVerifier`.

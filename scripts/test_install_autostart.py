@@ -616,7 +616,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
         # Simulate PhoneDeviceGuard.computeEnrollmentDiagnosticCode(context)
         android_id = "89abcdef01234567"
         manufacturer = "genericvendor"
-        model = "PocketModelX"
+        model = "MobileModelX"
         enroll_payload = f"CHAOSTERM_DEVICE_ENROLL_V1|{android_id}|{manufacturer}|{model}"
         digest_upper = hashlib.sha256(enroll_payload.encode("utf-8")).hexdigest().upper()
         diag_code = f"{digest_upper[0:4]}-{digest_upper[4:8]}-{digest_upper[8:12]}-{digest_upper[12:16]}"
