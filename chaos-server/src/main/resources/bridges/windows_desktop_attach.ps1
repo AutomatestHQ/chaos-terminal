@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [int]$Port,
-    [string]$Title = "Chaos Terminal"
+    [string]$Title = "ChaosTerminal"
 )
 
 Set-StrictMode -Version Latest

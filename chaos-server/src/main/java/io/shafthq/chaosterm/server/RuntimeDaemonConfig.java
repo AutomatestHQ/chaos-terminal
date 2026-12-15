@@ -429,8 +429,8 @@ public record RuntimeDaemonConfig(
         if (xdg != null && !xdg.isBlank()) {
             candidate = Path.of(xdg.trim(), "chaos-terminal", "daemon.properties").toAbsolutePath().normalize();
         } else {
-            String home = System.getProperty("user.home", "");
-            if (home != null && !home.isBlank()) {
+            String home = resolveCrossOsHomeDir(env);
+            if (!home.isBlank()) {
                 candidate = Path.of(home, ".config", "chaos-terminal", "daemon.properties").toAbsolutePath().normalize();
             }
         }
@@ -441,14 +441,34 @@ public record RuntimeDaemonConfig(
         return null;
     }
 
+    static String resolveCrossOsHomeDir(Map<String, String> env) {
+        Map<String, String> safeEnv = (env == null) ? System.getenv() : env;
+        for (String key : new String[]{"HOME", "USERPROFILE"}) {
+            String val = safeEnv.get(key);
+            if (val != null && !val.isBlank()) {
+                return val.trim();
+            }
+        }
+        String drive = safeEnv.get("HOMEDRIVE");
+        String hpath = safeEnv.get("HOMEPATH");
+        if (drive != null && !drive.isBlank() && hpath != null && !hpath.isBlank()) {
+            return (drive.trim() + hpath.trim());
+        }
+        String propHome = System.getProperty("user.home", "");
+        if (propHome != null && !propHome.isBlank()) {
+            return propHome.trim();
+        }
+        return System.getProperty("java.io.tmpdir", ".");
+    }
+
     public static Path defaultHooksDir(Map<String, String> env) {
         Map<String, String> safeEnv = (env == null) ? System.getenv() : env;
         String envDir = safeEnv.get(HookSignalReader.ENV_SIGNALS_DIR);
         if (envDir != null && !envDir.isBlank()) {
             return Path.of(envDir.trim()).toAbsolutePath().normalize();
         }
-        String home = System.getProperty("user.home", "/tmp");
-        return Path.of(home, ".cache", "chaos-pocket-term", "signals").toAbsolutePath().normalize();
+        String home = resolveCrossOsHomeDir(safeEnv);
+        return Path.of(home, ".cache", "chaos-terminal", "signals").toAbsolutePath().normalize();
     }
 
     public static Path defaultStateDir(Map<String, String> env) {
@@ -457,7 +477,7 @@ public record RuntimeDaemonConfig(
         if (xdgState != null && !xdgState.isBlank()) {
             return Path.of(xdgState.trim(), "chaos-terminal").toAbsolutePath().normalize();
         }
-        String home = System.getProperty("user.home", "/tmp");
+        String home = resolveCrossOsHomeDir(safeEnv);
         return Path.of(home, ".local", "state", "chaos-terminal").toAbsolutePath().normalize();
     }
 

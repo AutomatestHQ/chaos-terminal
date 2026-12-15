@@ -39,7 +39,7 @@ public final class DesktopTerminalLauncher {
     public static final String MODE_HEADLESS_ONLY = "headless-only";
 
     public static final String ENV_ATTACH_TOKEN_FILE = "CHAOS_DESKTOP_ATTACH_TOKEN_FILE";
-    public static final String TITLE_SUFFIX = " [Chaos Terminal]";
+    public static final String TITLE_SUFFIX = " [ChaosTerminal]";
 
     private static final String FORBIDDEN_OVERRIDE_CHARS = ";&|^%!\"'`$<>()\r\n\0";
     private static final Set<PosixFilePermission> SCRIPT_0700 =
@@ -285,7 +285,7 @@ public final class DesktopTerminalLauncher {
                 }
                 String safeTitle = sanitizeWindowTitle(rawTitle);
                 List<String> attachArgv = List.of(
-                        "python3",
+                        PtySessionManager.resolvePython3BinaryPath(),
                         "-u",
                         posixAttachPyPath.toString(),
                         Integer.toString(grant.loopbackPort()),
@@ -848,8 +848,8 @@ public final class DesktopTerminalLauncher {
             return Files.isExecutable(Path.of(binOrPath));
         }
         String effectivePath = (pathEnv == null || pathEnv.isBlank())
-                ? "/usr/local/bin:/usr/bin:/bin"
-                : pathEnv + ":/usr/local/bin:/usr/bin:/bin";
+                ? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+                : pathEnv + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
         for (String dir : effectivePath.split(":")) {
             if (!dir.isEmpty() && Files.isExecutable(Path.of(dir, binOrPath))) {
                 return true;

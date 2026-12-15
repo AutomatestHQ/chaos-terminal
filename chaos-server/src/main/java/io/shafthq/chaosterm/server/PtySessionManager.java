@@ -215,6 +215,7 @@ public final class PtySessionManager implements AutoCloseable {
     private final Path stateDirOverride;
     private final String configuredDesktopTerminal;
     private final ServerRetrospectiveStore retroStore;
+    private final HostSudoSupport hostSudoSupport;
     private final Object mirrorServerLock = new Object();
     private final DesktopConsoleMirrorServer.MirrorSessionHost mirrorSessionHost;
     private volatile DesktopConsoleMirrorServer desktopMirrorServer;
@@ -246,6 +247,7 @@ public final class PtySessionManager implements AutoCloseable {
     private static final int RAPID_TMUX_BRIDGE_EXIT_QUARANTINE_THRESHOLD = 3;
     private static final long RAPID_TMUX_BRIDGE_QUARANTINE_DURATION_MS = 30_000L;
     private static volatile String cachedTmuxBinaryPath;
+    private static volatile String cachedPython3BinaryPath;
 
     private record RapidBridgeExitState(int consecutiveRapidExits, long quarantineUntilEpochMs) {}
 
@@ -303,6 +305,27 @@ public final class PtySessionManager implements AutoCloseable {
                 new HookSignalReader(Objects.requireNonNull(runtimeConfig, "runtimeConfig").hooksDir()));
     }
 
+    public PtySessionManager(RuntimeDaemonConfig runtimeConfig, HostSudoSupport hostSudoSupport) {
+        this(
+                Objects.requireNonNull(runtimeConfig, "runtimeConfig").tmuxDiscovery(),
+                runtimeConfig.tmuxSocket(),
+                runtimeConfig.tmuxPollMs(),
+                runtimeConfig.maxSessions(),
+                runtimeConfig.scrollbackBytes(),
+                runtimeConfig.initialReplayBytes(),
+                runtimeConfig.maxExitedSessions(),
+                TimeUnit.SECONDS.toMillis(runtimeConfig.exitedRetentionSec()),
+                runtimeConfig.stateDir() != null ? runtimeConfig.stateDir().resolve("bridges") : null,
+                runtimeConfig.stateDir(),
+                runtimeConfig.desktopTerminal(),
+                runtimeConfig.stateDir() != null
+                        ? new ServerRetrospectiveStore(runtimeConfig.stateDir())
+                        : ServerRetrospectiveStore.inMemory(),
+                new LinuxProcTreeInspector(),
+                new HookSignalReader(runtimeConfig.hooksDir()),
+                hostSudoSupport);
+    }
+
     public PtySessionManager(
             RuntimeDaemonConfig runtimeConfig,
             LinuxProcTreeInspector procInspector,
@@ -353,6 +376,40 @@ public final class PtySessionManager implements AutoCloseable {
             ServerRetrospectiveStore retroStore,
             LinuxProcTreeInspector procInspector,
             HookSignalReader hookSignalReader) {
+        this(
+                enableTmuxDiscovery,
+                tmuxSocketName,
+                tmuxPollIntervalMs,
+                maxSessions,
+                scrollbackBufferBytes,
+                initialTailReplayBytes,
+                maxRecentExitedSessions,
+                recentExitedTtlMs,
+                bridgeRuntimeDirOverride,
+                stateDirOverride,
+                configuredDesktopTerminal,
+                retroStore,
+                procInspector,
+                hookSignalReader,
+                null);
+    }
+
+    PtySessionManager(
+            boolean enableTmuxDiscovery,
+            String tmuxSocketName,
+            long tmuxPollIntervalMs,
+            int maxSessions,
+            int scrollbackBufferBytes,
+            int initialTailReplayBytes,
+            int maxRecentExitedSessions,
+            long recentExitedTtlMs,
+            Path bridgeRuntimeDirOverride,
+            Path stateDirOverride,
+            String configuredDesktopTerminal,
+            ServerRetrospectiveStore retroStore,
+            LinuxProcTreeInspector procInspector,
+            HookSignalReader hookSignalReader,
+            HostSudoSupport explicitHostSudoSupport) {
         this.windowsFallbackMode = isWindowsHost();
         this.enableTmuxDiscovery = enableTmuxDiscovery && !this.windowsFallbackMode;
         this.tmuxSocketName = (tmuxSocketName == null || tmuxSocketName.isBlank())
@@ -367,6 +424,16 @@ public final class PtySessionManager implements AutoCloseable {
         this.stateDirOverride = stateDirOverride;
         this.configuredDesktopTerminal = configuredDesktopTerminal == null ? "" : configuredDesktopTerminal.trim();
         this.retroStore = retroStore != null ? retroStore : ServerRetrospectiveStore.inMemory();
+        if (explicitHostSudoSupport != null) {
+            this.hostSudoSupport = explicitHostSudoSupport;
+        } else if (stateDirOverride != null) {
+            this.hostSudoSupport = new HostSudoSupport(
+                    stateDirOverride.toAbsolutePath().normalize().resolve("chaos-home"));
+        } else {
+            this.hostSudoSupport = new HostSudoSupport(
+                    Path.of(System.getProperty("java.io.tmpdir", "."),
+                            "chaosterm-ephemeral-home-" + UUID.randomUUID()));
+        }
         this.procInspector = Objects.requireNonNull(procInspector, "procInspector must not be null");
         this.hookSignalReader = Objects.requireNonNull(hookSignalReader, "hookSignalReader must not be null");
         this.mirrorSessionHost = createMirrorSessionHost();
@@ -398,6 +465,30 @@ public final class PtySessionManager implements AutoCloseable {
         return sessionsById.size();
     }
 
+    public HostSudoSupport hostSudoSupport() {
+        return hostSudoSupport;
+    }
+
+    public HostSudoSupport.Snapshot hostSudoSnapshot() {
+        return hostSudoSupport.snapshot();
+    }
+
+    public HostSudoSupport.Snapshot updateAllowSudoPolicy(boolean requestedAllowSudo) {
+        HostSudoSupport.Snapshot snap = hostSudoSupport.updateAllowSudo(requestedAllowSudo);
+        if (!windowsFallbackMode && isTmuxAvailable()) {
+            String flag = snap.allowSudo() ? "1" : "0";
+            BoundedProcessRunner.run(
+                    buildTmuxCommand("set-environment", "-g", HostSudoSupport.ENV_SUDO_ENABLED, flag),
+                    800L,
+                    4_096);
+            BoundedProcessRunner.run(
+                    buildTmuxCommand("set-environment", "-g", HostSudoSupport.ENV_ALLOW_SUDO, flag),
+                    800L,
+                    4_096);
+        }
+        return snap;
+    }
+
     String configuredTmuxSocketName() {
         return tmuxSocketName;
     }
@@ -407,7 +498,7 @@ public final class PtySessionManager implements AutoCloseable {
             return List.of();
         }
         List<String> cmd = new ArrayList<>(6);
-        cmd.add("tmux");
+        cmd.add(resolveTmuxBinaryPath());
         if (tmuxSocketName != null && !tmuxSocketName.isBlank()) {
             cmd.add("-L");
             cmd.add(tmuxSocketName.trim());
@@ -721,17 +812,41 @@ public final class PtySessionManager implements AutoCloseable {
                             "-x", Integer.toString(safeCols),
                             "-y", Integer.toString(safeRows),
                             "cat");
-                    Map<String, String> createEnv = buildManagedPosixLaunchEnv();
+                    Map<String, String> createEnv = buildManagedPosixLaunchEnv(commandArgv.get(0));
                     Optional<BoundedProcessRunner.ProcessResult> createRes =
                             BoundedProcessRunner.run(createCmd, Path.of(resolvedCwd), createEnv, 3_000L, 32_768);
                     boolean createdOk = createRes.isPresent() && createRes.get().isSuccess();
 
                     if (createdOk) {
+                        String sudoFlag = hostSudoSupport.isAllowSudo() ? "1" : "0";
                         BoundedProcessRunner.run(
                                 buildTmuxCommand("set-environment", "-t", tmuxName, "CHAOSTERM_MANAGED_PTY", "1"),
                                 Path.of(resolvedCwd),
                                 createEnv,
                                 1_000L,
+                                4_096);
+                        BoundedProcessRunner.run(
+                                buildTmuxCommand("set-environment", "-t", tmuxName, HostSudoSupport.ENV_SUDO_ENABLED, sudoFlag),
+                                Path.of(resolvedCwd),
+                                createEnv,
+                                800L,
+                                4_096);
+                        BoundedProcessRunner.run(
+                                buildTmuxCommand("set-environment", "-t", tmuxName, HostSudoSupport.ENV_ALLOW_SUDO, sudoFlag),
+                                Path.of(resolvedCwd),
+                                createEnv,
+                                800L,
+                                4_096);
+                        BoundedProcessRunner.run(
+                                buildTmuxCommand(
+                                        "set-environment",
+                                        "-t",
+                                        tmuxName,
+                                        HostSudoSupport.ENV_NOSUDO_BIN,
+                                        hostSudoSupport.snapshot().noSudoBinDir().toString()),
+                                Path.of(resolvedCwd),
+                                createEnv,
+                                800L,
                                 4_096);
                         Optional<BoundedProcessRunner.ProcessResult> roeRes =
                                 BoundedProcessRunner.run(
@@ -750,9 +865,13 @@ public final class PtySessionManager implements AutoCloseable {
                                 4_096);
                         configureTmuxSessionErgonomicsQuietly(tmuxName, !wantHeaded);
 
+                        List<String> tmuxPaneCommand = hostSudoSupport.preparePosixShellCommand(
+                                commandArgv,
+                                resolvePython3BinaryPath(),
+                                true);
                         List<String> respawnCmd = new ArrayList<>(
                                 buildTmuxCommand("respawn-pane", "-k", "-t", tmuxName, "-c", resolvedCwd, "--"));
-                        for (String arg : commandArgv) {
+                        for (String arg : tmuxPaneCommand) {
                             respawnCmd.add(";".equals(arg) ? "\\;" : arg);
                         }
                         Optional<BoundedProcessRunner.ProcessResult> respawnRes =
@@ -1727,10 +1846,13 @@ public final class PtySessionManager implements AutoCloseable {
         List<String> launchArgv;
         boolean usesFramedBridge;
 
+        String targetShellForEnv = (targetCommandArgv != null && !targetCommandArgv.isEmpty())
+                ? targetCommandArgv.get(0)
+                : "";
         if (!windowsFallbackMode && tmuxSessionName != null) {
             Path tmuxBridge = materializedTmuxBridgePath();
             launchArgv = new ArrayList<>(10);
-            launchArgv.add("python3");
+            launchArgv.add(resolvePython3BinaryPath());
             launchArgv.add("-u");
             launchArgv.add(tmuxBridge.toString());
             launchArgv.add(Integer.toString(cols));
@@ -1743,14 +1865,18 @@ public final class PtySessionManager implements AutoCloseable {
             usesFramedBridge = true;
         } else if (!windowsFallbackMode) {
             Path posixBridge = materializedPosixBridgePath();
-            launchArgv = new ArrayList<>(6 + targetCommandArgv.size());
-            launchArgv.add("python3");
+            List<String> preparedPtyCommand = hostSudoSupport.preparePosixShellCommand(
+                    targetCommandArgv,
+                    resolvePython3BinaryPath(),
+                    false);
+            launchArgv = new ArrayList<>(6 + preparedPtyCommand.size());
+            launchArgv.add(resolvePython3BinaryPath());
             launchArgv.add("-u");
             launchArgv.add(posixBridge.toString());
             launchArgv.add(Integer.toString(cols));
             launchArgv.add(Integer.toString(rows));
             launchArgv.add(resolvedCwd);
-            launchArgv.addAll(targetCommandArgv);
+            launchArgv.addAll(preparedPtyCommand);
             usesFramedBridge = true;
         } else {
             String psExe = resolveWindowsPowerShellExecutable();
@@ -1788,6 +1914,7 @@ public final class PtySessionManager implements AutoCloseable {
                     launchArgv,
                     resolvedCwd,
                     sessionId,
+                    tmuxSessionName == null ? targetShellForEnv : "",
                     windowsFallbackMode && !usesFramedBridge,
                     windowsFallbackMode && usesFramedBridge);
         } catch (IOException primaryErr) {
@@ -1798,7 +1925,7 @@ public final class PtySessionManager implements AutoCloseable {
                         "PowerShell ConPTY spawn failed; falling back to raw process pipes");
                 launchArgv = new ArrayList<>(targetCommandArgv);
                 usesFramedBridge = false;
-                process = startConfiguredProcess(launchArgv, resolvedCwd, sessionId, true, false);
+                process = startConfiguredProcess(launchArgv, resolvedCwd, sessionId, "", true, false);
             } else {
                 throw primaryErr;
             }
@@ -1823,6 +1950,7 @@ public final class PtySessionManager implements AutoCloseable {
             List<String> launchArgv,
             String resolvedCwd,
             String sessionId,
+            String targetShellForEnv,
             boolean mergeStderr,
             boolean discardBridgeStderr) throws IOException {
         ProcessBuilder pb = new ProcessBuilder(launchArgv);
@@ -1841,6 +1969,8 @@ public final class PtySessionManager implements AutoCloseable {
                 env.put("HOME", homeDir);
             }
             env.put("PATH", ensureStandardPosixPath(env.get("PATH")));
+            env.put("CHAOSTERM_TMUX_BIN", resolveTmuxBinaryPath());
+            hostSudoSupport.applyPosixLaunchEnvironment(env, targetShellForEnv);
         }
         if (mergeStderr) {
             pb.redirectErrorStream(true);
@@ -2295,7 +2425,7 @@ public final class PtySessionManager implements AutoCloseable {
         if (cached != null) {
             return cached;
         }
-        for (String fixedDir : new String[]{"/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin"}) {
+        for (String fixedDir : new String[]{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"}) {
             Path candidate = Path.of(fixedDir, "tmux");
             if (Files.isExecutable(candidate)) {
                 String resolved = candidate.toString();
@@ -2320,10 +2450,43 @@ public final class PtySessionManager implements AutoCloseable {
                 }
             }
         }
-        return "/usr/bin/tmux";
+        return "tmux";
     }
 
-    private static Map<String, String> buildManagedPosixLaunchEnv() {
+    static String resolvePython3BinaryPath() {
+        String cached = cachedPython3BinaryPath;
+        if (cached != null) {
+            return cached;
+        }
+        String pathEnv = System.getenv("PATH");
+        if (pathEnv != null && !pathEnv.isBlank()) {
+            for (String entry : pathEnv.split(reQuotePathSep())) {
+                if (entry == null || entry.isBlank()) {
+                    continue;
+                }
+                try {
+                    Path candidate = Path.of(entry.trim(), "python3");
+                    if (Files.isExecutable(candidate)) {
+                        String resolved = candidate.toAbsolutePath().normalize().toString();
+                        cachedPython3BinaryPath = resolved;
+                        return resolved;
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+        for (String fixedDir : new String[]{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"}) {
+            Path candidate = Path.of(fixedDir, "python3");
+            if (Files.isExecutable(candidate)) {
+                String resolved = candidate.toString();
+                cachedPython3BinaryPath = resolved;
+                return resolved;
+            }
+        }
+        return "python3";
+    }
+
+    private Map<String, String> buildManagedPosixLaunchEnv(String targetShell) {
         Map<String, String> env = new LinkedHashMap<>();
         env.put("TERM", "xterm-256color");
         env.put("COLORTERM", "truecolor");
@@ -2333,14 +2496,17 @@ public final class PtySessionManager implements AutoCloseable {
             env.put("HOME", homeDir);
         }
         env.put("PATH", ensureStandardPosixPath(System.getenv("PATH")));
+        env.put("CHAOSTERM_TMUX_BIN", resolveTmuxBinaryPath());
+        hostSudoSupport.applyPosixLaunchEnvironment(env, targetShell);
         return Collections.unmodifiableMap(env);
     }
 
-    private static String ensureStandardPosixPath(String currentPath) {
+    static String ensureStandardPosixPath(String currentPath) {
         String base = (currentPath == null || currentPath.isBlank())
-                ? "/usr/local/bin:/usr/bin:/bin"
+                ? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
                 : currentPath.trim();
-        for (String stdDir : new String[]{"/usr/local/bin", "/usr/bin", "/bin"}) {
+        for (String stdDir : new String[]{
+                "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}) {
             boolean found = false;
             for (String part : base.split(":")) {
                 if (stdDir.equals(part.trim())) {
@@ -2439,7 +2605,12 @@ public final class PtySessionManager implements AutoCloseable {
             if (trimmed.startsWith("/")) {
                 return List.of("cmd.exe");
             }
-            if ("bash".equals(trimmed) && !isWindowsBinaryOnPath("bash.exe")) {
+            String low = trimmed.toLowerCase(Locale.ROOT);
+            if ("bash".equals(low) || "bash.exe".equals(low) || isWindowsWslBashStubPath(trimmed)) {
+                String gitBash = resolveWindowsGitBashExecutable(System.getenv("PATH"), System.getenv());
+                if (gitBash != null) {
+                    return List.of(gitBash);
+                }
                 return List.of("cmd.exe");
             }
             return List.of(trimmed);
@@ -2493,17 +2664,52 @@ public final class PtySessionManager implements AutoCloseable {
         return List.of("/bin/sh");
     }
 
-    private static boolean isWindowsBinaryOnPath(String exeName) {
-        String pathEnv = System.getenv("PATH");
-        if (pathEnv == null || pathEnv.isBlank()) {
+    static boolean isWindowsWslBashStubPath(String candidatePath) {
+        if (candidatePath == null || candidatePath.isBlank()) {
             return false;
         }
-        for (String dir : pathEnv.split(";")) {
-            if (!dir.isEmpty() && Files.isRegularFile(Path.of(dir.trim(), exeName))) {
-                return true;
+        String norm = candidatePath.trim().replace('/', '\\').toLowerCase(Locale.ROOT);
+        return norm.endsWith("\\windows\\system32\\bash.exe")
+                || norm.endsWith("\\windows\\syswow64\\bash.exe")
+                || norm.endsWith("\\microsoft\\windowsapps\\bash.exe");
+    }
+
+    static String resolveWindowsGitBashExecutable(String pathEnv, Map<String, String> env) {
+        if (pathEnv != null && !pathEnv.isBlank()) {
+            String sep = pathEnv.contains(";") ? ";" : reQuotePathSep();
+            for (String dir : pathEnv.split(Pattern.quote(sep))) {
+                if (dir == null || dir.isBlank()) {
+                    continue;
+                }
+                try {
+                    Path cand = Path.of(dir.trim(), "bash.exe");
+                    if (!isWindowsWslBashStubPath(cand.toString()) && Files.isRegularFile(cand)) {
+                        return cand.toString();
+                    }
+                } catch (RuntimeException ignored) {
+                }
             }
         }
-        return false;
+        Map<String, String> safeEnv = (env == null) ? Map.of() : env;
+        for (String envKey : new String[]{"ProgramFiles", "ProgramW6432", "LOCALAPPDATA"}) {
+            String base = safeEnv.get(envKey);
+            if (base == null || base.isBlank()) {
+                continue;
+            }
+            String[][] rels = "LOCALAPPDATA".equals(envKey)
+                    ? new String[][]{{"Programs", "Git", "bin", "bash.exe"}, {"Programs", "Git", "usr", "bin", "bash.exe"}}
+                    : new String[][]{{"Git", "bin", "bash.exe"}, {"Git", "usr", "bin", "bash.exe"}};
+            for (String[] rel : rels) {
+                try {
+                    Path p = Path.of(base.trim(), rel);
+                    if (Files.isRegularFile(p)) {
+                        return p.toString();
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+        return null;
     }
 
     private static final byte[] BRACKETED_PASTE_START = "\u001B[200~".getBytes(StandardCharsets.US_ASCII);
@@ -2630,10 +2836,23 @@ public final class PtySessionManager implements AutoCloseable {
     }
 
     static String resolveUserHomeDirectory() {
-        String envHome = System.getenv("HOME");
-        if (envHome != null && !envHome.isBlank()) {
+        for (String key : new String[]{"HOME", "USERPROFILE"}) {
+            String val = System.getenv(key);
+            if (val != null && !val.isBlank()) {
+                try {
+                    Path p = Path.of(val.trim()).toAbsolutePath().normalize();
+                    if (Files.isDirectory(p)) {
+                        return p.toString();
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+        String drive = System.getenv("HOMEDRIVE");
+        String hpath = System.getenv("HOMEPATH");
+        if (drive != null && !drive.isBlank() && hpath != null && !hpath.isBlank()) {
             try {
-                Path p = Path.of(envHome.trim()).toAbsolutePath().normalize();
+                Path p = Path.of(drive.trim() + hpath.trim()).toAbsolutePath().normalize();
                 if (Files.isDirectory(p)) {
                     return p.toString();
                 }

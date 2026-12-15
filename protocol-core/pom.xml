@@ -9,7 +9,7 @@
         <version>1.0.0</version>
     </parent>
     <artifactId>protocol-core</artifactId>
-    <name>Chaos Terminal — Protocol Core</name>
+    <name>ChaosTerminal — Protocol Core</name>
 
     <dependencies>
         <dependency>

@@ -143,7 +143,7 @@ public final class KernelArpMacGate {
 
         // Private RFC1918 (or test loopback): check live Layer-2 ARP neighbor table!
         Optional<String> gatewayIp = !strictLanOnly
-                ? readLinuxDefaultGatewayIpv4(config.hostNicInterface())
+                ? readDefaultGatewayIpv4(config.hostNicInterface())
                 : Optional.empty();
         if (gatewayIp.isPresent() && gatewayIp.get().equals(ipText)) {
             return new GateDecision.AllowedInternetCryptoBound(ipText, "ROUTER-NAT-FORWARD");
@@ -314,6 +314,19 @@ public final class KernelArpMacGate {
         return b0 == 100 && (b1 >= 64 && b1 <= 127);
     }
 
+    private Optional<String> readDefaultGatewayIpv4(String preferredIface) {
+        Optional<String> linuxGw = readLinuxDefaultGatewayIpv4(preferredIface);
+        if (linuxGw.isPresent()) {
+            return linuxGw;
+        }
+        if (windowsMode || Files.isReadable(Path.of("/proc/net/route"))) {
+            return Optional.empty();
+        }
+        Optional<String> macRoute = neighborCommandRunner.execute(
+                List.of("route", "-n", "get", "default"), NEIGHBOR_COMMAND_TIMEOUT_MS);
+        return parseMacOsRouteDefaultGateway(macRoute.orElse(null), preferredIface);
+    }
+
     private static Optional<String> readLinuxDefaultGatewayIpv4(String preferredIface) {
         Path routePath = Path.of("/proc/net/route");
         if (!Files.isReadable(routePath)) {
@@ -325,6 +338,36 @@ public final class KernelArpMacGate {
         } catch (Exception ignored) {
             return Optional.empty();
         }
+    }
+
+    static Optional<String> parseMacOsRouteDefaultGateway(String routeOutput, String preferredIface) {
+        if (routeOutput == null || routeOutput.isBlank()) {
+            return Optional.empty();
+        }
+        String gateway = null;
+        String iface = null;
+        for (String rawLine : routeOutput.split("\\R")) {
+            String trimmed = rawLine.trim();
+            int colon = trimmed.indexOf(':');
+            if (colon <= 0) {
+                continue;
+            }
+            String key = trimmed.substring(0, colon).trim().toLowerCase(Locale.ROOT);
+            String val = trimmed.substring(colon + 1).trim();
+            if ("gateway".equals(key) && !val.isEmpty()) {
+                gateway = val;
+            } else if ("interface".equals(key) && !val.isEmpty()) {
+                iface = val;
+            }
+        }
+        if (gateway == null || !gateway.contains(".")) {
+            return Optional.empty();
+        }
+        String req = (preferredIface == null) ? "" : preferredIface.trim();
+        if (!req.isEmpty() && iface != null && !req.equalsIgnoreCase(iface)) {
+            return Optional.empty();
+        }
+        return Optional.of(gateway);
     }
 
     static Optional<String> parseLinuxDefaultGatewayFromRouteLines(List<String> lines, String preferredIface) {
@@ -393,9 +436,18 @@ public final class KernelArpMacGate {
         if (fromIpNeigh.normalizedMac().isPresent()) {
             return fromIpNeigh;
         }
+        NeighborLookup fromBsdArp = NeighborLookup.empty();
+        if (!fromIpNeigh.wrongInterfaceObserved() && !Files.isReadable(procNetArpPath)) {
+            fromBsdArp = lookupViaBsdArpCommand(ipv4Text);
+            if (fromBsdArp.normalizedMac().isPresent()) {
+                return fromBsdArp;
+            }
+        }
         return new NeighborLookup(
                 Optional.empty(),
-                fromProcArp.wrongInterfaceObserved() || fromIpNeigh.wrongInterfaceObserved());
+                fromProcArp.wrongInterfaceObserved()
+                        || fromIpNeigh.wrongInterfaceObserved()
+                        || fromBsdArp.wrongInterfaceObserved());
     }
 
     private NeighborLookup lookupInProcNetArp(String targetIp) {
@@ -452,7 +504,16 @@ public final class KernelArpMacGate {
         }
         Optional<String> stdout = neighborCommandRunner.execute(
                 List.of("ip", "-6", "neigh", "show", "to", cleanIpv6), NEIGHBOR_COMMAND_TIMEOUT_MS);
-        return parseIpNeighLookup(stdout.orElse(null), cleanIpv6, config.hostNicInterface());
+        NeighborLookup linuxNdp = parseIpNeighLookup(stdout.orElse(null), cleanIpv6, config.hostNicInterface());
+        if (linuxNdp.normalizedMac().isPresent() || linuxNdp.wrongInterfaceObserved()) {
+            return linuxNdp;
+        }
+        if (!Files.isReadable(procNetArpPath)) {
+            Optional<String> ndpOut = neighborCommandRunner.execute(
+                    List.of("ndp", "-an"), NEIGHBOR_COMMAND_TIMEOUT_MS);
+            return parseMacOsNdpLookup(ndpOut.orElse(null), cleanIpv6, config.hostNicInterface());
+        }
+        return linuxNdp;
     }
 
     static Optional<String> parseIpNeighMacOutput(String stdout, String targetIp, String requiredIface) {
@@ -496,6 +557,77 @@ public final class KernelArpMacGate {
                     sawWrongIface = true;
                     continue;
                 }
+            }
+            return new NeighborLookup(lineMac, false);
+        }
+        return new NeighborLookup(Optional.empty(), sawWrongIface);
+    }
+
+    private NeighborLookup lookupViaBsdArpCommand(String targetIp) {
+        Optional<String> stdout = neighborCommandRunner.execute(
+                List.of("arp", "-n", targetIp), NEIGHBOR_COMMAND_TIMEOUT_MS);
+        return parseBsdArpLookup(stdout.orElse(null), targetIp, config.hostNicInterface());
+    }
+
+    static NeighborLookup parseBsdArpLookup(String stdout, String targetIp, String requiredIface) {
+        if (stdout == null || stdout.isBlank() || targetIp == null || targetIp.isBlank()) {
+            return NeighborLookup.empty();
+        }
+        boolean enforceIface = requiredIface != null && !requiredIface.isBlank();
+        boolean sawWrongIface = false;
+        String needle = "(" + targetIp.trim() + ")";
+        for (String line : stdout.split("\\R")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty() || !trimmed.contains(needle)) {
+                continue;
+            }
+            String[] tokens = trimmed.split("\\s+");
+            Optional<String> lineMac = Optional.empty();
+            String lineIface = null;
+            for (int i = 0; i < tokens.length - 1; i++) {
+                if ("at".equalsIgnoreCase(tokens[i])) {
+                    lineMac = tryNormalizeValidUnicastMac(tokens[i + 1]);
+                } else if ("on".equalsIgnoreCase(tokens[i])) {
+                    lineIface = tokens[i + 1];
+                }
+            }
+            if (lineMac.isEmpty()) {
+                continue;
+            }
+            if (enforceIface && (lineIface == null || !requiredIface.equalsIgnoreCase(lineIface))) {
+                sawWrongIface = true;
+                continue;
+            }
+            return new NeighborLookup(lineMac, false);
+        }
+        return new NeighborLookup(Optional.empty(), sawWrongIface);
+    }
+
+    static NeighborLookup parseMacOsNdpLookup(String stdout, String cleanIpv6, String requiredIface) {
+        if (stdout == null || stdout.isBlank() || cleanIpv6 == null || cleanIpv6.isBlank()) {
+            return NeighborLookup.empty();
+        }
+        boolean enforceIface = requiredIface != null && !requiredIface.isBlank();
+        boolean sawWrongIface = false;
+        for (String line : stdout.split("\\R")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty() || trimmed.startsWith("Neighbor")) {
+                continue;
+            }
+            String[] cols = trimmed.split("\\s+");
+            if (cols.length < 3) {
+                continue;
+            }
+            if (!ipLiteralsEquivalent(cleanIpv6, stripIpv6ZoneScope(cols[0]))) {
+                continue;
+            }
+            Optional<String> lineMac = tryNormalizeValidUnicastMac(cols[1]);
+            if (lineMac.isEmpty()) {
+                continue;
+            }
+            if (enforceIface && !requiredIface.equalsIgnoreCase(cols[2])) {
+                sawWrongIface = true;
+                continue;
             }
             return new NeighborLookup(lineMac, false);
         }
@@ -592,7 +724,7 @@ public final class KernelArpMacGate {
 
     private static Optional<String> tryNormalizeValidUnicastMac(String rawCandidate) {
         try {
-            String normalized = MacNormalizer.normalize(rawCandidate);
+            String normalized = MacNormalizer.normalizeBsdOrStandard(rawCandidate);
             if (MacNormalizer.isZeroOrBroadcast(normalized)) {
                 return Optional.empty();
             }

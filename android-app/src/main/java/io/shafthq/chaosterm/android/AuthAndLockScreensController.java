@@ -145,7 +145,7 @@ final class AuthAndLockScreensController {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(48, 96, 48, 48);
         TextView title = new TextView(activity);
-        title.setText("Chaos Terminal Startup Diagnostic");
+        title.setText("ChaosTerminal Startup Diagnostic");
         title.setTextColor(MainActivity.COLOR_CYBERNETIC_RED);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
         box.addView(title);
@@ -218,7 +218,7 @@ final class AuthAndLockScreensController {
         permissionCopyBtn.setOnClickListener(
                 v -> {
                     String code = PhoneDeviceGuard.computeEnrollmentDiagnosticCode(activity);
-                    TerminalUiKit.copyToClipboard(activity, "Chaos Terminal Enrollment Hash", code);
+                    TerminalUiKit.copyToClipboard(activity, "ChaosTerminal Enrollment Hash", code);
                 });
         TerminalUiKit.addTopMarginView(permissionCardView, permissionCopyBtn, dp(14));
 
@@ -278,7 +278,7 @@ final class AuthAndLockScreensController {
         unauthAuthCard.addView(unauthBrandTagView);
 
         unauthAppTitleView = new TextView(activity);
-        unauthAppTitleView.setText("Chaos Terminal");
+        unauthAppTitleView.setText("ChaosTerminal");
         unauthAppTitleView.setTextColor(pal.textPrimary);
         unauthAppTitleView.setTypeface(Typeface.DEFAULT_BOLD);
         unauthAppTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f);
@@ -433,7 +433,7 @@ final class AuthAndLockScreensController {
                 v ->
                         TerminalUiKit.copyToClipboard(
                                 activity,
-                                "Chaos Terminal Enrollment Hash",
+                                "ChaosTerminal Enrollment Hash",
                                 PhoneDeviceGuard.computeEnrollmentDiagnosticCode(activity)));
         unauthDiagRow.addView(unauthCopyHashBtn);
 

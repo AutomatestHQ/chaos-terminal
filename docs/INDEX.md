@@ -1,4 +1,4 @@
-# Chaos Terminal — Documentation Index
+# ChaosTerminal — Documentation Index
 
 L1 navigation hub ([AGENTS.md](../AGENTS.md) holds L0 rules).
 

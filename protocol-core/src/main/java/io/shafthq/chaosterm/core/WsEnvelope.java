@@ -41,6 +41,8 @@ public final class WsEnvelope {
     public static final String TYPE_SESSION_UPDATED = "SESSION_UPDATED";
     public static final String TYPE_SESSION_ACTIVITY_STATE = "SESSION_ACTIVITY_STATE";
     public static final String TYPE_SESSION_REPLAY_COMPLETE = "SESSION_REPLAY_COMPLETE";
+    public static final String TYPE_UPDATE_HOST_SETTINGS = "UPDATE_HOST_SETTINGS";
+    public static final String TYPE_SET_SUDO_POLICY = "SET_SUDO_POLICY";
 
     public static final String ALERT_NEEDS_INPUT = "NEEDS_INPUT";
     public static final String ALERT_TASK_FINISHED = "TASK_FINISHED";
@@ -62,8 +64,51 @@ public final class WsEnvelope {
             long lastBeaconPublishAtMs,
             String lastBeaconStatus,
             long oidcJwksCacheAgeSec,
-            List<String> recentEvents
+            List<String> recentEvents,
+            Boolean sudoSupported,
+            Boolean allowSudo,
+            String hostOsFamily,
+            Boolean daemonRestartNeededForSudo
     ) {
+        public ServerHealthSnapshot(
+                String daemonVersion,
+                long uptimeMs,
+                String transportMode,
+                int activeClientCount,
+                long jvmHeapUsedBytes,
+                long jvmHeapMaxBytes,
+                int activeSessionsCount,
+                int retainedExitedSessionsCount,
+                long droppedOutputBytes,
+                long evictedChunkCount,
+                boolean cloudflaredAlive,
+                long lastBeaconPublishAtMs,
+                String lastBeaconStatus,
+                long oidcJwksCacheAgeSec,
+                List<String> recentEvents
+        ) {
+            this(
+                    daemonVersion,
+                    uptimeMs,
+                    transportMode,
+                    activeClientCount,
+                    jvmHeapUsedBytes,
+                    jvmHeapMaxBytes,
+                    activeSessionsCount,
+                    retainedExitedSessionsCount,
+                    droppedOutputBytes,
+                    evictedChunkCount,
+                    cloudflaredAlive,
+                    lastBeaconPublishAtMs,
+                    lastBeaconStatus,
+                    oidcJwksCacheAgeSec,
+                    recentEvents,
+                    null,
+                    null,
+                    null,
+                    null);
+        }
+
         public ServerHealthSnapshot {
             daemonVersion = daemonVersion == null ? "" : daemonVersion;
             transportMode = transportMode == null ? "" : transportMode;
@@ -126,6 +171,10 @@ public final class WsEnvelope {
     private final Long endOffset;
     private final Long serverTimestampMs;
     private final ServerHealthSnapshot serverHealth;
+    private final Boolean sudoSupported;
+    private final Boolean allowSudo;
+    private final String hostOsFamily;
+    private final Boolean daemonRestartNeededForSudo;
 
     public WsEnvelope(
             String type,
@@ -322,7 +371,7 @@ public final class WsEnvelope {
                 signal, force, dataBase64, data, isReplay, partialReplay, replayComplete,
                 exitCode, sessions, code, message, quiet, watchedSessionIds, watchedSessionIds != null,
                 alertKind, alertSeq, activityState, activeCommand,
-                null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null);
     }
 
     private WsEnvelope(
@@ -369,7 +418,11 @@ public final class WsEnvelope {
             Long startOffset,
             Long endOffset,
             Long serverTimestampMs,
-            ServerHealthSnapshot serverHealth
+            ServerHealthSnapshot serverHealth,
+            Boolean sudoSupported,
+            Boolean allowSudo,
+            String hostOsFamily,
+            Boolean daemonRestartNeededForSudo
     ) {
         Objects.requireNonNull(type, "type must not be null");
         this.type = type;
@@ -460,6 +513,10 @@ public final class WsEnvelope {
         this.endOffset = endOffset;
         this.serverTimestampMs = serverTimestampMs;
         this.serverHealth = serverHealth;
+        this.sudoSupported = sudoSupported;
+        this.allowSudo = allowSudo;
+        this.hostOsFamily = hostOsFamily;
+        this.daemonRestartNeededForSudo = daemonRestartNeededForSudo;
     }
 
     public String type() { return type; }
@@ -508,6 +565,10 @@ public final class WsEnvelope {
     public Long endOffset() { return endOffset; }
     public Long serverTimestampMs() { return serverTimestampMs; }
     public ServerHealthSnapshot serverHealth() { return serverHealth; }
+    public Boolean sudoSupported() { return sudoSupported; }
+    public Boolean allowSudo() { return allowSudo; }
+    public String hostOsFamily() { return hostOsFamily; }
+    public Boolean daemonRestartNeededForSudo() { return daemonRestartNeededForSudo; }
 
     public Long resumeWatermark() {
         if (startOffset != null) {
@@ -578,6 +639,10 @@ public final class WsEnvelope {
         b.endOffset = this.endOffset;
         b.serverTimestampMs = this.serverTimestampMs;
         b.serverHealth = this.serverHealth;
+        b.sudoSupported = this.sudoSupported;
+        b.allowSudo = this.allowSudo;
+        b.hostOsFamily = this.hostOsFamily;
+        b.daemonRestartNeededForSudo = this.daemonRestartNeededForSudo;
         return b;
     }
 
@@ -626,6 +691,10 @@ public final class WsEnvelope {
         private Long endOffset;
         private Long serverTimestampMs;
         private ServerHealthSnapshot serverHealth;
+        private Boolean sudoSupported;
+        private Boolean allowSudo;
+        private String hostOsFamily;
+        private Boolean daemonRestartNeededForSudo;
 
         private Builder(String type) {
             this.type = Objects.requireNonNull(type, "type must not be null");
@@ -710,6 +779,13 @@ public final class WsEnvelope {
         public Builder endOffset(Long endOffset) { this.endOffset = endOffset; return this; }
         public Builder serverTimestampMs(Long serverTimestampMs) { this.serverTimestampMs = serverTimestampMs; return this; }
         public Builder serverHealth(ServerHealthSnapshot serverHealth) { this.serverHealth = serverHealth; return this; }
+        public Builder sudoSupported(Boolean sudoSupported) { this.sudoSupported = sudoSupported; return this; }
+        public Builder allowSudo(Boolean allowSudo) { this.allowSudo = allowSudo; return this; }
+        public Builder hostOsFamily(String hostOsFamily) { this.hostOsFamily = hostOsFamily; return this; }
+        public Builder daemonRestartNeededForSudo(Boolean daemonRestartNeededForSudo) {
+            this.daemonRestartNeededForSudo = daemonRestartNeededForSudo;
+            return this;
+        }
 
         public WsEnvelope build() {
             return new WsEnvelope(
@@ -719,7 +795,8 @@ public final class WsEnvelope {
                     signal, force, dataBase64, data, isReplay, partialReplay, replayComplete,
                     exitCode, sessions, code, message, quiet, watchedSessionIds,
                     explicitWatchedSessionIds, alertKind, alertSeq, activityState, activeCommand,
-                    resumeWatermarks, lastAlertSeq, startOffset, endOffset, serverTimestampMs, serverHealth);
+                    resumeWatermarks, lastAlertSeq, startOffset, endOffset, serverTimestampMs, serverHealth,
+                    sudoSupported, allowSudo, hostOsFamily, daemonRestartNeededForSudo);
         }
     }
 
@@ -965,6 +1042,20 @@ public final class WsEnvelope {
                 .requestId(requestId)
                 .serverTimestampMs(serverTimestampMs)
                 .serverHealth(health)
+                .build();
+    }
+
+    public static WsEnvelope updateHostSettings(String requestId, boolean allowSudo) {
+        return builder(TYPE_UPDATE_HOST_SETTINGS)
+                .requestId(requestId)
+                .allowSudo(Boolean.valueOf(allowSudo))
+                .build();
+    }
+
+    public static WsEnvelope setSudoPolicy(String requestId, boolean allowSudo) {
+        return builder(TYPE_SET_SUDO_POLICY)
+                .requestId(requestId)
+                .allowSudo(Boolean.valueOf(allowSudo))
                 .build();
     }
 

@@ -116,6 +116,8 @@ public final class MtlsWsClient implements AutoCloseable {
                 String sessionId, String customTitle, boolean customTitleLocked) {}
 
         default void onSessionExited(String sessionId, String title, int exitCode) {}
+
+        default void onHostSudoMetadataUpdated() {}
     }
 
     public record SessionAlertEvent(
@@ -212,6 +214,11 @@ public final class MtlsWsClient implements AutoCloseable {
 
     private boolean handshakeInFlight = false;
     private volatile boolean quietWatchMode = false;
+    private volatile boolean localDesiredAllowSudo = false;
+    private volatile Boolean hostSudoSupported = null;
+    private volatile Boolean hostAllowSudo = null;
+    private volatile String hostOsFamily = null;
+    private volatile Boolean hostDaemonRestartNeededForSudo = null;
     private volatile boolean alertsMuted = false;
     private volatile List<String> watchedSessionIds = Collections.emptyList();
     public record QueuedSessionInput(String sessionId, byte[] utf8Bytes, long enqueuedAtNanos) {}
@@ -336,6 +343,72 @@ public final class MtlsWsClient implements AutoCloseable {
 
     public int foregroundPingIntervalSeconds() {
         return configuredForegroundPingSec;
+    }
+
+    public Boolean hostSudoSupported() {
+        return hostSudoSupported;
+    }
+
+    public Boolean hostAllowSudo() {
+        return hostAllowSudo;
+    }
+
+    public String hostOsFamily() {
+        return hostOsFamily;
+    }
+
+    public Boolean hostDaemonRestartNeededForSudo() {
+        return hostDaemonRestartNeededForSudo;
+    }
+
+    public boolean localDesiredAllowSudo() {
+        return localDesiredAllowSudo;
+    }
+
+    public void setLocalDesiredAllowSudo(boolean allowSudo) {
+        this.localDesiredAllowSudo = allowSudo;
+    }
+
+    public void sendSudoPolicyUpdate(boolean allowSudo) {
+        this.localDesiredAllowSudo = allowSudo;
+        if (!authenticated.get() || Boolean.FALSE.equals(this.hostSudoSupported)) {
+            return;
+        }
+        enqueueEnvelopeIfConnected(
+                WsEnvelope.updateHostSettings(
+                        "sudo-" + requestSeq.incrementAndGet(), allowSudo));
+    }
+
+    void updateHostSudoMetadataFromFrame(
+            Boolean supported,
+            Boolean allow,
+            String osFamily,
+            Boolean restartNeeded,
+            boolean notifyUi) {
+        boolean changed = false;
+        if (supported != null && !supported.equals(this.hostSudoSupported)) {
+            this.hostSudoSupported = supported;
+            changed = true;
+        }
+        if (allow != null && !allow.equals(this.hostAllowSudo)) {
+            this.hostAllowSudo = allow;
+            changed = true;
+        }
+        if (osFamily != null && !osFamily.trim().isEmpty()) {
+            String cleanOs = osFamily.trim();
+            if (!cleanOs.equals(this.hostOsFamily)) {
+                this.hostOsFamily = cleanOs;
+                changed = true;
+            }
+        }
+        if (restartNeeded != null
+                && !restartNeeded.equals(this.hostDaemonRestartNeededForSudo)) {
+            this.hostDaemonRestartNeededForSudo = restartNeeded;
+            changed = true;
+        }
+        if (changed && notifyUi) {
+            mainHandler.post(listener::onHostSudoMetadataUpdated);
+        }
     }
 
     public String activeTransportSummary() {
@@ -1492,6 +1565,20 @@ public final class MtlsWsClient implements AutoCloseable {
                         out, OPCODE_TEXT, muteJson.getBytes(StandardCharsets.UTF_8));
             }
 
+            if (Boolean.TRUE.equals(this.hostSudoSupported)
+                    && !Boolean.valueOf(this.localDesiredAllowSudo).equals(this.hostAllowSudo)) {
+                String sudoSyncJson =
+                        WsEnvelopeCodec.encode(
+                                WsEnvelope.updateHostSettings(
+                                        "sudo-sync-" + requestSeq.incrementAndGet(),
+                                        this.localDesiredAllowSudo));
+                if (localE2ee != null) {
+                    sudoSyncJson = localE2ee.sealUtf8Frame(sudoSyncJson);
+                }
+                writeMaskedFrameSync(
+                        out, OPCODE_TEXT, sudoSyncJson.getBytes(StandardCharsets.UTF_8));
+            }
+
             flushQueuedReconnectInputs(this.activeTransport);
             List<TerminalSessionModel> current = snapshotSessions();
             mainHandler.post(() -> listener.onConnected(displayHost, displayPort, current));
@@ -1778,6 +1865,12 @@ public final class MtlsWsClient implements AutoCloseable {
                         () -> listener.onServerClockSample(sampleSrvTs, clientNowWallMs));
             }
 
+            updateHostSudoMetadataFromFrame(
+                    resp.sudoSupported(),
+                    resp.allowSudo(),
+                    resp.hostOsFamily(),
+                    resp.daemonRestartNeededForSudo(),
+                    true);
             reconcileSessionList(resp.sessions(), gen, true, null, resumeWatermarks);
         } catch (SecurityAlertException sec) {
             throw sec;
@@ -1821,6 +1914,12 @@ public final class MtlsWsClient implements AutoCloseable {
             String type = msg.type();
             switch (type) {
                 case WsEnvelope.TYPE_SESSION_LIST: {
+                    updateHostSudoMetadataFromFrame(
+                            msg.sudoSupported(),
+                            msg.allowSudo(),
+                            msg.hostOsFamily(),
+                            msg.daemonRestartNeededForSudo(),
+                            true);
                     String createdId =
                             msg.createdSessionId() != null ? msg.createdSessionId() : "";
                     reconcileSessionList(
@@ -2037,6 +2136,14 @@ public final class MtlsWsClient implements AutoCloseable {
                 }
                 case WsEnvelope.TYPE_SERVER_HEALTH: {
                     WsEnvelope.ServerHealthSnapshot health = msg.serverHealth();
+                    if (health != null) {
+                        updateHostSudoMetadataFromFrame(
+                                health.sudoSupported(),
+                                health.allowSudo(),
+                                health.hostOsFamily(),
+                                health.daemonRestartNeededForSudo(),
+                                true);
+                    }
                     long srvTs =
                             msg.serverTimestampMs() != null
                                     ? msg.serverTimestampMs()

@@ -60,6 +60,7 @@ public final class PhoneDeviceGuard {
     private static final String KEY_ENDPOINT_V2_MIGRATED = "endpoint_v2_migrated";
     private static final String KEY_AUTH_DISPLAY_PROFILE_JSON = "oauth_display_profile_json";
     private static final String KEY_DEFAULT_HEADED_MODE = "default_headed_mode";
+    private static final String KEY_ALLOW_SUDO = WorkspaceSettingsController.PREF_ALLOW_SUDO;
     private static final String KEY_CLIENT_P12_B64 = "client_p12_b64";
     private static final String KEY_CLIENT_P12_PASS = "client_p12_pass";
 
@@ -651,6 +652,15 @@ public final class PhoneDeviceGuard {
 
     public void saveDefaultHeadedMode(boolean headed) {
         endpointPrefs.edit().putBoolean(KEY_DEFAULT_HEADED_MODE, headed).apply();
+    }
+
+    public boolean loadAllowSudo() {
+        return endpointPrefs.getBoolean(
+                KEY_ALLOW_SUDO, WorkspaceSettingsController.DEFAULT_ALLOW_SUDO);
+    }
+
+    public void saveAllowSudo(boolean allowSudo) {
+        endpointPrefs.edit().putBoolean(KEY_ALLOW_SUDO, allowSudo).apply();
     }
 
     public void saveProvisionedClientPkcs12(byte[] pkcs12Bytes, String password) {

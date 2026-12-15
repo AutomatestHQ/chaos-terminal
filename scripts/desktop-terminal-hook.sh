@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Auto-mirror interactive desktop terminal windows/tabs to Chaos Terminal.
+# Auto-mirror interactive desktop terminal windows/tabs to ChaosTerminal.
 # Uses safe `if tmux new-session ...; then exit 0; fi` fallback (NEVER bare `exec tmux`)
 # so any non-zero tmux startup failure drops cleanly into interactive bash instead of
 # crashing the host terminal emulator (ADV2-03.1, RETRO-CARBON-16).

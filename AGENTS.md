@@ -1,31 +1,31 @@
-# Chaos Terminal — Canonical Agent Contract
-<!-- GOVERNANCE-CONTRACT-SHA256: ba717d593c2055fc69ecebbaa94b099596ec743e3944019a61b938b8be6d71ce -->
+# ChaosTerminal — Canonical Agent Contract
+<!-- GOVERNANCE-CONTRACT-SHA256: 4c0d8424687e0d7c83a52728e9a1ad79d74f2f7c42e5471223dff480b8c33099 -->
 
-Single L0 contract for all coding agents in `ShaftHQ/chaos-pocket-terminal`.
+Single L0 contract for all coding agents in **ChaosTerminal** (`chaos-terminal`, by Automatest).
 
 ## Identity & Naming Bridge
 
-- **Product:** **Chaos Terminal** (`ShaftHQ/chaos-pocket-terminal`, `v3.5.0`).
+- **Product:** **ChaosTerminal** (*by Automatest*, slug `chaos-terminal`, `v4.2.0`).
 - **Java Packages:** `io.shafthq.chaosterm.{core,server,android}`.
 - **Maven Modules:** `protocol-core` + `chaos-server` (`chaos-terminal-daemon.jar`).
 - **Android Module:** `android-app` (`package="io.shafthq.chaosterm.android"`,
-  `versionCode=12`, API `29..35`), frozen for zero-relogin Keystore & OAuth.
+  `versionCode=21`, API `29..35`), frozen for zero-relogin Keystore & OAuth.
 
 ## Module & Entry-Point Map
 
 | Path | Scope & Key Entry Points |
 | :--- | :--- |
-| `protocol-core/` | Java 17 crypto, codecs, VT100 (`AnsiTerminalBuffer`), `LockHashEngine`, `PinnedMtlsFactory`, `PinnedEcdhE2eeChannel`. |
-| `chaos-server/` | Daemon (`ChaosDaemonMain`, `HostHardwareGuard`, `KernelArpMacGate`, `GoogleOidcVerifier`, `MtlsWebSocketServer`, `PtySessionManager`). |
-| `android-app/` | Android client (`MainActivity`, `TerminalWatchController`, `PhoneDeviceGuard`, `GooglePkceAuthManager`, `build-apk.sh`). |
-| `scripts/` | Python 3.10+ stdlib provisioning, parity tests, `retro_ledger.py`, and `desktop-terminal-hook.sh`. |
+| `protocol-core/` | Java 17 crypto, codecs, VT100 (`AnsiTerminalBuffer`), `LockHashEngine`, `MacNormalizer`, `PinnedMtlsFactory`, `PinnedEcdhE2eeChannel`. |
+| `chaos-server/` | Daemon (`ChaosDaemonMain`, `HostHardwareGuard`, `HostSudoSupport`, `KernelArpMacGate`, `GoogleOidcVerifier`, `MtlsWebSocketServer`, `PtySessionManager`). |
+| `android-app/` | Android client (`MainActivity`, `WorkspaceSettingsController`, `TerminalWatchController`, `PhoneDeviceGuard`, `GooglePkceAuthManager`, `build-apk.sh`). |
+| `scripts/` | Python 3.10+ stdlib provisioning, cross-OS `install_autostart.py`, parity tests, `retro_ledger.py`, and `desktop-terminal-hook.sh`. |
 | `.github/workflows/` | 40-char SHA-pinned `ci.yml`, `security-audit.yml`, and `release.yml`. |
 | [docs/INDEX.md](docs/INDEX.md) | L1 hub for ADRs, governance JSON schemas, setup prompt, retrospectives, and brand SVGs. |
 
 ## Canonical Commands
 
 - **Build & JVM TestNG (`-Werror`):** `mvn -B -ntp clean package`
-- **Android API 35 APK (`-Werror`, zero-Gradle/zero-AAR):** `bash android-app/build-apk.sh`
+- **Android API 35 APK (`-Werror`, zero-Gradle/zero-AAR):** `bash android-app/build-apk.sh --run-jvm-tests`
 - **Crypto & Provisioning Parity:** `python3 scripts/test_provisioning_parity.py`
 - **Pre-Edit Invariant Lookup:** `python3 scripts/retro_ledger.py query --path <file>`
 - **Full Governance Gate:**
@@ -39,8 +39,9 @@ Single L0 contract for all coding agents in `ShaftHQ/chaos-pocket-terminal`.
 - **Zero Secrets & Immutable Manifest:** Never stage `.chaosterm-secrets/**`, `*.p12`,
   `*.pfx`, `*.jks`, `*.keystore`, `chaosterm-lock.properties`, `lock-bundle*.json`,
   `pairing.yaml`, or `devices.json`. Never mutate tracked `AndroidManifest.xml`.
-- **Toolchain:** Java 17 `-Xlint:all,-serial -Werror`, zero third-party Android AARs,
-  Python 3.10+ stdlib-only scripts, 40-char SHA-pinned GitHub Actions.
+- **Opt-In Sudo & Toolchain:** `Allow sudo` (`HostSudoSupport`, `pref_allow_sudo`) is
+  `false` by default (`PR_SET_NO_NEW_PRIVS` + `0700` guard); Java 17 `-Xlint:all,-serial -Werror`,
+  zero third-party Android AARs, Python 3.10+ stdlib-only scripts, 40-char SHA-pinned Actions.
 - **Crypto & Process Safety:** `TLSv1.3` (`CA:FALSE`, `chain.length == 1`, leaf SPKI
   SHA-256 pinning) + `PinnedEcdhE2eeChannel` over relays, `>= 210,000` PBKDF2 rounds,
   constant-time `MessageDigest.isEqual` / `hmac.compare_digest` (`CWE-208`),

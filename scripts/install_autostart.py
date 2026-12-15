@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """
-install_autostart.py — Cross-OS User-Level Workstation Autostart Manager for Chaos Terminal.
+install_autostart.py — Cross-OS User-Level Workstation Autostart Manager for ChaosTerminal.
 
 Manages unprivileged per-user login autostart across:
   - Linux   : `systemd --user` (`~/.config/systemd/user/chaos-terminal.service`, `UMask=0077`,
-              `NoNewPrivileges=true`, `KillMode=process`, `ExecStartPre=... --doctor --quiet --offline`)
-  - macOS   : `LaunchAgents` (`~/Library/LaunchAgents/io.shafthq.chaosterm.daemon.plist`, `Umask=63` [0077])
-  - Windows : `schtasks` (`ChaosPocketTerminalDaemon`, `/SC ONLOGON /RL LIMITED`)
+              `KillMode=process`, `ExecStartPre=... --doctor --quiet --offline`; kernel
+              `PR_SET_NO_NEW_PRIVS` is delegated per-session to `HostSudoSupport` when
+              `allowSudo == false` so opt-in `Allow sudo` tabs work without restarting `systemd`)
+  - macOS   : `LaunchAgents` (`~/Library/LaunchAgents/org.automatest.chaos-terminal.plist`,
+              `Umask=63` [0077], Homebrew `/opt/homebrew/bin:/usr/local/bin` PATH, and clean
+              migration from legacy LaunchAgent labels)
+  - Windows : `.cmd` launcher (`ChaosTerminalDaemon.cmd`) + `schtasks` (`ChaosTerminalDaemon`,
+              `/SC ONLOGON /RL LIMITED`, NTFS-safe without POSIX-only `chmod`/`systemctl` assumptions)
 
 Stages the daemon JAR atomically into a persistent user directory by default
 (`$HOME/chaos-terminal-bin/chaos-terminal-daemon.jar` on Linux/macOS,
@@ -14,7 +19,7 @@ Stages the daemon JAR atomically into a persistent user directory by default
 temporary `/tmp/...` upgrade bundles never leaves autostart units pointing at a removed JAR.
 
 Zero external pip dependencies (Python 3.10+ stdlib only). Writes all service definitions
-atomically under `umask 077` (`0600` files, `fsync` + `os.replace`) and passes secrets
+atomically under `umask 077` (`0600` files on POSIX, `fsync` + `os.replace`) and passes secrets
 strictly via `0600` file paths (`--config`, `--cloudflared-token-file`) — zero CLI-argv secrets
 (CWE-214, RETRO-CARBON-16).
 """
@@ -42,8 +47,17 @@ KILLMODE_DROPIN_FILENAME = "killmode.conf"
 KILLMODE_DROPIN_CONTENT = b"[Service]\nKillMode=process\n"
 LEGACY_SYSTEMD_SERVICE_NAMES: tuple[str, ...] = ("chaos-pocket-terminal.service",)
 LEGACY_SYSTEMD_SERVICE_GLOBS: tuple[str, ...] = ("*-pocket-term*.service",)
-LAUNCHD_LABEL = "io.shafthq.chaosterm.daemon"
-WINDOWS_TASK_NAME = "ChaosPocketTerminalDaemon"
+
+LAUNCHD_LABEL = "org.automatest.chaos-terminal"
+LEGACY_LAUNCHD_LABELS: tuple[str, ...] = (
+    "io.shafthq.chaosterm.daemon",
+    "io.shafthq.chaos-pocket-terminal.daemon",
+)
+MACOS_DEFAULT_LAUNCHD_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+WINDOWS_TASK_NAME = "ChaosTerminalDaemon"
+LEGACY_WINDOWS_TASK_NAMES: tuple[str, ...] = ("ChaosPocketTerminalDaemon",)
+
 PERSISTENT_JAR_FILENAME = "chaos-terminal-daemon.jar"
 DESKTOP_HOOK_FILENAME = "desktop-terminal-hook.sh"
 
@@ -62,6 +76,9 @@ _BASHRC_HOOK_TOKEN_RE = re.compile(
 
 @contextmanager
 def _private_umask() -> Iterator[None]:
+    if os.name == "nt":
+        yield
+        return
     prev = os.umask(0o077)
     try:
         yield
@@ -74,10 +91,11 @@ def ensure_private_dir(path: Path) -> Path:
         raise RuntimeError(f"Refusing to use symlinked directory: {path}")
     with _private_umask():
         path.mkdir(parents=True, exist_ok=True, mode=0o700)
-        try:
-            os.chmod(path, 0o700)
-        except OSError:
-            pass
+        if os.name != "nt":
+            try:
+                os.chmod(path, 0o700)
+            except OSError:
+                pass
     return path
 
 
@@ -87,6 +105,8 @@ def _owner_only_file_mode(mode: int) -> int:
 
 
 def _apply_owner_only_chmod(target: Path, mode: int) -> None:
+    if os.name == "nt":
+        return
     safe_mode = _owner_only_file_mode(mode)
     try:
         if safe_mode == 0o700:
@@ -123,6 +143,8 @@ def atomic_write_mode_bytes(path: Path, payload: bytes, mode: int = 0o600) -> No
             parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         tmp_path = parent / f".{path.name}.tmp-{os.getpid()}-{secrets.token_hex(8)}"
         open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        if hasattr(os, "O_BINARY"):
+            open_flags |= getattr(os, "O_BINARY")
         fd = os.open(str(tmp_path), open_flags, 0o600)
         try:
             with os.fdopen(fd, "wb") as handle:
@@ -164,6 +186,8 @@ def atomic_copy_file(source: Path, destination: Path, mode: int = 0o600) -> Path
     with _private_umask():
         tmp_path = destination.parent / f".{destination.name}.tmp-{os.getpid()}-{secrets.token_hex(8)}"
         open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        if hasattr(os, "O_BINARY"):
+            open_flags |= getattr(os, "O_BINARY")
         fd = os.open(str(tmp_path), open_flags, 0o600)
         try:
             with source.open("rb") as src_fh, os.fdopen(fd, "wb") as dst_fh:
@@ -369,6 +393,74 @@ def retire_legacy_systemd_units(
     return retired
 
 
+def is_legacy_launchd_plist_name(plist_name: str) -> bool:
+    if plist_name == f"{LAUNCHD_LABEL}.plist":
+        return False
+    if any(plist_name == f"{lbl}.plist" for lbl in LEGACY_LAUNCHD_LABELS):
+        return True
+    return fnmatch.fnmatchcase(plist_name, "*pocket-term*.plist") or fnmatch.fnmatchcase(
+        plist_name, "*chaosterm*.plist"
+    )
+
+
+def retire_legacy_launchd_plists(
+    launch_agents_dir: Path,
+    *,
+    activate: bool = True,
+) -> list[str]:
+    """
+    Boot out and remove legacy macOS LaunchAgent plists (such as `io.shafthq.chaosterm.daemon.plist`)
+    when migrating to `org.automatest.chaos-terminal.plist`.
+    """
+    if not launch_agents_dir.is_dir():
+        return []
+    retired: list[str] = []
+    launchctl_bin = shutil.which("launchctl") if (activate and hasattr(os, "getuid")) else None
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    candidates = sorted(
+        (
+            entry
+            for entry in launch_agents_dir.iterdir()
+            if (entry.is_file() or entry.is_symlink()) and is_legacy_launchd_plist_name(entry.name)
+        ),
+        key=lambda p: p.name,
+    )
+    for plist_file in candidates:
+        if launchctl_bin:
+            subprocess.run(
+                [launchctl_bin, "bootout", f"gui/{uid}", str(plist_file)],
+                capture_output=True,
+                check=False,
+            )
+        plist_file.unlink(missing_ok=True)
+        retired.append(plist_file.name)
+    return retired
+
+
+def retire_legacy_windows_autostart(
+    service_dir: Path,
+    *,
+    activate: bool = True,
+) -> list[str]:
+    """
+    Delete legacy Windows Scheduled Tasks (`ChaosPocketTerminalDaemon`) and legacy `.cmd` launchers.
+    """
+    retired: list[str] = []
+    schtasks_bin = shutil.which("schtasks") if activate else None
+    for legacy_task in LEGACY_WINDOWS_TASK_NAMES:
+        if schtasks_bin:
+            subprocess.run(
+                [schtasks_bin, "/Delete", "/F", "/TN", legacy_task],
+                capture_output=True,
+                check=False,
+            )
+        legacy_cmd = service_dir / f"{legacy_task}.cmd"
+        if legacy_cmd.is_file() or legacy_cmd.is_symlink():
+            legacy_cmd.unlink(missing_ok=True)
+            retired.append(legacy_cmd.name)
+    return retired
+
+
 def resolve_bundled_desktop_hook(script_dir: Path | None = None) -> Path | None:
     base = (script_dir or Path(__file__).resolve().parent).resolve()
     for candidate in (base / DESKTOP_HOOK_FILENAME, base / "scripts" / DESKTOP_HOOK_FILENAME):
@@ -404,7 +496,7 @@ def _sync_single_hook_target(src: Path, target_hook: Path, src_bytes: bytes) -> 
     if target_hook.is_file():
         try:
             if target_hook.read_bytes() == src_bytes:
-                if platform.system().lower() != "windows":
+                if os.name != "nt" and platform.system().lower() != "windows":
                     cur_mode = stat.S_IMODE(target_hook.stat().st_mode)
                     if cur_mode != 0o700:
                         _apply_owner_only_chmod(target_hook, 0o700)
@@ -463,10 +555,7 @@ def deploy_desktop_terminal_hook(
     target_hook = target_dir / DESKTOP_HOOK_FILENAME
     deployed = _sync_single_hook_target(src, target_hook, src_bytes)
 
-    # P0-UPG-01: Overwrite any pre-existing legacy hook files (~/.chaos-terminal/desktop-terminal-hook.sh,
-    # ~/.<legacy>-pocket-term/desktop-terminal-hook.sh, ~/.config/*pocket-term*/desktop-terminal-hook.sh)
-    # in-place with 0o700 guarded hook content so any shell rc file still sourcing an older path
-    # immediately gains CHAOSTERM_MANAGED_PTY / *_MANAGED_PTY spawn protection.
+    # P0-UPG-01: Overwrite any pre-existing legacy hook files in-place with 0o700 guarded hook content
     for legacy_hook in _discover_existing_legacy_hook_files(home, cfg_base, deployed):
         _sync_single_hook_target(src, legacy_hook, src_bytes)
 
@@ -504,7 +593,6 @@ def _strip_legacy_inline_tmux_hook_blocks(raw_lines: list[str]) -> tuple[list[st
         line = raw_lines[idx]
         lstripped = line.lstrip()
 
-        # 1) Explicit fenced legacy hook block: # >>> ... >>> ... # <<< ... <<<
         if _LEGACY_HOOK_FENCE_START_RE.match(line):
             end_idx = idx + 1
             while end_idx < n and not _LEGACY_HOOK_FENCE_END_RE.match(raw_lines[end_idx]):
@@ -515,8 +603,6 @@ def _strip_legacy_inline_tmux_hook_blocks(raw_lines: list[str]) -> tuple[list[st
                 idx = end_idx + 1
                 continue
 
-        # 2) Top-level shell `if ... fi` block (including multi-line `\` continuations)
-        #    that spawns a `*-desk-*` tmux desktop mirror session or sets `*_managed_pty`.
         if not lstripped.startswith("#"):
             code_part = lstripped.split("#", 1)[0]
             if lstripped.startswith("if ") or lstripped.startswith("if\t") or lstripped == "if":
@@ -576,7 +662,6 @@ def _strip_legacy_inline_tmux_hook_blocks(raw_lines: list[str]) -> tuple[list[st
                         idx = closed_at + 1
                         continue
 
-            # 3) Single-line inline `[ -z "$TMUX" ] && tmux new-session -A -s ...-desk-...`
             if "desktop-terminal-hook.sh" not in line and _is_legacy_inline_desk_tmux_code(code_part):
                 _pop_trailing_legacy_hook_headers(out)
                 stripped_any = True
@@ -636,12 +721,6 @@ def migrate_bashrc_hook_text(
     *,
     opt_in_install: bool = False,
 ) -> tuple[str, bool]:
-    """
-    Idempotently migrate any active `*/desktop-terminal-hook.sh` source lines AND legacy v3.x/v4.0.0
-    inline `tmux new-session ... -desk-...` blocks in `~/.bashrc` to
-    `"$HOME/.config/chaos-terminal/desktop-terminal-hook.sh"` without adding unrequested hooks to
-    clean setups unless `opt_in_install=True`.
-    """
     updated_text, changed, _ = _migrate_bashrc_hook_text_internal(
         original_text,
         opt_in_install=opt_in_install,
@@ -757,12 +836,17 @@ def render_systemd_user_unit(
     doctor_argv: list[str],
     exec_argv: list[str],
 ) -> str:
+    """
+    Render `chaos-terminal.service` without static unit-wide `NoNewPrivileges=true` so
+    `HostSudoSupport` can enforce kernel `PR_SET_NO_NEW_PRIVS` per spawned session when
+    `allowSudo == false` (default) while allowing opt-in `allowSudo == true` tabs on Linux.
+    """
     wd_escaped = _systemd_escape_arg(str(working_dir))
     doctor_cmd = " ".join(_systemd_escape_arg(a) for a in doctor_argv)
     exec_cmd = " ".join(_systemd_escape_arg(a) for a in exec_argv)
     lines = [
         "[Unit]",
-        "Description=Chaos Terminal Hardware-Locked mTLS 1.3 Workstation Daemon",
+        "Description=ChaosTerminal Hardware-Locked mTLS 1.3 Workstation Daemon",
         "After=network-online.target",
         "Wants=network-online.target",
         "",
@@ -770,7 +854,6 @@ def render_systemd_user_unit(
         "Type=simple",
         f"WorkingDirectory={wd_escaped}",
         "UMask=0077",
-        "NoNewPrivileges=true",
         "KillMode=process",
         f"ExecStartPre={doctor_cmd}",
         f"ExecStart={exec_cmd}",
@@ -795,6 +878,12 @@ def render_launchd_plist_bytes(
         "Label": LAUNCHD_LABEL,
         "ProgramArguments": list(exec_argv),
         "WorkingDirectory": str(working_dir),
+        "EnvironmentVariables": {
+            "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        },
+        "EnvironmentVariables": {
+            "PATH": MACOS_DEFAULT_LAUNCHD_PATH,
+        },
         "Umask": 0o077,  # decimal 63 -> strict owner-only 0600/0700 file creation
         "RunAtLoad": True,
         "KeepAlive": {"SuccessfulExit": False},
@@ -805,10 +894,35 @@ def render_launchd_plist_bytes(
     return plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=True)
 
 
+def render_windows_cmd_launcher(
+    *,
+    working_dir: Path,
+    exec_argv: list[str],
+) -> str:
+    wd_str = _validate_clean_path_str(str(working_dir), "Windows working directory")
+    if '"' in wd_str:
+        raise ValueError(f"Windows working directory cannot contain literal double quotes: {wd_str!r}")
+    for token in exec_argv:
+        _validate_clean_path_str(token, "Windows launcher argument")
+        if '"' in token:
+            raise ValueError(f"Windows launcher argument cannot contain literal double quotes: {token!r}")
+    quoted_tokens = [f'"{tok}"' if (" " in tok or "\t" in tok or not tok.startswith("-")) else tok for tok in exec_argv]
+    cmd_line = " ".join(quoted_tokens)
+    lines = [
+        "@echo off",
+        "setlocal",
+        f'cd /d "{wd_str}"',
+        cmd_line,
+        "",
+    ]
+    return "\r\n".join(lines)
+
+
 def build_windows_schtasks_create_argv(
     *,
     exec_argv: list[str],
     task_name: str = WINDOWS_TASK_NAME,
+    launcher_cmd_path: Path | None = None,
 ) -> list[str]:
     for token in exec_argv:
         _validate_clean_path_str(token, "Windows task argument")
@@ -816,6 +930,11 @@ def build_windows_schtasks_create_argv(
             raise ValueError(f"Windows task argument cannot contain literal double quotes: {token!r}")
     quoted_tokens = [f'"{tok}"' if (" " in tok or "\t" in tok) else tok for tok in exec_argv]
     tr_command = " ".join(quoted_tokens)
+    if len(tr_command) > 260 and launcher_cmd_path is not None:
+        cmd_str = _validate_clean_path_str(str(launcher_cmd_path), "Windows launcher .cmd path")
+        if '"' in cmd_str:
+            raise ValueError(f"Windows launcher .cmd path cannot contain literal double quotes: {cmd_str!r}")
+        tr_command = f'"{cmd_str}"' if (" " in cmd_str or "\t" in cmd_str) else cmd_str
     if len(tr_command) > 260:
         raise ValueError(
             f"Windows schtasks /TR command exceeds 261-character limit ({len(tr_command)} chars); "
@@ -850,7 +969,7 @@ def resolve_service_path(target_os: str, home_dir: Path | None = None) -> Path:
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Install, uninstall, or inspect user-level login autostart for the Chaos Terminal "
+            "Install, uninstall, or inspect user-level login autostart for the ChaosTerminal "
             "workstation daemon across Linux (systemd --user), macOS (LaunchAgents), and Windows (schtasks)."
         )
     )
@@ -921,7 +1040,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-activate",
         action="store_true",
-        help="Write the 0600 unit/plist file without invoking systemctl / launchctl / schtasks.",
+        help="Write the 0600 unit/plist/cmd file without invoking systemctl / launchctl / schtasks.",
     )
     parser.add_argument(
         "--dry-run",
@@ -943,8 +1062,8 @@ def main(argv: list[str] | None = None) -> int:
             service_path = resolve_service_path(target_os, home_dir=args.home_dir)
 
             if args.action == "status":
+                exists = service_path.is_file()
                 if target_os in ("linux", "darwin"):
-                    exists = service_path.is_file()
                     print(f"[install-autostart] OS={target_os} unit={service_path} installed={exists}")
                     if not args.dry_run and not args.no_activate:
                         if target_os == "linux" and shutil.which("systemctl"):
@@ -967,7 +1086,7 @@ def main(argv: list[str] | None = None) -> int:
                             print(f"[install-autostart] launchctl state: {state}")
                     return 0
 
-                if not args.dry_run and shutil.which("schtasks"):
+                if not args.dry_run and not args.no_activate and shutil.which("schtasks"):
                     proc = subprocess.run(
                         ["schtasks", "/Query", "/TN", WINDOWS_TASK_NAME],
                         capture_output=True,
@@ -975,9 +1094,15 @@ def main(argv: list[str] | None = None) -> int:
                         check=False,
                     )
                     state = "registered" if proc.returncode == 0 else "not-registered"
-                    print(f"[install-autostart] OS=windows task={WINDOWS_TASK_NAME} state={state}")
+                    print(
+                        f"[install-autostart] OS=windows launcher={service_path} installed={exists} "
+                        f"task={WINDOWS_TASK_NAME} state={state}"
+                    )
                 else:
-                    print(f"[install-autostart] OS=windows task={WINDOWS_TASK_NAME}")
+                    print(
+                        f"[install-autostart] OS=windows launcher={service_path} installed={exists} "
+                        f"task={WINDOWS_TASK_NAME}"
+                    )
                 return 0
 
             if args.action == "uninstall":
@@ -991,6 +1116,7 @@ def main(argv: list[str] | None = None) -> int:
                             capture_output=True,
                             check=False,
                         )
+                    retire_legacy_systemd_units(service_path.parent, activate=not args.no_activate)
                     service_path.unlink(missing_ok=True)
                     if not args.no_activate and shutil.which("systemctl"):
                         subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, check=False)
@@ -1001,6 +1127,7 @@ def main(argv: list[str] | None = None) -> int:
                             capture_output=True,
                             check=False,
                         )
+                    retire_legacy_launchd_plists(service_path.parent, activate=not args.no_activate)
                     service_path.unlink(missing_ok=True)
                 elif target_os == "windows":
                     if not args.no_activate and shutil.which("schtasks"):
@@ -1009,16 +1136,19 @@ def main(argv: list[str] | None = None) -> int:
                             capture_output=True,
                             check=False,
                         )
+                    retire_legacy_windows_autostart(service_path.parent, activate=not args.no_activate)
                     service_path.unlink(missing_ok=True)
                 print(f"[install-autostart] Removed autostart configuration for {target_os}.")
                 return 0
 
             # action == "install"
-            java_bin = resolve_java_binary(args.java_bin)
             if args.home_dir is not None:
                 args.home_dir = normalize_cli_path(args.home_dir)
+                home = args.home_dir.expanduser().resolve()
+                service_path = resolve_service_path(target_os, home_dir=args.home_dir)
             if args.java_bin is not None:
                 args.java_bin = normalize_cli_path(args.java_bin)
+            java_bin = resolve_java_binary(args.java_bin)
             source_daemon_jar = (
                 normalize_cli_path(args.daemon_jar).expanduser().resolve()
                 if args.daemon_jar is not None
@@ -1041,7 +1171,11 @@ def main(argv: list[str] | None = None) -> int:
                 if secret_file is not None and not args.dry_run:
                     if not secret_file.is_file() or secret_file.is_symlink():
                         raise RuntimeError(f"{flag_name} must exist as a regular non-symlinked 0600 file: {secret_file}")
-                    if platform.system().lower() != "windows" and (secret_file.stat().st_mode & 0o077) != 0:
+                    if (
+                        os.name != "nt"
+                        and platform.system().lower() != "windows"
+                        and (secret_file.stat().st_mode & 0o077) != 0
+                    ):
                         raise RuntimeError(
                             f"{flag_name} {secret_file} has group/other permissions enabled; run `chmod 600 {shlex.quote(str(secret_file))}`."
                         )
@@ -1150,6 +1284,7 @@ def main(argv: list[str] | None = None) -> int:
                     return 0
                 ensure_private_dir(log_dir)
                 ensure_private_dir(service_path.parent)
+                retire_legacy_launchd_plists(service_path.parent, activate=not args.no_activate)
                 atomic_write_private_bytes(service_path, plist_bytes)
                 if not args.no_activate and shutil.which("launchctl") and hasattr(os, "getuid"):
                     uid = os.getuid()
@@ -1159,13 +1294,25 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             # target_os == "windows"
-            schtasks_argv = build_windows_schtasks_create_argv(exec_argv=exec_argv)
+            cmd_launcher_text = render_windows_cmd_launcher(
+                working_dir=working_dir,
+                exec_argv=exec_argv,
+            )
+            schtasks_argv = build_windows_schtasks_create_argv(
+                exec_argv=exec_argv,
+                launcher_cmd_path=service_path,
+            )
             if args.dry_run:
                 print(" ".join(schtasks_argv))
                 return 0
+            ensure_private_dir(service_path.parent)
+            retire_legacy_windows_autostart(service_path.parent, activate=not args.no_activate)
+            atomic_write_private_bytes(service_path, cmd_launcher_text.encode("utf-8"))
             if not args.no_activate:
                 subprocess.run(schtasks_argv, check=True)
-            print(f"[install-autostart] Registered Windows logon scheduled task: {WINDOWS_TASK_NAME}")
+            print(
+                f"[install-autostart] Installed Windows launcher {service_path} and task: {WINDOWS_TASK_NAME}"
+            )
             return 0
 
         except (ValueError, RuntimeError, subprocess.CalledProcessError) as exc:

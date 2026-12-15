@@ -8,7 +8,7 @@ import java.io.InputStream;
 import java.util.Properties;
 
 /**
- * Compile-time and sealed-asset security lock configuration for Chaos Terminal Android.
+ * Compile-time and sealed-asset security lock configuration for ChaosTerminal Android.
  */
 public final class AndroidLockConfig {
 

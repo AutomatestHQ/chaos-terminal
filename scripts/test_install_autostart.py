@@ -127,7 +127,8 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
         service_block = lines[service_idx:install_idx]
         self.assertIn("KillMode=process", service_block)
         self.assertIn("UMask=0077", service_block)
-        self.assertIn("NoNewPrivileges=true", service_block)
+        # Per-session PR_SET_NO_NEW_PRIVS is enforced by HostSudoSupport when allowSudo=false
+        self.assertNotIn("NoNewPrivileges=true", service_block)
         self.assertTrue(any("--internet-tunnel" in ln and ln.startswith("ExecStart=") for ln in service_block))
 
     def test_persistent_jar_staging_survives_tmp_deletion_across_os_backends(self) -> None:
@@ -911,6 +912,72 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             )
             self.assertEqual(rc2, 0)
             self.assertEqual(bashrc.read_text(encoding="utf-8"), migrated)
+
+
+
+    def test_legacy_macos_launchd_and_windows_schtasks_retirement(self) -> None:
+        with tempfile.TemporaryDirectory() as home_tmp:
+            home = Path(home_tmp).resolve()
+            fake_jar = home / "source-daemon.jar"
+            ia.atomic_write_private_bytes(fake_jar, b"PK\x03\x04CROSS_OS_JAR")
+
+            launch_agents = home / "Library" / "LaunchAgents"
+            launch_agents.mkdir(parents=True, exist_ok=True)
+            legacy_plist = launch_agents / "io.shafthq.chaosterm.daemon.plist"
+            legacy_plist.write_text("<plist/>", encoding="utf-8")
+
+            rc_mac = ia.main(
+                [
+                    "install",
+                    "--os",
+                    "darwin",
+                    "--home-dir",
+                    str(home),
+                    "--daemon-jar",
+                    str(fake_jar),
+                    "--no-activate",
+                    "--skip-doctor-preflight",
+                ]
+            )
+            self.assertEqual(rc_mac, 0)
+            self.assertFalse(legacy_plist.exists())
+            new_plist = launch_agents / "org.automatest.chaos-terminal.plist"
+            self.assertTrue(new_plist.is_file())
+            plist_data = plistlib.loads(new_plist.read_bytes())
+            self.assertEqual(plist_data["Label"], "org.automatest.chaos-terminal")
+            self.assertIn("/opt/homebrew/bin", plist_data["EnvironmentVariables"]["PATH"])
+
+            win_cfg = home / ".config" / "chaos-terminal"
+            win_cfg.mkdir(parents=True, exist_ok=True)
+            legacy_win_cmd = win_cfg / "ChaosPocketTerminalDaemon.cmd"
+            legacy_win_cmd.write_text("@echo off\r\n", encoding="utf-8")
+
+            recorded_win_cmds: list[list[str]] = []
+
+            def _fake_win_run(cmd: list[str], *args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+                recorded_win_cmds.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with (
+                mock.patch("install_autostart.shutil.which", side_effect=lambda name: f"C:/Windows/System32/{name}.exe"),
+                mock.patch("install_autostart.subprocess.run", side_effect=_fake_win_run),
+            ):
+                rc_win = ia.main(
+                    [
+                        "install",
+                        "--os",
+                        "windows",
+                        "--home-dir",
+                        str(home),
+                        "--daemon-jar",
+                        str(fake_jar),
+                        "--skip-doctor-preflight",
+                    ]
+                )
+            self.assertEqual(rc_win, 0)
+            self.assertFalse(legacy_win_cmd.exists())
+            self.assertTrue(any("ChaosPocketTerminalDaemon" in cmd and "/Delete" in cmd for cmd in recorded_win_cmds))
+            self.assertTrue(any("ChaosTerminalDaemon" in cmd and "/Create" in cmd for cmd in recorded_win_cmds))
 
 
 if __name__ == "__main__":

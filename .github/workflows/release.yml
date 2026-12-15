@@ -1,4 +1,4 @@
-name: Chaos Terminal GitHub Release Pipeline
+name: ChaosTerminal GitHub Release Pipeline
 
 on:
   push:
@@ -229,7 +229,7 @@ jobs:
         run: |
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat <<EOF > "$NOTES_FILE"
-          ## Chaos Terminal ${RELEASE_TAG}
+          ## ChaosTerminal ${RELEASE_TAG}
 
           ### Included Artifacts (Unsealed Zero-PII Templates & Supply-Chain Proofs)
           - **Workstation Daemon Template:** \`chaos-terminal-${RELEASE_TAG}-daemon-template.zip\`
@@ -251,7 +251,7 @@ jobs:
             gh release upload "$RELEASE_TAG" dist/* --clobber
           else
             gh release create "$RELEASE_TAG" dist/* \
-              --title "Chaos Terminal ${RELEASE_TAG}" \
+              --title "ChaosTerminal ${RELEASE_TAG}" \
               --notes-file "$NOTES_FILE" \
               --generate-notes \
               "${EXTRA_FLAGS[@]}"

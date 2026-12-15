@@ -38,7 +38,7 @@ import java.util.Objects;
 /**
  * Shared pure-Java UI view builders, workspace chrome views (top bar, status banners, HUD chips,
  * empty/loading cards, responsive split/drawer layout), accessibility helpers, and clipboard
- * utilities for Chaos Terminal (API 29-35, zero XML layout bloat).
+ * utilities for ChaosTerminal (API 29-35, zero XML layout bloat).
  */
 final class TerminalUiKit {
 
@@ -750,7 +750,7 @@ final class TerminalUiKit {
             topTitleCol.setOnClickListener(v -> actions.onRenameActiveSession());
 
             topSessionTitleView = new TextView(activity);
-            topSessionTitleView.setText("Chaos Terminal");
+            topSessionTitleView.setText("ChaosTerminal");
             topSessionTitleView.setTextColor(pal.textPrimary);
             topSessionTitleView.setTypeface(Typeface.DEFAULT_BOLD);
             topSessionTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
@@ -1085,7 +1085,7 @@ final class TerminalUiKit {
             emptySpawnBtn =
                     createActionPillButton(
                             activity,
-                            "+  Spawn Chaos Terminal",
+                            "+  Spawn ChaosTerminal",
                             pal.jumpPillFill,
                             pal.jumpPillText,
                             pal.accentCyan);
@@ -1200,7 +1200,7 @@ final class TerminalUiKit {
         }
 
         void bindNoActiveSessionHeader(String fallbackHostPort) {
-            topSessionTitleView.setText("Chaos Terminal");
+            topSessionTitleView.setText("ChaosTerminal");
             if (topSessionStatePillView != null) {
                 topSessionStatePillView.setVisibility(View.GONE);
                 lastRenderedTopStatePill = null;

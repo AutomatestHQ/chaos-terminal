@@ -89,6 +89,10 @@ public final class WsEnvelopeCodec {
         first = appendLong(sb, first, "startOffset", frame.startOffset());
         first = appendLong(sb, first, "endOffset", frame.endOffset());
         first = appendLong(sb, first, "serverTimestampMs", frame.serverTimestampMs());
+        first = appendBool(sb, first, "sudoSupported", frame.sudoSupported());
+        first = appendBool(sb, first, "allowSudo", frame.allowSudo());
+        first = appendStr(sb, first, "hostOsFamily", frame.hostOsFamily());
+        first = appendBool(sb, first, "daemonRestartNeededForSudo", frame.daemonRestartNeededForSudo());
         if (frame.serverHealth() != null) {
             if (!first) sb.append(',');
             first = false;
@@ -161,6 +165,10 @@ public final class WsEnvelopeCodec {
         f = appendLong(sb, f, "lastBeaconPublishAtMs", h.lastBeaconPublishAtMs());
         f = appendStr(sb, f, "lastBeaconStatus", h.lastBeaconStatus());
         f = appendLong(sb, f, "oidcJwksCacheAgeSec", h.oidcJwksCacheAgeSec());
+        f = appendBool(sb, f, "sudoSupported", h.sudoSupported());
+        f = appendBool(sb, f, "allowSudo", h.allowSudo());
+        f = appendStr(sb, f, "hostOsFamily", h.hostOsFamily());
+        f = appendBool(sb, f, "daemonRestartNeededForSudo", h.daemonRestartNeededForSudo());
         if (!f) sb.append(',');
         sb.append("\"recentEvents\":[");
         List<String> events = h.recentEvents();
@@ -264,6 +272,16 @@ public final class WsEnvelopeCodec {
         }
         Long endOffset = StrictJson.optLong(map, "endOffset");
         Long serverTimestampMs = StrictJson.optLong(map, "serverTimestampMs");
+        Boolean sudoSupported = StrictJson.optBool(map, "sudoSupported");
+        Boolean allowSudo = StrictJson.optBool(map, "allowSudo");
+        if (allowSudo == null) {
+            allowSudo = StrictJson.optBool(map, "enableSudo");
+        }
+        String hostOsFamily = StrictJson.optString(map, "hostOsFamily");
+        Boolean daemonRestartNeededForSudo = StrictJson.optBool(map, "daemonRestartNeededForSudo");
+        if (daemonRestartNeededForSudo == null) {
+            daemonRestartNeededForSudo = StrictJson.optBool(map, "daemonNoNewPrivsLocked");
+        }
 
         WsEnvelope.ServerHealthSnapshot serverHealth = null;
         Object rawHealth = map.get("serverHealth");
@@ -280,6 +298,14 @@ public final class WsEnvelopeCodec {
                     }
                 }
             }
+            Boolean healthAllowSudo = StrictJson.optBool(hm, "allowSudo");
+            if (healthAllowSudo == null) {
+                healthAllowSudo = StrictJson.optBool(hm, "enableSudo");
+            }
+            Boolean healthRestartNeeded = StrictJson.optBool(hm, "daemonRestartNeededForSudo");
+            if (healthRestartNeeded == null) {
+                healthRestartNeeded = StrictJson.optBool(hm, "daemonNoNewPrivsLocked");
+            }
             serverHealth = new WsEnvelope.ServerHealthSnapshot(
                     StrictJson.optString(hm, "daemonVersion"),
                     StrictJson.optLongOrDefault(hm, "uptimeMs", 0L),
@@ -295,7 +321,11 @@ public final class WsEnvelopeCodec {
                     StrictJson.optLongOrDefault(hm, "lastBeaconPublishAtMs", 0L),
                     StrictJson.optString(hm, "lastBeaconStatus"),
                     StrictJson.optLongOrDefault(hm, "oidcJwksCacheAgeSec", 0L),
-                    recentEvents);
+                    recentEvents,
+                    StrictJson.optBool(hm, "sudoSupported"),
+                    healthAllowSudo,
+                    StrictJson.optString(hm, "hostOsFamily"),
+                    healthRestartNeeded);
         }
 
         List<SessionSummary> sessions = new ArrayList<>();
@@ -375,6 +405,10 @@ public final class WsEnvelopeCodec {
                 .endOffset(endOffset)
                 .serverTimestampMs(serverTimestampMs)
                 .serverHealth(serverHealth)
+                .sudoSupported(sudoSupported)
+                .allowSudo(allowSudo)
+                .hostOsFamily(hostOsFamily)
+                .daemonRestartNeededForSudo(daemonRestartNeededForSudo)
                 .build();
     }
 

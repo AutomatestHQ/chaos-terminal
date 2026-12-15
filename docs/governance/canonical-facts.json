@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0",
-  "release_version": "4.1.2",
+  "release_version": "4.2.0",
   "android_package": "io.shafthq.chaosterm.android",
-  "android_version_code": 20,
+  "android_version_code": 21,
   "java_release": 17,
   "android_min_sdk": 29,
   "android_target_sdk": 35,
@@ -37,6 +37,7 @@
     "GATE_3_SERVER_OIDC": "GoogleOidcVerifier",
     "GATE_3_CLIENT_VAULT": "PhoneDeviceGuard",
     "PTY_MULTIPLEXER": "PtySessionManager",
-    "DESKTOP_MIRROR": "DesktopConsoleMirrorServer"
+    "DESKTOP_MIRROR": "DesktopConsoleMirrorServer",
+    "SUDO_GUARD": "HostSudoSupport"
   }
 }

@@ -3,13 +3,13 @@
 - **Navigation:** [Documentation Index](INDEX.md) | [Architecture](../ARCHITECTURE.md) | [Security](../SECURITY.md) | [Glossary](../GLOSSARY.md) | [ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md) | [ADR-002](ADR-002-google-oidc-pkce-native-auth.md)
 - **Status:** Accepted (Updated `2026-12-12`)
 - **Date:** 2026-12-10
-- **Deciders:** ShaftHQ Architecture & Security Audit Guild (`Chaos Terminal` / `ShaftHQ/chaos-pocket-terminal`)
+- **Deciders:** ShaftHQ Architecture & Security Audit Guild (`ChaosTerminal` / `ShaftHQ/chaos-terminal`)
 - **Related Controls:** POSIX.1-2017 `pty(7)` / `termios(3)`, Win32 ConPTY, OWASP ASVS v5.0.0 (V5, V12), OWASP API4:2023, `CWE-78`, `CWE-208`, `CWE-214`
 
 ## Context and Problem Statement
 
 Standard Java `ProcessBuilder` pipelines attach anonymous FIFO pipes (`pipe(2)`) to child `stdin`, `stdout`, and
-`stderr`. For **Chaos Terminal** driving AI coding agents (`agy`, `claude`, `codex`, `gemini`, `grok`,
+`stderr`. For **ChaosTerminal** driving AI coding agents (`agy`, `claude`, `codex`, `gemini`, `grok`,
 `opencode`, `copilot`, `cursor`), editors (`nvim`), monitors (`htop`), and Git TUIs (`lazygit`, `fzf`) on a paired
 workstation after clearing Gates 0–3 ([ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md),
 [ADR-002](ADR-002-google-oidc-pkce-native-auth.md)), pipe-backed subprocesses fail fatally:

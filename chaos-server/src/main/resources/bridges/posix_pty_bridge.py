@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import collections
+import ctypes
 import errno
 import fcntl
 import os
@@ -35,6 +36,10 @@ if pid == 0:
         os.environ["TERM"] = "xterm-256color"
         os.environ["COLORTERM"] = "truecolor"
         os.environ["CHAOSTERM_MANAGED_PTY"] = "1"
+        if os.environ.get("CHAOSTERM_ENFORCE_NNP") == "1" and sys.platform.startswith("linux"):
+            _libc = ctypes.CDLL(None, use_errno=True)
+            if _libc.prctl(38, 1, 0, 0, 0) != 0:
+                raise OSError(ctypes.get_errno(), "prctl(PR_SET_NO_NEW_PRIVS) failed")
         if cwd and os.path.isdir(cwd):
             os.chdir(cwd)
         os.execvp(cmd_argv[0], cmd_argv)

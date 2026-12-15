@@ -14,7 +14,7 @@ import java.util.Locale;
 /**
  * High-contrast Dark and Light theme palettes, persisted user preferences (theme mode &
  * notifications toggle), system bar icon polarity helpers, and Light-Mode ANSI terminal
- * color contrast adaptation for Chaos Terminal (API 29-35).
+ * color contrast adaptation for ChaosTerminal (API 29-35).
  */
 public final class ThemePalette {
 

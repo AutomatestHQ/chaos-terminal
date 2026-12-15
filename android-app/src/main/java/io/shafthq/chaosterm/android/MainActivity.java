@@ -38,7 +38,7 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * Primary Chaos Terminal Android activity (API 29-35).
+ * Primary ChaosTerminal Android activity (API 29-35).
  * Orchestrates hardware keystore boot integrity, WebSocket lifecycle, responsive session drawer,
  * durable {@code onStop()} snapshot persistence, and cohesive package-private UI controllers.
  */
@@ -110,6 +110,7 @@ public final class MainActivity extends Activity
     private boolean notificationsEnabled = true;
     private boolean autoWatchEnabled = true;
     private boolean headedSpawnMode = false;
+    private boolean allowSudoEnabled = WorkspaceSettingsController.DEFAULT_ALLOW_SUDO;
     private boolean globalAutoFollowEnabled = true;
     private boolean defaultRawInputMode = false;
     private int scrollbackMaxLines = TerminalSessionDiskCache.DEFAULT_SCROLLBACK_MAX_LINES;
@@ -185,8 +186,10 @@ public final class MainActivity extends Activity
             lockConfig = watchController.lockConfig();
             deviceGuard = watchController.deviceGuard();
             headedSpawnMode = deviceGuard.loadDefaultHeadedMode();
+            allowSudoEnabled = deviceGuard.loadAllowSudo();
             authManager = watchController.authManager();
             wsClient = watchController.wsClient();
+            wsClient.setLocalDesiredAllowSudo(allowSudoEnabled);
             diskCache = watchController.diskCache();
             activeProcessDiskCache = diskCache;
 
@@ -1788,6 +1791,7 @@ public final class MainActivity extends Activity
     @Override public String activeSessionId() { return activeSessionId; }
     @Override public boolean isActivityStarted() { return activityStarted; }
     @Override public boolean isGlobalAutoFollowEnabled() { return globalAutoFollowEnabled; }
+    @Override public boolean isAllowSudoEnabled() { return allowSudoEnabled; }
     @Override public boolean isHeadedSpawnMode() { return headedSpawnMode; }
     @Override public boolean isDefaultRawInputMode() { return defaultRawInputMode; }
     @Override public int scrollbackMaxLines() { return scrollbackMaxLines; }
@@ -1801,6 +1805,13 @@ public final class MainActivity extends Activity
         this.globalAutoFollowEnabled = enabled;
         persistWorkspacePrefsAsync();
         viewportController.onGlobalAutoFollowToggled(enabled);
+    }
+
+    @Override
+    public void setAllowSudoEnabled(boolean enabled) {
+        this.allowSudoEnabled = enabled;
+        deviceGuard.saveAllowSudo(enabled);
+        wsClient.sendSudoPolicyUpdate(enabled);
     }
 
     @Override

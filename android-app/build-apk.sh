@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deterministic zero-Gradle / zero-AAR standalone Android API 35 APK builder for io.shafthq.chaosterm.android.
+# Deterministic zero-Gradle / zero-AAR standalone Android API 35 APK builder for io.shafthq.chaosterm.android (ChaosTerminal).
 # Pipeline: stage 0600 AndroidManifest.merged.xml -> aapt2 compile -> aapt2 link -> javac --release 17 -> d8 --min-api 29 -> zip -X -> zipalign -> apksigner (env: secrets, RETRO-CARBON-16)
 set -euo pipefail
 
@@ -158,7 +158,7 @@ STORE_PASS="${CHAOSTERM_RELEASE_STORE_PASSWORD:-chaosterm-quantum-2026}"
 KEY_PASS="${CHAOSTERM_RELEASE_KEY_PASSWORD:-$STORE_PASS}"
 KEY_ALIAS="${CHAOSTERM_RELEASE_KEY_ALIAS:-chaos-terminal}"
 
-rm -rf "$BUILD_DIR"
+"$PYTHON_BIN" -c 'import pathlib, shutil, sys; p = pathlib.Path(sys.argv[1]); shutil.rmtree(p) if p.exists() else None' "$(to_host_path "$BUILD_DIR")"
 mkdir -p "$GEN_SRC_DIR" "$CLASSES_DIR" "$DEX_DIR" "$SCRIPT_DIR/src/main/assets"
 
 # Stage 0600 AndroidManifest.merged.xml inside $BUILD_DIR without mutating tracked src/main/AndroidManifest.xml.
@@ -245,10 +245,10 @@ write_javac_argfile() {
 pack_classes_jar() {
   local classes_dir="$1"
   local out_jar="$2"
-  rm -f "$out_jar"
   "$PYTHON_BIN" -c '
-import os, sys, zipfile
+import os, pathlib, sys, zipfile
 src_dir, out_jar = sys.argv[1], sys.argv[2]
+pathlib.Path(out_jar).unlink(missing_ok=True)
 entries = []
 for root, _, files in os.walk(src_dir):
     for name in files:
@@ -413,7 +413,7 @@ if [ ! -f "$KEYSTORE_PATH" ]; then
       -keysize 256 \
       -sigalg SHA256withECDSA \
       -validity 3650 \
-      -dname "CN=Chaos Terminal Build Signer, OU=MobileSecurity, O=ShaftHQ" >/dev/null 2>&1
+      -dname "CN=ChaosTerminal Build Signer, OU=MobileSecurity, O=ShaftHQ" >/dev/null 2>&1
   )
 fi
 

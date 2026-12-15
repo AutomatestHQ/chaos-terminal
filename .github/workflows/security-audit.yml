@@ -1,4 +1,4 @@
-name: Chaos Terminal Security Audit & CodeQL
+name: ChaosTerminal Security Audit & CodeQL
 
 on:
   push:

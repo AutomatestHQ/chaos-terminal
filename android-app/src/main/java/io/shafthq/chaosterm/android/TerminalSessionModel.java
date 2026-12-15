@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Thread-safe session metadata, byte-offset {@code outputWatermark}, and ANSI scrollback buffer
- * model for a remote Chaos Terminal tab.
+ * model for a remote ChaosTerminal tab.
  */
 public final class TerminalSessionModel {
 
