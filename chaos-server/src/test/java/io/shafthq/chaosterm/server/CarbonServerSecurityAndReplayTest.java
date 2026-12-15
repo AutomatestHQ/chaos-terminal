@@ -1053,7 +1053,7 @@ public final class CarbonServerSecurityAndReplayTest {
                     new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
             Assert.assertEquals(verCode, ChaosDaemonMain.EX_OK);
             Assert.assertTrue(
-                    verOut.toString(StandardCharsets.UTF_8).trim().startsWith("chaos-term server v4.2.1"),
+                    verOut.toString(StandardCharsets.UTF_8).trim().startsWith("chaos-term server v4.2.2"),
                     "Unexpected --version output: " + verOut.toString(StandardCharsets.UTF_8));
 
             // Unsealed template config -> exit 78 (EX_CONFIG)
@@ -1912,7 +1912,7 @@ public final class CarbonServerSecurityAndReplayTest {
                     new PrintStream(docErr, true, StandardCharsets.UTF_8));
             Map<String, Object> parsedDoc =
                     io.shafthq.chaosterm.core.StrictJson.parseObject(docOut.toString(StandardCharsets.UTF_8));
-            Assert.assertEquals(io.shafthq.chaosterm.core.StrictJson.reqString(parsedDoc, "version"), "4.2.1");
+            Assert.assertEquals(io.shafthq.chaosterm.core.StrictJson.reqString(parsedDoc, "version"), "4.2.2");
             Assert.assertTrue(parsedDoc.containsKey("trackedSessionsCount"));
             Assert.assertNotNull(io.shafthq.chaosterm.core.StrictJson.optList(parsedDoc, "trackedSessions"));
         } finally {

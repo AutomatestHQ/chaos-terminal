@@ -56,7 +56,7 @@ import javax.net.ssl.SSLContext;
  */
 public final class ChaosDaemonMain {
 
-    public static final String VERSION = "4.2.1";
+    public static final String VERSION = "4.2.2";
     public static final int DEFAULT_PORT = RuntimeDaemonConfig.DEFAULT_PORT;
     public static final int DEFAULT_RELAY_PORT = RuntimeDaemonConfig.DEFAULT_RELAY_PORT;
 
@@ -66,8 +66,24 @@ public final class ChaosDaemonMain {
     public static final int EX_CONFIG = 78;
 
     private static final String LEGACY_CLASSPATH_KEYSTORE = "/chaosterm-server.p12";
-    private static final Pattern TRYCLOUDFLARE_URL_PATTERN =
-            Pattern.compile("https://[a-zA-Z0-9-]+\\.trycloudflare\\.com");
+    static final Pattern TRYCLOUDFLARE_URL_PATTERN =
+            Pattern.compile(
+                    "https://(?!api\\.)[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)+\\.trycloudflare\\.com",
+                    Pattern.CASE_INSENSITIVE);
+
+    static Optional<String> extractQuickTunnelWssUrl(String logLine) {
+        if (logLine == null || logLine.isEmpty()) {
+            return Optional.empty();
+        }
+        Matcher m = TRYCLOUDFLARE_URL_PATTERN.matcher(logLine);
+        while (m.find()) {
+            String candidate = "wss://" + m.group().substring("https://".length()).toLowerCase(Locale.ROOT);
+            if (EncryptedRendezvousBeacon.isValidTunnelWssEndpoint(candidate)) {
+                return Optional.of(candidate);
+            }
+        }
+        return Optional.empty();
+    }
     private static final Set<OpenOption> OPEN_READ_NOFOLLOW =
             Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
 
@@ -1305,10 +1321,13 @@ public final class ChaosDaemonMain {
                             new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
                         String line;
                         while (!stopping.get() && (line = br.readLine()) != null) {
-                            Matcher m = TRYCLOUDFLARE_URL_PATTERN.matcher(line);
-                            if (m.find()) {
-                                String wssUrl = "wss://" + m.group().substring("https://".length());
-                                latestWssUrl.set(wssUrl);
+                            Optional<String> extracted = extractQuickTunnelWssUrl(line);
+                            if (extracted.isPresent()) {
+                                String wssUrl = extracted.get();
+                                String prevUrl = latestWssUrl.getAndSet(wssUrl);
+                                if (wssUrl.equalsIgnoreCase(prevUrl)) {
+                                    continue;
+                                }
                                 out.println("========================================================================");
                                 out.println("  INTERNET ENDPOINT READY (Zero-Trust End-to-End AES-256-GCM):");
                                 out.println("  Endpoint -> " + wssUrl);

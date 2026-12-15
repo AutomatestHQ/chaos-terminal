@@ -1240,4 +1240,27 @@ public final class CarbonAndroidPolicyAndStoreTest {
         Assert.assertTrue(report.contains("=== ChaosTerminal Diagnostics & Retrospectives ==="));
         Assert.assertTrue(report.contains("Host OS: linux · Sudo: disabled (supported)"));
     }
+
+    @Test
+    public void verifyFastPreAuthTunnelTimeoutAndPoisonedEndpointRejection() {
+        Assert.assertEquals(PhoneDeviceGuard.normalizeInternetWssEndpoint("wss://api.trycloudflare.com"), "");
+        Assert.assertEquals(PhoneDeviceGuard.normalizeInternetWssEndpoint("https://api.trycloudflare.com"), "");
+        Assert.assertEquals(PhoneDeviceGuard.normalizeInternetWssEndpoint("wss://trycloudflare.com"), "");
+        Assert.assertEquals(
+                PhoneDeviceGuard.normalizeInternetWssEndpoint(
+                        "https://link-revolutionary-knee-waters.trycloudflare.com"),
+                "wss://link-revolutionary-knee-waters.trycloudflare.com");
+
+        int cachedProbeSoTimeout =
+                MtlsWsClient.computePreAuthHandshakeSoTimeoutMs(
+                        MtlsWsClient.WSS_CACHED_TUNNEL_PROBE_TIMEOUT_MS);
+        Assert.assertEquals(cachedProbeSoTimeout, MtlsWsClient.WSS_PRE_AUTH_HANDSHAKE_TIMEOUT_MS);
+        Assert.assertTrue(
+                cachedProbeSoTimeout <= 10_000,
+                "Pre-auth handshake read timeout must never stall for 45s on dead Quick Tunnels");
+        Assert.assertTrue(
+                MtlsWsClient.isEphemeralQuickTunnelHost(
+                        "bridge-letters-wells-roots.trycloudflare.com"));
+        Assert.assertFalse(MtlsWsClient.isEphemeralQuickTunnelHost("term.automatest.org"));
+    }
 }

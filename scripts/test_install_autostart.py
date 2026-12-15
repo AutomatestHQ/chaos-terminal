@@ -980,5 +980,18 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             self.assertTrue(any("ChaosTerminalDaemon" in cmd and "/Create" in cmd for cmd in recorded_win_cmds))
 
 
+
+    def test_sourcing_install_chaos_autostart_sh_does_not_terminate_calling_shell(self) -> None:
+        wrapper = Path(__file__).resolve().parent / "install-chaos-autostart.sh"
+        proc = subprocess.run(
+            ["bash", "-c", f'. "{wrapper}" --help >/dev/null && printf "SHELL_SURVIVED"'],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertEqual(proc.stdout, "SHELL_SURVIVED")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

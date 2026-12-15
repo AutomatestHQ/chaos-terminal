@@ -639,4 +639,54 @@ public final class CarbonProtocolCoreRegressionTest {
         Assert.assertEquals(decPong.type(), WsEnvelope.TYPE_PONG);
         Assert.assertEquals(decPong.serverTimestampMs(), Long.valueOf(1_796_900_001_000L));
     }
+
+    @Test
+    public void verifyBeaconRejectsApiTrycloudflarePoisoningAndSkipsToFreshestValidTunnel() throws Exception {
+        Assert.assertFalse(EncryptedRendezvousBeacon.isValidTunnelWssEndpoint("wss://api.trycloudflare.com"));
+        Assert.assertFalse(EncryptedRendezvousBeacon.isValidTunnelWssEndpoint("wss://trycloudflare.com"));
+        Assert.assertFalse(EncryptedRendezvousBeacon.isValidTunnelWssEndpoint("wss://singleword.trycloudflare.com"));
+        Assert.assertFalse(EncryptedRendezvousBeacon.isValidTunnelWssEndpoint("wss://update.argotunnel.com"));
+        Assert.assertFalse(EncryptedRendezvousBeacon.isValidTunnelWssEndpoint("https://link-revolutionary-knee-waters.trycloudflare.com"));
+
+        Assert.assertTrue(EncryptedRendezvousBeacon.isValidTunnelWssEndpoint(
+                "wss://link-revolutionary-knee-waters.trycloudflare.com"));
+        Assert.assertTrue(EncryptedRendezvousBeacon.isValidTunnelWssEndpoint(
+                "wss://custom-relay.automatest.org/chaosterm/ws"));
+
+        java.security.KeyPairGenerator kpg = java.security.KeyPairGenerator.getInstance("EC");
+        kpg.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
+        java.security.KeyPair srvKp = kpg.generateKeyPair();
+        java.security.KeyPair cliKp = kpg.generateKeyPair();
+        PinnedEcdhE2eeChannel.IdentityMaterial srvId =
+                new PinnedEcdhE2eeChannel.IdentityMaterial(srvKp.getPrivate(), srvKp.getPublic());
+        PinnedEcdhE2eeChannel.IdentityMaterial cliId =
+                new PinnedEcdhE2eeChannel.IdentityMaterial(cliKp.getPrivate(), cliKp.getPublic());
+
+        long now = 1_797_000_000_000L;
+        Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> EncryptedRendezvousBeacon.sealBeacon(
+                        "wss://api.trycloudflare.com",
+                        now,
+                        SAMPLE_SALT_HEX,
+                        srvId,
+                        cliId.spkiSha256Hex()));
+
+        String validSealed = EncryptedRendezvousBeacon.sealBeacon(
+                "wss://link-revolutionary-knee-waters.trycloudflare.com",
+                now,
+                SAMPLE_SALT_HEX,
+                srvId,
+                cliId.spkiSha256Hex());
+        EncryptedRendezvousBeacon.VerifiedBeacon verified =
+                EncryptedRendezvousBeacon.openAndVerifyBeacon(
+                        validSealed,
+                        SAMPLE_SALT_HEX,
+                        srvId.spkiSha256Hex(),
+                        cliId.spkiSha256Hex(),
+                        now + 1_000L);
+        Assert.assertEquals(
+                verified.wssUrl(),
+                "wss://link-revolutionary-knee-waters.trycloudflare.com");
+    }
 }

@@ -49,7 +49,9 @@ INSTALL_PY_HOST="$(to_python_path "$INSTALL_PY")"
 if [ "$#" -gt 0 ]; then
   case "$1" in
     uninstall|status|-h|--help)
-      exec "$PYTHON_BIN" "$INSTALL_PY_HOST" "$@"
+      "$PYTHON_BIN" "$INSTALL_PY_HOST" "$@"
+      _rc=$?
+      return "$_rc" 2>/dev/null || exit "$_rc"
       ;;
     install)
       shift
@@ -88,4 +90,6 @@ if [ "$has_mode" -eq 0 ]; then
 fi
 cmd_args+=("$@")
 
-exec "$PYTHON_BIN" "$INSTALL_PY_HOST" "${cmd_args[@]}"
+"$PYTHON_BIN" "$INSTALL_PY_HOST" "${cmd_args[@]}"
+_rc=$?
+return "$_rc" 2>/dev/null || exit "$_rc"

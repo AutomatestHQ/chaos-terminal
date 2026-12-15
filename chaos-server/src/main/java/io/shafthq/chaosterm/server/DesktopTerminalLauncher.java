@@ -694,7 +694,7 @@ public final class DesktopTerminalLauncher {
                 ProcessBuilder pb = new ProcessBuilder(cmd);
                 pb.directory(Path.of(resolvedCwd).toFile());
                 pb.environment().put(ENV_ATTACH_TOKEN_FILE, grant.tokenFile().toString());
-                pb.redirectErrorStream(true);
+                configureDetachedGuiProcessIo(pb, true);
                 Process proc = pb.start();
                 boolean exitedQuick = proc.waitFor(600, TimeUnit.MILLISECONDS);
                 if (!exitedQuick || proc.exitValue() == 0) {
@@ -748,7 +748,7 @@ public final class DesktopTerminalLauncher {
                 try {
                     ProcessBuilder pb = new ProcessBuilder(buildMacOsOsascriptCommand(iterm, launcherSh));
                     pb.directory(Path.of(resolvedCwd).toFile());
-                    pb.redirectErrorStream(true);
+                    configureDetachedGuiProcessIo(pb, false);
                     Process proc = pb.start();
                     if (proc.waitFor(3_000, TimeUnit.MILLISECONDS) && proc.exitValue() == 0) {
                         return;
@@ -781,13 +781,13 @@ public final class DesktopTerminalLauncher {
                 guiEnv.getOrDefault("PATH", System.getenv("PATH")));
         for (List<String> cmd : candidates) {
             try {
-                ProcessBuilder pb = new ProcessBuilder(cmd);
+                ProcessBuilder pb = new ProcessBuilder(wrapPosixDetachedSessionCommand(cmd));
                 pb.directory(Path.of(resolvedCwd).toFile());
                 pb.environment().putAll(guiEnv);
                 if (optionalTokenFile != null) {
                     pb.environment().put(ENV_ATTACH_TOKEN_FILE, optionalTokenFile.toString());
                 }
-                pb.redirectErrorStream(true);
+                configureDetachedGuiProcessIo(pb, false);
                 Process proc = pb.start();
                 boolean exitedQuick = proc.waitFor(600, TimeUnit.MILLISECONDS);
                 if (!exitedQuick || proc.exitValue() == 0) {
@@ -805,6 +805,76 @@ public final class DesktopTerminalLauncher {
         return "'" + s.replace("'", "'\"'\"'") + "'";
     }
 
+    static void configureDetachedGuiProcessIo(ProcessBuilder pb, boolean windowsHost) {
+        Objects.requireNonNull(pb, "pb must not be null");
+        pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+        pb.redirectError(ProcessBuilder.Redirect.DISCARD);
+        if (!windowsHost) {
+            File devNull = new File("/dev/null");
+            if (devNull.exists()) {
+                pb.redirectInput(ProcessBuilder.Redirect.from(devNull));
+            }
+        }
+    }
+
+    static List<String> wrapPosixDetachedSessionCommand(List<String> cmd) {
+        Objects.requireNonNull(cmd, "cmd must not be null");
+        if (cmd.isEmpty()) {
+            return cmd;
+        }
+        String firstName = Path.of(cmd.get(0)).getFileName().toString();
+        if ("setsid".equals(firstName)) {
+            return cmd;
+        }
+        for (String setsidPath : new String[]{"/usr/bin/setsid", "/bin/setsid"}) {
+            if (Files.isExecutable(Path.of(setsidPath))) {
+                List<String> wrapped = new ArrayList<>(1 + cmd.size());
+                wrapped.add(setsidPath);
+                wrapped.addAll(cmd);
+                return List.copyOf(wrapped);
+            }
+        }
+        return cmd;
+    }
+
+    static Map<String, String> parseSystemdShowEnvironmentOutput(String rawOutput) {
+        Map<String, String> parsed = new LinkedHashMap<>();
+        if (rawOutput == null || rawOutput.isBlank()) {
+            return parsed;
+        }
+        Set<String> allowedKeys = Set.of(
+                "DISPLAY",
+                "WAYLAND_DISPLAY",
+                "XDG_RUNTIME_DIR",
+                "DBUS_SESSION_BUS_ADDRESS",
+                "XAUTHORITY",
+                "XDG_CURRENT_DESKTOP",
+                "PATH",
+                "HOME",
+                "USER",
+                "LANG",
+                "LC_ALL");
+        for (String line : rawOutput.split("\\R")) {
+            int eq = line.indexOf('=');
+            if (eq <= 0) {
+                continue;
+            }
+            String key = line.substring(0, eq).trim();
+            if (!allowedKeys.contains(key)) {
+                continue;
+            }
+            String val = line.substring(eq + 1).trim();
+            if (val.length() >= 2 && ((val.startsWith("'") && val.endsWith("'"))
+                    || (val.startsWith("\"") && val.endsWith("\"")))) {
+                val = val.substring(1, val.length() - 1);
+            }
+            if (!val.isBlank() && val.indexOf('\0') < 0) {
+                parsed.put(key, val);
+            }
+        }
+        return parsed;
+    }
+
     private static Map<String, String> discoverLinuxDesktopSessionEnv() {
         Map<String, String> result = new LinkedHashMap<>();
         Map<String, String> sysEnv = System.getenv();
@@ -814,6 +884,7 @@ public final class DesktopTerminalLauncher {
                 "XDG_RUNTIME_DIR",
                 "DBUS_SESSION_BUS_ADDRESS",
                 "XAUTHORITY",
+                "XDG_CURRENT_DESKTOP",
                 "PATH",
                 "HOME",
                 "USER",
@@ -822,6 +893,17 @@ public final class DesktopTerminalLauncher {
             String val = sysEnv.get(key);
             if (val != null && !val.isBlank()) {
                 result.put(key, val);
+            }
+        }
+        boolean missingDisplay = !hasNonBlank(result, "DISPLAY") && !hasNonBlank(result, "WAYLAND_DISPLAY");
+        boolean missingDbus = !hasNonBlank(result, "DBUS_SESSION_BUS_ADDRESS");
+        if ((missingDisplay || missingDbus) && Files.isExecutable(Path.of("/usr/bin/systemctl"))) {
+            String systemdEnv = BoundedProcessRunner.runForSuccessStdout(
+                    List.of("/usr/bin/systemctl", "--user", "show-environment"),
+                    1_200L,
+                    16_384).orElse(null);
+            for (Map.Entry<String, String> entry : parseSystemdShowEnvironmentOutput(systemdEnv).entrySet()) {
+                result.putIfAbsent(entry.getKey(), entry.getValue());
             }
         }
         return result;

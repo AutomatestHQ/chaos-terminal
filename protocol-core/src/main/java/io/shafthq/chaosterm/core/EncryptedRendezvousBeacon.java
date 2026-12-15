@@ -35,6 +35,8 @@ import javax.net.ssl.HttpsURLConnection;
 public final class EncryptedRendezvousBeacon {
 
     public static final String DEFAULT_RELAY_BASE_URL = "https://ntfy.sh";
+    public static final String BEACON_USER_AGENT =
+            "ChaosTerminal-Beacon/4.2 (+https://github.com/ShaftHQ/chaos-terminal)";
     public static final int MAX_BEACON_HTTP_BYTES = 256 * 1024;
     public static final int MAX_BEACON_HTTP_LINES = 256;
 
@@ -97,6 +99,10 @@ public final class EncryptedRendezvousBeacon {
             String clientSpkiSha256Hex) throws GeneralSecurityException {
         if (wssUrl == null || !wssUrl.startsWith("wss://")) {
             throw new IllegalArgumentException("Beacon wssUrl must start with wss://");
+        }
+        if (!isValidTunnelWssEndpoint(wssUrl)) {
+            throw new IllegalArgumentException(
+                    "Beacon wssUrl must be a valid non-reserved wss:// tunnel endpoint");
         }
         if (timestampMs <= 0L) {
             throw new IllegalArgumentException("Beacon timestampMs must be > 0");
@@ -231,8 +237,9 @@ public final class EncryptedRendezvousBeacon {
             throw new GeneralSecurityException("Expired or future-skewed beacon timestamp");
         }
         String wssUrl = plaintext.substring(sep + 1).trim();
-        if (!wssUrl.startsWith("wss://")) {
-            throw new GeneralSecurityException("Decrypted beacon URL is not wss://");
+        if (!wssUrl.startsWith("wss://") || !isValidTunnelWssEndpoint(wssUrl)) {
+            throw new GeneralSecurityException(
+                    "Decrypted beacon URL is invalid or reserved non-tunnel host");
         }
         return new VerifiedBeacon(wssUrl, ts);
     }
@@ -265,7 +272,9 @@ public final class EncryptedRendezvousBeacon {
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
             conn.setUseCaches(false);
+            conn.setRequestProperty("User-Agent", BEACON_USER_AGENT);
             conn.setRequestProperty("Content-Type", "text/plain; charset=utf-8");
+            conn.setRequestProperty("Cache-Control", "no-cache");
             conn.setRequestProperty("Cache", "yes");
             byte[] body = beaconEnvelopeJson.getBytes(StandardCharsets.US_ASCII);
             conn.setFixedLengthStreamingMode(body.length);
@@ -332,7 +341,7 @@ public final class EncryptedRendezvousBeacon {
         String base = normalizeHttpsRelayBaseUrl(relayBaseUrl);
         int effTimeout = timeoutMs > 0 ? timeoutMs : HTTP_TIMEOUT_MS;
         String topicId = deriveTopicId(installationSaltHex, pinnedServerSpkiSha256Hex, peerBindingHex);
-        URL url = URI.create(base + "/" + topicId + "/raw?poll=1&since=24h").toURL();
+        URL url = URI.create(base + "/" + topicId + "/raw?poll=1&since=12h").toURL();
         HttpsURLConnection conn = (HttpsURLConnection) url.openConnection();
         final List<String> lines;
         try {
@@ -340,6 +349,10 @@ public final class EncryptedRendezvousBeacon {
             conn.setReadTimeout(effTimeout);
             conn.setRequestMethod("GET");
             conn.setUseCaches(false);
+            conn.setRequestProperty("User-Agent", BEACON_USER_AGENT);
+            conn.setRequestProperty("Accept", "text/plain");
+            conn.setRequestProperty("Cache-Control", "no-cache, no-store");
+            conn.setRequestProperty("Pragma", "no-cache");
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
                 throw new IOException("Beacon poll HTTP " + code);
@@ -368,6 +381,45 @@ public final class EncryptedRendezvousBeacon {
             }
         }
         return freshest;
+    }
+
+    public static boolean isValidTunnelWssEndpoint(String rawWssUrl) {
+        if (rawWssUrl == null) {
+            return false;
+        }
+        String trimmed = rawWssUrl.trim();
+        if (!trimmed.startsWith("wss://")) {
+            return false;
+        }
+        final URI uri;
+        try {
+            uri = URI.create(trimmed);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        String host = uri.getHost();
+        if (host == null || host.trim().isEmpty()) {
+            return false;
+        }
+        String lowHost = host.trim().toLowerCase(Locale.ROOT);
+        if ("api.trycloudflare.com".equals(lowHost)
+                || "trycloudflare.com".equals(lowHost)
+                || "update.argotunnel.com".equals(lowHost)
+                || "argotunnel.com".equals(lowHost)) {
+            return false;
+        }
+        if (lowHost.endsWith(".trycloudflare.com")) {
+            String sub = lowHost.substring(0, lowHost.length() - ".trycloudflare.com".length());
+            if (sub.isEmpty()
+                    || sub.contains(".")
+                    || "api".equals(sub)
+                    || sub.startsWith("-")
+                    || sub.endsWith("-")
+                    || sub.indexOf('-') <= 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     static String normalizeHttpsRelayBaseUrl(String relayBaseUrl) {
