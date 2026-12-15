@@ -10,7 +10,7 @@ import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 
 /**
- * Pure anti-aliased {@link Canvas} vector {@link Path} icons for Chaos Terminal.
+ * Pure anti-aliased {@link Canvas} vector {@link Path} icons for ChaosTerminal.
  * Eliminates OEM Android ROM font-glyph variance and optical off-centering on critical terminal
  * controls (Send action arrow, Backspace toolbar key, Watch Bell, Edit Pencil, Copy, More Vert,
  * Plus, and Settings Gear).

@@ -38,14 +38,63 @@ import java.util.Locale;
 
 /**
  * {@link ThemePalette}-aware Unified Settings Gear dialog, {@code POST_NOTIFICATIONS} permission &
- * watch-pin flow, and Diagnostics/Retrospectives viewer controller preserving all v3.5.0 sections
- * while adding dual LAN + Internet {@code wss://} inputs, live transport + ping RTT status,
- * keepalive & scrollback selectors, and zero-PII {@link DiagnosticRetrospectiveStore} + live
- * {@code SERVER_HEALTH} inspection.
+ * watch-pin flow, opt-in {@code Allow sudo (Linux / macOS)} policy toggle (disabled {@code false}
+ * by default), and Diagnostics/Retrospectives viewer controller for ChaosTerminal.
  */
 final class WorkspaceSettingsController {
 
     static final int REQ_POST_NOTIFICATIONS = 3101;
+    static final String PREF_ALLOW_SUDO = "pref_allow_sudo";
+    static final boolean DEFAULT_ALLOW_SUDO = false;
+    static final String ALLOW_SUDO_ROW_TITLE = "Allow sudo (Linux / macOS)";
+
+    record HostSudoUiState(
+            boolean toggleChecked,
+            boolean toggleEnabled,
+            String subtitle) {}
+
+    static String formatHostOsDisplayLabel(String rawHostOsFamily) {
+        if (rawHostOsFamily == null || rawHostOsFamily.trim().isEmpty()) {
+            return "Windows";
+        }
+        String low = rawHostOsFamily.trim().toLowerCase(Locale.ROOT);
+        if (low.contains("win")) {
+            return "Windows";
+        }
+        if (low.contains("mac") || low.contains("darwin")) {
+            return "macOS";
+        }
+        if (low.contains("linux")) {
+            return "Linux";
+        }
+        return rawHostOsFamily.trim();
+    }
+
+    static HostSudoUiState resolveHostSudoUiState(
+            boolean prefAllowSudo,
+            boolean wsAuthenticated,
+            Boolean hostSudoSupported,
+            String hostOsFamily,
+            Boolean daemonRestartNeededForSudo) {
+        if (wsAuthenticated && Boolean.FALSE.equals(hostSudoSupported)) {
+            String osLabel = formatHostOsDisplayLabel(hostOsFamily);
+            return new HostSudoUiState(
+                    false,
+                    false,
+                    "Not supported on connected host OS (" + osLabel + ")");
+        }
+        if (prefAllowSudo && wsAuthenticated && Boolean.TRUE.equals(daemonRestartNeededForSudo)) {
+            return new HostSudoUiState(
+                    true,
+                    true,
+                    "Enabled for new tabs — refresh workstation autostart to v4.2.0 to clear unit NoNewPrivileges");
+        }
+        String subtitle =
+                prefAllowSudo
+                        ? "Enabled for newly opened Linux / macOS terminal sessions"
+                        : "Off by default — enforces kernel PR_SET_NO_NEW_PRIVS and sudo guard";
+        return new HostSudoUiState(prefAllowSudo, true, subtitle);
+    }
 
     interface HostCallbacks {
         ThemePalette currentPalette();
@@ -59,6 +108,10 @@ final class WorkspaceSettingsController {
         boolean isGlobalAutoFollowEnabled();
 
         void setGlobalAutoFollowEnabled(boolean enabled);
+
+        boolean isAllowSudoEnabled();
+
+        void setAllowSudoEnabled(boolean enabled);
 
         boolean isHeadedSpawnMode();
 
@@ -153,6 +206,7 @@ final class WorkspaceSettingsController {
         if (hook != null) {
             hook.run();
         }
+        notifyWatchRefresh();
     }
 
     void handleRequestPermissionsResult(int requestCode, int[] grantResults) {
@@ -258,7 +312,7 @@ final class WorkspaceSettingsController {
     void showNotificationPermissionSettingsDialog() {
         AlertDialog dialog =
                 TerminalUiKit.newThemedAlertDialogBuilder(activity, host.currentPalette())
-                        .setTitle("Enable Chaos Terminal Notifications")
+                        .setTitle("Enable ChaosTerminal Notifications")
                         .setMessage(
                                 "Enable notifications to receive alerts when Claude, Codex, or Antigravity needs input or finishes.")
                         .setPositiveButton(
@@ -439,6 +493,30 @@ final class WorkspaceSettingsController {
         afPillLp.setMarginStart(dp(10));
         autoFollowRow.addView(autoFollowPill, afPillLp);
         TerminalUiKit.addTopMarginView(card, autoFollowRow, dp(6));
+
+        final LinearLayout allowSudoRow = new LinearLayout(activity);
+        allowSudoRow.setOrientation(LinearLayout.HORIZONTAL);
+        allowSudoRow.setGravity(Gravity.CENTER_VERTICAL);
+        allowSudoRow.setPadding(0, dp(6), 0, dp(6));
+        LinearLayout allowSudoTextCol = new LinearLayout(activity);
+        allowSudoTextCol.setOrientation(LinearLayout.VERTICAL);
+        final TextView allowSudoTitleTv = new TextView(activity);
+        allowSudoTitleTv.setText(ALLOW_SUDO_ROW_TITLE);
+        allowSudoTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        allowSudoTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        allowSudoTextCol.addView(allowSudoTitleTv);
+        final TextView allowSudoSubTv = new TextView(activity);
+        allowSudoSubTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        allowSudoTextCol.addView(allowSudoSubTv);
+        allowSudoRow.addView(
+                allowSudoTextCol,
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView allowSudoPill = buildSettingsTogglePill();
+        LinearLayout.LayoutParams sudoPillLp =
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+        sudoPillLp.setMarginStart(dp(10));
+        allowSudoRow.addView(allowSudoPill, sudoPillLp);
+        TerminalUiKit.addTopMarginView(card, allowSudoRow, dp(4));
 
         final TextView spawnModeLabelTv = new TextView(activity);
         spawnModeLabelTv.setText("Default New Terminal Mode");
@@ -860,10 +938,10 @@ final class WorkspaceSettingsController {
                     previewCaptionTv.setText(
                             isSyncMode
                                     ? String.format(
-                                             Locale.US,
-                                             "Preview at %.1f sp (%d cols)",
-                                             previewSp,
-                                             phoneColsAtBase)
+                                            Locale.US,
+                                            "Preview at %.1f sp (%d cols)",
+                                            previewSp,
+                                            phoneColsAtBase)
                                     : String.format(
                                             Locale.US,
                                             "Preview at %.1f sp (Auto-Fit %dc)",
@@ -875,6 +953,36 @@ final class WorkspaceSettingsController {
                     autoFollowTitleTv.setTextColor(pal.textPrimary);
                     autoFollowSubTv.setTextColor(pal.textMuted);
                     styleSettingsTogglePill(autoFollowPill, host.isGlobalAutoFollowEnabled(), pal);
+
+                    boolean wsAuthed = wsClient != null && wsClient.isAuthenticated();
+                    HostSudoUiState sudoUi =
+                            resolveHostSudoUiState(
+                                    host.isAllowSudoEnabled(),
+                                    wsAuthed,
+                                    wsClient != null ? wsClient.hostSudoSupported() : null,
+                                    wsClient != null ? wsClient.hostOsFamily() : null,
+                                    wsClient != null
+                                            ? wsClient.hostDaemonRestartNeededForSudo()
+                                            : null);
+                    allowSudoTitleTv.setTextColor(
+                            sudoUi.toggleEnabled() ? pal.textPrimary : pal.textMuted);
+                    allowSudoSubTv.setText(sudoUi.subtitle());
+                    allowSudoSubTv.setTextColor(
+                            (sudoUi.toggleChecked()
+                                            && wsAuthed
+                                            && wsClient != null
+                                            && Boolean.TRUE.equals(
+                                                    wsClient.hostDaemonRestartNeededForSudo()))
+                                    ? pal.amber
+                                    : pal.textMuted);
+                    allowSudoRow.setEnabled(sudoUi.toggleEnabled());
+                    allowSudoRow.setAlpha(sudoUi.toggleEnabled() ? 1.0f : 0.55f);
+                    styleSettingsTogglePill(allowSudoPill, sudoUi.toggleChecked(), pal);
+                    TerminalUiKit.applyViewStateDescription(
+                            allowSudoRow,
+                            !sudoUi.toggleEnabled()
+                                    ? sudoUi.subtitle()
+                                    : (sudoUi.toggleChecked() ? "Allowed" : "Disabled"));
 
                     spawnModeLabelTv.setTextColor(pal.textPrimary);
                     boolean headed = host.isHeadedSpawnMode();
@@ -1005,6 +1113,27 @@ final class WorkspaceSettingsController {
         autoFollowRow.setOnClickListener(
                 v -> {
                     host.setGlobalAutoFollowEnabled(!host.isGlobalAutoFollowEnabled());
+                    refreshSettingsUi.run();
+                });
+
+        allowSudoRow.setOnClickListener(
+                v -> {
+                    boolean wsAuthed = wsClient != null && wsClient.isAuthenticated();
+                    HostSudoUiState curState =
+                            resolveHostSudoUiState(
+                                    host.isAllowSudoEnabled(),
+                                    wsAuthed,
+                                    wsClient != null ? wsClient.hostSudoSupported() : null,
+                                    wsClient != null ? wsClient.hostOsFamily() : null,
+                                    wsClient != null
+                                            ? wsClient.hostDaemonRestartNeededForSudo()
+                                            : null);
+                    if (!curState.toggleEnabled()) {
+                        Toast.makeText(activity, curState.subtitle(), Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    boolean nextAllow = !host.isAllowSudoEnabled();
+                    host.setAllowSudoEnabled(nextAllow);
                     refreshSettingsUi.run();
                 });
 
@@ -1178,7 +1307,7 @@ final class WorkspaceSettingsController {
                     long rtt = wsClient != null ? wsClient.lastPingRttMs() : -1L;
                     TerminalUiKit.copyToClipboard(
                             activity,
-                            "Chaos Terminal Diagnostics",
+                            "ChaosTerminal Diagnostics",
                             store.buildRedactedDiagnosticReport(activity, transport, rtt));
                 });
         actionRow1.addView(

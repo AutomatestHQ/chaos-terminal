@@ -1,4 +1,4 @@
-name: Chaos Terminal CI & Cryptographic Parity Gate
+name: ChaosTerminal CI & Cryptographic Parity Gate
 
 on:
   push:

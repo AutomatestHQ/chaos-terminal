@@ -132,7 +132,7 @@ public final class HostHardwareGuard {
                     LockHashEngine.PBKDF2_MIN_ITERATIONS,
                     Math.min(LockHashEngine.PBKDF2_MAX_ITERATIONS, pbkdf2Iterations));
             StringBuilder sb = new StringBuilder(512);
-            sb.append("=== Chaos Terminal Redacted Hardware Probe ===\n");
+            sb.append("=== ChaosTerminal Redacted Hardware Probe ===\n");
             sb.append("OS               : ").append(osName).append('\n');
             sb.append("Machine ID       : ")
                     .append(machineId.isEmpty() ? "<unavailable>" : ("sha256:" + sha256Prefix12(machineId) + " [redacted]"))
@@ -636,7 +636,7 @@ public final class HostHardwareGuard {
             Matcher eth = IFCONFIG_ETHER_PATTERN.matcher(line);
             if (eth.find()) {
                 try {
-                    String norm = MacNormalizer.normalize(eth.group(1));
+                    String norm = MacNormalizer.normalizeBsdOrStandard(eth.group(1));
                     if (!MacNormalizer.isZeroOrBroadcast(norm)) {
                         result.add(new NicEntry(currentIface, norm));
                     }

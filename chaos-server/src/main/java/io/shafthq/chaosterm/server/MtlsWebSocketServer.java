@@ -228,7 +228,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
 
         this.sessionListBroadcastHook = summaries -> {
             ClientConnection excluded = suppressListBroadcastForCaller.get();
-            WsEnvelope listFrame = WsEnvelope.sessionList(null, summaries);
+            WsEnvelope listFrame = attachHostSudoMetadata(WsEnvelope.sessionList(null, summaries));
             for (ClientConnection client : authenticatedClients) {
                 if (client != excluded) {
                     client.enqueueFrame(listFrame);
@@ -580,13 +580,13 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                 LockHashEngine.decodeHex(config.hostHardwareLockHash()), macProofTranscript);
         long nowMs = System.currentTimeMillis();
 
-        clientConn.enqueueFrame(WsEnvelope.authOkWithServerTime(
+        clientConn.enqueueFrame(attachHostSudoMetadata(WsEnvelope.authOkWithServerTime(
                 firstFrame.requestId(),
                 initialSessions,
                 welcomeMessage,
                 serverNonceHex,
                 hostMacProofHmacHex,
-                nowMs));
+                nowMs)));
 
         Map<String, Long> resumeWatermarks = firstFrame.resumeWatermarks();
         int tailCap = ptyManager.initialTailReplayBytes();
@@ -664,7 +664,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         }
 
         clientConn.enqueueCausalSessionControlFrame(
-                WsEnvelope.sessionList(firstFrame.requestId(), initialSessions),
+                attachHostSudoMetadata(WsEnvelope.sessionList(firstFrame.requestId(), initialSessions)),
                 caughtUpAnyOfflineExited ? ClientConnection.CAUSAL_BARRIER_ALL_PRECEDING : null,
                 0L);
 
@@ -691,7 +691,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             }
         }
         if (anyMissed) {
-            clientConn.enqueueFrame(WsEnvelope.sessionList(null, postAddSessions));
+            clientConn.enqueueFrame(attachHostSudoMetadata(WsEnvelope.sessionList(null, postAddSessions)));
         }
         retroStore.recordInfo(
                 "AUTH",
@@ -857,6 +857,16 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         return true;
     }
 
+    private WsEnvelope attachHostSudoMetadata(WsEnvelope frame) {
+        HostSudoSupport.Snapshot snap = ptyManager.hostSudoSnapshot();
+        return frame.toBuilder()
+                .sudoSupported(Boolean.valueOf(snap.sudoSupported()))
+                .allowSudo(Boolean.valueOf(snap.allowSudo()))
+                .hostOsFamily(snap.hostOsFamily())
+                .daemonRestartNeededForSudo(Boolean.valueOf(snap.daemonRestartNeededForSudo()))
+                .build();
+    }
+
     private WsEnvelope.ServerHealthSnapshot buildServerHealthSnapshot(ClientConnection conn) {
         Runtime rt = Runtime.getRuntime();
         long heapUsed = Math.max(0L, rt.totalMemory() - rt.freeMemory());
@@ -865,6 +875,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         if (ext == null) {
             ext = ExternalTunnelHealth.idle();
         }
+        HostSudoSupport.Snapshot sudoSnap = ptyManager.hostSudoSnapshot();
         String mode = (conn != null && conn.e2eeChannel != null) ? "INTERNET_E2EE" : "DIRECT_MTLS_1_3";
         return new WsEnvelope.ServerHealthSnapshot(
                 ChaosDaemonMain.VERSION,
@@ -881,7 +892,11 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                 ext.lastBeaconPublishAtMs(),
                 ext.lastBeaconStatus(),
                 oidcVerifier.jwksCacheAgeSeconds(),
-                retroStore.recentEventSummaries(20));
+                retroStore.recentEventSummaries(20),
+                Boolean.valueOf(sudoSnap.sudoSupported()),
+                Boolean.valueOf(sudoSnap.allowSudo()),
+                sudoSnap.hostOsFamily(),
+                Boolean.valueOf(sudoSnap.daemonRestartNeededForSudo()));
     }
 
     private void verifyPostHandshakeSessionPin(SSLSocket sock) throws IOException {
@@ -1402,7 +1417,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                         lastQuietDeliveredStateSignature.clear();
                         lastQuietDeliveredStateSignature.putAll(computeQuietStateSignature(currentSummaries));
                     }
-                    enqueueFrame(WsEnvelope.sessionList(frame.requestId(), currentSummaries));
+                    enqueueFrame(attachHostSudoMetadata(WsEnvelope.sessionList(frame.requestId(), currentSummaries)));
                     return;
                 }
 
@@ -1427,7 +1442,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                     lastQuietDeliveredStateSignature.clear();
                     lastQuietDeliveredStateSignature.putAll(computeQuietStateSignature(currentSummaries));
                 }
-                enqueueFrame(WsEnvelope.sessionList(frame.requestId(), currentSummaries));
+                enqueueFrame(attachHostSudoMetadata(WsEnvelope.sessionList(frame.requestId(), currentSummaries)));
                 return;
             }
 
@@ -1455,7 +1470,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             }
             if (!wasQuietOrGated) {
                 List<SessionSummary> freshSummaries = ptyManager.listSessions(false);
-                enqueueFrame(WsEnvelope.sessionList(frame.requestId(), freshSummaries));
+                enqueueFrame(attachHostSudoMetadata(WsEnvelope.sessionList(frame.requestId(), freshSummaries)));
                 return;
             }
 
@@ -1508,7 +1523,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             }
 
             List<SessionSummary> freshSummaries = ptyManager.listSessions(false);
-            enqueueFrame(WsEnvelope.sessionList(frame.requestId(), freshSummaries));
+            enqueueFrame(attachHostSudoMetadata(WsEnvelope.sessionList(frame.requestId(), freshSummaries)));
         }
 
         void shutdownWriter() {
@@ -1979,10 +1994,14 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         }
 
         private void dispatchAuthenticatedFrame(WsEnvelope frame) {
+            if (!isAuthenticated()) {
+                sendCloseSafe(WS_CLOSE_POLICY_VIOLATION, "AUTH_HELLO required");
+                return;
+            }
             try {
                 switch (frame.type()) {
                     case WsEnvelope.TYPE_SESSION_LIST -> enqueueFrame(
-                            WsEnvelope.sessionList(frame.requestId(), ptyManager.listSessions()));
+                            attachHostSudoMetadata(WsEnvelope.sessionList(frame.requestId(), ptyManager.listSessions())));
                     case WsEnvelope.TYPE_SESSION_START -> {
                         int cols = (frame.cols() != null) ? frame.cols() : 80;
                         int rows = (frame.rows() != null) ? frame.rows() : 24;
@@ -2001,8 +2020,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                         } finally {
                             suppressListBroadcastForCaller.remove();
                         }
-                        enqueueFrame(WsEnvelope.sessionList(
-                                frame.requestId(), ptyManager.listSessions(), started.sessionId()));
+                        enqueueFrame(attachHostSudoMetadata(WsEnvelope.sessionList(
+                                frame.requestId(), ptyManager.listSessions(), started.sessionId())));
                     }
                     case WsEnvelope.TYPE_SESSION_ATTACH -> handleSessionAttach(frame);
                     case WsEnvelope.TYPE_SESSION_RENAME -> {
@@ -2018,7 +2037,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                             enqueueFrame(WsEnvelope.error(
                                     frame.requestId(), "NOT_FOUND", "Unknown session: " + targetSid));
                         } else {
-                            enqueueFrame(WsEnvelope.sessionList(frame.requestId(), ptyManager.listSessions()));
+                            enqueueFrame(attachHostSudoMetadata(
+                                    WsEnvelope.sessionList(frame.requestId(), ptyManager.listSessions())));
                         }
                     }
                     case WsEnvelope.TYPE_SESSION_DETACH -> {
@@ -2057,10 +2077,36 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                             enqueueFrame(WsEnvelope.error(
                                     frame.requestId(), "NOT_FOUND", "Unknown session: " + frame.sessionId()));
                         } else {
-                            enqueueFrame(WsEnvelope.sessionList(frame.requestId(), ptyManager.listSessions()));
+                            enqueueFrame(attachHostSudoMetadata(
+                                    WsEnvelope.sessionList(frame.requestId(), ptyManager.listSessions())));
                         }
                     }
                     case WsEnvelope.TYPE_WATCH_MODE_SET -> handleWatchModeSet(frame);
+                    case WsEnvelope.TYPE_UPDATE_HOST_SETTINGS, WsEnvelope.TYPE_SET_SUDO_POLICY -> {
+                        if (frame.allowSudo() == null) {
+                            enqueueFrame(WsEnvelope.error(
+                                    frame.requestId(), "BAD_REQUEST", "Missing allowSudo boolean"));
+                        } else {
+                            HostSudoSupport.Snapshot snap =
+                                    ptyManager.updateAllowSudoPolicy(frame.allowSudo().booleanValue());
+                            retroStore.recordInfo(
+                                    "SECURITY",
+                                    "SUDO_POLICY_UPDATED",
+                                    "allowSudo=" + snap.allowSudo()
+                                            + " supported=" + snap.sudoSupported()
+                                            + " hostOs=" + snap.hostOsFamily());
+                            List<SessionSummary> sessionsNow = ptyManager.listSessions();
+                            enqueueFrame(attachHostSudoMetadata(
+                                    WsEnvelope.sessionList(frame.requestId(), sessionsNow)));
+                            WsEnvelope broadcastFrame = attachHostSudoMetadata(
+                                    WsEnvelope.sessionList(null, sessionsNow));
+                            for (ClientConnection peer : authenticatedClients) {
+                                if (peer != this) {
+                                    peer.enqueueFrame(broadcastFrame);
+                                }
+                            }
+                        }
+                    }
                     case WsEnvelope.TYPE_SERVER_HEALTH_REQUEST -> enqueueFrame(
                             WsEnvelope.serverHealth(
                                     frame.requestId(),

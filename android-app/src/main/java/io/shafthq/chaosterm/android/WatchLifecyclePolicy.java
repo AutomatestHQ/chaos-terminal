@@ -16,7 +16,7 @@ import java.util.function.LongSupplier;
 
 /**
  * Pure-Java deterministic state, server-clock-calibrated alert freshness validator
- * ({@code RETRO-CARBON-14}), and monotonic timer calculator for Chaos Terminal
+ * ({@code RETRO-CARBON-14}), and monotonic timer calculator for ChaosTerminal
  * background watch mode. Zero Android UI/framework dependencies so pure-JVM tests can verify
  * every boundary-value branch without wall-clock sleeps.
  */

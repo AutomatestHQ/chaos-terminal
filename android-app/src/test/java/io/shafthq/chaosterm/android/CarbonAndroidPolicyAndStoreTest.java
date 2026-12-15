@@ -1173,4 +1173,71 @@ public final class CarbonAndroidPolicyAndStoreTest {
                         postImeLines, preImeMidAnchor),
                 600);
     }
+
+    @Test
+    public void testAllowSudoDefaultOffCrossOsUiStateAndDiagnosticsReport() {
+        Assert.assertFalse(WorkspaceSettingsController.DEFAULT_ALLOW_SUDO);
+        Assert.assertEquals(WorkspaceSettingsController.PREF_ALLOW_SUDO, "pref_allow_sudo");
+
+        // 1. Default OFF on Linux: enabled toggle, unchecked, security guard subtitle
+        WorkspaceSettingsController.HostSudoUiState linuxDefault =
+                WorkspaceSettingsController.resolveHostSudoUiState(
+                        false, true, Boolean.TRUE, "linux", Boolean.FALSE);
+        Assert.assertFalse(linuxDefault.toggleChecked());
+        Assert.assertTrue(linuxDefault.toggleEnabled());
+        Assert.assertTrue(linuxDefault.subtitle().contains("Off by default"));
+
+        // 2. Toggled ON on macOS: enabled toggle, checked
+        WorkspaceSettingsController.HostSudoUiState macEnabled =
+                WorkspaceSettingsController.resolveHostSudoUiState(
+                        true, true, Boolean.TRUE, "darwin", Boolean.FALSE);
+        Assert.assertTrue(macEnabled.toggleChecked());
+        Assert.assertTrue(macEnabled.toggleEnabled());
+        Assert.assertTrue(macEnabled.subtitle().contains("Enabled for newly opened"));
+
+        // 3. Connected to Windows: toggle forced unchecked & disabled with OS label
+        WorkspaceSettingsController.HostSudoUiState winUnsupported =
+                WorkspaceSettingsController.resolveHostSudoUiState(
+                        true, true, Boolean.FALSE, "windows", Boolean.FALSE);
+        Assert.assertFalse(winUnsupported.toggleChecked());
+        Assert.assertFalse(winUnsupported.toggleEnabled());
+        Assert.assertEquals(
+                winUnsupported.subtitle(), "Not supported on connected host OS (Windows)");
+
+        // 4. Legacy systemd NoNewPrivileges=true warning when allowSudo=true
+        WorkspaceSettingsController.HostSudoUiState legacyUnitWarn =
+                WorkspaceSettingsController.resolveHostSudoUiState(
+                        true, true, Boolean.TRUE, "linux", Boolean.TRUE);
+        Assert.assertTrue(legacyUnitWarn.toggleChecked());
+        Assert.assertTrue(legacyUnitWarn.toggleEnabled());
+        Assert.assertTrue(legacyUnitWarn.subtitle().contains("NoNewPrivileges"));
+
+        // 5. Diagnostic report includes ChaosTerminal header & Host OS / Sudo posture
+        io.shafthq.chaosterm.core.WsEnvelope.ServerHealthSnapshot health =
+                new io.shafthq.chaosterm.core.WsEnvelope.ServerHealthSnapshot(
+                        "4.2.0",
+                        12_000L,
+                        "DIRECT_MTLS_1_3",
+                        1,
+                        32L * 1024L * 1024L,
+                        256L * 1024L * 1024L,
+                        2,
+                        0,
+                        0L,
+                        0L,
+                        true,
+                        1_700_000_000_000L,
+                        "OK",
+                        10L,
+                        Collections.singletonList("AUTH: ok"),
+                        Boolean.TRUE,
+                        Boolean.FALSE,
+                        "linux",
+                        Boolean.FALSE);
+        DiagnosticRetrospectiveStore.updateLatestServerHealth(1_700_000_000_000L, health);
+        DiagnosticRetrospectiveStore store = new DiagnosticRetrospectiveStore(null);
+        String report = store.buildRedactedDiagnosticReport(null, "Direct LAN mTLS 1.3", 3L);
+        Assert.assertTrue(report.contains("=== ChaosTerminal Diagnostics & Retrospectives ==="));
+        Assert.assertTrue(report.contains("Host OS: linux · Sudo: disabled (supported)"));
+    }
 }

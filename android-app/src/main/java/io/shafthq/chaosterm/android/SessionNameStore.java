@@ -14,7 +14,7 @@ import org.json.JSONObject;
 
 /**
  * Thread-safe SharedPreferences-backed store for user-defined custom chat/session names in
- * Chaos Terminal. Maintains a lock-free immutable snapshot for 250ms drawer renders,
+ * ChaosTerminal. Maintains a lock-free immutable snapshot for 250ms drawer renders,
  * 64-entry LRU pruning, and bidirectional server {@code SESSION_RENAME} sync.
  */
 public final class SessionNameStore {

@@ -56,7 +56,7 @@ import javax.net.ssl.SSLContext;
  */
 public final class ChaosDaemonMain {
 
-    public static final String VERSION = "4.1.2";
+    public static final String VERSION = "4.2.0";
     public static final int DEFAULT_PORT = RuntimeDaemonConfig.DEFAULT_PORT;
     public static final int DEFAULT_RELAY_PORT = RuntimeDaemonConfig.DEFAULT_RELAY_PORT;
 
@@ -608,11 +608,14 @@ public final class ChaosDaemonMain {
         }
 
         // Gate 4: lan_arp_gate_1
+        boolean isWinForArp = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
         boolean procArpReadable = Files.isReadable(Path.of("/proc/net/arp"));
-        boolean ipNeighAvailable = BoundedProcessRunner.run(List.of("ip", "-V"), 1_500L, 4_096)
-                .map(BoundedProcessRunner.ProcessResult::isSuccess)
-                .orElse(false);
-        boolean arpCmdAvailable = BoundedProcessRunner.run(List.of("arp", "-a"), 1_500L, 8_192).isPresent();
+        boolean ipNeighAvailable = !isWinForArp
+                && BoundedProcessRunner.run(List.of("ip", "-V"), 1_500L, 4_096)
+                        .map(BoundedProcessRunner.ProcessResult::isSuccess)
+                        .orElse(false);
+        List<String> arpProbeCmd = isWinForArp ? List.of("arp", "-a") : List.of("arp", "-an");
+        boolean arpCmdAvailable = BoundedProcessRunner.run(arpProbeCmd, 1_500L, 8_192).isPresent();
         if (procArpReadable || ipNeighAvailable || arpCmdAvailable) {
             String ifaceSpec = (config != null && !config.hostNicInterface().isEmpty())
                     ? ("bound-iface=" + config.hostNicInterface())
@@ -670,7 +673,8 @@ public final class ChaosDaemonMain {
                         ? ""
                         : (" [" + desktopProbe.detail() + "]"));
         boolean isWin = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
-        boolean pyOk = isWin || BoundedProcessRunner.run(List.of("python3", "--version"), 2_000L, 4_096)
+        String pyBin = PtySessionManager.resolvePython3BinaryPath();
+        boolean pyOk = isWin || BoundedProcessRunner.run(List.of(pyBin, "--version"), 2_000L, 4_096)
                 .map(BoundedProcessRunner.ProcessResult::isSuccess)
                 .orElse(false);
         boolean bridgesOk = !PtySessionManager.posixBridgeResourceSha256().isEmpty()
@@ -680,9 +684,10 @@ public final class ChaosDaemonMain {
                     (!pyOk ? "python3 runtime not found on PATH" : "Bundled PTY bridge resource missing")
                             + " (" + desktopGuiDetail + ")"));
         } else {
-            boolean tmuxOk = BoundedProcessRunner.run(List.of("tmux", "-V"), 1_500L, 4_096)
-                    .map(BoundedProcessRunner.ProcessResult::isSuccess)
-                    .orElse(false);
+            boolean tmuxOk = !isWin
+                    && BoundedProcessRunner.run(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-V"), 1_500L, 4_096)
+                            .map(BoundedProcessRunner.ProcessResult::isSuccess)
+                            .orElse(false);
             gates.put("pty_and_tmux", DoctorGateResult.pass(
                     "POSIX PTY bridge verified ("
                             + (tmuxOk ? "tmux available" : "raw PTY standalone")
@@ -700,7 +705,8 @@ public final class ChaosDaemonMain {
             boolean needTunnelBin = runtimeConfig != null
                     && (runtimeConfig.internetTunnel() || runtimeConfig.tunnelOnly());
             if (needTunnelBin) {
-                boolean cfOk = BoundedProcessRunner.run(List.of("cloudflared", "--version"), 2_000L, 4_096)
+                String cfBin = resolveCloudflaredBinaryPath(env);
+                boolean cfOk = BoundedProcessRunner.run(List.of(cfBin, "--version"), 2_000L, 4_096)
                         .map(BoundedProcessRunner.ProcessResult::isSuccess)
                         .orElse(false);
                 tunnelGate = cfOk
@@ -736,6 +742,8 @@ public final class ChaosDaemonMain {
                         ? List.of()
                         : PtySessionManager.probeReadOnlyTmuxSessions(
                                 runtimeConfig != null ? runtimeConfig.tmuxSocket() : null);
+        HostSudoSupport.Snapshot doctorSudoSnap =
+                new HostSudoSupport(HostSudoSupport.defaultChaosHomeDir(env)).snapshot();
 
         if (!options.doctorQuiet()) {
             if (options.doctorJson()) {
@@ -746,7 +754,8 @@ public final class ChaosDaemonMain {
                         config == null || config.lockedBuild(),
                         desktopProbe.desktopGuiMode(),
                         gates,
-                        doctorTrackedSessions));
+                        doctorTrackedSessions,
+                        doctorSudoSnap));
             } else {
                 PrintStream target = (finalExitCode == EX_OK) ? out : err;
                 target.println("=== chaos-term server v" + VERSION + " Doctor ("
@@ -812,7 +821,27 @@ public final class ChaosDaemonMain {
             String desktopGuiMode,
             Map<String, DoctorGateResult> gates,
             List<SessionSummary> trackedSessions) {
-        StringBuilder sb = new StringBuilder(704);
+        return formatDoctorJson(
+                overallStatus,
+                exitCode,
+                offline,
+                lockedBuild,
+                desktopGuiMode,
+                gates,
+                trackedSessions,
+                null);
+    }
+
+    static String formatDoctorJson(
+            String overallStatus,
+            int exitCode,
+            boolean offline,
+            boolean lockedBuild,
+            String desktopGuiMode,
+            Map<String, DoctorGateResult> gates,
+            List<SessionSummary> trackedSessions,
+            HostSudoSupport.Snapshot sudoSnapshot) {
+        StringBuilder sb = new StringBuilder(832);
         sb.append("{\"version\":");
         StrictJson.appendEscapedString(sb, VERSION);
         sb.append(",\"healthy\":").append(exitCode == EX_OK);
@@ -823,6 +852,13 @@ public final class ChaosDaemonMain {
         sb.append(",\"lockedBuild\":").append(lockedBuild);
         sb.append(",\"desktopGuiMode\":");
         StrictJson.appendEscapedString(sb, desktopGuiMode);
+        if (sudoSnapshot != null) {
+            sb.append(",\"hostOsFamily\":");
+            StrictJson.appendEscapedString(sb, sudoSnapshot.hostOsFamily());
+            sb.append(",\"sudoSupported\":").append(sudoSnapshot.sudoSupported());
+            sb.append(",\"allowSudo\":").append(sudoSnapshot.allowSudo());
+            sb.append(",\"daemonRestartNeededForSudo\":").append(sudoSnapshot.daemonRestartNeededForSudo());
+        }
         sb.append(",\"gates\":{");
         boolean first = true;
         for (Map.Entry<String, DoctorGateResult> entry : gates.entrySet()) {
@@ -885,7 +921,8 @@ public final class ChaosDaemonMain {
                 runtimeConfig.beaconEnabled() ? "IDLE" : "DISABLED");
         long startedAtMs = System.currentTimeMillis();
 
-        PtySessionManager ptyManager = new PtySessionManager(runtimeConfig);
+        HostSudoSupport hostSudoSupport = new HostSudoSupport(HostSudoSupport.defaultChaosHomeDir(System.getenv()));
+        PtySessionManager ptyManager = new PtySessionManager(runtimeConfig, hostSudoSupport);
         List<SessionSummary> startupSessions = ptyManager.listSessions(true);
         out.println("[chaos-term] " + PtySessionManager.formatStartupDiscoverySummary(startupSessions));
         MtlsWebSocketServer wsServer = null;
@@ -952,7 +989,8 @@ public final class ChaosDaemonMain {
                     activeTunnelProc.get() != null && activeTunnelProc.get().isAlive(),
                     lastBeaconPublishAtMs.get(),
                     lastBeaconStatus.get(),
-                    ptyManager.listSessions(false));
+                    ptyManager.listSessions(false),
+                    ptyManager.hostSudoSnapshot());
             retroStore.recordInfo("DAEMON", "LISTENER_ACTIVE", "mTLS port=" + wsServer.boundPort());
 
             final MtlsWebSocketServer serverRef = wsServer;
@@ -1012,6 +1050,32 @@ public final class ChaosDaemonMain {
             long lastBeaconAtMs,
             String beaconStatus,
             List<SessionSummary> trackedSessions) {
+        writeRuntimeStatusFileQuietly(
+                stateDir,
+                startedAtMs,
+                directBind,
+                directPort,
+                relayPort,
+                runtimeConfig,
+                cloudflaredAlive,
+                lastBeaconAtMs,
+                beaconStatus,
+                trackedSessions,
+                null);
+    }
+
+    static void writeRuntimeStatusFileQuietly(
+            Path stateDir,
+            long startedAtMs,
+            String directBind,
+            int directPort,
+            int relayPort,
+            RuntimeDaemonConfig runtimeConfig,
+            boolean cloudflaredAlive,
+            long lastBeaconAtMs,
+            String beaconStatus,
+            List<SessionSummary> trackedSessions,
+            HostSudoSupport.Snapshot sudoSnapshot) {
         if (stateDir == null) {
             return;
         }
@@ -1021,7 +1085,7 @@ public final class ChaosDaemonMain {
                     : (runtimeConfig.lanOnly()
                             ? "LAN_ONLY"
                             : (runtimeConfig.internetTunnel() ? "HYBRID_MTLS_AND_TUNNEL" : "HYBRID_MTLS"));
-            StringBuilder sb = new StringBuilder(384);
+            StringBuilder sb = new StringBuilder(480);
             sb.append("{\"version\":");
             StrictJson.appendEscapedString(sb, VERSION);
             sb.append(",\"pid\":").append(ProcessHandle.current().pid());
@@ -1038,6 +1102,13 @@ public final class ChaosDaemonMain {
             sb.append(",\"lastBeaconPublishAtMs\":").append(lastBeaconAtMs);
             sb.append(",\"lastBeaconStatus\":");
             StrictJson.appendEscapedString(sb, beaconStatus == null ? "IDLE" : beaconStatus);
+            if (sudoSnapshot != null) {
+                sb.append(",\"hostOsFamily\":");
+                StrictJson.appendEscapedString(sb, sudoSnapshot.hostOsFamily());
+                sb.append(",\"sudoSupported\":").append(sudoSnapshot.sudoSupported());
+                sb.append(",\"allowSudo\":").append(sudoSnapshot.allowSudo());
+                sb.append(",\"daemonRestartNeededForSudo\":").append(sudoSnapshot.daemonRestartNeededForSudo());
+            }
             appendTrackedSessionsJsonFields(sb, trackedSessions);
             sb.append("}\n");
             ServerRetrospectiveStore.writeAtomicOwnerOnlyText(
@@ -1054,9 +1125,70 @@ public final class ChaosDaemonMain {
         }
     }
 
+    static String resolveCloudflaredBinaryPath(Map<String, String> env) {
+        Map<String, String> safeEnv = (env == null) ? System.getenv() : env;
+        boolean isWin = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+        String exeName = isWin ? "cloudflared.exe" : "cloudflared";
+        String pathVal = safeEnv.get("PATH");
+        if (pathVal == null && isWin) {
+            for (Map.Entry<String, String> e : safeEnv.entrySet()) {
+                if ("path".equalsIgnoreCase(e.getKey())) {
+                    pathVal = e.getValue();
+                    break;
+                }
+            }
+        }
+        if (pathVal != null && !pathVal.isBlank()) {
+            String sep = isWin ? ";" : ":";
+            for (String entry : pathVal.split(Pattern.quote(sep))) {
+                if (entry == null || entry.isBlank()) {
+                    continue;
+                }
+                try {
+                    Path cand = Path.of(entry.trim(), exeName);
+                    if (isWin ? Files.isRegularFile(cand) : Files.isExecutable(cand)) {
+                        return cand.toAbsolutePath().normalize().toString();
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+        if (isWin) {
+            for (String envKey : new String[]{"ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "LOCALAPPDATA"}) {
+                String base = safeEnv.get(envKey);
+                if (base == null || base.isBlank()) {
+                    continue;
+                }
+                String[] rel = "LOCALAPPDATA".equals(envKey)
+                        ? new String[]{"Microsoft", "WinGet", "Links", "cloudflared.exe"}
+                        : new String[]{"cloudflared", "cloudflared.exe"};
+                try {
+                    Path cand = Path.of(base.trim(), rel);
+                    if (Files.isRegularFile(cand)) {
+                        return cand.toString();
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
+        } else {
+            for (String fixedDir : new String[]{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"}) {
+                Path cand = Path.of(fixedDir, "cloudflared");
+                if (Files.isExecutable(cand)) {
+                    return cand.toString();
+                }
+            }
+        }
+        return "cloudflared";
+    }
+
     static List<String> buildCloudflaredCommand(int relayPort, int metricsPort, boolean hasToken) {
+        return buildCloudflaredCommand("cloudflared", relayPort, metricsPort, hasToken);
+    }
+
+    static List<String> buildCloudflaredCommand(
+            String cloudflaredBinary, int relayPort, int metricsPort, boolean hasToken) {
         List<String> cmd = new ArrayList<>(10);
-        cmd.add("cloudflared");
+        cmd.add((cloudflaredBinary == null || cloudflaredBinary.isBlank()) ? "cloudflared" : cloudflaredBinary);
         cmd.add("tunnel");
         cmd.add("--no-autoupdate");
         if (metricsPort > 0) {
@@ -1137,7 +1269,7 @@ public final class ChaosDaemonMain {
 
             while (!stopping.get()) {
                 int metricsPort = allocateLocalEphemeralPort();
-                List<String> cmd = buildCloudflaredCommand(relayPort, metricsPort, hasToken);
+                List<String> cmd = buildCloudflaredCommand(resolveCloudflaredBinaryPath(System.getenv()), relayPort, metricsPort, hasToken);
                 Thread watchdog = null;
                 try {
                     ProcessBuilder pb = new ProcessBuilder(cmd);

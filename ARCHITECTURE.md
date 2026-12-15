@@ -1,21 +1,21 @@
-# Chaos Terminal — System Architecture
+# ChaosTerminal — System Architecture
 
 - **Canonical Governance:** [AGENTS.md](AGENTS.md) | **Documentation Hub:** [docs/INDEX.md](docs/INDEX.md)
 - **Related Specs:** [SECURITY.md](SECURITY.md) | [GLOSSARY.md](GLOSSARY.md) | [README.md](README.md)
 
-**Chaos Terminal** (`ShaftHQ/chaos-pocket-terminal`, release `3.5.0`) is a hardware-locked, zero-trust mobile
+**ChaosTerminal** (`ShaftHQ/chaos-terminal`, release `4.2.0`) is a hardware-locked, zero-trust mobile
 terminal control plane pairing a single owner-controlled workstation (`chaos-server`) with a single owner-controlled
 Android handheld (`android-app`, API `29..35`) over local Wi-Fi mTLS 1.3 or an outbound E2EE WebSocket tunnel.
 
 ## 1. Identity & Backward-Compatibility Naming Bridge
 
 To guarantee **zero-relogin upgrades** without invalidating hardware-backed Android Keystore entries, Google Cloud
-OAuth 2.0 Android Client bindings, or sealed local credentials, **Chaos Terminal** maps 1-to-1 to frozen
+OAuth 2.0 Android Client bindings, or sealed local credentials, **ChaosTerminal** maps 1-to-1 to frozen
 `chaosterm` code and wire namespaces:
 
 | External Surface / Concept | Frozen Internal Identifier | Stability Guarantee |
 | :--- | :--- | :--- |
-| Product & Repository | `Chaos Terminal` (`ShaftHQ/chaos-pocket-terminal`) | User-facing documentation & release artifacts |
+| Product & Repository | `ChaosTerminal` (`ShaftHQ/chaos-terminal`) | User-facing documentation & release artifacts |
 | Java Packages | `io.shafthq.chaosterm.{core,server,android}` | Binary & source compatibility across modules |
 | Android Application ID | `io.shafthq.chaosterm.android` (`versionCode=12`) | Frozen for APK signing SHA-1 & OAuth client attestation |
 | OAuth Redirect Scheme | `com.googleusercontent.apps.<client_prefix>:/oauth2redirect` & `io.shafthq.chaosterm.android:/oauth2redirect` | Staged into build manifest overlay during APK packaging |

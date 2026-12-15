@@ -7,7 +7,9 @@ import os
 import pty
 import select
 import shlex
+import shutil
 import signal
+import tempfile
 import struct
 import subprocess
 import sys
@@ -25,8 +27,13 @@ session_kind = sys.argv[6] if len(sys.argv) > 6 else "external"
 pre_armed_roe = (len(sys.argv) > 7 and sys.argv[7] == "1")
 
 
+_SEARCH_PATH = os.environ.get("PATH", "") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+_TMUX_BIN = os.environ.get("CHAOSTERM_TMUX_BIN") or shutil.which("tmux", path=_SEARCH_PATH) or "tmux"
+_TMP_DIR = tempfile.gettempdir()
+
+
 def tmux_cmd(*args):
-    base = ["tmux"]
+    base = [_TMUX_BIN]
     if tmux_sock:
         base.extend(["-L", tmux_sock])
     base.extend(args)
@@ -37,7 +44,7 @@ uid = os.getuid() if hasattr(os, "getuid") else 0
 fifo_prefix = f"chaosterm-tmux-{uid}-"
 def _cleanup_stale_fifos():
     try:
-        for fname in os.listdir("/tmp"):
+        for fname in os.listdir(_TMP_DIR):
             if fname.startswith(fifo_prefix) and fname.endswith(".fifo"):
                 rem = fname[len(fifo_prefix) : -5]
                 dpid_str = rem.split("-", 1)[0]
@@ -48,7 +55,7 @@ def _cleanup_stale_fifos():
                             os.kill(dpid, 0)
                         except ProcessLookupError:
                             try:
-                                os.unlink(os.path.join("/tmp", fname))
+                                os.unlink(os.path.join(_TMP_DIR, fname))
                             except Exception:
                                 pass
                         except PermissionError:
@@ -60,8 +67,8 @@ def _cleanup_stale_fifos():
 threading.Thread(target=_cleanup_stale_fifos, daemon=True).start()
 
 run_token = f"{uid}-{os.getpid()}-{uuid.uuid4().hex[:10]}"
-fifo_path = f"/tmp/chaosterm-tmux-{run_token}.fifo"
-exit_status_path = f"/tmp/chaosterm-tmux-{run_token}.exit"
+fifo_path = os.path.join(_TMP_DIR, f"chaosterm-tmux-{run_token}.fifo")
+exit_status_path = os.path.join(_TMP_DIR, f"chaosterm-tmux-{run_token}.exit")
 os.mkfifo(fifo_path, 0o600)
 os.chmod(fifo_path, 0o600)
 fifo_fd = os.open(fifo_path, os.O_RDONLY | os.O_NONBLOCK)

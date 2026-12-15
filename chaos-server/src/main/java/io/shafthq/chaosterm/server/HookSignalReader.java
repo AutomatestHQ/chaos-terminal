@@ -24,7 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Deterministic, bounded, zero-dependency reader for per-session agent hook signal JSON files
- * ({@code ~/.cache/chaos-pocket-term/signals/<sanitized_session_id>.json} or env-overridable
+ * ({@code ~/.cache/chaos-terminal/signals/<sanitized_session_id>.json} or env-overridable
  * {@code CHAOS_TERM_SIGNALS_DIR}). Enforces atomic {@code O_NOFOLLOW} channel opens (RETRO-CARBON-10),
  * symlink directory rejection, strict session ID sanitization, 16 KiB file size cap, 10-minute signal
  * age cap, {@code (fileKey, mtime, size)} cache keying, 10-digit epoch-second normalization, and
@@ -59,12 +59,7 @@ public final class HookSignalReader {
     }
 
     public static HookSignalReader fromEnvironment() {
-        String envDir = System.getenv(ENV_SIGNALS_DIR);
-        if (envDir != null && !envDir.isBlank()) {
-            return new HookSignalReader(Path.of(envDir.trim()));
-        }
-        String home = System.getProperty("user.home", "/tmp");
-        return new HookSignalReader(Path.of(home, ".cache", "chaos-pocket-term", "signals"));
+        return new HookSignalReader(RuntimeDaemonConfig.defaultHooksDir(System.getenv()));
     }
 
     public Path signalsDirectory() {

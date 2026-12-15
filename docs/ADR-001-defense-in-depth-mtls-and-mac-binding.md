@@ -3,12 +3,12 @@
 - **Navigation:** [Documentation Index](INDEX.md) | [Architecture](../ARCHITECTURE.md) | [Security](../SECURITY.md) | [Glossary](../GLOSSARY.md) | [ADR-002](ADR-002-google-oidc-pkce-native-auth.md) | [ADR-003](ADR-003-posix-pty-and-tmux-live-multiplexer.md)
 - **Status:** Accepted (Updated `2026-12-12`)
 - **Date:** 2026-12-10
-- **Deciders:** ShaftHQ Architecture & Security Audit Guild (`Chaos Terminal` / `ShaftHQ/chaos-pocket-terminal`)
+- **Deciders:** ShaftHQ Architecture & Security Audit Guild (`ChaosTerminal` / `ShaftHQ/chaos-terminal`)
 - **Related Controls:** OWASP ASVS v5.0.0 (V2, V6, V9), OWASP MASVS v2.1.0 (`MASVS-CRYPTO-1/2`, `MASVS-NETWORK-1/2`), `CWE-287`, `CWE-295`, `CWE-319`
 
 ## Context and Problem Statement
 
-**Chaos Terminal** exposes a real interactive POSIX shell and live `tmux` multiplexer on a paired workstation over local Wi-Fi or an outbound E2EE tunnel exclusively to an authorized Android smartphone (`io.shafthq.chaosterm.android`). Because an authenticated session grants full local user shell execution, any single-layer control fails against realistic LAN and physical-artifact threat vectors:
+**ChaosTerminal** exposes a real interactive POSIX shell and live `tmux` multiplexer on a paired workstation over local Wi-Fi or an outbound E2EE tunnel exclusively to an authorized Android smartphone (`io.shafthq.chaosterm.android`). Because an authenticated session grants full local user shell execution, any single-layer control fails against realistic LAN and physical-artifact threat vectors:
 
 1. **Android 10–16 Userspace MAC Address Sandbox (`02:00:00:00:00:00`):**
    - Beginning in Android 10 (API 29), unprivileged applications cannot read the handset's Wi-Fi hardware MAC address (`NetworkInterface.getHardwareAddress()` returns `02:00:00:00:00:00` or `null`, and netlink `RTM_GETLINK` binds are blocked by SELinux). Client-side self-reporting of the phone's Wi-Fi MAC from Android userspace is architecturally impossible without root.

@@ -5,13 +5,13 @@
 Copy and paste the prompt below into your local AI coding agent (`agy`, Claude Code, Codex, Gemini CLI, Grok CLI, OpenCode, GitHub Copilot CLI, Cursor, Cline, or Windsurf) on the target workstation to execute end-to-end interactive pairing, OAuth client setup, cryptographic sealing, staged APK signing, and user-level daemon autostart.
 
 ```text
-You are setting up Chaos Terminal (https://github.com/ShaftHQ/chaos-pocket-terminal)
+You are setting up ChaosTerminal (https://github.com/ShaftHQ/chaos-terminal)
 on this workstation for my Android phone; execute this end-to-end safely and interactively:
 
 1. Inspect this workstation (OS, hostname, LAN IPv4, active physical NIC, Java 17+, Maven,
    Python 3.10+, tmux, Android SDK android-35 + build-tools 35.0.0, and cloudflared),
    install or report any missing prerequisites, and clone or update
-   https://github.com/ShaftHQ/chaos-pocket-terminal.git (or use the current checkout).
+   https://github.com/ShaftHQ/chaos-terminal.git (or use the current checkout).
 
 2. Ask me interactively for:
    - My Android Wi-Fi MAC address (or phone LAN IPv4 so you can list neighbors via

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" width="1200" height="440" role="img" aria-label="Chaos Terminal Four-Gate Zero-Trust Architecture">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" width="1200" height="440" role="img" aria-label="ChaosTerminal Four-Gate Zero-Trust Architecture">
   <defs>
     <linearGradient id="archBg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#06080D"/>
@@ -13,7 +13,7 @@
   <rect width="1200" height="440" rx="20" fill="url(#archBg)"/>
   <rect x="1.5" y="1.5" width="1197" height="437" rx="18.5" fill="none" stroke="#2F7DFF" stroke-opacity="0.45" stroke-width="2"/>
   <text x="44" y="46" fill="#61D4FF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" font-weight="700" letter-spacing="2">DEFENSE-IN-DEPTH PIPELINE</text>
-  <text x="44" y="78" fill="#F2F7FF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="24" font-weight="800">Chaos Terminal — 4-Gate Cryptographic &amp; Active-Pane PTY Architecture</text>
+  <text x="44" y="78" fill="#F2F7FF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="24" font-weight="800">ChaosTerminal — 4-Gate Cryptographic &amp; Active-Pane PTY Architecture</text>
   <g transform="translate(40, 118)">
     <rect x="0" y="0" width="290" height="276" rx="16" fill="#06080D" stroke="#61D4FF" stroke-width="1.8"/>
     <text x="20" y="34" fill="#61D4FF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">ANDROID API 29..35 CLIENT</text>

@@ -1,4 +1,4 @@
-# Canonical Glossary — Chaos Terminal
+# Canonical Glossary — ChaosTerminal
 
 - **Canonical Governance:** [AGENTS.md](AGENTS.md) | **Architecture:** [ARCHITECTURE.md](ARCHITECTURE.md) | **Security:** [SECURITY.md](SECURITY.md) | **Docs Hub:** [docs/INDEX.md](docs/INDEX.md)
 - **Architecture Decision Records:** [ADR-001](docs/ADR-001-defense-in-depth-mtls-and-mac-binding.md) | [ADR-002](docs/ADR-002-google-oidc-pkce-native-auth.md) | [ADR-003](docs/ADR-003-posix-pty-and-tmux-live-multiplexer.md)

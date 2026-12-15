@@ -350,7 +350,7 @@ final class TerminalCopySheetController {
                                 pal.bgElevated, dp(14), dp(1), pal.accentCyan));
                 copyTokChip.setOnClickListener(
                         v -> {
-                            TerminalUiKit.copyToClipboard(activity, "Chaos Terminal Token", tok);
+                            TerminalUiKit.copyToClipboard(activity, "ChaosTerminal Token", tok);
                             sheet.dismiss();
                         });
                 TerminalUiKit.addSpacedBarButton(tokenRow, copyTokChip);
@@ -420,7 +420,7 @@ final class TerminalCopySheetController {
                                         rawLineText, TerminalCopyFormatter.Mode.SINGLE_LINE);
                     }
                     TerminalUiKit.copyToClipboard(
-                            activity, "Chaos Terminal Unbroken Copy", formatted);
+                            activity, "ChaosTerminal Unbroken Copy", formatted);
                     sheet.dismiss();
                 });
 
@@ -440,7 +440,7 @@ final class TerminalCopySheetController {
                 "📋  Copy Selected Line",
                 trimmedLine.isEmpty() ? "(empty line)" : trimmedLine,
                 () -> {
-                    TerminalUiKit.copyToClipboard(activity, "Chaos Terminal Line", trimmedLine);
+                    TerminalUiKit.copyToClipboard(activity, "ChaosTerminal Line", trimmedLine);
                     sheet.dismiss();
                 });
 
@@ -451,7 +451,7 @@ final class TerminalCopySheetController {
                 "Current visible terminal viewport rows",
                 () -> {
                     TerminalUiKit.copyToClipboard(
-                            activity, "Chaos Terminal Screen", snapshotVisibleScreenText());
+                            activity, "ChaosTerminal Screen", snapshotVisibleScreenText());
                     sheet.dismiss();
                 });
 
@@ -467,7 +467,7 @@ final class TerminalCopySheetController {
                     if (active != null) {
                         TerminalUiKit.copyToClipboard(
                                 activity,
-                                "Chaos Terminal Transcript",
+                                "ChaosTerminal Transcript",
                                 active.buffer().snapshotPlainText());
                     }
                     sheet.dismiss();
@@ -1104,7 +1104,7 @@ final class TerminalCopySheetController {
                     String out =
                             TerminalCopyFormatter.formatLines(
                                     snapshot, range[0], range[1], termCols, selectedMode[0]);
-                    TerminalUiKit.copyToClipboard(activity, "Chaos Terminal Copy", out);
+                    TerminalUiKit.copyToClipboard(activity, "ChaosTerminal Copy", out);
                     sheet.dismiss();
                 });
 
@@ -1127,7 +1127,7 @@ final class TerminalCopySheetController {
                                     range[1],
                                     termCols,
                                     TerminalLineCopyHelper.CopyMode.PRESERVE_LINE_BREAKS);
-                    TerminalUiKit.copyToClipboard(activity, "Chaos Terminal Lines", out);
+                    TerminalUiKit.copyToClipboard(activity, "ChaosTerminal Lines", out);
                     sheet.dismiss();
                 });
 

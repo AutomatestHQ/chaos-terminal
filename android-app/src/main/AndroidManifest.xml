@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.shafthq.chaosterm.android"
-    android:versionCode="20"
-    android:versionName="4.1.2">
+    android:versionCode="21"
+    android:versionName="4.2.0">
 
     <uses-sdk
         android:minSdkVersion="29"
@@ -39,7 +39,7 @@
         android:fullBackupContent="false"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
-        android:label="Chaos Terminal"
+        android:label="ChaosTerminal"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.ChaosTerm.QuantumMandate"

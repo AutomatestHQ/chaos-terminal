@@ -9,7 +9,7 @@ import java.lang.ref.WeakReference;
 
 /**
  * Scoped {@code dataSync} Foreground Service keeping the quiet SPKI-pinned mTLS 1.3 watch socket
- * alive while watching active Chaos Terminal tasks in the background, with mandatory 5-second immediate
+ * alive while watching active ChaosTerminal tasks in the background, with mandatory 5-second immediate
  * {@link #startForeground} promotion, pending-token tracking, and API 34 + API 35 {@code onTimeout}
  * guards.
  */

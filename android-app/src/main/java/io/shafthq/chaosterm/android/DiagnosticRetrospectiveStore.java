@@ -593,7 +593,7 @@ public final class DiagnosticRetrospectiveStore {
     public String buildRedactedDiagnosticReport(
             Context context, String transportSummary, long pingRttMs) {
         StringBuilder sb = new StringBuilder(4096);
-        sb.append("=== Chaos Terminal Diagnostics & Retrospectives ===\n");
+        sb.append("=== ChaosTerminal Diagnostics & Retrospectives ===\n");
         sb.append("Version: ")
                 .append(resolveAppVersionName(context))
                 .append(" · Android API ")
@@ -642,6 +642,25 @@ public final class DiagnosticRetrospectiveStore {
                     .append(" · JWKS age: ")
                     .append(health.oidcJwksCacheAgeSec())
                     .append("s\n");
+            if (health.sudoSupported() != null
+                    || (health.hostOsFamily() != null && !health.hostOsFamily().trim().isEmpty())) {
+                String osLabel =
+                        (health.hostOsFamily() != null && !health.hostOsFamily().trim().isEmpty())
+                                ? sanitizeZeroPii(health.hostOsFamily().trim())
+                                : "unknown";
+                boolean supported = Boolean.TRUE.equals(health.sudoSupported());
+                boolean allowed = supported && Boolean.TRUE.equals(health.allowSudo());
+                sb.append("Host OS: ")
+                        .append(osLabel)
+                        .append(" · Sudo: ")
+                        .append(allowed ? "enabled" : "disabled")
+                        .append(" (")
+                        .append(supported ? "supported" : "unsupported");
+                if (allowed && Boolean.TRUE.equals(health.daemonRestartNeededForSudo())) {
+                    sb.append(" · unit-restart-needed");
+                }
+                sb.append(")\n");
+            }
             List<String> srvEvents = health.recentEvents();
             if (srvEvents != null && !srvEvents.isEmpty()) {
                 int maxSrv = Math.min(10, srvEvents.size());

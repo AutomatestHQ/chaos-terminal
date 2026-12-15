@@ -137,6 +137,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                         SystemClock::elapsedRealtime, System::currentTimeMillis, this);
 
         this.wsClient.setCellularOnlyNetworkProbe(this::isCellularOnlyActiveNetwork);
+        this.wsClient.setLocalDesiredAllowSudo(this.deviceGuard.loadAllowSudo());
         this.wsClient.setLastAlertSeqSupplier(this.policy::highestObservedAlertSeq);
 
         boolean initialNotificationsEnabled = ThemePalette.loadNotificationsEnabled(appContext);
@@ -1079,7 +1080,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         final String statusTitle;
         final String targetSessionId;
         if (!authReady) {
-            statusTitle = "Chaos Terminal watch stopping…";
+            statusTitle = "ChaosTerminal watch stopping…";
             targetSessionId = null;
         } else if (workingCount == 1 && firstWorking != null) {
             String base =
@@ -1096,7 +1097,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
             statusTitle = "Watch pinned · waiting for Chaos task…";
             targetSessionId = null;
         } else {
-            statusTitle = "Chaos Terminal background watch active…";
+            statusTitle = "ChaosTerminal background watch active…";
             targetSessionId = null;
         }
 
@@ -1167,7 +1168,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                         CHANNEL_WATCH_STATUS,
                         "Background Watch Status",
                         NotificationManager.IMPORTANCE_LOW);
-        statusCh.setDescription("Quiet ongoing indicator while watching active Chaos Terminal tasks");
+        statusCh.setDescription("Quiet ongoing indicator while watching active ChaosTerminal tasks");
         statusCh.setShowBadge(false);
         statusCh.enableVibration(false);
         statusCh.setSound(null, null);
@@ -1192,7 +1193,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                         CHANNEL_TASK_FINISHED,
                         "Terminal Turn Done",
                         NotificationManager.IMPORTANCE_DEFAULT);
-        finishedCh.setDescription("Alerts when a watched Chaos Terminal turn or task completes");
+        finishedCh.setDescription("Alerts when a watched ChaosTerminal turn or task completes");
         finishedCh.setShowBadge(true);
         finishedCh.enableVibration(true);
         finishedCh.enableLights(true);
@@ -1476,5 +1477,14 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
     @Override
     public void onUserSentInput(String sessionId) {
         policy.clearSyntheticStateDedupForSession(sessionId);
+    }
+
+    @Override
+    public void onHostSudoMetadataUpdated() {
+        notifyWatchUiObserver();
+        MtlsWsClient.Listener ui = this.attachedUi;
+        if (ui != null) {
+            ui.onHostSudoMetadataUpdated();
+        }
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install-chaos-autostart.sh — Zero-Drop Workstation Autostart Wrapper for Chaos Terminal.
+# install-chaos-autostart.sh — Zero-Drop Workstation Autostart Wrapper for ChaosTerminal.
 # Stages chaos-terminal-daemon.jar into a persistent user binary directory via install_autostart.py
 # and defaults to `--mode internet-tunnel` (cellular 4G+/5G Cloudflare Tunnel + rendezvous beacon)
 # whenever `--mode` is not explicitly supplied by the caller.
