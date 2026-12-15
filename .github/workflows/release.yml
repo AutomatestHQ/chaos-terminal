@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release tag to publish (e.g., v3.5.0)"
+        description: "Release tag to publish (e.g., v4.2.0)"
         required: true
         type: string
       prerelease:
@@ -229,7 +229,7 @@ jobs:
         run: |
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat <<EOF > "$NOTES_FILE"
-          ## ChaosTerminal ${RELEASE_TAG}
+          ## ChaosTerminal ${RELEASE_TAG} — by [Automatest](https://www.automatest.org/)
 
           ### Included Artifacts (Unsealed Zero-PII Templates & Supply-Chain Proofs)
           - **Workstation Daemon Template:** \`chaos-terminal-${RELEASE_TAG}-daemon-template.zip\`

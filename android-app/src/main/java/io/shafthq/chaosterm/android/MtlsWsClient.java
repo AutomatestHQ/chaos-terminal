@@ -1677,7 +1677,7 @@ public final class MtlsWsClient implements AutoCloseable {
                         + wsKey
                         + "\r\n"
                         + "Sec-WebSocket-Version: 13\r\n"
-                        + "Origin: https://chaosterm.shafthq.io\r\n\r\n";
+                        + "Origin: https://chaos-terminal.automatest.org\r\n\r\n";
 
         synchronized (socketWriteLock) {
             out.write(request.getBytes(StandardCharsets.US_ASCII));

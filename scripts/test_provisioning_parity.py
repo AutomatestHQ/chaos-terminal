@@ -377,8 +377,18 @@ class ProvisioningParityTests(unittest.TestCase):
             )
 
             stdout_bundle = fp_proc.stdout
+            self.assertEqual(rpf.BUNDLE_BEGIN_MARKER, "=== CHAOSTERMINAL LOCK BUNDLE ===")
             self.assertIn(rpf.BUNDLE_BEGIN_MARKER, stdout_bundle)
             self.assertIn(rpf.BUNDLE_END_MARKER, stdout_bundle)
+            legacy_wrapped = stdout_bundle.replace(
+                rpf.BUNDLE_BEGIN_MARKER, "=== CHAOS-LEGACY-TERM LOCK BUNDLE ==="
+            ).replace(
+                rpf.BUNDLE_END_MARKER, "=== END CHAOS-LEGACY-TERM LOCK BUNDLE ==="
+            )
+            self.assertEqual(
+                pal.parse_lock_bundle_text(legacy_wrapped)["INSTALLATION_SALT_HEX"],
+                pal.parse_lock_bundle_text(stdout_bundle)["INSTALLATION_SALT_HEX"],
+            )
 
             forbidden_raw_secrets = [
                 raw_host_mac,

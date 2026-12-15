@@ -5,7 +5,7 @@
     android:viewportWidth="24"
     android:viewportHeight="24">
 
-    <!-- Monochrome white ChaosEngine Quantum Mandate symbol for Android status bar & notifications -->
+    <!-- Monochrome white ChaosTerminal (by Automatest) Quantum Mandate symbol for Android status bar & notifications -->
     <group
         android:scaleX="0.01953125"
         android:scaleY="0.01953125"

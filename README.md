@@ -8,6 +8,7 @@
 
 **Hardware-Locked, TLS 1.3 SPKI-Pinned mTLS + Google OIDC Mobile & Cross-OS Workstation Terminal Multiplexer**
 
+[![By Automatest](https://img.shields.io/badge/By-Automatest-0060A8?labelColor=00263F&style=flat-square)](https://www.automatest.org/)
 [![CI & Crypto Parity](https://github.com/ShaftHQ/chaos-terminal/actions/workflows/ci.yml/badge.svg)](https://github.com/ShaftHQ/chaos-terminal/actions/workflows/ci.yml)
 [![Security Audit & CodeQL](https://github.com/ShaftHQ/chaos-terminal/actions/workflows/security-audit.yml/badge.svg)](https://github.com/ShaftHQ/chaos-terminal/actions/workflows/security-audit.yml)
 [![Cross-OS](https://img.shields.io/badge/Host-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-22C55E?style=flat-square)](#cross-os-workstation--privilege-model)

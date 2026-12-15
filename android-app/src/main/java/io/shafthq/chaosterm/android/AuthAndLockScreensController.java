@@ -269,7 +269,7 @@ final class AuthAndLockScreensController {
                 TerminalUiKit.roundedSurface(pal.bgCarbon, dp(20), dp(1), pal.border));
 
         unauthBrandTagView = new TextView(activity);
-        unauthBrandTagView.setText("CHAOSENGINE • QUANTUM MANDATE");
+        unauthBrandTagView.setText("AUTOMATEST • QUANTUM MANDATE");
         unauthBrandTagView.setTextColor(pal.accentCyan);
         unauthBrandTagView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         unauthBrandTagView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);

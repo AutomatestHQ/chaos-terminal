@@ -5,7 +5,7 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Official ChaosEngine Quantum Mandate symbol (quantum-mandate-v4, 1024x1024) scaled into 66dp adaptive safe zone -->
+    <!-- Official ChaosTerminal (by Automatest) Quantum Mandate symbol (quantum-mandate-v4, 1024x1024) scaled into 66dp adaptive safe zone -->
     <group
         android:scaleX="0.061"
         android:scaleY="0.061"

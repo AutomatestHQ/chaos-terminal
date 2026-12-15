@@ -385,7 +385,7 @@ public final class AndroidClientWireCompatibilityTest {
                 "keytool", "-genkeypair", "-keystore", path.toString(), "-storetype", "PKCS12",
                 "-storepass", pass, "-keypass", pass, "-alias", alias,
                 "-keyalg", "EC", "-groupname", "secp256r1", "-sigalg", "SHA256withECDSA",
-                "-validity", "30", "-dname", "CN=" + alias + ", O=ShaftHQ"
+                "-validity", "30", "-dname", "CN=" + alias + ", O=Automatest"
         ).start();
         Assert.assertEquals(p.waitFor(), 0);
     }

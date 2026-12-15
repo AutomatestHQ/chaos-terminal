@@ -1053,7 +1053,7 @@ public final class CarbonServerSecurityAndReplayTest {
                     new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
             Assert.assertEquals(verCode, ChaosDaemonMain.EX_OK);
             Assert.assertTrue(
-                    verOut.toString(StandardCharsets.UTF_8).trim().startsWith("chaos-term server v4.2.0"),
+                    verOut.toString(StandardCharsets.UTF_8).trim().startsWith("ChaosTerminal server v4.2.0"),
                     "Unexpected --version output: " + verOut.toString(StandardCharsets.UTF_8));
 
             // Unsealed template config -> exit 78 (EX_CONFIG)

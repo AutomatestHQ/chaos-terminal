@@ -52,7 +52,7 @@ public final class ProtocolCoreVerificationTest {
     }
 
     public static void main(String[] args) throws Exception {
-        System.out.println("=== CHAOS-Term protocol-core (Java 17 / Android API 29-35) Verification Suite ===");
+        System.out.println("=== ChaosTerminal protocol-core (Java 17 / Android API 29-35) Verification Suite ===");
 
         runTest("MacNormalizer: valid colon/hyphen normalization & whitespace trim",
                 ProtocolCoreVerificationTest::testMacNormalizerValid);
@@ -201,10 +201,10 @@ public final class ProtocolCoreVerificationTest {
             Path rogueP12 = tempDir.resolve("rogue-attacker.p12");
             Path expiredP12 = tempDir.resolve("expired-client.p12");
 
-            generateEcP256KeyStore(serverP12, "chaos-server", "CN=host-daemon,O=ShaftHQ", password, null, 365);
-            generateEcP256KeyStore(clientP12, "android-client", "CN=host-android,O=ShaftHQ", password, null, 365);
+            generateEcP256KeyStore(serverP12, "chaos-server", "CN=host-daemon,O=Automatest", password, null, 365);
+            generateEcP256KeyStore(clientP12, "android-client", "CN=host-android,O=Automatest", password, null, 365);
             generateEcP256KeyStore(rogueP12, "rogue-attacker", "CN=rogue-attacker,O=Evil", password, null, 365);
-            generateEcP256KeyStore(expiredP12, "expired-client", "CN=expired-android,O=ShaftHQ", password, "-10d", 1);
+            generateEcP256KeyStore(expiredP12, "expired-client", "CN=expired-android,O=Automatest", password, "-10d", 1);
 
             KeyStore serverKs = loadPkcs12(serverP12, password);
             KeyStore clientKs = loadPkcs12(clientP12, password);
@@ -596,9 +596,9 @@ public final class ProtocolCoreVerificationTest {
         AnsiTerminalBuffer buf = new AnsiTerminalBuffer();
         buf.appendCommandBubble("chaosengine audit --live", "2026-12-10T14:26:41+02:00");
 
-        String complexStream = "\033]0;CHAOS-Term: init\007"
+        String complexStream = "\033]0;ChaosTerminal: init\007"
                 + "\033[38;2;88;166;255m🚀 محطة ▀▄█\033[0m\r\n"
-                + "\033]2;CHAOS-Term: ready 🚀\033\\"
+                + "\033]2;ChaosTerminal: ready 🚀\033\\"
                 + "Status: OK";
         byte[] raw = complexStream.getBytes(StandardCharsets.UTF_8);
 
@@ -607,7 +607,7 @@ public final class ProtocolCoreVerificationTest {
             buf.feedBytes(new byte[]{b});
         }
 
-        assertEquals("CHAOS-Term: ready 🚀", buf.latestTitle(), "Split OSC 2 + ESC \\ terminator parsed");
+        assertEquals("ChaosTerminal: ready 🚀", buf.latestTitle(), "Split OSC 2 + ESC \\ terminator parsed");
 
         List<StyledLine> lines = buf.snapshotLines();
         assertEquals(3, lines.size(), "Command bubble + committed UTF-8 line + active status line");
@@ -706,7 +706,7 @@ public final class ProtocolCoreVerificationTest {
         // 4. Replay exact real 54-col Linux bash readline byte stream from mobile client wrap regression
         AnsiTerminalBuffer rl = new AnsiTerminalBuffer(54, 24, 500);
         String prompt = "\033[01;32mdev@workstation-linux-host-node-01-alpha-server\033[00m:"
-                + "\033[01;34m/home/dev/workspace/org-shafthq-web\033[00m$ ";
+                + "\033[01;34m/home/dev/workspace/automatest-site\033[00m$ ";
         rl.appendAnsi("HISTORY_TOP_SENTINEL_ALPHA\r\n");
         rl.appendAnsi("HISTORY_TOP_SENTINEL_BETA\r\n");
         rl.appendAnsi(prompt);
@@ -715,7 +715,7 @@ public final class ProtocolCoreVerificationTest {
         rl.appendAnsi("~/chaos-terminals-bin/install-host-autostart.sh");
         // UP2: recall 77-char command (85 + 77 = 162 -> exact 3*54 + " \r" xenl wrap onto sub-row 3 col 0)
         rl.appendAnsi("\033[A" + "\033[C".repeat(8)
-                + "unzip -o ~/Downloads/host_pocket_term_host_daemon_.zip -d ~/chaos-terminals-bin \r");
+                + "unzip -o ~/Downloads/chaos_terminal_v4_host_daemon.zip -d ~/chaos-terminals-bin \r");
         // DOWN1: climb 2 rows, CUF 31, write 24 chars wrapping onto sub-row 2 col 1, DCH 31, finish & clear sub-row 3
         rl.appendAnsi("\033[A\033[A" + "\033[C".repeat(31)
                 + "~/chaos-terminals-bin/in\033[31Pstall-host-autostart.sh\r\n\r\033[K\033[A"
@@ -726,7 +726,7 @@ public final class ProtocolCoreVerificationTest {
         assertEquals("HISTORY_TOP_SENTINEL_BETA", snap.get(1).plainText(), "Historical line 1 untouched");
         assertEquals("dev@workstation-linux-host-node-01-alpha-server:/home/", snap.get(2).plainText(),
                 "Wrapped prompt row 0 intact at 54 cols");
-        assertEquals("dev/workspace/org-shafthq-web$ ~/chaos-terminals-bin/i", snap.get(3).plainText(),
+        assertEquals("dev/workspace/automatest-site$ ~/chaos-terminals-bin/i", snap.get(3).plainText(),
                 "Wrapped prompt+cmd row 1 intact at 54 cols");
         assertEquals("nstall-host-autostart.sh", snap.get(4).plainText(),
                 "Wrapped cmd tail row 2 clean with zero leftover unzip fragments");

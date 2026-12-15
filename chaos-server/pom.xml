@@ -9,7 +9,7 @@
         <version>1.0.0</version>
     </parent>
     <artifactId>chaos-server</artifactId>
-    <name>ChaosTerminal :: Server Daemon</name>
+    <name>ChaosTerminal — Server Daemon</name>
 
     <dependencies>
         <dependency>
@@ -89,6 +89,7 @@
                                     <manifestEntries>
                                         <Implementation-Title>ChaosTerminal Server Daemon</Implementation-Title>
                                         <Implementation-Version>4.2.0</Implementation-Version>
+                                        <Implementation-Vendor>Automatest</Implementation-Vendor>
                                     </manifestEntries>
                                 </transformer>
                             </transformers>

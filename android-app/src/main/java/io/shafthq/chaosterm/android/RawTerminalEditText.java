@@ -19,8 +19,8 @@ import io.shafthq.chaosterm.core.TerminalKeyEncoder;
 import io.shafthq.chaosterm.core.TerminalKeyEncoder.SpecialKey;
 
 /**
- * Dual-Mode ({@code ⚡ Raw} & {@code ⏎ Line}) Soft-IME Chord & Paste Interceptor for Chaos Pocket
- * Terminal. Preserves all Stage-2 IME composing invariants while clearing latched {@code SHIFT •}
+ * Dual-Mode ({@code ⚡ Raw} & {@code ⏎ Line}) Soft-IME Chord & Paste Interceptor for ChaosTerminal.
+ * Preserves all Stage-2 IME composing invariants while clearing latched {@code SHIFT •}
  * on multi-character IME word commits in {@code ⏎ Line} mode.
  */
 final class RawTerminalEditText extends EditText {

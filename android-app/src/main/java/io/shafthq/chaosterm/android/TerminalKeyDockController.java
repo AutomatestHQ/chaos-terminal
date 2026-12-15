@@ -626,7 +626,7 @@ final class TerminalKeyDockController {
         sendButton.setMinimumHeight(dp(48));
         sendButton.setClickable(true);
         sendButton.setFocusable(true);
-        sendButton.setContentDescription("Send command to Chaos terminal");
+        sendButton.setContentDescription("Send command to ChaosTerminal");
         GradientDrawable sendCircle = new GradientDrawable();
         sendCircle.setShape(GradientDrawable.OVAL);
         sendCircle.setSize(dp(44), dp(44));
