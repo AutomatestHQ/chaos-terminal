@@ -278,4 +278,33 @@ public final class LinuxProcTreeInspectorTest {
             }
         }
     }
+
+    @Test
+    public void multiPaneTmuxSession_idleSiblingShellAddsZero_activeSiblingTaskKeepsWorking() throws Exception {
+        Path fakeProc = Files.createTempDirectory("chaosterm-multipane-proc-");
+        try {
+            // Pane 1 (primary): bash (100) -> claude (200) with 0 active children
+            writeSyntheticProc(fakeProc, 100L, "bash", 'S', 1L, 100L, 200L, 10L, 5L, List.of("/bin/bash"));
+            writeSyntheticProc(fakeProc, 200L, "claude", 'S', 100L, 200L, 200L, 50L, 10L, List.of("claude"));
+
+            // Pane 2 (sibling split): idle zsh (300) sitting at prompt with 0 children
+            writeSyntheticProc(fakeProc, 300L, "zsh", 'S', 1L, 300L, 300L, 6L, 2L, List.of("/bin/zsh"));
+
+            LinuxProcTreeInspector inspector = new LinuxProcTreeInspector(fakeProc);
+            ProcSnapshot idleSplitSnap = inspector.inspectSessionTrees("s-mp", 100L, List.of(300L), 1_000L);
+            Assert.assertEquals(idleSplitSnap.agentKind(), AgentKind.CLAUDE);
+            Assert.assertEquals(idleSplitSnap.activeToolChildCount(), 0,
+                    "Idle sibling split shell pane must add 0 to activeToolChildCount");
+
+            // Now Pane 2 spawns `python3 render_v4.py` (301) -> session must detect 1 active task!
+            writeSyntheticProc(fakeProc, 301L, "python3", 'S', 300L, 301L, 301L, 15L, 3L,
+                    List.of("python3", "render_v4.py"));
+            ProcSnapshot activeSplitSnap = inspector.inspectSessionTrees("s-mp", 100L, List.of(300L), 2_000L);
+            Assert.assertEquals(activeSplitSnap.activeToolChildCount(), 1,
+                    "Running task in sibling tmux split pane must count as active work");
+            Assert.assertEquals(activeSplitSnap.activeToolCommand(), "python3");
+        } finally {
+            deleteRecursively(fakeProc);
+        }
+    }
 }

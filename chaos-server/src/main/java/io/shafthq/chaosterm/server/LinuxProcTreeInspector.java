@@ -33,6 +33,8 @@ public final class LinuxProcTreeInspector {
     public static final int MAX_TREE_DEPTH = 12;
     public static final long SIDECAR_IDLE_GRADUATION_MS = 15_000L;
     public static final long TOOL_CHILD_IDLE_GRADUATION_MS = 120_000L;
+    private static final Set<String> PLAIN_SHELL_BINS = Set.of(
+            "sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "csh", "tcsh", "ash", "nu", "pwsh", "powershell", "cmd");
     public static final long SIDECAR_REWAKE_MIN_JIFFIES = 5L;
 
     private static final Set<String> INTERPRETER_WRAPPERS = Set.of(
@@ -180,6 +182,11 @@ public final class LinuxProcTreeInspector {
     }
 
     public ProcSnapshot inspectSessionTree(String sessionId, long rootShellPid, long nowMillis) {
+        return inspectSessionTrees(sessionId, rootShellPid, Collections.emptyList(), nowMillis);
+    }
+
+    public ProcSnapshot inspectSessionTrees(
+            String sessionId, long rootShellPid, List<Long> extraPanePids, long nowMillis) {
         if (rootShellPid <= 0L || !Files.isDirectory(procRoot)) {
             return ProcSnapshot.empty(nowMillis);
         }
@@ -272,7 +279,8 @@ public final class LinuxProcTreeInspector {
                 } else if (node.stat.cpuJiffies > tracker.lastJiffies) {
                     long deltaJiffies = node.stat.cpuJiffies - tracker.lastJiffies;
                     tracker.lastJiffies = node.stat.cpuJiffies;
-                    if (!tracker.graduatedIdle || deltaJiffies >= SIDECAR_REWAKE_MIN_JIFFIES) {
+                    long minRewakeJiffies = isLikelyDaemonOrHelper(node) ? SIDECAR_REWAKE_MIN_JIFFIES : 1L;
+                    if (!tracker.graduatedIdle || deltaJiffies >= minRewakeJiffies) {
                         tracker.zeroDeltaSinceMs = nowMillis;
                         tracker.graduatedIdle = false;
                     }
@@ -290,6 +298,79 @@ public final class LinuxProcTreeInspector {
                     if (node.depth >= bestToolDepth) {
                         bestToolDepth = node.depth;
                         activeToolCommand = node.classified.normalizedName();
+                    }
+                }
+            }
+
+            if (extraPanePids != null && !extraPanePids.isEmpty()) {
+                Set<Long> primarySeenPids = new HashSet<>(treeNodes.size() * 2);
+                for (ProcNode pn : treeNodes) {
+                    primarySeenPids.add(pn.stat.pid);
+                }
+                for (Long extraPidObj : extraPanePids) {
+                    if (extraPidObj == null || extraPidObj <= 0L || primarySeenPids.contains(extraPidObj)) {
+                        continue;
+                    }
+                    RawProcStat extraRootStat = readStat(extraPidObj);
+                    if (extraRootStat == null || extraRootStat.state == 'Z') {
+                        continue;
+                    }
+                    List<ProcNode> extraNodes = collectSubtree(extraRootStat);
+                    for (ProcNode extraNode : extraNodes) {
+                        long pid = extraNode.stat.pid;
+                        if (!primarySeenPids.add(pid) || extraNode.stat.state == 'Z') {
+                            continue;
+                        }
+                        if (extraNode.classified.persistentSidecar() || extraNode.classified.manualAltTui()) {
+                            continue;
+                        }
+                        if (pid == extraPidObj
+                                && extraNode.classified.agentKind() == AgentKind.NONE
+                                && PLAIN_SHELL_BINS.contains(extraNode.classified.normalizedName())) {
+                            // Idle sibling shell root pane adds 0; only its active descendants count.
+                            continue;
+                        }
+                        if (pid == extraPidObj && extraNode.classified.agentKind() != AgentKind.NONE) {
+                            // Sibling interactive agent root without active child tasks should only count
+                            // when actively running ('R'/'D') or running tool children beneath it.
+                            if (extraNode.stat.state != 'R' && extraNode.stat.state != 'D') {
+                                continue;
+                            }
+                        }
+                        boolean isSpawnedSubagent = pid != extraPidObj
+                                && extraNode.classified.agentKind() != AgentKind.NONE;
+                        boolean isActivelyExecutingState = extraNode.stat.state == 'R' || extraNode.stat.state == 'D';
+                        liveTrackedPids.add(pid);
+                        ChildCpuState tracker = cpuMap.get(pid);
+                        if (tracker == null || tracker.startTimeTicks != extraNode.stat.startTimeTicks) {
+                            tracker = new ChildCpuState(extraNode.stat.startTimeTicks, extraNode.stat.cpuJiffies, nowMillis);
+                            cpuMap.put(pid, tracker);
+                        } else if (isSpawnedSubagent || isActivelyExecutingState) {
+                            tracker.lastJiffies = Math.max(tracker.lastJiffies, extraNode.stat.cpuJiffies);
+                            tracker.zeroDeltaSinceMs = nowMillis;
+                            tracker.graduatedIdle = false;
+                        } else if (extraNode.stat.cpuJiffies > tracker.lastJiffies) {
+                            long deltaJiffies = extraNode.stat.cpuJiffies - tracker.lastJiffies;
+                            tracker.lastJiffies = extraNode.stat.cpuJiffies;
+                            long minRewakeJiffies = isLikelyDaemonOrHelper(extraNode) ? SIDECAR_REWAKE_MIN_JIFFIES : 1L;
+                            if (!tracker.graduatedIdle || deltaJiffies >= minRewakeJiffies) {
+                                tracker.zeroDeltaSinceMs = nowMillis;
+                                tracker.graduatedIdle = false;
+                            }
+                        } else {
+                            long graduationThresholdMs = isLikelyDaemonOrHelper(extraNode)
+                                    ? SIDECAR_IDLE_GRADUATION_MS
+                                    : TOOL_CHILD_IDLE_GRADUATION_MS;
+                            if ((nowMillis - tracker.zeroDeltaSinceMs) >= graduationThresholdMs) {
+                                tracker.graduatedIdle = true;
+                            }
+                        }
+                        if (!tracker.graduatedIdle) {
+                            activeToolChildCount++;
+                            if (activeToolCommand.isEmpty()) {
+                                activeToolCommand = extraNode.classified.normalizedName();
+                            }
+                        }
                     }
                 }
             }

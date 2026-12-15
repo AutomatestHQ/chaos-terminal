@@ -1074,6 +1074,12 @@ public final class MainActivity extends Activity
             TerminalSessionModel s = sessions.get(i);
             String sid = s.sessionId();
             long rev = s.buffer().outputRevision();
+            if (s.isWorking()) {
+                alertedUnreadSessionIds.remove(sid);
+                if (sid.equals(chromeViews.foregroundAlertTargetSessionId())) {
+                    chromeViews.dismissForegroundAlertHudChip();
+                }
+            }
             if (sid.equals(activeSessionId)) {
                 lastSeenRevisionBySession.put(sid, rev);
                 alertedUnreadSessionIds.remove(sid);
