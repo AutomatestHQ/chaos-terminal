@@ -2,7 +2,7 @@
 """
 provision_and_lock.py — Ephemeral-CA-Free ECDSA P-256 mTLS Provisioner & Hardware-Lock Sealer.
 
-Consumes the redacted `=== CHAOS-POCKET-TERM LOCK BUNDLE ===` produced by
+Consumes the redacted `=== CHAOSTERMINAL LOCK BUNDLE ===` produced by
 `scripts/chaos_phone_fingerprint.py`, generates a 1-to-1 paired ECDSA P-256 (secp256r1)
 Server PKCS#12 keystore (`chaos-server-mtls.p12`) and Client PKCS#12 keystore
 (`android-client-mtls.p12`) with independent 256-bit random passwords, extracts
@@ -42,8 +42,12 @@ import sys
 import tempfile
 from typing import Iterator
 
-BUNDLE_BEGIN_MARKER = "=== CHAOS-POCKET-TERM LOCK BUNDLE ==="
-BUNDLE_END_MARKER = "=== END CHAOS-POCKET-TERM LOCK BUNDLE ==="
+BUNDLE_BEGIN_MARKER = "=== CHAOSTERMINAL LOCK BUNDLE ==="
+BUNDLE_END_MARKER = "=== END CHAOSTERMINAL LOCK BUNDLE ==="
+_BUNDLE_BANNER_RE = re.compile(
+    r"===\s*(?:CHAOSTERMINAL|CHAOS-[A-Z-]+)\s+LOCK BUNDLE\s*===\s*(.*?)\s*===\s*END\s+(?:CHAOSTERMINAL|CHAOS-[A-Z-]+)\s+LOCK BUNDLE\s*===",
+    re.DOTALL,
+)
 
 DEFAULT_PACKAGE_NAME = "io.shafthq.chaosterm.android"
 DEFAULT_SERVER_PORT = 9443
@@ -292,9 +296,12 @@ def cross_check_spki_with_openssl(cert_der: bytes, expected_spki_sha256: str) ->
 
 
 def parse_lock_bundle_text(raw_text: str) -> dict[str, object]:
-    """Parse raw JSON or banner-wrapped `=== CHAOS-POCKET-TERM LOCK BUNDLE ===` text."""
+    """Parse raw JSON or banner-wrapped `=== CHAOSTERMINAL LOCK BUNDLE ===` (plus legacy v3/v4 banners)."""
     stripped = raw_text.strip()
-    if BUNDLE_BEGIN_MARKER in stripped:
+    m_banner = _BUNDLE_BANNER_RE.search(stripped)
+    if m_banner is not None:
+        json_block = m_banner.group(1).strip()
+    elif BUNDLE_BEGIN_MARKER in stripped:
         after_begin = stripped.split(BUNDLE_BEGIN_MARKER, 1)[1]
         json_block = after_begin.split(BUNDLE_END_MARKER, 1)[0].strip()
     else:
@@ -434,7 +441,7 @@ def generate_ecdsa_p256_leaf_p12(
                 "-validity",
                 str(validity_days),
                 "-dname",
-                f"CN={safe_cn}, OU=QuantumMandate, O=ShaftHQ",
+                f"CN={safe_cn}, OU=QuantumMandate, O=Automatest",
                 "-ext",
                 "BasicConstraints:critical=ca:false",
                 "-ext",
@@ -495,7 +502,7 @@ def generate_ecdsa_p256_leaf_p12(
                 "[dn]\n"
                 f"CN = {safe_cn}\n"
                 "OU = QuantumMandate\n"
-                "O = ShaftHQ\n"
+                "O = Automatest\n"
                 "[v3_leaf]\n"
                 "basicConstraints = critical,CA:FALSE\n"
                 "keyUsage = critical,digitalSignature\n"
@@ -721,7 +728,7 @@ def ensure_apk_release_keystore(
                         "-validity",
                         "9125",
                         "-dname",
-                        "CN=Chaos Terminal Release Signer, OU=MobileSecurity, O=ShaftHQ",
+                        "CN=ChaosTerminal Release Signer, OU=MobileSecurity, O=Automatest",
                     ],
                     env=env,
                     capture_output=True,
@@ -750,7 +757,7 @@ def ensure_apk_release_keystore(
                         "-days",
                         "9125",
                         "-subj",
-                        "/O=ShaftHQ/OU=MobileSecurity/CN=Chaos Terminal Release Signer",
+                        "/O=Automatest/OU=MobileSecurity/CN=ChaosTerminal Release Signer",
                     ],
                     check=True,
                     capture_output=True,
@@ -1007,7 +1014,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.bundle == "-":
                 if sys.stdin.isatty():
                     print(
-                        "[provision-and-lock] Paste the `=== CHAOS-POCKET-TERM LOCK BUNDLE ===` block and press Ctrl-D (Ctrl-Z on Windows):",
+                        "[provision-and-lock] Paste the `=== CHAOSTERMINAL LOCK BUNDLE ===` block and press Ctrl-D (Ctrl-Z on Windows):",
                         file=sys.stderr,
                     )
                 raw_bundle_text = sys.stdin.read()
@@ -1086,7 +1093,7 @@ def main(argv: list[str] | None = None) -> int:
             client_leaf = generate_ecdsa_p256_leaf_p12(
                 output_p12=staged_client_p12,
                 alias=CLIENT_ALIAS,
-                common_name="pocket-terminal-client",
+                common_name="chaos-terminal-client",
                 ext_key_usage="clientAuth",
                 san_spec=None,
                 legacy_android_pkcs12=True,
@@ -1177,7 +1184,7 @@ def main(argv: list[str] | None = None) -> int:
             # `android-app/build-apk.sh` synthesizes `$BUILD_DIR/AndroidManifest.merged.xml` (`0600`) at build time.
 
             # 4. Print provisioned cryptographic summary & 15-second Google Cloud Console OAuth setup card
-            print("=== CHAOS-POCKET-TERM PROVISIONING & SPKI SEAL COMPLETE ===")
+            print("=== CHAOSTERMINAL PROVISIONING & SPKI SEAL COMPLETE ===")
             print(f"  Host Endpoint           : {host_ip}:{args.port} ({model_label})")
             print(f"  PBKDF2 Iterations       : {iterations}")
             print(f"  Server mTLS Keystore    : {server_cert_target} (ECDSA P-256 / secp256r1, CA:FALSE)")

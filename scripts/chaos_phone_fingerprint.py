@@ -8,7 +8,7 @@ standard library only (zero external pip dependencies).
 Collects local hardware identity anchors and reachable LAN neighbor MAC metadata,
 derives PBKDF2-HMAC-SHA256 (210,000..2,000,000 iterations, 256-bit output) salted locks
 byte-for-byte identical to LockHashEngine.java, refuses silent placeholder OIDC identity
-lockouts, and emits a zero-raw-PII `=== CHAOS-POCKET-TERM LOCK BUNDLE ===` JSON payload
+lockouts, and emits a zero-raw-PII `=== CHAOSTERMINAL LOCK BUNDLE ===` JSON payload
 safe to pipe directly into `scripts/provision_and_lock.py` (RETRO-CARBON-16).
 """
 
@@ -42,8 +42,12 @@ PBKDF2_DKLEN_BYTES = 32
 TEST_PLACEHOLDER_GOOGLE_EMAIL = "owner@example.com"
 TEST_PLACEHOLDER_GOOGLE_SUB = "100000000000000000000"
 
-BUNDLE_BEGIN_MARKER = "=== CHAOS-POCKET-TERM LOCK BUNDLE ==="
-BUNDLE_END_MARKER = "=== END CHAOS-POCKET-TERM LOCK BUNDLE ==="
+BUNDLE_BEGIN_MARKER = "=== CHAOSTERMINAL LOCK BUNDLE ==="
+BUNDLE_END_MARKER = "=== END CHAOSTERMINAL LOCK BUNDLE ==="
+_BUNDLE_BANNER_RE = re.compile(
+    r"===\s*(?:CHAOSTERMINAL|CHAOS-[A-Z-]+)\s+LOCK BUNDLE\s*===\s*(.*?)\s*===\s*END\s+(?:CHAOSTERMINAL|CHAOS-[A-Z-]+)\s+LOCK BUNDLE\s*===",
+    re.DOTALL,
+)
 
 ANDROID_SANDBOX_PLACEHOLDER_MAC = "02:00:00:00:00:00"
 ZERO_MAC = "00:00:00:00:00:00"
@@ -1033,10 +1037,14 @@ def load_reused_identity_seed(source_path: Path) -> ReusedIdentitySeed:
     raw = source_path.read_text(encoding="utf-8").strip()
 
     mapping: dict[str, object] = {}
-    if BUNDLE_BEGIN_MARKER in raw or raw.startswith("{"):
-        json_block = raw
-        if BUNDLE_BEGIN_MARKER in json_block:
-            json_block = json_block.split(BUNDLE_BEGIN_MARKER, 1)[1].split(BUNDLE_END_MARKER, 1)[0].strip()
+    m_banner = _BUNDLE_BANNER_RE.search(raw)
+    if m_banner is not None or BUNDLE_BEGIN_MARKER in raw or raw.startswith("{"):
+        if m_banner is not None:
+            json_block = m_banner.group(1).strip()
+        elif BUNDLE_BEGIN_MARKER in raw:
+            json_block = raw.split(BUNDLE_BEGIN_MARKER, 1)[1].split(BUNDLE_END_MARKER, 1)[0].strip()
+        else:
+            json_block = raw
         loaded = json.loads(json_block)
         if not isinstance(loaded, dict):
             raise ValueError(f"Expected JSON object in {source_path}.")

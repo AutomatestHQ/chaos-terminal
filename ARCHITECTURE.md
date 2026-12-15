@@ -3,8 +3,8 @@
 - **Canonical Governance:** [AGENTS.md](AGENTS.md) | **Documentation Hub:** [docs/INDEX.md](docs/INDEX.md)
 - **Related Specs:** [SECURITY.md](SECURITY.md) | [GLOSSARY.md](GLOSSARY.md) | [README.md](README.md)
 
-**ChaosTerminal** (`ShaftHQ/chaos-terminal`, release `4.2.1`) is a hardware-locked, zero-trust mobile
-terminal control plane pairing a single owner-controlled workstation (`chaos-server`) with a single owner-controlled
+**ChaosTerminal** (by **[Automatest](https://www.automatest.org/)**, repository `ShaftHQ/chaos-terminal`, release `4.2.2`) is a hardware-locked, zero-trust mobile
+and cross-OS workstation terminal control plane pairing a single owner-controlled workstation (`chaos-server` on Linux, macOS, or Windows) with a single owner-controlled
 Android handheld (`android-app`, API `29..35`) over local Wi-Fi mTLS 1.3 or an outbound E2EE WebSocket tunnel.
 
 ## 1. Identity & Backward-Compatibility Naming Bridge
@@ -15,9 +15,9 @@ OAuth 2.0 Android Client bindings, or sealed local credentials, **ChaosTerminal*
 
 | External Surface / Concept | Frozen Internal Identifier | Stability Guarantee |
 | :--- | :--- | :--- |
-| Product & Repository | `ChaosTerminal` (`ShaftHQ/chaos-terminal`) | User-facing documentation & release artifacts |
+| Product & Parent Brand | `ChaosTerminal` (*by Automatest*, `ShaftHQ/chaos-terminal`) | User-facing documentation, UI & release artifacts |
 | Java Packages | `io.shafthq.chaosterm.{core,server,android}` | Binary & source compatibility across modules |
-| Android Application ID | `io.shafthq.chaosterm.android` (`versionCode=12`) | Frozen for APK signing SHA-1 & OAuth client attestation |
+| Android Application ID | `io.shafthq.chaosterm.android` (`versionCode=23`) | Frozen for APK signing SHA-1 & OAuth client attestation |
 | OAuth Redirect Scheme | `com.googleusercontent.apps.<client_prefix>:/oauth2redirect` & `io.shafthq.chaosterm.android:/oauth2redirect` | Staged into build manifest overlay during APK packaging |
 | Keystore & Vault Storage | `MASTER_AES256_GCM` (`io.shafthq.chaosterm.android`), `chaosterm_keystore_vault`, `chaosterm_app_prefs`, `session_cache_v3.json` | Preserves StrongBox/TEE keys and encrypted session state |
 | Sealed Lock & WebSocket Path | `chaosterm-lock.properties` (`210,000` PBKDF2 default & floor), `/chaosterm/ws`, `CHAOSTERM_*` domain separators | Wire & cryptographic parity across Java 17 and Python 3.10+ |
@@ -27,10 +27,10 @@ OAuth 2.0 Android Client bindings, or sealed local credentials, **ChaosTerminal*
 | Module | Build Target | Key Classes & Responsibilities |
 | :--- | :--- | :--- |
 | `protocol-core/` (Crypto & Wire) | `protocol-core-1.0.0.jar` (Maven, zero deps) | `LockHashEngine` (`PBKDF2-HMAC-SHA256`), `MacNormalizer`, `PinnedMtlsFactory`, `PinnedEcdhE2eeChannel`, `EncryptedRendezvousBeacon`, `StrictJson`, `WireCodec`, `WireFrame`, `WsEnvelope`, `WsEnvelopeCodec`. |
-| `protocol-core/` (Terminal & UX) | `protocol-core-1.0.0.jar` (Maven, zero deps) | `AnsiTerminalBuffer` (`20..240` cols x `5..200` rows, TrueColor, `?1049h`, `?2026h`, Kitty keys), `TerminalAgentStateDetector`, `TerminalKeyEncoder`, `ModifierStateMachine`, `TerminalScrollController`, `SessionSummary`. |
-| `chaos-server/` (Admission & CLI) | `chaos-server/target/chaos-terminal-daemon.jar` | `ChaosDaemonMain` (CLI, `--doctor` `desktopGuiMode`, tunnel supervisor), `RuntimeDaemonConfig` (`CHAOS_DESKTOP_TERMINAL`), `BuildLockConfig`, `HostHardwareGuard`, `KernelArpMacGate`, `MtlsWebSocketServer`, `GoogleOidcVerifier`. |
+| `protocol-core/` (Terminal & UX) | `protocol-core-1.0.0.jar` (Maven, zero deps) | `AnsiTerminalBuffer` (`20..240` cols x `5..200` rows, TrueColor, `?1049h`, `?2026h`, Kitty keys), `TerminalCopyFormatter`, `TerminalAgentStateDetector`, `TerminalKeyEncoder`, `ModifierStateMachine`, `TerminalScrollController`, `SessionSummary`. |
+| `chaos-server/` (Admission & CLI) | `chaos-server/target/chaos-terminal-daemon.jar` | `ChaosDaemonMain` (CLI, `--doctor` `desktopGuiMode`, tunnel supervisor), `RuntimeDaemonConfig` (`CHAOS_DESKTOP_TERMINAL`), `BuildLockConfig`, `HostHardwareGuard`, `HostSudoSupport`, `KernelArpMacGate`, `MtlsWebSocketServer`, `GoogleOidcVerifier`. |
 | `chaos-server/` (PTY & Desktop GUI) | `chaos-server/target/chaos-terminal-daemon.jar` | `PtySessionManager` (`2 MiB` ring, `256 KiB` tail replay, `tmux` & Win32 ConPTY), `DesktopConsoleMirrorServer` (`127.0.0.1:0` `CHAOSDM1` mirror), `DesktopTerminalLauncher`, `LinuxProcTreeInspector`, `HookSignalReader`. |
-| `android-app/` (Auth & Transport) | `chaosterm-android-release-signed.apk` (`build-apk.sh`) | `MainActivity`, `OAuthRedirectActivity`, `TerminalWatchService`, `TerminalWatchController`, `WatchLifecyclePolicy`, `PhoneDeviceGuard`, `AndroidLockConfig`, `GooglePkceAuthManager`, `MtlsWsClient`. |
+| `android-app/` (Auth & Transport) | `chaosterm-android-release-signed.apk` (`build-apk.sh`) | `MainActivity`, `WorkspaceSettingsController`, `OAuthRedirectActivity`, `TerminalWatchService`, `TerminalWatchController`, `WatchLifecyclePolicy`, `PhoneDeviceGuard`, `AndroidLockConfig`, `GooglePkceAuthManager`, `MtlsWsClient`. |
 | `android-app/` (Viewport & Cache) | `chaosterm-android-release-signed.apk` (zero Gradle/AAR) | `TerminalSessionModel`, `TerminalSessionAdapter`, `TerminalSessionDiskCache`, `TerminalLineCopyHelper`, `SessionNameStore`, `ThemePalette`, `VerticalTabDrawerView`, `ViewportMetricsCalculator`. |
 
 ## 3. Four-Gate Zero-Trust Admission Pipeline

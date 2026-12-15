@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.testng.annotations.Test;
 
 /**
- * Comprehensive SHAFT_Engine / TestNG 3-value BVA, 27-state combinatorics, xterm/VT220/CSI-u wire
+ * Comprehensive SHAFT Engine / TestNG 3-value BVA, 27-state combinatorics, xterm/VT220/CSI-u wire
  * truth-table, DEC private mode, token extraction, and TerminalScrollController verification suite.
  */
 public final class TerminalUiCoreVerificationTest {
@@ -375,11 +375,11 @@ public final class TerminalUiCoreVerificationTest {
         assertEquals(approvalTokens, List.of("CUBJ49"));
 
         List<String> mixed = TerminalKeyEncoder.extractActionableTokens(
-                "Run `sudo apt-get clean` with GCXS3C at https://shafthq.io/docs, "
+                "Run `sudo apt-get clean` with GCXS3C at https://www.automatest.org/docs, "
                         + "check /tmp/omg-ep-1 and ~/build/app.apk commit 2c07cfe plus a5ab8eb");
         assertEquals(mixed.size(), 6);
         assertTrue(mixed.contains("sudo apt-get clean"));
-        assertTrue(mixed.contains("https://shafthq.io/docs"));
+        assertTrue(mixed.contains("https://www.automatest.org/docs"));
         assertTrue(mixed.contains("GCXS3C"));
         assertTrue(mixed.contains("/tmp/omg-ep-1"));
         assertTrue(mixed.contains("~/build/app.apk"));
@@ -543,7 +543,7 @@ public final class TerminalUiCoreVerificationTest {
                 seed.append("plain_short_log_entry_#").append(i).append("\r\n");
             }
         }
-        seed.append("host@pocket-term:~/workspace$ git status --short");
+        seed.append("host@chaos-terminal:~/workspace$ git status --short");
         String payload = seed.toString();
 
         // Warm JIT on 20k runs so measurement reflects warm execution (< 8ms gate)

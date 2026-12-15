@@ -68,6 +68,10 @@ public final class MtlsWsClient implements AutoCloseable {
     private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     private static final String WS_PATH = "/chaosterm/ws";
     private static final int CONNECT_TIMEOUT_MS = 10_000;
+    static final int WSS_PRE_AUTH_HANDSHAKE_TIMEOUT_MS = 6_000;
+    static final int WSS_CACHED_TUNNEL_PROBE_TIMEOUT_MS = 4_500;
+    private static final long BEACON_POLL_MIN_INTERVAL_NANOS =
+            TimeUnit.MILLISECONDS.toNanos(2_500L);
     public static final int FOREGROUND_PING_INTERVAL_SECONDS = 25;
     public static final int FOREGROUND_READ_TIMEOUT_MS = 45_000;
     public static final int QUIET_WATCH_PING_INTERVAL_SECONDS = 45;
@@ -201,6 +205,9 @@ public final class MtlsWsClient implements AutoCloseable {
     private volatile Socket activeSocket;
     private volatile long lastInboundFrameNanos = System.nanoTime();
     private volatile int reconnectAttempt = 0;
+    private final Object beaconPollLock = new Object();
+    private volatile long lastBeaconPollAtNanos = 0L;
+    private volatile String lastDiscoveredBeaconWss = null;
     private volatile int viewportCols = 80;
     private volatile int viewportRows = 24;
     private volatile long lastOutboundPingElapsedMs = -1L;
@@ -1187,6 +1194,19 @@ public final class MtlsWsClient implements AutoCloseable {
         }
     }
 
+    static int computePreAuthHandshakeSoTimeoutMs(int connectTimeoutMs) {
+        return Math.min(
+                CONNECT_TIMEOUT_MS,
+                Math.max(connectTimeoutMs, WSS_PRE_AUTH_HANDSHAKE_TIMEOUT_MS));
+    }
+
+    static boolean isEphemeralQuickTunnelHost(String host) {
+        if (host == null) {
+            return false;
+        }
+        return host.trim().toLowerCase(Locale.ROOT).endsWith(".trycloudflare.com");
+    }
+
     private static SSLSocket openSniTlsSocket(String host, int port, int timeoutMs)
             throws IOException {
         Socket plainTcp = new Socket();
@@ -1203,9 +1223,10 @@ public final class MtlsWsClient implements AutoCloseable {
             tlsSock.setSSLParameters(sslParams);
             tlsSock.setKeepAlive(true);
             tlsSock.setTcpNoDelay(true);
-            tlsSock.setSoTimeout(Math.max(timeoutMs, CONNECT_TIMEOUT_MS));
+            int handshakeReadTimeoutMs = computePreAuthHandshakeSoTimeoutMs(timeoutMs);
+            tlsSock.setSoTimeout(handshakeReadTimeoutMs);
             tlsSock.startHandshake();
-            tlsSock.setSoTimeout(SOCKET_READ_TIMEOUT_MS);
+            tlsSock.setSoTimeout(handshakeReadTimeoutMs);
             return tlsSock;
         } catch (Throwable t) {
             closeSocketQuietlyLocal(plainTcp);
@@ -1216,23 +1237,37 @@ public final class MtlsWsClient implements AutoCloseable {
         }
     }
 
-    private String tryDiscoverLatestWssBeacon() {
+    private String tryDiscoverLatestWssBeacon(boolean bypassCooldown) {
         String srvSpki = config.pinnedServerSpkiSha256Hex();
         String cliSpki = config.clientSpkiSha256Hex();
         String salt = config.installationSaltHex();
         if (srvSpki == null || srvSpki.isEmpty() || cliSpki == null || cliSpki.isEmpty()) {
             return null;
         }
-        try {
-            EncryptedRendezvousBeacon.VerifiedBeacon beacon =
-                    EncryptedRendezvousBeacon.fetchLatestVerifiedBeaconHttps(
-                            EncryptedRendezvousBeacon.DEFAULT_RELAY_BASE_URL,
-                            salt,
-                            srvSpki,
-                            cliSpki);
-            return beacon != null ? beacon.wssUrl() : null;
-        } catch (Exception ignored) {
-            return null;
+        synchronized (beaconPollLock) {
+            long nowNanos = System.nanoTime();
+            if (!bypassCooldown
+                    && lastBeaconPollAtNanos != 0L
+                    && (nowNanos - lastBeaconPollAtNanos) < BEACON_POLL_MIN_INTERVAL_NANOS) {
+                return lastDiscoveredBeaconWss;
+            }
+            lastBeaconPollAtNanos = nowNanos;
+            try {
+                EncryptedRendezvousBeacon.VerifiedBeacon beacon =
+                        EncryptedRendezvousBeacon.fetchLatestVerifiedBeaconHttps(
+                                EncryptedRendezvousBeacon.DEFAULT_RELAY_BASE_URL,
+                                salt,
+                                srvSpki,
+                                cliSpki);
+                String url = (beacon != null) ? beacon.wssUrl() : null;
+                if (url != null && EncryptedRendezvousBeacon.isValidTunnelWssEndpoint(url)) {
+                    lastDiscoveredBeaconWss = url;
+                    return url;
+                }
+                return null;
+            } catch (Exception ignored) {
+                return null;
+            }
         }
     }
 
@@ -1326,13 +1361,19 @@ public final class MtlsWsClient implements AutoCloseable {
         boolean lanReachable = !cellularOnly && isFastLanReachable(savedLanHost, savedLanPort);
         ParsedWssTarget wssTarget = parseWssTarget(savedWssEndpoint);
 
-        if (!lanReachable && wssTarget == null) {
-            String discoveredWss = tryDiscoverLatestWssBeacon();
-            if (discoveredWss != null && !discoveredWss.isEmpty()) {
+        boolean proactiveBeaconCheck =
+                !lanReachable
+                        && (wssTarget == null
+                                || (this.reconnectAttempt >= 1
+                                        && isEphemeralQuickTunnelHost(wssTarget.host)));
+        if (proactiveBeaconCheck) {
+            String discoveredWss = tryDiscoverLatestWssBeacon(false);
+            ParsedWssTarget discoveredTarget = parseWssTarget(discoveredWss);
+            if (discoveredTarget != null) {
                 // Save discovered beacon strictly into Internet WSS slot; NEVER overwrite saved LAN IP!
                 deviceGuard.saveInternetWssEndpoint(discoveredWss);
                 savedWssEndpoint = discoveredWss;
-                wssTarget = parseWssTarget(savedWssEndpoint);
+                wssTarget = discoveredTarget;
             }
         }
 
@@ -1399,7 +1440,7 @@ public final class MtlsWsClient implements AutoCloseable {
                                     SOCKET_READ_TIMEOUT_MS);
                 } catch (IOException | GeneralSecurityException lanEx) {
                     if (wssTarget == null) {
-                        String discoveredWss = tryDiscoverLatestWssBeacon();
+                        String discoveredWss = tryDiscoverLatestWssBeacon(false);
                         if (discoveredWss != null && !discoveredWss.isEmpty()) {
                             deviceGuard.saveInternetWssEndpoint(discoveredWss);
                             wssTarget = parseWssTarget(discoveredWss);
@@ -1431,8 +1472,16 @@ public final class MtlsWsClient implements AutoCloseable {
                     }
                     return;
                 }
+                PinnedEcdhE2eeChannel.IdentityMaterial clientId =
+                        PinnedEcdhE2eeChannel.IdentityMaterial.fromKeyStore(clientKs, password);
+                String hkdfContext =
+                        config.installationSaltHex() + "|" + config.expectedHostMacProofHash();
                 try {
-                    socket = openSniTlsSocket(effectiveHost, effectivePort, 5_000);
+                    socket =
+                            openSniTlsSocket(
+                                    effectiveHost,
+                                    effectivePort,
+                                    WSS_CACHED_TUNNEL_PROBE_TIMEOUT_MS);
                     if (!isCurrentGeneration(gen)) {
                         closeSocketQuietlyLocal(socket);
                         return;
@@ -1441,20 +1490,28 @@ public final class MtlsWsClient implements AutoCloseable {
                     in = new BufferedInputStream(socket.getInputStream(), 16 * 1024);
                     out = new BufferedOutputStream(socket.getOutputStream(), 16 * 1024);
                     performWebSocketUpgrade(effectiveHost, effectivePort, wsPath, in, out);
+                    localE2ee = completeRelayE2eeHandshake(clientId, hkdfContext, in, out);
+                    performMutualAuthHandshake(gen, authSession, in, out, localE2ee);
+                } catch (SecurityAlertException sec) {
+                    throw sec;
                 } catch (IOException staleTunnelEx) {
                     closeSocketQuietlyLocal(socket);
                     socket = null;
+                    localE2ee = null;
+                    // Poll fresh beacon BEFORE generation bailout so any concurrent reconnectNow()
+                    // immediately inherits the rotated Quick Tunnel URL instead of retrying the dead host!
+                    String refreshedWss = tryDiscoverLatestWssBeacon(true);
+                    ParsedWssTarget freshTarget = parseWssTarget(refreshedWss);
+                    if (freshTarget != null && !freshTarget.host.equalsIgnoreCase(effectiveHost)) {
+                        deviceGuard.saveInternetWssEndpoint(refreshedWss);
+                    }
                     if (!isCurrentGeneration(gen)) {
                         return;
                     }
-                    String refreshedWss = tryDiscoverLatestWssBeacon();
-                    ParsedWssTarget freshTarget = parseWssTarget(refreshedWss);
                     if (freshTarget == null
                             || freshTarget.host.equalsIgnoreCase(effectiveHost)) {
                         throw staleTunnelEx;
                     }
-                    // Save updated tunnel URL exclusively to Internet WSS slot!
-                    deviceGuard.saveInternetWssEndpoint(refreshedWss);
                     effectiveHost = freshTarget.host;
                     effectivePort = freshTarget.port;
                     wsPath = freshTarget.path;
@@ -1476,6 +1533,8 @@ public final class MtlsWsClient implements AutoCloseable {
                     in = new BufferedInputStream(socket.getInputStream(), 16 * 1024);
                     out = new BufferedOutputStream(socket.getOutputStream(), 16 * 1024);
                     performWebSocketUpgrade(effectiveHost, effectivePort, wsPath, in, out);
+                    localE2ee = completeRelayE2eeHandshake(clientId, hkdfContext, in, out);
+                    performMutualAuthHandshake(gen, authSession, in, out, localE2ee);
                 }
             } else {
                 if (!isCurrentGeneration(gen)) {
@@ -1486,34 +1545,12 @@ public final class MtlsWsClient implements AutoCloseable {
                 in = new BufferedInputStream(socket.getInputStream(), 16 * 1024);
                 out = new BufferedOutputStream(socket.getOutputStream(), 16 * 1024);
                 performWebSocketUpgrade(effectiveHost, effectivePort, wsPath, in, out);
+                performMutualAuthHandshake(gen, authSession, in, out, null);
             }
 
             final String displayHost =
                     useWssRelay ? (effectiveHost + " [Internet E2EE]") : effectiveHost;
             final int displayPort = effectivePort;
-
-            if (useWssRelay) {
-                PinnedEcdhE2eeChannel.IdentityMaterial clientId =
-                        PinnedEcdhE2eeChannel.IdentityMaterial.fromKeyStore(clientKs, password);
-                String hkdfContext =
-                        config.installationSaltHex() + "|" + config.expectedHostMacProofHash();
-                PinnedEcdhE2eeChannel.ClientHandshakeState hsState =
-                        PinnedEcdhE2eeChannel.initiateClientHandshake(
-                                clientId, config.pinnedServerSpkiSha256Hex(), hkdfContext);
-                writeMaskedFrameSync(
-                        out,
-                        OPCODE_TEXT,
-                        hsState.initFrameJson().getBytes(StandardCharsets.UTF_8));
-                WsFrame e2eeReply = readNextCompleteMessage(in, out);
-                if (e2eeReply == null || e2eeReply.opcode != OPCODE_TEXT) {
-                    throw new IOException("Internet tunnel closed before E2EE_REPLY");
-                }
-                localE2ee =
-                        hsState.completeWithServerReply(
-                                new String(e2eeReply.payload, StandardCharsets.UTF_8));
-            }
-
-            performMutualAuthHandshake(gen, authSession, in, out, localE2ee);
             socket.setSoTimeout(effectiveReadTimeoutMs());
             socket.setKeepAlive(true);
             this.lastInboundFrameNanos = System.nanoTime();
@@ -1655,6 +1692,27 @@ public final class MtlsWsClient implements AutoCloseable {
         }
     }
 
+    private PinnedEcdhE2eeChannel completeRelayE2eeHandshake(
+            PinnedEcdhE2eeChannel.IdentityMaterial clientId,
+            String hkdfContext,
+            InputStream in,
+            OutputStream out)
+            throws IOException, GeneralSecurityException {
+        PinnedEcdhE2eeChannel.ClientHandshakeState hsState =
+                PinnedEcdhE2eeChannel.initiateClientHandshake(
+                        clientId, config.pinnedServerSpkiSha256Hex(), hkdfContext);
+        writeMaskedFrameSync(
+                out,
+                OPCODE_TEXT,
+                hsState.initFrameJson().getBytes(StandardCharsets.UTF_8));
+        WsFrame e2eeReply = readNextCompleteMessage(in, out);
+        if (e2eeReply == null || e2eeReply.opcode != OPCODE_TEXT) {
+            throw new IOException("Internet tunnel closed before E2EE_REPLY");
+        }
+        return hsState.completeWithServerReply(
+                new String(e2eeReply.payload, StandardCharsets.UTF_8));
+    }
+
     private void performWebSocketUpgrade(
             String host, int port, String path, InputStream in, OutputStream out)
             throws IOException {
@@ -1677,7 +1735,7 @@ public final class MtlsWsClient implements AutoCloseable {
                         + wsKey
                         + "\r\n"
                         + "Sec-WebSocket-Version: 13\r\n"
-                        + "Origin: https://chaosterm.shafthq.io\r\n\r\n";
+                        + "Origin: https://chaos-terminal.automatest.org\r\n\r\n";
 
         synchronized (socketWriteLock) {
             out.write(request.getBytes(StandardCharsets.US_ASCII));
@@ -2478,8 +2536,8 @@ public final class MtlsWsClient implements AutoCloseable {
             return;
         }
         reconnectAttempt++;
-        int shift = Math.min(reconnectAttempt - 1, 4);
-        long baseDelayMs = Math.min(15_000L, 1_000L * (1L << shift));
+        int shift = Math.min(reconnectAttempt - 1, 3);
+        long baseDelayMs = Math.min(8_000L, 1_000L * (1L << shift));
         long jitterMs = secureRandom.nextInt(400);
         final long totalDelayMs = baseDelayMs + jitterMs;
         final int attemptNum = reconnectAttempt;

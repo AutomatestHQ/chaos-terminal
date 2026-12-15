@@ -56,7 +56,7 @@ import javax.net.ssl.SSLContext;
  */
 public final class ChaosDaemonMain {
 
-    public static final String VERSION = "4.2.1";
+    public static final String VERSION = "4.2.2";
     public static final int DEFAULT_PORT = RuntimeDaemonConfig.DEFAULT_PORT;
     public static final int DEFAULT_RELAY_PORT = RuntimeDaemonConfig.DEFAULT_RELAY_PORT;
 
@@ -66,8 +66,24 @@ public final class ChaosDaemonMain {
     public static final int EX_CONFIG = 78;
 
     private static final String LEGACY_CLASSPATH_KEYSTORE = "/chaosterm-server.p12";
-    private static final Pattern TRYCLOUDFLARE_URL_PATTERN =
-            Pattern.compile("https://[a-zA-Z0-9-]+\\.trycloudflare\\.com");
+    static final Pattern TRYCLOUDFLARE_URL_PATTERN =
+            Pattern.compile(
+                    "https://(?!api\\.)[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)+\\.trycloudflare\\.com",
+                    Pattern.CASE_INSENSITIVE);
+
+    static Optional<String> extractQuickTunnelWssUrl(String logLine) {
+        if (logLine == null || logLine.isEmpty()) {
+            return Optional.empty();
+        }
+        Matcher m = TRYCLOUDFLARE_URL_PATTERN.matcher(logLine);
+        while (m.find()) {
+            String candidate = "wss://" + m.group().substring("https://".length()).toLowerCase(Locale.ROOT);
+            if (EncryptedRendezvousBeacon.isValidTunnelWssEndpoint(candidate)) {
+                return Optional.of(candidate);
+            }
+        }
+        return Optional.empty();
+    }
     private static final Set<OpenOption> OPEN_READ_NOFOLLOW =
             Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
 
@@ -265,12 +281,12 @@ public final class ChaosDaemonMain {
         try {
             options = parseArgs(args);
         } catch (SecurityException | IllegalArgumentException e) {
-            err.println("chaos-term CLI error: " + e.getMessage());
+            err.println("ChaosTerminal CLI error: " + e.getMessage());
             return EX_USAGE;
         }
 
         if (options.printVersion()) {
-            out.println("chaos-term server v" + VERSION + " (Internet E2EE + LAN mTLS 1.3, Java "
+            out.println("ChaosTerminal server v" + VERSION + " (Internet E2EE + LAN mTLS 1.3, Java "
                     + Runtime.version() + ")");
             return EX_OK;
         }
@@ -296,7 +312,7 @@ public final class ChaosDaemonMain {
             err.println("SECURITY CONFIG ABORT: " + ServerRetrospectiveStore.redactSensitiveTokens(e.getMessage()));
             return EX_CONFIG;
         } catch (RuntimeException e) {
-            err.println("chaos-term config load failed: " + ServerRetrospectiveStore.redactSensitiveTokens(e.getMessage()));
+            err.println("ChaosTerminal config load failed: " + ServerRetrospectiveStore.redactSensitiveTokens(e.getMessage()));
             return EX_CONFIG;
         }
 
@@ -314,7 +330,7 @@ public final class ChaosDaemonMain {
             err.println("SECURITY ABORT: " + ServerRetrospectiveStore.redactSensitiveTokens(e.getMessage()));
             return EX_CONFIG;
         } catch (Exception e) {
-            err.println("chaos-term startup failure: " + ServerRetrospectiveStore.redactSensitiveTokens(e.getMessage()));
+            err.println("ChaosTerminal startup failure: " + ServerRetrospectiveStore.redactSensitiveTokens(e.getMessage()));
             return EX_UNAVAILABLE;
         }
     }
@@ -516,7 +532,7 @@ public final class ChaosDaemonMain {
     }
 
     private static void printUsage(PrintStream out) {
-        out.println("chaos-term server v" + VERSION + " — Zero-Trust Workstation PTY Multiplexer");
+        out.println("ChaosTerminal server v" + VERSION + " — Zero-Trust Workstation PTY Multiplexer (by Automatest)");
         out.println("Usage: java -jar chaos-terminal-daemon.jar [options]");
         out.println("  --version, -v                     Print daemon version banner");
         out.println("  --help, -h                        Print this help message");
@@ -758,7 +774,7 @@ public final class ChaosDaemonMain {
                         doctorSudoSnap));
             } else {
                 PrintStream target = (finalExitCode == EX_OK) ? out : err;
-                target.println("=== chaos-term server v" + VERSION + " Doctor ("
+                target.println("=== ChaosTerminal server v" + VERSION + " Doctor ("
                         + overallStatus + ", desktopGuiMode=" + desktopProbe.desktopGuiMode() + ") ===");
                 for (Map.Entry<String, DoctorGateResult> entry : gates.entrySet()) {
                     DoctorGateResult gr = entry.getValue();
@@ -924,7 +940,7 @@ public final class ChaosDaemonMain {
         HostSudoSupport hostSudoSupport = new HostSudoSupport(HostSudoSupport.defaultChaosHomeDir(System.getenv()));
         PtySessionManager ptyManager = new PtySessionManager(runtimeConfig, hostSudoSupport);
         List<SessionSummary> startupSessions = ptyManager.listSessions(true);
-        out.println("[chaos-term] " + PtySessionManager.formatStartupDiscoverySummary(startupSessions));
+        out.println("[chaos-terminal] " + PtySessionManager.formatStartupDiscoverySummary(startupSessions));
         MtlsWebSocketServer wsServer = null;
         try {
             wsServer = new MtlsWebSocketServer(
@@ -947,7 +963,7 @@ public final class ChaosDaemonMain {
                     });
 
             wsServer.start();
-            out.println("[chaos-term] Direct mTLS 1.3 listener active on " + effectiveBindHost + ":"
+            out.println("[chaos-terminal] Direct mTLS 1.3 listener active on " + effectiveBindHost + ":"
                     + wsServer.boundPort()
                     + (runtimeConfig.tunnelOnly()
                             ? " (TUNNEL-ONLY LOOPBACK)"
@@ -958,7 +974,7 @@ public final class ChaosDaemonMain {
             int boundRelay = -1;
             if ((runtimeConfig.internetTunnel() || runtimeConfig.tunnelOnly()) && !runtimeConfig.lanOnly()) {
                 boundRelay = wsServer.startLoopbackInternetRelay(runtimeConfig.relayPort());
-                out.println("[chaos-term] Mandatory-E2EE loopback tunnel port active on 127.0.0.1:" + boundRelay
+                out.println("[chaos-terminal] Mandatory-E2EE loopback tunnel port active on 127.0.0.1:" + boundRelay
                         + " (SPKI-Pinned ECDH P-256 + AES-256-GCM)");
                 final int relayPortForSupervisor = boundRelay;
                 startCloudflaredSupervisor(
@@ -1305,10 +1321,13 @@ public final class ChaosDaemonMain {
                             new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
                         String line;
                         while (!stopping.get() && (line = br.readLine()) != null) {
-                            Matcher m = TRYCLOUDFLARE_URL_PATTERN.matcher(line);
-                            if (m.find()) {
-                                String wssUrl = "wss://" + m.group().substring("https://".length());
-                                latestWssUrl.set(wssUrl);
+                            Optional<String> extracted = extractQuickTunnelWssUrl(line);
+                            if (extracted.isPresent()) {
+                                String wssUrl = extracted.get();
+                                String prevUrl = latestWssUrl.getAndSet(wssUrl);
+                                if (wssUrl.equalsIgnoreCase(prevUrl)) {
+                                    continue;
+                                }
                                 out.println("========================================================================");
                                 out.println("  INTERNET ENDPOINT READY (Zero-Trust End-to-End AES-256-GCM):");
                                 out.println("  Endpoint -> " + wssUrl);
@@ -1346,7 +1365,7 @@ public final class ChaosDaemonMain {
                     proc.waitFor();
                 } catch (IOException e) {
                     String safeMsg = ServerRetrospectiveStore.redactSensitiveTokens(e.getMessage());
-                    err.println("[chaos-term] cloudflared launch failed (" + safeMsg + "); retrying in 5s...");
+                    err.println("[chaos-terminal] cloudflared launch failed (" + safeMsg + "); retrying in 5s...");
                     retroStore.recordWarn("TUNNEL", "CLOUDFLARED_START_FAILED", safeMsg);
                 } catch (InterruptedException e) {
                     return;
@@ -1470,7 +1489,7 @@ public final class ChaosDaemonMain {
                 lastBeaconPublishAtMs.set(nowMs);
                 lastBeaconStatus.set("OK");
                 retroStore.recordInfo("BEACON", "BEACON_PUBLISHED", "Encrypted rendezvous beacon published");
-                out.println("[chaos-term] Published SPKI-pinned ECDSA + AES-256-GCM auto-discovery beacon ("
+                out.println("[chaos-terminal] Published SPKI-pinned ECDSA + AES-256-GCM auto-discovery beacon ("
                         + topicId.substring(0, 16) + "...)");
                 return;
             } catch (Exception e) {
@@ -1481,7 +1500,7 @@ public final class ChaosDaemonMain {
         String safeReason = (lastErr == null)
                 ? "unknown"
                 : ServerRetrospectiveStore.redactSensitiveTokens(lastErr.getClass().getSimpleName() + ": " + lastErr.getMessage());
-        err.println("[chaos-term] WARNING: Encrypted rendezvous beacon publish failed after retries (" + safeReason + ")");
+        err.println("[chaos-terminal] WARNING: Encrypted rendezvous beacon publish failed after retries (" + safeReason + ")");
         retroStore.recordWarn("BEACON", "BEACON_PUBLISH_FAILED", safeReason);
     }
 

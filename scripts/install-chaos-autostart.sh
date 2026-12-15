@@ -13,7 +13,7 @@ elif [ -f "$SCRIPT_DIR/scripts/install_autostart.py" ]; then
   INSTALL_PY="$SCRIPT_DIR/scripts/install_autostart.py"
 else
   echo "[install-chaos-autostart] ERROR: Could not locate install_autostart.py alongside $SCRIPT_DIR" >&2
-  exit 2
+  return 2 2>/dev/null || exit 2
 fi
 
 PYTHON_BIN=""
@@ -28,7 +28,7 @@ done
 
 if [ -z "$PYTHON_BIN" ]; then
   echo "[install-chaos-autostart] ERROR: Python 3.10+ (python3 or python) is required on PATH." >&2
-  exit 2
+  return 2 2>/dev/null || exit 2
 fi
 
 to_python_path() {
@@ -49,7 +49,9 @@ INSTALL_PY_HOST="$(to_python_path "$INSTALL_PY")"
 if [ "$#" -gt 0 ]; then
   case "$1" in
     uninstall|status|-h|--help)
-      exec "$PYTHON_BIN" "$INSTALL_PY_HOST" "$@"
+      "$PYTHON_BIN" "$INSTALL_PY_HOST" "$@"
+      _rc=$?
+      return "$_rc" 2>/dev/null || exit "$_rc"
       ;;
     install)
       shift
@@ -88,4 +90,6 @@ if [ "$has_mode" -eq 0 ]; then
 fi
 cmd_args+=("$@")
 
-exec "$PYTHON_BIN" "$INSTALL_PY_HOST" "${cmd_args[@]}"
+"$PYTHON_BIN" "$INSTALL_PY_HOST" "${cmd_args[@]}"
+_rc=$?
+return "$_rc" 2>/dev/null || exit "$_rc"

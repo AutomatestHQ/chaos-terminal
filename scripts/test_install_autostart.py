@@ -616,7 +616,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
         # Simulate PhoneDeviceGuard.computeEnrollmentDiagnosticCode(context)
         android_id = "89abcdef01234567"
         manufacturer = "genericvendor"
-        model = "PocketModelX"
+        model = "MobileModelX"
         enroll_payload = f"CHAOSTERM_DEVICE_ENROLL_V1|{android_id}|{manufacturer}|{model}"
         digest_upper = hashlib.sha256(enroll_payload.encode("utf-8")).hexdigest().upper()
         diag_code = f"{digest_upper[0:4]}-{digest_upper[4:8]}-{digest_upper[8:12]}-{digest_upper[12:16]}"
@@ -978,6 +978,21 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             self.assertFalse(legacy_win_cmd.exists())
             self.assertTrue(any("ChaosPocketTerminalDaemon" in cmd and "/Delete" in cmd for cmd in recorded_win_cmds))
             self.assertTrue(any("ChaosTerminalDaemon" in cmd and "/Create" in cmd for cmd in recorded_win_cmds))
+
+
+
+    def test_sourcing_install_chaos_autostart_sh_does_not_terminate_calling_shell(self) -> None:
+        wrapper = Path(__file__).resolve().parent / "install-chaos-autostart.sh"
+        wrapper_posix = _to_bash_posix_path(wrapper)
+        proc = subprocess.run(
+            [_resolve_bash_executable(), "-c", f'. "{wrapper_posix}" --help >/dev/null && printf "SHELL_SURVIVED"'],
+            env=_bash_env_with_current_python(),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertEqual(proc.stdout, "SHELL_SURVIVED")
 
 
 if __name__ == "__main__":

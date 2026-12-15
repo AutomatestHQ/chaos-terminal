@@ -117,7 +117,7 @@ public final class ChaosServerIntegrationTest {
                 new PrintStream(cliOut, true, StandardCharsets.UTF_8),
                 System.err);
         assertTrue(verCode == 0, "--version exit code must be 0");
-        assertTrue(cliOut.toString(StandardCharsets.UTF_8).contains("chaos-term server"),
+        assertTrue(cliOut.toString(StandardCharsets.UTF_8).contains("ChaosTerminal server"),
                 "--version output missing banner");
 
         BuildLockConfig lockedCfg = new BuildLockConfig(
@@ -489,14 +489,14 @@ public final class ChaosServerIntegrationTest {
         });
 
         // Replace login shell with deterministic `bash --norc --noprofile -i` carrying an 86-char colored CHAOS prompt
-        String visiblePrompt = "dev@workstation-linux-host-node-01-alpha-server:/home/dev/workdir/shafthq.github.io2$ ";
+        String visiblePrompt = "dev@workstation-linux-host-node-01-alpha-server:/home/dev/workdir/automatest-web-app$ ";
         assertTrue(visiblePrompt.length() == 86, "Expected exact 86-char visible prompt, got " + visiblePrompt.length());
         String launchCleanBash = "exec env TERM=xterm-256color HISTFILE= COLUMNS=54 LINES=28 "
                 + "PS1='\\[\\e[01;32m\\]dev@workstation-linux-host-node-01-alpha-server\\[\\e[00m\\]:"
-                + "\\[\\e[01;34m\\]/home/dev/workdir/shafthq.github.io2\\[\\e[00m\\]$ ' "
+                + "\\[\\e[01;34m\\]/home/dev/workdir/automatest-web-app\\[\\e[00m\\]$ ' "
                 + "/bin/bash --norc --noprofile -i\r";
         manager.sendInput(rsid, launchCleanBash.getBytes(StandardCharsets.UTF_8));
-        awaitOutputContains(rawStream, "/home/dev/workdir/shafthq.github.io2", 5000);
+        awaitOutputContains(rawStream, "/home/dev/workdir/automatest-web-app", 5000);
         Thread.sleep(120);
 
         // Clear screen inside clean interactive bash and emit 2 historical sentinel lines above the prompt
@@ -510,13 +510,13 @@ public final class ChaosServerIntegrationTest {
         Thread.sleep(100);
 
         // Execute three 70..124 char commands so readline history has multi-row wrapped entries
-        String cmdA = "true --host-daemon-unzip-simulation ~/Downloads/host_pocket_term_host_daemon_.zip -d ~/chaos-terminal-bin";
+        String cmdA = "true --host-daemon-unzip-simulation ~/Downloads/chaos_terminal_v4_host_daemon.zip -d ~/chaos-terminal-bin";
         String cmdB = "true --host-autostart-installer ~/chaos-terminal-bin/install-host-autostart.sh --verify-systemd-service-unit-active";
         String cmdC = "true --host-short-74-char-check ~/chaos-terminal-bin/verify-mtls-pin-ok";
         assertTrue(cmdA.length() >= 70 && cmdB.length() >= 110 && cmdC.length() >= 70, "Commands must span 70..130 chars");
 
         for (String cmd : List.of(cmdA, cmdB, cmdC)) {
-            int beforeCount = countOccurrences(termBuf.plainTextPreview().replace("\n", ""), "shafthq.github.io2$ ");
+            int beforeCount = countOccurrences(termBuf.plainTextPreview().replace("\n", ""), "automatest-web-app$ ");
             manager.sendInput(rsid, (cmd + "\r").getBytes(StandardCharsets.UTF_8));
             awaitPromptCountAtLeast(termBuf, beforeCount + 1, 5000);
             Thread.sleep(80);
@@ -573,18 +573,18 @@ public final class ChaosServerIntegrationTest {
             PtySessionManager manager, String isolatedTmuxSocket) throws Exception {
         System.out.println("  -> [3E] Verifying 140-col desktop tmux -> 54-col mobile attach + resize + UP/DOWN...");
         String deskSock = isolatedTmuxSocket + "_desk";
-        String deskSessionName = "rogdesk54";
-        String visiblePrompt = "dev@workstation-linux-host-node-01-alpha-server:/home/dev/workdir/shafthq.github.io2$ ";
+        String deskSessionName = "chaosdesk54";
+        String visiblePrompt = "dev@workstation-linux-host-node-01-alpha-server:/home/dev/workdir/automatest-web-app$ ";
         String bashInit = "env TERM=xterm-256color HISTFILE= BASH_SILENCE_DEPRECATION_WARNING=1 "
                 + "PS1='\\[\\e[01;32m\\]dev@workstation-linux-host-node-01-alpha-server\\[\\e[00m\\]:"
-                + "\\[\\e[01;34m\\]/home/dev/workdir/shafthq.github.io2\\[\\e[00m\\]$ ' "
+                + "\\[\\e[01;34m\\]/home/dev/workdir/automatest-web-app\\[\\e[00m\\]$ ' "
                 + resolveBashBinary() + " --norc --noprofile -i";
         runCheckedCommand(List.of(
                 "tmux", "-L", deskSock, "new-session", "-d",
                 "-s", deskSessionName, "-x", "140", "-y", "36", bashInit));
         try {
             Thread.sleep(250);
-            String cmd1 = "true --unzip-desktop ~/Downloads/host_pocket_term_host_daemon_.zip -d ~/chaos-terminal-bin";
+            String cmd1 = "true --unzip-desktop ~/Downloads/chaos_terminal_v4_host_daemon.zip -d ~/chaos-terminal-bin";
             String cmd2 = "true --install-autostart ~/chaos-terminal-bin/install-host-autostart.sh";
             runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", deskSock, "send-keys", "-t", deskSessionName,
                     "echo TMUX_DESKTOP_HISTORY_GUARD_OK", "Enter"));
@@ -687,7 +687,7 @@ public final class ChaosServerIntegrationTest {
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < deadline) {
             String joined = buf.plainTextPreview().replace("\n", "");
-            if (countOccurrences(joined, "shafthq.github.io2$ ") >= minCount) {
+            if (countOccurrences(joined, "automatest-web-app$ ") >= minCount) {
                 return;
             }
             Thread.sleep(25);

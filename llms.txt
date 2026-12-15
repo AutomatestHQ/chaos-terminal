@@ -1,6 +1,6 @@
 # ChaosTerminal
 
-> Zero-trust hardware-locked mobile terminal control plane (`ShaftHQ/chaos-terminal`) for workstations and Android (API 29-35) via TLS 1.3 SPKI pinning, ECDH P-256 E2EE, L2 ARP MAC gates, and Google OIDC PKCE S256.
+> Zero-trust hardware-locked mobile & cross-OS workstation terminal multiplexer by Automatest (https://www.automatest.org/, repository `ShaftHQ/chaos-terminal`) for Linux, macOS, Windows, and Android (API 29-35) via TLS 1.3 SPKI pinning, ECDH P-256 E2EE, L2 ARP MAC gates, opt-in sudo isolation, and Google OIDC PKCE S256.
 
 ## Core Governance
 
@@ -29,3 +29,9 @@
 
 - [README.md](README.md): Overview, security proof matrix, manual pairing, and CI/CD releases.
 - [Agentic Setup Prompt](docs/setup/AGENTIC-SETUP-PROMPT.md): Interactive workstation and Android setup prompt.
+
+## Automatest Open-Source Suite
+
+- [Automatest](https://www.automatest.org/): Parent engineering and AI test automation banner.
+- [ChaosEngine](https://github.com/ShaftHQ/chaosengine-harness): Multi-host AI coding agent harness and governance engine.
+- [SHAFT Engine](https://github.com/ShaftHQ/SHAFT_ENGINE): Unified test automation engine for Web, Mobile, API, CLI, and DB.

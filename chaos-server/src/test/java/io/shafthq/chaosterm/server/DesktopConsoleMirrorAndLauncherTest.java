@@ -400,6 +400,56 @@ public final class DesktopConsoleMirrorAndLauncherTest {
         assertEquals(PtySessionManager.posixDesktopAttachResourceSha256().length(), 64);
     }
 
+
+    @Test
+    public void testQuickTunnelExtractorIgnoresApiTrycloudflareAndGuiLauncherPreventsSigpipe() throws Exception {
+        assertTrue(ChaosDaemonMain.extractQuickTunnelWssUrl(
+                "2026-12-15T15:22:30Z INF Requesting new quick Tunnel on https://api.trycloudflare.com").isEmpty());
+        assertTrue(ChaosDaemonMain.extractQuickTunnelWssUrl(
+                "2026-12-15T15:22:36Z ERR failed to request quick Tunnel: Post \"https://api.trycloudflare.com/tunnel\": context deadline exceeded").isEmpty());
+        assertEquals(
+                ChaosDaemonMain.extractQuickTunnelWssUrl(
+                        "2026-12-15T15:56:11Z INF |  https://link-revolutionary-knee-waters.trycloudflare.com  |").orElse(""),
+                "wss://link-revolutionary-knee-waters.trycloudflare.com");
+
+        Map<String, String> parsedEnv = DesktopTerminalLauncher.parseSystemdShowEnvironmentOutput(
+                "DISPLAY=:0\nDBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus\nXAUTHORITY=/home/dev/.Xauthority\nUNSAFE=ignored\n");
+        assertEquals(parsedEnv.get("DISPLAY"), ":0");
+        assertEquals(parsedEnv.get("DBUS_SESSION_BUS_ADDRESS"), "unix:path=/run/user/1000/bus");
+        assertEquals(parsedEnv.get("XAUTHORITY"), "/home/dev/.Xauthority");
+        assertFalse(parsedEnv.containsKey("UNSAFE"));
+
+        ProcessBuilder pbCheck = new ProcessBuilder("echo", "ok");
+        DesktopTerminalLauncher.configureDetachedGuiProcessIo(pbCheck, PtySessionManager.isWindowsHost());
+        assertEquals(pbCheck.redirectOutput(), ProcessBuilder.Redirect.DISCARD);
+        assertEquals(pbCheck.redirectError(), ProcessBuilder.Redirect.DISCARD);
+        assertFalse(pbCheck.redirectErrorStream());
+
+        if (!PtySessionManager.isWindowsHost()) {
+            Path markerDir = Files.createTempDirectory("chaosterm-sigpipe-detach-");
+            try {
+                Path markerFile = markerDir.resolve("survived.txt");
+                List<String> rawCmd = List.of(
+                        PtySessionManager.resolvePython3BinaryPath(),
+                        "-c",
+                        "import pathlib,sys; "
+                                + "sys.stdout.write('A'*131072); sys.stdout.flush(); "
+                                + "sys.stderr.write('B'*131072); sys.stderr.flush(); "
+                                + "pathlib.Path(sys.argv[1]).write_text('OK', encoding='utf-8')",
+                        markerFile.toString());
+                List<String> detachedCmd = DesktopTerminalLauncher.wrapPosixDetachedSessionCommand(rawCmd);
+                ProcessBuilder pb = new ProcessBuilder(detachedCmd);
+                DesktopTerminalLauncher.configureDetachedGuiProcessIo(pb, false);
+                Process child = pb.start();
+                assertTrue(child.waitFor(5, TimeUnit.SECONDS));
+                assertEquals(child.exitValue(), 0);
+                assertEquals(Files.readString(markerFile, StandardCharsets.UTF_8), "OK");
+            } finally {
+                deleteRecursivelyQuietly(markerDir);
+            }
+        }
+    }
+
     private static void deleteRecursivelyQuietly(Path root) {
         if (root == null || !Files.exists(root)) {
             return;

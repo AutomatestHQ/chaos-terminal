@@ -11,6 +11,7 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyInfo;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
+import io.shafthq.chaosterm.core.EncryptedRendezvousBeacon;
 import io.shafthq.chaosterm.core.LockHashEngine;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -504,16 +505,17 @@ public final class PhoneDeviceGuard {
         if (trimmed.isEmpty()) {
             return "";
         }
+        final String candidate;
         if (trimmed.startsWith("//")) {
-            return "wss:" + trimmed;
+            candidate = "wss:" + trimmed;
+        } else if (trimmed.regionMatches(true, 0, "https://", 0, "https://".length())) {
+            candidate = "wss://" + trimmed.substring("https://".length());
+        } else if (trimmed.regionMatches(true, 0, "wss://", 0, "wss://".length())) {
+            candidate = "wss://" + trimmed.substring("wss://".length());
+        } else {
+            return "";
         }
-        if (trimmed.regionMatches(true, 0, "https://", 0, "https://".length())) {
-            return "wss://" + trimmed.substring("https://".length());
-        }
-        if (trimmed.regionMatches(true, 0, "wss://", 0, "wss://".length())) {
-            return "wss://" + trimmed.substring("wss://".length());
-        }
-        return "";
+        return EncryptedRendezvousBeacon.isValidTunnelWssEndpoint(candidate) ? candidate : "";
     }
 
     private void migrateLegacyEndpointIfNeeded() {

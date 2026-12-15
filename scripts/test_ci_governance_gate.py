@@ -35,10 +35,10 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
 
     agents_body = "\n".join(
         [
-            "# Chaos Terminal — Canonical Agent Governance",
+            "# ChaosTerminal — Canonical Agent Governance",
             "",
             "## Identity & Naming Bridge",
-            "Maps Chaos Terminal to `io.shafthq.chaosterm`.",
+            "Maps ChaosTerminal (*by Automatest*) to `io.shafthq.chaosterm`.",
             "",
             "## Module & Entry-Point Map",
             "- See [docs/INDEX.md](docs/INDEX.md) and [ARCHITECTURE.md](ARCHITECTURE.md).",
@@ -67,7 +67,7 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
     )
     prose_shim = (
         f"<!-- GOVERNANCE-CONTRACT-SHA256: {sha} -->\n"
-        "# Chaos Terminal\n"
+        "# ChaosTerminal\n"
         "Read and enforce `AGENTS.md` (zero duplicate rules).\n"
     )
     cursor_shim = (
@@ -131,7 +131,7 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
     )
 
     (root / "llms.txt").write_text(
-        "# Chaos Terminal\n\n"
+        "# ChaosTerminal\n\n"
         "> Zero-trust hardware-locked mobile terminal multiplexer.\n\n"
         "## Core Governance\n"
         "- [AGENTS.md](AGENTS.md)\n"
@@ -143,7 +143,7 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
     )
 
     (root / "README.md").write_text(
-        "# Chaos Terminal\n\n"
+        "# ChaosTerminal\n\n"
         "## One-Line Agentic Setup Prompt\n"
         "See [docs/INDEX.md](docs/INDEX.md#overview) and [AGENTS.md](AGENTS.md).\n\n"
         "## Manual Pairing & Setup\n"
@@ -636,7 +636,7 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
 
             _, exec_argv = ia.build_daemon_command_Lists(
                 java_bin=Path("C:/Java/bin/java.exe"),
-                daemon_jar=Path("C:/cpt/chaos-terminal-daemon.jar"),
+                daemon_jar=Path("C:/ChaosTerminal/chaos-terminal-daemon.jar"),
                 mode="lan-only",
             )
             win_cmd = ia.build_windows_schtasks_create_argv(exec_argv=exec_argv)
