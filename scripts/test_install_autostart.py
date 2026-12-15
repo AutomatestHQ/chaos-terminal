@@ -35,10 +35,56 @@ import install_autostart as ia  # noqa: E402
 import provision_and_lock as pal  # noqa: E402
 
 
+def _resolve_git_bash_dirs_on_windows() -> tuple[str, list[Path]]:
+    candidates: list[Path] = []
+    git_which = shutil.which("git")
+    if git_which:
+        git_root = Path(git_which).resolve().parent.parent
+        candidates.extend([
+            git_root / "usr" / "bin" / "bash.exe",
+            git_root / "bin" / "bash.exe",
+        ])
+    for env_var, fallback in (
+        ("ProgramFiles", r"C:\Program Files"),
+        ("ProgramW6432", r"C:\Program Files"),
+        ("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+    ):
+        base = Path(os.environ.get(env_var, fallback))
+        candidates.extend([
+            base / "Git" / "usr" / "bin" / "bash.exe",
+            base / "Git" / "bin" / "bash.exe",
+        ])
+    which_bash = shutil.which("bash")
+    if which_bash:
+        low = which_bash.lower()
+        if "\\system32\\" not in low and "\\syswow64\\" not in low and "\\windowsapps\\" not in low:
+            candidates.append(Path(which_bash).resolve())
+    for cand in candidates:
+        if cand.is_file():
+            git_root = cand.parent.parent.parent if cand.parent.parent.name.lower() == "usr" else cand.parent.parent
+            path_dirs = [d for d in (git_root / "usr" / "bin", git_root / "bin", cand.parent) if d.is_dir()]
+            return str(cand), path_dirs
+    return which_bash or "bash", []
+
+
+def _resolve_bash_executable() -> str:
+    if os.name == "nt":
+        bash_bin, _ = _resolve_git_bash_dirs_on_windows()
+        return bash_bin
+    return shutil.which("bash") or "/bin/bash"
+
+
 def _to_bash_posix_path(path: Path) -> str:
     s = str(path)
     if os.name == "nt":
         cygpath_bin = shutil.which("cygpath")
+        if not cygpath_bin:
+            _, bash_dirs = _resolve_git_bash_dirs_on_windows()
+            for d in bash_dirs:
+                cand_cyg = d / "cygpath.exe"
+                if cand_cyg.is_file():
+                    cygpath_bin = str(cand_cyg)
+                    break
         if cygpath_bin:
             cp = subprocess.run([cygpath_bin, "-u", s], capture_output=True, text=True, check=False)
             if cp.returncode == 0 and cp.stdout.strip():
@@ -52,6 +98,11 @@ def _to_bash_posix_path(path: Path) -> str:
 
 def _bash_env_with_current_python(extra: dict[str, str] | None = None) -> dict[str, str]:
     env = dict(os.environ)
+    if os.name == "nt":
+        _, bash_dirs = _resolve_git_bash_dirs_on_windows()
+        if bash_dirs:
+            prefix = os.pathsep.join(str(d) for d in bash_dirs)
+            env["PATH"] = f"{prefix}{os.pathsep}{env.get('PATH', '')}"
     env["CHAOSTERM_PYTHON_BIN"] = _to_bash_posix_path(Path(sys.executable).resolve())
     if extra:
         env.update(extra)
@@ -231,13 +282,14 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             shutil.copy2(SCRIPTS_DIR / "desktop-terminal-hook.sh", pkg_dir / "scripts" / "desktop-terminal-hook.sh")
             ia.atomic_write_private_bytes(pkg_dir / "chaos-terminal-daemon.jar", b"PK\x03\x04WRAPPER_JAR")
 
+            bash_exe = _resolve_bash_executable()
             wrapper_bash_path = _to_bash_posix_path(pkg_dir / "install-chaos-autostart.sh")
             wrapper_env = _bash_env_with_current_python()
 
             # 1) Default invocation -> --mode internet-tunnel & staged persistent JAR
             default_run = subprocess.run(
                 [
-                    "bash",
+                    bash_exe,
                     wrapper_bash_path,
                     "--os",
                     "linux",
@@ -261,7 +313,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             # 2) Explicit `--mode default` overrides `--mode internet-tunnel`
             override_run = subprocess.run(
                 [
-                    "bash",
+                    bash_exe,
                     wrapper_bash_path,
                     "--os",
                     "linux",
@@ -282,7 +334,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             # 3) `status` subcommand passes through without injecting install flags
             status_run = subprocess.run(
                 [
-                    "bash",
+                    bash_exe,
                     wrapper_bash_path,
                     "status",
                     "--os",
@@ -479,9 +531,8 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             marker_posix = _to_bash_posix_path(marker_file)
             fake_bin_posix = _to_bash_posix_path(fake_bin)
             fake_tmux = fake_bin / "tmux"
-            fake_tmux.write_text(
-                f"#!/usr/bin/env bash\necho INVOKED >> '{marker_posix}'\nexit 0\n",
-                encoding="utf-8",
+            fake_tmux.write_bytes(
+                f"#!/usr/bin/env bash\necho INVOKED >> '{marker_posix}'\nexit 0\n".encode("utf-8")
             )
             os.chmod(fake_tmux, 0o700)
             hook_script = _to_bash_posix_path(REPO_ROOT / "scripts" / "desktop-terminal-hook.sh")
@@ -512,9 +563,12 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
                     "TERM_PROGRAM",
                 )
             }
+            hook_bash_exe = _resolve_bash_executable()
             if os.name == "nt":
-                bash_bin_dir = _to_bash_posix_path(Path(shutil.which("bash") or "/usr/bin/bash").resolve().parent)
-                base_env["PATH"] = f"{fake_bin_posix}:{bash_bin_dir}:/usr/bin:/bin"
+                _, bash_dirs = _resolve_git_bash_dirs_on_windows()
+                sys_root = os.environ.get("SystemRoot", r"C:\Windows")
+                win_path_parts = [str(fake_bin), *(str(d) for d in bash_dirs), str(Path(sys_root) / "System32")]
+                base_env["PATH"] = os.pathsep.join(win_path_parts)
             else:
                 base_env["PATH"] = f"{fake_bin_posix}:{base_env.get('PATH', '/usr/bin:/bin')}"
             base_env["DISPLAY"] = ":0"
@@ -523,20 +577,20 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             for env_key in ("CHAOSTERM_MANAGED_PTY", "LEGACYCLIENT_MANAGED_PTY", "CHAOS_TERM_SESSION_ID"):
                 env_managed = {**base_env, env_key: "1"}
                 proc = subprocess.run(
-                    ["bash", "--norc", "--noprofile", "-i", "-c", f"source '{hook_script}'; echo MANAGED_SKIP_OK"],
+                    [hook_bash_exe, "--norc", "--noprofile", "-i", "-c", f"source '{hook_script}'; echo MANAGED_SKIP_OK"],
                     env=env_managed,
                     capture_output=True,
                     text=True,
                     timeout=5,
                     check=False,
                 )
-                self.assertEqual(proc.returncode, 0)
+                self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
                 self.assertIn("MANAGED_SKIP_OK", proc.stdout + proc.stderr)
                 self.assertFalse(marker_file.exists(), f"tmux should not have been spawned when {env_key}=1")
 
             # Without *_MANAGED_PTY, desktop terminal invokes tmux
             proc_unmanaged = subprocess.run(
-                ["bash", "--norc", "--noprofile", "-i", "-c", f"source '{hook_script}'; echo AFTER_HOOK"],
+                [hook_bash_exe, "--norc", "--noprofile", "-i", "-c", f"source '{hook_script}'; echo AFTER_HOOK"],
                 env=base_env,
                 capture_output=True,
                 text=True,
@@ -774,7 +828,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
                 leg.parent.mkdir(parents=True, exist_ok=True)
                 leg.write_text(stale_unguarded_hook, encoding="utf-8")
                 if os.name != "nt":
-                    os.chmod(leg, 0o644)
+                    os.chmod(leg, 0o600)
 
             bashrc = home / ".bashrc"
             inline_v3_bashrc = (

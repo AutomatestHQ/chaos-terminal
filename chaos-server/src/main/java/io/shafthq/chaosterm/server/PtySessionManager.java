@@ -2466,6 +2466,9 @@ public final class PtySessionManager implements AutoCloseable {
     }
 
     private static String resolveExecutablePosixBash(String preferred) {
+        if (java.io.File.separatorChar == '\\') {
+            return (preferred != null && preferred.startsWith("/")) ? preferred : "/bin/bash";
+        }
         if (preferred != null && preferred.startsWith("/") && Files.isExecutable(Path.of(preferred))) {
             return preferred;
         }
