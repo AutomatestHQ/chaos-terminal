@@ -5,7 +5,8 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertTrue;
 
-import io.shafthq.chaosterm.core.BottomLockStateMachine.PinState;
+import io.shafthq.chaosterm.core.TerminalScrollController.Mode;
+import io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction;
 import io.shafthq.chaosterm.core.ModifierStateMachine.Chord;
 import io.shafthq.chaosterm.core.ModifierStateMachine.Modifier;
 import io.shafthq.chaosterm.core.ModifierStateMachine.State;
@@ -17,7 +18,7 @@ import org.testng.annotations.Test;
 
 /**
  * Comprehensive SHAFT_Engine / TestNG 3-value BVA, 27-state combinatorics, xterm/VT220/CSI-u wire
- * truth-table, DEC private mode, token extraction, and BottomLockStateMachine verification suite.
+ * truth-table, DEC private mode, token extraction, and TerminalScrollController verification suite.
  */
 public final class TerminalUiCoreVerificationTest {
 
@@ -386,66 +387,39 @@ public final class TerminalUiCoreVerificationTest {
     }
 
     @Test
-    public void tcV3Scroll_bottomLockStateMachine3ValueBvaAnd1SwitchTransitions() {
-        assertTrue(BottomLockStateMachine.isAtExactPixelBottom(0, 0, 0, 0, 1000));
-        assertFalse(BottomLockStateMachine.isAtExactPixelBottom(100, 10, 15, 1000, 1000));
-        assertTrue(BottomLockStateMachine.isAtExactPixelBottom(100, 85, 15, 1001, 1000));
-        assertTrue(BottomLockStateMachine.isAtExactPixelBottom(100, 85, 15, 1002, 1000));
-        assertFalse(BottomLockStateMachine.isAtExactPixelBottom(100, 85, 15, 1003, 1000));
+    public void tcV3Scroll_terminalScrollControllerBvaAndStateTransitions() {
+        assertTrue(TerminalScrollController.isAtContentBottom(0, 0, 0, 0, 1000));
+        assertFalse(TerminalScrollController.isAtContentBottom(100, 10, 15, 1000, 1000));
+        assertTrue(TerminalScrollController.isAtContentBottom(100, 85, 15, 1001, 1000));
+        assertTrue(TerminalScrollController.isAtContentBottom(100, 85, 15, 1002, 1000));
+        assertFalse(TerminalScrollController.isAtContentBottom(100, 85, 15, 1003, 1000));
 
-        int paddingTop = 18;
-        int viewportBottom = 1418;
-        assertEquals(BottomLockStateMachine.computeExactRelativeTopOffset(paddingTop, viewportBottom, 1399), 1);
-        assertEquals(BottomLockStateMachine.computeExactRelativeTopOffset(paddingTop, viewportBottom, 1400), 0);
-        assertEquals(BottomLockStateMachine.computeExactRelativeTopOffset(paddingTop, viewportBottom, 1401), -1);
-        assertEquals(BottomLockStateMachine.computeExactRelativeTopOffset(paddingTop, viewportBottom, 3500), -2100);
-
-        AtomicLong clock = new AtomicLong(10_000L);
-        BottomLockStateMachine sm = new BottomLockStateMachine(clock::get);
-        assertEquals(sm.state(), PinState.PINNED_BOTTOM);
-        assertTrue(sm.shouldAutoFollow());
+        TerminalScrollController sm = new TerminalScrollController();
+        assertEquals(sm.mode(), Mode.FOLLOWING_TAIL);
+        assertTrue(sm.isFollowingTail());
         assertFalse(sm.isJumpPillVisible());
 
-        sm.onScrollObserved(false, true);
-        assertEquals(sm.state(), PinState.USER_SCROLLED_UP);
-        assertFalse(sm.shouldAutoFollow());
+        sm.onTouchDown();
+        sm.onGestureScrollObserved(false);
+        assertEquals(sm.mode(), Mode.USER_BROWSED_UP);
+        assertFalse(sm.isFollowingTail());
         assertTrue(sm.isJumpPillVisible());
         assertEquals(sm.formatJumpPillText(), "↓ End");
 
-        sm.onNewOutputLines(1);
+        sm.onOutputSnapshotCommitted(1, false);
         assertEquals(sm.unreadLines(), 1);
         assertEquals(sm.formatJumpPillText(), "↓ 1 new");
-        sm.onNewOutputLines(998);
+        sm.onOutputSnapshotCommitted(998, false);
         assertEquals(sm.formatJumpPillText(), "↓ 999 new");
-        sm.onNewOutputLines(1);
+        sm.onOutputSnapshotCommitted(1, false);
         assertEquals(sm.formatJumpPillText(), "↓ 999+ new");
+        sm.onOutputSnapshotCommitted(20_000, false);
+        assertEquals(sm.unreadLines(), TerminalScrollController.MAX_UNREAD_LINES);
 
-        long ep1 = sm.beginProgrammaticJump();
-        assertTrue(ep1 > 0L);
-        assertEquals(sm.state(), PinState.PROGRAMMATIC_JUMPING);
-        assertTrue(sm.shouldAutoFollow());
+        assertEquals(sm.onJumpPillTapped(), ScrollAction.PIN_EXACT_BOTTOM);
+        assertEquals(sm.mode(), Mode.FOLLOWING_TAIL);
         assertFalse(sm.isJumpPillVisible());
         assertEquals(sm.unreadLines(), 0);
-
-        clock.set(10_349L);
-        sm.onScrollObserved(false, true, false);
-        assertEquals(sm.state(), PinState.PROGRAMMATIC_JUMPING);
-
-        sm.onScrollObserved(false, true, true);
-        assertEquals(sm.state(), PinState.USER_SCROLLED_UP);
-        assertNotEquals(sm.currentEpoch(), ep1);
-
-        clock.set(20_000L);
-        sm.beginProgrammaticJump();
-        sm.onPostLayoutClampVerified(true);
-        assertEquals(sm.state(), PinState.PINNED_BOTTOM);
-        assertFalse(sm.isJumpPillVisible());
-
-        clock.set(30_000L);
-        sm.beginProgrammaticJump();
-        clock.set(30_350L);
-        sm.onScrollObserved(false, false);
-        assertEquals(sm.state(), PinState.PINNED_BOTTOM);
     }
 
     @Test
@@ -527,36 +501,28 @@ public final class TerminalUiCoreVerificationTest {
     }
 
     @Test
-    public void tcV3Adv1Ux01_bottomLockUpwardFlingAndActiveFingerCancelRegression() {
-        AtomicLong clock = new AtomicLong(50_000L);
-        BottomLockStateMachine sm = new BottomLockStateMachine(clock::get);
-        assertEquals(sm.state(), PinState.PINNED_BOTTOM);
+    public void tcV3Adv1Ux01_terminalScrollControllerUpwardFlingAndUnpauseBeforeFlushRegression() {
+        TerminalScrollController sm = new TerminalScrollController();
+        assertEquals(sm.mode(), Mode.FOLLOWING_TAIL);
 
-        // ADV1-UX-01A: Post-ACTION_UP upward SCROLL_STATE_FLING (userScrollOrFlingActive=true, activeFingerDown=false)
-        sm.onScrollObserved(false, true, false);
-        assertEquals(sm.state(), PinState.USER_SCROLLED_UP);
+        // ADV1-UX-01A: Post-ACTION_UP upward SCROLL_STATE_FLING unpins cleanly into USER_BROWSED_UP
+        sm.onFlingStateChanged(true);
+        sm.onGestureScrollObserved(false);
+        assertEquals(sm.mode(), Mode.USER_BROWSED_UP);
         assertTrue(sm.isJumpPillVisible());
-        assertFalse(sm.shouldAutoFollow());
+        assertFalse(sm.isFollowingTail());
 
-        // ADV1-UX-01B: Explicit programmatic jump survives non-finger inertia before deadline, but cancels immediately on activeFingerDown=true
-        long jumpEpoch = sm.beginProgrammaticJump();
-        assertEquals(sm.state(), PinState.PROGRAMMATIC_JUMPING);
-        clock.set(50_016L);
-        sm.onScrollObserved(false, true, false);
-        assertEquals(sm.state(), PinState.PROGRAMMATIC_JUMPING);
-
-        // User finger touches and scrolls away from bottom during 60Hz output -> cancels PROGRAMMATIC_JUMPING immediately
-        sm.onScrollObserved(false, true, true);
-        assertEquals(sm.state(), PinState.USER_SCROLLED_UP);
-        assertNotEquals(sm.currentEpoch(), jumpEpoch);
+        // ADV1-UX-01B: Jump pill tap returns immediately to FOLLOWING_TAIL, and finger drag-up re-enters USER_BROWSED_UP
+        assertEquals(sm.onJumpPillTapped(), ScrollAction.PIN_EXACT_BOTTOM);
+        assertEquals(sm.mode(), Mode.FOLLOWING_TAIL);
+        sm.onTouchDown();
+        sm.onTouchDragUpPastSlop(true);
+        assertEquals(sm.mode(), Mode.USER_BROWSED_UP);
         assertTrue(sm.isJumpPillVisible());
 
-        // 2-arg backward-compatible overload also cancels PROGRAMMATIC_JUMPING when userScrollOrFlingActive=true
-        long jumpEpoch2 = sm.beginProgrammaticJump();
-        clock.set(50_032L);
-        sm.onScrollObserved(false, true);
-        assertEquals(sm.state(), PinState.USER_SCROLLED_UP);
-        assertNotEquals(sm.currentEpoch(), jumpEpoch2);
+        assertEquals(sm.onGestureEndedBeforeFlush(true), ScrollAction.PIN_EXACT_BOTTOM);
+        assertEquals(sm.mode(), Mode.FOLLOWING_TAIL);
+        assertEquals(sm.unreadLines(), 0);
     }
 
     @Test

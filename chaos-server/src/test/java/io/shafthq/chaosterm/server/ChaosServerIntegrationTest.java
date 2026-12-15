@@ -464,7 +464,7 @@ public final class ChaosServerIntegrationTest {
             }
         } finally {
             // Ensure isolated tmux test server is cleaned up
-            new ProcessBuilder(List.of("tmux", "-L", isolatedTmuxSocket, "kill-server"))
+            new ProcessBuilder(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", isolatedTmuxSocket, "kill-server"))
                     .start()
                     .waitFor(2, TimeUnit.SECONDS);
         }
@@ -586,12 +586,12 @@ public final class ChaosServerIntegrationTest {
             Thread.sleep(250);
             String cmd1 = "true --unzip-desktop ~/Downloads/host_pocket_term_host_daemon_.zip -d ~/chaos-terminal-bin";
             String cmd2 = "true --install-autostart ~/chaos-terminal-bin/install-host-autostart.sh";
-            runCheckedCommand(List.of("tmux", "-L", deskSock, "send-keys", "-t", deskSessionName,
+            runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", deskSock, "send-keys", "-t", deskSessionName,
                     "echo TMUX_DESKTOP_HISTORY_GUARD_OK", "Enter"));
             Thread.sleep(100);
-            runCheckedCommand(List.of("tmux", "-L", deskSock, "send-keys", "-t", deskSessionName, cmd1, "Enter"));
+            runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", deskSock, "send-keys", "-t", deskSessionName, cmd1, "Enter"));
             Thread.sleep(100);
-            runCheckedCommand(List.of("tmux", "-L", deskSock, "send-keys", "-t", deskSessionName, cmd2, "Enter"));
+            runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", deskSock, "send-keys", "-t", deskSessionName, cmd2, "Enter"));
             Thread.sleep(150);
 
             try (PtySessionManager mobileMgr = new PtySessionManager(true, deskSock)) {
@@ -603,7 +603,7 @@ public final class ChaosServerIntegrationTest {
                         "ADV1-03: Discovered tmux session must preserve live 140-col desktop width, got " + attached.cols());
                 Thread.sleep(250);
                 Process geomCheck = new ProcessBuilder(
-                        List.of("tmux", "-L", deskSock, "display-message", "-p", "-t", deskSessionName, "#{window_width}"))
+                        List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", deskSock, "display-message", "-p", "-t", deskSessionName, "#{window_width}"))
                         .redirectErrorStream(true).start();
                 String liveDeskWidth = new String(geomCheck.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
                 geomCheck.waitFor(2, TimeUnit.SECONDS);
@@ -653,7 +653,7 @@ public final class ChaosServerIntegrationTest {
                 assertTrue(manager != null && mobileMgr.stopSession(attached.sessionId(), true), "Stop attached tmux");
             }
         } finally {
-            new ProcessBuilder(List.of("tmux", "-L", deskSock, "kill-server"))
+            new ProcessBuilder(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", deskSock, "kill-server"))
                     .start()
                     .waitFor(2, TimeUnit.SECONDS);
         }
@@ -789,7 +789,7 @@ public final class ChaosServerIntegrationTest {
             KernelArpMacGate arpGate = new KernelArpMacGate(
                     testCfg, arpTablePath, (argv, t) -> Optional.empty(), false);
 
-            try (PtySessionManager ptyManager = new PtySessionManager(false, null);
+            try (PtySessionManager ptyManager = new PtySessionManager(false, newIsolatedTestTmuxSocket());
                  MtlsWebSocketServer wsServer = new MtlsWebSocketServer(
                          testCfg,
                          serverSslCtx,
@@ -1347,9 +1347,9 @@ public final class ChaosServerIntegrationTest {
                 "TC-ADV2-03a: interactive bash continued cleanly after failed tmux startup: " + hookOut);
 
         String c3Sock = "chaosterm_c3_" + UUID.randomUUID().toString().substring(0, 8);
-        runCheckedCommand(List.of("tmux", "-L", c3Sock, "new-session", "-d", "-s", "chaos-desk-213412-5501", "-c", "/", "-x", "180", "-y", "44", "/bin/sh"));
-        runCheckedCommand(List.of("tmux", "-L", c3Sock, "new-session", "-d", "-s", "chaos-desk-213455-5602", "-c", "/", "-x", "180", "-y", "44", "/bin/sh"));
-        runCheckedCommand(List.of("tmux", "-L", c3Sock, "new-session", "-d", "-s", "my session", "-x", "120", "-y", "36", "/bin/sh"));
+        runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", c3Sock, "new-session", "-d", "-s", "chaos-desk-213412-5501", "-c", "/", "-x", "180", "-y", "44", "/bin/sh"));
+        runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", c3Sock, "new-session", "-d", "-s", "chaos-desk-213455-5602", "-c", "/", "-x", "180", "-y", "44", "/bin/sh"));
+        runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", c3Sock, "new-session", "-d", "-s", "my session", "-x", "120", "-y", "36", "/bin/sh"));
 
         String attachPy = "import errno,fcntl,os,pty,select,signal,struct,sys,termios\n"
                 + "sock,target=sys.argv[1],sys.argv[2]\n"
@@ -1417,7 +1417,7 @@ public final class ChaosServerIntegrationTest {
             mgr.resizeSession(headless.sessionId(), 90, 18);
             Thread.sleep(200);
 
-            runCheckedCommand(List.of("tmux", "-L", c3Sock, "send-keys", "-t", "chaos-desk-213455-5602", "cd /tmp", "Enter"));
+            runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", c3Sock, "send-keys", "-t", "chaos-desk-213455-5602", "cd /tmp", "Enter"));
             long cwdDeadline = System.currentTimeMillis() + 10_000;
             long retryAt = System.currentTimeMillis() + 3_000;
             boolean retriedCwd = false;
@@ -1433,7 +1433,7 @@ public final class ChaosServerIntegrationTest {
                 if (sawTmpCwd) break;
                 if (!retriedCwd && System.currentTimeMillis() >= retryAt) {
                     retriedCwd = true;
-                    runCheckedCommand(List.of("tmux", "-L", c3Sock, "send-keys", "-t", "chaos-desk-213455-5602", "cd /tmp", "Enter"));
+                    runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", c3Sock, "send-keys", "-t", "chaos-desk-213455-5602", "cd /tmp", "Enter"));
                 }
             }
             assertTrue(sawTmpCwd, "TC-ADV2-05: ManagedSession cwd must dynamically track #{pane_current_path} (/tmp)");
@@ -1496,5 +1496,30 @@ public final class ChaosServerIntegrationTest {
             }
         }
         throw new IllegalStateException("Required test binary not found in standard paths: " + name);
+    }
+
+    private static final java.util.Set<String> TRACKED_TEST_TMUX_SOCKETS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static String newIsolatedTestTmuxSocket() {
+        String s = "chaosterm-test-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        TRACKED_TEST_TMUX_SOCKETS.add(s);
+        return s;
+    }
+
+    @org.testng.annotations.AfterMethod(alwaysRun = true)
+    public void cleanupIsolatedTestTmuxSocketsAfterMethod() {
+        for (String sock : TRACKED_TEST_TMUX_SOCKETS) {
+            if (sock != null && !sock.isBlank()) {
+                try {
+                    new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server")
+                            .redirectErrorStream(true)
+                            .start()
+                            .waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        TRACKED_TEST_TMUX_SOCKETS.clear();
     }
 }

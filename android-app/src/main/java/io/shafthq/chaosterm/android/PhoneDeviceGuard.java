@@ -286,6 +286,10 @@ public final class PhoneDeviceGuard {
                         "Phone hardware seal rejected: APK is locked exclusively to the owner's enrolled phone.",
                         diag);
             }
+            if (matchedDiag && !matchedStored && !isBlank(storedSeal)) {
+                // Evict stale provisioned token from an earlier hardware-serial build so AUTH_HELLO stays aligned.
+                removeEncryptedKey(KEY_PHONE_SEAL_TOKEN);
+            }
         }
 
         migrateLegacyEndpointIfNeeded();
@@ -323,11 +327,35 @@ public final class PhoneDeviceGuard {
     }
 
     public String computeClientDeviceSealHash() {
+        String diag = computeEnrollmentDiagnosticCode(appContext);
         String storedSeal = getEncryptedString(KEY_PHONE_SEAL_TOKEN);
-        String activeSeal =
-                !isBlank(storedSeal) ? storedSeal : computeEnrollmentDiagnosticCode(appContext);
-        return LockHashEngine.computeSaltedHashHex(
-                config.installationSaltHex(), activeSeal, config.pbkdf2Iterations());
+        return selectActiveDeviceSealHash(
+                config.installationSaltHex(),
+                config.pbkdf2Iterations(),
+                config.expectedPhoneSealHash(),
+                diag,
+                storedSeal);
+    }
+
+    static String selectActiveDeviceSealHash(
+            String saltHex,
+            int iterations,
+            String expectedSealHash,
+            String diagnosticCode,
+            String storedSeal) {
+        String safeDiag = diagnosticCode == null ? "" : diagnosticCode;
+        if (!isBlank(expectedSealHash)) {
+            String diagHash = LockHashEngine.computeSaltedHashHex(saltHex, safeDiag, iterations);
+            if (LockHashEngine.constantTimeEqualsHex(diagHash, expectedSealHash)) {
+                return diagHash;
+            }
+            if (!isBlank(storedSeal)) {
+                return LockHashEngine.computeSaltedHashHex(saltHex, storedSeal, iterations);
+            }
+            return diagHash;
+        }
+        String activeSeal = !isBlank(storedSeal) ? storedSeal : safeDiag;
+        return LockHashEngine.computeSaltedHashHex(saltHex, activeSeal, iterations);
     }
 
     public void provisionPhoneSealToken(String rawSealToken) {
@@ -598,11 +626,27 @@ public final class PhoneDeviceGuard {
         return loadLanPort();
     }
 
+    static final String PREF_MIGRATED_DEFAULT_BACKGROUND_SPAWN_V411 =
+            "migrated_default_background_spawn_v411";
+
+    static boolean resolveStartupHeadedModeWithV411Migration(
+            boolean currentHeadedMode,
+            boolean alreadyMigratedV411,
+            Runnable onMigratedCallback) {
+        if (alreadyMigratedV411) {
+            return currentHeadedMode;
+        }
+        if (onMigratedCallback != null) {
+            onMigratedCallback.run();
+        }
+        return false;
+    }
+
     public boolean loadDefaultHeadedMode() {
         if (endpointPrefs.contains(KEY_DEFAULT_HEADED_MODE)) {
-            return endpointPrefs.getBoolean(KEY_DEFAULT_HEADED_MODE, true);
+            return endpointPrefs.getBoolean(KEY_DEFAULT_HEADED_MODE, false);
         }
-        return prefs.getBoolean(KEY_DEFAULT_HEADED_MODE, true);
+        return prefs.getBoolean(KEY_DEFAULT_HEADED_MODE, false);
     }
 
     public void saveDefaultHeadedMode(boolean headed) {

@@ -337,14 +337,15 @@ class CiGovernanceGateTests(unittest.TestCase):
             rc = cgg.main(["--repo-root", str(root), "--all"])
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             self.assertEqual(rc, 0)
-            self.assertLess(elapsed_ms, 250.0, f"Expected <250ms execution, took {elapsed_ms:.1f}ms")
+            max_ms = 2000.0 if os.name == "nt" else 250.0
+            self.assertLess(elapsed_ms, max_ms, f"Expected <{max_ms:.0f}ms execution, took {elapsed_ms:.1f}ms")
 
     def test_agent_parity_detects_hash_drift_missing_heading_and_missing_glob(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             _seed_valid_synthetic_repo(root)
 
-            (root / "AGENTS.md").write_text((root / "AGENTS.md").read_text("utf-8") + "\nExtra rule.\n", encoding="utf-8")
+            (root / "AGENTS.md").write_text((root / "AGENTS.md").read_text(encoding="utf-8") + "\nExtra rule.\n", encoding="utf-8")
             errs = cgg.check_agent_parity(root)
             self.assertTrue(any("contract SHA mismatch" in e for e in errs), errs)
 
@@ -359,7 +360,7 @@ class CiGovernanceGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             _seed_valid_synthetic_repo(root)
-            (root / "CLAUDE.md").write_text((root / "CLAUDE.md").read_text("utf-8") + ("x" * 250) + "\n", encoding="utf-8")
+            (root / "CLAUDE.md").write_text((root / "CLAUDE.md").read_text(encoding="utf-8") + ("x" * 250) + "\n", encoding="utf-8")
             errs = cgg.check_budget(root)
             self.assertTrue(any("anti-minification cap" in e for e in errs), errs)
 

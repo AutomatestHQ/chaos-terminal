@@ -4,9 +4,14 @@ install_autostart.py — Cross-OS User-Level Workstation Autostart Manager for C
 
 Manages unprivileged per-user login autostart across:
   - Linux   : `systemd --user` (`~/.config/systemd/user/chaos-terminal.service`, `UMask=0077`,
-              `NoNewPrivileges=true`, `ExecStartPre=... --doctor --quiet --offline`)
+              `NoNewPrivileges=true`, `KillMode=process`, `ExecStartPre=... --doctor --quiet --offline`)
   - macOS   : `LaunchAgents` (`~/Library/LaunchAgents/io.shafthq.chaosterm.daemon.plist`, `Umask=63` [0077])
   - Windows : `schtasks` (`ChaosPocketTerminalDaemon`, `/SC ONLOGON /RL LIMITED`)
+
+Stages the daemon JAR atomically into a persistent user directory by default
+(`$HOME/chaos-terminal-bin/chaos-terminal-daemon.jar` on Linux/macOS,
+`%LOCALAPPDATA%\\ChaosTerminal\\bin\\chaos-terminal-daemon.jar` on Windows) so deleting
+temporary `/tmp/...` upgrade bundles never leaves autostart units pointing at a removed JAR.
 
 Zero external pip dependencies (Python 3.10+ stdlib only). Writes all service definitions
 atomically under `umask 077` (`0600` files, `fsync` + `os.replace`) and passes secrets
@@ -18,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import fnmatch
 import os
 from pathlib import Path
 import platform
@@ -26,15 +32,32 @@ import re
 import secrets
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 from typing import Iterator
 
 SYSTEMD_SERVICE_NAME = "chaos-terminal.service"
+KILLMODE_DROPIN_FILENAME = "killmode.conf"
+KILLMODE_DROPIN_CONTENT = b"[Service]\nKillMode=process\n"
+LEGACY_SYSTEMD_SERVICE_NAMES: tuple[str, ...] = ("chaos-pocket-terminal.service",)
+LEGACY_SYSTEMD_SERVICE_GLOBS: tuple[str, ...] = ("*-pocket-term*.service",)
 LAUNCHD_LABEL = "io.shafthq.chaosterm.daemon"
 WINDOWS_TASK_NAME = "ChaosPocketTerminalDaemon"
+PERSISTENT_JAR_FILENAME = "chaos-terminal-daemon.jar"
+DESKTOP_HOOK_FILENAME = "desktop-terminal-hook.sh"
+
+CANONICAL_BASHRC_HOOK_PATH_EXPR = '"$HOME/.config/chaos-terminal/desktop-terminal-hook.sh"'
+CANONICAL_BASHRC_HOOK_LINE = (
+    f"[ -f {CANONICAL_BASHRC_HOOK_PATH_EXPR} ] && . {CANONICAL_BASHRC_HOOK_PATH_EXPR}"
+)
 
 _UNSAFE_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_BASHRC_HOOK_TOKEN_RE = re.compile(
+    r'"[^"\n]*/desktop-terminal-hook\.sh"'
+    r"|'[^'\n]*/desktop-terminal-hook\.sh'"
+    r"|(?<![\"'\w])(?:~|\$HOME|\$\{HOME\}|/[^\s\"';&|)\]]+)/[^\s\"';&|)\]]*desktop-terminal-hook\.sh"
+)
 
 
 @contextmanager
@@ -58,7 +81,37 @@ def ensure_private_dir(path: Path) -> Path:
     return path
 
 
-def atomic_write_private_bytes(path: Path, payload: bytes) -> None:
+def _owner_only_file_mode(mode: int) -> int:
+    owner_bits = int(mode) & 0o700
+    return 0o700 if (owner_bits & 0o100) else 0o600
+
+
+def _apply_owner_only_chmod(target: Path, mode: int) -> None:
+    safe_mode = _owner_only_file_mode(mode)
+    try:
+        if safe_mode == 0o700:
+            os.chmod(target, 0o700)
+        else:
+            os.chmod(target, 0o600)
+    except OSError:
+        pass
+
+
+def normalize_cli_path(raw: Path, *, is_windows_host: bool | None = None) -> Path:
+    win_host = (os.name == "nt") if is_windows_host is None else is_windows_host
+    s_posix = str(raw).replace("\\", "/")
+    if (
+        win_host
+        and len(s_posix) >= 3
+        and s_posix[0] == "/"
+        and s_posix[1].isalpha()
+        and s_posix[2] == "/"
+    ):
+        return Path(f"{s_posix[1].upper()}:/{s_posix[3:]}")
+    return raw
+
+
+def atomic_write_mode_bytes(path: Path, payload: bytes, mode: int = 0o600) -> None:
     if path.is_symlink():
         raise RuntimeError(f"Refusing to overwrite symlinked file: {path}")
     parent = path.parent
@@ -76,17 +129,58 @@ def atomic_write_private_bytes(path: Path, payload: bytes) -> None:
                 handle.write(payload)
                 handle.flush()
                 os.fsync(handle.fileno())
-            try:
-                os.chmod(tmp_path, 0o600)
-            except OSError:
-                pass
+            _apply_owner_only_chmod(tmp_path, mode)
             os.replace(tmp_path, path)
+            _apply_owner_only_chmod(path, mode)
         except BaseException:
             try:
                 tmp_path.unlink(missing_ok=True)
             except OSError:
                 pass
             raise
+
+
+def atomic_write_private_bytes(path: Path, payload: bytes) -> None:
+    atomic_write_mode_bytes(path, payload, mode=0o600)
+
+
+def atomic_copy_file(source: Path, destination: Path, mode: int = 0o600) -> Path:
+    if source.is_symlink():
+        raise RuntimeError(f"Refusing to copy symlinked source file: {source}")
+    if not source.is_file():
+        raise RuntimeError(f"Source file does not exist: {source}")
+    if destination.is_symlink():
+        raise RuntimeError(f"Refusing to overwrite symlinked destination file: {destination}")
+
+    ensure_private_dir(destination.parent)
+    if destination.exists():
+        try:
+            if os.path.samefile(source, destination):
+                _apply_owner_only_chmod(destination, mode)
+                return destination.resolve()
+        except OSError:
+            pass
+
+    with _private_umask():
+        tmp_path = destination.parent / f".{destination.name}.tmp-{os.getpid()}-{secrets.token_hex(8)}"
+        open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(str(tmp_path), open_flags, 0o600)
+        try:
+            with source.open("rb") as src_fh, os.fdopen(fd, "wb") as dst_fh:
+                shutil.copyfileobj(src_fh, dst_fh, length=65536)
+                dst_fh.flush()
+                os.fsync(dst_fh.fileno())
+            _apply_owner_only_chmod(tmp_path, mode)
+            os.replace(tmp_path, destination)
+            _apply_owner_only_chmod(destination, mode)
+        except BaseException:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+    return destination.resolve()
 
 
 def detect_target_os(override: str = "auto") -> str:
@@ -118,13 +212,473 @@ def resolve_java_binary(explicit_java: Path | None = None) -> Path:
 
 def resolve_default_daemon_jar(repo_root: Path) -> Path:
     candidates = [
-        repo_root / "chaos-server" / "target" / "chaos-terminal-daemon.jar",
-        repo_root / "chaos-terminal-daemon.jar",
+        repo_root / "chaos-server" / "target" / PERSISTENT_JAR_FILENAME,
+        repo_root / PERSISTENT_JAR_FILENAME,
     ]
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
     return candidates[0].resolve()
+
+
+def resolve_config_base_dir(home_dir: Path | None = None) -> Path:
+    home = (home_dir or Path.home()).expanduser().resolve()
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    return Path(xdg).expanduser().resolve() if (xdg and home_dir is None) else (home / ".config")
+
+
+def resolve_persistent_jar_path(target_os: str, home_dir: Path | None = None) -> Path:
+    home = (home_dir or Path.home()).expanduser().resolve()
+    if target_os in ("linux", "darwin"):
+        return home / "chaos-terminal-bin" / PERSISTENT_JAR_FILENAME
+    if target_os == "windows":
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        base = (
+            Path(local_app_data).expanduser().resolve()
+            if (local_app_data and home_dir is None)
+            else (home / "AppData" / "Local")
+        )
+        return base / "ChaosTerminal" / "bin" / PERSISTENT_JAR_FILENAME
+    raise ValueError(f"Unsupported OS {target_os!r}")
+
+
+def stage_persistent_daemon_jar(
+    source_jar: Path,
+    target_os: str,
+    home_dir: Path | None = None,
+) -> Path:
+    dest_jar = resolve_persistent_jar_path(target_os, home_dir=home_dir)
+    return atomic_copy_file(source_jar, dest_jar, mode=0o600)
+
+
+def is_legacy_systemd_unit_name(unit_name: str) -> bool:
+    if unit_name == SYSTEMD_SERVICE_NAME:
+        return False
+    if unit_name in LEGACY_SYSTEMD_SERVICE_NAMES:
+        return True
+    return any(fnmatch.fnmatchcase(unit_name, pat) for pat in LEGACY_SYSTEMD_SERVICE_GLOBS)
+
+
+def list_legacy_systemd_unit_names(systemd_user_dir: Path) -> list[str]:
+    if not systemd_user_dir.is_dir():
+        return []
+    return sorted(
+        entry.name
+        for entry in systemd_user_dir.iterdir()
+        if (entry.is_file() or entry.is_symlink()) and is_legacy_systemd_unit_name(entry.name)
+    )
+
+
+def is_systemd_unit_active(systemctl_bin: str, unit_name: str) -> bool:
+    proc = subprocess.run(
+        [systemctl_bin, "--user", "is-active", unit_name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode == 0 and proc.stdout.strip() == "active"
+
+
+def stage_and_verify_runtime_killmode_dropins(
+    systemd_user_dir: Path,
+    systemctl_bin: str,
+    active_units: list[str],
+) -> list[Path]:
+    staged_files: list[Path] = []
+    for unit_name in active_units:
+        dropin_dir = ensure_private_dir(systemd_user_dir / f"{unit_name}.d")
+        dropin_file = dropin_dir / KILLMODE_DROPIN_FILENAME
+        atomic_write_private_bytes(dropin_file, KILLMODE_DROPIN_CONTENT)
+        staged_files.append(dropin_file)
+    if not staged_files:
+        return []
+    subprocess.run([systemctl_bin, "--user", "daemon-reload"], check=True)
+    for unit_name in active_units:
+        show_proc = subprocess.run(
+            [systemctl_bin, "--user", "show", unit_name, "-p", "KillMode", "--value"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        raw_val = show_proc.stdout.strip()
+        if raw_val.startswith("KillMode="):
+            raw_val = raw_val.split("=", 1)[1].strip()
+        if raw_val != "process":
+            raise RuntimeError(
+                f"Refusing to stop or restart {unit_name}: live systemd KillMode={raw_val!r} (expected 'process')."
+            )
+    return staged_files
+
+
+def cleanup_runtime_killmode_dropins(
+    staged_dropins: list[Path],
+    systemctl_bin: str | None,
+) -> None:
+    if not staged_dropins:
+        return
+    for dropin_file in staged_dropins:
+        dropin_file.unlink(missing_ok=True)
+        parent = dropin_file.parent
+        if parent.is_dir():
+            try:
+                if not any(parent.iterdir()):
+                    parent.rmdir()
+            except OSError:
+                pass
+    if systemctl_bin:
+        subprocess.run([systemctl_bin, "--user", "daemon-reload"], check=True)
+
+
+def retire_legacy_systemd_units(
+    systemd_user_dir: Path,
+    *,
+    activate: bool = True,
+) -> list[str]:
+    """
+    Disable, stop, and remove legacy `chaos-pocket-terminal.service` or `*-pocket-term*.service`
+    user units prior to `daemon-reload` and `enable --now chaos-terminal.service`.
+    """
+    if not systemd_user_dir.is_dir():
+        return []
+
+    retired: list[str] = []
+    systemctl_bin = shutil.which("systemctl") if activate else None
+    candidates = sorted(
+        (
+            entry
+            for entry in systemd_user_dir.iterdir()
+            if (entry.is_file() or entry.is_symlink()) and is_legacy_systemd_unit_name(entry.name)
+        ),
+        key=lambda p: p.name,
+    )
+    for unit_file in candidates:
+        unit_name = unit_file.name
+        if systemctl_bin:
+            subprocess.run(
+                [systemctl_bin, "--user", "disable", "--now", unit_name],
+                capture_output=True,
+                check=False,
+            )
+        unit_file.unlink(missing_ok=True)
+        for wants_dir in systemd_user_dir.glob("*.wants"):
+            if wants_dir.is_dir():
+                want_entry = wants_dir / unit_name
+                if want_entry.is_symlink() or want_entry.is_file():
+                    want_entry.unlink(missing_ok=True)
+        retired.append(unit_name)
+    return retired
+
+
+def resolve_bundled_desktop_hook(script_dir: Path | None = None) -> Path | None:
+    base = (script_dir or Path(__file__).resolve().parent).resolve()
+    for candidate in (base / DESKTOP_HOOK_FILENAME, base / "scripts" / DESKTOP_HOOK_FILENAME):
+        if candidate.is_file() and not candidate.is_symlink():
+            return candidate
+    return None
+
+
+_LEGACY_HOOK_HEADER_COMMENT_RE = re.compile(
+    r"^\s*#.*(?:"
+    r"chaos[\s_-]*terminal"
+    r"|pocket[\s_-]*term"
+    r"|auto-mirror\s+interactive\s+desktop\s+terminal"
+    r"|desktop[\s_-]*terminal[\s_-]*hook"
+    r")",
+    re.IGNORECASE,
+)
+_LEGACY_HOOK_FENCE_START_RE = re.compile(
+    r"^\s*#\s*(?:>>>+|BEGIN\b).*(?:chaos[\s_-]*terminal|pocket[\s_-]*term)",
+    re.IGNORECASE,
+)
+_LEGACY_HOOK_FENCE_END_RE = re.compile(
+    r"^\s*#\s*(?:<<<+|END\b).*(?:chaos[\s_-]*terminal|pocket[\s_-]*term)",
+    re.IGNORECASE,
+)
+_SHELL_IF_OPEN_RE = re.compile(r"(?:^|[;&|()\s])if(?:\s|$)")
+_SHELL_FI_CLOSE_RE = re.compile(r"(?:^|[;&|()\s])fi(?:\s|[;&|)]|$)")
+
+
+def _sync_single_hook_target(src: Path, target_hook: Path, src_bytes: bytes) -> Path:
+    if target_hook.is_symlink():
+        raise RuntimeError(f"Refusing to overwrite symlinked destination file: {target_hook}")
+    if target_hook.is_file():
+        try:
+            if target_hook.read_bytes() == src_bytes:
+                if platform.system().lower() != "windows":
+                    cur_mode = stat.S_IMODE(target_hook.stat().st_mode)
+                    if cur_mode != 0o700:
+                        _apply_owner_only_chmod(target_hook, 0o700)
+                return target_hook.resolve()
+        except OSError:
+            pass
+    return atomic_copy_file(src, target_hook, mode=0o700)
+
+
+def _discover_existing_legacy_hook_files(home: Path, cfg_base: Path, canonical_hook: Path) -> list[Path]:
+    candidates: list[Path] = []
+    direct_dot = home / ".chaos-terminal" / DESKTOP_HOOK_FILENAME
+    if direct_dot.is_file() and not direct_dot.is_symlink():
+        candidates.append(direct_dot)
+
+    if home.is_dir():
+        for entry in sorted(home.iterdir(), key=lambda p: p.name):
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if fnmatch.fnmatchcase(entry.name, ".*pocket-term*"):
+                hook_cand = entry / DESKTOP_HOOK_FILENAME
+                if hook_cand.is_file() and not hook_cand.is_symlink():
+                    candidates.append(hook_cand)
+
+    if cfg_base.is_dir():
+        for entry in sorted(cfg_base.iterdir(), key=lambda p: p.name):
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if entry.name == "chaos-pocket-terminal" or fnmatch.fnmatchcase(entry.name, "*pocket-term*"):
+                hook_cand = entry / DESKTOP_HOOK_FILENAME
+                if hook_cand.is_file() and not hook_cand.is_symlink():
+                    candidates.append(hook_cand)
+
+    canonical_resolved = canonical_hook.resolve()
+    seen: set[Path] = {canonical_resolved}
+    unique_targets: list[Path] = []
+    for cand in candidates:
+        resolved = cand.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            unique_targets.append(cand)
+    return unique_targets
+
+
+def deploy_desktop_terminal_hook(
+    home_dir: Path | None = None,
+    source_hook: Path | None = None,
+) -> Path | None:
+    src = source_hook if source_hook is not None else resolve_bundled_desktop_hook()
+    if src is None or not src.is_file():
+        return None
+    src_bytes = src.read_bytes()
+    home = (home_dir or Path.home()).expanduser().resolve()
+    cfg_base = resolve_config_base_dir(home_dir=home_dir)
+    target_dir = ensure_private_dir(cfg_base / "chaos-terminal")
+    target_hook = target_dir / DESKTOP_HOOK_FILENAME
+    deployed = _sync_single_hook_target(src, target_hook, src_bytes)
+
+    # P0-UPG-01: Overwrite any pre-existing legacy hook files (~/.chaos-terminal/desktop-terminal-hook.sh,
+    # ~/.<legacy>-pocket-term/desktop-terminal-hook.sh, ~/.config/*pocket-term*/desktop-terminal-hook.sh)
+    # in-place with 0o700 guarded hook content so any shell rc file still sourcing an older path
+    # immediately gains CHAOSTERM_MANAGED_PTY / *_MANAGED_PTY spawn protection.
+    for legacy_hook in _discover_existing_legacy_hook_files(home, cfg_base, deployed):
+        _sync_single_hook_target(src, legacy_hook, src_bytes)
+
+    return deployed
+
+
+def _is_legacy_inline_desk_tmux_code(code_text: str) -> bool:
+    return (
+        "tmux" in code_text
+        and "new-session" in code_text
+        and (
+            "-desk-" in code_text
+            or "CHAOSTERM_HOOK_ACTIVE" in code_text
+            or "CHAOS_TERM_SESSION_ID" in code_text
+        )
+    )
+
+
+def _pop_trailing_legacy_hook_headers(out_lines: list[str]) -> None:
+    while out_lines:
+        tail = out_lines[-1]
+        if _LEGACY_HOOK_HEADER_COMMENT_RE.match(tail):
+            out_lines.pop()
+            continue
+        break
+
+
+def _strip_legacy_inline_tmux_hook_blocks(raw_lines: list[str]) -> tuple[list[str], bool]:
+    stripped_any = False
+    out: list[str] = []
+    n = len(raw_lines)
+    idx = 0
+
+    while idx < n:
+        line = raw_lines[idx]
+        lstripped = line.lstrip()
+
+        # 1) Explicit fenced legacy hook block: # >>> ... >>> ... # <<< ... <<<
+        if _LEGACY_HOOK_FENCE_START_RE.match(line):
+            end_idx = idx + 1
+            while end_idx < n and not _LEGACY_HOOK_FENCE_END_RE.match(raw_lines[end_idx]):
+                end_idx += 1
+            if end_idx < n:
+                _pop_trailing_legacy_hook_headers(out)
+                stripped_any = True
+                idx = end_idx + 1
+                continue
+
+        # 2) Top-level shell `if ... fi` block (including multi-line `\` continuations)
+        #    that spawns a `*-desk-*` tmux desktop mirror session or sets `*_managed_pty`.
+        if not lstripped.startswith("#"):
+            code_part = lstripped.split("#", 1)[0]
+            if lstripped.startswith("if ") or lstripped.startswith("if\t") or lstripped == "if":
+                depth = 0
+                scan = idx
+                block_code_lines: list[str] = []
+                closed_at = -1
+                in_continuation = False
+                while scan < n:
+                    cur = raw_lines[scan]
+                    cur_strip = cur.lstrip()
+                    if not cur_strip.startswith("#"):
+                        cur_code = cur_strip.split("#", 1)[0].rstrip()
+                        block_code_lines.append(cur_code)
+                        if not in_continuation:
+                            opens = len(_SHELL_IF_OPEN_RE.findall(cur_code))
+                            closes = len(_SHELL_FI_CLOSE_RE.findall(cur_code))
+                            depth += opens - closes
+                        else:
+                            closes = len(_SHELL_FI_CLOSE_RE.findall(cur_code))
+                            depth -= closes
+                        in_continuation = cur_code.endswith("\\")
+                        if depth <= 0 and not in_continuation:
+                            closed_at = scan
+                            break
+                    else:
+                        in_continuation = False
+                    scan += 1
+
+                if closed_at >= idx:
+                    joined_code = "\n".join(block_code_lines)
+                    is_inline_tmux = _is_legacy_inline_desk_tmux_code(joined_code)
+                    is_pre_guard = (
+                        "_managed_pty=" in joined_code
+                        and "_MANAGED_PTY" in joined_code
+                        and (closed_at + 1) < n
+                    )
+                    if is_pre_guard and not is_inline_tmux:
+                        la = closed_at + 1
+                        while la < n and not raw_lines[la].strip():
+                            la += 1
+                        lookahead_slice = "\n".join(
+                            ln for ln in raw_lines[la : min(n, la + 45)] if not ln.lstrip().startswith("#")
+                        )
+                        if _is_legacy_inline_desk_tmux_code(lookahead_slice):
+                            while out and re.match(r"^\s*_[A-Za-z0-9_]*managed_pty=0\s*$", out[-1]):
+                                out.pop()
+                            _pop_trailing_legacy_hook_headers(out)
+                            stripped_any = True
+                            idx = closed_at + 1
+                            continue
+                    if is_inline_tmux:
+                        while out and re.match(r"^\s*_[A-Za-z0-9_]*managed_pty=0\s*$", out[-1]):
+                            out.pop()
+                        _pop_trailing_legacy_hook_headers(out)
+                        stripped_any = True
+                        idx = closed_at + 1
+                        continue
+
+            # 3) Single-line inline `[ -z "$TMUX" ] && tmux new-session -A -s ...-desk-...`
+            if "desktop-terminal-hook.sh" not in line and _is_legacy_inline_desk_tmux_code(code_part):
+                _pop_trailing_legacy_hook_headers(out)
+                stripped_any = True
+                idx += 1
+                continue
+
+        out.append(line)
+        idx += 1
+
+    return out, stripped_any
+
+
+def _migrate_bashrc_hook_text_internal(
+    original_text: str,
+    *,
+    opt_in_install: bool = False,
+) -> tuple[str, bool, bool]:
+    had_trailing_newline = original_text.endswith("\n") or not original_text
+    raw_lines = original_text.splitlines()
+    cleaned_lines, stripped_inline_hook = _strip_legacy_inline_tmux_hook_blocks(raw_lines)
+
+    found_active_external_hook = False
+    seen_migrated_hook_lines: set[str] = set()
+    out_lines: list[str] = []
+
+    for line in cleaned_lines:
+        lstripped = line.lstrip()
+        if not lstripped.startswith("#") and "desktop-terminal-hook.sh" in line:
+            migrated = _BASHRC_HOOK_TOKEN_RE.sub(CANONICAL_BASHRC_HOOK_PATH_EXPR, line)
+            if CANONICAL_BASHRC_HOOK_PATH_EXPR in migrated or "desktop-terminal-hook.sh" in migrated:
+                found_active_external_hook = True
+                dedup_key = migrated.strip()
+                if dedup_key in seen_migrated_hook_lines:
+                    continue
+                seen_migrated_hook_lines.add(dedup_key)
+                out_lines.append(migrated)
+                continue
+        out_lines.append(line)
+
+    if not found_active_external_hook and (opt_in_install or stripped_inline_hook):
+        while out_lines and not out_lines[-1].strip():
+            out_lines.pop()
+        if out_lines:
+            out_lines.append("")
+        out_lines.append(CANONICAL_BASHRC_HOOK_LINE)
+        had_trailing_newline = True
+
+    updated_text = "\n".join(out_lines)
+    if out_lines and had_trailing_newline:
+        updated_text += "\n"
+
+    return updated_text, (updated_text != original_text), stripped_inline_hook
+
+
+def migrate_bashrc_hook_text(
+    original_text: str,
+    *,
+    opt_in_install: bool = False,
+) -> tuple[str, bool]:
+    """
+    Idempotently migrate any active `*/desktop-terminal-hook.sh` source lines AND legacy v3.x/v4.0.0
+    inline `tmux new-session ... -desk-...` blocks in `~/.bashrc` to
+    `"$HOME/.config/chaos-terminal/desktop-terminal-hook.sh"` without adding unrequested hooks to
+    clean setups unless `opt_in_install=True`.
+    """
+    updated_text, changed, _ = _migrate_bashrc_hook_text_internal(
+        original_text,
+        opt_in_install=opt_in_install,
+    )
+    return updated_text, changed
+
+
+def migrate_or_install_bashrc_hook(
+    home_dir: Path | None = None,
+    *,
+    opt_in_install: bool = False,
+) -> bool:
+    home = (home_dir or Path.home()).expanduser().resolve()
+    bashrc_path = home / ".bashrc"
+    if bashrc_path.is_symlink():
+        raise RuntimeError(f"Refusing to modify symlinked shell rc file: {bashrc_path}")
+
+    if bashrc_path.is_file():
+        orig_mode = _owner_only_file_mode(stat.S_IMODE(bashrc_path.stat().st_mode) or 0o600)
+        original_text = bashrc_path.read_text(encoding="utf-8")
+    else:
+        if not opt_in_install:
+            return False
+        orig_mode = 0o600
+        original_text = ""
+
+    updated_text, changed, stripped_inline = _migrate_bashrc_hook_text_internal(
+        original_text,
+        opt_in_install=opt_in_install,
+    )
+    if changed:
+        if stripped_inline and original_text:
+            bak_path = home / ".bashrc.bak"
+            if not bak_path.exists() and not bak_path.is_symlink():
+                atomic_write_mode_bytes(bak_path, original_text.encode("utf-8"), mode=orig_mode)
+        atomic_write_mode_bytes(bashrc_path, updated_text.encode("utf-8"), mode=orig_mode)
+    return changed
 
 
 def _validate_clean_path_str(value: str, label: str) -> str:
@@ -217,6 +771,7 @@ def render_systemd_user_unit(
         f"WorkingDirectory={wd_escaped}",
         "UMask=0077",
         "NoNewPrivileges=true",
+        "KillMode=process",
         f"ExecStartPre={doctor_cmd}",
         f"ExecStart={exec_cmd}",
         "Restart=on-failure",
@@ -284,9 +839,7 @@ def build_windows_schtasks_create_argv(
 def resolve_service_path(target_os: str, home_dir: Path | None = None) -> Path:
     home = (home_dir or Path.home()).expanduser().resolve()
     if target_os == "linux":
-        xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
-        cfg_base = Path(xdg).expanduser().resolve() if (xdg and home_dir is None) else (home / ".config")
-        return cfg_base / "systemd" / "user" / SYSTEMD_SERVICE_NAME
+        return resolve_config_base_dir(home_dir=home_dir) / "systemd" / "user" / SYSTEMD_SERVICE_NAME
     if target_os == "darwin":
         return home / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
     if target_os == "windows":
@@ -303,8 +856,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "action",
+        nargs="?",
+        default="install",
         choices=("install", "uninstall", "status"),
-        help="Autostart lifecycle action to execute.",
+        help="Autostart lifecycle action to execute (defaults to 'install' when omitted).",
     )
     parser.add_argument(
         "--os",
@@ -312,7 +867,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         choices=("auto", "linux", "darwin", "windows"),
         help="Target OS backend (default: auto-detect host OS).",
     )
-    parser.add_argument("--daemon-jar", type=Path, help="Path to chaos-terminal-daemon.jar.")
+    parser.add_argument(
+        "--daemon-jar",
+        "--jar",
+        dest="daemon_jar",
+        type=Path,
+        help="Path to chaos-terminal-daemon.jar (--jar accepted as backward-compatible alias).",
+    )
+    parser.add_argument(
+        "--no-copy-jar",
+        action="store_true",
+        help="Reference --daemon-jar in place instead of staging into a persistent user bin directory.",
+    )
     parser.add_argument("--java-bin", type=Path, help="Explicit path to Java 17+ executable.")
     parser.add_argument(
         "--config",
@@ -337,6 +903,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Network listener mode for the daemon.",
     )
     parser.add_argument("--no-beacon", action="store_true", help="Disable encrypted rendezvous beacon publishing.")
+    parser.add_argument(
+        "--install-shell-hook",
+        action="store_true",
+        help="Opt in to adding desktop-terminal-hook.sh sourcing to ~/.bashrc on clean POSIX machines.",
+    )
     parser.add_argument(
         "--home-dir",
         type=Path,
@@ -444,14 +1015,18 @@ def main(argv: list[str] | None = None) -> int:
 
             # action == "install"
             java_bin = resolve_java_binary(args.java_bin)
-            daemon_jar = (
-                args.daemon_jar.expanduser().resolve()
+            if args.home_dir is not None:
+                args.home_dir = normalize_cli_path(args.home_dir)
+            if args.java_bin is not None:
+                args.java_bin = normalize_cli_path(args.java_bin)
+            source_daemon_jar = (
+                normalize_cli_path(args.daemon_jar).expanduser().resolve()
                 if args.daemon_jar is not None
                 else resolve_default_daemon_jar(repo_root)
             )
-            if not args.dry_run and not daemon_jar.is_file():
+            if not args.dry_run and not source_daemon_jar.is_file():
                 raise RuntimeError(
-                    f"Daemon JAR not found at {daemon_jar}. Build with `mvn -B -ntp clean package` or pass --daemon-jar."
+                    f"Daemon JAR not found at {source_daemon_jar}. Build with `mvn -B -ntp clean package` or pass --daemon-jar."
                 )
 
             cfg_file = args.config.expanduser().resolve() if args.config else None
@@ -471,9 +1046,45 @@ def main(argv: list[str] | None = None) -> int:
                             f"{flag_name} {secret_file} has group/other permissions enabled; run `chmod 600 {shlex.quote(str(secret_file))}`."
                         )
 
+            if not args.dry_run and not args.skip_doctor_preflight:
+                preflight_doctor_argv, _ = build_daemon_command_Lists(
+                    java_bin=java_bin,
+                    daemon_jar=source_daemon_jar,
+                    config_file=cfg_file,
+                    daemon_props=props_file,
+                    cloudflared_token_file=token_file,
+                    port=args.port,
+                    mode=args.mode,
+                    no_beacon=args.no_beacon,
+                )
+                preflight = subprocess.run(
+                    preflight_doctor_argv,
+                    cwd=str(source_daemon_jar.parent),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if preflight.returncode != 0:
+                    detail = (preflight.stderr or preflight.stdout).strip()
+                    raise RuntimeError(
+                        f"Daemon `--doctor --quiet --offline` preflight failed with exit {preflight.returncode}"
+                        + (f": {detail}" if detail else ".")
+                    )
+
+            if args.no_copy_jar:
+                effective_daemon_jar = source_daemon_jar
+            elif args.dry_run:
+                effective_daemon_jar = resolve_persistent_jar_path(target_os, home_dir=args.home_dir)
+            else:
+                effective_daemon_jar = stage_persistent_daemon_jar(
+                    source_daemon_jar,
+                    target_os,
+                    home_dir=args.home_dir,
+                )
+
             doctor_argv, exec_argv = build_daemon_command_Lists(
                 java_bin=java_bin,
-                daemon_jar=daemon_jar,
+                daemon_jar=effective_daemon_jar,
                 config_file=cfg_file,
                 daemon_props=props_file,
                 cloudflared_token_file=token_file,
@@ -481,16 +1092,14 @@ def main(argv: list[str] | None = None) -> int:
                 mode=args.mode,
                 no_beacon=args.no_beacon,
             )
-            working_dir = daemon_jar.parent
+            working_dir = effective_daemon_jar.parent
 
-            if not args.dry_run and not args.skip_doctor_preflight:
-                preflight = subprocess.run(doctor_argv, cwd=str(working_dir), capture_output=True, text=True, check=False)
-                if preflight.returncode != 0:
-                    detail = (preflight.stderr or preflight.stdout).strip()
-                    raise RuntimeError(
-                        f"Daemon `--doctor --quiet --offline` preflight failed with exit {preflight.returncode}"
-                        + (f": {detail}" if detail else ".")
-                    )
+            if target_os in ("linux", "darwin") and not args.dry_run:
+                deploy_desktop_terminal_hook(home_dir=args.home_dir)
+                migrate_or_install_bashrc_hook(
+                    home_dir=args.home_dir,
+                    opt_in_install=args.install_shell_hook,
+                )
 
             if target_os == "linux":
                 unit_text = render_systemd_user_unit(
@@ -502,10 +1111,30 @@ def main(argv: list[str] | None = None) -> int:
                     sys.stdout.write(unit_text)
                     return 0
                 ensure_private_dir(service_path.parent)
-                atomic_write_private_bytes(service_path, unit_text.encode("utf-8"))
-                if not args.no_activate and shutil.which("systemctl"):
-                    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-                    subprocess.run(["systemctl", "--user", "enable", "--now", SYSTEMD_SERVICE_NAME], check=True)
+                systemctl_bin = shutil.which("systemctl") if not args.no_activate else None
+                staged_dropins: list[Path] = []
+                main_was_active = False
+                try:
+                    if systemctl_bin:
+                        candidate_units = [SYSTEMD_SERVICE_NAME, *list_legacy_systemd_unit_names(service_path.parent)]
+                        active_units = [u for u in candidate_units if is_systemd_unit_active(systemctl_bin, u)]
+                        main_was_active = SYSTEMD_SERVICE_NAME in active_units
+                        if active_units:
+                            staged_dropins = stage_and_verify_runtime_killmode_dropins(
+                                service_path.parent,
+                                systemctl_bin,
+                                active_units,
+                            )
+                    retire_legacy_systemd_units(service_path.parent, activate=not args.no_activate)
+                    atomic_write_private_bytes(service_path, unit_text.encode("utf-8"))
+                    if systemctl_bin:
+                        subprocess.run([systemctl_bin, "--user", "daemon-reload"], check=True)
+                        subprocess.run([systemctl_bin, "--user", "enable", "--now", SYSTEMD_SERVICE_NAME], check=True)
+                        if main_was_active:
+                            subprocess.run([systemctl_bin, "--user", "restart", SYSTEMD_SERVICE_NAME], check=True)
+                finally:
+                    if staged_dropins:
+                        cleanup_runtime_killmode_dropins(staged_dropins, systemctl_bin)
                 print(f"[install-autostart] Installed 0600 systemd user service: {service_path}")
                 return 0
 

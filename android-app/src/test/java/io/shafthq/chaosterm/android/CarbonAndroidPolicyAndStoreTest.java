@@ -3,8 +3,12 @@ package io.shafthq.chaosterm.android;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledSpan;
+import android.text.InputType;
+import android.view.inputmethod.EditorInfo;
 import io.shafthq.chaosterm.core.LockHashEngine;
+import io.shafthq.chaosterm.core.ModifierStateMachine;
 import io.shafthq.chaosterm.core.SessionSummary;
+import io.shafthq.chaosterm.core.TerminalKeyEncoder;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -737,5 +741,436 @@ public final class CarbonAndroidPolicyAndStoreTest {
         buf.clear();
         Assert.assertEquals(buf.size(), 0);
         Assert.assertTrue(buf.drainValid(500L, Set.of("s1"), "s1").isEmpty());
+    }
+
+    @Test
+    public void testPrimaryScreenFullEraseRedrawFreezePreventsTopToBottomSweep() {
+        // v4.1.0: Parser-native CSI 2 J / CSI 3 J shadow double-buffering inside AnsiTerminalBuffer
+
+        TerminalSessionModel model =
+                new TerminalSessionModel(
+                        "tmux:agent-cli",
+                        "agent-cli",
+                        "tmux",
+                        "/work",
+                        "/bin/bash",
+                        true,
+                        0,
+                        false,
+                        80,
+                        24);
+
+        StringBuilder initialTranscript = new StringBuilder();
+        for (int i = 1; i <= 120; i++) {
+            initialTranscript.append("line-").append(i).append("\r\n");
+        }
+        byte[] initBytes = initialTranscript.toString().getBytes(StandardCharsets.UTF_8);
+        model.applySessionOutputFrame(1L, initBytes, "", false, false, false, 80, 24, false, 0L, (long) initBytes.length);
+        int preEraseCount = model.snapshotDisplayLines().size();
+        Assert.assertTrue(preEraseCount >= 120, "Expected >=120 initial lines, got " + preEraseCount);
+
+        // Chunk 1 of an Ink / coding-agent full-transcript redraw: CSI 2J + CSI 3J + CSI H + first 10 lines (start of transcript)
+        StringBuilder chunk1Sb = new StringBuilder("\u001B[2J\u001B[3J\u001B[H");
+        for (int i = 1; i <= 10; i++) {
+            chunk1Sb.append("redrawn-line-").append(i).append("\r\n");
+        }
+        byte[] chunk1 = chunk1Sb.toString().getBytes(StandardCharsets.UTF_8);
+        long off1 = initBytes.length;
+        model.applySessionOutputFrame(
+                1L, chunk1, "", false, false, false, 80, 24, false, off1, off1 + chunk1.length);
+
+        // While multi-chunk redraw is in flight, snapshotDisplayLines() MUST hold pre-erase viewport (no jump to line 0!)
+        Assert.assertTrue(model.isHoldingRedrawFreeze());
+        List<StyledLine> duringChunk1 = model.snapshotDisplayLines();
+        Assert.assertEquals(duringChunk1.size(), preEraseCount);
+        Assert.assertEquals(duringChunk1.get(0).plainText(), "line-1");
+
+        // Chunk 2 & Chunk 3 finish re-streaming lines 11..125
+        StringBuilder chunk2Sb = new StringBuilder();
+        for (int i = 11; i <= 125; i++) {
+            chunk2Sb.append("redrawn-line-").append(i).append("\r\n");
+        }
+        byte[] chunk2 = chunk2Sb.toString().getBytes(StandardCharsets.UTF_8);
+        long off2 = off1 + chunk1.length;
+        model.applySessionOutputFrame(
+                1L, chunk2, "", false, false, false, 80, 24, false, off2, off2 + chunk2.length);
+
+        // Simulate quiet settle elapsed -> atomic swap directly to complete 125-line transcript
+        long futureMs = (System.nanoTime() / 1_000_000L) + 500_000L;
+        Assert.assertTrue(model.pollAndReleaseRedrawFreezeIfReadyAt(futureMs));
+        Assert.assertFalse(model.isHoldingRedrawFreeze());
+        List<StyledLine> finalLines = model.snapshotDisplayLines();
+        Assert.assertTrue(finalLines.size() >= 125, "Expected >=125 final lines, got " + finalLines.size());
+        Assert.assertEquals(finalLines.get(0).plainText(), "redrawn-line-1");
+    }
+
+    @Test
+    public void testMultilineComposerDefaultV401MigrationEnterNewlineAndEscapedSend() throws Exception {
+        // 1. Fresh install WorkspacePrefs defaults to ⏎ Line composer mode (defaultRawInputMode == false)
+        Path tempDir = Files.createTempDirectory("cpt_v401_composer_test_");
+        try {
+            TerminalSessionDiskCache freshCache =
+                    new TerminalSessionDiskCache(tempDir.resolve("session_cache_v3.json").toFile());
+            Assert.assertFalse(
+                    freshCache.loadPrefs().defaultRawInputMode(),
+                    "Fresh WorkspacePrefs must default to ⏎ Line composer mode (rawInputMode=false)");
+        } finally {
+            deleteDirQuietly(tempDir.toFile());
+        }
+
+        // 2. One-time v4.0.1 migration switches v4.0.0 installs with persisted rawInputMode=true to ⏎ Line once
+        AtomicLong migrationRuns = new AtomicLong(0L);
+        boolean firstLaunchRawMode =
+                TerminalKeyDockController.resolveStartupRawInputModeWithV401Migration(
+                        true, false, migrationRuns::incrementAndGet);
+        Assert.assertFalse(
+                firstLaunchRawMode,
+                "First launch of v4.0.1 must migrate persisted v4.0.0 rawInputMode=true to ⏎ Line mode");
+        Assert.assertEquals(migrationRuns.get(), 1L);
+
+        // Subsequent v4.0.1 launches after migration flag is set preserve explicit user choice
+        Assert.assertFalse(
+                TerminalKeyDockController.resolveStartupRawInputModeWithV401Migration(
+                        false, true, migrationRuns::incrementAndGet));
+        Assert.assertTrue(
+                TerminalKeyDockController.resolveStartupRawInputModeWithV401Migration(
+                        true, true, migrationRuns::incrementAndGet));
+        Assert.assertEquals(
+                migrationRuns.get(),
+                1L,
+                "One-time v4.0.1 migration callback must not re-fire once alreadyMigratedV401=true");
+
+        // 3. Multiline composer InputType, IME_FLAG_NO_ENTER_ACTION, and maxLines=5 invariants
+        Assert.assertEquals(TerminalKeyDockController.LINE_COMPOSER_MAX_LINES, 5);
+        int inputType = TerminalKeyDockController.LINE_COMPOSER_MULTILINE_INPUT_TYPE;
+        Assert.assertNotEquals(inputType & InputType.TYPE_CLASS_TEXT, 0);
+        Assert.assertNotEquals(inputType & InputType.TYPE_TEXT_FLAG_MULTI_LINE, 0);
+        Assert.assertNotEquals(inputType & InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 0);
+
+        int imeOpts = TerminalKeyDockController.LINE_COMPOSER_IME_OPTIONS;
+        Assert.assertNotEquals(imeOpts & EditorInfo.IME_FLAG_NO_ENTER_ACTION, 0);
+        Assert.assertEquals(
+                imeOpts & EditorInfo.IME_MASK_ACTION,
+                EditorInfo.IME_ACTION_NONE,
+                "Composer imeOptions must not advertise IME_ACTION_SEND or IME_ACTION_DONE");
+
+        // 4. Keyboard Enter in ⏎ Line mode (plain or Shift+Enter) strictly inserts '\n', never submits
+        Assert.assertEquals(
+                TerminalKeyDockController.classifyEnterKeyDisposition(
+                        false, ModifierStateMachine.Chord.NONE),
+                TerminalKeyDockController.EnterKeyDisposition.INSERT_COMPOSER_NEWLINE);
+        Assert.assertEquals(
+                TerminalKeyDockController.classifyEnterKeyDisposition(
+                        false, new ModifierStateMachine.Chord(false, false, true)),
+                TerminalKeyDockController.EnterKeyDisposition.INSERT_COMPOSER_NEWLINE);
+        Assert.assertEquals(
+                TerminalKeyDockController.classifyEnterKeyDisposition(
+                        true, ModifierStateMachine.Chord.NONE),
+                TerminalKeyDockController.EnterKeyDisposition.DISPATCH_RAW_PTY_ENTER);
+        Assert.assertEquals(
+                TerminalKeyDockController.classifyEnterKeyDisposition(
+                        false, new ModifierStateMachine.Chord(true, false, false)),
+                TerminalKeyDockController.EnterKeyDisposition.DISPATCH_RAW_PTY_ENTER);
+
+        // 5. Explicit Send button wire framing: empty -> bare "\r"; single-line unchanged; multiline -> single escaped line + "\r"
+        Assert.assertEquals(
+                TerminalKeyDockController.buildLineComposerSendWireFrames(""), List.of("\r"));
+        Assert.assertEquals(
+                TerminalKeyDockController.buildLineComposerSendWireFrames("\n\r\n"),
+                List.of("\r"));
+        Assert.assertEquals(
+                TerminalKeyDockController.buildLineComposerSendWireFrames("git status"),
+                List.of("git status", "\r"));
+
+        String multilineDraft = "First line\nSecond line\r\nThird line\n";
+        List<String> frames =
+                TerminalKeyDockController.buildLineComposerSendWireFrames(multilineDraft);
+        Assert.assertEquals(frames.size(), 2);
+        Assert.assertEquals(frames.get(0), "First line\\nSecond line\\nThird line");
+        Assert.assertEquals(frames.get(1), "\r");
+        Assert.assertEquals(frames.get(0).indexOf('\n'), -1);
+        Assert.assertEquals(frames.get(0).indexOf('\r'), -1);
+        Assert.assertEquals(
+                TerminalKeyEncoder.encodeComposerPromptToSingleEscapedLine(multilineDraft),
+                frames.get(0));
+
+        String echoSummary = TerminalKeyDockController.formatCommandEchoSummary(frames.get(0));
+        Assert.assertEquals(echoSummary, "First line\\nSecond line\\nThird line");
+        Assert.assertEquals(echoSummary.indexOf('\n'), -1);
+    }
+
+    @Test
+    public void testUnifiedTerminalScrollControllerV410MigrationAndMobileSessionParity() {
+        Assert.assertEquals(ViewportMetricsCalculator.DEFAULT_BASE_FONT_SP, 13.0f);
+        Assert.assertEquals(ViewportMetricsCalculator.MIN_AUTO_FIT_SP, 9.5f);
+        AtomicLong migCount = new AtomicLong(0L);
+        ViewportScrollAndZoomController.StartupFontMigrationResult mig =
+                ViewportScrollAndZoomController.resolveStartupFontAndPolicyWithV410Migration(
+                        11.5f,
+                        ViewportMetricsCalculator.ScalePolicy.LOCK_AUTO_FIT,
+                        false,
+                        migCount::incrementAndGet);
+        Assert.assertTrue(mig.migrated());
+        Assert.assertEquals(mig.baseFontSp(), 13.0f);
+        Assert.assertEquals(mig.scalePolicy(), ViewportMetricsCalculator.ScalePolicy.AUTO_FIT_UNTIL_INPUT);
+        Assert.assertEquals(migCount.get(), 1L);
+
+        TerminalSessionModel mobileSpawnedTmux =
+                new TerminalSessionModel("sess-mob-1", "term-1", "tmux", "~", "/bin/bash", true, 0, false, 68, 28);
+        mobileSpawnedTmux.setMobileOriginSession(true);
+        Assert.assertFalse(mobileSpawnedTmux.isDesktopSharedSession());
+        TerminalSessionModel desktopTmux =
+                new TerminalSessionModel("tmux:work", "work", "tmux", "~", "/bin/bash", true, 0, false, 120, 36);
+        Assert.assertTrue(desktopTmux.isDesktopSharedSession());
+
+        io.shafthq.chaosterm.core.TerminalScrollController ctrl =
+                new io.shafthq.chaosterm.core.TerminalScrollController();
+        Assert.assertEquals(
+                ctrl.onColdLaunch(true),
+                io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction.PIN_EXACT_BOTTOM);
+        Assert.assertTrue(ctrl.pendingPostReplayPin());
+        Assert.assertEquals(
+                ctrl.onReplaySettled(),
+                io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction.PIN_EXACT_BOTTOM);
+        Assert.assertFalse(ctrl.pendingPostReplayPin());
+        ctrl.onTouchDown();
+        ctrl.onTouchDragUpPastSlop(true);
+        Assert.assertEquals(
+                ctrl.mode(),
+                io.shafthq.chaosterm.core.TerminalScrollController.Mode.USER_BROWSED_UP);
+        Assert.assertEquals(
+                ctrl.onOutputSnapshotCommitted(5, false),
+                io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction.RESTORE_ANCHOR);
+        Assert.assertEquals(ctrl.unreadLines(), 5);
+        Assert.assertEquals(
+                ctrl.onUserPromptSubmitted(),
+                io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction.PIN_EXACT_BOTTOM);
+        Assert.assertEquals(
+                ctrl.mode(),
+                io.shafthq.chaosterm.core.TerminalScrollController.Mode.FOLLOWING_TAIL);
+    }
+
+    @Test
+    public void testPermanentNormalListViewScrollingGesturePauseAndAnchorPreservationV402() {
+        // 1. stackFromBottom is permanently false; bottom offset math is strictly finite (never -99999)
+        Assert.assertFalse(
+                ViewportScrollAndZoomController.PERMANENT_STACK_FROM_BOTTOM,
+                "ListView stackFromBottom must remain permanently false to prevent AOSP resetList() jump to index 0");
+        ViewportScrollAndZoomController.pinToExactBottom(null, 0);
+
+        // 2. Anchor index resolution across live appends and scrollback ring-buffer top eviction
+        List<StyledLine> beforeEviction = new ArrayList<>();
+        for (long ln = 100L; ln < 300L; ln++) {
+            beforeEviction.add(
+                    new StyledLine(
+                            ln,
+                            List.of(new StyledSpan("row-" + ln, 0xFFF2F7FF, 0, false, false, false, false, false)),
+                            false,
+                            ""));
+        }
+        // User is scrolled mid-history at index 80 (lineNumber = 180)
+        Assert.assertEquals(beforeEviction.get(80).lineNumber(), 180L);
+
+        // Live append at bottom without top eviction: index remains 80 (zero jump)
+        List<StyledLine> afterBottomAppend = new ArrayList<>(beforeEviction);
+        for (long ln = 300L; ln < 325L; ln++) {
+            afterBottomAppend.add(
+                    new StyledLine(
+                            ln,
+                            List.of(new StyledSpan("row-" + ln, 0xFFF2F7FF, 0, false, false, false, false, false)),
+                            false,
+                            ""));
+        }
+        Assert.assertEquals(
+                TerminalSessionAdapter.resolveAnchoredPosition(afterBottomAppend, 80, 180L),
+                80,
+                "Bottom append without eviction must keep exact index 80");
+
+        // Ring-buffer top eviction drops 35 oldest lines (100..134): lineNumber 180 shifts to index 45 (never 0!)
+        List<StyledLine> afterTopEviction = new ArrayList<>(afterBottomAppend.subList(35, afterBottomAppend.size()));
+        int resolvedAfterEviction =
+                TerminalSessionAdapter.resolveAnchoredPosition(afterTopEviction, 80, 180L);
+        Assert.assertEquals(resolvedAfterEviction, 45);
+        Assert.assertEquals(afterTopEviction.get(resolvedAfterEviction).lineNumber(), 180L);
+        Assert.assertNotEquals(resolvedAfterEviction, 0, "Scrollback eviction must never jump mid-history user to index 0");
+
+        // 3. Touch/fling scroll pause defers dataset mutation mid-gesture and commits atomically at IDLE
+        TerminalSessionAdapter.ScrollPauseCoordinator coordinator =
+                new TerminalSessionAdapter.ScrollPauseCoordinator();
+        TerminalSessionAdapter.ScrollPauseCoordinator.SubmitDisposition initDisp =
+                coordinator.onSubmit("tab-a", beforeEviction);
+        Assert.assertTrue(initDisp.shouldCommitNow());
+        coordinator.forceCommitLines(initDisp.snapshotToCommit());
+        Assert.assertEquals(coordinator.committedLines().size(), 200);
+
+        coordinator.setScrollPaused(true);
+        Assert.assertTrue(coordinator.isScrollPaused());
+        TerminalSessionAdapter.ScrollPauseCoordinator.SubmitDisposition pausedDisp =
+                coordinator.onSubmit("tab-a", afterBottomAppend);
+        Assert.assertFalse(pausedDisp.shouldCommitNow());
+        Assert.assertTrue(coordinator.hasPendingPausedUpdate());
+        Assert.assertEquals(
+                coordinator.committedLines().size(),
+                200,
+                "Adapter count must stay immutable while touch drag or fling is active");
+
+        TerminalSessionAdapter.ScrollPauseCoordinator.UnpauseFlush flush =
+                coordinator.setScrollPaused(false);
+        Assert.assertTrue(flush.flushLines());
+        coordinator.forceCommitLines(flush.latestLines());
+        Assert.assertFalse(coordinator.isScrollPaused());
+        Assert.assertFalse(coordinator.hasPendingPausedUpdate());
+        Assert.assertEquals(
+                coordinator.committedLines().size(),
+                225,
+                "Deferred output lines must flush cleanly as soon as scroll state returns to IDLE");
+    }
+
+    @Test
+    public void testPromptAndImeMultiChunk1200LineCsi3jRedrawNeverTransportsNearTopV403() {
+        // -------------------------------------------------------------------------
+        // PART A: Prompt submission in a 1,200-line Gemini CLI session ("hrsd-automation-tests")
+        // reproducing 1797236391633.jpeg (25 slow chunks over >600ms with 70ms cellular jitter
+        // and brand-new StyledLine.lineNumber() IDs after CSI 2 J + CSI 3 J + CSI H).
+        // -------------------------------------------------------------------------
+        TerminalSessionModel model =
+                new TerminalSessionModel(
+                        "sess-hrsd-1200",
+                        "hrsd-automation-tests",
+                        "PTY",
+                        "/workspace/hrsd-automation-tests",
+                        "/bin/bash",
+                        true,
+                        0,
+                        true,
+                        80,
+                        35);
+
+        StringBuilder initial1200 = new StringBuilder();
+        for (int i = 0; i < 1200; i++) {
+            if (i > 0) {
+                initial1200.append("\r\n");
+            }
+            initial1200.append(String.format("orig-line-%04d: gemini transcript row", i));
+        }
+        long tMs = 10_000L;
+        model.feedLiveChunkAtForTest(
+                initial1200.toString().getBytes(StandardCharsets.UTF_8), tMs);
+
+        List<StyledLine> preEraseLines = model.snapshotDisplayLinesAt(tMs);
+        Assert.assertEquals(preEraseLines.size(), 1200);
+        model.consumeNewlyCommittedPrimaryLines();
+
+        long oldMaxLineNum = TerminalSessionAdapter.findMaxLineNumber(preEraseLines);
+        long bottomViewerAnchorLineNum = preEraseLines.get(1165).lineNumber();
+        long midHistoryReaderAnchorLineNum = preEraseLines.get(600).lineNumber();
+
+        int totalRebuiltLines = 1220;
+        int chunks = 25;
+        int emittedLines = 0;
+        for (int c = 0; c < chunks; c++) {
+            tMs += (c % 3 == 1) ? 35L : 15L; // 25 chunks spanning ~530 ms within 800 ms shadow hold window
+            int targetEnd = ((c + 1) * totalRebuiltLines) / chunks;
+            StringBuilder chunkSb = new StringBuilder();
+            if (c == 0) {
+                chunkSb.append("\u001b[2J\u001b[3J\u001b[H");
+            }
+            while (emittedLines < targetEnd) {
+                if (emittedLines > 0) {
+                    chunkSb.append("\r\n");
+                }
+                chunkSb.append(String.format("rebuilt-line-%04d: updated gemini row", emittedLines));
+                emittedLines++;
+            }
+            model.feedLiveChunkAtForTest(
+                    chunkSb.toString().getBytes(StandardCharsets.UTF_8), tMs);
+
+            List<StyledLine> midStreamDisplay = model.snapshotDisplayLinesAt(tMs);
+            Assert.assertTrue(
+                    midStreamDisplay.size() >= 1200,
+                    "Prompt redraw chunk "
+                            + c
+                            + " must never expose truncated ~50-line list (got "
+                            + midStreamDisplay.size()
+                            + ")");
+        }
+
+        // Advance past fast recovery once >= 1,200 lines arrived -> atomic swap to 1,220 lines
+        tMs += 40L;
+        Assert.assertFalse(model.isHoldingRedrawFreezeAt(tMs));
+        List<StyledLine> rebuiltLines = model.snapshotDisplayLinesAt(tMs);
+        Assert.assertEquals(rebuiltLines.size(), 1220);
+        Assert.assertTrue(
+                rebuiltLines.get(0).lineNumber() > oldMaxLineNum,
+                "CSI 3 J must mint brand-new lineNumbers > oldMaxLineNum");
+
+        // Net committed primary lines must be exact delta (+20), never +1,200 bogus 999+ new!
+        Assert.assertEquals(model.consumeNewlyCommittedPrimaryLines(), 20);
+
+        // Viewer at bottom (1165, wasAtBottom=true) lands at bottom (1219), never 0 or 49
+        Assert.assertEquals(
+                TerminalSessionAdapter.resolveAnchoredPosition(
+                        rebuiltLines, 1165, bottomViewerAnchorLineNum, oldMaxLineNum, true),
+                1219);
+        // Reader scrolled up mid-history (600, wasAtBottom=false) stays at 600, never 0, 49, or 1219
+        Assert.assertEquals(
+                TerminalSessionAdapter.resolveAnchoredPosition(
+                        rebuiltLines, 600, midHistoryReaderAnchorLineNum, oldMaxLineNum, false),
+                600);
+
+        // -------------------------------------------------------------------------
+        // PART B: Soft-keyboard (IME) open (height 1800 -> 900, rows 35 -> 18) and
+        // close (height 900 -> 1800, rows 18 -> 35) + SIGWINCH 1,220-line CSI 3 J redraws.
+        // -------------------------------------------------------------------------
+        io.shafthq.chaosterm.core.TerminalScrollController bottomImeCtrl =
+                new io.shafthq.chaosterm.core.TerminalScrollController();
+        io.shafthq.chaosterm.core.TerminalScrollController midHistoryImeCtrl =
+                new io.shafthq.chaosterm.core.TerminalScrollController();
+        midHistoryImeCtrl.onTouchDown();
+        midHistoryImeCtrl.onTouchDragUpPastSlop(true);
+        midHistoryImeCtrl.onGestureEndedBeforeFlush(false);
+
+        Assert.assertEquals(
+                bottomImeCtrl.onViewportHeightOrFontChanged(),
+                io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction.PIN_EXACT_BOTTOM);
+        Assert.assertEquals(
+                midHistoryImeCtrl.onViewportHeightOrFontChanged(),
+                io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction.RESTORE_ANCHOR);
+
+        tMs += 140L;
+        List<StyledLine> beforeImeOpenResize = model.snapshotDisplayLinesAt(tMs);
+        io.shafthq.chaosterm.core.TerminalScrollController.ScrollAnchor preImeMidAnchor =
+                io.shafthq.chaosterm.core.TerminalScrollController.captureAnchor(
+                        beforeImeOpenResize, 600, -14);
+        Assert.assertTrue(model.resizeBufferIfIdle(80, 18));
+        Assert.assertEquals(model.consumeNewlyCommittedPrimaryLines(), 0);
+
+        emittedLines = 0;
+        for (int c = 0; c < chunks; c++) {
+            tMs += 20L;
+            int targetEnd = ((c + 1) * totalRebuiltLines) / chunks;
+            StringBuilder chunkSb = new StringBuilder();
+            if (c == 0) {
+                chunkSb.append("\u001b[2J\u001b[3J\u001b[H");
+            }
+            while (emittedLines < targetEnd) {
+                if (emittedLines > 0) {
+                    chunkSb.append("\r\n");
+                }
+                chunkSb.append(String.format("rebuilt-line-%04d: updated gemini row", emittedLines));
+                emittedLines++;
+            }
+            model.feedLiveChunkAtForTest(
+                    chunkSb.toString().getBytes(StandardCharsets.UTF_8), tMs);
+            Assert.assertTrue(model.snapshotDisplayLinesAt(tMs).size() >= 1200);
+        }
+        tMs += 30L;
+        Assert.assertFalse(model.isHoldingRedrawFreezeAt(tMs));
+        List<StyledLine> postImeLines = model.snapshotDisplayLinesAt(tMs);
+        Assert.assertEquals(postImeLines.size(), 1220);
+        Assert.assertEquals(
+                io.shafthq.chaosterm.core.TerminalScrollController.resolveAnchoredIndex(
+                        postImeLines, preImeMidAnchor),
+                600);
     }
 }

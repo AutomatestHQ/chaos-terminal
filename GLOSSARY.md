@@ -52,7 +52,7 @@
 
 ### 8. Quantum Mandate UI
 - **Definition:** Mobile-first terminal design system for `io.shafthq.chaosterm.android` (`MainActivity`, `ThemePalette`, `VerticalTabDrawerView`).
-- **Core UX Invariants:** Adaptive AMOLED Dark & high-contrast Light palettes, 24-bit TrueColor rendering (`TerminalSessionAdapter`), chained 3-state `Ctrl`/`Alt`/`Shift` dock + 23-key `Fn` tray (`ModifierStateMachine`), `⏎ Line` vs. `⚡ Raw` modes, and `BottomLockStateMachine` `Auto-Follow` unread jump pill.
+- **Core UX Invariants:** Adaptive AMOLED Dark & high-contrast Light palettes, 24-bit TrueColor rendering (`TerminalSessionAdapter`), chained 3-state `Ctrl`/`Alt`/`Shift` dock + 23-key `Fn` tray (`ModifierStateMachine`), `⏎ Line` vs. `⚡ Raw` modes, and `TerminalScrollController` `Auto-Follow` unread jump pill.
 
 ## Supporting Provisioning Vocabulary
 

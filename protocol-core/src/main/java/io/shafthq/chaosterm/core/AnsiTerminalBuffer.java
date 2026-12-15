@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.RandomAccess;
+import java.util.function.LongSupplier;
 
 /**
  * Streaming UTF-8 + full 2D VT100 / xterm-256color / 24-bit TrueColor ANSI terminal emulator
@@ -73,7 +74,10 @@ public final class AnsiTerminalBuffer {
     private static final int MAX_OSC_CHARS = 4_096;
     private static final int MAX_STRING_IGNORE_CHARS = 65_536;
     private static final int MAX_REP_COUNT = 4_096;
-    private static final long SYNC_OUTPUT_TIMEOUT_NANOS = 150_000_000L;
+    public static final long SYNC_OUTPUT_TIMEOUT_NANOS = 600_000_000L;
+    public static final long SHADOW_ERASE_FAST_QUIET_NANOS = 20_000_000L;
+    public static final long SHADOW_ERASE_QUIET_NANOS = 80_000_000L;
+    public static final long SHADOW_ERASE_MAX_HOLD_NANOS = 800_000_000L;
 
     private static final int FLAG_BOLD = 1;
     private static final int FLAG_ITALIC = 1 << 1;
@@ -159,8 +163,14 @@ public final class AnsiTerminalBuffer {
         private final boolean isCommandBubble;
         private final String timestamp;
         private final boolean softWrapped;
+        public static final long FNV1A_64_OFFSET_BASIS = 0xcbf29ce484222325L;
+        public static final long FNV1A_64_PRIME = 0x100000001b3L;
+        public static final long EMPTY_CONTENT_HASH64 = FNV1A_64_OFFSET_BASIS;
+
         private final int cursorCol;
         private int cachedHashCode;
+        private long cachedContentHash64;
+        private boolean contentHashComputed;
 
         public StyledLine(
                 long lineId,
@@ -234,6 +244,39 @@ public final class AnsiTerminalBuffer {
                 sb.append(span.text());
             }
             return sb.toString();
+        }
+
+        public long contentHash64() {
+            if (contentHashComputed) {
+                return cachedContentHash64;
+            }
+            if (spans.isEmpty()) {
+                cachedContentHash64 = EMPTY_CONTENT_HASH64;
+                contentHashComputed = true;
+                return EMPTY_CONTENT_HASH64;
+            }
+            String text = plainText();
+            int end = text.length();
+            while (end > 0) {
+                char c = text.charAt(end - 1);
+                if (c == ' ' || c == '\t') {
+                    end--;
+                } else {
+                    break;
+                }
+            }
+            long h = FNV1A_64_OFFSET_BASIS;
+            if (isCommandBubble) {
+                h ^= 0x9E37L;
+                h *= FNV1A_64_PRIME;
+            }
+            for (int i = 0; i < end; i++) {
+                h ^= text.charAt(i);
+                h *= FNV1A_64_PRIME;
+            }
+            cachedContentHash64 = h;
+            contentHashComputed = true;
+            return h;
         }
 
         @Override
@@ -397,10 +440,18 @@ public final class AnsiTerminalBuffer {
     private int savedPrimaryScrollTop = 0;
     private int savedPrimaryScrollBottom = DEFAULT_ROWS - 1;
 
-    // DEC ?2026h synchronized TUI frame batching & lock-free UI revision tracking
+    // DEC ?2026h synchronized TUI frame batching, CSI 2J/3J shadow double-buffering & revision tracking
+    private LongSupplier nanoClock = System::nanoTime;
     private boolean syncOutputActive = false;
     private long syncStartNanos = 0L;
-    private List<StyledLine> cachedSyncSnapshot = null;
+    private List<StyledLine> cachedSyncSnapshotWithCursor = null;
+    private List<StyledLine> cachedSyncSnapshotNoCursor = null;
+
+    private List<StyledLine> shadowPreEraseSnapshot = null;
+    private int shadowPreEraseLineCount = 0;
+    private long shadowPreEraseCommittedBaseline = 0L;
+    private long shadowEraseStartNanos = 0L;
+    private long shadowEraseLastWriteNanos = 0L;
     private volatile long outputRevision = 0L;
     private volatile String cachedPreviewLine = null;
     private volatile long geometryGeneration = 0L;
@@ -490,7 +541,9 @@ public final class AnsiTerminalBuffer {
         this.utf8OutBuf.clear();
         this.hasPendingHighSurrogate = false;
         this.syncOutputActive = false;
-        this.cachedSyncSnapshot = null;
+        this.cachedSyncSnapshotWithCursor = null;
+        this.cachedSyncSnapshotNoCursor = null;
+        clearShadowEraseFreezeLocked();
         this.latestTitle = "";
         this.latestOscNotification = null;
         this.recentOscNotifications.clear();
@@ -575,13 +628,15 @@ public final class AnsiTerminalBuffer {
         } else {
             while (screen.size() > targetRows) {
                 MutableLine tail = screen.get(screen.size() - 1);
-                if (!tail.touched && tail.length() == 0 && cursorRow < screen.size() - 1) {
+                if (!tail.hasVisibleContent() && !tail.explicitLineFeed && cursorRow < screen.size() - 1) {
                     screen.remove(screen.size() - 1);
                 } else {
                     MutableLine top = screen.remove(0);
                     if (!inAltScreen) {
-                        long fallbackId = Math.max(1L, this.nextLineId - 1L);
-                        pushHistoryLine(top.toStyledLine((top.touched && top.lineId > 0L) ? top.lineId : fallbackId));
+                        long uniqueId = (top.touched && top.lineId > 0L) ? top.lineId : (this.nextLineId++);
+                        top.lineId = uniqueId;
+                        top.touched = true;
+                        pushHistoryLine(top.toStyledLine(uniqueId));
                     }
                     cursorRow = Math.max(0, cursorRow - 1);
                 }
@@ -1742,7 +1797,9 @@ public final class AnsiTerminalBuffer {
         lastPrintedCodePoint = 0;
         clearClusterState();
         syncOutputActive = false;
-        cachedSyncSnapshot = null;
+        cachedSyncSnapshotWithCursor = null;
+        cachedSyncSnapshotNoCursor = null;
+        clearShadowEraseFreezeLocked();
         bumpRevision();
     }
 
@@ -1864,6 +1921,9 @@ public final class AnsiTerminalBuffer {
             utf8InBuf.compact();
         }
         if (length > 0) {
+            if (shadowPreEraseSnapshot != null) {
+                shadowEraseLastWriteNanos = currentNanos();
+            }
             bumpRevision();
         }
     }
@@ -1919,35 +1979,149 @@ public final class AnsiTerminalBuffer {
         return snapshotLines(false);
     }
 
+    public synchronized void setNanoClock(LongSupplier customNanoClock) {
+        this.nanoClock = (customNanoClock != null) ? customNanoClock : System::nanoTime;
+    }
+
+    private long currentNanos() {
+        return nanoClock.getAsLong();
+    }
+
+    private void clearShadowEraseFreezeLocked() {
+        this.shadowPreEraseSnapshot = null;
+        this.shadowPreEraseLineCount = 0;
+        this.shadowPreEraseCommittedBaseline = 0L;
+        this.shadowEraseStartNanos = 0L;
+        this.shadowEraseLastWriteNanos = 0L;
+    }
+
+    private void releaseShadowEraseFreezeAdjustingDeltaLocked() {
+        if (this.shadowPreEraseSnapshot != null) {
+            int preCount = this.shadowPreEraseLineCount;
+            int postCount = buildLiveSnapshot(true).size();
+            int netAdded = (preCount > 0) ? Math.max(0, postCount - preCount) : 0;
+            this.committedPrimaryLinesCounter = this.shadowPreEraseCommittedBaseline + netAdded;
+            clearShadowEraseFreezeLocked();
+            bumpRevision();
+        }
+    }
+
+    public synchronized boolean isHoldingShadowEraseFreeze() {
+        return isHoldingShadowEraseFreeze(currentNanos());
+    }
+
+    public synchronized boolean isHoldingShadowEraseFreeze(long nowNanos) {
+        if (shadowPreEraseSnapshot == null) {
+            return false;
+        }
+        if (inAltScreen) {
+            clearShadowEraseFreezeLocked();
+            return false;
+        }
+        int liveCount = buildLiveSnapshot(true).size();
+        long quietNanos = Math.max(0L, nowNanos - shadowEraseLastWriteNanos);
+        long elapsedNanos = Math.max(0L, nowNanos - shadowEraseStartNanos);
+        if ((shadowPreEraseLineCount > 0 && liveCount >= shadowPreEraseLineCount && quietNanos >= SHADOW_ERASE_FAST_QUIET_NANOS)
+                || quietNanos >= SHADOW_ERASE_QUIET_NANOS
+                || elapsedNanos >= SHADOW_ERASE_MAX_HOLD_NANOS) {
+            releaseShadowEraseFreezeAdjustingDeltaLocked();
+            return false;
+        }
+        return true;
+    }
+
+    public synchronized long nextPendingFreezeExpiryDelayMs(long nowNanos) {
+        long minDelayMs = -1L;
+        if (syncOutputActive && (cachedSyncSnapshotWithCursor != null || cachedSyncSnapshotNoCursor != null)) {
+            long remNs = (syncStartNanos + SYNC_OUTPUT_TIMEOUT_NANOS) - nowNanos;
+            long dMs = (remNs <= 0L) ? 0L : ((remNs + 999_999L) / 1_000_000L);
+            minDelayMs = dMs;
+        }
+        if (shadowPreEraseSnapshot != null) {
+            if (inAltScreen) {
+                return 0L;
+            }
+            int liveCount = buildLiveSnapshot(true).size();
+            long quietTargetNs =
+                    (shadowPreEraseLineCount > 0 && liveCount >= shadowPreEraseLineCount)
+                            ? SHADOW_ERASE_FAST_QUIET_NANOS
+                            : SHADOW_ERASE_QUIET_NANOS;
+            long quietRemNs = (shadowEraseLastWriteNanos + quietTargetNs) - nowNanos;
+            long maxRemNs = (shadowEraseStartNanos + SHADOW_ERASE_MAX_HOLD_NANOS) - nowNanos;
+            long remNs = Math.min(quietRemNs, maxRemNs);
+            long dMs = (remNs <= 0L) ? 0L : ((remNs + 999_999L) / 1_000_000L);
+            minDelayMs = (minDelayMs < 0L) ? dMs : Math.min(minDelayMs, dMs);
+        }
+        return minDelayMs;
+    }
+
+    public synchronized boolean expirePendingFreezeIfDue(long nowNanos) {
+        boolean released = false;
+        if (syncOutputActive) {
+            if ((nowNanos - syncStartNanos) >= SYNC_OUTPUT_TIMEOUT_NANOS) {
+                syncOutputActive = false;
+                cachedSyncSnapshotWithCursor = null;
+                cachedSyncSnapshotNoCursor = null;
+                bumpRevision();
+                released = true;
+            }
+        }
+        if (shadowPreEraseSnapshot != null) {
+            if (!isHoldingShadowEraseFreeze(nowNanos)) {
+                released = true;
+            }
+        }
+        return released;
+    }
+
     public synchronized void endSynchronizedOutputIfActive() {
         if (syncOutputActive) {
             syncOutputActive = false;
-            cachedSyncSnapshot = null;
+            cachedSyncSnapshotWithCursor = null;
+            cachedSyncSnapshotNoCursor = null;
             bumpRevision();
         }
     }
 
     public synchronized List<StyledLine> snapshotLines(boolean includeTrailingCursorRow) {
-        if (syncOutputActive && cachedSyncSnapshot != null) {
-            if (System.nanoTime() - syncStartNanos < SYNC_OUTPUT_TIMEOUT_NANOS) {
-                return cachedSyncSnapshot;
+        long now = currentNanos();
+        if (syncOutputActive) {
+            List<StyledLine> cached =
+                    includeTrailingCursorRow ? cachedSyncSnapshotWithCursor : cachedSyncSnapshotNoCursor;
+            if (cached != null && (now - syncStartNanos) < SYNC_OUTPUT_TIMEOUT_NANOS) {
+                return cached;
             }
             syncOutputActive = false;
-            cachedSyncSnapshot = null;
+            cachedSyncSnapshotWithCursor = null;
+            cachedSyncSnapshotNoCursor = null;
+            bumpRevision();
+        }
+        if (includeTrailingCursorRow && shadowPreEraseSnapshot != null) {
+            if (isHoldingShadowEraseFreeze(now)) {
+                return shadowPreEraseSnapshot;
+            }
         }
         return buildLiveSnapshot(includeTrailingCursorRow);
-    }
-
-    private List<StyledLine> buildLiveSnapshot() {
-        return buildLiveSnapshot(false);
     }
 
     private List<StyledLine> buildLiveSnapshot(boolean includeTrailingCursorRow) {
         int lastScreenRow = findLastActiveScreenRow();
         boolean showCursor = cursorVisible && !syncOutputActive;
         int clampedCurRow = clampRange(cursorRow, 0, Math.max(0, screen.size() - 1));
-        if (includeTrailingCursorRow && showCursor && !screen.isEmpty()) {
-            lastScreenRow = Math.max(lastScreenRow, clampedCurRow);
+        if (includeTrailingCursorRow && !screen.isEmpty()) {
+            if (showCursor) {
+                if (inAltScreen) {
+                    lastScreenRow = Math.max(lastScreenRow, clampedCurRow);
+                } else {
+                    lastScreenRow = Math.max(lastScreenRow, Math.min(clampedCurRow, lastScreenRow + 1));
+                }
+            } else if (syncOutputActive && cursorVisible && (inAltScreen || lastScreenRow >= 0)) {
+                if (inAltScreen) {
+                    lastScreenRow = Math.max(lastScreenRow, clampedCurRow);
+                } else {
+                    lastScreenRow = Math.max(lastScreenRow, Math.min(clampedCurRow, lastScreenRow + 1));
+                }
+            }
         }
         int screenCount = lastScreenRow + 1;
         int histCount = inAltScreen ? 0 : historyLines.size();
@@ -1968,14 +2142,34 @@ public final class AnsiTerminalBuffer {
     }
 
     private int findLastActiveScreenRow() {
-        int last = -1;
+        if (inAltScreen) {
+            int last = -1;
+            for (int r = 0; r < screen.size(); r++) {
+                MutableLine ml = screen.get(r);
+                if (r < cursorRow || (ml.touched && ml.length() > 0)) {
+                    last = r;
+                }
+            }
+            return last;
+        }
+        int lastVisibleContentRow = -1;
+        int lastExplicitBlankRow = -1;
         for (int r = 0; r < screen.size(); r++) {
             MutableLine ml = screen.get(r);
-            if (r < cursorRow || (ml.touched && ml.length() > 0)) {
-                last = r;
+            if (ml.hasVisibleContent()) {
+                lastVisibleContentRow = r;
+            } else if (r < cursorRow && ml.explicitLineFeed && ml.length() == 0) {
+                lastExplicitBlankRow = r;
             }
         }
-        return last;
+        if (lastVisibleContentRow >= 0) {
+            int capped = Math.max(lastVisibleContentRow, Math.min(cursorRow - 1, lastVisibleContentRow + 1));
+            if (lastExplicitBlankRow > lastVisibleContentRow && lastExplicitBlankRow < cursorRow) {
+                return Math.min(lastExplicitBlankRow, lastVisibleContentRow + 2);
+            }
+            return capped;
+        }
+        return lastExplicitBlankRow;
     }
 
     public synchronized String snapshotPlainText() {
@@ -2213,6 +2407,7 @@ public final class AnsiTerminalBuffer {
 
     private void lineFeed() {
         touchCurrentLine();
+        screen.get(cursorRow).explicitLineFeed = true;
         if (!inAltScreen) {
             committedPrimaryLinesCounter++;
         }
@@ -2228,6 +2423,7 @@ public final class AnsiTerminalBuffer {
         pendingWrap = false;
         screen.get(cursorRow).setSoftWrapped(false);
         touchCurrentLine();
+        screen.get(cursorRow).explicitLineFeed = true;
         if (!inAltScreen) {
             committedPrimaryLinesCounter++;
         }
@@ -3013,15 +3209,26 @@ public final class AnsiTerminalBuffer {
                 case 2004 -> bracketedPasteMode = enable;
                 case 2026 -> {
                     if (enable) {
-                        boolean wasSync = syncOutputActive;
-                        syncOutputActive = true;
-                        if (!wasSync) {
-                            cachedSyncSnapshot = buildLiveSnapshot();
-                            syncStartNanos = System.nanoTime();
+                        if (!syncOutputActive) {
+                            long nowSync = currentNanos();
+                            boolean holdingShadow = (shadowPreEraseSnapshot != null && isHoldingShadowEraseFreeze(nowSync));
+                            syncOutputActive = true;
+                            cachedSyncSnapshotNoCursor = Collections.unmodifiableList(new ArrayList<>(buildLiveSnapshot(false)));
+                            cachedSyncSnapshotWithCursor = holdingShadow
+                                    ? shadowPreEraseSnapshot
+                                    : Collections.unmodifiableList(new ArrayList<>(buildLiveSnapshot(true)));
+                            syncStartNanos = nowSync;
                         }
                     } else {
+                        boolean hadSync = syncOutputActive
+                                || cachedSyncSnapshotWithCursor != null
+                                || cachedSyncSnapshotNoCursor != null;
                         syncOutputActive = false;
-                        cachedSyncSnapshot = null;
+                        cachedSyncSnapshotWithCursor = null;
+                        cachedSyncSnapshotNoCursor = null;
+                        if (hadSync) {
+                            bumpRevision();
+                        }
                     }
                 }
                 default -> {
@@ -3150,6 +3357,7 @@ public final class AnsiTerminalBuffer {
         altKittyFlags = 0;
         altKittyDepth = 0;
         Arrays.fill(altKittyStack, 0);
+        clearShadowEraseFreezeLocked();
         inAltScreen = true;
     }
 
@@ -3253,6 +3461,7 @@ public final class AnsiTerminalBuffer {
                 cur.eraseFromStartToCursor(cursorCol, effectiveFg(), effectiveBg(), curFlags);
             }
             case 2 -> {
+                maybeCaptureShadowPreEraseSnapshotLocked();
                 // ADV2-10 (VT100 / ECMA-48 spec): ED 2 erases active screen rows in place WITHOUT pushing
                 // screen rows into historyLines and WITHOUT moving (cursorRow, cursorCol).
                 for (MutableLine ml : screen) {
@@ -3260,6 +3469,7 @@ public final class AnsiTerminalBuffer {
                 }
             }
             case 3 -> {
+                maybeCaptureShadowPreEraseSnapshotLocked();
                 // Xterm ED 3 (CSI 3 J): clear scrollback history ONLY; preserve active screen & cursor position
                 historyLines.clear();
                 geometryGeneration++;
@@ -3269,6 +3479,61 @@ public final class AnsiTerminalBuffer {
             default -> {
             }
         }
+    }
+
+    private void maybeCaptureShadowPreEraseSnapshotLocked() {
+        if (inAltScreen || syncOutputActive) {
+            return;
+        }
+        long now = currentNanos();
+        if (shadowPreEraseSnapshot != null) {
+            List<StyledLine> curLive = buildLiveSnapshot(true);
+            if (curLive.size() > 1) {
+                if (curLive.size() >= shadowPreEraseLineCount) {
+                    this.shadowPreEraseSnapshot = Collections.unmodifiableList(new ArrayList<>(curLive));
+                    this.shadowPreEraseLineCount = curLive.size();
+                }
+                this.shadowEraseStartNanos = now;
+                this.shadowEraseLastWriteNanos = now;
+                return;
+            }
+            if (isHoldingShadowEraseFreeze(now)) {
+                this.shadowEraseLastWriteNanos = now;
+                return;
+            }
+        }
+        int visibleContentLines = 0;
+        for (StyledLine h : historyLines) {
+            if (h != null && h.contentHash64() != StyledLine.EMPTY_CONTENT_HASH64) {
+                visibleContentLines++;
+                if (visibleContentLines > 1) {
+                    break;
+                }
+            }
+        }
+        if (visibleContentLines <= 1) {
+            for (int r = 0; r < screen.size(); r++) {
+                if (screen.get(r).hasVisibleContent()) {
+                    visibleContentLines++;
+                    if (visibleContentLines > 1) {
+                        break;
+                    }
+                }
+            }
+        }
+        int totalPreLines = visibleContentLines + (inAltScreen ? 0 : historyLines.size());
+        if (totalPreLines <= 1) {
+            return;
+        }
+        List<StyledLine> preSnap = buildLiveSnapshot(true);
+        if (preSnap.size() <= 1) {
+            return;
+        }
+        this.shadowPreEraseSnapshot = Collections.unmodifiableList(new ArrayList<>(preSnap));
+        this.shadowPreEraseLineCount = preSnap.size();
+        this.shadowPreEraseCommittedBaseline = this.committedPrimaryLinesCounter;
+        this.shadowEraseStartNanos = now;
+        this.shadowEraseLastWriteNanos = now;
     }
 
     private void handleSgr(String rawParams) {
@@ -3942,6 +4207,7 @@ public final class AnsiTerminalBuffer {
 
         private long lineId = 0L;
         private boolean touched = false;
+        private boolean explicitLineFeed = false;
         private boolean softWrapped = false;
         private int[] codePoints = new int[80];
         private int[] fgArgb = new int[80];
@@ -4011,9 +4277,36 @@ public final class AnsiTerminalBuffer {
             invalidateCache();
         }
 
+        private boolean hasVisibleContent() {
+            if (!touched || length <= 0) {
+                return false;
+            }
+            for (int i = 0; i < length; i++) {
+                int cp = codePoints[i];
+                if (cp == WIDE_CONT_CELL) {
+                    continue;
+                }
+                if (cp != ' ' && cp != 0 && !Character.isWhitespace(cp)) {
+                    return true;
+                }
+                if (combiningExtras != null
+                        && i < combiningExtras.length
+                        && combiningExtras[i] != null
+                        && !combiningExtras[i].isEmpty()) {
+                    return true;
+                }
+                int bg = bgArgb[i];
+                if ((bg >>> 24) != 0 && bg != DEFAULT_BG_ARGB) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private void resetUntouched() {
             clear();
             touched = false;
+            explicitLineFeed = false;
             softWrapped = false;
             lineId = 0L;
             invalidateCache();

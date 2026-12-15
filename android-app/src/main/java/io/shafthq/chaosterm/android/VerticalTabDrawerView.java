@@ -1219,12 +1219,52 @@ public final class VerticalTabDrawerView extends FrameLayout {
         holder.initialized = true;
     }
 
+    static boolean shouldKeepDrawerGoneAfterCloseAnimation(boolean pinned, boolean open) {
+        return !pinned && !open;
+    }
+
+    private void syncParentCompatibleLayoutParams(int desiredWidth, int desiredHeight) {
+        android.view.ViewParent parent = getParent();
+        ViewGroup.LayoutParams existing = getLayoutParams();
+        boolean useLinearLp =
+                (parent instanceof LinearLayout)
+                        || (parent == null && pinnedMode);
+        boolean useFrameLp =
+                (parent instanceof FrameLayout)
+                        || (parent == null && !pinnedMode);
+        if (useLinearLp) {
+            if (existing instanceof LinearLayout.LayoutParams
+                    && existing.width == desiredWidth
+                    && existing.height == desiredHeight) {
+                return;
+            }
+            setLayoutParams(new LinearLayout.LayoutParams(desiredWidth, desiredHeight));
+        } else if (useFrameLp) {
+            if (existing instanceof FrameLayout.LayoutParams
+                    && existing.width == desiredWidth
+                    && existing.height == desiredHeight) {
+                return;
+            }
+            setLayoutParams(new FrameLayout.LayoutParams(desiredWidth, desiredHeight));
+        } else {
+            if (existing != null
+                    && existing.width == desiredWidth
+                    && existing.height == desiredHeight) {
+                return;
+            }
+            setLayoutParams(new ViewGroup.LayoutParams(desiredWidth, desiredHeight));
+        }
+    }
+
     private void applyVisibilityMode(boolean animate) {
+        // P0-AND-04: Cancel any in-flight scrim/rail animations up front, match parent's runtime
+        // ViewGroup LayoutParams class (skipping setLayoutParams when dimensions already match),
+        // and re-verify (!pinnedMode && !drawerOpen) inside close withEndAction.
+        scrimView.animate().cancel();
+        railWrapper.animate().cancel();
         if (pinnedMode) {
             int pinnedPx = dp(RAIL_WIDTH_DP);
-            setLayoutParams(
-                    new LinearLayout.LayoutParams(
-                            pinnedPx, ViewGroup.LayoutParams.MATCH_PARENT));
+            syncParentCompatibleLayoutParams(pinnedPx, ViewGroup.LayoutParams.MATCH_PARENT);
             ViewGroup.LayoutParams wrapperLp = railWrapper.getLayoutParams();
             if (wrapperLp != null && wrapperLp.width != pinnedPx) {
                 wrapperLp.width = pinnedPx;
@@ -1242,10 +1282,9 @@ public final class VerticalTabDrawerView extends FrameLayout {
             wrapperLp.width = overlayWidthPx;
             railWrapper.setLayoutParams(wrapperLp);
         }
-        setLayoutParams(
-                new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT));
+        syncParentCompatibleLayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT);
         float hiddenTx = -overlayWidthPx;
         if (drawerOpen) {
             setVisibility(View.VISIBLE);
@@ -1266,7 +1305,13 @@ public final class VerticalTabDrawerView extends FrameLayout {
                         .animate()
                         .translationX(hiddenTx)
                         .setDuration(160L)
-                        .withEndAction(() -> setVisibility(View.GONE))
+                        .withEndAction(
+                                () -> {
+                                    if (shouldKeepDrawerGoneAfterCloseAnimation(
+                                            pinnedMode, drawerOpen)) {
+                                        setVisibility(View.GONE);
+                                    }
+                                })
                         .start();
             } else {
                 setVisibility(View.GONE);

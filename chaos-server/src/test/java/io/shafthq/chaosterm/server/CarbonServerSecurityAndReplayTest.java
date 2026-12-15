@@ -83,7 +83,7 @@ public final class CarbonServerSecurityAndReplayTest {
         PtySessionManager ptyManager = null;
         try {
             MtlsFixture fx = createMtlsFixture(tempDir, true, false);
-            ptyManager = new PtySessionManager(false, null);
+            ptyManager = new PtySessionManager(false, newIsolatedTestTmuxSocket());
             server = new MtlsWebSocketServer(
                     fx.config,
                     fx.serverSsl,
@@ -197,7 +197,7 @@ public final class CarbonServerSecurityAndReplayTest {
             RuntimeDaemonConfig rtCfg = new RuntimeDaemonConfig.Builder(Map.of())
                     .stateDir(stateDir)
                     .hooksDir(tempDir.resolve("hooks"))
-                    .tmuxDiscovery(false)
+                    .tmuxDiscovery(false).tmuxSocket(newIsolatedTestTmuxSocket())
                     .build();
             ptyManager = new PtySessionManager(rtCfg);
             server = new MtlsWebSocketServer(
@@ -1003,7 +1003,7 @@ public final class CarbonServerSecurityAndReplayTest {
 
             // 3. Extracted 0500 SHA-256 verified Python PTY bridges
             try (PtySessionManager mgr = new PtySessionManager(
-                    new RuntimeDaemonConfig.Builder(Map.of()).stateDir(tempDir.resolve("rt-state")).tmuxDiscovery(false).build())) {
+                    new RuntimeDaemonConfig.Builder(Map.of()).stateDir(tempDir.resolve("rt-state")).tmuxDiscovery(false).tmuxSocket(newIsolatedTestTmuxSocket()).build())) {
                 Path posixBridge = mgr.materializedPosixBridgePath();
                 Path tmuxBridge = mgr.materializedTmuxBridgePath();
                 Assert.assertTrue(Files.isRegularFile(posixBridge, LinkOption.NOFOLLOW_LINKS));
@@ -1053,7 +1053,7 @@ public final class CarbonServerSecurityAndReplayTest {
                     new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
             Assert.assertEquals(verCode, ChaosDaemonMain.EX_OK);
             Assert.assertTrue(
-                    verOut.toString(StandardCharsets.UTF_8).trim().startsWith("chaos-term server v3.5.0"),
+                    verOut.toString(StandardCharsets.UTF_8).trim().startsWith("chaos-term server v4.1.2"),
                     "Unexpected --version output: " + verOut.toString(StandardCharsets.UTF_8));
 
             // Unsealed template config -> exit 78 (EX_CONFIG)
@@ -1652,7 +1652,7 @@ public final class CarbonServerSecurityAndReplayTest {
             RuntimeDaemonConfig rtCfg = new RuntimeDaemonConfig.Builder(Map.of())
                     .stateDir(stateDir)
                     .hooksDir(tempDir.resolve("hooks"))
-                    .tmuxDiscovery(false)
+                    .tmuxDiscovery(false).tmuxSocket(newIsolatedTestTmuxSocket())
                     .build();
             ptyManager = new PtySessionManager(rtCfg);
             server = new MtlsWebSocketServer(
@@ -1829,6 +1829,101 @@ public final class CarbonServerSecurityAndReplayTest {
             for (Path p : walk.sorted(Comparator.reverseOrder()).toList()) {
                 Files.deleteIfExists(p);
             }
+        }
+    }
+
+    private static final java.util.Set<String> TRACKED_TEST_TMUX_SOCKETS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static String newIsolatedTestTmuxSocket() {
+        String s = "chaosterm-test-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        TRACKED_TEST_TMUX_SOCKETS.add(s);
+        return s;
+    }
+
+    @org.testng.annotations.AfterMethod(alwaysRun = true)
+    public void cleanupIsolatedTestTmuxSocketsAfterMethod() {
+        for (String sock : TRACKED_TEST_TMUX_SOCKETS) {
+            if (sock != null && !sock.isBlank()) {
+                try {
+                    new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server")
+                            .redirectErrorStream(true)
+                            .start()
+                            .waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        TRACKED_TEST_TMUX_SOCKETS.clear();
+    }
+
+    @Test
+    public void testIssue33And24TrackedSessionsStatusDoctorJsonAndIsolatedTmuxSocket() throws Exception {
+        Path tempDir = Files.createTempDirectory("chaosterm-issue33-24-");
+        String isoSock = newIsolatedTestTmuxSocket();
+        try {
+            RuntimeDaemonConfig rt = new RuntimeDaemonConfig.Builder(Map.of())
+                    .stateDir(tempDir)
+                    .hooksDir(tempDir.resolve("hooks"))
+                    .tmuxDiscovery(false)
+                    .tmuxSocket(isoSock)
+                    .build();
+            try (PtySessionManager mgr = new PtySessionManager(rt)) {
+                Assert.assertEquals(mgr.configuredTmuxSocketName(), isoSock);
+                Assert.assertTrue(mgr.configuredTmuxSocketName().startsWith("chaosterm-test-"));
+            }
+
+            List<io.shafthq.chaosterm.core.SessionSummary> sampleSessions = List.of(
+                    new io.shafthq.chaosterm.core.SessionSummary(
+                            "tmux:build", "build", "/work", 120, 36, "tmux", true, 0, "", 1700000000000L, "IDLE", "/bin/bash"));
+            String startupBanner = PtySessionManager.formatStartupDiscoverySummary(sampleSessions);
+            Assert.assertTrue(startupBanner.contains("count=1"));
+            Assert.assertTrue(startupBanner.contains("tmux:build (build)"));
+
+            ChaosDaemonMain.writeRuntimeStatusFileQuietly(
+                    tempDir,
+                    1_700_000_000_000L,
+                    "127.0.0.1",
+                    9443,
+                    -1,
+                    rt,
+                    false,
+                    0L,
+                    "DISABLED",
+                    sampleSessions);
+            String statusJson = Files.readString(tempDir.resolve("runtime-status.json"), StandardCharsets.UTF_8);
+            Map<String, Object> parsedStatus = io.shafthq.chaosterm.core.StrictJson.parseObject(statusJson);
+            Assert.assertEquals(io.shafthq.chaosterm.core.StrictJson.optIntOrDefault(parsedStatus, "trackedSessionsCount", -1), 1);
+            List<?> trackedArr = io.shafthq.chaosterm.core.StrictJson.optList(parsedStatus, "trackedSessions");
+            Assert.assertEquals(trackedArr.size(), 1);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> firstEntry = (Map<String, Object>) trackedArr.get(0);
+            Assert.assertEquals(io.shafthq.chaosterm.core.StrictJson.reqString(firstEntry, "sessionId"), "tmux:build");
+            Assert.assertEquals(io.shafthq.chaosterm.core.StrictJson.reqString(firstEntry, "backend"), "tmux");
+            Assert.assertEquals(io.shafthq.chaosterm.core.StrictJson.optIntOrDefault(firstEntry, "cols", 0), 120);
+            Assert.assertEquals(io.shafthq.chaosterm.core.StrictJson.optIntOrDefault(firstEntry, "rows", 0), 36);
+
+            ByteArrayOutputStream docOut = new ByteArrayOutputStream();
+            ByteArrayOutputStream docErr = new ByteArrayOutputStream();
+            ChaosDaemonMain.executeCli(
+                    new String[]{"--doctor", "--json", "--offline", "--state-dir", tempDir.toString()},
+                    Map.of(),
+                    new PrintStream(docOut, true, StandardCharsets.UTF_8),
+                    new PrintStream(docErr, true, StandardCharsets.UTF_8));
+            Map<String, Object> parsedDoc =
+                    io.shafthq.chaosterm.core.StrictJson.parseObject(docOut.toString(StandardCharsets.UTF_8));
+            Assert.assertEquals(io.shafthq.chaosterm.core.StrictJson.reqString(parsedDoc, "version"), "4.1.2");
+            Assert.assertTrue(parsedDoc.containsKey("trackedSessionsCount"));
+            Assert.assertNotNull(io.shafthq.chaosterm.core.StrictJson.optList(parsedDoc, "trackedSessions"));
+        } finally {
+            Files.walk(tempDir)
+                    .sorted(java.util.Comparator.reverseOrder())
+                    .forEach(p -> {
+                        try {
+                            Files.deleteIfExists(p);
+                        } catch (Exception ignored) {
+                        }
+                    });
         }
     }
 }

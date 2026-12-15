@@ -12,6 +12,14 @@ atomically under `umask 077` (`0600` files, `fsync` + `os.replace`, zero tracked
 `AndroidManifest.xml` mutation — RETRO-CARBON-16), prints the Android APK signing
 keystore SHA-1 / SHA-256 fingerprints for Google Cloud OAuth setup, and triggers the
 locked `.jar` + signed `.apk` build.
+
+Signer Continuity & Android 8+ SSAID Warning:
+  On Android 8.0+ (API 26+), `Settings.Secure.ANDROID_ID` (SSAID) is cryptographically
+  scoped per `(APK release signing key, user, device)`. Rotating `android-release-signing.p12`
+  (`--rotate-apk-keystore`) or migrating to a new release signer changes `ANDROID_ID` and
+  invalidates prior `ALLOWED_PHONE_DEVICE_HASH` pins. Use `--phone-diagnostic-code
+  <XXXX-XXXX-XXXX-XXXX>` (from `PhoneDeviceGuard`'s lock card) to re-seal
+  `ALLOWED_PHONE_DEVICE_HASH` directly without re-entering raw ADB hardware fields.
 """
 
 from __future__ import annotations
@@ -52,6 +60,7 @@ _DNS_HOSTNAME_RE = re.compile(
     r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
 )
 _PROP_KEY_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+_DIAGNOSTIC_CODE_RE = re.compile(r"^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$")
 
 
 @dataclass(frozen=True)
@@ -314,6 +323,41 @@ def validate_pbkdf2_iterations(value: object) -> int:
             f"PBKDF2_ITERATIONS must be within [{PBKDF2_MIN_ITERATIONS}..{PBKDF2_MAX_ITERATIONS}], got {iterations}."
         )
     return iterations
+
+
+def validate_phone_diagnostic_code(raw_code: str) -> str:
+    """Validate the 4-4-4-4 uppercase hex enrollment diagnostic code from PhoneDeviceGuard."""
+    if not isinstance(raw_code, str):
+        raise ValueError("Diagnostic code must be a string in XXXX-XXXX-XXXX-XXXX uppercase hex format.")
+    cleaned = raw_code.strip()
+    if not _DIAGNOSTIC_CODE_RE.fullmatch(cleaned):
+        raise ValueError(
+            f"Invalid --phone-diagnostic-code {raw_code!r}: expected 4-4-4-4 uppercase hexadecimal format "
+            "(e.g. A1B2-C3D4-E5F6-0123) from PhoneDeviceGuard's lock card."
+        )
+    return cleaned
+
+
+def derive_diagnostic_code_device_hash(
+    salt_hex: str,
+    diagnostic_code: str,
+    iterations: int = EXPECTED_PBKDF2_ITERATIONS,
+) -> str:
+    """
+    Derive ALLOWED_PHONE_DEVICE_HASH from PhoneDeviceGuard's 4-4-4-4 uppercase hex diagnostic code
+    via PBKDF2-HMAC-SHA256(bytes.fromhex(salt_hex), code.encode('utf-8'), iterations).
+    """
+    clean_salt = validate_hex64(salt_hex, "INSTALLATION_SALT_HEX")
+    clean_code = validate_phone_diagnostic_code(diagnostic_code)
+    checked_iters = validate_pbkdf2_iterations(iterations)
+    dk = hashlib.pbkdf2_hmac(
+        "sha256",
+        clean_code.encode("utf-8"),
+        bytes.fromhex(clean_salt),
+        checked_iters,
+        dklen=32,
+    )
+    return dk.hex()
 
 
 def _require_keytool_or_openssl() -> tuple[str | None, str | None]:
@@ -917,9 +961,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=f"Android package name (default: {DEFAULT_PACKAGE_NAME}).",
     )
     parser.add_argument(
+        "--phone-diagnostic-code",
+        metavar="XXXX-XXXX-XXXX-XXXX",
+        help=(
+            "Override ALLOWED_PHONE_DEVICE_HASH by deriving PBKDF2-HMAC-SHA256 from PhoneDeviceGuard's "
+            "4-4-4-4 uppercase hex lock-card diagnostic code (avoids re-entering raw ADB fields after "
+            "a package or APK signing keystore transition)."
+        ),
+    )
+    parser.add_argument(
         "--rotate-apk-keystore",
         action="store_true",
-        help="Force regeneration of the persistent Android APK release signing keystore (backs up existing .p12 to .bak).",
+        help=(
+            "Force regeneration of the persistent Android APK release signing keystore (backs up existing "
+            ".p12 to .bak). WARNING: Rotating the APK release signing key changes Android 8+ "
+            "Settings.Secure.ANDROID_ID (SSAID) and requires re-sealing ALLOWED_PHONE_DEVICE_HASH "
+            "(e.g. via --phone-diagnostic-code)."
+        ),
     )
     parser.add_argument(
         "--skip-build",
@@ -961,10 +1019,17 @@ def main(argv: list[str] | None = None) -> int:
             salt_hex = validate_hex64(bundle.get("INSTALLATION_SALT_HEX"), "INSTALLATION_SALT_HEX")
             host_hw_hash = validate_hex64(bundle.get("CHAOS_HARDWARE_LOCK_HASH"), "CHAOS_HARDWARE_LOCK_HASH")
             phone_mac_hash = validate_hex64(bundle.get("ALLOWED_PHONE_MAC_HASH"), "ALLOWED_PHONE_MAC_HASH")
-            phone_dev_hash = validate_hex64(bundle.get("ALLOWED_PHONE_DEVICE_HASH"), "ALLOWED_PHONE_DEVICE_HASH")
             google_id_hash = validate_hex64(bundle.get("ALLOWED_GOOGLE_IDENTITY_HASH"), "ALLOWED_GOOGLE_IDENTITY_HASH")
 
             iterations = validate_pbkdf2_iterations(bundle.get("PBKDF2_ITERATIONS", EXPECTED_PBKDF2_ITERATIONS))
+            if args.phone_diagnostic_code:
+                phone_dev_hash = derive_diagnostic_code_device_hash(
+                    salt_hex=salt_hex,
+                    diagnostic_code=args.phone_diagnostic_code,
+                    iterations=iterations,
+                )
+            else:
+                phone_dev_hash = validate_hex64(bundle.get("ALLOWED_PHONE_DEVICE_HASH"), "ALLOWED_PHONE_DEVICE_HASH")
 
             host_ip = str(ipaddress.IPv4Address((args.host_ip or str(bundle.get("CHAOS_LAN_IP", ""))).strip()))
             if not (1 <= args.port <= 65535):
@@ -1028,6 +1093,13 @@ def main(argv: list[str] | None = None) -> int:
             )
 
             # 2. Ensure persistent Android APK Release Signing Keystore & compute SHA-1 / SHA-256 fingerprints
+            if args.rotate_apk_keystore:
+                print(
+                    "[provision-and-lock] WARNING: Rotating the Android APK release signing keystore changes "
+                    "Android 8+ Settings.Secure.ANDROID_ID (SSAID). Re-seal ALLOWED_PHONE_DEVICE_HASH via "
+                    "--phone-diagnostic-code <XXXX-XXXX-XXXX-XXXX> after installing the newly signed APK.",
+                    file=sys.stderr,
+                )
             apk_signing = ensure_apk_release_keystore(secrets_dir=secrets_dir, rotate=args.rotate_apk_keystore)
 
             # 3. Copy partitioned keystores and write sealed chaosterm-lock.properties atomically (0600)

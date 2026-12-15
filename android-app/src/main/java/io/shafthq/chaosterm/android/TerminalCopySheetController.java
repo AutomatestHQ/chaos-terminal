@@ -58,6 +58,10 @@ final class TerminalCopySheetController {
         void onSessionTitleChanged();
 
         void persistWorkspaceSnapshotNow();
+
+        default void onTopHudChildVisibilityChanged() {}
+
+        default void recordMobileSessionSpawnRequest(String title, boolean headed, int cols, int rows) {}
     }
 
     private final Activity activity;
@@ -185,6 +189,7 @@ final class TerminalCopySheetController {
             return;
         }
         findHudBar.setVisibility(View.VISIBLE);
+        host.onTopHudChildVisibilityChanged();
         recomputeFindMatches(!activeFindQuery.isEmpty());
         findInputView.requestFocus();
         findInputView.selectAll();
@@ -200,6 +205,7 @@ final class TerminalCopySheetController {
             return;
         }
         findHudBar.setVisibility(View.GONE);
+        host.onTopHudChildVisibilityChanged();
         findMatchIndices.clear();
         activeFindMatchPos = -1;
         keyDockController.ensureEditorFocusedForModifierChord();
@@ -1253,7 +1259,7 @@ final class TerminalCopySheetController {
                         "term-" + (wsClient.snapshotSessions().size() + 1));
         final EditText cwdInput =
                 TerminalUiKit.createStyledEditText(
-                        activity, pal, "Working directory", "~/projects");
+                        activity, pal, "Working directory", "~");
         final EditText shellInput =
                 TerminalUiKit.createStyledEditText(
                         activity, pal, "Shell executable", "/bin/bash");
@@ -1261,7 +1267,7 @@ final class TerminalCopySheetController {
                 TerminalUiKit.createStyledEditText(
                         activity,
                         pal,
-                        "Mode (headed or headless)",
+                        "Mode (headless or headed)",
                         host.isHeadedSpawnMode() ? "headed" : "headless");
 
         form.addView(titleInput);
@@ -1282,7 +1288,9 @@ final class TerminalCopySheetController {
                                                     .toString()
                                                     .trim()
                                                     .toLowerCase(Locale.ROOT);
-                                    boolean spawnHeaded = !modeRaw.startsWith("headless");
+                                    boolean spawnHeaded =
+                                            modeRaw.startsWith("headed")
+                                                    || modeRaw.startsWith("desktop");
                                     int spawnCols =
                                             viewportController.isViewportMeasured()
                                                     ? viewportController.basePhoneCols()
@@ -1291,8 +1299,11 @@ final class TerminalCopySheetController {
                                             viewportController.isViewportMeasured()
                                                     ? viewportController.basePhoneRows()
                                                     : 24;
+                                    String reqTitle = titleInput.getText().toString().trim();
+                                    host.recordMobileSessionSpawnRequest(
+                                            reqTitle, spawnHeaded, spawnCols, spawnRows);
                                     wsClient.startSession(
-                                            titleInput.getText().toString().trim(),
+                                            reqTitle,
                                             cwdInput.getText().toString().trim(),
                                             shellInput.getText().toString().trim(),
                                             "tmux",

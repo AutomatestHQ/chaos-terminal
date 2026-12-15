@@ -104,6 +104,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
 
     private ConnectivityManager.NetworkCallback activeNetworkCallback = null;
     private Network lastValidatedNetwork = null;
+    private long lastValidatedNetworkHandle = 0L;
 
     private MtlsWsClient.Listener attachedUi;
     private Runnable watchUiStateObserver;
@@ -175,6 +176,45 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         }
     }
 
+    static boolean shouldReconnectOnValidatedNetworkCallback(
+            long previousValidatedHandle,
+            long incomingValidatedHandle,
+            boolean wsAuthenticated,
+            boolean wsHandshakeInFlight) {
+        if (incomingValidatedHandle == 0L) {
+            return false;
+        }
+        if (previousValidatedHandle == 0L) {
+            return !wsAuthenticated && !wsHandshakeInFlight;
+        }
+        if (previousValidatedHandle != incomingValidatedHandle) {
+            return true;
+        }
+        return !wsAuthenticated && !wsHandshakeInFlight;
+    }
+
+    static String formatAuthenticatedSessionConnectedSummary(
+            int liveRunningTabCount, int pendingCatchupCount) {
+        int safeTabs = Math.max(0, liveRunningTabCount);
+        String tabLabel = (safeTabs == 1) ? "1 tab" : (safeTabs + " tabs");
+        if (pendingCatchupCount > 0) {
+            return "Authenticated session (" + tabLabel + ", " + pendingCatchupCount + " catch-up)";
+        }
+        return "Authenticated session (" + tabLabel + ")";
+    }
+
+    private static long extractNetworkHandleSafe(Network network) {
+        if (network == null) {
+            return 0L;
+        }
+        try {
+            long handle = network.getNetworkHandle();
+            return handle != 0L ? handle : (long) System.identityHashCode(network);
+        } catch (RuntimeException ignored) {
+            return (long) System.identityHashCode(network);
+        }
+    }
+
     private void syncNetworkCallbackRegistration() {
         if (connectivityManager == null) {
             return;
@@ -184,6 +224,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         if (wantMonitoring && activeNetworkCallback == null) {
             try {
                 lastValidatedNetwork = connectivityManager.getActiveNetwork();
+                lastValidatedNetworkHandle = extractNetworkHandleSafe(lastValidatedNetwork);
                 ConnectivityManager.NetworkCallback cb =
                         new ConnectivityManager.NetworkCallback() {
                             @Override
@@ -202,6 +243,8 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                 activeNetworkCallback = cb;
             } catch (RuntimeException ignored) {
                 activeNetworkCallback = null;
+                lastValidatedNetwork = null;
+                lastValidatedNetworkHandle = 0L;
             }
         } else if (!wantMonitoring && activeNetworkCallback != null) {
             try {
@@ -210,6 +253,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
             }
             activeNetworkCallback = null;
             lastValidatedNetwork = null;
+            lastValidatedNetworkHandle = 0L;
         }
     }
 
@@ -217,8 +261,10 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         if (activeNetworkCallback == null) {
             return;
         }
-        boolean networkChanged = !Objects.equals(lastValidatedNetwork, network);
-        lastValidatedNetwork = network;
+        long previousHandle = this.lastValidatedNetworkHandle;
+        long incomingHandle = extractNetworkHandleSafe(network);
+        this.lastValidatedNetwork = network;
+        this.lastValidatedNetworkHandle = incomingHandle;
         if (!isAuthAndIntegrityReady()) {
             return;
         }
@@ -227,7 +273,11 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         if (!shouldStayConnected) {
             return;
         }
-        if (networkChanged || !wsClient.isAuthenticated()) {
+        if (shouldReconnectOnValidatedNetworkCallback(
+                previousHandle,
+                incomingHandle,
+                wsClient.isAuthenticated(),
+                wsClient.isHandshakeInFlight())) {
             DiagnosticRetrospectiveStore.recordEvent(
                     appContext,
                     "network_handoff",
@@ -1266,10 +1316,12 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
             activeIds.add(sessions.get(i).sessionId());
         }
         SessionNameStore.pruneStaleIds(appContext, activeIds);
+        int pendingCatchup = wsClient.countPendingOfflineCatchupSessions();
+        int liveRunningTabs = wsClient.countLiveRunningSessions();
         DiagnosticRetrospectiveStore.recordEvent(
                 appContext,
                 "ws_connected",
-                "Authenticated session multiplexer (" + sessions.size() + " tabs)");
+                formatAuthenticatedSessionConnectedSummary(liveRunningTabs, pendingCatchup));
         clearTurnDedupForWorkingSessions(sessions, policy);
         List<String> workingIds = collectWorkingSessionIds();
         if (policy.isNotificationsEnabled()

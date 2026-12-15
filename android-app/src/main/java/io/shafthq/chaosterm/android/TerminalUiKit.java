@@ -46,6 +46,7 @@ final class TerminalUiKit {
     static final int LARGE_PASTE_CHAR_THRESHOLD = 4_096;
     static final int LARGE_PASTE_LINE_THRESHOLD = 40;
     private static final long FOREGROUND_ALERT_HUD_AUTO_HIDE_MS = 8_000L;
+    static final long PARTIAL_REPLAY_AUTO_DISMISS_MS = 6_000L;
 
     private TerminalUiKit() {}
 
@@ -422,10 +423,25 @@ final class TerminalUiKit {
         LinearLayout offlineBannerView;
         TextView offlineBannerText;
         TextView offlineRetryBtn;
+        LinearLayout topHudHeaderSlot;
         LinearLayout partialReplayBannerView;
         TextView partialReplayLabel;
         TextView partialReplayDismissBtn;
+        private ViewportScrollAndZoomController boundViewportController;
+        private boolean partialReplayActiveDesired = false;
         private boolean partialBannerDismissed = false;
+        private final Runnable autoDismissPartialBannerRunnable =
+                () -> {
+                    partialBannerDismissed = true;
+                    partialReplayActiveDesired = false;
+                    if (boundViewportController != null) {
+                        boundViewportController.setPartialReplayInlineIndicator(false);
+                    }
+                    if (partialReplayBannerView != null) {
+                        partialReplayBannerView.setVisibility(View.GONE);
+                    }
+                    syncHeaderSlotVisibility();
+                };
         LinearLayout errorBannerView;
         TextView errorBannerText;
         TextView errorDismissBtn;
@@ -460,6 +476,58 @@ final class TerminalUiKit {
 
         void resetPartialBannerDismissed() {
             this.partialBannerDismissed = false;
+            this.partialReplayActiveDesired = false;
+            if (boundViewportController != null) {
+                boundViewportController.setPartialReplayInlineIndicator(false);
+            }
+            if (topHudHeaderSlot != null) {
+                topHudHeaderSlot.removeCallbacks(autoDismissPartialBannerRunnable);
+            }
+            if (partialReplayBannerView != null) {
+                partialReplayBannerView.removeCallbacks(autoDismissPartialBannerRunnable);
+            }
+        }
+
+        private void reconcilePartialReplayAndUltrawideBanners() {
+            if (partialReplayBannerView == null) {
+                return;
+            }
+            boolean effectiveShow = partialReplayActiveDesired && !partialBannerDismissed;
+            boolean inlineInUltrawide =
+                    effectiveShow
+                            && boundViewportController != null
+                            && boundViewportController.isUltrawideSyncStripVisible();
+            if (boundViewportController != null) {
+                boundViewportController.setPartialReplayInlineIndicator(effectiveShow);
+            }
+            int desiredBannerVis =
+                    (effectiveShow && !inlineInUltrawide) ? View.VISIBLE : View.GONE;
+            if (partialReplayBannerView.getVisibility() != desiredBannerVis) {
+                partialReplayBannerView.setVisibility(desiredBannerVis);
+            }
+            syncHeaderSlotVisibility();
+        }
+
+        void syncHeaderSlotVisibility() {
+            if (topHudHeaderSlot == null) {
+                return;
+            }
+            boolean anyVis = false;
+            for (int i = 0, n = topHudHeaderSlot.getChildCount(); i < n; i++) {
+                View c = topHudHeaderSlot.getChildAt(i);
+                if (c != null && c.getVisibility() == View.VISIBLE) {
+                    anyVis = true;
+                    break;
+                }
+            }
+            int desired = anyVis ? View.VISIBLE : View.GONE;
+            if (topHudHeaderSlot.getVisibility() != desired) {
+                if (topHudHeaderSlot.isInLayout()) {
+                    topHudHeaderSlot.post(this::syncHeaderSlotVisibility);
+                } else {
+                    topHudHeaderSlot.setVisibility(desired);
+                }
+            }
         }
 
         void invalidateCachedTitle() {
@@ -469,6 +537,12 @@ final class TerminalUiKit {
         void onDestroyCleanup() {
             if (foregroundAlertHudChip != null) {
                 foregroundAlertHudChip.removeCallbacks(hideForegroundAlertHudRunnable);
+            }
+            if (topHudHeaderSlot != null) {
+                topHudHeaderSlot.removeCallbacks(autoDismissPartialBannerRunnable);
+            }
+            if (partialReplayBannerView != null) {
+                partialReplayBannerView.removeCallbacks(autoDismissPartialBannerRunnable);
             }
         }
 
@@ -499,8 +573,11 @@ final class TerminalUiKit {
             mainTerminalColumn.addView(buildOfflineBanner(pal));
             mainTerminalColumn.addView(buildErrorBanner(pal));
             mainTerminalColumn.addView(
+                    buildTopHudHeaderSlot(pal, viewportController, copySheetController),
+                    new LinearLayout.LayoutParams(match, ViewGroup.LayoutParams.WRAP_CONTENT));
+            mainTerminalColumn.addView(
                     buildTerminalViewportFrame(
-                            pal, viewportController, keyDockController, copySheetController),
+                            pal, viewportController, keyDockController),
                     new LinearLayout.LayoutParams(match, 0, 1f));
             mainTerminalColumn.addView(keyDockController.buildComposerDock());
 
@@ -509,11 +586,35 @@ final class TerminalUiKit {
             return workspaceOverlayRoot;
         }
 
+        private LinearLayout buildTopHudHeaderSlot(
+                ThemePalette pal,
+                ViewportScrollAndZoomController viewportController,
+                TerminalCopySheetController copySheetController) {
+            int match = ViewGroup.LayoutParams.MATCH_PARENT;
+            int wrap = ViewGroup.LayoutParams.WRAP_CONTENT;
+            this.boundViewportController = viewportController;
+            topHudHeaderSlot = new LinearLayout(activity);
+            topHudHeaderSlot.setOrientation(LinearLayout.VERTICAL);
+            topHudHeaderSlot.setBackgroundColor(pal.bgCarbon);
+            topHudHeaderSlot.setPadding(d(8), d(2), d(8), d(2));
+            addHudChildWithBottomMargin(
+                    topHudHeaderSlot, copySheetController.buildFindInScrollbackHudBar(), d(2));
+            addHudChildWithBottomMargin(topHudHeaderSlot, buildForegroundAlertHudChip(pal), d(2));
+            addHudChildWithBottomMargin(topHudHeaderSlot, buildTopHandshakeIndicatorBanner(pal), d(2));
+            addHudChildWithBottomMargin(topHudHeaderSlot, buildPartialReplayBanner(pal), d(2));
+            topHudHeaderSlot.addView(
+                    viewportController.buildUltrawideSyncBanner(),
+                    new LinearLayout.LayoutParams(match, wrap));
+            viewportController.setOnUltrawideVisibilityChangedCallback(
+                    this::reconcilePartialReplayAndUltrawideBanners);
+            topHudHeaderSlot.setVisibility(View.GONE);
+            return topHudHeaderSlot;
+        }
+
         private FrameLayout buildTerminalViewportFrame(
                 ThemePalette pal,
                 ViewportScrollAndZoomController viewportController,
-                TerminalKeyDockController keyDockController,
-                TerminalCopySheetController copySheetController) {
+                TerminalKeyDockController keyDockController) {
             int match = ViewGroup.LayoutParams.MATCH_PARENT;
             int wrap = ViewGroup.LayoutParams.WRAP_CONTENT;
             viewportFrame = new FrameLayout(activity);
@@ -530,21 +631,7 @@ final class TerminalUiKit {
                     buildLoadingHandshakeCard(pal),
                     new FrameLayout.LayoutParams(wrap, wrap, Gravity.CENTER));
 
-            // ADV2-UX-02 & ADV2-UX-04: Gravity.TOP and Gravity.BOTTOM zero-SIGWINCH HUD overlays
-            LinearLayout topHudOverlay = new LinearLayout(activity);
-            topHudOverlay.setOrientation(LinearLayout.VERTICAL);
-            topHudOverlay.setPadding(d(8), d(6), d(8), 0);
-            addHudChildWithBottomMargin(
-                    topHudOverlay, copySheetController.buildFindInScrollbackHudBar(), d(4));
-            addHudChildWithBottomMargin(topHudOverlay, buildForegroundAlertHudChip(pal), d(4));
-            addHudChildWithBottomMargin(topHudOverlay, buildTopHandshakeIndicatorBanner(pal), d(4));
-            addHudChildWithBottomMargin(topHudOverlay, buildPartialReplayBanner(pal), d(4));
-            topHudOverlay.addView(
-                    viewportController.buildUltrawideSyncBanner(),
-                    new LinearLayout.LayoutParams(match, wrap));
-            viewportFrame.addView(
-                    topHudOverlay, new FrameLayout.LayoutParams(match, wrap, Gravity.TOP));
-
+            // ADV2-UX-02 & ADV2-UX-04: Zero-SIGWINCH HUD & compact bottom-end Jump pill
             FrameLayout.LayoutParams syncPillLp =
                     new FrameLayout.LayoutParams(wrap, wrap, Gravity.TOP | Gravity.END);
             syncPillLp.setMargins(d(8), d(8), d(10), 0);
@@ -553,10 +640,6 @@ final class TerminalUiKit {
             LinearLayout bottomHudOverlay = new LinearLayout(activity);
             bottomHudOverlay.setOrientation(LinearLayout.VERTICAL);
             bottomHudOverlay.setPadding(d(8), 0, d(8), d(6));
-            LinearLayout.LayoutParams jumpLp = new LinearLayout.LayoutParams(wrap, wrap);
-            jumpLp.gravity = Gravity.CENTER_HORIZONTAL;
-            jumpLp.bottomMargin = d(6);
-            bottomHudOverlay.addView(viewportController.buildJumpLatestButton(), jumpLp);
             TextView echoChip = keyDockController.buildLastCommandEchoChipOverlay();
             addHudChildWithBottomMargin(bottomHudOverlay, echoChip, d(4));
             LinearLayout chordRow = keyDockController.buildArmedChordHudOverlay();
@@ -564,8 +647,14 @@ final class TerminalUiKit {
             viewportFrame.addView(
                     bottomHudOverlay, new FrameLayout.LayoutParams(match, wrap, Gravity.BOTTOM));
 
+            FrameLayout.LayoutParams jumpLp =
+                    new FrameLayout.LayoutParams(wrap, wrap, Gravity.BOTTOM | Gravity.END);
+            jumpLp.setMarginEnd(d(12));
+            jumpLp.bottomMargin = d(8);
+            viewportFrame.addView(viewportController.buildJumpLatestButton(), jumpLp);
+
             viewportController.bindViewportContainers(
-                    viewportFrame, topHudOverlay, bottomHudOverlay, echoChip, chordRow);
+                    viewportFrame, topHudHeaderSlot, bottomHudOverlay, echoChip, chordRow, jumpLp);
             return viewportFrame;
         }
 
@@ -581,9 +670,18 @@ final class TerminalUiKit {
                     currentParent.removeView(drawer);
                 }
                 if (wideMode) {
-                    workspaceHorizontalSplit.addView(drawer, 0);
+                    workspaceHorizontalSplit.addView(
+                            drawer,
+                            0,
+                            new LinearLayout.LayoutParams(
+                                    d(VerticalTabDrawerView.RAIL_WIDTH_DP),
+                                    ViewGroup.LayoutParams.MATCH_PARENT));
                 } else {
-                    workspaceOverlayRoot.addView(drawer);
+                    workspaceOverlayRoot.addView(
+                            drawer,
+                            new FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT));
                 }
             }
             drawer.setPinnedMode(wideMode);
@@ -812,18 +910,17 @@ final class TerminalUiKit {
             partialReplayBannerView = new LinearLayout(activity);
             partialReplayBannerView.setOrientation(LinearLayout.HORIZONTAL);
             partialReplayBannerView.setGravity(Gravity.CENTER_VERTICAL);
-            partialReplayBannerView.setElevation(d(6));
+            partialReplayBannerView.setElevation(d(4));
             partialReplayBannerView.setBackground(
-                    roundedSurface(pal.rawCyanTint, d(12), d(1), pal.border));
-            partialReplayBannerView.setMinimumHeight(d(36));
-            partialReplayBannerView.setPadding(d(12), 0, d(6), 0);
+                    roundedSurface(pal.rawCyanTint, d(8), d(1), pal.border));
+            partialReplayBannerView.setMinimumHeight(d(28));
+            partialReplayBannerView.setPadding(d(10), 0, d(6), 0);
             partialReplayBannerView.setVisibility(View.GONE);
 
             partialReplayLabel = new TextView(activity);
-            partialReplayLabel.setText(
-                    "⚡ Partial scrollback replay — attached to live workstation ring buffer");
+            partialReplayLabel.setText("⚡ Replayed latest scrollback tail");
             partialReplayLabel.setTextColor(pal.accentCyan);
-            partialReplayLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            partialReplayLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
             partialReplayLabel.setSingleLine(true);
             partialReplayLabel.setEllipsize(TextUtils.TruncateAt.END);
             partialReplayBannerView.addView(
@@ -833,19 +930,30 @@ final class TerminalUiKit {
             partialReplayDismissBtn =
                     createCompactBannerButton(
                             activity, "Got it", pal.bgElevated, pal.textMuted, pal.border);
-            partialReplayDismissBtn.setPadding(d(10), 0, d(10), 0);
+            partialReplayDismissBtn.setMinHeight(d(26));
+            partialReplayDismissBtn.setMinimumHeight(d(26));
+            partialReplayDismissBtn.setPadding(d(8), 0, d(8), 0);
             partialReplayDismissBtn.setBackground(
                     new InsetDrawable(
-                            roundedSurface(pal.bgElevated, d(10), d(1), pal.border),
+                            roundedSurface(pal.bgElevated, d(8), d(1), pal.border),
                             0,
-                            d(9),
+                            d(3),
                             0,
-                            d(9)));
+                            d(3)));
             partialReplayDismissBtn.setContentDescription("Dismiss partial scrollback banner");
             partialReplayDismissBtn.setOnClickListener(
                     v -> {
                         partialBannerDismissed = true;
+                        partialReplayActiveDesired = false;
+                        if (boundViewportController != null) {
+                            boundViewportController.setPartialReplayInlineIndicator(false);
+                        }
+                        if (topHudHeaderSlot != null) {
+                            topHudHeaderSlot.removeCallbacks(autoDismissPartialBannerRunnable);
+                        }
+                        partialReplayBannerView.removeCallbacks(autoDismissPartialBannerRunnable);
                         partialReplayBannerView.setVisibility(View.GONE);
+                        syncHeaderSlotVisibility();
                     });
             partialReplayBannerView.addView(partialReplayDismissBtn);
             return partialReplayBannerView;
@@ -1210,10 +1318,22 @@ final class TerminalUiKit {
             emptySessionsCard.setVisibility(
                     nextState == MainActivity.UiState.EMPTY ? View.VISIBLE : View.GONE);
 
-            if (nextState == MainActivity.UiState.PARTIAL && !partialBannerDismissed) {
-                partialReplayBannerView.setVisibility(View.VISIBLE);
-            } else if (nextState != MainActivity.UiState.PARTIAL) {
-                partialReplayBannerView.setVisibility(View.GONE);
+            boolean showPartial =
+                    (nextState == MainActivity.UiState.PARTIAL && !partialBannerDismissed);
+            boolean wasPartialActive = partialReplayActiveDesired;
+            partialReplayActiveDesired = showPartial;
+            reconcilePartialReplayAndUltrawideBanners();
+            if (showPartial && !wasPartialActive) {
+                if (topHudHeaderSlot != null) {
+                    topHudHeaderSlot.removeCallbacks(autoDismissPartialBannerRunnable);
+                    topHudHeaderSlot.postDelayed(
+                            autoDismissPartialBannerRunnable, PARTIAL_REPLAY_AUTO_DISMISS_MS);
+                }
+            } else if (!showPartial) {
+                if (topHudHeaderSlot != null) {
+                    topHudHeaderSlot.removeCallbacks(autoDismissPartialBannerRunnable);
+                }
+                partialReplayBannerView.removeCallbacks(autoDismissPartialBannerRunnable);
             }
 
             if (nextState == MainActivity.UiState.ERROR) {
@@ -1244,6 +1364,7 @@ final class TerminalUiKit {
             foregroundAlertHudBg.setColor(needsInput ? pal.amberTint : pal.emeraldTint);
             foregroundAlertHudChip.setContentDescription(text);
             foregroundAlertHudChip.setVisibility(View.VISIBLE);
+            syncHeaderSlotVisibility();
             foregroundAlertHudChip.postDelayed(
                     hideForegroundAlertHudRunnable, FOREGROUND_ALERT_HUD_AUTO_HIDE_MS);
         }
@@ -1254,6 +1375,7 @@ final class TerminalUiKit {
                 foregroundAlertHudChip.removeCallbacks(hideForegroundAlertHudRunnable);
                 foregroundAlertHudChip.setVisibility(View.GONE);
             }
+            syncHeaderSlotVisibility();
         }
 
         void applyTheme(

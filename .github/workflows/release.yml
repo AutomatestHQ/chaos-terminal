@@ -80,12 +80,14 @@ jobs:
             scripts/test_retro_ledger.py \
             scripts/publish_surefire_metrics.py \
             scripts/install_autostart.py \
+            scripts/test_install_autostart.py \
             scripts/chaos_phone_fingerprint.py \
             scripts/provision_and_lock.py \
             scripts/test_provisioning_parity.py
-          bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh
+          bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh scripts/install-chaos-autostart.sh
           python3 scripts/test_retro_ledger.py
           python3 scripts/test_ci_governance_gate.py
+          python3 scripts/test_install_autostart.py
           python3 scripts/ci_governance_gate.py --all
           python3 - << 'EOF'
           import pathlib, sys
@@ -116,7 +118,7 @@ jobs:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           mkdir -p dist
-          mvn -B -ntp org.cyclonedx:cyclonedx-maven-plugin:2.9.1:makeAggregateBom \
+          mvn -B -ntp org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeAggregateBom \
             -DoutputFormat=json \
             -DoutputName=chaos-terminal-sbom
           cp target/chaos-terminal-sbom.json "dist/chaos-terminal-${RELEASE_TAG}-sbom.cdx.json"
@@ -134,7 +136,10 @@ jobs:
           cp scripts/chaos_phone_fingerprint.py "$STAGE_DIR/scripts/"
           cp scripts/provision_and_lock.py "$STAGE_DIR/scripts/"
           cp scripts/install_autostart.py "$STAGE_DIR/scripts/"
+          cp scripts/install-chaos-autostart.sh "$STAGE_DIR/scripts/"
+          cp scripts/install-chaos-autostart.sh "$STAGE_DIR/install-chaos-autostart.sh"
           cp scripts/desktop-terminal-hook.sh "$STAGE_DIR/scripts/"
+          chmod 0755 "$STAGE_DIR/install-chaos-autostart.sh" "$STAGE_DIR/scripts/install-chaos-autostart.sh" "$STAGE_DIR/scripts/desktop-terminal-hook.sh"
           cp README.md LICENSE "$STAGE_DIR/"
           cp docs/CONFIGURABLE-PAIRING-PLAN.md "$STAGE_DIR/docs/"
 

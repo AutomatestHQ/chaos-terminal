@@ -3,6 +3,7 @@ package io.shafthq.chaosterm.android;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.os.Build;
@@ -24,11 +25,12 @@ import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import io.shafthq.chaosterm.android.TerminalSessionDiskCache.KeepaliveProfile;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
-import io.shafthq.chaosterm.core.BottomLockStateMachine;
+import io.shafthq.chaosterm.core.TerminalScrollController;
 import io.shafthq.chaosterm.core.WsEnvelope;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -86,6 +88,8 @@ public final class MainActivity extends Activity
     private static volatile TerminalSessionDiskCache activeProcessDiskCache;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private boolean coldLaunchPinPending = false;
+    private boolean wasAppInBackground = false;
     private TerminalWatchController watchController;
     private AndroidLockConfig lockConfig;
     private PhoneDeviceGuard deviceGuard;
@@ -105,7 +109,7 @@ public final class MainActivity extends Activity
     private ThemePalette activePalette = ThemePalette.DARK;
     private boolean notificationsEnabled = true;
     private boolean autoWatchEnabled = true;
-    private boolean headedSpawnMode = true;
+    private boolean headedSpawnMode = false;
     private boolean globalAutoFollowEnabled = true;
     private boolean defaultRawInputMode = false;
     private int scrollbackMaxLines = TerminalSessionDiskCache.DEFAULT_SCROLLBACK_MAX_LINES;
@@ -118,10 +122,25 @@ public final class MainActivity extends Activity
 
     private UiState currentUiState = UiState.LOADING;
     private String activeSessionId = null;
+    private final Runnable pendingFreezeExpiryCheckRunnable =
+            () -> {
+                if (isFinishing() || isDestroyed() || wsClient == null || activeSessionId == null) {
+                    return;
+                }
+                TerminalSessionModel cur = wsClient.getSession(activeSessionId);
+                if (cur != null && cur.pollAndReleaseRedrawFreezeIfReady()) {
+                    refreshActiveSessionViewport(false, true);
+                } else if (cur != null) {
+                    scheduleNextFreezeExpiryCheckIfNeeded(cur);
+                }
+            };
     private String pendingDeepLinkSessionId = null;
+    private static final long MOBILE_SPAWN_RAPID_EXIT_DIAG_WINDOW_MS = 5_000L;
     private final Set<String> alertedUnreadSessionIds = new HashSet<>();
     private final Map<String, Long> lastSeenRevisionBySession = new HashMap<>();
     private final Set<String> unreadSessionIds = new HashSet<>();
+    private final Map<String, Long> recentMobileSpawnUptimeById = new HashMap<>();
+    private final Map<String, String> recentMobileSpawnTitleById = new HashMap<>();
 
     private final Predicate<TerminalSessionModel> autoViewportResizeGuard =
             s -> s != null && s.sessionId().equals(activeSessionId) && s.isMobilePtySynced();
@@ -147,6 +166,7 @@ public final class MainActivity extends Activity
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        coldLaunchPinPending = (savedInstanceState == null);
         try {
             // RETRO-CARBON-14: Non-destructive crash telemetry + targeted cache-restore poison-pill
             DiagnosticRetrospectiveStore.installNonDestructiveCrashHandlerOnce(
@@ -205,6 +225,7 @@ public final class MainActivity extends Activity
                             this);
             watchController.attachUi(this, settingsController::notifyWatchRefresh);
 
+            final boolean[] migratedLineComposerNow = new boolean[] {false};
             diagStore.armCacheRestoreBreadcrumb();
             try {
                 TerminalSessionDiskCache.WorkspacePrefs prefs = diskCache.loadPrefs();
@@ -231,6 +252,69 @@ public final class MainActivity extends Activity
                             keepaliveProfile.pingIntervalSeconds());
                     watchController.setAutoWatchEnabled(autoWatchEnabled);
                 }
+                SharedPreferences migrationPrefs =
+                        getSharedPreferences(
+                                TerminalKeyDockController.PREFS_WORKSPACE_MIGRATIONS,
+                                MODE_PRIVATE);
+                boolean alreadyMigratedV401 =
+                        migrationPrefs.getBoolean(
+                                TerminalKeyDockController.PREF_MIGRATED_DEFAULT_LINE_COMPOSER_V401,
+                                false);
+                defaultRawInputMode =
+                        TerminalKeyDockController.resolveStartupRawInputModeWithV401Migration(
+                                defaultRawInputMode,
+                                alreadyMigratedV401,
+                                () -> {
+                                    migratedLineComposerNow[0] = true;
+                                    migrationPrefs
+                                            .edit()
+                                            .putBoolean(
+                                                    TerminalKeyDockController
+                                                            .PREF_MIGRATED_DEFAULT_LINE_COMPOSER_V401,
+                                                    true)
+                                            .apply();
+                                });
+                boolean alreadyMigratedFontV410 =
+                        migrationPrefs.getBoolean(
+                                ViewportScrollAndZoomController.PREF_MIGRATED_READABLE_FONT_V410,
+                                false);
+                ViewportScrollAndZoomController.StartupFontMigrationResult fontMig =
+                        ViewportScrollAndZoomController.resolveStartupFontAndPolicyWithV410Migration(
+                                viewportController.baseFontSp(),
+                                viewportController.scalePolicy(),
+                                alreadyMigratedFontV410,
+                                () -> {
+                                    migratedLineComposerNow[0] = true;
+                                    migrationPrefs
+                                            .edit()
+                                            .putBoolean(
+                                                    ViewportScrollAndZoomController
+                                                            .PREF_MIGRATED_READABLE_FONT_V410,
+                                                    true)
+                                            .apply();
+                                });
+                if (fontMig.migrated()) {
+                    viewportController.setInitialBaseFontAndPolicy(
+                            fontMig.baseFontSp(), fontMig.scalePolicy());
+                }
+                boolean alreadyMigratedBgSpawnV411 =
+                        migrationPrefs.getBoolean(
+                                PhoneDeviceGuard.PREF_MIGRATED_DEFAULT_BACKGROUND_SPAWN_V411,
+                                false);
+                headedSpawnMode =
+                        PhoneDeviceGuard.resolveStartupHeadedModeWithV411Migration(
+                                headedSpawnMode,
+                                alreadyMigratedBgSpawnV411,
+                                () -> {
+                                    deviceGuard.saveDefaultHeadedMode(false);
+                                    migrationPrefs
+                                            .edit()
+                                            .putBoolean(
+                                                    PhoneDeviceGuard
+                                                            .PREF_MIGRATED_DEFAULT_BACKGROUND_SPAWN_V411,
+                                                    true)
+                                            .apply();
+                                });
 
                 // ADV1-AND-05: Bind identity-tracked field cleared in onDestroy() (zero Activity leak)
                 wsClient.setAllowAutoViewportResize(autoViewportResizeGuard);
@@ -269,8 +353,12 @@ public final class MainActivity extends Activity
                         restored.sessionId(), restored.buffer().outputRevision());
             }
 
+            if (migratedLineComposerNow[0]) {
+                persistWorkspacePrefsAsync();
+            }
             buildRootUiHierarchy();
-            keyDockController.restoreInstanceState(savedInstanceState, defaultRawInputMode);
+            keyDockController.restoreInstanceState(
+                    migratedLineComposerNow[0] ? null : savedInstanceState, defaultRawInputMode);
             terminalAdapter.attachListView(viewportController.terminalListView());
             terminalAdapter.setThemePalette(activePalette);
             terminalAdapter.setFontSizeSp(viewportController.effectiveFontSp());
@@ -362,6 +450,19 @@ public final class MainActivity extends Activity
         super.onStart();
         activityStarted = true;
         try {
+            boolean returnedFromBackground = wasAppInBackground;
+            if (wasAppInBackground) {
+                wasAppInBackground = false;
+                TerminalSessionModel cur =
+                        (wsClient != null && activeSessionId != null)
+                                ? wsClient.getSession(activeSessionId)
+                                : null;
+                boolean replayInFlight =
+                        wsClient == null
+                                || !wsClient.isAuthenticated()
+                                || (cur != null && cur.isReplayInProgress());
+                viewportController.onForegroundResume(replayInFlight);
+            }
             if (watchController != null) {
                 if (!watchStartedForCurrentResume) {
                     watchStartedForCurrentResume = true;
@@ -370,6 +471,10 @@ public final class MainActivity extends Activity
                 if (activeSessionId != null) {
                     watchController.dismissAlertForSession(activeSessionId);
                 }
+            }
+            if (returnedFromBackground && wsClient != null && terminalAdapter != null) {
+                pendingUiRefreshOnResume = false;
+                refreshActiveSessionViewport(true, false);
             }
         } catch (Throwable t) {
             DiagnosticRetrospectiveStore.getInstance(this)
@@ -411,7 +516,20 @@ public final class MainActivity extends Activity
             if (keyDockController != null) {
                 keyDockController.rebindActiveSession(activeSessionId);
             }
-            if (pendingUiRefreshOnResume) {
+            boolean returnedFromBackground = wasAppInBackground;
+            if (wasAppInBackground) {
+                wasAppInBackground = false;
+                TerminalSessionModel cur =
+                        (wsClient != null && activeSessionId != null)
+                                ? wsClient.getSession(activeSessionId)
+                                : null;
+                boolean replayInFlight =
+                        wsClient == null
+                                || !wsClient.isAuthenticated()
+                                || (cur != null && cur.isReplayInProgress());
+                viewportController.onForegroundResume(replayInFlight);
+            }
+            if (returnedFromBackground || pendingUiRefreshOnResume) {
                 pendingUiRefreshOnResume = false;
                 refreshActiveSessionViewport(true, false);
             }
@@ -457,11 +575,15 @@ public final class MainActivity extends Activity
     protected void onStop() {
         activityStarted = false;
         watchStartedForCurrentResume = false;
+        boolean changingConfigs = isChangingConfigurations();
+        if (!changingConfigs) {
+            wasAppInBackground = true;
+        }
         if (keyDockController != null) {
             keyDockController.onStopCleanup();
         }
         try {
-            if (watchController != null && !isChangingConfigurations()) {
+            if (watchController != null && !changingConfigs) {
                 watchController.onActivityStopped();
             }
             persistWorkspaceSnapshotDeduplicatedOnStop();
@@ -874,8 +996,8 @@ public final class MainActivity extends Activity
             lastInsetRight = right;
             lastInsetBottom = bottom;
             v.setPadding(left, top, right, bottom);
-            if (activityStarted && viewportController.shouldAutoFollowNow()) {
-                viewportController.jumpToBottomDeterministically();
+            if (activityStarted) {
+                viewportController.onWindowInsetsPaddingChanged();
             }
         }
     }
@@ -927,9 +1049,20 @@ public final class MainActivity extends Activity
     @Override
     public void refreshActiveSessionViewport(
             boolean forceDrawerUpdate, boolean forceViewportUpdate) {
+        final boolean wsAuthed = wsClient != null && wsClient.isAuthenticated();
         List<TerminalSessionModel> sessions = wsClient.snapshotSessions();
+        String prevActiveSid = activeSessionId;
         if (activeSessionId == null || wsClient.getSession(activeSessionId) == null) {
             activeSessionId = sessions.isEmpty() ? null : sessions.get(0).sessionId();
+            if (activeSessionId != null
+                    && prevActiveSid != null
+                    && !activeSessionId.equals(prevActiveSid)) {
+                TerminalSessionModel fallbackTarget = wsClient.getSession(activeSessionId);
+                commitSessionBufferBeforeSwitch(fallbackTarget);
+                viewportController.onTabSelected(
+                        !wsAuthed
+                                || (fallbackTarget != null && fallbackTarget.isReplayInProgress()));
+            }
         }
 
         unreadSessionIds.clear();
@@ -953,8 +1086,12 @@ public final class MainActivity extends Activity
                 }
             }
         }
+        int liveRunningTabCount =
+                wsClient != null
+                        ? wsClient.countLiveRunningSessions()
+                        : MtlsWsClient.countLiveRunningSessions(sessions, Collections.emptySet());
         chromeViews.updateTabCounterAndBadge(
-                sessions.size(),
+                liveRunningTabCount,
                 !unreadSessionIds.isEmpty(),
                 anyUnreadNeedsInput,
                 currentPalette());
@@ -988,10 +1125,10 @@ public final class MainActivity extends Activity
             lastRenderedRevision = -1L;
             chromeViews.bindNoActiveSessionHeader(
                     deviceGuard.loadLanHost() + ":" + deviceGuard.loadLanPort());
-            terminalAdapter.submitLines(null);
+            terminalAdapter.submitLines(null, null);
             viewportController.syncJumpPillUi();
             viewportController.updateZoomAndFitUi(null);
-            if (wsClient.isAuthenticated()) {
+            if (wsAuthed) {
                 if (currentUiState != UiState.LOADING && currentUiState != UiState.OFFLINE) {
                     transitionToState(UiState.EMPTY);
                 }
@@ -1002,11 +1139,14 @@ public final class MainActivity extends Activity
 
         if (!active.isReplayInProgress() && viewportController.isViewportMeasured()) {
             if (active.sessionId().equals(viewportController.pendingPostReplayMobileSyncSessionId())
-                    && wsClient.isAuthenticated()) {
+                    && wsAuthed) {
                 viewportController.clearPendingPostReplayMobileSync();
                 viewportController.performMobilePtySync(active, true);
-            } else {
+            } else if (forceViewportUpdate
+                    || !active.sessionId().equals(lastRenderedSessionId)) {
                 viewportController.recalculateViewportAndArbitrate(false, false);
+            } else {
+                viewportController.updateZoomAndFitUi(active);
             }
         } else {
             viewportController.updateZoomAndFitUi(active);
@@ -1015,7 +1155,19 @@ public final class MainActivity extends Activity
         String conciseTitle =
                 SessionNameStore.resolveDisplayName(this, active.sessionId(), active.displayTitle());
         chromeViews.bindActiveSessionHeader(
-                active, conciseTitle, wsClient.isAuthenticated(), currentPalette());
+                active, conciseTitle, wsAuthed, currentPalette());
+
+        active.pollAndReleaseRedrawFreezeIfReady();
+        scheduleNextFreezeExpiryCheckIfNeeded(active);
+
+        TerminalScrollController scrollCtrl = active.scrollController();
+        scrollCtrl.setGlobalAutoFollow(globalAutoFollowEnabled);
+        scrollCtrl.onAltScreenChanged(active.buffer().isInAltScreen());
+
+        if (coldLaunchPinPending) {
+            coldLaunchPinPending = false;
+            scrollCtrl.onColdLaunch(!wsAuthed || active.isReplayInProgress());
+        }
 
         boolean holdingFrozen = active.isHoldingFrozenViewport();
         boolean showSyncPill =
@@ -1027,14 +1179,14 @@ public final class MainActivity extends Activity
         if (holdingFrozen) {
             if (!active.sessionId().equals(lastRenderedSessionId) || terminalAdapter.getCount() == 0) {
                 terminalAdapter.setViewportFrozen(false);
-                terminalAdapter.submitLines(active.snapshotDisplayLines());
+                terminalAdapter.submitLines(active.sessionId(), active.snapshotDisplayLines());
                 lastRenderedSessionId = active.sessionId();
+                if (scrollCtrl.isFollowingTail()) {
+                    viewportController.pinActiveListToExactBottom();
+                }
             }
             terminalAdapter.setViewportFrozen(true);
             wasHoldingFrozenViewport = true;
-            if (globalAutoFollowEnabled && viewportController.activeBottomLock().shouldAutoFollow()) {
-                viewportController.pinListViewToBottomPreDraw();
-            }
         } else {
             boolean justUnfroze = wasHoldingFrozenViewport;
             wasHoldingFrozenViewport = false;
@@ -1044,6 +1196,8 @@ public final class MainActivity extends Activity
             boolean geometryOrBufferUpdated = active.consumeCacheInvalidationPending();
             long currentRev = active.buffer().outputRevision();
             boolean sameSession = active.sessionId().equals(lastRenderedSessionId);
+            boolean snapshotCommitted = false;
+            int addedLines = 0;
             if (justUnfroze
                     || forceViewportUpdate
                     || geometryOrBufferUpdated
@@ -1051,39 +1205,47 @@ public final class MainActivity extends Activity
                     || currentRev != lastRenderedRevision) {
                 lastRenderedSessionId = active.sessionId();
                 lastRenderedRevision = currentRev;
+                snapshotCommitted = true;
 
-                int addedLines = (sameSession && !justUnfroze) ? active.consumeNewlyCommittedPrimaryLines() : 0;
+                if (sameSession && scrollCtrl.mode() == TerminalScrollController.Mode.USER_BROWSED_UP) {
+                    viewportController.captureCurrentAnchorIfBrowsedUp(scrollCtrl);
+                }
+                addedLines =
+                        (sameSession && !justUnfroze)
+                                ? active.consumeNewlyCommittedPrimaryLines()
+                                : 0;
                 if (!sameSession || justUnfroze) {
                     active.consumeNewlyCommittedPrimaryLines();
                 }
-                terminalAdapter.submitLines(active.snapshotDisplayLines());
+                terminalAdapter.setForceWasAtBottomOverride(
+                        scrollCtrl.isFollowingTail() && globalAutoFollowEnabled);
+                terminalAdapter.submitLines(active.sessionId(), active.snapshotDisplayLines());
+                terminalAdapter.setForceWasAtBottomOverride(false);
                 copySheetController.refreshFindMatchesOnOutputIfOpen();
+            }
 
-                BottomLockStateMachine lock = viewportController.activeBottomLock();
-                if (active.buffer().isInAltScreen()) {
-                    viewportController.syncJumpPillUi();
-                } else if (globalAutoFollowEnabled && lock.shouldAutoFollow()) {
-                    if (!viewportController.isActiveListTouchDown()) {
-                        if (justUnfroze
-                                || forceViewportUpdate
-                                || !sameSession
-                                || lock.state()
-                                        == BottomLockStateMachine.PinState.PROGRAMMATIC_JUMPING) {
-                            viewportController.jumpToBottomDeterministically();
-                        } else {
-                            viewportController.followBottomIfPinned();
-                        }
-                    }
-                } else if (addedLines > 0 && !forceViewportUpdate && !active.isReplayInProgress()) {
-                    viewportController.onNewOutputLinesWhileUnpinned(
-                            addedLines, globalAutoFollowEnabled);
-                } else {
-                    viewportController.syncJumpPillUi();
-                }
+            boolean wsAuthedNow = wsAuthed;
+            long connGen = wsClient.currentConnectionGeneration();
+            boolean replaySettled =
+                    !active.isReplayInProgress()
+                            && (!wsAuthedNow
+                                    || connGen <= 0L
+                                    || active.lastReplayGeneration() == connGen);
+            if (wsAuthedNow && replaySettled && scrollCtrl.pendingPostReplayPin()) {
+                viewportController.applyScrollAction(scrollCtrl.onReplaySettled());
+            } else if (snapshotCommitted && !scrollCtrl.isInteractionHold()) {
+                boolean atBottomNow =
+                        viewportController.isListViewAtExactPixelBottom(
+                                viewportController.terminalListView());
+                TerminalScrollController.ScrollAction outAction =
+                        scrollCtrl.onOutputSnapshotCommitted(addedLines, atBottomNow);
+                viewportController.applyScrollAction(outAction);
+            } else {
+                viewportController.syncJumpPillUi();
             }
         }
 
-        if (wsClient.isAuthenticated()) {
+        if (wsAuthed) {
             transitionToState(
                     active.partialReplay() && !chromeViews.isPartialBannerDismissed()
                             ? UiState.PARTIAL
@@ -1138,27 +1300,73 @@ public final class MainActivity extends Activity
         if (keyDockController.commandEditText() != null) {
             keyDockController.commandEditText().resetVirtualComposingState();
         }
+        String previousSessionId = activeSessionId;
         activeSessionId = sessionId;
         chromeViews.resetPartialBannerDismissed();
         TerminalSessionModel selected = wsClient.getSession(sessionId);
+        boolean requestedAttachNow = false;
         if (selected != null) {
             lastSeenRevisionBySession.put(sessionId, selected.buffer().outputRevision());
             if (selected.partialReplay()
                     && !selected.hasRequestedFullHistory()
                     && wsAuthed) {
                 wsClient.requestFullSessionAttach(sessionId);
+                requestedAttachNow = true;
             }
+        }
+        // P0-AND-03: Bind editor session and commit new session's display lines to terminalAdapter
+        // BEFORE onTabSelected / recalculateViewportAndArbitrate so pinning and font resizing never
+        // operate against the previous session's row count.
+        commitSessionBufferBeforeSwitch(selected);
+        if (previousSessionId == null || !sessionId.equals(previousSessionId)) {
+            viewportController.onTabSelected(
+                    !wsAuthed
+                            || requestedAttachNow
+                            || (selected != null && selected.isReplayInProgress()));
         }
 
         viewportController.recalculateViewportAndArbitrate(false, false);
         refreshActiveSessionViewport(true, true);
-        if (viewportController.shouldAutoFollowNow()) {
-            viewportController.jumpToBottomDeterministically();
-        } else {
-            viewportController.syncJumpPillUi();
-        }
         keyDockController.ensureEditorFocusedForModifierChord();
         persistWorkspacePrefsAsync();
+    }
+
+    private void commitSessionBufferBeforeSwitch(TerminalSessionModel target) {
+        String targetSid = (target != null) ? target.sessionId() : null;
+        if (keyDockController != null) {
+            keyDockController.rebindActiveSession(targetSid);
+        }
+        wasHoldingFrozenViewport = false;
+        terminalAdapter.setViewportFrozen(false);
+        terminalAdapter.setForceWasAtBottomOverride(false);
+        if (target != null) {
+            target.consumeNewlyCommittedPrimaryLines();
+            lastRenderedSessionId = targetSid;
+            lastRenderedRevision = target.buffer().outputRevision();
+            terminalAdapter.submitLines(targetSid, target.snapshotDisplayLines());
+        } else {
+            lastRenderedSessionId = null;
+            lastRenderedRevision = -1L;
+            terminalAdapter.submitLines(null, null);
+        }
+    }
+
+    @Override
+    public void recordMobileSessionSpawnRequest(
+            String title, boolean headed, int cols, int rows) {
+        String safeTitle = (title == null || title.isEmpty()) ? "term" : title;
+        DiagnosticRetrospectiveStore.recordEvent(
+                this,
+                "session_create",
+                "Requested "
+                        + safeTitle
+                        + " ("
+                        + (headed ? "headed" : "headless")
+                        + ", "
+                        + cols
+                        + "x"
+                        + rows
+                        + ")");
     }
 
     @Override
@@ -1168,8 +1376,10 @@ public final class MainActivity extends Activity
                 viewportController.isViewportMeasured() ? viewportController.basePhoneCols() : 80;
         int spawnRows =
                 viewportController.isViewportMeasured() ? viewportController.basePhoneRows() : 24;
+        String title = "term-" + nextIdx;
+        recordMobileSessionSpawnRequest(title, headedSpawnMode, spawnCols, spawnRows);
         wsClient.startSession(
-                "term-" + nextIdx, "~", "/bin/bash", "tmux", headedSpawnMode, spawnCols, spawnRows);
+                title, "~", "/bin/bash", "tmux", headedSpawnMode, spawnCols, spawnRows);
     }
 
     @Override
@@ -1179,6 +1389,10 @@ public final class MainActivity extends Activity
 
     @Override
     public void onStopSessionRequested(final TerminalSessionModel session) {
+        if (session != null) {
+            recentMobileSpawnUptimeById.remove(session.sessionId());
+            recentMobileSpawnTitleById.remove(session.sessionId());
+        }
         copySheetController.showStopSessionDialog(session);
     }
 
@@ -1194,8 +1408,20 @@ public final class MainActivity extends Activity
         if (isFinishing() || isDestroyed()) {
             return;
         }
-        DiagnosticRetrospectiveStore.recordEvent(
-                this, "ws_connected", "Authenticated session (" + sessions.size() + " tabs)");
+        if (watchController == null) {
+            int pendingCatchup =
+                    wsClient != null ? wsClient.countPendingOfflineCatchupSessions() : 0;
+            int liveActiveCount =
+                    wsClient != null
+                            ? wsClient.countLiveRunningSessions()
+                            : MtlsWsClient.countLiveRunningSessions(
+                                    sessions, Collections.emptySet());
+            DiagnosticRetrospectiveStore.recordEvent(
+                    this,
+                    "ws_connected",
+                    TerminalWatchController.formatAuthenticatedSessionConnectedSummary(
+                            liveActiveCount, pendingCatchup));
+        }
         viewportController.resetResizeArbitratorOnReconnect();
         Set<String> liveIds = new HashSet<>(sessions.size() * 2);
         for (int i = 0; i < sessions.size(); i++) {
@@ -1231,25 +1457,104 @@ public final class MainActivity extends Activity
     @Override
     public void onSessionsUpdated(
             List<TerminalSessionModel> sessions, String newlyStartedSessionId) {
+        final boolean wsAuthed = wsClient != null && wsClient.isAuthenticated();
         if (isFinishing() || isDestroyed()) {
             return;
         }
+        long nowUptime = SystemClock.uptimeMillis();
         boolean mobileSpawned = newlyStartedSessionId != null && !newlyStartedSessionId.isEmpty();
         if (mobileSpawned) {
             activeSessionId = newlyStartedSessionId;
+            TerminalSessionModel spawnedModel =
+                    wsClient != null ? wsClient.getSession(newlyStartedSessionId) : null;
+            String spawnedTitle =
+                    spawnedModel != null ? spawnedModel.displayTitle() : newlyStartedSessionId;
+            if (spawnedModel != null) {
+                spawnedModel.setMobileOriginSession(true);
+            }
+            recentMobileSpawnUptimeById.put(newlyStartedSessionId, nowUptime);
+            recentMobileSpawnTitleById.put(newlyStartedSessionId, spawnedTitle);
+            DiagnosticRetrospectiveStore.recordEvent(
+                    this, "session_created", "Attached " + spawnedTitle + " (" + newlyStartedSessionId + ")");
             chromeViews.resetPartialBannerDismissed();
             keyDockController.dismissCommandEchoChipImmediate();
+            // P0-AND-03: Submit the newly created session's buffer FIRST before pinning or resizing.
+            commitSessionBufferBeforeSwitch(spawnedModel);
+            viewportController.onTabSelected(!wsAuthed);
+        } else if (!recentMobileSpawnUptimeById.isEmpty()) {
+            Set<String> presentIds = new HashSet<>(sessions.size() * 2 + 1);
+            for (int i = 0; i < sessions.size(); i++) {
+                presentIds.add(sessions.get(i).sessionId());
+            }
+            Iterator<Map.Entry<String, Long>> it =
+                    recentMobileSpawnUptimeById.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, Long> entry = it.next();
+                String trackedId = entry.getKey();
+                long ageMs = Math.max(0L, nowUptime - entry.getValue());
+                if (ageMs > MOBILE_SPAWN_RAPID_EXIT_DIAG_WINDOW_MS) {
+                    it.remove();
+                    recentMobileSpawnTitleById.remove(trackedId);
+                } else if (!presentIds.contains(trackedId)) {
+                    it.remove();
+                    String vanishedTitle = recentMobileSpawnTitleById.remove(trackedId);
+                    showRapidSessionExitDiagnosticBanner(
+                            trackedId,
+                            vanishedTitle != null ? vanishedTitle : trackedId,
+                            0,
+                            ageMs);
+                }
+            }
         }
         viewportController.recalculateViewportAndArbitrate(mobileSpawned, mobileSpawned);
         refreshActiveSessionViewport(true, mobileSpawned);
-        if (mobileSpawned) {
-            viewportController.jumpToBottomDeterministically();
-        }
         applyPendingDeepLinkIfAvailable();
         settingsController.maybePromptPostNotificationsOnceOnFirstWorking(
                 isWorkspaceAuthenticatedState() && hasWindowFocus());
-        if (sessions.isEmpty() && wsClient.isAuthenticated()) {
+        if (sessions.isEmpty() && wsAuthed) {
             persistWorkspaceSnapshotNow();
+        }
+    }
+
+    @Override
+    public void onSessionExited(String sessionId, String title, int exitCode) {
+        if (isFinishing() || isDestroyed() || sessionId == null || sessionId.isEmpty()) {
+            return;
+        }
+        String label = (title != null && !title.isEmpty()) ? title : sessionId;
+        DiagnosticRetrospectiveStore.recordEvent(
+                this,
+                "session_exited",
+                "Session " + label + " exited (code " + exitCode + ")");
+        Long spawnedAt = recentMobileSpawnUptimeById.remove(sessionId);
+        String spawnedTitle = recentMobileSpawnTitleById.remove(sessionId);
+        if (spawnedAt != null) {
+            long ageMs = Math.max(0L, SystemClock.uptimeMillis() - spawnedAt);
+            if (ageMs <= MOBILE_SPAWN_RAPID_EXIT_DIAG_WINDOW_MS || exitCode != 0) {
+                showRapidSessionExitDiagnosticBanner(
+                        sessionId,
+                        spawnedTitle != null ? spawnedTitle : label,
+                        exitCode,
+                        ageMs);
+            }
+        }
+    }
+
+    private void showRapidSessionExitDiagnosticBanner(
+            String sessionId, String title, int exitCode, long lifetimeMs) {
+        String diag =
+                "New terminal '"
+                        + title
+                        + "' exited immediately on workstation (code "
+                        + exitCode
+                        + ", "
+                        + lifetimeMs
+                        + "ms). Upgrade workstation daemon or check Diagnostics.";
+        DiagnosticRetrospectiveStore.recordEvent(
+                this, "session_rapid_exit", sessionId + ": " + diag);
+        if (chromeViews != null && chromeViews.errorBannerText != null && chromeViews.errorBannerView != null) {
+            chromeViews.errorBannerText.setText("⚠ " + diag);
+            chromeViews.errorBannerView.setVisibility(View.VISIBLE);
         }
     }
 
@@ -1278,6 +1583,11 @@ public final class MainActivity extends Activity
 
     @Override
     public void onSessionAlert(MtlsWsClient.SessionAlertEvent alert) {
+        if (alert != null
+                && alert.sessionId() != null
+                && WsEnvelope.ALERT_SESSION_EXITED.equals(alert.alertKind())) {
+            onSessionExited(alert.sessionId(), alert.title(), alert.exitCode());
+        }
         if (!notificationsEnabled
                 || isFinishing()
                 || isDestroyed()
@@ -1412,15 +1722,6 @@ public final class MainActivity extends Activity
             refreshActiveSessionViewport(true, true);
             persistWorkspacePrefsAsync();
         }
-        ListView lv = viewportController.terminalListView();
-        if (lv != null) {
-            lv.post(
-                    () -> {
-                        if (!isFinishing() && !isDestroyed()) {
-                            viewportController.jumpToBottomDeterministically();
-                        }
-                    });
-        }
     }
 
     @Override
@@ -1553,10 +1854,23 @@ public final class MainActivity extends Activity
     @Override public void openDrawerIfOverlay() { if (verticalTabDrawer != null && !verticalTabDrawer.isPinnedMode()) verticalTabDrawer.openDrawer(); }
     @Override public void closeDrawerIfOverlay() { if (verticalTabDrawer != null && !verticalTabDrawer.isPinnedMode()) verticalTabDrawer.closeDrawer(); }
     @Override public void onLongPressTerminalLine(StyledLine line, int position) { copySheetController.showQuantumContextSheet(line, position); }
-    @Override public boolean recalculateViewportOnUserInput() { return viewportController.recalculateViewportAndArbitrate(true, false); }
-    @Override public void jumpToBottomDeterministically() { viewportController.jumpToBottomDeterministically(); }
+    private void scheduleNextFreezeExpiryCheckIfNeeded(TerminalSessionModel active) {
+        mainHandler.removeCallbacks(pendingFreezeExpiryCheckRunnable);
+        if (active == null) {
+            return;
+        }
+        long delayMs = active.buffer().nextPendingFreezeExpiryDelayMs(System.nanoTime());
+        if (delayMs >= 0L) {
+            mainHandler.postDelayed(pendingFreezeExpiryCheckRunnable, Math.max(4L, delayMs + 2L));
+        }
+    }
+
+    @Override public boolean recalculateViewportOnUserInput() { return viewportController.recalculateViewportOnUserInput(); }
+    @Override public void onUserPromptSubmitted() { viewportController.onUserPromptSubmitted(); }
+    @Override public void onUserScrollGestureStarted() { }
     @Override public void onPasteToTerminalRequested(String pasteText) { copySheetController.handlePasteToTerminalRequest(pasteText); }
     @Override public void onSessionTitleChanged() { chromeViews.invalidateCachedTitle(); refreshActiveSessionViewport(true, true); }
+    @Override public void onTopHudChildVisibilityChanged() { if (chromeViews != null) chromeViews.syncHeaderSlotVisibility(); }
     @Override public void onRetryIntegrityAndReconnect() { transitionToState(UiState.LOADING); evaluateIntegrityAndBoot(getIntent()); }
     @Override public void onSaveEndpointsAndReconnect() { transitionToState(UiState.LOADING); wsClient.reconnectNow(); }
 

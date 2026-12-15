@@ -116,7 +116,7 @@ public final class QuietWatchModeIntegrationTest {
 
         validIdToken = signJwt("kid-q1", oidcKp, Instant.now().getEpochSecond() + 1800);
 
-        ptyManager = new PtySessionManager(false, null);
+        ptyManager = new PtySessionManager(false, newIsolatedTestTmuxSocket());
         wsServer = new MtlsWebSocketServer(
                 cfg, serverSslCtx, 0, InetAddress.getByName("127.0.0.1"), arpGate, oidcVerifier, ptyManager);
         wsServer.start();
@@ -655,7 +655,7 @@ public final class QuietWatchModeIntegrationTest {
         // Real tmux discovery bootstrap, live tmux shadowBuffer resize sync, and real tmux `exit 42` status
         String sock = "pdca2_it_tmux_" + ProcessHandle.current().pid();
         try {
-            Process pre = new ProcessBuilder("tmux", "-L", sock, "new-session", "-d", "-s", "hist-yn",
+            Process pre = new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "new-session", "-d", "-s", "hist-yn",
                     "-x", "80", "-y", "24", "/bin/bash", "--norc", "--noprofile", "-c",
                     "printf 'Historical log\\nContinue installation? [Y/n] '; exec sleep 25")
                     .redirectErrorStream(true).start();
@@ -674,7 +674,7 @@ public final class QuietWatchModeIntegrationTest {
                     Assert.assertTrue(tmuxAlerts.isEmpty(),
                             "Pre-existing idle tmux scrollback must not fire startup alert: " + tmuxAlerts);
 
-                    new ProcessBuilder("tmux", "-L", sock, "resize-window", "-t", "hist-yn", "-x", "110", "-y", "18")
+                    new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "resize-window", "-t", "hist-yn", "-x", "110", "-y", "18")
                             .redirectErrorStream(true).start().waitFor(2, TimeUnit.SECONDS);
                     Thread.sleep(400L);
                     List<SessionSummary> afterResize = tmuxPty.listSessions(true);
@@ -706,7 +706,7 @@ public final class QuietWatchModeIntegrationTest {
                 }
             }
         } finally {
-            new ProcessBuilder("tmux", "-L", sock, "kill-server").redirectErrorStream(true).start().waitFor(2, TimeUnit.SECONDS);
+            new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server").redirectErrorStream(true).start().waitFor(2, TimeUnit.SECONDS);
         }
     }
 
@@ -1029,5 +1029,30 @@ public final class QuietWatchModeIntegrationTest {
             } catch (IOException ignored) {
             }
         }
+    }
+
+    private static final java.util.Set<String> TRACKED_TEST_TMUX_SOCKETS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static String newIsolatedTestTmuxSocket() {
+        String s = "chaosterm-test-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        TRACKED_TEST_TMUX_SOCKETS.add(s);
+        return s;
+    }
+
+    @org.testng.annotations.AfterMethod(alwaysRun = true)
+    public void cleanupIsolatedTestTmuxSocketsAfterMethod() {
+        for (String sock : TRACKED_TEST_TMUX_SOCKETS) {
+            if (sock != null && !sock.isBlank()) {
+                try {
+                    new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server")
+                            .redirectErrorStream(true)
+                            .start()
+                            .waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        TRACKED_TEST_TMUX_SOCKETS.clear();
     }
 }

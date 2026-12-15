@@ -84,6 +84,8 @@ public final class ProtocolCoreVerificationTest {
                 ProtocolCoreVerificationTest::testAnsiUnicodeWcwidthAndWideCellHealing);
         runTest("AnsiTerminalBuffer: PDCA-2 bidirectional reflow, Kitty CSI guard, independent DECSC/1049, REP/CBT/DCS & Emoji ZWJ/VS16",
                 ProtocolCoreVerificationTest::testAnsiPdca2ReflowKittyDecscEdRepDcsAndEmojiClusters);
+        runTest("TerminalKeyEncoder: single-line & multiline composer prompt escaped single-line encoding",
+                ProtocolCoreVerificationTest::testComposerPromptSingleEscapedLineEncoding);
 
         System.out.println("-------------------------------------------------------------------------------");
         System.out.printf("SUMMARY: %d passed, %d failed%n", passed, failed);
@@ -1027,5 +1029,32 @@ public final class ProtocolCoreVerificationTest {
         org.testng.Assert.assertTrue(arabHit.matched());
         org.testng.Assert.assertEquals(arabLine.plainText().charAt(arabHit.start()), 'X',
                 "ADV3-04b: Non-emoji Arabic ZWJ must not widen or shift cursor off 'X'");
+    }
+
+    @Test
+    public void verifyComposerPromptSingleEscapedLineEncoding() {
+        testComposerPromptSingleEscapedLineEncoding();
+    }
+
+    private static void testComposerPromptSingleEscapedLineEncoding() {
+        assertEquals("", TerminalKeyEncoder.encodeComposerPromptToSingleEscapedLine(null), "Null draft -> empty");
+        assertEquals("", TerminalKeyEncoder.encodeComposerPromptToSingleEscapedLine(""), "Empty draft -> empty");
+        assertEquals("", TerminalKeyEncoder.encodeComposerPromptToSingleEscapedLine("\n\r\n\r"), "Newline-only draft -> empty");
+        assertEquals("git status", TerminalKeyEncoder.encodeComposerPromptToSingleEscapedLine("git status"),
+                "Single-line prompt passes through unchanged");
+
+        String multiline = "First line\nSecond line\r\nThird line\n";
+        String encoded = TerminalKeyEncoder.encodeComposerPromptToSingleEscapedLine(multiline);
+        assertEquals("First line\\nSecond line\\nThird line", encoded,
+                "Multiline LF + CRLF + trailing LF encodes to single escaped line");
+        assertTrue(encoded.indexOf('\n') < 0 && encoded.indexOf('\r') < 0,
+                "Encoded prompt must contain zero raw 0x0A or 0x0D control chars");
+
+        String complex = "\nStep 1: inspect\n\nStep 2: test\rStep 3: commit\t--amend\r\n\n";
+        String encodedComplex = TerminalKeyEncoder.encodeComposerPromptToSingleEscapedLine(complex);
+        assertEquals("\\nStep 1: inspect\\n\\nStep 2: test\\nStep 3: commit\t--amend", encodedComplex,
+                "Leading & consecutive internal newlines escaped while trailing newlines stripped");
+        assertTrue(encodedComplex.indexOf('\n') < 0 && encodedComplex.indexOf('\r') < 0,
+                "Complex encoded prompt must contain zero raw 0x0A or 0x0D control chars");
     }
 }

@@ -855,16 +855,28 @@ def count_external_clients():
 def external_gui_watchdog():
     if session_kind not in ("desk", "headed"):
         return
-    observed_external = count_external_clients() > 0
+    # For mobile-spawned `headed` sessions, require a desktop GUI terminal client to remain
+    # continuously attached for >= 8 polls (>= 2.0s) before latching `observed_external`.
+    # Under `systemd --user` (locked screen, remote INTERNET_E2EE, or unavailable Wayland/X11),
+    # a probed GUI launcher (`gnome-terminal`, `kitty`, `alacritty`, `xterm`) may briefly attach
+    # `tmux attach-session` onto a transient PTY and exit during window initialization (< 2.0s);
+    # resetting `ext_streak` preserves the newly spawned mobile session instead of killing it.
+    MIN_HEADED_STABLE_POLLS = 8
+    init_ext = count_external_clients()
+    ext_streak = 1 if init_ext > 0 else 0
+    observed_external = (session_kind == "desk" and init_ext > 0)
     zero_streak = 0
     while not stop_event.wait(0.25):
         ext = count_external_clients()
         if ext < 0:
             break
         if ext > 0:
-            observed_external = True
+            ext_streak += 1
             zero_streak = 0
+            if session_kind == "desk" or ext_streak >= MIN_HEADED_STABLE_POLLS:
+                observed_external = True
         else:
+            ext_streak = 0
             zero_streak += 1
             if observed_external or (session_kind == "desk" and zero_streak >= 4):
                 try:

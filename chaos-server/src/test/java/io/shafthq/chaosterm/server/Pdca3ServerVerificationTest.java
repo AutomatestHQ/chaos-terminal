@@ -120,7 +120,7 @@ public final class Pdca3ServerVerificationTest {
 
         E2eeHarness harness = buildE2eeHarness(tmpDir, tmuxSock, true);
         try {
-            runBoundedCommand(5_000L, "tmux", "-L", tmuxSock, "new-session", "-d",
+            runBoundedCommand(5_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "new-session", "-d",
                     "-s", "claude", "-x", "120", "-y", "36",
                     "python3", "-u", tuiScript.toString(), readyFlag.toString(), resultFile.toString());
 
@@ -314,7 +314,7 @@ public final class Pdca3ServerVerificationTest {
                 StandardCharsets.UTF_8);
         launcherSh.toFile().setExecutable(true);
 
-        try (PtySessionManager mgr = new PtySessionManager(false, null)) {
+        try (PtySessionManager mgr = new PtySessionManager(false, newIsolatedTestTmuxSocket())) {
             SessionSummary s = mgr.startSession("icanon-32k", tmpDir.toString(), 100, 30,
                     launcherSh.toString(), "pty", Boolean.FALSE);
 
@@ -394,7 +394,7 @@ public final class Pdca3ServerVerificationTest {
         String tmuxSock = "pdca3_c_" + UUID.randomUUID().toString().substring(0, 8);
         try {
             // 1. Split-pane exit-code isolation test
-            runBoundedCommand(5_000L, "tmux", "-L", tmuxSock, "new-session", "-d",
+            runBoundedCommand(5_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "new-session", "-d",
                     "-s", "split-iso", "-x", "120", "-y", "36", "/bin/sh");
 
             CountDownLatch exitLatch = new CountDownLatch(1);
@@ -415,7 +415,7 @@ public final class Pdca3ServerVerificationTest {
 
                 Thread.sleep(250L);
                 // Open a split pane in split-iso that exits with status 77
-                runBoundedCommand(5_000L, "tmux", "-L", tmuxSock, "split-window", "-t", "split-iso", "/bin/sh -c 'exit 77'");
+                runBoundedCommand(5_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "split-window", "-t", "split-iso", "/bin/sh -c 'exit 77'");
                 Thread.sleep(300L);
 
                 // Verify split pane closed immediately (NOT stuck as "Pane is dead") and only 1 pane remains
@@ -433,7 +433,7 @@ public final class Pdca3ServerVerificationTest {
             }
 
             // 2. Daemon shutdown / close() cleanup test: live external session must revert remain-on-exit off
-            runBoundedCommand(5_000L, "tmux", "-L", tmuxSock, "new-session", "-d",
+            runBoundedCommand(5_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "new-session", "-d",
                     "-s", "desktop-live", "-x", "120", "-y", "36", "/bin/sh");
             try (PtySessionManager mgr2 = new PtySessionManager(true, tmuxSock)) {
                 List<SessionSummary> d2 = mgr2.listSessions(true);
@@ -452,10 +452,10 @@ public final class Pdca3ServerVerificationTest {
 
             // Typing `exit` on desktop after daemon shutdown must close session in < 250ms (never "Pane is dead")
             long tExit0 = System.currentTimeMillis();
-            runBoundedCommand(5_000L, "tmux", "-L", tmuxSock, "send-keys", "-t", "desktop-live", "exit", "Enter");
+            runBoundedCommand(5_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "send-keys", "-t", "desktop-live", "exit", "Enter");
             boolean closedFast = false;
             while ((System.currentTimeMillis() - tExit0) < 1_000L) {
-                Process hp = new ProcessBuilder("tmux", "-L", tmuxSock, "has-session", "-t", "desktop-live")
+                Process hp = new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "has-session", "-t", "desktop-live")
                         .redirectErrorStream(true).start();
                 hp.waitFor(500, TimeUnit.MILLISECONDS);
                 if (hp.exitValue() != 0) {
@@ -668,7 +668,7 @@ public final class Pdca3ServerVerificationTest {
      */
     @Test(groups = "posix-pty", timeOut = 15_000L)
     public void testF_adv2Srv08_procWalkThrottledWithin200msEvenWhileWorking() throws Exception {
-        try (PtySessionManager mgr = new PtySessionManager(false, null)) {
+        try (PtySessionManager mgr = new PtySessionManager(false, newIsolatedTestTmuxSocket())) {
             SessionSummary s = mgr.startSession("osc-burst", "/tmp", 80, 24, "/bin/sh", "pty", Boolean.FALSE);
             Field sessionsF = PtySessionManager.class.getDeclaredField("sessionsById");
             sessionsF.setAccessible(true);
@@ -925,7 +925,7 @@ public final class Pdca3ServerVerificationTest {
                 false);
         SSLContext srvSsl = PinnedMtlsFactory.createServerSslContext(srvKs, pass, cliId.spkiSha256Hex());
 
-        PtySessionManager ptyMgr = new PtySessionManager(enableTmuxDiscovery, tmuxSock);
+        PtySessionManager ptyMgr = new PtySessionManager(enableTmuxDiscovery, tmuxSock != null ? tmuxSock : newIsolatedTestTmuxSocket());
         MtlsWebSocketServer ws = new MtlsWebSocketServer(
                 cfg, srvSsl, 0, InetAddress.getLoopbackAddress(), arpGate, oidc, ptyMgr, srvId);
         ws.start();
@@ -1051,5 +1051,30 @@ public final class Pdca3ServerVerificationTest {
                 return new String(buf, StandardCharsets.UTF_8);
             }
         }
+    }
+
+    private static final java.util.Set<String> TRACKED_TEST_TMUX_SOCKETS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static String newIsolatedTestTmuxSocket() {
+        String s = "chaosterm-test-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        TRACKED_TEST_TMUX_SOCKETS.add(s);
+        return s;
+    }
+
+    @org.testng.annotations.AfterMethod(alwaysRun = true)
+    public void cleanupIsolatedTestTmuxSocketsAfterMethod() {
+        for (String sock : TRACKED_TEST_TMUX_SOCKETS) {
+            if (sock != null && !sock.isBlank()) {
+                try {
+                    new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server")
+                            .redirectErrorStream(true)
+                            .start()
+                            .waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        TRACKED_TEST_TMUX_SOCKETS.clear();
     }
 }
