@@ -435,4 +435,119 @@ public final class Pdca3NotificationRegressionTest {
         Assert.assertEquals(fin.alert().alertKind(), AlertKind.TASK_FINISHED);
         Assert.assertTrue(fin.alert().message().contains("All 9 audit fixes applied and verified."));
     }
+
+    @Test
+    public void videoProducerScreenshot45575_subagentTrayBelowPromptStaysWorkingUntilSubagentCompletes() {
+        AnsiTerminalBuffer buf = new AnsiTerminalBuffer(96, 36, 64);
+        TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
+        // Simulate Gemini CLI / Orchestrator running inside node/shell where subagent runs in-process (0 child PIDs)
+        ProcSnapshot orchestratorNoChild = new ProcSnapshot(
+                700L, 700L, "node", AgentKind.NONE, "", 0, "", false, 1_000L);
+
+        det.onUserInput("approved to proceed and implement selfie cam restore\r".getBytes(StandardCharsets.UTF_8), 1_000L);
+        String screenWithSubagentTray =
+                "\u001B[2J\u001B[H"
+                        + "> approved to track upstream chaosengine-harness enhancement.\r\n"
+                        + "87.3k in | 6.7k out | 3.6k thinking\r\n"
+                        + "● ManageSubagents(list) (ctrl+o to expand)\r\n"
+                        + "The Video Editing Specialist subagent is finalizing its audit of the Sonic v3 contact sheets.\r\n"
+                        + "Once its v4 product decisions arrive, I will finalize the execution plan:\r\n"
+                        + "1. Filing the upstream ShaftHQ/chaosengine-harness issue.\r\n"
+                        + "2. Implementing skills/selfie-cam-restore/ in a clean worktree.\r\n"
+                        + "3. Producing Sonic v4 using skills/selfie-cam-restore/.\r\n"
+                        + "────────────────────────────────────────────────────────────────────\r\n"
+                        + "> \r\n"
+                        + "────────────────────────────────────────────────────────────────────\r\n"
+                        + "  ● Agent(research: Video Editing Specialist)  BGM l... · 7m35s\r\n"
+                        + "────────────────────────────────────────────────────────────────────\r\n"
+                        + "? for shortcuts      auto · Orchestrator · Gemini 4 Neon · high";
+        det.onPtyOutput(screenWithSubagentTray, 2_500L);
+
+        // Must recognize Orchestrator / shortcuts chrome as agent and hold WORKING
+        StepEvaluation ev0 = det.evaluate(orchestratorNoChild, 3_000L);
+        Assert.assertEquals(ev0.currentState(), ActivityState.WORKING);
+        Assert.assertNull(ev0.alert());
+
+        // Premature OSC 9 "Turn complete" while subagent is in bottom tray MUST be suppressed
+        det.onPtyOutput("\u001B]9;Turn complete\u0007", 4_000L);
+        StepEvaluation evOsc = det.evaluate(orchestratorNoChild, 4_050L);
+        Assert.assertEquals(evOsc.currentState(), ActivityState.WORKING,
+                "Premature OSC Turn complete must NOT mark session done while subagent tray is active");
+        Assert.assertNull(evOsc.alert());
+
+        // Premature parent Stop hook (activeSubagents=0 from a naive parent-only stop hook) MUST be suppressed
+        HookSignal prematureParentStop = new HookSignal("stop", 0, "Orchestrator yielded", 5_000L);
+        StepEvaluation evHook = det.evaluate(orchestratorNoChild, prematureParentStop, 5_100L);
+        Assert.assertEquals(evHook.currentState(), ActivityState.WORKING,
+                "Premature parent Stop hook must NOT mark session done while subagent tray is active");
+        Assert.assertNull(evHook.alert());
+
+        // Across 10s, 30s, 90s, and 300s of silent subagent LLM reasoning (even without timer redraws),
+        // session MUST remain WORKING (never TASK_FINISHED and never NEEDS_INPUT on numbered deliverable list!)
+        for (long t : new long[]{12_000L, 30_000L, 90_000L, 300_000L}) {
+            StepEvaluation mid = det.evaluate(orchestratorNoChild, prematureParentStop, t);
+            Assert.assertEquals(mid.currentState(), ActivityState.WORKING,
+                    "Session must stay WORKING while subagent tray is present at t=" + t);
+            Assert.assertNull(mid.alert(), "Must emit ZERO push notifications while subagent works at t=" + t);
+        }
+
+        // Now subagent finishes, tray clears, final summary prints above `> `, while upper `● ManageSubagents(list) (ctrl+o to expand)` remains in scrollback
+        String finalScreen =
+                "\u001B[2J\u001B[H"
+                        + "● ManageSubagents(list) (ctrl+o to expand)\r\n"
+                        + "All three deliverables completed: PR opened and Sonic v4 uploaded to Drive.\r\n"
+                        + "────────────────────────────────────────────────────────────────────\r\n"
+                        + "> \r\n"
+                        + "────────────────────────────────────────────────────────────────────\r\n"
+                        + "? for shortcuts      auto · Orchestrator · Gemini 4 Neon · high";
+        det.onPtyOutput(finalScreen, 310_000L);
+
+        // Before 6s settle window: still WORKING, zero premature alert
+        Assert.assertNull(det.evaluate(orchestratorNoChild, 315_900L).alert());
+
+        // At +6,000ms continuous idle-prompt stability with zero active tasks/subagents: fires TASK_FINISHED once!
+        StepEvaluation done = det.evaluate(orchestratorNoChild, 316_000L);
+        Assert.assertEquals(done.currentState(), ActivityState.TASK_FINISHED);
+        Assert.assertNotNull(done.alert());
+        Assert.assertEquals(done.alert().alertKind(), AlertKind.TASK_FINISHED);
+        Assert.assertTrue(done.alert().message().contains("All three deliverables completed"),
+                "Unexpected preview: " + done.alert().message());
+    }
+
+    @Test
+    public void activeBashesAndChildTasksSuppressPrematureOscAndLowConfidencePrompts_butAllowRealFocusedApproval() {
+        AnsiTerminalBuffer buf = new AnsiTerminalBuffer(96, 30, 64);
+        TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
+        ProcSnapshot claudeNoChild = new ProcSnapshot(
+                800L, 800L, "claude", AgentKind.CLAUDE, "claude", 0, "", false, 1_000L);
+
+        det.onUserInput("run background suite\r".getBytes(StandardCharsets.UTF_8), 1_000L);
+        // Footer shows `· 2 bashes ·` and prose contains a non-focused rhetorical question `How would you like to proceed?`
+        det.onPtyOutput(
+                "\u001B[2J\u001B[H"
+                        + "Background test suite started. We will ask: How would you like to proceed? once results arrive.\r\n"
+                        + "❯ \r\n"
+                        + "? for shortcuts · 2 bashes · 84% context left",
+                2_000L);
+        for (long t : new long[]{2_800L, 10_000L, 25_000L}) {
+            StepEvaluation step = det.evaluate(claudeNoChild, t);
+            Assert.assertEquals(step.currentState(), ActivityState.WORKING,
+                    "Active `2 bashes` in status bar must hold WORKING at t=" + t);
+            Assert.assertNull(step.alert());
+        }
+
+        // Genuine cursor-focused approval picker (`❯ 1. Yes / 2. No`) while subagent paused for permission MUST notify NEEDS_INPUT
+        det.onPtyOutput(
+                "\u001B[2J\u001B[H"
+                        + "Subagent needs permission to run `ffmpeg`:\r\n"
+                        + "Do you want to proceed?\r\n"
+                        + "❯ 1. Yes\r\n"
+                        + "  2. No\r\n"
+                        + "Enter to confirm · Esc to cancel",
+                30_000L);
+        StepEvaluation approval = det.evaluate(claudeNoChild, 30_700L);
+        Assert.assertEquals(approval.currentState(), ActivityState.NEEDS_INPUT);
+        Assert.assertNotNull(approval.alert());
+        Assert.assertEquals(approval.alert().alertKind(), AlertKind.NEEDS_INPUT);
+    }
 }

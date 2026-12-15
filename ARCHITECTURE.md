@@ -3,7 +3,7 @@
 - **Canonical Governance:** [AGENTS.md](AGENTS.md) | **Documentation Hub:** [docs/INDEX.md](docs/INDEX.md)
 - **Related Specs:** [SECURITY.md](SECURITY.md) | [GLOSSARY.md](GLOSSARY.md) | [README.md](README.md)
 
-**ChaosTerminal** (`ShaftHQ/chaos-terminal`, release `4.2.0`) is a hardware-locked, zero-trust mobile
+**ChaosTerminal** (`ShaftHQ/chaos-terminal`, release `4.2.1`) is a hardware-locked, zero-trust mobile
 terminal control plane pairing a single owner-controlled workstation (`chaos-server`) with a single owner-controlled
 Android handheld (`android-app`, API `29..35`) over local Wi-Fi mTLS 1.3 or an outbound E2EE WebSocket tunnel.
 
