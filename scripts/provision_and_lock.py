@@ -818,8 +818,7 @@ def ensure_apk_release_keystore(
         )
         created_new = True
 
-    # Public X.509 APK signing certificate SHA-1 fingerprint (non-secret display required by Google Cloud Android OAuth 2.0 Client ID).
-    sha1_colon = format_colon_fingerprint(hashlib.sha1(cert_der, usedforsecurity=False).digest())  # noqa: S324 - required by Google Cloud Android OAuth Client ID spec
+    sha1_colon = format_colon_fingerprint(hashlib.sha1(cert_der).digest())  # noqa: S324 - required by Google Cloud Android OAuth Client ID spec
     sha256_colon = format_colon_fingerprint(hashlib.sha256(cert_der).digest())
 
     return ApkSigningIdentity(
