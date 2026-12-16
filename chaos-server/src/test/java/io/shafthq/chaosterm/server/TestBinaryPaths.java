@@ -22,13 +22,13 @@ final class TestBinaryPaths {
         String javaHome = System.getProperty("java.home");
         if (javaHome != null && !javaHome.isBlank()) {
             Path candidate = Path.of(javaHome, "bin", exeName).toAbsolutePath().normalize();
-            if (Files.isExecutable(candidate)) {
+            if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) {
                 return candidate.toString();
             }
             Path parentBin = Path.of(javaHome).toAbsolutePath().normalize().getParent();
             if (parentBin != null) {
                 Path jdkCandidate = parentBin.resolve("bin").resolve(exeName).normalize();
-                if (Files.isExecutable(jdkCandidate)) {
+                if (Files.isRegularFile(jdkCandidate) && Files.isExecutable(jdkCandidate)) {
                     return jdkCandidate.toString();
                 }
             }
@@ -41,7 +41,7 @@ final class TestBinaryPaths {
                     continue;
                 }
                 Path candidate = Path.of(dir.trim(), exeName).toAbsolutePath().normalize();
-                if (Files.isExecutable(candidate)) {
+                if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) {
                     return candidate.toString();
                 }
             }

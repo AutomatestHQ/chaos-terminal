@@ -14,6 +14,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.OpenOption;
@@ -669,8 +670,8 @@ public final class PtySessionManager implements AutoCloseable {
 
     private static Path createPrivateEphemeralHomeDir() {
         try {
-            Path cwd = Path.of(".").toAbsolutePath().normalize();
-            FileAttribute<?>[] attrs = supportsPosix(cwd)
+            boolean posixDefault = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
+            FileAttribute<?>[] attrs = posixDefault
                     ? new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(PERMS_0700)}
                     : new FileAttribute<?>[0];
             Path created = Files.createTempDirectory("chaosterm-ephemeral-home-", attrs)
