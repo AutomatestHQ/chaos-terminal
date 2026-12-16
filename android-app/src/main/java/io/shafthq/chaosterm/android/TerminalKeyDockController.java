@@ -129,25 +129,46 @@ final class TerminalKeyDockController {
         return EnterKeyDisposition.INSERT_COMPOSER_NEWLINE;
     }
 
+    private static boolean isEmptyOrNewlineOnlyDraft(String rawText) {
+        if (rawText == null || rawText.isEmpty()) {
+            return true;
+        }
+        for (int i = 0, n = rawText.length(); i < n; i++) {
+            char c = rawText.charAt(i);
+            if (c != '\n' && c != '\r') {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * Builds the outbound wire frame sequence when clicking the explicit Send button in
-     * {@code ⏎ Line} composer mode: bare {@code "\r"} when empty/newline-only, or the single-line
-     * escaped payload (zero raw {@code \n}/{@code \r}) followed by one submit {@code "\r"}.
+     * {@code ⏎ Line} composer mode: bare {@code "\r"} when empty/newline-only, unwrapped single-line
+     * payload + {@code "\r"} when single-line, or real-newline multi-line payload (wrapped in
+     * DECSET 2004 {@code \033[200~...\033[201~} when {@code bracketedPasteForMultiLine} is active)
+     * followed by one delayed submit {@code "\r"}.
      */
     static List<String> buildLineComposerSendWireFrames(String rawComposerDraft) {
-        String prelim =
-                TerminalKeyEncoder.encodeComposerPromptToSingleEscapedLine(rawComposerDraft);
-        if (prelim.isEmpty()) {
+        return buildLineComposerSendWireFrames(rawComposerDraft, false);
+    }
+
+    static List<String> buildLineComposerSendWireFrames(
+            String rawComposerDraft, boolean bracketedPasteForMultiLine) {
+        if (isEmptyOrNewlineOnlyDraft(rawComposerDraft)) {
             return Collections.singletonList("\r");
         }
-        // ADV2-KEY-03: Strip unsafe C0/C1 control bytes before encoding single-line escaped payload + +45ms CR
-        String sanitized = TerminalKeyEncoder.sanitizePastePayload(rawComposerDraft);
-        String escapedSingleLine =
-                TerminalKeyEncoder.encodeComposerPromptToSingleEscapedLine(sanitized);
-        if (escapedSingleLine.isEmpty()) {
+        // ADV2-KEY-03: Strip unsafe C0/C1 control bytes before framing real-newline or bracketed-paste payload + +45ms CR
+        String cleanDraft = TerminalKeyEncoder.normalizeComposerDraft(rawComposerDraft);
+        if (cleanDraft.isEmpty()) {
             return Collections.emptyList();
         }
-        return Collections.unmodifiableList(Arrays.asList(escapedSingleLine, "\r"));
+        boolean multiLine = cleanDraft.indexOf('\n') >= 0;
+        String wirePayload =
+                (multiLine && bracketedPasteForMultiLine)
+                        ? TerminalKeyEncoder.encodePaste(cleanDraft, true)
+                        : cleanDraft;
+        return Collections.unmodifiableList(Arrays.asList(wirePayload, "\r"));
     }
 
     private static final String STATE_RAW_INPUT_MODE = "chaosterm_state_raw_input_mode";
@@ -1619,6 +1640,41 @@ final class TerminalKeyDockController {
         return active != null ? active.buffer().kittyKeyboardFlags() : 0;
     }
 
+    private static String stripExecutableSuffix(String lowerBase) {
+        if (lowerBase.length() > 4 && lowerBase.endsWith(".exe")) {
+            return lowerBase.substring(0, lowerBase.length() - 4);
+        }
+        return lowerBase;
+    }
+
+    private static String basenameLower(String pathToken) {
+        int slash = Math.max(pathToken.lastIndexOf('/'), pathToken.lastIndexOf('\\'));
+        String base = (slash >= 0) ? pathToken.substring(slash + 1) : pathToken;
+        while (base.startsWith("-")) {
+            base = base.substring(1);
+        }
+        return stripExecutableSuffix(base.toLowerCase(Locale.ROOT));
+    }
+
+    private static int indexOfFirstWhitespace(String text) {
+        for (int i = 0, n = text.length(); i < n; i++) {
+            if (Character.isWhitespace(text.charAt(i))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int indexOfFirstPathSeparator(String text, int endExclusive) {
+        for (int i = 0; i < endExclusive; i++) {
+            char c = text.charAt(i);
+            if (c == '/' || c == '\\') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     private static String extractExecutableBasename(String rawCommand) {
         if (rawCommand == null) {
             return "";
@@ -1627,6 +1683,32 @@ final class TerminalKeyDockController {
         if (trimmed.isEmpty()) {
             return "";
         }
+        char first = trimmed.charAt(0);
+        if (first == '"' || first == '\'') {
+            int close = trimmed.indexOf(first, 1);
+            String quoted = (close > 1) ? trimmed.substring(1, close) : trimmed.substring(1);
+            return basenameLower(quoted);
+        }
+        String lowerTrimmed = trimmed.toLowerCase(Locale.ROOT);
+        int exeIdx = lowerTrimmed.indexOf(".exe");
+        if (exeIdx > 0) {
+            int afterExe = exeIdx + 4;
+            if (afterExe == trimmed.length() || Character.isWhitespace(trimmed.charAt(afterExe))) {
+                int firstSpace = indexOfFirstWhitespace(trimmed);
+                if (firstSpace < 0) {
+                    return basenameLower(trimmed.substring(0, afterExe));
+                }
+                int firstSep = indexOfFirstPathSeparator(trimmed, firstSpace);
+                String prefixBeforeExe = trimmed.substring(0, exeIdx);
+                int lastSepBeforeExe =
+                        Math.max(
+                                prefixBeforeExe.lastIndexOf('/'),
+                                prefixBeforeExe.lastIndexOf('\\'));
+                if (firstSep >= 0 && lastSepBeforeExe > firstSpace) {
+                    return basenameLower(trimmed.substring(0, afterExe));
+                }
+            }
+        }
         String[] tokens = trimmed.split("\\s+");
         String candidate = "";
         for (int i = 0; i < tokens.length; i++) {
@@ -1634,12 +1716,7 @@ final class TerminalKeyDockController {
             if (tok.isEmpty()) {
                 continue;
             }
-            int slash = Math.max(tok.lastIndexOf('/'), tok.lastIndexOf('\\'));
-            String base = (slash >= 0) ? tok.substring(slash + 1) : tok;
-            while (base.startsWith("-")) {
-                base = base.substring(1);
-            }
-            String lower = base.toLowerCase(Locale.ROOT);
+            String lower = basenameLower(tok);
             if (i == 0 && "env".equals(lower)) {
                 continue;
             }
@@ -1689,6 +1766,7 @@ final class TerminalKeyDockController {
                     "claude",
                     "codex",
                     "gemini",
+                    "grok",
                     "opencode",
                     "aider",
                     "bash",
@@ -1697,6 +1775,7 @@ final class TerminalKeyDockController {
                     "nu",
                     "nushell",
                     "pwsh",
+                    "powershell",
                     "python",
                     "python3",
                     "ipython",
@@ -1928,7 +2007,10 @@ final class TerminalKeyDockController {
 
         String rawDraft =
                 commandEditText.getText() != null ? commandEditText.getText().toString() : "";
-        List<String> wireFrames = buildLineComposerSendWireFrames(rawDraft);
+        final TerminalSessionModel activeSession =
+                wsClient != null ? wsClient.getSession(sid) : null;
+        final boolean useBpForMultiLine = shouldUseBracketedPasteForSession(activeSession, true);
+        List<String> wireFrames = buildLineComposerSendWireFrames(rawDraft, useBpForMultiLine);
         if (wireFrames.isEmpty()) {
             clearComposerDraftQuietlyIfPresent();
             return;
@@ -1944,27 +2026,21 @@ final class TerminalKeyDockController {
             return;
         }
 
-        final String escapedSingleLine = wireFrames.get(0);
+        final String wirePayload = wireFrames.get(0);
         final String submitCr = wireFrames.get(1);
-        String historyDraft =
-                TerminalKeyEncoder.sanitizePastePayload(rawDraft)
-                        .replace("\r\n", "\n")
-                        .replace('\r', '\n');
-        while (historyDraft.endsWith("\n")) {
-            historyDraft = historyDraft.substring(0, historyDraft.length() - 1);
-        }
+        final String historyDraft = TerminalKeyEncoder.normalizeComposerDraft(rawDraft);
         recordCommandHistoryIfBounded(historyDraft);
-        showSessionScopedCommandEcho(escapedSingleLine);
+        showSessionScopedCommandEcho(historyDraft);
         clearComposerDraftQuietlyIfPresent();
         final boolean sentWireResize = host.recalculateViewportOnUserInput();
         if (!isActiveSessionInAltScreen()) {
             host.onUserPromptSubmitted();
         }
 
-        final int utf8Bytes = escapedSingleLine.getBytes(StandardCharsets.UTF_8).length;
+        final int utf8Bytes = wirePayload.getBytes(StandardCharsets.UTF_8).length;
         final long submitCrDelayMs = computePostPayloadCrDelayMs(utf8Bytes);
         final long payloadDelayMs = sentWireResize ? SIGWINCH_SETTLE_DELAY_MS : 0L;
-        enqueueOrderedSessionInput(sid, escapedSingleLine, payloadDelayMs, 0L, false);
+        enqueueOrderedSessionInput(sid, wirePayload, payloadDelayMs, 0L, false);
         enqueueOrderedSessionInput(
                 sid, submitCr, payloadDelayMs + submitCrDelayMs, submitCrDelayMs, false);
     }
@@ -1979,11 +2055,7 @@ final class TerminalKeyDockController {
             return;
         }
         final String sid = activeSessionId;
-        String cleanText = TerminalKeyEncoder.sanitizePastePayload(normalizedClip);
-        cleanText = cleanText.replace("\r\n", "\n").replace('\r', '\n');
-        while (cleanText.endsWith("\n")) {
-            cleanText = cleanText.substring(0, cleanText.length() - 1);
-        }
+        String cleanText = TerminalKeyEncoder.normalizeComposerDraft(normalizedClip);
         clearComposerDraftQuietlyIfPresent();
         if (cleanText.isEmpty()) {
             boolean sentResize = host.recalculateViewportOnUserInput();

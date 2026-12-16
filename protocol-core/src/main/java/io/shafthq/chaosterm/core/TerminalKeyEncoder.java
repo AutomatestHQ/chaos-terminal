@@ -266,6 +266,41 @@ public final class TerminalKeyEncoder {
     }
 
     /**
+     * Sanitizes unsafe C0/C1 control bytes (preserving {@code \t} and line breaks), normalizes
+     * {@code \r\n} and {@code \r} to real {@code \n} ({@code 0x0A}) newlines, and strips trailing
+     * {@code \n} characters at the end of a {@code ⏎ Line} composer draft. Unlike
+     * {@link #encodeComposerPromptToSingleEscapedLine(String)}, internal {@code \n} newlines are
+     * preserved verbatim so multi-line shell commands, comments, and heredocs execute intact.
+     */
+    public static String normalizeComposerDraft(CharSequence rawText) {
+        if (rawText == null || rawText.length() == 0) {
+            return "";
+        }
+        String sanitized = sanitizePastePayload(rawText);
+        if (sanitized.isEmpty()) {
+            return "";
+        }
+        int len = sanitized.length();
+        StringBuilder normalized = new StringBuilder(len);
+        for (int i = 0; i < len; i++) {
+            char c = sanitized.charAt(i);
+            if (c == '\r') {
+                if (i + 1 < len && sanitized.charAt(i + 1) == '\n') {
+                    i++;
+                }
+                normalized.append('\n');
+            } else {
+                normalized.append(c);
+            }
+        }
+        int trimmedLen = normalized.length();
+        while (trimmedLen > 0 && normalized.charAt(trimmedLen - 1) == '\n') {
+            trimmedLen--;
+        }
+        return trimmedLen == 0 ? "" : normalized.substring(0, trimmedLen);
+    }
+
+    /**
      * Normalizes {@code \r\n} and {@code \r} line breaks to {@code \n}, strips trailing {@code \n}
      * characters at the end of the composer draft (returning {@code ""} when empty or newline-only),
      * and encodes every remaining internal {@code \n} ({@code 0x0A}) as the literal two-character

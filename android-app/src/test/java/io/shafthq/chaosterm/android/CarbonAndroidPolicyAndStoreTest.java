@@ -872,30 +872,78 @@ public final class CarbonAndroidPolicyAndStoreTest {
                         false, new ModifierStateMachine.Chord(true, false, false)),
                 TerminalKeyDockController.EnterKeyDisposition.DISPATCH_RAW_PTY_ENTER);
 
-        // 5. Explicit Send button wire framing: empty -> bare "\r"; single-line unchanged; multiline -> single escaped line + "\r"
+        // 5. Explicit Send button wire framing: empty -> bare "\r"; control-only -> empty; single-line unwrapped;
+        //    multiline -> real '\n' newlines (wrapped in DECSET 2004 bracketed paste when session supports it) + "\r"
         Assert.assertEquals(
-                TerminalKeyDockController.buildLineComposerSendWireFrames(""), List.of("\r"));
+                TerminalKeyDockController.buildLineComposerSendWireFrames("", true), List.of("\r"));
         Assert.assertEquals(
-                TerminalKeyDockController.buildLineComposerSendWireFrames("\n\r\n"),
+                TerminalKeyDockController.buildLineComposerSendWireFrames("\n\r\n", true),
                 List.of("\r"));
         Assert.assertEquals(
-                TerminalKeyDockController.buildLineComposerSendWireFrames("git status"),
+                TerminalKeyDockController.buildLineComposerSendWireFrames("\u0003\033", true),
+                List.of());
+        Assert.assertEquals(
+                TerminalKeyDockController.buildLineComposerSendWireFrames("\u0003\n", true),
+                List.of());
+        Assert.assertEquals(
+                TerminalKeyDockController.buildLineComposerSendWireFrames("git status", true),
+                List.of("git status", "\r"));
+        Assert.assertEquals(
+                TerminalKeyDockController.buildLineComposerSendWireFrames("git status\n", false),
                 List.of("git status", "\r"));
 
         String multilineDraft = "First line\nSecond line\r\nThird line\n";
-        List<String> frames =
-                TerminalKeyDockController.buildLineComposerSendWireFrames(multilineDraft);
-        Assert.assertEquals(frames.size(), 2);
-        Assert.assertEquals(frames.get(0), "First line\\nSecond line\\nThird line");
-        Assert.assertEquals(frames.get(1), "\r");
-        Assert.assertEquals(frames.get(0).indexOf('\n'), -1);
-        Assert.assertEquals(frames.get(0).indexOf('\r'), -1);
-        Assert.assertEquals(
-                TerminalKeyEncoder.encodeComposerPromptToSingleEscapedLine(multilineDraft),
-                frames.get(0));
+        List<String> rawFrames =
+                TerminalKeyDockController.buildLineComposerSendWireFrames(multilineDraft, false);
+        Assert.assertEquals(rawFrames, List.of("First line\nSecond line\nThird line", "\r"));
+        Assert.assertFalse(rawFrames.get(0).contains("\\n"));
+        Assert.assertEquals(rawFrames.get(0).indexOf('\r'), -1);
 
-        String echoSummary = TerminalKeyDockController.formatCommandEchoSummary(frames.get(0));
-        Assert.assertEquals(echoSummary, "First line\\nSecond line\\nThird line");
+        List<String> bracketedFrames =
+                TerminalKeyDockController.buildLineComposerSendWireFrames(multilineDraft, true);
+        Assert.assertEquals(
+                bracketedFrames,
+                List.of("\033[200~First line\nSecond line\nThird line\033[201~", "\r"));
+        Assert.assertFalse(bracketedFrames.get(0).contains("\\n"));
+
+        String shellScriptDraft =
+                "cd /workspace/project\n\n# Comment line must not swallow commands\n"
+                        + "if [ -d .git ]; then\n  python3 - << 'EOF'\nprint(\"ok\\n\")\nEOF\nfi\n";
+        List<String> scriptFrames =
+                TerminalKeyDockController.buildLineComposerSendWireFrames(shellScriptDraft, true);
+        Assert.assertEquals(scriptFrames.size(), 2);
+        Assert.assertTrue(scriptFrames.get(0).startsWith("\033[200~cd /workspace/project\n\n# Comment"));
+        Assert.assertTrue(scriptFrames.get(0).contains("print(\"ok\\n\")\nEOF\nfi\033[201~"));
+        Assert.assertEquals(scriptFrames.get(1), "\r");
+
+        Assert.assertTrue(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent("/bin/bash", "/bin/bash"));
+        Assert.assertTrue(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent("agy", "/bin/bash"));
+        Assert.assertTrue(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent("grok", "/bin/bash"));
+        Assert.assertTrue(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent(
+                        "C:\\Program Files\\PowerShell\\7\\pwsh.exe", "cmd.exe"));
+        Assert.assertTrue(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent(
+                        "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -NoLogo", "cmd.exe"));
+        Assert.assertTrue(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent(
+                        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "cmd.exe"));
+        Assert.assertTrue(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent("bash -c mytool.exe", "/bin/sh"));
+        Assert.assertFalse(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent("/bin/sh", "/bin/sh"));
+        Assert.assertFalse(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent("/bin/sh -c foo.exe", "/bin/sh"));
+        Assert.assertFalse(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent("cmd.exe", "cmd.exe"));
+
+        String echoSummary =
+                TerminalKeyDockController.formatCommandEchoSummary(
+                        TerminalKeyEncoder.normalizeComposerDraft(multilineDraft));
+        Assert.assertEquals(echoSummary, "First line Second line Third line");
         Assert.assertEquals(echoSummary.indexOf('\n'), -1);
     }
 
