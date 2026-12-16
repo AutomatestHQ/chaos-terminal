@@ -3,7 +3,7 @@
 - **Navigation:** [Documentation Index](INDEX.md) | [Architecture](../ARCHITECTURE.md) | [Security](../SECURITY.md) | [Glossary](../GLOSSARY.md) | [ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md) | [ADR-003](ADR-003-posix-pty-and-tmux-live-multiplexer.md)
 - **Status:** Accepted (Updated `2026-12-12`)
 - **Date:** 2026-12-10
-- **Deciders:** Automatest Architecture & Security Audit Guild (`ChaosTerminal` / `ShaftHQ/chaos-terminal`)
+- **Deciders:** Automatest Architecture & Security Audit Guild (`ChaosTerminal` / `AutomatestHQ/chaos-terminal`)
 - **Related Controls:** RFC 8252, RFC 7636, OpenID Connect Core 1.0, OWASP ASVS v5.0.0 (V2, V3, V6), OWASP API2:2023, OWASP MASVS v2.1.0 (`MASVS-AUTH-1/2`, `MASVS-PLATFORM-1`), `CWE-287`, `CWE-347`
 
 ## Context and Problem Statement
