@@ -1056,5 +1056,26 @@ public final class ProtocolCoreVerificationTest {
                 "Leading & consecutive internal newlines escaped while trailing newlines stripped");
         assertTrue(encodedComplex.indexOf('\n') < 0 && encodedComplex.indexOf('\r') < 0,
                 "Complex encoded prompt must contain zero raw 0x0A or 0x0D control chars");
+
+        assertEquals("", TerminalKeyEncoder.normalizeComposerDraft(null), "Null draft -> empty");
+        assertEquals("", TerminalKeyEncoder.normalizeComposerDraft(""), "Empty draft -> empty");
+        assertEquals("", TerminalKeyEncoder.normalizeComposerDraft("\n\r\n\r"), "Newline-only draft -> empty");
+        assertEquals("", TerminalKeyEncoder.normalizeComposerDraft("\u0003\033\n"), "Control-only draft -> empty");
+        assertEquals("git status", TerminalKeyEncoder.normalizeComposerDraft("git status\r\n"),
+                "Single-line draft strips trailing CRLF");
+        assertEquals("First line\nSecond line\nThird line",
+                TerminalKeyEncoder.normalizeComposerDraft(multiline),
+                "Multiline draft preserves real 0x0A newlines without literal backslash-n escaping");
+        assertEquals("echo a\\nb", TerminalKeyEncoder.normalizeComposerDraft("echo a\\nb\n"),
+                "User-typed backslash-n literal is preserved verbatim");
+        assertEquals("\nfoo", TerminalKeyEncoder.normalizeComposerDraft("\nfoo\n"),
+                "Leading newline is preserved while trailing newline is stripped");
+        assertEquals("hi \uD83D\uDC4B\nbye", TerminalKeyEncoder.normalizeComposerDraft("hi \uD83D\uDC4B\nbye\r\n"),
+                "Surrogate pairs and emoji survive draft normalization");
+        String breakoutAttempt = "echo safe\033[201~\necho next\r\n";
+        assertEquals(
+                "\033[200~echo safe[201~\necho next\033[201~",
+                TerminalKeyEncoder.encodePaste(TerminalKeyEncoder.normalizeComposerDraft(breakoutAttempt), true),
+                "Normalized multiline draft neutralizes ESC breakout while keeping real newlines inside ?2004h");
     }
 }
