@@ -682,6 +682,9 @@ public final class GooglePkceAuthManager {
     private static JSONObject postTokenRequest(String formBody) throws IOException {
         HttpsURLConnection conn = null;
         try {
+            // oauth2.googleapis.com uses Google Trust Services short-lived rotating GFE certs;
+            // leaf/intermediate pinning causes outages on rotation. Protected by system CAs, HTTPS
+            // hostname verification, PKCE S256, and server-side OIDC RS256/ES256 JWKS verification.
             java.net.URL url = new java.net.URL(GOOGLE_TOKEN_ENDPOINT);
             conn = (HttpsURLConnection) url.openConnection();
             conn.setRequestMethod("POST");

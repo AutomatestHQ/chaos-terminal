@@ -964,7 +964,7 @@ public final class Pdca3ServerVerificationTest {
 
     private static void genEcP12(Path path, String alias, String pass) throws Exception {
         runBoundedCommand(10_000L,
-                "keytool", "-genkeypair", "-keystore", path.toString(), "-storetype", "PKCS12",
+                TestBinaryPaths.resolveKeytoolBinaryPath(), "-genkeypair", "-keystore", path.toString(), "-storetype", "PKCS12",
                 "-storepass", pass, "-keypass", pass, "-alias", alias,
                 "-keyalg", "EC", "-groupname", "secp256r1", "-sigalg", "SHA256withECDSA",
                 "-validity", "30", "-dname", "CN=" + alias + ", O=ExampleTest");

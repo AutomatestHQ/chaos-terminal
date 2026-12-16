@@ -1542,6 +1542,9 @@ public final class MtlsWsClient implements AutoCloseable {
                     return;
                 }
                 this.activeSocket = socket;
+                // Direct LAN mTLS uses PinnedMtlsFactory (zero-CA constant-time leaf SPKI SHA-256 pinning
+                // + leaf.checkValidity() + hostMacProofHmacHex) rather than HTTPS SAN hostname matching
+                // so workstation DHCP LAN IP changes do not cause false-negative lockouts.
                 in = new BufferedInputStream(socket.getInputStream(), 16 * 1024);
                 out = new BufferedOutputStream(socket.getOutputStream(), 16 * 1024);
                 performWebSocketUpgrade(effectiveHost, effectivePort, wsPath, in, out);
@@ -2875,12 +2878,14 @@ public final class MtlsWsClient implements AutoCloseable {
                 if (fragmentedBuffer == null) {
                     throw new IOException("Unexpected WebSocket continuation frame");
                 }
-                if (fragmentedBuffer.size() + framePayload.length > MAX_FRAME_PAYLOAD_BYTES) {
-                    throw new IOException("Fragmented WebSocket message exceeds 4 MiB cap");
-                }
-                fragmentedBuffer.write(framePayload);
-                if (fin) {
-                    return new WsFrame(fragmentedOpcode, fragmentedBuffer.toByteArray());
+                synchronized (fragmentedBuffer) {
+                    if (fragmentedBuffer.size() + framePayload.length > MAX_FRAME_PAYLOAD_BYTES) {
+                        throw new IOException("Fragmented WebSocket message exceeds 4 MiB cap");
+                    }
+                    fragmentedBuffer.write(framePayload);
+                    if (fin) {
+                        return new WsFrame(fragmentedOpcode, fragmentedBuffer.toByteArray());
+                    }
                 }
             } else {
                 if (fragmentedBuffer != null) {
@@ -2940,6 +2945,7 @@ public final class MtlsWsClient implements AutoCloseable {
 
     private static String computeExpectedWsAccept(String wsKey) throws IOException {
         try {
+            // Mandatory per RFC 6455 Section 1.3 / 4.2.2 (Sec-WebSocket-Accept over TLS 1.3 mTLS/E2EE).
             MessageDigest sha1 = MessageDigest.getInstance("SHA-1");
             byte[] digest = sha1.digest((wsKey + WS_GUID).getBytes(StandardCharsets.US_ASCII));
             return Base64.encodeToString(digest, Base64.NO_WRAP);

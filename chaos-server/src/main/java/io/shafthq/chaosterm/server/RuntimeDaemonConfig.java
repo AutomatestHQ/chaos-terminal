@@ -458,7 +458,7 @@ public record RuntimeDaemonConfig(
         if (propHome != null && !propHome.isBlank()) {
             return propHome.trim();
         }
-        return System.getProperty("java.io.tmpdir", ".");
+        return Path.of(".").toAbsolutePath().normalize().toString();
     }
 
     public static Path defaultHooksDir(Map<String, String> env) {

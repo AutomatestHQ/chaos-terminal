@@ -146,7 +146,7 @@ class ReusedIdentitySeed:
     salt_hex: str
     google_identity_hash_hex: str
     pbkdf2_iterations: int | None
-    oauth_client_id: str
+    google_client_id: str
 
 
 @contextmanager
@@ -1073,12 +1073,12 @@ def load_reused_identity_seed(source_path: Path) -> ReusedIdentitySeed:
 
     raw_iters = mapping.get("PBKDF2_ITERATIONS")
     parsed_iters = validate_pbkdf2_iterations(int(str(raw_iters))) if raw_iters is not None else None
-    oauth_cid = str(mapping.get("GOOGLE_OAUTH_CLIENT_ID", "")).strip()
+    client_app_id = str(mapping.get("GOOGLE_OAUTH_CLIENT_ID", "")).strip()
     return ReusedIdentitySeed(
         salt_hex=salt,
         google_identity_hash_hex=gid_hash,
         pbkdf2_iterations=parsed_iters,
-        oauth_client_id=oauth_cid,
+        google_client_id=client_app_id,
     )
 
 
@@ -1142,7 +1142,7 @@ def build_lock_bundle(
     phone_binding_mode: str,
     google_sub: str | None = None,
     google_email: str | None = None,
-    oauth_client_id: str = "",
+    google_client_id: str = "",
     internet_endpoint: str = "",
     salt_hex: str | None = None,
     iterations: int = PBKDF2_ITERATIONS,
@@ -1164,10 +1164,11 @@ def build_lock_bundle(
     if not clean_product:
         raise ValueError("product_name cannot be empty.")
 
-    clean_oauth_client_id = oauth_client_id.strip()
-    if clean_oauth_client_id and not clean_oauth_client_id.endswith(".apps.googleusercontent.com"):
+    # Public RFC 8252 Android OAuth 2.0 Client ID (not a secret; contains no client_secret).
+    clean_google_client_id = google_client_id.strip()
+    if clean_google_client_id and not clean_google_client_id.endswith(".apps.googleusercontent.com"):
         raise ValueError(
-            f"Invalid --oauth-client-id {clean_oauth_client_id!r}: must end with '.apps.googleusercontent.com'."
+            f"Invalid --oauth-client-id {clean_google_client_id!r}: must end with '.apps.googleusercontent.com'."
         )
 
     effective_salt = salt_hex.strip().lower() if salt_hex else secrets.token_hex(32)
@@ -1215,7 +1216,7 @@ def build_lock_bundle(
         "CHAOS_NIC_MEDIUM": host_medium,
         "PHONE_MAC_RANDOMIZED_LAA": is_locally_administered_mac(normalized_phone_mac),
         "PHONE_DEVICE_BINDING_MODE": phone_binding_mode,
-        "GOOGLE_OAUTH_CLIENT_ID": clean_oauth_client_id,
+        "GOOGLE_OAUTH_CLIENT_ID": clean_google_client_id,
         "PBKDF2_ALGORITHM": PBKDF2_ALGORITHM,
         "PBKDF2_ITERATIONS": checked_iters,
         "INSTALLATION_SALT_HEX": effective_salt,
@@ -1310,6 +1311,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--oauth-client-id",
+        dest="google_client_id",
         default="",
         help="Optional Google Cloud Android OAuth 2.0 Client ID (<id>.apps.googleusercontent.com).",
     )
@@ -1369,7 +1371,7 @@ def main(argv: list[str] | None = None) -> int:
 
             effective_salt = args.salt_hex
             effective_iters = args.pbkdf2_iterations if args.pbkdf2_iterations is not None else PBKDF2_ITERATIONS
-            effective_oauth_cid = args.oauth_client_id
+            effective_google_cid = args.google_client_id
             precomputed_gid_hash: str | None = None
 
             if reused_seed is not None:
@@ -1389,8 +1391,8 @@ def main(argv: list[str] | None = None) -> int:
                 effective_salt = reused_seed.salt_hex
                 if reused_seed.pbkdf2_iterations is not None:
                     effective_iters = reused_seed.pbkdf2_iterations
-                if not effective_oauth_cid and reused_seed.oauth_client_id:
-                    effective_oauth_cid = reused_seed.oauth_client_id
+                if not effective_google_cid and reused_seed.google_client_id:
+                    effective_google_cid = reused_seed.google_client_id
                 precomputed_gid_hash = reused_seed.google_identity_hash_hex
 
             machine_id = collect_machine_id(override=args.machine_id)
@@ -1437,7 +1439,7 @@ def main(argv: list[str] | None = None) -> int:
                 phone_binding_mode=binding_mode,
                 google_sub=google_sub,
                 google_email=google_email,
-                oauth_client_id=effective_oauth_cid,
+                google_client_id=effective_google_cid,
                 internet_endpoint=args.internet_endpoint,
                 salt_hex=effective_salt,
                 iterations=effective_iters,

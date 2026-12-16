@@ -773,7 +773,7 @@ public final class CarbonServerSecurityAndReplayTest {
         try {
             // 1. BoundedProcessRunner drains 160 KiB (> 64 KiB OS pipe capacity) without deadlock and enforces cap
             Optional<BoundedProcessRunner.ProcessResult> bigOut = BoundedProcessRunner.run(
-                    List.of("python3", "-c", "import sys; sys.stdout.write('X' * 163840)"),
+                    List.of(PtySessionManager.resolvePython3BinaryPath(), "-c", "import sys; sys.stdout.write('X' * 163840)"),
                     5_000L,
                     65_536);
             Assert.assertTrue(bigOut.isPresent());
@@ -783,7 +783,7 @@ public final class CarbonServerSecurityAndReplayTest {
 
             // Timeout destruction test
             Optional<BoundedProcessRunner.ProcessResult> timedOut = BoundedProcessRunner.run(
-                    List.of("python3", "-c", "import time; time.sleep(10)"),
+                    List.of(PtySessionManager.resolvePython3BinaryPath(), "-c", "import time; time.sleep(10)"),
                     150L,
                     4096);
             Assert.assertTrue(timedOut.isPresent());
@@ -1752,7 +1752,7 @@ public final class CarbonServerSecurityAndReplayTest {
 
     private static void generatePkcs12(Path target, String alias, String dname, char[] pass) throws Exception {
         Process p = new ProcessBuilder(
-                "keytool", "-genkeypair",
+                TestBinaryPaths.resolveKeytoolBinaryPath(), "-genkeypair",
                 "-alias", alias,
                 "-keyalg", "RSA", "-keysize", "2048",
                 "-validity", "7",

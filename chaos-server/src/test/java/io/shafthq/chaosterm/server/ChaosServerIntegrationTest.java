@@ -959,7 +959,7 @@ public final class ChaosServerIntegrationTest {
     private static void generatePkcs12Identity(Path ksPath, String alias, String dname, char[] password)
             throws Exception {
         runCheckedCommand(List.of(
-                "keytool",
+                TestBinaryPaths.resolveKeytoolBinaryPath(),
                 "-genkeypair",
                 "-keystore", ksPath.toString(),
                 "-storetype", "PKCS12",

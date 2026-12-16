@@ -528,7 +528,7 @@ public final class ServerSecurityProofVerificationTest {
 
     private static void generatePkcs12(Path target, String alias, String dname, char[] pass) throws Exception {
         Process p = new ProcessBuilder(
-                "keytool", "-genkeypair",
+                TestBinaryPaths.resolveKeytoolBinaryPath(), "-genkeypair",
                 "-alias", alias,
                 "-keyalg", "RSA", "-keysize", "2048",
                 "-validity", "7",
