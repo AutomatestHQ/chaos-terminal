@@ -812,7 +812,7 @@ public final class QuietWatchModeIntegrationTest {
 
     private static void generatePkcs12(Path ksPath, String alias, String dname, char[] pass) throws Exception {
         Process proc = new ProcessBuilder(
-                "keytool", "-genkeypair",
+                TestBinaryPaths.resolveKeytoolBinaryPath(), "-genkeypair",
                 "-keystore", ksPath.toString(),
                 "-storetype", "PKCS12",
                 "-storepass", new String(pass),

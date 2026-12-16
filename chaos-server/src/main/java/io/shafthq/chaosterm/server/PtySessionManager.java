@@ -430,9 +430,7 @@ public final class PtySessionManager implements AutoCloseable {
             this.hostSudoSupport = new HostSudoSupport(
                     stateDirOverride.toAbsolutePath().normalize().resolve("chaos-home"));
         } else {
-            this.hostSudoSupport = new HostSudoSupport(
-                    Path.of(System.getProperty("java.io.tmpdir", "."),
-                            "chaosterm-ephemeral-home-" + UUID.randomUUID()));
+            this.hostSudoSupport = new HostSudoSupport(createPrivateEphemeralHomeDir());
         }
         this.procInspector = Objects.requireNonNull(procInspector, "procInspector must not be null");
         this.hookSignalReader = Objects.requireNonNull(hookSignalReader, "hookSignalReader must not be null");
@@ -667,6 +665,25 @@ public final class PtySessionManager implements AutoCloseable {
         created.toFile().deleteOnExit();
         sharedDefaultBridgeDir = created;
         return created;
+    }
+
+    private static Path createPrivateEphemeralHomeDir() {
+        try {
+            Path cwd = Path.of(".").toAbsolutePath().normalize();
+            FileAttribute<?>[] attrs = supportsPosix(cwd)
+                    ? new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(PERMS_0700)}
+                    : new FileAttribute<?>[0];
+            Path created = Files.createTempDirectory("chaosterm-ephemeral-home-", attrs)
+                    .toAbsolutePath()
+                    .normalize();
+            if (!supportsPosix(created)) {
+                DesktopConsoleMirrorServer.enforceOwnerOnlyPermissions(created, true);
+            }
+            created.toFile().deleteOnExit();
+            return created;
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to create private 0700 ephemeral HostSudoSupport home directory", e);
+        }
     }
 
     private static boolean supportsPosix(Path p) {

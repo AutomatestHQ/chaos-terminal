@@ -977,6 +977,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
 
     public static String computeSecWebSocketAccept(String secWebSocketKey) {
         try {
+            // Mandatory per RFC 6455 Section 1.3 / 4.2.2 (Sec-WebSocket-Accept over TLS 1.3 mTLS/E2EE).
             MessageDigest sha1 = MessageDigest.getInstance("SHA-1");
             byte[] digest = sha1.digest(
                     (secWebSocketKey + RFC6455_ACCEPT_GUID).getBytes(StandardCharsets.US_ASCII));

@@ -734,7 +734,7 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
         m_scope = re.search(r'OAUTH_SCOPE\s*=\s*"([^"]+)"', pkce_txt)
         if m_scope and m_scope.group(1) != facts.get("oauth_scopes"):
             errors.append(
-                f"GooglePkceAuthManager.OAUTH_SCOPE ({m_scope.group(1)!r}) != {facts.get('oauth_scopes')!r}"
+                f"GooglePkceAuthManager.OAUTH_SCOPE ({m_scope.group(1)!r}) does not match canonical-facts.json oauth_scopes"
             )
 
     ansi_buf = repo_root / "protocol-core/src/main/java/io/shafthq/chaosterm/core/AnsiTerminalBuffer.java"
@@ -1069,14 +1069,12 @@ def check_hygiene(
                 for m_pem in _PEM_PRIVATE_KEY_RE.finditer(content):
                     ln = content.count("\n", 0, m_pem.start()) + 1
                     errors.append(f"{rel}:{ln} -> PEM private key header detected")
-            if ".apps.googleusercontent.com" in content:
-                for m_fwd in _FORWARD_OAUTH_RE.finditer(content):
-                    ln = content.count("\n", 0, m_fwd.start()) + 1
-                    errors.append(f"{rel}:{ln} -> Forward Google OAuth Client ID leak detected")
-            if "com.googleusercontent.apps." in content:
-                for m_rev in _REVERSE_OAUTH_RE.finditer(content):
-                    ln = content.count("\n", 0, m_rev.start()) + 1
-                    errors.append(f"{rel}:{ln} -> Reverse-DNS Google OAuth scheme leak detected")
+            for m_fwd in _FORWARD_OAUTH_RE.finditer(content):
+                ln = content.count("\n", 0, m_fwd.start()) + 1
+                errors.append(f"{rel}:{ln} -> Forward Google OAuth Client ID leak detected")
+            for m_rev in _REVERSE_OAUTH_RE.finditer(content):
+                ln = content.count("\n", 0, m_rev.start()) + 1
+                errors.append(f"{rel}:{ln} -> Reverse-DNS Google OAuth scheme leak detected")
 
         if rel != "LICENSE":
             deny_hit = _scan_text_against_denylist(content, active_denylist, raw_word_cache)
@@ -1183,9 +1181,7 @@ def check_archive(
                     continue
                 if "PRIVATE KEY-----" in txt and _PEM_PRIVATE_KEY_RE.search(txt):
                     errors.append(f"{archive_path.name}:{entry_name} -> PEM private key header inside archive")
-                if (".apps.googleusercontent.com" in txt and _FORWARD_OAUTH_RE.search(txt)) or (
-                    "com.googleusercontent.apps." in txt and _REVERSE_OAUTH_RE.search(txt)
-                ):
+                if _FORWARD_OAUTH_RE.search(txt) or _REVERSE_OAUTH_RE.search(txt):
                     errors.append(f"{archive_path.name}:{entry_name} -> Google OAuth Client ID leaked inside archive")
                 if base != "LICENSE":
                     if _scan_text_against_denylist(txt, active_denylist, raw_word_cache) is not None:

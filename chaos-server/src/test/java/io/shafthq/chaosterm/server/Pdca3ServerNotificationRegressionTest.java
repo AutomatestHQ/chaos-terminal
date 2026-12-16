@@ -520,7 +520,7 @@ public final class Pdca3ServerNotificationRegressionTest {
 
     private static void genEcP12(Path path, String alias, String pass) throws Exception {
         Process p = new ProcessBuilder(
-                "keytool", "-genkeypair", "-keystore", path.toString(), "-storetype", "PKCS12",
+                TestBinaryPaths.resolveKeytoolBinaryPath(), "-genkeypair", "-keystore", path.toString(), "-storetype", "PKCS12",
                 "-storepass", pass, "-keypass", pass, "-alias", alias,
                 "-keyalg", "EC", "-groupname", "secp256r1", "-sigalg", "SHA256withECDSA",
                 "-validity", "30", "-dname", "CN=" + alias + ", O=ExampleTest")

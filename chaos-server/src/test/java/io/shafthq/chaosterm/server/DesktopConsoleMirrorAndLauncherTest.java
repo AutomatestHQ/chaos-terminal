@@ -261,7 +261,7 @@ public final class DesktopConsoleMirrorAndLauncherTest {
                 assertTrue(Files.exists(g2.tokenFile()));
 
                 ProcessBuilder pb = new ProcessBuilder(
-                        "python3",
+                        PtySessionManager.resolvePython3BinaryPath(),
                         "-u",
                         attachPy.toString(),
                         Integer.toString(g2.loopbackPort()),

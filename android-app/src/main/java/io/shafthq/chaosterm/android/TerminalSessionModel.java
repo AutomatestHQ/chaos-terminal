@@ -410,16 +410,7 @@ public final class TerminalSessionModel {
                 this.desktopBaselineRows = safeRows;
             }
         }
-        int targetCols = this.serverCols;
-        int targetRows = this.serverRows;
-        if (!isReplayInProgress()
-                && !this.mobilePtySynced
-                && targetCols > 0
-                && targetRows > 0
-                && (this.buffer.cols() != targetCols || this.buffer.rows() != targetRows)) {
-            this.buffer.resize(targetCols, targetRows);
-            this.cacheInvalidationPending.set(true);
-        }
+        resizeBufferToServerGeometryIfIdleLocked(this.serverCols, this.serverRows);
     }
 
     public synchronized int desktopBaselineCols() {
@@ -437,15 +428,20 @@ public final class TerminalSessionModel {
         if (this.desktopBaselineRows > 0) {
             this.serverRows = this.desktopBaselineRows;
         }
-        int targetCols = this.serverCols;
-        int targetRows = this.serverRows;
+        resizeBufferToServerGeometryIfIdleLocked(this.serverCols, this.serverRows);
+    }
+
+    private void resizeBufferToServerGeometryIfIdleLocked(int targetCols, int targetRows) {
         if (!isReplayInProgress()
                 && !this.mobilePtySynced
                 && targetCols > 0
-                && targetRows > 0
-                && (this.buffer.cols() != targetCols || this.buffer.rows() != targetRows)) {
-            this.buffer.resize(targetCols, targetRows);
-            this.cacheInvalidationPending.set(true);
+                && targetRows > 0) {
+            synchronized (this.buffer) {
+                if (this.buffer.cols() != targetCols || this.buffer.rows() != targetRows) {
+                    this.buffer.resize(targetCols, targetRows);
+                    this.cacheInvalidationPending.set(true);
+                }
+            }
         }
     }
 
