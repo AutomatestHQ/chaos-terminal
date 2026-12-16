@@ -3,7 +3,7 @@
 - **Navigation:** [Documentation Index](INDEX.md) | [Architecture](../ARCHITECTURE.md) | [Security](../SECURITY.md) | [Glossary](../GLOSSARY.md) | [ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md) | [ADR-002](ADR-002-google-oidc-pkce-native-auth.md) | [ADR-003](ADR-003-posix-pty-and-tmux-live-multiplexer.md)
 - **Status:** Proposed Multi-Device Roadmap (Phase 1 External `0600` Config Foundation Active)
 - **Date:** 2026-12-12
-- **Scope:** Evolving **ChaosTerminal** (by **[Automatest](https://www.automatest.org/)**, `ShaftHQ/chaos-terminal`) from static build-time sealing (`chaos_phone_fingerprint.py` + `provision_and_lock.py`) into a multi-device QR/PAKE runtime pairing workflow while preserving the four-layer fail-closed defense-in-depth security model ([ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md), [ADR-002](ADR-002-google-oidc-pkce-native-auth.md), [ADR-003](ADR-003-posix-pty-and-tmux-live-multiplexer.md)).
+- **Scope:** Evolving **ChaosTerminal** (by **[Automatest](https://www.automatest.org/)**, `AutomatestHQ/chaos-terminal`) from static build-time sealing (`chaos_phone_fingerprint.py` + `provision_and_lock.py`) into a multi-device QR/PAKE runtime pairing workflow while preserving the four-layer fail-closed defense-in-depth security model ([ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md), [ADR-002](ADR-002-google-oidc-pkce-native-auth.md), [ADR-003](ADR-003-posix-pty-and-tmux-live-multiplexer.md)).
 
 ## 1. Current Baseline vs. Multi-Device Roadmap
 

@@ -3,7 +3,7 @@
 - **Navigation:** [Documentation Index](INDEX.md) | [Architecture](../ARCHITECTURE.md) | [Security](../SECURITY.md) | [Glossary](../GLOSSARY.md) | [ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md) | [ADR-002](ADR-002-google-oidc-pkce-native-auth.md)
 - **Status:** Accepted (Updated `2026-12-12`)
 - **Date:** 2026-12-10
-- **Deciders:** Automatest Architecture & Security Audit Guild (`ChaosTerminal` / `ShaftHQ/chaos-terminal`)
+- **Deciders:** Automatest Architecture & Security Audit Guild (`ChaosTerminal` / `AutomatestHQ/chaos-terminal`)
 - **Related Controls:** POSIX.1-2017 `pty(7)` / `termios(3)`, Win32 ConPTY, OWASP ASVS v5.0.0 (V5, V12), OWASP API4:2023, `CWE-78`, `CWE-208`, `CWE-214`
 
 ## Context and Problem Statement

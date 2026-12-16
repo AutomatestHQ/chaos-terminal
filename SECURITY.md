@@ -5,7 +5,7 @@
 - **Audit Standard:** ChaosEngine `security-audit` Governance Specification — Automatest Security & Architecture (Last Audited: `2026-12-15`)
 - **Target Posture:** OWASP ASVS v5.0.0 Level 3, OWASP API Security Top 10 (2023), OWASP MASVS v2.1.0 Defense-in-Depth
 
-**ChaosTerminal** (by **[Automatest](https://www.automatest.org/)**, repository `ShaftHQ/chaos-terminal`, frozen package namespace `io.shafthq.chaosterm`) grants authenticated remote pseudo-terminal (`PTY`) access from a single owner-controlled Android handheld (`io.shafthq.chaosterm.android`) to a single owner-controlled Linux, Windows, or macOS workstation over local Wi-Fi mTLS 1.3 or an outbound E2EE WebSocket tunnel. Because terminal access is equivalent to local user code execution, the system enforces a **Zero-Implicit-Trust, Four-Gate Cryptographic Chain** before spawning or attaching any shell process.
+**ChaosTerminal** (by **[Automatest](https://www.automatest.org/)**, repository `AutomatestHQ/chaos-terminal`, frozen package namespace `io.shafthq.chaosterm`) grants authenticated remote pseudo-terminal (`PTY`) access from a single owner-controlled Android handheld (`io.shafthq.chaosterm.android`) to a single owner-controlled Linux, Windows, or macOS workstation over local Wi-Fi mTLS 1.3 or an outbound E2EE WebSocket tunnel. Because terminal access is equivalent to local user code execution, the system enforces a **Zero-Implicit-Trust, Four-Gate Cryptographic Chain** before spawning or attaching any shell process.
 
 ## 1. Four-Gate Admission Architecture
 
@@ -118,5 +118,5 @@ If the enrolled Android handheld is lost, serviced, or its home Wi-Fi MAC change
 
 If you discover a cryptographic, framing, authentication, or command-isolation vulnerability in **ChaosTerminal**:
 1. **Do not** open a public GitHub Issue containing exploit payloads or live hardware bundle data.
-2. Report privately via **GitHub Private Vulnerability Reporting** (`Security -> Advisories -> Report a vulnerability`) on `ShaftHQ/chaos-terminal`.
+2. Report privately via **GitHub Private Vulnerability Reporting** (`Security -> Advisories -> Report a vulnerability`) on `AutomatestHQ/chaos-terminal`.
 3. Include the affected module (`protocol-core`, `chaos-server`, `android-app`, or `scripts/`), reproduction steps, and CWE classification. Target triage SLA is **48 hours**.

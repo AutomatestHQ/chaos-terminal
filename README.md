@@ -4,13 +4,13 @@
 
 # ChaosTerminal
 
-*by [Automatest](https://www.automatest.org/) — Part of the Automatest Open-Source Engineering Suite alongside [SHAFT Engine](https://github.com/ShaftHQ/SHAFT_ENGINE) and [ChaosEngine](https://github.com/ShaftHQ/chaosengine-harness)*
+*by [Automatest](https://www.automatest.org/) — Part of the Automatest Open-Source Engineering Suite alongside [SHAFT Engine](https://github.com/AutomatestHQ/shaft) and [ChaosEngine](https://github.com/AutomatestHQ/chaos-engine)*
 
 **Hardware-Locked, TLS 1.3 SPKI-Pinned mTLS + Google OIDC Mobile & Cross-OS Workstation Terminal Multiplexer**
 
 [![By Automatest](https://img.shields.io/badge/By-Automatest-0060A8?labelColor=00263F&style=flat-square)](https://www.automatest.org/)
-[![CI & Crypto Parity](https://github.com/ShaftHQ/chaos-terminal/actions/workflows/ci.yml/badge.svg)](https://github.com/ShaftHQ/chaos-terminal/actions/workflows/ci.yml)
-[![Security Audit & CodeQL](https://github.com/ShaftHQ/chaos-terminal/actions/workflows/security-audit.yml/badge.svg)](https://github.com/ShaftHQ/chaos-terminal/actions/workflows/security-audit.yml)
+[![CI & Crypto Parity](https://github.com/AutomatestHQ/chaos-terminal/actions/workflows/ci.yml/badge.svg)](https://github.com/AutomatestHQ/chaos-terminal/actions/workflows/ci.yml)
+[![Security Audit & CodeQL](https://github.com/AutomatestHQ/chaos-terminal/actions/workflows/security-audit.yml/badge.svg)](https://github.com/AutomatestHQ/chaos-terminal/actions/workflows/security-audit.yml)
 [![Cross-OS](https://img.shields.io/badge/Host-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-22C55E?style=flat-square)](#cross-os-workstation--privilege-model)
 [![Java 17](https://img.shields.io/badge/Java-17%20(-Werror)-2F7DFF?style=flat-square)](#build--verification)
 [![Android API 29..35](https://img.shields.io/badge/Android-API%2029..35%20(Zero--AAR)-61D4FF?style=flat-square)](#build--verification)
