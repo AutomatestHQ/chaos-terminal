@@ -875,6 +875,8 @@ public final class CarbonAndroidPolicyAndStoreTest {
         // 5. Explicit Send button wire framing: empty -> bare "\r"; control-only -> empty; single-line unwrapped;
         //    multiline -> real '\n' newlines (wrapped in DECSET 2004 bracketed paste when session supports it) + "\r"
         Assert.assertEquals(
+                TerminalKeyDockController.buildLineComposerSendWireFrames(null, true), List.of("\r"));
+        Assert.assertEquals(
                 TerminalKeyDockController.buildLineComposerSendWireFrames("", true), List.of("\r"));
         Assert.assertEquals(
                 TerminalKeyDockController.buildLineComposerSendWireFrames("\n\r\n", true),
@@ -885,6 +887,9 @@ public final class CarbonAndroidPolicyAndStoreTest {
         Assert.assertEquals(
                 TerminalKeyDockController.buildLineComposerSendWireFrames("\u0003\n", true),
                 List.of());
+        Assert.assertEquals(
+                TerminalKeyDockController.buildLineComposerSendWireFrames("a\u0003\nb", true),
+                List.of("\033[200~a\nb\033[201~", "\r"));
         Assert.assertEquals(
                 TerminalKeyDockController.buildLineComposerSendWireFrames("git status", true),
                 List.of("git status", "\r"));
@@ -932,11 +937,29 @@ public final class CarbonAndroidPolicyAndStoreTest {
                 TerminalKeyDockController.matchesBracketedCapableShellOrAgent(
                         "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "cmd.exe"));
         Assert.assertTrue(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent(
+                        "/mnt/c/Program Files/PowerShell/7/pwsh.exe", "/bin/sh"));
+        Assert.assertTrue(
                 TerminalKeyDockController.matchesBracketedCapableShellOrAgent("bash -c mytool.exe", "/bin/sh"));
         Assert.assertFalse(
                 TerminalKeyDockController.matchesBracketedCapableShellOrAgent("/bin/sh", "/bin/sh"));
         Assert.assertFalse(
                 TerminalKeyDockController.matchesBracketedCapableShellOrAgent("/bin/sh -c foo.exe", "/bin/sh"));
+        Assert.assertFalse(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent("/bin/sh -c /tmp/pwsh.exe", "/bin/sh"));
+        Assert.assertFalse(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent("/usr/bin/cat ./claude.exe", "/bin/sh"));
+        Assert.assertFalse(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent(
+                        "C:\\tools\\run.bat C:\\Program Files\\pwsh.exe", "cmd.exe"));
+        Assert.assertFalse(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent(
+                        "C:\\tools\\run.bat pwsh.exe", "cmd.exe"));
+        Assert.assertFalse(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent(
+                        "C:\\tools\\run.bat subdir\\pwsh.exe", "cmd.exe"));
+        Assert.assertFalse(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent("\"\"", "cmd.exe"));
         Assert.assertFalse(
                 TerminalKeyDockController.matchesBracketedCapableShellOrAgent("cmd.exe", "cmd.exe"));
 

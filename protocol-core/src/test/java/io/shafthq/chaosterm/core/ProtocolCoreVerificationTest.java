@@ -1066,6 +1066,12 @@ public final class ProtocolCoreVerificationTest {
         assertEquals("First line\nSecond line\nThird line",
                 TerminalKeyEncoder.normalizeComposerDraft(multiline),
                 "Multiline draft preserves real 0x0A newlines without literal backslash-n escaping");
+        assertEquals("echo a\\nb", TerminalKeyEncoder.normalizeComposerDraft("echo a\\nb\n"),
+                "User-typed backslash-n literal is preserved verbatim");
+        assertEquals("\nfoo", TerminalKeyEncoder.normalizeComposerDraft("\nfoo\n"),
+                "Leading newline is preserved while trailing newline is stripped");
+        assertEquals("hi \uD83D\uDC4B\nbye", TerminalKeyEncoder.normalizeComposerDraft("hi \uD83D\uDC4B\nbye\r\n"),
+                "Surrogate pairs and emoji survive draft normalization");
         String breakoutAttempt = "echo safe\033[201~\necho next\r\n";
         assertEquals(
                 "\033[200~echo safe[201~\necho next\033[201~",

@@ -1656,23 +1656,68 @@ final class TerminalKeyDockController {
         return stripExecutableSuffix(base.toLowerCase(Locale.ROOT));
     }
 
-    private static int indexOfFirstWhitespace(String text) {
-        for (int i = 0, n = text.length(); i < n; i++) {
-            if (Character.isWhitespace(text.charAt(i))) {
-                return i;
-            }
-        }
-        return -1;
+    private static boolean isAsciiLetter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
     }
 
-    private static int indexOfFirstPathSeparator(String text, int endExclusive) {
-        for (int i = 0; i < endExclusive; i++) {
-            char c = text.charAt(i);
-            if (c == '/' || c == '\\') {
-                return i;
+    private static boolean isWindowsDrivePrefix(String text, int offset) {
+        return offset + 2 < text.length()
+                && isAsciiLetter(text.charAt(offset))
+                && text.charAt(offset + 1) == ':'
+                && (text.charAt(offset + 2) == '\\' || text.charAt(offset + 2) == '/');
+    }
+
+    private static boolean isWindowsOrWslRootedPath(String text) {
+        if (text.startsWith("\\\\") || isWindowsDrivePrefix(text, 0)) {
+            return true;
+        }
+        return text.length() >= 7
+                && text.startsWith("/mnt/")
+                && isAsciiLetter(text.charAt(5))
+                && text.charAt(6) == '/';
+    }
+
+    private static boolean hasSingleRootedExePathPrefix(String trimmed, int exeIdx) {
+        if (!isWindowsOrWslRootedPath(trimmed)) {
+            return false;
+        }
+        String prefixBeforeExe = trimmed.substring(0, exeIdx);
+        int firstSpace = -1;
+        for (int i = 0; i < exeIdx; i++) {
+            if (!Character.isWhitespace(trimmed.charAt(i))) {
+                continue;
+            }
+            if (firstSpace < 0) {
+                firstSpace = i;
+                String firstTokenLower = trimmed.substring(0, i).toLowerCase(Locale.ROOT);
+                if (firstTokenLower.endsWith(".bat")
+                        || firstTokenLower.endsWith(".cmd")
+                        || firstTokenLower.endsWith(".com")
+                        || firstTokenLower.endsWith(".ps1")
+                        || firstTokenLower.endsWith(".sh")) {
+                    return false;
+                }
+            }
+            int next = i + 1;
+            while (next < exeIdx && Character.isWhitespace(trimmed.charAt(next))) {
+                next++;
+            }
+            if (next < exeIdx) {
+                char nc = trimmed.charAt(next);
+                if (nc == '-'
+                        || nc == '/'
+                        || trimmed.startsWith("\\\\", next)
+                        || isWindowsDrivePrefix(trimmed, next)) {
+                    return false;
+                }
             }
         }
-        return -1;
+        if (firstSpace < 0) {
+            return true;
+        }
+        int lastSepBeforeExe =
+                Math.max(prefixBeforeExe.lastIndexOf('/'), prefixBeforeExe.lastIndexOf('\\'));
+        return lastSepBeforeExe > firstSpace;
     }
 
     private static String extractExecutableBasename(String rawCommand) {
@@ -1686,6 +1731,9 @@ final class TerminalKeyDockController {
         char first = trimmed.charAt(0);
         if (first == '"' || first == '\'') {
             int close = trimmed.indexOf(first, 1);
+            if (close == 1) {
+                return "";
+            }
             String quoted = (close > 1) ? trimmed.substring(1, close) : trimmed.substring(1);
             return basenameLower(quoted);
         }
@@ -1693,20 +1741,9 @@ final class TerminalKeyDockController {
         int exeIdx = lowerTrimmed.indexOf(".exe");
         if (exeIdx > 0) {
             int afterExe = exeIdx + 4;
-            if (afterExe == trimmed.length() || Character.isWhitespace(trimmed.charAt(afterExe))) {
-                int firstSpace = indexOfFirstWhitespace(trimmed);
-                if (firstSpace < 0) {
-                    return basenameLower(trimmed.substring(0, afterExe));
-                }
-                int firstSep = indexOfFirstPathSeparator(trimmed, firstSpace);
-                String prefixBeforeExe = trimmed.substring(0, exeIdx);
-                int lastSepBeforeExe =
-                        Math.max(
-                                prefixBeforeExe.lastIndexOf('/'),
-                                prefixBeforeExe.lastIndexOf('\\'));
-                if (firstSep >= 0 && lastSepBeforeExe > firstSpace) {
-                    return basenameLower(trimmed.substring(0, afterExe));
-                }
+            if ((afterExe == trimmed.length() || Character.isWhitespace(trimmed.charAt(afterExe)))
+                    && hasSingleRootedExePathPrefix(trimmed, exeIdx)) {
+                return basenameLower(trimmed.substring(0, afterExe));
             }
         }
         String[] tokens = trimmed.split("\\s+");
