@@ -1706,6 +1706,7 @@ final class TerminalKeyDockController {
                 char nc = trimmed.charAt(next);
                 if (nc == '-'
                         || nc == '/'
+                        || nc == '.'
                         || trimmed.startsWith("\\\\", next)
                         || isWindowsDrivePrefix(trimmed, next)) {
                     return false;
@@ -1737,13 +1738,13 @@ final class TerminalKeyDockController {
             String quoted = (close > 1) ? trimmed.substring(1, close) : trimmed.substring(1);
             return basenameLower(quoted);
         }
-        String lowerTrimmed = trimmed.toLowerCase(Locale.ROOT);
-        int exeIdx = lowerTrimmed.indexOf(".exe");
-        if (exeIdx > 0) {
-            int afterExe = exeIdx + 4;
-            if ((afterExe == trimmed.length() || Character.isWhitespace(trimmed.charAt(afterExe)))
-                    && hasSingleRootedExePathPrefix(trimmed, exeIdx)) {
-                return basenameLower(trimmed.substring(0, afterExe));
+        for (int i = 1, limit = trimmed.length() - 4; i <= limit; i++) {
+            if (trimmed.regionMatches(true, i, ".exe", 0, 4)) {
+                int afterExe = i + 4;
+                if ((afterExe == trimmed.length() || Character.isWhitespace(trimmed.charAt(afterExe)))
+                        && hasSingleRootedExePathPrefix(trimmed, i)) {
+                    return basenameLower(trimmed.substring(0, afterExe));
+                }
             }
         }
         String[] tokens = trimmed.split("\\s+");

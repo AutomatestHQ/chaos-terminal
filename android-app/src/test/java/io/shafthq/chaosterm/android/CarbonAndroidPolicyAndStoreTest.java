@@ -958,6 +958,15 @@ public final class CarbonAndroidPolicyAndStoreTest {
         Assert.assertFalse(
                 TerminalKeyDockController.matchesBracketedCapableShellOrAgent(
                         "C:\\tools\\run.bat subdir\\pwsh.exe", "cmd.exe"));
+        Assert.assertTrue(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent(
+                        "C:\\Users\\\u0130\\pwsh.exe", "cmd.exe"));
+        Assert.assertTrue(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent(
+                        "C:\\Program Files\\app.exe.dir\\PWSH.EXE -NoLogo", "cmd.exe"));
+        Assert.assertFalse(
+                TerminalKeyDockController.matchesBracketedCapableShellOrAgent(
+                        "C:\\tools\\cat .\\claude.exe", "cmd.exe"));
         Assert.assertFalse(
                 TerminalKeyDockController.matchesBracketedCapableShellOrAgent("\"\"", "cmd.exe"));
         Assert.assertFalse(
