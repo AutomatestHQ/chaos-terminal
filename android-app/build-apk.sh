@@ -256,7 +256,7 @@ discover_build_tools_version() {
     printf '%s\n' "$BUILD_TOOLS_VERSION"
     return 0
   fi
-  "$PYTHON_BIN" - "$ANDROID_SDK_ROOT_POSIX/build-tools" "$IS_WINDOWS" << 'PY'
+  "$PYTHON_BIN" - "$(to_host_path "$ANDROID_SDK_ROOT_POSIX/build-tools")" "$IS_WINDOWS" << 'PY'
 import pathlib, re, sys
 
 bt_root = pathlib.Path(sys.argv[1])
@@ -294,7 +294,7 @@ discover_platform_version() {
     printf '%s\n' "$PLATFORM_VERSION"
     return 0
   fi
-  "$PYTHON_BIN" - "$ANDROID_SDK_ROOT_POSIX/platforms" << 'PY'
+  "$PYTHON_BIN" - "$(to_host_path "$ANDROID_SDK_ROOT_POSIX/platforms")" << 'PY'
 import pathlib, re, sys
 
 plat_root = pathlib.Path(sys.argv[1])
@@ -426,6 +426,45 @@ STORE_PASS="${CHAOSTERM_RELEASE_STORE_PASSWORD:-}"
 KEY_PASS="${CHAOSTERM_RELEASE_KEY_PASSWORD:-}"
 KEY_ALIAS="${CHAOSTERM_RELEASE_KEY_ALIAS:-}"
 
+verify_keystore_perms_and_backup() {
+  local target_ks="$1"
+  local target_meta="$2"
+  local require_backup="$3"
+  "$PYTHON_BIN" - "$(to_host_path "$target_ks")" "$(to_host_path "$target_meta")" "$(to_host_path "$CANONICAL_BACKUP_META")" "$require_backup" "${CHAOSTERM_SKIP_BACKUP_CHECK:-0}" "$IS_WINDOWS" << 'PY'
+import hashlib, json, pathlib, stat, sys
+
+ks_path = pathlib.Path(sys.argv[1])
+meta_path = pathlib.Path(sys.argv[2])
+backup_path = pathlib.Path(sys.argv[3])
+require_backup = sys.argv[4] == "1"
+skip_backup = sys.argv[5] == "1"
+is_win = sys.argv[6] == "1"
+
+if not is_win:
+    checks = (ks_path, meta_path) if meta_path.exists() else (ks_path,)
+    for p in checks:
+        mode = stat.S_IMODE(p.stat().st_mode)
+        if mode & 0o077:
+            raise SystemExit(f"ERROR: Insecure permissions {oct(mode)} on {p}; run chmod 600 {p}")
+
+if require_backup and not skip_backup:
+    if backup_path.is_symlink() or not backup_path.is_file():
+        raise SystemExit(
+            f"ERROR: Missing keystore backup verification receipt: {backup_path}\n"
+            "fix-next: Back up android-release-signing.p12 + android-release-signing.json externally (e.g. Google Drive) "
+            "and run: python3 scripts/provision_and_lock.py --verify-keystore-backup --backup-dir <DRIVE_DIR> (or --confirm-keystore-backup)"
+        )
+    backup = json.loads(backup_path.read_text(encoding="utf-8"))
+    ks_sha = hashlib.sha256(ks_path.read_bytes()).hexdigest()
+    meta_sha = hashlib.sha256(meta_path.read_bytes()).hexdigest() if meta_path.is_file() else ""
+    if backup.get("keystore_sha256") != ks_sha or (meta_sha and backup.get("meta_sha256") != meta_sha):
+        raise SystemExit(
+            f"ERROR: Keystore backup verification receipt ({backup_path}) does not match current keystore/metadata SHA-256.\n"
+            "fix-next: Update your external/Drive backup and re-run: python3 scripts/provision_and_lock.py --verify-keystore-backup --backup-dir <DRIVE_DIR>"
+        )
+PY
+}
+
 if [ -n "${CHAOSTERM_RELEASE_STORE_FILE:-}" ]; then
   KEYSTORE_PATH="$(to_posix_path "$CHAOSTERM_RELEASE_STORE_FILE")"
   if [ ! -f "$KEYSTORE_PATH" ] || [ -L "$KEYSTORE_PATH" ]; then
@@ -433,6 +472,16 @@ if [ -n "${CHAOSTERM_RELEASE_STORE_FILE:-}" ]; then
     echo "fix-next: Verify CHAOSTERM_RELEASE_STORE_FILE points to a regular PKCS#12 keystore file." >&2
     exit 1
   fi
+  if [ -f "$SEALED_LOCK_ASSETS" ] && [ -z "${STORE_PASS:-}" ]; then
+    echo "ERROR: CHAOSTERM_RELEASE_STORE_PASSWORD must be set when signing a sealed build via CHAOSTERM_RELEASE_STORE_FILE." >&2
+    echo "fix-next: Export CHAOSTERM_RELEASE_STORE_PASSWORD (and CHAOSTERM_RELEASE_KEY_PASSWORD if distinct) or run scripts/provision_and_lock.py." >&2
+    exit 1
+  fi
+  SAME_AS_CANONICAL=0
+  if [ -f "$CANONICAL_KEYSTORE" ] && [ "$("$PYTHON_BIN" -c 'import pathlib,sys; print(int(pathlib.Path(sys.argv[1]).resolve() == pathlib.Path(sys.argv[2]).resolve()))' "$(to_host_path "$KEYSTORE_PATH")" "$(to_host_path "$CANONICAL_KEYSTORE")" 2>/dev/null || echo 0)" = "1" ]; then
+    SAME_AS_CANONICAL=1
+  fi
+  verify_keystore_perms_and_backup "$KEYSTORE_PATH" "$CANONICAL_META" "$SAME_AS_CANONICAL"
   STORE_PASS="${STORE_PASS:-chaosterm-quantum-2026}"
   KEY_PASS="${KEY_PASS:-$STORE_PASS}"
   KEY_ALIAS="${KEY_ALIAS:-chaos-terminal}"
@@ -457,43 +506,16 @@ elif [ -e "$CANONICAL_KEYSTORE" ] || [ -L "$CANONICAL_KEYSTORE" ]; then
     echo "fix-next: Restore android-release-signing.json from your Drive backup or run provision_and_lock.py." >&2
     exit 1
   fi
-  KEYSTORE_INFO="$("$PYTHON_BIN" - "$(to_host_path "$CANONICAL_KEYSTORE")" "$(to_host_path "$CANONICAL_META")" "$(to_host_path "$CANONICAL_BACKUP_META")" "${CHAOSTERM_SKIP_BACKUP_CHECK:-0}" "$IS_WINDOWS" << 'PY'
-import hashlib, json, os, pathlib, stat, sys
+  verify_keystore_perms_and_backup "$CANONICAL_KEYSTORE" "$CANONICAL_META" "1"
+  KEYSTORE_INFO="$("$PYTHON_BIN" - "$(to_host_path "$CANONICAL_META")" << 'PY'
+import json, pathlib, sys
 
-ks_path = pathlib.Path(sys.argv[1])
-meta_path = pathlib.Path(sys.argv[2])
-backup_path = pathlib.Path(sys.argv[3])
-skip_backup = sys.argv[4] == "1"
-is_win = sys.argv[5] == "1"
-
-if not is_win:
-    for p in (ks_path, meta_path):
-        mode = stat.S_IMODE(p.stat().st_mode)
-        if mode & 0o077:
-            raise SystemExit(f"ERROR: Insecure permissions {oct(mode)} on {p}; run chmod 600 {p}")
-
+meta_path = pathlib.Path(sys.argv[1])
 meta = json.loads(meta_path.read_text(encoding="utf-8"))
 pwd = str(meta.get("keystore_password", ""))
 alias = str(meta.get("alias", "chaosterm-release"))
 if not pwd:
     raise SystemExit(f"ERROR: Missing keystore_password in {meta_path}")
-
-if not skip_backup:
-    if backup_path.is_symlink() or not backup_path.is_file():
-        raise SystemExit(
-            f"ERROR: Missing keystore backup verification receipt: {backup_path}\n"
-            "fix-next: Back up android-release-signing.p12 + android-release-signing.json externally (e.g. Google Drive) "
-            "and run: python3 scripts/provision_and_lock.py --verify-keystore-backup --backup-dir <DRIVE_DIR> (or --confirm-keystore-backup)"
-        )
-    backup = json.loads(backup_path.read_text(encoding="utf-8"))
-    ks_sha = hashlib.sha256(ks_path.read_bytes()).hexdigest()
-    meta_sha = hashlib.sha256(meta_path.read_bytes()).hexdigest()
-    if backup.get("keystore_sha256") != ks_sha or backup.get("meta_sha256") != meta_sha:
-        raise SystemExit(
-            f"ERROR: Keystore backup verification receipt ({backup_path}) does not match current keystore/metadata SHA-256.\n"
-            "fix-next: Update your external/Drive backup and re-run: python3 scripts/provision_and_lock.py --verify-keystore-backup --backup-dir <DRIVE_DIR>"
-        )
-
 print(alias)
 print(pwd)
 PY

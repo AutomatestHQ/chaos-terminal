@@ -680,7 +680,44 @@ class ProvisioningParityTests(unittest.TestCase):
                 receipt,
             )
 
-            # Standalone --verify-keystore-backup CLI mode
+            # Standalone --verify-keystore-backup CLI mode (also honors --config-dir without --config-only)
+            cfg_vault_base = tmp / "custom-cfg"
+            cfg_vault_secrets = cfg_vault_base / ".chaosterm-secrets"
+            pal.ensure_private_dir(cfg_vault_secrets)
+            cfg_vault_id = pal.ensure_apk_release_keystore(secrets_dir=cfg_vault_secrets, rotate=False)
+            rc_cfg_dir = pal.main(
+                [
+                    "--project-root",
+                    str(fake_repo),
+                    "--config-dir",
+                    str(cfg_vault_base),
+                    "--verify-keystore-backup",
+                    "--confirm-keystore-backup",
+                ]
+            )
+            self.assertEqual(rc_cfg_dir, 0)
+            self.assertTrue((cfg_vault_secrets / pal.APK_BACKUP_RECEIPT_FILENAME).is_file())
+            self.assertEqual(
+                json.loads((cfg_vault_secrets / pal.APK_BACKUP_RECEIPT_FILENAME).read_text(encoding="utf-8"))[
+                    "cert_sha1_colon"
+                ],
+                cfg_vault_id.sha1_colon,
+            )
+
+            if os.name != "nt":
+                real_stat = Path.stat
+                ks_file = cfg_vault_secrets / "android-release-signing.p12"
+
+                def _insecure_stat(self_path: Path, *args: object, **kwargs: object) -> os.stat_result:
+                    st = real_stat(self_path, *args, **kwargs)
+                    if self_path == ks_file:
+                        return os.stat_result((0o100644, *st[1:]))
+                    return st
+
+                with mock.patch.object(Path, "stat", _insecure_stat):
+                    with self.assertRaisesRegex(RuntimeError, "Insecure permissions"):
+                        pal.ensure_apk_release_keystore(secrets_dir=cfg_vault_secrets, rotate=False)
+
             rc_cli = pal.main(
                 [
                     "--project-root",
@@ -812,6 +849,26 @@ class ProvisioningParityTests(unittest.TestCase):
             )
             self.assertNotEqual(proc_override.returncode, 0)
             self.assertIn("platform=android-35 build-tools=35.0.0", proc_override.stdout)
+
+            # 4) Passing CHAOSTERM_RELEASE_STORE_FILE pointing at canonical keystore still enforces backup receipt
+            canon_dir = tmp / "xdg-canon" / "chaos-terminal" / ".chaosterm-secrets"
+            pal.ensure_private_dir(canon_dir)
+            canon_id = pal.ensure_apk_release_keystore(secrets_dir=canon_dir, rotate=False)
+            env_canon_bypass = {
+                **env_auto,
+                "XDG_CONFIG_HOME": str(tmp / "xdg-canon"),
+                "CHAOSTERM_RELEASE_STORE_FILE": str(canon_id.keystore_path),
+                "CHAOSTERM_RELEASE_STORE_PASSWORD": canon_id.keystore_password,
+            }
+            proc_canon_bypass = subprocess.run(
+                [bash_exe, str(build_apk)],
+                env=env_canon_bypass,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc_canon_bypass.returncode, 0)
+            self.assertIn("Missing keystore backup verification receipt", proc_canon_bypass.stderr)
 
 
 if __name__ == "__main__":

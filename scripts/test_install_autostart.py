@@ -814,6 +814,38 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             self.assertLess(end_idx, create_idx)
             self.assertLess(create_idx, run_idx)
 
+            # Verify running legacy Windows task triggers /End -> /Create -> /Run on replacement task
+            legacy_win_events: list[list[str]] = []
+
+            def _fake_legacy_win_upgrade(cmd: list[str], *args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+                legacy_win_events.append(list(cmd))
+                if "/Query" in cmd and "ChaosPocketTerminalDaemon" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="Status: Running\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with (
+                mock.patch("install_autostart.shutil.which", side_effect=lambda name: f"C:/Windows/System32/{name}.exe"),
+                mock.patch("install_autostart.subprocess.run", side_effect=_fake_legacy_win_upgrade),
+            ):
+                rc_leg = ia.main(
+                    [
+                        "install",
+                        "--os",
+                        "windows",
+                        "--home-dir",
+                        str(home),
+                        "--daemon-jar",
+                        str(fake_jar),
+                        "--skip-doctor-preflight",
+                    ]
+                )
+            self.assertEqual(rc_leg, 0)
+            leg_end = next(i for i, c in enumerate(legacy_win_events) if "/End" in c and "ChaosPocketTerminalDaemon" in c)
+            leg_create = next(i for i, c in enumerate(legacy_win_events) if "/Create" in c and ia.WINDOWS_TASK_NAME in c)
+            leg_run = next(i for i, c in enumerate(legacy_win_events) if "/Run" in c and ia.WINDOWS_TASK_NAME in c)
+            self.assertLess(leg_end, leg_create)
+            self.assertLess(leg_create, leg_run)
+
 
     def test_issue32_active_systemd_runtime_killmode_dropin_verified_before_restart_and_cleaned(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

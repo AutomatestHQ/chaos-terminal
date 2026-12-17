@@ -1320,8 +1320,7 @@ def main(argv: list[str] | None = None) -> int:
                 if dest_win_jar.exists():
                     for candidate_task in (WINDOWS_TASK_NAME, *LEGACY_WINDOWS_TASK_NAMES):
                         if _is_windows_schtask_running(schtasks_bin, candidate_task):
-                            if candidate_task == WINDOWS_TASK_NAME:
-                                win_task_was_running = True
+                            win_task_was_running = True
                             subprocess.run(
                                 [schtasks_bin, "/End", "/TN", candidate_task],
                                 capture_output=True,

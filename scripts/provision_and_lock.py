@@ -791,13 +791,24 @@ def ensure_apk_release_keystore(
     meta_path = secrets_dir / "android-release-signing.json"
     created_new = False
 
-    if not rotate and keystore_path.exists():
+    if not rotate and (keystore_path.exists() or keystore_path.is_symlink()):
+        _validate_regular_non_symlink(keystore_path, "APK release keystore")
+        if meta_path.is_symlink():
+            raise RuntimeError(f"Refusing symbolic link for APK release signing metadata: {meta_path}")
         if not meta_path.is_file():
             raise RuntimeError(
                 f"Persistent APK release keystore {keystore_path} exists, but metadata file {meta_path} is missing! "
                 "Refusing to overwrite your 25-year APK signing identity. Restore android-release-signing.json from backup "
                 "or pass --rotate-apk-keystore explicitly if you intend to mint a new signing identity and update Google Cloud OAuth SHA-1."
             )
+        if os.name != "nt" and platform.system().lower() != "windows":
+            for sec_path in (keystore_path, meta_path):
+                mode = sec_path.stat().st_mode & 0o777
+                if mode & 0o077:
+                    raise RuntimeError(
+                        f"Insecure permissions {oct(mode)} on {sec_path.name}; "
+                        f"fix-next: run chmod 600 on {sec_path.name}"
+                    )
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             password = str(meta["keystore_password"])
@@ -1363,7 +1374,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.verify_keystore_backup:
                 if args.secrets_dir is not None:
                     secrets_dir = ensure_private_dir(args.secrets_dir.resolve())
-                elif args.config_only and args.config_dir is not None:
+                elif args.config_dir is not None:
                     secrets_dir = ensure_private_dir((args.config_dir.resolve() / ".chaosterm-secrets"))
                 else:
                     secrets_dir = ensure_private_dir(resolve_default_secrets_dir().resolve())
