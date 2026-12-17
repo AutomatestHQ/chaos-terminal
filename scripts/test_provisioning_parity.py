@@ -779,11 +779,15 @@ class ProvisioningParityTests(unittest.TestCase):
                 if os.name != "nt":
                     os.chmod(tpath, 0o700)
 
+            fake_core_jar = tmp / "protocol-core-stub.jar"
+            fake_core_jar.write_bytes(b"PK\x05\x06" + (b"\x00" * 18))
+
             env_auto = {
                 "PATH": f"{valid_jdk / 'bin'}:/usr/bin:/bin",
                 "JAVA_HOME": str(valid_jdk),
                 "HOME": str(fake_home),
                 "XDG_CONFIG_HOME": str(tmp / "xdg-empty"),
+                "CHAOSTERM_CORE_CLASSES": str(fake_core_jar),
                 "CHAOSTERM_PYTHON_BIN": sys.executable,
             }
             proc_no_ks = subprocess.run(

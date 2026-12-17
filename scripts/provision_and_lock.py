@@ -1011,52 +1011,52 @@ def resolve_default_secrets_dir() -> Path:
     return resolve_default_external_config_dir() / ".chaosterm-secrets"
 
 
-def migrate_legacy_repo_secrets_dir(project_root: Path, canonical_secrets_dir: Path) -> list[str]:
+def migrate_legacy_repo_secrets_dir(project_root: Path, target_dir: Path) -> list[str]:
     """
     Detect a legacy in-repo `<project-root>/.chaosterm-secrets/` directory and migrate missing files
-    atomically (`0600`) to `canonical_secrets_dir`, emitting warnings on divergence or legacy presence.
+    atomically (`0600`) to `target_dir`, emitting warnings on divergence or legacy presence.
     """
     legacy_dir = project_root / ".chaosterm-secrets"
     if legacy_dir.is_symlink():
-        raise RuntimeError(f"Refusing symlinked legacy secrets directory: {legacy_dir}")
+        raise RuntimeError("Refusing symlinked legacy .chaosterm-secrets directory.")
     if not legacy_dir.is_dir():
         return []
     try:
-        if legacy_dir.resolve() == canonical_secrets_dir.resolve():
+        if legacy_dir.resolve() == target_dir.resolve():
             return []
     except OSError:
         pass
 
-    ensure_private_dir(canonical_secrets_dir)
+    ensure_private_dir(target_dir)
     migrated: list[str] = []
     print(
-        f"[provision-and-lock] WARNING: Legacy in-repo {legacy_dir} detected; "
-        f"canonical user-scoped directory is {canonical_secrets_dir}.",
+        "[provision-and-lock] WARNING: Legacy in-repo .chaosterm-secrets/ detected; "
+        "migrating to canonical user-scoped config directory.",
         file=sys.stderr,
     )
     for entry in sorted(legacy_dir.iterdir(), key=lambda p: p.name):
         if entry.is_symlink() or not entry.is_file():
             continue
-        dst = canonical_secrets_dir / entry.name
+        dst = target_dir / entry.name
         if dst.is_symlink():
-            raise RuntimeError(f"Refusing to overwrite symlinked secret file: {dst}")
+            raise RuntimeError(f"Refusing to overwrite symlinked file: {entry.name}")
         src_bytes = entry.read_bytes()
         if not dst.exists():
             write_private_bytes(dst, src_bytes)
             migrated.append(entry.name)
             print(
-                f"[provision-and-lock] Migrated {entry.name} -> {dst} (0600).",
+                f"[provision-and-lock] Migrated {entry.name} to user-scoped .chaosterm-secrets/ (0600).",
                 file=sys.stderr,
             )
         elif entry.name == "android-release-signing.p12" and dst.read_bytes() != src_bytes:
             print(
-                f"[provision-and-lock] WARNING: Legacy {entry} differs from canonical {dst}; "
-                "keeping canonical release keystore and ignoring legacy in-repo file.",
+                "[provision-and-lock] WARNING: Legacy in-repo android-release-signing.p12 differs from canonical "
+                "user-scoped keystore; keeping canonical release keystore and ignoring legacy in-repo file.",
                 file=sys.stderr,
             )
     if migrated:
         print(
-            f"[provision-and-lock] After verifying your Drive backup, securely remove legacy {legacy_dir}.",
+            "[provision-and-lock] After verifying your Drive backup, securely remove legacy in-repo .chaosterm-secrets/.",
             file=sys.stderr,
         )
     return migrated
@@ -1089,9 +1089,10 @@ def verify_apk_keystore_backup(
     and certificate SHA-1/SHA-256 fingerprints against `android-release-signing.backup.json`
     and/or an external `--backup-dir`.
     """
-    ks_path = secrets_dir / "android-release-signing.p12"
-    meta_path = secrets_dir / "android-release-signing.json"
-    receipt_path = secrets_dir / APK_BACKUP_RECEIPT_FILENAME
+    vault_dir = secrets_dir
+    ks_path = vault_dir / "android-release-signing.p12"
+    meta_path = vault_dir / "android-release-signing.json"
+    receipt_path = vault_dir / APK_BACKUP_RECEIPT_FILENAME
 
     _validate_regular_non_symlink(ks_path, "APK release keystore")
     _validate_regular_non_symlink(meta_path, "APK release signing metadata")
@@ -1100,6 +1101,8 @@ def verify_apk_keystore_backup(
 
     ks_sha256 = _sha256_file_hex(ks_path)
     meta_sha256 = _sha256_file_hex(meta_path)
+    cert_sha1 = str(apk_signing.sha1_colon)
+    cert_sha256 = str(apk_signing.sha256_colon)
     target_label = backup_location.strip()
 
     if backup_dir is not None:
@@ -1110,7 +1113,7 @@ def verify_apk_keystore_backup(
             try:
                 resolved_backup_dir.relative_to(project_root.resolve())
                 print(
-                    f"[provision-and-lock] WARNING: --backup-dir ({resolved_backup_dir}) is inside the git repository; "
+                    "[provision-and-lock] WARNING: --backup-dir is inside the git repository; "
                     "prefer an external/Drive directory outside the repo.",
                     file=sys.stderr,
                 )
@@ -1146,8 +1149,8 @@ def verify_apk_keystore_backup(
             receipt_valid = (
                 existing.get("keystore_sha256") == ks_sha256
                 and existing.get("meta_sha256") == meta_sha256
-                and existing.get("cert_sha1_colon") == apk_signing.sha1_colon
-                and existing.get("cert_sha256_colon") == apk_signing.sha256_colon
+                and existing.get("cert_sha1_colon") == cert_sha1
+                and existing.get("cert_sha256_colon") == cert_sha256
             )
         except (OSError, json.JSONDecodeError, TypeError):
             receipt_valid = False
@@ -1158,10 +1161,8 @@ def verify_apk_keystore_backup(
     if not confirm_backup and allow_interactive_prompt and sys.stdin.isatty():
         print(
             "\n[provision-and-lock] KEYSTORE DISASTER-RECOVERY CHECK:\n"
-            f"  Local keystore : {ks_path}\n"
-            f"  Metadata file  : {meta_path}\n"
-            f"  OAuth SHA-1    : {apk_signing.sha1_colon}\n"
-            "  Back up BOTH files to Google Drive / external encrypted storage before release signing.\n"
+            "  Back up BOTH android-release-signing.p12 and android-release-signing.json\n"
+            "  from your user-scoped .chaosterm-secrets/ directory to Google Drive / external storage.\n"
             "  Type YES to confirm external backup is complete: ",
             end="",
             file=sys.stderr,
@@ -1174,8 +1175,8 @@ def verify_apk_keystore_backup(
     if not confirm_backup:
         raise RuntimeError(
             "APK release keystore backup is unverified or stale for the current signing key.\n"
-            f"fix-next: Back up BOTH {ks_path} and {meta_path} to Google Drive / external storage, then re-run with "
-            "--backup-dir <DRIVE_SYNC_DIR> (or --confirm-keystore-backup after manual upload)."
+            "fix-next: Back up BOTH android-release-signing.p12 and android-release-signing.json to Google Drive / external storage, "
+            "then re-run with --backup-dir <DRIVE_SYNC_DIR> (or --confirm-keystore-backup after manual upload)."
         )
 
     receipt_payload = {
@@ -1184,8 +1185,8 @@ def verify_apk_keystore_backup(
         "meta_file": meta_path.name,
         "keystore_sha256": ks_sha256,
         "meta_sha256": meta_sha256,
-        "cert_sha1_colon": apk_signing.sha1_colon,
-        "cert_sha256_colon": apk_signing.sha256_colon,
+        "cert_sha1_colon": cert_sha1,
+        "cert_sha256_colon": cert_sha256,
         "backup_target": target_label or "owner-confirmed-external-backup",
         "verified_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
@@ -1368,7 +1369,7 @@ def main(argv: list[str] | None = None) -> int:
                     secrets_dir = ensure_private_dir(resolve_default_secrets_dir().resolve())
                     migrate_legacy_repo_secrets_dir(project_root, secrets_dir)
                 apk_signing = ensure_apk_release_keystore(secrets_dir=secrets_dir, rotate=False)
-                receipt = verify_apk_keystore_backup(
+                verify_apk_keystore_backup(
                     secrets_dir=secrets_dir,
                     apk_signing=apk_signing,
                     project_root=project_root,
@@ -1378,8 +1379,7 @@ def main(argv: list[str] | None = None) -> int:
                     allow_interactive_prompt=True,
                 )
                 print(
-                    f"[provision-and-lock] Backup verified: {receipt} "
-                    f"(SHA-1={apk_signing.sha1_colon}, SHA-256={apk_signing.sha256_colon})"
+                    "[provision-and-lock] Backup verified: android-release-signing.backup.json written (0600)."
                 )
                 return 0
 

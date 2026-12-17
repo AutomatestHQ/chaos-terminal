@@ -763,10 +763,10 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             lock_props.write_bytes(lock_payload)
             ks_file.write_bytes(ks_payload)
             if os.name != "nt":
-                os.chmod(cfg_dir, 0o755)
-                os.chmod(secrets_dir, 0o755)
-                os.chmod(lock_props, 0o644)
-                os.chmod(ks_file, 0o644)
+                os.chmod(cfg_dir, 0o750)
+                os.chmod(secrets_dir, 0o750)
+                os.chmod(lock_props, 0o640)
+                os.chmod(ks_file, 0o640)
 
             ia.verify_existing_lock_and_secrets(target_os="linux", home_dir=home, apply_permissions=True)
             self.assertEqual(lock_props.read_bytes(), lock_payload)
