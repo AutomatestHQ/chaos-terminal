@@ -783,6 +783,70 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
     return errors
 
 
+def _check_codeql_suppressions_parity(repo_root: Path) -> list[str]:
+    """
+    Validate `docs/governance/codeql-suppressions.json` (when present) against live source files,
+    referenced symbols, `SECURITY.md` Delegated Alert Dismissal documentation, and `security-audit.yml`.
+    """
+    errors: list[str] = []
+    sup_path = repo_root / "docs" / "governance" / "codeql-suppressions.json"
+    if not sup_path.is_file():
+        return errors
+
+    try:
+        data = json.loads(sup_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return [f"docs/governance/codeql-suppressions.json invalid JSON: {exc}"]
+
+    if data.get("schema_version") != "1.0":
+        errors.append(f"Unsupported codeql-suppressions.json schema_version: {data.get('schema_version')!r}")
+
+    suppressions = data.get("suppressions")
+    if not isinstance(suppressions, list) or not suppressions:
+        return ["docs/governance/codeql-suppressions.json must define a non-empty `suppressions` list"]
+
+    security_path = repo_root / "SECURITY.md"
+    security_text = security_path.read_text(encoding="utf-8") if security_path.is_file() else ""
+    audit_wf_path = repo_root / ".github" / "workflows" / "security-audit.yml"
+    audit_wf_text = audit_wf_path.read_text(encoding="utf-8") if audit_wf_path.is_file() else ""
+
+    if "Delegated Alert Dismissal" not in security_text:
+        errors.append("SECURITY.md must document org-level `Delegated Alert Dismissal` behavior")
+    if audit_wf_text and "codeql-suppressions.json" not in audit_wf_text:
+        errors.append(".github/workflows/security-audit.yml must reference `docs/governance/codeql-suppressions.json`")
+
+    for idx, entry in enumerate(suppressions):
+        if not isinstance(entry, dict):
+            errors.append(f"codeql-suppressions.json suppressions[{idx}] must be an object")
+            continue
+        alert_no = entry.get("alert_number")
+        rule_id = str(entry.get("rule_id") or "").strip()
+        rel_path = str(entry.get("path") or "").strip()
+        symbol = str(entry.get("symbol") or "").strip()
+        if not isinstance(alert_no, int) or alert_no <= 0 or not rule_id or not rel_path or not symbol:
+            errors.append(f"codeql-suppressions.json suppressions[{idx}] missing alert_number/rule_id/path/symbol")
+            continue
+
+        src_file = repo_root / rel_path
+        if not src_file.is_file() or not _path_exists_case_exact(repo_root, src_file):
+            errors.append(f"codeql-suppressions.json alert #{alert_no} path does not exist: {rel_path}")
+        else:
+            src_text = src_file.read_text(encoding="utf-8")
+            if symbol not in src_text:
+                errors.append(
+                    f"codeql-suppressions.json alert #{alert_no} symbol `{symbol}` not found in {rel_path}"
+                )
+
+        if f"#{alert_no}" not in security_text:
+            errors.append(f"SECURITY.md missing documented CodeQL alert `#{alert_no}`")
+        if rule_id not in security_text:
+            errors.append(f"SECURITY.md missing documented CodeQL rule `{rule_id}`")
+        if rel_path not in security_text:
+            errors.append(f"SECURITY.md missing documented CodeQL path `{rel_path}`")
+
+    return errors
+
+
 def check_links(repo_root: Path, prelisted_files: list[str] | None = None) -> list[str]:
     errors: list[str] = []
     tracked = prelisted_files if prelisted_files is not None else list_repo_files(repo_root)
@@ -904,6 +968,7 @@ def check_links(repo_root: Path, prelisted_files: list[str] | None = None) -> li
                         errors.append(f"{rel}:{ln} references non-existent nested type `{outer}.{inner}`")
 
     errors.extend(_check_canonical_facts_parity(repo_root))
+    errors.extend(_check_codeql_suppressions_parity(repo_root))
     return errors
 
 

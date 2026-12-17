@@ -411,6 +411,9 @@ class ProvisioningParityTests(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(os.stat(bundle_file).st_mode), 0o600)
 
             fake_repo = tmp / "chaos-terminal"
+            fake_home = tmp / "user-home"
+            fake_xdg = tmp / "xdg-cfg"
+            prov_env = {**os.environ, "HOME": str(fake_home), "XDG_CONFIG_HOME": str(fake_xdg)}
             prov_proc = subprocess.run(
                 [
                     sys.executable,
@@ -422,6 +425,7 @@ class ProvisioningParityTests(unittest.TestCase):
                     "--skip-build",
                 ],
                 input=stdout_bundle,
+                env=prov_env,
                 capture_output=True,
                 text=True,
                 check=True,
@@ -456,8 +460,10 @@ class ProvisioningParityTests(unittest.TestCase):
             self.assertIn("CLIENT_KEYSTORE_PASSWORD=", a_text)
             self.assertNotIn("SERVER_KEYSTORE_PASSWORD=", a_text)
 
-            apk_meta = json.loads((fake_repo / ".chaosterm-secrets" / "android-release-signing.json").read_text(encoding="utf-8"))
-            apk_p12 = fake_repo / ".chaosterm-secrets" / "android-release-signing.p12"
+            canonical_secrets = fake_xdg / "chaos-terminal" / ".chaosterm-secrets"
+            apk_meta = json.loads((canonical_secrets / "android-release-signing.json").read_text(encoding="utf-8"))
+            apk_p12 = canonical_secrets / "android-release-signing.p12"
+            self.assertFalse((fake_repo / ".chaosterm-secrets").exists())
             kt_list = subprocess.run(
                 [
                     keytool_bin,
@@ -597,6 +603,211 @@ class ProvisioningParityTests(unittest.TestCase):
             self.assertFalse((tmp / "clean-worktree" / "chaos-server").exists())
 
         self.assertEqual(tracked_manifest.read_bytes(), manifest_before)
+
+    def test_v43_jdk_preflight_canonical_secrets_migration_and_backup_gate(self) -> None:
+        from unittest import mock
+
+        self.assertEqual(pal.parse_java_major_version("javac 1.8.0_412"), 8)
+        self.assertEqual(pal.parse_java_major_version("openjdk version \"17.0.12\""), 17)
+        self.assertEqual(pal.parse_java_major_version("javac 21.0.5"), 21)
+        self.assertEqual(pal.parse_java_major_version("javac 25.0.5.1"), 25)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            bad_jh = tmp / "jre-only"
+            (bad_jh / "bin").mkdir(parents=True)
+            with mock.patch.dict(os.environ, {"JAVA_HOME": str(bad_jh)}, clear=False):
+                with self.assertRaisesRegex(RuntimeError, "fix-next"):
+                    pal.validate_jdk_preflight(require_javac=True)
+
+            # Canonical secrets dir resolution across XDG_CONFIG_HOME & Windows APPDATA
+            xdg_dir = tmp / "xdg"
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg_dir)}, clear=False):
+                self.assertEqual(pal.resolve_default_secrets_dir(), xdg_dir / "chaos-terminal" / ".chaosterm-secrets")
+
+            appdata_dir = tmp / "AppData" / "Roaming"
+            with (
+                mock.patch("provision_and_lock.platform.system", return_value="Windows"),
+                mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "", "APPDATA": str(appdata_dir)}, clear=False),
+            ):
+                self.assertEqual(
+                    pal.resolve_default_secrets_dir(),
+                    appdata_dir / "chaos-terminal" / ".chaosterm-secrets",
+                )
+
+            # Legacy in-repo .chaosterm-secrets migration + Drive backup verification gate
+            fake_repo = tmp / "repo"
+            legacy_secrets = fake_repo / ".chaosterm-secrets"
+            pal.ensure_private_dir(legacy_secrets)
+            legacy_id = pal.ensure_apk_release_keystore(secrets_dir=legacy_secrets, rotate=False)
+            canonical_secrets = xdg_dir / "chaos-terminal" / ".chaosterm-secrets"
+
+            migrated = pal.migrate_legacy_repo_secrets_dir(fake_repo, canonical_secrets)
+            self.assertIn("android-release-signing.p12", migrated)
+            self.assertIn("android-release-signing.json", migrated)
+            self.assertTrue((canonical_secrets / "android-release-signing.p12").is_file())
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE((canonical_secrets / "android-release-signing.p12").stat().st_mode), 0o600)
+
+            # Unverified backup must fail closed before release APK signing
+            with self.assertRaisesRegex(RuntimeError, "fix-next"):
+                pal.verify_apk_keystore_backup(
+                    secrets_dir=canonical_secrets,
+                    apk_signing=legacy_id,
+                    project_root=fake_repo,
+                    confirm_backup=False,
+                )
+
+            # --backup-dir parity sync + receipt generation
+            drive_backup = tmp / "google-drive-vault"
+            receipt = pal.verify_apk_keystore_backup(
+                secrets_dir=canonical_secrets,
+                apk_signing=legacy_id,
+                project_root=fake_repo,
+                backup_dir=drive_backup,
+            )
+            self.assertTrue(receipt.is_file())
+            self.assertTrue((drive_backup / "android-release-signing.p12").is_file())
+            self.assertTrue((drive_backup / "android-release-signing.json").is_file())
+
+            # Re-verification passes without flags when receipt matches live keystore
+            self.assertEqual(
+                pal.verify_apk_keystore_backup(
+                    secrets_dir=canonical_secrets,
+                    apk_signing=legacy_id,
+                    project_root=fake_repo,
+                ),
+                receipt,
+            )
+
+            # Standalone --verify-keystore-backup CLI mode
+            rc_cli = pal.main(
+                [
+                    "--project-root",
+                    str(fake_repo),
+                    "--secrets-dir",
+                    str(canonical_secrets),
+                    "--verify-keystore-backup",
+                    "--backup-dir",
+                    str(drive_backup),
+                    "--backup-location",
+                    "Google Drive Test",
+                ]
+            )
+            self.assertEqual(rc_cli, 0)
+            receipt_data = json.loads(receipt.read_text(encoding="utf-8"))
+            self.assertEqual(receipt_data["cert_sha1_colon"], legacy_id.sha1_colon)
+            self.assertEqual(receipt_data["backup_target"], "Google Drive Test")
+
+            # Rotating keystore invalidates previous backup receipt until re-verified
+            rotated_id = pal.ensure_apk_release_keystore(secrets_dir=canonical_secrets, rotate=True)
+            self.assertNotEqual(rotated_id.sha1_colon, legacy_id.sha1_colon)
+            with self.assertRaisesRegex(RuntimeError, "unverified or stale"):
+                pal.verify_apk_keystore_backup(
+                    secrets_dir=canonical_secrets,
+                    apk_signing=rotated_id,
+                    project_root=fake_repo,
+                )
+            with self.assertRaisesRegex(RuntimeError, "different SHA-256"):
+                pal.verify_apk_keystore_backup(
+                    secrets_dir=canonical_secrets,
+                    apk_signing=rotated_id,
+                    project_root=fake_repo,
+                    backup_dir=drive_backup,
+                    confirm_backup=False,
+                )
+
+    def test_build_apk_sh_sdk_autodetect_jdk_preflight_and_ephemeral_guard(self) -> None:
+        if os.name == "nt":
+            bash_exe = shutil.which("bash") or "bash"
+        else:
+            bash_exe = shutil.which("bash") or "/bin/bash"
+
+        repo_root = SCRIPTS_DIR.parent
+        build_apk = repo_root / "android-app" / "build-apk.sh"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            fake_home = tmp / "home"
+            sdk_root = fake_home / "Android" / "Sdk"
+            bt35 = sdk_root / "build-tools" / "35.0.0"
+            bt37 = sdk_root / "build-tools" / "37.0.0"
+            plat35 = sdk_root / "platforms" / "android-35"
+            plat37 = sdk_root / "platforms" / "android-37.0"
+            for d in (bt35, bt37, plat35, plat37):
+                d.mkdir(parents=True, exist_ok=True)
+            (plat35 / "android.jar").write_bytes(b"JAR35")
+            (plat37 / "android.jar").write_bytes(b"JAR37")
+            for bt_dir in (bt35, bt37):
+                for tool in ("aapt2", "d8", "zipalign", "apksigner"):
+                    tpath = bt_dir / tool
+                    tpath.write_text("#!/bin/sh\necho STUB_TOOL\nexit 0\n", encoding="utf-8")
+                    if os.name != "nt":
+                        os.chmod(tpath, 0o700)
+
+            fake_jdk = tmp / "fake-jdk11"
+            (fake_jdk / "bin").mkdir(parents=True)
+            for tool in ("javac", "java", "keytool"):
+                tpath = fake_jdk / "bin" / tool
+                tpath.write_text("#!/bin/sh\necho 'javac 11.0.22' >&2\nexit 0\n", encoding="utf-8")
+                if os.name != "nt":
+                    os.chmod(tpath, 0o700)
+
+            # 1) JDK < 17 fails fast with fix-next
+            env_bad_jdk = {
+                "PATH": f"{fake_jdk / 'bin'}:/usr/bin:/bin",
+                "JAVA_HOME": str(fake_jdk),
+                "HOME": str(fake_home),
+                "CHAOSTERM_PYTHON_BIN": sys.executable,
+            }
+            proc_bad_jdk = subprocess.run(
+                [bash_exe, str(build_apk)],
+                env=env_bad_jdk,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc_bad_jdk.returncode, 0)
+            self.assertIn("fix-next:", proc_bad_jdk.stderr)
+
+            # 2) Auto-detects $HOME/Android/Sdk, highest android-37.0 & 37.0.0, and refuses silent ephemeral fallback
+            valid_jdk = tmp / "fake-jdk21"
+            (valid_jdk / "bin").mkdir(parents=True)
+            for tool, ver in (("javac", "javac 21.0.5"), ("java", 'openjdk version "21.0.5"'), ("keytool", "keytool 21")):
+                tpath = valid_jdk / "bin" / tool
+                tpath.write_text(f"#!/bin/sh\necho '{ver}' >&2\nexit 0\n", encoding="utf-8")
+                if os.name != "nt":
+                    os.chmod(tpath, 0o700)
+
+            env_auto = {
+                "PATH": f"{valid_jdk / 'bin'}:/usr/bin:/bin",
+                "JAVA_HOME": str(valid_jdk),
+                "HOME": str(fake_home),
+                "XDG_CONFIG_HOME": str(tmp / "xdg-empty"),
+                "CHAOSTERM_PYTHON_BIN": sys.executable,
+            }
+            proc_no_ks = subprocess.run(
+                [bash_exe, str(build_apk)],
+                env=env_auto,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc_no_ks.returncode, 0)
+            self.assertIn("platform=android-37.0 build-tools=37.0.0", proc_no_ks.stdout)
+            self.assertIn("--ephemeral-debug-keystore", proc_no_ks.stderr)
+
+            # 3) Explicit PLATFORM_VERSION / BUILD_TOOLS_VERSION overrides are respected
+            env_override = {**env_auto, "PLATFORM_VERSION": "android-35", "BUILD_TOOLS_VERSION": "35.0.0"}
+            proc_override = subprocess.run(
+                [bash_exe, str(build_apk)],
+                env=env_override,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc_override.returncode, 0)
+            self.assertIn("platform=android-35 build-tools=35.0.0", proc_override.stdout)
 
 
 if __name__ == "__main__":

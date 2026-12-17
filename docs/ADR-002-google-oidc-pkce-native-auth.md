@@ -19,7 +19,7 @@ Even after `chaos-server` verifies its own hardware seal (`HostHardwareGuard`), 
 We implement **standards-pure RFC 8252 + RFC 7636 (`PKCE S256`) Native Google OpenID Connect** on Android (`GooglePkceAuthManager`) coupled with **zero-dependency pure-Java `RS256` and `ES256` JWKS verification** inside `chaos-server` (`GoogleOidcVerifier`), locked to the owner's salted `sub|email` PBKDF2 digest (`ALLOWED_GOOGLE_IDENTITY_HASH`):
 
 ### 1. Google Cloud Android OAuth Client Binding (Zero `client_secret`, Immutable Tracked Manifest)
-- During provisioning, `scripts/provision_and_lock.py` generates (or reuses) a persistent `RSA-4096` Android release signing keystore (`.chaosterm-secrets/android-release-signing.p12`) and prints its `SHA-1` and `SHA-256` certificate fingerprints.
+- During provisioning, `scripts/provision_and_lock.py` generates (or reuses) a persistent `RSA-4096` Android release signing keystore (`~/.config/chaos-terminal/.chaosterm-secrets/android-release-signing.p12`, or `%APPDATA%/chaos-terminal/.chaosterm-secrets/` on Windows), verifies external/Drive backup parity (`android-release-signing.backup.json`), and prints its `SHA-1` and `SHA-256` certificate fingerprints.
 - The operator registers an **Android OAuth 2.0 Client ID** (`<YOUR_CLIENT_ID>.apps.googleusercontent.com`) bound to package `io.shafthq.chaosterm.android` and the release signing `SHA-1`.
 - During APK packaging, `android-app/build-apk.sh` stages the reverse-DNS redirect scheme (`com.googleusercontent.apps.<client_prefix>:/oauth2redirect`) into `$BUILD_DIR/AndroidManifest.merged.xml` (`0600`) without mutating tracked `android-app/src/main/AndroidManifest.xml`.
 

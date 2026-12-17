@@ -86,6 +86,29 @@ def _private_umask() -> Iterator[None]:
         os.umask(prev)
 
 
+def _apply_windows_owner_only_acl(target: Path) -> None:
+    """Best-effort Windows owner-only NTFS ACL hardening via `icacls` (fixed-argv, zero shell=True)."""
+    if os.name != "nt" and platform.system().lower() != "windows":
+        return
+    icacls_bin = shutil.which("icacls")
+    whoami_bin = shutil.which("whoami")
+    if not icacls_bin or not whoami_bin:
+        return
+    try:
+        who = subprocess.run([whoami_bin], capture_output=True, text=True, check=False)
+        principal = (who.stdout or "").strip()
+        if not principal or _UNSAFE_CTRL_RE.search(principal):
+            return
+        subprocess.run(
+            [icacls_bin, str(target), "/inheritance:r", "/grant:r", f"{principal}:(F)"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        pass
+
+
 def ensure_private_dir(path: Path) -> Path:
     if path.is_symlink():
         raise RuntimeError(f"Refusing to use symlinked directory: {path}")
@@ -96,6 +119,8 @@ def ensure_private_dir(path: Path) -> Path:
                 os.chmod(path, 0o700)
             except OSError:
                 pass
+        else:
+            _apply_windows_owner_only_acl(path)
     return path
 
 
@@ -106,6 +131,7 @@ def _owner_only_file_mode(mode: int) -> int:
 
 def _apply_owner_only_chmod(target: Path, mode: int) -> None:
     if os.name == "nt":
+        _apply_windows_owner_only_acl(target)
         return
     safe_mode = _owner_only_file_mode(mode)
     try:
@@ -879,9 +905,6 @@ def render_launchd_plist_bytes(
         "ProgramArguments": list(exec_argv),
         "WorkingDirectory": str(working_dir),
         "EnvironmentVariables": {
-            "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        },
-        "EnvironmentVariables": {
             "PATH": MACOS_DEFAULT_LAUNCHD_PATH,
         },
         "Umask": 0o077,  # decimal 63 -> strict owner-only 0600/0700 file creation
@@ -964,6 +987,78 @@ def resolve_service_path(target_os: str, home_dir: Path | None = None) -> Path:
     if target_os == "windows":
         return home / ".config" / "chaos-terminal" / f"{WINDOWS_TASK_NAME}.cmd"
     raise ValueError(f"Unsupported OS {target_os!r}")
+
+
+def verify_existing_lock_and_secrets(
+    *,
+    target_os: str,
+    home_dir: Path | None = None,
+    explicit_config: Path | None = None,
+    apply_permissions: bool = True,
+) -> Path | None:
+    """
+    Audit existing external `chaosterm-lock.properties` and `.chaosterm-secrets/` directories
+    without modifying their contents, ensuring upgrades preserve strict `0600`/`0700` (or
+    Windows owner-ACL) security posture and hardware-lock bindings across OSes.
+    Returns an auto-discovered external `chaosterm-lock.properties` path if found in
+    Windows `%APPDATA%` when `explicit_config` is None.
+    """
+    home = (home_dir or Path.home()).expanduser().resolve()
+    cfg_dirs: list[Path] = [resolve_config_base_dir(home_dir=home_dir) / "chaos-terminal"]
+    appdata_dir: Path | None = None
+    if target_os == "windows":
+        appdata = os.environ.get("APPDATA", "").strip()
+        if appdata and home_dir is None:
+            appdata_dir = Path(appdata).expanduser().resolve() / "chaos-terminal"
+            if appdata_dir not in cfg_dirs:
+                cfg_dirs.append(appdata_dir)
+        win_dot_cfg = home / ".config" / "chaos-terminal"
+        if win_dot_cfg not in cfg_dirs:
+            cfg_dirs.append(win_dot_cfg)
+
+    discovered_win_appdata_cfg: Path | None = None
+    for cfg_dir in cfg_dirs:
+        if cfg_dir.is_symlink():
+            raise RuntimeError(f"Refusing symlinked ChaosTerminal config directory: {cfg_dir}")
+        lock_file = cfg_dir / "chaosterm-lock.properties"
+        if lock_file.is_symlink():
+            raise RuntimeError(f"Refusing symlinked chaosterm-lock.properties: {lock_file}")
+        if lock_file.is_file():
+            if apply_permissions:
+                _apply_owner_only_chmod(lock_file, 0o600)
+            if (
+                explicit_config is None
+                and appdata_dir is not None
+                and cfg_dir == appdata_dir
+                and discovered_win_appdata_cfg is None
+            ):
+                discovered_win_appdata_cfg = lock_file
+
+        secrets_dir = cfg_dir / ".chaosterm-secrets"
+        if secrets_dir.is_symlink():
+            raise RuntimeError(f"Refusing symlinked .chaosterm-secrets directory: {secrets_dir}")
+        if secrets_dir.is_dir():
+            if apply_permissions:
+                ensure_private_dir(secrets_dir)
+            for item in sorted(secrets_dir.iterdir(), key=lambda p: p.name):
+                if item.is_symlink():
+                    raise RuntimeError(f"Refusing symlinked secret file inside {secrets_dir}: {item}")
+                if item.is_file() and apply_permissions:
+                    _apply_owner_only_chmod(item, 0o600)
+
+    return discovered_win_appdata_cfg
+
+
+def _is_windows_schtask_running(schtasks_bin: str, task_name: str) -> bool:
+    proc = subprocess.run(
+        [schtasks_bin, "/Query", "/TN", task_name, "/FO", "LIST"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return False
+    return any("running" in line.lower() for line in proc.stdout.splitlines() if "status:" in line.lower())
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -1163,6 +1258,15 @@ def main(argv: list[str] | None = None) -> int:
             props_file = args.daemon_props.expanduser().resolve() if args.daemon_props else None
             token_file = args.cloudflared_token_file.expanduser().resolve() if args.cloudflared_token_file else None
 
+            discovered_win_cfg = verify_existing_lock_and_secrets(
+                target_os=target_os,
+                home_dir=args.home_dir,
+                explicit_config=cfg_file,
+                apply_permissions=not args.dry_run,
+            )
+            if cfg_file is None and discovered_win_cfg is not None:
+                cfg_file = discovered_win_cfg
+
             for secret_file, flag_name in (
                 (cfg_file, "--config"),
                 (props_file, "--daemon-props"),
@@ -1204,6 +1308,25 @@ def main(argv: list[str] | None = None) -> int:
                         f"Daemon `--doctor --quiet --offline` preflight failed with exit {preflight.returncode}"
                         + (f": {detail}" if detail else ".")
                     )
+
+            win_task_was_running = False
+            schtasks_bin = (
+                shutil.which("schtasks")
+                if (target_os == "windows" and not args.dry_run and not args.no_activate)
+                else None
+            )
+            if schtasks_bin and not args.no_copy_jar:
+                dest_win_jar = resolve_persistent_jar_path("windows", home_dir=args.home_dir)
+                if dest_win_jar.exists():
+                    for candidate_task in (WINDOWS_TASK_NAME, *LEGACY_WINDOWS_TASK_NAMES):
+                        if _is_windows_schtask_running(schtasks_bin, candidate_task):
+                            if candidate_task == WINDOWS_TASK_NAME:
+                                win_task_was_running = True
+                            subprocess.run(
+                                [schtasks_bin, "/End", "/TN", candidate_task],
+                                capture_output=True,
+                                check=False,
+                            )
 
             if args.no_copy_jar:
                 effective_daemon_jar = source_daemon_jar
@@ -1310,6 +1433,8 @@ def main(argv: list[str] | None = None) -> int:
             atomic_write_private_bytes(service_path, cmd_launcher_text.encode("utf-8"))
             if not args.no_activate:
                 subprocess.run(schtasks_argv, check=True)
+                if win_task_was_running and schtasks_bin:
+                    subprocess.run([schtasks_bin, "/Run", "/TN", WINDOWS_TASK_NAME], capture_output=True, check=False)
             print(
                 f"[install-autostart] Installed Windows launcher {service_path} and task: {WINDOWS_TASK_NAME}"
             )

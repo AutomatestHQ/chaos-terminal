@@ -146,6 +146,23 @@ jobs:
           ZIP_PATH="$PWD/dist/chaos-terminal-${RELEASE_TAG}-daemon-template.zip"
           (cd "$STAGE_DIR" && TZ=UTC zip -q -X -r "$ZIP_PATH" .)
 
+          python3 - << 'EOF'
+          import pathlib, sys, zipfile
+          jar_path = pathlib.Path("chaos-server/target/chaos-terminal-daemon.jar")
+          required_bridges = {
+              "bridges/windows_conpty_bridge.ps1",
+              "bridges/windows_desktop_attach.ps1",
+              "bridges/posix_desktop_attach.py",
+              "bridges/posix_pty_bridge.py",
+              "bridges/tmux_raw_bridge.py",
+          }
+          with zipfile.ZipFile(jar_path, "r") as zf:
+              names = set(zf.namelist())
+              missing = sorted(required_bridges - names)
+              if missing:
+                  raise SystemExit(f"ERROR: Shaded daemon JAR missing cross-OS bridges: {missing}")
+          EOF
+
           python3 scripts/ci_governance_gate.py \
             --check-archive chaos-server/target/chaos-terminal-daemon.jar \
             --check-archive "$ZIP_PATH"
@@ -183,7 +200,7 @@ jobs:
             SIGNING_MODE="release-signed"
           else
             echo "Optional Android signing secrets not configured; building verifiable template/debug-signed APK."
-            bash android-app/build-apk.sh --run-jvm-tests
+            bash android-app/build-apk.sh --run-jvm-tests --ephemeral-debug-keystore
             APK_OUT="dist/chaos-terminal-${RELEASE_TAG}-android-template-debug-signed.apk"
             SIGNING_MODE="template-debug-signed"
           fi

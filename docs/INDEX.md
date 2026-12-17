@@ -5,23 +5,24 @@ L1 navigation hub ([AGENTS.md](../AGENTS.md) holds L0 rules).
 ## Core & ADRs
 
 - [AGENTS.md](../AGENTS.md) — Canonical L0 contract.
-- [ARCHITECTURE.md](../ARCHITECTURE.md) — Topology, naming bridge, 4-gate flow.
-- [README.md](../README.md) — Overview, proofs, manual setup.
-- [SECURITY.md](../SECURITY.md) — STRIDE, CWE/ASVS/MASVS, rotation.
-- [GLOSSARY.md](../GLOSSARY.md) — Crypto, PTY, L0/L1/L2, UI terms.
-- [llms.txt](../llms.txt) — `llmstxt.org` discovery sitemap.
+- [ARCHITECTURE.md](../ARCHITECTURE.md) — Topology & 4-gate flow.
+- [README.md](../README.md) — Overview & manual setup.
+- [SECURITY.md](../SECURITY.md) — STRIDE, CWE, CodeQL.
+- [GLOSSARY.md](../GLOSSARY.md) — Crypto, PTY, L0/L1/L2 terms.
+- [llms.txt](../llms.txt) — `llmstxt.org` sitemap.
 - [AGENTIC-SETUP-PROMPT.md](setup/AGENTIC-SETUP-PROMPT.md) — Setup prompt.
 - [ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md) — Seal, L2 MAC, mTLS 1.3, E2EE.
 - [ADR-002](ADR-002-google-oidc-pkce-native-auth.md) — OIDC PKCE S256 & JWKS.
 - [ADR-003](ADR-003-posix-pty-and-tmux-live-multiplexer.md) — PTY, `tmux`, 2 MiB replay.
-- [CONFIGURABLE-PAIRING-PLAN.md](CONFIGURABLE-PAIRING-PLAN.md) — External `0600` config plan.
+- [CONFIGURABLE-PAIRING-PLAN.md](CONFIGURABLE-PAIRING-PLAN.md) — External `0600` pairing.
 
 ## Governance & Retrospectives
 
-- [canonical-facts.json](governance/canonical-facts.json) — Canonical constants & gates.
+- [canonical-facts.json](governance/canonical-facts.json) — Constants & gates.
 - [always-loaded-budget.json](governance/always-loaded-budget.json) — L0/L1 budgets.
+- [codeql-suppressions.json](governance/codeql-suppressions.json) — CodeQL suppressions.
 - [ACTIVE_INVARIANTS.md](retrospectives/ACTIVE_INVARIANTS.md) — Active invariants.
-- [ledger.jsonl](retrospectives/ledger.jsonl) — JSONL retrospective ledger.
+- [ledger.jsonl](retrospectives/ledger.jsonl) — Retrospective ledger.
 
 ## Scripts & Workflows
 

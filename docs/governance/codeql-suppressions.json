@@ -1,0 +1,63 @@
+{
+  "schema_version": "1.0",
+  "organization": "AutomatestHQ",
+  "repository": "AutomatestHQ/chaos-terminal",
+  "delegated_alert_dismissal": {
+    "policy": "org-level-delegated-alert-dismissal",
+    "requires_org_role": "organization_owner_or_security_manager",
+    "documentation_path": "SECURITY.md",
+    "documentation_anchor": "#7-codeql-sast-suppressions--org-level-delegated-alert-dismissal"
+  },
+  "suppressions": [
+    {
+      "alert_number": 80,
+      "rule_id": "java/potentially-weak-cryptographic-algorithm",
+      "language": "java-kotlin",
+      "path": "chaos-server/src/main/java/io/shafthq/chaosterm/server/MtlsWebSocketServer.java",
+      "symbol": "computeSecWebSocketAccept",
+      "disposition": "false_positive",
+      "standard": "RFC 6455 Section 1.3 / 4.2.2",
+      "justification": "Mandatory SHA-1 Sec-WebSocket-Accept handshake digest inside TLSv1.3 mTLS / PinnedEcdhE2eeChannel."
+    },
+    {
+      "alert_number": 79,
+      "rule_id": "java/potentially-weak-cryptographic-algorithm",
+      "language": "java-kotlin",
+      "path": "android-app/src/main/java/io/shafthq/chaosterm/android/MtlsWsClient.java",
+      "symbol": "computeExpectedWsAccept",
+      "disposition": "false_positive",
+      "standard": "RFC 6455 Section 1.3 / 4.2.2",
+      "justification": "Mandatory SHA-1 Sec-WebSocket-Accept verification inside TLSv1.3 mTLS / PinnedEcdhE2eeChannel."
+    },
+    {
+      "alert_number": 68,
+      "rule_id": "java/unsafe-cert-trust",
+      "language": "java-kotlin",
+      "path": "android-app/src/main/java/io/shafthq/chaosterm/android/MtlsWsClient.java",
+      "symbol": "PinnedMtlsFactory",
+      "disposition": "false_positive",
+      "standard": "OWASP MASVS-NETWORK-2 / Leaf SPKI Pinning",
+      "justification": "Direct LAN socket uses PinnedMtlsFactory.SpkiPinnedTrustManager enforcing chain.length==1, CA:FALSE, checkValidity(), and constant-time SHA-256(SPKI) equality instead of DHCP-fragile SAN hostname matching."
+    },
+    {
+      "alert_number": 64,
+      "rule_id": "java/android/missing-certificate-pinning",
+      "language": "java-kotlin",
+      "path": "android-app/src/main/java/io/shafthq/chaosterm/android/GooglePkceAuthManager.java",
+      "symbol": "postTokenRequest",
+      "disposition": "false_positive",
+      "standard": "RFC 8252 + RFC 7636 PKCE S256",
+      "justification": "Google OAuth token endpoint (oauth2.googleapis.com) uses short-lived rotating Google Trust Services GFE certs; static pinning causes outages. Protected by Android system CA trust, HTTPS hostname verification, PKCE S256, and server-side RS256/ES256 JWKS verification."
+    },
+    {
+      "alert_number": 2,
+      "rule_id": "py/weak-sensitive-data-hashing",
+      "language": "python",
+      "path": "scripts/provision_and_lock.py",
+      "symbol": "ensure_apk_release_keystore",
+      "disposition": "false_positive",
+      "standard": "Google Cloud Android OAuth 2.0 Client ID Specification",
+      "justification": "Computes the public X.509 certificate SHA-1 fingerprint (alongside SHA-256) solely for Google Cloud Console Android OAuth Client ID registration; zero secret or password hashing uses SHA-1."
+    }
+  ]
+}
