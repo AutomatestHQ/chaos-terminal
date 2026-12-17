@@ -153,4 +153,42 @@ public final class WindowsCompatibilityTest {
         Assert.assertTrue(attachScript.contains("ENABLE_EXTENDED_FLAGS = 0x0080"));
         Assert.assertTrue(attachScript.contains("origInMode | ENABLE_EXTENDED_FLAGS"));
     }
+
+    @Test
+    public void windowsExternalConfigPathPrefersAppDataOverDotConfig() throws IOException {
+        Path tmp = Files.createTempDirectory("chaosterm-win-cfg-pref");
+        String prevOs = System.getProperty("os.name");
+        String prevHome = System.getProperty("user.home");
+        try {
+            Path fakeHome = tmp.resolve("home");
+            Path fakeAppData = tmp.resolve("AppData").resolve("Roaming");
+            Path dotCfg = fakeHome.resolve(".config").resolve("chaos-terminal").resolve("chaosterm-lock.properties");
+            Path appCfg = fakeAppData.resolve("chaos-terminal").resolve("chaosterm-lock.properties");
+            Files.createDirectories(dotCfg.getParent());
+            Files.createDirectories(appCfg.getParent());
+            Files.writeString(dotCfg, "LOCKED_PRODUCTION_BUILD=true\n", StandardCharsets.UTF_8);
+            Files.writeString(appCfg, "LOCKED_PRODUCTION_BUILD=true\n", StandardCharsets.UTF_8);
+
+            System.setProperty("os.name", "Windows 11");
+            System.setProperty("user.home", fakeHome.toString());
+            Path resolved = BuildLockConfig.resolveDefaultExternalConfigPath(
+                    Map.of("APPDATA", fakeAppData.toString()));
+            Assert.assertEquals(resolved, appCfg.toAbsolutePath().normalize());
+        } finally {
+            if (prevOs != null) {
+                System.setProperty("os.name", prevOs);
+            }
+            if (prevHome != null) {
+                System.setProperty("user.home", prevHome);
+            }
+            Files.walk(tmp)
+                    .sorted(java.util.Comparator.reverseOrder())
+                    .forEach(p -> {
+                        try {
+                            Files.deleteIfExists(p);
+                        } catch (IOException ignored) {
+                        }
+                    });
+        }
+    }
 }

@@ -256,13 +256,6 @@ public final class BuildLockConfig {
         if (xdg != null && !xdg.isBlank()) {
             return Path.of(xdg.trim(), "chaos-terminal", "chaosterm-lock.properties").toAbsolutePath().normalize();
         }
-        String home = System.getProperty("user.home", "");
-        Path homeConfig = (home != null && !home.isBlank())
-                ? Path.of(home, ".config", "chaos-terminal", "chaosterm-lock.properties").toAbsolutePath().normalize()
-                : null;
-        if (homeConfig != null && (Files.isSymbolicLink(homeConfig) || Files.exists(homeConfig, LinkOption.NOFOLLOW_LINKS))) {
-            return homeConfig;
-        }
         String osName = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         if (osName.startsWith("windows")) {
             String appData = safeEnv.get("APPDATA");
@@ -274,6 +267,13 @@ public final class BuildLockConfig {
                     return winConfig;
                 }
             }
+        }
+        String home = System.getProperty("user.home", "");
+        Path homeConfig = (home != null && !home.isBlank())
+                ? Path.of(home, ".config", "chaos-terminal", "chaosterm-lock.properties").toAbsolutePath().normalize()
+                : null;
+        if (homeConfig != null && (Files.isSymbolicLink(homeConfig) || Files.exists(homeConfig, LinkOption.NOFOLLOW_LINKS))) {
+            return homeConfig;
         }
         return homeConfig;
     }
