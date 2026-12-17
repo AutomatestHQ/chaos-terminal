@@ -112,7 +112,7 @@ If the enrolled Android handheld is lost, serviced, or its home Wi-Fi MAC change
      --bundle lock-bundle.json \
      --oauth-client-id "<YOUR_CLIENT_ID>.apps.googleusercontent.com"
    ```
-   This mints a fresh `INSTALLATION_SALT_HEX` and fresh `ECDSA P-256` server and client keypairs with new SPKI SHA-256 pins (instantly invalidating any previously issued APK's client `.p12`), while preserving `.chaosterm-secrets/android-release-signing.p12` so your Google Cloud Android OAuth Client ID (`SHA-1`) continues working without reconfiguration. Pass `--rotate-apk-keystore` only if `.chaosterm-secrets/` itself is suspected of compromise.
+   This mints a fresh `INSTALLATION_SALT_HEX` and fresh `ECDSA P-256` server and client keypairs with new SPKI SHA-256 pins (instantly invalidating any previously issued APK's client `.p12`), while preserving `~/.config/chaos-terminal/.chaosterm-secrets/android-release-signing.p12` (or `%APPDATA%/chaos-terminal/.chaosterm-secrets/` on Windows) so your Google Cloud Android OAuth Client ID (`SHA-1`) continues working without reconfiguration. Always maintain an external/Drive backup of `android-release-signing.p12` and `android-release-signing.json` (`python3 scripts/provision_and_lock.py --verify-keystore-backup --backup-dir <DRIVE_DIR>`). Pass `--rotate-apk-keystore` only if `.chaosterm-secrets/` itself is suspected of compromise.
 
 ## 6. Vulnerability Disclosure Policy
 
@@ -120,3 +120,40 @@ If you discover a cryptographic, framing, authentication, or command-isolation v
 1. **Do not** open a public GitHub Issue containing exploit payloads or live hardware bundle data.
 2. Report privately via **GitHub Private Vulnerability Reporting** (`Security -> Advisories -> Report a vulnerability`) on `AutomatestHQ/chaos-terminal`.
 3. Include the affected module (`protocol-core`, `chaos-server`, `android-app`, or `scripts/`), reproduction steps, and CWE classification. Target triage SLA is **48 hours**.
+
+## 7. CodeQL SAST Suppressions & Org-Level Delegated Alert Dismissal
+
+Machine-readable suppression inventory: [`docs/governance/codeql-suppressions.json`](docs/governance/codeql-suppressions.json) (validated by `scripts/ci_governance_gate.py` and audited alongside [`.github/workflows/security-audit.yml`](.github/workflows/security-audit.yml)).
+
+### 7.1 `AutomatestHQ` Organization-Level Delegated Alert Dismissal Behavior
+
+- **Org Governance Rule:** `AutomatestHQ/chaos-terminal` is governed by GitHub's organization-level **Delegated Alert Dismissal** policy. Automated workflows, bots, and non-admin contributors cannot unilaterally close Code Scanning alerts.
+- **Why Structural Alerts Remain `state: open`:** When a dismissal request is submitted at PR or repository scope, the alert stays `state: open` in the GitHub Code Scanning API until an `AutomatestHQ` **organization owner** or **security manager** explicitly approves the dismissal (`False Positive` / `Used in Tests`).
+- **No Inline CodeQL Suppression Pragmas:** CodeQL evaluates compiled Java bytecode and Python ASTs directly (`# noqa: S324` or `// lgtm` comments do not suppress CodeQL). Never attempt to rewrite protocol-mandated digests or bypass SAST with reflection/obfuscation tricks.
+
+### 7.2 Approved Structural False-Positive Inventory (4 Rule Families / 5 Alerts)
+
+| Alert | CodeQL Rule ID | Location & Symbol | Protocol / Platform Justification | Mandatory Review Invariants (Never Violate) |
+| :--- | :--- | :--- | :--- | :--- |
+| **`#80`** | `java/potentially-weak-cryptographic-algorithm` | `chaos-server/src/main/java/io/shafthq/chaosterm/server/MtlsWebSocketServer.java` (`computeSecWebSocketAccept`) | Mandatory RFC 6455 §1.3 / §4.2.2 `Sec-WebSocket-Accept` handshake (`SHA-1(key + GUID)`) inside authenticated `TLSv1.3` mTLS / `PinnedEcdhE2eeChannel`. | Use `SHA-1` **only** for `Sec-WebSocket-Accept`; never use `SHA-1` for signatures, auth tokens, session IDs, or key derivation. |
+| **`#79`** | `java/potentially-weak-cryptographic-algorithm` | `android-app/src/main/java/io/shafthq/chaosterm/android/MtlsWsClient.java` (`computeExpectedWsAccept`) | Mandatory RFC 6455 §1.3 / §4.2.2 client verification of `Sec-WebSocket-Accept` inside `TLSv1.3` mTLS / `PinnedEcdhE2eeChannel`. | Use `SHA-1` **only** for `Sec-WebSocket-Accept`; assert constant-time/exact Base64 match after TLS SPKI verification. |
+| **`#68`** | `java/unsafe-cert-trust` | `android-app/src/main/java/io/shafthq/chaosterm/android/MtlsWsClient.java` (`PinnedMtlsFactory`) | Direct LAN socket intentionally uses `PinnedMtlsFactory.SpkiPinnedTrustManager` (`chain.length == 1`, `CA:FALSE`, `leaf.checkValidity()`, constant-time `SHA-256(SubjectPublicKeyInfo)` equality) instead of DHCP-fragile SAN hostname matching. | Must **never** accept `chain.length != 1`, `CA:TRUE`, expired certs, or unpinned SPKIs; WAN relay sockets must continue using system CAs + SNI + `PinnedEcdhE2eeChannel`. |
+| **`#64`** | `java/android/missing-certificate-pinning` | `android-app/src/main/java/io/shafthq/chaosterm/android/GooglePkceAuthManager.java` (`postTokenRequest`) | `https://oauth2.googleapis.com/token` uses short-lived rotating Google Trust Services GFE certificates; static leaf/intermediate pinning causes outages upon routine rotation. Protected by system CAs, HTTPS hostname verification, RFC 8252 `PKCE S256`, and server-side `GoogleOidcVerifier` `RS256`/`ES256` JWKS verification. | Must **never** pin rotating Google GFE leaves, weaken `HostnameVerifier`, or downgrade `GOOGLE_TOKEN_ENDPOINT` to cleartext HTTP. |
+| **`#2`** | `py/weak-sensitive-data-hashing` | `scripts/provision_and_lock.py` (`ensure_apk_release_keystore`) | Computes the public X.509 `cert_der` `SHA-1` fingerprint (`AA:BB:...`, alongside `SHA-256`) strictly to satisfy Google Cloud Console's Android OAuth 2.0 Client ID registration spec. | Apply `SHA-1` **only** to public X.509 DER certificate bytes for OAuth display; all private identity/device hashes use `PBKDF2-HMAC-SHA256` (`>= 210,000` rounds). |
+
+### 7.3 Repeatable Delegated Alert Dismissal & Suppression Audit Runbook
+
+Run this read-only audit before releases or whenever `.github/workflows/security-audit.yml` reports CodeQL changes:
+
+```bash
+# 1. Verify codeql-suppressions.json <-> SECURITY.md <-> live Java/Python symbols locally
+python3 scripts/ci_governance_gate.py --all
+
+# 2. Query live open Code Scanning alerts via GitHub REST API and diff against docs/governance/codeql-suppressions.json
+gh api repos/AutomatestHQ/chaos-terminal/code-scanning/alerts?state=open \
+  --jq '.[] | {number, rule: .rule.id, path: .most_recent_instance.location.path, line: .most_recent_instance.location.start_line}'
+```
+
+- **Expected Open-Alert Set:** Only `{80, 79, 68, 64, 2}` (until dismissed by an `AutomatestHQ` organization owner/security manager via **Security -> Code scanning alerts -> Dismiss -> False positive**).
+- **Zero Drift Rule:** Any *new* alert number not present in [`docs/governance/codeql-suppressions.json`](docs/governance/codeql-suppressions.json), or any path/rule change on `{80, 79, 68, 64, 2}`, is a hard triage blocker and must be resolved in code (never silenced by weakening tests or CodeQL queries).
+- **Owner-Only Action:** Approving or finalizing Delegated Alert Dismissals in GitHub Code Scanning requires an `AutomatestHQ` org owner or security manager; CI and PRs never fabricate dismissal state.

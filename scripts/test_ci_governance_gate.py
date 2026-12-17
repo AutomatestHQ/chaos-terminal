@@ -483,6 +483,47 @@ class CiGovernanceGateTests(unittest.TestCase):
         errs = cgg.check_hygiene(REPO_ROOT)
         self.assertEqual(errs, [], f"Live repository hygiene errors: {errs}")
 
+    def test_codeql_suppressions_parity_detects_missing_doc_or_symbol_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _seed_valid_synthetic_repo(root)
+            (root / ".github/workflows/security-audit.yml").write_text(
+                "name: Audit\n# docs/governance/codeql-suppressions.json\n",
+                encoding="utf-8",
+            )
+            (root / "SECURITY.md").write_text(
+                (root / "SECURITY.md").read_text(encoding="utf-8")
+                + "\n## Delegated Alert Dismissal\n"
+                + "#80 java/potentially-weak-cryptographic-algorithm "
+                + "chaos-server/src/main/java/io/shafthq/chaosterm/server/HostHardwareGuard.java\n",
+                encoding="utf-8",
+            )
+            sup_doc = {
+                "schema_version": "1.0",
+                "suppressions": [
+                    {
+                        "alert_number": 80,
+                        "rule_id": "java/potentially-weak-cryptographic-algorithm",
+                        "path": "chaos-server/src/main/java/io/shafthq/chaosterm/server/HostHardwareGuard.java",
+                        "symbol": "HostHardwareGuard",
+                    }
+                ],
+            }
+            (root / "docs/governance/codeql-suppressions.json").write_text(
+                json.dumps(sup_doc, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(cgg._check_codeql_suppressions_parity(root), [])
+
+            # Symbol drift fails
+            sup_doc["suppressions"][0]["symbol"] = "DeletedMethodName"
+            (root / "docs/governance/codeql-suppressions.json").write_text(
+                json.dumps(sup_doc, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            errs = cgg._check_codeql_suppressions_parity(root)
+            self.assertTrue(any("DeletedMethodName" in e for e in errs), errs)
+
 
 class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
     def test_fingerprint_refuses_silent_placeholder_and_supports_route_metric_and_darwin_arp(self) -> None:

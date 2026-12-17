@@ -257,10 +257,25 @@ public final class BuildLockConfig {
             return Path.of(xdg.trim(), "chaos-terminal", "chaosterm-lock.properties").toAbsolutePath().normalize();
         }
         String home = System.getProperty("user.home", "");
-        if (home != null && !home.isBlank()) {
-            return Path.of(home, ".config", "chaos-terminal", "chaosterm-lock.properties").toAbsolutePath().normalize();
+        Path homeConfig = (home != null && !home.isBlank())
+                ? Path.of(home, ".config", "chaos-terminal", "chaosterm-lock.properties").toAbsolutePath().normalize()
+                : null;
+        if (homeConfig != null && (Files.isSymbolicLink(homeConfig) || Files.exists(homeConfig, LinkOption.NOFOLLOW_LINKS))) {
+            return homeConfig;
         }
-        return null;
+        String osName = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        if (osName.startsWith("windows")) {
+            String appData = safeEnv.get("APPDATA");
+            if (appData != null && !appData.isBlank()) {
+                Path winConfig = Path.of(appData.trim(), "chaos-terminal", "chaosterm-lock.properties")
+                        .toAbsolutePath()
+                        .normalize();
+                if (Files.isSymbolicLink(winConfig) || Files.exists(winConfig, LinkOption.NOFOLLOW_LINKS)) {
+                    return winConfig;
+                }
+            }
+        }
+        return homeConfig;
     }
 
     public static BuildLockConfig loadFromExternalOwnerOnlyFile(Path configFile) {

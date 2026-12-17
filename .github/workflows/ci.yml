@@ -164,7 +164,7 @@ jobs:
 
       - name: Build Native Android API 35 APK, Run JVM Tests & Audit Archive Purity
         run: |
-          bash android-app/build-apk.sh --run-jvm-tests
+          bash android-app/build-apk.sh --run-jvm-tests --ephemeral-debug-keystore
           python scripts/ci_governance_gate.py \
             --check-archive android-app/build/standalone/chaosterm-android-release-signed.apk
 

@@ -62,7 +62,7 @@ jobs:
         if: matrix.language == 'java-kotlin'
         run: |
           mvn -B -ntp clean package -DskipTests
-          bash android-app/build-apk.sh --run-jvm-tests
+          bash android-app/build-apk.sh --run-jvm-tests --ephemeral-debug-keystore
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-bundle-v2.27.6
@@ -262,6 +262,29 @@ jobs:
       - name: Emit Security Metrics & Threat-Model Verification Scorecard
         run: |
           python3 scripts/publish_surefire_metrics.py --mode security-audit
+          python3 - << 'EOF'
+          import json, os, pathlib
+          sup_path = pathlib.Path("docs/governance/codeql-suppressions.json")
+          if sup_path.is_file():
+              data = json.loads(sup_path.read_text(encoding="utf-8"))
+              rows = [
+                  "## CodeQL Delegated Alert Dismissal Suppression Inventory",
+                  "",
+                  f"Governed by [{data['delegated_alert_dismissal']['documentation_path']}]({data['delegated_alert_dismissal']['documentation_path']}{data['delegated_alert_dismissal']['documentation_anchor']}).",
+                  "",
+                  "| Alert | Rule ID | Path | Symbol |",
+                  "| :--- | :--- | :--- | :--- |",
+              ]
+              for entry in data.get("suppressions", []):
+                  rows.append(
+                      f"| `#{entry['alert_number']}` | `{entry['rule_id']}` | `{entry['path']}` | `{entry['symbol']}` |"
+                  )
+              md = "\n".join(rows) + "\n"
+              print(md)
+              if os.environ.get("GITHUB_STEP_SUMMARY"):
+                  with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+                      fh.write("\n" + md)
+          EOF
 
       - name: Upload Security Metrics & CycloneDX SBOM Artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -26,8 +26,8 @@ on this workstation for my Android phone; execute this end-to-end safely and int
 3. Run `python3 scripts/chaos_phone_fingerprint.py` with explicit `--google-email` and
    `--google-sub` flags to produce a `0600` zero-PII `lock-bundle.json`, then run
    `python3 scripts/provision_and_lock.py --bundle lock-bundle.json --skip-build` first so
-   it initializes `.chaosterm-secrets/` (`0700`) and prints my persistent Android release
-   keystore SHA-1 fingerprint.
+   it initializes `~/.config/chaos-terminal/.chaosterm-secrets/` (`0700`; `%APPDATA%/chaos-terminal/.chaosterm-secrets/` on Windows) and prints my persistent Android release
+   keystore SHA-1 fingerprint. Back up `android-release-signing.p12` + `android-release-signing.json` to Google Drive before release signing (`--backup-dir` / `--confirm-keystore-backup`).
 
 4. Guide me step-by-step to create my Google Cloud OAuth 2.0 Android Client ID at
    https://console.cloud.google.com/auth/overview/personal and
@@ -36,7 +36,7 @@ on this workstation for my Android phone; execute this end-to-end safely and int
    exact fingerprint printed in step 3), wait for me to paste back the
    `<YOUR_CLIENT_ID>.apps.googleusercontent.com` value, and confirm PKCE redirect readiness.
 
-5. Re-run `python3 scripts/provision_and_lock.py --bundle lock-bundle.json --oauth-client-id <CLIENT_ID>`
+5. Re-run `python3 scripts/provision_and_lock.py --bundle lock-bundle.json --oauth-client-id <CLIENT_ID> --confirm-keystore-backup`
    to mint 1-to-1 ECDSA P-256 mTLS 1.3 keystores, cross-pinned leaf SPKI SHA-256 digests,
    `0600` sealed `chaosterm-lock.properties`, the shaded workstation daemon JAR
    (`chaos-server/target/chaos-terminal-daemon.jar`), and the signed APK built via the

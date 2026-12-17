@@ -709,6 +709,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             cpf.write_private_file(bundle_path, json.dumps(bundle))
 
             fake_repo = tmp / "sealed-worktree"
+            fake_secrets = tmp / "isolated-secrets"
             err_buf = io.StringIO()
             with redirect_stdout(io.StringIO()), redirect_stderr(err_buf):
                 rc_seal = pal.main(
@@ -717,6 +718,8 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
                         str(bundle_path),
                         "--project-root",
                         str(fake_repo),
+                        "--secrets-dir",
+                        str(fake_secrets),
                         "--phone-diagnostic-code",
                         diag_code,
                         "--rotate-apk-keystore",
@@ -740,7 +743,76 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
         release_yml = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn("scripts/install-chaos-autostart.sh", release_yml)
         self.assertIn("scripts/desktop-terminal-hook.sh", release_yml)
+        self.assertIn("bridges/windows_conpty_bridge.ps1", release_yml)
+        self.assertIn("bridges/windows_desktop_attach.ps1", release_yml)
+        self.assertIn("bridges/posix_desktop_attach.py", release_yml)
+        self.assertIn("--ephemeral-debug-keystore", release_yml)
         self.assertEqual(cgg.check_hygiene(REPO_ROOT), [])
+
+    def test_v43_upgrade_preserves_lock_and_secrets_and_windows_running_task_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as home_tmp:
+            home = Path(home_tmp).resolve()
+            cfg_dir = home / ".config" / "chaos-terminal"
+            secrets_dir = cfg_dir / ".chaosterm-secrets"
+            cfg_dir.mkdir(parents=True, exist_ok=True)
+            secrets_dir.mkdir(parents=True, exist_ok=True)
+            lock_props = cfg_dir / "chaosterm-lock.properties"
+            ks_file = secrets_dir / "android-release-signing.p12"
+            lock_payload = b"LOCKED_PRODUCTION_BUILD=true\nCHAOS_HARDWARE_LOCK_HASH=deadbeef\n"
+            ks_payload = b"FAKE_PERSISTENT_P12_BYTES"
+            lock_props.write_bytes(lock_payload)
+            ks_file.write_bytes(ks_payload)
+
+            with mock.patch("install_autostart._apply_owner_only_chmod", wraps=ia._apply_owner_only_chmod) as chmod_spy:
+                ia.verify_existing_lock_and_secrets(target_os="linux", home_dir=home, apply_permissions=True)
+            chmod_targets = {call.args[0] for call in chmod_spy.call_args_list}
+            self.assertIn(lock_props, chmod_targets)
+            self.assertIn(ks_file, chmod_targets)
+            self.assertEqual(lock_props.read_bytes(), lock_payload)
+            self.assertEqual(ks_file.read_bytes(), ks_payload)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(lock_props.stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(ks_file.stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(secrets_dir.stat().st_mode), 0o700)
+
+            # Verify Windows running task stops before replacing staged JAR and restarts after upgrade
+            fake_jar = home / "new-daemon.jar"
+            ia.atomic_write_private_bytes(fake_jar, b"PK\x03\x04NEW_WIN_JAR")
+            existing_win_jar = ia.resolve_persistent_jar_path("windows", home_dir=home)
+            existing_win_jar.parent.mkdir(parents=True, exist_ok=True)
+            existing_win_jar.write_bytes(b"PK\x03\x04OLD_WIN_JAR")
+
+            win_events: list[list[str]] = []
+
+            def _fake_win_upgrade(cmd: list[str], *args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+                win_events.append(list(cmd))
+                if "/Query" in cmd and ia.WINDOWS_TASK_NAME in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="Status: Running\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with (
+                mock.patch("install_autostart.shutil.which", side_effect=lambda name: f"C:/Windows/System32/{name}.exe"),
+                mock.patch("install_autostart.subprocess.run", side_effect=_fake_win_upgrade),
+            ):
+                rc = ia.main(
+                    [
+                        "install",
+                        "--os",
+                        "windows",
+                        "--home-dir",
+                        str(home),
+                        "--daemon-jar",
+                        str(fake_jar),
+                        "--skip-doctor-preflight",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(existing_win_jar.read_bytes(), b"PK\x03\x04NEW_WIN_JAR")
+            end_idx = next(i for i, c in enumerate(win_events) if "/End" in c and ia.WINDOWS_TASK_NAME in c)
+            create_idx = next(i for i, c in enumerate(win_events) if "/Create" in c and ia.WINDOWS_TASK_NAME in c)
+            run_idx = next(i for i, c in enumerate(win_events) if "/Run" in c and ia.WINDOWS_TASK_NAME in c)
+            self.assertLess(end_idx, create_idx)
+            self.assertLess(create_idx, run_idx)
 
 
     def test_issue32_active_systemd_runtime_killmode_dropin_verified_before_restart_and_cleaned(self) -> None:

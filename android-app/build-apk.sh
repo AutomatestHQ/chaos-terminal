@@ -1,20 +1,27 @@
 #!/usr/bin/env bash
-# Deterministic zero-Gradle / zero-AAR standalone Android API 35 APK builder for io.shafthq.chaosterm.android (ChaosTerminal).
-# Pipeline: stage 0600 AndroidManifest.merged.xml -> aapt2 compile -> aapt2 link -> javac --release 17 -> d8 --min-api 29 -> zip -X -> zipalign -> apksigner (env: secrets, RETRO-CARBON-16)
+# Deterministic zero-Gradle / zero-AAR standalone Android API 35+ APK builder for io.shafthq.chaosterm.android (ChaosTerminal).
+# Pipeline: JDK/SDK preflight -> stage 0600 AndroidManifest.merged.xml -> aapt2 compile -> aapt2 link -> javac --release 17 -> d8 --min-api 29 -> zip -X -> zipalign -> apksigner (env: secrets, RETRO-CARBON-16)
 set -euo pipefail
 
 RUN_JVM_TESTS=0
+ALLOW_EPHEMERAL_DEBUG_KEYSTORE=0
+if [ "${CHAOSTERM_ALLOW_EPHEMERAL_DEBUG_KEYSTORE:-0}" = "1" ]; then
+  ALLOW_EPHEMERAL_DEBUG_KEYSTORE=1
+fi
 for arg in "$@"; do
   case "$arg" in
     --run-jvm-tests)
       RUN_JVM_TESTS=1
       ;;
+    --ephemeral-debug-keystore)
+      ALLOW_EPHEMERAL_DEBUG_KEYSTORE=1
+      ;;
     -h|--help)
-      echo "Usage: bash android-app/build-apk.sh [--run-jvm-tests]"
+      echo "Usage: bash android-app/build-apk.sh [--run-jvm-tests] [--ephemeral-debug-keystore]"
       exit 0
       ;;
     *)
-      echo "ERROR: Unknown option '$arg'. Usage: bash android-app/build-apk.sh [--run-jvm-tests]" >&2
+      echo "ERROR: Unknown option '$arg'. Usage: bash android-app/build-apk.sh [--run-jvm-tests] [--ephemeral-debug-keystore]" >&2
       exit 2
       ;;
   esac
@@ -22,9 +29,6 @@ done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/tmp/android-sdk}}"
-BUILD_TOOLS_VERSION="${BUILD_TOOLS_VERSION:-35.0.0}"
-PLATFORM_VERSION="${PLATFORM_VERSION:-android-35}"
 M2_REPO="${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}"
 
 IS_WINDOWS=0
@@ -58,6 +62,18 @@ to_host_path() {
   fi
 }
 
+to_posix_path() {
+  local p="$1"
+  if [ -z "$p" ]; then
+    return 0
+  fi
+  if [ "$IS_WINDOWS" -eq 1 ] && command -v cygpath >/dev/null 2>&1; then
+    cygpath -u "$p"
+  else
+    printf '%s\n' "$p"
+  fi
+}
+
 CP_SEP=":"
 if [ "$IS_WINDOWS" -eq 1 ]; then
   CP_SEP=";"
@@ -65,8 +81,9 @@ fi
 
 resolve_python_bin() {
   local cand
-  for cand in python3 python; do
-    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import sys; assert sys.version_info >= (3, 10)" >/dev/null 2>&1; then
+  for cand in "${CHAOSTERM_PYTHON_BIN:-}" python3 python; do
+    [ -n "$cand" ] || continue
+    if (command -v "$cand" >/dev/null 2>&1 || [ -x "$cand" ]) && "$cand" -c "import sys; assert sys.version_info >= (3, 10)" >/dev/null 2>&1; then
       printf '%s\n' "$cand"
       return 0
     fi
@@ -75,21 +92,264 @@ resolve_python_bin() {
 }
 
 PYTHON_BIN="${PYTHON_BIN:-$(resolve_python_bin || true)}"
+if [ -z "$PYTHON_BIN" ] || ! "$PYTHON_BIN" -c "import sys; assert sys.version_info >= (3, 10)" >/dev/null 2>&1; then
+  echo "ERROR: Required Python 3.10+ interpreter not found on PATH." >&2
+  echo "fix-next: Install Python 3.10+ and ensure 'python3' (or 'python') is on PATH." >&2
+  exit 1
+fi
 
-AAPT2="$(resolve_sdk_bin "$ANDROID_SDK_ROOT/build-tools/$BUILD_TOOLS_VERSION/aapt2")"
-D8="$(resolve_sdk_bin "$ANDROID_SDK_ROOT/build-tools/$BUILD_TOOLS_VERSION/d8")"
-ZIPALIGN="${ZIPALIGN_BIN:-$(command -v zipalign 2>/dev/null || resolve_sdk_bin "$ANDROID_SDK_ROOT/build-tools/$BUILD_TOOLS_VERSION/zipalign")}"
-APKSIGNER="${APKSIGNER_BIN:-$(command -v apksigner 2>/dev/null || resolve_sdk_bin "$ANDROID_SDK_ROOT/build-tools/$BUILD_TOOLS_VERSION/apksigner")}"
-ANDROID_JAR="$ANDROID_SDK_ROOT/platforms/$PLATFORM_VERSION/android.jar"
+parse_jdk_major() {
+  local raw="$1"
+  "$PYTHON_BIN" -c '
+import re, sys
+txt = sys.argv[1]
+m = re.search(r"(\d+)(?:\.(\d+))?", txt)
+if not m:
+    sys.exit(1)
+major = int(m.group(1))
+if major == 1 and m.group(2):
+    major = int(m.group(2))
+print(major)
+' "$raw" 2>/dev/null || true
+}
 
-# Preflight all required Android SDK & JDK binaries up front.
+validate_jdk_preflight() {
+  local min_major=17
+  local java_home_posix=""
+  local jh_javac="" jh_java="" jh_keytool=""
+  local jh_javac_ver="" jh_javac_major="" jh_java_ver="" jh_java_major=""
+  local path_javac="" path_java="" path_javac_ver="" path_javac_major="" path_java_ver="" path_java_major=""
+
+  if [ -n "${JAVA_HOME:-}" ]; then
+    java_home_posix="$(to_posix_path "$JAVA_HOME")"
+    if [ ! -d "$java_home_posix" ]; then
+      echo "ERROR: JAVA_HOME does not exist: $JAVA_HOME" >&2
+      echo "fix-next: Point JAVA_HOME to an installed JDK 17 or JDK 21+ directory (e.g. export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64)." >&2
+      exit 1
+    fi
+    jh_javac="$java_home_posix/bin/javac"
+    jh_java="$java_home_posix/bin/java"
+    jh_keytool="$java_home_posix/bin/keytool"
+    if [ "$IS_WINDOWS" -eq 1 ]; then
+      [ -f "${jh_javac}.exe" ] && jh_javac="${jh_javac}.exe"
+      [ -f "${jh_java}.exe" ] && jh_java="${jh_java}.exe"
+      [ -f "${jh_keytool}.exe" ] && jh_keytool="${jh_keytool}.exe"
+    fi
+    for req_jh in "$jh_javac" "$jh_java" "$jh_keytool"; do
+      if [ ! -x "$req_jh" ] && [ ! -f "$req_jh" ]; then
+        echo "ERROR: JAVA_HOME is missing required JDK binary: $req_jh" >&2
+        echo "fix-next: Set JAVA_HOME to a full JDK (not a JRE) version 17 or 21+ supporting --release 17." >&2
+        exit 1
+      fi
+    done
+    jh_javac_ver="$("$jh_javac" -version 2>&1 | head -n 1 || true)"
+    jh_javac_major="$(parse_jdk_major "$jh_javac_ver")"
+    jh_java_ver="$("$jh_java" -version 2>&1 | head -n 1 || true)"
+    jh_java_major="$(parse_jdk_major "$jh_java_ver")"
+    if [ -z "$jh_javac_major" ] || [ "$jh_javac_major" -lt "$min_major" ] || [ -z "$jh_java_major" ] || [ "$jh_java_major" -lt "$min_major" ]; then
+      echo "ERROR: JAVA_HOME ($JAVA_HOME) uses unsupported JDK major (${jh_javac_ver:-unknown}); JDK ${min_major}+ (JDK 17/21+) is required for --release 17 and Android d8/apksigner." >&2
+      echo "fix-next: Install JDK 17 or JDK 21+ and update JAVA_HOME and PATH." >&2
+      exit 1
+    fi
+  fi
+
+  for host_tool in javac java keytool; do
+    if ! command -v "$host_tool" >/dev/null 2>&1; then
+      echo "ERROR: Required build tool '$host_tool' is not installed on PATH." >&2
+      echo "fix-next: Install JDK 17 or JDK 21+ and add \$JAVA_HOME/bin to PATH." >&2
+      exit 1
+    fi
+  done
+
+  path_javac="$(command -v javac)"
+  path_java="$(command -v java)"
+  path_javac_ver="$("$path_javac" -version 2>&1 | head -n 1 || true)"
+  path_javac_major="$(parse_jdk_major "$path_javac_ver")"
+  path_java_ver="$("$path_java" -version 2>&1 | head -n 1 || true)"
+  path_java_major="$(parse_jdk_major "$path_java_ver")"
+
+  if [ -z "$path_javac_major" ] || [ "$path_javac_major" -lt "$min_major" ]; then
+    echo "ERROR: Active javac (${path_javac_ver:-unknown}) is below required JDK ${min_major}+ for --release 17 compilation." >&2
+    echo "fix-next: Activate JDK 17 or JDK 21+ (e.g. export PATH=\"/usr/lib/jvm/java-21-openjdk-amd64/bin:\$PATH\")." >&2
+    exit 1
+  fi
+  if [ -z "$path_java_major" ] || [ "$path_java_major" -lt "$min_major" ]; then
+    echo "ERROR: Active java (${path_java_ver:-unknown}) is below required JDK ${min_major}+ for Android d8/apksigner." >&2
+    echo "fix-next: Activate JDK 17 or JDK 21+ on PATH and JAVA_HOME." >&2
+    exit 1
+  fi
+  if [ "$path_javac_major" -ne "$path_java_major" ]; then
+    echo "ERROR: PATH javac (JDK $path_javac_major) and java (JDK $path_java_major) versions differ." >&2
+    echo "fix-next: Ensure javac and java on PATH resolve to the same JDK 17/21+ installation." >&2
+    exit 1
+  fi
+  if [ -n "$jh_javac_major" ] && [ "$jh_javac_major" -ne "$path_javac_major" ]; then
+    echo "ERROR: JAVA_HOME (JDK $jh_javac_major at $JAVA_HOME) mismatches active PATH javac (JDK $path_javac_major at $path_javac)." >&2
+    echo "fix-next: Align PATH with JAVA_HOME: export PATH=\"\$JAVA_HOME/bin:\$PATH\"" >&2
+    exit 1
+  fi
+  echo "[preflight] JDK verified: javac/java major=$path_javac_major (--release 17 compatible)"
+}
+
+validate_jdk_preflight
+
+discover_android_sdk_root() {
+  local explicit_sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+  if [ -n "$explicit_sdk" ]; then
+    local explicit_posix
+    explicit_posix="$(to_posix_path "$explicit_sdk")"
+    if [ ! -d "$explicit_posix" ]; then
+      echo "ERROR: Configured ANDROID_SDK_ROOT/ANDROID_HOME does not exist: $explicit_sdk" >&2
+      echo "fix-next: Set ANDROID_SDK_ROOT to a valid Android SDK directory containing platforms/ and build-tools/." >&2
+      exit 1
+    fi
+    printf '%s\n' "$explicit_posix"
+    return 0
+  fi
+
+  local candidates=()
+  local uname_s
+  uname_s="$(uname -s 2>/dev/null || echo unknown)"
+  if [ "$IS_WINDOWS" -eq 1 ]; then
+    if [ -n "${LOCALAPPDATA:-}" ]; then
+      candidates+=("$(to_posix_path "$LOCALAPPDATA")/Android/Sdk")
+    fi
+    candidates+=("$HOME/AppData/Local/Android/Sdk" "/c/Android/Sdk" "$HOME/Android/Sdk")
+  elif [ "$uname_s" = "Darwin" ]; then
+    candidates+=("$HOME/Library/Android/sdk" "$HOME/Android/Sdk" "/opt/android-sdk" "/usr/local/lib/android/sdk")
+  else
+    candidates+=("$HOME/Android/Sdk" "/opt/android-sdk" "/usr/local/lib/android/sdk")
+  fi
+  candidates+=("/tmp/android-sdk")
+
+  local cand
+  for cand in "${candidates[@]}"; do
+    [ -n "$cand" ] || continue
+    if [ -d "$cand/platforms" ] && [ -d "$cand/build-tools" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+
+  for tool_probe in aapt2 sdkmanager; do
+    if command -v "$tool_probe" >/dev/null 2>&1; then
+      local bin_dir sdk_guess
+      bin_dir="$(cd "$(dirname "$(command -v "$tool_probe")")" && pwd)"
+      sdk_guess="$(cd "$bin_dir/../.." 2>/dev/null && pwd || true)"
+      if [ -n "$sdk_guess" ] && [ -d "$sdk_guess/platforms" ] && [ -d "$sdk_guess/build-tools" ]; then
+        printf '%s\n' "$sdk_guess"
+        return 0
+      fi
+    fi
+  done
+
+  echo "ERROR: Could not locate Android SDK root (checked ANDROID_SDK_ROOT, ANDROID_HOME, and standard OS paths: ${candidates[*]})." >&2
+  echo "fix-next: Install Android SDK (platform android-35+ and build-tools 35.0.0+) and export ANDROID_SDK_ROOT=<sdk-dir>." >&2
+  exit 1
+}
+
+ANDROID_SDK_ROOT_POSIX="$(discover_android_sdk_root)"
+ANDROID_SDK_ROOT="$(to_host_path "$ANDROID_SDK_ROOT_POSIX")"
+
+discover_build_tools_version() {
+  if [ -n "${BUILD_TOOLS_VERSION:-}" ]; then
+    printf '%s\n' "$BUILD_TOOLS_VERSION"
+    return 0
+  fi
+  "$PYTHON_BIN" - "$ANDROID_SDK_ROOT_POSIX/build-tools" "$IS_WINDOWS" << 'PY'
+import pathlib, re, sys
+
+bt_root = pathlib.Path(sys.argv[1])
+is_win = sys.argv[2] == "1"
+if not bt_root.is_dir():
+    sys.exit(1)
+
+def has_tool(d: pathlib.Path, name: str) -> bool:
+    if is_win:
+        return (d / f"{name}.exe").is_file() or (d / f"{name}.bat").is_file() or (d / name).is_file()
+    return (d / name).is_file()
+
+def ver_key(name: str) -> tuple[int, ...]:
+    nums = [int(x) for x in re.findall(r"\d+", name)]
+    return tuple(nums) if nums else (0,)
+
+candidates = []
+for entry in bt_root.iterdir():
+    if not entry.is_dir():
+        continue
+    if all(has_tool(entry, t) for t in ("aapt2", "d8", "zipalign", "apksigner")):
+        key = ver_key(entry.name)
+        if key >= (35,):
+            candidates.append((key, entry.name))
+
+if not candidates:
+    sys.exit(2)
+candidates.sort(key=lambda item: item[0])
+print(candidates[-1][1])
+PY
+}
+
+discover_platform_version() {
+  if [ -n "${PLATFORM_VERSION:-}" ]; then
+    printf '%s\n' "$PLATFORM_VERSION"
+    return 0
+  fi
+  "$PYTHON_BIN" - "$ANDROID_SDK_ROOT_POSIX/platforms" << 'PY'
+import pathlib, re, sys
+
+plat_root = pathlib.Path(sys.argv[1])
+if not plat_root.is_dir():
+    sys.exit(1)
+
+candidates = []
+for entry in plat_root.iterdir():
+    if not entry.is_dir() or not (entry / "android.jar").is_file():
+        continue
+    m = re.fullmatch(r"android-(\d+)(?:\.(\d+))?", entry.name)
+    if not m:
+        continue
+    major = int(m.group(1))
+    minor = int(m.group(2) or 0)
+    if major >= 35:
+        candidates.append(((major, minor), entry.name))
+
+if not candidates:
+    sys.exit(2)
+candidates.sort(key=lambda item: item[0])
+print(candidates[-1][1])
+PY
+}
+
+if ! BUILD_TOOLS_VERSION="$(discover_build_tools_version)"; then
+  echo "ERROR: No compatible Android Build-Tools (>= 35.0.0 with aapt2/d8/zipalign/apksigner) found under $ANDROID_SDK_ROOT_POSIX/build-tools." >&2
+  echo "fix-next: Run 'sdkmanager \"build-tools;35.0.0\"' or set BUILD_TOOLS_VERSION explicitly." >&2
+  exit 1
+fi
+
+if ! PLATFORM_VERSION="$(discover_platform_version)"; then
+  echo "ERROR: No compatible Android SDK Platform (>= android-35 with android.jar) found under $ANDROID_SDK_ROOT_POSIX/platforms." >&2
+  echo "fix-next: Run 'sdkmanager \"platforms;android-35\"' or set PLATFORM_VERSION explicitly." >&2
+  exit 1
+fi
+
+echo "[preflight] Android SDK: root=$ANDROID_SDK_ROOT_POSIX platform=$PLATFORM_VERSION build-tools=$BUILD_TOOLS_VERSION"
+
+AAPT2="$(resolve_sdk_bin "$ANDROID_SDK_ROOT_POSIX/build-tools/$BUILD_TOOLS_VERSION/aapt2")"
+D8="$(resolve_sdk_bin "$ANDROID_SDK_ROOT_POSIX/build-tools/$BUILD_TOOLS_VERSION/d8")"
+ZIPALIGN="${ZIPALIGN_BIN:-$(command -v zipalign 2>/dev/null || resolve_sdk_bin "$ANDROID_SDK_ROOT_POSIX/build-tools/$BUILD_TOOLS_VERSION/zipalign")}"
+APKSIGNER="${APKSIGNER_BIN:-$(command -v apksigner 2>/dev/null || resolve_sdk_bin "$ANDROID_SDK_ROOT_POSIX/build-tools/$BUILD_TOOLS_VERSION/apksigner")}"
+ANDROID_JAR="$ANDROID_SDK_ROOT_POSIX/platforms/$PLATFORM_VERSION/android.jar"
+
+# Preflight all required Android SDK binaries up front.
 if [ ! -f "$ANDROID_JAR" ]; then
   echo "ERROR: Missing Android platform JAR: $ANDROID_JAR" >&2
+  echo "fix-next: Install $PLATFORM_VERSION via sdkmanager \"platforms;$PLATFORM_VERSION\"." >&2
   exit 1
 fi
 for sdk_tool in "$AAPT2" "$D8" "$ZIPALIGN" "$APKSIGNER"; do
   if [ ! -e "$sdk_tool" ] && ! command -v "$sdk_tool" >/dev/null 2>&1; then
     echo "ERROR: Missing Android Build-Tools binary: $sdk_tool" >&2
+    echo "fix-next: Install Build-Tools $BUILD_TOOLS_VERSION via sdkmanager \"build-tools;$BUILD_TOOLS_VERSION\"." >&2
     exit 1
   fi
   if [ "$IS_WINDOWS" -eq 0 ] && [ ! -x "$sdk_tool" ]; then
@@ -97,16 +357,6 @@ for sdk_tool in "$AAPT2" "$D8" "$ZIPALIGN" "$APKSIGNER"; do
     exit 1
   fi
 done
-for host_tool in javac java keytool; do
-  if ! command -v "$host_tool" >/dev/null 2>&1; then
-    echo "ERROR: Required build tool '$host_tool' is not installed on PATH." >&2
-    exit 1
-  fi
-done
-if [ -z "$PYTHON_BIN" ] || ! "$PYTHON_BIN" -c "import sys; assert sys.version_info >= (3, 10)" >/dev/null 2>&1; then
-  echo "ERROR: Required Python 3.10+ interpreter not found on PATH." >&2
-  exit 1
-fi
 
 discover_protocol_core_jar() {
   local candidate
@@ -153,10 +403,117 @@ DEX_DIR="$BUILD_DIR/dex"
 UNALIGNED_APK="$BUILD_DIR/chaosterm-android-unaligned.apk"
 ALIGNED_APK="$BUILD_DIR/chaosterm-android-aligned.apk"
 SIGNED_APK="$BUILD_DIR/chaosterm-android-release-signed.apk"
-KEYSTORE_PATH="${CHAOSTERM_RELEASE_STORE_FILE:-$BUILD_DIR/chaosterm-build.p12}"
-STORE_PASS="${CHAOSTERM_RELEASE_STORE_PASSWORD:-chaosterm-quantum-2026}"
-KEY_PASS="${CHAOSTERM_RELEASE_KEY_PASSWORD:-$STORE_PASS}"
-KEY_ALIAS="${CHAOSTERM_RELEASE_KEY_ALIAS:-chaos-terminal}"
+
+resolve_canonical_secrets_dir() {
+  if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+    printf '%s\n' "$(to_posix_path "$XDG_CONFIG_HOME")/chaos-terminal/.chaosterm-secrets"
+  elif [ "$IS_WINDOWS" -eq 1 ] && [ -n "${APPDATA:-}" ]; then
+    printf '%s\n' "$(to_posix_path "$APPDATA")/chaos-terminal/.chaosterm-secrets"
+  else
+    printf '%s\n' "$HOME/.config/chaos-terminal/.chaosterm-secrets"
+  fi
+}
+
+CANONICAL_SECRETS_DIR="$(resolve_canonical_secrets_dir)"
+CANONICAL_KEYSTORE="$CANONICAL_SECRETS_DIR/android-release-signing.p12"
+CANONICAL_META="$CANONICAL_SECRETS_DIR/android-release-signing.json"
+CANONICAL_BACKUP_META="$CANONICAL_SECRETS_DIR/android-release-signing.backup.json"
+LEGACY_REPO_KEYSTORE="$REPO_ROOT/.chaosterm-secrets/android-release-signing.p12"
+SEALED_LOCK_ASSETS="$SCRIPT_DIR/src/main/assets/chaosterm-lock.properties"
+
+KEYSTORE_PATH=""
+STORE_PASS="${CHAOSTERM_RELEASE_STORE_PASSWORD:-}"
+KEY_PASS="${CHAOSTERM_RELEASE_KEY_PASSWORD:-}"
+KEY_ALIAS="${CHAOSTERM_RELEASE_KEY_ALIAS:-}"
+
+if [ -n "${CHAOSTERM_RELEASE_STORE_FILE:-}" ]; then
+  KEYSTORE_PATH="$(to_posix_path "$CHAOSTERM_RELEASE_STORE_FILE")"
+  if [ ! -f "$KEYSTORE_PATH" ] || [ -L "$KEYSTORE_PATH" ]; then
+    echo "ERROR: Explicit CHAOSTERM_RELEASE_STORE_FILE does not exist or is a symlink: $CHAOSTERM_RELEASE_STORE_FILE" >&2
+    echo "fix-next: Verify CHAOSTERM_RELEASE_STORE_FILE points to a regular PKCS#12 keystore file." >&2
+    exit 1
+  fi
+  STORE_PASS="${STORE_PASS:-chaosterm-quantum-2026}"
+  KEY_PASS="${KEY_PASS:-$STORE_PASS}"
+  KEY_ALIAS="${KEY_ALIAS:-chaos-terminal}"
+elif [ "$ALLOW_EPHEMERAL_DEBUG_KEYSTORE" -eq 1 ]; then
+  if [ -f "$SEALED_LOCK_ASSETS" ]; then
+    echo "ERROR: Refusing --ephemeral-debug-keystore on a sealed build ($SEALED_LOCK_ASSETS exists)." >&2
+    echo "fix-next: Provision and back up the persistent release keystore via scripts/provision_and_lock.py or set CHAOSTERM_RELEASE_STORE_FILE." >&2
+    exit 1
+  fi
+  KEYSTORE_PATH="$BUILD_DIR/chaosterm-build.p12"
+  STORE_PASS="${STORE_PASS:-chaosterm-quantum-2026}"
+  KEY_PASS="${KEY_PASS:-$STORE_PASS}"
+  KEY_ALIAS="${KEY_ALIAS:-chaos-terminal}"
+  echo "[signing] WARNING: Explicit --ephemeral-debug-keystore enabled for unsealed template/CI verification build only."
+elif [ -e "$CANONICAL_KEYSTORE" ] || [ -L "$CANONICAL_KEYSTORE" ]; then
+  if [ -L "$CANONICAL_KEYSTORE" ] || [ ! -f "$CANONICAL_KEYSTORE" ]; then
+    echo "ERROR: Canonical release keystore must be a regular non-symlink file: $CANONICAL_KEYSTORE" >&2
+    exit 1
+  fi
+  if [ -L "$CANONICAL_META" ] || [ ! -f "$CANONICAL_META" ]; then
+    echo "ERROR: Canonical release keystore exists ($CANONICAL_KEYSTORE), but metadata is missing or symlinked: $CANONICAL_META" >&2
+    echo "fix-next: Restore android-release-signing.json from your Drive backup or run provision_and_lock.py." >&2
+    exit 1
+  fi
+  KEYSTORE_INFO="$("$PYTHON_BIN" - "$(to_host_path "$CANONICAL_KEYSTORE")" "$(to_host_path "$CANONICAL_META")" "$(to_host_path "$CANONICAL_BACKUP_META")" "${CHAOSTERM_SKIP_BACKUP_CHECK:-0}" "$IS_WINDOWS" << 'PY'
+import hashlib, json, os, pathlib, stat, sys
+
+ks_path = pathlib.Path(sys.argv[1])
+meta_path = pathlib.Path(sys.argv[2])
+backup_path = pathlib.Path(sys.argv[3])
+skip_backup = sys.argv[4] == "1"
+is_win = sys.argv[5] == "1"
+
+if not is_win:
+    for p in (ks_path, meta_path):
+        mode = stat.S_IMODE(p.stat().st_mode)
+        if mode & 0o077:
+            raise SystemExit(f"ERROR: Insecure permissions {oct(mode)} on {p}; run chmod 600 {p}")
+
+meta = json.loads(meta_path.read_text(encoding="utf-8"))
+pwd = str(meta.get("keystore_password", ""))
+alias = str(meta.get("alias", "chaosterm-release"))
+if not pwd:
+    raise SystemExit(f"ERROR: Missing keystore_password in {meta_path}")
+
+if not skip_backup:
+    if backup_path.is_symlink() or not backup_path.is_file():
+        raise SystemExit(
+            f"ERROR: Missing keystore backup verification receipt: {backup_path}\n"
+            "fix-next: Back up android-release-signing.p12 + android-release-signing.json externally (e.g. Google Drive) "
+            "and run: python3 scripts/provision_and_lock.py --verify-keystore-backup --backup-dir <DRIVE_DIR> (or --confirm-keystore-backup)"
+        )
+    backup = json.loads(backup_path.read_text(encoding="utf-8"))
+    ks_sha = hashlib.sha256(ks_path.read_bytes()).hexdigest()
+    meta_sha = hashlib.sha256(meta_path.read_bytes()).hexdigest()
+    if backup.get("keystore_sha256") != ks_sha or backup.get("meta_sha256") != meta_sha:
+        raise SystemExit(
+            f"ERROR: Keystore backup verification receipt ({backup_path}) does not match current keystore/metadata SHA-256.\n"
+            "fix-next: Update your external/Drive backup and re-run: python3 scripts/provision_and_lock.py --verify-keystore-backup --backup-dir <DRIVE_DIR>"
+        )
+
+print(alias)
+print(pwd)
+PY
+)"
+  KEY_ALIAS="${KEY_ALIAS:-$(printf '%s\n' "$KEYSTORE_INFO" | sed -n '1p')}"
+  META_PASS="$(printf '%s\n' "$KEYSTORE_INFO" | sed -n '2p')"
+  STORE_PASS="${STORE_PASS:-$META_PASS}"
+  KEY_PASS="${KEY_PASS:-$STORE_PASS}"
+  KEYSTORE_PATH="$CANONICAL_KEYSTORE"
+  echo "[signing] Using persistent canonical release keystore: $KEYSTORE_PATH (alias=$KEY_ALIAS)"
+elif [ -e "$LEGACY_REPO_KEYSTORE" ] || [ -L "$LEGACY_REPO_KEYSTORE" ]; then
+  echo "ERROR: Found legacy in-repo keystore at $LEGACY_REPO_KEYSTORE while canonical $CANONICAL_KEYSTORE is absent." >&2
+  echo "fix-next: Run 'python3 scripts/provision_and_lock.py ...' to migrate .chaosterm-secrets/ into $CANONICAL_SECRETS_DIR (never fall back to an ephemeral release keystore)." >&2
+  exit 1
+else
+  echo "ERROR: No persistent Android release keystore found at $CANONICAL_KEYSTORE and CHAOSTERM_RELEASE_STORE_FILE is unset." >&2
+  echo "fix-next: For a real/sealed release APK, run 'python3 scripts/provision_and_lock.py ...' to initialize and back up $CANONICAL_SECRETS_DIR." >&2
+  echo "fix-next: For an unsealed template/CI verification APK only, pass '--ephemeral-debug-keystore' explicitly." >&2
+  exit 1
+fi
 
 "$PYTHON_BIN" -c 'import pathlib, shutil, sys; p = pathlib.Path(sys.argv[1]); shutil.rmtree(p) if p.exists() else None' "$(to_host_path "$BUILD_DIR")"
 mkdir -p "$GEN_SRC_DIR" "$CLASSES_DIR" "$DEX_DIR" "$SCRIPT_DIR/src/main/assets"
@@ -394,7 +751,7 @@ PY
 fi
 
 echo "[6/7] Page-aligning APK (4-byte / page alignment) with zipalign..."
-"$ZIPALIGN" -f -p 4 "$(to_host_path "$UNALIGNED_APK")" "$(to_host_path "$ALIGNED_APK")"
+"$ZIPALIGN" -p 4 "$(to_host_path "$UNALIGNED_APK")" "$(to_host_path "$ALIGNED_APK")"
 "$ZIPALIGN" -c -v 4 "$(to_host_path "$ALIGNED_APK")" >/dev/null
 
 echo "[7/7] Signing APK (v2 + v3 schemes via env: secrets) & verifying with apksigner..."

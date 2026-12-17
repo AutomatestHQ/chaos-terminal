@@ -65,6 +65,8 @@ _DNS_HOSTNAME_RE = re.compile(
 )
 _PROP_KEY_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _DIAGNOSTIC_CODE_RE = re.compile(r"^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$")
+MIN_SUPPORTED_JDK_MAJOR = 17
+APK_BACKUP_RECEIPT_FILENAME = "android-release-signing.backup.json"
 
 
 @dataclass(frozen=True)
@@ -367,19 +369,140 @@ def derive_diagnostic_code_device_hash(
     return dk.hex()
 
 
-def _require_keytool_or_openssl() -> tuple[str | None, str | None]:
-    keytool_bin = shutil.which("keytool")
-    if not keytool_bin and os.environ.get("JAVA_HOME"):
-        candidate = (
-            Path(os.environ["JAVA_HOME"])
-            / "bin"
-            / ("keytool.exe" if platform.system().lower() == "windows" else "keytool")
+def parse_java_major_version(version_output: str) -> int:
+    """Parse major version integer from `javac -version` / `java -version` output (handles 1.8 and 17/21/25+)."""
+    m = re.search(r"(\d+)(?:\.(\d+))?", version_output or "")
+    if not m:
+        raise ValueError(f"Could not parse JDK major version from: {version_output!r}")
+    major = int(m.group(1))
+    if major == 1 and m.group(2):
+        major = int(m.group(2))
+    return major
+
+
+def _resolve_jdk_tool_in_home(java_home: Path, tool_name: str) -> Path:
+    suffix = ".exe" if platform.system().lower() == "windows" else ""
+    candidate = java_home / "bin" / f"{tool_name}{suffix}"
+    if candidate.is_file():
+        return candidate
+    if suffix:
+        plain = java_home / "bin" / tool_name
+        if plain.is_file():
+            return plain
+    raise RuntimeError(
+        f"JAVA_HOME ({java_home}) is missing required JDK binary '{tool_name}'. "
+        f"fix-next: Point JAVA_HOME to a full JDK 17 or JDK 21+ installation (not a JRE)."
+    )
+
+
+def _probe_jdk_major(tool_path: str) -> int:
+    proc = subprocess.run([tool_path, "-version"], capture_output=True, text=True, check=False)
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Failed to query version from {tool_path}: {combined.strip() or f'exit {proc.returncode}'}"
         )
+    return parse_java_major_version(combined)
+
+
+def validate_jdk_preflight(*, require_javac: bool = True) -> dict[str, int]:
+    """
+    Validate JAVA_HOME and PATH `javac`/`java`/`keytool` compatibility up front against
+    required `--release 17` / JDK 17/21+ toolchain with actionable `fix-next` diagnostics.
+    """
+    java_home_raw = os.environ.get("JAVA_HOME", "").strip()
+    jh_javac_major: int | None = None
+    jh_java_major: int | None = None
+
+    if java_home_raw:
+        java_home = Path(java_home_raw).expanduser()
+        if not java_home.is_dir():
+            raise RuntimeError(
+                f"JAVA_HOME does not exist: {java_home_raw}. "
+                "fix-next: Set JAVA_HOME to an installed JDK 17 or JDK 21+ directory."
+            )
+        jh_java = _resolve_jdk_tool_in_home(java_home, "java")
+        _resolve_jdk_tool_in_home(java_home, "keytool")
+        jh_java_major = _probe_jdk_major(str(jh_java))
+        if jh_java_major < MIN_SUPPORTED_JDK_MAJOR:
+            raise RuntimeError(
+                f"JAVA_HOME ({java_home_raw}) uses unsupported JDK {jh_java_major}; "
+                f"JDK {MIN_SUPPORTED_JDK_MAJOR}+ (JDK 17/21+) is required for --release 17 and d8/apksigner. "
+                "fix-next: Install JDK 17 or JDK 21+ and update JAVA_HOME and PATH."
+            )
+        if require_javac:
+            jh_javac = _resolve_jdk_tool_in_home(java_home, "javac")
+            jh_javac_major = _probe_jdk_major(str(jh_javac))
+            if jh_javac_major < MIN_SUPPORTED_JDK_MAJOR:
+                raise RuntimeError(
+                    f"JAVA_HOME javac ({jh_javac}) uses unsupported JDK {jh_javac_major}. "
+                    "fix-next: Install JDK 17 or JDK 21+ and update JAVA_HOME and PATH."
+                )
+
+    java_bin = shutil.which("java")
+    keytool_bin = shutil.which("keytool")
+    javac_bin = shutil.which("javac") if require_javac else None
+
+    if not java_bin or not keytool_bin or (require_javac and not javac_bin):
+        missing = [
+            name
+            for name, found in (("javac", javac_bin if require_javac else "ok"), ("java", java_bin), ("keytool", keytool_bin))
+            if not found
+        ]
+        raise RuntimeError(
+            f"Missing required JDK tool(s) on PATH: {', '.join(missing)}. "
+            "fix-next: Install JDK 17 or JDK 21+ and add $JAVA_HOME/bin to PATH (or pass --skip-build)."
+        )
+
+    path_java_major = _probe_jdk_major(java_bin)
+    if path_java_major < MIN_SUPPORTED_JDK_MAJOR:
+        raise RuntimeError(
+            f"Active java ({java_bin}) is JDK {path_java_major}; JDK {MIN_SUPPORTED_JDK_MAJOR}+ (JDK 17/21+) is required. "
+            "fix-next: Activate JDK 17 or JDK 21+ on PATH and JAVA_HOME."
+        )
+
+    result = {"java_major": path_java_major}
+    if require_javac and javac_bin:
+        path_javac_major = _probe_jdk_major(javac_bin)
+        if path_javac_major < MIN_SUPPORTED_JDK_MAJOR:
+            raise RuntimeError(
+                f"Active javac ({javac_bin}) is JDK {path_javac_major}; JDK {MIN_SUPPORTED_JDK_MAJOR}+ is required for --release 17. "
+                "fix-next: Activate JDK 17 or JDK 21+ on PATH and JAVA_HOME."
+            )
+        if path_javac_major != path_java_major:
+            raise RuntimeError(
+                f"PATH javac (JDK {path_javac_major}) mismatches PATH java (JDK {path_java_major}). "
+                "fix-next: Ensure javac and java on PATH resolve to the same JDK 17/21+ installation."
+            )
+        if jh_javac_major is not None and jh_javac_major != path_javac_major:
+            raise RuntimeError(
+                f"JAVA_HOME (JDK {jh_javac_major}) mismatches active PATH javac (JDK {path_javac_major}). "
+                "fix-next: Align PATH with JAVA_HOME (export PATH=\"$JAVA_HOME/bin:$PATH\")."
+            )
+        result["javac_major"] = path_javac_major
+    elif jh_java_major is not None and jh_java_major != path_java_major:
+        raise RuntimeError(
+            f"JAVA_HOME (JDK {jh_java_major}) mismatches active PATH java (JDK {path_java_major}). "
+            "fix-next: Align PATH with JAVA_HOME (export PATH=\"$JAVA_HOME/bin:$PATH\")."
+        )
+
+    return result
+
+
+def _require_keytool_or_openssl() -> tuple[str | None, str | None]:
+    java_home_raw = os.environ.get("JAVA_HOME", "").strip()
+    keytool_bin = shutil.which("keytool")
+    if not keytool_bin and java_home_raw:
+        java_home = Path(java_home_raw).expanduser()
+        candidate = java_home / "bin" / ("keytool.exe" if platform.system().lower() == "windows" else "keytool")
         if candidate.is_file():
             keytool_bin = str(candidate)
     openssl_bin = shutil.which("openssl")
     if not keytool_bin and not openssl_bin:
-        raise RuntimeError("Neither JDK `keytool` nor `openssl` was found on PATH (or JAVA_HOME/bin).")
+        raise RuntimeError(
+            "Neither JDK `keytool` nor `openssl` was found on PATH (or JAVA_HOME/bin). "
+            "fix-next: Install JDK 17/21+ (or OpenSSL) and set JAVA_HOME / PATH."
+        )
     return keytool_bin, openssl_bin
 
 
@@ -870,8 +993,205 @@ def resolve_default_android_assets_dir(project_root: Path) -> Path:
 
 def resolve_default_external_config_dir() -> Path:
     xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    base = Path(xdg) if xdg else (Path.home() / ".config")
-    return base / "chaos-terminal"
+    if xdg:
+        return Path(xdg) / "chaos-terminal"
+    if platform.system().lower() == "windows" or os.name == "nt":
+        appdata = os.environ.get("APPDATA", "").strip()
+        if appdata:
+            return Path(appdata) / "chaos-terminal"
+    return Path.home() / ".config" / "chaos-terminal"
+
+
+def resolve_default_secrets_dir() -> Path:
+    """
+    Canonical user-scoped secrets directory across Linux/macOS/Windows:
+    `$XDG_CONFIG_HOME/chaos-terminal/.chaosterm-secrets`, `%APPDATA%/chaos-terminal/.chaosterm-secrets`,
+    or `~/.config/chaos-terminal/.chaosterm-secrets`.
+    """
+    return resolve_default_external_config_dir() / ".chaosterm-secrets"
+
+
+def migrate_legacy_repo_secrets_dir(project_root: Path, target_dir: Path) -> list[str]:
+    """
+    Detect a legacy in-repo `<project-root>/.chaosterm-secrets/` directory and migrate missing files
+    atomically (`0600`) to `target_dir`, emitting warnings on divergence or legacy presence.
+    """
+    legacy_dir = project_root / ".chaosterm-secrets"
+    if legacy_dir.is_symlink():
+        raise RuntimeError("Refusing symlinked legacy .chaosterm-secrets directory.")
+    if not legacy_dir.is_dir():
+        return []
+    try:
+        if legacy_dir.resolve() == target_dir.resolve():
+            return []
+    except OSError:
+        pass
+
+    ensure_private_dir(target_dir)
+    migrated: list[str] = []
+    print(
+        "[provision-and-lock] WARNING: Legacy in-repo .chaosterm-secrets/ detected; "
+        "migrating to canonical user-scoped config directory.",
+        file=sys.stderr,
+    )
+    for entry in sorted(legacy_dir.iterdir(), key=lambda p: p.name):
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        dst = target_dir / entry.name
+        if dst.is_symlink():
+            raise RuntimeError(f"Refusing to overwrite symlinked file: {entry.name}")
+        src_bytes = entry.read_bytes()
+        if not dst.exists():
+            write_private_bytes(dst, src_bytes)
+            migrated.append(entry.name)
+            print(
+                f"[provision-and-lock] Migrated {entry.name} to user-scoped .chaosterm-secrets/ (0600).",
+                file=sys.stderr,
+            )
+        elif entry.name == "android-release-signing.p12" and dst.read_bytes() != src_bytes:
+            print(
+                "[provision-and-lock] WARNING: Legacy in-repo android-release-signing.p12 differs from canonical "
+                "user-scoped keystore; keeping canonical release keystore and ignoring legacy in-repo file.",
+                file=sys.stderr,
+            )
+    if migrated:
+        print(
+            "[provision-and-lock] After verifying your Drive backup, securely remove legacy in-repo .chaosterm-secrets/.",
+            file=sys.stderr,
+        )
+    return migrated
+
+
+def _validate_regular_non_symlink(path: Path, label: str) -> None:
+    if path.is_symlink():
+        raise RuntimeError(f"Refusing symbolic link for {label}: {path}")
+    if not path.is_file():
+        raise RuntimeError(f"Missing required {label}: {path}")
+
+
+def _sha256_file_hex(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verify_apk_keystore_backup(
+    *,
+    secrets_dir: Path,
+    apk_signing: ApkSigningIdentity,
+    project_root: Path | None = None,
+    backup_dir: Path | None = None,
+    confirm_backup: bool = False,
+    backup_location: str = "",
+    allow_interactive_prompt: bool = False,
+) -> Path:
+    """
+    Enforce external/Drive backup verification before minting/signing release APKs.
+    Verifies SHA-256 parity of `android-release-signing.p12` + `android-release-signing.json`
+    and certificate SHA-1/SHA-256 fingerprints against `android-release-signing.backup.json`
+    and/or an external `--backup-dir`.
+    """
+    vault_dir = secrets_dir
+    ks_path = vault_dir / "android-release-signing.p12"
+    meta_path = vault_dir / "android-release-signing.json"
+    receipt_path = vault_dir / APK_BACKUP_RECEIPT_FILENAME
+
+    _validate_regular_non_symlink(ks_path, "APK release keystore")
+    _validate_regular_non_symlink(meta_path, "APK release signing metadata")
+    if receipt_path.is_symlink():
+        raise RuntimeError(f"Refusing symlinked backup verification receipt: {receipt_path}")
+
+    ks_sha256 = _sha256_file_hex(ks_path)
+    meta_sha256 = _sha256_file_hex(meta_path)
+    cert_sha1 = str(apk_signing.sha1_colon)
+    cert_sha256 = str(apk_signing.sha256_colon)
+    target_label = backup_location.strip()
+
+    if backup_dir is not None:
+        resolved_backup_dir = backup_dir.expanduser().resolve()
+        if backup_dir.is_symlink():
+            raise RuntimeError(f"Refusing symlinked --backup-dir: {backup_dir}")
+        if project_root is not None:
+            try:
+                resolved_backup_dir.relative_to(project_root.resolve())
+                print(
+                    "[provision-and-lock] WARNING: --backup-dir is inside the git repository; "
+                    "prefer an external/Drive directory outside the repo.",
+                    file=sys.stderr,
+                )
+            except ValueError:
+                pass
+        ensure_private_dir(resolved_backup_dir)
+        dst_ks = resolved_backup_dir / "android-release-signing.p12"
+        dst_meta = resolved_backup_dir / "android-release-signing.json"
+        for dst_file in (dst_ks, dst_meta):
+            if dst_file.is_symlink():
+                raise RuntimeError(f"Refusing symlinked file in --backup-dir: {dst_file}")
+
+        if dst_ks.exists() and _sha256_file_hex(dst_ks) != ks_sha256 and not confirm_backup:
+            raise RuntimeError(
+                f"Existing backup keystore {dst_ks} has a different SHA-256 than local {ks_path}! "
+                "Refusing to overwrite your external backup silently. Pass --confirm-keystore-backup if you intentionally rotated keys."
+            )
+        if not dst_ks.exists() or _sha256_file_hex(dst_ks) != ks_sha256:
+            write_private_bytes(dst_ks, ks_path.read_bytes())
+        if not dst_meta.exists() or _sha256_file_hex(dst_meta) != meta_sha256:
+            write_private_bytes(dst_meta, meta_path.read_bytes())
+
+        if _sha256_file_hex(dst_ks) != ks_sha256 or _sha256_file_hex(dst_meta) != meta_sha256:
+            raise RuntimeError(f"Backup parity check failed in {resolved_backup_dir}: SHA-256 mismatch after sync.")
+        if not target_label:
+            target_label = str(resolved_backup_dir)
+        confirm_backup = True
+
+    receipt_valid = False
+    if receipt_path.is_file():
+        try:
+            existing = json.loads(receipt_path.read_text(encoding="utf-8"))
+            receipt_valid = (
+                existing.get("keystore_sha256") == ks_sha256
+                and existing.get("meta_sha256") == meta_sha256
+                and existing.get("cert_sha1_colon") == cert_sha1
+                and existing.get("cert_sha256_colon") == cert_sha256
+            )
+        except (OSError, json.JSONDecodeError, TypeError):
+            receipt_valid = False
+
+    if receipt_valid and backup_dir is None:
+        return receipt_path
+
+    if not confirm_backup and allow_interactive_prompt and sys.stdin.isatty():
+        print(
+            "\n[provision-and-lock] KEYSTORE DISASTER-RECOVERY CHECK:\n"
+            "  Back up BOTH android-release-signing.p12 and android-release-signing.json\n"
+            "  from your user-scoped .chaosterm-secrets/ directory to Google Drive / external storage.\n"
+            "  Type YES to confirm external backup is complete: ",
+            end="",
+            file=sys.stderr,
+            flush=True,
+        )
+        answer = sys.stdin.readline().strip()
+        if answer == "YES":
+            confirm_backup = True
+
+    if not confirm_backup:
+        raise RuntimeError(
+            "APK release keystore backup is unverified or stale for the current signing key.\n"
+            "fix-next: Back up BOTH android-release-signing.p12 and android-release-signing.json to Google Drive / external storage, "
+            "then re-run with --backup-dir <DRIVE_SYNC_DIR> (or --confirm-keystore-backup after manual upload)."
+        )
+
+    receipt_payload = {
+        "schema_version": "1.0",
+        "keystore_file": ks_path.name,
+        "meta_file": meta_path.name,
+        "keystore_sha256": ks_sha256,
+        "meta_sha256": meta_sha256,
+        "cert_sha1_colon": cert_sha1,
+        "cert_sha256_colon": cert_sha256,
+        "backup_target": target_label or "owner-confirmed-external-backup",
+        "verified_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    write_private_text(receipt_path, json.dumps(receipt_payload, indent=2) + "\n")
+    return receipt_path
 
 
 def run_locked_gradle_build(
@@ -887,12 +1207,13 @@ def run_locked_gradle_build(
     passing APK release signing secrets strictly via environment variables (`CWE-214`).
     """
     _ = gradle_tasks  # retained for backward-compatible caller signature
+    validate_jdk_preflight(require_javac=True)
     mvn_bin = shutil.which("mvn")
     apk_script = project_root / "android-app" / "build-apk.sh"
     if not mvn_bin or not (project_root / "pom.xml").is_file() or not apk_script.is_file():
         raise RuntimeError(
             f"Expected Maven (`mvn`), {project_root / 'pom.xml'}, and {apk_script} for locked build. "
-            "Install Maven 3.8+ / JDK 17 or pass --skip-build."
+            "Install Maven 3.8+ / JDK 17+ or pass --skip-build."
         )
 
     env = {
@@ -933,10 +1254,37 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--secrets-dir",
         type=Path,
-        help="Directory for local private keystores & APK signing metadata (default: <project-root>/.chaosterm-secrets).",
+        help=(
+            "Directory for local private keystores & APK signing metadata "
+            "(default: $XDG_CONFIG_HOME/chaos-terminal/.chaosterm-secrets, "
+            "~/.config/chaos-terminal/.chaosterm-secrets, or %%APPDATA%%/chaos-terminal/.chaosterm-secrets)."
+        ),
     )
     parser.add_argument("--server-resources-dir", type=Path, help="Override chaos-server resources directory.")
     parser.add_argument("--android-assets-dir", type=Path, help="Override android-app assets directory.")
+    parser.add_argument(
+        "--backup-dir",
+        type=Path,
+        help=(
+            "External/Drive backup directory for android-release-signing.p12 + .json; "
+            "verifies SHA-256 parity and records android-release-signing.backup.json."
+        ),
+    )
+    parser.add_argument(
+        "--confirm-keystore-backup",
+        action="store_true",
+        help="Explicitly confirm external/Drive backup of android-release-signing.p12 + .json before release APK signing.",
+    )
+    parser.add_argument(
+        "--backup-location",
+        default="",
+        help="Optional label for external backup location recorded in android-release-signing.backup.json.",
+    )
+    parser.add_argument(
+        "--verify-keystore-backup",
+        action="store_true",
+        help="Verify/record external backup readiness for the existing canonical release keystore without requiring --bundle.",
+    )
     parser.add_argument(
         "--config-only",
         action="store_true",
@@ -1011,6 +1359,30 @@ def main(argv: list[str] | None = None) -> int:
 
     with _private_umask():
         try:
+            project_root = args.project_root.resolve()
+            if args.verify_keystore_backup:
+                if args.secrets_dir is not None:
+                    secrets_dir = ensure_private_dir(args.secrets_dir.resolve())
+                elif args.config_only and args.config_dir is not None:
+                    secrets_dir = ensure_private_dir((args.config_dir.resolve() / ".chaosterm-secrets"))
+                else:
+                    secrets_dir = ensure_private_dir(resolve_default_secrets_dir().resolve())
+                    migrate_legacy_repo_secrets_dir(project_root, secrets_dir)
+                apk_signing = ensure_apk_release_keystore(secrets_dir=secrets_dir, rotate=False)
+                verify_apk_keystore_backup(
+                    secrets_dir=secrets_dir,
+                    apk_signing=apk_signing,
+                    project_root=project_root,
+                    backup_dir=args.backup_dir,
+                    confirm_backup=args.confirm_keystore_backup,
+                    backup_location=args.backup_location,
+                    allow_interactive_prompt=True,
+                )
+                print(
+                    "[provision-and-lock] Backup verified: android-release-signing.backup.json written (0600)."
+                )
+                return 0
+
             if args.bundle == "-":
                 if sys.stdin.isatty():
                     print(
@@ -1065,6 +1437,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.config_only:
                 ext_cfg_dir = ensure_private_dir((args.config_dir or resolve_default_external_config_dir()).resolve())
                 secrets_dir = ensure_private_dir((args.secrets_dir or (ext_cfg_dir / ".chaosterm-secrets")).resolve())
+                if args.secrets_dir is None and args.config_dir is None:
+                    migrate_legacy_repo_secrets_dir(project_root, secrets_dir)
                 server_res_dir = ext_cfg_dir
                 android_assets_dir = (
                     args.android_assets_dir.resolve()
@@ -1072,7 +1446,11 @@ def main(argv: list[str] | None = None) -> int:
                     else ensure_private_dir(ext_cfg_dir / "android-client")
                 )
             else:
-                secrets_dir = ensure_private_dir((args.secrets_dir or (project_root / ".chaosterm-secrets")).resolve())
+                if args.secrets_dir is not None:
+                    secrets_dir = ensure_private_dir(args.secrets_dir.resolve())
+                else:
+                    secrets_dir = ensure_private_dir(resolve_default_secrets_dir().resolve())
+                    migrate_legacy_repo_secrets_dir(project_root, secrets_dir)
                 server_res_dir = (
                     args.server_resources_dir or (project_root / "chaos-server" / "src" / "main" / "resources")
                 ).resolve()
@@ -1210,10 +1588,29 @@ def main(argv: list[str] | None = None) -> int:
 
             # 5. Trigger locked .jar + signed .apk build unless --skip-build or --config-only was specified
             if args.config_only:
+                if args.backup_dir is not None or args.confirm_keystore_backup:
+                    verify_apk_keystore_backup(
+                        secrets_dir=secrets_dir,
+                        apk_signing=apk_signing,
+                        project_root=project_root,
+                        backup_dir=args.backup_dir,
+                        confirm_backup=args.confirm_keystore_backup,
+                        backup_location=args.backup_location,
+                        allow_interactive_prompt=False,
+                    )
                 print(
                     f"[provision-and-lock] --config-only complete; unsealed daemon JAR will auto-load {server_lock_file}."
                 )
             elif not args.skip_build:
+                verify_apk_keystore_backup(
+                    secrets_dir=secrets_dir,
+                    apk_signing=apk_signing,
+                    project_root=project_root,
+                    backup_dir=args.backup_dir,
+                    confirm_backup=args.confirm_keystore_backup,
+                    backup_location=args.backup_location,
+                    allow_interactive_prompt=True,
+                )
                 run_locked_gradle_build(
                     project_root=project_root,
                     apk_signing=apk_signing,
@@ -1221,6 +1618,16 @@ def main(argv: list[str] | None = None) -> int:
                     skip_tests=args.skip_tests,
                 )
             else:
+                if args.backup_dir is not None or args.confirm_keystore_backup:
+                    verify_apk_keystore_backup(
+                        secrets_dir=secrets_dir,
+                        apk_signing=apk_signing,
+                        project_root=project_root,
+                        backup_dir=args.backup_dir,
+                        confirm_backup=args.confirm_keystore_backup,
+                        backup_location=args.backup_location,
+                        allow_interactive_prompt=False,
+                    )
                 print("[provision-and-lock] --skip-build specified; skipped Maven & APK build execution.")
 
             return 0

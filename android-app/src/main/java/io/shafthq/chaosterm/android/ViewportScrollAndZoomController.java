@@ -32,12 +32,12 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * Unified v4.1.0 viewport font scaling (13.0sp readable default + live 60 Hz pinch-to-zoom),
+ * Viewport scroll, pinch-to-zoom, and HUD controller ({@code ADV1-UX-02A}, {@code ADV2-UX-01}):
+ * unified v4.1.0 viewport font scaling (13.0sp readable default + live 60 Hz pinch-to-zoom),
  * single-truth {@link TerminalSessionModel.ResizeArbitrator} geometry arbitration, non-overlapping
  * top/bottom HUD management, and {@link TerminalScrollController} exact AOSP {@link ListView}
  * bottom placement ({@code stackFromBottom = false}).
  */
-/** Viewport scroll, pinch-to-zoom, and HUD controller (ADV1-UX-02A, ADV2-UX-01). */
 final class ViewportScrollAndZoomController {
 
     interface HostCallbacks {
