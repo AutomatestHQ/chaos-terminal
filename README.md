@@ -4,11 +4,12 @@
 
 # ChaosTerminal
 
-*by [Automatest](https://www.automatest.org/) — Part of the Automatest Open-Source Engineering Suite alongside [SHAFT Engine](https://github.com/AutomatestHQ/shaft) and [ChaosEngine](https://github.com/AutomatestHQ/chaos-engine)*
+*by [Automatest](https://www.automatest.org/) ([GitHub @AutomatestHQ](https://github.com/AutomatestHQ) · [Docs Portal](https://docs.automatest.org/)) — Part of the Automatest Open-Source Engineering Suite alongside [SHAFT Engine](https://github.com/AutomatestHQ/shaft) ([Docs](https://docs.automatest.org/shaft/)) and [ChaosEngine](https://github.com/AutomatestHQ/chaos-engine) ([Docs](https://docs.automatest.org/chaos/))*
 
 **Hardware-Locked, TLS 1.3 SPKI-Pinned mTLS + Google OIDC Mobile & Cross-OS Workstation Terminal Multiplexer**
 
 [![By Automatest](https://img.shields.io/badge/By-Automatest-0060A8?labelColor=00263F&style=flat-square)](https://www.automatest.org/)
+[![Docs Portal](https://img.shields.io/badge/Docs-docs.automatest.org-0060A8?labelColor=00263F&style=flat-square)](https://docs.automatest.org/)
 [![CI & Crypto Parity](https://github.com/AutomatestHQ/chaos-terminal/actions/workflows/ci.yml/badge.svg)](https://github.com/AutomatestHQ/chaos-terminal/actions/workflows/ci.yml)
 [![Security Audit & CodeQL](https://github.com/AutomatestHQ/chaos-terminal/actions/workflows/security-audit.yml/badge.svg)](https://github.com/AutomatestHQ/chaos-terminal/actions/workflows/security-audit.yml)
 [![Cross-OS](https://img.shields.io/badge/Host-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-22C55E?style=flat-square)](#cross-os-workstation--privilege-model)
@@ -16,7 +17,7 @@
 [![Android API 29..35](https://img.shields.io/badge/Android-API%2029..35%20(Zero--AAR)-61D4FF?style=flat-square)](#build--verification)
 [![Quantum Mandate](https://img.shields.io/badge/Theme-Quantum%20Mandate-FF3B4D?style=flat-square)](#architecture--4-gate-zero-trust-model)
 
-[Hero Visual](docs/assets/chaos-terminal-hero.svg) · [Architecture](ARCHITECTURE.md) · [Security Model](SECURITY.md) · [Agentic Setup](docs/setup/AGENTIC-SETUP-PROMPT.md) · [Docs Index](docs/INDEX.md)
+[Unified Docs Portal](https://docs.automatest.org/) · [Hero Visual](docs/assets/chaos-terminal-hero.svg) · [Architecture](ARCHITECTURE.md) · [Security Model](SECURITY.md) · [Agentic Setup](docs/setup/AGENTIC-SETUP-PROMPT.md) · [Docs Index](docs/INDEX.md)
 
 </div>
 
