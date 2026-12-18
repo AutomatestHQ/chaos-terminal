@@ -801,8 +801,8 @@ final class TerminalKeyDockController {
         linePasteBtn.setGravity(Gravity.CENTER);
         linePasteBtn.setSingleLine(true);
         linePasteBtn.setIncludeFontPadding(false);
-        linePasteBtn.setMinWidth(dp(36));
-        linePasteBtn.setMinimumWidth(dp(36));
+        linePasteBtn.setMinWidth(dp(40));
+        linePasteBtn.setMinimumWidth(dp(40));
         linePasteBtn.setMinHeight(dp(48));
         linePasteBtn.setMinimumHeight(dp(48));
         linePasteBtn.setClickable(true);
@@ -833,7 +833,7 @@ final class TerminalKeyDockController {
                     insertOrAppendIntoLineComposer(clipText, true);
                     return true;
                 });
-        LinearLayout.LayoutParams pasteLp = new LinearLayout.LayoutParams(dp(36), dp(48));
+        LinearLayout.LayoutParams pasteLp = new LinearLayout.LayoutParams(dp(40), dp(48));
         pasteLp.gravity = Gravity.BOTTOM;
         chatBubbleContainer.addView(linePasteBtn, pasteLp);
 
@@ -847,12 +847,16 @@ final class TerminalKeyDockController {
                 createHistoryStackArrowButton(
                         pal, "↓", "Recall next command in history", +1);
         lineHistoryStackLayout.addView(
-                lineHistoryUpBtn, new LinearLayout.LayoutParams(dp(36), dp(24)));
+                lineHistoryUpBtn, new LinearLayout.LayoutParams(dp(40), dp(24)));
         lineHistoryStackLayout.addView(
-                lineHistoryDownBtn, new LinearLayout.LayoutParams(dp(36), dp(24)));
-        LinearLayout.LayoutParams historyStackLp = new LinearLayout.LayoutParams(dp(36), dp(48));
+                lineHistoryDownBtn, new LinearLayout.LayoutParams(dp(40), dp(24)));
+        LinearLayout.LayoutParams historyStackLp = new LinearLayout.LayoutParams(dp(40), dp(48));
         historyStackLp.gravity = Gravity.BOTTOM;
         chatBubbleContainer.addView(lineHistoryStackLayout, historyStackLp);
+        // Keep columns at 40dp (<390dp phone width budget) and expand vertically only within
+        // the unoccluded 7dp top/bottom clearance so hits never bleed into primaryKeyStrip.
+        TerminalUiKit.installVerticalPairTouchDelegates(
+                composerDockLayout, lineHistoryUpBtn, lineHistoryDownBtn, dp(7));
         syncHistoryButtonsUi();
 
         float density = activity.getResources().getDisplayMetrics().density;
@@ -2795,6 +2799,7 @@ final class TerminalKeyDockController {
                 linePasteBtn.setVisibility(View.GONE);
             }
             if (lineHistoryStackLayout != null) {
+                cancelActiveKeyRepeat();
                 lineHistoryStackLayout.setVisibility(View.GONE);
             }
             sendButton.setVisibility(View.GONE);
@@ -2883,8 +2888,8 @@ final class TerminalKeyDockController {
         btn.setSingleLine(true);
         btn.setIncludeFontPadding(false);
         btn.setPadding(0, 0, 0, 0);
-        btn.setMinWidth(dp(36));
-        btn.setMinimumWidth(dp(36));
+        btn.setMinWidth(dp(40));
+        btn.setMinimumWidth(dp(40));
         btn.setMinHeight(dp(24));
         btn.setMinimumHeight(dp(24));
         btn.setClickable(true);

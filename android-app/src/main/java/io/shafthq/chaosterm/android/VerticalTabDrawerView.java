@@ -224,7 +224,10 @@ public final class VerticalTabDrawerView extends FrameLayout {
         needsInputJumpChip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         needsInputJumpChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         needsInputJumpChip.setSingleLine(true);
-        needsInputJumpChip.setPadding(dp(8), dp(3), dp(8), dp(3));
+        needsInputJumpChip.setGravity(Gravity.CENTER);
+        needsInputJumpChip.setMinHeight(dp(48));
+        needsInputJumpChip.setMinimumHeight(dp(48));
+        needsInputJumpChip.setPadding(dp(10), dp(3), dp(10), dp(3));
         needsInputJumpChip.setVisibility(View.GONE);
         needsInputJumpBg = new GradientDrawable();
         needsInputJumpBg.setColor(theme.amberTint);
@@ -263,8 +266,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
         newTermBtnView.setTypeface(Typeface.DEFAULT_BOLD);
         newTermBtnView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         newTermBtnView.setGravity(Gravity.CENTER);
-        newTermBtnView.setMinHeight(dp(44));
-        newTermBtnView.setMinimumHeight(dp(44));
+        newTermBtnView.setMinHeight(dp(48));
+        newTermBtnView.setMinimumHeight(dp(48));
         newTermBtnView.setSingleLine(true);
         newTermBtnView.setEllipsize(TextUtils.TruncateAt.END);
         newTermBtnView.setPadding(dp(14), dp(8), dp(14), dp(8));
@@ -289,7 +292,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
 
         LinearLayout.LayoutParams btnLp =
                 new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
         btnLp.setMargins(dp(12), dp(2), dp(12), dp(10));
         railPanel.addView(newTermBtnView, btnLp);
 
@@ -297,8 +300,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
         filterBarRow = new LinearLayout(context);
         filterBarRow.setOrientation(LinearLayout.HORIZONTAL);
         filterBarRow.setGravity(Gravity.CENTER_VERTICAL);
-        filterBarRow.setPadding(dp(10), dp(2), dp(6), dp(2));
-        filterBarRow.setMinimumHeight(dp(38));
+        filterBarRow.setPadding(dp(10), 0, dp(6), 0);
+        filterBarRow.setMinimumHeight(dp(48));
         filterBarRow.setVisibility(View.GONE);
         filterBarBg = new GradientDrawable();
         filterBarBg.setColor(theme.bgElevated);
@@ -317,6 +320,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         filterInputView.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         filterInputView.setBackground(null);
+        filterInputView.setMinHeight(dp(48));
+        filterInputView.setMinimumHeight(dp(48));
         filterInputView.setPadding(dp(2), dp(6), dp(4), dp(6));
         filterBarRow.addView(
                 filterInputView,
@@ -328,8 +333,10 @@ public final class VerticalTabDrawerView extends FrameLayout {
         filterClearBtn.setTypeface(Typeface.DEFAULT_BOLD);
         filterClearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         filterClearBtn.setGravity(Gravity.CENTER);
-        filterClearBtn.setMinimumWidth(dp(30));
-        filterClearBtn.setMinimumHeight(dp(30));
+        filterClearBtn.setMinWidth(dp(48));
+        filterClearBtn.setMinimumWidth(dp(48));
+        filterClearBtn.setMinHeight(dp(48));
+        filterClearBtn.setMinimumHeight(dp(48));
         filterClearBtn.setContentDescription("Clear session filter");
         filterClearBtn.setVisibility(View.GONE);
         filterClearBtn.setOnClickListener(
@@ -338,7 +345,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 });
         filterBarRow.addView(
                 filterClearBtn,
-                new LinearLayout.LayoutParams(dp(30), dp(30)));
+                new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         filterInputView.addTextChangedListener(
                 new TextWatcher() {
@@ -991,19 +998,19 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 metaCol,
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // Right overflow button (36dp x 48dp)
+        // Right overflow button (48dp x 48dp)
         float density = ctx.getResources().getDisplayMetrics().density;
         ImageView moreBtn = new ImageView(ctx);
         moreBtn.setImageDrawable(
                 TerminalVectorIcons.createMoreVertDrawable(density, theme.textMuted));
         moreBtn.setScaleType(ImageView.ScaleType.CENTER);
-        moreBtn.setMinimumWidth(dp(36));
+        moreBtn.setMinimumWidth(dp(48));
         moreBtn.setMinimumHeight(dp(48));
         moreBtn.setClickable(true);
         moreBtn.setFocusable(true);
         cardOuter.addView(
                 moreBtn,
-                new LinearLayout.LayoutParams(dp(36), dp(48)));
+                new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         LinearLayout.LayoutParams cardLp =
                 new LinearLayout.LayoutParams(

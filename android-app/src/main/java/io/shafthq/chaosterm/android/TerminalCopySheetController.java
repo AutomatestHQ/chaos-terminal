@@ -896,7 +896,7 @@ final class TerminalCopySheetController {
                         activity, "✕", pal.textMuted, "Close multi-line copy");
         closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         closeBtn.setOnClickListener(v -> sheet.dismiss());
-        header.addView(closeBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        header.addView(closeBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
         card.addView(header);
 
         TextView hintTv = new TextView(activity);
@@ -911,7 +911,7 @@ final class TerminalCopySheetController {
 
         TextView startMinus =
                 TerminalUiKit.createToolbarKeyButton(
-                        activity, pal, "▲", dp(36), "Expand start line up");
+                        activity, pal, "▲", dp(48), "Expand start line up");
         final TextView rangeLabel = new TextView(activity);
         rangeLabel.setTextColor(pal.textPrimary);
         rangeLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -920,7 +920,7 @@ final class TerminalCopySheetController {
         rangeLabel.setPadding(dp(6), 0, dp(6), 0);
         TextView endPlus =
                 TerminalUiKit.createToolbarKeyButton(
-                        activity, pal, "▼", dp(36), "Expand end line down");
+                        activity, pal, "▼", dp(48), "Expand end line down");
         TextView visibleBtn =
                 TerminalUiKit.createToolbarKeyButton(
                         activity, pal, "Visible", dp(62), "Select visible viewport lines");
@@ -979,7 +979,7 @@ final class TerminalCopySheetController {
                             row.setOrientation(LinearLayout.HORIZONTAL);
                             row.setGravity(Gravity.CENTER_VERTICAL);
                             row.setPadding(dp(8), dp(6), dp(8), dp(6));
-                            row.setMinimumHeight(dp(34));
+                            row.setMinimumHeight(dp(48));
 
                             checkTv = new TextView(activity);
                             checkTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -1029,7 +1029,8 @@ final class TerminalCopySheetController {
         stripTogglePill.setTypeface(Typeface.DEFAULT_BOLD);
         stripTogglePill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         stripTogglePill.setPadding(dp(12), dp(9), dp(12), dp(9));
-        stripTogglePill.setMinimumHeight(dp(42));
+        stripTogglePill.setMinHeight(dp(48));
+        stripTogglePill.setMinimumHeight(dp(48));
         stripTogglePill.setGravity(Gravity.CENTER_VERTICAL);
         TerminalUiKit.addTopMarginView(card, stripTogglePill, dp(10));
 
@@ -1184,7 +1185,8 @@ final class TerminalCopySheetController {
         copyUnbrokenBtn.setTypeface(Typeface.DEFAULT_BOLD);
         copyUnbrokenBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         copyUnbrokenBtn.setGravity(Gravity.CENTER);
-        copyUnbrokenBtn.setMinimumHeight(dp(46));
+        copyUnbrokenBtn.setMinHeight(dp(48));
+        copyUnbrokenBtn.setMinimumHeight(dp(48));
         copyUnbrokenBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
         copyUnbrokenBtn.setBackground(
                 TerminalUiKit.roundedSurface(pal.jumpPillFill, dp(14), dp(1), pal.accentCyan));
@@ -1203,7 +1205,8 @@ final class TerminalCopySheetController {
         copyWithBreaksBtn.setTypeface(Typeface.DEFAULT_BOLD);
         copyWithBreaksBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         copyWithBreaksBtn.setGravity(Gravity.CENTER);
-        copyWithBreaksBtn.setMinimumHeight(dp(46));
+        copyWithBreaksBtn.setMinHeight(dp(48));
+        copyWithBreaksBtn.setMinimumHeight(dp(48));
         copyWithBreaksBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
         copyWithBreaksBtn.setBackground(
                 TerminalUiKit.roundedSurface(pal.bgElevated, dp(14), dp(1), pal.border));
@@ -1632,8 +1635,6 @@ final class TerminalCopySheetController {
                                 pal.bgCarbon,
                                 pal.accentCyan,
                                 pal.border);
-                jumpBtn.setMinHeight(dp(34));
-                jumpBtn.setMinimumHeight(dp(34));
                 jumpBtn.setOnClickListener(
                         v -> {
                             boolean isActiveSession =
@@ -1669,8 +1670,6 @@ final class TerminalCopySheetController {
                 TextView mentionBtn =
                         TerminalUiKit.createCompactBannerButton(
                                 activity, "✎ Mention", pal.bgCarbon, pal.textPrimary, pal.border);
-                mentionBtn.setMinHeight(dp(34));
-                mentionBtn.setMinimumHeight(dp(34));
                 mentionBtn.setOnClickListener(
                         v -> {
                             sheet.dismiss();
@@ -1755,8 +1754,6 @@ final class TerminalCopySheetController {
         TextView copyQBtn =
                 TerminalUiKit.createCompactBannerButton(
                         activity, "Copy Full Question", pal.bgCarbon, pal.accentCyan, pal.border);
-        copyQBtn.setMinHeight(dp(34));
-        copyQBtn.setMinimumHeight(dp(34));
         copyQBtn.setOnClickListener(
                 v -> TerminalUiKit.copyToClipboard(activity, "Agent Question", prompt.fullQuestion()));
         TerminalUiKit.addTopMarginView(qCard, copyQBtn, dp(8));
@@ -1813,10 +1810,6 @@ final class TerminalCopySheetController {
                 TextView editOptBtn =
                         TerminalUiKit.createCompactBannerButton(
                                 activity, "✎ Edit", pal.bgCarbon, pal.accentCyan, pal.border);
-                editOptBtn.setMinWidth(dp(54));
-                editOptBtn.setMinimumWidth(dp(54));
-                editOptBtn.setMinHeight(dp(36));
-                editOptBtn.setMinimumHeight(dp(36));
                 editOptBtn.setOnClickListener(
                         v -> {
                             sheet.dismiss();
