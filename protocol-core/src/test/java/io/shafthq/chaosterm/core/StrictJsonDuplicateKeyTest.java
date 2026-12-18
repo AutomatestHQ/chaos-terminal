@@ -28,6 +28,10 @@ public final class StrictJsonDuplicateKeyTest {
                 "{\"allowSudo\":true,\"allowSudo\":false}",
                 "{\"allowSudo\":false,\"allowSudo\":true}",
                 "{\"allowSudo\":true,\"\\u0061llowSudo\":false}",
+                "{\"a\":1,\"a\":1}",
+                "{\"a\":1,\"b\":2,\"a\":3}",
+                "{\"a\":{\"b\":1},\"a\":2}",
+                "{\"\":1,\"\":2}",
                 "{\"k\":null,\"k\":1}",
                 "{\"outer\":{\"k\":1,\"k\":2}}",
                 "{\"arr\":[{\"k\":1,\"\\u006b\":2}]}",
@@ -39,10 +43,10 @@ public final class StrictJsonDuplicateKeyTest {
                     () -> StrictJson.parseObjectRejectingDuplicateKeys(input, 4096, 8));
             String msg = ex.getMessage();
             Assert.assertTrue(
-                    msg != null && msg.contains("Duplicate JSON object key"),
-                    "Expected duplicate-key error message for: " + input);
+                    msg != null && msg.matches("Duplicate JSON object key at offset \\d+"),
+                    "Expected exact non-echoing duplicate-key message for: " + input + " (got: " + msg + ")");
             Assert.assertFalse(
-                    msg.contains("allowSudo"),
+                    msg.contains("allowSudo") || msg.contains("\"k\"") || msg.contains("\uD83D\uDE00"),
                     "Duplicate-key error message must not echo key names");
         }
         IllegalArgumentException rootEx = Assert.expectThrows(
@@ -50,6 +54,12 @@ public final class StrictJsonDuplicateKeyTest {
                 () -> StrictJson.parseObjectRejectingDuplicateKeys("[{\"k\":1}]", 4096, 8));
         Assert.assertTrue(rootEx.getMessage() != null && rootEx.getMessage().contains("object"));
         Assert.assertEquals(((List<?>) StrictJson.parseRejectingDuplicateKeys("[1,{\"a\":2}]", 4096, 8)).size(), 2);
+        IllegalArgumentException nestedDupEx = Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> StrictJson.parseRejectingDuplicateKeys("[{\"k\":1,\"k\":2}]", 4096, 8));
+        Assert.assertTrue(
+                nestedDupEx.getMessage() != null
+                        && nestedDupEx.getMessage().matches("Duplicate JSON object key at offset \\d+"));
         IllegalArgumentException trailEx = Assert.expectThrows(
                 IllegalArgumentException.class,
                 () -> StrictJson.parseObjectRejectingDuplicateKeys("{\"a\":1}x", 4096, 8));

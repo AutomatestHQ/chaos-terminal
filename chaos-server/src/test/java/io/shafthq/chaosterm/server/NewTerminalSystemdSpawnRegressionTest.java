@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -243,17 +244,26 @@ public class NewTerminalSystemdSpawnRegressionTest {
                                 + "p.terminate()\n"
                                 + "try:\n p.wait(timeout=1.0)\nexcept Exception:\n p.kill()\n"
                                 + "os.close(m)\n";
-                Process transientGui =
-                        new ProcessBuilder(
+                Optional<BoundedProcessRunner.ProcessResult> transientGuiRes =
+                        BoundedProcessRunner.run(
+                                List.of(
                                         resolveAbsolutePython3Binary(),
                                         "-c",
                                         transientGuiPy,
                                         PtySessionManager.resolveTmuxBinaryPath(),
                                         sock,
-                                        headedTmuxName)
-                                .redirectErrorStream(true)
-                                .start();
-                Assert.assertTrue(transientGui.waitFor(5, TimeUnit.SECONDS));
+                                        headedTmuxName),
+                                15_000L,
+                                4_096);
+                Assert.assertTrue(transientGuiRes.isPresent(), "Failed to spawn transient GUI client");
+                Assert.assertTrue(
+                        transientGuiRes.get().isSuccess(),
+                        "transient GUI client failed (exit="
+                                + transientGuiRes.get().exitCode()
+                                + ", timedOut="
+                                + transientGuiRes.get().timedOut()
+                                + "): "
+                                + transientGuiRes.get().stdout());
 
                 // Wait 1.2s (> 4 watchdog ticks after transient client exit) and verify session is STILL alive!
                 Thread.sleep(1_200L);
