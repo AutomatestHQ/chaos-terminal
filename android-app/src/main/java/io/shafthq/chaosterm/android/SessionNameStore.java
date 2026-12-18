@@ -186,13 +186,11 @@ public final class SessionNameStore {
         if (rawName == null) {
             return null;
         }
-        String cleaned = rawName.replace('\r', ' ').replace('\n', ' ').trim();
-        if (cleaned.isEmpty()) {
-            return null;
-        }
-        if (cleaned.length() > MAX_CUSTOM_NAME_LENGTH) {
-            cleaned = cleaned.substring(0, MAX_CUSTOM_NAME_LENGTH).trim();
-        }
+        String cleaned =
+                io.shafthq.chaosterm.core.TerminalAgentStateDetector.sanitizeAndRedact(
+                                rawName.replace('\r', ' ').replace('\n', ' '),
+                                MAX_CUSTOM_NAME_LENGTH)
+                        .trim();
         return cleaned.isEmpty() ? null : cleaned;
     }
 

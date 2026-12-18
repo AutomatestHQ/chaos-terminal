@@ -1270,10 +1270,11 @@ public final class WsEnvelope {
             int hiddenSubagentCount,
             List<TerminalAgentStateDetector.SubagentInfo> subagents,
             TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt) {
+        String safeCmd = activeCommand == null ? null : TerminalAgentStateDetector.sanitizeAndRedact(activeCommand, 200);
         return builder(TYPE_SESSION_ACTIVITY_STATE)
                 .sessionId(sessionId)
                 .activityState(activityState)
-                .activeCommand(activeCommand)
+                .activeCommand(safeCmd)
                 .activeSubagentCount(activeSubagentCount)
                 .hiddenSubagentCount(hiddenSubagentCount)
                 .subagents(subagents)
@@ -1299,11 +1300,12 @@ public final class WsEnvelope {
             int hiddenSubagentCount,
             List<TerminalAgentStateDetector.SubagentInfo> subagents,
             TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt) {
+        String safeCmd = activeCommand == null ? null : TerminalAgentStateDetector.sanitizeAndRedact(activeCommand, 200);
         return builder(TYPE_SESSION_ACTIVITY_STATE)
                 .sessionId(sessionId)
                 .timestampMs(timestampMs)
                 .activityState(activityState)
-                .activeCommand(activeCommand)
+                .activeCommand(safeCmd)
                 .activeSubagentCount(activeSubagentCount)
                 .hiddenSubagentCount(hiddenSubagentCount)
                 .subagents(subagents)
@@ -1353,15 +1355,18 @@ public final class WsEnvelope {
             TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt) {
         String safeSid = (sessionId == null || sessionId.isEmpty()) ? "session" : sessionId;
         String reqId = "alert-" + safeSid + "-" + alertSeq;
+        String safeTitle = title == null ? null : TerminalAgentStateDetector.sanitizeAndRedact(title, 200);
+        String safeActiveCommand = activeCommand == null ? null : TerminalAgentStateDetector.sanitizeAndRedact(activeCommand, 200);
         String sanitizedMessage = TerminalAgentStateDetector.redactSecretsIfPresent(message);
-        String cappedMessage = (sanitizedMessage != null && sanitizedMessage.length() > MAX_SESSION_ALERT_MESSAGE_CHARS)
-                ? (sanitizedMessage.substring(0, MAX_SESSION_ALERT_MESSAGE_CHARS - 1) + "…")
-                : sanitizedMessage;
+        String cappedMessage = sanitizedMessage == null
+                ? null
+                : TerminalAgentStateDetector.truncateCodePointSafe(
+                        sanitizedMessage, MAX_SESSION_ALERT_MESSAGE_CHARS, true);
         return new WsEnvelope(
                 TYPE_SESSION_ALERT, reqId, null, null, null, null, timestampMs, null, null,
-                null, null, sessionId, null, title, null, null, null, null, null, null, null, null,
+                null, null, sessionId, null, safeTitle, null, null, null, null, null, null, null, null,
                 null, null, null, null, null, exitCode, Collections.emptyList(), null, cappedMessage,
-                null, null, alertKind, alertSeq, activityState, activeCommand,
+                null, null, alertKind, alertSeq, activityState, safeActiveCommand,
                 activeSubagentCount, hiddenSubagentCount, subagents, questionPrompt);
     }
 }

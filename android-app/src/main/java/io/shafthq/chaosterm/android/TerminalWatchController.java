@@ -489,6 +489,18 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         return ids;
     }
 
+    List<String> collectAwaitingInputSessionIds() {
+        List<TerminalSessionModel> sessions = wsClient.snapshotSessions();
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < sessions.size(); i++) {
+            TerminalSessionModel s = sessions.get(i);
+            if (s.running() && s.needsInput()) {
+                ids.add(s.sessionId());
+            }
+        }
+        return ids;
+    }
+
     void onActivityStarted(boolean readyToConnect) {
         refreshNotificationPermissionState();
         resetBackgroundTrackingState();
@@ -507,7 +519,9 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                         ? wsClient.snapshotSessions()
                         : Collections.emptyList();
         policy.onActivityStopped(
-                authReady, authReady ? collectWorkingSessionIds() : Collections.emptyList());
+                authReady,
+                authReady ? collectWorkingSessionIds() : Collections.emptyList(),
+                authReady ? collectAwaitingInputSessionIds() : Collections.emptyList());
         syncNetworkCallbackRegistration();
         if (policy.isNotificationsEnabled()
                 && !policy.isActivityForegrounded()
@@ -905,8 +919,11 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         String singleLinePreview = extractSingleLinePreview(singleLineSource);
 
         String baseTitle =
-                SessionNameStore.resolveDisplayName(appContext, alert.sessionId(), alert.title());
-        String cmd = (alert.activeCommand() == null) ? "" : alert.activeCommand().trim();
+                sanitizeTerminalPreview(
+                        SessionNameStore.resolveDisplayName(
+                                appContext, alert.sessionId(), alert.title()),
+                        80);
+        String cmd = sanitizeTerminalPreview(alert.activeCommand(), 60);
         String conciseTitle =
                 (!cmd.isEmpty() && !baseTitle.contains(cmd))
                         ? (baseTitle + " · " + cmd)
@@ -1096,6 +1113,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                 authReady ? wsClient.snapshotSessions() : Collections.emptyList();
         int workingCount = 0;
         TerminalSessionModel firstWorking = null;
+        TerminalSessionModel firstAwaiting = null;
         for (int i = 0; i < sessions.size(); i++) {
             TerminalSessionModel s = sessions.get(i);
             if (s.isWorking()) {
@@ -1103,37 +1121,68 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                 if (firstWorking == null) {
                     firstWorking = s;
                 }
+            } else if (s.running() && s.needsInput() && firstAwaiting == null) {
+                firstAwaiting = s;
             }
         }
 
         final String statusTitle;
         final String targetSessionId;
+        final boolean openQuestionSheet;
         if (!authReady) {
             statusTitle = "ChaosTerminal watch stopping…";
             targetSessionId = null;
+            openQuestionSheet = false;
         } else if (workingCount == 1 && firstWorking != null) {
             String base =
-                    SessionNameStore.resolveDisplayName(
-                            appContext, firstWorking.sessionId(), firstWorking.displayTitle());
-            String cmd = firstWorking.activeCommand();
+                    sanitizeTerminalPreview(
+                            SessionNameStore.resolveDisplayName(
+                                    appContext,
+                                    firstWorking.sessionId(),
+                                    firstWorking.displayTitle()),
+                            80);
+            String cmd = sanitizeTerminalPreview(firstWorking.activeCommand(), 60);
             String label = (!cmd.isEmpty() && !base.contains(cmd)) ? (base + " · " + cmd) : base;
             statusTitle = "Watching " + label + "…";
             targetSessionId = firstWorking.sessionId();
+            openQuestionSheet = false;
         } else if (workingCount > 1) {
             statusTitle = "Watching " + workingCount + " active Chaos tasks…";
             targetSessionId = (firstWorking != null) ? firstWorking.sessionId() : null;
+            openQuestionSheet = false;
+        } else if (firstAwaiting != null) {
+            String base =
+                    sanitizeTerminalPreview(
+                            SessionNameStore.resolveDisplayName(
+                                    appContext,
+                                    firstAwaiting.sessionId(),
+                                    firstAwaiting.displayTitle()),
+                            80);
+            statusTitle = "Waiting for input · " + base;
+            targetSessionId = firstAwaiting.sessionId();
+            openQuestionSheet = true;
         } else if (policy.isWatchPinned()) {
             statusTitle = "Watch pinned · waiting for Chaos task…";
             targetSessionId = null;
+            openQuestionSheet = false;
         } else {
             statusTitle = "ChaosTerminal background watch active…";
             targetSessionId = null;
+            openQuestionSheet = false;
         }
 
-        String statusBody =
-                policy.hasAwaitingInputSessions()
-                        ? "Agent waiting for your answer · tap to view & respond"
-                        : "Quiet mTLS watch active (0 stream bytes) · auto-stops on alert";
+        String statusBody;
+        if (!authReady) {
+            statusBody = "Disconnecting background watch session";
+        } else if (openQuestionSheet) {
+            statusBody = "Agent waiting for your answer · tap to view & respond";
+        } else if (workingCount > 0 && (firstAwaiting != null || policy.hasAwaitingInputSessions())) {
+            statusBody = "Working + waiting for input in another session";
+        } else if (firstAwaiting != null || policy.hasAwaitingInputSessions()) {
+            statusBody = "Agent waiting for your answer · tap to view & respond";
+        } else {
+            statusBody = "Quiet mTLS watch active (0 stream bytes) · auto-stops on alert";
+        }
         Notification.Action stopAction =
                 new Notification.Action.Builder(
                                 Icon.createWithResource(appContext, R.drawable.ic_stat_chaosterm),
@@ -1146,7 +1195,8 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                         .setSmallIcon(R.drawable.ic_stat_chaosterm)
                         .setContentTitle(statusTitle)
                         .setContentText(statusBody)
-                        .setContentIntent(buildOpenSessionPendingIntent(targetSessionId))
+                        .setContentIntent(
+                                buildOpenSessionPendingIntent(targetSessionId, openQuestionSheet))
                         .addAction(stopAction)
                         .setOngoing(true)
                         .setOnlyAlertOnce(true)
@@ -1305,20 +1355,26 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         if (rawMessage == null || rawMessage.isEmpty() || maxChars <= 0) {
             return "";
         }
-        StringBuilder sb = new StringBuilder(Math.min(rawMessage.length(), maxChars));
+        String redacted = TerminalAgentStateDetector.redactSecretsIfPresent(rawMessage);
+        StringBuilder sb = new StringBuilder(Math.min(redacted.length(), maxChars));
         boolean lastWasNewline = true;
-        for (int i = 0; i < rawMessage.length() && sb.length() < maxChars; i++) {
-            char c = rawMessage.charAt(i);
-            if (c == '\n') {
+        for (int i = 0; i < redacted.length() && sb.length() < maxChars; ) {
+            int cp = redacted.codePointAt(i);
+            int charCount = Character.charCount(cp);
+            i += charCount;
+            if (cp == '\n') {
                 if (!lastWasNewline) {
                     sb.append('\n');
                     lastWasNewline = true;
                 }
-            } else if (c == '\t') {
+            } else if (cp == '\t') {
                 sb.append(' ');
                 lastWasNewline = false;
-            } else if (c >= 0x20 && c != 0x7F) {
-                sb.append(c);
+            } else if (cp >= 0x20 && !(cp >= 0x7F && cp <= 0x9F)) {
+                if (sb.length() + charCount > maxChars) {
+                    break;
+                }
+                sb.appendCodePoint(cp);
                 lastWasNewline = false;
             }
         }
@@ -1439,7 +1495,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         } else {
             resetBackgroundTrackingState();
         }
-        policy.onSessionsStateChanged(workingIds);
+        policy.onSessionsStateChanged(workingIds, collectAwaitingInputSessionIds());
         syncNetworkCallbackRegistration();
         notifyWatchUiObserver();
         MtlsWsClient.Listener ui = this.attachedUi;
@@ -1473,7 +1529,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         } else {
             resetBackgroundTrackingState();
         }
-        policy.onSessionsStateChanged(workingIds);
+        policy.onSessionsStateChanged(workingIds, collectAwaitingInputSessionIds());
         syncNetworkCallbackRegistration();
         notifyWatchUiObserver();
         MtlsWsClient.Listener ui = this.attachedUi;

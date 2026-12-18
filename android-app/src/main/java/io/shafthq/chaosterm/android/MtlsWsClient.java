@@ -919,13 +919,15 @@ public final class MtlsWsClient implements AutoCloseable {
         }
     }
 
+    public boolean canSendOrBufferInput() {
+        return (authenticated.get() && activeTransport != null)
+                || desiredConnected.get()
+                || handshakeInFlight;
+    }
+
     public void sendInput(String sessionId, String data) {
         if (sessionId == null || sessionId.isEmpty() || data == null || data.isEmpty()) {
             return;
-        }
-        TerminalSessionModel liveModel = sessionsById.get(sessionId);
-        if (liveModel != null) {
-            liveModel.clearQuestionPrompt();
         }
         if (this.quietWatchMode) {
             setQuietWatchMode(false, Collections.emptyList());
@@ -980,6 +982,8 @@ public final class MtlsWsClient implements AutoCloseable {
                 writeExecutor,
                 () -> {
                     if (tp.generation != connectionGeneration.get()) {
+                        postProtocolError(
+                                "Paste interrupted before send — please retry once reconnected");
                         return;
                     }
                     try {
@@ -2098,7 +2102,7 @@ public final class MtlsWsClient implements AutoCloseable {
                                 msg.subagents());
                         if (msg.questionPrompt() != null) {
                             session.setLatestQuestionPrompt(msg.questionPrompt());
-                        } else if (!session.needsInput()) {
+                        } else {
                             session.clearQuestionPrompt();
                         }
                         notifySessionsUpdated(null);
@@ -2134,12 +2138,16 @@ public final class MtlsWsClient implements AutoCloseable {
                     String cleanTitle =
                             (rawTitle == null || rawTitle.trim().isEmpty())
                                     ? fallbackTitle
-                                    : rawTitle.trim();
+                                    : TerminalAgentStateDetector.sanitizeAndRedact(
+                                            rawTitle.trim(), 200);
                     String alertKind =
                             msg.alertKind() != null && !msg.alertKind().trim().isEmpty()
                                     ? msg.alertKind().trim()
                                     : WsEnvelope.ALERT_TASK_FINISHED;
-                    String alertMsg = msg.message() != null ? msg.message() : "";
+                    String alertMsg =
+                            msg.message() != null
+                                    ? TerminalAgentStateDetector.redactSecretsIfPresent(msg.message())
+                                    : "";
                     long timestampMs =
                             msg.timestampMs() != null
                                     ? msg.timestampMs()
@@ -2155,7 +2163,8 @@ public final class MtlsWsClient implements AutoCloseable {
                             msg.activityState() != null ? msg.activityState() : defaultState;
                     String activeCommand =
                             msg.activeCommand() != null
-                                    ? msg.activeCommand()
+                                    ? TerminalAgentStateDetector.sanitizeAndRedact(
+                                            msg.activeCommand(), 200)
                                     : (session != null ? session.activeCommand() : "");
                     int exitCode =
                             msg.exitCode() != null
@@ -2180,16 +2189,21 @@ public final class MtlsWsClient implements AutoCloseable {
                             session.setActiveCommand(activeCommand);
                             if (msg.activeSubagentCount() > 0
                                     || msg.hiddenSubagentCount() > 0
-                                    || !msg.subagents().isEmpty()) {
+                                    || !msg.subagents().isEmpty()
+                                    || WsEnvelope.ALERT_TASK_FINISHED.equals(alertKind)
+                                    || WsEnvelope.ALERT_NEEDS_INPUT.equals(alertKind)) {
                                 session.updateSubagentRoster(
                                         msg.activeSubagentCount(),
                                         msg.hiddenSubagentCount(),
                                         msg.subagents());
                             }
-                            if (WsEnvelope.ALERT_NEEDS_INPUT.equals(alertKind)
-                                    && resolvedPrompt != null) {
-                                session.setLatestQuestionPrompt(resolvedPrompt);
-                            } else if (!WsEnvelope.ALERT_NEEDS_INPUT.equals(alertKind)) {
+                            if (WsEnvelope.ALERT_NEEDS_INPUT.equals(alertKind)) {
+                                if (resolvedPrompt != null) {
+                                    session.setLatestQuestionPrompt(resolvedPrompt);
+                                } else {
+                                    session.clearQuestionPrompt();
+                                }
+                            } else {
                                 session.clearQuestionPrompt();
                             }
                         }
@@ -2435,7 +2449,11 @@ public final class MtlsWsClient implements AutoCloseable {
             return null;
         }
         String cleanId = id.trim();
-        String title = StrictJson.optString(targetMap, "title");
+        String rawTitle = StrictJson.optString(targetMap, "title");
+        String title =
+                rawTitle == null
+                        ? null
+                        : TerminalAgentStateDetector.sanitizeAndRedact(rawTitle, 200);
         String backend = StrictJson.optString(targetMap, "backend");
         String cwd = StrictJson.optString(targetMap, "cwd");
         String shell = StrictJson.optString(targetMap, "shell");
@@ -2497,9 +2515,14 @@ public final class MtlsWsClient implements AutoCloseable {
             }
             String actCmd = StrictJson.optString(targetMap, "activeCommand");
             if (actCmd != null) {
-                target.setActiveCommand(running ? actCmd : "");
+                target.setActiveCommand(
+                        running ? TerminalAgentStateDetector.sanitizeAndRedact(actCmd, 200) : "");
             } else if (!running) {
                 target.setActiveCommand("");
+            }
+            if (!running) {
+                target.updateSubagentRoster(0, 0, Collections.emptyList());
+                target.clearQuestionPrompt();
             }
             if (replay != null && !replay.isEmpty()) {
                 // Only seed inline summary replay if no streaming replay is active (prevents double-reset!).
@@ -2563,10 +2586,10 @@ public final class MtlsWsClient implements AutoCloseable {
         target.updateSubagentRoster(
                 running ? s.activeSubagentCount() : 0,
                 running ? s.hiddenSubagentCount() : 0,
-                s.subagents());
+                running ? s.subagents() : Collections.emptyList());
         if (running && s.questionPrompt() != null) {
             target.setLatestQuestionPrompt(s.questionPrompt());
-        } else if (!target.needsInput()) {
+        } else {
             target.clearQuestionPrompt();
         }
         return target;

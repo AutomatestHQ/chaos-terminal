@@ -216,4 +216,148 @@ public final class SubagentAndQuestionUiV430Test {
         Assert.assertTrue(bigText.contains("1. Yes — deliver all 4 in one Mega PR"));
         Assert.assertTrue(bigText.contains("2. Split into separate PRs"));
     }
+
+    @Test
+    public void awaitingInputClearsOnDisableSignoutAndReconciliationAndStartsUnpinned() {
+        AtomicLong elapsed = new AtomicLong(1_000L);
+        AtomicLong wall = new AtomicLong(1_760_000_000_000L);
+        AtomicBoolean fgsRunning = new AtomicBoolean(false);
+        AtomicBoolean disconnected = new AtomicBoolean(false);
+        WatchLifecyclePolicy.Actions actions =
+                new WatchLifecyclePolicy.Actions() {
+                    @Override
+                    public void startWatchFgsImmediate(
+                            List<String> watchedSessionIds, int workingCount, boolean pinned) {
+                        fgsRunning.set(true);
+                    }
+
+                    @Override
+                    public void updateWatchFgsStatus(int workingCount, boolean pinned) {}
+
+                    @Override
+                    public void stopWatchFgsRemoveStatusOnly() {
+                        fgsRunning.set(false);
+                    }
+
+                    @Override
+                    public void setQuietWatchMode(boolean quiet, List<String> watchedSessionIds) {}
+
+                    @Override
+                    public void ensureSocketConnected() {}
+
+                    @Override
+                    public void disconnectSocket() {
+                        disconnected.set(true);
+                    }
+
+                    @Override
+                    public void postSessionAlertNotification(
+                            WatchLifecyclePolicy.AlertSignal alert) {}
+
+                    @Override
+                    public void postOsTimeoutNotification() {}
+
+                    @Override
+                    public void scheduleNextTimerCheck(long delayMs) {}
+
+                    @Override
+                    public void cancelScheduledTimerChecks() {}
+                };
+
+        WatchLifecyclePolicy policy = new WatchLifecyclePolicy(elapsed::get, wall::get, actions);
+        // Unpinned backgrounding while a session is already NEEDS_INPUT must start watch FGS.
+        policy.onActivityStopped(true, Collections.emptyList(), List.of("sid-q"));
+        Assert.assertTrue(fgsRunning.get());
+        Assert.assertTrue(policy.hasAwaitingInputSessions());
+
+        // Answering on desktop reconciles awaitingInputSessionIds and auto-stops after grace (no 60m leak).
+        policy.onSessionsStateChanged(Collections.emptyList(), Collections.emptyList());
+        Assert.assertFalse(policy.hasAwaitingInputSessions());
+        elapsed.addAndGet(WatchLifecyclePolicy.POST_ALERT_SHUTDOWN_GRACE_MS + 100L);
+        policy.onTimerTick();
+        Assert.assertTrue(disconnected.get(), "Unpinned watch started on NEEDS_INPUT must auto-stop after answer");
+        Assert.assertFalse(fgsRunning.get());
+
+        // Disabled notifications must NOT populate awaitingInputSessionIds.
+        policy.setNotificationsEnabled(false);
+        policy.onActivityStopped(true, Collections.emptyList(), List.of("sid-q"));
+        Assert.assertFalse(policy.hasAwaitingInputSessions());
+        policy.onSessionsStateChanged(Collections.emptyList(), List.of("sid-q"));
+        Assert.assertFalse(policy.hasAwaitingInputSessions());
+
+        // Re-enable and verify disable/timeout/signout clear awaitingInputSessionIds.
+        policy.setNotificationsEnabled(true);
+        policy.onActivityStopped(true, Collections.emptyList(), List.of("sid-q"));
+        Assert.assertTrue(policy.hasAwaitingInputSessions());
+        policy.setNotificationsEnabled(false);
+        Assert.assertFalse(policy.hasAwaitingInputSessions());
+
+        policy.setNotificationsEnabled(true);
+        policy.onActivityStopped(true, Collections.emptyList(), List.of("sid-q"));
+        Assert.assertTrue(policy.hasAwaitingInputSessions());
+        policy.onOsForegroundTimeout();
+        Assert.assertFalse(policy.hasAwaitingInputSessions());
+
+        policy.onActivityStopped(true, Collections.emptyList(), List.of("sid-q"));
+        Assert.assertTrue(policy.hasAwaitingInputSessions());
+        policy.onSignedOutOrLocked();
+        Assert.assertFalse(policy.hasAwaitingInputSessions());
+
+        // Late onSessionsStateChanged while FGS is stopped must NOT repopulate awaitingInputSessionIds.
+        policy.onSessionsStateChanged(Collections.emptyList(), List.of("sid-q"));
+        Assert.assertFalse(policy.hasAwaitingInputSessions());
+
+        // Foreground onSessionsStateChanged must NOT populate awaitingInputSessionIds.
+        policy.onActivityForegrounded(true, true);
+        policy.onSessionsStateChanged(Collections.emptyList(), List.of("sid-q"));
+        Assert.assertFalse(policy.hasAwaitingInputSessions());
+    }
+
+    @Test
+    public void notificationSanitizerRedactsSecretsStripsC1AndPreservesSurrogatePairs() {
+        String redacted =
+                TerminalWatchController.sanitizeTerminalPreview(
+                        "Password for 'https://example.invalid': \u0085secret\u009B[31m", 200);
+        Assert.assertEquals(redacted, "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalWatchController.sanitizeTerminalPreview("Pass\u009B0mword: secret", 200),
+                "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalWatchController.sanitizeTerminalPreview("ok\u009B31m!", 200),
+                "ok!");
+        Assert.assertEquals(
+                TerminalWatchController.sanitizeTerminalPreview("ok\u009D0;title\u009C!", 200),
+                "ok!");
+
+        String rawEmoji = "Hello 😀!";
+        String cut = TerminalWatchController.sanitizeTerminalPreview(rawEmoji, 7);
+        Assert.assertFalse(
+                Character.isHighSurrogate(cut.charAt(cut.length() - 1)),
+                "Must not split UTF-16 surrogate pairs on truncation");
+        Assert.assertFalse(
+                TerminalWatchController.sanitizeTerminalPreview("a\u0085b\u009Bc", 20)
+                        .contains("\u0085"));
+    }
+
+    @Test
+    public void exitedSessionModelClearsSubagentRosterAndQuestionPrompt() {
+        TerminalSessionModel model =
+                new TerminalSessionModel(
+                        "s1", "Agent", "PTY", "~", "/bin/bash", true, 0, false, 80, 24);
+        model.updateSubagentRoster(
+                1,
+                0,
+                List.of(
+                        new TerminalAgentStateDetector.SubagentInfo(
+                                "Reviewer", "m", "running", "1m", true)));
+        model.setLatestQuestionPrompt(
+                new AgentQuestionPrompt(
+                        "Proceed?",
+                        TerminalAgentStateDetector.PROMPT_KIND_YES_NO,
+                        Collections.emptyList()));
+        model.markExited(0);
+        Assert.assertEquals(model.activeSubagentCount(), 0);
+        Assert.assertTrue(model.subagents().isEmpty());
+        Assert.assertNull(model.latestQuestionPrompt());
+    }
 }

@@ -426,10 +426,22 @@ public final class TerminalAgentStateDetector {
             "(?i)(?:Press\\s+(?:Enter|RETURN|SPACE|any\\s+key)\\s+to\\s+continue|"
                     + "Overwrite\\s+.+\\?\\s*(?:\\[y/n[^\\]]*\\]|\\(y/n[^\\)]*\\))?)\\s*$");
 
+    public static final int MAX_PROMPT_OPTIONS = 12;
+    public static final String REDACTED_AUTH_PROMPT_MSG =
+            "Authentication prompt waiting for input";
+
     private static final Pattern SECRET_PROMPT_REDACT_PATTERN = Pattern.compile(
-            "(?i)(\\[sudo\\]\\s*password\\s+for\\s+[^:]+:|(?:^|\\s)password\\s*:|"
-                    + "enter\\s+passphrase(?:\\s+for\\s+(?:key\\s+)?[^:]+)?\\s*:|"
-                    + "enter\\s+pin\\s*:|verification\\s+code\\s*:)");
+            "(?i)(\\[sudo\\]\\s*password\\s+for\\s+[^:]+:|password\\s+for\\s+[^:\\n]{1,128}:|"
+                    + "(?:^|[^a-z0-9])[a-z0-9_\\-]{0,32}password\\s*:|"
+                    + "(?:enter\\s+)?passphrase(?:\\s+for\\s+(?:key\\s+)?[^:\\n]{1,128})?\\s*:|"
+                    + "enter\\s+pin(?:\\s+for\\s+[^:\\n]{1,64})?\\s*:|"
+                    + "(?:^|[^a-z0-9])(?:verification|2fa)\\s+code\\s*:|"
+                    + "(?:^|[^a-z0-9])(?:otp|passcode|client[\\s_\\-]?secret)\\s*:|"
+                    + "(?:^|[^a-z0-9])(?:access|auth|enter)[\\s_\\-]?token\\s*:|"
+                    + "(?:^|[^a-z0-9])[a-z0-9_\\-]{0,32}api[\\s_\\-]?key\\s*:)");
+
+    private static final Pattern SAFE_RAW_KEY_SEQUENCE_PATTERN = Pattern.compile(
+            "^(?:[yYnN1-9]\\r?|\\r|(?:\u001B\\[[AB]){1,16}\\r?)$");
 
     private static final Pattern BARE_IDLE_PROMPT_LINE = Pattern.compile(
             "(?i)^\\s*(?:[❯>›λ]|(?:\\([^\\n]{1,32}\\)\\s*)?(?:[\\w@.\\-]+[:~][^\\n]{0,120})?[$#%]"
@@ -479,12 +491,143 @@ public final class TerminalAgentStateDetector {
     private static final Pattern PAUSE_ANY_KEY_PROMPT_PATTERN = Pattern.compile(
             "(?i)\\bPress\\s+(?:Enter|RETURN|SPACE|any\\s+key)\\s+to\\s+continue\\b");
 
-    private static final Pattern ANSI_OSC_STRIP = Pattern.compile(
-            "\\u001B\\][^\\u0007\\u001B]*(?:\\u0007|\\u001B\\\\)");
-    private static final Pattern ANSI_CSI_STRIP = Pattern.compile(
-            "\\u001B\\[[0-?]*[ -/]*[@-~]");
-    private static final Pattern ANSI_ESC_STRIP = Pattern.compile(
-            "\\u001B[@-Z\\\\-_]");
+    /**
+     * Single-pass linear-time O(N) ANSI/C1 escape stripper (zero regex backtracking).
+     * Strips 7-bit and 8-bit OSC (incl. unterminated), DCS/SOS/PM/APC (incl. unterminated),
+     * CSI, and 2-byte ESC Fe sequences.
+     */
+    private static String stripAnsiSequences(String rawText) {
+        if (rawText == null || rawText.isEmpty()) {
+            return "";
+        }
+        final int n = rawText.length();
+        boolean needsStrip = false;
+        for (int i = 0; i < n; i++) {
+            char c = rawText.charAt(i);
+            if (c == '\u001B' || c == '\u0090' || c == '\u0098'
+                    || c == '\u009B' || c == '\u009D' || c == '\u009E' || c == '\u009F') {
+                needsStrip = true;
+                break;
+            }
+        }
+        if (!needsStrip) {
+            return rawText;
+        }
+        StringBuilder sb = new StringBuilder(n);
+        int i = 0;
+        while (i < n) {
+            char c = rawText.charAt(i);
+            if (c == '\u001B' && i + 1 < n) {
+                char next = rawText.charAt(i + 1);
+                if (next == ']') {
+                    i += 2;
+                    while (i < n) {
+                        char sc = rawText.charAt(i);
+                        if (sc == '\u0007' || sc == '\u009C') {
+                            i++;
+                            break;
+                        }
+                        if (sc == '\u001B' && i + 1 < n && rawText.charAt(i + 1) == '\\') {
+                            i += 2;
+                            break;
+                        }
+                        if (sc == '\u001B') {
+                            break;
+                        }
+                        i++;
+                    }
+                    continue;
+                }
+                if (next == 'P' || next == 'X' || next == '^' || next == '_') {
+                    i += 2;
+                    while (i < n) {
+                        char sc = rawText.charAt(i);
+                        if (sc == '\u009C') {
+                            i++;
+                            break;
+                        }
+                        if (sc == '\u001B' && i + 1 < n && rawText.charAt(i + 1) == '\\') {
+                            i += 2;
+                            break;
+                        }
+                        if (sc == '\u001B') {
+                            break;
+                        }
+                        i++;
+                    }
+                    continue;
+                }
+                if (next == '[') {
+                    i += 2;
+                    while (i < n && rawText.charAt(i) >= 0x30 && rawText.charAt(i) <= 0x3F) {
+                        i++;
+                    }
+                    while (i < n && rawText.charAt(i) >= 0x20 && rawText.charAt(i) <= 0x2F) {
+                        i++;
+                    }
+                    if (i < n && rawText.charAt(i) >= 0x40 && rawText.charAt(i) <= 0x7E) {
+                        i++;
+                    }
+                    continue;
+                }
+                if ((next >= '@' && next <= 'Z') || (next >= '\\' && next <= '_')) {
+                    i += 2;
+                    continue;
+                }
+            } else if (c == '\u009D') {
+                i++;
+                while (i < n) {
+                    char sc = rawText.charAt(i);
+                    if (sc == '\u0007' || sc == '\u009C') {
+                        i++;
+                        break;
+                    }
+                    if (sc == '\u001B' && i + 1 < n && rawText.charAt(i + 1) == '\\') {
+                        i += 2;
+                        break;
+                    }
+                    if (sc == '\u001B') {
+                        break;
+                    }
+                    i++;
+                }
+                continue;
+            } else if (c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
+                i++;
+                while (i < n) {
+                    char sc = rawText.charAt(i);
+                    if (sc == '\u009C') {
+                        i++;
+                        break;
+                    }
+                    if (sc == '\u001B' && i + 1 < n && rawText.charAt(i + 1) == '\\') {
+                        i += 2;
+                        break;
+                    }
+                    if (sc == '\u001B') {
+                        break;
+                    }
+                    i++;
+                }
+                continue;
+            } else if (c == '\u009B') {
+                i++;
+                while (i < n && rawText.charAt(i) >= 0x30 && rawText.charAt(i) <= 0x3F) {
+                    i++;
+                }
+                while (i < n && rawText.charAt(i) >= 0x20 && rawText.charAt(i) <= 0x2F) {
+                    i++;
+                }
+                if (i < n && rawText.charAt(i) >= 0x40 && rawText.charAt(i) <= 0x7E) {
+                    i++;
+                }
+                continue;
+            }
+            sb.append(c);
+            i++;
+        }
+        return sb.toString();
+    }
 
     private static final Pattern BOX_DRAWING_STRIP = Pattern.compile(
             "[╭╮╰╯┌┐└┘┏┓┗┛─━═│┃├┤┬┴┼⎿]+");
@@ -1497,26 +1640,79 @@ public final class TerminalAgentStateDetector {
         return currentQuestionPrompt;
     }
 
+    public static boolean isSafeRawKeySequence(String wireValue) {
+        return wireValue != null
+                && !wireValue.isEmpty()
+                && wireValue.length() <= 64
+                && SAFE_RAW_KEY_SEQUENCE_PATTERN.matcher(wireValue).matches();
+    }
+
+    public static String truncateCodePointSafe(String text, int maxChars, boolean withEllipsis) {
+        if (text == null || maxChars <= 0) {
+            return "";
+        }
+        if (text.length() <= maxChars) {
+            return text;
+        }
+        int limit = (withEllipsis && maxChars > 1) ? (maxChars - 1) : maxChars;
+        int end = limit;
+        if (end > 0
+                && end < text.length()
+                && Character.isHighSurrogate(text.charAt(end - 1))
+                && Character.isLowSurrogate(text.charAt(end))) {
+            end--;
+        }
+        String head = text.substring(0, Math.max(0, end));
+        return (withEllipsis && maxChars > 1) ? (head + "…") : head;
+    }
+
+    public static String stripControlsPreservingText(String rawText, int maxChars) {
+        if (rawText == null || rawText.isEmpty() || maxChars <= 0) {
+            return "";
+        }
+        String stripped = stripAnsiSequences(rawText);
+        StringBuilder sb = new StringBuilder(Math.min(stripped.length(), maxChars));
+        for (int i = 0; i < stripped.length(); ) {
+            int cp = stripped.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp == '\n' || cp == '\t') {
+                sb.appendCodePoint(cp);
+            } else if (cp == '\r') {
+                continue;
+            } else if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F)) {
+                continue;
+            } else {
+                sb.appendCodePoint(cp);
+            }
+        }
+        return truncateCodePointSafe(sb.toString(), maxChars, true);
+    }
+
+    public static String sanitizeAndRedact(String rawText, int maxChars) {
+        if (rawText == null || rawText.isEmpty() || maxChars <= 0) {
+            return "";
+        }
+        String clean = stripControlsPreservingText(rawText, Integer.MAX_VALUE);
+        if (SECRET_PROMPT_REDACT_PATTERN.matcher(clean).find()
+                || SECRET_PROMPT_REDACT_PATTERN.matcher(
+                        BOX_DRAWING_STRIP.matcher(clean).replaceAll(" ")).find()) {
+            return truncateCodePointSafe(REDACTED_AUTH_PROMPT_MSG, maxChars, true);
+        }
+        return truncateCodePointSafe(clean, maxChars, true);
+    }
+
     public static String redactSecretsIfPresent(String rawText) {
         if (rawText == null || rawText.isEmpty()) {
             return rawText;
         }
-        String stripped = ANSI_OSC_STRIP.matcher(rawText).replaceAll("");
-        stripped = ANSI_CSI_STRIP.matcher(stripped).replaceAll("");
-        stripped = ANSI_ESC_STRIP.matcher(stripped).replaceAll("");
-        if (SECRET_PROMPT_REDACT_PATTERN.matcher(stripped).find()) {
-            return "Authentication prompt waiting for input";
-        }
-        return rawText;
+        return sanitizeAndRedact(rawText, Integer.MAX_VALUE);
     }
 
     public static String sanitizeMultilineAlertMessage(String rawText) {
         if (rawText == null || rawText.isEmpty()) {
             return "";
         }
-        String s = ANSI_OSC_STRIP.matcher(rawText).replaceAll("");
-        s = ANSI_CSI_STRIP.matcher(s).replaceAll("");
-        s = ANSI_ESC_STRIP.matcher(s).replaceAll("");
+        String s = stripAnsiSequences(rawText);
         if (SECRET_PROMPT_REDACT_PATTERN.matcher(s).find()) {
             return "Authentication prompt waiting for input";
         }
@@ -1566,7 +1762,7 @@ public final class TerminalAgentStateDetector {
             return "Authentication prompt waiting for input";
         }
         if (joined.length() > MAX_FULL_QUESTION_CHARS) {
-            return joined.substring(0, MAX_FULL_QUESTION_CHARS - 1).trim() + "…";
+            return truncateCodePointSafe(joined, MAX_FULL_QUESTION_CHARS, true);
         }
         return joined;
     }
@@ -1575,9 +1771,7 @@ public final class TerminalAgentStateDetector {
         if (rawLine == null || rawLine.isEmpty()) {
             return "";
         }
-        String s = ANSI_OSC_STRIP.matcher(rawLine).replaceAll("");
-        s = ANSI_CSI_STRIP.matcher(s).replaceAll("");
-        s = ANSI_ESC_STRIP.matcher(s).replaceAll("");
+        String s = stripAnsiSequences(rawLine);
         s = BOX_DRAWING_STRIP.matcher(s).replaceAll(" ");
         s = INLINE_TUI_CHROME_STRIP.matcher(s).replaceAll(" ");
 
@@ -1613,7 +1807,7 @@ public final class TerminalAgentStateDetector {
             return "Authentication prompt waiting for input";
         }
         if (cleaned.length() > MAX_ALERT_PREVIEW_CHARS) {
-            return cleaned.substring(0, MAX_ALERT_PREVIEW_CHARS - 1).trim() + "…";
+            return truncateCodePointSafe(cleaned, MAX_ALERT_PREVIEW_CHARS, true);
         }
         return cleaned;
     }

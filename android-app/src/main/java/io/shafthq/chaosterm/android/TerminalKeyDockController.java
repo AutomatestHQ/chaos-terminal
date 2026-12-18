@@ -2481,10 +2481,13 @@ final class TerminalKeyDockController {
             return;
         }
         final String sid = activeSessionId;
+        final TerminalSessionModel activeSession =
+                wsClient != null ? wsClient.getSession(sid) : null;
         String combined =
                 combineDraftAndClipboardForPasteAndSend(currentComposerDraftText(), clipboardText);
         List<String> wireFrames =
-                buildLineComposerSendWireFrames(combined, activeBracketedPaste());
+                buildLineComposerSendWireFrames(
+                        combined, shouldUseBracketedPasteForSession(activeSession, true));
         clearComposerDraftQuietlyIfPresent();
         historyNavigator.resetUnsentDraftAndCursorToBottom();
         syncHistoryButtonsUi();
@@ -2515,35 +2518,78 @@ final class TerminalKeyDockController {
         dispatchRawWireToPty(wireSeq);
     }
 
+    boolean dispatchRawWireSequenceToSession(String targetSessionId, String wireSeq) {
+        if (targetSessionId == null || targetSessionId.isEmpty() || wireSeq == null || wireSeq.isEmpty()) {
+            return false;
+        }
+        TerminalSessionModel target = wsClient != null ? wsClient.getSession(targetSessionId) : null;
+        if (target == null || !target.running() || !wsClient.canSendOrBufferInput()) {
+            return false;
+        }
+        boolean isInterrupt = isInterruptWireSequence(wireSeq);
+        boolean isActive = targetSessionId.equals(host.activeSessionId());
+        if (isActive && commandEditText != null) {
+            commandEditText.resetVirtualComposingState();
+        }
+        boolean sentResize = isActive && host.recalculateViewportOnUserInput();
+        if (!isInterrupt
+                && isActive
+                && !isActiveSessionInAltScreen()
+                && ("\r".equals(wireSeq) || "\n".equals(wireSeq) || "\u001B[13u".equals(wireSeq))) {
+            host.onUserPromptSubmitted();
+        }
+        long minDelayMs = (!isInterrupt && sentResize) ? SIGWINCH_SETTLE_DELAY_MS : 0L;
+        enqueueOrderedSessionInput(targetSessionId, wireSeq, minDelayMs, isInterrupt);
+        return true;
+    }
+
     void submitLineReplyToActiveSession(String replyText) {
         String activeSessionId = host.activeSessionId();
         if (activeSessionId == null || activeSessionId.isEmpty()) {
             host.onQuickNewTerminal();
             return;
         }
-        final String sid = activeSessionId;
-        List<String> wireFrames =
-                buildLineComposerSendWireFrames(replyText, activeBracketedPaste());
-        if (wireFrames.isEmpty()) {
-            return;
+        submitLineReplyToSession(activeSessionId, replyText);
+    }
+
+    boolean submitLineReplyToSession(String targetSessionId, String replyText) {
+        if (targetSessionId == null || targetSessionId.isEmpty()) {
+            return false;
         }
+        TerminalSessionModel target = wsClient != null ? wsClient.getSession(targetSessionId) : null;
+        if (target == null || !target.running() || !wsClient.canSendOrBufferInput()) {
+            return false;
+        }
+        List<String> wireFrames =
+                buildLineComposerSendWireFrames(
+                        replyText, shouldUseBracketedPasteForSession(target, true));
+        if (wireFrames.isEmpty()) {
+            return false;
+        }
+        boolean isActive = targetSessionId.equals(host.activeSessionId());
         if (wireFrames.size() == 1) {
-            boolean sentResize = host.recalculateViewportOnUserInput();
-            if (!isActiveSessionInAltScreen()) {
+            boolean sentResize = isActive && host.recalculateViewportOnUserInput();
+            if (isActive && !isActiveSessionInAltScreen()) {
                 host.onUserPromptSubmitted();
             }
             enqueueOrderedSessionInput(
-                    sid, wireFrames.get(0), sentResize ? SIGWINCH_SETTLE_DELAY_MS : 0L, false);
-            return;
+                    targetSessionId,
+                    wireFrames.get(0),
+                    sentResize ? SIGWINCH_SETTLE_DELAY_MS : 0L,
+                    false);
+            return true;
         }
         String cleanReply = TerminalKeyEncoder.normalizeComposerDraft(replyText);
-        showSessionScopedCommandEcho(cleanReply);
-        final boolean sentWireResize = host.recalculateViewportOnUserInput();
-        if (!isActiveSessionInAltScreen()) {
+        if (isActive) {
+            showSessionScopedCommandEcho(cleanReply);
+        }
+        final boolean sentWireResize = isActive && host.recalculateViewportOnUserInput();
+        if (isActive && !isActiveSessionInAltScreen()) {
             host.onUserPromptSubmitted();
         }
         enqueueChunkedWirePayloadAndSubmitCr(
-                sid, wireFrames.get(0), wireFrames.get(1), sentWireResize);
+                targetSessionId, wireFrames.get(0), wireFrames.get(1), sentWireResize);
+        return true;
     }
 
     void submitPasteAndEnterToPty(final String normalizedClip) {

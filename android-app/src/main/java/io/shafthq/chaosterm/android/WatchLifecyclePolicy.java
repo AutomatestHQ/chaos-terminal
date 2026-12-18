@@ -202,6 +202,7 @@ final class WatchLifecyclePolicy {
             this.postAlertShutdownAtElapsedMs = -1L;
             this.serverAlertedTurnKeys.clear();
             this.activeNeedsInputPreviewHashBySession.clear();
+            this.awaitingInputSessionIds.clear();
             this.quietWatchActive = false;
             actions.setQuietWatchMode(false, Collections.emptyList());
             if (this.fgsRunning) {
@@ -393,8 +394,20 @@ final class WatchLifecyclePolicy {
     }
 
     void onActivityStopped(boolean authReady, List<String> workingSessionIds) {
+        onActivityStopped(authReady, workingSessionIds, Collections.emptyList());
+    }
+
+    void onActivityStopped(
+            boolean authReady,
+            List<String> workingSessionIds,
+            List<String> awaitingInputIds) {
         this.activityForegrounded = false;
         List<String> safeWorking = sanitizeIds(workingSessionIds);
+        List<String> safeAwaiting = sanitizeIds(awaitingInputIds);
+        this.awaitingInputSessionIds.clear();
+        if (authReady) {
+            this.awaitingInputSessionIds.addAll(safeAwaiting);
+        }
         for (int i = 0; i < safeWorking.size(); i++) {
             clearSyntheticStateDedupForSession(safeWorking.get(i));
         }
@@ -405,13 +418,16 @@ final class WatchLifecyclePolicy {
                 authReady
                         && notificationsEnabled
                         && notificationsPermitted
-                        && (watchPinned || (autoWatchEnabled && workingCount > 0));
+                        && (watchPinned
+                                || (autoWatchEnabled
+                                        && (workingCount > 0 || !safeAwaiting.isEmpty())));
 
         if (!shouldWatch) {
             this.safetyFuseDeadlineElapsedMs = -1L;
             this.postAlertShutdownAtElapsedMs = -1L;
             this.unpinnedObservedWorking = false;
             this.observedAlertWhileBackgrounded = false;
+            this.awaitingInputSessionIds.clear();
             if (this.fgsRunning) {
                 this.fgsRunning = false;
                 actions.stopWatchFgsRemoveStatusOnly();
@@ -429,7 +445,8 @@ final class WatchLifecyclePolicy {
         this.postAlertShutdownAtElapsedMs = -1L;
         this.safetyFuseDeadlineElapsedMs = now + SAFETY_FUSE_DURATION_MS;
         this.observedAlertWhileBackgrounded = false;
-        this.unpinnedObservedWorking = !watchPinned && (workingCount > 0);
+        this.unpinnedObservedWorking =
+                !watchPinned && (workingCount > 0 || !this.awaitingInputSessionIds.isEmpty());
 
         List<String> watchedIds = Collections.singletonList("*");
         this.quietWatchActive = true;
@@ -465,8 +482,26 @@ final class WatchLifecyclePolicy {
     }
 
     void onSessionsStateChanged(List<String> workingSessionIds) {
+        onSessionsStateChangedInternal(workingSessionIds, null);
+    }
+
+    void onSessionsStateChanged(
+            List<String> workingSessionIds, List<String> awaitingInputIds) {
+        onSessionsStateChangedInternal(
+                workingSessionIds,
+                awaitingInputIds == null ? Collections.emptyList() : awaitingInputIds);
+    }
+
+    private void onSessionsStateChangedInternal(
+            List<String> workingSessionIds, List<String> awaitingInputIdsOrNull) {
         if (this.activityForegrounded || !this.fgsRunning) {
             return;
+        }
+        if (awaitingInputIdsOrNull != null
+                && this.notificationsEnabled
+                && this.notificationsPermitted) {
+            this.awaitingInputSessionIds.clear();
+            this.awaitingInputSessionIds.addAll(sanitizeIds(awaitingInputIdsOrNull));
         }
         long now = elapsedClock.getAsLong();
         if (safetyFuseDeadlineElapsedMs >= 0L && now >= safetyFuseDeadlineElapsedMs) {
@@ -571,7 +606,9 @@ final class WatchLifecyclePolicy {
                 return false;
             }
             activeNeedsInputPreviewHashBySession.put(safeSid, previewHash);
-            awaitingInputSessionIds.add(safeSid);
+            if (!this.activityForegrounded) {
+                awaitingInputSessionIds.add(safeSid);
+            }
             seenAlertKeysLru.put(contentDedupKey, Boolean.TRUE);
         } else {
             awaitingInputSessionIds.remove(safeSid);
@@ -694,6 +731,7 @@ final class WatchLifecyclePolicy {
         this.lastAlertElapsedBySessionKind.clear();
         this.serverAlertedTurnKeys.clear();
         this.activeNeedsInputPreviewHashBySession.clear();
+        this.awaitingInputSessionIds.clear();
         this.hasServerClockOffset = false;
         this.serverToClientClockOffsetMs = 0L;
         this.highestObservedAlertSeq = 0L;
@@ -704,6 +742,7 @@ final class WatchLifecyclePolicy {
         this.watchPinned = false;
         this.unpinnedObservedWorking = false;
         this.observedAlertWhileBackgrounded = false;
+        this.awaitingInputSessionIds.clear();
         clearAllDeadlinesAndCancelTimers();
         if (this.quietWatchActive) {
             this.quietWatchActive = false;
@@ -723,6 +762,7 @@ final class WatchLifecyclePolicy {
         this.watchPinned = false;
         this.unpinnedObservedWorking = false;
         this.observedAlertWhileBackgrounded = false;
+        this.awaitingInputSessionIds.clear();
         clearAllDeadlinesAndCancelTimers();
         if (this.quietWatchActive) {
             this.quietWatchActive = false;

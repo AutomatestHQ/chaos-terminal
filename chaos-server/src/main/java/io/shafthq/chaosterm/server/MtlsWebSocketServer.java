@@ -5,6 +5,7 @@ import io.shafthq.chaosterm.core.LockHashEngine;
 import io.shafthq.chaosterm.core.PinnedEcdhE2eeChannel;
 import io.shafthq.chaosterm.core.PinnedMtlsFactory;
 import io.shafthq.chaosterm.core.SessionSummary;
+import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import io.shafthq.chaosterm.core.WsEnvelope;
 import io.shafthq.chaosterm.core.WsEnvelopeCodec;
 import java.io.ByteArrayOutputStream;
@@ -1375,18 +1376,54 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             return clean.isEmpty() ? Set.of() : Set.copyOf(clean);
         }
 
+        private static void appendSigField(StringBuilder sb, String tag, String value) {
+            String safe = value == null ? "" : value;
+            sb.append(tag).append(':').append(safe.length()).append(':').append(safe).append(';');
+        }
+
         private Map<String, String> computeQuietStateSignature(List<SessionSummary> summaries) {
             Map<String, String> sig = new HashMap<>();
             if (summaries != null) {
                 for (SessionSummary s : summaries) {
-                    String cmd = s.activeCommand() == null ? "" : s.activeCommand();
-                    String qFp = s.questionPrompt() == null ? "" : s.questionPrompt().fullQuestion();
-                    sig.put(
-                            s.sessionId(),
-                            s.alive() + "|" + s.activityState() + "|" + cmd
-                                    + "|" + s.activeSubagentCount()
-                                    + "|" + s.hiddenSubagentCount()
-                                    + "|" + qFp);
+                    StringBuilder extra = new StringBuilder(128);
+                    appendSigField(extra, "al", s.alive() ? "1" : "0");
+                    appendSigField(extra, "st", s.activityState());
+                    appendSigField(extra, "cm", s.activeCommand());
+                    appendSigField(extra, "ac", Integer.toString(s.activeSubagentCount()));
+                    appendSigField(extra, "hc", Integer.toString(s.hiddenSubagentCount()));
+                    List<TerminalAgentStateDetector.SubagentInfo> subs = s.subagents();
+                    if (subs != null) {
+                        for (int i = 0; i < subs.size(); i++) {
+                            TerminalAgentStateDetector.SubagentInfo sa = subs.get(i);
+                            if (sa != null) {
+                                appendSigField(extra, "sa", sa.active() ? "1" : "0");
+                                appendSigField(extra, "sn", sa.name());
+                                appendSigField(extra, "sm", sa.model());
+                                appendSigField(extra, "ss", sa.status());
+                                appendSigField(extra, "se", sa.elapsed());
+                            }
+                        }
+                    }
+                    TerminalAgentStateDetector.AgentQuestionPrompt qp = s.questionPrompt();
+                    if (qp != null) {
+                        appendSigField(extra, "qk", qp.promptKind());
+                        appendSigField(extra, "qf", qp.fullQuestion());
+                        List<TerminalAgentStateDetector.PromptOption> opts = qp.options();
+                        if (opts != null) {
+                            for (int i = 0; i < opts.size(); i++) {
+                                TerminalAgentStateDetector.PromptOption opt = opts.get(i);
+                                if (opt != null) {
+                                    appendSigField(extra, "on", Integer.toString(opt.number()));
+                                    appendSigField(extra, "of", opt.focused() ? "1" : "0");
+                                    appendSigField(extra, "om", opt.dispatchMode());
+                                    appendSigField(extra, "ol", opt.label());
+                                    appendSigField(extra, "od", opt.description());
+                                    appendSigField(extra, "ow", opt.wireValue());
+                                }
+                            }
+                        }
+                    }
+                    sig.put(s.sessionId(), extra.toString());
                 }
             }
             return sig;
