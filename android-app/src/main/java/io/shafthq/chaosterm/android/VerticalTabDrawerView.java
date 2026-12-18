@@ -21,6 +21,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -848,7 +849,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         if (symbolCount * 10 > cleaned.length() * 4) {
             return "";
         }
-        return cleaned;
+        return TerminalAgentStateDetector.redactSecretsIfPresent(cleaned);
     }
 
     private static boolean isDecorativeEdgeChar(char ch) {

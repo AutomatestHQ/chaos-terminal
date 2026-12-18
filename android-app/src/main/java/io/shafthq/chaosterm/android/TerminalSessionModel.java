@@ -1051,6 +1051,7 @@ public final class TerminalSessionModel {
         this.activeCommand = "";
         this.activeSubagentCount = 0;
         this.hiddenSubagentCount = 0;
+        this.subagents = Collections.emptyList();
         this.latestQuestionPrompt = null;
     }
 
@@ -1105,7 +1106,7 @@ public final class TerminalSessionModel {
     }
 
     public List<TerminalAgentStateDetector.SubagentInfo> subagents() {
-        return subagents;
+        return running ? subagents : Collections.emptyList();
     }
 
     public void updateSubagentRoster(

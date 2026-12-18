@@ -5,6 +5,7 @@ import io.shafthq.chaosterm.core.LockHashEngine;
 import io.shafthq.chaosterm.core.PinnedEcdhE2eeChannel;
 import io.shafthq.chaosterm.core.PinnedMtlsFactory;
 import io.shafthq.chaosterm.core.SessionSummary;
+import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import io.shafthq.chaosterm.core.WsEnvelope;
 import io.shafthq.chaosterm.core.WsEnvelopeCodec;
 import java.io.ByteArrayOutputStream;
@@ -1380,13 +1381,44 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             if (summaries != null) {
                 for (SessionSummary s : summaries) {
                     String cmd = s.activeCommand() == null ? "" : s.activeCommand();
-                    String qFp = s.questionPrompt() == null ? "" : s.questionPrompt().fullQuestion();
-                    sig.put(
-                            s.sessionId(),
-                            s.alive() + "|" + s.activityState() + "|" + cmd
-                                    + "|" + s.activeSubagentCount()
-                                    + "|" + s.hiddenSubagentCount()
-                                    + "|" + qFp);
+                    StringBuilder extra = new StringBuilder(128);
+                    extra.append(s.alive()).append('|').append(s.activityState()).append('|').append(cmd)
+                            .append('|').append(s.activeSubagentCount())
+                            .append('|').append(s.hiddenSubagentCount());
+                    List<TerminalAgentStateDetector.SubagentInfo> subs = s.subagents();
+                    if (subs != null && !subs.isEmpty()) {
+                        for (int i = 0; i < subs.size(); i++) {
+                            TerminalAgentStateDetector.SubagentInfo sa = subs.get(i);
+                            if (sa != null) {
+                                extra.append("|sa:")
+                                        .append(sa.active() ? '1' : '0').append(':')
+                                        .append(sa.name()).append(':')
+                                        .append(sa.model()).append(':')
+                                        .append(sa.status()).append(':')
+                                        .append(sa.elapsed());
+                            }
+                        }
+                    }
+                    TerminalAgentStateDetector.AgentQuestionPrompt qp = s.questionPrompt();
+                    if (qp != null) {
+                        extra.append("|qp:").append(qp.promptKind()).append(':').append(qp.fullQuestion());
+                        List<TerminalAgentStateDetector.PromptOption> opts = qp.options();
+                        if (opts != null) {
+                            for (int i = 0; i < opts.size(); i++) {
+                                TerminalAgentStateDetector.PromptOption opt = opts.get(i);
+                                if (opt != null) {
+                                    extra.append("|op:")
+                                            .append(opt.number()).append(':')
+                                            .append(opt.focused() ? '1' : '0').append(':')
+                                            .append(opt.dispatchMode()).append(':')
+                                            .append(opt.label()).append(':')
+                                            .append(opt.description()).append(':')
+                                            .append(opt.wireValue());
+                                }
+                            }
+                        }
+                    }
+                    sig.put(s.sessionId(), extra.toString());
                 }
             }
             return sig;

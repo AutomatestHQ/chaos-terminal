@@ -944,6 +944,7 @@ public final class MainActivity extends Activity
         keyDockController.clearAllPendingSessionWireTasks();
         activeSessionId = null;
         pendingDeepLinkSessionId = null;
+        pendingOpenQuestionSheet = false;
         alertedUnreadSessionIds.clear();
         unreadSessionIds.clear();
         lastSeenRevisionBySession.clear();

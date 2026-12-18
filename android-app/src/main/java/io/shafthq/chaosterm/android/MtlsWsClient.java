@@ -923,10 +923,6 @@ public final class MtlsWsClient implements AutoCloseable {
         if (sessionId == null || sessionId.isEmpty() || data == null || data.isEmpty()) {
             return;
         }
-        TerminalSessionModel liveModel = sessionsById.get(sessionId);
-        if (liveModel != null) {
-            liveModel.clearQuestionPrompt();
-        }
         if (this.quietWatchMode) {
             setQuietWatchMode(false, Collections.emptyList());
         }
@@ -980,6 +976,8 @@ public final class MtlsWsClient implements AutoCloseable {
                 writeExecutor,
                 () -> {
                     if (tp.generation != connectionGeneration.get()) {
+                        postProtocolError(
+                                "Paste interrupted before send — please retry once reconnected");
                         return;
                     }
                     try {
@@ -2098,7 +2096,7 @@ public final class MtlsWsClient implements AutoCloseable {
                                 msg.subagents());
                         if (msg.questionPrompt() != null) {
                             session.setLatestQuestionPrompt(msg.questionPrompt());
-                        } else if (!session.needsInput()) {
+                        } else {
                             session.clearQuestionPrompt();
                         }
                         notifySessionsUpdated(null);
@@ -2139,7 +2137,10 @@ public final class MtlsWsClient implements AutoCloseable {
                             msg.alertKind() != null && !msg.alertKind().trim().isEmpty()
                                     ? msg.alertKind().trim()
                                     : WsEnvelope.ALERT_TASK_FINISHED;
-                    String alertMsg = msg.message() != null ? msg.message() : "";
+                    String alertMsg =
+                            msg.message() != null
+                                    ? TerminalAgentStateDetector.redactSecretsIfPresent(msg.message())
+                                    : "";
                     long timestampMs =
                             msg.timestampMs() != null
                                     ? msg.timestampMs()
@@ -2180,7 +2181,8 @@ public final class MtlsWsClient implements AutoCloseable {
                             session.setActiveCommand(activeCommand);
                             if (msg.activeSubagentCount() > 0
                                     || msg.hiddenSubagentCount() > 0
-                                    || !msg.subagents().isEmpty()) {
+                                    || !msg.subagents().isEmpty()
+                                    || WsEnvelope.ALERT_TASK_FINISHED.equals(alertKind)) {
                                 session.updateSubagentRoster(
                                         msg.activeSubagentCount(),
                                         msg.hiddenSubagentCount(),
@@ -2501,6 +2503,10 @@ public final class MtlsWsClient implements AutoCloseable {
             } else if (!running) {
                 target.setActiveCommand("");
             }
+            if (!running) {
+                target.updateSubagentRoster(0, 0, Collections.emptyList());
+                target.clearQuestionPrompt();
+            }
             if (replay != null && !replay.isEmpty()) {
                 // Only seed inline summary replay if no streaming replay is active (prevents double-reset!).
                 if (!target.isReplayInProgress() && target.outputWatermark() == 0L) {
@@ -2563,7 +2569,7 @@ public final class MtlsWsClient implements AutoCloseable {
         target.updateSubagentRoster(
                 running ? s.activeSubagentCount() : 0,
                 running ? s.hiddenSubagentCount() : 0,
-                s.subagents());
+                running ? s.subagents() : Collections.emptyList());
         if (running && s.questionPrompt() != null) {
             target.setLatestQuestionPrompt(s.questionPrompt());
         } else if (!target.needsInput()) {

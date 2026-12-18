@@ -1323,4 +1323,68 @@ public final class TerminalAgentStateDetectorTest {
         Assert.assertEquals(secretDecoded.message(), "Authentication prompt waiting for input");
         Assert.assertEquals(secretDecoded.questionPrompt().fullQuestion(), "Authentication prompt waiting for input");
     }
+
+    @Test
+    public void sanitizeAndRedactAndCodecOptionAllowlistHardenV430() {
+        Assert.assertEquals(
+                TerminalAgentStateDetector.redactSecretsIfPresent("Password for 'https://example.invalid': "),
+                "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.redactSecretsIfPresent("Passphrase: "),
+                "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.redactSecretsIfPresent("API key: "),
+                "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.redactSecretsIfPresent("2FA code: "),
+                "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.redactSecretsIfPresent("OTP: "),
+                "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.redactSecretsIfPresent("ok\u0085\u001B[31m!\u009B"),
+                "ok!");
+
+        String emoji = "abc😀def";
+        Assert.assertEquals(TerminalAgentStateDetector.truncateCodePointSafe(emoji, 4, false), "abc");
+        Assert.assertEquals(TerminalAgentStateDetector.truncateCodePointSafe(emoji, 5, false), "abc😀");
+
+        Assert.assertTrue(TerminalAgentStateDetector.isSafeRawKeySequence("1"));
+        Assert.assertTrue(TerminalAgentStateDetector.isSafeRawKeySequence("y\r"));
+        Assert.assertTrue(TerminalAgentStateDetector.isSafeRawKeySequence("\u001B[B\u001B[B\r"));
+        Assert.assertFalse(TerminalAgentStateDetector.isSafeRawKeySequence("rm -rf /\r"));
+        Assert.assertFalse(TerminalAgentStateDetector.isSafeRawKeySequence("\u001B[2J"));
+
+        List<TerminalAgentStateDetector.PromptOption> manyOpts = new java.util.ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            manyOpts.add(new TerminalAgentStateDetector.PromptOption(
+                    i + 1,
+                    i == 0 ? "Password: leak" : "Option " + i,
+                    i == 0 ? "OTP: 123456" : "Desc\u0085 " + i,
+                    i == 0,
+                    TerminalAgentStateDetector.DISPATCH_RAW_KEYS,
+                    i == 0 ? "whoami\r" : "1"));
+        }
+        TerminalAgentStateDetector.AgentQuestionPrompt dirtyPrompt =
+                new TerminalAgentStateDetector.AgentQuestionPrompt(
+                        "Choose:", TerminalAgentStateDetector.PROMPT_KIND_TUI_MENU, manyOpts);
+        List<TerminalAgentStateDetector.SubagentInfo> dirtySubs = List.of(
+                new TerminalAgentStateDetector.SubagentInfo(
+                        "Worker\u001B[31m", "m", "Password: secret", "1m", true));
+        WsEnvelope env = WsEnvelope.sessionAlert(
+                "sess-sec", "OTP: 999999", WsEnvelope.ALERT_NEEDS_INPUT, "Choose:",
+                1_700_000_400L, 90L, SessionSummary.STATE_NEEDS_INPUT, "API key: xyz", null,
+                1, 0, dirtySubs, dirtyPrompt);
+        WsEnvelope decoded = WsEnvelopeCodec.decode(WsEnvelopeCodec.encode(env));
+        Assert.assertEquals(decoded.title(), "Authentication prompt waiting for input");
+        Assert.assertEquals(decoded.activeCommand(), "Authentication prompt waiting for input");
+        Assert.assertEquals(decoded.subagents().get(0).name(), "Worker");
+        Assert.assertEquals(decoded.subagents().get(0).status(), "Authentication prompt waiting for input");
+        Assert.assertEquals(decoded.questionPrompt().options().size(), TerminalAgentStateDetector.MAX_PROMPT_OPTIONS);
+        Assert.assertEquals(decoded.questionPrompt().options().get(0).label(), "Authentication prompt waiting for input");
+        Assert.assertEquals(decoded.questionPrompt().options().get(0).description(), "Authentication prompt waiting for input");
+        Assert.assertEquals(decoded.questionPrompt().options().get(0).wireValue(), "");
+        Assert.assertEquals(decoded.questionPrompt().options().get(1).wireValue(), "1");
+        Assert.assertFalse(decoded.questionPrompt().options().get(1).description().contains("\u0085"));
+    }
 }

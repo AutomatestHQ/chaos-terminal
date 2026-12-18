@@ -426,10 +426,21 @@ public final class TerminalAgentStateDetector {
             "(?i)(?:Press\\s+(?:Enter|RETURN|SPACE|any\\s+key)\\s+to\\s+continue|"
                     + "Overwrite\\s+.+\\?\\s*(?:\\[y/n[^\\]]*\\]|\\(y/n[^\\)]*\\))?)\\s*$");
 
+    public static final int MAX_PROMPT_OPTIONS = 12;
+    private static final String REDACTED_AUTH_PROMPT_MSG =
+            "Authentication prompt waiting for input";
+
     private static final Pattern SECRET_PROMPT_REDACT_PATTERN = Pattern.compile(
-            "(?i)(\\[sudo\\]\\s*password\\s+for\\s+[^:]+:|(?:^|\\s)password\\s*:|"
-                    + "enter\\s+passphrase(?:\\s+for\\s+(?:key\\s+)?[^:]+)?\\s*:|"
-                    + "enter\\s+pin\\s*:|verification\\s+code\\s*:)");
+            "(?i)(\\[sudo\\]\\s*password\\s+for\\s+[^:]+:|password\\s+for\\s+[^:\\n]{1,128}:|"
+                    + "(?:^|\\s)password\\s*:|"
+                    + "(?:enter\\s+)?passphrase(?:\\s+for\\s+(?:key\\s+)?[^:\\n]{1,128})?\\s*:|"
+                    + "enter\\s+pin(?:\\s+for\\s+[^:\\n]{1,64})?\\s*:|"
+                    + "(?:^|\\s)(?:verification|2fa)\\s+code\\s*:|"
+                    + "(?:^|\\s)otp\\s*:|"
+                    + "(?:^|\\s)api[\\s_\\-]?key\\s*:)");
+
+    private static final Pattern SAFE_RAW_KEY_SEQUENCE_PATTERN = Pattern.compile(
+            "^(?:[yYnN1-9]\\r?|\\r|(?:\u001B\\[[AB]){1,16}\\r?)$");
 
     private static final Pattern BARE_IDLE_PROMPT_LINE = Pattern.compile(
             "(?i)^\\s*(?:[❯>›λ]|(?:\\([^\\n]{1,32}\\)\\s*)?(?:[\\w@.\\-]+[:~][^\\n]{0,120})?[$#%]"
@@ -1497,17 +1508,65 @@ public final class TerminalAgentStateDetector {
         return currentQuestionPrompt;
     }
 
-    public static String redactSecretsIfPresent(String rawText) {
-        if (rawText == null || rawText.isEmpty()) {
-            return rawText;
+    public static boolean isSafeRawKeySequence(String wireValue) {
+        return wireValue != null
+                && !wireValue.isEmpty()
+                && wireValue.length() <= 64
+                && SAFE_RAW_KEY_SEQUENCE_PATTERN.matcher(wireValue).matches();
+    }
+
+    public static String truncateCodePointSafe(String text, int maxChars, boolean withEllipsis) {
+        if (text == null || maxChars <= 0) {
+            return "";
+        }
+        if (text.length() <= maxChars) {
+            return text;
+        }
+        int limit = (withEllipsis && maxChars > 1) ? (maxChars - 1) : maxChars;
+        int end = limit;
+        if (end > 0
+                && end < text.length()
+                && Character.isHighSurrogate(text.charAt(end - 1))
+                && Character.isLowSurrogate(text.charAt(end))) {
+            end--;
+        }
+        String head = text.substring(0, Math.max(0, end));
+        return (withEllipsis && maxChars > 1) ? (head + "…") : head;
+    }
+
+    public static String sanitizeAndRedact(String rawText, int maxChars) {
+        if (rawText == null || rawText.isEmpty() || maxChars <= 0) {
+            return "";
         }
         String stripped = ANSI_OSC_STRIP.matcher(rawText).replaceAll("");
         stripped = ANSI_CSI_STRIP.matcher(stripped).replaceAll("");
         stripped = ANSI_ESC_STRIP.matcher(stripped).replaceAll("");
-        if (SECRET_PROMPT_REDACT_PATTERN.matcher(stripped).find()) {
-            return "Authentication prompt waiting for input";
+        StringBuilder sb = new StringBuilder(Math.min(stripped.length(), maxChars));
+        for (int i = 0; i < stripped.length(); ) {
+            int cp = stripped.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp == '\n' || cp == '\t') {
+                sb.appendCodePoint(cp);
+            } else if (cp == '\r') {
+                continue;
+            } else if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F)) {
+                continue;
+            } else {
+                sb.appendCodePoint(cp);
+            }
         }
-        return rawText;
+        String clean = sb.toString();
+        if (SECRET_PROMPT_REDACT_PATTERN.matcher(clean).find()) {
+            return truncateCodePointSafe(REDACTED_AUTH_PROMPT_MSG, maxChars, true);
+        }
+        return truncateCodePointSafe(clean, maxChars, true);
+    }
+
+    public static String redactSecretsIfPresent(String rawText) {
+        if (rawText == null || rawText.isEmpty()) {
+            return rawText;
+        }
+        return sanitizeAndRedact(rawText, Integer.MAX_VALUE);
     }
 
     public static String sanitizeMultilineAlertMessage(String rawText) {

@@ -649,17 +649,11 @@ final class TerminalCopySheetController {
         card.addView(header);
 
         TextView snippet = new TextView(activity);
-        int previewEnd = Math.min(600, normalizedClip.length());
-        if (previewEnd < normalizedClip.length()
-                && previewEnd > 0
-                && Character.isHighSurrogate(normalizedClip.charAt(previewEnd - 1))
-                && Character.isLowSurrogate(normalizedClip.charAt(previewEnd))) {
-            previewEnd--;
-        }
+        String sanitizedPreviewSource =
+                TerminalAgentStateDetector.redactSecretsIfPresent(normalizedClip);
         String previewStr =
-                normalizedClip.length() > previewEnd
-                        ? (normalizedClip.substring(0, previewEnd) + "\n…")
-                        : normalizedClip;
+                TerminalAgentStateDetector.truncateCodePointSafe(
+                        sanitizedPreviewSource, 600, true);
         snippet.setText(previewStr);
         snippet.setTextColor(pal.textPrimary);
         snippet.setTypeface(Typeface.MONOSPACE);
@@ -672,6 +666,18 @@ final class TerminalCopySheetController {
         snippet.setBackground(
                 TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border));
         TerminalUiKit.addTopMarginView(card, snippet, dp(10));
+
+        if (containsRiskyPastePattern(clipText)) {
+            TextView riskNotice = new TextView(activity);
+            riskNotice.setText(
+                    "Warning: clipboard matches a potentially destructive or privileged command pattern. Review carefully before sending.");
+            riskNotice.setTextColor(pal.amber);
+            riskNotice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            riskNotice.setPadding(dp(12), dp(8), dp(12), dp(8));
+            riskNotice.setBackground(
+                    TerminalUiKit.roundedSurface(pal.amberTint, dp(10), dp(1), pal.amber));
+            TerminalUiKit.addTopMarginView(card, riskNotice, dp(10));
+        }
 
         final boolean lineMode = !keyDockController.isRawInputMode();
         final boolean hasDraft = keyDockController.hasNonEmptyComposerDraft();
@@ -1502,10 +1508,14 @@ final class TerminalCopySheetController {
                     v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                     String ctrlO =
                             session.buffer().kittyKeyboardFlags() != 0 ? "\033[111;5u" : "\u000F";
-                    keyDockController.dispatchRawWireSequenceToActiveSession(ctrlO);
+                    boolean sent =
+                            keyDockController.dispatchRawWireSequenceToSession(
+                                    session.sessionId(), ctrlO);
                     Toast.makeText(
                                     activity,
-                                    "Sent Ctrl+O to expand/toggle subagents in terminal",
+                                    sent
+                                            ? "Sent Ctrl+O to expand/toggle subagents in terminal"
+                                            : "Session is no longer active",
                                     Toast.LENGTH_SHORT)
                             .show();
                 });
@@ -1520,7 +1530,13 @@ final class TerminalCopySheetController {
         nextRowBtn.setOnClickListener(
                 v -> {
                     v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                    keyDockController.dispatchRawWireSequenceToActiveSession("\u001B[B");
+                    boolean sent =
+                            keyDockController.dispatchRawWireSequenceToSession(
+                                    session.sessionId(), "\u001B[B");
+                    if (!sent) {
+                        Toast.makeText(activity, "Session is no longer active", Toast.LENGTH_SHORT)
+                                .show();
+                    }
                 });
         tuiRow.addView(
                 nextRowBtn,
@@ -1621,10 +1637,21 @@ final class TerminalCopySheetController {
                 jumpBtn.setMinimumHeight(dp(34));
                 jumpBtn.setOnClickListener(
                         v -> {
-                            int matchIdx = findLatestLineContaining(sub.name());
+                            boolean isActiveSession =
+                                    session.sessionId().equals(host.activeSessionId());
+                            int matchIdx =
+                                    isActiveSession
+                                            ? findLatestLineContaining(sub.name())
+                                            : -1;
                             sheet.dismiss();
                             if (matchIdx >= 0) {
                                 viewportController.scrollToSearchMatchLine(matchIdx);
+                            } else if (!isActiveSession) {
+                                Toast.makeText(
+                                                activity,
+                                                "Switch to that session tab to jump in transcript",
+                                                Toast.LENGTH_SHORT)
+                                        .show();
                             } else {
                                 Toast.makeText(
                                                 activity,
@@ -1799,7 +1826,7 @@ final class TerminalCopySheetController {
                                                     && TerminalAgentStateDetector
                                                             .DISPATCH_LINE_SUBMIT.equals(
                                                                     opt.dispatchMode())
-                                            ? opt.label()
+                                            ? opt.wireValue()
                                             : opt.label();
                             keyDockController.insertOrAppendIntoLineComposer(seed, true);
                         });
@@ -1808,16 +1835,37 @@ final class TerminalCopySheetController {
                 optRow.setOnClickListener(
                         v -> {
                             v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                            sheet.dismiss();
-                            session.clearQuestionPrompt();
+                            final boolean dispatched;
                             if (TerminalAgentStateDetector.DISPATCH_RAW_KEYS.equals(
                                     opt.dispatchMode())) {
-                                keyDockController.dispatchRawWireSequenceToActiveSession(
-                                        opt.wireValue());
+                                if (!TerminalAgentStateDetector.isSafeRawKeySequence(
+                                        opt.wireValue())) {
+                                    Toast.makeText(
+                                                    activity,
+                                                    "Blocked unsafe raw key sequence; use Edit or custom reply.",
+                                                    Toast.LENGTH_SHORT)
+                                            .show();
+                                    return;
+                                }
+                                dispatched =
+                                        keyDockController.dispatchRawWireSequenceToSession(
+                                                session.sessionId(), opt.wireValue());
                             } else {
                                 String reply =
                                         opt.wireValue().isEmpty() ? opt.label() : opt.wireValue();
-                                keyDockController.submitLineReplyToActiveSession(reply);
+                                dispatched =
+                                        keyDockController.submitLineReplyToSession(
+                                                session.sessionId(), reply);
+                            }
+                            sheet.dismiss();
+                            if (dispatched) {
+                                session.clearQuestionPrompt();
+                            } else {
+                                Toast.makeText(
+                                                activity,
+                                                "Session is no longer active",
+                                                Toast.LENGTH_SHORT)
+                                        .show();
                             }
                             host.onTopHudChildVisibilityChanged();
                         });
@@ -1936,7 +1984,9 @@ final class TerminalCopySheetController {
         }
         String q =
                 tail.length() > 0
-                        ? tail.toString()
+                        ? TerminalAgentStateDetector.sanitizeAndRedact(
+                                tail.toString(),
+                                TerminalAgentStateDetector.MAX_FULL_QUESTION_CHARS)
                         : "Agent is waiting for your input in this terminal session.";
         return new TerminalAgentStateDetector.AgentQuestionPrompt(
                 q, TerminalAgentStateDetector.PROMPT_KIND_FREE_TEXT, Collections.emptyList());
