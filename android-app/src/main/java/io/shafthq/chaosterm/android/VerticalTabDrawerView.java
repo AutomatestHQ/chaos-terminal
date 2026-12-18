@@ -224,7 +224,10 @@ public final class VerticalTabDrawerView extends FrameLayout {
         needsInputJumpChip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         needsInputJumpChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         needsInputJumpChip.setSingleLine(true);
-        needsInputJumpChip.setPadding(dp(8), dp(3), dp(8), dp(3));
+        needsInputJumpChip.setGravity(Gravity.CENTER);
+        needsInputJumpChip.setMinHeight(dp(48));
+        needsInputJumpChip.setMinimumHeight(dp(48));
+        needsInputJumpChip.setPadding(dp(10), dp(3), dp(10), dp(3));
         needsInputJumpChip.setVisibility(View.GONE);
         needsInputJumpBg = new GradientDrawable();
         needsInputJumpBg.setColor(theme.amberTint);
@@ -297,7 +300,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         filterBarRow = new LinearLayout(context);
         filterBarRow.setOrientation(LinearLayout.HORIZONTAL);
         filterBarRow.setGravity(Gravity.CENTER_VERTICAL);
-        filterBarRow.setPadding(dp(10), dp(2), dp(6), dp(2));
+        filterBarRow.setPadding(dp(10), 0, dp(6), 0);
         filterBarRow.setMinimumHeight(dp(48));
         filterBarRow.setVisibility(View.GONE);
         filterBarBg = new GradientDrawable();
@@ -317,6 +320,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         filterInputView.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         filterInputView.setBackground(null);
+        filterInputView.setMinHeight(dp(48));
+        filterInputView.setMinimumHeight(dp(48));
         filterInputView.setPadding(dp(2), dp(6), dp(4), dp(6));
         filterBarRow.addView(
                 filterInputView,
@@ -328,7 +333,9 @@ public final class VerticalTabDrawerView extends FrameLayout {
         filterClearBtn.setTypeface(Typeface.DEFAULT_BOLD);
         filterClearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         filterClearBtn.setGravity(Gravity.CENTER);
+        filterClearBtn.setMinWidth(dp(48));
         filterClearBtn.setMinimumWidth(dp(48));
+        filterClearBtn.setMinHeight(dp(48));
         filterClearBtn.setMinimumHeight(dp(48));
         filterClearBtn.setContentDescription("Clear session filter");
         filterClearBtn.setVisibility(View.GONE);

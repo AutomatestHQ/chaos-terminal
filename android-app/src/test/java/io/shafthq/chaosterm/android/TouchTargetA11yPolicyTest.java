@@ -47,6 +47,11 @@ public final class TouchTargetA11yPolicyTest {
                         80, 10, 10, 50, 30, 10, 50, 50, 70, 6);
         Assert.assertEquals(gapped, new int[] {10, 4, 50, 30, 10, 50, 50, 76});
 
+        int[] asymmetric =
+                TerminalUiKit.computeVerticalPairHitBounds(
+                        59, 100, 7, 140, 31, 100, 31, 140, 55, 7);
+        Assert.assertEquals(asymmetric, new int[] {100, 0, 140, 31, 100, 31, 140, 59});
+
         int[] zeroed =
                 TerminalUiKit.computeVerticalPairHitBounds(
                         -5, 10, 10, 50, 30, 10, 30, 50, 50, -4);

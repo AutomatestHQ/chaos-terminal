@@ -853,8 +853,10 @@ final class TerminalKeyDockController {
         LinearLayout.LayoutParams historyStackLp = new LinearLayout.LayoutParams(dp(40), dp(48));
         historyStackLp.gravity = Gravity.BOTTOM;
         chatBubbleContainer.addView(lineHistoryStackLayout, historyStackLp);
+        // Keep columns at 40dp (<390dp phone width budget) and expand vertically only within
+        // the unoccluded 7dp top/bottom clearance so hits never bleed into primaryKeyStrip.
         TerminalUiKit.installVerticalPairTouchDelegates(
-                composerDockLayout, lineHistoryUpBtn, lineHistoryDownBtn, dp(12));
+                composerDockLayout, lineHistoryUpBtn, lineHistoryDownBtn, dp(7));
         syncHistoryButtonsUi();
 
         float density = activity.getResources().getDisplayMetrics().density;
@@ -2797,6 +2799,7 @@ final class TerminalKeyDockController {
                 linePasteBtn.setVisibility(View.GONE);
             }
             if (lineHistoryStackLayout != null) {
+                cancelActiveKeyRepeat();
                 lineHistoryStackLayout.setVisibility(View.GONE);
             }
             sendButton.setVisibility(View.GONE);

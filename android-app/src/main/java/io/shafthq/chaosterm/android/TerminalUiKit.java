@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Rect;
+import android.graphics.Region;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -40,7 +41,9 @@ import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -99,7 +102,7 @@ final class TerminalUiKit {
     }
 
     static void installVerticalPairTouchDelegates(
-            final View ancestor,
+            final ViewGroup ancestor,
             final View topChild,
             final View bottomChild,
             final int extraVerticalPx) {
@@ -119,7 +122,7 @@ final class TerminalUiKit {
     }
 
     private static final class VerticalPairTouchDelegate extends TouchDelegate {
-        private final View ancestor;
+        private final ViewGroup ancestor;
         private final View topChild;
         private final View bottomChild;
         private final int extraVerticalPx;
@@ -130,9 +133,10 @@ final class TerminalUiKit {
         private TouchDelegate topDelegate;
         private TouchDelegate botDelegate;
         private TouchDelegate activeDelegate;
+        private View activeChild;
 
         VerticalPairTouchDelegate(
-                View ancestor, View topChild, View bottomChild, int extraVerticalPx) {
+                ViewGroup ancestor, View topChild, View bottomChild, int extraVerticalPx) {
             super(new Rect(), topChild);
             this.ancestor = ancestor;
             this.topChild = topChild;
@@ -145,11 +149,11 @@ final class TerminalUiKit {
             if (ancestorH <= 0
                     || !measureChildInAncestor(topChild, topRect)
                     || !measureChildInAncestor(bottomChild, botRect)) {
+                cancelActiveGesture();
                 appliedTop.setEmpty();
                 appliedBot.setEmpty();
                 topDelegate = null;
                 botDelegate = null;
-                activeDelegate = null;
                 return;
             }
             int[] expanded =
@@ -167,12 +171,33 @@ final class TerminalUiKit {
             topRect.set(expanded[0], expanded[1], expanded[2], expanded[3]);
             botRect.set(expanded[4], expanded[5], expanded[6], expanded[7]);
             if (!topRect.equals(appliedTop) || topDelegate == null) {
+                if (activeChild == topChild) {
+                    cancelActiveGesture();
+                }
                 appliedTop.set(topRect);
                 topDelegate = new TouchDelegate(new Rect(topRect), topChild);
             }
             if (!botRect.equals(appliedBot) || botDelegate == null) {
+                if (activeChild == bottomChild) {
+                    cancelActiveGesture();
+                }
                 appliedBot.set(botRect);
                 botDelegate = new TouchDelegate(new Rect(botRect), bottomChild);
+            }
+        }
+
+        private void cancelActiveGesture() {
+            View child = activeChild;
+            activeDelegate = null;
+            activeChild = null;
+            if (child != null) {
+                MotionEvent cancel =
+                        MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_CANCEL, -1f, -1f, 0);
+                try {
+                    child.dispatchTouchEvent(cancel);
+                } finally {
+                    cancel.recycle();
+                }
             }
         }
 
@@ -195,17 +220,21 @@ final class TerminalUiKit {
             int x = (int) event.getX();
             int y = (int) event.getY();
             if (action == MotionEvent.ACTION_DOWN) {
-                activeDelegate = null;
+                if (activeChild != null) {
+                    cancelActiveGesture();
+                }
                 if (topDelegate != null
                         && topChild.isShown()
                         && topChild.isEnabled()
                         && appliedTop.contains(x, y)) {
                     activeDelegate = topDelegate;
+                    activeChild = topChild;
                 } else if (botDelegate != null
                         && bottomChild.isShown()
                         && bottomChild.isEnabled()
                         && appliedBot.contains(x, y)) {
                     activeDelegate = botDelegate;
+                    activeChild = bottomChild;
                 }
             }
             TouchDelegate target = activeDelegate;
@@ -215,8 +244,21 @@ final class TerminalUiKit {
             boolean handled = target.onTouchEvent(event);
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 activeDelegate = null;
+                activeChild = null;
             }
             return handled;
+        }
+
+        @Override
+        public AccessibilityNodeInfo.TouchDelegateInfo getTouchDelegateInfo() {
+            Map<Region, View> map = new HashMap<>(2);
+            if (!appliedTop.isEmpty() && topChild.isShown() && topChild.isEnabled()) {
+                map.put(new Region(appliedTop), topChild);
+            }
+            if (!appliedBot.isEmpty() && bottomChild.isShown() && bottomChild.isEnabled()) {
+                map.put(new Region(appliedBot), bottomChild);
+            }
+            return new AccessibilityNodeInfo.TouchDelegateInfo(map);
         }
     }
 

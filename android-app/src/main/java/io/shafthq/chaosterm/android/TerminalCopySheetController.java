@@ -911,7 +911,7 @@ final class TerminalCopySheetController {
 
         TextView startMinus =
                 TerminalUiKit.createToolbarKeyButton(
-                        activity, pal, "▲", dp(36), "Expand start line up");
+                        activity, pal, "▲", dp(48), "Expand start line up");
         final TextView rangeLabel = new TextView(activity);
         rangeLabel.setTextColor(pal.textPrimary);
         rangeLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -920,7 +920,7 @@ final class TerminalCopySheetController {
         rangeLabel.setPadding(dp(6), 0, dp(6), 0);
         TextView endPlus =
                 TerminalUiKit.createToolbarKeyButton(
-                        activity, pal, "▼", dp(36), "Expand end line down");
+                        activity, pal, "▼", dp(48), "Expand end line down");
         TextView visibleBtn =
                 TerminalUiKit.createToolbarKeyButton(
                         activity, pal, "Visible", dp(62), "Select visible viewport lines");
@@ -1029,6 +1029,7 @@ final class TerminalCopySheetController {
         stripTogglePill.setTypeface(Typeface.DEFAULT_BOLD);
         stripTogglePill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         stripTogglePill.setPadding(dp(12), dp(9), dp(12), dp(9));
+        stripTogglePill.setMinHeight(dp(48));
         stripTogglePill.setMinimumHeight(dp(48));
         stripTogglePill.setGravity(Gravity.CENTER_VERTICAL);
         TerminalUiKit.addTopMarginView(card, stripTogglePill, dp(10));
@@ -1184,6 +1185,7 @@ final class TerminalCopySheetController {
         copyUnbrokenBtn.setTypeface(Typeface.DEFAULT_BOLD);
         copyUnbrokenBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         copyUnbrokenBtn.setGravity(Gravity.CENTER);
+        copyUnbrokenBtn.setMinHeight(dp(48));
         copyUnbrokenBtn.setMinimumHeight(dp(48));
         copyUnbrokenBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
         copyUnbrokenBtn.setBackground(
@@ -1203,6 +1205,7 @@ final class TerminalCopySheetController {
         copyWithBreaksBtn.setTypeface(Typeface.DEFAULT_BOLD);
         copyWithBreaksBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         copyWithBreaksBtn.setGravity(Gravity.CENTER);
+        copyWithBreaksBtn.setMinHeight(dp(48));
         copyWithBreaksBtn.setMinimumHeight(dp(48));
         copyWithBreaksBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
         copyWithBreaksBtn.setBackground(

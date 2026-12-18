@@ -406,7 +406,7 @@ final class WorkspaceSettingsController {
         minusBtn.setTypeface(Typeface.DEFAULT_BOLD);
         minusBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
         minusBtn.setContentDescription("Decrease text size");
-        stepperRow.addView(minusBtn, new LinearLayout.LayoutParams(dp(44), dp(42)));
+        stepperRow.addView(minusBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         final TextView fontReadoutTv = new TextView(activity);
         fontReadoutTv.setGravity(Gravity.CENTER);
@@ -423,7 +423,7 @@ final class WorkspaceSettingsController {
         plusBtn.setTypeface(Typeface.DEFAULT_BOLD);
         plusBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
         plusBtn.setContentDescription("Increase text size");
-        stepperRow.addView(plusBtn, new LinearLayout.LayoutParams(dp(44), dp(42)));
+        stepperRow.addView(plusBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         final TextView resetBtn = new TextView(activity);
         resetBtn.setText("Reset");
@@ -432,8 +432,12 @@ final class WorkspaceSettingsController {
         resetBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         resetBtn.setPadding(dp(12), 0, dp(12), 0);
         resetBtn.setContentDescription("Reset text size to default");
+        resetBtn.setMinWidth(dp(48));
+        resetBtn.setMinimumWidth(dp(48));
+        resetBtn.setMinHeight(dp(48));
+        resetBtn.setMinimumHeight(dp(48));
         LinearLayout.LayoutParams resetLp =
-                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42));
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
         resetLp.setMarginStart(dp(6));
         stepperRow.addView(resetBtn, resetLp);
         TerminalUiKit.addTopMarginView(card, stepperRow, dp(10));
@@ -692,6 +696,9 @@ final class WorkspaceSettingsController {
         soundSettingsBtn.setText("Sound & Vibration Settings →");
         soundSettingsBtn.setTypeface(Typeface.DEFAULT_BOLD);
         soundSettingsBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        soundSettingsBtn.setGravity(Gravity.CENTER_VERTICAL);
+        soundSettingsBtn.setMinHeight(dp(48));
+        soundSettingsBtn.setMinimumHeight(dp(48));
         soundSettingsBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
         soundSettingsBtn.setOnClickListener(v -> openSystemAppNotificationSettings());
         TerminalUiKit.addTopMarginView(watchSubControls, soundSettingsBtn, dp(6));
