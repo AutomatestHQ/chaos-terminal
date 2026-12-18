@@ -369,18 +369,22 @@ public final class PinnedMtlsFactory {
                                 + chain.length
                 );
             }
-            if (chain[0] == null) {
+            X509Certificate leaf = chain[0];
+            if (leaf == null) {
                 throw new CertificateException("Peer leaf certificate must not be null");
             }
-            if (authType == null || authType.isEmpty()) {
+            if (authType == null || authType.trim().isEmpty()) {
                 throw new CertificateException("TLS authType must be non-empty");
             }
-            X509Certificate leaf = chain[0];
             leaf.checkValidity();
             if (leaf.getBasicConstraints() != -1) {
                 throw new CertificateException(
                         "Peer leaf certificate must not be a CA (BasicConstraints CA:FALSE required)"
                 );
+            }
+            boolean[] keyUsage = leaf.getKeyUsage();
+            if (keyUsage != null && keyUsage.length > 5 && keyUsage[5]) {
+                throw new CertificateException("Peer leaf certificate must not assert KeyUsage keyCertSign");
             }
             final String actualHex;
             try {

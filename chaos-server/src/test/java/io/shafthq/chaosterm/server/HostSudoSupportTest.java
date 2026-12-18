@@ -26,6 +26,12 @@ public final class HostSudoSupportTest {
     private static final String STUB_MARKER = "CHAOSTERM_SUDO_STUB_OK";
     private static final Set<PosixFilePermission> PERMS_0600 =
             PosixFilePermissions.fromString("rw-------");
+    private static final Set<PosixFilePermission> PERMS_0400 =
+            PosixFilePermissions.fromString("r--------");
+    private static final Set<PosixFilePermission> PERMS_0640 =
+            PosixFilePermissions.fromString("rw-r-----");
+    private static final Set<PosixFilePermission> PERMS_0604 =
+            PosixFilePermissions.fromString("rw----r--");
     private static final Set<PosixFilePermission> PERMS_0644 =
             PosixFilePermissions.fromString("rw-r--r--");
     private static final Set<PosixFilePermission> PERMS_0700 =
@@ -59,11 +65,13 @@ public final class HostSudoSupportTest {
             Assert.assertFalse(missingCandidate.isSudoSupported());
             Assert.assertFalse(missingCandidate.isAllowSudo());
 
-            Path nonExec = writeText(tmp.resolve("non-exec-sudo"), "#!/bin/sh\nexit 0\n", PERMS_0600);
-            HostSudoSupport nonExecCandidate = new HostSudoSupport(
-                    tmp.resolve("non-exec-home"), "Linux", List.of(nonExec), statusZero);
-            Assert.assertFalse(nonExecCandidate.isSudoSupported());
-            Assert.assertFalse(nonExecCandidate.isAllowSudo());
+            if (isPosix(tmp)) {
+                Path nonExec = writeText(tmp.resolve("non-exec-sudo"), "#!/bin/sh\nexit 0\n", PERMS_0600);
+                HostSudoSupport nonExecCandidate = new HostSudoSupport(
+                        tmp.resolve("non-exec-home"), "Linux", List.of(nonExec), statusZero);
+                Assert.assertFalse(nonExecCandidate.isSudoSupported());
+                Assert.assertFalse(nonExecCandidate.isAllowSudo());
+            }
         } finally {
             deleteRecursively(tmp);
         }
@@ -81,6 +89,27 @@ public final class HostSudoSupportTest {
                 {"trailing_typo_truee", "{\"allowSudo\":truee}\n", PERMS_0600, false},
                 {"string_true", "{\"allowSudo\":\"true\"}\n", PERMS_0600, false},
                 {"world_readable_0644", "{\"allowSudo\":true}\n", PERMS_0644, false},
+                {"nested_object", "{\"allowSudo\":false,\"nested\":{\"allowSudo\":true}}", PERMS_0600, false},
+                {"json_array", "[{\"allowSudo\":true}]", PERMS_0600, false},
+                {"duplicate_true_then_false", "{\"allowSudo\":true,\"allowSudo\":false}", PERMS_0600, false},
+                {"duplicate_false_then_true", "{\"allowSudo\":false,\"allowSudo\":true}", PERMS_0600, false},
+                {"duplicate_escaped_key", "{\"allowSudo\":true,\"\\u0061llowSudo\":false}", PERMS_0600, false},
+                {"truncated_json", "{\"allowSudo\":true", PERMS_0600, false},
+                {"trailing_garbage", "{\"allowSudo\":true}garbage", PERMS_0600, false},
+                {"multiline_string_inject", "{\"allowSudo\":false,\"x\":\"a\\n\\\"allowSudo\\\":true\\n\"}", PERMS_0600, false},
+                {"formfeed_ws", "{\"allowSudo\"\f:\ftrue}", PERMS_0600, false},
+                {"vtab_ws", "{\"allowSudo\"\u000b:\u000btrue}", PERMS_0600, false},
+                {"nul_byte_prefix", "\0{\"allowSudo\":true}", PERMS_0600, false},
+                {"oversize_pad_before_true", "{\"allowSudo\":false,\"pad\":\"" + "a".repeat(16_500) + "\",\"allowSudo\":true}", PERMS_0600, false},
+                {"oversize_after_true", "{\"allowSudo\":true}" + " ".repeat(16_500), PERMS_0600, false},
+                {"non_finite_exp", "{\"allowSudo\":true,\"x\":1e309}", PERMS_0600, false},
+                {"nan_value", "{\"allowSudo\":true,\"x\":NaN}", PERMS_0600, false},
+                {"mode_0400_true", "{\"allowSudo\":true}", PERMS_0400, true},
+                {"mode_0700_true", "{\"allowSudo\":true}", PERMS_0700, false},
+                {"mode_0640_true", "{\"allowSudo\":true}", PERMS_0640, false},
+                {"mode_0604_true", "{\"allowSudo\":true}", PERMS_0604, false},
+                {"valid_multiline_true", "{\"allowSudo\"\n:\ntrue}\n", PERMS_0600, true},
+                {"unicode_escaped_key_true", "{\"\\u0061llowSudo\":true}\n", PERMS_0600, true},
         };
     }
 
@@ -92,7 +121,7 @@ public final class HostSudoSupportTest {
             boolean expectedAllowed) throws Exception {
         Path tmp = Files.createTempDirectory("chaosterm-sudo-parity-");
         try {
-            if (!isPosix(tmp) && PERMS_0644.equals(perms)) {
+            if (!isPosix(tmp) && !PERMS_0600.equals(perms) && !PERMS_0400.equals(perms)) {
                 return;
             }
             Path home = tmp.resolve("home");
@@ -134,6 +163,15 @@ public final class HostSudoSupportTest {
                 Assert.assertFalse(symlinkSupport.isAllowSudo());
                 Assert.assertTrue(Files.isSymbolicLink(symlinkPath));
                 assertShimMatches(symlinkSupport, false, "symlink_host_settings");
+
+                Path hardlinkHome = tmp.resolve("hardlink-home");
+                Files.createDirectories(hardlinkHome);
+                Path hardlinkPath = hardlinkHome.resolve("host-settings.json");
+                Files.createLink(hardlinkPath, realTarget);
+
+                HostSudoSupport hardlinkSupport = new HostSudoSupport(hardlinkHome, "Linux", List.of(stubSudo), statusZero);
+                Assert.assertFalse(hardlinkSupport.isAllowSudo());
+                assertShimMatches(hardlinkSupport, false, "hardlink_host_settings");
             }
         } finally {
             deleteRecursively(tmp);
@@ -184,23 +222,33 @@ public final class HostSudoSupportTest {
             return;
         }
         if (expectedAllowed && isCurrentProcessNoNewPrivsLocked()) {
+            System.out.println("SKIP sudo shim allow-exec check for " + caseName + " (current process has NoNewPrivs=1)");
             return;
         }
         Path shimPath = support.snapshot().noSudoBinDir().resolve("sudo");
         Assert.assertTrue(Files.isRegularFile(shimPath, LinkOption.NOFOLLOW_LINKS), "Missing sudo shim for " + caseName);
 
-        ProcessBuilder pb = new ProcessBuilder(shBin.toString(), shimPath.toString(), "probe-arg");
-        pb.redirectErrorStream(true);
-        Process proc = pb.start();
-        String output = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        Assert.assertTrue(proc.waitFor(5, TimeUnit.SECONDS), "sudo shim timed out for " + caseName);
-        int exit = proc.exitValue();
-        if (expectedAllowed) {
-            Assert.assertEquals(exit, 0, "Expected shim exit 0 for " + caseName + ", output=" + output);
-            Assert.assertTrue(output.contains(STUB_MARKER), "Expected stub marker for " + caseName + ", output=" + output);
-        } else {
-            Assert.assertEquals(exit, 126, "Expected shim exit 126 for " + caseName + ", output=" + output);
-            Assert.assertFalse(output.contains(STUB_MARKER), "Stub must not run for " + caseName + ", output=" + output);
+        Path outFile = Files.createTempFile("chaosterm-shim-out-", ".log");
+        try {
+            ProcessBuilder pb = new ProcessBuilder(shBin.toString(), shimPath.toString(), "probe-arg");
+            pb.redirectErrorStream(true);
+            pb.redirectOutput(outFile.toFile());
+            Process proc = pb.start();
+            if (!proc.waitFor(5, TimeUnit.SECONDS)) {
+                proc.destroyForcibly();
+                Assert.fail("sudo shim timed out for " + caseName);
+            }
+            String output = Files.readString(outFile, StandardCharsets.UTF_8);
+            int exit = proc.exitValue();
+            if (expectedAllowed) {
+                Assert.assertEquals(exit, 0, "Expected shim exit 0 for " + caseName + ", output=" + output);
+                Assert.assertTrue(output.contains(STUB_MARKER), "Expected stub marker for " + caseName + ", output=" + output);
+            } else {
+                Assert.assertEquals(exit, 126, "Expected shim exit 126 for " + caseName + ", output=" + output);
+                Assert.assertFalse(output.contains(STUB_MARKER), "Stub must not run for " + caseName + ", output=" + output);
+            }
+        } finally {
+            Files.deleteIfExists(outFile);
         }
     }
 

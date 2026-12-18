@@ -281,7 +281,7 @@ public final class ChaosDaemonMain {
         try {
             options = parseArgs(args);
         } catch (SecurityException | IllegalArgumentException e) {
-            err.println("ChaosTerminal CLI error: " + e.getMessage());
+            err.println("ChaosTerminal CLI error: " + ServerRetrospectiveStore.redactSensitiveTokens(e.getMessage()));
             return EX_USAGE;
         }
 
@@ -340,7 +340,6 @@ public final class ChaosDaemonMain {
         String bindHost = RuntimeDaemonConfig.DEFAULT_BIND_HOST;
         boolean internetTunnel = false;
         int relayPort = DEFAULT_RELAY_PORT;
-        String cloudflaredToken = "";
         boolean lanOnly = false;
         boolean probe = false;
         boolean version = false;
@@ -358,7 +357,6 @@ public final class ChaosDaemonMain {
         Boolean ovTunnelOnly = null;
         Boolean ovLanOnly = null;
         Integer ovRelayPort = null;
-        String ovCloudflaredToken = null;
         Path ovCloudflaredTokenFile = null;
         Boolean ovBeaconEnabled = null;
         String ovBeaconRelayUrl = null;
@@ -456,16 +454,22 @@ public final class ChaosDaemonMain {
                                     requireNextArg(args, ++i, "--desktop-terminal"));
                     default -> {
                         String low = arg.toLowerCase(Locale.ROOT);
-                        if (low.equals("--cloudflared-token") || low.startsWith("--cloudflared-token=")) {
+                        String norm = low.trim().replaceAll("^-+", "").replace('_', '-');
+                        if (norm.equals("cloudflared-token")
+                                || norm.startsWith("cloudflared-token=")
+                                || (norm.startsWith("cloudflared-token-")
+                                        && !norm.equals("cloudflared-token-file")
+                                        && !norm.startsWith("cloudflared-token-file="))) {
                             throw new SecurityException(
                                     "Raw --cloudflared-token CLI argument is forbidden (CWE-214); "
                                             + "use --cloudflared-token-file <0600-path> or CHAOSTERM_CLOUDFLARED_TOKEN");
                         }
+                        String safeFlag = arg.contains("=") ? arg.substring(0, arg.indexOf('=')) : arg;
                         if (low.startsWith("--dev") || low.contains("loopback") || low.contains("insecure")) {
                             throw new SecurityException(
-                                    "Loopback/security bypass flags are strictly forbidden in chaos-server: " + arg);
+                                    "Loopback/security bypass flags are strictly forbidden in chaos-server: " + safeFlag);
                         }
-                        throw new IllegalArgumentException("Unknown CLI option: " + arg);
+                        throw new IllegalArgumentException("Unknown CLI option: " + safeFlag);
                     }
                 }
             }
@@ -477,7 +481,7 @@ public final class ChaosDaemonMain {
                 ovTunnelOnly,
                 ovLanOnly,
                 ovRelayPort,
-                ovCloudflaredToken,
+                null,
                 ovCloudflaredTokenFile,
                 ovBeaconEnabled,
                 ovBeaconRelayUrl,
@@ -502,7 +506,7 @@ public final class ChaosDaemonMain {
                 bindHost,
                 internetTunnel,
                 relayPort,
-                cloudflaredToken,
+                "",
                 lanOnly,
                 probe,
                 version,

@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -15,9 +17,11 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -63,6 +67,48 @@ public final class HostSudoSupport {
             "/bin/sudo",
             "/usr/local/bin/sudo");
 
+    private static final int MAX_HOST_SETTINGS_BYTES = 16_384;
+    private static final int MAX_HOST_SETTINGS_DEPTH = 8;
+    private static final List<String> TRUSTED_PYTHON3_PATHS = List.of(
+            "/usr/bin/python3",
+            "/bin/python3",
+            "/usr/local/bin/python3",
+            "/opt/homebrew/bin/python3");
+    private static final String SHIM_SETTINGS_CHECK_PY =
+            "import json,math,os,stat,sys\n"
+                    + "p=sys.argv[1]\n"
+                    + "fd=os.open(p,os.O_RDONLY|getattr(os,'O_NOFOLLOW',0))\n"
+                    + "try:\n"
+                    + " st=os.fstat(fd)\n"
+                    + " if not stat.S_ISREG(st.st_mode) or (st.st_mode&0o7777) not in (0o600,0o400) or st.st_uid!=os.geteuid() or st.st_nlink!=1 or st.st_size>" + MAX_HOST_SETTINGS_BYTES + ": sys.exit(1)\n"
+                    + " buf=bytearray()\n"
+                    + " while len(buf)<=" + MAX_HOST_SETTINGS_BYTES + ":\n"
+                    + "  ch=os.read(fd," + (MAX_HOST_SETTINGS_BYTES + 1) + "-len(buf))\n"
+                    + "  if not ch: break\n"
+                    + "  buf.extend(ch)\n"
+                    + "finally:\n"
+                    + " os.close(fd)\n"
+                    + "if len(buf)>" + MAX_HOST_SETTINGS_BYTES + " or b'\\x00' in buf: sys.exit(1)\n"
+                    + "text=bytes(buf).decode('utf-8')\n"
+                    + "def _nd(pairs):\n"
+                    + " d={}\n"
+                    + " for k,v in pairs:\n"
+                    + "  if k in d: raise ValueError()\n"
+                    + "  d[k]=v\n"
+                    + " return d\n"
+                    + "def _bc(_): raise ValueError()\n"
+                    + "obj=json.loads(text,object_pairs_hook=_nd,parse_constant=_bc)\n"
+                    + "def _chk(v,d):\n"
+                    + " if isinstance(v,dict):\n"
+                    + "  if d>=" + MAX_HOST_SETTINGS_DEPTH + ": raise ValueError()\n"
+                    + "  for x in v.values(): _chk(x,d+1)\n"
+                    + " elif isinstance(v,list):\n"
+                    + "  if d>=" + MAX_HOST_SETTINGS_DEPTH + ": raise ValueError()\n"
+                    + "  for x in v: _chk(x,d+1)\n"
+                    + " elif isinstance(v,float) and not math.isfinite(v): raise ValueError()\n"
+                    + "_chk(obj,0)\n"
+                    + "sys.exit(0 if isinstance(obj,dict) and obj.get('allowSudo') is True else 1)\n";
+
     private static final Set<PosixFilePermission> PERMS_0700 =
             PosixFilePermissions.fromString("rwx------");
     private static final Set<PosixFilePermission> PERMS_0600 =
@@ -95,6 +141,7 @@ public final class HostSudoSupport {
     private final Path shEnvWrapperPath;
     private final String hostOsFamily;
     private final String trustedSudoBinaryPath;
+    private final String trustedPython3BinaryPath;
     private final boolean sudoSupported;
     private final Path procSelfStatusPath;
     private volatile boolean allowSudo;
@@ -131,6 +178,7 @@ public final class HostSudoSupport {
                 ? defaultTrustedSudoCandidates()
                 : sudoCandidatesOverride;
         this.trustedSudoBinaryPath = detectTrustedSudoBinary(this.hostOsFamily, candidates);
+        this.trustedPython3BinaryPath = OS_WINDOWS.equals(this.hostOsFamily) ? "" : resolveTrustedPython3BinaryPath();
         this.sudoSupported = !OS_WINDOWS.equals(this.hostOsFamily) && this.trustedSudoBinaryPath != null;
         this.procSelfStatusPath = procSelfStatusOverride;
         this.allowSudo = this.sudoSupported && readPersistedAllowSudoDefaultFalse(this.hostSettingsPath);
@@ -361,6 +409,33 @@ public final class HostSudoSupport {
         return base.toLowerCase(Locale.ROOT);
     }
 
+    private static String resolveTrustedPython3BinaryPath() {
+        for (String fixedPath : TRUSTED_PYTHON3_PATHS) {
+            if (isAbsoluteRegularExecutable(fixedPath)) {
+                return fixedPath;
+            }
+        }
+        String fallback = PtySessionManager.resolvePython3BinaryPath();
+        if (isAbsoluteRegularExecutable(fallback)) {
+            return Path.of(fallback).toAbsolutePath().normalize().toString();
+        }
+        return "";
+    }
+
+    private static boolean isAbsoluteRegularExecutable(String rawPath) {
+        if (rawPath == null || rawPath.isBlank()) {
+            return false;
+        }
+        try {
+            Path candidate = Path.of(rawPath.trim());
+            return candidate.isAbsolute()
+                    && Files.isRegularFile(candidate)
+                    && Files.isExecutable(candidate);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
     private static boolean readPersistedAllowSudoDefaultFalse(Path settingsFile) {
         if (settingsFile == null) {
             return false;
@@ -370,17 +445,241 @@ public final class HostSudoSupport {
                 return false;
             }
             BuildLockConfig.verifyStrictOwnerOnlyFile(settingsFile);
+            PosixFileAttributeView posixView =
+                    Files.getFileAttributeView(settingsFile, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+            if (posixView != null) {
+                Set<PosixFilePermission> perms = posixView.readAttributes().permissions();
+                if (perms.contains(PosixFilePermission.OWNER_EXECUTE)) {
+                    return false;
+                }
+            }
+            if (settingsFile.getFileSystem().supportedFileAttributeViews().contains("unix")) {
+                Map<String, Object> unixAttrs =
+                        Files.readAttributes(settingsFile, "unix:nlink,mode", LinkOption.NOFOLLOW_LINKS);
+                Object nlink = unixAttrs.get("nlink");
+                if (nlink instanceof Number n && n.intValue() != 1) {
+                    return false;
+                }
+                Object mode = unixAttrs.get("mode");
+                if (mode instanceof Number m) {
+                    int perm = m.intValue() & 07777;
+                    if (perm != 0600 && perm != 0400) {
+                        return false;
+                    }
+                }
+            }
             try (InputStream in = Files.newInputStream(settingsFile, OPEN_READ_NOFOLLOW.toArray(new OpenOption[0]))) {
-                byte[] raw = in.readNBytes(16_384);
-                String json = new String(raw, StandardCharsets.UTF_8).trim();
+                byte[] raw = in.readNBytes(MAX_HOST_SETTINGS_BYTES + 1);
+                if (raw.length > MAX_HOST_SETTINGS_BYTES) {
+                    return false;
+                }
+                for (byte b : raw) {
+                    if (b == 0) {
+                        return false;
+                    }
+                }
+                CharsetDecoder utf8 = StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT);
+                String json = utf8.decode(ByteBuffer.wrap(raw)).toString();
                 if (json.isEmpty()) {
                     return false;
                 }
-                Map<String, Object> parsed = StrictJson.parseObject(json, 16_384, 8);
+                Map<String, Object> parsed =
+                        StrictJson.parseObject(json, MAX_HOST_SETTINGS_BYTES, MAX_HOST_SETTINGS_DEPTH);
+                if (hasDuplicateJsonObjectKeys(json)) {
+                    return false;
+                }
                 return Boolean.TRUE.equals(StrictJson.optBool(parsed, "allowSudo"));
             }
         } catch (Exception ignored) {
             return false;
+        }
+    }
+
+    private static boolean hasDuplicateJsonObjectKeys(String json) {
+        if (json == null) {
+            return true;
+        }
+        return new DuplicateKeyScanner(json).hasDuplicateOrMalformed();
+    }
+
+    private static final class DuplicateKeyScanner {
+        private final String s;
+        private int pos;
+
+        private DuplicateKeyScanner(String s) {
+            this.s = s;
+        }
+
+        private boolean hasDuplicateOrMalformed() {
+            skipWs();
+            if (scanValue(0)) {
+                return true;
+            }
+            skipWs();
+            return pos != s.length();
+        }
+
+        private boolean scanValue(int depth) {
+            skipWs();
+            if (pos >= s.length()) {
+                return true;
+            }
+            char c = s.charAt(pos);
+            if (c == '{') {
+                return scanObject(depth + 1);
+            }
+            if (c == '[') {
+                return scanArray(depth + 1);
+            }
+            if (c == '"') {
+                return scanString() == null;
+            }
+            int start = pos;
+            while (pos < s.length()) {
+                char t = s.charAt(pos);
+                if (t == ',' || t == '}' || t == ']' || t == ' ' || t == '\t' || t == '\n' || t == '\r') {
+                    break;
+                }
+                pos++;
+            }
+            return pos == start;
+        }
+
+        private boolean scanObject(int depth) {
+            if (depth > MAX_HOST_SETTINGS_DEPTH) {
+                return true;
+            }
+            pos++;
+            skipWs();
+            if (pos < s.length() && s.charAt(pos) == '}') {
+                pos++;
+                return false;
+            }
+            Set<String> seenKeys = new HashSet<>();
+            while (true) {
+                skipWs();
+                if (pos >= s.length() || s.charAt(pos) != '"') {
+                    return true;
+                }
+                String key = scanString();
+                if (key == null || !seenKeys.add(key)) {
+                    return true;
+                }
+                skipWs();
+                if (pos >= s.length() || s.charAt(pos) != ':') {
+                    return true;
+                }
+                pos++;
+                if (scanValue(depth)) {
+                    return true;
+                }
+                skipWs();
+                if (pos >= s.length()) {
+                    return true;
+                }
+                char sep = s.charAt(pos++);
+                if (sep == '}') {
+                    return false;
+                }
+                if (sep != ',') {
+                    return true;
+                }
+            }
+        }
+
+        private boolean scanArray(int depth) {
+            if (depth > MAX_HOST_SETTINGS_DEPTH) {
+                return true;
+            }
+            pos++;
+            skipWs();
+            if (pos < s.length() && s.charAt(pos) == ']') {
+                pos++;
+                return false;
+            }
+            while (true) {
+                if (scanValue(depth)) {
+                    return true;
+                }
+                skipWs();
+                if (pos >= s.length()) {
+                    return true;
+                }
+                char sep = s.charAt(pos++);
+                if (sep == ']') {
+                    return false;
+                }
+                if (sep != ',') {
+                    return true;
+                }
+            }
+        }
+
+        private String scanString() {
+            if (pos >= s.length() || s.charAt(pos) != '"') {
+                return null;
+            }
+            pos++;
+            StringBuilder sb = new StringBuilder(32);
+            while (pos < s.length()) {
+                char c = s.charAt(pos++);
+                if (c == '"') {
+                    return sb.toString();
+                }
+                if (c < 0x20) {
+                    return null;
+                }
+                if (c == '\\') {
+                    if (pos >= s.length()) {
+                        return null;
+                    }
+                    char esc = s.charAt(pos++);
+                    switch (esc) {
+                        case '"' -> sb.append('"');
+                        case '\\' -> sb.append('\\');
+                        case '/' -> sb.append('/');
+                        case 'b' -> sb.append('\b');
+                        case 'f' -> sb.append('\f');
+                        case 'n' -> sb.append('\n');
+                        case 'r' -> sb.append('\r');
+                        case 't' -> sb.append('\t');
+                        case 'u' -> {
+                            if (pos + 4 > s.length()) {
+                                return null;
+                            }
+                            int code = 0;
+                            for (int i = 0; i < 4; i++) {
+                                int d = Character.digit(s.charAt(pos + i), 16);
+                                if (d < 0) {
+                                    return null;
+                                }
+                                code = (code << 4) | d;
+                            }
+                            pos += 4;
+                            sb.append((char) code);
+                        }
+                        default -> {
+                            return null;
+                        }
+                    }
+                } else {
+                    sb.append(c);
+                }
+            }
+            return null;
+        }
+
+        private void skipWs() {
+            while (pos < s.length()) {
+                char c = s.charAt(pos);
+                if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                    pos++;
+                } else {
+                    break;
+                }
+            }
         }
     }
 
@@ -432,16 +731,20 @@ public final class HostSudoSupport {
     private String renderSudoShimScript() {
         String quotedSettings = shSingleQuote(hostSettingsPath.toString());
         String quotedRealSudo = shSingleQuote(trustedSudoBinaryPath == null ? "" : trustedSudoBinaryPath);
+        String quotedPython3 = shSingleQuote(trustedPython3BinaryPath == null ? "" : trustedPython3BinaryPath);
+        String quotedPyCheck = shSingleQuote(SHIM_SETTINGS_CHECK_PY);
         String quotedDisabledMsg = shSingleQuote(DISABLED_MESSAGE);
         return "#!/bin/sh\n"
                 + "CT_SETTINGS=" + quotedSettings + "\n"
                 + "CT_REAL_SUDO=" + quotedRealSudo + "\n"
+                + "CT_PYTHON3=" + quotedPython3 + "\n"
+                + "CT_PY_CHECK=" + quotedPyCheck + "\n"
                 + "CT_ALLOWED=0\n"
-                + "if [ ! -L \"$CT_SETTINGS\" ] && [ -f \"$CT_SETTINGS\" ]; then\n"
-                + "  CT_MODE=$(ls -ld -- \"$CT_SETTINGS\" 2>/dev/null)\n"
+                + "if [ -n \"$CT_PYTHON3\" ] && [ -x \"$CT_PYTHON3\" ] && [ ! -L \"$CT_SETTINGS\" ] && [ -f \"$CT_SETTINGS\" ]; then\n"
+                + "  CT_MODE=$(LC_ALL=C command -p ls -ld -- \"$CT_SETTINGS\" 2>/dev/null)\n"
                 + "  case \"$CT_MODE\" in\n"
                 + "    -r[w-]-------\\ *|-r[w-]-------.\\ *|-r[w-]-------@\\ *)\n"
-                + "      if grep -Eq '(^|[{,[[:space:]])\"allowSudo\"[[:space:]]*:[[:space:]]*true([[:space:],}]|$)' \"$CT_SETTINGS\" 2>/dev/null; then\n"
+                + "      if \"$CT_PYTHON3\" -I -S -c \"$CT_PY_CHECK\" \"$CT_SETTINGS\" >/dev/null 2>&1; then\n"
                 + "        CT_ALLOWED=1\n"
                 + "      fi\n"
                 + "      ;;\n"
@@ -452,7 +755,7 @@ public final class HostSudoSupport {
                 + "  exit 126\n"
                 + "fi\n"
                 + "if [ -r /proc/self/status ]; then\n"
-                + "  if grep -Eq '^NoNewPrivs:[[:space:]]*1' /proc/self/status 2>/dev/null; then\n"
+                + "  if LC_ALL=C command -p grep -Eq '^NoNewPrivs:[[:space:]]*1' /proc/self/status 2>/dev/null; then\n"
                 + "    printf '%s\\n' 'ChaosTerminal: sudo is blocked in this tab (kernel NoNewPrivileges=1). Open a \"+ New Terminal\" tab (or refresh autostart to v4.2.0 if daemon-locked).' >&2\n"
                 + "    exit 126\n"
                 + "  fi\n"

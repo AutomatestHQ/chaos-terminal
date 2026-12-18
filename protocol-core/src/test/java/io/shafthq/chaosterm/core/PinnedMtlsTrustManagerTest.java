@@ -1,6 +1,7 @@
 package io.shafthq.chaosterm.core;
 
 import io.shafthq.chaosterm.core.PinnedMtlsFactory.SpkiPinnedTrustManager;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.Socket;
@@ -10,12 +11,14 @@ import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateExpiredException;
+import java.security.cert.CertificateNotYetValidException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import javax.net.ssl.SSLEngine;
 import org.testng.Assert;
@@ -33,14 +36,22 @@ public class PinnedMtlsTrustManagerTest {
     private static final String AUTH_TYPE = "ECDHE_ECDSA";
     private static final char[] TEST_STORE_PASSWORD = "test-store-password".toCharArray();
     private static final int TRUST_MANAGER_OVERLOAD_COUNT = 6;
+    private static final long KEYTOOL_TIMEOUT_SECONDS = 10L;
+    private static final int KEYTOOL_MAX_OUTPUT_BYTES = 64 * 1024;
 
     private Path tempDir;
     private X509Certificate validLeafCert;
     private byte[] validLeafPin;
     private X509Certificate caCert;
     private byte[] caPin;
+    private X509Certificate caPathLenZeroCert;
+    private byte[] caPathLenZeroPin;
+    private X509Certificate keyCertSignLeafCert;
+    private byte[] keyCertSignLeafPin;
     private X509Certificate expiredLeafCert;
     private byte[] expiredLeafPin;
+    private X509Certificate notYetValidLeafCert;
+    private byte[] notYetValidLeafPin;
 
     @BeforeClass
     public void generateCertificates() throws Exception {
@@ -66,6 +77,27 @@ public class PinnedMtlsTrustManagerTest {
             );
             caPin = LockHashEngine.decodeHex(PinnedMtlsFactory.computeSpkiSha256Hex(caCert));
 
+            caPathLenZeroCert = generateAndLoadCert(
+                    tempDir.resolve("ca-pathlen0.p12"),
+                    "ca-pathlen0",
+                    "CN=ca-pathlen0,O=ChaosTermTest",
+                    null,
+                    7,
+                    "BasicConstraints:critical=ca:true,pathlen:0"
+            );
+            caPathLenZeroPin = LockHashEngine.decodeHex(PinnedMtlsFactory.computeSpkiSha256Hex(caPathLenZeroCert));
+
+            keyCertSignLeafCert = generateAndLoadCert(
+                    tempDir.resolve("leaf-keycertsign.p12"),
+                    "leaf-keycertsign",
+                    "CN=leaf-keycertsign,O=ChaosTermTest",
+                    null,
+                    7,
+                    "BasicConstraints:critical=ca:false",
+                    "KeyUsage:critical=keyCertSign"
+            );
+            keyCertSignLeafPin = LockHashEngine.decodeHex(PinnedMtlsFactory.computeSpkiSha256Hex(keyCertSignLeafCert));
+
             expiredLeafCert = generateAndLoadCert(
                     tempDir.resolve("expired.p12"),
                     "expired",
@@ -76,9 +108,36 @@ public class PinnedMtlsTrustManagerTest {
             );
             expiredLeafPin = LockHashEngine.decodeHex(PinnedMtlsFactory.computeSpkiSha256Hex(expiredLeafCert));
 
+            notYetValidLeafCert = generateAndLoadCert(
+                    tempDir.resolve("future.p12"),
+                    "future",
+                    "CN=future,O=ChaosTermTest",
+                    "+10d",
+                    1,
+                    "BasicConstraints:critical=ca:false"
+            );
+            notYetValidLeafPin = LockHashEngine.decodeHex(PinnedMtlsFactory.computeSpkiSha256Hex(notYetValidLeafCert));
+
             Assert.assertEquals(validLeafCert.getBasicConstraints(), -1, "Leaf fixture must be CA:FALSE");
             Assert.assertNotEquals(caCert.getBasicConstraints(), -1, "CA fixture must be CA:TRUE");
+            Assert.assertEquals(
+                    caPathLenZeroCert.getBasicConstraints(),
+                    0,
+                    "CA pathlen:0 fixture must report BasicConstraints 0"
+            );
+            Assert.assertEquals(
+                    keyCertSignLeafCert.getBasicConstraints(),
+                    -1,
+                    "keyCertSign leaf fixture must be CA:FALSE"
+            );
+            boolean[] keyUsage = keyCertSignLeafCert.getKeyUsage();
+            Assert.assertTrue(
+                    keyUsage != null && keyUsage.length > 5 && keyUsage[5],
+                    "keyCertSign leaf fixture must assert KeyUsage keyCertSign"
+            );
             caCert.checkValidity();
+            caPathLenZeroCert.checkValidity();
+            keyCertSignLeafCert.checkValidity();
         } catch (Exception ex) {
             deleteRecursively(tempDir);
             tempDir = null;
@@ -131,6 +190,36 @@ public class PinnedMtlsTrustManagerTest {
                         AUTH_TYPE,
                         CertificateException.class,
                         "CA:FALSE"
+                ),
+                TRUST_MANAGER_OVERLOAD_COUNT
+        );
+    }
+
+    @Test
+    public void rejectsCaTruePathLenZeroCertEvenWhenPinMatchesAndCertValid() {
+        SpkiPinnedTrustManager tm = new SpkiPinnedTrustManager(caPathLenZeroPin);
+        Assert.assertEquals(
+                verifyRejectedAllOverloads(
+                        tm,
+                        new X509Certificate[]{caPathLenZeroCert},
+                        AUTH_TYPE,
+                        CertificateException.class,
+                        "CA:FALSE"
+                ),
+                TRUST_MANAGER_OVERLOAD_COUNT
+        );
+    }
+
+    @Test
+    public void rejectsKeyCertSignLeafEvenWhenPinMatchesAndCaFalse() {
+        SpkiPinnedTrustManager tm = new SpkiPinnedTrustManager(keyCertSignLeafPin);
+        Assert.assertEquals(
+                verifyRejectedAllOverloads(
+                        tm,
+                        new X509Certificate[]{keyCertSignLeafCert},
+                        AUTH_TYPE,
+                        CertificateException.class,
+                        "keyCertSign"
                 ),
                 TRUST_MANAGER_OVERLOAD_COUNT
         );
@@ -208,6 +297,16 @@ public class PinnedMtlsTrustManagerTest {
                 ),
                 TRUST_MANAGER_OVERLOAD_COUNT
         );
+        Assert.assertEquals(
+                verifyRejectedAllOverloads(
+                        tm,
+                        new X509Certificate[]{validLeafCert},
+                        "   ",
+                        CertificateException.class,
+                        "authType"
+                ),
+                TRUST_MANAGER_OVERLOAD_COUNT
+        );
     }
 
     @Test
@@ -236,6 +335,21 @@ public class PinnedMtlsTrustManagerTest {
                         new X509Certificate[]{expiredLeafCert},
                         AUTH_TYPE,
                         CertificateExpiredException.class,
+                        null
+                ),
+                TRUST_MANAGER_OVERLOAD_COUNT
+        );
+    }
+
+    @Test
+    public void rejectsNotYetValidCertEvenWhenPinMatches() {
+        SpkiPinnedTrustManager tm = new SpkiPinnedTrustManager(notYetValidLeafPin);
+        Assert.assertEquals(
+                verifyRejectedAllOverloads(
+                        tm,
+                        new X509Certificate[]{notYetValidLeafCert},
+                        AUTH_TYPE,
+                        CertificateNotYetValidException.class,
                         null
                 ),
                 TRUST_MANAGER_OVERLOAD_COUNT
@@ -332,7 +446,7 @@ public class PinnedMtlsTrustManagerTest {
             String dname,
             String startDateOrNull,
             int validityDays,
-            String basicConstraintsExt
+            String... extensions
     ) throws Exception {
         List<String> cmd = new ArrayList<>(Arrays.asList(
                 resolveKeytoolExecutable(),
@@ -346,27 +460,77 @@ public class PinnedMtlsTrustManagerTest {
                 "-storepass", new String(TEST_STORE_PASSWORD),
                 "-keypass", new String(TEST_STORE_PASSWORD),
                 "-dname", dname,
-                "-validity", Integer.toString(validityDays),
-                "-ext", basicConstraintsExt
+                "-validity", Integer.toString(validityDays)
         ));
+        for (String ext : extensions) {
+            cmd.add("-ext");
+            cmd.add(ext);
+        }
         if (startDateOrNull != null) {
             cmd.add("-startdate");
             cmd.add(startDateOrNull);
         }
         Process proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
-        final String output;
-        try (InputStream in = proc.getInputStream()) {
-            output = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+        Thread drainer = new Thread(() -> {
+            try (InputStream in = proc.getInputStream()) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    synchronized (outBuf) {
+                        int remaining = KEYTOOL_MAX_OUTPUT_BYTES - outBuf.size();
+                        if (remaining > 0) {
+                            outBuf.write(buf, 0, Math.min(n, remaining));
+                        }
+                    }
+                }
+            } catch (IOException ignored) {
+                // Stream closed on process exit or forced termination.
+            }
+        }, "keytool-output-drainer");
+        drainer.setDaemon(true);
+        drainer.start();
+        final boolean finished;
+        try {
+            finished = proc.waitFor(KEYTOOL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException ex) {
+            proc.destroyForcibly();
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while waiting for keytool", ex);
         }
-        int exit = proc.waitFor();
+        if (!finished) {
+            proc.destroyForcibly();
+            try {
+                proc.waitFor(1L, TimeUnit.SECONDS);
+                drainer.join(1000L);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IllegalStateException(
+                    "keytool timed out after " + KEYTOOL_TIMEOUT_SECONDS + "s: " + snapshotOutput(outBuf)
+            );
+        }
+        try {
+            drainer.join(2000L);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while draining keytool output", ex);
+        }
+        int exit = proc.exitValue();
         if (exit != 0) {
-            throw new IllegalStateException("keytool exited with " + exit + ": " + output);
+            throw new IllegalStateException("keytool exited with " + exit + ": " + snapshotOutput(outBuf));
         }
         KeyStore ks = KeyStore.getInstance("PKCS12");
         try (InputStream in = Files.newInputStream(keystorePath)) {
             ks.load(in, TEST_STORE_PASSWORD);
         }
         return (X509Certificate) ks.getCertificate(alias);
+    }
+
+    private static String snapshotOutput(ByteArrayOutputStream outBuf) {
+        synchronized (outBuf) {
+            return new String(outBuf.toByteArray(), StandardCharsets.UTF_8);
+        }
     }
 
     private static String resolveKeytoolExecutable() {
