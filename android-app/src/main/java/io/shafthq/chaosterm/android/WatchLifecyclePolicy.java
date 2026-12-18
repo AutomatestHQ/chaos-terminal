@@ -494,12 +494,14 @@ final class WatchLifecyclePolicy {
 
     private void onSessionsStateChangedInternal(
             List<String> workingSessionIds, List<String> awaitingInputIdsOrNull) {
-        if (awaitingInputIdsOrNull != null && this.notificationsEnabled) {
-            this.awaitingInputSessionIds.clear();
-            this.awaitingInputSessionIds.addAll(sanitizeIds(awaitingInputIdsOrNull));
-        }
         if (this.activityForegrounded || !this.fgsRunning) {
             return;
+        }
+        if (awaitingInputIdsOrNull != null
+                && this.notificationsEnabled
+                && this.notificationsPermitted) {
+            this.awaitingInputSessionIds.clear();
+            this.awaitingInputSessionIds.addAll(sanitizeIds(awaitingInputIdsOrNull));
         }
         long now = elapsedClock.getAsLong();
         if (safetyFuseDeadlineElapsedMs >= 0L && now >= safetyFuseDeadlineElapsedMs) {

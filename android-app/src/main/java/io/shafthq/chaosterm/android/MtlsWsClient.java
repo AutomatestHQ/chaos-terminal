@@ -919,6 +919,12 @@ public final class MtlsWsClient implements AutoCloseable {
         }
     }
 
+    public boolean canSendOrBufferInput() {
+        return (authenticated.get() && activeTransport != null)
+                || desiredConnected.get()
+                || handshakeInFlight;
+    }
+
     public void sendInput(String sessionId, String data) {
         if (sessionId == null || sessionId.isEmpty() || data == null || data.isEmpty()) {
             return;
@@ -2191,10 +2197,13 @@ public final class MtlsWsClient implements AutoCloseable {
                                         msg.hiddenSubagentCount(),
                                         msg.subagents());
                             }
-                            if (WsEnvelope.ALERT_NEEDS_INPUT.equals(alertKind)
-                                    && resolvedPrompt != null) {
-                                session.setLatestQuestionPrompt(resolvedPrompt);
-                            } else if (!WsEnvelope.ALERT_NEEDS_INPUT.equals(alertKind)) {
+                            if (WsEnvelope.ALERT_NEEDS_INPUT.equals(alertKind)) {
+                                if (resolvedPrompt != null) {
+                                    session.setLatestQuestionPrompt(resolvedPrompt);
+                                } else {
+                                    session.clearQuestionPrompt();
+                                }
+                            } else {
                                 session.clearQuestionPrompt();
                             }
                         }
@@ -2440,7 +2449,11 @@ public final class MtlsWsClient implements AutoCloseable {
             return null;
         }
         String cleanId = id.trim();
-        String title = StrictJson.optString(targetMap, "title");
+        String rawTitle = StrictJson.optString(targetMap, "title");
+        String title =
+                rawTitle == null
+                        ? null
+                        : TerminalAgentStateDetector.sanitizeAndRedact(rawTitle, 200);
         String backend = StrictJson.optString(targetMap, "backend");
         String cwd = StrictJson.optString(targetMap, "cwd");
         String shell = StrictJson.optString(targetMap, "shell");
@@ -2502,7 +2515,8 @@ public final class MtlsWsClient implements AutoCloseable {
             }
             String actCmd = StrictJson.optString(targetMap, "activeCommand");
             if (actCmd != null) {
-                target.setActiveCommand(running ? actCmd : "");
+                target.setActiveCommand(
+                        running ? TerminalAgentStateDetector.sanitizeAndRedact(actCmd, 200) : "");
             } else if (!running) {
                 target.setActiveCommand("");
             }

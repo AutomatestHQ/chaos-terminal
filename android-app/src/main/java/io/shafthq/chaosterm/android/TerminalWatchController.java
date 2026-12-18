@@ -919,8 +919,11 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         String singleLinePreview = extractSingleLinePreview(singleLineSource);
 
         String baseTitle =
-                SessionNameStore.resolveDisplayName(appContext, alert.sessionId(), alert.title());
-        String cmd = (alert.activeCommand() == null) ? "" : alert.activeCommand().trim();
+                sanitizeTerminalPreview(
+                        SessionNameStore.resolveDisplayName(
+                                appContext, alert.sessionId(), alert.title()),
+                        80);
+        String cmd = sanitizeTerminalPreview(alert.activeCommand(), 60);
         String conciseTitle =
                 (!cmd.isEmpty() && !baseTitle.contains(cmd))
                         ? (baseTitle + " · " + cmd)
@@ -1168,12 +1171,18 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
             openQuestionSheet = false;
         }
 
-        String statusBody =
-                openQuestionSheet
-                        ? "Agent waiting for your answer · tap to view & respond"
-                        : ((firstAwaiting != null || policy.hasAwaitingInputSessions())
-                                ? "Working + waiting for input in another session"
-                                : "Quiet mTLS watch active (0 stream bytes) · auto-stops on alert");
+        String statusBody;
+        if (!authReady) {
+            statusBody = "Disconnecting background watch session";
+        } else if (openQuestionSheet) {
+            statusBody = "Agent waiting for your answer · tap to view & respond";
+        } else if (workingCount > 0 && (firstAwaiting != null || policy.hasAwaitingInputSessions())) {
+            statusBody = "Working + waiting for input in another session";
+        } else if (firstAwaiting != null || policy.hasAwaitingInputSessions()) {
+            statusBody = "Agent waiting for your answer · tap to view & respond";
+        } else {
+            statusBody = "Quiet mTLS watch active (0 stream bytes) · auto-stops on alert";
+        }
         Notification.Action stopAction =
                 new Notification.Action.Builder(
                                 Icon.createWithResource(appContext, R.drawable.ic_stat_chaosterm),

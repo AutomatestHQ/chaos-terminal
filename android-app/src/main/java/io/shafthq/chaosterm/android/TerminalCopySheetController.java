@@ -579,6 +579,8 @@ final class TerminalCopySheetController {
         String lower = text.toLowerCase(Locale.ROOT);
         return lower.contains("rm -rf")
                 || lower.contains("sudo ")
+                || lower.contains("sudo\t")
+                || lower.contains("sudo\n")
                 || lower.contains("mkfs")
                 || lower.contains("dd if=");
     }
@@ -664,7 +666,7 @@ final class TerminalCopySheetController {
                 TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border));
         TerminalUiKit.addTopMarginView(card, snippet, dp(10));
 
-        if (containsRiskyPastePattern(clipText)) {
+        if (containsRiskyPastePattern(normalizedClip)) {
             TextView riskNotice = new TextView(activity);
             riskNotice.setText(
                     "Warning: clipboard matches a potentially destructive or privileged command pattern. Review carefully before sending.");
@@ -1832,9 +1834,18 @@ final class TerminalCopySheetController {
                 optRow.setOnClickListener(
                         v -> {
                             v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                            String mode = opt.dispatchMode() == null ? "" : opt.dispatchMode().trim();
+                            if (TerminalAgentStateDetector.REDACTED_AUTH_PROMPT_MSG.equals(
+                                    opt.label().trim())) {
+                                Toast.makeText(
+                                                activity,
+                                                "Option was redacted for safety; enter your reply in the text box.",
+                                                Toast.LENGTH_SHORT)
+                                        .show();
+                                return;
+                            }
                             final boolean dispatched;
-                            if (TerminalAgentStateDetector.DISPATCH_RAW_KEYS.equals(
-                                    opt.dispatchMode())) {
+                            if (TerminalAgentStateDetector.DISPATCH_RAW_KEYS.equals(mode)) {
                                 if (!TerminalAgentStateDetector.isSafeRawKeySequence(
                                         opt.wireValue())) {
                                     Toast.makeText(
@@ -1847,7 +1858,8 @@ final class TerminalCopySheetController {
                                 dispatched =
                                         keyDockController.dispatchRawWireSequenceToSession(
                                                 session.sessionId(), opt.wireValue());
-                            } else {
+                            } else if (TerminalAgentStateDetector.DISPATCH_LINE_SUBMIT.equals(mode)
+                                    || mode.isEmpty()) {
                                 String reply =
                                         opt.wireValue().isEmpty() ? opt.label() : opt.wireValue();
                                 if (reply == null || reply.trim().isEmpty()) {
@@ -1870,14 +1882,21 @@ final class TerminalCopySheetController {
                                 dispatched =
                                         keyDockController.submitLineReplyToSession(
                                                 session.sessionId(), reply);
+                            } else {
+                                Toast.makeText(
+                                                activity,
+                                                "Unsupported option dispatch mode; use Edit or custom reply.",
+                                                Toast.LENGTH_SHORT)
+                                        .show();
+                                return;
                             }
-                            sheet.dismiss();
                             if (dispatched) {
+                                sheet.dismiss();
                                 session.clearQuestionPrompt();
                             } else {
                                 Toast.makeText(
                                                 activity,
-                                                "Session is no longer active",
+                                                "Unable to send right now — check connection or active session",
                                                 Toast.LENGTH_SHORT)
                                         .show();
                             }

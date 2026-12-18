@@ -432,12 +432,13 @@ public final class TerminalAgentStateDetector {
 
     private static final Pattern SECRET_PROMPT_REDACT_PATTERN = Pattern.compile(
             "(?i)(\\[sudo\\]\\s*password\\s+for\\s+[^:]+:|password\\s+for\\s+[^:\\n]{1,128}:|"
-                    + "(?:^|[\\s_])[a-z0-9_\\-]{0,32}password\\s*:|"
+                    + "(?:^|[^a-z0-9])[a-z0-9_\\-]{0,32}password\\s*:|"
                     + "(?:enter\\s+)?passphrase(?:\\s+for\\s+(?:key\\s+)?[^:\\n]{1,128})?\\s*:|"
                     + "enter\\s+pin(?:\\s+for\\s+[^:\\n]{1,64})?\\s*:|"
-                    + "(?:^|\\s)(?:verification|2fa)\\s+code\\s*:|"
-                    + "(?:^|\\s)otp\\s*:|"
-                    + "(?:^|[\\s_])[a-z0-9_\\-]{0,32}api[\\s_\\-]?key\\s*:)");
+                    + "(?:^|[^a-z0-9])(?:verification|2fa)\\s+code\\s*:|"
+                    + "(?:^|[^a-z0-9])(?:otp|passcode|client[\\s_\\-]?secret)\\s*:|"
+                    + "(?:^|[^a-z0-9])(?:access|auth|enter)[\\s_\\-]?token\\s*:|"
+                    + "(?:^|[^a-z0-9])[a-z0-9_\\-]{0,32}api[\\s_\\-]?key\\s*:)");
 
     private static final Pattern SAFE_RAW_KEY_SEQUENCE_PATTERN = Pattern.compile(
             "^(?:[yYnN1-9]\\r?|\\r|(?:\u001B\\[[AB]){1,16}\\r?)$");
@@ -490,8 +491,10 @@ public final class TerminalAgentStateDetector {
     private static final Pattern PAUSE_ANY_KEY_PROMPT_PATTERN = Pattern.compile(
             "(?i)\\bPress\\s+(?:Enter|RETURN|SPACE|any\\s+key)\\s+to\\s+continue\\b");
 
+    private static final Pattern ANSI_STR_STRIP = Pattern.compile(
+            "(?:\\u001B[PX^_]|\\u0090|\\u0098|\\u009E|\\u009F)[^\\u001B\\u009C]*(?:\\u001B\\\\|\\u009C|$)");
     private static final Pattern ANSI_OSC_STRIP = Pattern.compile(
-            "(?:\\u001B\\]|\\u009D)[^\\u0007\\u001B\\u009C]*(?:\\u0007|\\u001B\\\\|\\u009C)");
+            "(?:\\u001B\\]|\\u009D)[^\\u0007\\u001B\\u009C]*(?:\\u0007|\\u001B\\\\|\\u009C|$)");
     private static final Pattern ANSI_CSI_STRIP = Pattern.compile(
             "(?:\\u001B\\[|\\u009B)[0-?]*[ -/]*[@-~]");
     private static final Pattern ANSI_ESC_STRIP = Pattern.compile(
@@ -1538,7 +1541,8 @@ public final class TerminalAgentStateDetector {
         if (rawText == null || rawText.isEmpty() || maxChars <= 0) {
             return "";
         }
-        String stripped = ANSI_OSC_STRIP.matcher(rawText).replaceAll("");
+        String stripped = ANSI_STR_STRIP.matcher(rawText).replaceAll("");
+        stripped = ANSI_OSC_STRIP.matcher(stripped).replaceAll("");
         stripped = ANSI_CSI_STRIP.matcher(stripped).replaceAll("");
         stripped = ANSI_ESC_STRIP.matcher(stripped).replaceAll("");
         StringBuilder sb = new StringBuilder(Math.min(stripped.length(), maxChars));
@@ -1563,7 +1567,9 @@ public final class TerminalAgentStateDetector {
             return "";
         }
         String clean = stripControlsPreservingText(rawText, Integer.MAX_VALUE);
-        if (SECRET_PROMPT_REDACT_PATTERN.matcher(clean).find()) {
+        if (SECRET_PROMPT_REDACT_PATTERN.matcher(clean).find()
+                || SECRET_PROMPT_REDACT_PATTERN.matcher(
+                        BOX_DRAWING_STRIP.matcher(clean).replaceAll(" ")).find()) {
             return truncateCodePointSafe(REDACTED_AUTH_PROMPT_MSG, maxChars, true);
         }
         return truncateCodePointSafe(clean, maxChars, true);
@@ -1580,7 +1586,8 @@ public final class TerminalAgentStateDetector {
         if (rawText == null || rawText.isEmpty()) {
             return "";
         }
-        String s = ANSI_OSC_STRIP.matcher(rawText).replaceAll("");
+        String s = ANSI_STR_STRIP.matcher(rawText).replaceAll("");
+        s = ANSI_OSC_STRIP.matcher(s).replaceAll("");
         s = ANSI_CSI_STRIP.matcher(s).replaceAll("");
         s = ANSI_ESC_STRIP.matcher(s).replaceAll("");
         if (SECRET_PROMPT_REDACT_PATTERN.matcher(s).find()) {
@@ -1632,7 +1639,7 @@ public final class TerminalAgentStateDetector {
             return "Authentication prompt waiting for input";
         }
         if (joined.length() > MAX_FULL_QUESTION_CHARS) {
-            return joined.substring(0, MAX_FULL_QUESTION_CHARS - 1).trim() + "…";
+            return truncateCodePointSafe(joined, MAX_FULL_QUESTION_CHARS, true);
         }
         return joined;
     }
@@ -1641,7 +1648,8 @@ public final class TerminalAgentStateDetector {
         if (rawLine == null || rawLine.isEmpty()) {
             return "";
         }
-        String s = ANSI_OSC_STRIP.matcher(rawLine).replaceAll("");
+        String s = ANSI_STR_STRIP.matcher(rawLine).replaceAll("");
+        s = ANSI_OSC_STRIP.matcher(s).replaceAll("");
         s = ANSI_CSI_STRIP.matcher(s).replaceAll("");
         s = ANSI_ESC_STRIP.matcher(s).replaceAll("");
         s = BOX_DRAWING_STRIP.matcher(s).replaceAll(" ");
@@ -1679,7 +1687,7 @@ public final class TerminalAgentStateDetector {
             return "Authentication prompt waiting for input";
         }
         if (cleaned.length() > MAX_ALERT_PREVIEW_CHARS) {
-            return cleaned.substring(0, MAX_ALERT_PREVIEW_CHARS - 1).trim() + "…";
+            return truncateCodePointSafe(cleaned, MAX_ALERT_PREVIEW_CHARS, true);
         }
         return cleaned;
     }

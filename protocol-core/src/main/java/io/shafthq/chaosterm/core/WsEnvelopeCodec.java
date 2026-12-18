@@ -37,7 +37,18 @@ public final class WsEnvelopeCodec {
         first = appendStr(sb, first, "hostMacProofHmacHex", frame.hostMacProofHmacHex());
         first = appendStr(sb, first, "sessionId", frame.sessionId());
         first = appendStr(sb, first, "createdSessionId", frame.createdSessionId());
-        first = appendStr(sb, first, "title", frame.title());
+        boolean isSessionTitleFrame =
+                WsEnvelope.TYPE_SESSION_ALERT.equals(frame.type())
+                        || WsEnvelope.TYPE_SESSION_STARTED.equals(frame.type())
+                        || WsEnvelope.TYPE_SESSION_UPDATED.equals(frame.type())
+                        || WsEnvelope.TYPE_SESSION_RENAME.equals(frame.type());
+        first = appendStr(
+                sb,
+                first,
+                "title",
+                (isSessionTitleFrame && frame.title() != null)
+                        ? TerminalAgentStateDetector.sanitizeAndRedact(frame.title(), 200)
+                        : frame.title());
         first = appendStr(sb, first, "cwd", frame.cwd());
         first = appendInt(sb, first, "cols", frame.cols());
         first = appendInt(sb, first, "rows", frame.rows());
@@ -194,7 +205,14 @@ public final class WsEnvelopeCodec {
             sb.append(']');
         }
         first = appendStr(sb, first, "code", frame.code());
-        appendStr(sb, first, "message", frame.message());
+        String encodedMessage = frame.message();
+        if (encodedMessage != null && WsEnvelope.TYPE_SESSION_ALERT.equals(frame.type())) {
+            encodedMessage = TerminalAgentStateDetector.truncateCodePointSafe(
+                    TerminalAgentStateDetector.redactSecretsIfPresent(encodedMessage),
+                    WsEnvelope.MAX_SESSION_ALERT_MESSAGE_CHARS,
+                    true);
+        }
+        appendStr(sb, first, "message", encodedMessage);
         sb.append('}');
         return sb.toString();
     }
@@ -246,7 +264,15 @@ public final class WsEnvelopeCodec {
         String hostMacProofHmacHex = StrictJson.optString(map, "hostMacProofHmacHex");
         String sessionId = StrictJson.optString(map, "sessionId");
         String createdSessionId = StrictJson.optString(map, "createdSessionId");
-        String title = StrictJson.optString(map, "title");
+        String rawTitle = StrictJson.optString(map, "title");
+        String title = rawTitle;
+        if (title != null
+                && (WsEnvelope.TYPE_SESSION_ALERT.equals(type)
+                        || WsEnvelope.TYPE_SESSION_STARTED.equals(type)
+                        || WsEnvelope.TYPE_SESSION_UPDATED.equals(type)
+                        || WsEnvelope.TYPE_SESSION_RENAME.equals(type))) {
+            title = TerminalAgentStateDetector.sanitizeAndRedact(title, 200);
+        }
         String cwd = StrictJson.optString(map, "cwd");
         Integer cols = StrictJson.optInt(map, "cols");
         Integer rows = StrictJson.optInt(map, "rows");
@@ -263,6 +289,12 @@ public final class WsEnvelopeCodec {
         Integer exitCode = StrictJson.optInt(map, "exitCode");
         String code = StrictJson.optString(map, "code");
         String message = StrictJson.optString(map, "message");
+        if (message != null && WsEnvelope.TYPE_SESSION_ALERT.equals(type)) {
+            message = TerminalAgentStateDetector.truncateCodePointSafe(
+                    TerminalAgentStateDetector.redactSecretsIfPresent(message),
+                    WsEnvelope.MAX_SESSION_ALERT_MESSAGE_CHARS,
+                    true);
+        }
         Boolean quiet = StrictJson.optBool(map, "quiet");
 
         List<String> watchedSessionIds = null;
@@ -399,12 +431,12 @@ public final class WsEnvelopeCodec {
                     if (alive == null) {
                         alive = StrictJson.optBool(sm, "running");
                     }
-                    String rawTitle = StrictJson.optString(sm, "title");
+                    String rawSessionTitle = StrictJson.optString(sm, "title");
                     String rawLastLine = StrictJson.optString(sm, "lastLine");
                     String rawActCmd = StrictJson.optString(sm, "activeCommand");
                     sessions.add(new SessionSummary(
                             sid,
-                            rawTitle == null ? null : TerminalAgentStateDetector.sanitizeAndRedact(rawTitle, 200),
+                            rawSessionTitle == null ? null : TerminalAgentStateDetector.sanitizeAndRedact(rawSessionTitle, 200),
                             StrictJson.optString(sm, "cwd"),
                             StrictJson.optIntOrDefault(sm, "cols", 80),
                             StrictJson.optIntOrDefault(sm, "rows", 24),
@@ -494,7 +526,12 @@ public final class WsEnvelopeCodec {
         if (TerminalAgentStateDetector.DISPATCH_RAW_KEYS.equals(mode)) {
             return TerminalAgentStateDetector.isSafeRawKeySequence(wire) ? wire : "";
         }
-        return TerminalAgentStateDetector.stripControlsPreservingText(wire, MAX_OPTION_WIRE_CHARS);
+        if (TerminalAgentStateDetector.DISPATCH_LINE_SUBMIT.equals(mode)) {
+            return TerminalAgentStateDetector.stripControlsPreservingText(
+                    wire, TerminalAgentStateDetector.MAX_FULL_QUESTION_CHARS);
+        }
+        // Reject non-canonical dispatchMode values so unexpected modes cannot carry raw payloads.
+        return "";
     }
 
     private static boolean appendSubagents(

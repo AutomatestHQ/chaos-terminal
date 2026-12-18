@@ -1362,6 +1362,30 @@ public final class TerminalAgentStateDetectorTest {
         Assert.assertEquals(
                 TerminalAgentStateDetector.stripControlsPreservingText("Rotate API key: staging\u009B31m", 200),
                 "Rotate API key: staging");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.redactSecretsIfPresent("Pass\u0090x\u009Cword: secret"),
+                "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.redactSecretsIfPresent("Pass\u001B_x\u001B\\word: secret"),
+                "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.sanitizeAndRedact("ok\u001B]0;evil", 200),
+                "ok");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.redactSecretsIfPresent("│Password: secret"),
+                "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.redactSecretsIfPresent("•OTP: 123456"),
+                "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.redactSecretsIfPresent("access token: tok_dummy"),
+                "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.redactSecretsIfPresent("client secret: sec_dummy"),
+                "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.redactSecretsIfPresent("passcode: 1234"),
+                "Authentication prompt waiting for input");
 
         String emoji = "abc😀def";
         Assert.assertEquals(TerminalAgentStateDetector.truncateCodePointSafe(emoji, 4, false), "abc");
@@ -1421,5 +1445,16 @@ public final class TerminalAgentStateDetectorTest {
         Assert.assertEquals(listSec.sessions().get(0).title(), "Authentication prompt waiting for input");
         Assert.assertEquals(listSec.sessions().get(0).lastLine(), "Authentication prompt waiting for input");
         Assert.assertEquals(listSec.sessions().get(0).activeCommand(), "Authentication prompt waiting for input");
+
+        // Non-canonical dispatchMode must drop wireValue instead of executing arbitrary payloads.
+        String badModeJson = "{\"type\":\"SESSION_ALERT\",\"sessionId\":\"s1\",\"title\":\"Password: leak\","
+                + "\"alertKind\":\"NEEDS_INPUT\",\"message\":\"OTP: 999999\",\"timestampMs\":1,\"alertSeq\":2,"
+                + "\"questionPrompt\":{\"fullQuestion\":\"Q\",\"promptKind\":\"TUI_MENU\",\"options\":["
+                + "{\"number\":1,\"label\":\"Safe\",\"description\":\"\",\"focused\":true,"
+                + "\"dispatchMode\":\"raw_keys\",\"wireValue\":\"rm -rf /\"}]}}";
+        WsEnvelope badModeDecoded = WsEnvelopeCodec.decode(badModeJson);
+        Assert.assertEquals(badModeDecoded.title(), "Authentication prompt waiting for input");
+        Assert.assertEquals(badModeDecoded.message(), "Authentication prompt waiting for input");
+        Assert.assertEquals(badModeDecoded.questionPrompt().options().get(0).wireValue(), "");
     }
 }

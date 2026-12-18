@@ -438,9 +438,7 @@ public final class MainActivity extends Activity
                     TerminalUiKit.extractAndConsumeDeepLinkSessionId(intent, watchController);
             if (deepLinkSid != null) {
                 pendingDeepLinkSessionId = deepLinkSid;
-                if (wantQSheet) {
-                    pendingOpenQuestionSheet = true;
-                }
+                pendingOpenQuestionSheet = wantQSheet;
             }
             if (watchController != null
                     && watchController.isIntegrityVerifiedAllowed()

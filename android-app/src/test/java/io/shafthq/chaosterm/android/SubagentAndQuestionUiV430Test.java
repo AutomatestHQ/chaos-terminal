@@ -302,6 +302,15 @@ public final class SubagentAndQuestionUiV430Test {
         Assert.assertTrue(policy.hasAwaitingInputSessions());
         policy.onSignedOutOrLocked();
         Assert.assertFalse(policy.hasAwaitingInputSessions());
+
+        // Late onSessionsStateChanged while FGS is stopped must NOT repopulate awaitingInputSessionIds.
+        policy.onSessionsStateChanged(Collections.emptyList(), List.of("sid-q"));
+        Assert.assertFalse(policy.hasAwaitingInputSessions());
+
+        // Foreground onSessionsStateChanged must NOT populate awaitingInputSessionIds.
+        policy.onActivityForegrounded(true, true);
+        policy.onSessionsStateChanged(Collections.emptyList(), List.of("sid-q"));
+        Assert.assertFalse(policy.hasAwaitingInputSessions());
     }
 
     @Test

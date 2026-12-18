@@ -2523,7 +2523,7 @@ final class TerminalKeyDockController {
             return false;
         }
         TerminalSessionModel target = wsClient != null ? wsClient.getSession(targetSessionId) : null;
-        if (target == null || !target.running()) {
+        if (target == null || !target.running() || !wsClient.canSendOrBufferInput()) {
             return false;
         }
         boolean isInterrupt = isInterruptWireSequence(wireSeq);
@@ -2557,7 +2557,7 @@ final class TerminalKeyDockController {
             return false;
         }
         TerminalSessionModel target = wsClient != null ? wsClient.getSession(targetSessionId) : null;
-        if (target == null || !target.running()) {
+        if (target == null || !target.running() || !wsClient.canSendOrBufferInput()) {
             return false;
         }
         List<String> wireFrames =
