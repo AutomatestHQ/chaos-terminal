@@ -1136,6 +1136,185 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         self.assertEqual(proc.stdout, "SHELL_SURVIVED")
 
+    def test_print_install_paths_and_status_diagnostics_across_oses(self) -> None:
+        wrapper_src = SCRIPTS_DIR / "install-chaos-autostart.sh"
+        bash_exe = _resolve_bash_executable()
+        wrapper_env = _bash_env_with_current_python()
+
+        with tempfile.TemporaryDirectory() as home_tmp:
+            home = Path(home_tmp).resolve()
+            # 1) Wrapper --print-paths and --print-install-paths pass through cleanly without creating files
+            for flag in ("--print-paths", "--print-install-paths"):
+                for os_name, expected_jar_suffix in (
+                    ("linux", str(Path("chaos-terminal-bin") / "chaos-terminal-daemon.jar")),
+                    ("darwin", str(Path("chaos-terminal-bin") / "chaos-terminal-daemon.jar")),
+                    ("windows", str(Path("AppData") / "Local" / "ChaosTerminal" / "bin" / "chaos-terminal-daemon.jar")),
+                ):
+                    proc = subprocess.run(
+                        [
+                            bash_exe,
+                            _to_bash_posix_path(wrapper_src),
+                            flag,
+                            "--os",
+                            os_name,
+                            "--home-dir",
+                            str(home),
+                        ],
+                        env=wrapper_env,
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                    )
+                    payload = json.loads(proc.stdout)
+                    self.assertEqual(payload["os"], os_name)
+                    self.assertTrue(payload["persistent_jar"].endswith(expected_jar_suffix), msg=payload)
+                    self.assertIn("config_dir", payload)
+                    self.assertIn("secrets_dir", payload)
+                    self.assertIn("lock_properties", payload)
+                    self.assertIn("service_file", payload)
+            # Ensure --print-paths did not mutate the isolated home directory
+            self.assertEqual(list(home.iterdir()), [])
+
+            # 2) Detect drifted unit pointing to legacy ~/.local/share/chaos-terminal path
+            systemd_dir = home / ".config" / "systemd" / "user"
+            systemd_dir.mkdir(parents=True, exist_ok=True)
+            unit_file = systemd_dir / ia.SYSTEMD_SERVICE_NAME
+            unit_file.write_text(
+                "[Service]\nKillMode=process\n"
+                f"ExecStart=/usr/bin/java -jar {home}/.local/share/chaos-terminal/chaos-terminal-daemon.jar\n",
+                encoding="utf-8",
+            )
+            drift_buf = io.StringIO()
+            with redirect_stdout(drift_buf):
+                rc_drift = ia.main(
+                    ["status", "--os", "linux", "--home-dir", str(home), "--no-activate", "--json"]
+                )
+            self.assertEqual(rc_drift, 0)
+            drift_json = json.loads(drift_buf.getvalue())
+            self.assertTrue(drift_json["installed"])
+            self.assertFalse(drift_json["jar_exists"])
+            self.assertFalse(drift_json["service_jar_matches_canonical"])
+            self.assertEqual(drift_json["kill_mode"], "process")
+
+    def test_wrapper_install_status_uninstall_smoke_preserves_killmode_perms_and_hides_secrets(self) -> None:
+        wrapper_src = SCRIPTS_DIR / "install-chaos-autostart.sh"
+        bash_exe = _resolve_bash_executable()
+        wrapper_env = _bash_env_with_current_python()
+
+        secret_lock_sentinel = "SUPER_SECRET_LOCK_SENTINEL_9F8E7D"
+        secret_cf_sentinel = "CF_TUNNEL_SECRET_TOKEN_XYZ123"
+
+        with tempfile.TemporaryDirectory() as pkg_tmp, tempfile.TemporaryDirectory() as home_tmp:
+            pkg_dir = Path(pkg_tmp).resolve()
+            home = Path(home_tmp).resolve()
+            (pkg_dir / "scripts").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(wrapper_src, pkg_dir / "install-chaos-autostart.sh")
+            shutil.copy2(SCRIPTS_DIR / "install_autostart.py", pkg_dir / "scripts" / "install_autostart.py")
+            shutil.copy2(SCRIPTS_DIR / "desktop-terminal-hook.sh", pkg_dir / "scripts" / "desktop-terminal-hook.sh")
+            ia.atomic_write_private_bytes(pkg_dir / "chaos-terminal-daemon.jar", b"PK\x03\x04SMOKE_JAR")
+
+            cfg_dir = home / ".config" / "chaos-terminal"
+            secrets_dir = cfg_dir / ".chaosterm-secrets"
+            cfg_dir.mkdir(parents=True, exist_ok=True)
+            secrets_dir.mkdir(parents=True, exist_ok=True)
+            lock_file = cfg_dir / "chaosterm-lock.properties"
+            token_file = cfg_dir / "cf-token.txt"
+            p12_file = secrets_dir / "android-release-signing.p12"
+            ia.atomic_write_private_bytes(lock_file, f"SERVER_KEYSTORE_PASSWORD={secret_lock_sentinel}\n".encode("utf-8"))
+            ia.atomic_write_private_bytes(token_file, f"{secret_cf_sentinel}\n".encode("utf-8"))
+            ia.atomic_write_private_bytes(p12_file, b"FAKE_P12_STORE")
+            # Intentionally widen permissions on config/secrets to verify upgrade tightens back to 0600/0700
+            if os.name != "nt":
+                os.chmod(cfg_dir, 0o755)
+                os.chmod(secrets_dir, 0o755)
+                os.chmod(lock_file, 0o644)
+                os.chmod(p12_file, 0o644)
+
+            wrapper_posix = _to_bash_posix_path(pkg_dir / "install-chaos-autostart.sh")
+            install_proc = subprocess.run(
+                [
+                    bash_exe,
+                    wrapper_posix,
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(home),
+                    "--config",
+                    str(lock_file),
+                    "--cloudflared-token-file",
+                    str(token_file),
+                    "--no-activate",
+                    "--skip-doctor-preflight",
+                ],
+                env=wrapper_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            install_logs = install_proc.stdout + install_proc.stderr
+            self.assertNotIn(secret_lock_sentinel, install_logs)
+            self.assertNotIn(secret_cf_sentinel, install_logs)
+
+            unit_file = home / ".config" / "systemd" / "user" / ia.SYSTEMD_SERVICE_NAME
+            unit_text = unit_file.read_text(encoding="utf-8")
+            self.assertIn("KillMode=process", unit_text)
+            self.assertIn("UMask=0077", unit_text)
+            self.assertIn("--cloudflared-token-file", unit_text)
+            self.assertNotIn(secret_lock_sentinel, unit_text)
+            self.assertNotIn(secret_cf_sentinel, unit_text)
+
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(unit_file.stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(lock_file.stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(p12_file.stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(secrets_dir.stat().st_mode), 0o700)
+
+            status_proc = subprocess.run(
+                [
+                    bash_exe,
+                    wrapper_posix,
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(home),
+                    "status",
+                    "--no-activate",
+                ],
+                env=wrapper_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("installed=True", status_proc.stdout)
+            self.assertIn("jar_exists=True", status_proc.stdout)
+            self.assertIn("lock_exists=True", status_proc.stdout)
+            self.assertIn("service_jar_matches_canonical=True", status_proc.stdout)
+            self.assertIn("kill_mode=process", status_proc.stdout)
+            self.assertNotIn(secret_lock_sentinel, status_proc.stdout + status_proc.stderr)
+            self.assertNotIn(secret_cf_sentinel, status_proc.stdout + status_proc.stderr)
+
+            uninstall_proc = subprocess.run(
+                [
+                    bash_exe,
+                    wrapper_posix,
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(home),
+                    "uninstall",
+                    "--no-activate",
+                ],
+                env=wrapper_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("Removed autostart configuration", uninstall_proc.stdout)
+            self.assertFalse(unit_file.exists())
+            # Uninstall must preserve user credentials & signing secrets
+            self.assertTrue(lock_file.is_file())
+            self.assertTrue(p12_file.is_file())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

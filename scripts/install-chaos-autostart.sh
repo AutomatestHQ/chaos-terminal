@@ -69,6 +69,9 @@ for arg in "$@"; do
     --mode=*)
       has_mode=1
       ;;
+    --print-install-paths|--print-paths)
+      explicit_action="print-paths"
+      ;;
     install|uninstall|status|-h|--help)
       explicit_action="$arg"
       ;;
@@ -76,7 +79,7 @@ for arg in "$@"; do
 done
 
 case "$explicit_action" in
-  uninstall|status|-h|--help)
+  uninstall|status|print-paths|-h|--help)
     "$PYTHON_BIN" "$INSTALL_PY_HOST" "$@"
     _rc=$?
     return "$_rc" 2>/dev/null || exit "$_rc"
