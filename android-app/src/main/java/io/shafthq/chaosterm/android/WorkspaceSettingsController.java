@@ -413,6 +413,8 @@ final class WorkspaceSettingsController {
         fontReadoutTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         fontReadoutTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         fontReadoutTv.setSingleLine(true);
+        fontReadoutTv.setEllipsize(TextUtils.TruncateAt.END);
+        fontReadoutTv.setPadding(dp(2), 0, dp(2), 0);
         stepperRow.addView(
                 fontReadoutTv,
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -430,7 +432,7 @@ final class WorkspaceSettingsController {
         resetBtn.setGravity(Gravity.CENTER);
         resetBtn.setTypeface(Typeface.DEFAULT_BOLD);
         resetBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        resetBtn.setPadding(dp(12), 0, dp(12), 0);
+        resetBtn.setPadding(dp(8), 0, dp(8), 0);
         resetBtn.setContentDescription("Reset text size to default");
         resetBtn.setMinWidth(dp(48));
         resetBtn.setMinimumWidth(dp(48));

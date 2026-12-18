@@ -17,6 +17,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.net.Uri;
 import android.os.Build;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -85,8 +86,8 @@ final class TerminalUiKit {
             int extraVerticalPx) {
         int pad = Math.max(0, extraVerticalPx);
         int maxH = Math.max(0, parentHeight);
-        int topT = Math.max(0, Math.min(maxH, topTop - pad));
-        int botB = Math.max(0, Math.min(maxH, botBottom + pad));
+        int topT = (int) Math.max(0L, Math.min(maxH, (long) topTop - pad));
+        int botB = (int) Math.max(0L, Math.min(maxH, (long) botBottom + pad));
         final int topB;
         final int botT;
         if (topBottom > botTop) {
@@ -191,8 +192,9 @@ final class TerminalUiKit {
             activeDelegate = null;
             activeChild = null;
             if (child != null) {
+                long now = SystemClock.uptimeMillis();
                 MotionEvent cancel =
-                        MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_CANCEL, -1f, -1f, 0);
+                        MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, -1f, -1f, 0);
                 try {
                     child.dispatchTouchEvent(cancel);
                 } finally {
@@ -202,7 +204,10 @@ final class TerminalUiKit {
         }
 
         private boolean measureChildInAncestor(View child, Rect outRect) {
-            if (child.getWidth() <= 0 || child.getHeight() <= 0) {
+            if (!child.isShown()
+                    || !child.isEnabled()
+                    || child.getWidth() <= 0
+                    || child.getHeight() <= 0) {
                 return false;
             }
             outRect.set(0, 0, child.getWidth(), child.getHeight());
@@ -237,12 +242,18 @@ final class TerminalUiKit {
                     activeChild = bottomChild;
                 }
             }
+            if (activeChild != null && (!activeChild.isShown() || !activeChild.isEnabled())) {
+                cancelActiveGesture();
+                return false;
+            }
             TouchDelegate target = activeDelegate;
             if (target == null) {
                 return false;
             }
             boolean handled = target.onTouchEvent(event);
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (action == MotionEvent.ACTION_UP
+                    || action == MotionEvent.ACTION_CANCEL
+                    || (action == MotionEvent.ACTION_DOWN && !handled)) {
                 activeDelegate = null;
                 activeChild = null;
             }
@@ -257,6 +268,9 @@ final class TerminalUiKit {
             }
             if (!appliedBot.isEmpty() && bottomChild.isShown() && bottomChild.isEnabled()) {
                 map.put(new Region(appliedBot), bottomChild);
+            }
+            if (map.isEmpty()) {
+                return super.getTouchDelegateInfo();
             }
             return new AccessibilityNodeInfo.TouchDelegateInfo(map);
         }

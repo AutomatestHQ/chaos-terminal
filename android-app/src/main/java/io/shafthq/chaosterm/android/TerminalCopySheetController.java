@@ -896,7 +896,7 @@ final class TerminalCopySheetController {
                         activity, "✕", pal.textMuted, "Close multi-line copy");
         closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         closeBtn.setOnClickListener(v -> sheet.dismiss());
-        header.addView(closeBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        header.addView(closeBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
         card.addView(header);
 
         TextView hintTv = new TextView(activity);
@@ -1810,8 +1810,6 @@ final class TerminalCopySheetController {
                 TextView editOptBtn =
                         TerminalUiKit.createCompactBannerButton(
                                 activity, "✎ Edit", pal.bgCarbon, pal.accentCyan, pal.border);
-                editOptBtn.setMinWidth(dp(54));
-                editOptBtn.setMinimumWidth(dp(54));
                 editOptBtn.setOnClickListener(
                         v -> {
                             sheet.dismiss();
