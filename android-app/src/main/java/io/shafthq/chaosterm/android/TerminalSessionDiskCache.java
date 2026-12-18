@@ -2,6 +2,7 @@ package io.shafthq.chaosterm.android;
 
 import android.content.Context;
 import io.shafthq.chaosterm.core.StrictJson;
+import io.shafthq.chaosterm.core.TerminalKeyEncoder;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -12,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -173,6 +175,10 @@ public final class TerminalSessionDiskCache {
     }
 
     private static final String CACHE_FILE_NAME = "session_cache_v3.json";
+    static final String COMMAND_HISTORY_FILE_NAME = "command_history_v1.json";
+    public static final int MAX_COMMAND_HISTORY_ENTRIES = 50;
+    public static final int MAX_COMMAND_HISTORY_ENTRY_CHARS = 4_096;
+    private static volatile TerminalSessionDiskCache sharedProcessCache;
     private static final int MAX_SESSIONS = 12;
     private static final int MAX_RAW_ANSI_TAIL_BYTES = 64 * 1024;
     private static final int MAX_CACHE_FILE_CHARS = 4 * 1024 * 1024;
@@ -192,6 +198,11 @@ public final class TerminalSessionDiskCache {
     private final AtomicReference<PendingSnapshot> pendingAsync = new AtomicReference<>();
     private final AtomicBoolean asyncDrainScheduled = new AtomicBoolean(false);
     private final AtomicInteger pendingPrefsTasks = new AtomicInteger(0);
+    private final Object historyIoLock = new Object();
+    private final AtomicLong historyGenSeq = new AtomicLong(0L);
+    private final AtomicLong historyClearedAtSeq = new AtomicLong(-1L);
+    private long lastHistoryWrittenSeq = -1L;
+    private final AtomicInteger pendingHistoryTasks = new AtomicInteger(0);
     private final ExecutorService diskExecutor =
             Executors.newSingleThreadExecutor(
                     r -> {
@@ -202,10 +213,22 @@ public final class TerminalSessionDiskCache {
 
     public TerminalSessionDiskCache(Context context) {
         this(new File(context.getFilesDir(), CACHE_FILE_NAME));
+        sharedProcessCache = this;
     }
 
     TerminalSessionDiskCache(File cacheFile) {
         this.cacheFile = cacheFile;
+    }
+
+    static TerminalSessionDiskCache resolveForContext(Context context) {
+        TerminalSessionDiskCache existing = sharedProcessCache;
+        if (existing != null) {
+            return existing;
+        }
+        if (context == null || context.getFilesDir() == null) {
+            return null;
+        }
+        return new TerminalSessionDiskCache(context);
     }
 
     static String computeSnapshotSignature(
@@ -310,6 +333,12 @@ public final class TerminalSessionDiskCache {
         long seq = generationSeq.incrementAndGet();
         clearedAtSeq.accumulateAndGet(seq, Math::max);
         pendingAsync.updateAndGet(cur -> (cur != null && cur.seq() <= seq) ? null : cur);
+        long histSeq = historyGenSeq.incrementAndGet();
+        historyClearedAtSeq.accumulateAndGet(histSeq, Math::max);
+        synchronized (historyIoLock) {
+            lastHistoryWrittenSeq = Math.max(lastHistoryWrittenSeq, histSeq);
+            deleteCommandHistoryFilesLocked();
+        }
         synchronized (ioLock) {
             lastWrittenSeq = Math.max(lastWrittenSeq, seq);
             deleteCacheFilesLocked();
@@ -430,7 +459,213 @@ public final class TerminalSessionDiskCache {
     private boolean hasPendingAsyncWork() {
         return asyncDrainScheduled.get()
                 || pendingAsync.get() != null
-                || pendingPrefsTasks.get() > 0;
+                || pendingPrefsTasks.get() > 0
+                || pendingHistoryTasks.get() > 0;
+    }
+
+    File resolveCommandHistoryFile() {
+        if (cacheFile == null) {
+            return null;
+        }
+        File parent = cacheFile.getParentFile();
+        return (parent != null) ? new File(parent, COMMAND_HISTORY_FILE_NAME) : null;
+    }
+
+    private void deleteCommandHistoryFilesLocked() {
+        File histFile = resolveCommandHistoryFile();
+        if (histFile == null) {
+            return;
+        }
+        try {
+            if (histFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                histFile.delete();
+            }
+            File parent = histFile.getParentFile();
+            File tmpFile =
+                    (parent != null)
+                            ? new File(parent, histFile.getName() + ".tmp")
+                            : new File(histFile.getPath() + ".tmp");
+            if (tmpFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmpFile.delete();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static List<String> sanitizeCommandHistoryEntries(Collection<String> rawEntries) {
+        if (rawEntries == null || rawEntries.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<String> cleaned = new ArrayList<>(Math.min(MAX_COMMAND_HISTORY_ENTRIES, rawEntries.size()));
+        for (String raw : rawEntries) {
+            if (raw == null || raw.isEmpty()) {
+                continue;
+            }
+            if (raw.length() > MAX_COMMAND_HISTORY_ENTRY_CHARS * 2) {
+                continue;
+            }
+            String safeUtf16 = sanitizeUtf16String(raw, MAX_COMMAND_HISTORY_ENTRY_CHARS + 32);
+            String normalized = TerminalKeyEncoder.normalizeComposerDraft(safeUtf16);
+            if (normalized.isEmpty() || normalized.length() > MAX_COMMAND_HISTORY_ENTRY_CHARS) {
+                continue;
+            }
+            if (cleaned.isEmpty() || !normalized.equals(cleaned.get(cleaned.size() - 1))) {
+                cleaned.add(normalized);
+            }
+        }
+        if (cleaned.isEmpty()) {
+            return Collections.emptyList();
+        }
+        if (cleaned.size() > MAX_COMMAND_HISTORY_ENTRIES) {
+            cleaned =
+                    new ArrayList<>(
+                            cleaned.subList(
+                                    cleaned.size() - MAX_COMMAND_HISTORY_ENTRIES, cleaned.size()));
+        }
+        return Collections.unmodifiableList(cleaned);
+    }
+
+    /**
+     * Loads up to {@code 50} persisted {@code ⏎ Line} command-history entries (each {@code <= 4,096}
+     * chars) from sibling {@code command_history_v1.json} with per-entry fault isolation.
+     */
+    public List<String> loadCommandHistory() {
+        synchronized (historyIoLock) {
+            File histFile = resolveCommandHistoryFile();
+            if (histFile == null || !histFile.isFile()) {
+                return Collections.emptyList();
+            }
+            long fileLen = histFile.length();
+            if (fileLen <= 0L || fileLen > MAX_CACHE_FILE_BYTES) {
+                deleteCommandHistoryFilesLocked();
+                return Collections.emptyList();
+            }
+            try {
+                String text =
+                        new String(Files.readAllBytes(histFile.toPath()), StandardCharsets.UTF_8);
+                Map<String, Object> root =
+                        StrictJson.parseObject(text, MAX_CACHE_FILE_CHARS, MAX_CACHE_JSON_DEPTH);
+                if (root == null) {
+                    return Collections.emptyList();
+                }
+                List<?> rawList = StrictJson.optList(root, "entries");
+                if (rawList == null || rawList.isEmpty()) {
+                    return Collections.emptyList();
+                }
+                List<String> stringCandidates = new ArrayList<>(rawList.size());
+                for (Object item : rawList) {
+                    if (item instanceof String s) {
+                        stringCandidates.add(s);
+                    }
+                }
+                return sanitizeCommandHistoryEntries(stringCandidates);
+            } catch (Throwable corruptHistoryEx) {
+                deleteCommandHistoryFilesLocked();
+                return Collections.emptyList();
+            }
+        }
+    }
+
+    public void saveCommandHistoryNow(List<String> commands) {
+        long seq = historyGenSeq.incrementAndGet();
+        List<String> sanitized = sanitizeCommandHistoryEntries(commands);
+        saveCommandHistoryAtSeq(seq, sanitized);
+    }
+
+    public void saveCommandHistoryAsync(List<String> commands) {
+        if (diskExecutor.isShutdown() || resolveCommandHistoryFile() == null) {
+            return;
+        }
+        final long seq = historyGenSeq.incrementAndGet();
+        final List<String> sanitized = sanitizeCommandHistoryEntries(commands);
+        pendingHistoryTasks.incrementAndGet();
+        try {
+            diskExecutor.execute(
+                    () -> {
+                        try {
+                            saveCommandHistoryAtSeq(seq, sanitized);
+                        } catch (Throwable ignored) {
+                        } finally {
+                            synchronized (ioLock) {
+                                if (pendingHistoryTasks.decrementAndGet() <= 0) {
+                                    ioLock.notifyAll();
+                                }
+                            }
+                        }
+                    });
+        } catch (RejectedExecutionException ignored) {
+            synchronized (ioLock) {
+                if (pendingHistoryTasks.decrementAndGet() <= 0) {
+                    ioLock.notifyAll();
+                }
+            }
+        }
+    }
+
+    private void saveCommandHistoryAtSeq(long seq, List<String> sanitizedEntries) {
+        synchronized (historyIoLock) {
+            if (seq < lastHistoryWrittenSeq || seq <= historyClearedAtSeq.get()) {
+                return;
+            }
+            writeCommandHistoryLocked(sanitizedEntries);
+            lastHistoryWrittenSeq = seq;
+        }
+    }
+
+    private void writeCommandHistoryLocked(List<String> sanitizedEntries) {
+        File histFile = resolveCommandHistoryFile();
+        if (histFile == null) {
+            return;
+        }
+        File parent = histFile.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            return;
+        }
+        StringBuilder sb = new StringBuilder(512);
+        sb.append("{\n  \"version\": 1,\n  \"entries\": [");
+        for (int i = 0, n = sanitizedEntries.size(); i < n; i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append("\n    ");
+            StrictJson.appendEscapedString(
+                    sb, sanitizeUtf16String(sanitizedEntries.get(i), MAX_COMMAND_HISTORY_ENTRY_CHARS));
+        }
+        if (!sanitizedEntries.isEmpty()) {
+            sb.append("\n  ");
+        }
+        sb.append("]\n}\n");
+        byte[] utf8 = sb.toString().getBytes(StandardCharsets.UTF_8);
+        File tmpFile = new File(parent, histFile.getName() + ".tmp");
+        try {
+            try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
+                fos.write(utf8);
+                fos.flush();
+                try {
+                    fos.getFD().sync();
+                } catch (IOException ignored) {
+                }
+            }
+            try {
+                Files.move(
+                        tmpFile.toPath(),
+                        histFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException atomicUnsupported) {
+                Files.move(
+                        tmpFile.toPath(),
+                        histFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException ignored) {
+            if (tmpFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmpFile.delete();
+            }
+        }
     }
 
     /**

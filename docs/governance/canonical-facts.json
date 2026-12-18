@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0",
-  "release_version": "4.2.4",
+  "release_version": "4.3.0",
   "android_package": "io.shafthq.chaosterm.android",
-  "android_version_code": 25,
+  "android_version_code": 26,
   "java_release": 17,
   "android_min_sdk": 29,
   "android_target_sdk": 35,

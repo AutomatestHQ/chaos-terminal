@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Private Security Vulnerability Report
+    url: https://github.com/AutomatestHQ/chaos-terminal/security/advisories/new
+    about: Report mTLS, E2EE, OIDC, Keystore, or hardware-seal vulnerabilities privately (do not open a public issue).
+  - name: Architecture & Security Documentation
+    url: https://github.com/AutomatestHQ/chaos-terminal/blob/main/docs/INDEX.md
+    about: Review Four-Gate Zero-Trust ADRs, canonical invariants, and cross-OS provisioning docs.

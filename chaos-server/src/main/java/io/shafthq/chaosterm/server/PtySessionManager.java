@@ -152,6 +152,11 @@ public final class PtySessionManager implements AutoCloseable {
     }
 
     @FunctionalInterface
+    public interface SessionActivityStateListener {
+        void onActivityStateChanged(WsEnvelope activityStateEnvelope);
+    }
+
+    @FunctionalInterface
     public interface QuietResumeConsumer {
         void onCatchup(byte[] chunk, boolean isReplay, boolean partialReplay, boolean replayComplete);
 
@@ -238,6 +243,8 @@ public final class PtySessionManager implements AutoCloseable {
     private final CopyOnWriteArrayList<BiConsumer<String, Integer>> sessionExitListeners =
             new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<SessionAlertListener> sessionAlertListeners =
+            new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<SessionActivityStateListener> sessionActivityStateListeners =
             new CopyOnWriteArrayList<>();
     private final LinuxProcTreeInspector procInspector;
     private final HookSignalReader hookSignalReader;
@@ -761,6 +768,14 @@ public final class PtySessionManager implements AutoCloseable {
 
     public void removeSessionAlertListener(SessionAlertListener listener) {
         sessionAlertListeners.remove(listener);
+    }
+
+    public void addSessionActivityStateListener(SessionActivityStateListener listener) {
+        sessionActivityStateListeners.add(Objects.requireNonNull(listener));
+    }
+
+    public void removeSessionActivityStateListener(SessionActivityStateListener listener) {
+        sessionActivityStateListeners.remove(listener);
     }
 
     /**
@@ -1561,6 +1576,15 @@ public final class PtySessionManager implements AutoCloseable {
         }
     }
 
+    private void dispatchSessionActivityState(WsEnvelope stateEnvelope) {
+        if (stateEnvelope == null) {
+            return;
+        }
+        for (SessionActivityStateListener listener : sessionActivityStateListeners) {
+            listener.onActivityStateChanged(stateEnvelope);
+        }
+    }
+
     private void recordExitedSessionScrollback(
             String sessionId,
             int exitCode,
@@ -1725,6 +1749,7 @@ public final class PtySessionManager implements AutoCloseable {
         }
         long now = System.currentTimeMillis();
         boolean anyStateChanged = false;
+        List<WsEnvelope> stateUpdates = null;
         List<WsEnvelope> alerts = null;
 
         for (ManagedSession session : sessionsById.values()) {
@@ -1735,6 +1760,12 @@ public final class PtySessionManager implements AutoCloseable {
                 WsEnvelope maybeAlert = session.evaluateStateDetectorTick(now);
                 if (session.consumeSummaryDirtyFlag()) {
                     anyStateChanged = true;
+                }
+                if (session.consumeActivityStateDirtyFlag()) {
+                    if (stateUpdates == null) {
+                        stateUpdates = new ArrayList<>(2);
+                    }
+                    stateUpdates.add(session.toActivityStateEnvelope(now));
                 }
                 if (maybeAlert != null) {
                     if (alerts == null) {
@@ -1748,6 +1779,11 @@ public final class PtySessionManager implements AutoCloseable {
 
         if (anyStateChanged) {
             broadcastSessionListChanged();
+        }
+        if (stateUpdates != null) {
+            for (WsEnvelope stateEnv : stateUpdates) {
+                dispatchSessionActivityState(stateEnv);
+            }
         }
         if (alerts != null) {
             for (WsEnvelope alert : alerts) {
@@ -1773,10 +1809,14 @@ public final class PtySessionManager implements AutoCloseable {
         }
         s.testingActivityStatePinned = true;
         s.activityState = newActivityState;
+        if (!SessionSummary.STATE_NEEDS_INPUT.equals(newActivityState)) {
+            s.questionPrompt = null;
+        }
         if (activeCmd != null) {
             s.activeCommand = activeCmd;
         }
         broadcastSessionListChanged();
+        dispatchSessionActivityState(s.toActivityStateEnvelope(System.currentTimeMillis()));
         return true;
     }
 
@@ -3187,6 +3227,11 @@ public final class PtySessionManager implements AutoCloseable {
         private volatile String activityState = SessionSummary.STATE_IDLE;
         private volatile boolean testingActivityStatePinned = false;
         private volatile String activeCommand = "";
+        private volatile int activeSubagentCount = 0;
+        private volatile int hiddenSubagentCount = 0;
+        private volatile List<TerminalAgentStateDetector.SubagentInfo> subagents = List.of();
+        private volatile TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt = null;
+        private volatile boolean activityStateDirty = false;
         private volatile long lastOutputAtMillis = 0L;
         private volatile long lastProcWalkMillis = 0L;
         private volatile TerminalAgentStateDetector.ProcSnapshot cachedProcSnapshot =
@@ -3222,7 +3267,7 @@ public final class PtySessionManager implements AutoCloseable {
             this.tmuxBootstrapLatch = new CountDownLatch(
                     (tmuxSessionName != null && !windowsFallbackMode) ? 1 : 0);
             this.bridgeOut = new DataOutputStream(process.getOutputStream());
-            this.shadowBuffer = new AnsiTerminalBuffer(cols, rows, 64);
+            this.shadowBuffer = new AnsiTerminalBuffer(cols, rows, 256);
             this.stateDetector = new TerminalAgentStateDetector(this.shadowBuffer);
             if (!usesFramedBridge) {
                 try {
@@ -3301,6 +3346,26 @@ public final class PtySessionManager implements AutoCloseable {
             return false;
         }
 
+        boolean consumeActivityStateDirtyFlag() {
+            if (activityStateDirty) {
+                activityStateDirty = false;
+                return true;
+            }
+            return false;
+        }
+
+        WsEnvelope toActivityStateEnvelope(long nowMillis) {
+            return WsEnvelope.sessionActivityState(
+                    this.sessionId,
+                    this.activityState,
+                    this.activeCommand,
+                    nowMillis,
+                    this.activeSubagentCount,
+                    this.hiddenSubagentCount,
+                    this.subagents,
+                    this.questionPrompt);
+        }
+
         WsEnvelope evaluateStateDetectorTick(long nowMillis) {
             TerminalAgentStateDetector.HookSignal hookSignal = hookSignalReader.readSignal(this.sessionId, nowMillis);
             if (!hookSignal.isPresent() && this.tmuxSessionName != null) {
@@ -3328,19 +3393,52 @@ public final class PtySessionManager implements AutoCloseable {
             TerminalAgentStateDetector.StepEvaluation step = stateDetector.evaluate(procSnap, hookSignal, nowMillis);
             String nextState = step.currentState().name();
             String nextCmd = step.activeCommand();
-            if (!this.testingActivityStatePinned && !Objects.equals(this.activityState, nextState)) {
-                this.activityState = nextState;
-                this.summaryDirty = true;
-            }
-            if (!this.testingActivityStatePinned && !Objects.equals(this.activeCommand, nextCmd)) {
-                this.activeCommand = nextCmd;
-                if (step.stateChanged()) {
+            int nextActiveSubs = step.activeSubagentCount();
+            int nextHiddenSubs = step.hiddenSubagentCount();
+            List<TerminalAgentStateDetector.SubagentInfo> nextSubagents = step.subagents();
+            TerminalAgentStateDetector.AgentQuestionPrompt nextPrompt =
+                    SessionSummary.STATE_NEEDS_INPUT.equals(nextState) ? step.questionPrompt() : null;
+
+            if (!this.testingActivityStatePinned) {
+                boolean stateOrMetaChanged = false;
+                if (!Objects.equals(this.activityState, nextState)) {
+                    this.activityState = nextState;
+                    stateOrMetaChanged = true;
+                }
+                if (!Objects.equals(this.activeCommand, nextCmd)) {
+                    this.activeCommand = nextCmd;
+                    if (step.stateChanged() || stateOrMetaChanged) {
+                        stateOrMetaChanged = true;
+                    }
+                }
+                if (this.activeSubagentCount != nextActiveSubs) {
+                    this.activeSubagentCount = nextActiveSubs;
+                    stateOrMetaChanged = true;
+                }
+                if (this.hiddenSubagentCount != nextHiddenSubs) {
+                    this.hiddenSubagentCount = nextHiddenSubs;
+                    stateOrMetaChanged = true;
+                }
+                if (!Objects.equals(this.subagents, nextSubagents)) {
+                    this.subagents = nextSubagents;
+                    stateOrMetaChanged = true;
+                }
+                if (!Objects.equals(this.questionPrompt, nextPrompt)) {
+                    this.questionPrompt = nextPrompt;
+                    stateOrMetaChanged = true;
+                }
+                if (stateOrMetaChanged) {
                     this.summaryDirty = true;
+                    this.activityStateDirty = true;
                 }
             }
             if (step.alert() != null) {
                 TerminalAgentStateDetector.AlertEmission em = step.alert();
                 long seq = alertSequenceGenerator.incrementAndGet();
+                TerminalAgentStateDetector.AgentQuestionPrompt alertPrompt =
+                        TerminalAgentStateDetector.AlertKind.NEEDS_INPUT == em.alertKind()
+                                ? this.questionPrompt
+                                : null;
                 return WsEnvelope.sessionAlert(
                         this.sessionId,
                         this.title,
@@ -3350,7 +3448,11 @@ public final class PtySessionManager implements AutoCloseable {
                         seq,
                         em.state().name(),
                         em.activeCommand(),
-                        null);
+                        null,
+                        this.activeSubagentCount,
+                        this.hiddenSubagentCount,
+                        this.subagents,
+                        alertPrompt);
             }
             return null;
         }
@@ -3518,6 +3620,9 @@ public final class PtySessionManager implements AutoCloseable {
                             if (consumeSummaryDirtyFlag()) {
                                 broadcastSessionListChanged();
                             }
+                            if (consumeActivityStateDirtyFlag()) {
+                                dispatchSessionActivityState(toActivityStateEnvelope(now));
+                            }
                             if (immediateOscAlert != null) {
                                 recordAlertAndDispatch(immediateOscAlert);
                             }
@@ -3619,6 +3724,10 @@ public final class PtySessionManager implements AutoCloseable {
                     TerminalAgentStateDetector.AlertEmission exitEm =
                             stateDetector.onSessionExited(exitCode, exitNow);
                     this.activityState = SessionSummary.STATE_IDLE;
+                    this.activeSubagentCount = 0;
+                    this.hiddenSubagentCount = 0;
+                    this.subagents = List.of();
+                    this.questionPrompt = null;
                     long seq = alertSequenceGenerator.incrementAndGet();
                     WsEnvelope exitAlert = WsEnvelope.sessionAlert(
                             sessionId,
@@ -3934,11 +4043,16 @@ public final class PtySessionManager implements AutoCloseable {
             long nowMillis = System.currentTimeMillis();
             this.testingActivityStatePinned = false;
             String prevState = this.activityState;
+            TerminalAgentStateDetector.AgentQuestionPrompt prevPrompt = this.questionPrompt;
             stateDetector.onUserInput(data, nowMillis);
             String nextState = stateDetector.currentState().name();
-            if (!Objects.equals(prevState, nextState)) {
+            TerminalAgentStateDetector.AgentQuestionPrompt nextPrompt =
+                    SessionSummary.STATE_NEEDS_INPUT.equals(nextState) ? stateDetector.questionPrompt() : null;
+            if (!Objects.equals(prevState, nextState) || !Objects.equals(prevPrompt, nextPrompt)) {
                 this.activityState = nextState;
+                this.questionPrompt = nextPrompt;
                 broadcastSessionListChanged();
+                dispatchSessionActivityState(toActivityStateEnvelope(nowMillis));
             }
             if (!windowsFallbackMode
                     && tmuxSessionName != null
@@ -4092,7 +4206,11 @@ public final class PtySessionManager implements AutoCloseable {
                     activeCommand,
                     currentOutputWatermark(),
                     0L,
-                    customTitleLocked);
+                    customTitleLocked,
+                    activeSubagentCount,
+                    hiddenSubagentCount,
+                    subagents,
+                    questionPrompt);
         }
     }
 

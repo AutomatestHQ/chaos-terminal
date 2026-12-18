@@ -26,6 +26,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -1071,13 +1072,18 @@ public final class VerticalTabDrawerView extends FrameLayout {
         int badgeTextColor;
         int badgeStrokeColor;
         int badgeFillColor;
+        int activeSubs = session.activeSubagentCount();
+        String subSuffix =
+                activeSubs > 0
+                        ? (" · " + activeSubs + (activeSubs == 1 ? " subagent" : " subagents"))
+                        : "";
         if (needsInput) {
-            stateLabel = "Needs Input";
+            stateLabel = "Needs Input" + subSuffix;
             badgeTextColor = theme.amber;
             badgeStrokeColor = theme.red;
             badgeFillColor = theme.amberTint;
         } else if (working) {
-            stateLabel = "Running";
+            stateLabel = "Running" + subSuffix;
             badgeTextColor = theme.accentCyan;
             badgeStrokeColor = theme.accentCyan;
             badgeFillColor = theme.rawCyanTint;

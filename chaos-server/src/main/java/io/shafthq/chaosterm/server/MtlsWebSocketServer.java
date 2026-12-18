@@ -135,6 +135,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     private final Consumer<String> newSessionAutoAttachHook;
     private final BiConsumer<String, Integer> sessionExitBroadcastHook;
     private final PtySessionManager.SessionAlertListener sessionAlertBroadcastHook;
+    private final PtySessionManager.SessionActivityStateListener sessionActivityStateBroadcastHook;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private volatile boolean pauseOutputDrainForTesting = false;
@@ -270,7 +271,13 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         this.ptyManager.addSessionListListener(this.sessionListBroadcastHook);
         this.ptyManager.addNewSessionListener(this.newSessionAutoAttachHook);
         this.ptyManager.addSessionExitListener(this.sessionExitBroadcastHook);
+        this.sessionActivityStateBroadcastHook = stateFrame -> {
+            for (ClientConnection client : authenticatedClients) {
+                client.enqueueActivityStateIfForeground(stateFrame);
+            }
+        };
         this.ptyManager.addSessionAlertListener(this.sessionAlertBroadcastHook);
+        this.ptyManager.addSessionActivityStateListener(this.sessionActivityStateBroadcastHook);
     }
 
     public int boundPort() {
@@ -1053,6 +1060,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         ptyManager.removeNewSessionListener(newSessionAutoAttachHook);
         ptyManager.removeSessionExitListener(sessionExitBroadcastHook);
         ptyManager.removeSessionAlertListener(sessionAlertBroadcastHook);
+        ptyManager.removeSessionActivityStateListener(sessionActivityStateBroadcastHook);
         try {
             serverSocket.close();
         } catch (IOException ignored) {
@@ -1280,6 +1288,18 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             }
         }
 
+        void enqueueActivityStateIfForeground(WsEnvelope stateFrame) {
+            if (stateFrame == null) {
+                return;
+            }
+            synchronized (queueLock) {
+                if (this.quietWatchMode) {
+                    return;
+                }
+            }
+            enqueueFrame(stateFrame);
+        }
+
         void onSessionExited(String sessionId) {
             if (sessionId == null || sessionId.isEmpty()) {
                 return;
@@ -1360,7 +1380,13 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             if (summaries != null) {
                 for (SessionSummary s : summaries) {
                     String cmd = s.activeCommand() == null ? "" : s.activeCommand();
-                    sig.put(s.sessionId(), s.alive() + "|" + s.activityState() + "|" + cmd);
+                    String qFp = s.questionPrompt() == null ? "" : s.questionPrompt().fullQuestion();
+                    sig.put(
+                            s.sessionId(),
+                            s.alive() + "|" + s.activityState() + "|" + cmd
+                                    + "|" + s.activeSubagentCount()
+                                    + "|" + s.hiddenSubagentCount()
+                                    + "|" + qFp);
                 }
             }
             return sig;

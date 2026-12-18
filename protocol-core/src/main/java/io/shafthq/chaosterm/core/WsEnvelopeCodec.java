@@ -2,6 +2,8 @@ package io.shafthq.chaosterm.core;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -69,6 +71,19 @@ public final class WsEnvelopeCodec {
         first = appendLong(sb, first, "alertSeq", frame.alertSeq());
         first = appendStr(sb, first, "activityState", frame.activityState());
         first = appendStr(sb, first, "activeCommand", frame.activeCommand());
+        boolean isActStateFrame = WsEnvelope.TYPE_SESSION_ACTIVITY_STATE.equals(frame.type());
+        if (isActStateFrame || frame.activeSubagentCount() > 0) {
+            first = appendInt(sb, first, "activeSubagentCount", frame.activeSubagentCount());
+        }
+        if (isActStateFrame || frame.hiddenSubagentCount() > 0) {
+            first = appendInt(sb, first, "hiddenSubagentCount", frame.hiddenSubagentCount());
+        }
+        if (isActStateFrame || (frame.subagents() != null && !frame.subagents().isEmpty())) {
+            first = appendSubagents(sb, first, frame.subagents());
+        }
+        if (frame.questionPrompt() != null) {
+            first = appendQuestionPrompt(sb, first, frame.questionPrompt());
+        }
         if (frame.resumeWatermarks() != null && !frame.resumeWatermarks().isEmpty()) {
             if (!first) sb.append(',');
             first = false;
@@ -136,7 +151,19 @@ public final class WsEnvelopeCodec {
                     sf = appendLong(sb, sf, "exitedAtMs", s.exitedAtMs());
                 }
                 if (s.customTitleLocked()) {
-                    appendBool(sb, sf, "customTitleLocked", Boolean.TRUE);
+                    sf = appendBool(sb, sf, "customTitleLocked", Boolean.TRUE);
+                }
+                if (s.activeSubagentCount() > 0) {
+                    sf = appendInt(sb, sf, "activeSubagentCount", s.activeSubagentCount());
+                }
+                if (s.hiddenSubagentCount() > 0) {
+                    sf = appendInt(sb, sf, "hiddenSubagentCount", s.hiddenSubagentCount());
+                }
+                if (s.subagents() != null && !s.subagents().isEmpty()) {
+                    sf = appendSubagents(sb, sf, s.subagents());
+                }
+                if (s.questionPrompt() != null) {
+                    appendQuestionPrompt(sb, sf, s.questionPrompt());
                 }
                 sb.append('}');
             }
@@ -245,6 +272,10 @@ public final class WsEnvelopeCodec {
         Long alertSeq = StrictJson.optLong(map, "alertSeq");
         String activityState = StrictJson.optString(map, "activityState");
         String activeCommand = StrictJson.optString(map, "activeCommand");
+        int activeSubagentCount = Math.max(0, StrictJson.optIntOrDefault(map, "activeSubagentCount", 0));
+        int hiddenSubagentCount = Math.max(0, StrictJson.optIntOrDefault(map, "hiddenSubagentCount", 0));
+        List<TerminalAgentStateDetector.SubagentInfo> subagents = decodeSubagents(map.get("subagents"));
+        TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt = decodeQuestionPrompt(map.get("questionPrompt"));
 
         Map<String, Long> resumeWatermarks = null;
         Object rawWatermarks = map.get("resumeWatermarks");
@@ -356,7 +387,11 @@ public final class WsEnvelopeCodec {
                             StrictJson.optString(sm, "activeCommand"),
                             StrictJson.optLongOrDefault(sm, "outputWatermark", 0L),
                             StrictJson.optLongOrDefault(sm, "exitedAtMs", 0L),
-                            Boolean.TRUE.equals(StrictJson.optBool(sm, "customTitleLocked"))));
+                            Boolean.TRUE.equals(StrictJson.optBool(sm, "customTitleLocked")),
+                            Math.max(0, StrictJson.optIntOrDefault(sm, "activeSubagentCount", 0)),
+                            Math.max(0, StrictJson.optIntOrDefault(sm, "hiddenSubagentCount", 0)),
+                            decodeSubagents(sm.get("subagents")),
+                            decodeQuestionPrompt(sm.get("questionPrompt"))));
                 }
             }
         }
@@ -409,7 +444,146 @@ public final class WsEnvelopeCodec {
                 .allowSudo(allowSudo)
                 .hostOsFamily(hostOsFamily)
                 .daemonRestartNeededForSudo(daemonRestartNeededForSudo)
+                .activeSubagentCount(activeSubagentCount)
+                .hiddenSubagentCount(hiddenSubagentCount)
+                .subagents(subagents)
+                .questionPrompt(questionPrompt)
                 .build();
+    }
+
+    private static boolean appendSubagents(
+            StringBuilder sb,
+            boolean first,
+            List<TerminalAgentStateDetector.SubagentInfo> subagents) {
+        if (!first) sb.append(',');
+        sb.append("\"subagents\":[");
+        if (subagents != null) {
+            boolean wrote = false;
+            for (int i = 0; i < subagents.size(); i++) {
+                TerminalAgentStateDetector.SubagentInfo sa = subagents.get(i);
+                if (sa == null) {
+                    continue;
+                }
+                if (wrote) sb.append(',');
+                wrote = true;
+                sb.append('{');
+                boolean f = true;
+                f = appendStr(sb, f, "name", sa.name());
+                f = appendStr(sb, f, "model", sa.model());
+                f = appendStr(sb, f, "status", sa.status());
+                f = appendStr(sb, f, "elapsed", sa.elapsed());
+                appendBool(sb, f, "active", sa.active());
+                sb.append('}');
+            }
+        }
+        sb.append(']');
+        return false;
+    }
+
+    private static boolean appendQuestionPrompt(
+            StringBuilder sb,
+            boolean first,
+            TerminalAgentStateDetector.AgentQuestionPrompt qp) {
+        if (qp == null) {
+            return first;
+        }
+        if (!first) sb.append(',');
+        String safeQ = TerminalAgentStateDetector.redactSecretsIfPresent(qp.fullQuestion());
+        if (safeQ != null && safeQ.length() > TerminalAgentStateDetector.MAX_FULL_QUESTION_CHARS) {
+            safeQ = safeQ.substring(0, TerminalAgentStateDetector.MAX_FULL_QUESTION_CHARS - 1) + "…";
+        }
+        sb.append("\"questionPrompt\":{");
+        boolean f = true;
+        f = appendStr(sb, f, "fullQuestion", safeQ == null ? "" : safeQ);
+        f = appendStr(sb, f, "promptKind", qp.promptKind());
+        if (!f) sb.append(',');
+        sb.append("\"options\":[");
+        List<TerminalAgentStateDetector.PromptOption> opts = qp.options();
+        if (opts != null) {
+            boolean wrote = false;
+            for (int i = 0; i < opts.size(); i++) {
+                TerminalAgentStateDetector.PromptOption opt = opts.get(i);
+                if (opt == null) {
+                    continue;
+                }
+                if (wrote) sb.append(',');
+                wrote = true;
+                sb.append('{');
+                boolean of = true;
+                of = appendInt(sb, of, "number", opt.number());
+                of = appendStr(sb, of, "label", opt.label());
+                of = appendStr(sb, of, "description", opt.description());
+                of = appendBool(sb, of, "focused", opt.focused());
+                of = appendStr(sb, of, "dispatchMode", opt.dispatchMode());
+                appendStr(sb, of, "wireValue", opt.wireValue());
+                sb.append('}');
+            }
+        }
+        sb.append("]}");
+        return false;
+    }
+
+    private static List<TerminalAgentStateDetector.SubagentInfo> decodeSubagents(Object raw) {
+        if (!(raw instanceof List<?> list) || list.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<TerminalAgentStateDetector.SubagentInfo> out = new ArrayList<>(Math.min(list.size(), 16));
+        for (Object item : list) {
+            if (item instanceof Map<?, ?> m) {
+                String name = StrictJson.optString(m, "name");
+                String model = StrictJson.optString(m, "model");
+                String status = StrictJson.optString(m, "status");
+                String elapsed = StrictJson.optString(m, "elapsed");
+                Boolean active = StrictJson.optBool(m, "active");
+                out.add(new TerminalAgentStateDetector.SubagentInfo(
+                        name == null ? "" : name,
+                        model == null ? "" : model,
+                        status == null ? "" : status,
+                        elapsed == null ? "" : elapsed,
+                        Boolean.TRUE.equals(active)));
+                if (out.size() >= 16) {
+                    break;
+                }
+            }
+        }
+        return out.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(out));
+    }
+
+    private static TerminalAgentStateDetector.AgentQuestionPrompt decodeQuestionPrompt(Object raw) {
+        if (!(raw instanceof Map<?, ?> qm)) {
+            return null;
+        }
+        String fullQuestion = StrictJson.optString(qm, "fullQuestion");
+        fullQuestion = TerminalAgentStateDetector.redactSecretsIfPresent(fullQuestion == null ? "" : fullQuestion);
+        if (fullQuestion.length() > TerminalAgentStateDetector.MAX_FULL_QUESTION_CHARS) {
+            fullQuestion = fullQuestion.substring(0, TerminalAgentStateDetector.MAX_FULL_QUESTION_CHARS - 1) + "…";
+        }
+        String promptKind = StrictJson.optString(qm, "promptKind");
+        List<TerminalAgentStateDetector.PromptOption> options = new ArrayList<>();
+        Object rawOpts = qm.get("options");
+        if (rawOpts instanceof List<?> oList) {
+            for (Object oItem : oList) {
+                if (oItem instanceof Map<?, ?> om) {
+                    int num = StrictJson.optIntOrDefault(om, "number", 0);
+                    String label = StrictJson.optString(om, "label");
+                    String desc = StrictJson.optString(om, "description");
+                    Boolean focused = StrictJson.optBool(om, "focused");
+                    String mode = StrictJson.optString(om, "dispatchMode");
+                    String wire = StrictJson.optString(om, "wireValue");
+                    options.add(new TerminalAgentStateDetector.PromptOption(
+                            num,
+                            label == null ? "" : label,
+                            desc == null ? "" : desc,
+                            Boolean.TRUE.equals(focused),
+                            mode == null ? "" : mode,
+                            wire == null ? "" : wire));
+                }
+            }
+        }
+        return new TerminalAgentStateDetector.AgentQuestionPrompt(
+                fullQuestion,
+                promptKind == null ? "" : promptKind,
+                options);
     }
 
     private static boolean appendStr(StringBuilder sb, boolean first, String key, String value) {

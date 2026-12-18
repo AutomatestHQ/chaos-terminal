@@ -1,5 +1,7 @@
 package io.shafthq.chaosterm.android;
 
+import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -8,6 +10,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -39,7 +42,33 @@ final class WatchLifecyclePolicy {
             String alertSeqToken,
             String activityState,
             String activeCommand,
-            int exitCode) {
+            int exitCode,
+            TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt) {
+
+        AlertSignal(
+                String sessionId,
+                String title,
+                String alertKind,
+                String message,
+                long timestampMs,
+                long alertSeq,
+                String alertSeqToken,
+                String activityState,
+                String activeCommand,
+                int exitCode) {
+            this(
+                    sessionId,
+                    title,
+                    alertKind,
+                    message,
+                    timestampMs,
+                    alertSeq,
+                    alertSeqToken,
+                    activityState,
+                    activeCommand,
+                    exitCode,
+                    null);
+        }
 
         AlertSignal(
                 String sessionId,
@@ -61,7 +90,8 @@ final class WatchLifecyclePolicy {
                     alertSeq > 0L ? Long.toString(alertSeq) : "",
                     activityState,
                     activeCommand,
-                    exitCode);
+                    exitCode,
+                    null);
         }
     }
 
@@ -113,6 +143,7 @@ final class WatchLifecyclePolicy {
     private final Map<String, Long> lastAlertElapsedBySessionKind = new LinkedHashMap<>();
     private final Set<String> serverAlertedTurnKeys = new HashSet<>();
     private final Map<String, String> activeNeedsInputPreviewHashBySession = new HashMap<>();
+    private final Set<String> awaitingInputSessionIds = new HashSet<>();
 
     private final LinkedHashMap<String, Boolean> seenAlertKeysLru =
             new LinkedHashMap<>(32, 0.75f, true) {
@@ -330,6 +361,7 @@ final class WatchLifecyclePolicy {
         seenAlertKeysLru.keySet().removeIf(k -> k.startsWith(sidPrefix));
         serverAlertedTurnKeys.removeIf(k -> k.startsWith(sidPrefix));
         activeNeedsInputPreviewHashBySession.remove(safeSid);
+        awaitingInputSessionIds.remove(safeSid);
         lastAlertElapsedBySessionKind.keySet().removeIf(k -> k.startsWith(sidPrefix));
     }
 
@@ -417,6 +449,7 @@ final class WatchLifecyclePolicy {
         this.watchPinned = false;
         this.unpinnedObservedWorking = false;
         this.observedAlertWhileBackgrounded = false;
+        this.awaitingInputSessionIds.clear();
         this.safetyFuseDeadlineElapsedMs = -1L;
         this.postAlertShutdownAtElapsedMs = -1L;
         if (this.quietWatchActive) {
@@ -443,8 +476,8 @@ final class WatchLifecyclePolicy {
 
         List<String> safeWorking = sanitizeIds(workingSessionIds);
         int workingCount = safeWorking.size();
-        if (workingCount > 0) {
-            if (!this.watchPinned) {
+        if (workingCount > 0 || !this.awaitingInputSessionIds.isEmpty()) {
+            if (workingCount > 0 && !this.watchPinned) {
                 this.unpinnedObservedWorking = true;
             }
             if (this.postAlertShutdownAtElapsedMs >= 0L) {
@@ -538,8 +571,10 @@ final class WatchLifecyclePolicy {
                 return false;
             }
             activeNeedsInputPreviewHashBySession.put(safeSid, previewHash);
+            awaitingInputSessionIds.add(safeSid);
             seenAlertKeysLru.put(contentDedupKey, Boolean.TRUE);
         } else {
+            awaitingInputSessionIds.remove(safeSid);
             if (seenAlertKeysLru.containsKey(contentDedupKey)) {
                 seenAlertKeysLru.put(dedupKey, Boolean.TRUE);
                 return false;
@@ -591,12 +626,13 @@ final class WatchLifecyclePolicy {
                             alert.alertSeqToken(),
                             alert.activityState(),
                             alert.activeCommand(),
-                            alert.exitCode());
+                            alert.exitCode(),
+                            alert.questionPrompt());
             actions.postSessionAlertNotification(displayAlert);
         }
 
         int remainingWorking = sanitizeIds(remainingWorkingSessionIds).size();
-        if (remainingWorking > 0) {
+        if (remainingWorking > 0 || !this.awaitingInputSessionIds.isEmpty()) {
             this.postAlertShutdownAtElapsedMs = -1L;
             actions.updateWatchFgsStatus(remainingWorking, watchPinned);
         } else {
@@ -643,6 +679,10 @@ final class WatchLifecyclePolicy {
         }
 
         rescheduleNextTimer(now);
+    }
+
+    boolean hasAwaitingInputSessions() {
+        return !this.awaitingInputSessionIds.isEmpty();
     }
 
     void onUserStoppedWatchingFromShade() {

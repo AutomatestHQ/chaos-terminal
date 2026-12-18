@@ -1,9 +1,12 @@
 package io.shafthq.chaosterm.android;
 
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer;
+import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import io.shafthq.chaosterm.core.TerminalScrollController;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -51,6 +54,10 @@ public final class TerminalSessionModel {
     private volatile long outputWatermark = 0L;
     private volatile String activityState = STATE_IDLE;
     private volatile String activeCommand = "";
+    private volatile int activeSubagentCount = 0;
+    private volatile int hiddenSubagentCount = 0;
+    private volatile List<TerminalAgentStateDetector.SubagentInfo> subagents = Collections.emptyList();
+    private volatile TerminalAgentStateDetector.AgentQuestionPrompt latestQuestionPrompt = null;
     private volatile int serverCols;
     private volatile int serverRows;
     private int desktopBaselineCols = 80;
@@ -1042,6 +1049,9 @@ public final class TerminalSessionModel {
         this.exitCode = exitCode;
         this.activityState = STATE_IDLE;
         this.activeCommand = "";
+        this.activeSubagentCount = 0;
+        this.hiddenSubagentCount = 0;
+        this.latestQuestionPrompt = null;
     }
 
     public String activityState() {
@@ -1084,6 +1094,44 @@ public final class TerminalSessionModel {
 
     public boolean isTaskFinished() {
         return STATE_TASK_FINISHED.equals(activityState);
+    }
+
+    public int activeSubagentCount() {
+        return running ? activeSubagentCount : 0;
+    }
+
+    public int hiddenSubagentCount() {
+        return running ? hiddenSubagentCount : 0;
+    }
+
+    public List<TerminalAgentStateDetector.SubagentInfo> subagents() {
+        return subagents;
+    }
+
+    public void updateSubagentRoster(
+            int activeCount,
+            int hiddenCount,
+            List<TerminalAgentStateDetector.SubagentInfo> nextSubagents) {
+        this.activeSubagentCount = Math.max(0, activeCount);
+        this.hiddenSubagentCount = Math.max(0, hiddenCount);
+        if (nextSubagents == null || nextSubagents.isEmpty()) {
+            this.subagents = Collections.emptyList();
+        } else {
+            this.subagents = Collections.unmodifiableList(new ArrayList<>(nextSubagents));
+        }
+    }
+
+    public TerminalAgentStateDetector.AgentQuestionPrompt latestQuestionPrompt() {
+        return running ? latestQuestionPrompt : null;
+    }
+
+    public void setLatestQuestionPrompt(
+            TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt) {
+        this.latestQuestionPrompt = questionPrompt;
+    }
+
+    public void clearQuestionPrompt() {
+        this.latestQuestionPrompt = null;
     }
 
     public void markPartialReplay(boolean partial) {

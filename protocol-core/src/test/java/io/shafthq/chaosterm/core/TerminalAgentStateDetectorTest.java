@@ -1023,5 +1023,304 @@ public final class TerminalAgentStateDetectorTest {
             Assert.assertNull(det.evaluate(agyIdle, 6_000L).alert(), "Must not re-fire NEEDS_INPUT");
         }
     }
-}
 
+    @Test
+    public void w1_agyOrchestratorSubagentTrayHiddenMoreAndTranscriptHeaders() {
+        AnsiTerminalBuffer buf = new AnsiTerminalBuffer(110, 36, 256);
+        TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
+        ProcSnapshot agyProc = new ProcSnapshot(910L, 910L, "agy", AgentKind.AGY, "agy", 0, "", false, 1_000L);
+
+        det.onUserInput("orchestrate routing refactor\r".getBytes(StandardCharsets.UTF_8), 1_000L);
+        String orchestratorScreen =
+                "\u001B[2J\u001B[H"
+                        + "• Agent(self: Earlier Audit Worker)(inspect protocol-core) (ctrl+o to expand)\r\n"
+                        + "Schema Validator (123e4567-e89b-12d3-a456-426614174000) has been completed\r\n"
+                        + "● Task(Bootstrap Harness)\r\n"
+                        + "Waiting on parallel routing subagents to finish verification.\r\n"
+                        + "────────────────────────────────────────────────────────────────────────────\r\n"
+                        + "> \r\n"
+                        + "────────────────────────────────────────────────────────────────────────────\r\n"
+                        + "• Agent(self: Retro Routing Executor) · Gemini 4 Hydrogen  Targeting the final reposito... · 7m22s\r\n"
+                        + "  ↓ 1 more\r\n"
+                        + "────────────────────────────────────────────────────────────────────────────\r\n"
+                        + "? for shortcuts · auto · Orchestrator · Gemini 4 Hydrogen · 2 subagent(s)";
+        det.onPtyOutput(orchestratorScreen, 2_000L);
+
+        StepEvaluation s1 = det.evaluate(agyProc, 2_800L);
+        Assert.assertEquals(s1.currentState(), ActivityState.WORKING);
+        Assert.assertNull(s1.alert());
+        Assert.assertEquals(s1.activeSubagentCount(), 2);
+        Assert.assertEquals(s1.hiddenSubagentCount(), 1);
+        Assert.assertNull(s1.questionPrompt());
+        Assert.assertTrue(s1.subagents().size() >= 3, "Expected active + transcript subagents, got: " + s1.subagents());
+
+        TerminalAgentStateDetector.SubagentInfo activeTray = s1.subagents().stream()
+                .filter(sa -> "Retro Routing Executor".equals(sa.name()))
+                .findFirst()
+                .orElseThrow();
+        Assert.assertTrue(activeTray.active());
+        Assert.assertEquals(activeTray.model(), "Gemini 4 Hydrogen");
+        Assert.assertEquals(activeTray.status(), "Targeting the final reposito...");
+        Assert.assertEquals(activeTray.elapsed(), "7m22s");
+
+        for (String doneName : List.of("Earlier Audit Worker", "Schema Validator", "Bootstrap Harness")) {
+            TerminalAgentStateDetector.SubagentInfo hist = s1.subagents().stream()
+                    .filter(sa -> doneName.equals(sa.name()))
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("Missing transcript subagent: " + doneName));
+            Assert.assertFalse(hist.active(), "Historical transcript subagent must be active=false: " + doneName);
+        }
+
+        // Must remain WORKING across 90s silent subagent execution
+        StepEvaluation sMid = det.evaluate(agyProc, 92_000L);
+        Assert.assertEquals(sMid.currentState(), ActivityState.WORKING);
+        Assert.assertEquals(sMid.activeSubagentCount(), 2);
+        Assert.assertEquals(sMid.hiddenSubagentCount(), 1);
+
+        // Once active tray clears and only historical (ctrl+o to expand) / completed lines remain,
+        // historical lines MUST NOT hold WORKING!
+        String finishedScreen =
+                "\u001B[2J\u001B[H"
+                        + "• Agent(self: Earlier Audit Worker)(inspect protocol-core) (ctrl+o to expand)\r\n"
+                        + "• Agent(self: Retro Routing Executor)(target repo) (ctrl+o to expand)\r\n"
+                        + "Schema Validator (123e4567-e89b-12d3-a456-426614174000) has been completed\r\n"
+                        + "All subagents completed and routing changes merged cleanly.\r\n"
+                        + "────────────────────────────────────────────────────────────────────────────\r\n"
+                        + "> \r\n"
+                        + "────────────────────────────────────────────────────────────────────────────\r\n"
+                        + "? for shortcuts · auto · Orchestrator · Gemini 4 Hydrogen";
+        det.onPtyOutput(finishedScreen, 100_000L);
+        Assert.assertNull(det.evaluate(agyProc, 105_999L).alert());
+        StepEvaluation fin = det.evaluate(agyProc, 106_000L);
+        Assert.assertEquals(fin.currentState(), ActivityState.TASK_FINISHED);
+        Assert.assertNotNull(fin.alert());
+        Assert.assertEquals(fin.alert().alertKind(), AlertKind.TASK_FINISHED);
+        Assert.assertEquals(fin.activeSubagentCount(), 0);
+        Assert.assertEquals(fin.hiddenSubagentCount(), 0);
+        for (TerminalAgentStateDetector.SubagentInfo sa : fin.subagents()) {
+            Assert.assertFalse(sa.active(), "Completed transcript subagent must have active=false: " + sa);
+        }
+    }
+
+    @Test
+    public void w1_sixOptionNumberedAskQuestionTuiMenuWithWrappedDescriptionsAndCursorMenu() {
+        AnsiTerminalBuffer buf = new AnsiTerminalBuffer(100, 36, 256);
+        TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
+        ProcSnapshot agyProc = new ProcSnapshot(920L, 920L, "agy", AgentKind.AGY, "agy", 0, "", false, 1_000L);
+
+        String sixOptionMenu =
+                "\u001B[2J\u001B[H"
+                        + "• Read(chaos-server/pom.xml) (ctrl+o to expand)\r\n"
+                        + "──────────────────────────────────────────────────────────────────────\r\n"
+                        + "Release Rollout Configuration\r\n"
+                        + "We detected two paired workstation targets and a live relay.\r\n"
+                        + "Which rollout strategy should we execute for ChaosTerminal v4.3.0?\r\n"
+                        + "❯ 1. Canary workstation Workstation (Recommended)\r\n"
+                        + "     Deploy to local Staging workstation daemon first and run 7-gate\r\n"
+                        + "     doctor verification before wider fleet rollout.\r\n"
+                        + "  2. Direct Production Fleet\r\n"
+                        + "     Push sealed v4.3.0 jar to all paired workstations\r\n"
+                        + "     with automatic systemd service restart.\r\n"
+                        + "  3. Staging Container Only\r\n"
+                        + "     Run isolated smoke tests inside a clean container.\r\n"
+                        + "  4. Dual-Port Shadow Daemon\r\n"
+                        + "     Keep v4.2.4 active on primary port while binding\r\n"
+                        + "     v4.3.0 on shadow port 9444.\r\n"
+                        + "  5. Dry-Run Checksum Audit\r\n"
+                        + "     Build and verify SHA-256 sums without deploying.\r\n"
+                        + "  6. Custom Rollout Plan\r\n"
+                        + "     Enter custom deployment instructions.\r\n"
+                        + "Use arrow keys or 1-6 · Enter to select · Esc to cancel";
+        det.onPtyOutput(sixOptionMenu, 1_000L);
+
+        StepEvaluation ev = det.evaluate(agyProc, 1_700L);
+        Assert.assertEquals(ev.currentState(), ActivityState.NEEDS_INPUT);
+        Assert.assertNotNull(ev.alert());
+        Assert.assertEquals(ev.alert().alertKind(), AlertKind.NEEDS_INPUT);
+
+        TerminalAgentStateDetector.AgentQuestionPrompt qp = ev.questionPrompt();
+        Assert.assertNotNull(qp);
+        Assert.assertEquals(qp.promptKind(), TerminalAgentStateDetector.PROMPT_KIND_TUI_MENU);
+        Assert.assertTrue(qp.fullQuestion().contains("Release Rollout Configuration"));
+        Assert.assertTrue(qp.fullQuestion().contains("Which rollout strategy should we execute for ChaosTerminal v4.3.0?"));
+        Assert.assertFalse(qp.fullQuestion().contains("ctrl+o to expand"), "Must stop at tool header above question");
+        Assert.assertEquals(qp.options().size(), 6);
+
+        for (int idx = 0; idx < 6; idx++) {
+            TerminalAgentStateDetector.PromptOption opt = qp.options().get(idx);
+            Assert.assertEquals(opt.number(), idx + 1);
+            Assert.assertEquals(opt.focused(), idx == 0);
+            Assert.assertEquals(opt.dispatchMode(), TerminalAgentStateDetector.DISPATCH_RAW_KEYS);
+            Assert.assertEquals(opt.wireValue(), String.valueOf(idx + 1));
+            Assert.assertFalse(opt.description().isEmpty(), "Wrapped description must be captured for option " + (idx + 1));
+        }
+        Assert.assertEquals(qp.options().get(0).label(), "Canary workstation Workstation (Recommended)");
+        Assert.assertTrue(qp.options().get(0).description().contains("7-gate doctor verification"));
+        Assert.assertEquals(qp.options().get(5).label(), "Custom Rollout Plan");
+
+        // Also verify unnumbered cursor selector relative ESC[A / ESC[B + \r wire values
+        AnsiTerminalBuffer cursorBuf = new AnsiTerminalBuffer(100, 28, 256);
+        TerminalAgentStateDetector cursorDet = new TerminalAgentStateDetector(cursorBuf);
+        cursorDet.onPtyOutput(
+                "Select target environment:\r\n"
+                        + "  Alpha Cluster\r\n"
+                        + "❯ Beta Cluster\r\n"
+                        + "  Gamma Cluster\r\n"
+                        + "Use arrow keys · Enter to select",
+                2_000L);
+        StepEvaluation cev = cursorDet.evaluate(agyProc, 2_700L);
+        Assert.assertEquals(cev.currentState(), ActivityState.NEEDS_INPUT);
+        Assert.assertNotNull(cev.questionPrompt());
+        Assert.assertEquals(cev.questionPrompt().options().size(), 3);
+        Assert.assertEquals(cev.questionPrompt().options().get(0).wireValue(), "\u001B[A\r");
+        Assert.assertEquals(cev.questionPrompt().options().get(1).wireValue(), "\r");
+        Assert.assertTrue(cev.questionPrompt().options().get(1).focused());
+        Assert.assertEquals(cev.questionPrompt().options().get(2).wireValue(), "\u001B[B\r");
+    }
+
+    @Test
+    public void w1_structuredToUnblockAndConversationalQuestionsAboveBarePromptWithRunningSubagents() {
+        ProcSnapshot agyProc = new ProcSnapshot(930L, 930L, "agy", AgentKind.AGY, "agy", 0, "", false, 1_000L);
+
+        // 1. Structured `To Unblock` + `Option A` / `Option B` above `> ` WHILE subagents run below `> `
+        {
+            AnsiTerminalBuffer buf = new AnsiTerminalBuffer(110, 36, 256);
+            TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
+            det.onUserInput("run deployment wave\r".getBytes(StandardCharsets.UTF_8), 1_000L);
+            String unblockWithSubagents =
+                    "\u001B[2J\u001B[H"
+                            + "Staging keystore seal check encountered a mismatched SPKI pin.\r\n"
+                            + "To Unblock:\r\n"
+                            + "- **Option A**: Rotate staging pin to match current RSA-4096 cert\r\n"
+                            + "- **Option B**: Keep existing dual-pin config and abort staging push\r\n"
+                            + "Which option should I execute?\r\n"
+                            + "──────────────────────────────────────────────────────────────────────\r\n"
+                            + "> \r\n"
+                            + "──────────────────────────────────────────────────────────────────────\r\n"
+                            + "• Agent(self: Retro Routing Executor) · Gemini 4 Hydrogen  Targeting the final reposito... · 7m22s\r\n"
+                            + "  ↓ 1 more\r\n"
+                            + "──────────────────────────────────────────────────────────────────────\r\n"
+                            + "? for shortcuts · 2 subagent(s)";
+            det.onPtyOutput(unblockWithSubagents, 2_000L);
+
+            StepEvaluation ev = det.evaluate(agyProc, 2_700L);
+            Assert.assertEquals(ev.currentState(), ActivityState.NEEDS_INPUT);
+            Assert.assertNotNull(ev.alert());
+            Assert.assertEquals(ev.alert().alertKind(), AlertKind.NEEDS_INPUT);
+            Assert.assertEquals(ev.activeSubagentCount(), 2);
+            Assert.assertEquals(ev.hiddenSubagentCount(), 1);
+
+            TerminalAgentStateDetector.AgentQuestionPrompt qp = ev.questionPrompt();
+            Assert.assertNotNull(qp);
+            Assert.assertEquals(qp.promptKind(), TerminalAgentStateDetector.PROMPT_KIND_CHOICE_LIST);
+            Assert.assertTrue(qp.fullQuestion().contains("To Unblock:"));
+            Assert.assertEquals(qp.options().size(), 2);
+            Assert.assertEquals(qp.options().get(0).dispatchMode(), TerminalAgentStateDetector.DISPATCH_LINE_SUBMIT);
+            Assert.assertEquals(qp.options().get(0).wireValue(), "A");
+            Assert.assertEquals(qp.options().get(1).dispatchMode(), TerminalAgentStateDetector.DISPATCH_LINE_SUBMIT);
+            Assert.assertEquals(qp.options().get(1).wireValue(), "B");
+
+            det.onUserInput("A\r".getBytes(StandardCharsets.UTF_8), 3_500L);
+            Assert.assertEquals(det.currentState(), ActivityState.WORKING);
+            Assert.assertNull(det.questionPrompt());
+        }
+
+        // 2. Binary `?` question above `> ` while subagents actively run below `> ` -> DISPATCH_LINE_SUBMIT Yes/No
+        {
+            AnsiTerminalBuffer buf = new AnsiTerminalBuffer(100, 30, 256);
+            TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
+            det.onUserInput("audit and tag\r".getBytes(StandardCharsets.UTF_8), 1_000L);
+            det.onPtyOutput(
+                    "\u001B[2J\u001B[H"
+                            + "Background test worker is 80% done.\r\n"
+                            + "Should I proceed with preparing the draft release notes now?\r\n"
+                            + "────────────────────────────────────────────────────────\r\n"
+                            + "> \r\n"
+                            + "────────────────────────────────────────────────────────\r\n"
+                            + "• Agent(Test Runner) · Gemini 4 Hydrogen  Running suites... · 1m10s\r\n"
+                            + "? for shortcuts · 1 subagent(s)",
+                    2_000L);
+            StepEvaluation ev = det.evaluate(agyProc, 2_700L);
+            Assert.assertEquals(ev.currentState(), ActivityState.NEEDS_INPUT);
+            Assert.assertNotNull(ev.questionPrompt());
+            Assert.assertEquals(ev.questionPrompt().promptKind(), TerminalAgentStateDetector.PROMPT_KIND_YES_NO);
+            Assert.assertEquals(ev.questionPrompt().options().size(), 2);
+            Assert.assertEquals(ev.questionPrompt().options().get(0).dispatchMode(), TerminalAgentStateDetector.DISPATCH_LINE_SUBMIT);
+            Assert.assertEquals(ev.questionPrompt().options().get(0).wireValue(), "Yes");
+            Assert.assertEquals(ev.questionPrompt().options().get(1).wireValue(), "No");
+        }
+    }
+
+    @Test
+    public void w1_wsEnvelopeCodecRoundTripSubagentsAndQuestionPromptAcrossListStateAndAlert() {
+        List<TerminalAgentStateDetector.SubagentInfo> subs = List.of(
+                new TerminalAgentStateDetector.SubagentInfo(
+                        "Retro Routing Executor", "Gemini 4 Hydrogen", "Targeting the final reposito...", "7m22s", true),
+                new TerminalAgentStateDetector.SubagentInfo(
+                        "Earlier Audit Worker", "", "completed", "", false));
+        String longMultilineQuestion = "Line 1: Deployment Architecture Decision\n"
+                + ("Detail line with multi-line context for mobile prompt sheet.\n").repeat(25)
+                + "Which rollout strategy should we execute?";
+        Assert.assertTrue(longMultilineQuestion.length() > 1_400 && longMultilineQuestion.length() < 2_400);
+
+        TerminalAgentStateDetector.AgentQuestionPrompt prompt =
+                new TerminalAgentStateDetector.AgentQuestionPrompt(
+                        longMultilineQuestion,
+                        TerminalAgentStateDetector.PROMPT_KIND_TUI_MENU,
+                        List.of(
+                                new TerminalAgentStateDetector.PromptOption(
+                                        1, "Alpha", "First target", false,
+                                        TerminalAgentStateDetector.DISPATCH_RAW_KEYS, "\u001B[A\r"),
+                                new TerminalAgentStateDetector.PromptOption(
+                                        2, "Beta", "Focused target", true,
+                                        TerminalAgentStateDetector.DISPATCH_RAW_KEYS, "\r")));
+
+        SessionSummary enrichedSummary = new SessionSummary(
+                "sess-w1", "agy · main", "/repo", 120, 36, "tmux", true, 0,
+                "Which rollout strategy?", 1_700_000_000L,
+                SessionSummary.STATE_NEEDS_INPUT, "agy", 4096L, 0L, true,
+                2, 1, subs, prompt);
+        WsEnvelope listDecoded = WsEnvelopeCodec.decode(
+                WsEnvelopeCodec.encode(WsEnvelope.sessionList("req-w1", List.of(enrichedSummary))));
+        Assert.assertEquals(listDecoded.sessions().size(), 1);
+        SessionSummary sOut = listDecoded.sessions().get(0);
+        Assert.assertEquals(sOut, enrichedSummary);
+        Assert.assertEquals(sOut.activeSubagentCount(), 2);
+        Assert.assertEquals(sOut.hiddenSubagentCount(), 1);
+        Assert.assertEquals(sOut.subagents(), subs);
+        Assert.assertEquals(sOut.questionPrompt(), prompt);
+
+        WsEnvelope actEnv = WsEnvelope.sessionActivityState(
+                "sess-w1", SessionSummary.STATE_NEEDS_INPUT, "agy", 1_700_000_100L,
+                2, 1, subs, prompt);
+        WsEnvelope actDecoded = WsEnvelopeCodec.decode(WsEnvelopeCodec.encode(actEnv));
+        Assert.assertEquals(actDecoded.type(), WsEnvelope.TYPE_SESSION_ACTIVITY_STATE);
+        Assert.assertEquals(actDecoded.sessionId(), "sess-w1");
+        Assert.assertEquals(actDecoded.activeSubagentCount(), 2);
+        Assert.assertEquals(actDecoded.hiddenSubagentCount(), 1);
+        Assert.assertEquals(actDecoded.subagents(), subs);
+        Assert.assertEquals(actDecoded.questionPrompt(), prompt);
+
+        WsEnvelope alertEnv = WsEnvelope.sessionAlert(
+                "sess-w1", "agy · main", WsEnvelope.ALERT_NEEDS_INPUT, longMultilineQuestion,
+                1_700_000_200L, 77L, SessionSummary.STATE_NEEDS_INPUT, "agy", null,
+                2, 1, subs, prompt);
+        WsEnvelope alertDecoded = WsEnvelopeCodec.decode(WsEnvelopeCodec.encode(alertEnv));
+        Assert.assertEquals(alertDecoded.type(), WsEnvelope.TYPE_SESSION_ALERT);
+        Assert.assertEquals(alertDecoded.message(), longMultilineQuestion);
+        Assert.assertEquals(alertDecoded.activeSubagentCount(), 2);
+        Assert.assertEquals(alertDecoded.hiddenSubagentCount(), 1);
+        Assert.assertEquals(alertDecoded.subagents(), subs);
+        Assert.assertEquals(alertDecoded.questionPrompt(), prompt);
+
+        WsEnvelope secretAlert = WsEnvelope.sessionAlert(
+                "sess-w1", "sudo", WsEnvelope.ALERT_NEEDS_INPUT, "[sudo] password for mohab: ",
+                1_700_000_300L, 78L, SessionSummary.STATE_NEEDS_INPUT, "sudo", null,
+                0, 0, List.of(),
+                new TerminalAgentStateDetector.AgentQuestionPrompt(
+                        "[sudo] password for mohab: ", TerminalAgentStateDetector.PROMPT_KIND_FREE_TEXT, List.of()));
+        WsEnvelope secretDecoded = WsEnvelopeCodec.decode(WsEnvelopeCodec.encode(secretAlert));
+        Assert.assertEquals(secretDecoded.message(), "Authentication prompt waiting for input");
+        Assert.assertEquals(secretDecoded.questionPrompt().fullQuestion(), "Authentication prompt waiting for input");
+    }
+}

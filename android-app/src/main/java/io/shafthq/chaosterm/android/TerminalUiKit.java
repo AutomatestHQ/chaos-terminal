@@ -33,6 +33,11 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -46,6 +51,7 @@ final class TerminalUiKit {
     static final int LARGE_PASTE_CHAR_THRESHOLD = 4_096;
     static final int LARGE_PASTE_LINE_THRESHOLD = 40;
     private static final long FOREGROUND_ALERT_HUD_AUTO_HIDE_MS = 8_000L;
+    private static final long FOREGROUND_QUESTION_HUD_AUTO_HIDE_MS = 16_000L;
     static final long PARTIAL_REPLAY_AUTO_DISMISS_MS = 6_000L;
 
     private TerminalUiKit() {}
@@ -306,6 +312,60 @@ final class TerminalUiKit {
         return trimmed;
     }
 
+    static boolean extractAndConsumeOpenQuestionSheetExtra(Intent intent) {
+        if (intent == null || !intent.hasExtra(TerminalWatchController.EXTRA_OPEN_QUESTION_SHEET)) {
+            return false;
+        }
+        boolean open =
+                intent.getBooleanExtra(TerminalWatchController.EXTRA_OPEN_QUESTION_SHEET, false);
+        intent.removeExtra(TerminalWatchController.EXTRA_OPEN_QUESTION_SHEET);
+        return open;
+    }
+
+    static String formatTopSessionStatePillText(TerminalSessionModel active) {
+        if (active == null) {
+            return "Idle";
+        }
+        int activeSubs = active.activeSubagentCount();
+        int totalSubs = active.subagents().size();
+        if (active.needsInput()) {
+            if (activeSubs > 0) {
+                return "Needs Input · "
+                        + activeSubs
+                        + (activeSubs == 1 ? " subagent ▾" : " subagents ▾");
+            }
+            return "Needs Input ▾";
+        }
+        if (active.isWorking()) {
+            if (activeSubs > 0) {
+                return "Running · "
+                        + activeSubs
+                        + (activeSubs == 1 ? " subagent ▾" : " subagents ▾");
+            }
+            if (totalSubs > 0) {
+                return "Running · "
+                        + totalSubs
+                        + (totalSubs == 1 ? " subagent ▾" : " subagents ▾");
+            }
+            return "Running";
+        }
+        if (active.isTaskFinished()) {
+            if (totalSubs > 0) {
+                return "Turn Done · "
+                        + totalSubs
+                        + (totalSubs == 1 ? " subagent ▾" : " subagents ▾");
+            }
+            return "Turn Done";
+        }
+        if (!active.running()) {
+            return "Exited";
+        }
+        if (totalSubs > 0) {
+            return "Idle · " + totalSubs + (totalSubs == 1 ? " subagent ▾" : " subagents ▾");
+        }
+        return "Idle";
+    }
+
     static boolean shouldUseCompactTopBarChrome(int screenWidthDp, float fontScale) {
         return (screenWidthDp > 0 && screenWidthDp < 390) || fontScale > 1.2f;
     }
@@ -387,6 +447,14 @@ final class TerminalUiKit {
             void onRetryReconnectNow();
 
             void onSelectAlertedSession(String sessionId);
+
+            default void onSelectAlertedSession(String sessionId, boolean openQuestionSheet) {
+                onSelectAlertedSession(sessionId);
+            }
+
+            default void onTopStatePillTapped() {}
+
+            default void onOpenActiveQuestionSheet() {}
         }
 
         private final Activity activity;
@@ -416,7 +484,16 @@ final class TerminalUiKit {
         TextView foregroundAlertHudChip;
         GradientDrawable foregroundAlertHudBg;
         private String foregroundAlertTargetSessionId = null;
+        private boolean foregroundAlertOpenQuestionSheet = false;
         private final Runnable hideForegroundAlertHudRunnable = this::dismissForegroundAlertHudChip;
+
+        LinearLayout agentQuestionBannerView;
+        GradientDrawable agentQuestionBannerBg;
+        TextView agentQuestionBannerText;
+        TextView agentQuestionAnswerBtn;
+        TextView agentQuestionDismissBtn;
+        private String dismissedQuestionFingerprint = null;
+        private String lastRenderedQuestionBannerKey = null;
         LinearLayout topHandshakeBannerView;
         TextView topHandshakeBannerText;
 
@@ -599,6 +676,7 @@ final class TerminalUiKit {
             topHudHeaderSlot.setPadding(d(8), d(2), d(8), d(2));
             addHudChildWithBottomMargin(
                     topHudHeaderSlot, copySheetController.buildFindInScrollbackHudBar(), d(2));
+            addHudChildWithBottomMargin(topHudHeaderSlot, buildAgentQuestionBanner(pal), d(2));
             addHudChildWithBottomMargin(topHudHeaderSlot, buildForegroundAlertHudChip(pal), d(2));
             addHudChildWithBottomMargin(topHudHeaderSlot, buildTopHandshakeIndicatorBanner(pal), d(2));
             addHudChildWithBottomMargin(topHudHeaderSlot, buildPartialReplayBanner(pal), d(2));
@@ -783,6 +861,9 @@ final class TerminalUiKit {
             topSessionStatePillBg.setCornerRadius(d(6));
             topSessionStatePillBg.setStroke(d(1), pal.divider);
             topSessionStatePillView.setBackground(topSessionStatePillBg);
+            topSessionStatePillView.setClickable(true);
+            topSessionStatePillView.setFocusable(true);
+            topSessionStatePillView.setOnClickListener(v -> actions.onTopStatePillTapped());
             topSessionStatePillView.setVisibility(View.GONE);
             LinearLayout.LayoutParams statePillLp =
                     new LinearLayout.LayoutParams(
@@ -959,6 +1040,127 @@ final class TerminalUiKit {
             return partialReplayBannerView;
         }
 
+        LinearLayout buildAgentQuestionBanner(ThemePalette pal) {
+            agentQuestionBannerView = new LinearLayout(activity);
+            agentQuestionBannerView.setOrientation(LinearLayout.HORIZONTAL);
+            agentQuestionBannerView.setGravity(Gravity.CENTER_VERTICAL);
+            agentQuestionBannerView.setPadding(d(10), d(6), d(8), d(6));
+            agentQuestionBannerView.setElevation(d(6));
+            agentQuestionBannerBg =
+                    roundedSurface(pal.amberTint, d(12), Math.max(2, d(1)), pal.amber);
+            agentQuestionBannerView.setBackground(agentQuestionBannerBg);
+            agentQuestionBannerView.setClickable(true);
+            agentQuestionBannerView.setFocusable(true);
+            agentQuestionBannerView.setOnClickListener(v -> actions.onOpenActiveQuestionSheet());
+            agentQuestionBannerView.setVisibility(View.GONE);
+
+            agentQuestionBannerText = new TextView(activity);
+            agentQuestionBannerText.setTextColor(pal.textPrimary);
+            agentQuestionBannerText.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            agentQuestionBannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            agentQuestionBannerText.setMaxLines(2);
+            agentQuestionBannerText.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams txtLp =
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            txtLp.setMarginEnd(d(6));
+            agentQuestionBannerView.addView(agentQuestionBannerText, txtLp);
+
+            agentQuestionAnswerBtn =
+                    createCompactBannerButton(
+                            activity,
+                            "View & Answer",
+                            pal.jumpPillFill,
+                            pal.jumpPillText,
+                            pal.accentCyan);
+            agentQuestionAnswerBtn.setMinHeight(d(34));
+            agentQuestionAnswerBtn.setMinimumHeight(d(34));
+            agentQuestionAnswerBtn.setPadding(d(10), d(4), d(10), d(4));
+            agentQuestionAnswerBtn.setOnClickListener(v -> actions.onOpenActiveQuestionSheet());
+            LinearLayout.LayoutParams ansLp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            ansLp.setMarginEnd(d(4));
+            agentQuestionBannerView.addView(agentQuestionAnswerBtn, ansLp);
+
+            agentQuestionDismissBtn =
+                    createCompactBannerButton(
+                            activity, "✕", pal.bgElevated, pal.textMuted, pal.border);
+            agentQuestionDismissBtn.setMinWidth(d(34));
+            agentQuestionDismissBtn.setMinimumWidth(d(34));
+            agentQuestionDismissBtn.setMinHeight(d(34));
+            agentQuestionDismissBtn.setMinimumHeight(d(34));
+            agentQuestionDismissBtn.setPadding(d(6), d(4), d(6), d(4));
+            agentQuestionDismissBtn.setContentDescription("Dismiss agent question banner");
+            agentQuestionDismissBtn.setOnClickListener(
+                    v -> {
+                        dismissedQuestionFingerprint = lastRenderedQuestionBannerKey;
+                        agentQuestionBannerView.setVisibility(View.GONE);
+                        syncHeaderSlotVisibility();
+                    });
+            agentQuestionBannerView.addView(agentQuestionDismissBtn);
+            return agentQuestionBannerView;
+        }
+
+        void unDismissAgentQuestionBanner() {
+            this.dismissedQuestionFingerprint = null;
+        }
+
+        void bindAgentQuestionBanner(TerminalSessionModel active, ThemePalette pal) {
+            if (agentQuestionBannerView == null || agentQuestionBannerText == null) {
+                return;
+            }
+            TerminalAgentStateDetector.AgentQuestionPrompt qp =
+                    active != null ? active.latestQuestionPrompt() : null;
+            boolean shouldOfferBanner =
+                    active != null && active.running() && (active.needsInput() || qp != null);
+            if (!shouldOfferBanner) {
+                if (agentQuestionBannerView.getVisibility() != View.GONE) {
+                    agentQuestionBannerView.setVisibility(View.GONE);
+                    syncHeaderSlotVisibility();
+                }
+                return;
+            }
+            String rawQ =
+                    (qp != null && !qp.fullQuestion().isEmpty())
+                            ? qp.fullQuestion()
+                            : active.previewLine();
+            String cleanOneLine =
+                    TerminalWatchController.sanitizeTerminalPreview(rawQ, 220)
+                            .replace('\n', ' ')
+                            .replaceAll("\\s{2,}", " ")
+                            .trim();
+            if (cleanOneLine.isEmpty()) {
+                cleanOneLine = "Agent is asking a question and waiting for your choice.";
+            }
+            int optCount = (qp != null && qp.options() != null) ? qp.options().size() : 0;
+            String key = active.sessionId() + "|" + cleanOneLine + "|" + optCount;
+            if (key.equals(dismissedQuestionFingerprint)) {
+                if (agentQuestionBannerView.getVisibility() != View.GONE) {
+                    agentQuestionBannerView.setVisibility(View.GONE);
+                    syncHeaderSlotVisibility();
+                }
+                return;
+            }
+            if (!Objects.equals(key, lastRenderedQuestionBannerKey)) {
+                lastRenderedQuestionBannerKey = key;
+                String prefix =
+                        optCount > 0
+                                ? ("❓ Question (" + optCount + " options): ")
+                                : "❓ Agent Question: ";
+                agentQuestionBannerText.setText(prefix + cleanOneLine);
+            }
+            if (pal != null && agentQuestionBannerBg != null) {
+                agentQuestionBannerBg.setColor(pal.amberTint);
+                agentQuestionBannerBg.setStroke(Math.max(2, d(1)), pal.amber);
+                agentQuestionBannerText.setTextColor(pal.textPrimary);
+            }
+            if (agentQuestionBannerView.getVisibility() != View.VISIBLE) {
+                agentQuestionBannerView.setVisibility(View.VISIBLE);
+                syncHeaderSlotVisibility();
+            }
+        }
+
         TextView buildForegroundAlertHudChip(ThemePalette pal) {
             foregroundAlertHudChip = new TextView(activity);
             foregroundAlertHudChip.setTextColor(pal.amber);
@@ -980,9 +1182,10 @@ final class TerminalUiKit {
             foregroundAlertHudChip.setOnClickListener(
                     v -> {
                         String target = foregroundAlertTargetSessionId;
+                        boolean openQ = foregroundAlertOpenQuestionSheet;
                         dismissForegroundAlertHudChip();
                         if (target != null && !target.isEmpty()) {
-                            actions.onSelectAlertedSession(target);
+                            actions.onSelectAlertedSession(target, openQ);
                         }
                     });
             return foregroundAlertHudChip;
@@ -1200,6 +1403,11 @@ final class TerminalUiKit {
         }
 
         void bindNoActiveSessionHeader(String fallbackHostPort) {
+            if (agentQuestionBannerView != null
+                    && agentQuestionBannerView.getVisibility() != View.GONE) {
+                agentQuestionBannerView.setVisibility(View.GONE);
+                syncHeaderSlotVisibility();
+            }
             topSessionTitleView.setText("ChaosTerminal");
             if (topSessionStatePillView != null) {
                 topSessionStatePillView.setVisibility(View.GONE);
@@ -1217,36 +1425,33 @@ final class TerminalUiKit {
                 lastRenderedTitle = conciseTitle;
                 topSessionTitleView.setText(conciseTitle);
             }
-            final String statePillText;
+            final String statePillText = formatTopSessionStatePillText(active);
             final int pillTextColor;
             final int pillStrokeColor;
             final int pillFillColor;
             if (active.needsInput()) {
-                statePillText = "Needs Input";
                 pillTextColor = pal.amber;
                 pillStrokeColor = pal.red;
                 pillFillColor = pal.amberTint;
             } else if (active.isWorking()) {
-                statePillText = "Running";
                 pillTextColor = pal.accentCyan;
                 pillStrokeColor = pal.accentCyan;
                 pillFillColor = pal.rawCyanTint;
             } else if (active.isTaskFinished()) {
-                statePillText = "Turn Done";
                 pillTextColor = pal.emerald;
                 pillStrokeColor = pal.emerald;
                 pillFillColor = pal.emeraldTint;
             } else if (!active.running()) {
-                statePillText = "Exited";
                 pillTextColor = pal.textMuted;
                 pillStrokeColor = pal.divider;
                 pillFillColor = pal.bgElevated;
             } else {
-                statePillText = "Idle";
-                pillTextColor = pal.textMuted;
-                pillStrokeColor = pal.divider;
+                boolean hasSubHistory = !active.subagents().isEmpty();
+                pillTextColor = hasSubHistory ? pal.accentCyan : pal.textMuted;
+                pillStrokeColor = hasSubHistory ? pal.accentBlue : pal.divider;
                 pillFillColor = pal.bgElevated;
             }
+            bindAgentQuestionBanner(active, pal);
 
             if (topSessionStatePillView != null && topSessionStatePillBg != null) {
                 String pillKey = pal.isLight + "|" + statePillText;
@@ -1348,14 +1553,30 @@ final class TerminalUiKit {
             }
             foregroundAlertTargetSessionId = alert.sessionId();
             boolean needsInput = "NEEDS_INPUT".equals(alert.alertKind());
+            foregroundAlertOpenQuestionSheet = needsInput;
             int accent = needsInput ? pal.amber : pal.emerald;
             int strokeAccent = needsInput ? pal.red : pal.emerald;
             String concise =
                     SessionNameStore.resolveDisplayName(activity, alert.sessionId(), alert.title());
+            String qSnippet = "";
+            if (needsInput) {
+                String raw =
+                        (alert.questionPrompt() != null
+                                        && !alert.questionPrompt().fullQuestion().isEmpty())
+                                ? alert.questionPrompt().fullQuestion()
+                                : alert.message();
+                qSnippet =
+                        TerminalWatchController.sanitizeTerminalPreview(raw, 80)
+                                .replace('\n', ' ')
+                                .trim();
+            }
             String text =
-                    (needsInput ? "🟡 Input Needed: " : "✅ Turn Done: ")
-                            + concise
-                            + " · Tap to switch";
+                    needsInput
+                            ? ("🟡 Question in "
+                                    + concise
+                                    + (qSnippet.isEmpty() ? "" : (": " + qSnippet))
+                                    + " · Tap to answer")
+                            : ("✅ Turn Done: " + concise + " · Tap to switch");
 
             foregroundAlertHudChip.removeCallbacks(hideForegroundAlertHudRunnable);
             foregroundAlertHudChip.setText(text);
@@ -1366,11 +1587,15 @@ final class TerminalUiKit {
             foregroundAlertHudChip.setVisibility(View.VISIBLE);
             syncHeaderSlotVisibility();
             foregroundAlertHudChip.postDelayed(
-                    hideForegroundAlertHudRunnable, FOREGROUND_ALERT_HUD_AUTO_HIDE_MS);
+                    hideForegroundAlertHudRunnable,
+                    needsInput
+                            ? FOREGROUND_QUESTION_HUD_AUTO_HIDE_MS
+                            : FOREGROUND_ALERT_HUD_AUTO_HIDE_MS);
         }
 
         void dismissForegroundAlertHudChip() {
             foregroundAlertTargetSessionId = null;
+            foregroundAlertOpenQuestionSheet = false;
             if (foregroundAlertHudChip != null) {
                 foregroundAlertHudChip.removeCallbacks(hideForegroundAlertHudRunnable);
                 foregroundAlertHudChip.setVisibility(View.GONE);
@@ -1459,6 +1684,17 @@ final class TerminalUiKit {
                                 d(9),
                                 0,
                                 d(9)));
+            }
+            if (agentQuestionBannerView != null && agentQuestionBannerBg != null) {
+                agentQuestionBannerBg.setColor(pal.amberTint);
+                agentQuestionBannerBg.setStroke(Math.max(2, d(1)), pal.amber);
+                agentQuestionBannerText.setTextColor(pal.textPrimary);
+                agentQuestionAnswerBtn.setTextColor(pal.jumpPillText);
+                agentQuestionAnswerBtn.setBackground(
+                        roundedSurface(pal.jumpPillFill, d(12), d(1), pal.accentCyan));
+                agentQuestionDismissBtn.setTextColor(pal.textMuted);
+                agentQuestionDismissBtn.setBackground(
+                        roundedSurface(pal.bgElevated, d(12), d(1), pal.border));
             }
             if (topHandshakeBannerView != null) {
                 topHandshakeBannerView.setBackground(

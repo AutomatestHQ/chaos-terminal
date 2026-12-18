@@ -1,0 +1,85 @@
+{
+  "schema_version": "1.0",
+  "repository": "AutomatestHQ/chaos-terminal",
+  "default_triage_status": "needs-triage",
+  "templates": {
+    "bug_report": ".github/ISSUE_TEMPLATE/bug_report.yml",
+    "feature_request": ".github/ISSUE_TEMPLATE/feature_request.yml",
+    "epic": ".github/ISSUE_TEMPLATE/epic.yml",
+    "config": ".github/ISSUE_TEMPLATE/config.yml"
+  },
+  "labels": [
+    {
+      "name": "bug",
+      "category": "type",
+      "color": "d73a4a",
+      "description": "Verified functional regression, crash, or protocol invariant defect"
+    },
+    {
+      "name": "enhancement",
+      "category": "type",
+      "color": "a2eeef",
+      "description": "New feature or UX/ergonomics improvement preserving zero-trust invariants"
+    },
+    {
+      "name": "documentation",
+      "category": "type",
+      "color": "0075ca",
+      "description": "Architecture, security specification, governance, or setup guide update"
+    },
+    {
+      "name": "accessibility",
+      "category": "quality",
+      "color": "5319e7",
+      "description": "TalkBack semantics, 48dp touch targets, WCAG contrast, or keyboard navigation"
+    },
+    {
+      "name": "type:epic",
+      "category": "type",
+      "color": "3e4b9e",
+      "description": "Multi-module wave epic coordinating architectural or cross-layer deliverables"
+    },
+    {
+      "name": "area:android",
+      "category": "area",
+      "color": "1d76db",
+      "description": "android-app module (UI, IME key dock, StrongBox vault, ForegroundService watch)"
+    },
+    {
+      "name": "area:protocol-core",
+      "category": "area",
+      "color": "0e8a16",
+      "description": "protocol-core module (VT100/ANSI parser, mTLS/E2EE crypto, WireCodec, key encoder)"
+    },
+    {
+      "name": "area:server",
+      "category": "area",
+      "color": "fbca04",
+      "description": "chaos-server daemon (PTY/tmux/ConPTY multiplexer, OIDC/ARP gates, desktop mirror)"
+    },
+    {
+      "name": "priority:high",
+      "category": "priority",
+      "color": "b60205",
+      "description": "High-priority security, data-loss prevention, or session stability item"
+    },
+    {
+      "name": "dependencies",
+      "category": "maintenance",
+      "color": "0366d6",
+      "description": "Dependency version, CVE audit, or toolchain update"
+    },
+    {
+      "name": "maven",
+      "category": "maintenance",
+      "color": "c2e0c6",
+      "description": "Maven build reactor, JVM TestNG plugins, or Java 17 dependency update"
+    },
+    {
+      "name": "github-actions",
+      "category": "maintenance",
+      "color": "2088ff",
+      "description": "40-char SHA-pinned GitHub Actions CI, CodeQL audit, or release workflow update"
+    }
+  ]
+}

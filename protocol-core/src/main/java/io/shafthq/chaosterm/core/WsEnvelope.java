@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -175,6 +176,10 @@ public final class WsEnvelope {
     private final Boolean allowSudo;
     private final String hostOsFamily;
     private final Boolean daemonRestartNeededForSudo;
+    private final int activeSubagentCount;
+    private final int hiddenSubagentCount;
+    private final List<TerminalAgentStateDetector.SubagentInfo> subagents;
+    private final TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt;
 
     public WsEnvelope(
             String type,
@@ -371,7 +376,62 @@ public final class WsEnvelope {
                 signal, force, dataBase64, data, isReplay, partialReplay, replayComplete,
                 exitCode, sessions, code, message, quiet, watchedSessionIds, watchedSessionIds != null,
                 alertKind, alertSeq, activityState, activeCommand,
-                null, null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null,
+                0, 0, Collections.emptyList(), null);
+    }
+
+    public WsEnvelope(
+            String type,
+            String requestId,
+            String idToken,
+            String deviceSeal,
+            String clientAndroidIdHash,
+            String clientDeviceSealHash,
+            Long timestampMs,
+            String nonceHex,
+            String transcriptHmacHex,
+            String serverNonceHex,
+            String hostMacProofHmacHex,
+            String sessionId,
+            String createdSessionId,
+            String title,
+            String cwd,
+            Integer cols,
+            Integer rows,
+            String shell,
+            String backend,
+            Boolean headed,
+            String signal,
+            Boolean force,
+            String dataBase64,
+            String data,
+            Boolean isReplay,
+            Boolean partialReplay,
+            Boolean replayComplete,
+            Integer exitCode,
+            List<SessionSummary> sessions,
+            String code,
+            String message,
+            Boolean quiet,
+            List<String> watchedSessionIds,
+            String alertKind,
+            Long alertSeq,
+            String activityState,
+            String activeCommand,
+            int activeSubagentCount,
+            int hiddenSubagentCount,
+            List<TerminalAgentStateDetector.SubagentInfo> subagents,
+            TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt
+    ) {
+        this(
+                type, requestId, idToken, deviceSeal, clientAndroidIdHash, clientDeviceSealHash,
+                timestampMs, nonceHex, transcriptHmacHex, serverNonceHex, hostMacProofHmacHex,
+                sessionId, createdSessionId, title, cwd, cols, rows, shell, backend, headed,
+                signal, force, dataBase64, data, isReplay, partialReplay, replayComplete,
+                exitCode, sessions, code, message, quiet, watchedSessionIds, watchedSessionIds != null,
+                alertKind, alertSeq, activityState, activeCommand,
+                null, null, null, null, null, null, null, null, null, null,
+                activeSubagentCount, hiddenSubagentCount, subagents, questionPrompt);
     }
 
     private WsEnvelope(
@@ -423,6 +483,72 @@ public final class WsEnvelope {
             Boolean allowSudo,
             String hostOsFamily,
             Boolean daemonRestartNeededForSudo
+    ) {
+        this(
+                type, requestId, idToken, deviceSeal, clientAndroidIdHash, clientDeviceSealHash,
+                timestampMs, nonceHex, transcriptHmacHex, serverNonceHex, hostMacProofHmacHex,
+                sessionId, createdSessionId, title, cwd, cols, rows, shell, backend, headed,
+                signal, force, dataBase64, data, isReplay, partialReplay, replayComplete,
+                exitCode, sessions, code, message, quiet, watchedSessionIds, explicitWatchedSessionIdsFlag,
+                alertKind, alertSeq, activityState, activeCommand,
+                resumeWatermarks, lastAlertSeq, startOffset, endOffset, serverTimestampMs, serverHealth,
+                sudoSupported, allowSudo, hostOsFamily, daemonRestartNeededForSudo,
+                0, 0, Collections.emptyList(), null);
+    }
+
+    private WsEnvelope(
+            String type,
+            String requestId,
+            String idToken,
+            String deviceSeal,
+            String clientAndroidIdHash,
+            String clientDeviceSealHash,
+            Long timestampMs,
+            String nonceHex,
+            String transcriptHmacHex,
+            String serverNonceHex,
+            String hostMacProofHmacHex,
+            String sessionId,
+            String createdSessionId,
+            String title,
+            String cwd,
+            Integer cols,
+            Integer rows,
+            String shell,
+            String backend,
+            Boolean headed,
+            String signal,
+            Boolean force,
+            String dataBase64,
+            String data,
+            Boolean isReplay,
+            Boolean partialReplay,
+            Boolean replayComplete,
+            Integer exitCode,
+            List<SessionSummary> sessions,
+            String code,
+            String message,
+            Boolean quiet,
+            List<String> watchedSessionIds,
+            boolean explicitWatchedSessionIdsFlag,
+            String alertKind,
+            Long alertSeq,
+            String activityState,
+            String activeCommand,
+            Map<String, Long> resumeWatermarks,
+            Long lastAlertSeq,
+            Long startOffset,
+            Long endOffset,
+            Long serverTimestampMs,
+            ServerHealthSnapshot serverHealth,
+            Boolean sudoSupported,
+            Boolean allowSudo,
+            String hostOsFamily,
+            Boolean daemonRestartNeededForSudo,
+            int activeSubagentCount,
+            int hiddenSubagentCount,
+            List<TerminalAgentStateDetector.SubagentInfo> subagents,
+            TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt
     ) {
         Objects.requireNonNull(type, "type must not be null");
         this.type = type;
@@ -517,6 +643,20 @@ public final class WsEnvelope {
         this.allowSudo = allowSudo;
         this.hostOsFamily = hostOsFamily;
         this.daemonRestartNeededForSudo = daemonRestartNeededForSudo;
+        this.activeSubagentCount = Math.max(0, activeSubagentCount);
+        this.hiddenSubagentCount = Math.max(0, hiddenSubagentCount);
+        if (subagents == null || subagents.isEmpty()) {
+            this.subagents = Collections.emptyList();
+        } else {
+            List<TerminalAgentStateDetector.SubagentInfo> cleanSubs = new ArrayList<>(subagents.size());
+            for (TerminalAgentStateDetector.SubagentInfo sa : subagents) {
+                if (sa != null) {
+                    cleanSubs.add(sa);
+                }
+            }
+            this.subagents = cleanSubs.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(cleanSubs));
+        }
+        this.questionPrompt = questionPrompt;
     }
 
     public String type() { return type; }
@@ -569,6 +709,10 @@ public final class WsEnvelope {
     public Boolean allowSudo() { return allowSudo; }
     public String hostOsFamily() { return hostOsFamily; }
     public Boolean daemonRestartNeededForSudo() { return daemonRestartNeededForSudo; }
+    public int activeSubagentCount() { return activeSubagentCount; }
+    public int hiddenSubagentCount() { return hiddenSubagentCount; }
+    public List<TerminalAgentStateDetector.SubagentInfo> subagents() { return subagents; }
+    public TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt() { return questionPrompt; }
 
     public Long resumeWatermark() {
         if (startOffset != null) {
@@ -643,6 +787,10 @@ public final class WsEnvelope {
         b.allowSudo = this.allowSudo;
         b.hostOsFamily = this.hostOsFamily;
         b.daemonRestartNeededForSudo = this.daemonRestartNeededForSudo;
+        b.activeSubagentCount = this.activeSubagentCount;
+        b.hiddenSubagentCount = this.hiddenSubagentCount;
+        b.subagents = this.subagents;
+        b.questionPrompt = this.questionPrompt;
         return b;
     }
 
@@ -695,6 +843,10 @@ public final class WsEnvelope {
         private Boolean allowSudo;
         private String hostOsFamily;
         private Boolean daemonRestartNeededForSudo;
+        private int activeSubagentCount;
+        private int hiddenSubagentCount;
+        private List<TerminalAgentStateDetector.SubagentInfo> subagents;
+        private TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt;
 
         private Builder(String type) {
             this.type = Objects.requireNonNull(type, "type must not be null");
@@ -787,6 +939,26 @@ public final class WsEnvelope {
             return this;
         }
 
+        public Builder activeSubagentCount(int activeSubagentCount) {
+            this.activeSubagentCount = Math.max(0, activeSubagentCount);
+            return this;
+        }
+
+        public Builder hiddenSubagentCount(int hiddenSubagentCount) {
+            this.hiddenSubagentCount = Math.max(0, hiddenSubagentCount);
+            return this;
+        }
+
+        public Builder subagents(List<TerminalAgentStateDetector.SubagentInfo> subagents) {
+            this.subagents = subagents;
+            return this;
+        }
+
+        public Builder questionPrompt(TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt) {
+            this.questionPrompt = questionPrompt;
+            return this;
+        }
+
         public WsEnvelope build() {
             return new WsEnvelope(
                     type, requestId, idToken, deviceSeal, clientAndroidIdHash, clientDeviceSealHash,
@@ -796,7 +968,8 @@ public final class WsEnvelope {
                     exitCode, sessions, code, message, quiet, watchedSessionIds,
                     explicitWatchedSessionIds, alertKind, alertSeq, activityState, activeCommand,
                     resumeWatermarks, lastAlertSeq, startOffset, endOffset, serverTimestampMs, serverHealth,
-                    sudoSupported, allowSudo, hostOsFamily, daemonRestartNeededForSudo);
+                    sudoSupported, allowSudo, hostOsFamily, daemonRestartNeededForSudo,
+                    activeSubagentCount, hiddenSubagentCount, subagents, questionPrompt);
         }
     }
 
@@ -1082,6 +1255,62 @@ public final class WsEnvelope {
                 Boolean.valueOf(quiet), watchedSessionIds, null, null, null, null);
     }
 
+    public static WsEnvelope sessionActivityState(
+            String sessionId,
+            String activityState,
+            String activeCommand) {
+        return sessionActivityState(sessionId, activityState, activeCommand, 0, 0, Collections.emptyList(), null);
+    }
+
+    public static WsEnvelope sessionActivityState(
+            String sessionId,
+            String activityState,
+            String activeCommand,
+            int activeSubagentCount,
+            int hiddenSubagentCount,
+            List<TerminalAgentStateDetector.SubagentInfo> subagents,
+            TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt) {
+        return builder(TYPE_SESSION_ACTIVITY_STATE)
+                .sessionId(sessionId)
+                .activityState(activityState)
+                .activeCommand(activeCommand)
+                .activeSubagentCount(activeSubagentCount)
+                .hiddenSubagentCount(hiddenSubagentCount)
+                .subagents(subagents)
+                .questionPrompt(questionPrompt)
+                .build();
+    }
+
+    public static WsEnvelope sessionActivityState(
+            String sessionId,
+            String activityState,
+            String activeCommand,
+            long timestampMs) {
+        return sessionActivityState(
+                sessionId, activityState, activeCommand, timestampMs, 0, 0, Collections.emptyList(), null);
+    }
+
+    public static WsEnvelope sessionActivityState(
+            String sessionId,
+            String activityState,
+            String activeCommand,
+            long timestampMs,
+            int activeSubagentCount,
+            int hiddenSubagentCount,
+            List<TerminalAgentStateDetector.SubagentInfo> subagents,
+            TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt) {
+        return builder(TYPE_SESSION_ACTIVITY_STATE)
+                .sessionId(sessionId)
+                .timestampMs(timestampMs)
+                .activityState(activityState)
+                .activeCommand(activeCommand)
+                .activeSubagentCount(activeSubagentCount)
+                .hiddenSubagentCount(hiddenSubagentCount)
+                .subagents(subagents)
+                .questionPrompt(questionPrompt)
+                .build();
+    }
+
     public static WsEnvelope sessionAlert(
             String sessionId,
             String title,
@@ -1092,15 +1321,47 @@ public final class WsEnvelope {
             String activityState,
             String activeCommand,
             Integer exitCode) {
+        return sessionAlert(
+                sessionId,
+                title,
+                alertKind,
+                message,
+                timestampMs,
+                alertSeq,
+                activityState,
+                activeCommand,
+                exitCode,
+                0,
+                0,
+                Collections.emptyList(),
+                null);
+    }
+
+    public static WsEnvelope sessionAlert(
+            String sessionId,
+            String title,
+            String alertKind,
+            String message,
+            long timestampMs,
+            long alertSeq,
+            String activityState,
+            String activeCommand,
+            Integer exitCode,
+            int activeSubagentCount,
+            int hiddenSubagentCount,
+            List<TerminalAgentStateDetector.SubagentInfo> subagents,
+            TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt) {
         String safeSid = (sessionId == null || sessionId.isEmpty()) ? "session" : sessionId;
         String reqId = "alert-" + safeSid + "-" + alertSeq;
-        String cappedMessage = (message != null && message.length() > MAX_SESSION_ALERT_MESSAGE_CHARS)
-                ? (message.substring(0, MAX_SESSION_ALERT_MESSAGE_CHARS - 1) + "…")
-                : message;
+        String sanitizedMessage = TerminalAgentStateDetector.redactSecretsIfPresent(message);
+        String cappedMessage = (sanitizedMessage != null && sanitizedMessage.length() > MAX_SESSION_ALERT_MESSAGE_CHARS)
+                ? (sanitizedMessage.substring(0, MAX_SESSION_ALERT_MESSAGE_CHARS - 1) + "…")
+                : sanitizedMessage;
         return new WsEnvelope(
                 TYPE_SESSION_ALERT, reqId, null, null, null, null, timestampMs, null, null,
                 null, null, sessionId, null, title, null, null, null, null, null, null, null, null,
                 null, null, null, null, null, exitCode, Collections.emptyList(), null, cappedMessage,
-                null, null, alertKind, alertSeq, activityState, activeCommand);
+                null, null, alertKind, alertSeq, activityState, activeCommand,
+                activeSubagentCount, hiddenSubagentCount, subagents, questionPrompt);
     }
 }

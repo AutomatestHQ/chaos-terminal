@@ -1,5 +1,9 @@
 package io.shafthq.chaosterm.core;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -26,6 +30,10 @@ public final class SessionSummary {
     private final long outputWatermark;
     private final long exitedAtMs;
     private final boolean customTitleLocked;
+    private final int activeSubagentCount;
+    private final int hiddenSubagentCount;
+    private final List<TerminalAgentStateDetector.SubagentInfo> subagents;
+    private final TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt;
 
     public SessionSummary(
             String sessionId,
@@ -38,7 +46,7 @@ public final class SessionSummary {
             long createdEpochMillis
     ) {
         this(sessionId, title, cwd, cols, rows, backend, alive, 0, "", createdEpochMillis, STATE_IDLE, "",
-                0L, 0L, false);
+                0L, 0L, false, 0, 0, Collections.emptyList(), null);
     }
 
     public SessionSummary(
@@ -54,7 +62,7 @@ public final class SessionSummary {
             long createdEpochMillis
     ) {
         this(sessionId, title, cwd, cols, rows, backend, alive, exitCode, lastLine, createdEpochMillis,
-                STATE_IDLE, "", 0L, 0L, false);
+                STATE_IDLE, "", 0L, 0L, false, 0, 0, Collections.emptyList(), null);
     }
 
     public SessionSummary(
@@ -72,7 +80,7 @@ public final class SessionSummary {
             String activeCommand
     ) {
         this(sessionId, title, cwd, cols, rows, backend, alive, exitCode, lastLine, createdEpochMillis,
-                activityState, activeCommand, 0L, 0L, false);
+                activityState, activeCommand, 0L, 0L, false, 0, 0, Collections.emptyList(), null);
     }
 
     public SessionSummary(
@@ -91,6 +99,32 @@ public final class SessionSummary {
             long outputWatermark,
             long exitedAtMs,
             boolean customTitleLocked
+    ) {
+        this(sessionId, title, cwd, cols, rows, backend, alive, exitCode, lastLine, createdEpochMillis,
+                activityState, activeCommand, outputWatermark, exitedAtMs, customTitleLocked,
+                0, 0, Collections.emptyList(), null);
+    }
+
+    public SessionSummary(
+            String sessionId,
+            String title,
+            String cwd,
+            int cols,
+            int rows,
+            String backend,
+            boolean alive,
+            int exitCode,
+            String lastLine,
+            long createdEpochMillis,
+            String activityState,
+            String activeCommand,
+            long outputWatermark,
+            long exitedAtMs,
+            boolean customTitleLocked,
+            int activeSubagentCount,
+            int hiddenSubagentCount,
+            List<TerminalAgentStateDetector.SubagentInfo> subagents,
+            TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt
     ) {
         if (sessionId == null || sessionId.trim().isEmpty()) {
             throw new IllegalArgumentException("SessionSummary id must not be null or blank");
@@ -112,6 +146,20 @@ public final class SessionSummary {
         this.outputWatermark = Math.max(0L, outputWatermark);
         this.exitedAtMs = Math.max(0L, exitedAtMs);
         this.customTitleLocked = customTitleLocked;
+        this.activeSubagentCount = Math.max(0, activeSubagentCount);
+        this.hiddenSubagentCount = Math.max(0, hiddenSubagentCount);
+        if (subagents == null || subagents.isEmpty()) {
+            this.subagents = Collections.emptyList();
+        } else {
+            List<TerminalAgentStateDetector.SubagentInfo> cleaned = new ArrayList<>(subagents.size());
+            for (TerminalAgentStateDetector.SubagentInfo info : subagents) {
+                if (info != null) {
+                    cleaned.add(info);
+                }
+            }
+            this.subagents = cleaned.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(cleaned));
+        }
+        this.questionPrompt = questionPrompt;
     }
 
     public String sessionId() { return sessionId; }
@@ -132,6 +180,10 @@ public final class SessionSummary {
     public long outputWatermark() { return outputWatermark; }
     public long exitedAtMs() { return exitedAtMs; }
     public boolean customTitleLocked() { return customTitleLocked; }
+    public int activeSubagentCount() { return activeSubagentCount; }
+    public int hiddenSubagentCount() { return hiddenSubagentCount; }
+    public List<TerminalAgentStateDetector.SubagentInfo> subagents() { return subagents; }
+    public TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt() { return questionPrompt; }
 
     public WireFrame.SessionSummary toWireSessionSummary() {
         return new WireFrame.SessionSummary(
@@ -162,13 +214,17 @@ public final class SessionSummary {
                 && outputWatermark == that.outputWatermark
                 && exitedAtMs == that.exitedAtMs
                 && customTitleLocked == that.customTitleLocked
+                && activeSubagentCount == that.activeSubagentCount
+                && hiddenSubagentCount == that.hiddenSubagentCount
                 && Objects.equals(sessionId, that.sessionId)
                 && Objects.equals(title, that.title)
                 && Objects.equals(cwd, that.cwd)
                 && Objects.equals(backend, that.backend)
                 && Objects.equals(lastLine, that.lastLine)
                 && Objects.equals(activityState, that.activityState)
-                && Objects.equals(activeCommand, that.activeCommand);
+                && Objects.equals(activeCommand, that.activeCommand)
+                && Objects.equals(subagents, that.subagents)
+                && Objects.equals(questionPrompt, that.questionPrompt);
     }
 
     @Override
@@ -176,7 +232,8 @@ public final class SessionSummary {
         return Objects.hash(
                 sessionId, title, cwd, cols, rows, backend, alive, exitCode,
                 lastLine, createdEpochMillis, activityState, activeCommand,
-                outputWatermark, exitedAtMs, customTitleLocked);
+                outputWatermark, exitedAtMs, customTitleLocked,
+                activeSubagentCount, hiddenSubagentCount, subagents, questionPrompt);
     }
 
     @Override
@@ -189,6 +246,8 @@ public final class SessionSummary {
                 + ", activeCommand=" + activeCommand
                 + ", outputWatermark=" + outputWatermark
                 + ", exitedAtMs=" + exitedAtMs
-                + ", customTitleLocked=" + customTitleLocked + "]";
+                + ", customTitleLocked=" + customTitleLocked
+                + ", activeSubagentCount=" + activeSubagentCount
+                + ", hiddenSubagentCount=" + hiddenSubagentCount + "]";
     }
 }

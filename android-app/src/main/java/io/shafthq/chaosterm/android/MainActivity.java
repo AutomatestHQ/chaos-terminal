@@ -31,6 +31,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -136,7 +138,9 @@ public final class MainActivity extends Activity
                     scheduleNextFreezeExpiryCheckIfNeeded(cur);
                 }
             };
+    private static final String STATE_PENDING_OPEN_QUESTION_SHEET = "pending_open_question_sheet";
     private String pendingDeepLinkSessionId = null;
+    private boolean pendingOpenQuestionSheet = false;
     private static final long MOBILE_SPAWN_RAPID_EXIT_DIAG_WINDOW_MS = 5_000L;
     private final Set<String> alertedUnreadSessionIds = new HashSet<>();
     private final Map<String, Long> lastSeenRevisionBySession = new HashMap<>();
@@ -345,12 +349,19 @@ public final class MainActivity extends Activity
                 if (savedPendingDeepLink != null && !savedPendingDeepLink.trim().isEmpty()) {
                     pendingDeepLinkSessionId = savedPendingDeepLink.trim();
                 }
+                pendingOpenQuestionSheet =
+                        savedInstanceState.getBoolean(STATE_PENDING_OPEN_QUESTION_SHEET, false);
             }
 
+            boolean initialWantQ =
+                    TerminalUiKit.extractAndConsumeOpenQuestionSheetExtra(getIntent());
             String initialDeepLinkSid =
                     TerminalUiKit.extractAndConsumeDeepLinkSessionId(getIntent(), watchController);
             if (initialDeepLinkSid != null) {
                 pendingDeepLinkSessionId = initialDeepLinkSid;
+                if (initialWantQ) {
+                    pendingOpenQuestionSheet = true;
+                }
             }
             for (TerminalSessionModel restored : wsClient.snapshotSessions()) {
                 lastSeenRevisionBySession.put(
@@ -422,10 +433,14 @@ public final class MainActivity extends Activity
                 evaluateIntegrityAndBoot(intent);
                 return;
             }
+            boolean wantQSheet = TerminalUiKit.extractAndConsumeOpenQuestionSheetExtra(intent);
             String deepLinkSid =
                     TerminalUiKit.extractAndConsumeDeepLinkSessionId(intent, watchController);
             if (deepLinkSid != null) {
                 pendingDeepLinkSessionId = deepLinkSid;
+                if (wantQSheet) {
+                    pendingOpenQuestionSheet = true;
+                }
             }
             if (watchController != null
                     && watchController.isIntegrityVerifiedAllowed()
@@ -562,6 +577,9 @@ public final class MainActivity extends Activity
             }
             if (pendingDeepLinkSessionId != null && !pendingDeepLinkSessionId.isEmpty()) {
                 outState.putString(STATE_PENDING_DEEP_LINK_SESSION_ID, pendingDeepLinkSessionId);
+            }
+            if (pendingOpenQuestionSheet) {
+                outState.putBoolean(STATE_PENDING_OPEN_QUESTION_SHEET, true);
             }
             if (keyDockController != null) {
                 keyDockController.saveInstanceState(outState);
@@ -1657,6 +1675,9 @@ public final class MainActivity extends Activity
         }
         String sid = alert.sessionId();
         if (sid.equals(activeSessionId)) {
+            if ("NEEDS_INPUT".equals(alert.alertKind())) {
+                chromeViews.unDismissAgentQuestionBanner();
+            }
             refreshActiveSessionViewport(true, false);
             if ("NEEDS_INPUT".equals(alert.alertKind()) && rootInsetsContainer != null) {
                 int hapticCode =
@@ -1736,16 +1757,23 @@ public final class MainActivity extends Activity
             return;
         }
         if (wsClient.getSession(targetSid) != null) {
+            boolean openQ = pendingOpenQuestionSheet;
             if (wsAuthed) {
                 pendingDeepLinkSessionId = null;
+                pendingOpenQuestionSheet = false;
             }
-            selectOrRefocusSessionFromDeepLink(targetSid);
+            selectOrRefocusSessionFromDeepLink(targetSid, openQ);
         } else if (wsAuthed && !wsClient.snapshotSessions().isEmpty()) {
             pendingDeepLinkSessionId = null;
+            pendingOpenQuestionSheet = false;
         }
     }
 
     private void selectOrRefocusSessionFromDeepLink(String sessionId) {
+        selectOrRefocusSessionFromDeepLink(sessionId, false);
+    }
+
+    private void selectOrRefocusSessionFromDeepLink(String sessionId, boolean openQuestionSheet) {
         final boolean wsAuthed = wsClient != null && wsClient.isAuthenticated();
         if (sessionId == null
                 || sessionId.isEmpty()
@@ -1780,6 +1808,17 @@ public final class MainActivity extends Activity
             }
             refreshActiveSessionViewport(true, true);
             persistWorkspacePrefsAsync();
+        }
+        if (openQuestionSheet && copySheetController != null) {
+            final TerminalSessionModel targetModel = wsClient.getSession(sessionId);
+            if (targetModel != null) {
+                mainHandler.post(
+                        () -> {
+                            if (!isFinishing() && !isDestroyed()) {
+                                copySheetController.showAgentQuestionChooserSheet(targetModel);
+                            }
+                        });
+            }
         }
     }
 
@@ -1959,7 +1998,35 @@ public final class MainActivity extends Activity
     @Override public void onOpenMultiLineCopy() { copySheetController.showMultiLineCopySheet(-1); }
     @Override public void onOpenSettings() { settingsController.showUnifiedSettingsDialog(); }
     @Override public void onRetryReconnectNow() { transitionToState(UiState.LOADING); wsClient.reconnectNow(); }
-    @Override public void onSelectAlertedSession(String sessionId) { selectOrRefocusSessionFromDeepLink(sessionId); }
+    @Override public void onSelectAlertedSession(String sessionId) { selectOrRefocusSessionFromDeepLink(sessionId, false); }
+    @Override public void onSelectAlertedSession(String sessionId, boolean openQuestionSheet) { selectOrRefocusSessionFromDeepLink(sessionId, openQuestionSheet); }
+
+    @Override
+    public void onOpenActiveQuestionSheet() {
+        TerminalSessionModel cur =
+                (wsClient != null && activeSessionId != null)
+                        ? wsClient.getSession(activeSessionId)
+                        : null;
+        if (cur != null && copySheetController != null) {
+            copySheetController.showAgentQuestionChooserSheet(cur);
+        }
+    }
+
+    @Override
+    public void onTopStatePillTapped() {
+        TerminalSessionModel cur =
+                (wsClient != null && activeSessionId != null)
+                        ? wsClient.getSession(activeSessionId)
+                        : null;
+        if (cur == null || copySheetController == null) {
+            return;
+        }
+        if (cur.needsInput() || cur.latestQuestionPrompt() != null) {
+            copySheetController.showAgentQuestionChooserSheet(cur);
+        } else {
+            copySheetController.showSubagentsInspectorSheet(cur);
+        }
+    }
 
     @Override
     public void onRenameActiveSession() {
