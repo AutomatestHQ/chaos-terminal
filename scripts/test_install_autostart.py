@@ -351,6 +351,44 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             )
             self.assertIn("installed=True", status_run.stdout)
 
+            # 4) Flags before `status` still pass through without prepending `install`
+            flag_first_status = subprocess.run(
+                [
+                    bash_exe,
+                    wrapper_bash_path,
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(home),
+                    "status",
+                    "--no-activate",
+                ],
+                env=wrapper_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("installed=True", flag_first_status.stdout)
+
+            # 5) Missing JAR does not pass bogus scripts/chaos-terminal-daemon.jar on --dry-run
+            (pkg_dir / "chaos-terminal-daemon.jar").unlink()
+            dry_missing_jar = subprocess.run(
+                [
+                    bash_exe,
+                    wrapper_bash_path,
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(home),
+                    "--dry-run",
+                ],
+                env=wrapper_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn(ia._systemd_escape_arg(str(home / "chaos-terminal-bin" / "chaos-terminal-daemon.jar")), dry_missing_jar.stdout)
+
     def test_legacy_systemd_retirement_bashrc_migration_idempotency_and_hook_pty_guard(self) -> None:
         with tempfile.TemporaryDirectory() as home_tmp:
             home = Path(home_tmp).resolve()

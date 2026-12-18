@@ -46,7 +46,7 @@
 | **Linux** | `tmux` raw bridge + `posix_pty_bridge.py` (`pty.openpty()`) | `/proc/net/arp`, `ip neigh`, `/etc/machine-id`, DMI UUID | `systemd --user` (`chaos-terminal.service`, `KillMode=process`, `UMask=0077`) | **Supported** (default **OFF** via kernel `PR_SET_NO_NEW_PRIVS` + `0700` guard) |
 | **macOS** | Homebrew / `/usr/local` `tmux` + `posix_pty_bridge.py` | BSD `arp -an` (`MacNormalizer.java` single-digit hex octets) + `IOPlatformUUID` | `LaunchAgents` (`org.automatest.chaos-terminal.plist`, `Umask=63`) | **Supported** (default **OFF** via `0700` `PATH` + shell rc guard) |
 | **Windows** | PowerShell / `cmd.exe` PTY + `windows_desktop_attach.ps1` | `arp -a` IPv4 neighbor parser + `MachineGuid` registry anchor | `schtasks` (`ChaosTerminalDaemon`, `/SC ONLOGON /RL LIMITED`) | **Gracefully disabled** (`Not supported on connected host OS (Windows)`) |
-| **Android (API 29..35)** | Pure-Java zero-AAR client (`chaos-terminal-vX.Y.Z.apk`) | Hardware-backed StrongBox / TEE Keystore + OIDC PKCE S256 | Foreground watch service (`TerminalWatchService.java`) | Frozen `package="io.shafthq.chaosterm.android"` & RSA-4096 cert for **zero-relogin** in-place upgrades |
+| **Android (API 29..35)** | Pure-Java zero-AAR client (`chaos-terminal-vX.Y.Z-android-release-signed.apk`) | Hardware-backed StrongBox / TEE Keystore + OIDC PKCE S256 | Foreground watch service (`TerminalWatchService.java`) | Frozen `package="io.shafthq.chaosterm.android"` & RSA-4096 cert for **zero-relogin** in-place upgrades |
 
 ---
 
@@ -75,6 +75,9 @@ python3 scripts/chaos_phone_fingerprint.py --help
 python3 scripts/provision_and_lock.py --help
 
 # 3. Install cross-OS user-session autostart (systemd --user / LaunchAgent / Task Scheduler)
+#    Stages daemon JAR to ~/chaos-terminal-bin/chaos-terminal-daemon.jar (%LOCALAPPDATA%\ChaosTerminal\bin\ on Windows)
+#    while keeping 0600 configs/secrets in ~/.config/chaos-terminal/ (%APPDATA%\chaos-terminal\ on Windows).
+bash scripts/install-chaos-autostart.sh --help
 python3 scripts/install_autostart.py --help
 ```
 

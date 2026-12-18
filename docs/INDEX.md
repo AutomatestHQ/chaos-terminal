@@ -1,46 +1,48 @@
-# ChaosTerminal — Documentation Index
+# ChaosTerminal — Docs Index
 
-L1 navigation hub ([AGENTS.md](../AGENTS.md) holds L0 rules).
+L1 hub ([AGENTS.md](../AGENTS.md) = L0).
 
 ## Core & ADRs
 
-- [AGENTS.md](../AGENTS.md) — Canonical L0 contract.
+- [AGENTS.md](../AGENTS.md) — L0 contract.
 - [ARCHITECTURE.md](../ARCHITECTURE.md) — Topology & 4-gate flow.
-- [README.md](../README.md) — Overview & manual setup.
+- [README.md](../README.md) — Overview & setup.
 - [SECURITY.md](../SECURITY.md) — STRIDE, CWE, CodeQL.
 - [GLOSSARY.md](../GLOSSARY.md) — Crypto, PTY, L0/L1/L2 terms.
-- [llms.txt](../llms.txt) — `llmstxt.org` sitemap.
+- [llms.txt](../llms.txt) — Sitemap.
 - [AGENTIC-SETUP-PROMPT.md](setup/AGENTIC-SETUP-PROMPT.md) — Setup prompt.
-- [ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md) — Seal, L2 MAC, mTLS 1.3, E2EE.
-- [ADR-002](ADR-002-google-oidc-pkce-native-auth.md) — OIDC PKCE S256 & JWKS.
+- [ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md) — Seal, MAC, mTLS, E2EE.
+- [ADR-002](ADR-002-google-oidc-pkce-native-auth.md) — OIDC PKCE & JWKS.
 - [ADR-003](ADR-003-posix-pty-and-tmux-live-multiplexer.md) — PTY, `tmux`, 2 MiB replay.
-- [CONFIGURABLE-PAIRING-PLAN.md](CONFIGURABLE-PAIRING-PLAN.md) — External `0600` pairing.
+- [CONFIGURABLE-PAIRING-PLAN.md](CONFIGURABLE-PAIRING-PLAN.md) — `0600` pairing.
 
-## Governance & Retrospectives
+## Governance
 
-- [canonical-facts.json](governance/canonical-facts.json) — Constants & gates.
-- [always-loaded-budget.json](governance/always-loaded-budget.json) — L0/L1 budgets.
-- [codeql-suppressions.json](governance/codeql-suppressions.json) — CodeQL suppressions.
-- [ACTIVE_INVARIANTS.md](retrospectives/ACTIVE_INVARIANTS.md) — Active invariants.
-- [ledger.jsonl](retrospectives/ledger.jsonl) — Retrospective ledger.
+- [canonical-facts.json](governance/canonical-facts.json) — Facts & gates.
+- [always-loaded-budget.json](governance/always-loaded-budget.json) — Budgets.
+- [codeql-suppressions.json](governance/codeql-suppressions.json) — CodeQL.
+- [ACTIVE_INVARIANTS.md](retrospectives/ACTIVE_INVARIANTS.md) — Invariants.
+- [ledger.jsonl](retrospectives/ledger.jsonl) — Ledger.
 
-## Scripts & Workflows
+## Scripts & CI
 
 - Setup: [chaos_phone_fingerprint.py](../scripts/chaos_phone_fingerprint.py),
   [provision_and_lock.py](../scripts/provision_and_lock.py),
   [install_autostart.py](../scripts/install_autostart.py),
-  [test_provisioning_parity.py](../scripts/test_provisioning_parity.py),
+  [install-chaos-autostart.sh](../scripts/install-chaos-autostart.sh),
   [desktop-terminal-hook.sh](../scripts/desktop-terminal-hook.sh).
-- Gates: [ci_governance_gate.py](../scripts/ci_governance_gate.py),
+- Tests & Gates: [test_provisioning_parity.py](../scripts/test_provisioning_parity.py),
+  [test_install_autostart.py](../scripts/test_install_autostart.py),
+  [ci_governance_gate.py](../scripts/ci_governance_gate.py),
   [test_ci_governance_gate.py](../scripts/test_ci_governance_gate.py),
   [retro_ledger.py](../scripts/retro_ledger.py),
   [test_retro_ledger.py](../scripts/test_retro_ledger.py),
   [publish_surefire_metrics.py](../scripts/publish_surefire_metrics.py).
-- CI/CD: [ci.yml](../.github/workflows/ci.yml),
+- CI: [ci.yml](../.github/workflows/ci.yml),
   [security-audit.yml](../.github/workflows/security-audit.yml),
   [release.yml](../.github/workflows/release.yml).
 
-## Brand Assets (`docs/brand/`)
+## Brand
 
 - [lockup-dark.svg](brand/lockup-dark.svg), [lockup-light.svg](brand/lockup-light.svg),
   [symbol-primary.svg](brand/symbol-primary.svg), [symbol-dark.svg](brand/symbol-dark.svg),

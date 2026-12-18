@@ -483,6 +483,20 @@ class CiGovernanceGateTests(unittest.TestCase):
         errs = cgg.check_hygiene(REPO_ROOT)
         self.assertEqual(errs, [], f"Live repository hygiene errors: {errs}")
 
+    def test_dependabot_grouped_weekly_and_cyclonedx_plugin_management_parity(self) -> None:
+        dep_yml = (REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+        self.assertIn('package-ecosystem: "maven"', dep_yml)
+        self.assertIn('package-ecosystem: "github-actions"', dep_yml)
+        self.assertEqual(dep_yml.count('interval: "weekly"'), 2)
+        self.assertEqual(dep_yml.count("groups:"), 2)
+        self.assertIn("maven-dependencies:", dep_yml)
+        self.assertIn("github-actions:", dep_yml)
+
+        for wf_name in ("release.yml", "security-audit.yml"):
+            wf_txt = (REPO_ROOT / ".github" / "workflows" / wf_name).read_text(encoding="utf-8")
+            self.assertIn("org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom", wf_txt)
+            self.assertNotIn("org.cyclonedx:cyclonedx-maven-plugin:2.9.3:", wf_txt)
+
     def test_codeql_suppressions_parity_detects_missing_doc_or_symbol_drift(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
