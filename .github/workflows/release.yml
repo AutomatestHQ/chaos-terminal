@@ -83,11 +83,14 @@ jobs:
             scripts/test_install_autostart.py \
             scripts/chaos_phone_fingerprint.py \
             scripts/provision_and_lock.py \
-            scripts/test_provisioning_parity.py
+            scripts/test_provisioning_parity.py \
+            scripts/verify_sealed_release.py \
+            scripts/test_verify_sealed_release.py
           bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh scripts/install-chaos-autostart.sh
           python3 scripts/test_retro_ledger.py
           python3 scripts/test_ci_governance_gate.py
           python3 scripts/test_install_autostart.py
+          python3 scripts/test_verify_sealed_release.py
           python3 scripts/ci_governance_gate.py --all
           python3 - << 'EOF'
           import pathlib, sys
@@ -219,9 +222,12 @@ jobs:
           rm -f "$RUNNER_TEMP/android-release-signing.keystore"
 
       - name: Generate SHA-256 Checksums
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           (cd dist && sha256sum * > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
+          python3 scripts/verify_sealed_release.py --bundle-dir dist --version "$RELEASE_TAG"
 
       - name: Attest SLSA Build Provenance for Release Artifacts
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
