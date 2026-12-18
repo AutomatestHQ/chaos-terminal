@@ -1322,6 +1322,33 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             self.assertTrue(lock_file.is_file())
             self.assertTrue(p12_file.is_file())
 
+            # Symlinked --config must be rejected before .resolve() dereferences it
+            symlink_cfg = home / "symlink-lock.properties"
+            try:
+                os.symlink(str(lock_file), str(symlink_cfg))
+            except OSError:
+                symlink_cfg = None
+            if symlink_cfg is not None:
+                err_buf = io.StringIO()
+                with redirect_stderr(err_buf):
+                    rc_sym = ia.main(
+                        [
+                            "install",
+                            "--os",
+                            "linux",
+                            "--home-dir",
+                            str(home),
+                            "--daemon-jar",
+                            str(pkg_dir / "chaos-terminal-daemon.jar"),
+                            "--config",
+                            str(symlink_cfg),
+                            "--no-activate",
+                            "--skip-doctor-preflight",
+                        ]
+                    )
+                self.assertEqual(rc_sym, 2)
+                self.assertIn("non-symlinked", err_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

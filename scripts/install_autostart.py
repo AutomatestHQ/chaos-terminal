@@ -1406,13 +1406,24 @@ def main(argv: list[str] | None = None) -> int:
                     f"Daemon JAR not found at {source_daemon_jar}. Build with `mvn -B -ntp clean package` or pass --daemon-jar."
                 )
 
-            cfg_file = normalize_cli_path(args.config).expanduser().resolve() if args.config else None
-            props_file = normalize_cli_path(args.daemon_props).expanduser().resolve() if args.daemon_props else None
-            token_file = (
-                normalize_cli_path(args.cloudflared_token_file).expanduser().resolve()
+            raw_cfg = normalize_cli_path(args.config).expanduser() if args.config else None
+            raw_props = normalize_cli_path(args.daemon_props).expanduser() if args.daemon_props else None
+            raw_token = (
+                normalize_cli_path(args.cloudflared_token_file).expanduser()
                 if args.cloudflared_token_file
                 else None
             )
+            for raw_secret, flag_name in (
+                (raw_cfg, "--config"),
+                (raw_props, "--daemon-props"),
+                (raw_token, "--cloudflared-token-file"),
+            ):
+                if raw_secret is not None and not args.dry_run and raw_secret.is_symlink():
+                    raise RuntimeError(f"{flag_name} must exist as a regular non-symlinked 0600 file: {raw_secret}")
+
+            cfg_file = raw_cfg.resolve() if raw_cfg is not None else None
+            props_file = raw_props.resolve() if raw_props is not None else None
+            token_file = raw_token.resolve() if raw_token is not None else None
 
             discovered_win_cfg = verify_existing_lock_and_secrets(
                 target_os=target_os,
@@ -1473,15 +1484,19 @@ def main(argv: list[str] | None = None) -> int:
             )
             if schtasks_bin and not args.no_copy_jar:
                 dest_win_jar = resolve_persistent_jar_path("windows", home_dir=args.home_dir)
-                if dest_win_jar.exists():
-                    for candidate_task in (WINDOWS_TASK_NAME, *LEGACY_WINDOWS_TASK_NAMES):
-                        if _is_windows_schtask_running(schtasks_bin, candidate_task):
-                            win_task_was_running = True
-                            subprocess.run(
-                                [schtasks_bin, "/End", "/TN", candidate_task],
-                                capture_output=True,
-                                check=False,
-                            )
+                candidate_tasks = (
+                    (WINDOWS_TASK_NAME, *LEGACY_WINDOWS_TASK_NAMES)
+                    if dest_win_jar.exists()
+                    else LEGACY_WINDOWS_TASK_NAMES
+                )
+                for candidate_task in candidate_tasks:
+                    if _is_windows_schtask_running(schtasks_bin, candidate_task):
+                        win_task_was_running = True
+                        subprocess.run(
+                            [schtasks_bin, "/End", "/TN", candidate_task],
+                            capture_output=True,
+                            check=False,
+                        )
 
             if args.no_copy_jar:
                 effective_daemon_jar = source_daemon_jar

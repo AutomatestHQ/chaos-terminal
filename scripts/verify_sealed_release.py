@@ -104,10 +104,10 @@ def is_protected_asset(filename: str) -> bool:
     return any(fnmatch.fnmatchcase(base_lower, pat.lower()) for pat in PROTECTED_ASSET_GLOBS)
 
 
-def is_shadow_checksum_artifact(filename: str) -> bool:
+def is_shadow_checksum_artifact(filename: str, canonical_checksum: str = "SHA256SUMS.txt") -> bool:
     """Return True for duplicate or non-plaintext checksum documents (e.g. `SHA256SUMS-v4.2.4.docx`)."""
     base = Path(filename).name
-    if base == "SHA256SUMS.txt":
+    if base == Path(canonical_checksum).name:
         return False
     return base.lower().startswith("sha256sums")
 
@@ -250,7 +250,12 @@ def _verify_archive_artifact(
                 text=True,
                 check=False,
             )
-            sig_verified = proc.returncode == 0
+            combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".lower()
+            sig_verified = (
+                proc.returncode == 0
+                and "jar verified" in combined
+                and "jar is unsigned" not in combined
+            )
             if not sig_verified:
                 detail = (proc.stderr or proc.stdout).strip()
                 errors.append(f"{artifact_path.name}: jarsigner -verify failed: {detail}")
@@ -274,6 +279,7 @@ def plan_stale_prune_candidates(
     *,
     active_filenames: set[str],
     release_tag: str | None,
+    canonical_checksum: str = "SHA256SUMS.txt",
 ) -> tuple[list[str], list[str]]:
     """
     Determine stale release artifacts and shadow checksum files eligible for cleanup while
@@ -290,7 +296,7 @@ def plan_stale_prune_candidates(
                 preserved.append(name)
             continue
 
-        if is_shadow_checksum_artifact(base):
+        if is_shadow_checksum_artifact(base, canonical_checksum=canonical_checksum):
             prune.append(name)
             continue
 
@@ -319,7 +325,19 @@ def verify_bundle_directory(
     against `SHA256SUMS.txt`, returning a structured report and safe prune plan.
     """
     resolved_dir = bundle_dir.expanduser().resolve()
-    checksum_path = resolved_dir / checksum_filename
+    try:
+        safe_checksum_name = validate_safe_relative_filename(checksum_filename)
+    except ValueError as exc:
+        report = BundleVerificationReport(
+            ok=False,
+            bundle_dir=str(resolved_dir),
+            release_tag=release_tag,
+            checksum_file=str(checksum_filename),
+        )
+        report.errors.append(str(exc))
+        return report
+
+    checksum_path = resolved_dir / safe_checksum_name
     report = BundleVerificationReport(
         ok=False,
         bundle_dir=str(resolved_dir),
@@ -337,6 +355,11 @@ def verify_bundle_directory(
 
     if checksum_path.is_symlink() or not checksum_path.is_file():
         report.errors.append(f"Required plain-text checksum file missing or symlinked: {checksum_path}")
+        return report
+    try:
+        checksum_path.resolve().relative_to(resolved_dir)
+    except ValueError:
+        report.errors.append(f"Checksum file escapes bundle directory: {checksum_filename!r}")
         return report
 
     local_entries = sorted(p.name for p in resolved_dir.iterdir() if p.is_file() or p.is_symlink())
@@ -358,11 +381,15 @@ def verify_bundle_directory(
             report.errors.append(f"Failed to read --rclone-lsjson {rclone_lsjson_path}: {exc}")
             return report
 
-    shadow_files = sorted(name for name in inventory_names if is_shadow_checksum_artifact(name))
+    shadow_files = sorted(
+        name
+        for name in inventory_names
+        if is_shadow_checksum_artifact(name, canonical_checksum=safe_checksum_name)
+    )
     report.shadow_checksum_artifacts = shadow_files
     if shadow_files and not allow_shadow_checksums:
         report.errors.append(
-            f"Non-canonical / duplicate checksum artifact(s) present alongside {checksum_filename}: {shadow_files}"
+            f"Non-canonical / duplicate checksum artifact(s) present alongside {safe_checksum_name}: {shadow_files}"
         )
 
     try:
@@ -371,7 +398,7 @@ def verify_bundle_directory(
         report.errors.append(str(exc))
         return report
 
-    active_filenames: set[str] = {checksum_filename}
+    active_filenames: set[str] = {safe_checksum_name}
     for entry in checksum_entries:
         active_filenames.add(entry.filename)
         target_path = (resolved_dir / entry.filename).resolve()
@@ -416,6 +443,7 @@ def verify_bundle_directory(
         inventory_names,
         active_filenames=active_filenames,
         release_tag=release_tag,
+        canonical_checksum=safe_checksum_name,
     )
     report.prune_candidates = prune_candidates
     report.preserved_protected_assets = preserved

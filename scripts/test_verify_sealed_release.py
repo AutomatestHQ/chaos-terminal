@@ -247,6 +247,23 @@ class VerifySealedReleaseTests(unittest.TestCase):
             self.assertFalse(rep_sig.ok)
             self.assertTrue(any("jarsigner" in e for e in rep_sig.errors), msg=rep_sig.errors)
 
+            # 4b) Unsigned JAR where OpenJDK `jarsigner -verify -strict` exits 0 with "jar is unsigned." MUST fail
+            with (
+                mock.patch("verify_sealed_release.shutil.which", return_value="/usr/bin/jarsigner"),
+                mock.patch(
+                    "verify_sealed_release.subprocess.run",
+                    return_value=mock.Mock(returncode=0, stdout="jar is unsigned.\n", stderr=""),
+                ),
+            ):
+                rep_unsigned = vsr.verify_bundle_directory(bundle, verify_signatures=True)
+            self.assertFalse(rep_unsigned.ok)
+            self.assertFalse(rep_unsigned.verified_artifacts[0].signature_verified)
+            self.assertTrue(any("jarsigner -verify failed" in e for e in rep_unsigned.errors), msg=rep_unsigned.errors)
+
+            # 4c) Unsafe --checksum-file path traversal fails closed
+            rep_bad_sums = vsr.verify_bundle_directory(bundle, checksum_filename="../SHA256SUMS.txt")
+            self.assertFalse(rep_bad_sums.ok)
+
             # 5) Nested .chaosterm-secrets or lock-bundle-*.json inside archive is rejected
             leaky_zip = bundle / "leaky-bundle.zip"
             with zipfile.ZipFile(leaky_zip, "w") as zf:
