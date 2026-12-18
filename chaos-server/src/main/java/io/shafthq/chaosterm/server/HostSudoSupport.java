@@ -5,23 +5,18 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.OpenOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -589,214 +584,12 @@ public final class HostSudoSupport {
                 if (json.isEmpty()) {
                     return false;
                 }
-                Map<String, Object> parsed =
-                        StrictJson.parseObject(json, MAX_HOST_SETTINGS_BYTES, MAX_HOST_SETTINGS_DEPTH);
-                if (hasDuplicateJsonObjectKeys(json)) {
-                    return false;
-                }
+                Map<String, Object> parsed = StrictJson.parseObjectRejectingDuplicateKeys(
+                        json, MAX_HOST_SETTINGS_BYTES, MAX_HOST_SETTINGS_DEPTH);
                 return Boolean.TRUE.equals(StrictJson.optBool(parsed, "allowSudo"));
             }
         } catch (Exception ignored) {
             return false;
-        }
-    }
-
-    private static boolean hasDuplicateJsonObjectKeys(String json) {
-        if (json == null) {
-            return true;
-        }
-        return new DuplicateKeyScanner(json).hasDuplicateOrMalformed();
-    }
-
-    private static final class DuplicateKeyScanner {
-        private final String s;
-        private int pos;
-
-        private DuplicateKeyScanner(String s) {
-            this.s = s;
-        }
-
-        private boolean hasDuplicateOrMalformed() {
-            skipWs();
-            if (scanValue(0)) {
-                return true;
-            }
-            skipWs();
-            return pos != s.length();
-        }
-
-        private boolean scanValue(int depth) {
-            skipWs();
-            if (pos >= s.length()) {
-                return true;
-            }
-            char c = s.charAt(pos);
-            if (c == '{') {
-                return scanObject(depth + 1);
-            }
-            if (c == '[') {
-                return scanArray(depth + 1);
-            }
-            if (c == '"') {
-                return scanString() == null;
-            }
-            int start = pos;
-            while (pos < s.length()) {
-                char t = s.charAt(pos);
-                if (t == ',' || t == '}' || t == ']' || t == ' ' || t == '\t' || t == '\n' || t == '\r') {
-                    break;
-                }
-                pos++;
-            }
-            return pos == start;
-        }
-
-        private boolean scanObject(int depth) {
-            if (depth > MAX_HOST_SETTINGS_DEPTH) {
-                return true;
-            }
-            pos++;
-            skipWs();
-            if (pos < s.length() && s.charAt(pos) == '}') {
-                pos++;
-                return false;
-            }
-            Set<String> seenKeys = new HashSet<>();
-            while (true) {
-                skipWs();
-                if (pos >= s.length() || s.charAt(pos) != '"') {
-                    return true;
-                }
-                String key = scanString();
-                if (key == null || !seenKeys.add(key)) {
-                    return true;
-                }
-                skipWs();
-                if (pos >= s.length() || s.charAt(pos) != ':') {
-                    return true;
-                }
-                pos++;
-                if (scanValue(depth)) {
-                    return true;
-                }
-                skipWs();
-                if (pos >= s.length()) {
-                    return true;
-                }
-                char sep = s.charAt(pos++);
-                if (sep == '}') {
-                    return false;
-                }
-                if (sep != ',') {
-                    return true;
-                }
-            }
-        }
-
-        private boolean scanArray(int depth) {
-            if (depth > MAX_HOST_SETTINGS_DEPTH) {
-                return true;
-            }
-            pos++;
-            skipWs();
-            if (pos < s.length() && s.charAt(pos) == ']') {
-                pos++;
-                return false;
-            }
-            while (true) {
-                if (scanValue(depth)) {
-                    return true;
-                }
-                skipWs();
-                if (pos >= s.length()) {
-                    return true;
-                }
-                char sep = s.charAt(pos++);
-                if (sep == ']') {
-                    return false;
-                }
-                if (sep != ',') {
-                    return true;
-                }
-            }
-        }
-
-        private String scanString() {
-            if (pos >= s.length() || s.charAt(pos) != '"') {
-                return null;
-            }
-            pos++;
-            StringBuilder sb = new StringBuilder(32);
-            while (pos < s.length()) {
-                char c = s.charAt(pos++);
-                if (c == '"') {
-                    return sb.toString();
-                }
-                if (c < 0x20) {
-                    return null;
-                }
-                if (c == '\\') {
-                    if (pos >= s.length()) {
-                        return null;
-                    }
-                    char esc = s.charAt(pos++);
-                    switch (esc) {
-                        case '"' -> sb.append('"');
-                        case '\\' -> sb.append('\\');
-                        case '/' -> sb.append('/');
-                        case 'b' -> sb.append('\b');
-                        case 'f' -> sb.append('\f');
-                        case 'n' -> sb.append('\n');
-                        case 'r' -> sb.append('\r');
-                        case 't' -> sb.append('\t');
-                        case 'u' -> {
-                            if (pos + 4 > s.length()) {
-                                return null;
-                            }
-                            int code = 0;
-                            for (int i = 0; i < 4; i++) {
-                                int d = asciiHexDigit(s.charAt(pos + i));
-                                if (d < 0) {
-                                    return null;
-                                }
-                                code = (code << 4) | d;
-                            }
-                            pos += 4;
-                            sb.append((char) code);
-                        }
-                        default -> {
-                            return null;
-                        }
-                    }
-                } else {
-                    sb.append(c);
-                }
-            }
-            return null;
-        }
-
-        private static int asciiHexDigit(char h) {
-            if (h >= '0' && h <= '9') {
-                return h - '0';
-            }
-            if (h >= 'a' && h <= 'f') {
-                return 10 + (h - 'a');
-            }
-            if (h >= 'A' && h <= 'F') {
-                return 10 + (h - 'A');
-            }
-            return -1;
-        }
-
-        private void skipWs() {
-            while (pos < s.length()) {
-                char c = s.charAt(pos);
-                if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-                    pos++;
-                } else {
-                    break;
-                }
-            }
         }
     }
 
@@ -846,11 +639,13 @@ public final class HostSudoSupport {
     }
 
     private String renderSudoShimScript() {
-        String quotedSettings = shSingleQuote(hostSettingsPath.toString());
-        String quotedRealSudo = shSingleQuote(trustedSudoBinaryPath == null ? "" : trustedSudoBinaryPath);
-        String quotedPython3 = shSingleQuote(trustedPython3BinaryPath == null ? "" : trustedPython3BinaryPath);
-        String quotedPyCheck = shSingleQuote(SHIM_SETTINGS_CHECK_PY);
-        String quotedDisabledMsg = shSingleQuote(DISABLED_MESSAGE);
+        String quotedSettings = DesktopTerminalLauncher.shSingleQuote(hostSettingsPath.toString());
+        String quotedRealSudo =
+                DesktopTerminalLauncher.shSingleQuote(trustedSudoBinaryPath == null ? "" : trustedSudoBinaryPath);
+        String quotedPython3 =
+                DesktopTerminalLauncher.shSingleQuote(trustedPython3BinaryPath == null ? "" : trustedPython3BinaryPath);
+        String quotedPyCheck = DesktopTerminalLauncher.shSingleQuote(SHIM_SETTINGS_CHECK_PY);
+        String quotedDisabledMsg = DesktopTerminalLauncher.shSingleQuote(DISABLED_MESSAGE);
         return "#!/bin/sh\n"
                 + "CT_SETTINGS=" + quotedSettings + "\n"
                 + "CT_REAL_SUDO=" + quotedRealSudo + "\n"
@@ -909,7 +704,7 @@ public final class HostSudoSupport {
     }
 
     private String renderBashRcWrapperScript() {
-        String quotedBin = shSingleQuote(noSudoBinDir.toString());
+        String quotedBin = DesktopTerminalLauncher.shSingleQuote(noSudoBinDir.toString());
         return "# ChaosTerminal login+interactive bash wrapper preserving user profiles and bin-nosudo PATH guard\n"
                 + "[ -r /etc/profile ] && . /etc/profile\n"
                 + "if [ -r \"$HOME/.bash_profile\" ]; then\n"
@@ -929,7 +724,7 @@ public final class HostSudoSupport {
     }
 
     private String renderShEnvWrapperScript() {
-        String quotedBin = shSingleQuote(noSudoBinDir.toString());
+        String quotedBin = DesktopTerminalLauncher.shSingleQuote(noSudoBinDir.toString());
         return "export " + ENV_NOSUDO_BIN + "=" + quotedBin + "\n"
                 + "case \":$PATH:\" in\n"
                 + "  \":$" + ENV_NOSUDO_BIN + ":\"*) ;;\n"
@@ -950,7 +745,7 @@ public final class HostSudoSupport {
     }
 
     private String renderZshRcScript() {
-        String quotedBin = shSingleQuote(noSudoBinDir.toString());
+        String quotedBin = DesktopTerminalLauncher.shSingleQuote(noSudoBinDir.toString());
         return "_ct_zd=\"${" + ENV_ORIG_ZDOTDIR + ":-$HOME}\"\n"
                 + "if [ -n \"${" + ENV_ORIG_ZDOTDIR + ":-}\" ]; then\n"
                 + "  export ZDOTDIR=\"$" + ENV_ORIG_ZDOTDIR + "\"\n"
@@ -964,18 +759,6 @@ public final class HostSudoSupport {
                 + "export PATH=\"$" + ENV_NOSUDO_BIN + ":$PATH\"\n";
     }
 
-    private static void applyPosixPermissionsQuietly(Path path, boolean posixSupported, Set<PosixFilePermission> perms) {
-        if (!posixSupported) {
-            return;
-        }
-        try {
-            if (!Files.isSymbolicLink(path)) {
-                Files.setPosixFilePermissions(path, perms);
-            }
-        } catch (UnsupportedOperationException | IOException ignored) {
-        }
-    }
-
     private static void writeAtomicPosixFile(Path target, String content, boolean executable) throws IOException {
         Path parent = target.getParent();
         if (parent == null) {
@@ -985,61 +768,18 @@ public final class HostSudoSupport {
             throw new SecurityException("Refusing symlink guard file: " + target.getFileName());
         }
         byte[] desired = content.getBytes(StandardCharsets.UTF_8);
-        boolean posix = false;
-        try {
-            posix = parent.getFileSystem().supportedFileAttributeViews().contains("posix");
-        } catch (Exception ignored) {
-        }
         Set<PosixFilePermission> targetPerms = executable ? PERMS_0700 : PERMS_0600;
 
         if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
             try (InputStream in = Files.newInputStream(target, OPEN_READ_NOFOLLOW.toArray(new OpenOption[0]))) {
                 byte[] existing = in.readNBytes(desired.length + 1);
                 if (java.util.Arrays.equals(existing, desired)) {
-                    applyPosixPermissionsQuietly(target, posix, targetPerms);
+                    ServerRetrospectiveStore.enforcePosixPermissionsQuietly(target, targetPerms);
                     return;
                 }
             } catch (IOException ignored) {
             }
         }
-
-        FileAttribute<?>[] attrs = posix
-                ? new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(targetPerms)}
-                : new FileAttribute<?>[0];
-        Path tmp = Files.createTempFile(parent, "." + target.getFileName() + "-", ".tmp", attrs);
-        try {
-            try (FileChannel ch = FileChannel.open(
-                    tmp,
-                    Set.of(StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS))) {
-                ByteBuffer buf = ByteBuffer.wrap(desired);
-                while (buf.hasRemaining()) {
-                    ch.write(buf);
-                }
-                ch.force(true);
-            }
-            if (posix) {
-                applyPosixPermissionsQuietly(tmp, true, targetPerms);
-            } else if (executable) {
-                tmp.toFile().setExecutable(true, true);
-            }
-            try {
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
-            }
-            applyPosixPermissionsQuietly(target, posix, targetPerms);
-        } finally {
-            try {
-                Files.deleteIfExists(tmp);
-            } catch (IOException ignored) {
-            }
-        }
-    }
-
-    private static String shSingleQuote(String s) {
-        if (s == null) {
-            return "''";
-        }
-        return "'" + s.replace("'", "'\"'\"'") + "'";
+        ServerRetrospectiveStore.writeAtomicPosixBytes(target, desired, targetPerms, false, executable);
     }
 }

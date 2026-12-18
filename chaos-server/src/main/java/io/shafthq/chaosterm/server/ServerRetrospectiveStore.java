@@ -246,22 +246,39 @@ public final class ServerRetrospectiveStore {
     public static void writeAtomicOwnerOnlyText(Path targetFile, String utf8Content) throws IOException {
         Objects.requireNonNull(targetFile, "targetFile must not be null");
         Objects.requireNonNull(utf8Content, "utf8Content must not be null");
+        writeAtomicPosixBytes(
+                targetFile, utf8Content.getBytes(StandardCharsets.UTF_8), FILE_0600, true, false);
+    }
+
+    static void writeAtomicPosixBytes(
+            Path targetFile,
+            byte[] bytes,
+            Set<PosixFilePermission> perms,
+            boolean ensureParentSecureDir,
+            boolean executableFallback) throws IOException {
+        Objects.requireNonNull(targetFile, "targetFile must not be null");
+        Objects.requireNonNull(bytes, "bytes must not be null");
+        Objects.requireNonNull(perms, "perms must not be null");
         Path normalized = targetFile.toAbsolutePath().normalize();
         Path parent = normalized.getParent();
         if (parent == null) {
             throw new IOException("Target file has no parent directory");
         }
-        ensureSecureDirectory(parent);
+        if (ensureParentSecureDir) {
+            ensureSecureDirectory(parent);
+        }
         if (Files.isSymbolicLink(normalized)) {
             throw new SecurityException("Refusing symbolic link target file: " + normalized.getFileName());
         }
-        FileAttribute<?>[] attrs = supportsPosix(parent)
-                ? new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(FILE_0600)}
+        boolean posix = supportsPosix(parent);
+        FileAttribute<?>[] attrs = posix
+                ? new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(perms)}
                 : new FileAttribute<?>[0];
         Path tmp = Files.createTempFile(parent, "." + normalized.getFileName() + "-", ".tmp", attrs);
         try {
-            enforcePosixPermissionsQuietly(tmp, FILE_0600);
-            byte[] bytes = utf8Content.getBytes(StandardCharsets.UTF_8);
+            if (posix) {
+                enforcePosixPermissionsQuietly(tmp, perms);
+            }
             try (FileChannel ch = FileChannel.open(
                     tmp,
                     Set.of(StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS))) {
@@ -271,12 +288,17 @@ public final class ServerRetrospectiveStore {
                 }
                 ch.force(true);
             }
+            if (posix) {
+                enforcePosixPermissionsQuietly(tmp, perms);
+            } else if (executableFallback) {
+                tmp.toFile().setExecutable(true, true);
+            }
             try {
                 Files.move(tmp, normalized, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException e) {
                 Files.move(tmp, normalized, StandardCopyOption.REPLACE_EXISTING);
             }
-            enforcePosixPermissionsQuietly(normalized, FILE_0600);
+            enforcePosixPermissionsQuietly(normalized, perms);
         } finally {
             try {
                 Files.deleteIfExists(tmp);
@@ -312,7 +334,7 @@ public final class ServerRetrospectiveStore {
         return t.length() > 48 ? t.substring(0, 48) : t;
     }
 
-    private static boolean supportsPosix(Path probePath) {
+    static boolean supportsPosix(Path probePath) {
         try {
             return probePath != null && probePath.getFileSystem().supportedFileAttributeViews().contains("posix");
         } catch (Exception e) {
@@ -320,7 +342,7 @@ public final class ServerRetrospectiveStore {
         }
     }
 
-    private static void enforcePosixPermissionsQuietly(Path path, Set<PosixFilePermission> perms) {
+    static void enforcePosixPermissionsQuietly(Path path, Set<PosixFilePermission> perms) {
         if (!supportsPosix(path)) {
             return;
         }
