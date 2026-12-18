@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -96,6 +97,24 @@ def _prepare_stub_dir(tmp_path: Path) -> tuple[Path, Path, Path]:
     return bin_dir, tmp_path / "count.txt", tmp_path / "args.txt"
 
 
+def _resolve_bash() -> str | None:
+    if sys.platform == "win32":
+        for candidate in (
+            Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Git" / "bin" / "bash.exe",
+            Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Git" / "usr" / "bin" / "bash.exe",
+        ):
+            if candidate.is_file():
+                return str(candidate)
+        found = shutil.which("bash")
+        if found and "system32" not in found.lower() and "windowsapps" not in found.lower():
+            return found
+        return None
+    return shutil.which("bash")
+
+
+BASH_BIN = _resolve_bash()
+
+
 def _run_wrapper(
     bin_dir: Path,
     count_file: Path,
@@ -104,24 +123,28 @@ def _run_wrapper(
     args: list[str],
     extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    assert BASH_BIN is not None
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
     env["CHAOSTERM_MVN_RETRY_BACKOFF_SEC"] = "0"
-    env["STUB_MVN_COUNT_FILE"] = str(count_file)
-    env["STUB_MVN_ARGS_FILE"] = str(args_file)
+    env["STUB_MVN_COUNT_FILE"] = count_file.as_posix() if sys.platform == "win32" else str(count_file)
+    env["STUB_MVN_ARGS_FILE"] = args_file.as_posix() if sys.platform == "win32" else str(args_file)
     env["STUB_MVN_MODE"] = mode
     if extra_env:
         env.update(extra_env)
+    script_arg = MVN_RETRY_SH.as_posix() if sys.platform == "win32" else str(MVN_RETRY_SH)
     return subprocess.run(
-        ["bash", str(MVN_RETRY_SH), *args],
+        [BASH_BIN, script_arg, *args],
         env=env,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
         check=False,
     )
 
 
-@unittest.skipUnless(shutil.which("bash"), "bash is required for mvn_retry.sh tests")
+@unittest.skipUnless(BASH_BIN, "Git Bash / POSIX bash is required for mvn_retry.sh tests")
 class MvnRetryTests(unittest.TestCase):
     def test_immediate_success_passes_retry_properties_and_args(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
