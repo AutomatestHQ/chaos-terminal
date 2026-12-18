@@ -123,6 +123,7 @@ public final class TerminalSessionAdapter extends BaseAdapter {
         private boolean scrollPaused = false;
         private List<StyledLine> pendingPausedLines = null;
         private boolean hasPendingPausedLines = false;
+        private boolean pendingPausedSmoothFollow = false;
         private boolean pendingPausedNotify = false;
 
         List<StyledLine> committedLines() {
@@ -184,15 +185,22 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                 this.committedSessionId = pendingSessionId();
                 this.pendingPausedLines = null;
                 this.hasPendingPausedLines = false;
+                this.pendingPausedSmoothFollow = false;
             }
         }
 
         record SubmitDisposition(
                 boolean shouldCommitNow,
                 boolean sessionChanged,
-                List<StyledLine> snapshotToCommit) {}
+                List<StyledLine> snapshotToCommit,
+                boolean smoothFollow) {}
 
         SubmitDisposition onSubmit(String sessionId, List<StyledLine> nextLines) {
+            return onSubmit(sessionId, nextLines, false);
+        }
+
+        SubmitDisposition onSubmit(
+                String sessionId, List<StyledLine> nextLines, boolean smoothFollow) {
             boolean changedFromPending =
                     !this.pendingSessionIdAssigned || !Objects.equals(this.pendingSessionId, sessionId);
             boolean changedFromCommitted = !Objects.equals(this.committedSessionId, sessionId);
@@ -204,7 +212,7 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                     && !this.committedLines.isEmpty()
                     && nextLines != null
                     && !nextLines.isEmpty()) {
-                return new SubmitDisposition(false, false, this.committedLines);
+                return new SubmitDisposition(false, false, this.committedLines, false);
             }
             List<StyledLine> snapshot =
                     (nextLines == null || nextLines.isEmpty())
@@ -214,37 +222,49 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                 this.scrollPaused = false;
                 this.pendingPausedLines = null;
                 this.hasPendingPausedLines = false;
+                this.pendingPausedSmoothFollow = false;
                 this.pendingPausedNotify = false;
             }
             if (this.scrollPaused) {
                 this.pendingPausedLines = snapshot;
                 this.hasPendingPausedLines = true;
-                return new SubmitDisposition(false, false, snapshot);
+                this.pendingPausedSmoothFollow = !sessionChanged && smoothFollow;
+                return new SubmitDisposition(false, false, snapshot, false);
             }
-            return new SubmitDisposition(true, sessionChanged, snapshot);
+            return new SubmitDisposition(true, sessionChanged, snapshot, !sessionChanged && smoothFollow);
         }
 
-        record UnpauseFlush(boolean flushLines, List<StyledLine> latestLines, boolean flushNotifyOnly) {}
+        record UnpauseFlush(
+                boolean flushLines,
+                List<StyledLine> latestLines,
+                boolean flushNotifyOnly,
+                boolean smoothFollow) {
+            UnpauseFlush(boolean flushLines, List<StyledLine> latestLines, boolean flushNotifyOnly) {
+                this(flushLines, latestLines, flushNotifyOnly, false);
+            }
+        }
 
         UnpauseFlush setScrollPaused(boolean paused) {
             if (this.scrollPaused == paused) {
-                return new UnpauseFlush(false, Collections.emptyList(), false);
+                return new UnpauseFlush(false, Collections.emptyList(), false, false);
             }
             this.scrollPaused = paused;
             if (!paused) {
                 if (this.hasPendingPausedLines) {
                     List<StyledLine> latest = this.pendingPausedLines;
+                    boolean smooth = this.pendingPausedSmoothFollow;
                     this.pendingPausedLines = null;
                     this.hasPendingPausedLines = false;
+                    this.pendingPausedSmoothFollow = false;
                     this.pendingPausedNotify = false;
-                    return new UnpauseFlush(true, latest, false);
+                    return new UnpauseFlush(true, latest, false, smooth);
                 }
                 if (this.pendingPausedNotify) {
                     this.pendingPausedNotify = false;
-                    return new UnpauseFlush(false, Collections.emptyList(), true);
+                    return new UnpauseFlush(false, Collections.emptyList(), true, false);
                 }
             }
-            return new UnpauseFlush(false, Collections.emptyList(), false);
+            return new UnpauseFlush(false, Collections.emptyList(), false, false);
         }
     }
 
@@ -270,6 +290,15 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                     List<StyledLine> newCommittedLines,
                     boolean wasSessionSwitch,
                     boolean wasDeferred);
+
+            default void onDatasetCommitted(
+                    ScrollAnchor capturedAnchor,
+                    List<StyledLine> newCommittedLines,
+                    boolean wasSessionSwitch,
+                    boolean wasDeferred,
+                    boolean smoothBottomFollow) {
+                onDatasetCommitted(capturedAnchor, newCommittedLines, wasSessionSwitch, wasDeferred);
+            }
         }
 
         private final ScrollPauseCoordinator pauseCoordinator;
@@ -280,6 +309,7 @@ public final class TerminalSessionAdapter extends BaseAdapter {
         private String deferredLayoutSessionId = null;
         private boolean hasDeferredLayoutLines = false;
         private boolean deferredSessionChanged = false;
+        private boolean deferredSmoothBottomFollow = false;
         private boolean pendingLayoutNotify = false;
 
         DeferredLayoutCommitMachine(
@@ -321,14 +351,24 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                 this.deferredLayoutSessionId = null;
                 this.hasDeferredLayoutLines = false;
                 this.deferredSessionChanged = false;
+                this.deferredSmoothBottomFollow = false;
             }
         }
 
         void submitLines(String sessionId, List<StyledLine> nextLines) {
+            submitLines(sessionId, nextLines, false);
+        }
+
+        void submitLines(
+                String sessionId, List<StyledLine> nextLines, boolean smoothBottomFollow) {
             ScrollPauseCoordinator.SubmitDisposition disp =
-                    this.pauseCoordinator.onSubmit(sessionId, nextLines);
+                    this.pauseCoordinator.onSubmit(sessionId, nextLines, smoothBottomFollow);
             if (disp.shouldCommitNow()) {
-                commitOrDeferSnapshot(sessionId, disp.snapshotToCommit(), disp.sessionChanged());
+                commitOrDeferSnapshot(
+                        sessionId,
+                        disp.snapshotToCommit(),
+                        disp.sessionChanged(),
+                        disp.smoothFollow());
             }
         }
 
@@ -338,7 +378,11 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                 String targetSessionId = this.pauseCoordinator.pendingSessionId();
                 boolean changedFromCommitted =
                         !Objects.equals(this.pauseCoordinator.committedSessionId(), targetSessionId);
-                commitOrDeferSnapshot(targetSessionId, flush.latestLines(), changedFromCommitted);
+                commitOrDeferSnapshot(
+                        targetSessionId,
+                        flush.latestLines(),
+                        changedFromCommitted,
+                        !changedFromCommitted && flush.smoothFollow());
             } else if (flush.flushNotifyOnly()) {
                 requestSafeNotify();
             }
@@ -346,6 +390,14 @@ public final class TerminalSessionAdapter extends BaseAdapter {
 
         void commitOrDeferSnapshot(
                 String sessionId, List<StyledLine> snapshot, boolean sessionChanged) {
+            commitOrDeferSnapshot(sessionId, snapshot, sessionChanged, false);
+        }
+
+        void commitOrDeferSnapshot(
+                String sessionId,
+                List<StyledLine> snapshot,
+                boolean sessionChanged,
+                boolean smoothBottomFollow) {
             boolean effectiveSessionChanged =
                     sessionChanged
                             || !Objects.equals(this.pauseCoordinator.committedSessionId(), sessionId);
@@ -354,6 +406,8 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                 this.deferredLayoutSessionId = sessionId;
                 this.hasDeferredLayoutLines = true;
                 this.deferredSessionChanged |= effectiveSessionChanged;
+                this.deferredSmoothBottomFollow =
+                        !this.deferredSessionChanged && smoothBottomFollow;
                 requestSafeNotify();
                 return;
             }
@@ -367,12 +421,14 @@ public final class TerminalSessionAdapter extends BaseAdapter {
             this.deferredLayoutSessionId = null;
             this.hasDeferredLayoutLines = false;
             this.deferredSessionChanged = false;
+            this.deferredSmoothBottomFollow = false;
             this.pauseCoordinator.forceCommitLines(sessionId, snapshot);
             this.commitHooks.onDatasetCommitted(
                     anchor,
                     this.pauseCoordinator.committedLines(),
                     effectiveSessionChanged,
-                    false);
+                    false,
+                    !effectiveSessionChanged && smoothBottomFollow);
         }
 
         void requestSafeNotify() {
@@ -417,6 +473,7 @@ public final class TerminalSessionAdapter extends BaseAdapter {
         private void flushDeferredCommitNow(boolean fromDeferredCallback) {
             boolean hadDeferred = this.hasDeferredLayoutLines;
             boolean effectiveSessionChanged = false;
+            boolean smoothFollow = false;
             ScrollAnchor anchor = null;
             if (hadDeferred) {
                 effectiveSessionChanged =
@@ -424,6 +481,7 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                                 || !Objects.equals(
                                         this.pauseCoordinator.committedSessionId(),
                                         this.deferredLayoutSessionId);
+                smoothFollow = !effectiveSessionChanged && this.deferredSmoothBottomFollow;
                 if (!effectiveSessionChanged) {
                     anchor =
                             this.commitHooks.capturePreCommitAnchor(
@@ -436,19 +494,21 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                 this.deferredLayoutSessionId = null;
                 this.hasDeferredLayoutLines = false;
                 this.deferredSessionChanged = false;
+                this.deferredSmoothBottomFollow = false;
             }
             this.commitHooks.onDatasetCommitted(
                     anchor,
                     this.pauseCoordinator.committedLines(),
                     effectiveSessionChanged,
-                    fromDeferredCallback && hadDeferred);
+                    fromDeferredCallback && hadDeferred,
+                    smoothFollow);
         }
     }
 
     private final ScrollPauseCoordinator pauseCoordinator = new ScrollPauseCoordinator();
     private WeakReference<ListView> attachedListViewRef = null;
     private final DeferredLayoutCommitMachine commitMachine;
-    private Runnable postDeferredCommitCallback = null;
+    private java.util.function.Consumer<Boolean> postDeferredCommitConsumer = null;
     private Runnable postFullRebuildBottomKeepCallback = null;
     private boolean forceWasAtBottomOverride = false;
     private float fontSizeSp = DEFAULT_FONT_SP;
@@ -518,6 +578,21 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                                     List<StyledLine> newCommittedLines,
                                     boolean wasSessionSwitch,
                                     boolean wasDeferred) {
+                                onDatasetCommitted(
+                                        capturedAnchor,
+                                        newCommittedLines,
+                                        wasSessionSwitch,
+                                        wasDeferred,
+                                        false);
+                            }
+
+                            @Override
+                            public void onDatasetCommitted(
+                                    ScrollAnchor capturedAnchor,
+                                    List<StyledLine> newCommittedLines,
+                                    boolean wasSessionSwitch,
+                                    boolean wasDeferred,
+                                    boolean smoothBottomFollow) {
                                 TerminalSessionAdapter.super.notifyDataSetChanged();
                                 if (!wasSessionSwitch) {
                                     ListView lv =
@@ -525,17 +600,24 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                                                     ? attachedListViewRef.get()
                                                     : null;
                                     restoreScrollAnchorIfShifted(
-                                            lv, capturedAnchor, newCommittedLines);
+                                            lv,
+                                            capturedAnchor,
+                                            newCommittedLines,
+                                            smoothBottomFollow);
                                 }
-                                if (wasDeferred && postDeferredCommitCallback != null) {
-                                    postDeferredCommitCallback.run();
+                                if (wasDeferred && postDeferredCommitConsumer != null) {
+                                    postDeferredCommitConsumer.accept(smoothBottomFollow);
                                 }
                             }
                         });
     }
 
     public void setPostDeferredCommitCallback(Runnable callback) {
-        this.postDeferredCommitCallback = callback;
+        this.postDeferredCommitConsumer = (callback != null) ? (smooth -> callback.run()) : null;
+    }
+
+    public void setPostDeferredCommitConsumer(java.util.function.Consumer<Boolean> consumer) {
+        this.postDeferredCommitConsumer = consumer;
     }
 
     public void setPostFullRebuildBottomKeepCallback(Runnable callback) {
@@ -583,7 +665,12 @@ public final class TerminalSessionAdapter extends BaseAdapter {
     }
 
     public void submitLines(String sessionId, List<StyledLine> nextLines) {
-        this.commitMachine.submitLines(sessionId, nextLines);
+        this.commitMachine.submitLines(sessionId, nextLines, false);
+    }
+
+    public void submitLines(
+            String sessionId, List<StyledLine> nextLines, boolean smoothBottomFollow) {
+        this.commitMachine.submitLines(sessionId, nextLines, smoothBottomFollow);
     }
 
     private static boolean isTargetAttachedToWindow(ListView attachedListView) {
@@ -721,8 +808,29 @@ public final class TerminalSessionAdapter extends BaseAdapter {
     }
 
     private void restoreScrollAnchorIfShifted(
-            ListView lv, ScrollAnchor anchor, List<StyledLine> nextLines) {
+            ListView lv,
+            ScrollAnchor anchor,
+            List<StyledLine> nextLines,
+            boolean smoothBottomFollow) {
         if (lv == null || anchor == null || nextLines == null || nextLines.isEmpty()) {
+            return;
+        }
+        if (smoothBottomFollow) {
+            // Preserve exact pre-scroll visible line across 20k ring-buffer top eviction without
+            // teleporting to count - 1 before ViewportScrollAndZoomController smooth-scrolls down.
+            int newFirstPos =
+                    (anchor.coreAnchor() != null)
+                            ? TerminalScrollController.resolveAnchoredIndex(
+                                    nextLines, anchor.coreAnchor())
+                            : resolveAnchoredPosition(
+                                    nextLines,
+                                    anchor.firstVisiblePos(),
+                                    anchor.anchorLineNumber(),
+                                    anchor.oldMaxLineNumber(),
+                                    false);
+            if (newFirstPos != anchor.firstVisiblePos()) {
+                lv.setSelectionFromTop(newFirstPos, anchor.topOffsetPx());
+            }
             return;
         }
         if (this.forceWasAtBottomOverride || anchor.wasAtBottom()) {

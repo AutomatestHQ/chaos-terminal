@@ -120,6 +120,7 @@ public final class MainActivity extends Activity
     private boolean watchStartedForCurrentResume = false;
     private boolean pendingUiRefreshOnResume = false;
     private int lastInsetLeft = -1, lastInsetTop = -1, lastInsetRight = -1, lastInsetBottom = -1;
+    private int lastLegacyNonImeBottomInsetPx = 0;
 
     private UiState currentUiState = UiState.LOADING;
     private String activeSessionId = null;
@@ -964,13 +965,21 @@ public final class MainActivity extends Activity
         rootInsetsContainer.setOnApplyWindowInsetsListener(
                 (v, insets) -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        Insets sysBars = insets.getInsets(WindowInsets.Type.systemBars());
                         Insets combined =
                                 insets.getInsets(
                                         WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
-                        keyDockController.updateImeToggleUi(
-                                insets.isVisible(WindowInsets.Type.ime()));
+                        boolean imeVis = insets.isVisible(WindowInsets.Type.ime());
+                        int extraImeBottomPx = Math.max(0, combined.bottom - sysBars.bottom);
+                        keyDockController.updateImeToggleUi(imeVis);
+                        viewportController.updateImeInsetsState(imeVis, extraImeBottomPx);
                         applyWindowPaddingIfChanged(
-                                v, combined.left, combined.top, combined.right, combined.bottom);
+                                v,
+                                combined.left,
+                                combined.top,
+                                combined.right,
+                                combined.bottom,
+                                sysBars.bottom);
                         return WindowInsets.CONSUMED;
                     }
                     return applyLegacyInsetsApi29(v, insets);
@@ -979,28 +988,46 @@ public final class MainActivity extends Activity
 
     @SuppressWarnings("deprecation")
     private WindowInsets applyLegacyInsetsApi29(View v, WindowInsets insets) {
-        keyDockController.updateImeToggleUi(insets.getSystemWindowInsetBottom() > dp(120));
+        int bottom = insets.getSystemWindowInsetBottom();
+        boolean imeVis = bottom > dp(120);
+        if (!imeVis && bottom >= 0) {
+            lastLegacyNonImeBottomInsetPx = bottom;
+        }
+        int extraImeBottomPx = imeVis ? Math.max(0, bottom - lastLegacyNonImeBottomInsetPx) : 0;
+        keyDockController.updateImeToggleUi(imeVis);
+        viewportController.updateImeInsetsState(imeVis, extraImeBottomPx);
         applyWindowPaddingIfChanged(
                 v,
                 insets.getSystemWindowInsetLeft(),
                 insets.getSystemWindowInsetTop(),
                 insets.getSystemWindowInsetRight(),
-                insets.getSystemWindowInsetBottom());
+                bottom,
+                lastLegacyNonImeBottomInsetPx);
         return insets.consumeSystemWindowInsets();
     }
 
-    private void applyWindowPaddingIfChanged(View v, int left, int top, int right, int bottom) {
+    private int lastSystemNavBottomInsetPx = -1;
+
+    private void applyWindowPaddingIfChanged(
+            View v, int left, int top, int right, int bottom, int systemNavBottomPx) {
         if (left != lastInsetLeft
                 || top != lastInsetTop
                 || right != lastInsetRight
                 || bottom != lastInsetBottom) {
+            boolean nonImeChanged =
+                    lastInsetLeft >= 0
+                            && (left != lastInsetLeft
+                                    || top != lastInsetTop
+                                    || right != lastInsetRight
+                                    || systemNavBottomPx != lastSystemNavBottomInsetPx);
             lastInsetLeft = left;
             lastInsetTop = top;
             lastInsetRight = right;
             lastInsetBottom = bottom;
+            lastSystemNavBottomInsetPx = systemNavBottomPx;
             v.setPadding(left, top, right, bottom);
             if (activityStarted) {
-                viewportController.onWindowInsetsPaddingChanged();
+                viewportController.onWindowInsetsPaddingChanged(nonImeChanged);
             }
         }
     }
@@ -1206,6 +1233,7 @@ public final class MainActivity extends Activity
             long currentRev = active.buffer().outputRevision();
             boolean sameSession = active.sessionId().equals(lastRenderedSessionId);
             boolean snapshotCommitted = false;
+            boolean useSmoothLiveTailFollow = false;
             int addedLines = 0;
             if (justUnfroze
                     || forceViewportUpdate
@@ -1226,9 +1254,25 @@ public final class MainActivity extends Activity
                 if (!sameSession || justUnfroze) {
                     active.consumeNewlyCommittedPrimaryLines();
                 }
+                useSmoothLiveTailFollow =
+                        sameSession
+                                && !justUnfroze
+                                && !forceViewportUpdate
+                                && !geometryOrBufferUpdated
+                                && !active.isReplayInProgress()
+                                && !active.buffer().isInAltScreen()
+                                && !scrollCtrl.pendingPostReplayPin()
+                                && scrollCtrl.isFollowingTail()
+                                && globalAutoFollowEnabled
+                                && !scrollCtrl.isInteractionHold();
                 terminalAdapter.setForceWasAtBottomOverride(
-                        scrollCtrl.isFollowingTail() && globalAutoFollowEnabled);
-                terminalAdapter.submitLines(active.sessionId(), active.snapshotDisplayLines());
+                        !useSmoothLiveTailFollow
+                                && scrollCtrl.isFollowingTail()
+                                && globalAutoFollowEnabled);
+                terminalAdapter.submitLines(
+                        active.sessionId(),
+                        active.snapshotDisplayLines(),
+                        useSmoothLiveTailFollow);
                 terminalAdapter.setForceWasAtBottomOverride(false);
                 copySheetController.refreshFindMatchesOnOutputIfOpen();
             }
@@ -1248,7 +1292,13 @@ public final class MainActivity extends Activity
                                 viewportController.terminalListView());
                 TerminalScrollController.ScrollAction outAction =
                         scrollCtrl.onOutputSnapshotCommitted(addedLines, atBottomNow);
-                viewportController.applyScrollAction(outAction);
+                if (useSmoothLiveTailFollow
+                        && outAction == TerminalScrollController.ScrollAction.PIN_EXACT_BOTTOM) {
+                    viewportController.smoothScrollActiveListToBottom();
+                    viewportController.syncJumpPillUi();
+                } else {
+                    viewportController.applyScrollAction(outAction);
+                }
             } else {
                 viewportController.syncJumpPillUi();
             }

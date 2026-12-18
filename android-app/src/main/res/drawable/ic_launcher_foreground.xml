@@ -5,12 +5,12 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Official ChaosTerminal (by Automatest) Quantum Mandate symbol (quantum-mandate-v4, 1024x1024) scaled into 66dp adaptive safe zone -->
+    <!-- Official ChaosTerminal (by Automatest) Quantum Mandate symbol (quantum-mandate-v4, 1024x1024) + TERMINAL sub-badge inside 66dp safe zone -->
     <group
-        android:scaleX="0.061"
-        android:scaleY="0.061"
-        android:translateX="22.768"
-        android:translateY="22.768">
+        android:scaleX="0.043"
+        android:scaleY="0.043"
+        android:translateX="31.941"
+        android:translateY="19.2">
 
         <!-- Open C aperture -->
         <path
@@ -32,4 +32,23 @@
             android:fillColor="#F2F7FF"
             android:pathData="M612,82 L662,32 V344 L716,398 V610 L662,664 V944 L612,994 V640 L666,586 V422 L612,368 Z" />
     </group>
+
+    <!-- TERMINAL product sub-badge pill (Electric Cyan border on Elevated Carbon) -->
+    <path
+        android:fillColor="#10141C"
+        android:strokeColor="#61D4FF"
+        android:strokeAlpha="0.88"
+        android:strokeWidth="0.95"
+        android:pathData="M33.40,66.00H74.60C77.58,66.00,80.00,68.42,80.00,71.40V71.40C80.00,74.38,77.58,76.80,74.60,76.80H33.40C30.42,76.80,28.00,74.38,28.00,71.40V71.40C28.00,68.42,30.42,66.00,33.40,66.00Z" />
+
+    <!-- Nested terminal prompt chevron (>) -->
+    <path
+        android:fillColor="#61D4FF"
+        android:pathData="M31.80,69.35L33.00,69.35L35.10,71.40L33.00,73.45L31.80,73.45L33.75,71.40Z" />
+
+    <!-- Geometric TERMINAL wordmark -->
+    <path
+        android:fillColor="#F2F7FF"
+        android:fillType="evenOdd"
+        android:pathData="M41.41,68.90L44.91,68.90L44.91,70.08L43.75,70.08L43.75,73.90L42.57,73.90L42.57,70.08L41.41,70.08ZM45.59,68.90L48.89,68.90L48.89,70.08L46.77,70.08L46.77,70.81L48.43,70.81L48.43,71.99L46.77,71.99L46.77,72.73L48.89,72.73L48.89,73.90L45.59,73.90ZM49.57,68.90L52.53,68.90L53.17,69.55L53.17,71.15L52.53,71.80L52.31,71.80L53.17,73.90L51.86,73.90L51.04,71.80L50.75,71.80L50.75,73.90L49.57,73.90ZM50.75,69.93L51.77,69.93L52.00,70.16L52.00,70.54L51.77,70.77L50.75,70.77ZM53.85,68.90L55.09,68.90L56.00,71.35L56.92,68.90L58.15,68.90L58.15,73.90L57.04,73.90L57.04,70.84L56.43,72.70L55.58,72.70L54.97,70.84L54.97,73.90L53.85,73.90ZM58.83,68.90L60.15,68.90L60.15,73.90L58.83,73.90ZM60.83,68.90L62.00,68.90L63.35,72.20L63.35,68.90L64.53,68.90L64.53,73.90L63.35,73.90L62.00,70.60L62.00,73.90L60.83,73.90ZM66.48,68.90L67.84,68.90L69.11,73.90L67.89,73.90L67.59,72.50L66.73,72.50L66.43,73.90L65.21,73.90ZM67.16,70.49L67.37,71.50L66.94,71.50ZM69.79,68.90L70.96,68.90L70.96,72.73L72.99,72.73L72.99,73.90L69.79,73.90Z" />
 </vector>
