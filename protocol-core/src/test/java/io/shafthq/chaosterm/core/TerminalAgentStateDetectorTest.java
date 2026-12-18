@@ -1456,5 +1456,15 @@ public final class TerminalAgentStateDetectorTest {
         Assert.assertEquals(badModeDecoded.title(), "Authentication prompt waiting for input");
         Assert.assertEquals(badModeDecoded.message(), "Authentication prompt waiting for input");
         Assert.assertEquals(badModeDecoded.questionPrompt().options().get(0).wireValue(), "");
+
+        // ReDoS regression: repeated unterminated C1 DCS/OSC introducers must strip in linear time.
+        long startNs = System.nanoTime();
+        Assert.assertEquals(
+                TerminalAgentStateDetector.sanitizeAndRedact("\u0090".repeat(50_000), 200), "");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.sanitizeAndRedact("\u009D".repeat(50_000), 200), "");
+        Assert.assertTrue(
+                (System.nanoTime() - startNs) < 1_000_000_000L,
+                "ANSI/C1 stripping must stay linear-time on pathological inputs");
     }
 }

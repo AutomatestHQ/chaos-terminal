@@ -491,14 +491,143 @@ public final class TerminalAgentStateDetector {
     private static final Pattern PAUSE_ANY_KEY_PROMPT_PATTERN = Pattern.compile(
             "(?i)\\bPress\\s+(?:Enter|RETURN|SPACE|any\\s+key)\\s+to\\s+continue\\b");
 
-    private static final Pattern ANSI_STR_STRIP = Pattern.compile(
-            "(?:\\u001B[PX^_]|\\u0090|\\u0098|\\u009E|\\u009F)[^\\u001B\\u009C]*(?:\\u001B\\\\|\\u009C|$)");
-    private static final Pattern ANSI_OSC_STRIP = Pattern.compile(
-            "(?:\\u001B\\]|\\u009D)[^\\u0007\\u001B\\u009C]*(?:\\u0007|\\u001B\\\\|\\u009C|$)");
-    private static final Pattern ANSI_CSI_STRIP = Pattern.compile(
-            "(?:\\u001B\\[|\\u009B)[0-?]*[ -/]*[@-~]");
-    private static final Pattern ANSI_ESC_STRIP = Pattern.compile(
-            "\\u001B[@-Z\\\\-_]");
+    /**
+     * Single-pass linear-time O(N) ANSI/C1 escape stripper (zero regex backtracking).
+     * Strips 7-bit and 8-bit OSC (incl. unterminated), DCS/SOS/PM/APC (incl. unterminated),
+     * CSI, and 2-byte ESC Fe sequences.
+     */
+    private static String stripAnsiSequences(String rawText) {
+        if (rawText == null || rawText.isEmpty()) {
+            return "";
+        }
+        final int n = rawText.length();
+        boolean needsStrip = false;
+        for (int i = 0; i < n; i++) {
+            char c = rawText.charAt(i);
+            if (c == '\u001B' || c == '\u0090' || c == '\u0098'
+                    || c == '\u009B' || c == '\u009D' || c == '\u009E' || c == '\u009F') {
+                needsStrip = true;
+                break;
+            }
+        }
+        if (!needsStrip) {
+            return rawText;
+        }
+        StringBuilder sb = new StringBuilder(n);
+        int i = 0;
+        while (i < n) {
+            char c = rawText.charAt(i);
+            if (c == '\u001B' && i + 1 < n) {
+                char next = rawText.charAt(i + 1);
+                if (next == ']') {
+                    i += 2;
+                    while (i < n) {
+                        char sc = rawText.charAt(i);
+                        if (sc == '\u0007' || sc == '\u009C') {
+                            i++;
+                            break;
+                        }
+                        if (sc == '\u001B' && i + 1 < n && rawText.charAt(i + 1) == '\\') {
+                            i += 2;
+                            break;
+                        }
+                        if (sc == '\u001B') {
+                            break;
+                        }
+                        i++;
+                    }
+                    continue;
+                }
+                if (next == 'P' || next == 'X' || next == '^' || next == '_') {
+                    i += 2;
+                    while (i < n) {
+                        char sc = rawText.charAt(i);
+                        if (sc == '\u009C') {
+                            i++;
+                            break;
+                        }
+                        if (sc == '\u001B' && i + 1 < n && rawText.charAt(i + 1) == '\\') {
+                            i += 2;
+                            break;
+                        }
+                        if (sc == '\u001B') {
+                            break;
+                        }
+                        i++;
+                    }
+                    continue;
+                }
+                if (next == '[') {
+                    i += 2;
+                    while (i < n && rawText.charAt(i) >= 0x30 && rawText.charAt(i) <= 0x3F) {
+                        i++;
+                    }
+                    while (i < n && rawText.charAt(i) >= 0x20 && rawText.charAt(i) <= 0x2F) {
+                        i++;
+                    }
+                    if (i < n && rawText.charAt(i) >= 0x40 && rawText.charAt(i) <= 0x7E) {
+                        i++;
+                    }
+                    continue;
+                }
+                if ((next >= '@' && next <= 'Z') || (next >= '\\' && next <= '_')) {
+                    i += 2;
+                    continue;
+                }
+            } else if (c == '\u009D') {
+                i++;
+                while (i < n) {
+                    char sc = rawText.charAt(i);
+                    if (sc == '\u0007' || sc == '\u009C') {
+                        i++;
+                        break;
+                    }
+                    if (sc == '\u001B' && i + 1 < n && rawText.charAt(i + 1) == '\\') {
+                        i += 2;
+                        break;
+                    }
+                    if (sc == '\u001B') {
+                        break;
+                    }
+                    i++;
+                }
+                continue;
+            } else if (c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
+                i++;
+                while (i < n) {
+                    char sc = rawText.charAt(i);
+                    if (sc == '\u009C') {
+                        i++;
+                        break;
+                    }
+                    if (sc == '\u001B' && i + 1 < n && rawText.charAt(i + 1) == '\\') {
+                        i += 2;
+                        break;
+                    }
+                    if (sc == '\u001B') {
+                        break;
+                    }
+                    i++;
+                }
+                continue;
+            } else if (c == '\u009B') {
+                i++;
+                while (i < n && rawText.charAt(i) >= 0x30 && rawText.charAt(i) <= 0x3F) {
+                    i++;
+                }
+                while (i < n && rawText.charAt(i) >= 0x20 && rawText.charAt(i) <= 0x2F) {
+                    i++;
+                }
+                if (i < n && rawText.charAt(i) >= 0x40 && rawText.charAt(i) <= 0x7E) {
+                    i++;
+                }
+                continue;
+            }
+            sb.append(c);
+            i++;
+        }
+        return sb.toString();
+    }
 
     private static final Pattern BOX_DRAWING_STRIP = Pattern.compile(
             "[╭╮╰╯┌┐└┘┏┓┗┛─━═│┃├┤┬┴┼⎿]+");
@@ -1541,10 +1670,7 @@ public final class TerminalAgentStateDetector {
         if (rawText == null || rawText.isEmpty() || maxChars <= 0) {
             return "";
         }
-        String stripped = ANSI_STR_STRIP.matcher(rawText).replaceAll("");
-        stripped = ANSI_OSC_STRIP.matcher(stripped).replaceAll("");
-        stripped = ANSI_CSI_STRIP.matcher(stripped).replaceAll("");
-        stripped = ANSI_ESC_STRIP.matcher(stripped).replaceAll("");
+        String stripped = stripAnsiSequences(rawText);
         StringBuilder sb = new StringBuilder(Math.min(stripped.length(), maxChars));
         for (int i = 0; i < stripped.length(); ) {
             int cp = stripped.codePointAt(i);
@@ -1586,10 +1712,7 @@ public final class TerminalAgentStateDetector {
         if (rawText == null || rawText.isEmpty()) {
             return "";
         }
-        String s = ANSI_STR_STRIP.matcher(rawText).replaceAll("");
-        s = ANSI_OSC_STRIP.matcher(s).replaceAll("");
-        s = ANSI_CSI_STRIP.matcher(s).replaceAll("");
-        s = ANSI_ESC_STRIP.matcher(s).replaceAll("");
+        String s = stripAnsiSequences(rawText);
         if (SECRET_PROMPT_REDACT_PATTERN.matcher(s).find()) {
             return "Authentication prompt waiting for input";
         }
@@ -1648,10 +1771,7 @@ public final class TerminalAgentStateDetector {
         if (rawLine == null || rawLine.isEmpty()) {
             return "";
         }
-        String s = ANSI_STR_STRIP.matcher(rawLine).replaceAll("");
-        s = ANSI_OSC_STRIP.matcher(s).replaceAll("");
-        s = ANSI_CSI_STRIP.matcher(s).replaceAll("");
-        s = ANSI_ESC_STRIP.matcher(s).replaceAll("");
+        String s = stripAnsiSequences(rawLine);
         s = BOX_DRAWING_STRIP.matcher(s).replaceAll(" ");
         s = INLINE_TUI_CHROME_STRIP.matcher(s).replaceAll(" ");
 
