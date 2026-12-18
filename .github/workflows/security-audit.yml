@@ -53,7 +53,7 @@ jobs:
         uses: ./.github/actions/setup-android-sdk
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-bundle-v2.27.6
+        uses: github/codeql-action/init@85fbd84f16fa50e45d9220231f4d97196476e3bf # codeql-bundle-v2.27.7
         with:
           languages: ${{ matrix.language }}
           queries: +security-extended
@@ -65,7 +65,7 @@ jobs:
           bash android-app/build-apk.sh --run-jvm-tests --ephemeral-debug-keystore
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-bundle-v2.27.6
+        uses: github/codeql-action/analyze@85fbd84f16fa50e45d9220231f4d97196476e3bf # codeql-bundle-v2.27.7
         with:
           category: "/language:${{ matrix.language }}"
 
@@ -200,7 +200,7 @@ jobs:
 
       - name: Upload Trivy SARIF to GitHub Code Scanning
         if: always()
-        uses: github/codeql-action/upload-sarif@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-bundle-v2.27.6
+        uses: github/codeql-action/upload-sarif@85fbd84f16fa50e45d9220231f4d97196476e3bf # codeql-bundle-v2.27.7
         with:
           sarif_file: "trivy-results.sarif"
           category: "trivy-fs"
@@ -255,7 +255,7 @@ jobs:
 
       - name: Generate CycloneDX Aggregate SBOM
         run: |
-          mvn -B -ntp org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeAggregateBom \
+          mvn -B -ntp org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom \
             -DoutputFormat=json \
             -DoutputName=chaos-terminal-sbom
 

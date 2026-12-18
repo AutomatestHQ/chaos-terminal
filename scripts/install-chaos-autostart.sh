@@ -46,43 +46,59 @@ to_python_path() {
 
 INSTALL_PY_HOST="$(to_python_path "$INSTALL_PY")"
 
-if [ "$#" -gt 0 ]; then
-  case "$1" in
-    uninstall|status|-h|--help)
-      "$PYTHON_BIN" "$INSTALL_PY_HOST" "$@"
-      _rc=$?
-      return "$_rc" 2>/dev/null || exit "$_rc"
-      ;;
-    install)
-      shift
-      ;;
-  esac
-fi
-
-DAEMON_JAR="$SCRIPT_DIR/chaos-terminal-daemon.jar"
-if [ ! -f "$DAEMON_JAR" ]; then
-  if [ -f "$SCRIPT_DIR/../chaos-terminal-daemon.jar" ]; then
-    DAEMON_JAR="$(cd "$SCRIPT_DIR/.." && pwd)/chaos-terminal-daemon.jar"
-  elif [ -f "$SCRIPT_DIR/../chaos-server/target/chaos-terminal-daemon.jar" ]; then
-    DAEMON_JAR="$(cd "$SCRIPT_DIR/.." && pwd)/chaos-server/target/chaos-terminal-daemon.jar"
-  fi
-fi
-
+explicit_action=""
+skip_next=0
 has_jar=0
 has_mode=0
 for arg in "$@"; do
+  if [ "$skip_next" -eq 1 ]; then
+    skip_next=0
+    continue
+  fi
   case "$arg" in
-    --daemon-jar|--daemon-jar=*|--jar|--jar=*)
+    --os|--daemon-jar|--jar|--java-bin|--config|--daemon-props|--cloudflared-token-file|--port|--mode|--home-dir)
+      case "$arg" in
+        --daemon-jar|--jar) has_jar=1 ;;
+        --mode) has_mode=1 ;;
+      esac
+      skip_next=1
+      ;;
+    --daemon-jar=*|--jar=*)
       has_jar=1
       ;;
-    --mode|--mode=*)
+    --mode=*)
       has_mode=1
+      ;;
+    install|uninstall|status|-h|--help)
+      explicit_action="$arg"
       ;;
   esac
 done
 
-cmd_args=("install")
-if [ "$has_jar" -eq 0 ]; then
+case "$explicit_action" in
+  uninstall|status|-h|--help)
+    "$PYTHON_BIN" "$INSTALL_PY_HOST" "$@"
+    _rc=$?
+    return "$_rc" 2>/dev/null || exit "$_rc"
+    ;;
+esac
+
+DAEMON_JAR=""
+for _jar_cand in \
+  "$SCRIPT_DIR/chaos-terminal-daemon.jar" \
+  "$SCRIPT_DIR/../chaos-terminal-daemon.jar" \
+  "$SCRIPT_DIR/../chaos-server/target/chaos-terminal-daemon.jar"; do
+  if [ -f "$_jar_cand" ]; then
+    DAEMON_JAR="$(cd "$(dirname "$_jar_cand")" && pwd)/$(basename "$_jar_cand")"
+    break
+  fi
+done
+
+cmd_args=()
+if [ -z "$explicit_action" ]; then
+  cmd_args+=("install")
+fi
+if [ "$has_jar" -eq 0 ] && [ -n "$DAEMON_JAR" ]; then
   cmd_args+=("--daemon-jar" "$(to_python_path "$DAEMON_JAR")")
 fi
 if [ "$has_mode" -eq 0 ]; then
