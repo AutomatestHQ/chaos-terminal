@@ -379,6 +379,9 @@ public final class ChaosDaemonMain {
         if (args != null) {
             for (int i = 0; i < args.length; i++) {
                 String arg = args[i];
+                if (arg == null) {
+                    throw new IllegalArgumentException("CLI option must not be null");
+                }
                 switch (arg) {
                     case "--probe" -> probe = true;
                     case "--version", "-v" -> version = true;
@@ -453,19 +456,35 @@ public final class ChaosDaemonMain {
                             ovDesktopTerminal = DesktopTerminalLauncher.validateConfiguredDesktopTerminal(
                                     requireNextArg(args, ++i, "--desktop-terminal"));
                     default -> {
-                        String low = arg.toLowerCase(Locale.ROOT);
-                        String norm = low.trim().replaceAll("^-+", "").replace('_', '-');
-                        if (norm.equals("cloudflared-token")
-                                || norm.startsWith("cloudflared-token=")
-                                || (norm.startsWith("cloudflared-token-")
-                                        && !norm.equals("cloudflared-token-file")
-                                        && !norm.startsWith("cloudflared-token-file="))) {
+                        int start = 0;
+                        while (start < arg.length()) {
+                            int cp = arg.codePointAt(start);
+                            if (!Character.isWhitespace(cp) && !Character.isSpaceChar(cp)) {
+                                break;
+                            }
+                            start += Character.charCount(cp);
+                        }
+                        String stripped = arg.substring(start);
+                        String norm = stripped.toLowerCase(Locale.ROOT).replaceAll("^-+", "").replace('_', '-');
+                        boolean isTokenFile = norm.equals("cloudflared-token-file")
+                                || norm.startsWith("cloudflared-token-file=");
+                        if (!isTokenFile && norm.startsWith("cloudflared-token")) {
                             throw new SecurityException(
                                     "Raw --cloudflared-token CLI argument is forbidden (CWE-214); "
                                             + "use --cloudflared-token-file <0600-path> or CHAOSTERM_CLOUDFLARED_TOKEN");
                         }
-                        String safeFlag = arg.contains("=") ? arg.substring(0, arg.indexOf('=')) : arg;
-                        if (low.startsWith("--dev") || low.contains("loopback") || low.contains("insecure")) {
+                        int cut = stripped.length();
+                        for (int j = 0; j < stripped.length(); ) {
+                            int cp = stripped.codePointAt(j);
+                            if (cp == '=' || cp == ':' || Character.isWhitespace(cp) || Character.isSpaceChar(cp)) {
+                                cut = j;
+                                break;
+                            }
+                            j += Character.charCount(cp);
+                        }
+                        String safeFlag = stripped.substring(0, cut);
+                        String safeLow = safeFlag.toLowerCase(Locale.ROOT);
+                        if (safeLow.startsWith("--dev") || safeLow.contains("loopback") || safeLow.contains("insecure")) {
                             throw new SecurityException(
                                     "Loopback/security bypass flags are strictly forbidden in chaos-server: " + safeFlag);
                         }

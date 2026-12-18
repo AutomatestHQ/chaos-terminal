@@ -110,6 +110,13 @@ public final class HostSudoSupportTest {
                 {"mode_0604_true", "{\"allowSudo\":true}", PERMS_0604, false},
                 {"valid_multiline_true", "{\"allowSudo\"\n:\ntrue}\n", PERMS_0600, true},
                 {"unicode_escaped_key_true", "{\"\\u0061llowSudo\":true}\n", PERMS_0600, true},
+                {"int64_overflow_max_plus_one", "{\"allowSudo\":true,\"x\":9223372036854775808}", PERMS_0600, false},
+                {"int64_underflow_min_minus_one", "{\"allowSudo\":true,\"x\":-9223372036854775809}", PERMS_0600, false},
+                {"infinity_value", "{\"allowSudo\":true,\"x\":Infinity}", PERMS_0600, false},
+                {"neg_infinity_value", "{\"allowSudo\":true,\"x\":-Infinity}", PERMS_0600, false},
+                {"depth_8_valid", "{\"allowSudo\":true,\"a\":{\"b\":{\"c\":{\"d\":{\"e\":{\"f\":{\"g\":{}}}}}}}}", PERMS_0600, true},
+                {"depth_9_invalid", "{\"allowSudo\":true,\"a\":{\"b\":{\"c\":{\"d\":{\"e\":{\"f\":{\"g\":{\"h\":{}}}}}}}}}", PERMS_0600, false},
+                {"numeric_allowSudo_one", "{\"allowSudo\":1}", PERMS_0600, false},
         };
     }
 

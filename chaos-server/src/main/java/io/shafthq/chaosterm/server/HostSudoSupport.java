@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -77,7 +78,8 @@ public final class HostSudoSupport {
     private static final String SHIM_SETTINGS_CHECK_PY =
             "import json,math,os,stat,sys\n"
                     + "p=sys.argv[1]\n"
-                    + "fd=os.open(p,os.O_RDONLY|getattr(os,'O_NOFOLLOW',0))\n"
+                    + "if not hasattr(os,'O_NOFOLLOW'): sys.exit(1)\n"
+                    + "fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|getattr(os,'O_NONBLOCK',0))\n"
                     + "try:\n"
                     + " st=os.fstat(fd)\n"
                     + " if not stat.S_ISREG(st.st_mode) or (st.st_mode&0o7777) not in (0o600,0o400) or st.st_uid!=os.geteuid() or st.st_nlink!=1 or st.st_size>" + MAX_HOST_SETTINGS_BYTES + ": sys.exit(1)\n"
@@ -106,8 +108,11 @@ public final class HostSudoSupport {
                     + "  if d>=" + MAX_HOST_SETTINGS_DEPTH + ": raise ValueError()\n"
                     + "  for x in v: _chk(x,d+1)\n"
                     + " elif isinstance(v,float) and not math.isfinite(v): raise ValueError()\n"
+                    + " elif type(v) is int and (v<-(1<<63) or v>=(1<<63)): raise ValueError()\n"
                     + "_chk(obj,0)\n"
                     + "sys.exit(0 if isinstance(obj,dict) and obj.get('allowSudo') is True else 1)\n";
+
+    private static volatile Long cachedEffectiveUid;
 
     private static final Set<PosixFilePermission> PERMS_0700 =
             PosixFilePermissions.fromString("rwx------");
@@ -411,26 +416,117 @@ public final class HostSudoSupport {
 
     private static String resolveTrustedPython3BinaryPath() {
         for (String fixedPath : TRUSTED_PYTHON3_PATHS) {
-            if (isAbsoluteRegularExecutable(fixedPath)) {
-                return fixedPath;
+            try {
+                Path candidate = Path.of(fixedPath);
+                if (!candidate.isAbsolute()) {
+                    continue;
+                }
+                Path real = candidate.toRealPath();
+                if (!Files.isRegularFile(real) || !Files.isExecutable(real)) {
+                    continue;
+                }
+                if (real.getFileSystem().supportedFileAttributeViews().contains("unix")) {
+                    Map<String, Object> unixAttrs =
+                            Files.readAttributes(real, "unix:mode,uid", LinkOption.NOFOLLOW_LINKS);
+                    if (!(unixAttrs.get("mode") instanceof Number m)
+                            || !(unixAttrs.get("uid") instanceof Number u)) {
+                        continue;
+                    }
+                    if ((m.intValue() & 0022) != 0) {
+                        continue;
+                    }
+                    long fileUid = u.longValue();
+                    Long euid = currentEffectiveUid();
+                    if (fileUid != 0L && (euid == null || fileUid != euid.longValue())) {
+                        continue;
+                    }
+                }
+                return real.toString();
+            } catch (IOException | RuntimeException ignored) {
             }
-        }
-        String fallback = PtySessionManager.resolvePython3BinaryPath();
-        if (isAbsoluteRegularExecutable(fallback)) {
-            return Path.of(fallback).toAbsolutePath().normalize().toString();
         }
         return "";
     }
 
-    private static boolean isAbsoluteRegularExecutable(String rawPath) {
-        if (rawPath == null || rawPath.isBlank()) {
-            return false;
+    private static Long currentEffectiveUid() {
+        Long cached = cachedEffectiveUid;
+        if (cached != null) {
+            return cached;
         }
+        Path procStatus = Path.of("/proc/self/status");
         try {
-            Path candidate = Path.of(rawPath.trim());
-            return candidate.isAbsolute()
-                    && Files.isRegularFile(candidate)
-                    && Files.isExecutable(candidate);
+            if (Files.isReadable(procStatus)) {
+                Long parsed = parseEffectiveUidFromProcStatus(Files.readString(procStatus, StandardCharsets.UTF_8));
+                if (parsed != null) {
+                    cachedEffectiveUid = parsed;
+                    return parsed;
+                }
+            }
+        } catch (IOException | RuntimeException ignored) {
+        }
+        for (String idPath : List.of("/usr/bin/id", "/bin/id")) {
+            Path idBin = Path.of(idPath);
+            try {
+                if (!Files.isRegularFile(idBin) || !Files.isExecutable(idBin)) {
+                    continue;
+                }
+                Optional<BoundedProcessRunner.ProcessResult> res =
+                        BoundedProcessRunner.run(List.of(idPath, "-u"), 2_000L, 64);
+                if (res.isPresent() && res.get().isSuccess() && !res.get().truncated()) {
+                    long uid = Long.parseLong(res.get().stdout().trim());
+                    if (uid >= 0L) {
+                        cachedEffectiveUid = uid;
+                        return uid;
+                    }
+                }
+            } catch (RuntimeException ignored) {
+            }
+            return null;
+        }
+        return null;
+    }
+
+    private static Long parseEffectiveUidFromProcStatus(String procStatusText) {
+        if (procStatusText == null || procStatusText.isEmpty()) {
+            return null;
+        }
+        for (String line : procStatusText.split("\\R")) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("Uid:")) {
+                String[] fields = trimmed.substring("Uid:".length()).trim().split("\\s+");
+                if (fields.length >= 2) {
+                    long euid = Long.parseLong(fields[1]);
+                    return euid >= 0L ? euid : null;
+                }
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasStrictPosixLsMode(Path settingsFile) {
+        Path lsBin = Path.of("/bin/ls");
+        try {
+            if (!Files.isRegularFile(lsBin) || !Files.isExecutable(lsBin)) {
+                return false;
+            }
+            Optional<BoundedProcessRunner.ProcessResult> res = BoundedProcessRunner.run(
+                    List.of("/bin/ls", "-ld", "--", settingsFile.toString()),
+                    null,
+                    Map.of("LC_ALL", "C"),
+                    2_000L,
+                    1_024);
+            if (res.isEmpty() || !res.get().isSuccess()) {
+                return false;
+            }
+            String out = res.get().stdout();
+            if (out.length() < 11) {
+                return false;
+            }
+            String modeCol = out.substring(0, 10);
+            char indicator = out.charAt(10);
+            return ("-rw-------".equals(modeCol) || "-r--------".equals(modeCol))
+                    && (indicator == ' ' || indicator == '.' || indicator == '@');
         } catch (RuntimeException ignored) {
             return false;
         }
@@ -455,17 +551,25 @@ public final class HostSudoSupport {
             }
             if (settingsFile.getFileSystem().supportedFileAttributeViews().contains("unix")) {
                 Map<String, Object> unixAttrs =
-                        Files.readAttributes(settingsFile, "unix:nlink,mode", LinkOption.NOFOLLOW_LINKS);
-                Object nlink = unixAttrs.get("nlink");
-                if (nlink instanceof Number n && n.intValue() != 1) {
+                        Files.readAttributes(settingsFile, "unix:nlink,mode,uid", LinkOption.NOFOLLOW_LINKS);
+                if (!(unixAttrs.get("nlink") instanceof Number n)
+                        || !(unixAttrs.get("mode") instanceof Number m)
+                        || !(unixAttrs.get("uid") instanceof Number u)) {
                     return false;
                 }
-                Object mode = unixAttrs.get("mode");
-                if (mode instanceof Number m) {
-                    int perm = m.intValue() & 07777;
-                    if (perm != 0600 && perm != 0400) {
-                        return false;
-                    }
+                if (n.longValue() != 1L) {
+                    return false;
+                }
+                int perm = m.intValue() & 07777;
+                if (perm != 0600 && perm != 0400) {
+                    return false;
+                }
+                Long euid = currentEffectiveUid();
+                if (euid == null || u.longValue() != euid.longValue()) {
+                    return false;
+                }
+                if (!hasStrictPosixLsMode(settingsFile)) {
+                    return false;
                 }
             }
             try (InputStream in = Files.newInputStream(settingsFile, OPEN_READ_NOFOLLOW.toArray(new OpenOption[0]))) {
@@ -651,7 +755,7 @@ public final class HostSudoSupport {
                             }
                             int code = 0;
                             for (int i = 0; i < 4; i++) {
-                                int d = Character.digit(s.charAt(pos + i), 16);
+                                int d = asciiHexDigit(s.charAt(pos + i));
                                 if (d < 0) {
                                     return null;
                                 }
@@ -669,6 +773,19 @@ public final class HostSudoSupport {
                 }
             }
             return null;
+        }
+
+        private static int asciiHexDigit(char h) {
+            if (h >= '0' && h <= '9') {
+                return h - '0';
+            }
+            if (h >= 'a' && h <= 'f') {
+                return 10 + (h - 'a');
+            }
+            if (h >= 'A' && h <= 'F') {
+                return 10 + (h - 'A');
+            }
+            return -1;
         }
 
         private void skipWs() {
@@ -755,7 +872,7 @@ public final class HostSudoSupport {
                 + "  exit 126\n"
                 + "fi\n"
                 + "if [ -r /proc/self/status ]; then\n"
-                + "  if LC_ALL=C command -p grep -Eq '^NoNewPrivs:[[:space:]]*1' /proc/self/status 2>/dev/null; then\n"
+                + "  if LC_ALL=C command -p grep -Eq '^NoNewPrivs:[[:space:]]*1[[:space:]]*$' /proc/self/status 2>/dev/null; then\n"
                 + "    printf '%s\\n' 'ChaosTerminal: sudo is blocked in this tab (kernel NoNewPrivileges=1). Open a \"+ New Terminal\" tab (or refresh autostart to v4.2.0 if daemon-locked).' >&2\n"
                 + "    exit 126\n"
                 + "  fi\n"

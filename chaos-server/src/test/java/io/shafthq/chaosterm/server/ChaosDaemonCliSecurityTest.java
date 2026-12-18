@@ -35,7 +35,12 @@ public final class ChaosDaemonCliSecurityTest {
             {"-cloudflared-token=" + SENTINEL},
             {" --cloudflared-token=" + SENTINEL},
             {"--cloudflared_token=" + SENTINEL},
-            {"--cloudflared-token-insecure=" + SENTINEL}
+            {"--cloudflared-token-insecure=" + SENTINEL},
+            {"--cloudflared-token:" + SENTINEL},
+            {"--cloudflared-token " + SENTINEL},
+            {"--cloudflared-token\t" + SENTINEL},
+            {"--cloudflared_token:" + SENTINEL},
+            {"\u00A0--cloudflared-token=" + SENTINEL}
         };
         for (String[] args : forbiddenInvocations) {
             SecurityException ex = expectSecurityException(() -> ChaosDaemonMain.parseArgs(args));
@@ -59,7 +64,12 @@ public final class ChaosDaemonCliSecurityTest {
             {"-cloudflared-token=" + SENTINEL},
             {" --cloudflared-token=" + SENTINEL},
             {"--cloudflared_token=" + SENTINEL},
-            {"--cloudflared-token-insecure=" + SENTINEL}
+            {"--cloudflared-token-insecure=" + SENTINEL},
+            {"--cloudflared-token:" + SENTINEL},
+            {"--cloudflared-token " + SENTINEL},
+            {"--cloudflared-token\t" + SENTINEL},
+            {"--cloudflared_token:" + SENTINEL},
+            {"\u00A0--cloudflared-token=" + SENTINEL}
         };
         for (String[] args : forbiddenInvocations) {
             ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
@@ -78,15 +88,42 @@ public final class ChaosDaemonCliSecurityTest {
 
     @Test
     public void unknownFlagWithValueDoesNotLeakSecret() {
-        String[] args = {"--unknown-flag=" + SENTINEL};
-        try {
-            ChaosDaemonMain.parseArgs(args);
-            Assert.fail("Expected IllegalArgumentException but no exception was thrown");
-        } catch (IllegalArgumentException ex) {
-            String msg = ex.getMessage() == null ? "" : ex.getMessage();
-            Assert.assertFalse(msg.contains(SENTINEL), "Exception message leaked sentinel");
-            Assert.assertTrue(msg.contains("--unknown-flag"), "Exception message should retain flag name: " + msg);
+        String[][] invocations = {
+            {"--unknown-flag=" + SENTINEL},
+            {"--unknown-flag:" + SENTINEL},
+            {"--unknown-flag\t" + SENTINEL}
+        };
+        for (String[] args : invocations) {
+            try {
+                ChaosDaemonMain.parseArgs(args);
+                Assert.fail("Expected IllegalArgumentException but no exception was thrown");
+            } catch (IllegalArgumentException ex) {
+                String msg = ex.getMessage() == null ? "" : ex.getMessage();
+                Assert.assertFalse(msg.contains(SENTINEL), "Exception message leaked sentinel");
+                Assert.assertTrue(msg.contains("--unknown-flag"), "Exception message should retain flag name: " + msg);
+            }
+
+            ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+            ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+            try (PrintStream out = new PrintStream(outBuf, true, StandardCharsets.UTF_8);
+                 PrintStream err = new PrintStream(errBuf, true, StandardCharsets.UTF_8)) {
+                int exitCode = ChaosDaemonMain.executeCli(args, Map.of(), out, err);
+                Assert.assertNotEquals(exitCode, ChaosDaemonMain.EX_OK);
+            }
+            String stdout = outBuf.toString(StandardCharsets.UTF_8);
+            String stderr = errBuf.toString(StandardCharsets.UTF_8);
+            Assert.assertFalse(stdout.contains(SENTINEL), "stdout leaked sentinel");
+            Assert.assertFalse(stderr.contains(SENTINEL), "stderr leaked sentinel");
         }
+    }
+
+    @Test
+    public void forbiddenDevFlagWithColonDoesNotLeakSecret() {
+        String[] args = {"--dev-insecure:" + SENTINEL};
+        SecurityException ex = expectSecurityException(() -> ChaosDaemonMain.parseArgs(args));
+        String msg = ex.getMessage() == null ? "" : ex.getMessage();
+        Assert.assertFalse(msg.contains(SENTINEL), "Exception message leaked sentinel");
+        Assert.assertTrue(msg.contains("--dev-insecure"), "Exception message should retain flag name: " + msg);
 
         ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
         ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
@@ -99,6 +136,25 @@ public final class ChaosDaemonCliSecurityTest {
         String stderr = errBuf.toString(StandardCharsets.UTF_8);
         Assert.assertFalse(stdout.contains(SENTINEL), "stdout leaked sentinel");
         Assert.assertFalse(stderr.contains(SENTINEL), "stderr leaked sentinel");
+    }
+
+    @Test
+    public void nullArgRejectedWithIllegalArgumentAndNonZeroExit() {
+        String[] args = new String[]{null};
+        try {
+            ChaosDaemonMain.parseArgs(args);
+            Assert.fail("Expected IllegalArgumentException but no exception was thrown");
+        } catch (IllegalArgumentException ex) {
+            Assert.assertNotNull(ex.getMessage());
+        }
+
+        ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+        ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+        try (PrintStream out = new PrintStream(outBuf, true, StandardCharsets.UTF_8);
+             PrintStream err = new PrintStream(errBuf, true, StandardCharsets.UTF_8)) {
+            int exitCode = ChaosDaemonMain.executeCli(args, Map.of(), out, err);
+            Assert.assertNotEquals(exitCode, ChaosDaemonMain.EX_OK);
+        }
     }
 
     @Test
