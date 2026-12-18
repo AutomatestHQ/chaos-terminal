@@ -213,11 +213,11 @@ class MvnRetryTests(unittest.TestCase):
                 bin_dir,
                 count_file,
                 args_file,
-                "429_always",
+                "429_once",
                 ["-B", "verify"],
-                extra_env={"CHAOSTERM_MVN_MAX_ATTEMPTS": "02"},
+                extra_env={"CHAOSTERM_MVN_MAX_ATTEMPTS": "08"},
             )
-            self.assertEqual(proc.returncode, 19)
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
             self.assertEqual(count_file.read_text(encoding="utf-8"), "2")
 
     def test_preserves_spaces_inside_quoted_args(self) -> None:

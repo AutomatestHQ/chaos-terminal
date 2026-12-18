@@ -32,6 +32,7 @@ log_file=""
 cleanup() {
   if [[ -n "$log_file" ]]; then
     rm -f -- "$log_file"
+    log_file=""
   fi
 }
 trap cleanup EXIT
@@ -40,7 +41,8 @@ trap 'cleanup; exit 143' TERM
 
 attempt=1
 while true; do
-  log_file="$(mktemp)"
+  tmp_dir="${TMPDIR:-/tmp}"
+  log_file="$(mktemp "${tmp_dir%/}/mvn-retry.XXXXXX")"
   set +e
   "${mvn_cmd[@]}" 2>&1 | tee "$log_file"
   pipe_status=("${PIPESTATUS[@]}")
@@ -57,7 +59,7 @@ while true; do
     exit 0
   fi
 
-  if (( mvn_rc != 0 && attempt < max_attempts )) && grep -Eq -e "$transient_pattern" -- "$log_file"; then
+  if (( mvn_rc != 0 && mvn_rc < 128 && attempt < max_attempts )) && LC_ALL=C grep -Eq -e "$transient_pattern" -- "$log_file"; then
     rm -f -- "$log_file"
     log_file=""
     sleep_sec=0
