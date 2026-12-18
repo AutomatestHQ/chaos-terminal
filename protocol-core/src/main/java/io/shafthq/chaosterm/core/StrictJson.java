@@ -25,6 +25,15 @@ public final class StrictJson {
     }
 
     public static Object parse(String json, int maxInputChars, int maxDepth) {
+        return parseInternal(json, maxInputChars, maxDepth, false);
+    }
+
+    public static Object parseRejectingDuplicateKeys(String json, int maxInputChars, int maxDepth) {
+        return parseInternal(json, maxInputChars, maxDepth, true);
+    }
+
+    private static Object parseInternal(
+            String json, int maxInputChars, int maxDepth, boolean rejectDuplicateKeys) {
         if (json == null) {
             throw new IllegalArgumentException("JSON input must not be null");
         }
@@ -38,7 +47,7 @@ public final class StrictJson {
             throw new IllegalArgumentException(
                     "JSON input length " + json.length() + " exceeds maximum allowed " + maxInputChars);
         }
-        return new Parser(json, maxDepth).parseRoot();
+        return new Parser(json, maxDepth, rejectDuplicateKeys).parseRoot();
     }
 
     public static Map<String, Object> parseObject(String json) {
@@ -48,6 +57,16 @@ public final class StrictJson {
     @SuppressWarnings("unchecked")
     public static Map<String, Object> parseObject(String json, int maxInputChars, int maxDepth) {
         Object root = parse(json, maxInputChars, maxDepth);
+        if (!(root instanceof Map<?, ?>)) {
+            throw new IllegalArgumentException("Expected JSON object at root");
+        }
+        return (Map<String, Object>) root;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> parseObjectRejectingDuplicateKeys(
+            String json, int maxInputChars, int maxDepth) {
+        Object root = parseRejectingDuplicateKeys(json, maxInputChars, maxDepth);
         if (!(root instanceof Map<?, ?>)) {
             throw new IllegalArgumentException("Expected JSON object at root");
         }
@@ -208,12 +227,14 @@ public final class StrictJson {
     private static final class Parser {
         private final String s;
         private final int maxDepth;
+        private final boolean rejectDuplicateKeys;
         private int pos;
         private int depth;
 
-        private Parser(String s, int maxDepth) {
+        private Parser(String s, int maxDepth, boolean rejectDuplicateKeys) {
             this.s = s;
             this.maxDepth = maxDepth;
+            this.rejectDuplicateKeys = rejectDuplicateKeys;
         }
 
         Object parseRoot() {
@@ -277,6 +298,9 @@ public final class StrictJson {
                         throw error("Expected JSON string object key");
                     }
                     String key = parseStringNode();
+                    if (rejectDuplicateKeys && map.containsKey(key)) {
+                        throw error("Duplicate JSON object key");
+                    }
                     skipWhitespace();
                     if (pos >= s.length() || s.charAt(pos) != ':') {
                         throw error("Expected ':' after object key");

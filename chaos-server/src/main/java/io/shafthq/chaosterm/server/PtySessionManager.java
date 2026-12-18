@@ -627,7 +627,7 @@ public final class PtySessionManager implements AutoCloseable {
                 }
             }
 
-            FileAttribute<?>[] attrs = supportsPosix(dir)
+            FileAttribute<?>[] attrs = ServerRetrospectiveStore.supportsPosix(dir)
                     ? new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(PERMS_0700)}
                     : new FileAttribute<?>[0];
             Path tmp = Files.createTempFile(dir, "." + filename + "-", ".tmp", attrs);
@@ -666,7 +666,7 @@ public final class PtySessionManager implements AutoCloseable {
             return sharedDefaultBridgeDir;
         }
         Path baseTmp = Path.of(System.getProperty("java.io.tmpdir", "/tmp"));
-        FileAttribute<?>[] attrs = supportsPosix(baseTmp)
+        FileAttribute<?>[] attrs = ServerRetrospectiveStore.supportsPosix(baseTmp)
                 ? new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(PERMS_0700)}
                 : new FileAttribute<?>[0];
         Path created = Files.createTempDirectory("chaosterm-bridges-", attrs).toAbsolutePath().normalize();
@@ -684,7 +684,7 @@ public final class PtySessionManager implements AutoCloseable {
             Path created = Files.createTempDirectory("chaosterm-ephemeral-home-", attrs)
                     .toAbsolutePath()
                     .normalize();
-            if (!supportsPosix(created)) {
+            if (!ServerRetrospectiveStore.supportsPosix(created)) {
                 DesktopConsoleMirrorServer.enforceOwnerOnlyPermissions(created, true);
             }
             created.toFile().deleteOnExit();
@@ -694,16 +694,8 @@ public final class PtySessionManager implements AutoCloseable {
         }
     }
 
-    private static boolean supportsPosix(Path p) {
-        try {
-            return p != null && p.getFileSystem().supportedFileAttributeViews().contains("posix");
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
     private static void enforcePosix0500Quietly(Path p) {
-        if (!supportsPosix(p)) {
+        if (!ServerRetrospectiveStore.supportsPosix(p)) {
             try {
                 DesktopConsoleMirrorServer.enforceOwnerOnlyPermissions(p, false);
             } catch (IOException | RuntimeException ignored) {

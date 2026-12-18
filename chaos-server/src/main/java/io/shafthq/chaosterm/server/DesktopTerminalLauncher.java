@@ -798,7 +798,7 @@ public final class DesktopTerminalLauncher {
         }
     }
 
-    private static String shSingleQuote(String s) {
+    static String shSingleQuote(String s) {
         if (s == null || s.isEmpty()) {
             return "''";
         }
