@@ -1,6 +1,8 @@
 package io.shafthq.chaosterm.android;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Typeface;
@@ -35,12 +37,14 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 import io.shafthq.chaosterm.core.ModifierStateMachine;
 import io.shafthq.chaosterm.core.TerminalKeyEncoder;
 import io.shafthq.chaosterm.core.TerminalKeyEncoder.SpecialKey;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -68,8 +72,13 @@ final class TerminalKeyDockController {
         void onPasteToTerminalRequested(String pasteText);
     }
 
-    private static final int MAX_COMMAND_HISTORY = 100;
-    static final int MAX_COMMAND_HISTORY_ENTRY_CHARS = 8_192;
+    static final int MAX_COMMAND_HISTORY =
+            TerminalSessionDiskCache.MAX_COMMAND_HISTORY_ENTRIES;
+    static final int MAX_COMMAND_HISTORY_ENTRY_CHARS =
+            TerminalSessionDiskCache.MAX_COMMAND_HISTORY_ENTRY_CHARS;
+    static final int MAX_WIRE_DISPATCH_CHUNK_UTF8_BYTES = 16 * 1024;
+    private static final long WIRE_CHUNK_INTER_FRAME_GAP_MS = 12L;
+    private static final float HISTORY_ARROW_DIM_ALPHA = 0.38f;
     static final int MAX_COMMAND_ECHO_SUMMARY_CHARS = 160;
     private static final long COMMAND_ECHO_AUTO_FADE_MS = 2_500L;
     private static final long KEY_REPEAT_INITIAL_DELAY_MS = 400L;
@@ -174,11 +183,140 @@ final class TerminalKeyDockController {
     private static final String STATE_RAW_INPUT_MODE = "chaosterm_state_raw_input_mode";
     private static final String STATE_FN_TRAY_EXPANDED = "chaosterm_state_fn_tray_expanded";
     private static final String STATE_COMPOSER_DRAFT = "chaosterm_state_composer_draft";
+    private static final String STATE_COMMAND_HISTORY = "chaosterm_state_command_history";
+    private static final String STATE_HISTORY_CURSOR = "chaosterm_state_history_cursor";
+    private static final String STATE_SAVED_UNSENT_DRAFT = "chaosterm_state_saved_unsent_draft";
+
+    /**
+     * Pure-Java command-history cursor & unsent-draft state machine for {@code ⏎ Line} mode.
+     * Preserves any unsent live composer draft when stepping upward into older commands and
+     * restores it verbatim when stepping downward past the newest history entry.
+     */
+    static final class CommandHistoryNavigator {
+
+        record RecallStep(boolean changed, String editorText) {}
+
+        private final List<String> commandHistory = new ArrayList<>();
+        private int historyCursor = 0;
+        private String savedUnsentDraftBeforeHistory = "";
+
+        int size() {
+            return commandHistory.size();
+        }
+
+        boolean isEmpty() {
+            return commandHistory.isEmpty();
+        }
+
+        int historyCursor() {
+            return historyCursor;
+        }
+
+        String savedUnsentDraftBeforeHistory() {
+            return savedUnsentDraftBeforeHistory;
+        }
+
+        List<String> entriesSnapshot() {
+            if (commandHistory.isEmpty()) {
+                return Collections.emptyList();
+            }
+            return Collections.unmodifiableList(new ArrayList<>(commandHistory));
+        }
+
+        boolean shouldDimUp() {
+            return commandHistory.isEmpty() || historyCursor == 0;
+        }
+
+        boolean shouldDimDown() {
+            return commandHistory.isEmpty()
+                    || historyCursor < 0
+                    || historyCursor >= commandHistory.size();
+        }
+
+        RecallStep recall(int delta, String currentDraft) {
+            String safeCurrent = (currentDraft != null) ? currentDraft : "";
+            if (commandHistory.isEmpty() || delta == 0) {
+                return new RecallStep(false, safeCurrent);
+            }
+            boolean atLiveBottomDraft =
+                    (historyCursor < 0 || historyCursor >= commandHistory.size());
+            int baseCursor = atLiveBottomDraft ? commandHistory.size() : historyCursor;
+            if (delta < 0) {
+                if (atLiveBottomDraft) {
+                    savedUnsentDraftBeforeHistory = safeCurrent;
+                }
+                int next = Math.max(0, baseCursor + delta);
+                if (!atLiveBottomDraft && next == historyCursor) {
+                    return new RecallStep(false, safeCurrent);
+                }
+                historyCursor = next;
+                return new RecallStep(true, commandHistory.get(historyCursor));
+            }
+            if (atLiveBottomDraft) {
+                historyCursor = commandHistory.size();
+                return new RecallStep(false, safeCurrent);
+            }
+            int next = baseCursor + delta;
+            if (next >= commandHistory.size()) {
+                historyCursor = commandHistory.size();
+                String restored =
+                        (savedUnsentDraftBeforeHistory != null)
+                                ? savedUnsentDraftBeforeHistory
+                                : "";
+                return new RecallStep(true, restored);
+            }
+            historyCursor = next;
+            return new RecallStep(true, commandHistory.get(historyCursor));
+        }
+
+        boolean recordSubmittedCommand(String rawOrCleanCommand) {
+            String cleanText = TerminalKeyEncoder.normalizeComposerDraft(rawOrCleanCommand);
+            boolean listMutated = false;
+            if (!cleanText.isEmpty() && cleanText.length() <= MAX_COMMAND_HISTORY_ENTRY_CHARS) {
+                if (commandHistory.isEmpty()
+                        || !cleanText.equals(commandHistory.get(commandHistory.size() - 1))) {
+                    commandHistory.add(cleanText);
+                    while (commandHistory.size() > MAX_COMMAND_HISTORY) {
+                        commandHistory.remove(0);
+                    }
+                    listMutated = true;
+                }
+            }
+            savedUnsentDraftBeforeHistory = "";
+            historyCursor = commandHistory.size();
+            return listMutated;
+        }
+
+        void resetUnsentDraftAndCursorToBottom() {
+            savedUnsentDraftBeforeHistory = "";
+            historyCursor = commandHistory.size();
+        }
+
+        void restoreState(
+                Collection<String> entries, int restoredCursor, String restoredUnsentDraft) {
+            List<String> sanitized =
+                    TerminalSessionDiskCache.sanitizeCommandHistoryEntries(entries);
+            commandHistory.clear();
+            commandHistory.addAll(sanitized);
+            if (restoredCursor < 0 || restoredCursor >= commandHistory.size()) {
+                historyCursor = commandHistory.size();
+            } else {
+                historyCursor = restoredCursor;
+            }
+            if (restoredUnsentDraft != null
+                    && restoredUnsentDraft.length() <= MAX_COMMAND_HISTORY_ENTRY_CHARS) {
+                savedUnsentDraftBeforeHistory = restoredUnsentDraft;
+            } else {
+                savedUnsentDraftBeforeHistory = "";
+            }
+        }
+    }
 
     private final Activity activity;
     private final MtlsWsClient wsClient;
     private final Handler mainHandler;
     private final HostCallbacks host;
+    private final TerminalSessionDiskCache diskCache;
 
     private final ModifierStateMachine modMachine =
             new ModifierStateMachine(SystemClock::uptimeMillis);
@@ -187,8 +325,7 @@ final class TerminalKeyDockController {
     private final Map<String, Long> nextWireSendUptimeBySession = new HashMap<>();
     private final Map<String, List<Runnable>> pendingWireTasksBySession = new HashMap<>();
 
-    private final List<String> commandHistory = new ArrayList<>();
-    private int historyCursor = -1;
+    private final CommandHistoryNavigator historyNavigator = new CommandHistoryNavigator();
 
     private boolean rawInputMode = false;
     private boolean fnTrayExpanded = false;
@@ -223,7 +360,10 @@ final class TerminalKeyDockController {
     private TextView inputModeToggleChip;
     private GradientDrawable inputModeToggleBg;
     private RawTerminalEditText commandEditText;
-    private TextView lineHistoryBtn;
+    private TextView linePasteBtn;
+    private LinearLayout lineHistoryStackLayout;
+    private TextView lineHistoryUpBtn;
+    private TextView lineHistoryDownBtn;
     private ImageView sendButton;
     private LinearLayout rawModeControlsRow;
     private TextView rawLiveStatusView;
@@ -247,6 +387,10 @@ final class TerminalKeyDockController {
         this.wsClient = wsClient;
         this.mainHandler = mainHandler;
         this.host = host;
+        this.diskCache = TerminalSessionDiskCache.resolveForContext(activity);
+        if (this.diskCache != null) {
+            this.historyNavigator.restoreState(this.diskCache.loadCommandHistory(), -1, "");
+        }
         this.modMachine.setListener(this::onModifiersStateChanged);
     }
 
@@ -306,6 +450,17 @@ final class TerminalKeyDockController {
                 outState.putString(STATE_COMPOSER_DRAFT, draft);
             }
         }
+        List<String> entries = historyNavigator.entriesSnapshot();
+        if (!entries.isEmpty()) {
+            outState.putStringArrayList(STATE_COMMAND_HISTORY, new ArrayList<>(entries));
+            outState.putInt(STATE_HISTORY_CURSOR, historyNavigator.historyCursor());
+        }
+        String savedUnsent = historyNavigator.savedUnsentDraftBeforeHistory();
+        if (savedUnsent != null
+                && !savedUnsent.isEmpty()
+                && savedUnsent.length() <= MAX_COMMAND_HISTORY_ENTRY_CHARS) {
+            outState.putString(STATE_SAVED_UNSENT_DRAFT, savedUnsent);
+        }
     }
 
     void restoreInstanceState(Bundle savedInstanceState, boolean defaultRawMode) {
@@ -316,6 +471,19 @@ final class TerminalKeyDockController {
             targetRaw = savedInstanceState.getBoolean(STATE_RAW_INPUT_MODE, defaultRawMode);
             targetFn = savedInstanceState.getBoolean(STATE_FN_TRAY_EXPANDED, false);
             savedDraft = savedInstanceState.getString(STATE_COMPOSER_DRAFT, null);
+            ArrayList<String> bundledHistory =
+                    savedInstanceState.getStringArrayList(STATE_COMMAND_HISTORY);
+            String bundledUnsent =
+                    savedInstanceState.getString(STATE_SAVED_UNSENT_DRAFT, "");
+            if (bundledHistory != null && !bundledHistory.isEmpty()) {
+                int bundledCursor =
+                        savedInstanceState.getInt(STATE_HISTORY_CURSOR, bundledHistory.size());
+                historyNavigator.restoreState(bundledHistory, bundledCursor, bundledUnsent);
+            } else if (diskCache != null && historyNavigator.isEmpty()) {
+                historyNavigator.restoreState(diskCache.loadCommandHistory(), -1, bundledUnsent);
+            }
+        } else if (diskCache != null && historyNavigator.isEmpty()) {
+            historyNavigator.restoreState(diskCache.loadCommandHistory(), -1, "");
         }
         setRawInputMode(targetRaw);
         setFnTrayExpanded(targetFn);
@@ -323,6 +491,7 @@ final class TerminalKeyDockController {
             commandEditText.setText(savedDraft);
             commandEditText.setSelection(savedDraft.length());
         }
+        syncHistoryButtonsUi();
     }
 
     LinearLayout buildArmedChordHudOverlay() {
@@ -624,21 +793,67 @@ final class TerminalKeyDockController {
         cmdLp.gravity = Gravity.BOTTOM;
         chatBubbleContainer.addView(commandEditText, cmdLp);
 
-        lineHistoryBtn = new TextView(activity);
-        lineHistoryBtn.setText("↑");
-        lineHistoryBtn.setTextColor(pal.textMuted);
-        lineHistoryBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        lineHistoryBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        lineHistoryBtn.setGravity(Gravity.CENTER);
-        lineHistoryBtn.setMinWidth(dp(48));
-        lineHistoryBtn.setMinimumWidth(dp(48));
-        lineHistoryBtn.setMinHeight(dp(48));
-        lineHistoryBtn.setMinimumHeight(dp(48));
-        lineHistoryBtn.setContentDescription("Recall previous buffered command");
-        lineHistoryBtn.setOnClickListener(v -> recallCommandHistory(-1));
-        LinearLayout.LayoutParams historyLp = new LinearLayout.LayoutParams(dp(48), dp(48));
-        historyLp.gravity = Gravity.BOTTOM;
-        chatBubbleContainer.addView(lineHistoryBtn, historyLp);
+        linePasteBtn = new TextView(activity);
+        linePasteBtn.setText("📋");
+        linePasteBtn.setTextColor(pal.textPrimary);
+        linePasteBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        linePasteBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        linePasteBtn.setGravity(Gravity.CENTER);
+        linePasteBtn.setSingleLine(true);
+        linePasteBtn.setIncludeFontPadding(false);
+        linePasteBtn.setMinWidth(dp(36));
+        linePasteBtn.setMinimumWidth(dp(36));
+        linePasteBtn.setMinHeight(dp(48));
+        linePasteBtn.setMinimumHeight(dp(48));
+        linePasteBtn.setClickable(true);
+        linePasteBtn.setFocusable(true);
+        linePasteBtn.setContentDescription("Paste into text box or Paste and Send");
+        linePasteBtn.setOnClickListener(
+                v -> {
+                    String clipText = readAllClipboardPlainText(activity);
+                    if (clipText.isEmpty()
+                            || RawTerminalEditText.sanitizeLineComposerPasteText(clipText)
+                                    .isEmpty()) {
+                        Toast.makeText(activity, "Clipboard is empty", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    host.onPasteToTerminalRequested(clipText);
+                });
+        linePasteBtn.setOnLongClickListener(
+                v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    String clipText = readAllClipboardPlainText(activity);
+                    if (clipText.isEmpty()
+                            || RawTerminalEditText.sanitizeLineComposerPasteText(clipText)
+                                    .isEmpty()) {
+                        Toast.makeText(activity, "Clipboard is empty", Toast.LENGTH_SHORT).show();
+                        return true;
+                    }
+                    insertOrAppendIntoLineComposer(clipText, true);
+                    return true;
+                });
+        LinearLayout.LayoutParams pasteLp = new LinearLayout.LayoutParams(dp(36), dp(48));
+        pasteLp.gravity = Gravity.BOTTOM;
+        chatBubbleContainer.addView(linePasteBtn, pasteLp);
+
+        lineHistoryStackLayout = new LinearLayout(activity);
+        lineHistoryStackLayout.setOrientation(LinearLayout.VERTICAL);
+        lineHistoryStackLayout.setGravity(Gravity.CENTER);
+        lineHistoryUpBtn =
+                createHistoryStackArrowButton(
+                        pal, "↑", "Recall previous command in history", -1);
+        lineHistoryDownBtn =
+                createHistoryStackArrowButton(
+                        pal, "↓", "Recall next command in history", +1);
+        lineHistoryStackLayout.addView(
+                lineHistoryUpBtn, new LinearLayout.LayoutParams(dp(36), dp(24)));
+        lineHistoryStackLayout.addView(
+                lineHistoryDownBtn, new LinearLayout.LayoutParams(dp(36), dp(24)));
+        LinearLayout.LayoutParams historyStackLp = new LinearLayout.LayoutParams(dp(36), dp(48));
+        historyStackLp.gravity = Gravity.BOTTOM;
+        chatBubbleContainer.addView(lineHistoryStackLayout, historyStackLp);
+        syncHistoryButtonsUi();
 
         float density = activity.getResources().getDisplayMetrics().density;
         sendButton = new ImageView(activity);
@@ -693,7 +908,7 @@ final class TerminalKeyDockController {
         rawPasteChip.setOnClickListener(
                 v ->
                         host.onPasteToTerminalRequested(
-                                TerminalUiKit.readPrimaryClipboardText(activity)));
+                                readAllClipboardPlainText(activity)));
         TerminalUiKit.addSpacedBarButton(rawModeControlsRow, rawPasteChip);
 
         rawEnterChip = createCompactRawActionChip("⏎ Enter", "Send Enter key to terminal");
@@ -2056,6 +2271,8 @@ final class TerminalKeyDockController {
         if (wireFrames.size() == 1) {
             boolean sentResize = host.recalculateViewportOnUserInput();
             clearComposerDraftQuietlyIfPresent();
+            historyNavigator.resetUnsentDraftAndCursorToBottom();
+            syncHistoryButtonsUi();
             if (!isActiveSessionInAltScreen()) {
                 host.onUserPromptSubmitted();
             }
@@ -2074,16 +2291,266 @@ final class TerminalKeyDockController {
         if (!isActiveSessionInAltScreen()) {
             host.onUserPromptSubmitted();
         }
+        enqueueChunkedWirePayloadAndSubmitCr(sid, wirePayload, submitCr, sentWireResize);
+    }
 
-        final int utf8Bytes = wirePayload.getBytes(StandardCharsets.UTF_8).length;
-        final long submitCrDelayMs = computePostPayloadCrDelayMs(utf8Bytes);
-        final long payloadDelayMs = sentWireResize ? SIGWINCH_SETTLE_DELAY_MS : 0L;
-        enqueueOrderedSessionInput(sid, wirePayload, payloadDelayMs, 0L, false);
+    static List<String> splitWirePayloadIntoSafeChunks(String wirePayload, int maxChunkUtf8Bytes) {
+        if (wirePayload == null || wirePayload.isEmpty()) {
+            return Collections.emptyList();
+        }
+        int cap = Math.max(16, maxChunkUtf8Bytes);
+        int totalUtf8 = wirePayload.getBytes(StandardCharsets.UTF_8).length;
+        if (totalUtf8 <= cap) {
+            return Collections.singletonList(wirePayload);
+        }
+        List<String> chunks = new ArrayList<>((totalUtf8 / cap) + 2);
+        int len = wirePayload.length();
+        int chunkStartIdx = 0;
+        int accUtf8 = 0;
+        int idx = 0;
+        while (idx < len) {
+            int cp = wirePayload.codePointAt(idx);
+            int charCount = Character.charCount(cp);
+            int cpUtf8Bytes =
+                    (cp <= 0x7F) ? 1 : ((cp <= 0x7FF) ? 2 : ((cp <= 0xFFFF) ? 3 : 4));
+            if (accUtf8 > 0 && accUtf8 + cpUtf8Bytes > cap) {
+                chunks.add(wirePayload.substring(chunkStartIdx, idx));
+                chunkStartIdx = idx;
+                accUtf8 = 0;
+            }
+            accUtf8 += cpUtf8Bytes;
+            idx += charCount;
+        }
+        if (chunkStartIdx < len) {
+            chunks.add(wirePayload.substring(chunkStartIdx, len));
+        }
+        return Collections.unmodifiableList(chunks);
+    }
+
+    private void enqueueChunkedWirePayloadAndSubmitCr(
+            final String sid,
+            final String wirePayload,
+            final String submitCr,
+            final boolean sentWireResize) {
+        final int totalUtf8Bytes = wirePayload.getBytes(StandardCharsets.UTF_8).length;
+        final List<String> chunks =
+                splitWirePayloadIntoSafeChunks(wirePayload, MAX_WIRE_DISPATCH_CHUNK_UTF8_BYTES);
+        final long baseDelayMs = sentWireResize ? SIGWINCH_SETTLE_DELAY_MS : 0L;
+        long cumulativeDelayMs = baseDelayMs;
+        for (int i = 0, n = chunks.size(); i < n; i++) {
+            long interGapMs = (i == 0) ? 0L : WIRE_CHUNK_INTER_FRAME_GAP_MS;
+            cumulativeDelayMs += interGapMs;
+            enqueueOrderedSessionInput(sid, chunks.get(i), cumulativeDelayMs, interGapMs, false);
+        }
+        final long submitCrDelayMs = computePostPayloadCrDelayMs(totalUtf8Bytes);
         enqueueOrderedSessionInput(
-                sid, submitCr, payloadDelayMs + submitCrDelayMs, submitCrDelayMs, false);
+                sid, submitCr, cumulativeDelayMs + submitCrDelayMs, submitCrDelayMs, false);
+    }
+
+    static String readAllClipboardPlainText(Context context) {
+        if (context == null) {
+            return "";
+        }
+        try {
+            ClipboardManager cm =
+                    (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) {
+                return "";
+            }
+            ClipData clip = cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() <= 0) {
+                return "";
+            }
+            StringBuilder sb = new StringBuilder();
+            boolean appendedItem = false;
+            for (int i = 0, n = clip.getItemCount(); i < n; i++) {
+                ClipData.Item item = clip.getItemAt(i);
+                if (item == null) {
+                    continue;
+                }
+                CharSequence coerced = item.coerceToText(context);
+                if (coerced != null && coerced.length() > 0) {
+                    if (appendedItem) {
+                        sb.append('\n');
+                    }
+                    sb.append(coerced);
+                    appendedItem = true;
+                }
+            }
+            return sb.toString();
+        } catch (RuntimeException ignoredClipboardAccessEx) {
+            return "";
+        }
+    }
+
+    static String combineDraftAndClipboardForPasteAndSend(
+            String existingDraft, String clipboardPayload) {
+        String cleanClip = TerminalKeyEncoder.normalizeComposerDraft(clipboardPayload);
+        if (existingDraft == null || existingDraft.isEmpty()) {
+            return cleanClip;
+        }
+        if (cleanClip.isEmpty()) {
+            return TerminalKeyEncoder.normalizeComposerDraft(existingDraft);
+        }
+        String safeDraft = RawTerminalEditText.sanitizeLineComposerPasteText(existingDraft);
+        if (safeDraft.isEmpty()) {
+            return cleanClip;
+        }
+        char lastDraftChar = safeDraft.charAt(safeDraft.length() - 1);
+        char firstClipChar = cleanClip.charAt(0);
+        if (lastDraftChar == ' '
+                || lastDraftChar == '\n'
+                || lastDraftChar == '\t'
+                || firstClipChar == ' '
+                || firstClipChar == '\n'
+                || firstClipChar == '\t') {
+            return safeDraft + cleanClip;
+        }
+        if (cleanClip.indexOf('\n') >= 0) {
+            return safeDraft + "\n" + cleanClip;
+        }
+        if (lastDraftChar == '/'
+                || lastDraftChar == '='
+                || lastDraftChar == ':'
+                || lastDraftChar == '-'
+                || lastDraftChar == '@'
+                || lastDraftChar == '"'
+                || lastDraftChar == '\''
+                || lastDraftChar == '('
+                || lastDraftChar == '[') {
+            return safeDraft + cleanClip;
+        }
+        return safeDraft + " " + cleanClip;
+    }
+
+    boolean hasNonEmptyComposerDraft() {
+        String draft = currentComposerDraftText();
+        return !draft.isEmpty() && !TerminalKeyEncoder.normalizeComposerDraft(draft).isEmpty();
+    }
+
+    String currentComposerDraftText() {
+        if (rawInputMode || commandEditText == null || commandEditText.getText() == null) {
+            return "";
+        }
+        return commandEditText.getText().toString();
+    }
+
+    void insertOrAppendIntoLineComposer(String textToInsert, boolean focusAndShowIme) {
+        if (commandEditText == null) {
+            return;
+        }
+        String clean = RawTerminalEditText.sanitizeLineComposerPasteText(textToInsert);
+        if (rawInputMode) {
+            setRawInputMode(false);
+        }
+        if (!clean.isEmpty()) {
+            commandEditText.resetVirtualComposingState();
+            commandEditText.clearPreArmComposingWord();
+            modMachine.clearLatchedOnly();
+            Editable ed = commandEditText.getText();
+            if (ed == null) {
+                commandEditText.setText(clean);
+                if (commandEditText.getText() != null) {
+                    Selection.setSelection(
+                            commandEditText.getText(), commandEditText.getText().length());
+                }
+            } else {
+                BaseInputConnection.removeComposingSpans(ed);
+                int[] bounds =
+                        RawTerminalEditText.resolveLinePasteReplaceBounds(
+                                ed.length(),
+                                Selection.getSelectionStart(ed),
+                                Selection.getSelectionEnd(ed));
+                ed.replace(bounds[0], bounds[1], clean);
+                int nextCursor = Math.min(ed.length(), bounds[0] + clean.length());
+                Selection.setSelection(ed, nextCursor);
+            }
+        }
+        if (focusAndShowIme) {
+            focusAndShowSoftKeyboard();
+        }
+    }
+
+    void pasteAndSendCombinedWithComposerDraft(String clipboardText) {
+        if (commandEditText != null) {
+            commandEditText.resetVirtualComposingState();
+        }
+        String activeSessionId = host.activeSessionId();
+        if (activeSessionId == null || activeSessionId.isEmpty()) {
+            host.onQuickNewTerminal();
+            return;
+        }
+        final String sid = activeSessionId;
+        String combined =
+                combineDraftAndClipboardForPasteAndSend(currentComposerDraftText(), clipboardText);
+        List<String> wireFrames =
+                buildLineComposerSendWireFrames(combined, activeBracketedPaste());
+        clearComposerDraftQuietlyIfPresent();
+        historyNavigator.resetUnsentDraftAndCursorToBottom();
+        syncHistoryButtonsUi();
+        if (wireFrames.isEmpty()) {
+            return;
+        }
+        if (wireFrames.size() == 1) {
+            boolean sentResize = host.recalculateViewportOnUserInput();
+            if (!isActiveSessionInAltScreen()) {
+                host.onUserPromptSubmitted();
+            }
+            enqueueOrderedSessionInput(
+                    sid, wireFrames.get(0), sentResize ? SIGWINCH_SETTLE_DELAY_MS : 0L, false);
+            return;
+        }
+        String cleanCombined = TerminalKeyEncoder.normalizeComposerDraft(combined);
+        recordCommandHistoryIfBounded(cleanCombined);
+        showSessionScopedCommandEcho(cleanCombined);
+        final boolean sentWireResize = host.recalculateViewportOnUserInput();
+        if (!isActiveSessionInAltScreen()) {
+            host.onUserPromptSubmitted();
+        }
+        enqueueChunkedWirePayloadAndSubmitCr(
+                sid, wireFrames.get(0), wireFrames.get(1), sentWireResize);
+    }
+
+    void dispatchRawWireSequenceToActiveSession(String wireSeq) {
+        dispatchRawWireToPty(wireSeq);
+    }
+
+    void submitLineReplyToActiveSession(String replyText) {
+        String activeSessionId = host.activeSessionId();
+        if (activeSessionId == null || activeSessionId.isEmpty()) {
+            host.onQuickNewTerminal();
+            return;
+        }
+        final String sid = activeSessionId;
+        List<String> wireFrames =
+                buildLineComposerSendWireFrames(replyText, activeBracketedPaste());
+        if (wireFrames.isEmpty()) {
+            return;
+        }
+        if (wireFrames.size() == 1) {
+            boolean sentResize = host.recalculateViewportOnUserInput();
+            if (!isActiveSessionInAltScreen()) {
+                host.onUserPromptSubmitted();
+            }
+            enqueueOrderedSessionInput(
+                    sid, wireFrames.get(0), sentResize ? SIGWINCH_SETTLE_DELAY_MS : 0L, false);
+            return;
+        }
+        String cleanReply = TerminalKeyEncoder.normalizeComposerDraft(replyText);
+        showSessionScopedCommandEcho(cleanReply);
+        final boolean sentWireResize = host.recalculateViewportOnUserInput();
+        if (!isActiveSessionInAltScreen()) {
+            host.onUserPromptSubmitted();
+        }
+        enqueueChunkedWirePayloadAndSubmitCr(
+                sid, wireFrames.get(0), wireFrames.get(1), sentWireResize);
     }
 
     void submitPasteAndEnterToPty(final String normalizedClip) {
+        if (!rawInputMode && hasNonEmptyComposerDraft()) {
+            pasteAndSendCombinedWithComposerDraft(normalizedClip);
+            return;
+        }
         if (commandEditText != null) {
             commandEditText.resetVirtualComposingState();
         }
@@ -2096,6 +2563,8 @@ final class TerminalKeyDockController {
         String cleanText = TerminalKeyEncoder.normalizeComposerDraft(normalizedClip);
         clearComposerDraftQuietlyIfPresent();
         if (cleanText.isEmpty()) {
+            historyNavigator.resetUnsentDraftAndCursorToBottom();
+            syncHistoryButtonsUi();
             boolean sentResize = host.recalculateViewportOnUserInput();
             if (!isActiveSessionInAltScreen()) {
                 host.onUserPromptSubmitted();
@@ -2116,13 +2585,7 @@ final class TerminalKeyDockController {
                 wsClient != null ? wsClient.getSession(sid) : null;
         final boolean useBp = shouldUseBracketedPasteForSession(activeSession, true);
         final String wirePayload = TerminalKeyEncoder.encodePaste(cleanText, useBp);
-
-        final int utf8Bytes = wirePayload.getBytes(StandardCharsets.UTF_8).length;
-        final long submitCrDelayMs = computePostPayloadCrDelayMs(utf8Bytes);
-        final long payloadDelayMs = sentWireResize ? SIGWINCH_SETTLE_DELAY_MS : 0L;
-        enqueueOrderedSessionInput(sid, wirePayload, payloadDelayMs, 0L, false);
-        enqueueOrderedSessionInput(
-                sid, "\r", payloadDelayMs + submitCrDelayMs, submitCrDelayMs, false);
+        enqueueChunkedWirePayloadAndSubmitCr(sid, wirePayload, "\r", sentWireResize);
     }
 
     void clearComposerDraftQuietlyIfPresent() {
@@ -2156,18 +2619,11 @@ final class TerminalKeyDockController {
     }
 
     void recordCommandHistoryIfBounded(String cleanText) {
-        if (cleanText != null
-                && !cleanText.isEmpty()
-                && cleanText.length() <= MAX_COMMAND_HISTORY_ENTRY_CHARS) {
-            if (commandHistory.isEmpty()
-                    || !cleanText.equals(commandHistory.get(commandHistory.size() - 1))) {
-                commandHistory.add(cleanText);
-                if (commandHistory.size() > MAX_COMMAND_HISTORY) {
-                    commandHistory.remove(0);
-                }
-            }
+        boolean mutated = historyNavigator.recordSubmittedCommand(cleanText);
+        if (mutated && diskCache != null) {
+            diskCache.saveCommandHistoryAsync(historyNavigator.entriesSnapshot());
         }
-        historyCursor = commandHistory.size();
+        syncHistoryButtonsUi();
     }
 
     static String formatCommandEchoSummary(String commandText) {
@@ -2289,7 +2745,12 @@ final class TerminalKeyDockController {
             commandEditText.setLayoutParams(new LinearLayout.LayoutParams(rawPx, rawPx, 0f));
             commandEditText.requestFocus();
 
-            lineHistoryBtn.setVisibility(View.GONE);
+            if (linePasteBtn != null) {
+                linePasteBtn.setVisibility(View.GONE);
+            }
+            if (lineHistoryStackLayout != null) {
+                lineHistoryStackLayout.setVisibility(View.GONE);
+            }
             sendButton.setVisibility(View.GONE);
             rawModeControlsRow.setVisibility(View.VISIBLE);
             chatBubbleBg.setStroke(
@@ -2325,8 +2786,14 @@ final class TerminalKeyDockController {
             commandEditText.requestFocus();
 
             rawModeControlsRow.setVisibility(View.GONE);
-            lineHistoryBtn.setVisibility(View.VISIBLE);
+            if (linePasteBtn != null) {
+                linePasteBtn.setVisibility(View.VISIBLE);
+            }
+            if (lineHistoryStackLayout != null) {
+                lineHistoryStackLayout.setVisibility(View.VISIBLE);
+            }
             sendButton.setVisibility(View.VISIBLE);
+            syncHistoryButtonsUi();
             chatBubbleBg.setStroke(
                     commandEditText.hasFocus() ? Math.max(2, dp(2)) : dp(1),
                     commandEditText.hasFocus() ? pal.accentBlue : pal.border);
@@ -2359,29 +2826,141 @@ final class TerminalKeyDockController {
         enqueueOrderedSessionInput(sid, wireSeq, minDelayMs, isInterrupt);
     }
 
+    private TextView createHistoryStackArrowButton(
+            ThemePalette pal, String symbol, String contentDesc, final int delta) {
+        TextView btn = new TextView(activity);
+        btn.setText(symbol);
+        btn.setTextColor(pal.textMuted);
+        btn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        btn.setGravity(Gravity.CENTER);
+        btn.setSingleLine(true);
+        btn.setIncludeFontPadding(false);
+        btn.setPadding(0, 0, 0, 0);
+        btn.setMinWidth(dp(36));
+        btn.setMinimumWidth(dp(36));
+        btn.setMinHeight(dp(24));
+        btn.setMinimumHeight(dp(24));
+        btn.setClickable(true);
+        btn.setFocusable(true);
+        btn.setContentDescription(contentDesc);
+
+        final float[] downXY = new float[2];
+        final boolean[] repeatFired = new boolean[] {false};
+        final boolean[] gestureCancelled = new boolean[] {false};
+        final boolean[] handledByTouch = new boolean[] {false};
+
+        btn.setOnTouchListener(
+                (v, event) -> {
+                    int action = event.getActionMasked();
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        cancelActiveKeyRepeat();
+                        handledByTouch[0] = true;
+                        downXY[0] = event.getX();
+                        downXY[1] = event.getY();
+                        repeatFired[0] = false;
+                        gestureCancelled[0] = false;
+                        activeRepeatView = v;
+                        activeRepeatRunnable =
+                                new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (activeRepeatView != v || gestureCancelled[0]) {
+                                            return;
+                                        }
+                                        if (!repeatFired[0]) {
+                                            repeatFired[0] = true;
+                                            if (v.getParent() != null) {
+                                                v.getParent()
+                                                        .requestDisallowInterceptTouchEvent(true);
+                                            }
+                                        }
+                                        v.performHapticFeedback(
+                                                HapticFeedbackConstants.CLOCK_TICK);
+                                        recallCommandHistory(delta);
+                                        v.postDelayed(this, KEY_REPEAT_INTERVAL_MS);
+                                    }
+                                };
+                        v.postDelayed(activeRepeatRunnable, KEY_REPEAT_INITIAL_DELAY_MS);
+                        return true;
+                    } else if (action == MotionEvent.ACTION_MOVE) {
+                        if (!repeatFired[0] && !gestureCancelled[0]) {
+                            int touchSlop =
+                                    ViewConfiguration.get(activity).getScaledTouchSlop();
+                            if (Math.abs(event.getX() - downXY[0]) > touchSlop
+                                    || Math.abs(event.getY() - downXY[1]) > touchSlop) {
+                                gestureCancelled[0] = true;
+                                cancelActiveKeyRepeat();
+                            }
+                        }
+                        return true;
+                    } else if (action == MotionEvent.ACTION_CANCEL) {
+                        cancelActiveKeyRepeat();
+                        gestureCancelled[0] = true;
+                        return true;
+                    } else if (action == MotionEvent.ACTION_UP) {
+                        cancelActiveKeyRepeat();
+                        if (repeatFired[0]) {
+                            v.performClick();
+                        } else if (!gestureCancelled[0]) {
+                            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                            recallCommandHistory(delta);
+                            v.performClick();
+                        }
+                        return true;
+                    }
+                    return false;
+                });
+
+        btn.setOnClickListener(
+                v -> {
+                    if (handledByTouch[0]) {
+                        handledByTouch[0] = false;
+                        return;
+                    }
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    recallCommandHistory(delta);
+                });
+        return btn;
+    }
+
+    void syncHistoryButtonsUi() {
+        ThemePalette pal = host != null ? host.currentPalette() : null;
+        boolean dimUp = historyNavigator.shouldDimUp();
+        boolean dimDown = historyNavigator.shouldDimDown();
+        if (lineHistoryUpBtn != null) {
+            if (pal != null) {
+                lineHistoryUpBtn.setTextColor(dimUp ? pal.textMuted : pal.textPrimary);
+            }
+            lineHistoryUpBtn.setAlpha(dimUp ? HISTORY_ARROW_DIM_ALPHA : 1.0f);
+        }
+        if (lineHistoryDownBtn != null) {
+            if (pal != null) {
+                lineHistoryDownBtn.setTextColor(dimDown ? pal.textMuted : pal.textPrimary);
+            }
+            lineHistoryDownBtn.setAlpha(dimDown ? HISTORY_ARROW_DIM_ALPHA : 1.0f);
+        }
+    }
+
     private void recallCommandHistory(int delta) {
         if (rawInputMode) {
             dispatchRawWireToPty(delta < 0 ? "\u001B[A" : "\u001B[B");
             return;
         }
-        if (commandHistory.isEmpty()) {
+        if (commandEditText == null) {
             return;
         }
-        if (historyCursor < 0 || historyCursor > commandHistory.size()) {
-            historyCursor = commandHistory.size();
+        String currentDraft =
+                commandEditText.getText() != null ? commandEditText.getText().toString() : "";
+        CommandHistoryNavigator.RecallStep step = historyNavigator.recall(delta, currentDraft);
+        if (step.changed()) {
+            String nextText = step.editorText();
+            commandEditText.setText(nextText);
+            if (commandEditText.getText() != null) {
+                Selection.setSelection(commandEditText.getText(), commandEditText.getText().length());
+            }
         }
-        int next = historyCursor + delta;
-        if (next < 0) {
-            next = 0;
-        } else if (next >= commandHistory.size()) {
-            historyCursor = commandHistory.size();
-            commandEditText.setText("");
-            return;
-        }
-        historyCursor = next;
-        String recalled = commandHistory.get(historyCursor);
-        commandEditText.setText(recalled);
-        commandEditText.setSelection(recalled.length());
+        syncHistoryButtonsUi();
     }
 
     void applyTheme(ThemePalette pal) {
@@ -2434,9 +3013,10 @@ final class TerminalKeyDockController {
             commandEditText.setTextColor(pal.textPrimary);
             commandEditText.setHintTextColor(pal.textMuted);
         }
-        if (lineHistoryBtn != null) {
-            lineHistoryBtn.setTextColor(pal.textMuted);
+        if (linePasteBtn != null) {
+            linePasteBtn.setTextColor(pal.textPrimary);
         }
+        syncHistoryButtonsUi();
         if (sendButton != null) {
             float density = activity.getResources().getDisplayMetrics().density;
             GradientDrawable sendCircle = new GradientDrawable();

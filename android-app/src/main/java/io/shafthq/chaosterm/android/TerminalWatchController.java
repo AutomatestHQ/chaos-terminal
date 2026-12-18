@@ -21,11 +21,13 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import io.shafthq.chaosterm.core.WsEnvelope;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -56,12 +58,15 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
             "io.shafthq.chaosterm.android.ACTION_OPEN_WATCHED_SESSION";
     static final String EXTRA_TARGET_SESSION_ID =
             "io.shafthq.chaosterm.android.EXTRA_TARGET_SESSION_ID";
+    static final String EXTRA_OPEN_QUESTION_SHEET =
+            "io.shafthq.chaosterm.android.EXTRA_OPEN_QUESTION_SHEET";
     static final String PERM_INTERNAL_WATCH_CONTROL =
             "io.shafthq.chaosterm.android.permission.INTERNAL_WATCH_CONTROL";
     static final long PENDING_FGS_START_WATCHDOG_MS = 10_000L;
 
     private static final String SAFETY_FUSE_ALARM_TAG = "chaosterm_watch_fuse";
     private static final int MAX_ALERT_PREVIEW_CHARS = 240;
+    static final int MAX_QUESTION_ALERT_BIG_TEXT_CHARS = 1_200;
     private static final int MAX_SINGLE_LINE_PREVIEW_CHARS = 120;
 
     private static volatile TerminalWatchController instance;
@@ -782,7 +787,10 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                                 seqToken,
                                 curState,
                                 s.activeCommand(),
-                                s.exitCode());
+                                s.exitCode(),
+                                "NEEDS_INPUT".equals(synthAlertKind)
+                                        ? s.latestQuestionPrompt()
+                                        : null);
                 targetPolicy.onSessionAlert(fallback, currentWorkingIds);
             }
         }
@@ -885,15 +893,16 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                 || !areNotificationsPermitted()) {
             return;
         }
-        String sanitizedPreview =
-                sanitizeTerminalPreview(alert.message(), MAX_ALERT_PREVIEW_CHARS);
-        if (sanitizedPreview.isEmpty()) {
-            sanitizedPreview =
-                    "NEEDS_INPUT".equals(alert.alertKind())
-                            ? "Terminal session is waiting for your input."
-                            : "Terminal task completed.";
-        }
-        String singleLinePreview = extractSingleLinePreview(sanitizedPreview);
+        boolean isNeedsInput = "NEEDS_INPUT".equals(alert.alertKind());
+        String sanitizedPreview = formatAlertNotificationBigText(alert);
+        String singleLineSource =
+                (isNeedsInput
+                                && alert.questionPrompt() != null
+                                && !alert.questionPrompt().fullQuestion().isEmpty())
+                        ? sanitizeTerminalPreview(
+                                alert.questionPrompt().fullQuestion(), MAX_ALERT_PREVIEW_CHARS)
+                        : sanitizedPreview;
+        String singleLinePreview = extractSingleLinePreview(singleLineSource);
 
         String baseTitle =
                 SessionNameStore.resolveDisplayName(appContext, alert.sessionId(), alert.title());
@@ -949,11 +958,12 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                         .setAutoCancel(true)
                         .build();
 
-        PendingIntent openSessionPi = buildOpenSessionPendingIntent(alert.sessionId());
+        PendingIntent openSessionPi =
+                buildOpenSessionPendingIntent(alert.sessionId(), isNeedsInput);
         Notification.Action openTabAction =
                 new Notification.Action.Builder(
                                 Icon.createWithResource(appContext, R.drawable.ic_stat_chaosterm),
-                                "Open Tab",
+                                isNeedsInput ? "View & Answer" : "Open Tab",
                                 openSessionPi)
                         .build();
 
@@ -1120,7 +1130,10 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
             targetSessionId = null;
         }
 
-        String statusBody = "Quiet mTLS watch active (0 stream bytes) · auto-stops on alert";
+        String statusBody =
+                policy.hasAwaitingInputSessions()
+                        ? "Agent waiting for your answer · tap to view & respond"
+                        : "Quiet mTLS watch active (0 stream bytes) · auto-stops on alert";
         Notification.Action stopAction =
                 new Notification.Action.Builder(
                                 Icon.createWithResource(appContext, R.drawable.ic_stat_chaosterm),
@@ -1149,21 +1162,31 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
     }
 
     private PendingIntent buildOpenSessionPendingIntent(String sessionId) {
+        return buildOpenSessionPendingIntent(sessionId, false);
+    }
+
+    private PendingIntent buildOpenSessionPendingIntent(
+            String sessionId, boolean openQuestionSheet) {
         Intent openIntent = new Intent(appContext, MainActivity.class);
         openIntent.setAction(ACTION_OPEN_WATCHED_SESSION);
         String safeSid = (sessionId == null) ? "" : sessionId.trim();
         if (!safeSid.isEmpty()) {
             openIntent.setData(Uri.parse("chaosterm://session/" + Uri.encode(safeSid)));
             openIntent.putExtra(EXTRA_TARGET_SESSION_ID, safeSid);
+            if (openQuestionSheet) {
+                openIntent.putExtra(EXTRA_OPEN_QUESTION_SHEET, true);
+            }
         } else {
             openIntent.setData(Uri.parse("chaosterm://workspace"));
         }
         openIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        int reqCode =
-                safeSid.isEmpty() ? NOTIF_ID_WATCH_STATUS : (safeSid.hashCode() & 0x7FFFFFFF);
+        int baseHash =
+                safeSid.isEmpty()
+                        ? NOTIF_ID_WATCH_STATUS
+                        : ((safeSid + (openQuestionSheet ? "#q" : "")).hashCode() & 0x7FFFFFFF);
         return PendingIntent.getActivity(
                 appContext,
-                reqCode,
+                baseHash,
                 openIntent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
@@ -1224,6 +1247,58 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         channels.add(inputCh);
         channels.add(finishedCh);
         notificationManager.createNotificationChannels(channels);
+    }
+
+    static String formatAlertNotificationBigText(WatchLifecyclePolicy.AlertSignal alert) {
+        if (alert == null) {
+            return "Terminal task completed.";
+        }
+        boolean isNeedsInput = "NEEDS_INPUT".equals(alert.alertKind());
+        if (isNeedsInput && alert.questionPrompt() != null) {
+            TerminalAgentStateDetector.AgentQuestionPrompt qp = alert.questionPrompt();
+            StringBuilder sb = new StringBuilder(512);
+            String qBody = sanitizeTerminalPreview(qp.fullQuestion(), 840);
+            if (qBody.isEmpty()) {
+                qBody = sanitizeTerminalPreview(alert.message(), 840);
+            }
+            if (!qBody.isEmpty()) {
+                sb.append(qBody);
+            }
+            List<TerminalAgentStateDetector.PromptOption> opts = qp.options();
+            if (opts != null && !opts.isEmpty()) {
+                if (sb.length() > 0) {
+                    sb.append("\n\n");
+                }
+                sb.append("Options:");
+                int maxOpts = Math.min(9, opts.size());
+                for (int i = 0; i < maxOpts; i++) {
+                    TerminalAgentStateDetector.PromptOption opt = opts.get(i);
+                    if (opt == null || opt.label().isEmpty()) {
+                        continue;
+                    }
+                    String line =
+                            "\n"
+                                    + (opt.number() > 0 ? (opt.number() + ". ") : "• ")
+                                    + sanitizeTerminalPreview(opt.label(), 90);
+                    if (sb.length() + line.length() > MAX_QUESTION_ALERT_BIG_TEXT_CHARS) {
+                        break;
+                    }
+                    sb.append(line);
+                }
+            }
+            String formatted = sanitizeTerminalPreview(sb.toString(), MAX_QUESTION_ALERT_BIG_TEXT_CHARS);
+            if (!formatted.isEmpty()) {
+                return formatted;
+            }
+        }
+        int cap = isNeedsInput ? MAX_QUESTION_ALERT_BIG_TEXT_CHARS : MAX_ALERT_PREVIEW_CHARS;
+        String sanitized = sanitizeTerminalPreview(alert.message(), cap);
+        if (!sanitized.isEmpty()) {
+            return sanitized;
+        }
+        return isNeedsInput
+                ? "Terminal session is waiting for your input."
+                : "Terminal task completed.";
     }
 
     static String sanitizeTerminalPreview(String rawMessage, int maxChars) {
@@ -1484,9 +1559,11 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                         alert.message(),
                         alert.timestampMs(),
                         alert.alertSeq(),
+                        alert.alertSeq() > 0L ? Long.toString(alert.alertSeq()) : "",
                         alert.activityState(),
                         alert.activeCommand(),
-                        alert.exitCode());
+                        alert.exitCode(),
+                        alert.questionPrompt());
         boolean acceptedNew = policy.onSessionAlert(sig, collectWorkingSessionIds());
         syncNetworkCallbackRegistration();
         notifyWatchUiObserver();

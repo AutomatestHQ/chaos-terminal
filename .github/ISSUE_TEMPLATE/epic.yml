@@ -1,0 +1,34 @@
+name: Wave Epic
+description: Coordinate a self-contained multi-module architectural or UX wave across ChaosTerminal
+title: "epic: "
+labels: ["type:epic", "enhancement"]
+body:
+  - type: checkboxes
+    id: areas
+    attributes:
+      label: Impacted Taxonomy Scopes
+      description: Check all taxonomy areas covered by this Wave Epic (`.github/issue-taxonomy.json`).
+      options:
+        - label: "area:android"
+        - label: "area:protocol-core"
+        - label: "area:server"
+        - label: "accessibility"
+        - label: "documentation"
+        - label: "priority:high"
+        - label: "dependencies"
+        - label: "maven"
+        - label: "github-actions"
+  - type: textarea
+    id: objective
+    attributes:
+      label: Wave Objective & Architectural Scope
+      description: Self-contained specification of problem statement, target modules, and backward-compatibility guarantees.
+    validations:
+      required: true
+  - type: textarea
+    id: slices
+    attributes:
+      label: Disjoint Implementation Slices & Validation Gates
+      description: File ownership boundaries, TestNG (`-Werror`) coverage, `ci_governance_gate.py --all`, and `build-apk.sh --run-jvm-tests` gates.
+    validations:
+      required: true

@@ -9,6 +9,7 @@ import io.shafthq.chaosterm.core.LockHashEngine;
 import io.shafthq.chaosterm.core.PinnedEcdhE2eeChannel;
 import io.shafthq.chaosterm.core.PinnedMtlsFactory;
 import io.shafthq.chaosterm.core.SessionSummary;
+import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import io.shafthq.chaosterm.core.StrictJson;
 import io.shafthq.chaosterm.core.WsEnvelope;
 import io.shafthq.chaosterm.core.WsEnvelopeCodec;
@@ -133,7 +134,31 @@ public final class MtlsWsClient implements AutoCloseable {
             long alertSeq,
             String activityState,
             String activeCommand,
-            int exitCode) {}
+            int exitCode,
+            TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt) {
+        public SessionAlertEvent(
+                String sessionId,
+                String title,
+                String alertKind,
+                String message,
+                long timestampMs,
+                long alertSeq,
+                String activityState,
+                String activeCommand,
+                int exitCode) {
+            this(
+                    sessionId,
+                    title,
+                    alertKind,
+                    message,
+                    timestampMs,
+                    alertSeq,
+                    activityState,
+                    activeCommand,
+                    exitCode,
+                    null);
+        }
+    }
 
     private final AndroidLockConfig config;
     private final PhoneDeviceGuard deviceGuard;
@@ -897,6 +922,10 @@ public final class MtlsWsClient implements AutoCloseable {
     public void sendInput(String sessionId, String data) {
         if (sessionId == null || sessionId.isEmpty() || data == null || data.isEmpty()) {
             return;
+        }
+        TerminalSessionModel liveModel = sessionsById.get(sessionId);
+        if (liveModel != null) {
+            liveModel.clearQuestionPrompt();
         }
         if (this.quietWatchMode) {
             setQuietWatchMode(false, Collections.emptyList());
@@ -2063,7 +2092,17 @@ public final class MtlsWsClient implements AutoCloseable {
                         if (msg.activeCommand() != null) {
                             session.setActiveCommand(msg.activeCommand());
                         }
+                        session.updateSubagentRoster(
+                                msg.activeSubagentCount(),
+                                msg.hiddenSubagentCount(),
+                                msg.subagents());
+                        if (msg.questionPrompt() != null) {
+                            session.setLatestQuestionPrompt(msg.questionPrompt());
+                        } else if (!session.needsInput()) {
+                            session.clearQuestionPrompt();
+                        }
                         notifySessionsUpdated(null);
+                        scheduleCoalescedTerminalFrame();
                     }
                     break;
                 }
@@ -2122,12 +2161,37 @@ public final class MtlsWsClient implements AutoCloseable {
                             msg.exitCode() != null
                                     ? msg.exitCode()
                                     : (session != null ? session.exitCode() : 0);
+                    TerminalAgentStateDetector.AgentQuestionPrompt resolvedPrompt =
+                            msg.questionPrompt();
+                    if (resolvedPrompt == null
+                            && WsEnvelope.ALERT_NEEDS_INPUT.equals(alertKind)
+                            && !alertMsg.trim().isEmpty()) {
+                        resolvedPrompt =
+                                new TerminalAgentStateDetector.AgentQuestionPrompt(
+                                        alertMsg.trim(),
+                                        TerminalAgentStateDetector.PROMPT_KIND_FREE_TEXT,
+                                        Collections.emptyList());
+                    }
                     if (session != null) {
                         if (WsEnvelope.ALERT_SESSION_EXITED.equals(alertKind)) {
                             session.markExited(exitCode);
                         } else {
                             session.setActivityState(activityState);
                             session.setActiveCommand(activeCommand);
+                            if (msg.activeSubagentCount() > 0
+                                    || msg.hiddenSubagentCount() > 0
+                                    || !msg.subagents().isEmpty()) {
+                                session.updateSubagentRoster(
+                                        msg.activeSubagentCount(),
+                                        msg.hiddenSubagentCount(),
+                                        msg.subagents());
+                            }
+                            if (WsEnvelope.ALERT_NEEDS_INPUT.equals(alertKind)
+                                    && resolvedPrompt != null) {
+                                session.setLatestQuestionPrompt(resolvedPrompt);
+                            } else if (!WsEnvelope.ALERT_NEEDS_INPUT.equals(alertKind)) {
+                                session.clearQuestionPrompt();
+                            }
                         }
                     }
                     final SessionAlertEvent alertEvent =
@@ -2140,7 +2204,8 @@ public final class MtlsWsClient implements AutoCloseable {
                                     alertSeq,
                                     activityState,
                                     activeCommand,
-                                    exitCode);
+                                    exitCode,
+                                    resolvedPrompt);
                     mainHandler.post(() -> listener.onSessionAlert(alertEvent));
                     if (session != null) {
                         notifySessionsUpdated(null);
@@ -2495,6 +2560,15 @@ public final class MtlsWsClient implements AutoCloseable {
         }
         target.setActivityState(running ? s.activityState() : TerminalSessionModel.STATE_IDLE);
         target.setActiveCommand(running ? s.activeCommand() : "");
+        target.updateSubagentRoster(
+                running ? s.activeSubagentCount() : 0,
+                running ? s.hiddenSubagentCount() : 0,
+                s.subagents());
+        if (running && s.questionPrompt() != null) {
+            target.setLatestQuestionPrompt(s.questionPrompt());
+        } else if (!target.needsInput()) {
+            target.clearQuestionPrompt();
+        }
         return target;
     }
 

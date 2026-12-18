@@ -1,0 +1,44 @@
+name: Feature Request
+description: Propose an enhancement preserving ChaosTerminal's zero-trust and zero-AAR invariants
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Target Module / Area
+      description: Primary subsystem impacted by this enhancement (`.github/issue-taxonomy.json`).
+      options:
+        - "area:android"
+        - "area:protocol-core"
+        - "area:server"
+        - "accessibility"
+        - "documentation"
+        - "dependencies"
+        - "maven"
+        - "github-actions"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: User Problem / Job-To-Be-Done
+      description: What mobile or workstation workflow friction does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design & Acceptance Criteria
+      description: Concrete behavior, wire compatibility, accessibility (`>= 48dp` targets / TalkBack), and TestNG verification gates.
+    validations:
+      required: true
+  - type: checkboxes
+    id: invariants
+    attributes:
+      label: Governance & Zero-Trust Invariant Check
+      options:
+        - label: Preserves zero third-party Android AARs and API `29..35` compatibility
+          required: true
+        - label: Preserves Four-Gate Zero-Trust admission and zero-relogin Keystore/OAuth compatibility
+          required: true

@@ -1,0 +1,59 @@
+name: Bug Report
+description: Report a reproducible defect in ChaosTerminal (android-app, protocol-core, or chaos-server)
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Zero-PII Notice:** Never paste personal device models, MAC addresses, LAN IPs, `/home/<username>` paths, OAuth Client IDs, or keystores. Use redacted `DiagnosticRetrospectiveStore` / `--doctor` output only.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Module / Area
+      description: Select the primary module or subsystem matching `.github/issue-taxonomy.json`.
+      options:
+        - "area:android"
+        - "area:protocol-core"
+        - "area:server"
+        - "accessibility"
+        - "documentation"
+        - "dependencies"
+        - "maven"
+        - "github-actions"
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Severity / Priority
+      options:
+        - "Normal"
+        - "priority:high"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ChaosTerminal Release Version
+      placeholder: "v4.3.0 (versionCode=26)"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Deterministic Reproduction Steps
+      description: Minimal steps to reproduce the defect.
+      placeholder: |
+        1. Connect over mTLS LAN or E2EE relay...
+        2. Switch composer to ⏎ Line mode...
+        3. Observe...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: State expected invariant behavior alongside observed output or redacted stack trace.
+    validations:
+      required: true

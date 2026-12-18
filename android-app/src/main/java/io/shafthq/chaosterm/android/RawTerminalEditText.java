@@ -1,7 +1,5 @@
 package io.shafthq.chaosterm.android;
 
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Rect;
 import android.text.Editable;
@@ -134,34 +132,46 @@ final class RawTerminalEditText extends EditText {
         return lines;
     }
 
-    private static String extractPlainClipboardText(Context ctx) {
-        if (ctx == null) {
+    static final int MAX_DIRECT_LINE_COMPOSER_PASTE_CHARS = 65_536;
+
+    /**
+     * Sanitizes unsafe C0/C1 control bytes while preserving {@code \t} and all {@code \n}
+     * line breaks (normalizing {@code \r\n} and standalone {@code \r} to {@code \n}) for
+     * non-destructive insertion into the {@code ⏎ Line} composer {@link Editable}.
+     */
+    static String sanitizeLineComposerPasteText(CharSequence rawText) {
+        if (rawText == null || rawText.length() == 0) {
             return "";
         }
-        ClipboardManager cm =
-                (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm == null || !cm.hasPrimaryClip()) {
+        String sanitized = TerminalKeyEncoder.sanitizePastePayload(rawText);
+        if (sanitized.isEmpty()) {
             return "";
         }
-        ClipData clip = cm.getPrimaryClip();
-        if (clip == null || clip.getItemCount() <= 0) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0, n = clip.getItemCount(); i < n; i++) {
-            ClipData.Item item = clip.getItemAt(i);
-            if (item == null) {
-                continue;
-            }
-            CharSequence coerced = item.coerceToText(ctx);
-            if (coerced != null && coerced.length() > 0) {
-                if (sb.length() > 0) {
-                    sb.append('\n');
+        int len = sanitized.length();
+        StringBuilder sb = new StringBuilder(len);
+        for (int i = 0; i < len; i++) {
+            char c = sanitized.charAt(i);
+            if (c == '\r') {
+                if (i + 1 < len && sanitized.charAt(i + 1) == '\n') {
+                    i++;
                 }
-                sb.append(coerced.toString());
+                sb.append('\n');
+            } else {
+                sb.append(c);
             }
         }
         return sb.toString();
+    }
+
+    static int[] resolveLinePasteReplaceBounds(
+            int editableLength, int selectionStart, int selectionEnd) {
+        int safeLen = Math.max(0, editableLength);
+        if (selectionStart < 0 || selectionEnd < 0) {
+            return new int[] {safeLen, safeLen};
+        }
+        int min = Math.max(0, Math.min(safeLen, Math.min(selectionStart, selectionEnd)));
+        int max = Math.max(min, Math.min(safeLen, Math.max(selectionStart, selectionEnd)));
+        return new int[] {min, max};
     }
 
     @Override
@@ -170,19 +180,30 @@ final class RawTerminalEditText extends EditText {
             resetVirtualComposingState();
             clearPreArmComposingWord();
             clearActiveComposingSpansInPlace();
-            String plain = extractPlainClipboardText(getContext());
+            String plain = TerminalKeyDockController.readAllClipboardPlainText(getContext());
             if (plain.isEmpty()) {
                 if (imeCallback != null) {
                     imeCallback.onPasteRequest("");
                 }
                 return true;
             }
-            if (imeCallback != null
-                    && (imeCallback.isRawModeActive()
-                            || plain.length() > TerminalUiKit.LARGE_PASTE_CHAR_THRESHOLD
-                            || countLines(plain) > TerminalUiKit.LARGE_PASTE_LINE_THRESHOLD)) {
+            if (imeCallback != null && imeCallback.isRawModeActive()) {
                 imeCallback.clearLatchedModifiers();
                 imeCallback.onPasteRequest(plain);
+                return true;
+            }
+            String clean = sanitizeLineComposerPasteText(plain);
+            if (clean.isEmpty()) {
+                if (imeCallback != null) {
+                    imeCallback.onPasteRequest("");
+                }
+                return true;
+            }
+            if (clean.length() > MAX_DIRECT_LINE_COMPOSER_PASTE_CHARS) {
+                if (imeCallback != null) {
+                    imeCallback.clearLatchedModifiers();
+                    imeCallback.onPasteRequest(clean);
+                }
                 return true;
             }
             if (imeCallback != null) {
@@ -190,18 +211,14 @@ final class RawTerminalEditText extends EditText {
             }
             Editable ed = getEditableText();
             if (ed != null) {
-                int min = 0;
-                int max = ed.length();
-                if (isFocused()) {
-                    int selStart = getSelectionStart();
-                    int selEnd = getSelectionEnd();
-                    min = Math.max(0, Math.min(selStart, selEnd));
-                    max = Math.max(0, Math.max(selStart, selEnd));
-                }
-                Selection.setSelection(ed, max);
-                ed.replace(min, max, plain);
+                int[] bounds =
+                        resolveLinePasteReplaceBounds(
+                                ed.length(), getSelectionStart(), getSelectionEnd());
+                ed.replace(bounds[0], bounds[1], clean);
+                int caret = Math.min(ed.length(), bounds[0] + clean.length());
+                Selection.setSelection(ed, caret);
             } else {
-                setText(plain);
+                setText(clean);
                 if (getText() != null) {
                     Selection.setSelection(getText(), getText().length());
                 }
