@@ -448,4 +448,206 @@ public class NewTerminalAndroidLifecycleRegressionTest {
         Assert.assertEquals(s2.length(), advPct.length());
         Assert.assertTrue(elapsedMs < 250L, "Expected O(N) linear redaction <250ms, took " + elapsedMs + "ms");
     }
+
+    @Test
+    public void verifyImeExpandRetractZeroPtyReloadStickyBottomAndSmoothLiveTailFollowV424() {
+        // 1. Zero PTY row resize / zero SIGWINCH across IME expand, multiline composer growth, and IME retract
+        int sigThreshold = 288; // 96dp @ 3x
+        int initialStable =
+                ViewportScrollAndZoomController.resolvePtyMeasurementFrameHeightPx(
+                        1900, 0, false, 0, sigThreshold);
+        Assert.assertEquals(initialStable, 1900);
+
+        // Keyboard animates open (frameHeight shrinks 1900 -> 1400 -> 850 while extraIme grows 0 -> 500 -> 1050)
+        Assert.assertEquals(
+                ViewportScrollAndZoomController.resolvePtyMeasurementFrameHeightPx(
+                        1400, 500, true, initialStable, sigThreshold),
+                1900);
+        Assert.assertEquals(
+                ViewportScrollAndZoomController.resolvePtyMeasurementFrameHeightPx(
+                        850, 1050, true, initialStable, sigThreshold),
+                1900);
+        // Multiline composer grows by 132px (1 -> 4 lines) while IME is open: PTY rows MUST remain 1900px!
+        Assert.assertEquals(
+                ViewportScrollAndZoomController.resolvePtyMeasurementFrameHeightPx(
+                        718, 1050, true, initialStable, sigThreshold),
+                1900);
+        // Fn tray expands by 144px with IME closed (< 288px threshold): PTY rows MUST remain 1900px!
+        Assert.assertEquals(
+                ViewportScrollAndZoomController.resolvePtyMeasurementFrameHeightPx(
+                        1756, 0, false, initialStable, sigThreshold),
+                1900);
+        // Keyboard retracts back to 1900px: zero debounced PTY height resize at every step!
+        Assert.assertFalse(
+                ViewportScrollAndZoomController.shouldTriggerDebouncedPtyHeightResize(
+                        false, true, 1050, true, 850, initialStable, sigThreshold));
+        Assert.assertFalse(
+                ViewportScrollAndZoomController.shouldTriggerDebouncedPtyHeightResize(
+                        false, false, 0, true, 1900, initialStable, sigThreshold));
+        Assert.assertFalse(
+                ViewportScrollAndZoomController.shouldTriggerDebouncedPtyHeightResize(
+                        false, false, 0, false, 1780, initialStable, sigThreshold));
+
+        // Genuine Android Split-Screen multi-window resize with IME closed (1900 -> 960) DOES update PTY height!
+        Assert.assertTrue(
+                ViewportScrollAndZoomController.shouldTriggerDebouncedPtyHeightResize(
+                        false, false, 0, false, 960, initialStable, sigThreshold));
+        Assert.assertEquals(
+                ViewportScrollAndZoomController.resolvePtyMeasurementFrameHeightPx(
+                        960, 0, false, initialStable, sigThreshold),
+                960);
+
+        // 2. Synchronous pre-onLayout sticky bottom-edge lock across IME open & close
+        // 500 lines, padTop=18, padBottom=36, lastChild (idx 499) height=52px at oldViewportBottom=1864
+        ViewportScrollAndZoomController.StickyResizeSelection openSel =
+                ViewportScrollAndZoomController.computeStickyViewportResizeSelection(
+                        500, 465, 35, 52, 1864, 1864, 814, 18, true, false);
+        Assert.assertNotNull(openSel);
+        Assert.assertEquals(openSel.anchorPosition(), 499);
+        // mSpecificTop = padTop (18) + selectionTopOffsetPx (744) = 762 -> bottom = 762 + 52 = 814 == newViewportBottom!
+        Assert.assertEquals(openSel.selectionTopOffsetPx(), 744);
+
+        // Dismiss keyboard (814 -> 1864): item 499 stays locked to expanding bottom edge (1864 - 52 - 18 = 1794)
+        ViewportScrollAndZoomController.StickyResizeSelection closeSel =
+                ViewportScrollAndZoomController.computeStickyViewportResizeSelection(
+                        500, 484, 16, 52, 814, 814, 1864, 18, true, false);
+        Assert.assertNotNull(closeSel);
+        Assert.assertEquals(closeSel.anchorPosition(), 499);
+        Assert.assertEquals(closeSel.selectionTopOffsetPx(), 1794);
+
+        // Mid-history reader (followingTail == false) must NOT be moved on keyboard open/close
+        Assert.assertNull(
+                ViewportScrollAndZoomController.computeStickyViewportResizeSelection(
+                        500, 220, 30, 52, 1850, 1864, 814, 18, false, false));
+
+        // Simultaneous keyboard slide-up + in-flight smooth scroll preserves exact relative pixel offset to keyboard top
+        ViewportScrollAndZoomController.StickyResizeSelection midGlideSel =
+                ViewportScrollAndZoomController.computeStickyViewportResizeSelection(
+                        505, 470, 32, 52, 1480, 1500, 1300, 18, true, true);
+        Assert.assertNotNull(midGlideSel);
+        Assert.assertEquals(midGlideSel.anchorPosition(), 501);
+        // oldOffsetFromBottom = 1500 - 1480 = +20px -> newBottom = 1300 - 20 = 1280 -> top = 1228 -> offset = 1210
+        Assert.assertEquals(midGlideSel.selectionTopOffsetPx(), 1210);
+
+        // 3. Live terminal output smooth-scroll planning (keyboard open or closed)
+        // Already at exact bottom -> 0px smooth scroll
+        ViewportScrollAndZoomController.SmoothTailScrollPlan atBotPlan =
+                ViewportScrollAndZoomController.computeSmoothTailScrollPlan(
+                        120, 104, 16, 18, 814, 814, 48, 9);
+        Assert.assertTrue(atBotPlan.alreadyAtBottom());
+        Assert.assertEquals(atBotPlan.smoothDeltaPx(), 0);
+
+        // 3 new lines arrived while keyboard is open (count=123, lastVis=119, 3 items below @ ~50px avg = 150px)
+        ViewportScrollAndZoomController.SmoothTailScrollPlan live3Plan =
+                ViewportScrollAndZoomController.computeSmoothTailScrollPlan(
+                        123, 104, 16, 14, 814, 814, 48, 9);
+        Assert.assertFalse(live3Plan.alreadyAtBottom());
+        Assert.assertFalse(live3Plan.immediateExactSnap());
+        Assert.assertEquals(live3Plan.prestageSelectionIndex(), -1);
+        Assert.assertEquals(live3Plan.smoothDeltaPx(), 150);
+        Assert.assertTrue(
+                live3Plan.durationMs() >= ViewportScrollAndZoomController.SMOOTH_SCROLL_MIN_DURATION_MS
+                        && live3Plan.durationMs()
+                                <= ViewportScrollAndZoomController.SMOOTH_SCROLL_MAX_DURATION_MS);
+
+        // 150-line output burst -> prestages cleanly to count - 1 - 8 (261) before gliding final 8 lines
+        ViewportScrollAndZoomController.SmoothTailScrollPlan burstPlan =
+                ViewportScrollAndZoomController.computeSmoothTailScrollPlan(
+                        270, 104, 16, 14, 814, 814, 48, 9);
+        Assert.assertEquals(burstPlan.prestageSelectionIndex(), 261);
+
+        // 4. DeferredLayoutCommitMachine preserves smoothBottomFollow across mid-layout IME animation frames
+        AtomicBoolean inLayout = new AtomicBoolean(true);
+        Deque<Runnable> q = new ArrayDeque<>();
+        AtomicBoolean observedSmoothOnDeferredFlush = new AtomicBoolean(false);
+        TerminalSessionAdapter.DeferredLayoutCommitMachine machine =
+                new TerminalSessionAdapter.DeferredLayoutCommitMachine(
+                        new TerminalSessionAdapter.ScrollPauseCoordinator(),
+                        new TerminalSessionAdapter.LayoutStateBridge() {
+                            @Override public boolean isInLayout() { return inLayout.get(); }
+                            @Override public boolean isAttachedToWindow() { return true; }
+                            @Override public boolean postNextFrame(Runnable action) { q.addLast(action); return true; }
+                        },
+                        new TerminalSessionAdapter.DeferredLayoutCommitMachine.CommitHooks() {
+                            @Override
+                            public TerminalSessionAdapter.ScrollAnchor capturePreCommitAnchor(
+                                    String sid, List<StyledLine> lines) {
+                                return null;
+                            }
+
+                            @Override
+                            public void onDatasetCommitted(
+                                    TerminalSessionAdapter.ScrollAnchor anchor,
+                                    List<StyledLine> lines,
+                                    boolean wasSwitch,
+                                    boolean wasDeferred) {}
+
+                            @Override
+                            public void onDatasetCommitted(
+                                    TerminalSessionAdapter.ScrollAnchor anchor,
+                                    List<StyledLine> lines,
+                                    boolean wasSwitch,
+                                    boolean wasDeferred,
+                                    boolean smoothBottomFollow) {
+                                observedSmoothOnDeferredFlush.set(wasDeferred && smoothBottomFollow);
+                            }
+                        });
+        inLayout.set(false);
+        machine.submitLines(
+                "sid-1",
+                List.of(new StyledLine(0L, Collections.emptyList(), false, "line-0")),
+                false);
+        inLayout.set(true);
+        machine.submitLines(
+                "sid-1",
+                List.of(
+                        new StyledLine(0L, Collections.emptyList(), false, "line-0"),
+                        new StyledLine(1L, Collections.emptyList(), false, "line-1")),
+                true);
+        Assert.assertEquals(q.size(), 1);
+        inLayout.set(false);
+        q.pollFirst().run();
+        Assert.assertTrue(
+                observedSmoothOnDeferredFlush.get(),
+                "Deferred mid-layout live output commit must preserve smoothBottomFollow=true");
+    }
+
+    @Test
+    public void verifyLauncherAdaptiveIconPreservesQuantumMandateAndTerminalBadgeInsideSafeZone()
+            throws Exception {
+        Path resRoot = null;
+        for (Path cand :
+                List.of(
+                        Path.of("src/main/res"),
+                        Path.of("android-app/src/main/res"),
+                        Path.of(
+                                        NewTerminalAndroidLifecycleRegressionTest.class
+                                                .getProtectionDomain()
+                                                .getCodeSource()
+                                                .getLocation()
+                                                .toURI())
+                                .getParent()
+                                .getParent()
+                                .getParent()
+                                .resolve("src/main/res"))) {
+            if (Files.isDirectory(cand)) {
+                resRoot = cand;
+                break;
+            }
+        }
+        Assert.assertNotNull(resRoot, "Unable to locate android-app/src/main/res");
+        String fgXml = Files.readString(resRoot.resolve("drawable/ic_launcher_foreground.xml"));
+        String monoXml = Files.readString(resRoot.resolve("drawable/ic_launcher_monochrome.xml"));
+        String launcherXml = Files.readString(resRoot.resolve("mipmap-anydpi-v26/ic_launcher.xml"));
+        String roundXml = Files.readString(resRoot.resolve("mipmap-anydpi-v26/ic_launcher_round.xml"));
+
+        Assert.assertTrue(fgXml.contains("quantum-mandate-v4"));
+        Assert.assertTrue(fgXml.contains("TERMINAL"));
+        Assert.assertTrue(fgXml.contains("#FF3B4D"), "Must preserve Cybernetic Red core");
+        Assert.assertTrue(fgXml.contains("#61D4FF"), "Must include Electric Cyan TERMINAL sub-badge accent");
+        Assert.assertTrue(fgXml.contains("android:fillType=\"evenOdd\""));
+        Assert.assertTrue(monoXml.contains("TERMINAL"));
+        Assert.assertTrue(launcherXml.contains("@drawable/ic_launcher_monochrome"));
+        Assert.assertTrue(roundXml.contains("@drawable/ic_launcher_monochrome"));
+    }
 }
