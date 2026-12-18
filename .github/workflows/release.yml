@@ -87,12 +87,14 @@ jobs:
             scripts/provision_and_lock.py \
             scripts/test_provisioning_parity.py \
             scripts/verify_sealed_release.py \
-            scripts/test_verify_sealed_release.py
-          bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh scripts/install-chaos-autostart.sh
+            scripts/test_verify_sealed_release.py \
+            scripts/test_mvn_retry.py
+          bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh scripts/install-chaos-autostart.sh scripts/mvn_retry.sh
           python3 scripts/test_retro_ledger.py
           python3 scripts/test_ci_governance_gate.py
           python3 scripts/test_install_autostart.py
           python3 scripts/test_verify_sealed_release.py
+          python3 scripts/test_mvn_retry.py
           python3 scripts/ci_governance_gate.py --all
           python3 - << 'EOF'
           import pathlib, sys
@@ -115,7 +117,7 @@ jobs:
 
       - name: Single-Pass Maven TestNG Suite & Build Shaded Daemon JAR
         run: |
-          mvn -B -ntp clean package
+          bash scripts/mvn_retry.sh -B -ntp clean package
           java -jar chaos-server/target/chaos-terminal-daemon.jar --version
 
       - name: Generate CycloneDX Release SBOM
@@ -123,7 +125,7 @@ jobs:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           mkdir -p dist
-          mvn -B -ntp org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom \
+          bash scripts/mvn_retry.sh -B -ntp org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom \
             -DoutputFormat=json \
             -DoutputName=chaos-terminal-sbom
           cp target/chaos-terminal-sbom.json "dist/chaos-terminal-${RELEASE_TAG}-sbom.cdx.json"
