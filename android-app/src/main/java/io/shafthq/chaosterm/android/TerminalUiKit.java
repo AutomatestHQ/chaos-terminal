@@ -8,6 +8,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -19,6 +20,8 @@ import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.TouchDelegate;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -48,6 +51,7 @@ import java.util.Objects;
 final class TerminalUiKit {
 
     static final int WIDE_RAIL_BREAKPOINT_DP = 640;
+    static final int MIN_TOUCH_TARGET_DP = 48;
     static final int LARGE_PASTE_CHAR_THRESHOLD = 4_096;
     static final int LARGE_PASTE_LINE_THRESHOLD = 40;
     private static final long FOREGROUND_ALERT_HUD_AUTO_HIDE_MS = 8_000L;
@@ -58,6 +62,162 @@ final class TerminalUiKit {
 
     static int dp(Context context, int value) {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
+    }
+
+    static int expandTouchTargetInsetPx(int currentSizePx, int minTargetPx) {
+        long diff = (long) minTargetPx - Math.max(0, currentSizePx);
+        return diff <= 0L ? 0 : (int) ((diff + 1L) / 2L);
+    }
+
+    static int[] computeVerticalPairHitBounds(
+            int parentHeight,
+            int topLeft,
+            int topTop,
+            int topRight,
+            int topBottom,
+            int botLeft,
+            int botTop,
+            int botRight,
+            int botBottom,
+            int extraVerticalPx) {
+        int pad = Math.max(0, extraVerticalPx);
+        int maxH = Math.max(0, parentHeight);
+        int topT = Math.max(0, Math.min(maxH, topTop - pad));
+        int botB = Math.max(0, Math.min(maxH, botBottom + pad));
+        final int topB;
+        final int botT;
+        if (topBottom > botTop) {
+            int mid = (int) (((long) topBottom + botTop) / 2L);
+            topB = Math.max(topT, Math.min(maxH, mid));
+            botT = Math.max(topB, Math.min(botB, mid));
+        } else {
+            topB = Math.max(topT, Math.min(maxH, topBottom));
+            botT = Math.max(topB, Math.min(botB, botTop));
+        }
+        botB = Math.max(botT, botB);
+        return new int[] {topLeft, topT, topRight, topB, botLeft, botT, botRight, botB};
+    }
+
+    static void installVerticalPairTouchDelegates(
+            final View ancestor,
+            final View topChild,
+            final View bottomChild,
+            final int extraVerticalPx) {
+        if (ancestor == null
+                || topChild == null
+                || bottomChild == null
+                || extraVerticalPx <= 0) {
+            return;
+        }
+        final VerticalPairTouchDelegate delegate =
+                new VerticalPairTouchDelegate(ancestor, topChild, bottomChild, extraVerticalPx);
+        ancestor.setTouchDelegate(delegate);
+        ancestor.addOnLayoutChangeListener(
+                (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                        delegate.updateBounds());
+        ancestor.post(delegate::updateBounds);
+    }
+
+    private static final class VerticalPairTouchDelegate extends TouchDelegate {
+        private final View ancestor;
+        private final View topChild;
+        private final View bottomChild;
+        private final int extraVerticalPx;
+        private final Rect topRect = new Rect();
+        private final Rect botRect = new Rect();
+        private final Rect appliedTop = new Rect();
+        private final Rect appliedBot = new Rect();
+        private TouchDelegate topDelegate;
+        private TouchDelegate botDelegate;
+        private TouchDelegate activeDelegate;
+
+        VerticalPairTouchDelegate(
+                View ancestor, View topChild, View bottomChild, int extraVerticalPx) {
+            super(new Rect(), topChild);
+            this.ancestor = ancestor;
+            this.topChild = topChild;
+            this.bottomChild = bottomChild;
+            this.extraVerticalPx = extraVerticalPx;
+        }
+
+        void updateBounds() {
+            int ancestorH = ancestor.getHeight();
+            if (ancestorH <= 0
+                    || !measureChildInAncestor(topChild, topRect)
+                    || !measureChildInAncestor(bottomChild, botRect)) {
+                appliedTop.setEmpty();
+                appliedBot.setEmpty();
+                topDelegate = null;
+                botDelegate = null;
+                activeDelegate = null;
+                return;
+            }
+            int[] expanded =
+                    computeVerticalPairHitBounds(
+                            ancestorH,
+                            topRect.left,
+                            topRect.top,
+                            topRect.right,
+                            topRect.bottom,
+                            botRect.left,
+                            botRect.top,
+                            botRect.right,
+                            botRect.bottom,
+                            extraVerticalPx);
+            topRect.set(expanded[0], expanded[1], expanded[2], expanded[3]);
+            botRect.set(expanded[4], expanded[5], expanded[6], expanded[7]);
+            if (!topRect.equals(appliedTop) || topDelegate == null) {
+                appliedTop.set(topRect);
+                topDelegate = new TouchDelegate(new Rect(topRect), topChild);
+            }
+            if (!botRect.equals(appliedBot) || botDelegate == null) {
+                appliedBot.set(botRect);
+                botDelegate = new TouchDelegate(new Rect(botRect), bottomChild);
+            }
+        }
+
+        private boolean measureChildInAncestor(View child, Rect outRect) {
+            if (child.getWidth() <= 0 || child.getHeight() <= 0) {
+                return false;
+            }
+            outRect.set(0, 0, child.getWidth(), child.getHeight());
+            try {
+                ancestor.offsetDescendantRectToMyCoords(child, outRect);
+                return true;
+            } catch (IllegalArgumentException ignored) {
+                return false;
+            }
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            int x = (int) event.getX();
+            int y = (int) event.getY();
+            if (action == MotionEvent.ACTION_DOWN) {
+                activeDelegate = null;
+                if (topDelegate != null
+                        && topChild.isShown()
+                        && topChild.isEnabled()
+                        && appliedTop.contains(x, y)) {
+                    activeDelegate = topDelegate;
+                } else if (botDelegate != null
+                        && bottomChild.isShown()
+                        && bottomChild.isEnabled()
+                        && appliedBot.contains(x, y)) {
+                    activeDelegate = botDelegate;
+                }
+            }
+            TouchDelegate target = activeDelegate;
+            if (target == null) {
+                return false;
+            }
+            boolean handled = target.onTouchEvent(event);
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                activeDelegate = null;
+            }
+            return handled;
+        }
     }
 
     static GradientDrawable roundedSurface(

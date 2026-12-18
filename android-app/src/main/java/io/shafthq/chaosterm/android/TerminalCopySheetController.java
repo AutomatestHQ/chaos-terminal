@@ -979,7 +979,7 @@ final class TerminalCopySheetController {
                             row.setOrientation(LinearLayout.HORIZONTAL);
                             row.setGravity(Gravity.CENTER_VERTICAL);
                             row.setPadding(dp(8), dp(6), dp(8), dp(6));
-                            row.setMinimumHeight(dp(34));
+                            row.setMinimumHeight(dp(48));
 
                             checkTv = new TextView(activity);
                             checkTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -1029,7 +1029,7 @@ final class TerminalCopySheetController {
         stripTogglePill.setTypeface(Typeface.DEFAULT_BOLD);
         stripTogglePill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         stripTogglePill.setPadding(dp(12), dp(9), dp(12), dp(9));
-        stripTogglePill.setMinimumHeight(dp(42));
+        stripTogglePill.setMinimumHeight(dp(48));
         stripTogglePill.setGravity(Gravity.CENTER_VERTICAL);
         TerminalUiKit.addTopMarginView(card, stripTogglePill, dp(10));
 
@@ -1184,7 +1184,7 @@ final class TerminalCopySheetController {
         copyUnbrokenBtn.setTypeface(Typeface.DEFAULT_BOLD);
         copyUnbrokenBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         copyUnbrokenBtn.setGravity(Gravity.CENTER);
-        copyUnbrokenBtn.setMinimumHeight(dp(46));
+        copyUnbrokenBtn.setMinimumHeight(dp(48));
         copyUnbrokenBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
         copyUnbrokenBtn.setBackground(
                 TerminalUiKit.roundedSurface(pal.jumpPillFill, dp(14), dp(1), pal.accentCyan));
@@ -1203,7 +1203,7 @@ final class TerminalCopySheetController {
         copyWithBreaksBtn.setTypeface(Typeface.DEFAULT_BOLD);
         copyWithBreaksBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         copyWithBreaksBtn.setGravity(Gravity.CENTER);
-        copyWithBreaksBtn.setMinimumHeight(dp(46));
+        copyWithBreaksBtn.setMinimumHeight(dp(48));
         copyWithBreaksBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
         copyWithBreaksBtn.setBackground(
                 TerminalUiKit.roundedSurface(pal.bgElevated, dp(14), dp(1), pal.border));
@@ -1632,8 +1632,6 @@ final class TerminalCopySheetController {
                                 pal.bgCarbon,
                                 pal.accentCyan,
                                 pal.border);
-                jumpBtn.setMinHeight(dp(34));
-                jumpBtn.setMinimumHeight(dp(34));
                 jumpBtn.setOnClickListener(
                         v -> {
                             boolean isActiveSession =
@@ -1669,8 +1667,6 @@ final class TerminalCopySheetController {
                 TextView mentionBtn =
                         TerminalUiKit.createCompactBannerButton(
                                 activity, "✎ Mention", pal.bgCarbon, pal.textPrimary, pal.border);
-                mentionBtn.setMinHeight(dp(34));
-                mentionBtn.setMinimumHeight(dp(34));
                 mentionBtn.setOnClickListener(
                         v -> {
                             sheet.dismiss();
@@ -1755,8 +1751,6 @@ final class TerminalCopySheetController {
         TextView copyQBtn =
                 TerminalUiKit.createCompactBannerButton(
                         activity, "Copy Full Question", pal.bgCarbon, pal.accentCyan, pal.border);
-        copyQBtn.setMinHeight(dp(34));
-        copyQBtn.setMinimumHeight(dp(34));
         copyQBtn.setOnClickListener(
                 v -> TerminalUiKit.copyToClipboard(activity, "Agent Question", prompt.fullQuestion()));
         TerminalUiKit.addTopMarginView(qCard, copyQBtn, dp(8));
@@ -1815,8 +1809,6 @@ final class TerminalCopySheetController {
                                 activity, "✎ Edit", pal.bgCarbon, pal.accentCyan, pal.border);
                 editOptBtn.setMinWidth(dp(54));
                 editOptBtn.setMinimumWidth(dp(54));
-                editOptBtn.setMinHeight(dp(36));
-                editOptBtn.setMinimumHeight(dp(36));
                 editOptBtn.setOnClickListener(
                         v -> {
                             sheet.dismiss();

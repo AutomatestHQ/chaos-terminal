@@ -365,13 +365,9 @@ final class WorkspaceSettingsController {
         final TextView closeXBtn =
                 TerminalUiKit.createTopBarIconButton(
                         activity, "✕", initPal.textMuted, "Close settings");
-        closeXBtn.setMinWidth(dp(40));
-        closeXBtn.setMinimumWidth(dp(40));
-        closeXBtn.setMinHeight(dp(40));
-        closeXBtn.setMinimumHeight(dp(40));
         closeXBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         closeXBtn.setOnClickListener(v -> dialog.dismiss());
-        headerRow.addView(closeXBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        headerRow.addView(closeXBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
         card.addView(headerRow);
 
         final List<TextView> sectionHeaders = new ArrayList<>();
@@ -788,7 +784,8 @@ final class WorkspaceSettingsController {
         saveReconnectBtn.setGravity(Gravity.CENTER);
         saveReconnectBtn.setTypeface(Typeface.DEFAULT_BOLD);
         saveReconnectBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        saveReconnectBtn.setMinHeight(dp(42));
+        saveReconnectBtn.setMinHeight(dp(48));
+        saveReconnectBtn.setMinimumHeight(dp(48));
         saveReconnectBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
         saveReconnectBtn.setOnClickListener(
                 v -> {
@@ -806,7 +803,8 @@ final class WorkspaceSettingsController {
         signOutBtn.setGravity(Gravity.CENTER);
         signOutBtn.setTypeface(Typeface.DEFAULT_BOLD);
         signOutBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        signOutBtn.setMinHeight(dp(42));
+        signOutBtn.setMinHeight(dp(48));
+        signOutBtn.setMinimumHeight(dp(48));
         signOutBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
         signOutBtn.setOnClickListener(
                 v -> {
@@ -824,7 +822,8 @@ final class WorkspaceSettingsController {
         diagnosticsBtn.setGravity(Gravity.CENTER);
         diagnosticsBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         diagnosticsBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        diagnosticsBtn.setMinHeight(dp(42));
+        diagnosticsBtn.setMinHeight(dp(48));
+        diagnosticsBtn.setMinimumHeight(dp(48));
         diagnosticsBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
         diagnosticsBtn.setOnClickListener(v -> showDiagnosticsRetrospectiveDialog());
         TerminalUiKit.addTopMarginView(card, diagnosticsBtn, dp(8));
@@ -834,7 +833,8 @@ final class WorkspaceSettingsController {
         doneBtn.setGravity(Gravity.CENTER);
         doneBtn.setTypeface(Typeface.DEFAULT_BOLD);
         doneBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        doneBtn.setMinHeight(dp(44));
+        doneBtn.setMinHeight(dp(48));
+        doneBtn.setMinimumHeight(dp(48));
         doneBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
         doneBtn.setOnClickListener(v -> dialog.dismiss());
         TerminalUiKit.addTopMarginView(card, doneBtn, dp(14));
@@ -1417,7 +1417,8 @@ final class WorkspaceSettingsController {
         btn.setGravity(Gravity.CENTER);
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         btn.setTypeface(Typeface.DEFAULT_BOLD);
-        btn.setMinHeight(dp(40));
+        btn.setMinHeight(dp(48));
+        btn.setMinimumHeight(dp(48));
         btn.setPadding(dp(6), dp(8), dp(6), dp(8));
         btn.setSingleLine(true);
         btn.setEllipsize(TextUtils.TruncateAt.END);
