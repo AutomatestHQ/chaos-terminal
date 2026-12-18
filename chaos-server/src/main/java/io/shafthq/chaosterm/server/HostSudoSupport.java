@@ -377,11 +377,7 @@ public final class HostSudoSupport {
                     return false;
                 }
                 Map<String, Object> parsed = StrictJson.parseObject(json, 16_384, 8);
-                Boolean allow = StrictJson.optBool(parsed, "allowSudo");
-                if (allow == null) {
-                    allow = StrictJson.optBool(parsed, "enableSudo");
-                }
-                return Boolean.TRUE.equals(allow);
+                return Boolean.TRUE.equals(StrictJson.optBool(parsed, "allowSudo"));
             }
         } catch (Exception ignored) {
             return false;
@@ -442,9 +438,14 @@ public final class HostSudoSupport {
                 + "CT_REAL_SUDO=" + quotedRealSudo + "\n"
                 + "CT_ALLOWED=0\n"
                 + "if [ ! -L \"$CT_SETTINGS\" ] && [ -f \"$CT_SETTINGS\" ]; then\n"
-                + "  if grep -Eq '\"allowSudo\"[[:space:]]*:[[:space:]]*true' \"$CT_SETTINGS\" 2>/dev/null; then\n"
-                + "    CT_ALLOWED=1\n"
-                + "  fi\n"
+                + "  CT_MODE=$(ls -ld -- \"$CT_SETTINGS\" 2>/dev/null)\n"
+                + "  case \"$CT_MODE\" in\n"
+                + "    -r[w-]-------\\ *|-r[w-]-------.\\ *|-r[w-]-------@\\ *)\n"
+                + "      if grep -Eq '(^|[{,[[:space:]])\"allowSudo\"[[:space:]]*:[[:space:]]*true([[:space:],}]|$)' \"$CT_SETTINGS\" 2>/dev/null; then\n"
+                + "        CT_ALLOWED=1\n"
+                + "      fi\n"
+                + "      ;;\n"
+                + "  esac\n"
                 + "fi\n"
                 + "if [ \"$CT_ALLOWED\" != \"1\" ]; then\n"
                 + "  printf '%s\\n' " + quotedDisabledMsg + " >&2\n"

@@ -413,12 +413,6 @@ public final class ChaosDaemonMain {
                         relayPort = validatePort(Integer.parseInt(requireNextArg(args, ++i, "--tunnel-port")));
                         ovRelayPort = relayPort;
                     }
-                    case "--cloudflared-token" -> {
-                        cloudflaredToken = requireNextArg(args, ++i, "--cloudflared-token");
-                        internetTunnel = true;
-                        ovCloudflaredToken = cloudflaredToken;
-                        ovInternetTunnel = Boolean.TRUE;
-                    }
                     case "--cloudflared-token-file" -> {
                         ovCloudflaredTokenFile = Path.of(requireNextArg(args, ++i, "--cloudflared-token-file"));
                         internetTunnel = true;
@@ -462,6 +456,11 @@ public final class ChaosDaemonMain {
                                     requireNextArg(args, ++i, "--desktop-terminal"));
                     default -> {
                         String low = arg.toLowerCase(Locale.ROOT);
+                        if (low.equals("--cloudflared-token") || low.startsWith("--cloudflared-token=")) {
+                            throw new SecurityException(
+                                    "Raw --cloudflared-token CLI argument is forbidden (CWE-214); "
+                                            + "use --cloudflared-token-file <0600-path> or CHAOSTERM_CLOUDFLARED_TOKEN");
+                        }
                         if (low.startsWith("--dev") || low.contains("loopback") || low.contains("insecure")) {
                             throw new SecurityException(
                                     "Loopback/security bypass flags are strictly forbidden in chaos-server: " + arg);
