@@ -207,6 +207,57 @@ class VerifySealedReleaseTests(unittest.TestCase):
             run_mock.assert_called_once()
             self.assertEqual(run_mock.call_args[0][0][:2], ["/usr/bin/apksigner", "verify"])
 
+    def test_hardening_dot_path_lsjson_traversal_unmanifested_current_tag_case_and_missing_jarsigner(self) -> None:
+        # 1) Reject "." and traversal in validate_safe_relative_filename
+        for bad in (".", "./", "../foo.apk", "/tmp/abs.jar", "a/../b.jar", ""):
+            with self.assertRaises(ValueError, msg=bad):
+                vsr.validate_safe_relative_filename(bad)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp).resolve()
+            jar_path = bundle / "chaos-terminal-v4.2.4-daemon.jar"
+            jar_sha = _make_valid_jar(jar_path)
+            (bundle / "SHA256SUMS.txt").write_text(f"{jar_sha}  {jar_path.name}\n", encoding="utf-8")
+
+            # 2) Unmanifested current-tag file must NOT be pruned; case-variant protected asset must be preserved
+            notes_current = bundle / "chaos-terminal-v4.2.4-notes.txt"
+            notes_current.write_text("release notes\n", encoding="utf-8")
+            case_protected = bundle / "Lock-Bundle-v4.2.3.json"
+            case_protected.write_text("{}\n", encoding="utf-8")
+            stale_rc = bundle / "chaos-terminal-v4.2.3-rc1-daemon.jar"
+            stale_rc.write_text("old rc\n", encoding="utf-8")
+
+            rep = vsr.verify_bundle_directory(bundle, release_tag="v4.2.4", apply_prune=True)
+            self.assertTrue(rep.ok, msg=rep.errors)
+            self.assertEqual(rep.pruned_files, [stale_rc.name])
+            self.assertTrue(notes_current.is_file())
+            self.assertTrue(case_protected.is_file())
+            self.assertFalse(stale_rc.exists())
+
+            # 3) --rclone-lsjson traversal must fail closed
+            bad_lsjson = bundle / "bad-lsjson.json"
+            bad_lsjson.write_text(json.dumps([{"Path": "../outside-v4.2.3.jar", "IsDir": False}]), encoding="utf-8")
+            rep_ls = vsr.verify_bundle_directory(bundle, release_tag="v4.2.4", rclone_lsjson_path=bad_lsjson)
+            self.assertFalse(rep_ls.ok)
+            self.assertTrue(any("Path traversal" in e for e in rep_ls.errors), msg=rep_ls.errors)
+
+            # 4) Missing jarsigner fails closed when --verify-signatures is requested for a .jar
+            with mock.patch("verify_sealed_release.shutil.which", return_value=None):
+                rep_sig = vsr.verify_bundle_directory(bundle, verify_signatures=True)
+            self.assertFalse(rep_sig.ok)
+            self.assertTrue(any("jarsigner" in e for e in rep_sig.errors), msg=rep_sig.errors)
+
+            # 5) Nested .chaosterm-secrets or lock-bundle-*.json inside archive is rejected
+            leaky_zip = bundle / "leaky-bundle.zip"
+            with zipfile.ZipFile(leaky_zip, "w") as zf:
+                zf.writestr(".chaosterm-secrets/key.txt", "SECRET")
+                zf.writestr("lock-bundle-prod.json", "{}")
+            leaky_sha = hashlib.sha256(leaky_zip.read_bytes()).hexdigest()
+            (bundle / "SHA256SUMS.txt").write_text(f"{leaky_sha}  {leaky_zip.name}\n", encoding="utf-8")
+            rep_leak = vsr.verify_bundle_directory(bundle)
+            self.assertFalse(rep_leak.ok)
+            self.assertGreaterEqual(len(rep_leak.errors), 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

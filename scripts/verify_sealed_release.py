@@ -26,7 +26,9 @@ import sys
 import zipfile
 
 SEMVER_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?$")
-EMBEDDED_VERSION_RE = re.compile(r"(?:^|[-_])(v\d+\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?)(?=[-_.]|$)")
+EMBEDDED_VERSION_RE = re.compile(
+    r"(?:^|[-_])(v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|pre|dev)[0-9A-Za-z.]*)?)(?=[-_.]|$)"
+)
 SHA256SUM_LINE_RE = re.compile(r"^([0-9a-fA-F]{64}) [ *](.+)$")
 
 PROTECTED_ASSET_GLOBS: tuple[str, ...] = (
@@ -98,8 +100,8 @@ class BundleVerificationReport:
 
 def is_protected_asset(filename: str) -> bool:
     """Return True if `filename` matches the immutable signing/seal protected-asset allowlist."""
-    base = Path(filename).name
-    return any(fnmatch.fnmatchcase(base, pat) for pat in PROTECTED_ASSET_GLOBS)
+    base_lower = Path(filename).name.lower()
+    return any(fnmatch.fnmatchcase(base_lower, pat.lower()) for pat in PROTECTED_ASSET_GLOBS)
 
 
 def is_shadow_checksum_artifact(filename: str) -> bool:
@@ -107,16 +109,19 @@ def is_shadow_checksum_artifact(filename: str) -> bool:
     base = Path(filename).name
     if base == "SHA256SUMS.txt":
         return False
-    return base.upper().startswith("SHA256SUMS")
+    return base.lower().startswith("sha256sums")
 
 
 def validate_safe_relative_filename(raw_name: str) -> str:
-    """Validate that a checksum entry filename is a clean single-directory or relative path without traversal."""
+    """Validate that a checksum/inventory entry filename is a clean relative path without traversal."""
     cleaned = raw_name.strip()
-    if not cleaned or cleaned.startswith("/") or "\\" in cleaned:
+    if not cleaned or cleaned in (".", "./") or cleaned.startswith("/") or "\\" in cleaned:
         raise ValueError(f"Unsafe or non-relative checksum entry path: {raw_name!r}")
     if len(cleaned) >= 2 and cleaned[1] == ":":
         raise ValueError(f"Drive-prefixed checksum entry path is forbidden: {raw_name!r}")
+    segments = cleaned.split("/")
+    if any(seg in ("", ".", "..") for seg in segments):
+        raise ValueError(f"Path traversal or empty segment in entry: {raw_name!r}")
     posix = PurePosixPath(cleaned)
     if posix.is_absolute() or ".." in posix.parts or "." in posix.parts:
         raise ValueError(f"Path traversal segment in checksum entry: {raw_name!r}")
@@ -163,9 +168,16 @@ def compute_file_sha256(path: Path) -> tuple[str, int]:
 def _check_zip_entries_clean(zf: zipfile.ZipFile, label: str) -> list[str]:
     errors: list[str] = []
     for info in zf.infolist():
-        lower_name = info.filename.lower()
+        lower_name = info.filename.lower().replace("\\", "/")
+        parts = PurePosixPath(lower_name).parts
         base_name = PurePosixPath(lower_name).name
-        if base_name in FORBIDDEN_ARCHIVE_ENTRY_NAMES:
+        if (
+            base_name in FORBIDDEN_ARCHIVE_ENTRY_NAMES
+            or ".chaosterm-secrets" in parts
+            or fnmatch.fnmatchcase(base_name, "lock-bundle*.json")
+            or fnmatch.fnmatchcase(base_name, "server-retrospective.ndjson*")
+            or base_name == "chaos-terminal-device-and-seal-bundle.json"
+        ):
             errors.append(f"{label}: archive contains forbidden secret/config entry {info.filename!r}")
         if lower_name.endswith(FORBIDDEN_ARCHIVE_SUFFIXES):
             errors.append(f"{label}: archive contains forbidden key/cert entry {info.filename!r}")
@@ -242,6 +254,8 @@ def _verify_archive_artifact(
             if not sig_verified:
                 detail = (proc.stderr or proc.stdout).strip()
                 errors.append(f"{artifact_path.name}: jarsigner -verify failed: {detail}")
+        else:
+            errors.append(f"{artifact_path.name}: --verify-signatures requested but `jarsigner` is not on PATH")
 
     return (suffix.lstrip("."), sig_verified, errors)
 
@@ -249,6 +263,10 @@ def _verify_archive_artifact(
 def _extract_embedded_version(filename: str) -> str | None:
     match = EMBEDDED_VERSION_RE.search(filename)
     return match.group(1) if match else None
+
+
+def _matches_release_tag(filename: str, release_tag: str) -> bool:
+    return re.search(rf"(?:^|[-_]){re.escape(release_tag)}(?=[-_.]|$)", filename) is not None
 
 
 def plan_stale_prune_candidates(
@@ -277,6 +295,8 @@ def plan_stale_prune_candidates(
             continue
 
         if release_tag is not None:
+            if _matches_release_tag(base, release_tag):
+                continue
             found_ver = _extract_embedded_version(base)
             if found_ver is not None and found_ver != release_tag:
                 prune.append(name)
@@ -329,9 +349,11 @@ def verify_bundle_directory(
                 raise ValueError("rclone lsjson payload must be a JSON array")
             for item in raw_ls:
                 if isinstance(item, dict) and not item.get("IsDir", False):
-                    remote_name = str(item.get("Path") or item.get("Name") or "").strip()
-                    if remote_name and remote_name not in inventory_names:
-                        inventory_names.append(remote_name)
+                    raw_remote_name = str(item.get("Path") or item.get("Name") or "").strip()
+                    if raw_remote_name:
+                        safe_remote = validate_safe_relative_filename(raw_remote_name)
+                        if safe_remote not in inventory_names:
+                            inventory_names.append(safe_remote)
         except (OSError, json.JSONDecodeError, ValueError) as exc:
             report.errors.append(f"Failed to read --rclone-lsjson {rclone_lsjson_path}: {exc}")
             return report
@@ -410,12 +432,27 @@ def verify_bundle_directory(
 
     if apply_prune:
         for cand in prune_candidates:
-            if is_protected_asset(cand) or cand in active_filenames:
+            safe_cand = validate_safe_relative_filename(cand)
+            if is_protected_asset(safe_cand) or safe_cand in active_filenames:
                 raise RuntimeError(f"Protected asset safety violation for {cand!r}")
-            cand_path = resolved_dir / cand
-            if cand_path.is_file() and not cand_path.is_symlink():
-                cand_path.unlink()
-                report.pruned_files.append(cand)
+            cand_path = resolved_dir / safe_cand
+            # Ensure no symlinked parent directories and resolved path remains strictly inside resolved_dir.
+            parent_cursor = cand_path.parent
+            while parent_cursor != resolved_dir:
+                if parent_cursor.is_symlink():
+                    raise RuntimeError(f"Refusing to prune inside symlinked parent directory: {parent_cursor}")
+                parent_cursor = parent_cursor.parent
+            if cand_path.is_symlink():
+                continue
+            if cand_path.exists():
+                cand_resolved = cand_path.resolve()
+                try:
+                    cand_resolved.relative_to(resolved_dir)
+                except ValueError as exc:
+                    raise RuntimeError(f"Prune target escapes bundle directory: {cand!r}") from exc
+                if cand_path.is_file():
+                    cand_path.unlink()
+                    report.pruned_files.append(safe_cand)
 
     report.ok = len(report.errors) == 0
     return report

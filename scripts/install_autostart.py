@@ -336,29 +336,33 @@ def stage_and_verify_runtime_killmode_dropins(
     active_units: list[str],
 ) -> list[Path]:
     staged_files: list[Path] = []
-    for unit_name in active_units:
-        dropin_dir = ensure_private_dir(systemd_user_dir / f"{unit_name}.d")
-        dropin_file = dropin_dir / KILLMODE_DROPIN_FILENAME
-        atomic_write_private_bytes(dropin_file, KILLMODE_DROPIN_CONTENT)
-        staged_files.append(dropin_file)
-    if not staged_files:
-        return []
-    subprocess.run([systemctl_bin, "--user", "daemon-reload"], check=True)
-    for unit_name in active_units:
-        show_proc = subprocess.run(
-            [systemctl_bin, "--user", "show", unit_name, "-p", "KillMode", "--value"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        raw_val = show_proc.stdout.strip()
-        if raw_val.startswith("KillMode="):
-            raw_val = raw_val.split("=", 1)[1].strip()
-        if raw_val != "process":
-            raise RuntimeError(
-                f"Refusing to stop or restart {unit_name}: live systemd KillMode={raw_val!r} (expected 'process')."
+    try:
+        for unit_name in active_units:
+            dropin_dir = ensure_private_dir(systemd_user_dir / f"{unit_name}.d")
+            dropin_file = dropin_dir / KILLMODE_DROPIN_FILENAME
+            atomic_write_private_bytes(dropin_file, KILLMODE_DROPIN_CONTENT)
+            staged_files.append(dropin_file)
+        if not staged_files:
+            return []
+        subprocess.run([systemctl_bin, "--user", "daemon-reload"], check=True)
+        for unit_name in active_units:
+            show_proc = subprocess.run(
+                [systemctl_bin, "--user", "show", unit_name, "-p", "KillMode", "--value"],
+                capture_output=True,
+                text=True,
+                check=True,
             )
-    return staged_files
+            raw_val = show_proc.stdout.strip()
+            if raw_val.startswith("KillMode="):
+                raw_val = raw_val.split("=", 1)[1].strip()
+            if raw_val != "process":
+                raise RuntimeError(
+                    f"Refusing to stop or restart {unit_name}: live systemd KillMode={raw_val!r} (expected 'process')."
+                )
+        return staged_files
+    except BaseException:
+        cleanup_runtime_killmode_dropins(staged_files, systemctl_bin)
+        raise
 
 
 def cleanup_runtime_killmode_dropins(
@@ -991,18 +995,18 @@ def resolve_service_path(target_os: str, home_dir: Path | None = None) -> Path:
 
 
 def resolve_install_paths(target_os: str, home_dir: Path | None = None) -> dict[str, str]:
-    """Return canonical daemon binary, config, secrets, hook, and autostart service paths."""
+    """Return canonical daemon binary, config, vault, hook, and autostart service paths."""
     home = (home_dir or Path.home()).expanduser().resolve()
     persistent_jar = resolve_persistent_jar_path(target_os, home_dir=home_dir)
     config_dir = resolve_config_base_dir(home_dir=home_dir) / "chaos-terminal"
-    secrets_dir = config_dir / ".chaosterm-secrets"
+    vault_dir = config_dir / ".chaosterm-secrets"
     paths: dict[str, str] = {
         "os": target_os,
         "home_dir": str(home),
         "bin_dir": str(persistent_jar.parent),
         "persistent_jar": str(persistent_jar),
         "config_dir": str(config_dir),
-        "secrets_dir": str(secrets_dir),
+        "vault_dir": str(vault_dir),
         "lock_properties": str(config_dir / "chaosterm-lock.properties"),
         "desktop_hook": str(config_dir / DESKTOP_HOOK_FILENAME),
         "service_file": str(resolve_service_path(target_os, home_dir=home_dir)),
@@ -1042,9 +1046,12 @@ def inspect_installed_service(
                     info["kill_mode"] = line.split("=", 1)[1].strip()
                 elif line.startswith("ExecStart="):
                     exec_val = line.split("=", 1)[1].strip()
+                    try:
+                        tokens = shlex.split(exec_val, posix=True)
+                    except ValueError:
+                        tokens = exec_val.split()
                     info["service_jar_matches_canonical"] = (
-                        canonical_str in exec_val
-                        or _systemd_escape_arg(canonical_str) in exec_val
+                        canonical_str in tokens or _systemd_escape_arg(canonical_str) in tokens
                     )
         elif target_os == "darwin":
             plist_data = plistlib.loads(service_path.read_bytes())
@@ -1052,7 +1059,18 @@ def inspect_installed_service(
             info["service_jar_matches_canonical"] = canonical_str in [str(a) for a in prog_args]
         elif target_os == "windows":
             cmd_text = service_path.read_text(encoding="utf-8")
-            info["service_jar_matches_canonical"] = canonical_str in cmd_text
+            for raw_line in cmd_text.splitlines():
+                stripped = raw_line.strip()
+                if not stripped or stripped.startswith("@echo") or stripped.startswith("setlocal") or stripped.startswith("cd "):
+                    continue
+                try:
+                    tokens = shlex.split(stripped, posix=False)
+                except ValueError:
+                    tokens = stripped.split()
+                unquoted = [tok.strip('"') for tok in tokens]
+                if canonical_str in unquoted:
+                    info["service_jar_matches_canonical"] = True
+                    break
     except (OSError, ValueError, plistlib.InvalidFileException):
         pass
     return info
@@ -1250,6 +1268,8 @@ def main(argv: list[str] | None = None) -> int:
                 canonical_jar = Path(install_paths["persistent_jar"])
                 jar_exists = canonical_jar.is_file()
                 lock_exists = Path(install_paths["lock_properties"]).is_file()
+                if not lock_exists and target_os == "windows" and "windows_appdata_config_dir" in install_paths:
+                    lock_exists = (Path(install_paths["windows_appdata_config_dir"]) / "chaosterm-lock.properties").is_file()
                 svc_info = inspect_installed_service(target_os, service_path, canonical_jar)
                 runtime_state: str | None = None
 
@@ -1386,9 +1406,13 @@ def main(argv: list[str] | None = None) -> int:
                     f"Daemon JAR not found at {source_daemon_jar}. Build with `mvn -B -ntp clean package` or pass --daemon-jar."
                 )
 
-            cfg_file = args.config.expanduser().resolve() if args.config else None
-            props_file = args.daemon_props.expanduser().resolve() if args.daemon_props else None
-            token_file = args.cloudflared_token_file.expanduser().resolve() if args.cloudflared_token_file else None
+            cfg_file = normalize_cli_path(args.config).expanduser().resolve() if args.config else None
+            props_file = normalize_cli_path(args.daemon_props).expanduser().resolve() if args.daemon_props else None
+            token_file = (
+                normalize_cli_path(args.cloudflared_token_file).expanduser().resolve()
+                if args.cloudflared_token_file
+                else None
+            )
 
             discovered_win_cfg = verify_existing_lock_and_secrets(
                 target_os=target_os,

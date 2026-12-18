@@ -41,9 +41,11 @@ jobs:
 
       - name: Resolve & Validate Release Version Tag
         id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.version }}"
+            TAG="${INPUT_VERSION}"
           else
             TAG="${GITHUB_REF_NAME}"
           fi

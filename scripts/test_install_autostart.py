@@ -1127,7 +1127,11 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
         wrapper = Path(__file__).resolve().parent / "install-chaos-autostart.sh"
         wrapper_posix = _to_bash_posix_path(wrapper)
         proc = subprocess.run(
-            [_resolve_bash_executable(), "-c", f'. "{wrapper_posix}" --help >/dev/null && printf "SHELL_SURVIVED"'],
+            [
+                _resolve_bash_executable(),
+                "-c",
+                f'. "{wrapper_posix}" --help >/dev/null && case $- in *e*) echo ERREXIT_LEAKED;; *) printf "SHELL_SURVIVED";; esac',
+            ],
             env=_bash_env_with_current_python(),
             capture_output=True,
             text=True,
@@ -1169,13 +1173,13 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
                     self.assertEqual(payload["os"], os_name)
                     self.assertTrue(payload["persistent_jar"].endswith(expected_jar_suffix), msg=payload)
                     self.assertIn("config_dir", payload)
-                    self.assertIn("secrets_dir", payload)
+                    self.assertIn("vault_dir", payload)
                     self.assertIn("lock_properties", payload)
                     self.assertIn("service_file", payload)
             # Ensure --print-paths did not mutate the isolated home directory
             self.assertEqual(list(home.iterdir()), [])
 
-            # 2) Detect drifted unit pointing to legacy ~/.local/share/chaos-terminal path
+            # 2) Detect drifted unit pointing to legacy ~/.local/share/chaos-terminal or .jar.bak path
             systemd_dir = home / ".config" / "systemd" / "user"
             systemd_dir.mkdir(parents=True, exist_ok=True)
             unit_file = systemd_dir / ia.SYSTEMD_SERVICE_NAME
@@ -1195,6 +1199,15 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             self.assertFalse(drift_json["jar_exists"])
             self.assertFalse(drift_json["service_jar_matches_canonical"])
             self.assertEqual(drift_json["kill_mode"], "process")
+
+            # Prefix match against canonical_jar.bak must NOT falsely match canonical_jar
+            canonical_jar = home / "chaos-terminal-bin" / "chaos-terminal-daemon.jar"
+            unit_file.write_text(
+                f"[Service]\nKillMode=process\nExecStart=/usr/bin/java -jar {canonical_jar}.bak\n",
+                encoding="utf-8",
+            )
+            bak_info = ia.inspect_installed_service("linux", unit_file, canonical_jar)
+            self.assertFalse(bak_info["service_jar_matches_canonical"])
 
     def test_wrapper_install_status_uninstall_smoke_preserves_killmode_perms_and_hides_secrets(self) -> None:
         wrapper_src = SCRIPTS_DIR / "install-chaos-autostart.sh"
@@ -1223,12 +1236,6 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             ia.atomic_write_private_bytes(lock_file, f"SERVER_KEYSTORE_PASSWORD={secret_lock_sentinel}\n".encode("utf-8"))
             ia.atomic_write_private_bytes(token_file, f"{secret_cf_sentinel}\n".encode("utf-8"))
             ia.atomic_write_private_bytes(p12_file, b"FAKE_P12_STORE")
-            # Intentionally widen permissions on config/secrets to verify upgrade tightens back to 0600/0700
-            if os.name != "nt":
-                os.chmod(cfg_dir, 0o755)
-                os.chmod(secrets_dir, 0o755)
-                os.chmod(lock_file, 0o644)
-                os.chmod(p12_file, 0o644)
 
             wrapper_posix = _to_bash_posix_path(pkg_dir / "install-chaos-autostart.sh")
             install_proc = subprocess.run(

@@ -3,7 +3,9 @@
 # Stages chaos-terminal-daemon.jar into a persistent user binary directory via install_autostart.py
 # and defaults to `--mode internet-tunnel` (cellular 4G+/5G Cloudflare Tunnel + rendezvous beacon)
 # whenever `--mode` is not explicitly supplied by the caller.
-set -euo pipefail
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  set -euo pipefail
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
