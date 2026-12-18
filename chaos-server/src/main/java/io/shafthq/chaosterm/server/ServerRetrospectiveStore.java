@@ -271,13 +271,15 @@ public final class ServerRetrospectiveStore {
             throw new SecurityException("Refusing symbolic link target file: " + normalized.getFileName());
         }
         boolean posix = supportsPosix(parent);
+        // Create temp file owner-writable (0600) so target perms such as 0400/0500 never break open(WRITE);
+        // apply requested target perms after write+fsync and again post-move.
         FileAttribute<?>[] attrs = posix
-                ? new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(perms)}
+                ? new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(FILE_0600)}
                 : new FileAttribute<?>[0];
         Path tmp = Files.createTempFile(parent, "." + normalized.getFileName() + "-", ".tmp", attrs);
         try {
             if (posix) {
-                enforcePosixPermissionsQuietly(tmp, perms);
+                enforcePosixPermissionsQuietly(tmp, FILE_0600);
             }
             try (FileChannel ch = FileChannel.open(
                     tmp,
@@ -289,7 +291,11 @@ public final class ServerRetrospectiveStore {
                 ch.force(true);
             }
             if (posix) {
-                enforcePosixPermissionsQuietly(tmp, perms);
+                if (!perms.equals(FILE_0600)) {
+                    Files.setPosixFilePermissions(tmp, perms);
+                } else {
+                    enforcePosixPermissionsQuietly(tmp, perms);
+                }
             } else if (executableFallback) {
                 tmp.toFile().setExecutable(true, true);
             }
