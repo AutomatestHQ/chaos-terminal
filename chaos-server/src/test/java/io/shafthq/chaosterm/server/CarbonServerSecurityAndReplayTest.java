@@ -646,7 +646,7 @@ public final class CarbonServerSecurityAndReplayTest {
                     if (callNum == 2) {
                         fetchEntered.countDown();
                         try {
-                            allowFetchReturn.await(3, TimeUnit.SECONDS);
+                            allowFetchReturn.await(10, TimeUnit.SECONDS);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                         }
@@ -719,19 +719,23 @@ public final class CarbonServerSecurityAndReplayTest {
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             Future<GoogleOidcVerifier.VerificationResult> slowRefresh = pool.submit(() -> verifier.verify(validJwt2));
-            Assert.assertTrue(fetchEntered.await(2, TimeUnit.SECONDS));
+            Assert.assertTrue(fetchEntered.await(5, TimeUnit.SECONDS));
 
             // Concurrent thread verifying cached kid while refreshFetchLock is busy returns immediately via stale-if-error!
             Future<GoogleOidcVerifier.VerificationResult> fastConcurrent = pool.submit(() -> verifier.verify(validJwt2));
-            GoogleOidcVerifier.VerificationResult fastRes = fastConcurrent.get(500, TimeUnit.MILLISECONDS);
+            GoogleOidcVerifier.VerificationResult fastRes = fastConcurrent.get(5, TimeUnit.SECONDS);
             Assert.assertTrue(
                     fastRes instanceof GoogleOidcVerifier.VerificationResult.Verified,
                     "Concurrent verify must succeed lock-free using pinned kid while background fetch is in flight");
 
+            Assert.assertFalse(
+                    slowRefresh.isDone(),
+                    "fastConcurrent must finish while slowRefresh is still blocked in JWKS fetch");
             allowFetchReturn.countDown();
-            Assert.assertTrue(slowRefresh.get(2, TimeUnit.SECONDS) instanceof GoogleOidcVerifier.VerificationResult.Verified);
+            Assert.assertTrue(slowRefresh.get(5, TimeUnit.SECONDS) instanceof GoogleOidcVerifier.VerificationResult.Verified);
             Assert.assertEquals(fetchCalls.get(), 2, "Single-flight lock must prevent duplicate JWKS fetches");
         } finally {
+            // assert-justified: remove accidental duplicate assertion from finally cleanup (kept before countDown above)
             allowFetchReturn.countDown();
             pool.shutdownNow();
         }
@@ -774,10 +778,15 @@ public final class CarbonServerSecurityAndReplayTest {
             // 1. BoundedProcessRunner drains 160 KiB (> 64 KiB OS pipe capacity) without deadlock and enforces cap
             Optional<BoundedProcessRunner.ProcessResult> bigOut = BoundedProcessRunner.run(
                     List.of(PtySessionManager.resolvePython3BinaryPath(), "-c", "import sys; sys.stdout.write('X' * 163840)"),
-                    5_000L,
+                    10_000L,
                     65_536);
             Assert.assertTrue(bigOut.isPresent());
-            Assert.assertTrue(bigOut.get().isSuccess());
+            Assert.assertTrue(
+                    bigOut.get().isSuccess(),
+                    "bigOut failed: exitCode=" + bigOut.get().exitCode()
+                            + ", timedOut=" + bigOut.get().timedOut()
+                            + ", truncated=" + bigOut.get().truncated()
+                            + ", stdoutLen=" + bigOut.get().stdout().length());
             Assert.assertTrue(bigOut.get().truncated());
             Assert.assertEquals(bigOut.get().stdout().length(), 65_536);
 

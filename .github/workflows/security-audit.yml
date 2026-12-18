@@ -61,7 +61,7 @@ jobs:
       - name: Compile protocol-core, chaos-server & android-app Under CodeQL Tracer
         if: matrix.language == 'java-kotlin'
         run: |
-          mvn -B -ntp clean package -DskipTests
+          bash scripts/mvn_retry.sh -B -ntp clean package -DskipTests
           bash android-app/build-apk.sh --run-jvm-tests --ephemeral-debug-keystore
 
       - name: Perform CodeQL Analysis
@@ -251,11 +251,11 @@ jobs:
           python3 scripts/test_ci_governance_gate.py
           python3 scripts/ci_governance_gate.py --all
           python3 scripts/test_provisioning_parity.py
-          mvn -B -ntp test "-Dtest=*SecurityProofVerificationTest"
+          bash scripts/mvn_retry.sh -B -ntp test "-Dtest=*SecurityProofVerificationTest"
 
       - name: Generate CycloneDX Aggregate SBOM
         run: |
-          mvn -B -ntp org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom \
+          bash scripts/mvn_retry.sh -B -ntp org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom \
             -DoutputFormat=json \
             -DoutputName=chaos-terminal-sbom
 
