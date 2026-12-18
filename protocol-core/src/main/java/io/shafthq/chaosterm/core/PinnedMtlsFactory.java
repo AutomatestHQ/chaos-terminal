@@ -311,6 +311,12 @@ public final class PinnedMtlsFactory {
         private final byte[] expectedSpkiSha256;
 
         SpkiPinnedTrustManager(byte[] expectedSpkiSha256) {
+            if (expectedSpkiSha256 == null || expectedSpkiSha256.length != 32) {
+                throw new IllegalArgumentException(
+                        "expectedSpkiSha256 must be 32 bytes (SHA-256), got "
+                                + (expectedSpkiSha256 == null ? "null" : expectedSpkiSha256.length)
+                );
+            }
             this.expectedSpkiSha256 = expectedSpkiSha256.clone();
         }
 
@@ -354,14 +360,32 @@ public final class PinnedMtlsFactory {
         }
 
         private void verifyPinnedChain(X509Certificate[] chain, String authType) throws CertificateException {
-            if (chain == null || chain.length == 0 || chain[0] == null) {
+            if (chain == null || chain.length == 0) {
                 throw new CertificateException("Peer certificate chain must be non-empty");
             }
-            if (authType == null || authType.isEmpty()) {
-                throw new CertificateException("TLS authType must be non-empty");
+            if (chain.length != 1) {
+                throw new CertificateException(
+                        "Peer certificate chain must contain exactly 1 leaf certificate (chain.length == 1), got "
+                                + chain.length
+                );
             }
             X509Certificate leaf = chain[0];
+            if (leaf == null) {
+                throw new CertificateException("Peer leaf certificate must not be null");
+            }
+            if (authType == null || authType.trim().isEmpty()) {
+                throw new CertificateException("TLS authType must be non-empty");
+            }
             leaf.checkValidity();
+            if (leaf.getBasicConstraints() != -1) {
+                throw new CertificateException(
+                        "Peer leaf certificate must not be a CA (BasicConstraints CA:FALSE required)"
+                );
+            }
+            boolean[] keyUsage = leaf.getKeyUsage();
+            if (keyUsage != null && keyUsage.length > 5 && keyUsage[5]) {
+                throw new CertificateException("Peer leaf certificate must not assert KeyUsage keyCertSign");
+            }
             final String actualHex;
             try {
                 actualHex = computeSpkiSha256Hex(leaf);

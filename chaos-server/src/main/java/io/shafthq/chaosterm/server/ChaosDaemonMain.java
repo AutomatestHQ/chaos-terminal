@@ -281,7 +281,7 @@ public final class ChaosDaemonMain {
         try {
             options = parseArgs(args);
         } catch (SecurityException | IllegalArgumentException e) {
-            err.println("ChaosTerminal CLI error: " + e.getMessage());
+            err.println("ChaosTerminal CLI error: " + ServerRetrospectiveStore.redactSensitiveTokens(e.getMessage()));
             return EX_USAGE;
         }
 
@@ -340,7 +340,6 @@ public final class ChaosDaemonMain {
         String bindHost = RuntimeDaemonConfig.DEFAULT_BIND_HOST;
         boolean internetTunnel = false;
         int relayPort = DEFAULT_RELAY_PORT;
-        String cloudflaredToken = "";
         boolean lanOnly = false;
         boolean probe = false;
         boolean version = false;
@@ -358,7 +357,6 @@ public final class ChaosDaemonMain {
         Boolean ovTunnelOnly = null;
         Boolean ovLanOnly = null;
         Integer ovRelayPort = null;
-        String ovCloudflaredToken = null;
         Path ovCloudflaredTokenFile = null;
         Boolean ovBeaconEnabled = null;
         String ovBeaconRelayUrl = null;
@@ -381,6 +379,9 @@ public final class ChaosDaemonMain {
         if (args != null) {
             for (int i = 0; i < args.length; i++) {
                 String arg = args[i];
+                if (arg == null) {
+                    throw new IllegalArgumentException("CLI option must not be null");
+                }
                 switch (arg) {
                     case "--probe" -> probe = true;
                     case "--version", "-v" -> version = true;
@@ -412,12 +413,6 @@ public final class ChaosDaemonMain {
                     case "--tunnel-port" -> {
                         relayPort = validatePort(Integer.parseInt(requireNextArg(args, ++i, "--tunnel-port")));
                         ovRelayPort = relayPort;
-                    }
-                    case "--cloudflared-token" -> {
-                        cloudflaredToken = requireNextArg(args, ++i, "--cloudflared-token");
-                        internetTunnel = true;
-                        ovCloudflaredToken = cloudflaredToken;
-                        ovInternetTunnel = Boolean.TRUE;
                     }
                     case "--cloudflared-token-file" -> {
                         ovCloudflaredTokenFile = Path.of(requireNextArg(args, ++i, "--cloudflared-token-file"));
@@ -461,12 +456,39 @@ public final class ChaosDaemonMain {
                             ovDesktopTerminal = DesktopTerminalLauncher.validateConfiguredDesktopTerminal(
                                     requireNextArg(args, ++i, "--desktop-terminal"));
                     default -> {
-                        String low = arg.toLowerCase(Locale.ROOT);
-                        if (low.startsWith("--dev") || low.contains("loopback") || low.contains("insecure")) {
-                            throw new SecurityException(
-                                    "Loopback/security bypass flags are strictly forbidden in chaos-server: " + arg);
+                        int start = 0;
+                        while (start < arg.length()) {
+                            int cp = arg.codePointAt(start);
+                            if (!Character.isWhitespace(cp) && !Character.isSpaceChar(cp)) {
+                                break;
+                            }
+                            start += Character.charCount(cp);
                         }
-                        throw new IllegalArgumentException("Unknown CLI option: " + arg);
+                        String stripped = arg.substring(start);
+                        String norm = stripped.toLowerCase(Locale.ROOT).replaceAll("^-+", "").replace('_', '-');
+                        boolean isTokenFile = norm.equals("cloudflared-token-file")
+                                || norm.startsWith("cloudflared-token-file=");
+                        if (!isTokenFile && norm.startsWith("cloudflared-token")) {
+                            throw new SecurityException(
+                                    "Raw --cloudflared-token CLI argument is forbidden (CWE-214); "
+                                            + "use --cloudflared-token-file <0600-path> or CHAOSTERM_CLOUDFLARED_TOKEN");
+                        }
+                        int cut = stripped.length();
+                        for (int j = 0; j < stripped.length(); ) {
+                            int cp = stripped.codePointAt(j);
+                            if (cp == '=' || cp == ':' || Character.isWhitespace(cp) || Character.isSpaceChar(cp)) {
+                                cut = j;
+                                break;
+                            }
+                            j += Character.charCount(cp);
+                        }
+                        String safeFlag = stripped.substring(0, cut);
+                        String safeLow = safeFlag.toLowerCase(Locale.ROOT);
+                        if (safeLow.startsWith("--dev") || safeLow.contains("loopback") || safeLow.contains("insecure")) {
+                            throw new SecurityException(
+                                    "Loopback/security bypass flags are strictly forbidden in chaos-server: " + safeFlag);
+                        }
+                        throw new IllegalArgumentException("Unknown CLI option: " + safeFlag);
                     }
                 }
             }
@@ -478,7 +500,7 @@ public final class ChaosDaemonMain {
                 ovTunnelOnly,
                 ovLanOnly,
                 ovRelayPort,
-                ovCloudflaredToken,
+                null,
                 ovCloudflaredTokenFile,
                 ovBeaconEnabled,
                 ovBeaconRelayUrl,
@@ -503,7 +525,7 @@ public final class ChaosDaemonMain {
                 bindHost,
                 internetTunnel,
                 relayPort,
-                cloudflaredToken,
+                "",
                 lanOnly,
                 probe,
                 version,

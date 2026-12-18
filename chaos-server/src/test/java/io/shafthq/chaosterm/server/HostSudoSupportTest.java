@@ -1,0 +1,314 @@
+package io.shafthq.chaosterm.server;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+import org.testng.Assert;
+import org.testng.annotations.DataProvider;
+import org.testng.annotations.Test;
+
+/**
+ * Verifies {@link HostSudoSupport} fail-closed defaults, OS/candidate detection,
+ * {@code allowSudo}-only parity between Java and the generated {@code sudo} shim,
+ * dynamic toggle updates, and {@code NoNewPrivs} parsing.
+ */
+public final class HostSudoSupportTest {
+
+    private static final String STUB_MARKER = "CHAOSTERM_SUDO_STUB_OK";
+    private static final Set<PosixFilePermission> PERMS_0600 =
+            PosixFilePermissions.fromString("rw-------");
+    private static final Set<PosixFilePermission> PERMS_0400 =
+            PosixFilePermissions.fromString("r--------");
+    private static final Set<PosixFilePermission> PERMS_0640 =
+            PosixFilePermissions.fromString("rw-r-----");
+    private static final Set<PosixFilePermission> PERMS_0604 =
+            PosixFilePermissions.fromString("rw----r--");
+    private static final Set<PosixFilePermission> PERMS_0644 =
+            PosixFilePermissions.fromString("rw-r--r--");
+    private static final Set<PosixFilePermission> PERMS_0700 =
+            PosixFilePermissions.fromString("rwx------");
+
+    @Test
+    public void defaultsOffOnAllOsFamiliesAndUnsupportedWithoutCandidate() throws Exception {
+        Path tmp = Files.createTempDirectory("chaosterm-sudo-defaults-");
+        try {
+            Path stubSudo = createStubSudoBinary(tmp.resolve("bin"));
+            Path statusZero = writeText(tmp.resolve("proc-status"), "Name:\tjava\nNoNewPrivs:\t0\n", PERMS_0600);
+
+            HostSudoSupport linux = new HostSudoSupport(tmp.resolve("linux"), "Linux", List.of(stubSudo), statusZero);
+            Assert.assertEquals(linux.hostOsFamily(), HostSudoSupport.OS_LINUX);
+            Assert.assertTrue(linux.isSudoSupported());
+            Assert.assertFalse(linux.isAllowSudo());
+
+            HostSudoSupport macos = new HostSudoSupport(tmp.resolve("macos"), "Mac OS X", List.of(stubSudo), statusZero);
+            Assert.assertEquals(macos.hostOsFamily(), HostSudoSupport.OS_MACOS);
+            Assert.assertTrue(macos.isSudoSupported());
+            Assert.assertFalse(macos.isAllowSudo());
+
+            HostSudoSupport windows = new HostSudoSupport(tmp.resolve("win"), "Windows 11", List.of(stubSudo), statusZero);
+            Assert.assertEquals(windows.hostOsFamily(), HostSudoSupport.OS_WINDOWS);
+            Assert.assertFalse(windows.isSudoSupported());
+            Assert.assertFalse(windows.isAllowSudo());
+            Assert.assertFalse(windows.updateAllowSudo(true).allowSudo());
+
+            HostSudoSupport missingCandidate = new HostSudoSupport(
+                    tmp.resolve("missing-bin"), "Linux", List.of(tmp.resolve("does-not-exist-sudo")), statusZero);
+            Assert.assertFalse(missingCandidate.isSudoSupported());
+            Assert.assertFalse(missingCandidate.isAllowSudo());
+
+            if (isPosix(tmp)) {
+                Path nonExec = writeText(tmp.resolve("non-exec-sudo"), "#!/bin/sh\nexit 0\n", PERMS_0600);
+                HostSudoSupport nonExecCandidate = new HostSudoSupport(
+                        tmp.resolve("non-exec-home"), "Linux", List.of(nonExec), statusZero);
+                Assert.assertFalse(nonExecCandidate.isSudoSupported());
+                Assert.assertFalse(nonExecCandidate.isAllowSudo());
+            }
+        } finally {
+            deleteRecursively(tmp);
+        }
+    }
+
+    @DataProvider(name = "settingsParityCases")
+    public Object[][] settingsParityCases() {
+        return new Object[][]{
+                {"canonical_true_with_timestamp", "{\"allowSudo\":true,\"updatedAtMs\":1}\n", PERMS_0600, true},
+                {"canonical_true_spaced", "{\"allowSudo\": true}\n", PERMS_0600, true},
+                {"canonical_true_after_timestamp", "{\"updatedAtMs\":1,\"allowSudo\":true}\n", PERMS_0600, true},
+                {"canonical_false", "{\"allowSudo\":false}\n", PERMS_0600, false},
+                {"legacy_enableSudo_only", "{\"enableSudo\":true}\n", PERMS_0600, false},
+                {"canonical_false_with_legacy_true", "{\"allowSudo\":false,\"enableSudo\":true}\n", PERMS_0600, false},
+                {"trailing_typo_truee", "{\"allowSudo\":truee}\n", PERMS_0600, false},
+                {"string_true", "{\"allowSudo\":\"true\"}\n", PERMS_0600, false},
+                {"world_readable_0644", "{\"allowSudo\":true}\n", PERMS_0644, false},
+                {"nested_object", "{\"allowSudo\":false,\"nested\":{\"allowSudo\":true}}", PERMS_0600, false},
+                {"json_array", "[{\"allowSudo\":true}]", PERMS_0600, false},
+                {"duplicate_true_then_false", "{\"allowSudo\":true,\"allowSudo\":false}", PERMS_0600, false},
+                {"duplicate_false_then_true", "{\"allowSudo\":false,\"allowSudo\":true}", PERMS_0600, false},
+                {"duplicate_escaped_key", "{\"allowSudo\":true,\"\\u0061llowSudo\":false}", PERMS_0600, false},
+                {"truncated_json", "{\"allowSudo\":true", PERMS_0600, false},
+                {"trailing_garbage", "{\"allowSudo\":true}garbage", PERMS_0600, false},
+                {"multiline_string_inject", "{\"allowSudo\":false,\"x\":\"a\\n\\\"allowSudo\\\":true\\n\"}", PERMS_0600, false},
+                {"formfeed_ws", "{\"allowSudo\"\f:\ftrue}", PERMS_0600, false},
+                {"vtab_ws", "{\"allowSudo\"\u000b:\u000btrue}", PERMS_0600, false},
+                {"nul_byte_prefix", "\0{\"allowSudo\":true}", PERMS_0600, false},
+                {"oversize_pad_before_true", "{\"allowSudo\":false,\"pad\":\"" + "a".repeat(16_500) + "\",\"allowSudo\":true}", PERMS_0600, false},
+                {"oversize_after_true", "{\"allowSudo\":true}" + " ".repeat(16_500), PERMS_0600, false},
+                {"non_finite_exp", "{\"allowSudo\":true,\"x\":1e309}", PERMS_0600, false},
+                {"nan_value", "{\"allowSudo\":true,\"x\":NaN}", PERMS_0600, false},
+                {"mode_0400_true", "{\"allowSudo\":true}", PERMS_0400, true},
+                {"mode_0700_true", "{\"allowSudo\":true}", PERMS_0700, false},
+                {"mode_0640_true", "{\"allowSudo\":true}", PERMS_0640, false},
+                {"mode_0604_true", "{\"allowSudo\":true}", PERMS_0604, false},
+                {"valid_multiline_true", "{\"allowSudo\"\n:\ntrue}\n", PERMS_0600, true},
+                {"unicode_escaped_key_true", "{\"\\u0061llowSudo\":true}\n", PERMS_0600, true},
+                {"int64_overflow_max_plus_one", "{\"allowSudo\":true,\"x\":9223372036854775808}", PERMS_0600, false},
+                {"int64_underflow_min_minus_one", "{\"allowSudo\":true,\"x\":-9223372036854775809}", PERMS_0600, false},
+                {"infinity_value", "{\"allowSudo\":true,\"x\":Infinity}", PERMS_0600, false},
+                {"neg_infinity_value", "{\"allowSudo\":true,\"x\":-Infinity}", PERMS_0600, false},
+                {"depth_8_valid", "{\"allowSudo\":true,\"a\":{\"b\":{\"c\":{\"d\":{\"e\":{\"f\":{\"g\":{}}}}}}}}", PERMS_0600, true},
+                {"depth_9_invalid", "{\"allowSudo\":true,\"a\":{\"b\":{\"c\":{\"d\":{\"e\":{\"f\":{\"g\":{\"h\":{}}}}}}}}}", PERMS_0600, false},
+                {"numeric_allowSudo_one", "{\"allowSudo\":1}", PERMS_0600, false},
+        };
+    }
+
+    @Test(dataProvider = "settingsParityCases")
+    public void javaAndShimParityMatrix(
+            String caseName,
+            String jsonContent,
+            Set<PosixFilePermission> perms,
+            boolean expectedAllowed) throws Exception {
+        Path tmp = Files.createTempDirectory("chaosterm-sudo-parity-");
+        try {
+            if (!isPosix(tmp) && !PERMS_0600.equals(perms) && !PERMS_0400.equals(perms)) {
+                return;
+            }
+            Path home = tmp.resolve("home");
+            Files.createDirectories(home);
+            Path stubSudo = createStubSudoBinary(tmp.resolve("bin"));
+            Path statusZero = writeText(tmp.resolve("proc-status"), "NoNewPrivs:\t0\n", PERMS_0600);
+            writeText(home.resolve("host-settings.json"), jsonContent, perms);
+
+            HostSudoSupport support = new HostSudoSupport(home, "Linux", List.of(stubSudo), statusZero);
+            Assert.assertEquals(support.isAllowSudo(), expectedAllowed, "Java allowSudo mismatch for " + caseName);
+
+            assertShimMatches(support, expectedAllowed, caseName);
+        } finally {
+            deleteRecursively(tmp);
+        }
+    }
+
+    @Test
+    public void symlinkAndMissingSettingsFailClosedInJavaAndShim() throws Exception {
+        Path tmp = Files.createTempDirectory("chaosterm-sudo-special-");
+        try {
+            Path stubSudo = createStubSudoBinary(tmp.resolve("bin"));
+            Path statusZero = writeText(tmp.resolve("proc-status"), "NoNewPrivs:\t0\n", PERMS_0600);
+
+            Path missingHome = tmp.resolve("missing-home");
+            HostSudoSupport missingSupport = new HostSudoSupport(missingHome, "Linux", List.of(stubSudo), statusZero);
+            Assert.assertFalse(missingSupport.isAllowSudo());
+            Files.deleteIfExists(missingSupport.snapshot().hostSettingsPath());
+            assertShimMatches(missingSupport, false, "missing_host_settings");
+
+            if (isPosix(tmp)) {
+                Path symlinkHome = tmp.resolve("symlink-home");
+                Files.createDirectories(symlinkHome);
+                Path realTarget = writeText(tmp.resolve("real-settings.json"), "{\"allowSudo\":true}\n", PERMS_0600);
+                Path symlinkPath = symlinkHome.resolve("host-settings.json");
+                Files.createSymbolicLink(symlinkPath, realTarget);
+
+                HostSudoSupport symlinkSupport = new HostSudoSupport(symlinkHome, "Linux", List.of(stubSudo), statusZero);
+                Assert.assertFalse(symlinkSupport.isAllowSudo());
+                Assert.assertTrue(Files.isSymbolicLink(symlinkPath));
+                assertShimMatches(symlinkSupport, false, "symlink_host_settings");
+
+                Path hardlinkHome = tmp.resolve("hardlink-home");
+                Files.createDirectories(hardlinkHome);
+                Path hardlinkPath = hardlinkHome.resolve("host-settings.json");
+                Files.createLink(hardlinkPath, realTarget);
+
+                HostSudoSupport hardlinkSupport = new HostSudoSupport(hardlinkHome, "Linux", List.of(stubSudo), statusZero);
+                Assert.assertFalse(hardlinkSupport.isAllowSudo());
+                assertShimMatches(hardlinkSupport, false, "hardlink_host_settings");
+            }
+        } finally {
+            deleteRecursively(tmp);
+        }
+    }
+
+    @Test
+    public void updateAllowSudoTogglesJavaStateAndShimDynamically() throws Exception {
+        Path tmp = Files.createTempDirectory("chaosterm-sudo-toggle-");
+        try {
+            Path stubSudo = createStubSudoBinary(tmp.resolve("bin"));
+            Path statusZero = writeText(tmp.resolve("proc-status"), "NoNewPrivs:\t0\n", PERMS_0600);
+            HostSudoSupport support = new HostSudoSupport(tmp.resolve("home"), "Linux", List.of(stubSudo), statusZero);
+
+            Assert.assertFalse(support.isAllowSudo());
+            assertShimMatches(support, false, "initial_default_off");
+
+            HostSudoSupport.Snapshot enabled = support.updateAllowSudo(true);
+            Assert.assertTrue(enabled.allowSudo());
+            Assert.assertTrue(support.isAllowSudo());
+            assertShimMatches(support, true, "toggled_on");
+
+            HostSudoSupport.Snapshot disabled = support.updateAllowSudo(false);
+            Assert.assertFalse(disabled.allowSudo());
+            Assert.assertFalse(support.isAllowSudo());
+            assertShimMatches(support, false, "toggled_off");
+        } finally {
+            deleteRecursively(tmp);
+        }
+    }
+
+    @Test
+    public void parseLinuxProcNoNewPrivsLockedHandlesExpectedInputs() {
+        Assert.assertTrue(HostSudoSupport.parseLinuxProcNoNewPrivsLocked("Name:\tbash\nNoNewPrivs:\t1\n"));
+        Assert.assertFalse(HostSudoSupport.parseLinuxProcNoNewPrivsLocked("Name:\tbash\nNoNewPrivs:\t0\n"));
+        Assert.assertFalse(HostSudoSupport.parseLinuxProcNoNewPrivsLocked(null));
+        Assert.assertFalse(HostSudoSupport.parseLinuxProcNoNewPrivsLocked(""));
+        Assert.assertFalse(HostSudoSupport.parseLinuxProcNoNewPrivsLocked("   \n\t  "));
+    }
+
+    private static void assertShimMatches(HostSudoSupport support, boolean expectedAllowed, String caseName)
+            throws Exception {
+        if (HostSudoSupport.OS_WINDOWS.equals(HostSudoSupport.detectHostOsFamily(System.getProperty("os.name", "")))) {
+            return;
+        }
+        Path shBin = Path.of("/bin/sh");
+        if (!Files.isExecutable(shBin)) {
+            return;
+        }
+        if (expectedAllowed && isCurrentProcessNoNewPrivsLocked()) {
+            System.out.println("SKIP sudo shim allow-exec check for " + caseName + " (current process has NoNewPrivs=1)");
+            return;
+        }
+        Path shimPath = support.snapshot().noSudoBinDir().resolve("sudo");
+        Assert.assertTrue(Files.isRegularFile(shimPath, LinkOption.NOFOLLOW_LINKS), "Missing sudo shim for " + caseName);
+
+        Path outFile = Files.createTempFile("chaosterm-shim-out-", ".log");
+        try {
+            ProcessBuilder pb = new ProcessBuilder(shBin.toString(), shimPath.toString(), "probe-arg");
+            pb.redirectErrorStream(true);
+            pb.redirectOutput(outFile.toFile());
+            Process proc = pb.start();
+            if (!proc.waitFor(5, TimeUnit.SECONDS)) {
+                proc.destroyForcibly();
+                Assert.fail("sudo shim timed out for " + caseName);
+            }
+            String output = Files.readString(outFile, StandardCharsets.UTF_8);
+            int exit = proc.exitValue();
+            if (expectedAllowed) {
+                Assert.assertEquals(exit, 0, "Expected shim exit 0 for " + caseName + ", output=" + output);
+                Assert.assertTrue(output.contains(STUB_MARKER), "Expected stub marker for " + caseName + ", output=" + output);
+            } else {
+                Assert.assertEquals(exit, 126, "Expected shim exit 126 for " + caseName + ", output=" + output);
+                Assert.assertFalse(output.contains(STUB_MARKER), "Stub must not run for " + caseName + ", output=" + output);
+            }
+        } finally {
+            Files.deleteIfExists(outFile);
+        }
+    }
+
+    private static boolean isCurrentProcessNoNewPrivsLocked() {
+        Path procSelf = Path.of("/proc/self/status");
+        if (!Files.isReadable(procSelf)) {
+            return false;
+        }
+        try {
+            return HostSudoSupport.parseLinuxProcNoNewPrivsLocked(Files.readString(procSelf, StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static Path createStubSudoBinary(Path dir) throws IOException {
+        Files.createDirectories(dir);
+        Path stub = dir.resolve("sudo-stub");
+        writeText(stub, "#!/bin/sh\nprintf '%s:%s\\n' '" + STUB_MARKER + "' \"$*\"\n", PERMS_0700);
+        stub.toFile().setExecutable(true, true);
+        return stub;
+    }
+
+    private static Path writeText(Path path, String content, Set<PosixFilePermission> perms) throws IOException {
+        if (path.getParent() != null) {
+            Files.createDirectories(path.getParent());
+        }
+        Files.writeString(path, content, StandardCharsets.UTF_8);
+        if (isPosix(path)) {
+            Files.setPosixFilePermissions(path, perms);
+        }
+        return path;
+    }
+
+    private static boolean isPosix(Path path) {
+        try {
+            return path.getFileSystem().supportedFileAttributeViews().contains("posix");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static void deleteRecursively(Path root) throws IOException {
+        if (root == null || !Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        try (Stream<Path> walk = Files.walk(root)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                }
+            });
+        }
+    }
+}
