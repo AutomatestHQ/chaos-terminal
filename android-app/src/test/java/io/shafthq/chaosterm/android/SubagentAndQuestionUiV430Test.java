@@ -222,6 +222,7 @@ public final class SubagentAndQuestionUiV430Test {
         AtomicLong elapsed = new AtomicLong(1_000L);
         AtomicLong wall = new AtomicLong(1_760_000_000_000L);
         AtomicBoolean fgsRunning = new AtomicBoolean(false);
+        AtomicBoolean disconnected = new AtomicBoolean(false);
         WatchLifecyclePolicy.Actions actions =
                 new WatchLifecyclePolicy.Actions() {
                     @Override
@@ -245,7 +246,9 @@ public final class SubagentAndQuestionUiV430Test {
                     public void ensureSocketConnected() {}
 
                     @Override
-                    public void disconnectSocket() {}
+                    public void disconnectSocket() {
+                        disconnected.set(true);
+                    }
 
                     @Override
                     public void postSessionAlertNotification(
@@ -267,11 +270,23 @@ public final class SubagentAndQuestionUiV430Test {
         Assert.assertTrue(fgsRunning.get());
         Assert.assertTrue(policy.hasAwaitingInputSessions());
 
-        // Answering on desktop reconciles awaitingInputSessionIds to empty.
+        // Answering on desktop reconciles awaitingInputSessionIds and auto-stops after grace (no 60m leak).
         policy.onSessionsStateChanged(Collections.emptyList(), Collections.emptyList());
         Assert.assertFalse(policy.hasAwaitingInputSessions());
+        elapsed.addAndGet(WatchLifecyclePolicy.POST_ALERT_SHUTDOWN_GRACE_MS + 100L);
+        policy.onTimerTick();
+        Assert.assertTrue(disconnected.get(), "Unpinned watch started on NEEDS_INPUT must auto-stop after answer");
+        Assert.assertFalse(fgsRunning.get());
 
-        // Re-seed and verify disable/timeout/signout clear awaitingInputSessionIds.
+        // Disabled notifications must NOT populate awaitingInputSessionIds.
+        policy.setNotificationsEnabled(false);
+        policy.onActivityStopped(true, Collections.emptyList(), List.of("sid-q"));
+        Assert.assertFalse(policy.hasAwaitingInputSessions());
+        policy.onSessionsStateChanged(Collections.emptyList(), List.of("sid-q"));
+        Assert.assertFalse(policy.hasAwaitingInputSessions());
+
+        // Re-enable and verify disable/timeout/signout clear awaitingInputSessionIds.
+        policy.setNotificationsEnabled(true);
         policy.onActivityStopped(true, Collections.emptyList(), List.of("sid-q"));
         Assert.assertTrue(policy.hasAwaitingInputSessions());
         policy.setNotificationsEnabled(false);
@@ -295,6 +310,15 @@ public final class SubagentAndQuestionUiV430Test {
                 TerminalWatchController.sanitizeTerminalPreview(
                         "Password for 'https://example.invalid': \u0085secret\u009B[31m", 200);
         Assert.assertEquals(redacted, "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalWatchController.sanitizeTerminalPreview("Pass\u009B0mword: secret", 200),
+                "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalWatchController.sanitizeTerminalPreview("ok\u009B31m!", 200),
+                "ok!");
+        Assert.assertEquals(
+                TerminalWatchController.sanitizeTerminalPreview("ok\u009D0;title\u009C!", 200),
+                "ok!");
 
         String rawEmoji = "Hello 😀!";
         String cut = TerminalWatchController.sanitizeTerminalPreview(rawEmoji, 7);

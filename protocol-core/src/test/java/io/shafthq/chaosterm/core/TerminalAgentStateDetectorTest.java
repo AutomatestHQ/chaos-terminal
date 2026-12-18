@@ -1344,6 +1344,24 @@ public final class TerminalAgentStateDetectorTest {
         Assert.assertEquals(
                 TerminalAgentStateDetector.redactSecretsIfPresent("ok\u0085\u001B[31m!\u009B"),
                 "ok!");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.sanitizeAndRedact("ok\u009B31m!", 200),
+                "ok!");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.sanitizeAndRedact("ok\u009D0;evil title\u009C!", 200),
+                "ok!");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.redactSecretsIfPresent("Pass\u009B0mword: secret"),
+                "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.redactSecretsIfPresent("OPENAI_API_KEY: sk-dummy"),
+                "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.redactSecretsIfPresent("DB_PASSWORD: pw"),
+                "Authentication prompt waiting for input");
+        Assert.assertEquals(
+                TerminalAgentStateDetector.stripControlsPreservingText("Rotate API key: staging\u009B31m", 200),
+                "Rotate API key: staging");
 
         String emoji = "abc😀def";
         Assert.assertEquals(TerminalAgentStateDetector.truncateCodePointSafe(emoji, 4, false), "abc");
@@ -1359,11 +1377,11 @@ public final class TerminalAgentStateDetectorTest {
         for (int i = 0; i < 20; i++) {
             manyOpts.add(new TerminalAgentStateDetector.PromptOption(
                     i + 1,
-                    i == 0 ? "Password: leak" : "Option " + i,
+                    i == 0 ? "Password: leak" : (i == 2 ? "Rotate API key: staging" : "Option " + i),
                     i == 0 ? "OTP: 123456" : "Desc\u0085 " + i,
                     i == 0,
-                    TerminalAgentStateDetector.DISPATCH_RAW_KEYS,
-                    i == 0 ? "whoami\r" : "1"));
+                    i == 2 ? TerminalAgentStateDetector.DISPATCH_LINE_SUBMIT : TerminalAgentStateDetector.DISPATCH_RAW_KEYS,
+                    i == 0 ? "whoami\r" : (i == 2 ? "Rotate API key: staging" : "1")));
         }
         TerminalAgentStateDetector.AgentQuestionPrompt dirtyPrompt =
                 new TerminalAgentStateDetector.AgentQuestionPrompt(
@@ -1385,6 +1403,23 @@ public final class TerminalAgentStateDetectorTest {
         Assert.assertEquals(decoded.questionPrompt().options().get(0).description(), "Authentication prompt waiting for input");
         Assert.assertEquals(decoded.questionPrompt().options().get(0).wireValue(), "");
         Assert.assertEquals(decoded.questionPrompt().options().get(1).wireValue(), "1");
+        Assert.assertEquals(decoded.questionPrompt().options().get(2).wireValue(), "Rotate API key: staging");
         Assert.assertFalse(decoded.questionPrompt().options().get(1).description().contains("\u0085"));
+
+        // Verify SESSION_ACTIVITY_STATE and SessionSummary sanitize activeCommand/title/lastLine on the wire.
+        WsEnvelope actSec = WsEnvelope.sessionActivityState(
+                "sess-sec", SessionSummary.STATE_WORKING, "DB_PASSWORD: leak", 1_700_000_500L,
+                0, 0, List.of(), null);
+        WsEnvelope actSecDecoded = WsEnvelopeCodec.decode(WsEnvelopeCodec.encode(actSec));
+        Assert.assertEquals(actSecDecoded.activeCommand(), "Authentication prompt waiting for input");
+
+        SessionSummary secSum = new SessionSummary(
+                "sess-sec", "OTP: 1234", "~", 80, 24, "PTY", true, 0,
+                "Pass\u009B0mword: secret", 1L, SessionSummary.STATE_WORKING, "API key: k");
+        WsEnvelope listSec = WsEnvelopeCodec.decode(
+                WsEnvelopeCodec.encode(WsEnvelope.sessionList("r-sec", List.of(secSum))));
+        Assert.assertEquals(listSec.sessions().get(0).title(), "Authentication prompt waiting for input");
+        Assert.assertEquals(listSec.sessions().get(0).lastLine(), "Authentication prompt waiting for input");
+        Assert.assertEquals(listSec.sessions().get(0).activeCommand(), "Authentication prompt waiting for input");
     }
 }

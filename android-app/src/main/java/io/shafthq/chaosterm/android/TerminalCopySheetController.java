@@ -649,11 +649,8 @@ final class TerminalCopySheetController {
         card.addView(header);
 
         TextView snippet = new TextView(activity);
-        String sanitizedPreviewSource =
-                TerminalAgentStateDetector.redactSecretsIfPresent(normalizedClip);
         String previewStr =
-                TerminalAgentStateDetector.truncateCodePointSafe(
-                        sanitizedPreviewSource, 600, true);
+                TerminalAgentStateDetector.stripControlsPreservingText(normalizedClip, 600);
         snippet.setText(previewStr);
         snippet.setTextColor(pal.textPrimary);
         snippet.setTypeface(Typeface.MONOSPACE);
@@ -1853,6 +1850,23 @@ final class TerminalCopySheetController {
                             } else {
                                 String reply =
                                         opt.wireValue().isEmpty() ? opt.label() : opt.wireValue();
+                                if (reply == null || reply.trim().isEmpty()) {
+                                    Toast.makeText(
+                                                    activity,
+                                                    "Option has no reply text; use Edit or custom reply.",
+                                                    Toast.LENGTH_SHORT)
+                                            .show();
+                                    return;
+                                }
+                                if (TerminalAgentStateDetector.REDACTED_AUTH_PROMPT_MSG.equals(
+                                        reply.trim())) {
+                                    Toast.makeText(
+                                                    activity,
+                                                    "Option text was redacted for safety; enter your reply in the text box.",
+                                                    Toast.LENGTH_SHORT)
+                                            .show();
+                                    return;
+                                }
                                 dispatched =
                                         keyDockController.submitLineReplyToSession(
                                                 session.sessionId(), reply);
@@ -1943,13 +1957,15 @@ final class TerminalCopySheetController {
                     }
                     if (!rawName.isEmpty()) {
                         boolean completedHint = line.contains("(ctrl+o to expand)");
+                        String safeName =
+                                TerminalAgentStateDetector.sanitizeAndRedact(rawName, 200);
+                        String safeStatus =
+                                TerminalAgentStateDetector.sanitizeAndRedact(
+                                        line.substring(Math.min(line.length(), close + 1)).trim(),
+                                        200);
                         fallback.add(
                                 new TerminalAgentStateDetector.SubagentInfo(
-                                        rawName,
-                                        "",
-                                        line.substring(Math.min(line.length(), close + 1)).trim(),
-                                        "",
-                                        !completedHint));
+                                        safeName, "", safeStatus, "", !completedHint));
                     }
                 }
             }

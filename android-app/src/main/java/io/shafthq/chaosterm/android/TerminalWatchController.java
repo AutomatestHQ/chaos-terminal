@@ -1132,9 +1132,13 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
             openQuestionSheet = false;
         } else if (workingCount == 1 && firstWorking != null) {
             String base =
-                    SessionNameStore.resolveDisplayName(
-                            appContext, firstWorking.sessionId(), firstWorking.displayTitle());
-            String cmd = firstWorking.activeCommand();
+                    sanitizeTerminalPreview(
+                            SessionNameStore.resolveDisplayName(
+                                    appContext,
+                                    firstWorking.sessionId(),
+                                    firstWorking.displayTitle()),
+                            80);
+            String cmd = sanitizeTerminalPreview(firstWorking.activeCommand(), 60);
             String label = (!cmd.isEmpty() && !base.contains(cmd)) ? (base + " · " + cmd) : base;
             statusTitle = "Watching " + label + "…";
             targetSessionId = firstWorking.sessionId();
@@ -1145,8 +1149,12 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
             openQuestionSheet = false;
         } else if (firstAwaiting != null) {
             String base =
-                    SessionNameStore.resolveDisplayName(
-                            appContext, firstAwaiting.sessionId(), firstAwaiting.displayTitle());
+                    sanitizeTerminalPreview(
+                            SessionNameStore.resolveDisplayName(
+                                    appContext,
+                                    firstAwaiting.sessionId(),
+                                    firstAwaiting.displayTitle()),
+                            80);
             statusTitle = "Waiting for input · " + base;
             targetSessionId = firstAwaiting.sessionId();
             openQuestionSheet = true;
@@ -1161,9 +1169,11 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         }
 
         String statusBody =
-                (firstAwaiting != null || policy.hasAwaitingInputSessions())
+                openQuestionSheet
                         ? "Agent waiting for your answer · tap to view & respond"
-                        : "Quiet mTLS watch active (0 stream bytes) · auto-stops on alert";
+                        : ((firstAwaiting != null || policy.hasAwaitingInputSessions())
+                                ? "Working + waiting for input in another session"
+                                : "Quiet mTLS watch active (0 stream bytes) · auto-stops on alert");
         Notification.Action stopAction =
                 new Notification.Action.Builder(
                                 Icon.createWithResource(appContext, R.drawable.ic_stat_chaosterm),

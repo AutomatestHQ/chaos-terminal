@@ -2132,7 +2132,8 @@ public final class MtlsWsClient implements AutoCloseable {
                     String cleanTitle =
                             (rawTitle == null || rawTitle.trim().isEmpty())
                                     ? fallbackTitle
-                                    : rawTitle.trim();
+                                    : TerminalAgentStateDetector.sanitizeAndRedact(
+                                            rawTitle.trim(), 200);
                     String alertKind =
                             msg.alertKind() != null && !msg.alertKind().trim().isEmpty()
                                     ? msg.alertKind().trim()
@@ -2156,7 +2157,8 @@ public final class MtlsWsClient implements AutoCloseable {
                             msg.activityState() != null ? msg.activityState() : defaultState;
                     String activeCommand =
                             msg.activeCommand() != null
-                                    ? msg.activeCommand()
+                                    ? TerminalAgentStateDetector.sanitizeAndRedact(
+                                            msg.activeCommand(), 200)
                                     : (session != null ? session.activeCommand() : "");
                     int exitCode =
                             msg.exitCode() != null
@@ -2182,7 +2184,8 @@ public final class MtlsWsClient implements AutoCloseable {
                             if (msg.activeSubagentCount() > 0
                                     || msg.hiddenSubagentCount() > 0
                                     || !msg.subagents().isEmpty()
-                                    || WsEnvelope.ALERT_TASK_FINISHED.equals(alertKind)) {
+                                    || WsEnvelope.ALERT_TASK_FINISHED.equals(alertKind)
+                                    || WsEnvelope.ALERT_NEEDS_INPUT.equals(alertKind)) {
                                 session.updateSubagentRoster(
                                         msg.activeSubagentCount(),
                                         msg.hiddenSubagentCount(),
@@ -2572,7 +2575,7 @@ public final class MtlsWsClient implements AutoCloseable {
                 running ? s.subagents() : Collections.emptyList());
         if (running && s.questionPrompt() != null) {
             target.setLatestQuestionPrompt(s.questionPrompt());
-        } else if (!target.needsInput()) {
+        } else {
             target.clearQuestionPrompt();
         }
         return target;

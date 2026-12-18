@@ -3220,7 +3220,6 @@ public final class PtySessionManager implements AutoCloseable {
         private final List<SessionOutputListener> subscribers = new ArrayList<>();
         private final AnsiTerminalBuffer shadowBuffer;
         private final TerminalAgentStateDetector stateDetector;
-        private long detectorStateCommitSeq = 0L;
         private volatile int cols;
         private volatile int rows;
         private volatile long rootShellPid = 0L;
@@ -3391,21 +3390,22 @@ public final class PtySessionManager implements AutoCloseable {
                 refreshLivePtyWorkingDirectory(shellPid, procSnap.foregroundPgid());
             }
 
-            final long preGen;
+            final TerminalAgentStateDetector.StepEvaluation step;
+            final String nextState;
+            final String nextCmd;
+            final int nextActiveSubs;
+            final int nextHiddenSubs;
+            final List<TerminalAgentStateDetector.SubagentInfo> nextSubagents;
+            final TerminalAgentStateDetector.AgentQuestionPrompt nextPrompt;
             synchronized (stateDetector) {
-                preGen = this.detectorStateCommitSeq;
-            }
-            TerminalAgentStateDetector.StepEvaluation step = stateDetector.evaluate(procSnap, hookSignal, nowMillis);
-            String nextState = step.currentState().name();
-            String nextCmd = step.activeCommand();
-            int nextActiveSubs = step.activeSubagentCount();
-            int nextHiddenSubs = step.hiddenSubagentCount();
-            List<TerminalAgentStateDetector.SubagentInfo> nextSubagents = step.subagents();
-            TerminalAgentStateDetector.AgentQuestionPrompt nextPrompt =
-                    SessionSummary.STATE_NEEDS_INPUT.equals(nextState) ? step.questionPrompt() : null;
-
-            synchronized (stateDetector) {
-                if (!this.testingActivityStatePinned && this.detectorStateCommitSeq == preGen) {
+                step = stateDetector.evaluate(procSnap, hookSignal, nowMillis);
+                nextState = step.currentState().name();
+                nextCmd = step.activeCommand();
+                nextActiveSubs = step.activeSubagentCount();
+                nextHiddenSubs = step.hiddenSubagentCount();
+                nextSubagents = step.subagents();
+                nextPrompt = SessionSummary.STATE_NEEDS_INPUT.equals(nextState) ? step.questionPrompt() : null;
+                if (!this.testingActivityStatePinned) {
                     boolean stateOrMetaChanged = false;
                     if (!Objects.equals(this.activityState, nextState)) {
                         this.activityState = nextState;
@@ -4102,14 +4102,14 @@ public final class PtySessionManager implements AutoCloseable {
                     }
                 }
             }
+            final long postIoMillis = System.currentTimeMillis();
             final boolean changed;
             final WsEnvelope stateFrame;
             synchronized (stateDetector) {
                 this.testingActivityStatePinned = false;
-                this.detectorStateCommitSeq++;
                 String prevState = this.activityState;
                 TerminalAgentStateDetector.AgentQuestionPrompt prevPrompt = this.questionPrompt;
-                stateDetector.onUserInput(data, nowMillis);
+                stateDetector.onUserInput(data, postIoMillis);
                 String nextState = stateDetector.currentState().name();
                 TerminalAgentStateDetector.AgentQuestionPrompt nextPrompt =
                         SessionSummary.STATE_NEEDS_INPUT.equals(nextState) ? stateDetector.questionPrompt() : null;
@@ -4117,7 +4117,7 @@ public final class PtySessionManager implements AutoCloseable {
                 if (changed) {
                     this.activityState = nextState;
                     this.questionPrompt = nextPrompt;
-                    stateFrame = toActivityStateEnvelope(nowMillis);
+                    stateFrame = toActivityStateEnvelope(postIoMillis);
                 } else {
                     stateFrame = null;
                 }

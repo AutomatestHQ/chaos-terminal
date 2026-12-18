@@ -420,14 +420,14 @@ final class WatchLifecyclePolicy {
                         && notificationsPermitted
                         && (watchPinned
                                 || (autoWatchEnabled
-                                        && (workingCount > 0
-                                                || !this.awaitingInputSessionIds.isEmpty())));
+                                        && (workingCount > 0 || !safeAwaiting.isEmpty())));
 
         if (!shouldWatch) {
             this.safetyFuseDeadlineElapsedMs = -1L;
             this.postAlertShutdownAtElapsedMs = -1L;
             this.unpinnedObservedWorking = false;
             this.observedAlertWhileBackgrounded = false;
+            this.awaitingInputSessionIds.clear();
             if (this.fgsRunning) {
                 this.fgsRunning = false;
                 actions.stopWatchFgsRemoveStatusOnly();
@@ -445,7 +445,8 @@ final class WatchLifecyclePolicy {
         this.postAlertShutdownAtElapsedMs = -1L;
         this.safetyFuseDeadlineElapsedMs = now + SAFETY_FUSE_DURATION_MS;
         this.observedAlertWhileBackgrounded = false;
-        this.unpinnedObservedWorking = !watchPinned && (workingCount > 0);
+        this.unpinnedObservedWorking =
+                !watchPinned && (workingCount > 0 || !this.awaitingInputSessionIds.isEmpty());
 
         List<String> watchedIds = Collections.singletonList("*");
         this.quietWatchActive = true;
@@ -493,7 +494,7 @@ final class WatchLifecyclePolicy {
 
     private void onSessionsStateChangedInternal(
             List<String> workingSessionIds, List<String> awaitingInputIdsOrNull) {
-        if (awaitingInputIdsOrNull != null) {
+        if (awaitingInputIdsOrNull != null && this.notificationsEnabled) {
             this.awaitingInputSessionIds.clear();
             this.awaitingInputSessionIds.addAll(sanitizeIds(awaitingInputIdsOrNull));
         }

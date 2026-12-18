@@ -2526,11 +2526,11 @@ final class TerminalKeyDockController {
         if (target == null || !target.running()) {
             return false;
         }
-        if (commandEditText != null) {
-            commandEditText.resetVirtualComposingState();
-        }
         boolean isInterrupt = isInterruptWireSequence(wireSeq);
         boolean isActive = targetSessionId.equals(host.activeSessionId());
+        if (isActive && commandEditText != null) {
+            commandEditText.resetVirtualComposingState();
+        }
         boolean sentResize = isActive && host.recalculateViewportOnUserInput();
         if (!isInterrupt
                 && isActive

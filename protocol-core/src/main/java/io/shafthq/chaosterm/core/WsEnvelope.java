@@ -1270,10 +1270,11 @@ public final class WsEnvelope {
             int hiddenSubagentCount,
             List<TerminalAgentStateDetector.SubagentInfo> subagents,
             TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt) {
+        String safeCmd = activeCommand == null ? null : TerminalAgentStateDetector.sanitizeAndRedact(activeCommand, 200);
         return builder(TYPE_SESSION_ACTIVITY_STATE)
                 .sessionId(sessionId)
                 .activityState(activityState)
-                .activeCommand(activeCommand)
+                .activeCommand(safeCmd)
                 .activeSubagentCount(activeSubagentCount)
                 .hiddenSubagentCount(hiddenSubagentCount)
                 .subagents(subagents)
@@ -1299,11 +1300,12 @@ public final class WsEnvelope {
             int hiddenSubagentCount,
             List<TerminalAgentStateDetector.SubagentInfo> subagents,
             TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt) {
+        String safeCmd = activeCommand == null ? null : TerminalAgentStateDetector.sanitizeAndRedact(activeCommand, 200);
         return builder(TYPE_SESSION_ACTIVITY_STATE)
                 .sessionId(sessionId)
                 .timestampMs(timestampMs)
                 .activityState(activityState)
-                .activeCommand(activeCommand)
+                .activeCommand(safeCmd)
                 .activeSubagentCount(activeSubagentCount)
                 .hiddenSubagentCount(hiddenSubagentCount)
                 .subagents(subagents)

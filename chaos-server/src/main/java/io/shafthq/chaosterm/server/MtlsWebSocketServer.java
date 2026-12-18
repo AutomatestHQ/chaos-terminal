@@ -1376,44 +1376,49 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             return clean.isEmpty() ? Set.of() : Set.copyOf(clean);
         }
 
+        private static void appendSigField(StringBuilder sb, String tag, String value) {
+            String safe = value == null ? "" : value;
+            sb.append(tag).append(':').append(safe.length()).append(':').append(safe).append(';');
+        }
+
         private Map<String, String> computeQuietStateSignature(List<SessionSummary> summaries) {
             Map<String, String> sig = new HashMap<>();
             if (summaries != null) {
                 for (SessionSummary s : summaries) {
-                    String cmd = s.activeCommand() == null ? "" : s.activeCommand();
                     StringBuilder extra = new StringBuilder(128);
-                    extra.append(s.alive()).append('|').append(s.activityState()).append('|').append(cmd)
-                            .append('|').append(s.activeSubagentCount())
-                            .append('|').append(s.hiddenSubagentCount());
+                    appendSigField(extra, "al", s.alive() ? "1" : "0");
+                    appendSigField(extra, "st", s.activityState());
+                    appendSigField(extra, "cm", s.activeCommand());
+                    appendSigField(extra, "ac", Integer.toString(s.activeSubagentCount()));
+                    appendSigField(extra, "hc", Integer.toString(s.hiddenSubagentCount()));
                     List<TerminalAgentStateDetector.SubagentInfo> subs = s.subagents();
-                    if (subs != null && !subs.isEmpty()) {
+                    if (subs != null) {
                         for (int i = 0; i < subs.size(); i++) {
                             TerminalAgentStateDetector.SubagentInfo sa = subs.get(i);
                             if (sa != null) {
-                                extra.append("|sa:")
-                                        .append(sa.active() ? '1' : '0').append(':')
-                                        .append(sa.name()).append(':')
-                                        .append(sa.model()).append(':')
-                                        .append(sa.status()).append(':')
-                                        .append(sa.elapsed());
+                                appendSigField(extra, "sa", sa.active() ? "1" : "0");
+                                appendSigField(extra, "sn", sa.name());
+                                appendSigField(extra, "sm", sa.model());
+                                appendSigField(extra, "ss", sa.status());
+                                appendSigField(extra, "se", sa.elapsed());
                             }
                         }
                     }
                     TerminalAgentStateDetector.AgentQuestionPrompt qp = s.questionPrompt();
                     if (qp != null) {
-                        extra.append("|qp:").append(qp.promptKind()).append(':').append(qp.fullQuestion());
+                        appendSigField(extra, "qk", qp.promptKind());
+                        appendSigField(extra, "qf", qp.fullQuestion());
                         List<TerminalAgentStateDetector.PromptOption> opts = qp.options();
                         if (opts != null) {
                             for (int i = 0; i < opts.size(); i++) {
                                 TerminalAgentStateDetector.PromptOption opt = opts.get(i);
                                 if (opt != null) {
-                                    extra.append("|op:")
-                                            .append(opt.number()).append(':')
-                                            .append(opt.focused() ? '1' : '0').append(':')
-                                            .append(opt.dispatchMode()).append(':')
-                                            .append(opt.label()).append(':')
-                                            .append(opt.description()).append(':')
-                                            .append(opt.wireValue());
+                                    appendSigField(extra, "on", Integer.toString(opt.number()));
+                                    appendSigField(extra, "of", opt.focused() ? "1" : "0");
+                                    appendSigField(extra, "om", opt.dispatchMode());
+                                    appendSigField(extra, "ol", opt.label());
+                                    appendSigField(extra, "od", opt.description());
+                                    appendSigField(extra, "ow", opt.wireValue());
                                 }
                             }
                         }
