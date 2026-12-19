@@ -3,7 +3,7 @@
 - **Canonical Governance:** [AGENTS.md](AGENTS.md) | **Documentation Hub:** [docs/INDEX.md](docs/INDEX.md)
 - **Related Specs:** [SECURITY.md](SECURITY.md) | [GLOSSARY.md](GLOSSARY.md) | [README.md](README.md)
 
-**ChaosTerminal** (by **[Automatest](https://www.automatest.org/)**, repository `AutomatestHQ/chaos-terminal`, release `4.3.0`) is a hardware-locked, zero-trust mobile
+**ChaosTerminal** (by **[Automatest](https://www.automatest.org/)**, repository `AutomatestHQ/chaos-terminal`, release `4.3.1`) is a hardware-locked, zero-trust mobile
 and cross-OS workstation terminal control plane pairing a single owner-controlled workstation (`chaos-server` on Linux, macOS, or Windows) with a single owner-controlled
 Android handheld (`android-app`, API `29..35`) over local Wi-Fi mTLS 1.3 or an outbound E2EE WebSocket tunnel.
 
