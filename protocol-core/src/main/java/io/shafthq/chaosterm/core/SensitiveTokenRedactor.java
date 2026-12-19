@@ -34,9 +34,10 @@ public final class SensitiveTokenRedactor {
     private static final Pattern IPV4_REDACT_PATTERN =
             Pattern.compile("(?<![0-9])(?:\\d{1,3}\\.){3}\\d{1,3}(?![0-9])");
     private static final Pattern HOME_PATH_REDACT_PATTERN =
-            Pattern.compile("/(?:home|Users)/[^/\\s\"':]++");
+            Pattern.compile("/(?:home|Users)/(?:[^/\\s\"':]++(?: [A-Za-z0-9._\\-]++){0,3}+(?=/)|[^/\\s\"':]++)");
     private static final Pattern WINDOWS_USERS_REDACT_PATTERN =
-            Pattern.compile("(?i)(?<![A-Za-z0-9])[A-Z]:(?:\\\\\\\\|\\\\)Users(?:\\\\\\\\|\\\\)[^\\\\\\s\"']++");
+            Pattern.compile(
+                    "(?i)(?<![A-Za-z0-9])[A-Z]:(?:\\\\\\\\|\\\\)Users(?:\\\\\\\\|\\\\)(?:[^\\\\\\s\"']++(?: [A-Za-z0-9._\\-]++){0,3}+(?=\\\\)|[^\\\\\\s\"']++)");
     private static final Pattern LONG_HEX_REDACT_PATTERN =
             Pattern.compile("(?<![0-9a-fA-F])[0-9a-fA-F]{32,}+(?![0-9a-fA-F])");
 
@@ -122,11 +123,14 @@ public final class SensitiveTokenRedactor {
         if (s.indexOf("://") >= 0) {
             s = ENDPOINT_URL_REDACT_PATTERN.matcher(s).replaceAll(REDACTED_URL);
         }
-        if (s.indexOf('=') >= 0 || s.indexOf(':') >= 0) {
-            s = redactSecretKeyValuesLinear(s);
+        if (s.length() >= 14 && s.indexOf(':') >= 0 && (s.indexOf('a') >= 0 || s.indexOf('A') >= 0)) {
+            s = redactAuthorizationHeadersLinear(s);
         }
         if (s.length() >= 8 && (s.indexOf('b') >= 0 || s.indexOf('B') >= 0)) {
             s = redactBearerTokensLinear(s);
+        }
+        if (s.indexOf('=') >= 0 || s.indexOf(':') >= 0) {
+            s = redactSecretKeyValuesLinear(s);
         }
         if (s.indexOf('@') >= 0) {
             s = redactEmailsLinear(s);
@@ -223,9 +227,108 @@ public final class SensitiveTokenRedactor {
     }
 
     /**
+     * Strict O(N) linear-time redactor for {@code Authorization:} headers covering {@code Bearer},
+     * {@code Basic}, {@code Token}, {@code ApiKey}, {@code Digest}, and raw header values
+     * (case-insensitive, plain or JSON-escaped quotes).
+     */
+    static String redactAuthorizationHeadersLinear(String input) {
+        int len = input.length();
+        StringBuilder out = null;
+        int copiedUpTo = 0;
+        int i = 0;
+        while (i < len) {
+            if (!isIdentChar(input.charAt(i))) {
+                i++;
+                continue;
+            }
+            int keyEnd = i + 1;
+            while (keyEnd < len && isIdentChar(input.charAt(keyEnd))) {
+                keyEnd++;
+            }
+            if (keyEnd - i != 13 || !input.regionMatches(true, i, "authorization", 0, 13)) {
+                i = keyEnd;
+                continue;
+            }
+            int pos = consumeOptionalKeyClosingQuote(input, i, keyEnd);
+            while (pos < len && (input.charAt(pos) == ' ' || input.charAt(pos) == '\t')) {
+                pos++;
+            }
+            if (pos >= len || input.charAt(pos) != ':') {
+                i = keyEnd;
+                continue;
+            }
+            pos++;
+            while (pos < len && (input.charAt(pos) == ' ' || input.charAt(pos) == '\t')) {
+                pos++;
+            }
+            if (pos >= len) {
+                break;
+            }
+            int[] quoted = scanQuotedValueSpan(input, pos);
+            int credStart;
+            int credEnd;
+            int nextCursor;
+            if (quoted != null) {
+                int valStart = quoted[0];
+                int valEnd = quoted[1];
+                nextCursor = quoted[2];
+                int schemeEnd = matchAuthSchemePrefixEnd(input, valStart, valEnd);
+                credStart = schemeEnd >= 0 ? schemeEnd : valStart;
+                credEnd = valEnd;
+                while (credEnd > credStart
+                        && (input.charAt(credEnd - 1) == ' ' || input.charAt(credEnd - 1) == '\t')) {
+                    credEnd--;
+                }
+            } else {
+                int schemeEnd = matchAuthSchemePrefixEnd(input, pos, len);
+                if (schemeEnd >= 0) {
+                    boolean isDigest = input.regionMatches(true, pos, "digest", 0, 6);
+                    credStart = schemeEnd;
+                    credEnd = credStart;
+                    if (isDigest) {
+                        while (credEnd < len && !isDigestValueTerminator(input.charAt(credEnd))) {
+                            credEnd++;
+                        }
+                        while (credEnd > credStart
+                                && (input.charAt(credEnd - 1) == ' '
+                                        || input.charAt(credEnd - 1) == '\t')) {
+                            credEnd--;
+                        }
+                    } else {
+                        while (credEnd < len && !isBearerTokenTerminator(input.charAt(credEnd))) {
+                            credEnd++;
+                        }
+                    }
+                } else {
+                    credStart = pos;
+                    credEnd = pos;
+                    while (credEnd < len && !isBearerTokenTerminator(input.charAt(credEnd))) {
+                        credEnd++;
+                    }
+                }
+                nextCursor = credEnd;
+            }
+            if (credEnd > credStart && !isKnownRedactedPlaceholder(input, credStart, credEnd)) {
+                if (out == null) {
+                    out = new StringBuilder(len);
+                }
+                out.append(input, copiedUpTo, credStart).append(REDACTED_TOKEN);
+                copiedUpTo = credEnd;
+            }
+            i = Math.max(nextCursor, pos);
+        }
+        if (out == null) {
+            return input;
+        }
+        out.append(input, copiedUpTo, len);
+        return out.toString();
+    }
+
+    /**
      * Strict O(N) linear-time secret key-value redactor for {@code TUNNEL_TOKEN},
      * {@code client_secret}, {@code refresh_token}, {@code id_token}, and
-     * {@code CHAOSTERM_*PASSWORD} assignments (quoted or unquoted, {@code =} or {@code :}).
+     * {@code CHAOSTERM_*PASSWORD} assignments (plain/JSON-escaped quotes, multiline quoted values,
+     * or unquoted values, with {@code =} or {@code :}).
      */
     static String redactSecretKeyValuesLinear(String input) {
         int len = input.length();
@@ -245,13 +348,7 @@ public final class SensitiveTokenRedactor {
                 i = keyEnd;
                 continue;
             }
-            int pos = keyEnd;
-            if (pos < len
-                    && (input.charAt(pos) == '"' || input.charAt(pos) == '\'')
-                    && i > 0
-                    && input.charAt(i - 1) == input.charAt(pos)) {
-                pos++;
-            }
+            int pos = consumeOptionalKeyClosingQuote(input, i, keyEnd);
             while (pos < len && (input.charAt(pos) == ' ' || input.charAt(pos) == '\t')) {
                 pos++;
             }
@@ -266,25 +363,14 @@ public final class SensitiveTokenRedactor {
             if (pos >= len) {
                 break;
             }
-            char firstVal = input.charAt(pos);
+            int[] quoted = scanQuotedValueSpan(input, pos);
             int valStart;
             int valEnd;
             int nextCursor;
-            if (firstVal == '"' || firstVal == '\'') {
-                valStart = pos + 1;
-                valEnd = valStart;
-                while (valEnd < len) {
-                    char vc = input.charAt(valEnd);
-                    if (vc == '\\' && valEnd + 1 < len) {
-                        valEnd += 2;
-                        continue;
-                    }
-                    if (vc == firstVal || vc == '\n') {
-                        break;
-                    }
-                    valEnd++;
-                }
-                nextCursor = (valEnd < len && input.charAt(valEnd) == firstVal) ? valEnd + 1 : valEnd;
+            if (quoted != null) {
+                valStart = quoted[0];
+                valEnd = quoted[1];
+                nextCursor = quoted[2];
             } else {
                 valStart = pos;
                 valEnd = valStart;
@@ -300,13 +386,100 @@ public final class SensitiveTokenRedactor {
                 out.append(input, copiedUpTo, valStart).append(REDACTED_SECRET);
                 copiedUpTo = valEnd;
             }
-            i = nextCursor;
+            i = Math.max(nextCursor, pos);
         }
         if (out == null) {
             return input;
         }
         out.append(input, copiedUpTo, len);
         return out.toString();
+    }
+
+    private static int consumeOptionalKeyClosingQuote(String s, int keyStart, int keyEnd) {
+        int len = s.length();
+        if (keyStart >= 2
+                && s.charAt(keyStart - 2) == '\\'
+                && (s.charAt(keyStart - 1) == '"' || s.charAt(keyStart - 1) == '\'')) {
+            char q = s.charAt(keyStart - 1);
+            if (keyEnd + 1 < len && s.charAt(keyEnd) == '\\' && s.charAt(keyEnd + 1) == q) {
+                return keyEnd + 2;
+            }
+        } else if (keyStart >= 1
+                && (s.charAt(keyStart - 1) == '"' || s.charAt(keyStart - 1) == '\'')) {
+            char q = s.charAt(keyStart - 1);
+            if (keyEnd < len && s.charAt(keyEnd) == q) {
+                return keyEnd + 1;
+            }
+        }
+        return keyEnd;
+    }
+
+    private static int[] scanQuotedValueSpan(String s, int pos) {
+        int len = s.length();
+        if (pos >= len) {
+            return null;
+        }
+        boolean escapedQuote = false;
+        char quote;
+        int valStart;
+        if (pos + 1 < len
+                && s.charAt(pos) == '\\'
+                && (s.charAt(pos + 1) == '"' || s.charAt(pos + 1) == '\'')) {
+            escapedQuote = true;
+            quote = s.charAt(pos + 1);
+            valStart = pos + 2;
+        } else if (s.charAt(pos) == '"' || s.charAt(pos) == '\'') {
+            quote = s.charAt(pos);
+            valStart = pos + 1;
+        } else {
+            return null;
+        }
+        // Scan linearly to closing unescaped quote (or EOF so unclosed secret tails never leak).
+        int valEnd = valStart;
+        int nextCursor = len;
+        while (valEnd < len) {
+            char vc = s.charAt(valEnd);
+            if (escapedQuote) {
+                if (vc == '\\' && valEnd + 1 < len) {
+                    if (s.charAt(valEnd + 1) == quote) {
+                        nextCursor = valEnd + 2;
+                        break;
+                    }
+                    valEnd += 2;
+                    continue;
+                }
+                valEnd++;
+            } else {
+                if (vc == '\\' && valEnd + 1 < len) {
+                    valEnd += 2;
+                    continue;
+                }
+                if (vc == quote) {
+                    nextCursor = valEnd + 1;
+                    break;
+                }
+                valEnd++;
+            }
+        }
+        return new int[]{valStart, valEnd, nextCursor};
+    }
+
+    private static int matchAuthSchemePrefixEnd(String s, int start, int limit) {
+        String[] schemes = {"bearer", "basic", "token", "apikey", "digest"};
+        for (int idx = 0; idx < schemes.length; idx++) {
+            String scheme = schemes[idx];
+            int slen = scheme.length();
+            if (limit - start > slen
+                    && s.regionMatches(true, start, scheme, 0, slen)
+                    && (s.charAt(start + slen) == ' ' || s.charAt(start + slen) == '\t')) {
+                int p = start + slen;
+                while (p < limit && (s.charAt(p) == ' ' || s.charAt(p) == '\t')) {
+                    p++;
+                }
+                return p;
+            }
+        }
+        return -1;
     }
 
     /**
@@ -459,20 +632,36 @@ public final class SensitiveTokenRedactor {
             while (spanEnd < len && isIpv6ScanChar(input.charAt(spanEnd))) {
                 spanEnd++;
             }
+            int effectiveEnd = spanEnd;
             if (spanEnd < len && isIdentChar(input.charAt(spanEnd))) {
-                i = spanEnd;
-                continue;
+                int trim = spanEnd;
+                while (trim > spanStart && isAsciiHexDigit(input.charAt(trim - 1))) {
+                    trim--;
+                }
+                if (trim <= spanStart) {
+                    i = spanEnd;
+                    continue;
+                }
+                char delim = input.charAt(trim - 1);
+                boolean singleColon = delim == ':'
+                        && (trim - 1 == spanStart || input.charAt(trim - 2) != ':');
+                boolean dot = delim == '.';
+                if (!singleColon && !dot) {
+                    i = spanEnd;
+                    continue;
+                }
+                effectiveEnd = trim - 1;
             }
             int candStart = spanStart;
             if (candStart > 0 && isIdentChar(input.charAt(candStart - 1))) {
                 int firstColon = input.indexOf(':', candStart);
-                if (firstColon < 0 || firstColon >= spanEnd) {
+                if (firstColon < 0 || firstColon >= effectiveEnd) {
                     i = spanEnd;
                     continue;
                 }
-                if (firstColon + 1 < spanEnd && input.charAt(firstColon + 1) != ':') {
+                if (firstColon + 1 < effectiveEnd && input.charAt(firstColon + 1) != ':') {
                     candStart = firstColon + 1;
-                } else if (firstColon + 2 < spanEnd
+                } else if (firstColon + 2 < effectiveEnd
                         && input.charAt(firstColon + 1) == ':'
                         && input.charAt(firstColon + 2) == ':') {
                     candStart = firstColon + 1;
@@ -482,7 +671,11 @@ public final class SensitiveTokenRedactor {
                     continue;
                 }
             }
-            int candEnd = spanEnd;
+            if (effectiveEnd <= candStart) {
+                i = spanEnd;
+                continue;
+            }
+            int candEnd = effectiveEnd;
             if (candEnd - candStart >= 2
                     && input.charAt(candEnd - 1) == ':'
                     && input.charAt(candEnd - 2) != ':') {
@@ -685,7 +878,12 @@ public final class SensitiveTokenRedactor {
                 || (len == REDACTED_IP.length() && s.regionMatches(false, start, REDACTED_IP, 0, len))
                 || (len == REDACTED_HEX.length() && s.regionMatches(false, start, REDACTED_HEX, 0, len))
                 || (len == REDACTED_TOKEN.length() && s.regionMatches(false, start, REDACTED_TOKEN, 0, len))
-                || (len == REDACTED_SECRET.length() && s.regionMatches(false, start, REDACTED_SECRET, 0, len));
+                || (len == REDACTED_SECRET.length() && s.regionMatches(false, start, REDACTED_SECRET, 0, len))
+                || (len == TRUNCATED_MARKER.length() && s.regionMatches(false, start, TRUNCATED_MARKER, 0, len));
+    }
+
+    private static boolean isDigestValueTerminator(char c) {
+        return c == '\n' || c == '\r' || c == ';' || c == '}' || c == ']' || c == ')' || c == '|';
     }
 
     private static boolean isSecretValueTerminator(char c) {

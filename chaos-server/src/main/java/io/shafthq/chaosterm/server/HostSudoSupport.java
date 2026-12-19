@@ -367,9 +367,11 @@ public final class HostSudoSupport {
                 && OS_LINUX.equals(hostOsFamily)
                 && !isAllowSudo()
                 && Files.isRegularFile(nnpExecHelperPath)) {
-            List<String> wrapped = new ArrayList<>(2 + adjusted.size());
+            List<String> wrapped = new ArrayList<>(4 + adjusted.size());
             if (isSafePinnedInterpreterPath(trustedPython3BinaryPath)) {
                 wrapped.add(trustedPython3BinaryPath);
+                wrapped.add("-I");
+                wrapped.add("-S");
             } else {
                 // nnpExecHelperPath is a fail-closed #!/bin/sh exit-126 stub when no trusted python3 exists.
                 wrapped.add("/bin/sh");
@@ -546,13 +548,19 @@ public final class HostSudoSupport {
     }
 
     static boolean hasStrictPosixLsModeOutput(String out) {
-        if (out == null || out.length() < 11) {
+        if (out == null || out.length() < 12) {
             return false;
         }
         String modeCol = out.substring(0, 10);
+        if (!"-rw-------".equals(modeCol) && !"-r--------".equals(modeCol)) {
+            return false;
+        }
         char indicator = out.charAt(10);
-        return ("-rw-------".equals(modeCol) || "-r--------".equals(modeCol))
-                && (indicator == ' ' || indicator == '.' || indicator == '@' || indicator == '+');
+        if (indicator == ' ') {
+            return true;
+        }
+        return (indicator == '.' || indicator == '@' || indicator == '+')
+                && out.charAt(11) == ' ';
     }
 
     private static boolean readPersistedAllowSudoDefaultFalse(Path settingsFile) {
@@ -717,8 +725,8 @@ public final class HostSudoSupport {
                     + "printf '%s\\n' 'ChaosTerminal: trusted python3 interpreter is unavailable; refusing nnp-exec.' >&2\n"
                     + "exit 126\n";
         }
-        String escapedBinDir = noSudoBinDir.toString().replace("\\", "\\\\").replace("\"", "\\\"");
-        String escapedPython3 = trustedPython3BinaryPath.replace("\\", "\\\\").replace("\"", "\\\"");
+        String escapedBinDir = pythonDoubleQuotedString(noSudoBinDir.toString());
+        String escapedPython3 = pythonDoubleQuotedString(trustedPython3BinaryPath);
         return "#!" + trustedPython3BinaryPath + "\n"
                 + "import ctypes\n"
                 + "import os\n"
@@ -801,6 +809,23 @@ public final class HostSudoSupport {
                 + "export PATH=\"$" + ENV_NOSUDO_BIN + ":$PATH\"\n";
     }
 
+    static String pythonDoubleQuotedString(String value) {
+        String s = (value == null) ? "" : value;
+        StringBuilder sb = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\' -> sb.append("\\\\");
+                case '"' -> sb.append("\\\"");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\0' -> sb.append("\\x00");
+                default -> sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
     private static boolean isSafePinnedInterpreterPath(String path) {
         if (path == null || path.isEmpty() || !path.startsWith("/")) {
             return false;
@@ -811,7 +836,7 @@ public final class HostSudoSupport {
                 return false;
             }
         }
-        return true;
+        return ("#!" + path + "\n").getBytes(StandardCharsets.UTF_8).length <= 127;
     }
 
     private static void writeAtomicPosixFile(Path target, String content, boolean executable) throws IOException {

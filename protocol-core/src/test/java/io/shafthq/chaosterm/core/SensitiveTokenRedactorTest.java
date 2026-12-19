@@ -80,10 +80,58 @@ public final class SensitiveTokenRedactorTest {
         Assert.assertEquals(SensitiveTokenRedactor.redact(out), out);
         Assert.assertEquals(SensitiveTokenRedactor.redact("Authorization: Bearer " + jwt), "Authorization: Bearer <redacted-jwt>");
         Assert.assertEquals(SensitiveTokenRedactor.redact("Bearer Bearer realTok"), "Bearer Bearer <redacted-token>");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("TUNNEL_TOKEN=Bearer realSecret123"), "TUNNEL_TOKEN=<redacted-secret> <redacted-token>");
         Assert.assertEquals(SensitiveTokenRedactor.redact("client_secret=\"\""), "client_secret=\"\"");
         Assert.assertEquals(SensitiveTokenRedactor.redact("beyJnotjwt.a.b"), "beyJnotjwt.a.b");
         Assert.assertEquals(SensitiveTokenRedactor.redact(null), "");
         Assert.assertEquals(SensitiveTokenRedactor.redact("   \r\t "), "");
+    }
+
+    @Test
+    public void redactsAuthorizationSchemesJsonEscapedMultilineAndPathsWithSpaces() {
+        String rawAuth = "Authorization: Basic dXNlcjpwYXNz"
+                + " | authorization: Token ghp_tok_123"
+                + " | Authorization: ApiKey ak_live_456"
+                + " | Authorization: Digest username=\"alice\", response=\"deadbeef\""
+                + " | Authorization: raw_opaque_789";
+        String outAuth = SensitiveTokenRedactor.redact(rawAuth);
+        for (String leak : new String[]{"dXNlcjpwYXNz", "ghp_tok_123", "ak_live_456", "alice", "deadbeef", "raw_opaque_789"}) {
+            Assert.assertFalse(outAuth.contains(leak), "Authorization header leaked " + leak + ": " + outAuth);
+        }
+        Assert.assertTrue(outAuth.contains("Authorization: Basic <redacted-token>"));
+        Assert.assertTrue(outAuth.contains("authorization: Token <redacted-token>"));
+        Assert.assertTrue(outAuth.contains("Authorization: ApiKey <redacted-token>"));
+        Assert.assertTrue(outAuth.contains("Authorization: Digest <redacted-token>"));
+        Assert.assertTrue(outAuth.contains("Authorization: <redacted-token>"));
+        Assert.assertEquals(SensitiveTokenRedactor.redact(outAuth), outAuth);
+
+        // Preserve known placeholder on raw/schemed Authorization headers
+        Assert.assertEquals(SensitiveTokenRedactor.redact("Authorization: <redacted-jwt>"), "Authorization: <redacted-jwt>");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("Authorization: Basic <redacted-token>"), "Authorization: Basic <redacted-token>");
+
+        // JSON-escaped keys and values
+        String jsonEsc = "\\\"client_secret\\\": \\\"s3cr3t\\\" CHAOSTERM_FOO_PASSWORD=\\\"pass word\\\" \\\"Authorization\\\": \\\"Basic dXNlcg==\\\"";
+        String outEsc = SensitiveTokenRedactor.redact(jsonEsc);
+        Assert.assertFalse(outEsc.contains("s3cr3t"), outEsc);
+        Assert.assertFalse(outEsc.contains("pass word"), outEsc);
+        Assert.assertFalse(outEsc.contains("dXNlcg=="), outEsc);
+        Assert.assertEquals(outEsc, "\\\"client_secret\\\": \\\"<redacted-secret>\\\" CHAOSTERM_FOO_PASSWORD=\\\"<redacted-secret>\\\" \\\"Authorization\\\": \\\"Basic <redacted-token>\\\"");
+        Assert.assertEquals(SensitiveTokenRedactor.redact(outEsc), outEsc);
+
+        // Multiline quoted secrets (closed & unclosed)
+        String multilineClosed = "client_secret=\"line1\nline2\" ok=1";
+        Assert.assertEquals(SensitiveTokenRedactor.redact(multilineClosed), "client_secret=\"<redacted-secret>\" ok=1");
+        String multilineUnclosed = "client_secret=\"line1\nstill_secret_tail";
+        Assert.assertEquals(SensitiveTokenRedactor.redact(multilineUnclosed), "client_secret=\"<redacted-secret>");
+
+        // Spaces in Windows & macOS user directory names
+        String spacedPaths = "win1=C:\\Users\\First Last\\secrets win2=\"C:\\\\Users\\\\John Doe\\\\key.p12\" mac=/Users/John Doe/repo";
+        String outPaths = SensitiveTokenRedactor.redact(spacedPaths);
+        for (String leak : new String[]{"First", "Last", "John", "Doe"}) {
+            Assert.assertFalse(outPaths.contains(leak), "Spaced user path leaked " + leak + ": " + outPaths);
+        }
+        Assert.assertEquals(outPaths, "win1=~\\secrets win2=\"~\\\\key.p12\" mac=~/repo");
+        Assert.assertEquals(SensitiveTokenRedactor.redact(outPaths), outPaths);
     }
 
     @Test
@@ -112,11 +160,14 @@ public final class SensitiveTokenRedactorTest {
         Assert.assertEquals(
                 SensitiveTokenRedactor.redact("v6=2001:0db8:11:22:33:44:55:66 mac=02:00:aa:bb:00:01"),
                 "v6=<redacted-ip> mac=<redacted-mac>");
+        Assert.assertEquals(
+                SensitiveTokenRedactor.redact("fe80::1:timeout fe80::1:refused 2001:db8::1:denied ::1:error fe80::1.local"),
+                "<redacted-ip>:timeout <redacted-ip>:refused <redacted-ip>:denied <redacted-ip>:error <redacted-ip>.local");
 
         // Non-IPv6 literals must remain untouched
         String benign = "ts=12:34:56 ms=09:15:00.123 iso=2026-12-19T21:03:48Z host=localhost:9443 "
                 + "op=Foo::bar cpp=std::vector ref=schema::1 bare=:: word=cafe:: "
-                + "bad1=12345::1 bad2=1::2::3 bad3=1::2:3:4:5:6:7:8";
+                + "bad1=12345::1 bad2=1::2::3 bad3=1::2:3:4:5:6:7:8 bad4=fe80::1xyz bad5=a::timeout";
         Assert.assertEquals(SensitiveTokenRedactor.redact(benign), benign);
     }
 
@@ -132,16 +183,21 @@ public final class SensitiveTokenRedactorTest {
                 "0123456789abcdef0123456789abcdef"
         };
         for (String secret : boundarySecrets) {
-            int padLen = cap - 10;
-            String input = "p".repeat(padLen) + " " + secret;
-            String out = SensitiveTokenRedactor.redactBounded(input);
+            // Shrinkable https:// prefix guarantees output fits inside cap+128 so any leaked boundary secret would appear
+            String input = "https://" + "a".repeat(cap - 18) + " " + secret;
+            String out = SensitiveTokenRedactor.redactBounded(input, cap, cap + 128);
             Assert.assertFalse(out.contains("boundary"), "Boundary secret leaked: " + out);
             Assert.assertFalse(out.contains("eyJhbGci"), "Boundary JWT leaked: " + out);
             Assert.assertFalse(out.contains("fe80::"), "Boundary IPv6 leaked: " + out);
             Assert.assertFalse(out.contains("0123456789abcdef"), "Boundary hex leaked: " + out);
+            Assert.assertTrue(out.startsWith("<redacted-url> "), "Expected redacted prefix preserved: " + out);
             Assert.assertTrue(out.endsWith("<truncated>"), "Expected <truncated> marker: " + out);
-            Assert.assertTrue(out.length() <= SensitiveTokenRedactor.DEFAULT_MAX_OUTPUT_CHARS);
+            Assert.assertTrue(out.length() <= cap + 128);
+            // Idempotency across <truncated> marker
+            Assert.assertEquals(SensitiveTokenRedactor.redact(out), out);
         }
+        Assert.assertEquals(SensitiveTokenRedactor.redact("Bearer <truncated>"), "Bearer <truncated>");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("TUNNEL_TOKEN=<truncated>"), "TUNNEL_TOKEN=<truncated>");
 
         // Unclosed quoted secret split by whitespace boundary at 8192 must fail closed
         String unclosedInput = "x".repeat(cap - 25) + " TUNNEL_TOKEN=\"part1 part2_over_8192\"";
@@ -171,6 +227,9 @@ public final class SensitiveTokenRedactorTest {
                 "CHAOSTERM_" + "A".repeat(10_000),
                 "Bearer ".repeat(2_000),
                 "client_secret=\"" + "a".repeat(10_000),
+                "Authorization: " + "Bearer ".repeat(2_000),
+                "/Users/" + "a ".repeat(5_000),
+                "C:\\Users\\" + "a ".repeat(5_000),
                 "https://" + "a".repeat(10_000)
         };
         for (String probe : probes) {
