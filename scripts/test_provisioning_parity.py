@@ -1074,6 +1074,283 @@ class ProvisioningParityTests(unittest.TestCase):
                     ia.atomic_copy_file(root / "ia-posix" / "unit.service", copy_dst)
                 mock_copy_fsync.assert_called_once_with(copy_dst.parent)
 
+    def test_standalone_private_fs_self_containment_and_parity(self) -> None:
+        """Issue #73: verify standalone ZIP self-containment and identical hardening across all 3 scripts."""
+        import ast
+
+        script_specs = (
+            ("install_autostart.py", "atomic_write_mode_bytes", "bytes"),
+            ("provision_and_lock.py", "write_private_bytes", "bytes"),
+            ("chaos_phone_fingerprint.py", "write_private_file", "str"),
+        )
+        shared_helpers = (
+            "_private_umask",
+            "_apply_windows_owner_only_acl",
+            "_mkdir_private_parents",
+            "_apply_owner_only_chmod",
+            "_fsync_parent_dir",
+        )
+        local_script_stems = {p.stem for p in SCRIPTS_DIR.glob("*.py")}
+
+        def _exec_tokens(fn_node: ast.FunctionDef) -> set[object]:
+            body = fn_node.body
+            if (
+                body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)
+            ):
+                body = body[1:]
+            tokens: set[object] = set()
+            for stmt in body:
+                for node in ast.walk(stmt):
+                    if isinstance(node, ast.Name):
+                        tokens.add(node.id)
+                    elif isinstance(node, ast.Attribute):
+                        tokens.add(node.attr)
+                    elif isinstance(node, ast.Constant):
+                        tokens.add(node.value)
+                    elif isinstance(node, ast.keyword) and node.arg is not None:
+                        tokens.add(node.arg)
+            return tokens
+
+        def _has_qualified_call(fn_node: ast.FunctionDef, owner: str, attr: str) -> bool:
+            body = fn_node.body
+            if (
+                body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)
+            ):
+                body = body[1:]
+            for stmt in body:
+                for node in ast.walk(stmt):
+                    if (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id == owner
+                        and node.func.attr == attr
+                    ):
+                        return True
+            return False
+
+        required_tokens: dict[str, tuple[object, ...]] = {
+            "_private_umask": (0o077,),
+            "_apply_windows_owner_only_acl": (
+                "icacls",
+                "whoami",
+                "/inheritance:r",
+                "/grant:r",
+                ":(OI)(CI)(F)",
+                ":(F)",
+                "_UNSAFE_CTRL_RE",
+                "timeout",
+                5.0,
+            ),
+            "_mkdir_private_parents": ("mode", 0o700, "_apply_owner_only_chmod"),
+            "_apply_owner_only_chmod": ("_apply_windows_owner_only_acl", 0o700, 0o600),
+            "_fsync_parent_dir": ("O_DIRECTORY", "O_RDONLY"),
+        }
+        required_calls: dict[str, tuple[tuple[str, str], ...]] = {
+            "_private_umask": (("os", "umask"),),
+            "_apply_windows_owner_only_acl": (("subprocess", "run"),),
+            "_apply_owner_only_chmod": (("os", "chmod"),),
+            "_fsync_parent_dir": (("os", "open"), ("os", "fsync"), ("os", "close")),
+        }
+        required_writer_tokens: tuple[object, ...] = (
+            "is_symlink",
+            "_private_umask",
+            "_mkdir_private_parents",
+            "O_WRONLY",
+            "O_CREAT",
+            "O_EXCL",
+            "O_NOFOLLOW",
+            "O_BINARY",
+            "_apply_owner_only_chmod",
+            "_fsync_parent_dir",
+            "unlink",
+            "missing_ok",
+        )
+        required_writer_calls: tuple[tuple[str, str], ...] = (
+            ("os", "open"),
+            ("os", "fsync"),
+            ("os", "replace"),
+        )
+
+        # 1. Executable AST parity (docstrings excluded) & zero sibling/relative imports.
+        for filename, writer_name, _ in script_specs:
+            src_path = SCRIPTS_DIR / filename
+            source = src_path.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=filename)
+
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".", 1)[0]
+                        self.assertNotIn(
+                            top,
+                            local_script_stems,
+                            f"{filename} must remain standalone (imports sibling {top!r})",
+                        )
+                elif isinstance(node, ast.ImportFrom):
+                    self.assertEqual(node.level, 0, f"{filename} must not use relative imports")
+                    if node.module:
+                        top = node.module.split(".", 1)[0]
+                        self.assertNotIn(
+                            top,
+                            local_script_stems,
+                            f"{filename} must remain standalone (imports sibling {top!r})",
+                        )
+
+            fn_nodes = {
+                node.name: node
+                for node in tree.body
+                if isinstance(node, ast.FunctionDef)
+            }
+            for helper_name in shared_helpers:
+                self.assertIn(helper_name, fn_nodes, f"{filename} missing {helper_name}")
+                toks = _exec_tokens(fn_nodes[helper_name])
+                for token in required_tokens[helper_name]:
+                    if isinstance(token, str) and token.startswith(":("):
+                        self.assertTrue(
+                            any(isinstance(t, str) and token in t for t in toks),
+                            f"{filename}:{helper_name} drifted (missing grant {token!r})",
+                        )
+                    else:
+                        self.assertIn(token, toks, f"{filename}:{helper_name} drifted (missing {token!r})")
+                for owner, attr in required_calls.get(helper_name, ()):
+                    self.assertTrue(
+                        _has_qualified_call(fn_nodes[helper_name], owner, attr),
+                        f"{filename}:{helper_name} missing executable call {owner}.{attr}()",
+                    )
+
+            self.assertIn(writer_name, fn_nodes, f"{filename} missing {writer_name}")
+            writer_toks = _exec_tokens(fn_nodes[writer_name])
+            for token in required_writer_tokens:
+                self.assertIn(token, writer_toks, f"{filename}:{writer_name} drifted (missing {token!r})")
+            for owner, attr in required_writer_calls:
+                self.assertTrue(
+                    _has_qualified_call(fn_nodes[writer_name], owner, attr),
+                    f"{filename}:{writer_name} missing executable call {owner}.{attr}()",
+                )
+            for call in ast.walk(fn_nodes["_apply_windows_owner_only_acl"]):
+                if isinstance(call, ast.Call):
+                    for kw in call.keywords:
+                        if kw.arg == "shell":
+                            self.assertIsInstance(kw.value, ast.Constant, f"{filename}: dynamic shell= forbidden")
+                            self.assertIs(kw.value.value, False, f"{filename}: shell=True forbidden")
+
+        # 2. Isolated single-file import test (mimics unpacked daemon-template ZIP layout).
+        for filename, _, _ in script_specs:
+            with tempfile.TemporaryDirectory() as iso_dir:
+                iso_script = Path(iso_dir) / filename
+                shutil.copy2(SCRIPTS_DIR / filename, iso_script)
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        "-I",
+                        "-c",
+                        (
+                            "import importlib.util, sys; "
+                            f"spec = importlib.util.spec_from_file_location('m', {str(iso_script)!r}); "
+                            "mod = importlib.util.module_from_spec(spec); "
+                            "sys.modules['m'] = mod; "
+                            "spec.loader.exec_module(mod)"
+                        ),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"{filename} failed isolated standalone import: {proc.stderr}",
+                )
+
+        # 3. Behavioral parity: symlink refusal (target + parent) & umask restoration.
+        import install_autostart as ia
+
+        writers = (
+            ("install_autostart", ia._private_umask, ia.atomic_write_mode_bytes, b"ok\n"),
+            ("provision_and_lock", pal._private_umask, pal.write_private_bytes, b"ok\n"),
+            ("chaos_phone_fingerprint", rpf._private_umask, rpf.write_private_file, "ok\n"),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for label, umask_ctx, writer_fn, payload in writers:
+                if os.name != "nt":
+                    prev_umask = os.umask(0o022)
+                    try:
+                        with umask_ctx():
+                            active_umask = os.umask(0o077)
+                            os.umask(active_umask)
+                            self.assertEqual(active_umask, 0o077, f"{label}: _private_umask did not set 0077")
+                        restored = os.umask(0o022)
+                        self.assertEqual(restored, 0o022, f"{label}: _private_umask did not restore prior umask")
+                    finally:
+                        os.umask(prev_umask)
+
+                    real_dir = root / f"{label}-real-dir"
+                    real_dir.mkdir(mode=0o700)
+                    real_target = real_dir / "target.txt"
+                    real_target.write_text("orig\n", encoding="utf-8")
+                    link_target = root / f"{label}-link.txt"
+                    link_target.symlink_to(real_target)
+                    link_dir = root / f"{label}-link-dir"
+                    link_dir.symlink_to(real_dir)
+
+                    with self.assertRaisesRegex(RuntimeError, "symlinked"):
+                        writer_fn(link_target, payload)  # type: ignore[arg-type]
+                    with self.assertRaisesRegex(RuntimeError, "symlinked parent"):
+                        writer_fn(link_dir / "nested.txt", payload)  # type: ignore[arg-type]
+
+                dest = root / f"{label}-out" / "secret.txt"
+                writer_fn(dest, payload)  # type: ignore[arg-type]
+                self.assertTrue(dest.is_file())
+                if os.name != "nt":
+                    self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
+                    self.assertEqual(stat.S_IMODE(dest.parent.stat().st_mode), 0o700)
+
+                # Verify real runtime invocation of O_EXCL/O_NOFOLLOW, os.fsync, and os.replace.
+                from unittest import mock
+
+                mod_os = {"install_autostart": ia.os, "provision_and_lock": pal.os, "chaos_phone_fingerprint": rpf.os}[label]
+                seen_flags: list[int] = []
+                real_open = mod_os.open
+                real_fsync = mod_os.fsync
+                real_replace = mod_os.replace
+                fsync_calls: list[int] = []
+                replace_calls: list[tuple[object, object]] = []
+
+                def spy_open(p, flags, mode=0o777, *args, **kwargs):  # type: ignore[no-untyped-def]
+                    seen_flags.append(int(flags))
+                    return real_open(p, flags, mode, *args, **kwargs)
+
+                def spy_fsync(fd):  # type: ignore[no-untyped-def]
+                    fsync_calls.append(int(fd))
+                    return real_fsync(fd)
+
+                def spy_replace(src, dst):  # type: ignore[no-untyped-def]
+                    replace_calls.append((src, dst))
+                    return real_replace(src, dst)
+
+                spied_dest = root / f"{label}-spy" / "secret.txt"
+                with (
+                    mock.patch.object(mod_os, "open", side_effect=spy_open),
+                    mock.patch.object(mod_os, "fsync", side_effect=spy_fsync),
+                    mock.patch.object(mod_os, "replace", side_effect=spy_replace),
+                ):
+                    writer_fn(spied_dest, payload)  # type: ignore[arg-type]
+                expected_flags = mod_os.O_WRONLY | mod_os.O_CREAT | mod_os.O_EXCL | getattr(mod_os, "O_NOFOLLOW", 0)
+                self.assertTrue(
+                    any((fl & expected_flags) == expected_flags for fl in seen_flags),
+                    f"{label}: atomic writer did not open temp file with O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW",
+                )
+                self.assertGreaterEqual(len(fsync_calls), 1, f"{label}: atomic writer did not call os.fsync()")
+                self.assertEqual(len(replace_calls), 1, f"{label}: atomic writer did not call os.replace()")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

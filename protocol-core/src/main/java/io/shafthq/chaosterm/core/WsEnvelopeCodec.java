@@ -364,14 +364,8 @@ public final class WsEnvelopeCodec {
         Long serverTimestampMs = StrictJson.optLong(map, "serverTimestampMs");
         Boolean sudoSupported = StrictJson.optBool(map, "sudoSupported");
         Boolean allowSudo = StrictJson.optBool(map, "allowSudo");
-        if (allowSudo == null) {
-            allowSudo = StrictJson.optBool(map, "enableSudo");
-        }
         String hostOsFamily = StrictJson.optString(map, "hostOsFamily");
         Boolean daemonRestartNeededForSudo = StrictJson.optBool(map, "daemonRestartNeededForSudo");
-        if (daemonRestartNeededForSudo == null) {
-            daemonRestartNeededForSudo = StrictJson.optBool(map, "daemonNoNewPrivsLocked");
-        }
 
         WsEnvelope.ServerHealthSnapshot serverHealth = null;
         Object rawHealth = map.get("serverHealth");
@@ -389,13 +383,7 @@ public final class WsEnvelopeCodec {
                 }
             }
             Boolean healthAllowSudo = StrictJson.optBool(hm, "allowSudo");
-            if (healthAllowSudo == null) {
-                healthAllowSudo = StrictJson.optBool(hm, "enableSudo");
-            }
             Boolean healthRestartNeeded = StrictJson.optBool(hm, "daemonRestartNeededForSudo");
-            if (healthRestartNeeded == null) {
-                healthRestartNeeded = StrictJson.optBool(hm, "daemonNoNewPrivsLocked");
-            }
             serverHealth = new WsEnvelope.ServerHealthSnapshot(
                     StrictJson.optString(hm, "daemonVersion"),
                     StrictJson.optLongOrDefault(hm, "uptimeMs", 0L),
