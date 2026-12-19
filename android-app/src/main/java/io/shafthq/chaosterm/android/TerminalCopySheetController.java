@@ -352,7 +352,8 @@ final class TerminalCopySheetController {
                                 pal.bgElevated, dp(14), dp(1), pal.accentCyan));
                 copyTokChip.setOnClickListener(
                         v -> {
-                            TerminalUiKit.copyToClipboard(activity, "ChaosTerminal Token", tok);
+                            TerminalUiKit.copySensitiveToClipboard(
+                                    activity, "ChaosTerminal Token", tok);
                             sheet.dismiss();
                         });
                 TerminalUiKit.addSpacedBarButton(tokenRow, copyTokChip);
@@ -443,6 +444,17 @@ final class TerminalCopySheetController {
                 trimmedLine.isEmpty() ? "(empty line)" : trimmedLine,
                 () -> {
                     TerminalUiKit.copyToClipboard(activity, "ChaosTerminal Line", trimmedLine);
+                    sheet.dismiss();
+                });
+
+        addContextSheetActionRow(
+                card,
+                pal,
+                "🔒  Copy Line as Sensitive (Secret/OTP)",
+                "Marks clip sensitive (API 33+) & honors auto-clear",
+                () -> {
+                    TerminalUiKit.copySensitiveToClipboard(
+                            activity, "ChaosTerminal Sensitive Line", trimmedLine);
                     sheet.dismiss();
                 });
 

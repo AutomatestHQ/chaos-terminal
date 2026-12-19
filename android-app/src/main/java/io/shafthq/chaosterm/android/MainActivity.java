@@ -115,6 +115,9 @@ public final class MainActivity extends Activity
     private boolean autoWatchEnabled = true;
     private boolean headedSpawnMode = false;
     private boolean allowSudoEnabled = WorkspaceSettingsController.DEFAULT_ALLOW_SUDO;
+    private boolean screenPrivacyEnabled = TerminalUiKit.DEFAULT_SCREEN_PRIVACY_FLAG_SECURE;
+    private boolean clipboardAutoClearEnabled =
+            TerminalUiKit.DEFAULT_CLIPBOARD_AUTO_CLEAR_SENSITIVE;
     private boolean globalAutoFollowEnabled = true;
     private boolean defaultRawInputMode = false;
     private int scrollbackMaxLines = TerminalSessionDiskCache.DEFAULT_SCROLLBACK_MAX_LINES;
@@ -185,7 +188,10 @@ public final class MainActivity extends Activity
             themeMode = ThemePalette.loadThemeMode(this);
             activePalette = ThemePalette.resolve(this, themeMode);
             notificationsEnabled = ThemePalette.loadNotificationsEnabled(this);
+            screenPrivacyEnabled = TerminalUiKit.loadScreenPrivacyEnabled(this);
+            clipboardAutoClearEnabled = TerminalUiKit.loadClipboardAutoClearEnabled(this);
             configureEdgeToEdgeWindow();
+            TerminalUiKit.applyWindowPrivacy(getWindow(), screenPrivacyEnabled);
             activePalette.applySystemBars(getWindow());
 
             watchController = TerminalWatchController.getInstance(this);
@@ -786,6 +792,7 @@ public final class MainActivity extends Activity
                         }
                     }
                 });
+        TerminalUiKit.applyWindowPrivacy(dialog.getWindow(), screenPrivacyEnabled);
         try {
             dialog.show();
         } catch (RuntimeException ignored) {
@@ -1890,6 +1897,8 @@ public final class MainActivity extends Activity
     @Override public boolean isActivityStarted() { return activityStarted; }
     @Override public boolean isGlobalAutoFollowEnabled() { return globalAutoFollowEnabled; }
     @Override public boolean isAllowSudoEnabled() { return allowSudoEnabled; }
+    @Override public boolean isScreenPrivacyEnabled() { return screenPrivacyEnabled; }
+    @Override public boolean isClipboardAutoClearEnabled() { return clipboardAutoClearEnabled; }
     @Override public boolean isHeadedSpawnMode() { return headedSpawnMode; }
     @Override public boolean isDefaultRawInputMode() { return defaultRawInputMode; }
     @Override public int scrollbackMaxLines() { return scrollbackMaxLines; }
@@ -1910,6 +1919,25 @@ public final class MainActivity extends Activity
         this.allowSudoEnabled = enabled;
         deviceGuard.saveAllowSudo(enabled);
         wsClient.sendSudoPolicyUpdate(enabled);
+    }
+
+    @Override
+    public void setScreenPrivacyEnabled(boolean enabled) {
+        this.screenPrivacyEnabled = enabled;
+        TerminalUiKit.saveScreenPrivacyEnabled(this, enabled);
+        TerminalUiKit.applyWindowPrivacy(getWindow(), enabled);
+        if (activeModalDialog != null) {
+            TerminalUiKit.applyWindowPrivacy(activeModalDialog.getWindow(), enabled);
+        }
+    }
+
+    @Override
+    public void setClipboardAutoClearEnabled(boolean enabled) {
+        this.clipboardAutoClearEnabled = enabled;
+        TerminalUiKit.saveClipboardAutoClearEnabled(this, enabled);
+        if (!enabled) {
+            TerminalUiKit.cancelPendingClipboardAutoClear();
+        }
     }
 
     @Override

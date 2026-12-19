@@ -124,4 +124,186 @@ public final class TouchTargetA11yPolicyTest {
         Assert.assertFalse(src.contains("new LinearLayout.LayoutParams(dp(40), dp(24))"));
         Assert.assertFalse(src.contains("new LinearLayout.LayoutParams(dp(40), dp(48))"));
     }
+
+    private static String readSource(String relPath) throws Exception {
+        java.nio.file.Path p = java.nio.file.Path.of("android-app/" + relPath);
+        if (!java.nio.file.Files.isRegularFile(p)) {
+            p = java.nio.file.Path.of(relPath);
+        }
+        return java.nio.file.Files.readString(p);
+    }
+
+    @Test
+    public void testTopBarStatePillAndSubtitleRowMeet48dpTouchTargets() throws Exception {
+        Assert.assertEquals(TerminalUiKit.TOP_STATE_PILL_VISUAL_HEIGHT_DP, 22);
+        Assert.assertEquals(TerminalUiKit.TOP_STATE_PILL_VERTICAL_INSET_DP, 13);
+        Assert.assertEquals(
+                TerminalUiKit.MIN_TOUCH_TARGET_DP
+                        - (2 * TerminalUiKit.TOP_STATE_PILL_VERTICAL_INSET_DP),
+                TerminalUiKit.TOP_STATE_PILL_VISUAL_HEIGHT_DP);
+
+        String uiKit =
+                readSource("src/main/java/io/shafthq/chaosterm/android/TerminalUiKit.java");
+        Assert.assertTrue(
+                uiKit.contains("topSubtitleRow.setMinimumHeight(d(MIN_TOUCH_TARGET_DP));"));
+        Assert.assertTrue(
+                uiKit.contains("topSessionStatePillView.setMinHeight(d(MIN_TOUCH_TARGET_DP));"));
+        Assert.assertTrue(
+                uiKit.contains(
+                        "topSessionStatePillView.setMinimumHeight(d(MIN_TOUCH_TARGET_DP));"));
+        Assert.assertTrue(
+                uiKit.contains("partialReplayDismissBtn.setMinHeight(d(MIN_TOUCH_TARGET_DP));"));
+        Assert.assertTrue(
+                uiKit.contains(
+                        "partialReplayDismissBtn.setMinimumHeight(d(MIN_TOUCH_TARGET_DP));"));
+        Assert.assertFalse(uiKit.contains("topSubtitleRow.setMinimumHeight(d(24));"));
+        Assert.assertFalse(uiKit.contains("topSessionStatePillView.setMinHeight(d(22));"));
+        Assert.assertFalse(uiKit.contains("topSessionStatePillView.setMinimumHeight(d(22));"));
+
+        String viewportCtrl =
+                readSource(
+                        "src/main/java/io/shafthq/chaosterm/android/ViewportScrollAndZoomController.java");
+        Assert.assertTrue(
+                viewportCtrl.contains(
+                        "ultrawideFitToggleBtn.setMinHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));"));
+        Assert.assertTrue(
+                viewportCtrl.contains(
+                        "ultrawideFitToggleBtn.setMinimumHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));"));
+    }
+
+    @Test
+    public void testOAuthRedirectValidatorRejectsSpoofedComponentsAndAcceptsExactRedirect()
+            throws Exception {
+        Assert.assertEquals(
+                OAuthRedirectActivity.EXPECTED_REDIRECT_SCHEME,
+                AndroidLockConfig.GOOGLE_REDIRECT_SCHEME);
+        Assert.assertEquals(OAuthRedirectActivity.EXPECTED_REDIRECT_PATH, "/oauth2redirect");
+
+        Assert.assertTrue(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME, null, null, "/oauth2redirect"));
+        Assert.assertTrue(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME, "", "", "/oauth2redirect"));
+
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(null, null, null, "/oauth2redirect"));
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        "https", null, null, "/oauth2redirect"));
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        "IO.SHAFTHQ.CHAOSTERM.ANDROID", null, null, "/oauth2redirect"));
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME,
+                        "example.com",
+                        "example.com",
+                        "/oauth2redirect"));
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME,
+                        ":8080",
+                        "",
+                        "/oauth2redirect"));
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME,
+                        "user@example.com",
+                        "example.com",
+                        "/oauth2redirect"));
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME,
+                        null,
+                        "example.com",
+                        "/oauth2redirect"));
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME, null, null, null));
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME, null, null, ""));
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME, null, null, "/oauth2redirect/"));
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME,
+                        null,
+                        null,
+                        "/oauth2redirect/extra"));
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME, null, null, "/other"));
+
+        String oauthSrc =
+                readSource(
+                        "src/main/java/io/shafthq/chaosterm/android/OAuthRedirectActivity.java");
+        int guardIdx = oauthSrc.indexOf("if (!isValidRedirectUri(redirectUri))");
+        int latchIdx = oauthSrc.indexOf("handlingCallback = true;");
+        Assert.assertTrue(guardIdx > 0, "OAuthRedirectActivity must validate redirectUri");
+        Assert.assertTrue(latchIdx > guardIdx, "redirectUri validation must precede handlingCallback latch");
+        Assert.assertTrue(oauthSrc.contains("View.ACCESSIBILITY_LIVE_REGION_POLITE"));
+        Assert.assertTrue(oauthSrc.contains("spinner.setContentDescription("));
+        Assert.assertTrue(oauthSrc.contains("TerminalUiKit.applyWindowPrivacy(getWindow(), this);"));
+    }
+
+    @Test
+    public void testClipboardAutoClearPredicateAndWindowPrivacyDefaults() throws Exception {
+        Assert.assertFalse(
+                TerminalUiKit.DEFAULT_SCREEN_PRIVACY_FLAG_SECURE,
+                "FLAG_SECURE must be opt-in (default false)");
+        Assert.assertFalse(
+                TerminalUiKit.DEFAULT_CLIPBOARD_AUTO_CLEAR_SENSITIVE,
+                "Sensitive clipboard auto-clear must be opt-in (default false)");
+        Assert.assertEquals(TerminalUiKit.CLIPBOARD_AUTO_CLEAR_DELAY_MS, 60_000L);
+
+        // Toggle semantics preserve unrelated WindowManager flags
+        int baseFlags = 0x00000080; // e.g., FLAG_KEEP_SCREEN_ON
+        int secured = TerminalUiKit.updateWindowSecureFlag(baseFlags, true);
+        Assert.assertEquals(secured, baseFlags | 0x00002000);
+        Assert.assertEquals(TerminalUiKit.updateWindowSecureFlag(secured, false), baseFlags);
+        Assert.assertEquals(TerminalUiKit.updateWindowSecureFlag(baseFlags, false), baseFlags);
+
+        // Match-only clipboard auto-clear predicate
+        Assert.assertTrue(
+                TerminalUiKit.shouldClearClipboardClip(
+                        "ChaosTerminal Token", "ABC123", "ChaosTerminal Token", "ABC123"));
+        Assert.assertFalse(
+                TerminalUiKit.shouldClearClipboardClip(
+                        "ChaosTerminal Token", "ABC123", "ChaosTerminal Token", "OTHER"));
+        Assert.assertFalse(
+                TerminalUiKit.shouldClearClipboardClip(
+                        "ChaosTerminal Token", "ABC123", "OtherApp", "ABC123"));
+        Assert.assertFalse(
+                TerminalUiKit.shouldClearClipboardClip(
+                        "ChaosTerminal Token", "ABC123", null, "ABC123"));
+        Assert.assertFalse(
+                TerminalUiKit.shouldClearClipboardClip(
+                        "ChaosTerminal Token", "ABC123", "ChaosTerminal Token", null));
+        Assert.assertFalse(
+                TerminalUiKit.shouldClearClipboardClip(
+                        null, "ABC123", null, "ABC123"));
+        Assert.assertFalse(
+                TerminalUiKit.shouldClearClipboardClip(
+                        "", "ABC123", "", "ABC123"));
+        Assert.assertFalse(
+                TerminalUiKit.shouldClearClipboardClip(
+                        "ChaosTerminal Token", "", "ChaosTerminal Token", ""));
+
+        String uiKit =
+                readSource("src/main/java/io/shafthq/chaosterm/android/TerminalUiKit.java");
+        Assert.assertTrue(uiKit.contains("Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU"));
+        Assert.assertTrue(uiKit.contains("ClipDescription.EXTRA_IS_SENSITIVE"));
+        Assert.assertTrue(uiKit.contains("Build.VERSION.SDK_INT >= Build.VERSION_CODES.P"));
+        Assert.assertTrue(uiKit.contains("cm.clearPrimaryClip();"));
+
+        String settingsSrc =
+                readSource(
+                        "src/main/java/io/shafthq/chaosterm/android/WorkspaceSettingsController.java");
+        Assert.assertTrue(settingsSrc.contains("Screen privacy (FLAG_SECURE)"));
+        Assert.assertTrue(settingsSrc.contains("Auto-clear sensitive clipboard"));
+        Assert.assertTrue(settingsSrc.contains("TerminalUiKit.copySensitiveToClipboard("));
+    }
 }

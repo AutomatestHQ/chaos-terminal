@@ -113,6 +113,14 @@ final class WorkspaceSettingsController {
 
         void setAllowSudoEnabled(boolean enabled);
 
+        boolean isScreenPrivacyEnabled();
+
+        void setScreenPrivacyEnabled(boolean enabled);
+
+        boolean isClipboardAutoClearEnabled();
+
+        void setClipboardAutoClearEnabled(boolean enabled);
+
         boolean isHeadedSpawnMode();
 
         void setHeadedSpawnMode(boolean headed);
@@ -519,6 +527,56 @@ final class WorkspaceSettingsController {
         sudoPillLp.setMarginStart(dp(10));
         allowSudoRow.addView(allowSudoPill, sudoPillLp);
         TerminalUiKit.addTopMarginView(card, allowSudoRow, dp(4));
+
+        final LinearLayout screenPrivacyRow = new LinearLayout(activity);
+        screenPrivacyRow.setOrientation(LinearLayout.HORIZONTAL);
+        screenPrivacyRow.setGravity(Gravity.CENTER_VERTICAL);
+        screenPrivacyRow.setMinimumHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
+        screenPrivacyRow.setPadding(0, dp(6), 0, dp(6));
+        LinearLayout screenPrivacyTextCol = new LinearLayout(activity);
+        screenPrivacyTextCol.setOrientation(LinearLayout.VERTICAL);
+        final TextView screenPrivacyTitleTv = new TextView(activity);
+        screenPrivacyTitleTv.setText("Screen privacy (FLAG_SECURE)");
+        screenPrivacyTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        screenPrivacyTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        screenPrivacyTextCol.addView(screenPrivacyTitleTv);
+        final TextView screenPrivacySubTv = new TextView(activity);
+        screenPrivacySubTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        screenPrivacyTextCol.addView(screenPrivacySubTv);
+        screenPrivacyRow.addView(
+                screenPrivacyTextCol,
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView screenPrivacyPill = buildSettingsTogglePill();
+        LinearLayout.LayoutParams spPillLp =
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+        spPillLp.setMarginStart(dp(10));
+        screenPrivacyRow.addView(screenPrivacyPill, spPillLp);
+        TerminalUiKit.addTopMarginView(card, screenPrivacyRow, dp(4));
+
+        final LinearLayout clipboardAutoClearRow = new LinearLayout(activity);
+        clipboardAutoClearRow.setOrientation(LinearLayout.HORIZONTAL);
+        clipboardAutoClearRow.setGravity(Gravity.CENTER_VERTICAL);
+        clipboardAutoClearRow.setMinimumHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
+        clipboardAutoClearRow.setPadding(0, dp(6), 0, dp(6));
+        LinearLayout clipboardAutoClearTextCol = new LinearLayout(activity);
+        clipboardAutoClearTextCol.setOrientation(LinearLayout.VERTICAL);
+        final TextView clipboardAutoClearTitleTv = new TextView(activity);
+        clipboardAutoClearTitleTv.setText("Auto-clear sensitive clipboard");
+        clipboardAutoClearTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        clipboardAutoClearTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        clipboardAutoClearTextCol.addView(clipboardAutoClearTitleTv);
+        final TextView clipboardAutoClearSubTv = new TextView(activity);
+        clipboardAutoClearSubTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        clipboardAutoClearTextCol.addView(clipboardAutoClearSubTv);
+        clipboardAutoClearRow.addView(
+                clipboardAutoClearTextCol,
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView clipboardAutoClearPill = buildSettingsTogglePill();
+        LinearLayout.LayoutParams cacPillLp =
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+        cacPillLp.setMarginStart(dp(10));
+        clipboardAutoClearRow.addView(clipboardAutoClearPill, cacPillLp);
+        TerminalUiKit.addTopMarginView(card, clipboardAutoClearRow, dp(4));
 
         final TextView spawnModeLabelTv = new TextView(activity);
         spawnModeLabelTv.setText("Default New Terminal Mode");
@@ -993,6 +1051,28 @@ final class WorkspaceSettingsController {
                                     ? sudoUi.subtitle()
                                     : (sudoUi.toggleChecked() ? "Allowed" : "Disabled"));
 
+                    boolean privacyOn = host.isScreenPrivacyEnabled();
+                    screenPrivacyTitleTv.setTextColor(pal.textPrimary);
+                    screenPrivacySubTv.setText(
+                            privacyOn
+                                    ? "Active — blocks screenshots, screen share & Recents thumbnails"
+                                    : "Off by default — allows screenshots, screen share & Recents previews");
+                    screenPrivacySubTv.setTextColor(pal.textMuted);
+                    styleSettingsTogglePill(screenPrivacyPill, privacyOn, pal);
+                    TerminalUiKit.applyViewStateDescription(
+                            screenPrivacyRow, privacyOn ? "Enabled" : "Disabled");
+
+                    boolean autoClearOn = host.isClipboardAutoClearEnabled();
+                    clipboardAutoClearTitleTv.setTextColor(pal.textPrimary);
+                    clipboardAutoClearSubTv.setText(
+                            autoClearOn
+                                    ? "Clears OTP, diagnostic & sensitive copies after 60s if unchanged"
+                                    : "Off by default — keep copied tokens & diagnostic codes until replaced");
+                    clipboardAutoClearSubTv.setTextColor(pal.textMuted);
+                    styleSettingsTogglePill(clipboardAutoClearPill, autoClearOn, pal);
+                    TerminalUiKit.applyViewStateDescription(
+                            clipboardAutoClearRow, autoClearOn ? "Enabled" : "Disabled");
+
                     spawnModeLabelTv.setTextColor(pal.textPrimary);
                     boolean headed = host.isHeadedSpawnMode();
                     styleSettingsSegmentButton(headedSegBtn, headed, pal);
@@ -1143,6 +1223,18 @@ final class WorkspaceSettingsController {
                     }
                     boolean nextAllow = !host.isAllowSudoEnabled();
                     host.setAllowSudoEnabled(nextAllow);
+                    refreshSettingsUi.run();
+                });
+
+        screenPrivacyRow.setOnClickListener(
+                v -> {
+                    host.setScreenPrivacyEnabled(!host.isScreenPrivacyEnabled());
+                    refreshSettingsUi.run();
+                });
+
+        clipboardAutoClearRow.setOnClickListener(
+                v -> {
+                    host.setClipboardAutoClearEnabled(!host.isClipboardAutoClearEnabled());
                     refreshSettingsUi.run();
                 });
 
@@ -1314,7 +1406,7 @@ final class WorkspaceSettingsController {
                     String transport =
                             wsClient != null ? wsClient.activeTransportSummary() : "Offline";
                     long rtt = wsClient != null ? wsClient.lastPingRttMs() : -1L;
-                    TerminalUiKit.copyToClipboard(
+                    TerminalUiKit.copySensitiveToClipboard(
                             activity,
                             "ChaosTerminal Diagnostics",
                             store.buildRedactedDiagnosticReport(activity, transport, rtt));
