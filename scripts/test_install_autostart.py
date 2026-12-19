@@ -111,7 +111,7 @@ def _bash_env_with_current_python(extra: dict[str, str] | None = None) -> dict[s
 
 class AutostartUpgradeHardeningTests(unittest.TestCase):
     def test_systemd_unit_enforces_killmode_process(self) -> None:
-        doctor_argv, exec_argv = ia.build_daemon_command_Lists(
+        doctor_argv, exec_argv = ia.build_daemon_command_lists(
             java_bin=Path("/usr/bin/java"),
             daemon_jar=Path("/home/user/chaos-terminal-bin/chaos-terminal-daemon.jar"),
             mode="internet-tunnel",

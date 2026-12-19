@@ -797,7 +797,7 @@ def _validate_clean_path_str(value: str, label: str) -> str:
     return value
 
 
-def build_daemon_command_Lists(
+def build_daemon_command_lists(
     *,
     java_bin: Path,
     daemon_jar: Path,
@@ -1452,7 +1452,7 @@ def main(argv: list[str] | None = None) -> int:
                         )
 
             if not args.dry_run and not args.skip_doctor_preflight:
-                preflight_doctor_argv, _ = build_daemon_command_Lists(
+                preflight_doctor_argv, _ = build_daemon_command_lists(
                     java_bin=java_bin,
                     daemon_jar=source_daemon_jar,
                     config_file=cfg_file,
@@ -1509,7 +1509,7 @@ def main(argv: list[str] | None = None) -> int:
                     home_dir=args.home_dir,
                 )
 
-            doctor_argv, exec_argv = build_daemon_command_Lists(
+            doctor_argv, exec_argv = build_daemon_command_lists(
                 java_bin=java_bin,
                 daemon_jar=effective_daemon_jar,
                 config_file=cfg_file,

@@ -92,6 +92,9 @@ class ApkSigningIdentity:
 
 @contextmanager
 def _private_umask() -> Iterator[None]:
+    if os.name == "nt":
+        yield
+        return
     prev = os.umask(0o077)
     try:
         yield
@@ -143,6 +146,8 @@ def write_private_bytes(path: Path, payload: bytes) -> None:
             parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         tmp_path = parent / f".{path.name}.tmp-{os.getpid()}-{secrets.token_hex(8)}"
         open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        if hasattr(os, "O_BINARY"):
+            open_flags |= getattr(os, "O_BINARY")
         fd = os.open(str(tmp_path), open_flags, 0o600)
         try:
             with os.fdopen(fd, "wb") as handle:
