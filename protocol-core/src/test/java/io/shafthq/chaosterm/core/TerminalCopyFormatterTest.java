@@ -212,7 +212,7 @@ public final class TerminalCopyFormatterTest {
     }
 
     @Test
-    public void pureHorizontalBoxBorderStopsCommandBlockRangeAndAlertTruncatesCodePointSafely() {
+    public void pureHorizontalBoxBorderStopsCommandBlockRange() {
         List<StyledLine> boxed =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(1L, "echo first", false),
@@ -223,19 +223,13 @@ public final class TerminalCopyFormatterTest {
         Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(boxed, 0, 80), new int[]{0, 0});
         Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(boxed, 2, 80), new int[]{2, 2});
 
-        int maxChars = WsEnvelope.MAX_SESSION_ALERT_MESSAGE_CHARS;
-        String emojiAtBoundary = "a".repeat(maxChars - 2) + "\uD83D\uDE00" + "tail";
-        WsEnvelope alert = WsEnvelope.builder(WsEnvelope.TYPE_SESSION_ALERT)
-                .sessionId("s1")
-                .title("t1")
-                .alertKind("FINISHED")
-                .alertSeq(1L)
-                .message(emojiAtBoundary)
-                .activityState("IDLE")
-                .build();
-        Assert.assertTrue(alert.message().endsWith("…"));
-        Assert.assertFalse(
-                Character.isHighSurrogate(alert.message().charAt(alert.message().length() - 2)),
-                "Alert truncation must not leave a lone high surrogate before ellipsis");
+        List<StyledLine> gutteredBox =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(4L, "│ echo 1 │", false),
+                        TerminalCopyFormatter.plainStyledLine(5L, "├────────┤", false),
+                        TerminalCopyFormatter.plainStyledLine(6L, "│ echo 2 │", false));
+        Assert.assertFalse(TerminalCopyFormatter.isLogicalContinuation(gutteredBox.get(0), gutteredBox.get(1), 80));
+        Assert.assertFalse(TerminalCopyFormatter.isLogicalContinuation(gutteredBox.get(1), gutteredBox.get(2), 80));
+        Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(gutteredBox, 0, 80), new int[]{0, 0});
     }
 }

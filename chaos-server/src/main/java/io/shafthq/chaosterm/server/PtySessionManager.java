@@ -3659,6 +3659,12 @@ public final class PtySessionManager implements AutoCloseable {
                     if (process.isAlive()) {
                         process.destroyForcibly();
                         exitCode = -1;
+                    } else {
+                        try {
+                            exitCode = process.exitValue();
+                        } catch (IllegalThreadStateException ignored) {
+                            exitCode = -1;
+                        }
                     }
                 } catch (IllegalThreadStateException ignored) {
                     exitCode = -1;
