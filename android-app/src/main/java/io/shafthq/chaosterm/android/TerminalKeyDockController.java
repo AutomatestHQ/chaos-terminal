@@ -2373,11 +2373,11 @@ final class TerminalKeyDockController {
             StringBuilder sb = new StringBuilder();
             boolean appendedItem = false;
             for (int i = 0, n = clip.getItemCount(); i < n; i++) {
-                ClipData.Item item = clip.getItemAt(i);
-                if (item == null) {
-                    continue;
-                }
                 try {
+                    ClipData.Item item = clip.getItemAt(i);
+                    if (item == null) {
+                        continue;
+                    }
                     CharSequence coerced = item.coerceToText(context);
                     if (coerced != null && coerced.length() > 0) {
                         if (appendedItem) {

@@ -892,19 +892,24 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     private void flushQueuedReconnectInputs(ActiveTransport tp) {
-        if (tp == null || !authenticated.get() || !isCurrentGeneration(tp.generation)) {
+        if (tp == null) {
             return;
         }
-        Set<String> liveIds;
-        String singleFallback = null;
-        synchronized (sessionsById) {
-            liveIds = new HashSet<>(sessionsById.keySet());
-            if (liveIds.size() == 1) {
-                singleFallback = liveIds.iterator().next();
+        final List<QueuedSessionInput> pending;
+        synchronized (this) {
+            if (!authenticated.get() || !isCurrentGeneration(tp.generation)) {
+                return;
             }
+            Set<String> liveIds;
+            String singleFallback = null;
+            synchronized (sessionsById) {
+                liveIds = new HashSet<>(sessionsById.keySet());
+                if (liveIds.size() == 1) {
+                    singleFallback = liveIds.iterator().next();
+                }
+            }
+            pending = reconnectInputBuffer.drainValid(System.nanoTime(), liveIds, singleFallback);
         }
-        List<QueuedSessionInput> pending =
-                reconnectInputBuffer.drainValid(System.nanoTime(), liveIds, singleFallback);
         if (pending.isEmpty()) {
             return;
         }
@@ -914,7 +919,28 @@ public final class MtlsWsClient implements AutoCloseable {
                             item.utf8Bytes(), MAX_SESSION_INPUT_CHUNK_UTF8_BYTES);
             for (byte[] chunk : chunks) {
                 final String plainJson = buildSessionInputJson(item.sessionId(), chunk);
-                dispatchPlainJsonToTransport(tp, plainJson);
+                safeExecute(
+                        writeExecutor,
+                        () -> {
+                            if (tp.generation != connectionGeneration.get()) {
+                                if (desiredConnected.get()) {
+                                    reconnectInputBuffer.enqueue(
+                                            item.sessionId(), chunk, System.nanoTime());
+                                }
+                                return;
+                            }
+                            try {
+                                writePlainJsonSync(tp, plainJson);
+                            } catch (IOException | GeneralSecurityException | RuntimeException e) {
+                                if (desiredConnected.get()) {
+                                    reconnectInputBuffer.enqueue(
+                                            item.sessionId(), chunk, System.nanoTime());
+                                }
+                                if (tp.generation == connectionGeneration.get()) {
+                                    closeActiveSocketQuietly();
+                                }
+                            }
+                        });
             }
         }
     }
@@ -1233,13 +1259,18 @@ public final class MtlsWsClient implements AutoCloseable {
         }
     }
 
-    private synchronized boolean assignActiveSocketIfCurrent(long gen, Socket socket) {
-        if (!isCurrentGeneration(gen) || !desiredConnected.get()) {
-            closeSocketQuietlyLocal(socket);
-            return false;
+    private boolean assignActiveSocketIfCurrent(long gen, Socket socket) {
+        final boolean accepted;
+        synchronized (this) {
+            accepted = isCurrentGeneration(gen) && desiredConnected.get();
+            if (accepted) {
+                this.activeSocket = socket;
+            }
         }
-        this.activeSocket = socket;
-        return true;
+        if (!accepted) {
+            closeSocketQuietlyLocal(socket);
+        }
+        return accepted;
     }
 
     static int computePreAuthHandshakeSoTimeoutMs(int connectTimeoutMs) {
@@ -1452,10 +1483,8 @@ public final class MtlsWsClient implements AutoCloseable {
             char[] password = deviceGuard.loadClientPkcs12Password();
             try (InputStream p12In = deviceGuard.openClientPkcs12Stream()) {
                 if (config.lockedProductionBuild() && p12In == null) {
-                    if (isCurrentGeneration(gen)) {
-                        abortWithSecurityAlert(
-                                "Missing client PKCS#12 identity in locked production build.");
-                    }
+                    abortWithSecurityAlert(
+                            gen, "Missing client PKCS#12 identity in locked production build.");
                     return;
                 }
                 if (p12In != null) {
@@ -1514,10 +1543,9 @@ public final class MtlsWsClient implements AutoCloseable {
             OutputStream out;
             if (useWssRelay) {
                 if (clientKs == null) {
-                    if (isCurrentGeneration(gen)) {
-                        abortWithSecurityAlert(
-                                "Client PKCS#12 identity required for Internet E2EE connection.");
-                    }
+                    abortWithSecurityAlert(
+                            gen,
+                            "Client PKCS#12 identity required for Internet E2EE connection.");
                     return;
                 }
                 PinnedEcdhE2eeChannel.IdentityMaterial clientId =
@@ -1661,14 +1689,10 @@ public final class MtlsWsClient implements AutoCloseable {
 
             readLoop(gen, in, out, localE2ee);
         } catch (GooglePkceAuthManager.OAuthPermanentException oauthRevoked) {
-            if (isCurrentGeneration(gen)) {
-                abortWithSecurityAlert(oauthRevoked.getMessage());
-            }
+            abortWithSecurityAlert(gen, oauthRevoked.getMessage());
             return;
         } catch (SecurityAlertException sec) {
-            if (isCurrentGeneration(gen)) {
-                abortWithSecurityAlert(sec.getMessage());
-            }
+            abortWithSecurityAlert(gen, sec.getMessage());
             return;
         } catch (GeneralSecurityException secEx) {
             String msg =
@@ -1678,9 +1702,7 @@ public final class MtlsWsClient implements AutoCloseable {
             boolean fatalPinMismatch =
                     msg.contains("SPKI") || msg.contains("signature verification failed");
             if (fatalPinMismatch) {
-                if (isCurrentGeneration(gen)) {
-                    abortWithSecurityAlert("mTLS 1.3 / SPKI pin rejected peer: " + msg);
-                }
+                abortWithSecurityAlert(gen, "mTLS 1.3 / SPKI pin rejected peer: " + msg);
             } else if (isCurrentGeneration(gen)) {
                 authenticated.set(false);
                 cancelKeepalive();
@@ -1929,7 +1951,9 @@ public final class MtlsWsClient implements AutoCloseable {
                     resp.serverNonceHex() != null ? resp.serverNonceHex() : "";
             String hostMacProofHmacHex =
                     resp.hostMacProofHmacHex() != null ? resp.hostMacProofHmacHex() : "";
-            String expectedHostMacKeyHex = config.expectedHostMacProofHash();
+            String rawExpectedHostMacKeyHex = config.expectedHostMacProofHash();
+            String expectedHostMacKeyHex =
+                    rawExpectedHostMacKeyHex == null ? "" : rawExpectedHostMacKeyHex.trim();
 
             if (!expectedHostMacKeyHex.isEmpty()) {
                 if (serverNonceHex.isEmpty() || hostMacProofHmacHex.isEmpty()) {
@@ -2627,8 +2651,11 @@ public final class MtlsWsClient implements AutoCloseable {
         mainHandler.post(() -> listener.onProtocolError(message));
     }
 
-    private void abortWithSecurityAlert(String fatalMessage) {
+    private void abortWithSecurityAlert(long expectedGen, String fatalMessage) {
         synchronized (this) {
+            if (!isCurrentGeneration(expectedGen)) {
+                return;
+            }
             connectionGeneration.incrementAndGet();
             desiredConnected.set(false);
             authenticated.set(false);

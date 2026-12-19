@@ -506,6 +506,10 @@ public final class GooglePkceAuthManager {
                 AuthSession refreshed = parseAndVerifyTokenResponse(tokenJson, current.refreshToken());
                 synchronized (EXCHANGE_LOCK) {
                     if (authEpoch != startEpoch) {
+                        AuthSession newer = loadSavedSession();
+                        if (newer != null && !newer.isStrictlyExpired()) {
+                            return newer;
+                        }
                         throw new OAuthPermanentException(
                                 401,
                                 "signed_out",
@@ -532,14 +536,18 @@ public final class GooglePkceAuthManager {
     }
 
     public AuthSession loadSavedSession() {
+        final long startEpoch;
         final String raw;
         final String profileRaw;
-        synchronized (SESSION_STORAGE_LOCK) {
-            try {
-                raw = deviceGuard.getEncryptedString(KEY_AUTH_SESSION_JSON);
-                profileRaw = deviceGuard.loadAuthDisplayProfileJson();
-            } catch (RuntimeException transientKeystoreEx) {
-                return null;
+        synchronized (EXCHANGE_LOCK) {
+            startEpoch = authEpoch;
+            synchronized (SESSION_STORAGE_LOCK) {
+                try {
+                    raw = deviceGuard.getEncryptedString(KEY_AUTH_SESSION_JSON);
+                    profileRaw = deviceGuard.loadAuthDisplayProfileJson();
+                } catch (RuntimeException transientKeystoreEx) {
+                    return null;
+                }
             }
         }
         if (raw == null || raw.isEmpty()) {
@@ -561,7 +569,7 @@ public final class GooglePkceAuthManager {
                 if (!email.isEmpty()
                         && !profileEmail.isEmpty()
                         && !email.equalsIgnoreCase(profileEmail)) {
-                    signOut();
+                    signOutIfEpochMatches(startEpoch);
                     return null;
                 }
                 if (email.isEmpty()) {
@@ -575,15 +583,23 @@ public final class GooglePkceAuthManager {
             AuthSession session =
                     new AuthSession(idToken, accessToken, refreshToken, sub, email, name, exp);
             if (!verifyAllowedAccountLock(session.subject(), session.email())) {
-                signOut();
+                signOutIfEpochMatches(startEpoch);
                 return null;
             }
             return session;
         } catch (JSONException | IOException e) {
-            signOut();
+            signOutIfEpochMatches(startEpoch);
             return null;
         } catch (RuntimeException transientEx) {
             return null;
+        }
+    }
+
+    private void signOutIfEpochMatches(long expectedEpoch) {
+        synchronized (EXCHANGE_LOCK) {
+            if (authEpoch == expectedEpoch) {
+                signOut();
+            }
         }
     }
 
@@ -592,8 +608,10 @@ public final class GooglePkceAuthManager {
             authEpoch++;
             lastCompletedCallbackCode = null;
             clearPendingPkceState();
-            deviceGuard.removeEncryptedKey(KEY_AUTH_SESSION_JSON);
-            deviceGuard.clearAuthDisplayProfile();
+            synchronized (SESSION_STORAGE_LOCK) {
+                deviceGuard.removeEncryptedKey(KEY_AUTH_SESSION_JSON);
+                deviceGuard.clearAuthDisplayProfile();
+            }
         }
     }
 
