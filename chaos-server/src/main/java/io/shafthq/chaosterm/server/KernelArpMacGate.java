@@ -235,7 +235,7 @@ public final class KernelArpMacGate {
                 config.pbkdf2Iterations());
         ConcurrentHashMap<String, Boolean> targetCache = matched ? verifiedMacCache : rejectedMacCache;
         synchronized (targetCache) {
-            if (targetCache.size() >= MAX_CACHED_VERIFIED_MACS) {
+            if (!targetCache.containsKey(normalizedMac) && targetCache.size() >= MAX_CACHED_VERIFIED_MACS) {
                 Iterator<String> it = targetCache.keySet().iterator();
                 if (it.hasNext()) {
                     targetCache.remove(it.next());

@@ -1957,12 +1957,17 @@ public final class CarbonServerSecurityAndReplayTest {
         Assert.assertTrue(redacted8192.contains("<truncated>"));
         Assert.assertTrue(redacted8192.length() <= 512);
 
-        String noAtLong = "a".repeat(8192);
-        long startNs = System.nanoTime();
-        String redactedNoAt = ServerRetrospectiveStore.redactSensitiveTokens(noAtLong);
-        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
-        Assert.assertTrue(elapsedMs < 500L, "Redaction without '@' took too long: " + elapsedMs + " ms");
-        Assert.assertTrue(redactedNoAt.length() <= 512);
+        for (String redosProbe : new String[]{
+            "a".repeat(8192),
+            "a".repeat(8191) + "@",
+            "a@" + "a.".repeat(4000) + "1"
+        }) {
+            long startNs = System.nanoTime();
+            String redactedProbe = ServerRetrospectiveStore.redactSensitiveTokens(redosProbe);
+            long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+            Assert.assertTrue(elapsedMs < 500L, "Redaction took too long: " + elapsedMs + " ms");
+            Assert.assertTrue(redactedProbe.length() <= 512);
+        }
 
         String trustedPy = HostSudoSupport.resolveTrustedPython3BinaryPath();
         if (trustedPy != null && !trustedPy.isEmpty()) {

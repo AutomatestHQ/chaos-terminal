@@ -192,6 +192,8 @@ public final class HookSignalReader {
                                 errAttrs.size());
                         if (errAttrs.isRegularFile() && !errAttrs.isSymbolicLink() && cacheKey.equals(errKey)) {
                             cacheBySessionId.put(clean, new CachedSignal(cacheKey, HookSignal.none()));
+                        } else if (!errAttrs.isRegularFile() || errAttrs.isSymbolicLink()) {
+                            cacheBySessionId.remove(clean);
                         }
                     } catch (IOException ignored) {
                         cacheBySessionId.remove(clean);

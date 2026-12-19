@@ -2558,11 +2558,15 @@ public final class PtySessionManager implements AutoCloseable {
                 }
                 try {
                     Path candidate = Path.of(entry.trim(), "python3").toAbsolutePath().normalize();
-                    String resolved = candidate.toString();
-                    if (!isWindows && HostSudoSupport.TRUSTED_PYTHON3_PATHS.contains(resolved)) {
-                        continue;
-                    }
-                    if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) {
+                    if (!isWindows) {
+                        Path trustedCand = HostSudoSupport.validateTrustedPosixExecutable(candidate);
+                        if (trustedCand != null) {
+                            String resolved = trustedCand.toString();
+                            cachedPython3BinaryPath = resolved;
+                            return resolved;
+                        }
+                    } else if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) {
+                        String resolved = candidate.toString();
                         cachedPython3BinaryPath = resolved;
                         return resolved;
                     }

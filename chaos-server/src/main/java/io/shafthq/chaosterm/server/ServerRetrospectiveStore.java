@@ -348,7 +348,16 @@ public final class ServerRetrospectiveStore {
         s = WINDOWS_USERS_REDACT_PATTERN.matcher(s).replaceAll("~");
         s = LONG_HEX_REDACT_PATTERN.matcher(s).replaceAll("<redacted-hex>");
         if (truncatedInput) {
-            s = s.isEmpty() ? "<truncated>" : s + " <truncated>";
+            String marker = " <truncated>";
+            int maxBody = MAX_REDACTED_OUTPUT_CHARS - marker.length();
+            if (s.length() > maxBody) {
+                int end = maxBody;
+                if (end > 0 && Character.isHighSurrogate(s.charAt(end - 1))) {
+                    end--;
+                }
+                s = s.substring(0, end);
+            }
+            s = s.isEmpty() ? "<truncated>" : s + marker;
         }
         if (s.length() > MAX_REDACTED_OUTPUT_CHARS) {
             int end = MAX_REDACTED_OUTPUT_CHARS;
