@@ -127,8 +127,9 @@ def _apply_windows_owner_only_acl(target: Path) -> None:
             timeout=5.0,
         )
         if acl.returncode != 0:
+            kind = "directory" if target.is_dir() else "file"
             print(
-                f"[warn] icacls returned exit code {acl.returncode} while hardening {target}",
+                f"[warn] icacls returned exit code {acl.returncode} while hardening {kind}",
                 file=sys.stderr,
             )
     except (OSError, subprocess.TimeoutExpired):
