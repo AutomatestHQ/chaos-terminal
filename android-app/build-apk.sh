@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deterministic zero-Gradle / zero-AAR standalone Android API 35+ APK builder for io.shafthq.chaosterm.android (ChaosTerminal).
-# Pipeline: JDK/SDK preflight -> stage 0600 AndroidManifest.merged.xml -> aapt2 compile -> aapt2 link -> javac --release 17 -> d8 --min-api 29 -> zip -X -> zipalign -> apksigner (env: secrets, RETRO-CARBON-16)
+# Pipeline: JDK/SDK preflight -> stage 0600 AndroidManifest.merged.xml -> aapt2 compile -> aapt2 link -> javac --release 17 -> d8 --min-api 29 -> zipfile (1980-01-01) -> zipalign -> apksigner (env: secrets, RETRO-CARBON-16)
 set -euo pipefail
 
 RUN_JVM_TESTS=0
@@ -693,28 +693,56 @@ if [ "$RUN_JVM_TESTS" -eq 1 ]; then
     pick_latest_jar() {
       local prefix="$1"
       shift
-      "$PYTHON_BIN" - "$prefix" "$@" << 'PY'
+      local host_roots=()
+      local raw_root=""
+      for raw_root in "$@"; do
+        host_roots+=("$(to_host_path "$raw_root")")
+      done
+      if [ "${#host_roots[@]}" -eq 0 ]; then
+        return 0
+      fi
+      local picked=""
+      picked="$("$PYTHON_BIN" - "$prefix" "${host_roots[@]}" << 'PY'
 import pathlib, re, sys
 prefix = sys.argv[1]
+ver_re = re.compile(r"(\d+(?:\.\d+)*)(?:[.-](.+))?")
 matches = []
 for raw_root in sys.argv[2:]:
     root = pathlib.Path(raw_root)
     if not root.is_dir():
         continue
     for p in root.rglob(f"{prefix}-*.jar"):
-        if not p.is_file() or p.name.endswith(("-sources.jar", "-javadoc.jar")):
+        if (
+            not p.is_file()
+            or p.name.startswith("original-")
+            or p.name.endswith(("-sources.jar", "-javadoc.jar", "-tests.jar"))
+        ):
             continue
-        ver = tuple(int(x) for x in re.findall(r"\d+", p.stem[len(prefix) + 1:]))
-        matches.append((ver, p.name, str(p)))
+        m = ver_re.fullmatch(p.stem[len(prefix) + 1:])
+        if not m:
+            continue
+        nums = tuple(int(x) for x in m.group(1).split("."))
+        qualifier = m.group(2)
+        is_ga = 1 if not qualifier else 0
+        matches.append((is_ga, nums, (qualifier or "").lower(), str(p)))
 if matches:
-    matches.sort(key=lambda item: (item[0], item[1]))
-    print(matches[-1][2])
+    matches.sort()
+    print(matches[-1][3])
 PY
+      )"
+      picked="${picked%$'\r'}"
+      if [ -n "$picked" ]; then
+        printf '%s\n' "$picked"
+      fi
     }
 
     TESTNG_JAR="$(pick_latest_jar testng "$M2_REPO/org/testng/testng" || true)"
     if [ -z "$TESTNG_JAR" ] && command -v mvn >/dev/null 2>&1; then
-      run_mvn -B -ntp "-Dmaven.repo.local=$(to_host_path "$M2_REPO")" -f "$(to_host_path "$REPO_ROOT/pom.xml")" -pl protocol-core test-compile >/dev/null
+      MVN_TEST_LOG="$BUILD_DIR/mvn-test-compile.log"
+      if ! run_mvn -B -ntp "-Dmaven.repo.local=$(to_host_path "$M2_REPO")" -f "$(to_host_path "$REPO_ROOT/pom.xml")" -pl protocol-core test-compile >"$MVN_TEST_LOG" 2>&1; then
+        cat "$MVN_TEST_LOG" >&2
+        exit 1
+      fi
       TESTNG_JAR="$(pick_latest_jar testng "$M2_REPO/org/testng/testng" || true)"
     fi
     if [ -z "$TESTNG_JAR" ]; then
@@ -797,11 +825,22 @@ echo "[5/7] Packaging classes.dex into APK (reproducible 1980-01-01 timestamps).
 import pathlib, sys, zipfile
 dex_dir = pathlib.Path(sys.argv[1])
 apk_path = pathlib.Path(sys.argv[2])
+dex_files = sorted(dex_dir.glob("classes*.dex"))
+if not dex_files:
+    print(f"ERROR: No classes*.dex files emitted under {dex_dir}.", file=sys.stderr)
+    sys.exit(1)
 with zipfile.ZipFile(apk_path, "a", compression=zipfile.ZIP_STORED) as zf:
-    for dex in sorted(dex_dir.glob("classes*.dex")):
+    existing = set(zf.namelist())
+    for dex in dex_files:
+        if dex.name in existing:
+            print(f"ERROR: Duplicate APK entry '{dex.name}' already exists in {apk_path}.", file=sys.stderr)
+            sys.exit(1)
         info = zipfile.ZipInfo(dex.name, date_time=(1980, 1, 1, 0, 0, 0))
         info.compress_type = zipfile.ZIP_STORED
+        info.create_system = 0
+        info.external_attr = 0o644 << 16
         zf.writestr(info, dex.read_bytes())
+        existing.add(dex.name)
 PY
 
 echo "[6/7] Page-aligning APK (4-byte / page alignment) with zipalign..."
