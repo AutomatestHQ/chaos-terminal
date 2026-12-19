@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -17,6 +18,9 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -39,6 +43,9 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -56,6 +63,25 @@ final class TerminalUiKit {
 
     static final int WIDE_RAIL_BREAKPOINT_DP = 640;
     static final int MIN_TOUCH_TARGET_DP = 48;
+    static final int TOP_STATE_PILL_VISUAL_HEIGHT_DP = 22;
+    static final int TOP_STATE_PILL_VERTICAL_INSET_DP =
+            expandTouchTargetInsetPx(TOP_STATE_PILL_VISUAL_HEIGHT_DP, MIN_TOUCH_TARGET_DP);
+    static final String PREF_SCREEN_PRIVACY_FLAG_SECURE = "screen_privacy_flag_secure";
+    static final boolean DEFAULT_SCREEN_PRIVACY_FLAG_SECURE = false;
+    static final String PREF_CLIPBOARD_AUTO_CLEAR_SENSITIVE = "clipboard_auto_clear_sensitive";
+    static final boolean DEFAULT_CLIPBOARD_AUTO_CLEAR_SENSITIVE = false;
+    static final long CLIPBOARD_AUTO_CLEAR_DELAY_MS = 60_000L;
+    private static final Object CLIPBOARD_CLEAR_LOCK = new Object();
+    private static Handler clipboardClearHandler;
+    private static Runnable pendingClipboardClearRunnable;
+    private static PendingClipboardClear pendingClipboardClear;
+    private static long clipboardClearGeneration = 0L;
+
+    private record PendingClipboardClear(
+            long generation,
+            long deadlineElapsedMs,
+            String expectedLabel,
+            String expectedSha256Hex) {}
     static final int COMPACT_COMPOSER_SINGLE_ROW_MIN_DP = 450;
     static final int COMPOSER_LINE_PASTE_WIDTH_DP = MIN_TOUCH_TARGET_DP;
     static final int COMPOSER_HISTORY_BUTTON_WIDTH_DP = MIN_TOUCH_TARGET_DP;
@@ -503,15 +529,294 @@ final class TerminalUiKit {
         return new AlertDialog.Builder(context, themeResId);
     }
 
+    static boolean loadScreenPrivacyEnabled(Context context) {
+        if (context == null) {
+            return DEFAULT_SCREEN_PRIVACY_FLAG_SECURE;
+        }
+        try {
+            return ThemePalette.appPrefs(context)
+                    .getBoolean(
+                            PREF_SCREEN_PRIVACY_FLAG_SECURE, DEFAULT_SCREEN_PRIVACY_FLAG_SECURE);
+        } catch (RuntimeException ignored) {
+            return DEFAULT_SCREEN_PRIVACY_FLAG_SECURE;
+        }
+    }
+
+    static void saveScreenPrivacyEnabled(Context context, boolean enabled) {
+        if (context == null) {
+            return;
+        }
+        try {
+            ThemePalette.appPrefs(context)
+                    .edit()
+                    .putBoolean(PREF_SCREEN_PRIVACY_FLAG_SECURE, enabled)
+                    .apply();
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    static boolean loadClipboardAutoClearEnabled(Context context) {
+        if (context == null) {
+            return DEFAULT_CLIPBOARD_AUTO_CLEAR_SENSITIVE;
+        }
+        try {
+            return ThemePalette.appPrefs(context)
+                    .getBoolean(
+                            PREF_CLIPBOARD_AUTO_CLEAR_SENSITIVE,
+                            DEFAULT_CLIPBOARD_AUTO_CLEAR_SENSITIVE);
+        } catch (RuntimeException ignored) {
+            return DEFAULT_CLIPBOARD_AUTO_CLEAR_SENSITIVE;
+        }
+    }
+
+    static void saveClipboardAutoClearEnabled(Context context, boolean enabled) {
+        if (context == null) {
+            return;
+        }
+        try {
+            ThemePalette.appPrefs(context)
+                    .edit()
+                    .putBoolean(PREF_CLIPBOARD_AUTO_CLEAR_SENSITIVE, enabled)
+                    .apply();
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    static int updateWindowSecureFlag(int currentFlags, boolean enabled) {
+        return enabled
+                ? (currentFlags | WindowManager.LayoutParams.FLAG_SECURE)
+                : (currentFlags & ~WindowManager.LayoutParams.FLAG_SECURE);
+    }
+
+    static void applyWindowPrivacy(Window window, boolean enabled) {
+        if (window == null) {
+            return;
+        }
+        WindowManager.LayoutParams attrs = window.getAttributes();
+        int currentFlags = attrs != null ? attrs.flags : 0;
+        int nextFlags = updateWindowSecureFlag(currentFlags, enabled);
+        if (nextFlags != currentFlags || attrs == null) {
+            window.setFlags(nextFlags, WindowManager.LayoutParams.FLAG_SECURE);
+        }
+    }
+
+    static void applyWindowPrivacy(Window window, Context context) {
+        applyWindowPrivacy(window, loadScreenPrivacyEnabled(context));
+    }
+
+    static String sha256HexUtf8(String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        try {
+            byte[] digest =
+                    MessageDigest.getInstance("SHA-256")
+                            .digest(text.getBytes(StandardCharsets.UTF_8));
+            char[] hex = new char[digest.length * 2];
+            final char[] alphabet = "0123456789abcdef".toCharArray();
+            for (int i = 0; i < digest.length; i++) {
+                int b = digest[i] & 0xFF;
+                hex[i * 2] = alphabet[b >>> 4];
+                hex[i * 2 + 1] = alphabet[b & 0x0F];
+            }
+            return new String(hex);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    static boolean shouldClearClipboardClip(
+            String expectedLabel,
+            String expectedSha256Hex,
+            String currentLabel,
+            String currentText,
+            int itemCount) {
+        if (itemCount != 1) {
+            return false;
+        }
+        if (expectedLabel == null || expectedLabel.isEmpty()) {
+            return false;
+        }
+        if (expectedSha256Hex == null || expectedSha256Hex.isEmpty()) {
+            return false;
+        }
+        if (!expectedLabel.equals(currentLabel)) {
+            return false;
+        }
+        if (currentText == null || currentText.isEmpty()) {
+            return false;
+        }
+        String currentSha256Hex = sha256HexUtf8(currentText);
+        return MessageDigest.isEqual(
+                expectedSha256Hex.getBytes(StandardCharsets.US_ASCII),
+                currentSha256Hex.getBytes(StandardCharsets.US_ASCII));
+    }
+
+    static void cancelPendingClipboardAutoClear() {
+        synchronized (CLIPBOARD_CLEAR_LOCK) {
+            clipboardClearGeneration++;
+            if (clipboardClearHandler != null && pendingClipboardClearRunnable != null) {
+                clipboardClearHandler.removeCallbacks(pendingClipboardClearRunnable);
+            }
+            pendingClipboardClearRunnable = null;
+            pendingClipboardClear = null;
+        }
+    }
+
+    static void flushOverdueClipboardAutoClear(Context context) {
+        if (context == null) {
+            return;
+        }
+        final PendingClipboardClear pending;
+        synchronized (CLIPBOARD_CLEAR_LOCK) {
+            pending = pendingClipboardClear;
+        }
+        if (pending == null || SystemClock.elapsedRealtime() < pending.deadlineElapsedMs()) {
+            return;
+        }
+        if (attemptClearClipboardIfStillMatches(context.getApplicationContext(), pending)) {
+            synchronized (CLIPBOARD_CLEAR_LOCK) {
+                if (pendingClipboardClear == pending) {
+                    if (clipboardClearHandler != null && pendingClipboardClearRunnable != null) {
+                        clipboardClearHandler.removeCallbacks(pendingClipboardClearRunnable);
+                    }
+                    pendingClipboardClearRunnable = null;
+                    pendingClipboardClear = null;
+                }
+            }
+        }
+    }
+
+    private static void scheduleClipboardAutoClear(
+            final Context appCtx, final String expectedLabel, final String expectedSha256Hex) {
+        if (appCtx == null || expectedSha256Hex == null || expectedSha256Hex.isEmpty()) {
+            return;
+        }
+        synchronized (CLIPBOARD_CLEAR_LOCK) {
+            if (clipboardClearHandler == null) {
+                clipboardClearHandler = new Handler(Looper.getMainLooper());
+            }
+            if (pendingClipboardClearRunnable != null) {
+                clipboardClearHandler.removeCallbacks(pendingClipboardClearRunnable);
+            }
+            final long gen = ++clipboardClearGeneration;
+            final PendingClipboardClear pending =
+                    new PendingClipboardClear(
+                            gen,
+                            SystemClock.elapsedRealtime() + CLIPBOARD_AUTO_CLEAR_DELAY_MS,
+                            expectedLabel,
+                            expectedSha256Hex);
+            pendingClipboardClear = pending;
+            Runnable task =
+                    () -> {
+                        synchronized (CLIPBOARD_CLEAR_LOCK) {
+                            if (gen != clipboardClearGeneration
+                                    || pendingClipboardClear != pending) {
+                                return;
+                            }
+                            pendingClipboardClearRunnable = null;
+                        }
+                        if (attemptClearClipboardIfStillMatches(appCtx, pending)) {
+                            synchronized (CLIPBOARD_CLEAR_LOCK) {
+                                if (pendingClipboardClear == pending) {
+                                    pendingClipboardClear = null;
+                                }
+                            }
+                        }
+                    };
+            pendingClipboardClearRunnable = task;
+            clipboardClearHandler.postDelayed(task, CLIPBOARD_AUTO_CLEAR_DELAY_MS);
+        }
+    }
+
+    private static boolean attemptClearClipboardIfStillMatches(
+            Context appCtx, PendingClipboardClear pending) {
+        if (appCtx == null || pending == null || !loadClipboardAutoClearEnabled(appCtx)) {
+            return true;
+        }
+        try {
+            ClipboardManager cm =
+                    (ClipboardManager) appCtx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) {
+                return true;
+            }
+            ClipData current = cm.getPrimaryClip();
+            if (current == null) {
+                // On API 29+ unfocused apps may receive null; retain pending record for resume flush.
+                return false;
+            }
+            int itemCount = current.getItemCount();
+            if (itemCount != 1) {
+                return true;
+            }
+            ClipData.Item item = current.getItemAt(0);
+            if (item == null) {
+                return true;
+            }
+            ClipDescription desc = current.getDescription();
+            String currentLabel =
+                    (desc != null && desc.getLabel() != null) ? desc.getLabel().toString() : null;
+            CharSequence rawItem = item.getText();
+            String currentText = rawItem != null ? rawItem.toString() : null;
+            if (!shouldClearClipboardClip(
+                    pending.expectedLabel(),
+                    pending.expectedSha256Hex(),
+                    currentLabel,
+                    currentText,
+                    itemCount)) {
+                return true;
+            }
+            cm.clearPrimaryClip();
+            return true;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
     static void copyToClipboard(Context context, String label, String value) {
+        copyToClipboard(context, label, value, false);
+    }
+
+    static void copySensitiveToClipboard(Context context, String label, String value) {
+        copyToClipboard(context, label, value, true);
+    }
+
+    static void copyToClipboard(Context context, String label, String value, boolean sensitive) {
         if (context == null) {
             return;
         }
         ClipboardManager cm =
                 (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText(label, value != null ? value : ""));
-            Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show();
+            String safeLabel = (label != null && !label.isEmpty()) ? label : "ChaosTerminal";
+            String safeValue = value != null ? value : "";
+            ClipData clip = ClipData.newPlainText(safeLabel, safeValue);
+            if (sensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                PersistableBundle extras = new PersistableBundle();
+                extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+                clip.getDescription().setExtras(extras);
+            }
+            try {
+                cm.setPrimaryClip(clip);
+            } catch (RuntimeException ex) {
+                Toast.makeText(context, "Failed to copy text to clipboard", Toast.LENGTH_SHORT)
+                        .show();
+                return;
+            }
+            cancelPendingClipboardAutoClear();
+            boolean scheduledClear = false;
+            if (sensitive && !safeValue.isEmpty() && loadClipboardAutoClearEnabled(context)) {
+                scheduleClipboardAutoClear(
+                        context.getApplicationContext(), safeLabel, sha256HexUtf8(safeValue));
+                scheduledClear = true;
+            }
+            String toastText =
+                    scheduledClear
+                            ? "Copied sensitive text (auto-clears in 60s when app has focus)"
+                            : (sensitive
+                                    ? "Copied sensitive text to clipboard"
+                                    : "Copied to clipboard");
+            Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -598,6 +903,13 @@ final class TerminalUiKit {
             return "Idle · " + totalSubs + (totalSubs == 1 ? " subagent" : " subagents");
         }
         return "Idle";
+    }
+
+    static int resolveTopStatePillMaxWidthDp(boolean compact, boolean cwdVisible) {
+        if (compact) {
+            return cwdVisible ? 72 : 112;
+        }
+        return cwdVisible ? 150 : 200;
     }
 
     static boolean shouldUseCompactTopBarChrome(int screenWidthDp, float fontScale) {
@@ -711,9 +1023,11 @@ final class TerminalUiKit {
         View unreadTabDotView;
         GradientDrawable unreadTabDotBg;
         TextView topSessionTitleView;
+        LinearLayout topSubtitleRow;
         TextView topSessionStatePillView;
         GradientDrawable topSessionStatePillBg;
         TextView topSessionCwdView;
+        private boolean lastTopBarCompact = false;
 
         TextView foregroundAlertHudChip;
         GradientDrawable foregroundAlertHudBg;
@@ -1076,13 +1390,13 @@ final class TerminalUiKit {
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT));
 
-            LinearLayout topSubtitleRow = new LinearLayout(activity);
+            topSubtitleRow = new LinearLayout(activity);
             topSubtitleRow.setOrientation(LinearLayout.HORIZONTAL);
             topSubtitleRow.setGravity(Gravity.CENTER_VERTICAL);
-            topSubtitleRow.setMinimumHeight(d(24));
-            topSubtitleRow.setClickable(true);
-            topSubtitleRow.setFocusable(true);
+            topSubtitleRow.setMinimumHeight(d(MIN_TOUCH_TARGET_DP));
             topSubtitleRow.setOnClickListener(v -> actions.onTopStatePillTapped());
+            topSubtitleRow.setClickable(false);
+            topSubtitleRow.setFocusable(false);
             LinearLayout.LayoutParams subtitleRowLp =
                     new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1095,18 +1409,22 @@ final class TerminalUiKit {
             topSessionStatePillView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
             topSessionStatePillView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
             topSessionStatePillView.setSingleLine(true);
+            topSessionStatePillView.setEllipsize(TextUtils.TruncateAt.END);
             topSessionStatePillView.setGravity(Gravity.CENTER_VERTICAL);
-            topSessionStatePillView.setMinHeight(d(22));
-            topSessionStatePillView.setMinimumHeight(d(22));
-            topSessionStatePillView.setPadding(d(8), d(2), d(8), d(2));
+            topSessionStatePillView.setMinHeight(d(MIN_TOUCH_TARGET_DP));
+            topSessionStatePillView.setMinimumHeight(d(MIN_TOUCH_TARGET_DP));
+            int pillVInset = d(TOP_STATE_PILL_VERTICAL_INSET_DP);
             topSessionStatePillBg = new GradientDrawable();
             topSessionStatePillBg.setColor(pal.bgElevated);
             topSessionStatePillBg.setCornerRadius(d(7));
             topSessionStatePillBg.setStroke(d(1), pal.divider);
-            topSessionStatePillView.setBackground(topSessionStatePillBg);
-            topSessionStatePillView.setClickable(true);
-            topSessionStatePillView.setFocusable(true);
-            topSessionStatePillView.setOnClickListener(v -> actions.onTopStatePillTapped());
+            topSessionStatePillView.setBackground(
+                    new InsetDrawable(topSessionStatePillBg, 0, pillVInset, 0, pillVInset));
+            topSessionStatePillView.setPadding(d(8), pillVInset, d(8), pillVInset);
+            topSessionStatePillView.setClickable(false);
+            topSessionStatePillView.setFocusable(false);
+            topSessionStatePillView.setImportantForAccessibility(
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             topSessionStatePillView.setVisibility(View.GONE);
             LinearLayout.LayoutParams statePillLp =
                     new LinearLayout.LayoutParams(
@@ -1603,6 +1921,7 @@ final class TerminalUiKit {
             int screenWidthDp = effectiveCfg.screenWidthDp;
             float fontScale = effectiveCfg.fontScale > 0f ? effectiveCfg.fontScale : 1.0f;
             boolean compact = shouldUseCompactTopBarChrome(screenWidthDp, fontScale);
+            lastTopBarCompact = compact;
 
             if (topAppBarLayout != null) {
                 int barSidePad = compact ? d(2) : d(6);
@@ -1626,6 +1945,11 @@ final class TerminalUiKit {
                 topSessionStatePillView.setTextSize(
                         TypedValue.COMPLEX_UNIT_DIP,
                         cappedTopBarBadgeTextDp(9.5f, fontScale, 11f));
+                boolean cwdVisible =
+                        topSessionCwdView != null
+                                && topSessionCwdView.getVisibility() == View.VISIBLE;
+                topSessionStatePillView.setMaxWidth(
+                        d(resolveTopStatePillMaxWidthDp(compact, cwdVisible)));
             }
             if (topSessionCwdView != null) {
                 topSessionCwdView.setTextSize(
@@ -1666,10 +1990,16 @@ final class TerminalUiKit {
                 syncHeaderSlotVisibility();
             }
             topSessionTitleView.setText("ChaosTerminal");
+            if (topSubtitleRow != null) {
+                topSubtitleRow.setClickable(false);
+                topSubtitleRow.setFocusable(false);
+                topSubtitleRow.setContentDescription(null);
+            }
             if (topSessionStatePillView != null) {
                 topSessionStatePillView.setVisibility(View.GONE);
                 lastRenderedTopStatePill = null;
             }
+            topSessionCwdView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
             topSessionCwdView.setText(fallbackHostPort);
         }
 
@@ -1718,8 +2048,6 @@ final class TerminalUiKit {
                     topSessionStatePillView.setTextColor(pillTextColor);
                     topSessionStatePillBg.setColor(pillFillColor);
                     topSessionStatePillBg.setStroke(d(1), pillStrokeColor);
-                    topSessionStatePillView.setContentDescription(
-                            "Session state: " + statePillText);
                 }
                 if (topSessionStatePillView.getVisibility() != View.VISIBLE) {
                     topSessionStatePillView.setVisibility(View.VISIBLE);
@@ -1738,6 +2066,21 @@ final class TerminalUiKit {
                 statusNote = "";
                 statusColor = pal.textMuted;
             }
+
+            boolean cwdVisible = !statusNote.isEmpty();
+            if (topSubtitleRow != null) {
+                topSubtitleRow.setClickable(true);
+                topSubtitleRow.setFocusable(true);
+                topSubtitleRow.setContentDescription(
+                        cwdVisible
+                                ? ("Session state: " + statePillText + ", " + statusNote)
+                                : ("Session state: " + statePillText));
+            }
+            if (topSessionStatePillView != null) {
+                topSessionStatePillView.setMaxWidth(
+                        d(resolveTopStatePillMaxWidthDp(lastTopBarCompact, cwdVisible)));
+            }
+            topSessionCwdView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
 
             String fullKey = pal.isLight + "|" + statusColor + "|" + statusNote;
             if (!Objects.equals(fullKey, lastRenderedCwdMeta)) {

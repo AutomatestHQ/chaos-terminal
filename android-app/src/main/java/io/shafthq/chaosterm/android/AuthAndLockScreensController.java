@@ -218,7 +218,8 @@ final class AuthAndLockScreensController {
         permissionCopyBtn.setOnClickListener(
                 v -> {
                     String code = PhoneDeviceGuard.computeEnrollmentDiagnosticCode(activity);
-                    TerminalUiKit.copyToClipboard(activity, "ChaosTerminal Enrollment Hash", code);
+                    TerminalUiKit.copySensitiveToClipboard(
+                            activity, "ChaosTerminal Enrollment Hash", code);
                 });
         TerminalUiKit.addTopMarginView(permissionCardView, permissionCopyBtn, dp(14));
 
@@ -431,7 +432,7 @@ final class AuthAndLockScreensController {
         unauthCopyHashBtn.setContentDescription("Copy enrollment diagnostic hash");
         unauthCopyHashBtn.setOnClickListener(
                 v ->
-                        TerminalUiKit.copyToClipboard(
+                        TerminalUiKit.copySensitiveToClipboard(
                                 activity,
                                 "ChaosTerminal Enrollment Hash",
                                 PhoneDeviceGuard.computeEnrollmentDiagnosticCode(activity)));

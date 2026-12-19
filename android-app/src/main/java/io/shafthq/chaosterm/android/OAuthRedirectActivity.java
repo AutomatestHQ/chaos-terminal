@@ -8,12 +8,13 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
 /**
- * SingleTask RFC 8252 OAuth 2.0 PKCE redirect receiver ({@code io.shafthq.chaosterm.android:/oauth2redirect}).
+ * SingleTask RFC 8252 OAuth 2.0 PKCE redirect receiver ({@code <googleRedirectScheme>:/oauth2redirect}).
  * Reuses the process singleton {@link TerminalWatchController} ({@code RETRO-CARBON-13}) without
  * aborting an in-flight token exchange on Activity destruction.
  */
@@ -22,24 +23,54 @@ public final class OAuthRedirectActivity extends Activity {
     public static final String EXTRA_AUTH_COMPLETED = "io.shafthq.chaosterm.android.AUTH_COMPLETED";
     public static final String EXTRA_AUTH_SUCCESS = "io.shafthq.chaosterm.android.AUTH_SUCCESS";
     public static final String EXTRA_AUTH_ERROR = "io.shafthq.chaosterm.android.AUTH_ERROR";
+    static final String EXPECTED_REDIRECT_PATH = "/oauth2redirect";
 
     private volatile boolean handlingCallback = false;
     private volatile boolean uiDetached = false;
+
+    static boolean isValidRedirectComponents(
+            String expectedScheme, String scheme, String authority, String host, String path) {
+        if (expectedScheme == null || expectedScheme.isEmpty()) {
+            return false;
+        }
+        if (scheme == null || !expectedScheme.equals(scheme)) {
+            return false;
+        }
+        if (authority != null && !authority.isEmpty()) {
+            return false;
+        }
+        if (host != null && !host.isEmpty()) {
+            return false;
+        }
+        return EXPECTED_REDIRECT_PATH.equals(path);
+    }
+
+    static boolean isValidRedirectUri(Uri uri, String expectedScheme) {
+        if (uri == null) {
+            return false;
+        }
+        return isValidRedirectComponents(
+                expectedScheme,
+                uri.getScheme(),
+                uri.getAuthority(),
+                uri.getHost(),
+                uri.getPath());
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         ThemePalette palette = ThemePalette.resolve(this, ThemePalette.loadThemeMode(this));
+        TerminalUiKit.applyWindowPrivacy(getWindow(), this);
         palette.applySystemBars(getWindow());
         setContentView(buildQuantumProgressView(palette));
-        processRedirectIntent(getIntent());
+        processRedirectIntent(getIntent(), false);
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        setIntent(intent);
-        processRedirectIntent(intent);
+        processRedirectIntent(intent, true);
     }
 
     @Override
@@ -49,7 +80,7 @@ public final class OAuthRedirectActivity extends Activity {
         super.onDestroy();
     }
 
-    private void processRedirectIntent(Intent intent) {
+    private void processRedirectIntent(Intent intent, boolean updateStoredIntent) {
         if (handlingCallback) {
             return;
         }
@@ -57,6 +88,19 @@ public final class OAuthRedirectActivity extends Activity {
         if (redirectUri == null) {
             routeBackToMain(false, "OAuth redirect URI was empty.");
             return;
+        }
+        final String expectedScheme =
+                AndroidLockConfig.load(getApplicationContext()).googleRedirectScheme();
+        if (!isValidRedirectUri(redirectUri, expectedScheme)) {
+            DiagnosticRetrospectiveStore.recordEvent(
+                    getApplicationContext(),
+                    "oauth_pkce",
+                    "Rejected OAuth redirect with unexpected scheme/host/path");
+            routeBackToMain(false, "OAuth redirect URI did not match expected scheme/path.");
+            return;
+        }
+        if (updateStoredIntent) {
+            setIntent(intent);
         }
         handlingCallback = true;
 
@@ -122,8 +166,11 @@ public final class OAuthRedirectActivity extends Activity {
         cardBg.setCornerRadius(20f * density);
         cardBg.setStroke(Math.max(1, Math.round(1.5f * density)), pal.accentBlue);
         card.setBackground(cardBg);
+        card.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
 
         ProgressBar spinner = new ProgressBar(this);
+        spinner.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        spinner.setContentDescription("Verifying Google PKCE sign-in");
         card.addView(
                 spinner,
                 new LinearLayout.LayoutParams(
