@@ -219,6 +219,86 @@ public final class HostSudoSupportTest {
         Assert.assertFalse(HostSudoSupport.parseLinuxProcNoNewPrivsLocked("   \n\t  "));
     }
 
+    @Test
+    public void nnpExecPinsPython3FailsClosedWith126AndShimAcceptsMacOsAclMarker() throws Exception {
+        Path tmp = Files.createTempDirectory("chaosterm-nnp-pin-");
+        try {
+            Path binDir = tmp.resolve("bin-nosudo");
+            Files.createDirectories(binDir);
+
+            // Absent / untrusted interpreter paths must emit fail-closed #!/bin/sh exit 126 stub.
+            for (String badPy : new String[]{"", "python3", "/tmp/bad\npath", "/tmp/bad\"path"}) {
+                String stub = HostSudoSupport.renderNnpExecPythonScript(binDir, badPy);
+                Assert.assertTrue(stub.startsWith("#!/bin/sh\n"), "Expected #!/bin/sh fail-closed stub for: " + badPy);
+                Assert.assertFalse(stub.contains("/usr/bin/env python3"));
+                Assert.assertTrue(stub.contains("exit 126"));
+                if (Files.isExecutable(Path.of("/bin/sh"))) {
+                    Path script = writeText(tmp.resolve("fail-closed.sh"), stub, PERMS_0700);
+                    Process p = new ProcessBuilder("/bin/sh", script.toString(), "/bin/true")
+                            .redirectErrorStream(true)
+                            .start();
+                    Assert.assertTrue(p.waitFor(5, TimeUnit.SECONDS));
+                    Assert.assertEquals(p.exitValue(), 126);
+                }
+            }
+
+            // Null path behaves identically.
+            Assert.assertTrue(HostSudoSupport.renderNnpExecPythonScript(binDir, null).startsWith("#!/bin/sh\n"));
+
+            // Non-empty absolute pinned interpreter emits pinned shebang & runtime availability exit 126 check.
+            String missingAbsPy = tmp.resolve("missing-python3").toString();
+            String missingPinnedScript = HostSudoSupport.renderNnpExecPythonScript(binDir, missingAbsPy);
+            Assert.assertTrue(missingPinnedScript.startsWith("#!" + missingAbsPy + "\n"));
+            Assert.assertFalse(missingPinnedScript.contains("/usr/bin/env python3"));
+            Assert.assertTrue(missingPinnedScript.contains("os._exit(126)"));
+
+            String realPy = HostSudoSupport.resolveTrustedPython3BinaryPath();
+            if (!realPy.isEmpty() && Files.isExecutable(Path.of(realPy))) {
+                Path pyScript = writeText(tmp.resolve("missing-pin.py"), missingPinnedScript, PERMS_0700);
+                Process p = new ProcessBuilder(realPy, pyScript.toString(), "/bin/true")
+                        .redirectErrorStream(true)
+                        .start();
+                Assert.assertTrue(p.waitFor(5, TimeUnit.SECONDS));
+                Assert.assertEquals(p.exitValue(), 126);
+
+                String validPinnedScript = HostSudoSupport.renderNnpExecPythonScript(binDir, realPy);
+                Assert.assertTrue(validPinnedScript.startsWith("#!" + realPy + "\n"));
+                Assert.assertFalse(validPinnedScript.contains("/usr/bin/env python3"));
+                Assert.assertTrue(validPinnedScript.contains("prctl(38, 1, 0, 0, 0)"));
+            }
+
+            // Written guard files from HostSudoSupport must reflect pinned nnp-exec and macOS '+' ACL glob.
+            Path stubSudo = createStubSudoBinary(tmp.resolve("bin"));
+            Path statusZero = writeText(tmp.resolve("proc-status"), "NoNewPrivs:\t0\n", PERMS_0600);
+            HostSudoSupport support = new HostSudoSupport(tmp.resolve("home"), "Linux", List.of(stubSudo), statusZero);
+            String writtenNnp = Files.readString(support.snapshot().nnpExecHelperPath(), StandardCharsets.UTF_8);
+            Assert.assertFalse(writtenNnp.contains("/usr/bin/env python3"));
+            if (!realPy.isEmpty()) {
+                Assert.assertTrue(writtenNnp.startsWith("#!" + realPy + "\n"));
+            } else {
+                Assert.assertTrue(writtenNnp.startsWith("#!/bin/sh\n"));
+            }
+
+            String writtenShim = Files.readString(support.snapshot().noSudoBinDir().resolve("sudo"), StandardCharsets.UTF_8);
+            Assert.assertTrue(writtenShim.contains("-r[w-]-------\\ *|-r[w-]-------.\\ *|-r[w-]-------@\\ *|-r[w-]-------+\\ *"));
+            Assert.assertTrue(writtenShim.contains("(0o600,0o400)"));
+
+            // Java mode-output helper matches shim ACL indicator parity.
+            Assert.assertTrue(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------  1 u g 20 file"));
+            Assert.assertTrue(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------. 1 u g 20 file"));
+            Assert.assertTrue(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------@ 1 u g 20 file"));
+            Assert.assertTrue(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------+ 1 u g 20 file"));
+            Assert.assertTrue(HostSudoSupport.hasStrictPosixLsModeOutput("-r--------+ 1 u g 20 file"));
+            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-r-----+ 1 u g 20 file"));
+            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rwx-------+ 1 u g 20 file"));
+            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------* 1 u g 20 file"));
+            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rw----r--  1 u g 20 file"));
+            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("lrw-------  1 u g 20 file"));
+        } finally {
+            deleteRecursively(tmp);
+        }
+    }
+
     private static void assertShimMatches(HostSudoSupport support, boolean expectedAllowed, String caseName)
             throws Exception {
         if (HostSudoSupport.OS_WINDOWS.equals(HostSudoSupport.detectHostOsFamily(System.getProperty("os.name", "")))) {

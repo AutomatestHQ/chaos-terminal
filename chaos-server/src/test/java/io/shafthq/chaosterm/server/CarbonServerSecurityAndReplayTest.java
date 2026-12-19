@@ -1958,6 +1958,16 @@ public final class CarbonServerSecurityAndReplayTest {
         String redactedHex = ServerRetrospectiveStore.redactSensitiveTokens(prefix + longHex);
         Assert.assertFalse(redactedHex.contains("abababab"), "Long hex crossing char 512 must be redacted: " + redactedHex);
 
+        // Unified SensitiveTokenRedactor parity: Bearer, secret-kv, IPv6, escaped Windows path, preserve timestamps
+        String r3Raw = "Authorization: Bearer tok_srv_123 TUNNEL_TOKEN=cf_srv_456 client_secret=\"cs_srv\" "
+                + "refresh_token=rt_srv id_token=id_srv CHAOSTERM_P12_PASSWORD=pw_srv "
+                + "v6=fe80::1ff:fe23:4567:890a%eth0 win=\"C:\\\\Users\\\\eve\\\\k\" ts=12:34:56";
+        String r3Redacted = ServerRetrospectiveStore.redactSensitiveTokens(r3Raw);
+        for (String leak : new String[]{"tok_srv_123", "cf_srv_456", "cs_srv", "rt_srv", "id_srv", "pw_srv", "fe80::", "eve"}) {
+            Assert.assertFalse(r3Redacted.contains(leak), "Server redaction leaked " + leak + ": " + r3Redacted);
+        }
+        Assert.assertTrue(r3Redacted.contains("ts=12:34:56"), "Timestamp must not be redacted: " + r3Redacted);
+
         // Regression for secret spanning 8192-char pre-redaction cap after earlier URL replacement shrinks length
         String crossing8192 = "https://" + "a".repeat(8155) + " 0123456789abcdef0123456789abcdef";
         String redacted8192 = ServerRetrospectiveStore.redactSensitiveTokens(crossing8192);

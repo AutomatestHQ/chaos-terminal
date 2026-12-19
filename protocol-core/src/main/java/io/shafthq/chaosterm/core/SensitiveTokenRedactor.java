@@ -1,0 +1,751 @@
+package io.shafthq.chaosterm.core;
+
+import java.util.regex.Pattern;
+
+/**
+ * Pure Java 17 / Android API 29 zero-desugar, strict linear-time zero-PII redaction utility shared
+ * by server ({@code ServerRetrospectiveStore}) and Android ({@code DiagnosticRetrospectiveStore}).
+ *
+ * <p>Uses O(N) scanners for JWTs, secret key-value assignments, bearer tokens, emails, and IPv6
+ * literals alongside bounded non-backtracking classic Java 8 regexes to eliminate polynomial
+ * ReDoS risk.
+ */
+public final class SensitiveTokenRedactor {
+
+    public static final int DEFAULT_MAX_INPUT_CHARS = 8_192;
+    public static final int DEFAULT_MAX_OUTPUT_CHARS = 512;
+
+    private static final String REDACTED_JWT = "<redacted-jwt>";
+    private static final String REDACTED_URL = "<redacted-url>";
+    private static final String REDACTED_EMAIL = "<redacted-email>";
+    private static final String REDACTED_MAC = "<redacted-mac>";
+    private static final String REDACTED_IP = "<redacted-ip>";
+    private static final String REDACTED_HEX = "<redacted-hex>";
+    private static final String REDACTED_TOKEN = "<redacted-token>";
+    private static final String REDACTED_SECRET = "<redacted-secret>";
+    private static final String TRUNCATED_MARKER = "<truncated>";
+
+    private static final int MAX_SECRET_KEY_LEN = 128;
+
+    private static final Pattern ENDPOINT_URL_REDACT_PATTERN =
+            Pattern.compile("(?i)\\b(?:wss|https|ws|http)://[^\\s\"')\\]]++");
+    private static final Pattern MAC_REDACT_PATTERN =
+            Pattern.compile("(?i)\\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\\b");
+    private static final Pattern IPV4_REDACT_PATTERN =
+            Pattern.compile("(?<![0-9])(?:\\d{1,3}\\.){3}\\d{1,3}(?![0-9])");
+    private static final Pattern HOME_PATH_REDACT_PATTERN =
+            Pattern.compile("/(?:home|Users)/[^/\\s\"':]++");
+    private static final Pattern WINDOWS_USERS_REDACT_PATTERN =
+            Pattern.compile("(?i)(?<![A-Za-z0-9])[A-Z]:(?:\\\\\\\\|\\\\)Users(?:\\\\\\\\|\\\\)[^\\\\\\s\"']++");
+    private static final Pattern LONG_HEX_REDACT_PATTERN =
+            Pattern.compile("(?<![0-9a-fA-F])[0-9a-fA-F]{32,}+(?![0-9a-fA-F])");
+
+    private SensitiveTokenRedactor() {
+    }
+
+    /**
+     * Redacts all supported sensitive tokens and PII from {@code raw} in strict O(N) time without
+     * truncating the input length.
+     */
+    public static String redact(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        String s = raw.replace('\r', ' ').trim();
+        if (s.isEmpty()) {
+            return "";
+        }
+        return redactNormalized(s);
+    }
+
+    /**
+     * Redacts {@code raw} using the default server retrospective bounds ({@value
+     * #DEFAULT_MAX_INPUT_CHARS} input chars, whitespace-safe cut before redaction; {@value
+     * #DEFAULT_MAX_OUTPUT_CHARS} output chars).
+     */
+    public static String redactBounded(String raw) {
+        return redactBounded(raw, DEFAULT_MAX_INPUT_CHARS, DEFAULT_MAX_OUTPUT_CHARS);
+    }
+
+    /**
+     * Redacts {@code raw} after cutting oversized input on a whitespace boundary at or before
+     * {@code maxInputChars} so tokens spanning the boundary are never partially leaked, then caps
+     * the redacted output to {@code maxOutputChars} (surrogate-safe).
+     */
+    public static String redactBounded(String raw, int maxInputChars, int maxOutputChars) {
+        if (maxInputChars < 1) {
+            throw new IllegalArgumentException("maxInputChars must be >= 1");
+        }
+        if (maxOutputChars < 1) {
+            throw new IllegalArgumentException("maxOutputChars must be >= 1");
+        }
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        String s = raw.replace('\r', ' ').trim();
+        if (s.isEmpty()) {
+            return "";
+        }
+        boolean truncatedInput = false;
+        if (s.length() > maxInputChars) {
+            truncatedInput = true;
+            int cut = maxInputChars;
+            if (!Character.isWhitespace(s.charAt(cut))) {
+                int lastWs = cut - 1;
+                while (lastWs >= 0 && !Character.isWhitespace(s.charAt(lastWs))) {
+                    lastWs--;
+                }
+                cut = Math.max(0, lastWs);
+            }
+            if (cut > 0 && Character.isHighSurrogate(s.charAt(cut - 1))) {
+                cut--;
+            }
+            s = s.substring(0, cut);
+        }
+        s = s.isEmpty() ? "" : redactNormalized(s);
+        if (truncatedInput) {
+            String markerWithSpace = " " + TRUNCATED_MARKER;
+            if (maxOutputChars <= TRUNCATED_MARKER.length()) {
+                return clampSurrogateSafe(TRUNCATED_MARKER, maxOutputChars);
+            }
+            int maxBody = maxOutputChars - markerWithSpace.length();
+            if (s.length() > maxBody) {
+                s = clampSurrogateSafe(s, Math.max(0, maxBody));
+            }
+            return s.isEmpty() ? TRUNCATED_MARKER : s + markerWithSpace;
+        }
+        return clampSurrogateSafe(s, maxOutputChars);
+    }
+
+    private static String redactNormalized(String input) {
+        String s = redactJwtsLinear(input);
+        if (s.indexOf("://") >= 0) {
+            s = ENDPOINT_URL_REDACT_PATTERN.matcher(s).replaceAll(REDACTED_URL);
+        }
+        if (s.indexOf('=') >= 0 || s.indexOf(':') >= 0) {
+            s = redactSecretKeyValuesLinear(s);
+        }
+        if (s.length() >= 8 && (s.indexOf('b') >= 0 || s.indexOf('B') >= 0)) {
+            s = redactBearerTokensLinear(s);
+        }
+        if (s.indexOf('@') >= 0) {
+            s = redactEmailsLinear(s);
+        }
+        if (s.indexOf(':') >= 0) {
+            s = redactIpv6Linear(s);
+        }
+        if (s.indexOf(':') >= 0 || s.indexOf('-') >= 0) {
+            s = MAC_REDACT_PATTERN.matcher(s).replaceAll(REDACTED_MAC);
+        }
+        if (s.indexOf('.') >= 0) {
+            s = IPV4_REDACT_PATTERN.matcher(s).replaceAll(REDACTED_IP);
+        }
+        if (s.indexOf('/') >= 0) {
+            s = HOME_PATH_REDACT_PATTERN.matcher(s).replaceAll("~");
+        }
+        if (s.indexOf('\\') >= 0) {
+            s = WINDOWS_USERS_REDACT_PATTERN.matcher(s).replaceAll("~");
+        }
+        if (s.length() >= 32) {
+            s = LONG_HEX_REDACT_PATTERN.matcher(s).replaceAll(REDACTED_HEX);
+        }
+        return s;
+    }
+
+    private static String clampSurrogateSafe(String s, int maxChars) {
+        if (s.length() <= maxChars) {
+            return s;
+        }
+        int end = maxChars;
+        if (end > 0 && Character.isHighSurrogate(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(0, end);
+    }
+
+    /**
+     * Strict O(N) linear-time JWT redactor avoiding polynomial regex backtracking on repeated
+     * {@code eyJ-} / {@code beyJ} inputs.
+     */
+    static String redactJwtsLinear(String input) {
+        if (input == null || input.length() < 7 || input.indexOf("eyJ") < 0) {
+            return input == null ? "" : input;
+        }
+        int len = input.length();
+        StringBuilder out = null;
+        int copiedUpTo = 0;
+        int i = 0;
+        while (i < len) {
+            int hit = input.indexOf("eyJ", i);
+            if (hit < 0) {
+                break;
+            }
+            if (hit > 0 && isBase64UrlChar(input.charAt(hit - 1))) {
+                int skip = hit + 3;
+                while (skip < len && isBase64UrlChar(input.charAt(skip))) {
+                    skip++;
+                }
+                i = skip;
+                continue;
+            }
+            int p1 = hit + 3;
+            while (p1 < len && isBase64UrlChar(input.charAt(p1))) {
+                p1++;
+            }
+            if (p1 <= hit + 3 || p1 >= len || input.charAt(p1) != '.') {
+                i = p1;
+                continue;
+            }
+            int p2 = p1 + 1;
+            while (p2 < len && isBase64UrlChar(input.charAt(p2))) {
+                p2++;
+            }
+            if (p2 <= p1 + 1 || p2 >= len || input.charAt(p2) != '.') {
+                i = p1 + 1;
+                continue;
+            }
+            int p3 = p2 + 1;
+            while (p3 < len && isBase64UrlChar(input.charAt(p3))) {
+                p3++;
+            }
+            if (out == null) {
+                out = new StringBuilder(len);
+            }
+            out.append(input, copiedUpTo, hit).append(REDACTED_JWT);
+            copiedUpTo = p3;
+            i = p3;
+        }
+        if (out == null) {
+            return input;
+        }
+        out.append(input, copiedUpTo, len);
+        return out.toString();
+    }
+
+    /**
+     * Strict O(N) linear-time secret key-value redactor for {@code TUNNEL_TOKEN},
+     * {@code client_secret}, {@code refresh_token}, {@code id_token}, and
+     * {@code CHAOSTERM_*PASSWORD} assignments (quoted or unquoted, {@code =} or {@code :}).
+     */
+    static String redactSecretKeyValuesLinear(String input) {
+        int len = input.length();
+        StringBuilder out = null;
+        int copiedUpTo = 0;
+        int i = 0;
+        while (i < len) {
+            if (!isIdentChar(input.charAt(i))) {
+                i++;
+                continue;
+            }
+            int keyEnd = i + 1;
+            while (keyEnd < len && isIdentChar(input.charAt(keyEnd))) {
+                keyEnd++;
+            }
+            if (!isSecretKeyName(input, i, keyEnd)) {
+                i = keyEnd;
+                continue;
+            }
+            int pos = keyEnd;
+            if (pos < len
+                    && (input.charAt(pos) == '"' || input.charAt(pos) == '\'')
+                    && i > 0
+                    && input.charAt(i - 1) == input.charAt(pos)) {
+                pos++;
+            }
+            while (pos < len && (input.charAt(pos) == ' ' || input.charAt(pos) == '\t')) {
+                pos++;
+            }
+            if (pos >= len || (input.charAt(pos) != '=' && input.charAt(pos) != ':')) {
+                i = keyEnd;
+                continue;
+            }
+            pos++;
+            while (pos < len && (input.charAt(pos) == ' ' || input.charAt(pos) == '\t')) {
+                pos++;
+            }
+            if (pos >= len) {
+                break;
+            }
+            char firstVal = input.charAt(pos);
+            int valStart;
+            int valEnd;
+            int nextCursor;
+            if (firstVal == '"' || firstVal == '\'') {
+                valStart = pos + 1;
+                valEnd = valStart;
+                while (valEnd < len) {
+                    char vc = input.charAt(valEnd);
+                    if (vc == '\\' && valEnd + 1 < len) {
+                        valEnd += 2;
+                        continue;
+                    }
+                    if (vc == firstVal || vc == '\n') {
+                        break;
+                    }
+                    valEnd++;
+                }
+                nextCursor = (valEnd < len && input.charAt(valEnd) == firstVal) ? valEnd + 1 : valEnd;
+            } else {
+                valStart = pos;
+                valEnd = valStart;
+                while (valEnd < len && !isSecretValueTerminator(input.charAt(valEnd))) {
+                    valEnd++;
+                }
+                nextCursor = valEnd;
+            }
+            if (valEnd > valStart && !isKnownRedactedPlaceholder(input, valStart, valEnd)) {
+                if (out == null) {
+                    out = new StringBuilder(len);
+                }
+                out.append(input, copiedUpTo, valStart).append(REDACTED_SECRET);
+                copiedUpTo = valEnd;
+            }
+            i = nextCursor;
+        }
+        if (out == null) {
+            return input;
+        }
+        out.append(input, copiedUpTo, len);
+        return out.toString();
+    }
+
+    /**
+     * Strict O(N) linear-time redactor for {@code Authorization: Bearer <token>} and bare
+     * {@code Bearer <token>} (case-insensitive).
+     */
+    static String redactBearerTokensLinear(String input) {
+        int len = input.length();
+        StringBuilder out = null;
+        int copiedUpTo = 0;
+        int i = 0;
+        while (i < len) {
+            if (!isIdentChar(input.charAt(i))) {
+                i++;
+                continue;
+            }
+            int wordEnd = i + 1;
+            while (wordEnd < len && isIdentChar(input.charAt(wordEnd))) {
+                wordEnd++;
+            }
+            if (wordEnd - i != 6 || !input.regionMatches(true, i, "bearer", 0, 6)) {
+                i = wordEnd;
+                continue;
+            }
+            int pos = wordEnd;
+            if (pos >= len || (input.charAt(pos) != ' ' && input.charAt(pos) != '\t')) {
+                i = wordEnd;
+                continue;
+            }
+            while (pos < len && (input.charAt(pos) == ' ' || input.charAt(pos) == '\t')) {
+                pos++;
+            }
+            int tokStart = pos;
+            int tokEnd = pos;
+            while (tokEnd < len && !isBearerTokenTerminator(input.charAt(tokEnd))) {
+                tokEnd++;
+            }
+            if (tokEnd <= tokStart) {
+                i = pos;
+                continue;
+            }
+            if (tokEnd - tokStart == 6 && input.regionMatches(true, tokStart, "bearer", 0, 6)) {
+                i = tokStart;
+                continue;
+            }
+            if (!isKnownRedactedPlaceholder(input, tokStart, tokEnd)) {
+                if (out == null) {
+                    out = new StringBuilder(len);
+                }
+                out.append(input, copiedUpTo, tokStart).append(REDACTED_TOKEN);
+                copiedUpTo = tokEnd;
+            }
+            i = tokEnd;
+        }
+        if (out == null) {
+            return input;
+        }
+        out.append(input, copiedUpTo, len);
+        return out.toString();
+    }
+
+    /**
+     * Strict O(N) linear-time email redactor avoiding polynomial regex backtracking on long runs
+     * of {@code '%'} or {@code '.'} without {@code '@'}.
+     */
+    static String redactEmailsLinear(String input) {
+        if (input == null || input.indexOf('@') < 0) {
+            return input == null ? "" : input;
+        }
+        int len = input.length();
+        StringBuilder out = null;
+        int copiedUpTo = 0;
+        int searchFrom = 0;
+        while (searchFrom < len) {
+            int atIdx = input.indexOf('@', searchFrom);
+            if (atIdx < 0) {
+                break;
+            }
+            int localStart = atIdx;
+            while (localStart > copiedUpTo && isEmailLocalChar(input.charAt(localStart - 1))) {
+                localStart--;
+            }
+            int domEnd = atIdx + 1;
+            while (domEnd < len && isEmailDomainChar(input.charAt(domEnd))) {
+                domEnd++;
+            }
+            while (domEnd > atIdx + 1) {
+                char tail = input.charAt(domEnd - 1);
+                if (tail == '.' || tail == '-') {
+                    domEnd--;
+                } else {
+                    break;
+                }
+            }
+            boolean validEmail = false;
+            if (localStart < atIdx && domEnd > atIdx + 3) {
+                int lastDot = -1;
+                for (int k = atIdx + 1; k < domEnd; k++) {
+                    if (input.charAt(k) == '.') {
+                        lastDot = k;
+                    }
+                }
+                if (lastDot > atIdx + 1 && (domEnd - lastDot - 1) >= 2) {
+                    boolean allAlphaTld = true;
+                    for (int k = lastDot + 1; k < domEnd; k++) {
+                        if (!isAsciiAlpha(input.charAt(k))) {
+                            allAlphaTld = false;
+                            break;
+                        }
+                    }
+                    validEmail = allAlphaTld;
+                }
+            }
+            if (validEmail) {
+                if (out == null) {
+                    out = new StringBuilder(len);
+                }
+                out.append(input, copiedUpTo, localStart).append(REDACTED_EMAIL);
+                copiedUpTo = domEnd;
+                searchFrom = domEnd;
+            } else {
+                searchFrom = atIdx + 1;
+            }
+        }
+        if (out == null) {
+            return input;
+        }
+        out.append(input, copiedUpTo, len);
+        return out.toString();
+    }
+
+    /**
+     * Strict O(N) linear-time RFC 4291 IPv6 literal redactor supporting compressed {@code ::},
+     * IPv4-mapped/embedded tails, and RFC 6874 zone IDs ({@code %eth0}) without false positives on
+     * bare timestamps ({@code 12:34:56}), host:port pairs, MAC addresses, or scope operators
+     * ({@code Foo::bar}).
+     */
+    static String redactIpv6Linear(String input) {
+        int len = input.length();
+        StringBuilder out = null;
+        int copiedUpTo = 0;
+        int i = 0;
+        while (i < len) {
+            if (!isIpv6ScanChar(input.charAt(i))) {
+                i++;
+                continue;
+            }
+            int spanStart = i;
+            int spanEnd = i + 1;
+            while (spanEnd < len && isIpv6ScanChar(input.charAt(spanEnd))) {
+                spanEnd++;
+            }
+            if (spanEnd < len && isIdentChar(input.charAt(spanEnd))) {
+                i = spanEnd;
+                continue;
+            }
+            int candStart = spanStart;
+            if (candStart > 0 && isIdentChar(input.charAt(candStart - 1))) {
+                int firstColon = input.indexOf(':', candStart);
+                if (firstColon < 0 || firstColon >= spanEnd) {
+                    i = spanEnd;
+                    continue;
+                }
+                if (firstColon + 1 < spanEnd && input.charAt(firstColon + 1) != ':') {
+                    candStart = firstColon + 1;
+                } else if (firstColon + 2 < spanEnd
+                        && input.charAt(firstColon + 1) == ':'
+                        && input.charAt(firstColon + 2) == ':') {
+                    candStart = firstColon + 1;
+                } else {
+                    // Scope operator like Foo::bar or schema::1
+                    i = spanEnd;
+                    continue;
+                }
+            }
+            int candEnd = spanEnd;
+            if (candEnd - candStart >= 2
+                    && input.charAt(candEnd - 1) == ':'
+                    && input.charAt(candEnd - 2) != ':') {
+                candEnd--;
+            }
+            while (candEnd - candStart >= 2 && input.charAt(candEnd - 1) == '.') {
+                candEnd--;
+            }
+            if (!isValidIpv6Literal(input, candStart, candEnd)) {
+                i = spanEnd;
+                continue;
+            }
+            int replaceEnd = candEnd;
+            if (replaceEnd < len && input.charAt(replaceEnd) == '%') {
+                int zEnd = replaceEnd + 1;
+                while (zEnd < len && isIpv6ZoneChar(input.charAt(zEnd))) {
+                    zEnd++;
+                }
+                while (zEnd > replaceEnd + 1 && input.charAt(zEnd - 1) == '.') {
+                    zEnd--;
+                }
+                if (zEnd > replaceEnd + 1) {
+                    replaceEnd = zEnd;
+                }
+            }
+            if (out == null) {
+                out = new StringBuilder(len);
+            }
+            out.append(input, copiedUpTo, candStart).append(REDACTED_IP);
+            copiedUpTo = replaceEnd;
+            i = Math.max(spanEnd, replaceEnd);
+        }
+        if (out == null) {
+            return input;
+        }
+        out.append(input, copiedUpTo, len);
+        return out.toString();
+    }
+
+    private static boolean isValidIpv6Literal(String s, int start, int end) {
+        if (end - start < 3 || s.indexOf(':', start) < 0 || s.indexOf(':', start) >= end) {
+            return false;
+        }
+        boolean hasDoubleColon = false;
+        boolean afterDoubleColon = false;
+        int leftGroups = 0;
+        int rightGroups = 0;
+        boolean leftHasDigit = false;
+        int pos = start;
+
+        if (s.charAt(pos) == ':') {
+            if (pos + 1 >= end || s.charAt(pos + 1) != ':') {
+                return false;
+            }
+            hasDoubleColon = true;
+            afterDoubleColon = true;
+            pos += 2;
+            if (pos == end) {
+                return false; // bare "::"
+            }
+        }
+
+        while (pos < end) {
+            int segStart = pos;
+            boolean hasDot = false;
+            while (pos < end && s.charAt(pos) != ':') {
+                if (s.charAt(pos) == '.') {
+                    hasDot = true;
+                }
+                pos++;
+            }
+            int segLen = pos - segStart;
+            if (segLen == 0) {
+                return false;
+            }
+            if (hasDot) {
+                if (pos != end || !isValidStrictIpv4(s, segStart, pos)) {
+                    return false;
+                }
+                if (afterDoubleColon) {
+                    rightGroups += 2;
+                } else {
+                    leftGroups += 2;
+                    leftHasDigit = true;
+                }
+            } else {
+                if (segLen > 4) {
+                    return false;
+                }
+                boolean segHasDigit = false;
+                for (int k = segStart; k < pos; k++) {
+                    char c = s.charAt(k);
+                    if (!isAsciiHexDigit(c)) {
+                        return false;
+                    }
+                    if (c >= '0' && c <= '9') {
+                        segHasDigit = true;
+                    }
+                }
+                if (afterDoubleColon) {
+                    rightGroups++;
+                } else {
+                    leftGroups++;
+                    if (segHasDigit) {
+                        leftHasDigit = true;
+                    }
+                }
+            }
+
+            if (pos == end) {
+                break;
+            }
+            if (pos + 1 < end && s.charAt(pos + 1) == ':') {
+                if (hasDoubleColon) {
+                    return false;
+                }
+                hasDoubleColon = true;
+                afterDoubleColon = true;
+                pos += 2;
+            } else {
+                pos++;
+                if (pos == end) {
+                    return false;
+                }
+            }
+        }
+
+        int totalGroups = leftGroups + rightGroups;
+        if (hasDoubleColon) {
+            if (totalGroups == 0 || totalGroups >= 8) {
+                return false;
+            }
+            if (rightGroups == 0 && leftGroups == 1 && !leftHasDigit) {
+                return false; // avoid bare hex-letter words like "cafe::"
+            }
+            return true;
+        }
+        return totalGroups == 8;
+    }
+
+    private static boolean isValidStrictIpv4(String s, int start, int end) {
+        int octets = 0;
+        int pos = start;
+        while (pos < end) {
+            int val = 0;
+            int digits = 0;
+            while (pos < end && s.charAt(pos) != '.') {
+                char c = s.charAt(pos);
+                if (c < '0' || c > '9') {
+                    return false;
+                }
+                val = val * 10 + (c - '0');
+                digits++;
+                if (digits > 3 || val > 255) {
+                    return false;
+                }
+                pos++;
+            }
+            if (digits == 0) {
+                return false;
+            }
+            octets++;
+            if (pos == end) {
+                break;
+            }
+            pos++;
+            if (pos == end) {
+                return false;
+            }
+        }
+        return octets == 4;
+    }
+
+    private static boolean isSecretKeyName(String s, int start, int end) {
+        int keyLen = end - start;
+        if (keyLen == 12 && s.regionMatches(true, start, "TUNNEL_TOKEN", 0, 12)) {
+            return true;
+        }
+        if (keyLen == 13 && s.regionMatches(true, start, "client_secret", 0, 13)) {
+            return true;
+        }
+        if (keyLen == 13 && s.regionMatches(true, start, "refresh_token", 0, 13)) {
+            return true;
+        }
+        if (keyLen == 8 && s.regionMatches(true, start, "id_token", 0, 8)) {
+            return true;
+        }
+        return keyLen >= 18
+                && keyLen <= MAX_SECRET_KEY_LEN
+                && s.regionMatches(true, start, "CHAOSTERM_", 0, 10)
+                && s.regionMatches(true, end - 8, "PASSWORD", 0, 8);
+    }
+
+    private static boolean isKnownRedactedPlaceholder(String s, int start, int end) {
+        int len = end - start;
+        return (len == REDACTED_JWT.length() && s.regionMatches(false, start, REDACTED_JWT, 0, len))
+                || (len == REDACTED_URL.length() && s.regionMatches(false, start, REDACTED_URL, 0, len))
+                || (len == REDACTED_EMAIL.length() && s.regionMatches(false, start, REDACTED_EMAIL, 0, len))
+                || (len == REDACTED_MAC.length() && s.regionMatches(false, start, REDACTED_MAC, 0, len))
+                || (len == REDACTED_IP.length() && s.regionMatches(false, start, REDACTED_IP, 0, len))
+                || (len == REDACTED_HEX.length() && s.regionMatches(false, start, REDACTED_HEX, 0, len))
+                || (len == REDACTED_TOKEN.length() && s.regionMatches(false, start, REDACTED_TOKEN, 0, len))
+                || (len == REDACTED_SECRET.length() && s.regionMatches(false, start, REDACTED_SECRET, 0, len));
+    }
+
+    private static boolean isSecretValueTerminator(char c) {
+        return Character.isWhitespace(c)
+                || c == ','
+                || c == ';'
+                || c == '}'
+                || c == ']'
+                || c == '&'
+                || c == ')'
+                || c == '"'
+                || c == '\'';
+    }
+
+    private static boolean isBearerTokenTerminator(char c) {
+        return Character.isWhitespace(c)
+                || c == ','
+                || c == ';'
+                || c == '}'
+                || c == ']'
+                || c == ')'
+                || c == '"'
+                || c == '\'';
+    }
+
+    private static boolean isIdentChar(char c) {
+        return isAsciiAlpha(c) || (c >= '0' && c <= '9') || c == '_';
+    }
+
+    private static boolean isBase64UrlChar(char c) {
+        return isAsciiAlpha(c) || (c >= '0' && c <= '9') || c == '_' || c == '-';
+    }
+
+    private static boolean isEmailLocalChar(char c) {
+        return isAsciiAlpha(c)
+                || (c >= '0' && c <= '9')
+                || c == '.'
+                || c == '_'
+                || c == '%'
+                || c == '+'
+                || c == '-';
+    }
+
+    private static boolean isEmailDomainChar(char c) {
+        return isAsciiAlpha(c) || (c >= '0' && c <= '9') || c == '.' || c == '-';
+    }
+
+    private static boolean isIpv6ScanChar(char c) {
+        return isAsciiHexDigit(c) || c == ':' || c == '.';
+    }
+
+    private static boolean isIpv6ZoneChar(char c) {
+        return isAsciiAlpha(c) || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+    }
+
+    private static boolean isAsciiHexDigit(char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    }
+
+    private static boolean isAsciiAlpha(char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+    }
+}

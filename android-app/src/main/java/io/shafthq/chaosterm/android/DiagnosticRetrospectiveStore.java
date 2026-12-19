@@ -4,6 +4,7 @@ import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
 import android.content.Context;
 import android.os.Build;
+import io.shafthq.chaosterm.core.SensitiveTokenRedactor;
 import io.shafthq.chaosterm.core.StrictJson;
 import io.shafthq.chaosterm.core.WsEnvelope;
 import java.io.ByteArrayOutputStream;
@@ -25,7 +26,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 /**
  * Persistent zero-PII rolling diagnostic & retrospective store ({@code chaosterm_diagnostics_v1.jsonl})
@@ -47,17 +47,6 @@ public final class DiagnosticRetrospectiveStore {
 
     private static final int MAX_TOMBSTONE_HEADER_LINES = 16;
     private static final int MAX_TOMBSTONE_HEADER_CHARS = 1536;
-
-    private static final Pattern HOME_DIR_PATTERN =
-            Pattern.compile("/" + "home/[^/\\s\"':]++");
-    private static final Pattern USERS_DIR_PATTERN =
-            Pattern.compile("/Users/[^/\\s\"':]++");
-    private static final Pattern IPV4_PATTERN =
-            Pattern.compile("(?<![0-9])(?:\\d{1,3}\\.){3}\\d{1,3}(?![0-9])");
-    private static final Pattern ENDPOINT_URL_PATTERN =
-            Pattern.compile("\\b(?:wss|https|ws|http)://[^\\s\"')\\]]++", Pattern.CASE_INSENSITIVE);
-    private static final Pattern LONG_HEX_PATTERN =
-            Pattern.compile("(?<![0-9a-fA-F])[0-9a-fA-F]{32,}+(?![0-9a-fA-F])");
 
     public record DiagnosticEntry(
             long timestampMs,
@@ -446,179 +435,8 @@ public final class DiagnosticRetrospectiveStore {
         }
     }
 
-    private static boolean isBase64UrlChar(char c) {
-        return (c >= 'A' && c <= 'Z')
-                || (c >= 'a' && c <= 'z')
-                || (c >= '0' && c <= '9')
-                || c == '_'
-                || c == '-';
-    }
-
-    private static boolean isEmailLocalChar(char c) {
-        return (c >= 'A' && c <= 'Z')
-                || (c >= 'a' && c <= 'z')
-                || (c >= '0' && c <= '9')
-                || c == '.'
-                || c == '_'
-                || c == '%'
-                || c == '+'
-                || c == '-';
-    }
-
-    private static boolean isEmailDomainChar(char c) {
-        return (c >= 'A' && c <= 'Z')
-                || (c >= 'a' && c <= 'z')
-                || (c >= '0' && c <= '9')
-                || c == '.'
-                || c == '-';
-    }
-
-    private static boolean isAsciiAlpha(char c) {
-        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-    }
-
-    /**
-     * Strict O(N) linear-time JWT redactor (eliminates polynomial regex backtracking on adversarial
-     * repeated 'eyJ-' or 'beyJ' inputs flagged by CodeQL java/polynomial-redos).
-     */
-    static String redactJwtsLinear(String input) {
-        if (input == null || input.length() < 7 || input.indexOf("eyJ") < 0) {
-            return input == null ? "" : input;
-        }
-        int len = input.length();
-        StringBuilder out = null;
-        int copiedUpTo = 0;
-        int i = 0;
-        while (i < len) {
-            int hit = input.indexOf("eyJ", i);
-            if (hit < 0) {
-                break;
-            }
-            if (hit > 0 && isBase64UrlChar(input.charAt(hit - 1))) {
-                int skip = hit + 3;
-                while (skip < len && isBase64UrlChar(input.charAt(skip))) {
-                    skip++;
-                }
-                i = skip;
-                continue;
-            }
-            int p1 = hit + 3;
-            while (p1 < len && isBase64UrlChar(input.charAt(p1))) {
-                p1++;
-            }
-            if (p1 <= hit + 3 || p1 >= len || input.charAt(p1) != '.') {
-                i = p1;
-                continue;
-            }
-            int p2 = p1 + 1;
-            while (p2 < len && isBase64UrlChar(input.charAt(p2))) {
-                p2++;
-            }
-            if (p2 <= p1 + 1 || p2 >= len || input.charAt(p2) != '.') {
-                i = p1 + 1;
-                continue;
-            }
-            int p3 = p2 + 1;
-            while (p3 < len && isBase64UrlChar(input.charAt(p3))) {
-                p3++;
-            }
-            if (out == null) {
-                out = new StringBuilder(len);
-            }
-            out.append(input, copiedUpTo, hit).append("<redacted-jwt>");
-            copiedUpTo = p3;
-            i = p3;
-        }
-        if (out == null) {
-            return input;
-        }
-        out.append(input, copiedUpTo, len);
-        return out.toString();
-    }
-
-    /**
-     * Strict O(N) linear-time email redactor (eliminates polynomial regex backtracking on long
-     * runs of '%' or '.' characters without '@' flagged by CodeQL java/polynomial-redos).
-     */
-    static String redactEmailsLinear(String input) {
-        if (input == null || input.indexOf('@') < 0) {
-            return input == null ? "" : input;
-        }
-        int len = input.length();
-        StringBuilder out = null;
-        int copiedUpTo = 0;
-        int searchFrom = 0;
-        while (searchFrom < len) {
-            int atIdx = input.indexOf('@', searchFrom);
-            if (atIdx < 0) {
-                break;
-            }
-            int localStart = atIdx;
-            while (localStart > copiedUpTo && isEmailLocalChar(input.charAt(localStart - 1))) {
-                localStart--;
-            }
-            int domEnd = atIdx + 1;
-            while (domEnd < len && isEmailDomainChar(input.charAt(domEnd))) {
-                domEnd++;
-            }
-            while (domEnd > atIdx + 1) {
-                char tail = input.charAt(domEnd - 1);
-                if (tail == '.' || tail == '-') {
-                    domEnd--;
-                } else {
-                    break;
-                }
-            }
-            boolean validEmail = false;
-            if (localStart < atIdx && domEnd > atIdx + 3) {
-                int lastDot = -1;
-                for (int k = atIdx + 1; k < domEnd; k++) {
-                    if (input.charAt(k) == '.') {
-                        lastDot = k;
-                    }
-                }
-                if (lastDot > atIdx + 1 && (domEnd - lastDot - 1) >= 2) {
-                    boolean allAlphaTld = true;
-                    for (int k = lastDot + 1; k < domEnd; k++) {
-                        if (!isAsciiAlpha(input.charAt(k))) {
-                            allAlphaTld = false;
-                            break;
-                        }
-                    }
-                    validEmail = allAlphaTld;
-                }
-            }
-            if (validEmail) {
-                if (out == null) {
-                    out = new StringBuilder(len);
-                }
-                out.append(input, copiedUpTo, localStart).append("<redacted-email>");
-                copiedUpTo = domEnd;
-                searchFrom = domEnd;
-            } else {
-                searchFrom = atIdx + 1;
-            }
-        }
-        if (out == null) {
-            return input;
-        }
-        out.append(input, copiedUpTo, len);
-        return out.toString();
-    }
-
     public static String sanitizeZeroPii(String raw) {
-        if (raw == null || raw.isEmpty()) {
-            return "";
-        }
-        String s = raw.replace('\r', ' ').trim();
-        s = redactJwtsLinear(s);
-        s = redactEmailsLinear(s);
-        s = ENDPOINT_URL_PATTERN.matcher(s).replaceAll("<redacted-url>");
-        s = HOME_DIR_PATTERN.matcher(s).replaceAll("~");
-        s = USERS_DIR_PATTERN.matcher(s).replaceAll("~");
-        s = IPV4_PATTERN.matcher(s).replaceAll("<redacted-ip>");
-        s = LONG_HEX_PATTERN.matcher(s).replaceAll("<redacted-hex>");
-        return s;
+        return SensitiveTokenRedactor.redact(raw);
     }
 
     private static String sanitizeCategory(String category) {

@@ -336,6 +336,11 @@ public final class CarbonAndroidPolicyAndStoreTest {
         String syntheticJwt = "eyJhbGciOiJSUzI1NiJ9" + ".eyJzdWIiOiIxMjMifQ" + ".sigTokenPart";
         String syntheticIp = "192.168" + ".42.19";
         String syntheticWss = "wss://" + "relay.domain.invalid/chaosterm/ws";
+        String syntheticMac = "aa:bb:cc:dd:ee:ff";
+        String syntheticWin = "C:\\Users\\alice\\secrets";
+        String syntheticWinEsc = "C:\\\\Users\\\\bob\\\\keys";
+        String syntheticIpv6 = "fe80::1ff:fe23:4567:890a%eth0";
+        String syntheticIpv6Ula = "fc00::1";
 
         String raw =
                 "Auth failed for "
@@ -347,13 +352,63 @@ public final class CarbonAndroidPolicyAndStoreTest {
                         + " peer="
                         + syntheticIp
                         + " url="
-                        + syntheticWss;
+                        + syntheticWss
+                        + " mac="
+                        + syntheticMac
+                        + " win="
+                        + syntheticWin
+                        + " winEsc=\""
+                        + syntheticWinEsc
+                        + "\" Authorization: Bearer tok_hdr_and"
+                        + " bearer tok_bare_and"
+                        + " TUNNEL_TOKEN=cf_and_tok"
+                        + " client_secret=\"cs_and\""
+                        + " refresh_token=rt_and"
+                        + " id_token=id_and"
+                        + " CHAOSTERM_KEYSTORE_PASSWORD=pw_and"
+                        + " v6="
+                        + syntheticIpv6
+                        + " ula="
+                        + syntheticIpv6Ula
+                        + " global=2001:db8::1"
+                        + " local=::1"
+                        + " ts=12:34:56";
         String scrubbed = DiagnosticRetrospectiveStore.sanitizeZeroPii(raw);
-        Assert.assertFalse(scrubbed.contains(syntheticEmail));
-        Assert.assertFalse(scrubbed.contains("operator"));
-        Assert.assertFalse(scrubbed.contains(syntheticJwt));
-        Assert.assertFalse(scrubbed.contains(syntheticIp));
-        Assert.assertFalse(scrubbed.contains("relay.domain.invalid"));
+        for (String leak :
+                new String[]{
+                    syntheticEmail,
+                    "operator",
+                    syntheticJwt,
+                    syntheticIp,
+                    "relay.domain.invalid",
+                    syntheticMac,
+                    "alice",
+                    "bob",
+                    "tok_hdr_and",
+                    "tok_bare_and",
+                    "cf_and_tok",
+                    "cs_and",
+                    "rt_and",
+                    "id_and",
+                    "pw_and",
+                    "fe80::",
+                    "fc00::",
+                    "2001:db8::1",
+                    "::1"
+                }) {
+            Assert.assertFalse(
+                    scrubbed.contains(leak),
+                    "Android DiagnosticRetrospectiveStore leaked " + leak + ": " + scrubbed);
+        }
+        Assert.assertTrue(scrubbed.contains("<redacted-jwt>"));
+        Assert.assertTrue(scrubbed.contains("<redacted-email>"));
+        Assert.assertTrue(scrubbed.contains("<redacted-mac>"));
+        Assert.assertTrue(scrubbed.contains("<redacted-url>"));
+        Assert.assertTrue(scrubbed.contains("<redacted-ip>"));
+        Assert.assertTrue(scrubbed.contains("<redacted-token>"));
+        Assert.assertTrue(scrubbed.contains("<redacted-secret>"));
+        Assert.assertTrue(scrubbed.contains("ts=12:34:56"));
+        Assert.assertEquals(DiagnosticRetrospectiveStore.sanitizeZeroPii(scrubbed), scrubbed);
 
         Path tempDir = Files.createTempDirectory("cpt_sl4a_diag_test_");
         try {

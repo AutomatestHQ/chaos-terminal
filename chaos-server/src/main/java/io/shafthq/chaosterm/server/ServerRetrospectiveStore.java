@@ -1,5 +1,6 @@
 package io.shafthq.chaosterm.server;
 
+import io.shafthq.chaosterm.core.SensitiveTokenRedactor;
 import io.shafthq.chaosterm.core.StrictJson;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -21,7 +22,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * Persistent zero-PII server telemetry &amp; retrospective event store maintaining a bounded
@@ -34,23 +34,6 @@ public final class ServerRetrospectiveStore {
     public static final String ROTATED_FILENAME = "server-retrospective.ndjson.1";
     public static final long DEFAULT_MAX_FILE_BYTES = 1024L * 1024L; // 1 MiB
     public static final int DEFAULT_MEMORY_RING_CAPACITY = 64;
-
-    private static final Pattern JWT_REDACT_PATTERN =
-            Pattern.compile("\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*");
-    private static final Pattern ENDPOINT_URL_REDACT_PATTERN =
-            Pattern.compile("(?i)\\b(?:wss|https|ws|http)://[^\\s\"')\\]]+");
-    private static final Pattern EMAIL_REDACT_PATTERN =
-            Pattern.compile("(?<![A-Za-z0-9._%+\\-])[A-Za-z0-9._%+\\-]++@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}");
-    private static final Pattern MAC_REDACT_PATTERN =
-            Pattern.compile("(?i)\\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\\b");
-    private static final Pattern IPV4_REDACT_PATTERN =
-            Pattern.compile("\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b");
-    private static final Pattern HOME_PATH_REDACT_PATTERN =
-            Pattern.compile("/(?:home|Users)/[^/\\s\"':]+");
-    private static final Pattern WINDOWS_USERS_REDACT_PATTERN =
-            Pattern.compile("(?i)[A-Z]:\\\\Users\\\\[^\\\\\\s\"']+");
-    private static final Pattern LONG_HEX_REDACT_PATTERN =
-            Pattern.compile("\\b[0-9a-fA-F]{32,}\\b");
 
     private static final Set<PosixFilePermission> DIR_0700 =
             PosixFilePermissions.fromString("rwx------");
@@ -313,60 +296,8 @@ public final class ServerRetrospectiveStore {
         }
     }
 
-    private static final int MAX_REDACT_INPUT_CHARS = 8_192;
-    private static final int MAX_REDACTED_OUTPUT_CHARS = 512;
-
     public static String redactSensitiveTokens(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return "";
-        }
-        String s = raw.trim();
-        boolean truncatedInput = false;
-        if (s.length() > MAX_REDACT_INPUT_CHARS) {
-            truncatedInput = true;
-            int cut = MAX_REDACT_INPUT_CHARS;
-            if (!Character.isWhitespace(s.charAt(cut))) {
-                int lastWs = cut - 1;
-                while (lastWs >= 0 && !Character.isWhitespace(s.charAt(lastWs))) {
-                    lastWs--;
-                }
-                cut = Math.max(0, lastWs);
-            }
-            if (cut > 0 && Character.isHighSurrogate(s.charAt(cut - 1))) {
-                cut--;
-            }
-            s = s.substring(0, cut);
-        }
-        s = JWT_REDACT_PATTERN.matcher(s).replaceAll("<redacted-jwt>");
-        s = ENDPOINT_URL_REDACT_PATTERN.matcher(s).replaceAll("<redacted-url>");
-        if (s.indexOf('@') >= 0) {
-            s = EMAIL_REDACT_PATTERN.matcher(s).replaceAll("<redacted-email>");
-        }
-        s = MAC_REDACT_PATTERN.matcher(s).replaceAll("<redacted-mac>");
-        s = IPV4_REDACT_PATTERN.matcher(s).replaceAll("<redacted-ip>");
-        s = HOME_PATH_REDACT_PATTERN.matcher(s).replaceAll("~");
-        s = WINDOWS_USERS_REDACT_PATTERN.matcher(s).replaceAll("~");
-        s = LONG_HEX_REDACT_PATTERN.matcher(s).replaceAll("<redacted-hex>");
-        if (truncatedInput) {
-            String marker = " <truncated>";
-            int maxBody = MAX_REDACTED_OUTPUT_CHARS - marker.length();
-            if (s.length() > maxBody) {
-                int end = maxBody;
-                if (end > 0 && Character.isHighSurrogate(s.charAt(end - 1))) {
-                    end--;
-                }
-                s = s.substring(0, end);
-            }
-            s = s.isEmpty() ? "<truncated>" : s + marker;
-        }
-        if (s.length() > MAX_REDACTED_OUTPUT_CHARS) {
-            int end = MAX_REDACTED_OUTPUT_CHARS;
-            if (Character.isHighSurrogate(s.charAt(end - 1))) {
-                end--;
-            }
-            s = s.substring(0, end);
-        }
-        return s;
+        return SensitiveTokenRedactor.redactBounded(raw);
     }
 
     private static String sanitizeShortToken(String token, String fallback) {
