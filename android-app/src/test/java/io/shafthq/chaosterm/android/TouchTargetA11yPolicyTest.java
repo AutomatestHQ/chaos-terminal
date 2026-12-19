@@ -70,6 +70,18 @@ public final class TouchTargetA11yPolicyTest {
                         >= TerminalUiKit.MIN_TOUCH_TARGET_DP);
 
         Assert.assertTrue(TerminalUiKit.COMPOSER_ACTION_FIXED_ROW_DP <= 320);
+        Assert.assertEquals(TerminalUiKit.effectiveComposerWidthDp(360), 360);
+        Assert.assertEquals(TerminalUiKit.effectiveComposerWidthDp(639), 639);
+        Assert.assertEquals(
+                TerminalUiKit.effectiveComposerWidthDp(640),
+                640 - VerticalTabDrawerView.RAIL_WIDTH_DP);
+        Assert.assertEquals(
+                TerminalUiKit.effectiveComposerWidthDp(745),
+                745 - VerticalTabDrawerView.RAIL_WIDTH_DP);
+        Assert.assertEquals(
+                TerminalUiKit.effectiveComposerWidthDp(746),
+                746 - VerticalTabDrawerView.RAIL_WIDTH_DP);
+
         Assert.assertTrue(TerminalUiKit.useTwoRowLineComposer(0));
         Assert.assertTrue(TerminalUiKit.useTwoRowLineComposer(320));
         Assert.assertTrue(TerminalUiKit.useTwoRowLineComposer(360));
@@ -77,13 +89,18 @@ public final class TouchTargetA11yPolicyTest {
         Assert.assertTrue(TerminalUiKit.useTwoRowLineComposer(390));
         Assert.assertTrue(TerminalUiKit.useTwoRowLineComposer(449));
         Assert.assertFalse(TerminalUiKit.useTwoRowLineComposer(450));
-        Assert.assertFalse(TerminalUiKit.useTwoRowLineComposer(640));
+        Assert.assertTrue(TerminalUiKit.useTwoRowLineComposer(640));
+        Assert.assertTrue(TerminalUiKit.useTwoRowLineComposer(745));
+        Assert.assertFalse(TerminalUiKit.useTwoRowLineComposer(746));
 
-        for (int widthDp : new int[] {320, 360, 389, 390, 412, 449, 450, 640, 800}) {
+        for (int widthDp :
+                new int[] {320, 360, 389, 390, 412, 449, 450, 639, 640, 745, 746, 800, 1024}) {
             Assert.assertTrue(
                     TerminalUiKit.estimateComposerInputWidthDp(widthDp) >= 160,
                     "Composer typing width regressed below 160dp at width=" + widthDp + "dp");
         }
+        Assert.assertEquals(TerminalUiKit.estimateComposerInputWidthDp(640), 266);
+        Assert.assertEquals(TerminalUiKit.estimateComposerInputWidthDp(746), 160);
     }
 
     @Test

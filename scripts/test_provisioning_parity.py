@@ -1091,23 +1091,74 @@ class ProvisioningParityTests(unittest.TestCase):
             "_fsync_parent_dir",
         )
         local_script_stems = {p.stem for p in SCRIPTS_DIR.glob("*.py")}
-        required_tokens: dict[str, tuple[str, ...]] = {
-            "_private_umask": ("os.umask(0o077)",),
+
+        def _exec_tokens(fn_node: ast.FunctionDef) -> set[object]:
+            body = fn_node.body
+            if (
+                body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)
+            ):
+                body = body[1:]
+            tokens: set[object] = set()
+            for stmt in body:
+                for node in ast.walk(stmt):
+                    if isinstance(node, ast.Name):
+                        tokens.add(node.id)
+                    elif isinstance(node, ast.Attribute):
+                        tokens.add(node.attr)
+                    elif isinstance(node, ast.Constant):
+                        tokens.add(node.value)
+                    elif isinstance(node, ast.keyword) and node.arg is not None:
+                        tokens.add(node.arg)
+            return tokens
+
+        def _has_qualified_call(fn_node: ast.FunctionDef, owner: str, attr: str) -> bool:
+            body = fn_node.body
+            if (
+                body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)
+            ):
+                body = body[1:]
+            for stmt in body:
+                for node in ast.walk(stmt):
+                    if (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id == owner
+                        and node.func.attr == attr
+                    ):
+                        return True
+            return False
+
+        required_tokens: dict[str, tuple[object, ...]] = {
+            "_private_umask": (0o077,),
             "_apply_windows_owner_only_acl": (
                 "icacls",
                 "whoami",
                 "/inheritance:r",
                 "/grant:r",
-                "(OI)(CI)(F)",
-                "(F)",
+                ":(OI)(CI)(F)",
+                ":(F)",
                 "_UNSAFE_CTRL_RE",
-                "timeout=5.0",
+                "timeout",
+                5.0,
             ),
-            "_mkdir_private_parents": ("mode=0o700", "_apply_owner_only_chmod"),
-            "_apply_owner_only_chmod": ("_apply_windows_owner_only_acl", "0o700", "0o600", "os.chmod"),
-            "_fsync_parent_dir": ("O_DIRECTORY", "O_RDONLY", "os.fsync", "os.close"),
+            "_mkdir_private_parents": ("mode", 0o700, "_apply_owner_only_chmod"),
+            "_apply_owner_only_chmod": ("_apply_windows_owner_only_acl", 0o700, 0o600),
+            "_fsync_parent_dir": ("O_DIRECTORY", "O_RDONLY"),
         }
-        required_writer_tokens = (
+        required_calls: dict[str, tuple[tuple[str, str], ...]] = {
+            "_private_umask": (("os", "umask"),),
+            "_apply_windows_owner_only_acl": (("subprocess", "run"),),
+            "_apply_owner_only_chmod": (("os", "chmod"),),
+            "_fsync_parent_dir": (("os", "open"), ("os", "fsync"), ("os", "close")),
+        }
+        required_writer_tokens: tuple[object, ...] = (
             "is_symlink",
             "_private_umask",
             "_mkdir_private_parents",
@@ -1116,14 +1167,18 @@ class ProvisioningParityTests(unittest.TestCase):
             "O_EXCL",
             "O_NOFOLLOW",
             "O_BINARY",
-            "os.fsync",
             "_apply_owner_only_chmod",
-            "os.replace",
             "_fsync_parent_dir",
-            "unlink(missing_ok=True)",
+            "unlink",
+            "missing_ok",
+        )
+        required_writer_calls: tuple[tuple[str, str], ...] = (
+            ("os", "open"),
+            ("os", "fsync"),
+            ("os", "replace"),
         )
 
-        # 1. AST parity & zero sibling-module imports across all 3 standalone scripts.
+        # 1. Executable AST parity (docstrings excluded) & zero sibling/relative imports.
         for filename, writer_name, _ in script_specs:
             src_path = SCRIPTS_DIR / filename
             source = src_path.read_text(encoding="utf-8")
@@ -1138,14 +1193,15 @@ class ProvisioningParityTests(unittest.TestCase):
                             local_script_stems,
                             f"{filename} must remain standalone (imports sibling {top!r})",
                         )
-                elif isinstance(node, ast.ImportFrom) and node.module:
+                elif isinstance(node, ast.ImportFrom):
                     self.assertEqual(node.level, 0, f"{filename} must not use relative imports")
-                    top = node.module.split(".", 1)[0]
-                    self.assertNotIn(
-                        top,
-                        local_script_stems,
-                        f"{filename} must remain standalone (imports sibling {top!r})",
-                    )
+                    if node.module:
+                        top = node.module.split(".", 1)[0]
+                        self.assertNotIn(
+                            top,
+                            local_script_stems,
+                            f"{filename} must remain standalone (imports sibling {top!r})",
+                        )
 
             fn_nodes = {
                 node.name: node
@@ -1154,14 +1210,30 @@ class ProvisioningParityTests(unittest.TestCase):
             }
             for helper_name in shared_helpers:
                 self.assertIn(helper_name, fn_nodes, f"{filename} missing {helper_name}")
-                seg = ast.get_source_segment(source, fn_nodes[helper_name]) or ""
+                toks = _exec_tokens(fn_nodes[helper_name])
                 for token in required_tokens[helper_name]:
-                    self.assertIn(token, seg, f"{filename}:{helper_name} drifted (missing {token!r})")
+                    if isinstance(token, str) and token.startswith(":("):
+                        self.assertTrue(
+                            any(isinstance(t, str) and token in t for t in toks),
+                            f"{filename}:{helper_name} drifted (missing grant {token!r})",
+                        )
+                    else:
+                        self.assertIn(token, toks, f"{filename}:{helper_name} drifted (missing {token!r})")
+                for owner, attr in required_calls.get(helper_name, ()):
+                    self.assertTrue(
+                        _has_qualified_call(fn_nodes[helper_name], owner, attr),
+                        f"{filename}:{helper_name} missing executable call {owner}.{attr}()",
+                    )
 
             self.assertIn(writer_name, fn_nodes, f"{filename} missing {writer_name}")
-            writer_seg = ast.get_source_segment(source, fn_nodes[writer_name]) or ""
+            writer_toks = _exec_tokens(fn_nodes[writer_name])
             for token in required_writer_tokens:
-                self.assertIn(token, writer_seg, f"{filename}:{writer_name} drifted (missing {token!r})")
+                self.assertIn(token, writer_toks, f"{filename}:{writer_name} drifted (missing {token!r})")
+            for owner, attr in required_writer_calls:
+                self.assertTrue(
+                    _has_qualified_call(fn_nodes[writer_name], owner, attr),
+                    f"{filename}:{writer_name} missing executable call {owner}.{attr}()",
+                )
             for call in ast.walk(fn_nodes["_apply_windows_owner_only_acl"]):
                 if isinstance(call, ast.Call):
                     for kw in call.keywords:
@@ -1240,6 +1312,44 @@ class ProvisioningParityTests(unittest.TestCase):
                 if os.name != "nt":
                     self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
                     self.assertEqual(stat.S_IMODE(dest.parent.stat().st_mode), 0o700)
+
+                # Verify real runtime invocation of O_EXCL/O_NOFOLLOW, os.fsync, and os.replace.
+                from unittest import mock
+
+                mod_os = {"install_autostart": ia.os, "provision_and_lock": pal.os, "chaos_phone_fingerprint": rpf.os}[label]
+                seen_flags: list[int] = []
+                real_open = mod_os.open
+                real_fsync = mod_os.fsync
+                real_replace = mod_os.replace
+                fsync_calls: list[int] = []
+                replace_calls: list[tuple[object, object]] = []
+
+                def spy_open(p, flags, mode=0o777, *args, **kwargs):  # type: ignore[no-untyped-def]
+                    seen_flags.append(int(flags))
+                    return real_open(p, flags, mode, *args, **kwargs)
+
+                def spy_fsync(fd):  # type: ignore[no-untyped-def]
+                    fsync_calls.append(int(fd))
+                    return real_fsync(fd)
+
+                def spy_replace(src, dst):  # type: ignore[no-untyped-def]
+                    replace_calls.append((src, dst))
+                    return real_replace(src, dst)
+
+                spied_dest = root / f"{label}-spy" / "secret.txt"
+                with (
+                    mock.patch.object(mod_os, "open", side_effect=spy_open),
+                    mock.patch.object(mod_os, "fsync", side_effect=spy_fsync),
+                    mock.patch.object(mod_os, "replace", side_effect=spy_replace),
+                ):
+                    writer_fn(spied_dest, payload)  # type: ignore[arg-type]
+                expected_flags = mod_os.O_WRONLY | mod_os.O_CREAT | mod_os.O_EXCL | getattr(mod_os, "O_NOFOLLOW", 0)
+                self.assertTrue(
+                    any((fl & expected_flags) == expected_flags for fl in seen_flags),
+                    f"{label}: atomic writer did not open temp file with O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW",
+                )
+                self.assertGreaterEqual(len(fsync_calls), 1, f"{label}: atomic writer did not call os.fsync()")
+                self.assertEqual(len(replace_calls), 1, f"{label}: atomic writer did not call os.replace()")
 
 
 if __name__ == "__main__":

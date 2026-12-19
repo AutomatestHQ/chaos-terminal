@@ -1090,11 +1090,17 @@ final class TerminalKeyDockController {
         if (twoRowLine) {
             moveViewToParent(inputModeToggleChip, composerActionHeaderRow, 0, modeLp);
             moveViewToParent(linePasteBtn, composerActionHeaderRow, 2, pasteLp);
+            if (lineHistoryStackLayout.getParent() != composerActionHeaderRow) {
+                cancelActiveKeyRepeat();
+            }
             moveViewToParent(lineHistoryStackLayout, composerActionHeaderRow, 3, histLp);
             composerActionHeaderRow.setVisibility(View.VISIBLE);
         } else {
             moveViewToParent(inputModeToggleChip, composerInputRow, 0, modeLp);
             moveViewToParent(linePasteBtn, composerInputRow, 2, pasteLp);
+            if (lineHistoryStackLayout.getParent() != composerInputRow) {
+                cancelActiveKeyRepeat();
+            }
             moveViewToParent(lineHistoryStackLayout, composerInputRow, 3, histLp);
             composerActionHeaderRow.setVisibility(View.GONE);
         }

@@ -74,17 +74,25 @@ final class TerminalUiKit {
 
     private TerminalUiKit() {}
 
+    static int effectiveComposerWidthDp(int screenWidthDp) {
+        int safeW = Math.max(0, screenWidthDp);
+        if (safeW >= WIDE_RAIL_BREAKPOINT_DP) {
+            return Math.max(0, safeW - VerticalTabDrawerView.RAIL_WIDTH_DP);
+        }
+        return safeW;
+    }
+
     static boolean useTwoRowLineComposer(int screenWidthDp) {
-        return screenWidthDp < COMPACT_COMPOSER_SINGLE_ROW_MIN_DP;
+        return effectiveComposerWidthDp(screenWidthDp) < COMPACT_COMPOSER_SINGLE_ROW_MIN_DP;
     }
 
     static int estimateComposerInputWidthDp(int screenWidthDp) {
-        int safeW = Math.max(0, screenWidthDp);
+        int colW = effectiveComposerWidthDp(screenWidthDp);
         int fixed =
-                useTwoRowLineComposer(safeW)
+                useTwoRowLineComposer(screenWidthDp)
                         ? COMPOSER_TWO_ROW_INPUT_FIXED_DP
                         : COMPOSER_SINGLE_ROW_FIXED_DP;
-        return Math.max(0, safeW - fixed);
+        return Math.max(0, colW - fixed);
     }
 
     static int dp(Context context, int value) {
