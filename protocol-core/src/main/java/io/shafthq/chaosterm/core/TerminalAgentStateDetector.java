@@ -14,7 +14,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Zero-config terminal session & AI CLI agent ({@code agy}, {@code claude}, {@code codex}) activity
+ * Zero-config terminal session & AI CLI agent ({@code agy}, {@code claude}, {@code gemini},
+ * {@code codex}, {@code grok}, {@code copilot}, {@code opencode}, {@code cursor}) activity
  * state machine combining kernel {@code /proc} snapshots, a lightweight shadow {@link AnsiTerminalBuffer},
  * standalone {@code BEL} storm-debounced signals, and {@code OSC 9 / 99 / 777} notifications.
  */
@@ -60,7 +61,59 @@ public final class TerminalAgentStateDetector {
     private static final long BRACKETED_PASTE_ECHO_GUARD_MS = 1_200L;
     private static final long BRACKETED_PASTE_STALE_TIMEOUT_MS = 15_000L;
 
-    public enum AgentKind { NONE, AGY, CLAUDE, CODEX, OTHER_AGENT }
+    public enum AgentKind {
+        NONE(""),
+        AGY("agy"),
+        CLAUDE("claude"),
+        GEMINI("gemini"),
+        CODEX("codex"),
+        GROK("grok"),
+        COPILOT("copilot"),
+        OPENCODE("opencode"),
+        CURSOR("cursor"),
+        OTHER_AGENT("other");
+
+        private final String wireName;
+
+        AgentKind(String wireName) {
+            this.wireName = wireName;
+        }
+
+        public String wireName() {
+            return wireName;
+        }
+
+        public static AgentKind fromWireName(String raw) {
+            if (isBlankString(raw)) {
+                return NONE;
+            }
+            String norm = raw.trim().toLowerCase(Locale.ROOT);
+            if (norm.startsWith("@github/copilot")) {
+                return COPILOT;
+            }
+            if (norm.startsWith("@google/gemini-cli")) {
+                return GEMINI;
+            }
+            if (norm.startsWith("@anthropic-ai/claude-code")) {
+                return CLAUDE;
+            }
+            if (norm.startsWith("@openai/codex")) {
+                return CODEX;
+            }
+            return switch (norm) {
+                case "agy", "agy-cli", "antigravity", "antigravity-cli" -> AGY;
+                case "claude", "claude-code" -> CLAUDE;
+                case "gemini", "gemini-cli" -> GEMINI;
+                case "codex", "codex-cli" -> CODEX;
+                case "grok", "grok-cli", "grok-build" -> GROK;
+                case "copilot", "gh-copilot", "github-copilot" -> COPILOT;
+                case "opencode", "opencode-ai" -> OPENCODE;
+                case "cursor", "cursor-agent" -> CURSOR;
+                case "other", "other_agent" -> OTHER_AGENT;
+                default -> NONE;
+            };
+        }
+    }
 
     public enum ActivityState { IDLE, WORKING, NEEDS_INPUT, TASK_FINISHED }
 
@@ -92,15 +145,29 @@ public final class TerminalAgentStateDetector {
             String state,
             int activeSubagents,
             String preview,
-            long timestampMs) {
+            long timestampMs,
+            String agentKind) {
         public HookSignal {
             state = state == null ? "" : state.trim().toLowerCase(Locale.ROOT);
             activeSubagents = Math.max(0, activeSubagents);
             preview = preview == null ? "" : preview;
+            agentKind = agentKind == null ? "" : AgentKind.fromWireName(agentKind).wireName();
+        }
+
+        public HookSignal(
+                String state,
+                int activeSubagents,
+                String preview,
+                long timestampMs) {
+            this(state, activeSubagents, preview, timestampMs, "");
         }
 
         public static HookSignal none() {
-            return new HookSignal("", 0, "", 0L);
+            return new HookSignal("", 0, "", 0L, "");
+        }
+
+        public AgentKind resolvedAgentKind() {
+            return AgentKind.fromWireName(agentKind);
         }
 
         public boolean isPresent() {
@@ -142,12 +209,6 @@ public final class TerminalAgentStateDetector {
                             ? Collections.emptyList()
                             : Collections.unmodifiableList(new ArrayList<>(subagents));
         }
-    }
-
-    public enum TapExpandTarget {
-        NONE,
-        SUBAGENTS_INSPECTOR,
-        TUI_CTRL_O
     }
 
     public record PromptOption(
@@ -283,11 +344,46 @@ public final class TerminalAgentStateDetector {
 
     private static final Pattern REMOTE_AGENT_CHROME_PATTERN = Pattern.compile(
             "(?i)(\\bClaude\\s+Code\\b|\\bOpenAI\\s+Codex\\b|\\bCodex\\s+CLI\\b|\\bAntigravity\\b|"
-                    + "\\bGemini\\s+CLI\\b|\\bOpenCode\\b|\\bOrchestrator\\s*[·•|]\\s*Gemini\\b|"
+                    + "\\bGemini\\s+CLI\\b|\\bGrok\\s+(?:CLI|Build)\\b|\\bGitHub\\s+Copilot\\b|"
+                    + "\\bOpenCode\\b|\\bCursor\\s+Agent\\b|\\bOrchestrator\\s*[·•|]\\s*Gemini\\b|"
                     + "\\b(?:esc|ctrl\\s*[+\\-]\\s*c)\\s+to\\s+(?:interrupt|cancel)\\b|"
                     + "\\?\\s+for\\s+shortcuts\\b|(?:^|\\s)/(?:model|tasks)\\b|"
                     + "\\b[0-9]{1,3}%\\s+context\\s+left\\b|"
                     + "\\b(?:Gemini|Claude|GPT[-\\s]?[45o])\\b.*\\b(?:tokens?|context)\\b)");
+
+    private static final Pattern AGY_VIEWPORT_CHROME_PATTERN = Pattern.compile(
+            "(?i)(?:\\bAntigravity\\b|\\bOrchestrator\\s*[·•|]\\s*Gemini\\b|"
+                    + "\\bauto\\s*[·•|]\\s*Orchestrator\\b|•\\s*Agent\\(self\\s*:)");
+    private static final Pattern AGY_TITLE_PATTERN = Pattern.compile(
+            "(?i)(?:^\\s*agy(?:-cli)?\\s*$|\\bantigravity\\b)");
+    private static final Pattern CLAUDE_VIEWPORT_CHROME_PATTERN = Pattern.compile(
+            "(?i)(?:\\bClaude\\s+Code\\b|\\bbypass\\s+permissions\\b)");
+    private static final Pattern CLAUDE_TITLE_PATTERN = Pattern.compile(
+            "(?i)(?:^\\s*claude(?:-code)?\\s*$|\\bclaude\\s+code\\b)");
+    private static final Pattern GEMINI_VIEWPORT_CHROME_PATTERN = Pattern.compile(
+            "(?i)(?:\\bGemini\\s+CLI\\b|\\bgemini-cli\\b|\\bGEMINI\\.md\\b)");
+    private static final Pattern GEMINI_TITLE_PATTERN = Pattern.compile(
+            "(?i)(?:^\\s*gemini(?:-cli)?\\s*$|\\bgemini\\s+cli\\b)");
+    private static final Pattern CODEX_VIEWPORT_CHROME_PATTERN = Pattern.compile(
+            "(?i)(?:\\bOpenAI\\s+Codex\\b|\\bCodex\\s+CLI\\b|\\b[0-9]{1,3}%\\s+context\\s+left\\b)");
+    private static final Pattern CODEX_TITLE_PATTERN = Pattern.compile(
+            "(?i)(?:^\\s*codex(?:-cli)?\\s*$|\\b(?:openai\\s+)?codex\\s+cli\\b)");
+    private static final Pattern GROK_VIEWPORT_CHROME_PATTERN = Pattern.compile(
+            "(?i)(?:\\bGrok\\s+(?:CLI|Build)\\b|\\bgrok-(?:cli|build)\\b)");
+    private static final Pattern GROK_TITLE_PATTERN = Pattern.compile(
+            "(?i)(?:^\\s*grok(?:-cli|-build)?\\s*$|\\bgrok\\s+(?:cli|build)\\b)");
+    private static final Pattern COPILOT_VIEWPORT_CHROME_PATTERN = Pattern.compile(
+            "(?i)(?:\\bGitHub\\s+Copilot\\b|\\bgh[-\\s]copilot\\b)");
+    private static final Pattern COPILOT_TITLE_PATTERN = Pattern.compile(
+            "(?i)(?:^\\s*(?:gh-)?copilot\\s*$|\\bgithub\\s+copilot\\b)");
+    private static final Pattern OPENCODE_VIEWPORT_CHROME_PATTERN = Pattern.compile(
+            "(?i)(?:\\bOpenCode\\b|\\bopencode-ai\\b|\\bBuild\\s*[·•|]\\s*Plan\\b)");
+    private static final Pattern OPENCODE_TITLE_PATTERN = Pattern.compile(
+            "(?i)(?:^\\s*opencode(?:-ai)?\\s*$|\\bopencode\\b)");
+    private static final Pattern CURSOR_VIEWPORT_CHROME_PATTERN = Pattern.compile(
+            "(?i)(?:\\bCursor\\s+Agent\\b|\\bcursor-agent\\b)");
+    private static final Pattern CURSOR_TITLE_PATTERN = Pattern.compile(
+            "(?i)(?:^\\s*cursor(?:-agent)?\\s*$|\\bcursor\\s+agent\\b)");
 
     private static final Pattern OSC_NEEDS_INPUT_PATTERN = Pattern.compile(
             "(?i)\\b(allow|approve|approval|permission|confirm|input|waiting|proceed|"
@@ -345,8 +441,28 @@ public final class TerminalAgentStateDetector {
             "^\\s*(?:[❯›▸]|\\(\\s*[*xX•]?\\s*\\)|\\[\\s*[xX\\*•]?\\s*\\])\\s*(?:[1-9][\\.\\)]|\\S+)");
 
     private static final Pattern HIDDEN_SUBAGENTS_MORE_PATTERN = Pattern.compile(
-            "^\\s*[↓▾▼]\\s*(\\d{1,3})\\s+more\\b",
-            Pattern.CASE_INSENSITIVE);
+            "(?i)(?:^\\s*(?:[│┃|]\\s*)?(?:[↑↓▴▾▲▼+]|\\.\\.)\\s*(\\d{1,3})\\s+more(?:\\s+(?:sub-?agents?|agents?|tasks?|items?))?(?:\\.{2,3}|…)?\\b"
+                    + "|^\\s*(?:[│┃|]\\s*)?(\\d{1,3})\\s+more(?:\\.{2,3}|…)\\s*(?:[│┃|]\\s*)?$)");
+
+    public static int extractHiddenMoreCount(String line) {
+        if (line == null || line.isEmpty()) {
+            return -1;
+        }
+        Matcher m = HIDDEN_SUBAGENTS_MORE_PATTERN.matcher(line);
+        if (!m.find()) {
+            return -1;
+        }
+        String digits = m.group(1) != null ? m.group(1) : m.group(2);
+        if (digits == null) {
+            return -1;
+        }
+        try {
+            int parsed = Integer.parseInt(digits);
+            return parsed > 0 ? parsed : -1;
+        } catch (NumberFormatException ignored) {
+            return -1;
+        }
+    }
 
     private static final Pattern SUBAGENT_HEADER_LINE_PATTERN = Pattern.compile(
             "^\\s*[\\u2801-\\u28FF✢✳✶✻✽◐◓◑◒●•◦◉▶▸⚡⏳]\\s*(?:Sub-?agent|Agent|Task)\\s*\\(([^)\\n]{1,160})\\)(.*)$",
@@ -1099,17 +1215,28 @@ public final class TerminalAgentStateDetector {
         }
 
         AgentKind effectiveAgent = proc.agentKind();
-        if (!proc.manualAltTuiActive() && effectiveAgent == AgentKind.NONE) {
-            if (matchesRemoteAgentChrome(nonEmptyLines, latestTitle)) {
-                stickyRemoteAgentKind = AgentKind.OTHER_AGENT;
-                effectiveAgent = AgentKind.OTHER_AGENT;
-            } else if (inAltScreen && stickyRemoteAgentKind != AgentKind.NONE) {
-                effectiveAgent = stickyRemoteAgentKind;
+        if (!proc.manualAltTuiActive()
+                && effectiveAgent == AgentKind.NONE
+                && hookSignal != null
+                && hookSignal.isPresent()
+                && hookSignal.resolvedAgentKind() != AgentKind.NONE) {
+            long preAge = nowMillis - hookSignal.timestampMs();
+            if (preAge <= HOOK_SIGNAL_MAX_AGE_MS
+                    && preAge >= -HOOK_SIGNAL_FUTURE_SKEW_MS
+                    && hookSignal.timestampMs() >= hookInvalidatedBeforeTsMs) {
+                effectiveAgent = hookSignal.resolvedAgentKind();
             }
         }
-        if (!inAltScreen && proc.agentKind() == AgentKind.NONE
-                && !matchesRemoteAgentChrome(nonEmptyLines, latestTitle)) {
-            stickyRemoteAgentKind = AgentKind.NONE;
+        if (!proc.manualAltTuiActive() && effectiveAgent == AgentKind.NONE) {
+            AgentKind inferredViewportAgent = inferAgentKindFromViewport(nonEmptyLines, latestTitle);
+            if (inferredViewportAgent != AgentKind.NONE) {
+                stickyRemoteAgentKind = inferredViewportAgent;
+                effectiveAgent = inferredViewportAgent;
+            } else if (inAltScreen && stickyRemoteAgentKind != AgentKind.NONE) {
+                effectiveAgent = stickyRemoteAgentKind;
+            } else if (!inAltScreen && proc.agentKind() == AgentKind.NONE) {
+                stickyRemoteAgentKind = AgentKind.NONE;
+            }
         }
 
         this.activeCommand = resolveActiveCommandLabel(proc, effectiveAgent, latestTitle);
@@ -2215,12 +2342,9 @@ public final class TerminalAgentStateDetector {
             String trimmed = line.trim();
             boolean belowPrompt = bottomPromptIdx >= 0 && i > bottomPromptIdx;
 
-            Matcher moreM = HIDDEN_SUBAGENTS_MORE_PATTERN.matcher(line);
-            if (moreM.find() && (belowPrompt || !sawFinishedProseBelow)) {
-                try {
-                    hiddenCount = Math.max(hiddenCount, Integer.parseInt(moreM.group(1)));
-                } catch (NumberFormatException ignored) {
-                }
+            int moreCount = extractHiddenMoreCount(line);
+            if (moreCount > 0 && (belowPrompt || !sawFinishedProseBelow)) {
+                hiddenCount = Math.max(hiddenCount, moreCount);
                 continue;
             }
 
@@ -2435,12 +2559,9 @@ public final class TerminalAgentStateDetector {
             String trimmed = line.trim();
             boolean belowPrompt = bottomPromptIdx >= 0 && i > bottomPromptIdx;
 
-            Matcher moreM = HIDDEN_SUBAGENTS_MORE_PATTERN.matcher(line);
-            if (moreM.find() && (belowPrompt || !sawFinishedProseBelow)) {
-                try {
-                    hiddenCount = Math.max(hiddenCount, Integer.parseInt(moreM.group(1)));
-                } catch (NumberFormatException ignored) {
-                }
+            int moreCount = extractHiddenMoreCount(line);
+            if (moreCount > 0 && (belowPrompt || !sawFinishedProseBelow)) {
+                hiddenCount = Math.max(hiddenCount, moreCount);
                 continue;
             }
 
@@ -2601,60 +2722,6 @@ public final class TerminalAgentStateDetector {
                         Math.max(hiddenCount, Math.max(0, effectiveActiveCount - activeListedSoFar)));
         return new ClientSubagentSnapshot(
                 effectiveActiveCount, effectiveHidden, new ArrayList<>(merged.values()));
-    }
-
-    public static TapExpandTarget classifyTerminalTapExpandTarget(
-            List<AnsiTerminalBuffer.StyledLine> displayLines, int tappedIndex) {
-        if (displayLines == null || tappedIndex < 0 || tappedIndex >= displayLines.size()) {
-            return TapExpandTarget.NONE;
-        }
-        AnsiTerminalBuffer.StyledLine sl = displayLines.get(tappedIndex);
-        String line = (sl != null && sl.plainText() != null) ? sl.plainText() : "";
-        String trimmed = line.trim();
-        if (trimmed.isEmpty()) {
-            return TapExpandTarget.NONE;
-        }
-        if (SUBAGENT_HEADER_LINE_PATTERN.matcher(line).matches()
-                || HIDDEN_SUBAGENTS_MORE_PATTERN.matcher(line).find()
-                || SUBAGENT_LIFECYCLE_LINE_PATTERN.matcher(line).find()) {
-            return TapExpandTarget.SUBAGENTS_INSPECTOR;
-        }
-        String unquoted = INLINE_CODE_OR_DOUBLE_QUOTED_SPAN.matcher(line).replaceAll(" ");
-        if (FOOTER_SUBAGENT_COUNT_EXTRACT.matcher(unquoted).find()) {
-            return TapExpandTarget.SUBAGENTS_INSPECTOR;
-        }
-        if (tappedIndex > 0) {
-            AnsiTerminalBuffer.StyledLine prevSl = displayLines.get(tappedIndex - 1);
-            String prevLine = (prevSl != null && prevSl.plainText() != null) ? prevSl.plainText() : "";
-            if (SUBAGENT_HEADER_LINE_PATTERN.matcher(prevLine).matches()
-                    && (COMPLETED_TOOL_CALL_LOG_HINT_PATTERN.matcher(line).find()
-                            || isWrappedSubagentContinuationLine(line))) {
-                return TapExpandTarget.SUBAGENTS_INSPECTOR;
-            }
-            if (COMPLETED_TOOL_CALL_LOG_HINT_PATTERN.matcher(line).find()
-                    && TOOL_CALL_TRANSCRIPT_HEADER_LINE.matcher(prevLine).find()) {
-                return TapExpandTarget.TUI_CTRL_O;
-            }
-        }
-        if (tappedIndex + 1 < displayLines.size() && SOFT_CANCEL_HINT_PATTERN.matcher(line).find()) {
-            AnsiTerminalBuffer.StyledLine nextSl = displayLines.get(tappedIndex + 1);
-            String nextLine = (nextSl != null && nextSl.plainText() != null) ? nextSl.plainText() : "";
-            String nextUnquoted = INLINE_CODE_OR_DOUBLE_QUOTED_SPAN.matcher(nextLine).replaceAll(" ");
-            if (FOOTER_SUBAGENT_COUNT_EXTRACT.matcher(nextUnquoted).find()) {
-                return TapExpandTarget.SUBAGENTS_INSPECTOR;
-            }
-        }
-        if (COMPLETED_TOOL_CALL_LOG_HINT_PATTERN.matcher(line).find()) {
-            return TapExpandTarget.TUI_CTRL_O;
-        }
-        if (TOOL_CALL_TRANSCRIPT_HEADER_LINE.matcher(line).find() && tappedIndex + 1 < displayLines.size()) {
-            AnsiTerminalBuffer.StyledLine nextSl = displayLines.get(tappedIndex + 1);
-            String nextLine = (nextSl != null && nextSl.plainText() != null) ? nextSl.plainText() : "";
-            if (COMPLETED_TOOL_CALL_LOG_HINT_PATTERN.matcher(nextLine).find()) {
-                return TapExpandTarget.TUI_CTRL_O;
-            }
-        }
-        return TapExpandTarget.NONE;
     }
 
     private static SubagentInfo parseActiveTraySubagent(String cleanName, String rawRest) {
@@ -2932,17 +2999,74 @@ public final class TerminalAgentStateDetector {
         return new W2Scan(hard, raw.hardInterrupt, raw.softCancel, raw.activeBgTasks, effectiveBraille);
     }
 
-    private static boolean matchesRemoteAgentChrome(List<String> nonEmptyLines, String latestTitle) {
-        if (latestTitle != null && !latestTitle.isEmpty() && REMOTE_AGENT_CHROME_PATTERN.matcher(latestTitle).find()) {
-            return true;
+    public static AgentKind inferAgentKindFromViewport(
+            List<String> nonEmptyLines, String latestTitle) {
+        if (latestTitle != null && !latestTitle.isEmpty()) {
+            if (AGY_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.AGY;
+            if (CLAUDE_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.CLAUDE;
+            if (CODEX_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.CODEX;
+            if (GROK_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.GROK;
+            if (COPILOT_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.COPILOT;
+            if (OPENCODE_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.OPENCODE;
+            if (CURSOR_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.CURSOR;
+            if (GEMINI_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.GEMINI;
         }
-        int start = Math.max(0, nonEmptyLines.size() - 10);
-        for (int i = start; i < nonEmptyLines.size(); i++) {
-            if (REMOTE_AGENT_CHROME_PATTERN.matcher(nonEmptyLines.get(i)).find()) {
-                return true;
+        if (nonEmptyLines != null && !nonEmptyLines.isEmpty()) {
+            int start = Math.max(0, nonEmptyLines.size() - 12);
+            for (int i = nonEmptyLines.size() - 1; i >= start; i--) {
+                String line = nonEmptyLines.get(i);
+                if (line == null || line.isEmpty()) continue;
+                if (AGY_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.AGY;
+                if (CLAUDE_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.CLAUDE;
+                if (GROK_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.GROK;
+                if (COPILOT_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.COPILOT;
+                if (OPENCODE_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.OPENCODE;
+                if (CURSOR_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.CURSOR;
+                if (CODEX_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.CODEX;
+                if (GEMINI_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.GEMINI;
+            }
+            for (int i = nonEmptyLines.size() - 1; i >= Math.max(0, nonEmptyLines.size() - 10); i--) {
+                String line = nonEmptyLines.get(i);
+                if (line != null && !line.isEmpty() && REMOTE_AGENT_CHROME_PATTERN.matcher(line).find()) {
+                    return AgentKind.OTHER_AGENT;
+                }
             }
         }
-        return false;
+        if (latestTitle != null && !latestTitle.isEmpty()
+                && REMOTE_AGENT_CHROME_PATTERN.matcher(latestTitle).find()) {
+            return AgentKind.OTHER_AGENT;
+        }
+        return AgentKind.NONE;
+    }
+
+    static boolean isSubagentHeaderLine(String line) {
+        return line != null && SUBAGENT_HEADER_LINE_PATTERN.matcher(line).matches();
+    }
+
+    static boolean isCompletedToolHintLine(String line) {
+        return line != null && COMPLETED_TOOL_CALL_LOG_HINT_PATTERN.matcher(line).find();
+    }
+
+    static boolean isWrappedSubagentContinuationPublic(String line) {
+        return isWrappedSubagentContinuationLine(line);
+    }
+
+    static boolean isIdlePromptLineForTray(String line) {
+        if (line == null) {
+            return false;
+        }
+        String trimmed = line.trim();
+        return BARE_IDLE_PROMPT_LINE.matcher(line).matches()
+                || BOXED_IDLE_PROMPT_LINE.matcher(trimmed).matches()
+                || IDLE_AGENT_PLACEHOLDER_LINE.matcher(trimmed).matches();
+    }
+
+    static boolean isRawIdleShellPromptLine(String line) {
+        if (line == null) return false;
+        String t = line.trim();
+        if (t.isEmpty()) return false;
+        return t.endsWith("$") || t.endsWith("#") || t.endsWith("%")
+                || Pattern.matches("^\\S+@\\S+.*[$#%❯›]\\s*$", t);
     }
 
     private record PromptMatch(
@@ -3901,13 +4025,23 @@ public final class TerminalAgentStateDetector {
         }
         if (effectiveAgent == AgentKind.AGY) return "agy";
         if (effectiveAgent == AgentKind.CLAUDE) return "claude";
+        if (effectiveAgent == AgentKind.GEMINI) return "gemini";
         if (effectiveAgent == AgentKind.CODEX) return "codex";
+        if (effectiveAgent == AgentKind.GROK) return "grok";
+        if (effectiveAgent == AgentKind.COPILOT) return "copilot";
+        if (effectiveAgent == AgentKind.OPENCODE) return "opencode";
+        if (effectiveAgent == AgentKind.CURSOR) return "cursor";
         if (effectiveAgent == AgentKind.OTHER_AGENT) {
             if (latestTitle != null) {
                 String low = latestTitle.toLowerCase(Locale.ROOT);
+                if (low.contains("antigravity")) return "agy";
                 if (low.contains("claude")) return "claude";
                 if (low.contains("codex")) return "codex";
-                if (low.contains("antigravity")) return "agy";
+                if (low.contains("grok")) return "grok";
+                if (low.contains("copilot")) return "copilot";
+                if (low.contains("opencode")) return "opencode";
+                if (low.contains("cursor")) return "cursor";
+                if (low.contains("gemini")) return "gemini";
             }
             return !isBlankString(proc.foregroundCommand()) ? proc.foregroundCommand() : "agent";
         }
@@ -3920,7 +4054,7 @@ public final class TerminalAgentStateDetector {
         return "";
     }
 
-    private static boolean isBlankString(String s) {
+    static boolean isBlankString(String s) {
         if (s == null || s.isEmpty()) {
             return true;
         }

@@ -1,9 +1,11 @@
 package io.shafthq.chaosterm.android;
 
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
+import io.shafthq.chaosterm.core.TerminalAgentStateDetector.AgentKind;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector.AgentQuestionPrompt;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector.PromptOption;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector.SubagentInfo;
+import io.shafthq.chaosterm.core.TuiClickableItemResolver;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -32,7 +34,7 @@ public final class SubagentAndQuestionUiV430Test {
                                 "7m22s",
                                 true)));
         Assert.assertEquals(
-                TerminalUiKit.formatTopSessionStatePillText(model), "Running · 2 subagents ▾");
+                TerminalUiKit.formatTopSessionStatePillText(model), "Running · 2 subagents");
 
         model.setActivityState(TerminalSessionModel.STATE_NEEDS_INPUT);
         Assert.assertEquals(
@@ -50,7 +52,7 @@ public final class SubagentAndQuestionUiV430Test {
                         new SubagentInfo("ChaosCut Presenter", "", "finished", "", false),
                         new SubagentInfo("Retro Architect", "", "finished", "", false)));
         Assert.assertEquals(
-                TerminalUiKit.formatTopSessionStatePillText(model), "Idle · 2 subagents ▾");
+                TerminalUiKit.formatTopSessionStatePillText(model), "Idle · 2 subagents");
     }
 
     @Test
@@ -376,7 +378,7 @@ public final class SubagentAndQuestionUiV430Test {
                         + "────────────────────────────────────────────────────────\r\n"
                         + "  • Agent(adversarial-reviewer: Adversarial Reviewer R2)\r\n"
                         + "Reading file · 45s\r\n"
-                        + "  ↓ 10 more\r\n"
+                        + "  ↑ 10 more\r\n"
                         + "────────────────────────────────────────────────────────\r\n"
                         + "esc to cancel          auto · Orchestrator · Gemini Neon\r\n"
                         + "· high · 11 subagent(s)\r\n";
@@ -385,9 +387,9 @@ public final class SubagentAndQuestionUiV430Test {
         Assert.assertEquals(model.activeSubagentCount(), 11);
         Assert.assertEquals(model.hiddenSubagentCount(), 10);
         Assert.assertEquals(
-                TerminalUiKit.formatTopSessionStatePillText(model), "Running · 11 subagents ▾");
+                TerminalUiKit.formatTopSessionStatePillText(model), "Running · 11 subagents");
 
-        List<SubagentInfo> discovered = model.resolveDeepSubagentSnapshot().subagents();
+        List<SubagentInfo> discovered = model.cachedSubagentSnapshot().subagents();
         Assert.assertTrue(discovered.size() >= 2, "Expected active tray + scrollback subagents, got " + discovered);
         SubagentInfo lead = discovered.get(0);
         Assert.assertEquals(lead.name(), "Adversarial Reviewer R2");
@@ -396,40 +398,57 @@ public final class SubagentAndQuestionUiV430Test {
         Assert.assertTrue(lead.active());
 
         List<io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine> lines = model.snapshotDisplayLines();
-        int agentTrayIdx = -1;
-        int wrappedStatusIdx = -1;
+        List<String> plainLines = new ArrayList<>(lines.size());
         int moreIdx = -1;
-        int footerCountIdx = -1;
         int bashExpandIdx = -1;
         for (int i = 0; i < lines.size(); i++) {
             String p = lines.get(i).plainText();
-            if (p.contains("Adversarial Reviewer R2")) {
-                agentTrayIdx = i;
-            } else if (p.contains("Reading file · 45s")) {
-                wrappedStatusIdx = i;
-            } else if (p.contains("10 more")) {
+            plainLines.add(p);
+            if (p.contains("10 more")) {
                 moreIdx = i;
-            } else if (p.contains("11 subagent(s)")) {
-                footerCountIdx = i;
             } else if (p.trim().equals("(ctrl+o to expand)")) {
                 bashExpandIdx = i;
             }
         }
-        Assert.assertTrue(agentTrayIdx >= 0 && wrappedStatusIdx >= 0 && moreIdx >= 0 && footerCountIdx >= 0 && bashExpandIdx >= 0);
-        Assert.assertEquals(
-                TerminalAgentStateDetector.classifyTerminalTapExpandTarget(lines, agentTrayIdx),
-                TerminalAgentStateDetector.TapExpandTarget.SUBAGENTS_INSPECTOR);
-        Assert.assertEquals(
-                TerminalAgentStateDetector.classifyTerminalTapExpandTarget(lines, wrappedStatusIdx),
-                TerminalAgentStateDetector.TapExpandTarget.SUBAGENTS_INSPECTOR);
-        Assert.assertEquals(
-                TerminalAgentStateDetector.classifyTerminalTapExpandTarget(lines, moreIdx),
-                TerminalAgentStateDetector.TapExpandTarget.SUBAGENTS_INSPECTOR);
-        Assert.assertEquals(
-                TerminalAgentStateDetector.classifyTerminalTapExpandTarget(lines, footerCountIdx),
-                TerminalAgentStateDetector.TapExpandTarget.SUBAGENTS_INSPECTOR);
-        Assert.assertEquals(
-                TerminalAgentStateDetector.classifyTerminalTapExpandTarget(lines, bashExpandIdx),
-                TerminalAgentStateDetector.TapExpandTarget.TUI_CTRL_O);
+        Assert.assertTrue(moreIdx >= 0 && bashExpandIdx >= 0);
+
+        TuiClickableItemResolver.TuiShortcutPlan moreBusy =
+                TuiClickableItemResolver.resolveSingleTapDirectTarget(
+                        plainLines,
+                        moreIdx + 1,
+                        5,
+                        AgentKind.AGY,
+                        TuiClickableItemResolver.PromptSafetyState.BUSY_TURN,
+                        false,
+                        1,
+                        0,
+                        false);
+        Assert.assertEquals(moreBusy.steps().get(0).wireBytes(), "\033[B");
+
+        TuiClickableItemResolver.TuiShortcutPlan moreIdle =
+                TuiClickableItemResolver.resolveDoubleTap(
+                        plainLines,
+                        moreIdx + 1,
+                        5,
+                        AgentKind.AGY,
+                        TuiClickableItemResolver.PromptSafetyState.IDLE_EMPTY_PROMPT,
+                        false,
+                        1,
+                        0,
+                        false);
+        Assert.assertEquals(moreIdle.steps().get(0).wireBytes(), "/agents\r");
+
+        TuiClickableItemResolver.TuiShortcutPlan bashExpand =
+                TuiClickableItemResolver.resolveDoubleTap(
+                        plainLines,
+                        bashExpandIdx + 1,
+                        4,
+                        AgentKind.AGY,
+                        TuiClickableItemResolver.PromptSafetyState.IDLE_EMPTY_PROMPT,
+                        false,
+                        3,
+                        0,
+                        false);
+        Assert.assertEquals(bashExpand.steps().get(0).wireBytes(), "\u000F");
     }
 }

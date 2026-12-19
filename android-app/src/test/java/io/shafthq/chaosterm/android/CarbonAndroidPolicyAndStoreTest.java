@@ -1414,37 +1414,23 @@ public final class CarbonAndroidPolicyAndStoreTest {
         }
     }
 
+    // assert-justified: #91 retires resolveDeepSubagentSnapshotAsync and SUBAGENT_SCAN_EXECUTOR in favor of lightweight synchronous roster cache
     @Test
-    public void verifySubagentAsyncDeepSnapshotAndCachedRead() throws Exception {
+    public void verifyLightweightSubagentRosterAndCachedRead() {
         TerminalSessionModel model =
                 new TerminalSessionModel(
-                        "sub-async-1", "Orchestrator", "tmux", "~", "/bin/bash", true, 0, false);
+                        "sub-lite-1", "Orchestrator", "tmux", "~", "/bin/bash", true, 0, false);
         model.setActivityState(TerminalSessionModel.STATE_WORKING);
         String frame =
-                "  • Agent(adversarial-reviewer: Async Reviewer)\r\n"
+                "  • Agent(adversarial-reviewer: Lite Reviewer)\r\n"
                         + "Reading file · 12s\r\n"
                         + "· high · 1 subagent(s)\r\n";
         model.buffer().appendAnsi(frame);
 
-        // Non-blocking cached read triggers background scan without throwing.
-        model.cachedSubagentSnapshot();
-
-        java.util.concurrent.atomic.AtomicReference<
-                        io.shafthq.chaosterm.core.TerminalAgentStateDetector.ClientSubagentSnapshot>
-                delivered = new java.util.concurrent.atomic.AtomicReference<>();
-        CountDownLatch latch = new CountDownLatch(2);
-        model.resolveDeepSubagentSnapshotAsync(
-                snap -> {
-                    delivered.set(snap);
-                    latch.countDown();
-                });
-        model.resolveDeepSubagentSnapshotAsync(snap -> latch.countDown());
-        Assert.assertTrue(latch.await(3, TimeUnit.SECONDS), "Both deep async callbacks must fire");
-        Assert.assertNotNull(delivered.get());
-        Assert.assertEquals(delivered.get().activeCount(), 1);
+        Assert.assertEquals(model.cachedSubagentSnapshot().activeCount(), 1);
         Assert.assertEquals(model.cachedActiveSubagentCount(), 1);
 
-        // Same-size server roster update must not be masked by prior scan.
+        // Same-size server roster update must not be masked by prior cached snapshot.
         model.updateSubagentRoster(
                 1,
                 0,
@@ -1459,18 +1445,9 @@ public final class CarbonAndroidPolicyAndStoreTest {
                         new io.shafthq.chaosterm.core.TerminalAgentStateDetector.SubagentInfo(
                                 "AgentB", "m", "running", "2s", true)));
         Assert.assertEquals(model.cachedSubagents().get(0).name(), "AgentB");
-        CountDownLatch rosterLatch = new CountDownLatch(1);
-        java.util.concurrent.atomic.AtomicReference<
-                        io.shafthq.chaosterm.core.TerminalAgentStateDetector.ClientSubagentSnapshot>
-                afterSwap = new java.util.concurrent.atomic.AtomicReference<>();
-        model.resolveDeepSubagentSnapshotAsync(
-                snap -> {
-                    afterSwap.set(snap);
-                    rosterLatch.countDown();
-                });
-        Assert.assertTrue(rosterLatch.await(3, TimeUnit.SECONDS));
         Assert.assertTrue(
-                afterSwap.get().subagents().stream().anyMatch(s -> "AgentB".equals(s.name())),
-                "Post-swap scan must reflect AgentB, got " + afterSwap.get().subagents());
+                model.cachedSubagentSnapshot().subagents().stream()
+                        .anyMatch(s -> "AgentB".equals(s.name())),
+                "Post-swap snapshot must reflect AgentB");
     }
 }

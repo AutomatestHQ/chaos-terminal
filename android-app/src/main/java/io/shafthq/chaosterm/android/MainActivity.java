@@ -27,6 +27,7 @@ import io.shafthq.chaosterm.android.TerminalSessionDiskCache.KeepaliveProfile;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import io.shafthq.chaosterm.core.TerminalScrollController;
+import io.shafthq.chaosterm.core.TuiClickableItemResolver;
 import io.shafthq.chaosterm.core.WsEnvelope;
 import java.util.Collections;
 import java.util.HashMap;
@@ -2015,54 +2016,121 @@ public final class MainActivity extends Activity
     }
 
     @Override
-    public void onOpenSubagentsSheet() {
+    public boolean onSingleTapTerminalCell(
+            StyledLine line, ViewportMetricsCalculator.TapCoordinates coords) {
         TerminalSessionModel cur =
                 (wsClient != null && activeSessionId != null)
                         ? wsClient.getSession(activeSessionId)
                         : null;
-        if (cur != null && copySheetController != null) {
-            copySheetController.showSubagentsInspectorSheet(cur);
-        }
-    }
-
-    @Override
-    public void onQuickExpandSubagentsTui() {
-        TerminalSessionModel cur =
-                (wsClient != null && activeSessionId != null)
-                        ? wsClient.getSession(activeSessionId)
-                        : null;
-        if (cur == null || keyDockController == null) {
-            return;
-        }
-        String ctrlT = cur.buffer().kittyKeyboardFlags() != 0 ? "\033[116;5u" : "\u0014";
-        keyDockController.dispatchRawWireSequenceToActiveSession(ctrlT);
-        Toast.makeText(this, "Toggled TUI Subagent Tasks (Ctrl+T)", Toast.LENGTH_SHORT).show();
-    }
-
-    @Override
-    public boolean onSingleTapTerminalLine(StyledLine line, int position) {
-        TerminalSessionModel cur =
-                (wsClient != null && activeSessionId != null)
-                        ? wsClient.getSession(activeSessionId)
-                        : null;
-        if (cur == null || copySheetController == null) {
+        if (cur == null
+                || !cur.running()
+                || cur.isReplayInProgress()
+                || keyDockController == null
+                || coords == null
+                || !coords.inLiveViewport()) {
             return false;
         }
-        TerminalAgentStateDetector.TapExpandTarget target =
-                TerminalAgentStateDetector.classifyTerminalTapExpandTarget(
-                        cur.snapshotDisplayLines(), position);
-        if (target == TerminalAgentStateDetector.TapExpandTarget.SUBAGENTS_INSPECTOR) {
-            copySheetController.showSubagentsInspectorSheet(cur);
-            return true;
+        List<String> viewportLines = extractLiveViewportPlainLines(cur);
+        if (!matchesSnapshotRow(viewportLines, coords.screenRow1Based(), line)) {
+            return false;
         }
-        if (target == TerminalAgentStateDetector.TapExpandTarget.TUI_CTRL_O
-                && keyDockController != null) {
-            String ctrlO = cur.buffer().kittyKeyboardFlags() != 0 ? "\033[111;5u" : "\u000F";
-            keyDockController.dispatchRawWireSequenceToActiveSession(ctrlO);
-            Toast.makeText(this, "Sent Ctrl+O to expand in terminal", Toast.LENGTH_SHORT).show();
-            return true;
+        TuiClickableItemResolver.PromptSafetyState safety =
+                TuiClickableItemResolver.detectPromptSafetyState(
+                        viewportLines, -1, -1, cur.buffer().isInAltScreen());
+        TuiClickableItemResolver.TuiShortcutPlan plan =
+                TuiClickableItemResolver.resolveSingleTapDirectTarget(
+                        viewportLines,
+                        coords.screenRow1Based(),
+                        coords.col1Based(),
+                        cur.resolvedAgentKind(),
+                        safety,
+                        cur.buffer().applicationCursorKeys(),
+                        cur.buffer().kittyKeyboardFlags(),
+                        cur.buffer().mouseTrackingMode(),
+                        cur.buffer().sgrMouseEncoding());
+        if (plan.isEmpty()) {
+            return false;
         }
-        return false;
+        dispatchShortcutPlan(cur.sessionId(), plan);
+        return true;
+    }
+
+    @Override
+    public boolean onDoubleTapTerminalCell(
+            StyledLine line, ViewportMetricsCalculator.TapCoordinates coords) {
+        TerminalSessionModel cur =
+                (wsClient != null && activeSessionId != null)
+                        ? wsClient.getSession(activeSessionId)
+                        : null;
+        if (cur == null
+                || !cur.running()
+                || cur.isReplayInProgress()
+                || keyDockController == null
+                || coords == null
+                || !coords.inLiveViewport()) {
+            return false;
+        }
+        List<String> viewportLines = extractLiveViewportPlainLines(cur);
+        if (!matchesSnapshotRow(viewportLines, coords.screenRow1Based(), line)) {
+            return false;
+        }
+        TuiClickableItemResolver.PromptSafetyState safety =
+                TuiClickableItemResolver.detectPromptSafetyState(
+                        viewportLines, -1, -1, cur.buffer().isInAltScreen());
+        TuiClickableItemResolver.TuiShortcutPlan plan =
+                TuiClickableItemResolver.resolveDoubleTap(
+                        viewportLines,
+                        coords.screenRow1Based(),
+                        coords.col1Based(),
+                        cur.resolvedAgentKind(),
+                        safety,
+                        cur.buffer().applicationCursorKeys(),
+                        cur.buffer().kittyKeyboardFlags(),
+                        cur.buffer().mouseTrackingMode(),
+                        cur.buffer().sgrMouseEncoding());
+        if (plan.isEmpty()) {
+            return false;
+        }
+        dispatchShortcutPlan(cur.sessionId(), plan);
+        return true;
+    }
+
+    static boolean matchesSnapshotRow(
+            List<String> viewportLines, int screenRow1Based, StyledLine tappedLine) {
+        if (viewportLines == null
+                || screenRow1Based < 1
+                || screenRow1Based > viewportLines.size()) {
+            return false;
+        }
+        if (tappedLine == null) {
+            return false;
+        }
+        String tappedPlain = tappedLine.plainText() == null ? "" : tappedLine.plainText();
+        String livePlain = viewportLines.get(screenRow1Based - 1);
+        return tappedPlain.equals(livePlain == null ? "" : livePlain);
+    }
+
+    private List<String> extractLiveViewportPlainLines(TerminalSessionModel session) {
+        List<StyledLine> allLines = session.snapshotDisplayLines();
+        int ptyRows = Math.max(1, session.buffer().rows());
+        int start = Math.max(0, allLines.size() - ptyRows);
+        List<String> out = new ArrayList<>(ptyRows);
+        for (int i = start; i < allLines.size(); i++) {
+            StyledLine sl = allLines.get(i);
+            out.add((sl != null && sl.plainText() != null) ? sl.plainText() : "");
+        }
+        return out;
+    }
+
+    private void dispatchShortcutPlan(
+            String sessionId, TuiClickableItemResolver.TuiShortcutPlan plan) {
+        List<TuiClickableItemResolver.WireStep> steps = plan.steps();
+        for (int i = 0; i < steps.size(); i++) {
+            TuiClickableItemResolver.WireStep step = steps.get(i);
+            long gapMs = (i == 0) ? 0L : step.gapAfterPrevMs();
+            keyDockController.enqueueOrderedSessionInput(
+                    sessionId, step.wireBytes(), 0L, gapMs, step.isInterrupt());
+        }
     }
 
     @Override
@@ -2074,11 +2142,8 @@ public final class MainActivity extends Activity
         if (cur == null || copySheetController == null) {
             return;
         }
-        if (cur.needsInput()
-                || (cur.latestQuestionPrompt() != null && cur.cachedActiveSubagentCount() == 0)) {
+        if (cur.needsInput() || cur.latestQuestionPrompt() != null) {
             copySheetController.showAgentQuestionChooserSheet(cur);
-        } else {
-            copySheetController.showSubagentsInspectorSheet(cur);
         }
     }
 

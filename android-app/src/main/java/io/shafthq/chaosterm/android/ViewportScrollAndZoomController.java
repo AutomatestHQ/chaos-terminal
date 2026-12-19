@@ -3,6 +3,7 @@ package io.shafthq.chaosterm.android;
 import android.app.Activity;
 import android.graphics.Typeface;
 import android.graphics.drawable.InsetDrawable;
+import android.os.Build;
 import android.os.Handler;
 import android.os.SystemClock;
 import android.text.TextUtils;
@@ -57,7 +58,13 @@ final class ViewportScrollAndZoomController {
 
         void onLongPressTerminalLine(StyledLine line, int position);
 
-        default boolean onSingleTapTerminalLine(StyledLine line, int position) {
+        default boolean onSingleTapTerminalCell(
+                StyledLine line, ViewportMetricsCalculator.TapCoordinates coords) {
+            return false;
+        }
+
+        default boolean onDoubleTapTerminalCell(
+                StyledLine line, ViewportMetricsCalculator.TapCoordinates coords) {
             return false;
         }
 
@@ -1278,17 +1285,19 @@ final class ViewportScrollAndZoomController {
                         new GestureDetector.SimpleOnGestureListener() {
                             @Override
                             public boolean onSingleTapConfirmed(MotionEvent e) {
-                                StyledLine tapped = null;
-                                int pos = -1;
-                                if (terminalListView != null && terminalAdapter != null) {
-                                    pos =
-                                            terminalListView.pointToPosition(
-                                                    Math.round(e.getX()), Math.round(e.getY()));
-                                    if (pos >= 0 && pos < terminalAdapter.getCount()) {
-                                        tapped = terminalAdapter.getItem(pos);
-                                    }
-                                }
-                                if (pos >= 0 && host.onSingleTapTerminalLine(tapped, pos)) {
+                                ViewportMetricsCalculator.TapCoordinates coords =
+                                        resolveTapCoordinates(e);
+                                StyledLine tapped =
+                                        (coords != null
+                                                        && terminalAdapter != null
+                                                        && coords.adapterPos() >= 0
+                                                        && coords.adapterPos()
+                                                                < terminalAdapter.getCount())
+                                                ? terminalAdapter.getItem(coords.adapterPos())
+                                                : null;
+                                if (coords != null
+                                        && coords.inLiveViewport()
+                                        && host.onSingleTapTerminalCell(tapped, coords)) {
                                     if (terminalListView != null) {
                                         terminalListView.performHapticFeedback(
                                                 HapticFeedbackConstants.CLOCK_TICK);
@@ -1301,6 +1310,33 @@ final class ViewportScrollAndZoomController {
                                 }
                                 if (tapped != null && tapped.cursorCol() >= 0) {
                                     host.focusAndShowSoftKeyboard();
+                                    return true;
+                                }
+                                return false;
+                            }
+
+                            @Override
+                            public boolean onDoubleTap(MotionEvent e) {
+                                ViewportMetricsCalculator.TapCoordinates coords =
+                                        resolveTapCoordinates(e);
+                                if (coords == null || !coords.inLiveViewport()) {
+                                    return false;
+                                }
+                                StyledLine tapped =
+                                        (terminalAdapter != null
+                                                        && coords.adapterPos() >= 0
+                                                        && coords.adapterPos()
+                                                                < terminalAdapter.getCount())
+                                                ? terminalAdapter.getItem(coords.adapterPos())
+                                                : null;
+                                if (host.onDoubleTapTerminalCell(tapped, coords)) {
+                                    if (terminalListView != null) {
+                                        int haptic =
+                                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                                                        ? HapticFeedbackConstants.CONFIRM
+                                                        : HapticFeedbackConstants.KEYBOARD_TAP;
+                                        terminalListView.performHapticFeedback(haptic);
+                                    }
                                     return true;
                                 }
                                 return false;
@@ -1758,6 +1794,40 @@ final class ViewportScrollAndZoomController {
                                         && currentListScrollState
                                                 == AbsListView.OnScrollListener.SCROLL_STATE_FLING));
         terminalAdapter.setScrollPaused(shouldPause);
+    }
+
+    ViewportMetricsCalculator.TapCoordinates resolveTapCoordinates(MotionEvent e) {
+        if (e == null || terminalListView == null || terminalAdapter == null) {
+            return null;
+        }
+        int adapterPos =
+                terminalListView.pointToPosition(Math.round(e.getX()), Math.round(e.getY()));
+        if (adapterPos == AbsListView.INVALID_POSITION || adapterPos < 0) {
+            return null;
+        }
+        String activeSessionId = host.activeSessionId();
+        TerminalSessionModel active =
+                (wsClient != null && activeSessionId != null)
+                        ? wsClient.getSession(activeSessionId)
+                        : null;
+        if (active == null) {
+            return null;
+        }
+        DisplayMetrics dm = terminalListView.getResources().getDisplayMetrics();
+        float cellAdvancePx =
+                Math.max(
+                        1f,
+                        ViewportMetricsCalculator.maxMonospaceCellAdvancePx(
+                                terminalAdapter.fontSizeSp(), dm));
+        return ViewportMetricsCalculator.resolveTapCoordinates(
+                adapterPos,
+                terminalAdapter.getCount(),
+                active.buffer().rows(),
+                active.buffer().cols(),
+                e.getX(),
+                terminalListView.getPaddingLeft(),
+                cellAdvancePx,
+                dm != null ? dm.density : 1.0f);
     }
 
     boolean isActiveInAltScreen() {

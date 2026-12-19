@@ -2134,6 +2134,13 @@ public final class MtlsWsClient implements AutoCloseable {
                         if (msg.activeCommand() != null) {
                             session.setActiveCommand(msg.activeCommand());
                         }
+                        if (msg.agentKind() != null) {
+                            session.setServerAgentKind(msg.agentKind());
+                        } else if (TerminalSessionModel.STATE_IDLE.equalsIgnoreCase(
+                                        msg.activityState())
+                                && isPlainShellActiveCommand(msg.activeCommand())) {
+                            session.setServerAgentKind("");
+                        }
                         session.updateSubagentRoster(
                                 msg.activeSubagentCount(),
                                 msg.hiddenSubagentCount(),
@@ -2225,6 +2232,13 @@ public final class MtlsWsClient implements AutoCloseable {
                         } else {
                             session.setActivityState(activityState);
                             session.setActiveCommand(activeCommand);
+                            if (msg.agentKind() != null) {
+                                session.setServerAgentKind(msg.agentKind());
+                            } else if (TerminalSessionModel.STATE_IDLE.equalsIgnoreCase(
+                                            activityState)
+                                    && isPlainShellActiveCommand(activeCommand)) {
+                                session.setServerAgentKind("");
+                            }
                             if (msg.activeSubagentCount() > 0
                                     || msg.hiddenSubagentCount() > 0
                                     || !msg.subagents().isEmpty()
@@ -2558,6 +2572,15 @@ public final class MtlsWsClient implements AutoCloseable {
             } else if (!running) {
                 target.setActiveCommand("");
             }
+            String rawAgentKind = StrictJson.optString(targetMap, "agentKind");
+            if (!running) {
+                target.clearAgentKinds();
+            } else if (rawAgentKind != null) {
+                target.setServerAgentKind(rawAgentKind);
+            } else if (TerminalSessionModel.STATE_IDLE.equalsIgnoreCase(actState)
+                    && isPlainShellActiveCommand(actCmd)) {
+                target.setServerAgentKind("");
+            }
             if (!running) {
                 target.updateSubagentRoster(0, 0, Collections.emptyList());
                 target.clearQuestionPrompt();
@@ -2621,6 +2644,7 @@ public final class MtlsWsClient implements AutoCloseable {
         }
         target.setActivityState(running ? s.activityState() : TerminalSessionModel.STATE_IDLE);
         target.setActiveCommand(running ? s.activeCommand() : "");
+        target.setServerAgentKind(running ? s.agentKind() : "");
         target.updateSubagentRoster(
                 running ? s.activeSubagentCount() : 0,
                 running ? s.hiddenSubagentCount() : 0,
@@ -2631,6 +2655,26 @@ public final class MtlsWsClient implements AutoCloseable {
             target.clearQuestionPrompt();
         }
         return target;
+    }
+
+    private static boolean isPlainShellActiveCommand(String cmd) {
+        if (cmd == null) {
+            return false;
+        }
+        String norm = cmd.trim().toLowerCase(Locale.ROOT);
+        if (norm.isEmpty()) {
+            return true;
+        }
+        int lastSlash = Math.max(norm.lastIndexOf('/'), norm.lastIndexOf('\\'));
+        if (lastSlash >= 0 && lastSlash + 1 < norm.length()) {
+            norm = norm.substring(lastSlash + 1);
+        }
+        return switch (norm) {
+            case "sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "csh", "tcsh", "ash", "nu",
+                    "pwsh", "powershell", "cmd", "vim", "nvim", "vi", "less", "more", "htop",
+                    "btop", "top", "man", "nano" -> true;
+            default -> false;
+        };
     }
 
     private void scheduleCoalescedTerminalFrame() {

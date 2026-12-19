@@ -117,13 +117,51 @@ public final class Pdca1ServerEngineTest {
             Assert.assertEquals(t90.activeToolChildCount(), 3,
                     "Delegated subagents & actively running mvn must stay active across 90s silent waits");
 
-            // Also verify cursor and copilot CLI recognition
+            // Verify all ChaosEngine interactive providers classify as first-class AgentKind values
             Assert.assertEquals(
                     LinuxProcTreeInspector.classifyArgv("cursor-agent", List.of("cursor-agent")).agentKind(),
-                    AgentKind.OTHER_AGENT);
+                    AgentKind.CURSOR);
+            Assert.assertEquals(
+                    LinuxProcTreeInspector.classifyArgv("agent", List.of("/home/dev/.cursor/agent")).agentKind(),
+                    AgentKind.CURSOR);
             Assert.assertEquals(
                     LinuxProcTreeInspector.classifyArgv("copilot", List.of("copilot")).agentKind(),
-                    AgentKind.OTHER_AGENT);
+                    AgentKind.COPILOT);
+            Assert.assertEquals(
+                    LinuxProcTreeInspector.classifyArgv("gh-copilot", List.of("gh-copilot")).agentKind(),
+                    AgentKind.COPILOT);
+            Assert.assertEquals(
+                    LinuxProcTreeInspector.classifyArgv("npx", List.of("npx", "-p", "@github/copilot", "copilot")).agentKind(),
+                    AgentKind.COPILOT);
+            Assert.assertEquals(
+                    LinuxProcTreeInspector.classifyArgv("gemini", List.of("gemini-cli")).agentKind(),
+                    AgentKind.GEMINI);
+            Assert.assertEquals(
+                    LinuxProcTreeInspector.classifyArgv("grok", List.of("grok-cli")).agentKind(),
+                    AgentKind.GROK);
+            Assert.assertEquals(
+                    LinuxProcTreeInspector.classifyArgv("grok-build", List.of("grok-build")).agentKind(),
+                    AgentKind.GROK);
+            Assert.assertEquals(
+                    LinuxProcTreeInspector.classifyArgv("opencode-ai", List.of("opencode-ai")).agentKind(),
+                    AgentKind.OPENCODE);
+            // Language-server helper must stay classified as persistent sidecar, not interactive COPILOT
+            Assert.assertEquals(
+                    LinuxProcTreeInspector.classifyArgv("copilot-language-server", List.of("copilot-language-server")).agentKind(),
+                    AgentKind.NONE);
+            // HookSignalReader reads optional host/provider/agentKind
+            Assert.assertEquals(
+                    HookSignalReader.parseStrictJson("{\"state\":\"working\",\"host\":\"antigravity\",\"timestampMs\":1700000000000}")
+                            .resolvedAgentKind(),
+                    AgentKind.AGY);
+            Assert.assertEquals(
+                    HookSignalReader.parseStrictJson("{\"state\":\"working\",\"agentKind\":\"grok-cli\",\"timestampMs\":1700000000000}")
+                            .resolvedAgentKind(),
+                    AgentKind.GROK);
+            Assert.assertEquals(
+                    HookSignalReader.parseStrictJson("{\"state\":\"working\",\"provider\":\"opencode-ai\",\"timestampMs\":1700000000000}")
+                            .resolvedAgentKind(),
+                    AgentKind.OPENCODE);
         } finally {
             deleteRecursively(fakeProc);
         }

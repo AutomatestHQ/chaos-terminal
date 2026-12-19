@@ -24,6 +24,45 @@ public final class ViewportMetricsCalculator {
     public static final float MAX_FONT_SP = 22.0f;
     public static final int ROW_HORIZ_PAD_DP = 4;
 
+    public record TapCoordinates(
+            int adapterPos, int screenRow1Based, int col1Based, boolean inLiveViewport) {}
+
+    public static TapCoordinates resolveTapCoordinates(
+            int adapterPos,
+            int displayLineCount,
+            int ptyRows,
+            int ptyCols,
+            float tapX,
+            int listPaddingLeftPx,
+            float cellAdvancePx,
+            float density) {
+        if (adapterPos < 0 || displayLineCount <= 0) {
+            return null;
+        }
+        int safeRows = Math.max(1, ptyRows);
+        int safeCols = Math.max(1, ptyCols);
+        int firstLiveAdapterPos = Math.max(0, displayLineCount - safeRows);
+        int screenRow1Based = (adapterPos - firstLiveAdapterPos) + 1;
+        boolean inLiveViewport = screenRow1Based >= 1 && screenRow1Based <= safeRows;
+        float safeDensity = sanitizeDensity(density, 1.0f);
+        int rowHorizPadPx = Math.round(ROW_HORIZ_PAD_DP * safeDensity);
+        float safeAdvance = Math.max(1f, cellAdvancePx);
+        int col1Based;
+        if (Float.isNaN(tapX) || tapX == Float.NEGATIVE_INFINITY) {
+            col1Based = 1;
+        } else if (tapX == Float.POSITIVE_INFINITY) {
+            col1Based = safeCols;
+        } else {
+            double rawCol =
+                    Math.floor(
+                                    Math.max(0.0, (double) tapX - listPaddingLeftPx - rowHorizPadPx)
+                                            / safeAdvance)
+                            + 1.0;
+            col1Based = (rawCol >= safeCols) ? safeCols : Math.max(1, (int) rawCol);
+        }
+        return new TapCoordinates(adapterPos, screenRow1Based, col1Based, inLiveViewport);
+    }
+
     private static final int SCROLLBAR_RESERVE_DP = 2;
     private static final String SAMPLE_64M =
             "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM";
