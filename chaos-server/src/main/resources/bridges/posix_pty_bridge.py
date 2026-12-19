@@ -18,6 +18,27 @@ rows = max(1, int(sys.argv[2]))
 cwd = sys.argv[3]
 cmd_argv = sys.argv[4:]
 
+_sig_r, _sig_w = os.pipe()
+os.set_blocking(_sig_r, False)
+os.set_blocking(_sig_w, False)
+_SIG_WAKE_BYTE = b"x"
+_term_sig = [0]
+reap_lock = threading.Lock()
+reaped_status = [None]
+
+
+def _handle_bridge_term(signum, frame):
+    if _term_sig[0] == 0:
+        _term_sig[0] = signum
+    try:
+        os.write(_sig_w, _SIG_WAKE_BYTE)
+    except OSError:
+        pass
+
+
+signal.signal(signal.SIGTERM, _handle_bridge_term)
+signal.signal(signal.SIGHUP, _handle_bridge_term)
+
 master_fd, slave_fd = pty.openpty()
 winsz = struct.pack("HHHH", rows, cols, 0, 0)
 fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, winsz)
@@ -25,6 +46,10 @@ fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, winsz)
 pid = os.fork()
 if pid == 0:
     try:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        os.close(_sig_r)
+        os.close(_sig_w)
         os.close(master_fd)
         os.setsid()
         fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
@@ -55,6 +80,10 @@ _mfl = fcntl.fcntl(master_fd, fcntl.F_GETFL)
 fcntl.fcntl(master_fd, fcntl.F_SETFL, _mfl | os.O_NONBLOCK)
 stop_event = threading.Event()
 
+_in_stop_r, _in_stop_w = os.pipe()
+os.set_blocking(_in_stop_r, False)
+os.set_blocking(_in_stop_w, False)
+
 MAX_QUEUED_INPUT_BYTES = 1048576
 PTY_WRITE_SLICE_BYTES = 2048
 ICANON_VEOF_FLUSH_BYTES = 3072
@@ -67,7 +96,22 @@ abort_gen = [0]
 def read_exact(fd, count):
     buf = bytearray()
     while len(buf) < count:
-        chunk = os.read(fd, count - len(buf))
+        if stop_event.is_set():
+            return None
+        try:
+            ready, _, _ = select.select([fd, _in_stop_r], [], [], 0.5)
+        except InterruptedError:
+            continue
+        except OSError:
+            return None
+        if _in_stop_r in ready or stop_event.is_set():
+            return None
+        if fd not in ready:
+            continue
+        try:
+            chunk = os.read(fd, count - len(buf))
+        except InterruptedError:
+            continue
         if not chunk:
             return None
         buf.extend(chunk)
@@ -84,42 +128,46 @@ def write_all(fd, data):
         sent += n
 
 
+def _try_reap_locked():
+    if reaped_status[0] is not None:
+        return True
+    try:
+        res_pid, status = os.waitpid(pid, os.WNOHANG)
+        if res_pid == pid:
+            reaped_status[0] = status
+            return True
+    except ChildProcessError:
+        return True
+    return False
+
+
+def _wake_main_loop():
+    try:
+        os.write(_sig_w, _SIG_WAKE_BYTE)
+    except OSError:
+        pass
+
+
 def terminate_child_group():
     for sig, wait_s in ((signal.SIGHUP, 0.12), (signal.SIGTERM, 0.15), (signal.SIGKILL, 0.05)):
-        try:
-            res_pid, _ = os.waitpid(pid, os.WNOHANG)
-            if res_pid == pid:
+        with reap_lock:
+            if _try_reap_locked():
                 return
-        except ChildProcessError:
-            return
-        try:
-            os.killpg(pid, sig)
-        except ProcessLookupError:
-            return
-        except Exception:
             try:
-                os.kill(pid, sig)
-            except Exception:
+                os.killpg(pid, sig)
+            except ProcessLookupError:
                 return
+            except Exception:
+                try:
+                    os.kill(pid, sig)
+                except Exception:
+                    return
         deadline = time.monotonic() + wait_s
         while time.monotonic() < deadline:
-            try:
-                res_pid, _ = os.waitpid(pid, os.WNOHANG)
-                if res_pid == pid:
+            with reap_lock:
+                if _try_reap_locked():
                     return
-            except ChildProcessError:
-                return
             time.sleep(0.02)
-
-
-def _handle_bridge_term(signum, frame):
-    abort_gen[0] += 1
-    stop_event.set()
-    terminate_child_group()
-
-
-signal.signal(signal.SIGTERM, _handle_bridge_term)
-signal.signal(signal.SIGHUP, _handle_bridge_term)
 
 
 def send_pty_signal(sig_num):
@@ -337,6 +385,7 @@ def pty_to_stdout():
         pass
     finally:
         stop_event.set()
+        _wake_main_loop()
         with input_cond:
             input_cond.notify_all()
 
@@ -347,7 +396,8 @@ def stdin_to_pty():
         while not stop_event.is_set():
             hdr = read_exact(0, 5)
             if hdr is None:
-                terminate_child_group()
+                if not stop_event.is_set():
+                    terminate_child_group()
                 break
             op, length = struct.unpack(">BI", hdr)
             if length > 1048576:
@@ -355,7 +405,8 @@ def stdin_to_pty():
                 break
             payload = read_exact(0, length) if length > 0 else b""
             if payload is None:
-                terminate_child_group()
+                if not stop_event.is_set():
+                    terminate_child_group()
                 break
             if op == 1:
                 if payload:
@@ -395,22 +446,78 @@ t_out.start()
 t_flush.start()
 t_in.start()
 
-exit_code = 0
-try:
-    _, status = os.waitpid(pid, 0)
+def _decode_wait_status(status):
     if os.WIFEXITED(status):
-        exit_code = os.WEXITSTATUS(status)
-    elif os.WIFSIGNALED(status):
-        exit_code = 128 + os.WTERMSIG(status)
-except ChildProcessError:
-    exit_code = 0
+        return os.WEXITSTATUS(status)
+    if os.WIFSIGNALED(status):
+        return 128 + os.WTERMSIG(status)
+    return 0
 
-t_out.join(timeout=1.0)
+
+exit_code = 0
+term_sig = 0
+while True:
+    if _term_sig[0] != 0 and term_sig == 0:
+        term_sig = _term_sig[0]
+        abort_gen[0] += 1
+        stop_event.set()
+        try:
+            os.write(_in_stop_w, _SIG_WAKE_BYTE)
+        except OSError:
+            pass
+        with input_cond:
+            input_cond.notify_all()
+        terminate_child_group()
+        exit_code = 128 + term_sig
+        break
+    with reap_lock:
+        reaped = _try_reap_locked()
+        saved_status = reaped_status[0]
+    if reaped:
+        if _term_sig[0] != 0:
+            term_sig = _term_sig[0]
+            exit_code = 128 + term_sig
+        elif saved_status is not None:
+            exit_code = _decode_wait_status(saved_status)
+        else:
+            exit_code = 0
+        break
+    if stop_event.is_set():
+        terminate_child_group()
+        with reap_lock:
+            saved_status = reaped_status[0]
+        if _term_sig[0] != 0:
+            exit_code = 128 + _term_sig[0]
+        elif saved_status is not None:
+            exit_code = _decode_wait_status(saved_status)
+        else:
+            exit_code = 0
+        break
+    try:
+        r_sig, _, _ = select.select([_sig_r], [], [], 0.05)
+        if r_sig:
+            try:
+                os.read(_sig_r, 64)
+            except OSError:
+                pass
+    except InterruptedError:
+        continue
+    except OSError:
+        continue
+
 stop_event.set()
+try:
+    os.write(_in_stop_w, _SIG_WAKE_BYTE)
+except OSError:
+    pass
 with input_cond:
     input_cond.notify_all()
-try:
-    os.close(master_fd)
-except Exception:
-    pass
+t_out.join(timeout=1.0)
+t_in.join(timeout=1.0)
+t_flush.join(timeout=1.0)
+for fd in (master_fd, _sig_r, _sig_w, _in_stop_r, _in_stop_w):
+    try:
+        os.close(fd)
+    except OSError:
+        pass
 sys.exit(exit_code)

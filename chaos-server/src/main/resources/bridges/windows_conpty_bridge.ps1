@@ -16,6 +16,7 @@ for ($i = 3; $i -lt $args.Count; $i++) {
 
 Add-Type -Language CSharp -TypeDefinition @"
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -63,7 +64,7 @@ public static class HostWinConPtyBridge {
         return false;
     }
 
-    private static int FilterConPtyPrivateModes(
+    public static int FilterConPtyPrivateModes(
             byte[] readBuf, int readLen, byte[] carry, ref int carryLen, byte[] workBuf, byte[] outBuf) {
         int total = carryLen + readLen;
         if (carryLen > 0) {
@@ -248,15 +249,39 @@ public static class HostWinConPtyBridge {
         IntPtr ptyInRead = IntPtr.Zero, ptyInWrite = IntPtr.Zero;
         IntPtr ptyOutRead = IntPtr.Zero, ptyOutWrite = IntPtr.Zero;
         IntPtr hPC = IntPtr.Zero;
+        object pcLock = new object();
+        bool pcClosed = false;
+        Action closePseudoConsole = () => {
+            lock (pcLock) {
+                if (!pcClosed && hPC != IntPtr.Zero) {
+                    pcClosed = true;
+                    IntPtr pcToClose = hPC;
+                    hPC = IntPtr.Zero;
+                    ClosePseudoConsole(pcToClose);
+                }
+            }
+        };
         IntPtr attrList = IntPtr.Zero;
         PROCESS_INFORMATION pi = new PROCESS_INFORMATION();
+        object procLock = new object();
+        bool procClosed = false;
+        Action closeProcessHandle = () => {
+            lock (procLock) {
+                if (!procClosed && pi.hProcess != IntPtr.Zero) {
+                    procClosed = true;
+                    IntPtr hp = pi.hProcess;
+                    pi.hProcess = IntPtr.Zero;
+                    CloseHandle(hp);
+                }
+            }
+        };
 
         try {
             if (!CreatePipe(out ptyInRead, out ptyInWrite, ref sa, 0)) return 71;
             if (!CreatePipe(out ptyOutRead, out ptyOutWrite, ref sa, 0)) return 71;
 
-            SetHandleInformation(ptyInWrite, HANDLE_FLAG_INHERIT, 0);
-            SetHandleInformation(ptyOutRead, HANDLE_FLAG_INHERIT, 0);
+            if (!SetHandleInformation(ptyInWrite, HANDLE_FLAG_INHERIT, 0)) return 71;
+            if (!SetHandleInformation(ptyOutRead, HANDLE_FLAG_INHERIT, 0)) return 71;
 
             COORD size = new COORD();
             size.X = ClampShort(cols, 20, 240);
@@ -267,12 +292,20 @@ public static class HostWinConPtyBridge {
             ptyInRead = IntPtr.Zero;
             CloseHandle(ptyOutWrite);
             ptyOutWrite = IntPtr.Zero;
-            if (hr != 0) return 71;
+            if (hr != 0) {
+                hPC = IntPtr.Zero;
+                return 71;
+            }
 
             IntPtr lpSize = IntPtr.Zero;
             InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref lpSize);
+            if (lpSize == IntPtr.Zero || lpSize.ToInt64() <= 0) return 71;
             attrList = Marshal.AllocHGlobal(lpSize);
-            if (!InitializeProcThreadAttributeList(attrList, 1, 0, ref lpSize)) return 71;
+            if (!InitializeProcThreadAttributeList(attrList, 1, 0, ref lpSize)) {
+                Marshal.FreeHGlobal(attrList);
+                attrList = IntPtr.Zero;
+                return 71;
+            }
             if (!UpdateProcThreadAttribute(attrList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hPC, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero)) {
                 return 71;
             }
@@ -298,16 +331,32 @@ public static class HostWinConPtyBridge {
             CloseHandle(pi.hThread);
             pi.hThread = IntPtr.Zero;
 
-            FileStream ptyIn = new FileStream(new SafeFileHandle(ptyInWrite, true), FileAccess.Write, 8192, false);
+            IntPtr rawInWrite = ptyInWrite;
             ptyInWrite = IntPtr.Zero;
-            FileStream ptyOut = new FileStream(new SafeFileHandle(ptyOutRead, true), FileAccess.Read, 16384, false);
+            SafeFileHandle inHandle = new SafeFileHandle(rawInWrite, true);
+            FileStream ptyIn;
+            try {
+                ptyIn = new FileStream(inHandle, FileAccess.Write, 8192, false);
+            } catch {
+                inHandle.Dispose();
+                throw;
+            }
+            IntPtr rawOutRead = ptyOutRead;
             ptyOutRead = IntPtr.Zero;
+            SafeFileHandle outHandle = new SafeFileHandle(rawOutRead, true);
+            FileStream ptyOut;
+            try {
+                ptyOut = new FileStream(outHandle, FileAccess.Read, 16384, false);
+            } catch {
+                outHandle.Dispose();
+                ptyIn.Dispose();
+                throw;
+            }
 
             Stream stdIn = Console.OpenStandardInput();
             Stream stdOut = Console.OpenStandardOutput();
             object ptyWriteLock = new object();
-            IntPtr hPcCopy = hPC;
-            IntPtr hProcCopy = pi.hProcess;
+            long outProgressTs = Stopwatch.GetTimestamp();
 
             Thread outPump = new Thread(() => {
                 byte[] buf = new byte[16384];
@@ -319,15 +368,18 @@ public static class HostWinConPtyBridge {
                     while (true) {
                         int n = ptyOut.Read(buf, 0, buf.Length);
                         if (n <= 0) break;
+                        Interlocked.Exchange(ref outProgressTs, Stopwatch.GetTimestamp());
                         int outLen = FilterConPtyPrivateModes(buf, n, carry, ref carryLen, work, filtered);
                         if (outLen > 0) {
                             stdOut.Write(filtered, 0, outLen);
                             stdOut.Flush();
+                            Interlocked.Exchange(ref outProgressTs, Stopwatch.GetTimestamp());
                         }
                     }
                     if (carryLen > 0) {
                         stdOut.Write(carry, 0, carryLen);
                         stdOut.Flush();
+                        Interlocked.Exchange(ref outProgressTs, Stopwatch.GetTimestamp());
                     }
                 } catch {
                 }
@@ -354,7 +406,11 @@ public static class HostWinConPtyBridge {
                             COORD rz = new COORD();
                             rz.X = ClampShort(((payload[0] & 0xFF) << 8) | (payload[1] & 0xFF), 20, 240);
                             rz.Y = ClampShort(((payload[2] & 0xFF) << 8) | (payload[3] & 0xFF), 5, 200);
-                            ResizePseudoConsole(hPcCopy, rz);
+                            lock (pcLock) {
+                                if (!pcClosed && hPC != IntPtr.Zero) {
+                                    ResizePseudoConsole(hPC, rz);
+                                }
+                            }
                         } else if (op == OP_SIGNAL && (len == 1 || len == 4)) {
                             int sig = (len == 1)
                                 ? (payload[0] & 0xFF)
@@ -370,7 +426,11 @@ public static class HostWinConPtyBridge {
                                     ptyIn.Flush();
                                 }
                             } else if (sig == 9 || sig == 15) {
-                                TerminateProcess(hProcCopy, 130);
+                                lock (procLock) {
+                                    if (!procClosed && pi.hProcess != IntPtr.Zero) {
+                                        TerminateProcess(pi.hProcess, (uint)(128 + sig));
+                                    }
+                                }
                             }
                         } else if (op == OP_CLOSE) {
                             try { ptyIn.Close(); } catch { }
@@ -387,16 +447,26 @@ public static class HostWinConPtyBridge {
             uint code = 0;
             GetExitCodeProcess(pi.hProcess, out code);
 
-            ClosePseudoConsole(hPC);
-            hPC = IntPtr.Zero;
-            outPump.Join(400);
+            closePseudoConsole();
+            long drainStartTs = Stopwatch.GetTimestamp();
+            Interlocked.Exchange(ref outProgressTs, drainStartTs);
+            long idleCapTs = Stopwatch.Frequency * 2L;
+            long totalCapTs = Stopwatch.Frequency * 10L;
+            while (outPump.IsAlive) {
+                if (outPump.Join(100)) break;
+                long nowTs = Stopwatch.GetTimestamp();
+                long lastTs = Interlocked.Read(ref outProgressTs);
+                if ((nowTs - lastTs) >= idleCapTs || (nowTs - drainStartTs) >= totalCapTs) {
+                    break;
+                }
+            }
             try { ptyIn.Dispose(); } catch { }
             try { ptyOut.Dispose(); } catch { }
             return (int)(code & 0xFF);
         } finally {
             if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
-            if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
-            if (hPC != IntPtr.Zero) ClosePseudoConsole(hPC);
+            closeProcessHandle();
+            closePseudoConsole();
             if (attrList != IntPtr.Zero) {
                 DeleteProcThreadAttributeList(attrList);
                 Marshal.FreeHGlobal(attrList);
