@@ -1150,11 +1150,26 @@ public final class TerminalSessionDiskCache {
             return new byte[0];
         }
         if (maxBytes <= 0) {
+            Base64.getDecoder().decode(clean);
             return new byte[0];
         }
         long maxTailChars = (((long) maxBytes + 2L) / 3L) * 4L + 4L;
         if (clean.length() % 4 == 0 && clean.length() > maxTailChars) {
-            clean = clean.substring((int) (clean.length() - maxTailChars));
+            int prefixEnd = (int) (clean.length() - maxTailChars);
+            for (int i = 0; i < prefixEnd; i++) {
+                char c = clean.charAt(i);
+                boolean validDataChar =
+                        (c >= 'A' && c <= 'Z')
+                                || (c >= 'a' && c <= 'z')
+                                || (c >= '0' && c <= '9')
+                                || c == '+'
+                                || c == '/';
+                if (!validDataChar) {
+                    throw new IllegalArgumentException(
+                            "Illegal base64 character in cached payload prefix");
+                }
+            }
+            clean = clean.substring(prefixEnd);
         }
         byte[] decoded = Base64.getDecoder().decode(clean);
         return clampTail(decoded, maxBytes);

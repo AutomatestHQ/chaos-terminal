@@ -915,7 +915,6 @@ final class ViewportScrollAndZoomController {
         ultrawideFitToggleBtn.setSingleLine(true);
         ultrawideFitToggleBtn.setMinHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
         ultrawideFitToggleBtn.setMinimumHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
-        ultrawideFitToggleBtn.setPadding(dp(8), 0, dp(8), 0);
         ultrawideFitToggleBtn.setBackground(
                 new InsetDrawable(
                         TerminalUiKit.roundedSurface(pal.deepIonTint, dp(8), dp(1), pal.accentCyan),
@@ -923,6 +922,7 @@ final class ViewportScrollAndZoomController {
                         dp(10),
                         0,
                         dp(10)));
+        ultrawideFitToggleBtn.setPadding(dp(8), dp(10), dp(8), dp(10));
         ultrawideFitToggleBtn.setOnClickListener(
                 v -> {
                     desktopFitModeEnabled = !desktopFitModeEnabled;
@@ -951,7 +951,6 @@ final class ViewportScrollAndZoomController {
         ultrawideSyncPtyBtn.setSingleLine(true);
         ultrawideSyncPtyBtn.setMinHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
         ultrawideSyncPtyBtn.setMinimumHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
-        ultrawideSyncPtyBtn.setPadding(dp(8), 0, dp(8), 0);
         ultrawideSyncPtyBtn.setBackground(
                 new InsetDrawable(
                         TerminalUiKit.roundedSurface(pal.bgCarbon, dp(8), dp(1), pal.accentBlue),
@@ -959,6 +958,7 @@ final class ViewportScrollAndZoomController {
                         dp(10),
                         0,
                         dp(10)));
+        ultrawideSyncPtyBtn.setPadding(dp(8), dp(10), dp(8), dp(10));
         ultrawideSyncPtyBtn.setOnClickListener(v -> syncActivePtyToPhoneNow());
         ultrawideSyncStrip.addView(
                 ultrawideSyncPtyBtn,
@@ -2148,6 +2148,7 @@ final class ViewportScrollAndZoomController {
                             dp(10),
                             0,
                             dp(10)));
+            ultrawideFitToggleBtn.setPadding(dp(8), dp(10), dp(8), dp(10));
             ultrawideSyncPtyBtn.setTextColor(pal.textPrimary);
             ultrawideSyncPtyBtn.setBackground(
                     new InsetDrawable(
@@ -2157,6 +2158,7 @@ final class ViewportScrollAndZoomController {
                             dp(10),
                             0,
                             dp(10)));
+            ultrawideSyncPtyBtn.setPadding(dp(8), dp(10), dp(8), dp(10));
         }
         styleJumpPillBackground(pal);
         String activeSessionId = host.activeSessionId();

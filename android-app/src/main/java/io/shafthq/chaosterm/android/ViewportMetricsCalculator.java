@@ -185,7 +185,7 @@ public final class ViewportMetricsCalculator {
             return maxSp;
         }
         int lo = Math.round(MIN_AUTO_FIT_SP * 50.0f);
-        int hi = Math.round(maxSp * 50.0f) - 1;
+        int hi = Math.round(maxSp * 50.0f);
         int best = lo;
         while (lo <= hi) {
             int mid = (lo + hi) >>> 1;
