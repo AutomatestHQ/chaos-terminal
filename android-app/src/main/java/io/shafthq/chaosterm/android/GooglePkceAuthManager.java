@@ -62,6 +62,7 @@ public final class GooglePkceAuthManager {
                         return t;
                     });
     private static final Object EXCHANGE_LOCK = new Object();
+    private static long authEpoch = 0L;
 
     public interface RedirectExchangeCallback {
         void onComplete(AuthSession session, String errorMessage);
@@ -264,10 +265,13 @@ public final class GooglePkceAuthManager {
 
         synchronized (EXCHANGE_LOCK) {
             lastCompletedCallbackCode = null;
-            deviceGuard.putEncryptedString(KEY_PKCE_VERIFIER, codeVerifier);
-            deviceGuard.putEncryptedString(KEY_PKCE_STATE, state);
-            deviceGuard.putEncryptedString(
-                    KEY_PKCE_CREATED_MS, Long.toString(System.currentTimeMillis()));
+            if (!deviceGuard.putEncryptedString(KEY_PKCE_VERIFIER, codeVerifier)
+                    || !deviceGuard.putEncryptedString(KEY_PKCE_STATE, state)
+                    || !deviceGuard.putEncryptedString(
+                            KEY_PKCE_CREATED_MS, Long.toString(System.currentTimeMillis()))) {
+                clearPendingPkceState();
+                throw new IllegalStateException("Failed to persist PKCE state in Keystore");
+            }
         }
 
         Uri authUri =
@@ -454,6 +458,7 @@ public final class GooglePkceAuthManager {
             clearPendingPkceState();
             AuthSession session = parseAndVerifyTokenResponse(tokenJson, null);
             saveSession(session);
+            authEpoch++;
             lastCompletedCallbackCode = authCode.trim();
             return session;
         }
@@ -464,23 +469,28 @@ public final class GooglePkceAuthManager {
      * via refresh_token when the OIDC ID token approaches expiration. Distinguishes transient
      * network drops from permanent {@code invalid_grant} revocations.
      */
-    public synchronized AuthSession ensureFreshSession() throws IOException {
-        AuthSession current = loadSavedSession();
-        if (current == null) {
-            throw new OAuthPermanentException(401, "not_signed_in", "Not signed in with Google");
-        }
-        if (!current.isExpiringSoon()) {
-            return current;
-        }
-        if (current.refreshToken().isEmpty()) {
-            if (!current.isStrictlyExpired()) {
+    public AuthSession ensureFreshSession() throws IOException {
+        final AuthSession current;
+        final long startEpoch;
+        synchronized (EXCHANGE_LOCK) {
+            current = loadSavedSession();
+            startEpoch = authEpoch;
+            if (current == null) {
+                throw new OAuthPermanentException(401, "not_signed_in", "Not signed in with Google");
+            }
+            if (!current.isExpiringSoon()) {
                 return current;
             }
-            signOut();
-            throw new OAuthPermanentException(
-                    401,
-                    "missing_refresh_token",
-                    "Google OIDC token expired; interactive PKCE sign-in required");
+            if (current.refreshToken().isEmpty()) {
+                if (!current.isStrictlyExpired()) {
+                    return current;
+                }
+                signOut();
+                throw new OAuthPermanentException(
+                        401,
+                        "missing_refresh_token",
+                        "Google OIDC token expired; interactive PKCE sign-in required");
+            }
         }
         String refreshBody =
                 "client_id="
@@ -491,10 +501,22 @@ public final class GooglePkceAuthManager {
         try {
             JSONObject tokenJson = postTokenRequest(refreshBody);
             AuthSession refreshed = parseAndVerifyTokenResponse(tokenJson, current.refreshToken());
-            saveSession(refreshed);
+            synchronized (EXCHANGE_LOCK) {
+                if (authEpoch != startEpoch) {
+                    throw new OAuthPermanentException(
+                            401,
+                            "signed_out",
+                            "Session changed during token refresh; interactive sign-in required");
+                }
+                saveSession(refreshed);
+            }
             return refreshed;
         } catch (OAuthPermanentException permanentGrantFailure) {
-            signOut();
+            synchronized (EXCHANGE_LOCK) {
+                if (authEpoch == startEpoch) {
+                    signOut();
+                }
+            }
             throw permanentGrantFailure;
         } catch (IOException transientNetworkError) {
             // Preserve Keystore session across transient Wi-Fi <-> cellular drops; use token if not yet expired.
@@ -522,30 +544,31 @@ public final class GooglePkceAuthManager {
             String idToken = obj.getString("id_token");
             String accessToken = obj.optString("access_token", "");
             String refreshToken = obj.optString("refresh_token", "");
-            String sub;
-            String email;
-            String name;
-            long exp;
+            IdTokenClaims claims = parseIdTokenClaims(idToken);
+            String sub = claims.sub;
+            String email = claims.email;
+            String name = claims.name;
+            long exp = claims.exp;
             if (profileRaw != null && !profileRaw.isEmpty()) {
                 JSONObject p = new JSONObject(profileRaw);
-                sub = p.getString("sub");
-                email = p.getString("email");
-                name = p.optString("name", "");
-                exp = p.getLong("exp");
-            } else {
-                IdTokenClaims claims = parseIdTokenClaims(idToken);
-                if (!verifyAllowedAccountLock(claims.sub, claims.email)) {
+                String profileEmail = p.optString("email", "");
+                if (!email.isEmpty()
+                        && !profileEmail.isEmpty()
+                        && !email.equalsIgnoreCase(profileEmail)) {
                     signOut();
                     return null;
                 }
-                sub = claims.sub;
-                email = "";
-                name = "";
-                exp = claims.exp;
+                if (email.isEmpty()) {
+                    email = profileEmail;
+                }
+                String profileName = p.optString("name", "");
+                if (!profileName.isEmpty()) {
+                    name = profileName;
+                }
             }
             AuthSession session =
                     new AuthSession(idToken, accessToken, refreshToken, sub, email, name, exp);
-            if (!email.isEmpty() && !verifyAllowedAccountLock(session.subject(), session.email())) {
+            if (!verifyAllowedAccountLock(session.subject(), session.email())) {
                 signOut();
                 return null;
             }
@@ -560,6 +583,7 @@ public final class GooglePkceAuthManager {
 
     public void signOut() {
         synchronized (EXCHANGE_LOCK) {
+            authEpoch++;
             lastCompletedCallbackCode = null;
             clearPendingPkceState();
             deviceGuard.removeEncryptedKey(KEY_AUTH_SESSION_JSON);
@@ -578,8 +602,10 @@ public final class GooglePkceAuthManager {
             profileObj.put("email", session.email());
             profileObj.put("name", session.displayName());
             profileObj.put("exp", session.expEpochSeconds());
+            if (!deviceGuard.putEncryptedString(KEY_AUTH_SESSION_JSON, tokenObj.toString())) {
+                throw new IOException("Failed to persist encrypted OIDC session in Keystore");
+            }
             deviceGuard.saveAuthDisplayProfileJson(profileObj.toString());
-            deviceGuard.putEncryptedString(KEY_AUTH_SESSION_JSON, tokenObj.toString());
         } catch (JSONException e) {
             throw new IOException("Failed to serialize authenticated OIDC session", e);
         }

@@ -1221,10 +1221,25 @@ public final class MtlsWsClient implements AutoCloseable {
         if (ioReaderExecutor != null) {
             ioReaderExecutor.shutdownNow();
         }
-        ioReaderExecutor = Executors.newSingleThreadExecutor();
+        ioReaderExecutor =
+                Executors.newSingleThreadExecutor(
+                        r -> {
+                            Thread t = new Thread(r, "chaosterm-ws-reader");
+                            t.setDaemon(true);
+                            return t;
+                        });
         if (!safeExecute(ioReaderExecutor, () -> runConnectionLifecycle(gen))) {
             this.handshakeInFlight = false;
         }
+    }
+
+    private synchronized boolean assignActiveSocketIfCurrent(long gen, Socket socket) {
+        if (!isCurrentGeneration(gen) || !desiredConnected.get()) {
+            closeSocketQuietlyLocal(socket);
+            return false;
+        }
+        this.activeSocket = socket;
+        return true;
     }
 
     static int computePreAuthHandshakeSoTimeoutMs(int connectTimeoutMs) {
@@ -1515,11 +1530,9 @@ public final class MtlsWsClient implements AutoCloseable {
                                     effectiveHost,
                                     effectivePort,
                                     WSS_CACHED_TUNNEL_PROBE_TIMEOUT_MS);
-                    if (!isCurrentGeneration(gen)) {
-                        closeSocketQuietlyLocal(socket);
+                    if (!assignActiveSocketIfCurrent(gen, socket)) {
                         return;
                     }
-                    this.activeSocket = socket;
                     in = new BufferedInputStream(socket.getInputStream(), 16 * 1024);
                     out = new BufferedOutputStream(socket.getOutputStream(), 16 * 1024);
                     performWebSocketUpgrade(effectiveHost, effectivePort, wsPath, in, out);
@@ -1558,11 +1571,9 @@ public final class MtlsWsClient implements AutoCloseable {
                     }
 
                     socket = openSniTlsSocket(effectiveHost, effectivePort, CONNECT_TIMEOUT_MS);
-                    if (!isCurrentGeneration(gen)) {
-                        closeSocketQuietlyLocal(socket);
+                    if (!assignActiveSocketIfCurrent(gen, socket)) {
                         return;
                     }
-                    this.activeSocket = socket;
                     in = new BufferedInputStream(socket.getInputStream(), 16 * 1024);
                     out = new BufferedOutputStream(socket.getOutputStream(), 16 * 1024);
                     performWebSocketUpgrade(effectiveHost, effectivePort, wsPath, in, out);
@@ -1570,11 +1581,9 @@ public final class MtlsWsClient implements AutoCloseable {
                     performMutualAuthHandshake(gen, authSession, in, out, localE2ee);
                 }
             } else {
-                if (!isCurrentGeneration(gen)) {
-                    closeSocketQuietlyLocal(socket);
+                if (!assignActiveSocketIfCurrent(gen, socket)) {
                     return;
                 }
-                this.activeSocket = socket;
                 // Direct LAN mTLS uses PinnedMtlsFactory (zero-CA constant-time leaf SPKI SHA-256 pinning
                 // + leaf.checkValidity() + hostMacProofHmacHex) rather than HTTPS SAN hostname matching
                 // so workstation DHCP LAN IP changes do not cause false-negative lockouts.
@@ -1594,13 +1603,14 @@ public final class MtlsWsClient implements AutoCloseable {
             final boolean autoSendQuietWatch;
             final boolean autoAlertsMuted;
             final List<String> autoWatchedIds;
+            final ActiveTransport establishedTransport;
             synchronized (this) {
                 if (!isCurrentGeneration(gen)) {
                     closeSocketQuietlyLocal(socket);
                     return;
                 }
                 socket.setSoTimeout(effectiveReadTimeoutMs());
-                this.activeTransport =
+                establishedTransport =
                         new ActiveTransport(
                                 gen,
                                 socket,
@@ -1608,6 +1618,7 @@ public final class MtlsWsClient implements AutoCloseable {
                                 localE2ee,
                                 useWssRelay,
                                 effectiveHost + ":" + effectivePort);
+                this.activeTransport = establishedTransport;
                 this.activeSocket = socket;
                 this.handshakeInFlight = false;
                 authenticated.set(true);
@@ -1619,40 +1630,32 @@ public final class MtlsWsClient implements AutoCloseable {
                 startKeepalivePing(gen, autoSendQuietWatch ? effectivePingIntervalSeconds() : 1L);
             }
 
-            if (autoSendQuietWatch) {
-                String quietJson =
-                        WsEnvelopeCodec.encode(buildWatchModeSetEnvelope(true, autoWatchedIds));
-                if (localE2ee != null) {
-                    quietJson = localE2ee.sealUtf8Frame(quietJson);
+            try {
+                if (autoSendQuietWatch) {
+                    String quietJson =
+                            WsEnvelopeCodec.encode(buildWatchModeSetEnvelope(true, autoWatchedIds));
+                    writePlainJsonSync(establishedTransport, quietJson);
+                } else if (autoAlertsMuted) {
+                    String muteJson =
+                            WsEnvelopeCodec.encode(
+                                    buildWatchModeSetEnvelope(false, Collections.emptyList()));
+                    writePlainJsonSync(establishedTransport, muteJson);
                 }
-                writeMaskedFrameSync(
-                        out, OPCODE_TEXT, quietJson.getBytes(StandardCharsets.UTF_8));
-            } else if (autoAlertsMuted) {
-                String muteJson =
-                        WsEnvelopeCodec.encode(
-                                buildWatchModeSetEnvelope(false, Collections.emptyList()));
-                if (localE2ee != null) {
-                    muteJson = localE2ee.sealUtf8Frame(muteJson);
+
+                if (Boolean.TRUE.equals(this.hostSudoSupported)
+                        && !Boolean.valueOf(this.localDesiredAllowSudo).equals(this.hostAllowSudo)) {
+                    String sudoSyncJson =
+                            WsEnvelopeCodec.encode(
+                                    WsEnvelope.updateHostSettings(
+                                            "sudo-sync-" + requestSeq.incrementAndGet(),
+                                            this.localDesiredAllowSudo));
+                    writePlainJsonSync(establishedTransport, sudoSyncJson);
                 }
-                writeMaskedFrameSync(
-                        out, OPCODE_TEXT, muteJson.getBytes(StandardCharsets.UTF_8));
+            } catch (GeneralSecurityException sealEx) {
+                throw new IOException("Failed to seal post-auth control frame", sealEx);
             }
 
-            if (Boolean.TRUE.equals(this.hostSudoSupported)
-                    && !Boolean.valueOf(this.localDesiredAllowSudo).equals(this.hostAllowSudo)) {
-                String sudoSyncJson =
-                        WsEnvelopeCodec.encode(
-                                WsEnvelope.updateHostSettings(
-                                        "sudo-sync-" + requestSeq.incrementAndGet(),
-                                        this.localDesiredAllowSudo));
-                if (localE2ee != null) {
-                    sudoSyncJson = localE2ee.sealUtf8Frame(sudoSyncJson);
-                }
-                writeMaskedFrameSync(
-                        out, OPCODE_TEXT, sudoSyncJson.getBytes(StandardCharsets.UTF_8));
-            }
-
-            flushQueuedReconnectInputs(this.activeTransport);
+            flushQueuedReconnectInputs(establishedTransport);
             List<TerminalSessionModel> current = snapshotSessions();
             mainHandler.post(() -> listener.onConnected(displayHost, displayPort, current));
 
@@ -1947,6 +1950,9 @@ public final class MtlsWsClient implements AutoCloseable {
                     throw new SecurityAlertException(
                             "Workstation MAC proof verification failed! Terminating mTLS tunnel.");
                 }
+            } else if (config.lockedProductionBuild()) {
+                throw new SecurityAlertException(
+                        "Locked build missing expected workstation MAC proof key.");
             }
 
             Long srvTs =
@@ -2975,14 +2981,12 @@ public final class MtlsWsClient implements AutoCloseable {
                 if (fragmentedBuffer == null) {
                     throw new IOException("Unexpected WebSocket continuation frame");
                 }
-                synchronized (fragmentedBuffer) {
-                    if (fragmentedBuffer.size() + framePayload.length > MAX_FRAME_PAYLOAD_BYTES) {
-                        throw new IOException("Fragmented WebSocket message exceeds 4 MiB cap");
-                    }
-                    fragmentedBuffer.write(framePayload);
-                    if (fin) {
-                        return new WsFrame(fragmentedOpcode, fragmentedBuffer.toByteArray());
-                    }
+                if (fragmentedBuffer.size() + framePayload.length > MAX_FRAME_PAYLOAD_BYTES) {
+                    throw new IOException("Fragmented WebSocket message exceeds 4 MiB cap");
+                }
+                fragmentedBuffer.write(framePayload);
+                if (fin) {
+                    return new WsFrame(fragmentedOpcode, fragmentedBuffer.toByteArray());
                 }
             } else {
                 if (fragmentedBuffer != null) {
@@ -2993,7 +2997,9 @@ public final class MtlsWsClient implements AutoCloseable {
                     return new WsFrame(opcode, framePayload);
                 }
                 fragmentedOpcode = opcode;
-                fragmentedBuffer = new ByteArrayOutputStream(framePayload.length * 2);
+                int initialCap =
+                        (int) Math.min(Math.max((long) framePayload.length * 2L, 256L), 65_536L);
+                fragmentedBuffer = new ByteArrayOutputStream(initialCap);
                 fragmentedBuffer.write(framePayload);
             }
         }

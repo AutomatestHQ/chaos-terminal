@@ -450,9 +450,9 @@ final class TerminalKeyDockController {
                 outState.putString(STATE_COMPOSER_DRAFT, draft);
             }
         }
-        List<String> entries = historyNavigator.entriesSnapshot();
-        if (!entries.isEmpty()) {
-            outState.putStringArrayList(STATE_COMMAND_HISTORY, new ArrayList<>(entries));
+        // Omit full command history (up to 400 KiB UTF-16) from Binder saved-state Parcel;
+        // restoreInstanceState() reloads history from diskCache to avoid TransactionTooLargeException.
+        if (!historyNavigator.isEmpty()) {
             outState.putInt(STATE_HISTORY_CURSOR, historyNavigator.historyCursor());
         }
         String savedUnsent = historyNavigator.savedUnsentDraftBeforeHistory();

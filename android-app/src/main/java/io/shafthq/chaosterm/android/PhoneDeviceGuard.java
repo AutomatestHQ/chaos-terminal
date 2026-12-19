@@ -238,6 +238,13 @@ public final class PhoneDeviceGuard {
                     "Production build missing hardware device lock hash.",
                     diag);
         }
+        if (config.lockedProductionBuild() && isBlank(config.expectedHostMacProofHash())) {
+            return new IntegrityStatus(
+                    false,
+                    strongBoxActive,
+                    "Production build missing workstation MAC proof hash.",
+                    diag);
+        }
 
         // 3. Verify Android device model hash when configured.
         if (!isBlank(expectedModelHash)) {
