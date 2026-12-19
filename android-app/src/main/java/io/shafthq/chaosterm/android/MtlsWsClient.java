@@ -2134,6 +2134,9 @@ public final class MtlsWsClient implements AutoCloseable {
                         if (msg.activeCommand() != null) {
                             session.setActiveCommand(msg.activeCommand());
                         }
+                        if (msg.agentKind() != null) {
+                            session.setServerAgentKind(msg.agentKind());
+                        }
                         session.updateSubagentRoster(
                                 msg.activeSubagentCount(),
                                 msg.hiddenSubagentCount(),
@@ -2225,6 +2228,9 @@ public final class MtlsWsClient implements AutoCloseable {
                         } else {
                             session.setActivityState(activityState);
                             session.setActiveCommand(activeCommand);
+                            if (msg.agentKind() != null) {
+                                session.setServerAgentKind(msg.agentKind());
+                            }
                             if (msg.activeSubagentCount() > 0
                                     || msg.hiddenSubagentCount() > 0
                                     || !msg.subagents().isEmpty()
@@ -2621,6 +2627,7 @@ public final class MtlsWsClient implements AutoCloseable {
         }
         target.setActivityState(running ? s.activityState() : TerminalSessionModel.STATE_IDLE);
         target.setActiveCommand(running ? s.activeCommand() : "");
+        target.setServerAgentKind(running ? s.agentKind() : "");
         target.updateSubagentRoster(
                 running ? s.activeSubagentCount() : 0,
                 running ? s.hiddenSubagentCount() : 0,

@@ -24,6 +24,41 @@ public final class ViewportMetricsCalculator {
     public static final float MAX_FONT_SP = 22.0f;
     public static final int ROW_HORIZ_PAD_DP = 4;
 
+    public record TapCoordinates(
+            int adapterPos, int screenRow1Based, int col1Based, boolean inLiveViewport) {}
+
+    public static TapCoordinates resolveTapCoordinates(
+            int adapterPos,
+            int displayLineCount,
+            int ptyRows,
+            int ptyCols,
+            float tapX,
+            int listPaddingLeftPx,
+            float cellAdvancePx,
+            float density) {
+        if (adapterPos < 0 || displayLineCount <= 0) {
+            return null;
+        }
+        int safeRows = Math.max(1, ptyRows);
+        int safeCols = Math.max(1, ptyCols);
+        int firstLiveAdapterPos = displayLineCount - safeRows;
+        int screenRow1Based = (adapterPos - firstLiveAdapterPos) + 1;
+        boolean inLiveViewport = screenRow1Based >= 1 && screenRow1Based <= safeRows;
+        float safeDensity = sanitizeDensity(density, 1.0f);
+        int rowHorizPadPx = Math.round(ROW_HORIZ_PAD_DP * safeDensity);
+        float safeAdvance = Math.max(1f, cellAdvancePx);
+        int col1Based =
+                Math.max(
+                        1,
+                        Math.min(
+                                safeCols,
+                                (int) Math.floor(
+                                                Math.max(0f, tapX - listPaddingLeftPx - rowHorizPadPx)
+                                                        / safeAdvance)
+                                        + 1));
+        return new TapCoordinates(adapterPos, screenRow1Based, col1Based, inLiveViewport);
+    }
+
     private static final int SCROLLBAR_RESERVE_DP = 2;
     private static final String SAMPLE_64M =
             "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM";

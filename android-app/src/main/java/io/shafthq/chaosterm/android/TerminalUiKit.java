@@ -574,12 +574,12 @@ final class TerminalUiKit {
             if (activeSubs > 0) {
                 return "Running · "
                         + activeSubs
-                        + (activeSubs == 1 ? " subagent ▾" : " subagents ▾");
+                        + (activeSubs == 1 ? " subagent" : " subagents");
             }
             if (totalSubs > 0) {
                 return "Running · "
                         + totalSubs
-                        + (totalSubs == 1 ? " subagent ▾" : " subagents ▾");
+                        + (totalSubs == 1 ? " subagent" : " subagents");
             }
             return "Running";
         }
@@ -587,7 +587,7 @@ final class TerminalUiKit {
             if (totalSubs > 0) {
                 return "Turn Done · "
                         + totalSubs
-                        + (totalSubs == 1 ? " subagent ▾" : " subagents ▾");
+                        + (totalSubs == 1 ? " subagent" : " subagents");
             }
             return "Turn Done";
         }
@@ -595,7 +595,7 @@ final class TerminalUiKit {
             return "Exited";
         }
         if (totalSubs > 0) {
-            return "Idle · " + totalSubs + (totalSubs == 1 ? " subagent ▾" : " subagents ▾");
+            return "Idle · " + totalSubs + (totalSubs == 1 ? " subagent" : " subagents");
         }
         return "Idle";
     }
@@ -689,10 +689,6 @@ final class TerminalUiKit {
             default void onTopStatePillTapped() {}
 
             default void onOpenActiveQuestionSheet() {}
-
-            default void onOpenSubagentsSheet() {}
-
-            default void onQuickExpandSubagentsTui() {}
         }
 
         private final Activity activity;
@@ -733,12 +729,6 @@ final class TerminalUiKit {
         private String dismissedQuestionFingerprint = null;
         private String lastRenderedQuestionBannerKey = null;
 
-        LinearLayout activeSubagentsBannerView;
-        GradientDrawable activeSubagentsBannerBg;
-        TextView activeSubagentsBannerText;
-        TextView activeSubagentsInspectBtn;
-        TextView activeSubagentsTuiBtn;
-        private String lastRenderedSubagentsBannerKey = null;
         LinearLayout topHandshakeBannerView;
         TextView topHandshakeBannerText;
 
@@ -922,7 +912,6 @@ final class TerminalUiKit {
             addHudChildWithBottomMargin(
                     topHudHeaderSlot, copySheetController.buildFindInScrollbackHudBar(), d(2));
             addHudChildWithBottomMargin(topHudHeaderSlot, buildAgentQuestionBanner(pal), d(2));
-            addHudChildWithBottomMargin(topHudHeaderSlot, buildActiveSubagentsBanner(pal), d(2));
             addHudChildWithBottomMargin(topHudHeaderSlot, buildForegroundAlertHudChip(pal), d(2));
             addHudChildWithBottomMargin(topHudHeaderSlot, buildTopHandshakeIndicatorBanner(pal), d(2));
             addHudChildWithBottomMargin(topHudHeaderSlot, buildPartialReplayBanner(pal), d(2));
@@ -1370,132 +1359,6 @@ final class TerminalUiKit {
             return agentQuestionBannerView;
         }
 
-        LinearLayout buildActiveSubagentsBanner(ThemePalette pal) {
-            activeSubagentsBannerView = new LinearLayout(activity);
-            activeSubagentsBannerView.setOrientation(LinearLayout.HORIZONTAL);
-            activeSubagentsBannerView.setGravity(Gravity.CENTER_VERTICAL);
-            activeSubagentsBannerView.setMinimumHeight(d(36));
-            activeSubagentsBannerView.setPadding(d(10), d(4), d(6), d(4));
-            activeSubagentsBannerView.setElevation(d(5));
-            activeSubagentsBannerBg =
-                    roundedSurface(pal.rawCyanTint, d(10), Math.max(1, d(1)), pal.accentCyan);
-            activeSubagentsBannerView.setBackground(activeSubagentsBannerBg);
-            activeSubagentsBannerView.setClickable(true);
-            activeSubagentsBannerView.setFocusable(true);
-            activeSubagentsBannerView.setOnClickListener(v -> actions.onOpenSubagentsSheet());
-            activeSubagentsBannerView.setVisibility(View.GONE);
-
-            activeSubagentsBannerText = new TextView(activity);
-            activeSubagentsBannerText.setTextColor(pal.accentCyan);
-            activeSubagentsBannerText.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            activeSubagentsBannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-            activeSubagentsBannerText.setSingleLine(true);
-            activeSubagentsBannerText.setEllipsize(TextUtils.TruncateAt.END);
-            LinearLayout.LayoutParams txtLp =
-                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            txtLp.setMarginEnd(d(6));
-            activeSubagentsBannerView.addView(activeSubagentsBannerText, txtLp);
-
-            activeSubagentsInspectBtn =
-                    createCompactBannerButton(
-                            activity,
-                            "Expand ▾",
-                            pal.jumpPillFill,
-                            pal.jumpPillText,
-                            pal.accentCyan);
-            activeSubagentsInspectBtn.setMinHeight(d(MIN_TOUCH_TARGET_DP));
-            activeSubagentsInspectBtn.setMinimumHeight(d(MIN_TOUCH_TARGET_DP));
-            activeSubagentsInspectBtn.setBackground(
-                    new InsetDrawable(
-                            roundedSurface(pal.jumpPillFill, d(10), d(1), pal.accentCyan),
-                            0,
-                            d(10),
-                            0,
-                            d(10)));
-            activeSubagentsInspectBtn.setPadding(d(9), d(10), d(9), d(10));
-            activeSubagentsInspectBtn.setOnClickListener(v -> actions.onOpenSubagentsSheet());
-            LinearLayout.LayoutParams insLp =
-                    new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT);
-            insLp.setMarginEnd(d(4));
-            activeSubagentsBannerView.addView(activeSubagentsInspectBtn, insLp);
-
-            activeSubagentsTuiBtn =
-                    createCompactBannerButton(
-                            activity, "⇄ TUI", pal.bgElevated, pal.textPrimary, pal.border);
-            activeSubagentsTuiBtn.setMinHeight(d(MIN_TOUCH_TARGET_DP));
-            activeSubagentsTuiBtn.setMinimumHeight(d(MIN_TOUCH_TARGET_DP));
-            activeSubagentsTuiBtn.setBackground(
-                    new InsetDrawable(
-                            roundedSurface(pal.bgElevated, d(10), d(1), pal.border),
-                            0,
-                            d(10),
-                            0,
-                            d(10)));
-            activeSubagentsTuiBtn.setPadding(d(8), d(10), d(8), d(10));
-            activeSubagentsTuiBtn.setContentDescription("Focus or expand subagents tray in terminal TUI");
-            activeSubagentsTuiBtn.setOnClickListener(v -> actions.onQuickExpandSubagentsTui());
-            activeSubagentsBannerView.addView(activeSubagentsTuiBtn);
-            return activeSubagentsBannerView;
-        }
-
-        void bindActiveSubagentsBanner(TerminalSessionModel active, ThemePalette pal) {
-            if (activeSubagentsBannerView == null || activeSubagentsBannerText == null) {
-                return;
-            }
-            int activeSubs = (active != null && active.running()) ? active.cachedActiveSubagentCount() : 0;
-            int hiddenSubs = (active != null && active.running()) ? active.cachedHiddenSubagentCount() : 0;
-            List<TerminalAgentStateDetector.SubagentInfo> subs =
-                    active != null ? active.cachedSubagents() : Collections.emptyList();
-            if (activeSubs <= 0) {
-                if (activeSubagentsBannerView.getVisibility() != View.GONE) {
-                    activeSubagentsBannerView.setVisibility(View.GONE);
-                    syncHeaderSlotVisibility();
-                }
-                lastRenderedSubagentsBannerKey = null;
-                return;
-            }
-            String leadName = "";
-            for (int i = 0; i < subs.size(); i++) {
-                TerminalAgentStateDetector.SubagentInfo info = subs.get(i);
-                if (info.active() && !info.name().isEmpty()) {
-                    leadName = info.name();
-                    break;
-                }
-            }
-            if (leadName.isEmpty() && !subs.isEmpty()) {
-                leadName = subs.get(0).name();
-            }
-            StringBuilder label = new StringBuilder(64);
-            label.append("🤖 ")
-                    .append(activeSubs)
-                    .append(activeSubs == 1 ? " Subagent" : " Subagents");
-            if (!leadName.isEmpty()) {
-                label.append(" · ").append(leadName);
-            }
-            if (hiddenSubs > 0) {
-                label.append(" (+").append(hiddenSubs).append(" more)");
-            }
-            String rendered = label.toString();
-            String key = active.sessionId() + "|" + rendered + "|" + (pal != null && pal.isLight);
-            if (!Objects.equals(key, lastRenderedSubagentsBannerKey)) {
-                lastRenderedSubagentsBannerKey = key;
-                activeSubagentsBannerText.setText(rendered);
-                activeSubagentsBannerView.setContentDescription(
-                        rendered + ". Tap to expand and inspect all subagents");
-            }
-            if (pal != null && activeSubagentsBannerBg != null) {
-                activeSubagentsBannerBg.setColor(pal.rawCyanTint);
-                activeSubagentsBannerBg.setStroke(Math.max(1, d(1)), pal.accentCyan);
-                activeSubagentsBannerText.setTextColor(pal.accentCyan);
-            }
-            if (activeSubagentsBannerView.getVisibility() != View.VISIBLE) {
-                activeSubagentsBannerView.setVisibility(View.VISIBLE);
-                syncHeaderSlotVisibility();
-            }
-        }
-
         void unDismissAgentQuestionBanner() {
             this.dismissedQuestionFingerprint = null;
         }
@@ -1802,12 +1665,6 @@ final class TerminalUiKit {
                 agentQuestionBannerView.setVisibility(View.GONE);
                 syncHeaderSlotVisibility();
             }
-            if (activeSubagentsBannerView != null
-                    && activeSubagentsBannerView.getVisibility() != View.GONE) {
-                activeSubagentsBannerView.setVisibility(View.GONE);
-                lastRenderedSubagentsBannerKey = null;
-                syncHeaderSlotVisibility();
-            }
             topSessionTitleView.setText("ChaosTerminal");
             if (topSessionStatePillView != null) {
                 topSessionStatePillView.setVisibility(View.GONE);
@@ -1852,7 +1709,6 @@ final class TerminalUiKit {
                 pillFillColor = pal.bgElevated;
             }
             bindAgentQuestionBanner(active, pal);
-            bindActiveSubagentsBanner(active, pal);
 
             if (topSessionStatePillView != null && topSessionStatePillBg != null) {
                 String pillKey = pal.isLight + "|" + statePillText;
@@ -2109,29 +1965,6 @@ final class TerminalUiKit {
                                 d(7),
                                 d(7)));
                 agentQuestionDismissBtn.setPadding(d(7), d(7), d(7), d(7));
-            }
-            if (activeSubagentsBannerView != null && activeSubagentsBannerBg != null) {
-                activeSubagentsBannerBg.setColor(pal.rawCyanTint);
-                activeSubagentsBannerBg.setStroke(Math.max(1, d(1)), pal.accentCyan);
-                activeSubagentsBannerText.setTextColor(pal.accentCyan);
-                activeSubagentsInspectBtn.setTextColor(pal.jumpPillText);
-                activeSubagentsInspectBtn.setBackground(
-                        new InsetDrawable(
-                                roundedSurface(pal.jumpPillFill, d(10), d(1), pal.accentCyan),
-                                0,
-                                d(10),
-                                0,
-                                d(10)));
-                activeSubagentsInspectBtn.setPadding(d(9), d(10), d(9), d(10));
-                activeSubagentsTuiBtn.setTextColor(pal.textPrimary);
-                activeSubagentsTuiBtn.setBackground(
-                        new InsetDrawable(
-                                roundedSurface(pal.bgElevated, d(10), d(1), pal.border),
-                                0,
-                                d(10),
-                                0,
-                                d(10)));
-                activeSubagentsTuiBtn.setPadding(d(8), d(10), d(8), d(10));
             }
             if (topHandshakeBannerView != null) {
                 topHandshakeBannerView.setBackground(

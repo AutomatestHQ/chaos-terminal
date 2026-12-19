@@ -232,6 +232,35 @@ public final class TerminalKeyEncoder {
         return "\033[" + lowerBase + ";" + mod + "u";
     }
 
+    /**
+     * Encodes a left-button mouse click (press + release pair) at 1-based terminal coordinates.
+     * Uses DEC SGR ({@code ?1006h}) when {@code sgrEncoding} is true, or legacy X10 encoding for
+     * coordinates {@code <= 223}. Returns an empty array when coordinates are out of range.
+     */
+    public static String[] encodeMouseLeftClick(
+            int col1Based, int row1Based, boolean sgrEncoding) {
+        if (col1Based < 1 || row1Based < 1) {
+            return new String[0];
+        }
+        if (sgrEncoding) {
+            return new String[] {
+                "\033[<0;" + col1Based + ";" + row1Based + "M",
+                "\033[<0;" + col1Based + ";" + row1Based + "m"
+            };
+        }
+        if (col1Based > 223 || row1Based > 223) {
+            return new String[0];
+        }
+        char cbPress = (char) 32;
+        char cbRelease = (char) (32 + 3);
+        char cx = (char) (32 + col1Based);
+        char cy = (char) (32 + row1Based);
+        return new String[] {
+            "\033[M" + cbPress + cx + cy,
+            "\033[M" + cbRelease + cx + cy
+        };
+    }
+
     public static String sanitizePastePayload(CharSequence text) {
         if (text == null || text.length() == 0) {
             return "";

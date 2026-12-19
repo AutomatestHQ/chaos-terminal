@@ -3227,6 +3227,7 @@ public final class PtySessionManager implements AutoCloseable {
         private volatile String activityState = SessionSummary.STATE_IDLE;
         private volatile boolean testingActivityStatePinned = false;
         private volatile String activeCommand = "";
+        private volatile String agentKind = "";
         private volatile int activeSubagentCount = 0;
         private volatile int hiddenSubagentCount = 0;
         private volatile List<TerminalAgentStateDetector.SubagentInfo> subagents = List.of();
@@ -3363,7 +3364,8 @@ public final class PtySessionManager implements AutoCloseable {
                     this.activeSubagentCount,
                     this.hiddenSubagentCount,
                     this.subagents,
-                    this.questionPrompt);
+                    this.questionPrompt,
+                    this.agentKind);
         }
 
         WsEnvelope evaluateStateDetectorTick(long nowMillis) {
@@ -3393,6 +3395,7 @@ public final class PtySessionManager implements AutoCloseable {
             final TerminalAgentStateDetector.StepEvaluation step;
             final String nextState;
             final String nextCmd;
+            final String nextAgentKind;
             final int nextActiveSubs;
             final int nextHiddenSubs;
             final List<TerminalAgentStateDetector.SubagentInfo> nextSubagents;
@@ -3401,6 +3404,7 @@ public final class PtySessionManager implements AutoCloseable {
                 step = stateDetector.evaluate(procSnap, hookSignal, nowMillis);
                 nextState = step.currentState().name();
                 nextCmd = step.activeCommand();
+                nextAgentKind = step.effectiveAgentKind().wireName();
                 nextActiveSubs = step.activeSubagentCount();
                 nextHiddenSubs = step.hiddenSubagentCount();
                 nextSubagents = step.subagents();
@@ -3413,6 +3417,10 @@ public final class PtySessionManager implements AutoCloseable {
                     }
                     if (!Objects.equals(this.activeCommand, nextCmd)) {
                         this.activeCommand = nextCmd;
+                        stateOrMetaChanged = true;
+                    }
+                    if (!Objects.equals(this.agentKind, nextAgentKind)) {
+                        this.agentKind = nextAgentKind;
                         stateOrMetaChanged = true;
                     }
                     if (this.activeSubagentCount != nextActiveSubs) {
@@ -3457,7 +3465,10 @@ public final class PtySessionManager implements AutoCloseable {
                         nextActiveSubs,
                         nextHiddenSubs,
                         nextSubagents,
-                        alertPrompt);
+                        alertPrompt)
+                        .toBuilder()
+                        .agentKind(nextAgentKind.isEmpty() ? null : nextAgentKind)
+                        .build();
             }
             return null;
         }
@@ -4248,7 +4259,8 @@ public final class PtySessionManager implements AutoCloseable {
                     activeSubagentCount,
                     hiddenSubagentCount,
                     subagents,
-                    questionPrompt);
+                    questionPrompt,
+                    agentKind);
         }
     }
 

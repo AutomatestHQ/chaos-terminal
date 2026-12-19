@@ -88,6 +88,9 @@ public final class WsEnvelopeCodec {
                 frame.activeCommand() == null
                         ? null
                         : TerminalAgentStateDetector.sanitizeAndRedact(frame.activeCommand(), 200));
+        if (frame.agentKind() != null && !frame.agentKind().isEmpty()) {
+            first = appendStr(sb, first, "agentKind", frame.agentKind());
+        }
         boolean isActStateFrame = WsEnvelope.TYPE_SESSION_ACTIVITY_STATE.equals(frame.type());
         if (isActStateFrame || frame.activeSubagentCount() > 0) {
             first = appendInt(sb, first, "activeSubagentCount", frame.activeSubagentCount());
@@ -196,6 +199,9 @@ public final class WsEnvelopeCodec {
                 }
                 if (s.subagents() != null && !s.subagents().isEmpty()) {
                     sf = appendSubagents(sb, sf, s.subagents());
+                }
+                if (s.agentKind() != null && !s.agentKind().isEmpty()) {
+                    sf = appendStr(sb, sf, "agentKind", s.agentKind());
                 }
                 if (s.questionPrompt() != null) {
                     appendQuestionPrompt(sb, sf, s.questionPrompt());
@@ -331,6 +337,10 @@ public final class WsEnvelopeCodec {
         String activeCommand = rawActiveCmd == null
                 ? null
                 : TerminalAgentStateDetector.sanitizeAndRedact(rawActiveCmd, 200);
+        String rawAgentKind = StrictJson.optString(map, "agentKind");
+        String agentKind = (rawAgentKind == null || rawAgentKind.isEmpty())
+                ? null
+                : TerminalAgentStateDetector.AgentKind.fromWireName(rawAgentKind).wireName();
         int activeSubagentCount = Math.max(0, StrictJson.optIntOrDefault(map, "activeSubagentCount", 0));
         int hiddenSubagentCount = Math.max(0, StrictJson.optIntOrDefault(map, "hiddenSubagentCount", 0));
         List<TerminalAgentStateDetector.SubagentInfo> subagents = decodeSubagents(map.get("subagents"));
@@ -441,7 +451,8 @@ public final class WsEnvelopeCodec {
                             Math.max(0, StrictJson.optIntOrDefault(sm, "activeSubagentCount", 0)),
                             Math.max(0, StrictJson.optIntOrDefault(sm, "hiddenSubagentCount", 0)),
                             decodeSubagents(sm.get("subagents")),
-                            decodeQuestionPrompt(sm.get("questionPrompt"))));
+                            decodeQuestionPrompt(sm.get("questionPrompt")),
+                            StrictJson.optString(sm, "agentKind")));
                 }
             }
         }
@@ -498,6 +509,7 @@ public final class WsEnvelopeCodec {
                 .hiddenSubagentCount(hiddenSubagentCount)
                 .subagents(subagents)
                 .questionPrompt(questionPrompt)
+                .agentKind(agentKind)
                 .build();
     }
 

@@ -34,6 +34,7 @@ public final class SessionSummary {
     private final int hiddenSubagentCount;
     private final List<TerminalAgentStateDetector.SubagentInfo> subagents;
     private final TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt;
+    private final String agentKind;
 
     public SessionSummary(
             String sessionId,
@@ -126,6 +127,33 @@ public final class SessionSummary {
             List<TerminalAgentStateDetector.SubagentInfo> subagents,
             TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt
     ) {
+        this(sessionId, title, cwd, cols, rows, backend, alive, exitCode, lastLine, createdEpochMillis,
+                activityState, activeCommand, outputWatermark, exitedAtMs, customTitleLocked,
+                activeSubagentCount, hiddenSubagentCount, subagents, questionPrompt, "");
+    }
+
+    public SessionSummary(
+            String sessionId,
+            String title,
+            String cwd,
+            int cols,
+            int rows,
+            String backend,
+            boolean alive,
+            int exitCode,
+            String lastLine,
+            long createdEpochMillis,
+            String activityState,
+            String activeCommand,
+            long outputWatermark,
+            long exitedAtMs,
+            boolean customTitleLocked,
+            int activeSubagentCount,
+            int hiddenSubagentCount,
+            List<TerminalAgentStateDetector.SubagentInfo> subagents,
+            TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt,
+            String agentKind
+    ) {
         if (sessionId == null || sessionId.trim().isEmpty()) {
             throw new IllegalArgumentException("SessionSummary id must not be null or blank");
         }
@@ -160,6 +188,7 @@ public final class SessionSummary {
             this.subagents = cleaned.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(cleaned));
         }
         this.questionPrompt = questionPrompt;
+        this.agentKind = TerminalAgentStateDetector.AgentKind.fromWireName(agentKind).wireName();
     }
 
     public String sessionId() { return sessionId; }
@@ -184,6 +213,7 @@ public final class SessionSummary {
     public int hiddenSubagentCount() { return hiddenSubagentCount; }
     public List<TerminalAgentStateDetector.SubagentInfo> subagents() { return subagents; }
     public TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt() { return questionPrompt; }
+    public String agentKind() { return agentKind; }
 
     public WireFrame.SessionSummary toWireSessionSummary() {
         return new WireFrame.SessionSummary(
@@ -224,7 +254,8 @@ public final class SessionSummary {
                 && Objects.equals(activityState, that.activityState)
                 && Objects.equals(activeCommand, that.activeCommand)
                 && Objects.equals(subagents, that.subagents)
-                && Objects.equals(questionPrompt, that.questionPrompt);
+                && Objects.equals(questionPrompt, that.questionPrompt)
+                && Objects.equals(agentKind, that.agentKind);
     }
 
     @Override
@@ -233,7 +264,7 @@ public final class SessionSummary {
                 sessionId, title, cwd, cols, rows, backend, alive, exitCode,
                 lastLine, createdEpochMillis, activityState, activeCommand,
                 outputWatermark, exitedAtMs, customTitleLocked,
-                activeSubagentCount, hiddenSubagentCount, subagents, questionPrompt);
+                activeSubagentCount, hiddenSubagentCount, subagents, questionPrompt, agentKind);
     }
 
     @Override
@@ -244,6 +275,7 @@ public final class SessionSummary {
                 + ", alive=" + alive
                 + ", activityState=" + activityState
                 + ", activeCommand=" + activeCommand
+                + ", agentKind=" + agentKind
                 + ", outputWatermark=" + outputWatermark
                 + ", exitedAtMs=" + exitedAtMs
                 + ", customTitleLocked=" + customTitleLocked

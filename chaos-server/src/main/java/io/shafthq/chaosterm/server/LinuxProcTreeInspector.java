@@ -75,8 +75,7 @@ public final class LinuxProcTreeInspector {
             "(?i)(?:^|[/\\\\._\\-])(daemon|helper|watcher|service|broker|proxy|monitor|agentd)(?:$|[/\\\\._\\-])");
 
     private static final Set<String> OTHER_AGENT_BINS = Set.of(
-            "gemini", "opencode", "aider", "goose", "cline", "amp", "qwen",
-            "cursor", "cursor-agent", "copilot", "gh-copilot");
+            "aider", "goose", "cline", "amp", "qwen");
 
     private static final Set<String> SUBAGENT_NON_INTERACTIVE_FLAGS = Set.of(
             "-p", "--print", "exec", "--headless", "--subagent", "--non-interactive", "--batch");
@@ -85,8 +84,18 @@ public final class LinuxProcTreeInspector {
             "(?i)(?:^|[/\\\\])(agy|antigravity)(?:-cli)?(?:[/\\\\]|$|\\.(?:js|mjs|cjs|py)$)");
     private static final Pattern CLAUDE_PATH_SEGMENT = Pattern.compile(
             "(?i)(?:@anthropic-ai/claude-code|(?:^|[/\\\\])(claude|claude-code)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$))");
+    private static final Pattern GEMINI_PATH_SEGMENT = Pattern.compile(
+            "(?i)(?:@google/gemini-cli|(?:^|[/\\\\])(gemini|gemini-cli)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$))");
     private static final Pattern CODEX_PATH_SEGMENT = Pattern.compile(
             "(?i)(?:@openai/codex|(?:^|[/\\\\])(codex|codex-cli|codex-(?:[a-z0-9_]+-)*linux(?:-[a-z0-9_]+)*)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$))");
+    private static final Pattern GROK_PATH_SEGMENT = Pattern.compile(
+            "(?i)(?:^|[/\\\\])(grok|grok-cli|grok-build)(?:[/\\\\]|$|\\.(?:js|mjs|cjs|py)$)");
+    private static final Pattern COPILOT_PATH_SEGMENT = Pattern.compile(
+            "(?i)(?:@github/copilot(?:-cli)?|(?:^|[/\\\\])(copilot|gh-copilot)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$))");
+    private static final Pattern OPENCODE_PATH_SEGMENT = Pattern.compile(
+            "(?i)(?:^|[/\\\\])(opencode|opencode-ai)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$)");
+    private static final Pattern CURSOR_PATH_SEGMENT = Pattern.compile(
+            "(?i)(?:(?:^|[/\\\\])(cursor-agent)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$)|[/\\\\]\\.cursor[/\\\\]agent(?:$|[/\\\\]))");
 
     private static final Pattern CODEX_BINARY_BASENAME = Pattern.compile(
             "(?i)^codex(?:-(?:cli|(?:[a-z0-9_]+-)*linux(?:-[a-z0-9_]+)*))?$");
@@ -499,6 +508,21 @@ public final class LinuxProcTreeInspector {
                 if (commLow.contains("antigravity") || commLow.equals("agy") || commLow.equals("agy-cli")) {
                     return new ClassifiedCommand(AgentKind.AGY, "agy", false, false);
                 }
+                if (commLow.contains("opencode")) {
+                    return new ClassifiedCommand(AgentKind.OPENCODE, "opencode", false, false);
+                }
+                if (commLow.contains("copilot") && !commLow.contains("language-server")) {
+                    return new ClassifiedCommand(AgentKind.COPILOT, "copilot", false, false);
+                }
+                if (commLow.contains("cursor-agent") || commLow.equals("cursor")) {
+                    return new ClassifiedCommand(AgentKind.CURSOR, "cursor", false, false);
+                }
+                if (commLow.equals("gemini") || commLow.equals("gemini-cli")) {
+                    return new ClassifiedCommand(AgentKind.GEMINI, "gemini", false, false);
+                }
+                if (commLow.equals("grok") || commLow.equals("grok-cli") || commLow.equals("grok-build")) {
+                    return new ClassifiedCommand(AgentKind.GROK, "grok", false, false);
+                }
             }
             String resolvedName = effectiveRunnerLow;
             if (targetToken != null && !isInterpreterWrapper(effectiveRunnerLow)) {
@@ -524,9 +548,32 @@ public final class LinuxProcTreeInspector {
                 || (fullToken != null && CLAUDE_PATH_SEGMENT.matcher(fullToken).find())) {
             return new AgentMatch(AgentKind.CLAUDE, "claude");
         }
+        if ("gemini".equals(cleanBase) || "gemini-cli".equals(cleanBase)
+                || (fullToken != null && GEMINI_PATH_SEGMENT.matcher(fullToken).find())) {
+            return new AgentMatch(AgentKind.GEMINI, "gemini");
+        }
         if (CODEX_BINARY_BASENAME.matcher(cleanBase).matches()
                 || (fullToken != null && CODEX_PATH_SEGMENT.matcher(fullToken).find())) {
             return new AgentMatch(AgentKind.CODEX, "codex");
+        }
+        if ("grok".equals(cleanBase) || "grok-cli".equals(cleanBase) || "grok-build".equals(cleanBase)
+                || (fullToken != null && GROK_PATH_SEGMENT.matcher(fullToken).find())) {
+            return new AgentMatch(AgentKind.GROK, "grok");
+        }
+        if ("copilot".equals(cleanBase) || "gh-copilot".equals(cleanBase)
+                || (fullToken != null && COPILOT_PATH_SEGMENT.matcher(fullToken).find())) {
+            return new AgentMatch(AgentKind.COPILOT, "copilot");
+        }
+        if ("opencode".equals(cleanBase) || "opencode-ai".equals(cleanBase)
+                || (fullToken != null && OPENCODE_PATH_SEGMENT.matcher(fullToken).find())) {
+            return new AgentMatch(AgentKind.OPENCODE, "opencode");
+        }
+        if ("cursor".equals(cleanBase) || "cursor-agent".equals(cleanBase)
+                || ("agent".equals(cleanBase)
+                        && fullToken != null
+                        && fullToken.toLowerCase(Locale.ROOT).contains(".cursor"))
+                || (fullToken != null && CURSOR_PATH_SEGMENT.matcher(fullToken).find())) {
+            return new AgentMatch(AgentKind.CURSOR, "cursor");
         }
         if (OTHER_AGENT_BINS.contains(cleanBase)) {
             return new AgentMatch(AgentKind.OTHER_AGENT, cleanBase);

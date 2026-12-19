@@ -253,6 +253,14 @@ public final class HookSignalReader {
 
         String state = readNullableStringField(root, "state");
         String preview = readNullableStringField(root, "preview");
+        String rawAgentKind = readNullableStringField(root, "agentKind");
+        if (rawAgentKind.isBlank()) {
+            rawAgentKind = readNullableStringField(root, "host");
+        }
+        if (rawAgentKind.isBlank()) {
+            rawAgentKind = readNullableStringField(root, "provider");
+        }
+        String agentKind = TerminalAgentStateDetector.AgentKind.fromWireName(rawAgentKind).wireName();
 
         int activeSubagents = 0;
         if (root.containsKey("activeSubagents") && root.get("activeSubagents") != null) {
@@ -273,7 +281,7 @@ public final class HookSignalReader {
         if (timestampMs <= 0L) {
             return HookSignal.none();
         }
-        return new HookSignal(state.trim().toLowerCase(Locale.ROOT), activeSubagents, preview, timestampMs);
+        return new HookSignal(state.trim().toLowerCase(Locale.ROOT), activeSubagents, preview, timestampMs, agentKind);
     }
 
     static long normalizeEpochTimestampToMillis(long rawTs) {
