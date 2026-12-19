@@ -704,7 +704,7 @@ public final class HostSudoSupport {
                 + "fi\n"
                 + "if [ -r /proc/self/status ]; then\n"
                 + "  if LC_ALL=C command -p grep -Eq '^NoNewPrivs:[[:space:]]*1[[:space:]]*$' /proc/self/status 2>/dev/null; then\n"
-                + "    printf '%s\\n' 'ChaosTerminal: sudo is blocked in this tab (kernel NoNewPrivileges=1). Open a \"+ New Terminal\" tab (or refresh autostart to v4.2.0 if daemon-locked).' >&2\n"
+                + "    printf '%s\\n' 'ChaosTerminal: sudo is blocked in this tab (kernel NoNewPrivileges=1). Open a \"+ New Terminal\" tab (or refresh autostart to the current daemon release if daemon-locked).' >&2\n"
                 + "    exit 126\n"
                 + "  fi\n"
                 + "fi\n"

@@ -709,26 +709,38 @@ public final class AndroidClientWireCompatibilityTest {
                         "ADV3-01: listSessions(true) must bypass 350ms cooldown and discover newly opened tmux session");
 
                 // ADV3-05: Detached chaos-desk-* orphan (0 external GUI clients attached at startup) must be reaped automatically!
-                long deadline = System.currentTimeMillis() + 2500L;
-                boolean stillExists = true;
-                while (System.currentTimeMillis() < deadline) {
-                    int hasRc = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", sock, "has-session", "-t", "chaos-desk-instant")
-                            .start().waitFor();
-                    if (hasRc != 0) {
-                        stillExists = false;
-                        break;
+                boolean reaped = TestWaitHelper.awaitCondition(() -> {
+                    try {
+                        Process p = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", sock, "has-session", "-t", "chaos-desk-instant")
+                                .redirectErrorStream(true)
+                                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                                .start();
+                        if (!p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                            p.destroyForcibly();
+                            return false;
+                        }
+                        return p.exitValue() != 0;
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    } catch (java.io.IOException e) {
+                        return false;
                     }
-                    Thread.sleep(60L);
-                }
-                Assert.assertFalse(stillExists,
+                }, 2_500L, 60L);
+                Assert.assertTrue(reaped,
                         "ADV3-05: Pre-existing detached chaos-desk-* orphan must be reaped immediately on daemon attach");
             }
 
             // ADV3-02: Verify subscribeWithTailReplayOutcome sets truncated=false for <=256 KiB and truncated=true for >256 KiB
             io.shafthq.chaosterm.core.SessionSummary sSmall =
                     pty.startSession("small-pty", "/tmp", 80, 24, "/bin/sh", "PTY", false);
-            pty.sendInput(sSmall.sessionId(), "echo hello_adv3\n".getBytes(StandardCharsets.UTF_8));
-            Thread.sleep(150L);
+            pty.sendInput(sSmall.sessionId(), "echo hello_\"\"adv3\n".getBytes(StandardCharsets.UTF_8));
+            TestWaitHelper.awaitConditionOrFail(
+                    () -> new String(pty.snapshotScrollback(sSmall.sessionId()), StandardCharsets.UTF_8)
+                            .contains("hello_adv3"),
+                    4_000L,
+                    25L,
+                    "ADV3-02: Expected hello_adv3 output in small-pty scrollback");
             java.util.concurrent.atomic.AtomicBoolean smallPartialFlag = new java.util.concurrent.atomic.AtomicBoolean(true);
             PtySessionManager.SubscribeReplayOutcome smallOut = pty.subscribeWithTailReplayOutcome(
                     sSmall.sessionId(),

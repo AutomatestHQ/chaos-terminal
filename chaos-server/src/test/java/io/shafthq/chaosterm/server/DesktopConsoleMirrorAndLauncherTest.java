@@ -44,6 +44,7 @@ public final class DesktopConsoleMirrorAndLauncherTest {
         final CountDownLatch windowClosedLatch = new CountDownLatch(1);
         final CountDownLatch inputLatch = new CountDownLatch(1);
         final CountDownLatch resizeLatch = new CountDownLatch(2);
+        final AtomicInteger subscribeCount = new AtomicInteger(0);
         byte[] initialReplay = "INITIAL_SCROLLBACK\r\n".getBytes(StandardCharsets.UTF_8);
 
         @Override
@@ -54,6 +55,7 @@ public final class DesktopConsoleMirrorAndLauncherTest {
             }
             chunkConsumer.accept(initialReplay, Boolean.TRUE);
             subscribers.add(chunkConsumer);
+            subscribeCount.incrementAndGet();
             return true;
         }
 
@@ -269,12 +271,16 @@ public final class DesktopConsoleMirrorAndLauncherTest {
                 pb.environment().put(DesktopTerminalLauncher.ENV_ATTACH_TOKEN_FILE, g2.tokenFile().toString());
                 Process proc = pb.start();
                 try {
-                    long deadline = System.currentTimeMillis() + 3_000L;
-                    while (Files.exists(g2.tokenFile()) && System.currentTimeMillis() < deadline) {
-                        Thread.sleep(20);
-                    }
-                    assertFalse(Files.exists(g2.tokenFile()), "posix_desktop_attach.py must unlink token immediately");
-                    Thread.sleep(80);
+                    TestWaitHelper.awaitConditionOrFail(
+                            () -> !Files.exists(g2.tokenFile()),
+                            3_000L,
+                            20L,
+                            "posix_desktop_attach.py must unlink token immediately");
+                    TestWaitHelper.awaitConditionOrFail(
+                            () -> host.subscribeCount.get() >= 2,
+                            3_000L,
+                            20L,
+                            "posix_desktop_attach.py must complete CHAOSDM1 handshake and subscribe");
                     server.notifySessionExited("sess-1", 42);
                     assertTrue(proc.waitFor(4, TimeUnit.SECONDS));
                     assertEquals(proc.exitValue(), 42);

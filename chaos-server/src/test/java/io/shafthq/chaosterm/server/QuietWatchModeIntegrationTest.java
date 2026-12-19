@@ -250,17 +250,11 @@ public final class QuietWatchModeIntegrationTest {
                 String runCmd = "python3 " + script + "\r";
                 client.send(WsEnvelope.sessionInput("in-13", sid, runCmd.getBytes(StandardCharsets.UTF_8)));
 
-                long waitDeadline = System.currentTimeMillis() + 8_000L;
-                while (System.currentTimeMillis() < waitDeadline) {
-                    byte[] snap = ptyManager.snapshotScrollback(sid);
-                    if (new String(snap, StandardCharsets.UTF_8).contains("OVERFLOW_DONE_MARKER_600K")) {
-                        break;
-                    }
-                    Thread.sleep(40L);
-                }
-                Assert.assertTrue(
-                        new String(ptyManager.snapshotScrollback(sid), StandardCharsets.UTF_8)
+                TestWaitHelper.awaitConditionOrFail(
+                        () -> new String(ptyManager.snapshotScrollback(sid), StandardCharsets.UTF_8)
                                 .contains("OVERFLOW_DONE_MARKER_600K"),
+                        8_000L,
+                        40L,
                         "600 KiB payload did not complete in PTY");
 
                 client.send(WsEnvelope.watchModeSet("watch-off-13", false, List.of("*")));
@@ -316,16 +310,15 @@ public final class QuietWatchModeIntegrationTest {
                     client.send(WsEnvelope.sessionInput(
                             "in-14a",
                             sid,
-                            "echo UNSENT_PRE_QUIET_ALPHA_777\r".getBytes(StandardCharsets.UTF_8)));
+                            // Split marker so PTY input echo cannot satisfy scrollback polling before bash executes.
+                            "echo UNSENT_PRE_QUIET_\"\"ALPHA_777\r".getBytes(StandardCharsets.UTF_8)));
 
-                    long waitSnap = System.currentTimeMillis() + 4_000L;
-                    while (System.currentTimeMillis() < waitSnap) {
-                        if (new String(ptyManager.snapshotScrollback(sid), StandardCharsets.UTF_8)
-                                .contains("UNSENT_PRE_QUIET_ALPHA_777")) {
-                            break;
-                        }
-                        Thread.sleep(20L);
-                    }
+                    TestWaitHelper.awaitConditionOrFail(
+                            () -> new String(ptyManager.snapshotScrollback(sid), StandardCharsets.UTF_8)
+                                    .contains("UNSENT_PRE_QUIET_ALPHA_777"),
+                            4_000L,
+                            20L,
+                            "Timed out waiting for UNSENT_PRE_QUIET_ALPHA_777 in scrollback");
 
                     client.send(WsEnvelope.watchModeSet("watch-on-14", true, List.of("*")));
                     client.awaitMatching(
@@ -338,15 +331,14 @@ public final class QuietWatchModeIntegrationTest {
                 client.send(WsEnvelope.sessionInput(
                         "in-14b",
                         sid,
-                        "echo DURING_QUIET_BETA_888\r".getBytes(StandardCharsets.UTF_8)));
-                long waitBeta = System.currentTimeMillis() + 4_000L;
-                while (System.currentTimeMillis() < waitBeta) {
-                    if (new String(ptyManager.snapshotScrollback(sid), StandardCharsets.UTF_8)
-                            .contains("DURING_QUIET_BETA_888")) {
-                        break;
-                    }
-                    Thread.sleep(20L);
-                }
+                        // Split marker so PTY input echo cannot satisfy scrollback polling before bash executes.
+                        "echo DURING_QUIET_\"\"BETA_888\r".getBytes(StandardCharsets.UTF_8)));
+                TestWaitHelper.awaitConditionOrFail(
+                        () -> new String(ptyManager.snapshotScrollback(sid), StandardCharsets.UTF_8)
+                                .contains("DURING_QUIET_BETA_888"),
+                        4_000L,
+                        20L,
+                        "Timed out waiting for DURING_QUIET_BETA_888 in scrollback");
 
                 client.send(WsEnvelope.watchModeSet("watch-off-14", false, List.of("*")));
                 ByteArrayOutputStream resumed = new ByteArrayOutputStream();
@@ -506,17 +498,12 @@ public final class QuietWatchModeIntegrationTest {
                 // Split marker so PTY input echo cannot prematurely satisfy scrollback wait before bash executes.
                 client.send(WsEnvelope.sessionInput(
                         "in-reent", s1, "echo REENTRANT_SECRET_\"\"ALPHA_999\r".getBytes(StandardCharsets.UTF_8)));
-                boolean sawAlpha = false;
-                long waitAlpha = System.currentTimeMillis() + 8_000L;
-                while (System.currentTimeMillis() < waitAlpha) {
-                    if (new String(ptyManager.snapshotScrollback(s1), StandardCharsets.UTF_8)
-                            .contains("REENTRANT_SECRET_ALPHA_999")) {
-                        sawAlpha = true;
-                        break;
-                    }
-                    Thread.sleep(20L);
-                }
-                Assert.assertTrue(sawAlpha, "Timed out waiting for REENTRANT_SECRET_ALPHA_999 in s1 scrollback");
+                TestWaitHelper.awaitConditionOrFail(
+                        () -> new String(ptyManager.snapshotScrollback(s1), StandardCharsets.UTF_8)
+                                .contains("REENTRANT_SECRET_ALPHA_999"),
+                        8_000L,
+                        20L,
+                        "Timed out waiting for REENTRANT_SECRET_ALPHA_999 in s1 scrollback");
 
                 // Re-entrant WATCH_MODE_SET(quiet=true, watchedSessionIds=[]) preserves watermark & mutes alerts
                 client.send(WsEnvelope.watchModeSet("wq-2-mute", true, List.of()));
@@ -548,18 +535,14 @@ public final class QuietWatchModeIntegrationTest {
                         s2,
                         "python3 -c 'import sys; sys.stdout.write(\"\\x1b[?1049h\" + \"B\"*512000 + \"S2_ALT_\" + \"END\\n\"); sys.stdout.flush()'\r"
                                 .getBytes(StandardCharsets.UTF_8)));
-                boolean s2Overflowed = false;
-                long waitS2 = System.currentTimeMillis() + 15_000L;
-                while (System.currentTimeMillis() < waitS2) {
-                    byte[] snapBytes = ptyManager.snapshotScrollback(s2);
-                    if (snapBytes.length > PtySessionManager.INITIAL_TAIL_REPLAY_BYTES
-                            && new String(snapBytes, StandardCharsets.UTF_8).contains("BBBBBBBBS2_ALT_END")) {
-                        s2Overflowed = true;
-                        break;
-                    }
-                    Thread.sleep(30L);
-                }
-                Assert.assertTrue(s2Overflowed,
+                TestWaitHelper.awaitConditionOrFail(
+                        () -> {
+                            byte[] snapBytes = ptyManager.snapshotScrollback(s2);
+                            return snapBytes.length > PtySessionManager.INITIAL_TAIL_REPLAY_BYTES
+                                    && new String(snapBytes, StandardCharsets.UTF_8).contains("BBBBBBBBS2_ALT_END");
+                        },
+                        15_000L,
+                        30L,
                         "Timed out waiting for s2 scrollback to exceed 256 KiB with S2_ALT_END");
 
                 // Stream 200 numbered tokens across quiet=false transition on s1 while s2 replays 256 KiB
@@ -568,7 +551,12 @@ public final class QuietWatchModeIntegrationTest {
                         s1,
                         "python3 -c 'import time\nfor i in range(1, 201):\n print(f\"P2TOK_{i:04d}\", flush=True)\n time.sleep(0.002)'\r"
                                 .getBytes(StandardCharsets.UTF_8)));
-                Thread.sleep(80L);
+                TestWaitHelper.awaitConditionOrFail(
+                        () -> new String(ptyManager.snapshotScrollback(s1), StandardCharsets.UTF_8)
+                                .contains("P2TOK_0001"),
+                        5_000L,
+                        20L,
+                        "Timed out waiting for P2TOK_0001 streaming start on s1");
                 client.send(WsEnvelope.watchModeSet("wq-off", false, List.of("*")));
 
                 ByteArrayOutputStream s1Stream = new ByteArrayOutputStream();
@@ -660,7 +648,25 @@ public final class QuietWatchModeIntegrationTest {
                     "printf 'Historical log\\nContinue installation? [Y/n] '; exec sleep 25")
                     .redirectErrorStream(true).start();
             if (pre.waitFor(3, TimeUnit.SECONDS) && pre.exitValue() == 0) {
-                Thread.sleep(250L);
+                TestWaitHelper.awaitConditionOrFail(
+                        () -> {
+                            try {
+                                Process cap = new ProcessBuilder(
+                                        PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "capture-pane", "-p", "-t", "hist-yn")
+                                        .redirectErrorStream(true).start();
+                                String paneText = new String(cap.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                                cap.waitFor(2, TimeUnit.SECONDS);
+                                return paneText.contains("Continue installation? [Y/n]");
+                            } catch (InterruptedException ie) {
+                                Thread.currentThread().interrupt();
+                                return false;
+                            } catch (Exception e) {
+                                return false;
+                            }
+                        },
+                        5_000L,
+                        25L,
+                        "Pre-existing tmux pane must render historical prompt before attach");
                 List<WsEnvelope> tmuxAlerts = new java.util.concurrent.CopyOnWriteArrayList<>();
                 List<String> tmuxExits = new java.util.concurrent.CopyOnWriteArrayList<>();
                 try (PtySessionManager tmuxPty = new PtySessionManager(true, sock, new LinuxProcTreeInspector())) {
@@ -669,6 +675,7 @@ public final class QuietWatchModeIntegrationTest {
 
                     List<SessionSummary> disc = tmuxPty.listSessions(true);
                     Assert.assertEquals(disc.size(), 1);
+                    // allow-sleep: measured negative non-occurrence window verifying idle tmux scrollback emits no startup alert
                     Thread.sleep(800L);
                     tmuxPty.evaluateAllSessionsDetectorsSafe();
                     Assert.assertTrue(tmuxAlerts.isEmpty(),
@@ -676,33 +683,35 @@ public final class QuietWatchModeIntegrationTest {
 
                     new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "resize-window", "-t", "hist-yn", "-x", "110", "-y", "18")
                             .redirectErrorStream(true).start().waitFor(2, TimeUnit.SECONDS);
-                    List<SessionSummary> afterResize = tmuxPty.listSessions(true);
-                    long resizeDeadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-                    while ((afterResize.isEmpty() || afterResize.get(0).rows() != 18)
-                            && System.nanoTime() < resizeDeadlineNs
-                            && !Thread.currentThread().isInterrupted()) {
-                        java.util.concurrent.locks.LockSupport.parkNanos(50_000_000L);
-                        afterResize = tmuxPty.listSessions(true);
-                    }
+                    java.util.concurrent.atomic.AtomicReference<List<SessionSummary>> afterResizeRef =
+                            new java.util.concurrent.atomic.AtomicReference<>(tmuxPty.listSessions(true));
+                    TestWaitHelper.awaitConditionOrFail(
+                            () -> {
+                                List<SessionSummary> cur = tmuxPty.listSessions(true);
+                                afterResizeRef.set(cur);
+                                return !cur.isEmpty() && cur.get(0).rows() == 18;
+                            },
+                            3_000L,
+                            50L,
+                            "Expected active tmux session resized to 18 rows");
+                    List<SessionSummary> afterResize = afterResizeRef.get();
                     Assert.assertFalse(afterResize.isEmpty(), "Expected active tmux session after resize-window");
                     Assert.assertEquals(afterResize.get(0).rows(), 18);
 
                     SessionSummary failSess = tmuxPty.startSession("tmux-42", tempDir.toString(), 80, 24, "/bin/bash", "tmux", false);
                     tmuxPty.sendInput(failSess.sessionId(), "echo READY_TMUX_\"\"42\n".getBytes(StandardCharsets.UTF_8));
-                    long ready42Deadline = System.currentTimeMillis() + 5_000L;
-                    while (System.currentTimeMillis() < ready42Deadline) {
-                        if (new String(tmuxPty.snapshotScrollback(failSess.sessionId()), StandardCharsets.UTF_8)
-                                .contains("READY_TMUX_42")) {
-                            break;
-                        }
-                        Thread.sleep(30L);
-                    }
+                    TestWaitHelper.awaitConditionOrFail(
+                            () -> new String(tmuxPty.snapshotScrollback(failSess.sessionId()), StandardCharsets.UTF_8)
+                                    .contains("READY_TMUX_42"),
+                            5_000L,
+                            30L,
+                            "Timed out waiting for READY_TMUX_42 in tmux scrollback");
                     tmuxPty.sendInput(failSess.sessionId(), "exit 42\n".getBytes(StandardCharsets.UTF_8));
-                    long tDeadline = System.currentTimeMillis() + 4_000L;
-                    while (System.currentTimeMillis() < tDeadline
-                            && tmuxExits.stream().noneMatch(e -> e.startsWith(failSess.sessionId() + ":"))) {
-                        Thread.sleep(50L);
-                    }
+                    TestWaitHelper.awaitConditionOrFail(
+                            () -> tmuxExits.stream().anyMatch(e -> e.startsWith(failSess.sessionId() + ":")),
+                            4_000L,
+                            50L,
+                            "Timed out waiting for tmux exit event for " + failSess.sessionId());
                     Assert.assertTrue(tmuxExits.contains(failSess.sessionId() + ":42"),
                             "Expected tmux exitCode 42, got: " + tmuxExits);
                     Assert.assertTrue(tmuxAlerts.stream().anyMatch(a ->
@@ -747,7 +756,14 @@ public final class QuietWatchModeIntegrationTest {
                 client.send(WsEnvelope.sessionInput(
                         "in-mute", sid, ("python3 " + promptScript + "\r").getBytes(StandardCharsets.UTF_8)));
 
-                Thread.sleep(1_200L);
+                TestWaitHelper.awaitConditionOrFail(
+                        () -> new String(ptyManager.snapshotScrollback(sid), StandardCharsets.UTF_8)
+                                .contains("Approve production change? [Y/n]"),
+                        5_000L,
+                        25L,
+                        "Muted prompt script did not emit prompt text");
+                // allow-sleep: measured negative non-occurrence window (> NEEDS_INPUT_QUIESCENCE_MS) verifying muted session leaks no alert
+                Thread.sleep(650L);
                 ptyManager.evaluateAllSessionsDetectorsSafe();
 
                 // Barrier PING/PONG to drain any queued server frames and assert ZERO SESSION_ALERT leaked

@@ -38,7 +38,7 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
             "# ChaosTerminal — Canonical Agent Governance",
             "",
             "## Identity & Naming Bridge",
-            "Maps ChaosTerminal (*by Automatest*) to `io.shafthq.chaosterm`.",
+            "Maps ChaosTerminal (*by Automatest*, `v3.5.0`) to `io.shafthq.chaosterm` (`versionCode=12`).",
             "",
             "## Module & Entry-Point Map",
             "- See [docs/INDEX.md](docs/INDEX.md) and [ARCHITECTURE.md](ARCHITECTURE.md).",
@@ -152,6 +152,9 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
     )
     (root / "ARCHITECTURE.md").write_text(
         "# Architecture\n\n"
+        "release `3.5.0`.\n\n"
+        "## 1. Identity & Backward-Compatibility Naming Bridge\n"
+        "| Android App | `io.shafthq.chaosterm.android` (`versionCode=12`) |\n"
         "Uses `KernelArpMacGate.java`, `PinnedMtlsFactory.SpkiPinnedTrustManager`, and `PtySessionManager.java`.\n"
         "Back to [README.md](README.md#manual-pairing--setup) and [docs/INDEX.md](docs/INDEX.md).\n",
         encoding="utf-8",
@@ -268,7 +271,8 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
     )
     (root / "android-app/src/main").mkdir(parents=True, exist_ok=True)
     (root / "android-app/src/main/AndroidManifest.xml").write_text(
-        '<manifest package="io.shafthq.chaosterm.android" android:versionCode="12" android:versionName="3.5.0">'
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
+        'package="io.shafthq.chaosterm.android" android:versionCode="12" android:versionName="3.5.0">'
         '<uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/></manifest>\n',
         encoding="utf-8",
     )
@@ -305,6 +309,19 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
     (srv_pkg / "GoogleOidcVerifier.java").write_text(
         "public class GoogleOidcVerifier { public static final long CLOCK_SKEW_SECONDS = 30L; "
         "private static final long UNKNOWN_KID_REFRESH_COOLDOWN_SECONDS = 30L; }\n",
+        encoding="utf-8",
+    )
+    (root / "chaos-server").mkdir(parents=True, exist_ok=True)
+    (root / "chaos-server/pom.xml").write_text(
+        "<project><Implementation-Version>3.5.0</Implementation-Version></project>\n",
+        encoding="utf-8",
+    )
+    (srv_pkg / "ChaosDaemonMain.java").write_text(
+        'public class ChaosDaemonMain { public static final String VERSION = "3.5.0"; }\n',
+        encoding="utf-8",
+    )
+    (and_pkg / "DiagnosticRetrospectiveStore.java").write_text(
+        'public class DiagnosticRetrospectiveStore { static final String FALLBACK_APP_VERSION_NAME = "3.5.0"; }\n',
         encoding="utf-8",
     )
     (and_pkg / "PhoneDeviceGuard.java").write_text("public class PhoneDeviceGuard {}\n", encoding="utf-8")
@@ -537,6 +554,177 @@ class CiGovernanceGateTests(unittest.TestCase):
             )
             errs = cgg._check_codeql_suppressions_parity(root)
             self.assertTrue(any("DeletedMethodName" in e for e in errs), errs)
+
+    def test_version_parity_fails_closed_on_any_single_file_mismatch(self) -> None:
+        mutations: list[tuple[str, str, str, str]] = [
+            (
+                "android-app/src/main/AndroidManifest.xml",
+                'android:versionName="3.5.0"',
+                'android:versionName="3.4.9"',
+                "versionName",
+            ),
+            (
+                "android-app/src/main/AndroidManifest.xml",
+                'android:versionCode="12"',
+                'android:versionCode="11"',
+                "versionCode",
+            ),
+            (
+                "chaos-server/pom.xml",
+                "<Implementation-Version>3.5.0</Implementation-Version>",
+                "<Implementation-Version>3.4.9</Implementation-Version>",
+                "Implementation-Version",
+            ),
+            (
+                "chaos-server/src/main/java/io/shafthq/chaosterm/server/ChaosDaemonMain.java",
+                'VERSION = "3.5.0"',
+                'VERSION = "3.4.9"',
+                "ChaosDaemonMain.VERSION",
+            ),
+            (
+                "chaos-server/src/main/java/io/shafthq/chaosterm/server/ChaosDaemonMain.java",
+                'public static final String VERSION = "3.5.0";',
+                "",
+                "ChaosDaemonMain.VERSION",
+            ),
+            (
+                "android-app/src/main/java/io/shafthq/chaosterm/android/DiagnosticRetrospectiveStore.java",
+                'FALLBACK_APP_VERSION_NAME = "3.5.0"',
+                'FALLBACK_APP_VERSION_NAME = "3.4.9"',
+                "FALLBACK_APP_VERSION_NAME",
+            ),
+            (
+                "AGENTS.md",
+                "`v3.5.0`",
+                "`v3.4.9`",
+                "AGENTS.md release_version",
+            ),
+            (
+                "AGENTS.md",
+                "`versionCode=12`",
+                "`versionCode=11`",
+                "AGENTS.md versionCode",
+            ),
+            (
+                "ARCHITECTURE.md",
+                "release `3.5.0`",
+                "release `3.4.9`",
+                "ARCHITECTURE.md release_version",
+            ),
+            (
+                "ARCHITECTURE.md",
+                "`versionCode=12`",
+                "`versionCode=11`",
+                "ARCHITECTURE.md versionCode",
+            ),
+        ]
+        for rel_path, old, new, expected_substring in mutations:
+            with self.subTest(rel_path=rel_path, old=old, new=new):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    _seed_valid_synthetic_repo(root)
+                    target = root / rel_path
+                    original = target.read_text(encoding="utf-8")
+                    self.assertIn(old, original)
+                    target.write_text(original.replace(old, new, 1), encoding="utf-8")
+                    errs = cgg._check_canonical_facts_parity(root)
+                    self.assertTrue(
+                        any(expected_substring in e for e in errs),
+                        f"Expected mismatch containing {expected_substring!r} for {rel_path}, got {errs}",
+                    )
+
+    def test_version_parity_rejects_invalid_facts_missing_files_spoofed_comments_and_ignores_unrelated_semvers(
+        self,
+    ) -> None:
+        # (a) Invalid canonical-facts.json values ("", 0, True) fail closed
+        for field, bad_val, expected_msg in (
+            ("release_version", "", "release_version"),
+            ("android_version_code", 0, "android_version_code"),
+            ("android_version_code", True, "android_version_code"),
+        ):
+            with self.subTest(case="invalid_fact", field=field, bad_val=bad_val):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    _seed_valid_synthetic_repo(root)
+                    facts_path = root / "docs/governance/canonical-facts.json"
+                    facts = json.loads(facts_path.read_text(encoding="utf-8"))
+                    facts[field] = bad_val
+                    facts_path.write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8")
+                    errs = cgg._check_canonical_facts_parity(root)
+                    self.assertTrue(any(expected_msg in e for e in errs), errs)
+
+        # (b) Deleting any of the 6 non-facts version-surface files fails closed
+        for rel_path in (
+            "android-app/src/main/AndroidManifest.xml",
+            "chaos-server/pom.xml",
+            "chaos-server/src/main/java/io/shafthq/chaosterm/server/ChaosDaemonMain.java",
+            "android-app/src/main/java/io/shafthq/chaosterm/android/DiagnosticRetrospectiveStore.java",
+            "AGENTS.md",
+            "ARCHITECTURE.md",
+        ):
+            with self.subTest(case="missing_file", rel_path=rel_path):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    _seed_valid_synthetic_repo(root)
+                    (root / rel_path).unlink()
+                    errs = cgg._check_canonical_facts_parity(root)
+                    self.assertTrue(any(rel_path in e for e in errs), errs)
+
+        # (c) Spoofed comments cannot hide drifted live versions
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _seed_valid_synthetic_repo(root)
+            (root / "chaos-server/src/main/java/io/shafthq/chaosterm/server/ChaosDaemonMain.java").write_text(
+                '// public static final String VERSION = "3.5.0";\n'
+                'public class ChaosDaemonMain { public static final String VERSION = "3.4.9"; }\n',
+                encoding="utf-8",
+            )
+            (root / "chaos-server/pom.xml").write_text(
+                "<project><!-- <Implementation-Version>3.5.0</Implementation-Version> -->"
+                "<Implementation-Version>3.4.9</Implementation-Version></project>\n",
+                encoding="utf-8",
+            )
+            agents_path = root / "AGENTS.md"
+            agents_path.write_text(
+                agents_path.read_text(encoding="utf-8").replace("`v3.5.0`", "<!-- `v3.5.0` -->`v3.4.9`", 1),
+                encoding="utf-8",
+            )
+            errs = cgg._check_canonical_facts_parity(root)
+            self.assertTrue(any("ChaosDaemonMain.VERSION" in e for e in errs), errs)
+            self.assertTrue(any("Implementation-Version" in e for e in errs), errs)
+            self.assertTrue(any("AGENTS.md release_version" in e for e in errs), errs)
+
+        # (d) Unrelated semvers outside canonical sections/comments do NOT break valid parity
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _seed_valid_synthetic_repo(root)
+            agents_path = root / "AGENTS.md"
+            agents_path.write_text(
+                agents_path.read_text(encoding="utf-8") + "\n<!-- `v3.0.0` -->\nLegacy note `v3.1.0`.\n",
+                encoding="utf-8",
+            )
+            arch_path = root / "ARCHITECTURE.md"
+            arch_path.write_text(
+                arch_path.read_text(encoding="utf-8")
+                + "\n## 2. Historical Notes\nWire format since release `3.1.0` (`versionCode=9`).\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(cgg._check_canonical_facts_parity(root), [])
+
+        # (e) Conflicting duplicate version entries inside canonical section fail closed
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _seed_valid_synthetic_repo(root)
+            agents_path = root / "AGENTS.md"
+            agents_path.write_text(
+                agents_path.read_text(encoding="utf-8").replace(
+                    "`v3.5.0`", "`v3.5.0` (`v3.4.9`)", 1
+                ),
+                encoding="utf-8",
+            )
+            errs = cgg._check_canonical_facts_parity(root)
+            self.assertTrue(any("conflicting duplicate" in e for e in errs), errs)
+
 
 
 class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
