@@ -416,13 +416,13 @@ public class NewTerminalSystemdSpawnRegressionTest {
                                 silentFailScript.toAbsolutePath().toString(),
                                 "pty",
                                 Boolean.FALSE);
-                long waitZeroDeadline = System.currentTimeMillis() + 3_000L;
+                long waitZeroDeadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(3_000L);
                 while (popMgr.listSessions(false).stream()
                                 .anyMatch(s -> s.sessionId().equals(rapidZero.sessionId()))
-                        && System.currentTimeMillis() < waitZeroDeadline) {
-                    Thread.sleep(25L);
+                        && waitZeroDeadlineNs - System.nanoTime() > 0L) {
+                    parkMsWithInterrupt(25L);
                 }
-                Thread.sleep(80L);
+                parkMsWithInterrupt(80L);
                 Assert.assertEquals(
                         popMgr.retainedExitedSessionsCount(),
                         0,
@@ -444,11 +444,11 @@ public class NewTerminalSystemdSpawnRegressionTest {
                                 noisyExitScript.toAbsolutePath().toString(),
                                 "pty",
                                 Boolean.FALSE);
-                long waitNoisyDeadline = System.currentTimeMillis() + 3_000L;
+                long waitNoisyDeadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(3_000L);
                 while (popMgr.getRecentExitedScrollback(noisy.sessionId(), System.currentTimeMillis())
                                 == null
-                        && System.currentTimeMillis() < waitNoisyDeadline) {
-                    Thread.sleep(25L);
+                        && waitNoisyDeadlineNs - System.nanoTime() > 0L) {
+                    parkMsWithInterrupt(25L);
                 }
                 Assert.assertEquals(popMgr.retainedExitedSessionsCount(), 1);
                 Assert.assertEquals(
@@ -523,5 +523,16 @@ public class NewTerminalSystemdSpawnRegressionTest {
             finalOut = out.toString(StandardCharsets.UTF_8);
         }
         Assert.fail("Timed out waiting for '" + expected + "' in PTY output: " + finalOut);
+    }
+
+    private static void parkMsWithInterrupt(long ms) throws InterruptedException {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Interrupted while polling");
+        }
+        java.util.concurrent.locks.LockSupport.parkNanos(
+                java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(Math.max(1L, ms)));
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Interrupted while polling");
+        }
     }
 }

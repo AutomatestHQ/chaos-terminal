@@ -1341,8 +1341,20 @@ public final class TerminalSessionModel {
                                 aborted[0] = false;
                                 res = resolveMergedSubagentSnapshotInternal(true, aborted);
                             }
+                            RuntimeException firstCallbackEx = null;
                             for (int i = 0; i < callbacks.size(); i++) {
-                                callbacks.get(i).accept(res);
+                                try {
+                                    callbacks.get(i).accept(res);
+                                } catch (RuntimeException ex) {
+                                    if (firstCallbackEx == null) {
+                                        firstCallbackEx = ex;
+                                    } else {
+                                        firstCallbackEx.addSuppressed(ex);
+                                    }
+                                }
+                            }
+                            if (firstCallbackEx != null) {
+                                throw firstCallbackEx;
                             }
                             synchronized (clientSubagentCacheLock) {
                                 if (!pendingDeepSubagentScan && pendingDeepSubagentCallbacks.isEmpty()) {
@@ -1356,9 +1368,9 @@ public final class TerminalSessionModel {
                             reschedule =
                                     pendingDeepSubagentScan || !pendingDeepSubagentCallbacks.isEmpty();
                         }
-                    }
-                    if (reschedule) {
-                        scheduleBackgroundSubagentScan(false, null);
+                        if (reschedule) {
+                            scheduleBackgroundSubagentScan(false, null);
+                        }
                     }
                 });
     }

@@ -394,6 +394,12 @@ public final class StrictJson {
             throw error("Unterminated JSON string");
         }
 
+        /**
+         * Decodes one four-hex-digit Unicode escape as a single UTF-16 code unit.
+         *
+         * <p>Intentionally accepts lone UTF-16 surrogates to maintain exact parsing parity with
+         * Python's {@code json.loads} used in {@code HostSudoSupport.SHIM_SETTINGS_CHECK_PY}.
+         */
         private char readUnicodeCodeUnit() {
             if (pos + 4 > s.length()) {
                 throw error("Truncated \\uXXXX unicode escape sequence");

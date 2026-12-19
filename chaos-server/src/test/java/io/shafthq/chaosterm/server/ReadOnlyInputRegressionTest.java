@@ -140,16 +140,16 @@ public final class ReadOnlyInputRegressionTest {
                                 sessName, cmdBytes, 0, cmdBytes.length);
                 Assert.assertTrue(injected);
 
-                long deadline = System.currentTimeMillis() + 4_000L;
+                long deadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(4_000L);
                 String fileContent = "";
-                while (System.currentTimeMillis() < deadline) {
+                while (deadlineNs - System.nanoTime() > 0L) {
                     if (Files.exists(outMarker)) {
                         fileContent = Files.readString(outMarker, StandardCharsets.UTF_8).trim();
                         if ("FALLBACK_OK_17".equals(fileContent)) {
                             break;
                         }
                     }
-                    Thread.sleep(50L);
+                    parkMsWithInterrupt(50L);
                 }
                 Assert.assertEquals(fileContent, "FALLBACK_OK_17");
             }
@@ -183,5 +183,16 @@ public final class ReadOnlyInputRegressionTest {
             }
         }
         TRACKED_TEST_TMUX_SOCKETS.clear();
+    }
+
+    private static void parkMsWithInterrupt(long ms) throws InterruptedException {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Interrupted while polling");
+        }
+        java.util.concurrent.locks.LockSupport.parkNanos(
+                java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(Math.max(1L, ms)));
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Interrupted while polling");
+        }
     }
 }

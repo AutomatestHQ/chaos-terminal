@@ -80,4 +80,16 @@ public final class StrictJsonDuplicateKeyTest {
                 StrictJson.parseObject("{\"allowSudo\":true,\"allowSudo\":false}", 4096, 8);
         Assert.assertEquals(StrictJson.optBool(parsed, "allowSudo"), Boolean.FALSE);
     }
+
+    @Test
+    public void loneUtf16SurrogatesMatchPythonJsonLoadsParity() {
+        Map<String, Object> high = StrictJson.parseObject("{\"s\":\"\\uD800\"}", 4096, 8);
+        Map<String, Object> low = StrictJson.parseObject("{\"s\":\"\\uDC00\"}", 4096, 8);
+        Assert.assertEquals(high.get("s"), "\uD800");
+        Assert.assertEquals(low.get("s"), "\uDC00");
+        // Duplicate-key rejection still treats escaped and literal lone surrogates as equal keys.
+        Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> StrictJson.parseObjectRejectingDuplicateKeys("{\"\\uD800\":1,\"\uD800\":2}", 4096, 8));
+    }
 }
