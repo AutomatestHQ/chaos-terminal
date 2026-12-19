@@ -40,7 +40,7 @@ public final class ServerRetrospectiveStore {
     private static final Pattern ENDPOINT_URL_REDACT_PATTERN =
             Pattern.compile("(?i)\\b(?:wss|https|ws|http)://[^\\s\"')\\]]+");
     private static final Pattern EMAIL_REDACT_PATTERN =
-            Pattern.compile("[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}");
+            Pattern.compile("(?<![A-Za-z0-9._%+\\-])[A-Za-z0-9._%+\\-]++@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}");
     private static final Pattern MAC_REDACT_PATTERN =
             Pattern.compile("(?i)\\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\\b");
     private static final Pattern IPV4_REDACT_PATTERN =
@@ -313,22 +313,59 @@ public final class ServerRetrospectiveStore {
         }
     }
 
+    private static final int MAX_REDACT_INPUT_CHARS = 8_192;
+    private static final int MAX_REDACTED_OUTPUT_CHARS = 512;
+
     public static String redactSensitiveTokens(String raw) {
         if (raw == null || raw.isBlank()) {
             return "";
         }
         String s = raw.trim();
-        if (s.length() > 512) {
-            s = s.substring(0, 512);
+        boolean truncatedInput = false;
+        if (s.length() > MAX_REDACT_INPUT_CHARS) {
+            truncatedInput = true;
+            int cut = MAX_REDACT_INPUT_CHARS;
+            if (!Character.isWhitespace(s.charAt(cut))) {
+                int lastWs = cut - 1;
+                while (lastWs >= 0 && !Character.isWhitespace(s.charAt(lastWs))) {
+                    lastWs--;
+                }
+                cut = Math.max(0, lastWs);
+            }
+            if (cut > 0 && Character.isHighSurrogate(s.charAt(cut - 1))) {
+                cut--;
+            }
+            s = s.substring(0, cut);
         }
         s = JWT_REDACT_PATTERN.matcher(s).replaceAll("<redacted-jwt>");
         s = ENDPOINT_URL_REDACT_PATTERN.matcher(s).replaceAll("<redacted-url>");
-        s = EMAIL_REDACT_PATTERN.matcher(s).replaceAll("<redacted-email>");
+        if (s.indexOf('@') >= 0) {
+            s = EMAIL_REDACT_PATTERN.matcher(s).replaceAll("<redacted-email>");
+        }
         s = MAC_REDACT_PATTERN.matcher(s).replaceAll("<redacted-mac>");
         s = IPV4_REDACT_PATTERN.matcher(s).replaceAll("<redacted-ip>");
         s = HOME_PATH_REDACT_PATTERN.matcher(s).replaceAll("~");
         s = WINDOWS_USERS_REDACT_PATTERN.matcher(s).replaceAll("~");
         s = LONG_HEX_REDACT_PATTERN.matcher(s).replaceAll("<redacted-hex>");
+        if (truncatedInput) {
+            String marker = " <truncated>";
+            int maxBody = MAX_REDACTED_OUTPUT_CHARS - marker.length();
+            if (s.length() > maxBody) {
+                int end = maxBody;
+                if (end > 0 && Character.isHighSurrogate(s.charAt(end - 1))) {
+                    end--;
+                }
+                s = s.substring(0, end);
+            }
+            s = s.isEmpty() ? "<truncated>" : s + marker;
+        }
+        if (s.length() > MAX_REDACTED_OUTPUT_CHARS) {
+            int end = MAX_REDACTED_OUTPUT_CHARS;
+            if (Character.isHighSurrogate(s.charAt(end - 1))) {
+                end--;
+            }
+            s = s.substring(0, end);
+        }
         return s;
     }
 

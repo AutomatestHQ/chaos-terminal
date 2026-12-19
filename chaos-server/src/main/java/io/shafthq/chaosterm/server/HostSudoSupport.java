@@ -65,7 +65,7 @@ public final class HostSudoSupport {
 
     private static final int MAX_HOST_SETTINGS_BYTES = 16_384;
     private static final int MAX_HOST_SETTINGS_DEPTH = 8;
-    private static final List<String> TRUSTED_PYTHON3_PATHS = List.of(
+    static final List<String> TRUSTED_PYTHON3_PATHS = List.of(
             "/usr/bin/python3",
             "/bin/python3",
             "/usr/local/bin/python3",
@@ -409,38 +409,58 @@ public final class HostSudoSupport {
         return base.toLowerCase(Locale.ROOT);
     }
 
-    private static String resolveTrustedPython3BinaryPath() {
+    static String resolveTrustedPython3BinaryPath() {
         for (String fixedPath : TRUSTED_PYTHON3_PATHS) {
-            try {
-                Path candidate = Path.of(fixedPath);
-                if (!candidate.isAbsolute()) {
-                    continue;
-                }
-                Path real = candidate.toRealPath();
-                if (!Files.isRegularFile(real) || !Files.isExecutable(real)) {
-                    continue;
-                }
-                if (real.getFileSystem().supportedFileAttributeViews().contains("unix")) {
-                    Map<String, Object> unixAttrs =
-                            Files.readAttributes(real, "unix:mode,uid", LinkOption.NOFOLLOW_LINKS);
-                    if (!(unixAttrs.get("mode") instanceof Number m)
-                            || !(unixAttrs.get("uid") instanceof Number u)) {
-                        continue;
-                    }
-                    if ((m.intValue() & 0022) != 0) {
-                        continue;
-                    }
-                    long fileUid = u.longValue();
-                    Long euid = currentEffectiveUid();
-                    if (fileUid != 0L && (euid == null || fileUid != euid.longValue())) {
-                        continue;
-                    }
-                }
-                return real.toString();
-            } catch (IOException | RuntimeException ignored) {
+            Path trusted = validateTrustedPosixExecutable(Path.of(fixedPath));
+            if (trusted != null) {
+                return trusted.toString();
             }
         }
         return "";
+    }
+
+    static Path validateTrustedPosixExecutable(Path candidate) {
+        if (candidate == null || !candidate.isAbsolute()) {
+            return null;
+        }
+        try {
+            if (candidate.getFileSystem().supportedFileAttributeViews().contains("unix")
+                    && Files.isSymbolicLink(candidate)) {
+                Map<String, Object> linkAttrs =
+                        Files.readAttributes(candidate, "unix:uid", LinkOption.NOFOLLOW_LINKS);
+                if (!(linkAttrs.get("uid") instanceof Number lu)) {
+                    return null;
+                }
+                long linkUid = lu.longValue();
+                Long euid = currentEffectiveUid();
+                if (linkUid != 0L && (euid == null || linkUid != euid.longValue())) {
+                    return null;
+                }
+            }
+            Path real = candidate.toRealPath();
+            if (!Files.isRegularFile(real) || !Files.isExecutable(real)) {
+                return null;
+            }
+            if (real.getFileSystem().supportedFileAttributeViews().contains("unix")) {
+                Map<String, Object> unixAttrs =
+                        Files.readAttributes(real, "unix:mode,uid", LinkOption.NOFOLLOW_LINKS);
+                if (!(unixAttrs.get("mode") instanceof Number m)
+                        || !(unixAttrs.get("uid") instanceof Number u)) {
+                    return null;
+                }
+                if ((m.intValue() & 0022) != 0) {
+                    return null;
+                }
+                long fileUid = u.longValue();
+                Long euid = currentEffectiveUid();
+                if (fileUid != 0L && (euid == null || fileUid != euid.longValue())) {
+                    return null;
+                }
+            }
+            return real;
+        } catch (IOException | RuntimeException ignored) {
+            return null;
+        }
     }
 
     private static Long currentEffectiveUid() {
@@ -476,7 +496,6 @@ public final class HostSudoSupport {
                 }
             } catch (RuntimeException ignored) {
             }
-            return null;
         }
         return null;
     }

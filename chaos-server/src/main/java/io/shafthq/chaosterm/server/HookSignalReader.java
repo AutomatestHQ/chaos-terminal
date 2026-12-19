@@ -173,7 +173,9 @@ public final class HookSignalReader {
                         postAttrs.size());
                 String json = new String(rawBytes, StandardCharsets.UTF_8);
                 parsed = parseStrictJson(json);
-                cacheBySessionId.put(clean, new CachedSignal(postKey, parsed));
+                if (cacheKey.equals(postKey)) {
+                    cacheBySessionId.put(clean, new CachedSignal(postKey, parsed));
+                }
             } catch (IllegalArgumentException e) {
                 long mtimeMs = attrs.lastModifiedTime().toMillis();
                 long wallNow = System.currentTimeMillis();
@@ -181,7 +183,21 @@ public final class HookSignalReader {
                         (wallNow >= mtimeMs && (wallNow - mtimeMs) < TRANSIENT_WRITE_GRACE_MS)
                                 || (nowMillis >= mtimeMs && (nowMillis - mtimeMs) < TRANSIENT_WRITE_GRACE_MS);
                 if (!freshWriteInProgress) {
-                    cacheBySessionId.put(clean, new CachedSignal(cacheKey, HookSignal.none()));
+                    try {
+                        BasicFileAttributes errAttrs =
+                                Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                        SignalCacheKey errKey = new SignalCacheKey(
+                                errAttrs.fileKey(),
+                                errAttrs.lastModifiedTime().toInstant(),
+                                errAttrs.size());
+                        if (errAttrs.isRegularFile() && !errAttrs.isSymbolicLink() && cacheKey.equals(errKey)) {
+                            cacheBySessionId.put(clean, new CachedSignal(cacheKey, HookSignal.none()));
+                        } else if (!errAttrs.isRegularFile() || errAttrs.isSymbolicLink()) {
+                            cacheBySessionId.remove(clean);
+                        }
+                    } catch (IOException ignored) {
+                        cacheBySessionId.remove(clean);
+                    }
                 }
                 return HookSignal.none();
             } catch (IOException e) {

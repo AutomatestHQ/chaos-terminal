@@ -2541,6 +2541,15 @@ public final class PtySessionManager implements AutoCloseable {
         if (cached != null) {
             return cached;
         }
+        boolean isWindows = HostSudoSupport.OS_WINDOWS.equals(
+                HostSudoSupport.detectHostOsFamily(System.getProperty("os.name", "")));
+        if (!isWindows) {
+            String trusted = HostSudoSupport.resolveTrustedPython3BinaryPath();
+            if (trusted != null && !trusted.isEmpty()) {
+                cachedPython3BinaryPath = trusted;
+                return trusted;
+            }
+        }
         String pathEnv = System.getenv("PATH");
         if (pathEnv != null && !pathEnv.isBlank()) {
             for (String entry : pathEnv.split(reQuotePathSep())) {
@@ -2548,22 +2557,21 @@ public final class PtySessionManager implements AutoCloseable {
                     continue;
                 }
                 try {
-                    Path candidate = Path.of(entry.trim(), "python3");
-                    if (Files.isExecutable(candidate)) {
-                        String resolved = candidate.toAbsolutePath().normalize().toString();
+                    Path candidate = Path.of(entry.trim(), "python3").toAbsolutePath().normalize();
+                    if (!isWindows) {
+                        Path trustedCand = HostSudoSupport.validateTrustedPosixExecutable(candidate);
+                        if (trustedCand != null) {
+                            String resolved = trustedCand.toString();
+                            cachedPython3BinaryPath = resolved;
+                            return resolved;
+                        }
+                    } else if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) {
+                        String resolved = candidate.toString();
                         cachedPython3BinaryPath = resolved;
                         return resolved;
                     }
                 } catch (RuntimeException ignored) {
                 }
-            }
-        }
-        for (String fixedDir : new String[]{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"}) {
-            Path candidate = Path.of(fixedDir, "python3");
-            if (Files.isExecutable(candidate)) {
-                String resolved = candidate.toString();
-                cachedPython3BinaryPath = resolved;
-                return resolved;
             }
         }
         return "python3";

@@ -21,6 +21,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.regex.Pattern;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.spec.GCMParameterSpec;
@@ -48,6 +49,7 @@ public final class EncryptedRendezvousBeacon {
     private static final int HTTP_TIMEOUT_MS = 8_000;
     private static final long MAX_BEACON_AGE_MS = 48L * 3600L * 1000L;
     private static final long MAX_BEACON_FUTURE_SKEW_MS = 300_000L;
+    private static final Pattern TOPIC_ID_PATTERN = Pattern.compile("\\A[A-Za-z0-9_-]{1,128}\\z");
 
     private EncryptedRendezvousBeacon() {
     }
@@ -262,9 +264,13 @@ public final class EncryptedRendezvousBeacon {
         if (beaconEnvelopeJson == null || beaconEnvelopeJson.isEmpty()) {
             throw new IllegalArgumentException("Beacon payload must not be null or empty");
         }
+        String cleanTopic = topic.trim();
+        if (!TOPIC_ID_PATTERN.matcher(cleanTopic).matches()) {
+            throw new IllegalArgumentException("Beacon topic contains invalid characters");
+        }
         String base = normalizeHttpsRelayBaseUrl(relayBaseUrl);
         int effTimeout = timeoutMs > 0 ? timeoutMs : HTTP_TIMEOUT_MS;
-        URL url = URI.create(base + "/" + topic.trim()).toURL();
+        URL url = URI.create(base + "/" + cleanTopic).toURL();
         HttpsURLConnection conn = (HttpsURLConnection) url.openConnection();
         try {
             conn.setConnectTimeout(effTimeout);
@@ -341,7 +347,7 @@ public final class EncryptedRendezvousBeacon {
         String base = normalizeHttpsRelayBaseUrl(relayBaseUrl);
         int effTimeout = timeoutMs > 0 ? timeoutMs : HTTP_TIMEOUT_MS;
         String topicId = deriveTopicId(installationSaltHex, pinnedServerSpkiSha256Hex, peerBindingHex);
-        URL url = URI.create(base + "/" + topicId + "/raw?poll=1&since=12h").toURL();
+        URL url = URI.create(base + "/" + topicId + "/raw?poll=1&since=48h").toURL();
         HttpsURLConnection conn = (HttpsURLConnection) url.openConnection();
         final List<String> lines;
         try {
