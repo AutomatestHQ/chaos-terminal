@@ -125,6 +125,7 @@ class PosixDesktopAttachSafetyTest(unittest.TestCase):
                 st = real_fstat(fd)
                 return types.SimpleNamespace(
                     st_mode=st.st_mode,
+                    st_nlink=st.st_nlink,
                     st_uid=os.geteuid() + 1,
                     st_size=st.st_size,
                     st_dev=st.st_dev,
@@ -148,6 +149,21 @@ class PosixDesktopAttachSafetyTest(unittest.TestCase):
             self.assertIsNone(self.mod.read_and_consume_token_file(str(big)))
             self.assertTrue(big.exists(), "Oversized token file must NOT be unlinked")
 
+    def test_rejects_hardlink_and_invalid_port(self):
+        with tempfile.TemporaryDirectory() as td:
+            orig = Path(td) / "orig.tok"
+            orig.write_text("h" * 64, encoding="ascii")
+            os.chmod(orig, 0o600)
+            hard = Path(td) / "hard.tok"
+            os.link(orig, hard)
+            self.assertIsNone(self.mod.read_and_consume_token_file(str(hard)))
+            self.assertTrue(orig.exists())
+            self.assertTrue(hard.exists())
+
+        for bad_port in ("abc", "0", "65536", "-1"):
+            with mock.patch.object(sys, "argv", ["posix_desktop_attach.py", bad_port]):
+                self.assertEqual(self.mod.main(), 2, f"port={bad_port}")
+
     def test_skips_unlink_if_inode_replaced_after_read(self):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "race.tok"
@@ -157,6 +173,8 @@ class PosixDesktopAttachSafetyTest(unittest.TestCase):
 
             def swapped_lstat(path):
                 st = real_lstat(path)
+                if os.path.abspath(path) != os.path.abspath(str(p)):
+                    return st
                 return types.SimpleNamespace(
                     st_mode=st.st_mode,
                     st_dev=st.st_dev,
@@ -376,7 +394,7 @@ elif "attach-session" in args:
 """,
                 encoding="utf-8",
             )
-            os.chmod(fake_tmux, 0o755)
+            os.chmod(fake_tmux, 0o700)
 
             env = os.environ.copy()
             env["CHAOSTERM_TMUX_BIN"] = str(fake_tmux)
@@ -391,7 +409,16 @@ elif "attach-session" in args:
             try:
                 if send_sigterm:
                     # Bootstrap header is emitted only after private 0700 FIFO dir is created and signal handlers installed.
-                    hdr = proc.stdout.read(12)
+                    hdr = bytearray()
+                    hdr_deadline = time.monotonic() + 3.0
+                    while len(hdr) < 12 and time.monotonic() < hdr_deadline:
+                        ready, _, _ = select.select([proc.stdout], [], [], max(0.01, hdr_deadline - time.monotonic()))
+                        if not ready:
+                            break
+                        chunk = os.read(proc.stdout.fileno(), 12 - len(hdr))
+                        if not chunk:
+                            break
+                        hdr.extend(chunk)
                     self.assertEqual(len(hdr), 12)
                     dirs = [p for p in tmp_sub.iterdir() if p.name.startswith(f"chaosterm-tmux-{os.getuid()}-")]
                     self.assertEqual(len(dirs), 1, f"Expected private FIFO dir, got: {dirs}")
@@ -422,10 +449,25 @@ elif "attach-session" in args:
         self.assertEqual(rc, 128 + signal.SIGTERM, f"stderr={err} log={log_txt}")
         self.assertIn("pipe-pane -t %1", log_txt)
 
-        for provider in ("gemini", "grok", "copilot", "opencode", "cursor", "cursor-agent"):
+        for provider in (
+            "agy",
+            "antigravity",
+            "claude",
+            "codex",
+            "gemini",
+            "grok",
+            "copilot",
+            "opencode",
+            "cursor",
+            "cursor-agent",
+        ):
             rc, payload, _, err = self._run_with_fake_tmux(provider, send_sigterm=False)
             self.assertEqual(rc, 0, f"provider={provider} stderr={err}")
             self.assertIn(b"\x1b[?2004h", payload, f"Missing bracketed paste for {provider}")
+
+        rc, payload, _, err = self._run_with_fake_tmux("copilot-language-server", send_sigterm=False)
+        self.assertEqual(rc, 0, f"stderr={err}")
+        self.assertNotIn(b"\x1b[?2004h", payload, "copilot-language-server must not trigger default BP")
 
 
 class PosixPtyBridgeSafetyTest(unittest.TestCase):

@@ -77,6 +77,13 @@ def _cleanup_stale_fifos():
                     entries = os.listdir(full_path)
                 except OSError:
                     continue
+                if len(entries) == 0:
+                    if (time.time() - lst.st_mtime) > 60.0:
+                        try:
+                            os.rmdir(full_path)
+                        except OSError:
+                            pass
+                    continue
                 if len(entries) != 1 or not entries[0].startswith(fifo_prefix) or not entries[0].endswith(".fifo"):
                     continue
                 rem = entries[0][len(fifo_prefix) : -5]
@@ -130,6 +137,25 @@ def open_fifo_verified(path, flags, expected_uid):
         raise
 
 
+_sig_r, _sig_w = os.pipe()
+os.set_blocking(_sig_r, False)
+os.set_blocking(_sig_w, False)
+_SIG_WAKE_BYTE = b"x"
+_shutdown_sig = [0]
+
+
+def _handle_bridge_shutdown(signum, frame):
+    if _shutdown_sig[0] == 0:
+        _shutdown_sig[0] = signum
+    try:
+        os.write(_sig_w, _SIG_WAKE_BYTE)
+    except OSError:
+        pass
+
+
+signal.signal(signal.SIGTERM, _handle_bridge_shutdown)
+signal.signal(signal.SIGHUP, _handle_bridge_shutdown)
+
 threading.Thread(target=_cleanup_stale_fifos, daemon=True).start()
 
 run_token = f"{uid}-{os.getpid()}-{uuid.uuid4().hex[:10]}"
@@ -149,6 +175,9 @@ def unlink_fifo_quietly():
 
 
 atexit.register(unlink_fifo_quietly)
+if _shutdown_sig[0] != 0:
+    unlink_fifo_quietly()
+    sys.exit(128 + _shutdown_sig[0])
 os.mkfifo(fifo_path, 0o600)
 os.chmod(fifo_path, 0o600)
 fifo_fd = open_fifo_verified(fifo_path, os.O_RDONLY | os.O_NONBLOCK, uid)
@@ -262,8 +291,10 @@ if _init_pane and (_init_pane["pane_mode"] in ("copy-mode", "view-mode")):
 pane_target = root_pane_id if root_pane_id else tmux_target
 managed_remain_on_exit = pre_armed_roe
 exit_opts_restored = [False]
+_exit_opts_lock = threading.Lock()
 captured_exit_code = [None]
 reap_lock = threading.Lock()
+_terminate_lock = threading.Lock()
 try:
     roe_args = (
         ["show-options", "-p", "-v", "-t", root_pane_id, "remain-on-exit"]
@@ -343,9 +374,10 @@ def check_and_reap_dead_pane(kill_when_dead=True):
         return True
 
 def restore_tmux_exit_options():
-    if exit_opts_restored[0]:
-        return
-    exit_opts_restored[0] = True
+    with _exit_opts_lock:
+        if exit_opts_restored[0]:
+            return
+        exit_opts_restored[0] = True
     if managed_remain_on_exit:
         try:
             if root_pane_id:
@@ -455,6 +487,10 @@ def capture_existing_history():
     return raw.replace(lf, crlf)
 
 
+if _shutdown_sig[0] != 0:
+    restore_tmux_exit_options()
+    unlink_fifo_quietly()
+    sys.exit(128 + _shutdown_sig[0])
 subprocess.run(
     tmux_cmd("pipe-pane", "-O", "-t", pane_target, f"cat >> {shlex.quote(fifo_path)}"),
     capture_output=True,
@@ -467,6 +503,15 @@ fcntl.fcntl(fifo_fd, fcntl.F_SETFL, fl & ~os.O_NONBLOCK)
 live_w, live_h = query_tmux_window_size()
 init_pty_cols = live_w if (live_w and live_w > 0) else cols
 init_pty_rows = live_h if (live_h and live_h > 0) else rows
+
+if _shutdown_sig[0] != 0:
+    try:
+        subprocess.run(tmux_cmd("pipe-pane", "-t", pane_target), capture_output=True, timeout=1.5)
+    except Exception:
+        pass
+    restore_tmux_exit_options()
+    unlink_fifo_quietly()
+    sys.exit(128 + _shutdown_sig[0])
 
 master_fd, slave_fd = pty.openpty()
 client_tty = ""
@@ -481,6 +526,10 @@ attach_argv = tmux_cmd("attach-session", "-f", "ignore-size", "-t", tmux_target)
 pid = os.fork()
 if pid == 0:
     try:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        os.close(_sig_r)
+        os.close(_sig_w)
         os.close(master_fd)
         os.close(fifo_fd)
         os.setsid()
@@ -500,23 +549,6 @@ if pid == 0:
         os._exit(127)
 
 os.close(slave_fd)
-_sig_r, _sig_w = os.pipe()
-os.set_blocking(_sig_r, False)
-os.set_blocking(_sig_w, False)
-_shutdown_sig = [0]
-
-
-def _handle_bridge_shutdown(signum, frame):
-    if _shutdown_sig[0] == 0:
-        _shutdown_sig[0] = signum
-    try:
-        os.write(_sig_w, bytes((signum & 0xFF,)))
-    except OSError:
-        pass
-
-
-signal.signal(signal.SIGTERM, _handle_bridge_shutdown)
-signal.signal(signal.SIGHUP, _handle_bridge_shutdown)
 _mfl = fcntl.fcntl(master_fd, fcntl.F_GETFL)
 fcntl.fcntl(master_fd, fcntl.F_SETFL, _mfl | os.O_NONBLOCK)
 stop_event = threading.Event()
@@ -561,15 +593,21 @@ idx_bp_on = handshake_buf.rfind(seq_2004h)
 idx_bp_off = handshake_buf.rfind(seq_2004l)
 default_bp_cmds = (
     "agy",
+    "agy-cli",
     "antigravity",
+    "antigravity-cli",
     "claude",
+    "claude-code",
     "gemini",
+    "gemini-cli",
     "codex",
+    "codex-cli",
     "grok",
     "grok-cli",
     "grok-build",
     "copilot",
     "gh-copilot",
+    "github-copilot",
     "opencode",
     "opencode-ai",
     "cursor",
@@ -579,11 +617,22 @@ default_bp_cmds = (
     "zsh",
     "fish",
 )
+
+
+def _matches_default_bp_cmd(cmd_name):
+    if cmd_name in default_bp_cmds:
+        return True
+    if "language-server" in cmd_name or cmd_name.startswith("copilot-languag"):
+        return False
+    for tok in ("agy", "antigravity", "claude", "gemini", "codex", "grok", "copilot", "gh-copilot", "opencode", "cursor"):
+        if cmd_name.startswith((tok + "-", tok + "_", tok + " ")):
+            return True
+    return False
+
+
 if idx_bp_on > idx_bp_off:
     bp_on = True
-elif (pane_cmd_name in default_bp_cmds) or pane_cmd_name.startswith(
-    ("agy", "antigravity", "claude", "gemini", "codex", "grok", "copilot", "gh-copilot", "opencode", "cursor", "cursor-agent")
-):
+elif _matches_default_bp_cmd(pane_cmd_name):
     bp_on = True
 else:
     bp_on = False
@@ -888,29 +937,31 @@ def fifo_to_stdout():
 
 def terminate_attach_client():
     for sig, wait_s in ((signal.SIGHUP, 0.10), (signal.SIGTERM, 0.12), (signal.SIGKILL, 0.05)):
-        try:
-            res_pid, _ = os.waitpid(pid, os.WNOHANG)
-            if res_pid == pid:
-                return
-        except ChildProcessError:
-            return
-        try:
-            os.killpg(pid, sig)
-        except ProcessLookupError:
-            return
-        except Exception:
-            try:
-                os.kill(pid, sig)
-            except Exception:
-                return
-        deadline = time.monotonic() + wait_s
-        while time.monotonic() < deadline:
+        with _terminate_lock:
             try:
                 res_pid, _ = os.waitpid(pid, os.WNOHANG)
                 if res_pid == pid:
                     return
             except ChildProcessError:
                 return
+            try:
+                os.killpg(pid, sig)
+            except ProcessLookupError:
+                return
+            except Exception:
+                try:
+                    os.kill(pid, sig)
+                except Exception:
+                    return
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            with _terminate_lock:
+                try:
+                    res_pid, _ = os.waitpid(pid, os.WNOHANG)
+                    if res_pid == pid:
+                        return
+                except ChildProcessError:
+                    return
             time.sleep(0.02)
 
 
@@ -1113,7 +1164,8 @@ while not reaped:
         exit_code = 128 + signaled_term
         break
     try:
-        res_pid, status = os.waitpid(pid, os.WNOHANG)
+        with _terminate_lock:
+            res_pid, status = os.waitpid(pid, os.WNOHANG)
         if res_pid == pid:
             if os.WIFEXITED(status):
                 exit_code = os.WEXITSTATUS(status)
@@ -1159,10 +1211,6 @@ if signaled_term == 0:
         pass
 close_fifo_writer_hold()
 restore_tmux_exit_options()
-try:
-    close_fifo_writer_hold()
-except Exception:
-    pass
 t_fifo.join(timeout=1.5)
 for fd in (fifo_fd, master_fd, _sig_r, _sig_w):
     try:

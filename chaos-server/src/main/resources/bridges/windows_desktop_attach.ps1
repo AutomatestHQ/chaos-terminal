@@ -24,23 +24,25 @@ if (($tokAttrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or ($tokAt
     [Console]::Error.WriteLine("Rejected reparse point or non-file CHAOS_DESKTOP_ATTACH_TOKEN_FILE.")
     exit 78
 }
+$tokCheckDir = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($tokFile))
+while (-not [string]::IsNullOrEmpty($tokCheckDir)) {
+    try {
+        $dirAttrs = [System.IO.File]::GetAttributes($tokCheckDir)
+    } catch {
+        [Console]::Error.WriteLine("Missing CHAOS_DESKTOP_ATTACH_TOKEN_FILE capability grant.")
+        exit 78
+    }
+    if (($dirAttrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        [Console]::Error.WriteLine("Rejected reparse point in CHAOS_DESKTOP_ATTACH_TOKEN_FILE ancestor directory.")
+        exit 78
+    }
+    $tokParent = [System.IO.Path]::GetDirectoryName($tokCheckDir)
+    if ($tokParent -eq $tokCheckDir) { break }
+    $tokCheckDir = $tokParent
+}
+
 if (-not [System.IO.File]::Exists($tokFile)) {
     [Console]::Error.WriteLine("Missing CHAOS_DESKTOP_ATTACH_TOKEN_FILE capability grant.")
-    exit 78
-}
-
-$tokenHex = ""
-try {
-    $tokenHex = [System.IO.File]::ReadAllText($tokFile, [System.Text.Encoding]::ASCII).Trim()
-} finally {
-    try {
-        [System.IO.File]::Delete($tokFile)
-    } catch {
-    }
-}
-
-if ($tokenHex.Length -ne 64) {
-    [Console]::Error.WriteLine("Invalid desktop capability token length.")
     exit 78
 }
 
@@ -56,6 +58,7 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 public static class HostWinConsoleAttach {
     private const int STD_INPUT_HANDLE = -10;
@@ -92,6 +95,41 @@ public static class HostWinConsoleAttach {
     private const int WRITE_TIMEOUT_MS = 2000;
     private const int READ_IDLE_TIMEOUT_MS = 45000;
     private const int CTRL_CLOSE_LOCK_TIMEOUT_MS = 250;
+    private const int MAX_TOKEN_FILE_BYTES = 256;
+
+    private const uint GENERIC_READ = 0x80000000;
+    private const uint DELETE_ACCESS = 0x00010000;
+    private const uint OPEN_EXISTING = 3;
+    private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+    private const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
+    private const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
+    private const int FileDispositionInfo = 4;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILETIME {
+        public uint dwLowDateTime;
+        public uint dwHighDateTime;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BY_HANDLE_FILE_INFORMATION {
+        public uint dwFileAttributes;
+        public FILETIME ftCreationTime;
+        public FILETIME ftLastAccessTime;
+        public FILETIME ftLastWriteTime;
+        public uint dwVolumeSerialNumber;
+        public uint nFileSizeHigh;
+        public uint nFileSizeLow;
+        public uint nNumberOfLinks;
+        public uint nFileIndexHigh;
+        public uint nFileIndexLow;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILE_DISPOSITION_INFO {
+        [MarshalAs(UnmanagedType.U1)]
+        public bool DeleteFile;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct COORD {
@@ -154,11 +192,96 @@ public static class HostWinConsoleAttach {
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetConsoleCtrlHandler(ConsoleCtrlDelegate handlerRoutine, bool add);
 
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandle(IntPtr hFile, out BY_HANDLE_FILE_INFORMATION lpFileInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetFileInformationByHandle(
+        IntPtr hFile,
+        int fileInformationClass,
+        ref FILE_DISPOSITION_INFO lpFileInformation,
+        uint dwBufferSize);
+
     private static volatile bool sStopping = false;
-    private static TcpClient sClient;
-    private static Stream sStream;
+    private static volatile TcpClient sClient;
+    private static volatile Stream sStream;
     private static readonly object sWriteLock = new object();
     private static ConsoleCtrlDelegate sCtrlHandler;
+
+    public static string ReadAndConsumeTokenFile(string tokFile) {
+        if (string.IsNullOrWhiteSpace(tokFile)) {
+            return null;
+        }
+        string fullPath = Path.GetFullPath(tokFile);
+        string dir = Path.GetDirectoryName(fullPath);
+        while (!string.IsNullOrEmpty(dir)) {
+            FileAttributes dirAttrs = File.GetAttributes(dir);
+            if ((dirAttrs & FileAttributes.ReparsePoint) != 0) {
+                return null;
+            }
+            string parent = Path.GetDirectoryName(dir);
+            if (parent == dir) {
+                break;
+            }
+            dir = parent;
+        }
+        IntPtr rawHandle = CreateFileW(
+            fullPath,
+            GENERIC_READ | DELETE_ACCESS,
+            0,
+            IntPtr.Zero,
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            IntPtr.Zero);
+        if (rawHandle == IntPtr.Zero || rawHandle == new IntPtr(-1)) {
+            return null;
+        }
+        using (SafeFileHandle sfh = new SafeFileHandle(rawHandle, true)) {
+            BY_HANDLE_FILE_INFORMATION info;
+            if (!GetFileInformationByHandle(sfh.DangerousGetHandle(), out info)) {
+                return null;
+            }
+            if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+                    || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                return null;
+            }
+            if (info.nFileSizeHigh != 0 || info.nFileSizeLow > MAX_TOKEN_FILE_BYTES) {
+                return null;
+            }
+            byte[] buf = new byte[MAX_TOKEN_FILE_BYTES + 1];
+            int total = 0;
+            using (FileStream fs = new FileStream(sfh, FileAccess.Read, 512, false)) {
+                while (total < buf.Length) {
+                    int n = fs.Read(buf, total, buf.Length - total);
+                    if (n <= 0) {
+                        break;
+                    }
+                    total += n;
+                }
+                if (total > MAX_TOKEN_FILE_BYTES) {
+                    return null;
+                }
+                FILE_DISPOSITION_INFO disp = new FILE_DISPOSITION_INFO();
+                disp.DeleteFile = true;
+                SetFileInformationByHandle(
+                    sfh.DangerousGetHandle(),
+                    FileDispositionInfo,
+                    ref disp,
+                    (uint)Marshal.SizeOf(typeof(FILE_DISPOSITION_INFO)));
+            }
+            return Encoding.ASCII.GetString(buf, 0, total).Trim();
+        }
+    }
 
     private static int Clamp(int val, int min, int max) {
         return val < min ? min : (val > max ? max : val);
@@ -284,13 +407,15 @@ public static class HostWinConsoleAttach {
             sClient.ReceiveTimeout = HANDSHAKE_TIMEOUT_MS;
             sClient.SendTimeout = WRITE_TIMEOUT_MS;
             IAsyncResult ar = sClient.BeginConnect("127.0.0.1", port, null, null);
+            WaitHandle wh = ar.AsyncWaitHandle;
             try {
-                if (!ar.AsyncWaitHandle.WaitOne(CONNECT_TIMEOUT_MS, false)) {
+                if (!wh.WaitOne(CONNECT_TIMEOUT_MS, false)) {
+                    try { sClient.Close(); } catch { }
                     return 1;
                 }
                 sClient.EndConnect(ar);
             } finally {
-                ar.AsyncWaitHandle.Close();
+                wh.Close();
             }
             sStream = sClient.GetStream();
             sStream.ReadTimeout = HANDSHAKE_TIMEOUT_MS;
@@ -395,6 +520,8 @@ public static class HostWinConsoleAttach {
                 }
             }
         } catch (EndOfStreamException) {
+        } catch (SocketException) {
+            exitCode = 1;
         } catch (IOException) {
         } finally {
             sStopping = true;
@@ -414,6 +541,12 @@ public static class HostWinConsoleAttach {
     }
 }
 "@
+
+$tokenHex = [HostWinConsoleAttach]::ReadAndConsumeTokenFile($tokFile)
+if ($null -eq $tokenHex -or $tokenHex.Length -ne 64) {
+    [Console]::Error.WriteLine("Invalid or unsafe desktop capability token file.")
+    exit 78
+}
 
 $rc = [HostWinConsoleAttach]::Run($Port, $tokenHex, $Title)
 exit $rc
