@@ -689,7 +689,7 @@ public final class CarbonProtocolCoreRegressionTest {
                 verified.wssUrl(),
                 "wss://link-revolutionary-knee-waters.trycloudflare.com");
 
-        for (String badTopic : new String[]{"a/b", "a?x=1", "a#frag", "..", "a b"}) {
+        for (String badTopic : new String[]{null, "", "   ", "a/b", "a%2fb", "a?x=1", "a#frag", "..", "a b", "t".repeat(129)}) {
             Assert.expectThrows(
                     IllegalArgumentException.class,
                     () -> EncryptedRendezvousBeacon.publishBeaconHttps(

@@ -1948,6 +1948,22 @@ public final class CarbonServerSecurityAndReplayTest {
         String redactedHex = ServerRetrospectiveStore.redactSensitiveTokens(prefix + longHex);
         Assert.assertFalse(redactedHex.contains("abababab"), "Long hex crossing char 512 must be redacted: " + redactedHex);
 
+        // Regression for secret spanning 8192-char pre-redaction cap after earlier URL replacement shrinks length
+        String crossing8192 = "https://" + "a".repeat(8155) + " 0123456789abcdef0123456789abcdef";
+        String redacted8192 = ServerRetrospectiveStore.redactSensitiveTokens(crossing8192);
+        Assert.assertFalse(
+                redacted8192.contains("0123456789abcdef"),
+                "Long hex crossing 8192-char cap must not leak partial secret: " + redacted8192);
+        Assert.assertTrue(redacted8192.contains("<truncated>"));
+        Assert.assertTrue(redacted8192.length() <= 512);
+
+        String noAtLong = "a".repeat(8192);
+        long startNs = System.nanoTime();
+        String redactedNoAt = ServerRetrospectiveStore.redactSensitiveTokens(noAtLong);
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+        Assert.assertTrue(elapsedMs < 500L, "Redaction without '@' took too long: " + elapsedMs + " ms");
+        Assert.assertTrue(redactedNoAt.length() <= 512);
+
         String trustedPy = HostSudoSupport.resolveTrustedPython3BinaryPath();
         if (trustedPy != null && !trustedPy.isEmpty()) {
             Assert.assertEquals(PtySessionManager.resolvePython3BinaryPath(), trustedPy);
@@ -2028,11 +2044,18 @@ public final class CarbonServerSecurityAndReplayTest {
                 String nonce = "aa11bb22cc33dd44ee55ff6677889900";
                 String transcript = "AUTH_HELLO|" + jwt + "|||" + nowMs + "|" + nonce + "|" + fx.serverSpki;
                 String hmac = LockHashEngine.hmacSha256Hex(LockHashEngine.decodeHex(SALT_HEX), transcript);
-                WsEnvelope unboundHello = WsEnvelope.authHelloWithResume(
-                        "auth-unbound", jwt, DEVICE_SEAL, null, nowMs, nonce, hmac, null, null);
+                WsEnvelope unboundHello = WsEnvelope.builder(WsEnvelope.TYPE_AUTH_HELLO)
+                        .requestId("auth-unbound")
+                        .idToken(jwt)
+                        .deviceSeal(DEVICE_SEAL)
+                        .timestampMs(nowMs)
+                        .nonceHex(nonce)
+                        .transcriptHmacHex(hmac)
+                        .build();
                 c.sendText(WsEnvelopeCodec.encode(unboundHello));
                 WsEnvelope resp = c.readNextEnvelope(4_000);
                 Assert.assertEquals(resp.type(), WsEnvelope.TYPE_AUTH_ERROR);
+                Assert.assertEquals(resp.code(), "DEVICE_LOCK_REJECTED");
             }
 
             // Null/blank sessionId on input/resize/signal/stop MUST return BAD_REQUEST and keep connection alive

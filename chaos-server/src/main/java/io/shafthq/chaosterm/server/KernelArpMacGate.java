@@ -234,13 +234,15 @@ public final class KernelArpMacGate {
                 config.allowedPhoneMacHash(),
                 config.pbkdf2Iterations());
         ConcurrentHashMap<String, Boolean> targetCache = matched ? verifiedMacCache : rejectedMacCache;
-        if (targetCache.size() >= MAX_CACHED_VERIFIED_MACS) {
-            Iterator<String> it = targetCache.keySet().iterator();
-            if (it.hasNext()) {
-                targetCache.remove(it.next());
+        synchronized (targetCache) {
+            if (targetCache.size() >= MAX_CACHED_VERIFIED_MACS) {
+                Iterator<String> it = targetCache.keySet().iterator();
+                if (it.hasNext()) {
+                    targetCache.remove(it.next());
+                }
             }
+            targetCache.put(normalizedMac, Boolean.TRUE);
         }
-        targetCache.put(normalizedMac, Boolean.TRUE);
         return matched;
     }
 

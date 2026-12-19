@@ -49,7 +49,7 @@ public final class EncryptedRendezvousBeacon {
     private static final int HTTP_TIMEOUT_MS = 8_000;
     private static final long MAX_BEACON_AGE_MS = 48L * 3600L * 1000L;
     private static final long MAX_BEACON_FUTURE_SKEW_MS = 300_000L;
-    private static final Pattern TOPIC_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{1,128}$");
+    private static final Pattern TOPIC_ID_PATTERN = Pattern.compile("\\A[A-Za-z0-9_-]{1,128}\\z");
 
     private EncryptedRendezvousBeacon() {
     }

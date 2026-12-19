@@ -65,7 +65,7 @@ public final class HostSudoSupport {
 
     private static final int MAX_HOST_SETTINGS_BYTES = 16_384;
     private static final int MAX_HOST_SETTINGS_DEPTH = 8;
-    private static final List<String> TRUSTED_PYTHON3_PATHS = List.of(
+    static final List<String> TRUSTED_PYTHON3_PATHS = List.of(
             "/usr/bin/python3",
             "/bin/python3",
             "/usr/local/bin/python3",
@@ -415,6 +415,19 @@ public final class HostSudoSupport {
                 Path candidate = Path.of(fixedPath);
                 if (!candidate.isAbsolute()) {
                     continue;
+                }
+                if (candidate.getFileSystem().supportedFileAttributeViews().contains("unix")
+                        && Files.isSymbolicLink(candidate)) {
+                    Map<String, Object> linkAttrs =
+                            Files.readAttributes(candidate, "unix:uid", LinkOption.NOFOLLOW_LINKS);
+                    if (!(linkAttrs.get("uid") instanceof Number lu)) {
+                        continue;
+                    }
+                    long linkUid = lu.longValue();
+                    Long euid = currentEffectiveUid();
+                    if (linkUid != 0L && (euid == null || linkUid != euid.longValue())) {
+                        continue;
+                    }
                 }
                 Path real = candidate.toRealPath();
                 if (!Files.isRegularFile(real) || !Files.isExecutable(real)) {
