@@ -419,12 +419,10 @@ public class NewTerminalSystemdSpawnRegressionTest {
                 long waitZeroDeadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(3_000L);
                 while (popMgr.listSessions(false).stream()
                                 .anyMatch(s -> s.sessionId().equals(rapidZero.sessionId()))
-                        && System.nanoTime() < waitZeroDeadlineNs) {
-                    java.util.concurrent.locks.LockSupport.parkNanos(
-                            java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(25L));
+                        && waitZeroDeadlineNs - System.nanoTime() > 0L) {
+                    parkMsWithInterrupt(25L);
                 }
-                java.util.concurrent.locks.LockSupport.parkNanos(
-                        java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(80L));
+                parkMsWithInterrupt(80L);
                 Assert.assertEquals(
                         popMgr.retainedExitedSessionsCount(),
                         0,
@@ -449,9 +447,8 @@ public class NewTerminalSystemdSpawnRegressionTest {
                 long waitNoisyDeadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(3_000L);
                 while (popMgr.getRecentExitedScrollback(noisy.sessionId(), System.currentTimeMillis())
                                 == null
-                        && System.nanoTime() < waitNoisyDeadlineNs) {
-                    java.util.concurrent.locks.LockSupport.parkNanos(
-                            java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(25L));
+                        && waitNoisyDeadlineNs - System.nanoTime() > 0L) {
+                    parkMsWithInterrupt(25L);
                 }
                 Assert.assertEquals(popMgr.retainedExitedSessionsCount(), 1);
                 Assert.assertEquals(
@@ -526,5 +523,16 @@ public class NewTerminalSystemdSpawnRegressionTest {
             finalOut = out.toString(StandardCharsets.UTF_8);
         }
         Assert.fail("Timed out waiting for '" + expected + "' in PTY output: " + finalOut);
+    }
+
+    private static void parkMsWithInterrupt(long ms) throws InterruptedException {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Interrupted while polling");
+        }
+        java.util.concurrent.locks.LockSupport.parkNanos(
+                java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(Math.max(1L, ms)));
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Interrupted while polling");
+        }
     }
 }

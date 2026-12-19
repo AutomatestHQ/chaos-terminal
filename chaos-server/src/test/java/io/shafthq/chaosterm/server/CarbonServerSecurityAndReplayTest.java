@@ -393,8 +393,8 @@ public final class CarbonServerSecurityAndReplayTest {
             ptyManager.sendInput(liveSid, "EXIT:7\n".getBytes(StandardCharsets.UTF_8));
             long exitWaitDeadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(4_000L);
             while (ptyManager.getRecentExitedScrollback(liveSid, System.currentTimeMillis()) == null
-                    && System.nanoTime() < exitWaitDeadlineNs) {
-                java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(25L));
+                    && exitWaitDeadlineNs - System.nanoTime() > 0L) {
+                parkMsWithInterrupt(25L);
             }
             Assert.assertNotNull(ptyManager.getRecentExitedScrollback(liveSid, System.currentTimeMillis()));
 
@@ -456,8 +456,8 @@ public final class CarbonServerSecurityAndReplayTest {
                 Assert.assertTrue(sawServerPing, "Server must emit proactive RFC 6455 PING frame on idle socket");
                 // Do NOT reply with PONG; verify server evicts dead peer cleanly
                 long evictDeadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2_500L);
-                while (server.activeClientCount() > 0 && System.nanoTime() < evictDeadlineNs) {
-                    java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(40L));
+                while (server.activeClientCount() > 0 && evictDeadlineNs - System.nanoTime() > 0L) {
+                    parkMsWithInterrupt(40L);
                 }
                 Assert.assertEquals(server.activeClientCount(), 0, "Unresponsive peer must be evicted after pong timeout");
             } finally {
@@ -1367,19 +1367,29 @@ public final class CarbonServerSecurityAndReplayTest {
         return WsEnvelopeCodec.encode(hello);
     }
 
+    private static void parkMsWithInterrupt(long ms) throws InterruptedException {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Interrupted while polling");
+        }
+        java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(Math.max(1L, ms)));
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Interrupted while polling");
+        }
+    }
+
     private static long awaitScrollbackContains(
             PtySessionManager ptyManager,
             String sessionId,
             String needle,
             long timeoutMs) throws InterruptedException {
         long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
-        while (System.nanoTime() < deadlineNs) {
+        while (deadlineNs - System.nanoTime() > 0L) {
             byte[] snap = ptyManager.snapshotScrollback(sessionId);
             String text = new String(snap, StandardCharsets.UTF_8);
             if (text.contains(needle)) {
                 return ptyManager.currentOutputWatermark(sessionId);
             }
-            java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(25L));
+            parkMsWithInterrupt(25L);
         }
         Assert.fail("Timed out waiting for scrollback of " + sessionId + " to contain: " + needle);
         return 0L;

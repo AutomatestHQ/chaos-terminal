@@ -1348,6 +1348,8 @@ public final class TerminalSessionModel {
                                 } catch (RuntimeException ex) {
                                     if (firstCallbackEx == null) {
                                         firstCallbackEx = ex;
+                                    } else {
+                                        firstCallbackEx.addSuppressed(ex);
                                     }
                                 }
                             }
@@ -1366,9 +1368,9 @@ public final class TerminalSessionModel {
                             reschedule =
                                     pendingDeepSubagentScan || !pendingDeepSubagentCallbacks.isEmpty();
                         }
-                    }
-                    if (reschedule) {
-                        scheduleBackgroundSubagentScan(false, null);
+                        if (reschedule) {
+                            scheduleBackgroundSubagentScan(false, null);
+                        }
                     }
                 });
     }

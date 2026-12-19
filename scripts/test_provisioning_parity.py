@@ -984,13 +984,17 @@ class ProvisioningParityTests(unittest.TestCase):
                 mock.patch.object(ia.subprocess, "run", side_effect=track_nested),
             ):
                 pal.ensure_private_dir(nested_dir)
+                ia.ensure_private_dir(nested_dir)  # existing-dir branch must still apply ACL
                 rpf.write_private_file(rpf_nested, "{}\n")
                 ia.atomic_write_private_bytes(ia_nested, b"ok\n")
             nested_icacls = [c for c in nested_calls if c[0] and c[0][0].endswith("icacls.exe")]
+            for argv, kwargs in nested_icacls:
+                self.assertEqual(argv[2:4], ["/inheritance:r", "/grant:r"])
+                self.assertFalse(kwargs.get("shell", False))
+                self.assertEqual(kwargs.get("timeout"), 5.0)
             nested_by_target = {argv[1]: argv[4] for argv, _ in nested_icacls}
             for dir_target in (
                 root / "outer-new",
-                nested_dir,
                 root / "rpf-outer",
                 rpf_nested.parent,
                 root / "ia-outer",
@@ -1002,10 +1006,32 @@ class ProvisioningParityTests(unittest.TestCase):
                     1,
                     f"Expected single icacls call for newly created dir {dir_target}",
                 )
+            self.assertEqual(nested_by_target.get(str(nested_dir)), "DOMAIN\\owner:(OI)(CI)(F)")
+            self.assertEqual(
+                sum(1 for argv, _ in nested_icacls if argv[1] == str(nested_dir)),
+                2,
+                "Expected 1 call on create (pal) + 1 call on existing dir (ia)",
+            )
             self.assertEqual(nested_by_target.get(str(rpf_nested)), "DOMAIN\\owner:(F)")
             self.assertEqual(nested_by_target.get(str(ia_nested)), "DOMAIN\\owner:(F)")
 
-            # 2c. Non-zero icacls exit code logs a sanitized warning without leaking the target path.
+            # 2c. Non-zero/ctrl-char whoami skips icacls on ia as well; non-zero icacls logs kind only.
+            ia_bad_calls: list[list[str]] = []
+
+            def ia_bad_whoami(cmd, **kwargs):  # type: ignore[no-untyped-def]
+                ia_bad_calls.append(list(cmd))
+                if cmd and "whoami" in str(cmd[0]).lower():
+                    return subprocess.CompletedProcess(cmd, 1, stdout="owner\x00evil\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(ia.os, "name", "nt"),
+                mock.patch.object(ia.shutil, "which", side_effect=fake_which),
+                mock.patch.object(ia.subprocess, "run", side_effect=ia_bad_whoami),
+            ):
+                ia._apply_windows_owner_only_acl(ia_nested)
+            self.assertFalse(any(c[0].endswith("icacls.exe") for c in ia_bad_calls))
+
             def fail_icacls(cmd, **kwargs):  # type: ignore[no-untyped-def]
                 if cmd and "whoami" in str(cmd[0]).lower():
                     return subprocess.CompletedProcess(cmd, 0, stdout="DOMAIN\\owner\n", stderr="")
@@ -1026,12 +1052,13 @@ class ProvisioningParityTests(unittest.TestCase):
             ):
                 pal._apply_windows_owner_only_acl(pal_file)
                 rpf._apply_windows_owner_only_acl(rpf_file)
-                ia._apply_windows_owner_only_acl(ia_nested)
+                ia._apply_windows_owner_only_acl(ia_nested.parent)
             stderr_text = err_buf.getvalue()
-            self.assertEqual(stderr_text.count("icacls returned exit code 5"), 3)
+            self.assertEqual(stderr_text.count("icacls returned exit code 5 while hardening file"), 2)
+            self.assertEqual(stderr_text.count("icacls returned exit code 5 while hardening directory"), 1)
             self.assertNotIn(str(pal_file), stderr_text)
             self.assertNotIn(str(rpf_file), stderr_text)
-            self.assertNotIn(str(ia_nested), stderr_text)
+            self.assertNotIn(str(ia_nested.parent), stderr_text)
 
             # 3. POSIX parent-dir fsync runs after os.replace when O_DIRECTORY exists.
             if os.name != "nt" and hasattr(os, "O_DIRECTORY"):
@@ -1042,6 +1069,10 @@ class ProvisioningParityTests(unittest.TestCase):
                 with mock.patch.object(ia, "_fsync_parent_dir") as mock_ia_fsync:
                     ia.atomic_write_private_bytes(root / "ia-posix" / "unit.service", b"ok\n")
                 mock_ia_fsync.assert_called_once_with(root / "ia-posix")
+                copy_dst = root / "ia-copy" / "unit.service"
+                with mock.patch.object(ia, "_fsync_parent_dir") as mock_copy_fsync:
+                    ia.atomic_copy_file(root / "ia-posix" / "unit.service", copy_dst)
+                mock_copy_fsync.assert_called_once_with(copy_dst.parent)
 
 
 if __name__ == "__main__":
