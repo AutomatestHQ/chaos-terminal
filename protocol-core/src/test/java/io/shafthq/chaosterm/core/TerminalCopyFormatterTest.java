@@ -210,4 +210,26 @@ public final class TerminalCopyFormatterTest {
                 TerminalCopyFormatter.formatLines(flagBoundary, 0, 1, 80, Mode.SINGLE_LINE),
                 "python3 script.py delegation mode single --target /media/dev/Data");
     }
+
+    @Test
+    public void pureHorizontalBoxBorderStopsCommandBlockRange() {
+        List<StyledLine> boxed =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(1L, "echo first", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "────────────────────", false),
+                        TerminalCopyFormatter.plainStyledLine(3L, "echo second", false));
+        Assert.assertFalse(TerminalCopyFormatter.isLogicalContinuation(boxed.get(0), boxed.get(1), 80));
+        Assert.assertFalse(TerminalCopyFormatter.isLogicalContinuation(boxed.get(1), boxed.get(2), 80));
+        Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(boxed, 0, 80), new int[]{0, 0});
+        Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(boxed, 2, 80), new int[]{2, 2});
+
+        List<StyledLine> gutteredBox =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(4L, "│ echo 1 │", false),
+                        TerminalCopyFormatter.plainStyledLine(5L, "├────────┤", false),
+                        TerminalCopyFormatter.plainStyledLine(6L, "│ echo 2 │", false));
+        Assert.assertFalse(TerminalCopyFormatter.isLogicalContinuation(gutteredBox.get(0), gutteredBox.get(1), 80));
+        Assert.assertFalse(TerminalCopyFormatter.isLogicalContinuation(gutteredBox.get(1), gutteredBox.get(2), 80));
+        Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(gutteredBox, 0, 80), new int[]{0, 0});
+    }
 }

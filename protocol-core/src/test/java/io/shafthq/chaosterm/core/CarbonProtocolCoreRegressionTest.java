@@ -337,6 +337,56 @@ public final class CarbonProtocolCoreRegressionTest {
         Assert.expectThrows(GeneralSecurityException.class,
                 () -> validHs.completeWithServerReply(srvRes.replyFrameJson(), now + 60_001L));
 
+        // Tampered timestampMs (both field and envelope rewritten together) MUST fail signature verification
+        String tamperedBothTsReply = srvRes.replyFrameJson()
+                .replace("\"timestampMs\":\"" + now + "\"", "\"timestampMs\":\"" + (now + 1L) + "\"")
+                .replace("\"timestampMs\":" + now, "\"timestampMs\":" + (now + 1L));
+        GeneralSecurityException tamperedEx = Assert.expectThrows(GeneralSecurityException.class,
+                () -> validHs.completeWithServerReply(tamperedBothTsReply, now + 10L));
+        Assert.assertTrue(tamperedEx.getMessage().contains("signature verification failed"),
+                "Unexpected error: " + tamperedEx.getMessage());
+
+        // Mismatched envelope timestampMs vs signed field timestampMs MUST be rejected
+        String mismatchedEnvTsReply = srvRes.replyFrameJson()
+                .replace("\"timestampMs\":" + now, "\"timestampMs\":" + (now + 5_000L));
+        GeneralSecurityException mismatchEx = Assert.expectThrows(GeneralSecurityException.class,
+                () -> validHs.completeWithServerReply(mismatchedEnvTsReply, now + 10L));
+        Assert.assertTrue(mismatchEx.getMessage().contains("mismatch"));
+
+        // Non-canonical timestampMs (leading '+') MUST be rejected
+        String nonCanonicalTsReply = srvRes.replyFrameJson()
+                .replace("\"timestampMs\":\"" + now + "\"", "\"timestampMs\":\"+" + now + "\"");
+        GeneralSecurityException nonCanonEx = Assert.expectThrows(GeneralSecurityException.class,
+                () -> validHs.completeWithServerReply(nonCanonicalTsReply, now + 10L));
+        Assert.assertTrue(nonCanonEx.getMessage().contains("Non-canonical"));
+
+        // Missing or blank timestampMs in E2EE_REPLY MUST be rejected
+        String missingTsReply = srvRes.replyFrameJson()
+                .replace("\"timestampMs\":\"" + now + "\",", "");
+        GeneralSecurityException missingEx = Assert.expectThrows(GeneralSecurityException.class,
+                () -> validHs.completeWithServerReply(missingTsReply, now + 10L));
+        Assert.assertTrue(missingEx.getMessage().contains("missing required timestampMs"));
+        String blankTsReply = srvRes.replyFrameJson()
+                .replace("\"timestampMs\":\"" + now + "\"", "\"timestampMs\":\"   \"");
+        GeneralSecurityException blankEx = Assert.expectThrows(GeneralSecurityException.class,
+                () -> validHs.completeWithServerReply(blankTsReply, now + 10L));
+        Assert.assertTrue(blankEx.getMessage().contains("missing required timestampMs"));
+
+        // Alert truncation must preserve UTF-16 surrogate pair integrity
+        int maxAlertChars = WsEnvelope.MAX_SESSION_ALERT_MESSAGE_CHARS;
+        String emojiAtBoundary = "a".repeat(maxAlertChars - 2) + "\uD83D\uDE00" + "tail";
+        WsEnvelope alert = WsEnvelope.builder(WsEnvelope.TYPE_SESSION_ALERT)
+                .sessionId("s1")
+                .title("t1")
+                .alertKind("FINISHED")
+                .alertSeq(1L)
+                .message(emojiAtBoundary)
+                .activityState("IDLE")
+                .build();
+        Assert.assertEquals(alert.message().length(), maxAlertChars - 1);
+        Assert.assertTrue(alert.message().endsWith("…"));
+        Assert.assertFalse(Character.isHighSurrogate(alert.message().charAt(alert.message().length() - 2)));
+
         PinnedEcdhE2eeChannel clientCh = validHs.completeWithServerReply(srvRes.replyFrameJson(), now + 10L);
         PinnedEcdhE2eeChannel serverCh = srvRes.channel();
 

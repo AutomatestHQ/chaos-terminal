@@ -1012,8 +1012,8 @@ public final class PtySessionManager implements AutoCloseable {
             } else {
                 DesktopConsoleMirrorServer mirror = ensureDesktopMirrorServer();
                 DesktopConsoleMirrorServer.AttachGrant grant = mirror.createAttachGrant(sessionId, true);
-                Path winAttachPs1 = materializedWindowsDesktopAttachPath();
-                Path posixAttachPy = materializedPosixDesktopAttachPath();
+                Path winAttachPs1 = windowsFallbackMode ? materializedWindowsDesktopAttachPath() : null;
+                Path posixAttachPy = windowsFallbackMode ? null : materializedPosixDesktopAttachPath();
                 DesktopTerminalLauncher.launchForMirrorSessionAsync(
                         title,
                         cwd,
@@ -3645,10 +3645,29 @@ public final class PtySessionManager implements AutoCloseable {
                 try {
                     if (process.waitFor(5_000, TimeUnit.MILLISECONDS)) {
                         exitCode = process.exitValue();
+                    } else {
+                        process.destroy();
+                        if (process.waitFor(500, TimeUnit.MILLISECONDS)) {
+                            exitCode = process.exitValue();
+                        } else {
+                            process.destroyForcibly();
+                            exitCode = process.waitFor(500, TimeUnit.MILLISECONDS) ? process.exitValue() : -1;
+                        }
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
+                    if (process.isAlive()) {
+                        process.destroyForcibly();
+                        exitCode = -1;
+                    } else {
+                        try {
+                            exitCode = process.exitValue();
+                        } catch (IllegalThreadStateException ignored) {
+                            exitCode = -1;
+                        }
+                    }
                 } catch (IllegalThreadStateException ignored) {
+                    exitCode = -1;
                 }
                 procInspector.forgetSession(sessionId);
                 hookSignalReader.forgetSession(sessionId);

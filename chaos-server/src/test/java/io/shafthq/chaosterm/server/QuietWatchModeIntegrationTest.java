@@ -676,8 +676,15 @@ public final class QuietWatchModeIntegrationTest {
 
                     new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "resize-window", "-t", "hist-yn", "-x", "110", "-y", "18")
                             .redirectErrorStream(true).start().waitFor(2, TimeUnit.SECONDS);
-                    Thread.sleep(400L);
                     List<SessionSummary> afterResize = tmuxPty.listSessions(true);
+                    long resizeDeadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+                    while ((afterResize.isEmpty() || afterResize.get(0).rows() != 18)
+                            && System.nanoTime() < resizeDeadlineNs
+                            && !Thread.currentThread().isInterrupted()) {
+                        java.util.concurrent.locks.LockSupport.parkNanos(50_000_000L);
+                        afterResize = tmuxPty.listSessions(true);
+                    }
+                    Assert.assertFalse(afterResize.isEmpty(), "Expected active tmux session after resize-window");
                     Assert.assertEquals(afterResize.get(0).rows(), 18);
 
                     SessionSummary failSess = tmuxPty.startSession("tmux-42", tempDir.toString(), 80, 24, "/bin/bash", "tmux", false);

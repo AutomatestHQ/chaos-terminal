@@ -596,7 +596,8 @@ public final class WsEnvelope {
         if (TYPE_SESSION_ALERT.equals(type)
                 && message != null
                 && message.length() > MAX_SESSION_ALERT_MESSAGE_CHARS) {
-            this.message = message.substring(0, MAX_SESSION_ALERT_MESSAGE_CHARS - 1) + "…";
+            this.message = TerminalAgentStateDetector.truncateCodePointSafe(
+                    message, MAX_SESSION_ALERT_MESSAGE_CHARS, true);
         } else {
             this.message = message;
         }

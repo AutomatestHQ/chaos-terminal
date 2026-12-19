@@ -172,22 +172,27 @@ public final class PinnedEcdhE2eeChannel {
             }
             Map<String, String> f = frame.fields();
             String tsField = f.get("timestampMs");
-            if (tsField != null && !tsField.isEmpty()) {
-                final long replyTs;
-                try {
-                    replyTs = Long.parseLong(tsField.trim());
-                } catch (NumberFormatException ex) {
-                    throw new GeneralSecurityException("Malformed E2EE_REPLY timestampMs field", ex);
-                }
-                if (!ClockSkewValidator.isWithinSymmetricWindow(nowMs, replyTs, MAX_HANDSHAKE_SKEW_MS)) {
-                    throw new GeneralSecurityException("E2EE_REPLY timestamp outside 60s replay window");
-                }
-                if (!ClockSkewValidator.isWithinSymmetricWindow(nowMs, frame.timestampMs(), MAX_HANDSHAKE_SKEW_MS)) {
-                    throw new GeneralSecurityException("E2EE_REPLY envelope timestamp outside 60s replay window");
-                }
-            } else if (frame.timestampMs() != 0L
-                    && !ClockSkewValidator.isWithinSymmetricWindow(nowMs, frame.timestampMs(), MAX_HANDSHAKE_SKEW_MS)) {
+            if (tsField == null || tsField.trim().isEmpty()) {
+                throw new GeneralSecurityException("E2EE_REPLY missing required timestampMs field");
+            }
+            final String tsTrimmed = tsField.trim();
+            final long replyTs;
+            try {
+                replyTs = Long.parseLong(tsTrimmed);
+            } catch (NumberFormatException ex) {
+                throw new GeneralSecurityException("Malformed E2EE_REPLY timestampMs field", ex);
+            }
+            if (!tsTrimmed.equals(String.valueOf(replyTs))) {
+                throw new GeneralSecurityException("Non-canonical E2EE_REPLY timestampMs field");
+            }
+            if (!ClockSkewValidator.isWithinSymmetricWindow(nowMs, replyTs, MAX_HANDSHAKE_SKEW_MS)) {
                 throw new GeneralSecurityException("E2EE_REPLY timestamp outside 60s replay window");
+            }
+            if (!ClockSkewValidator.isWithinSymmetricWindow(nowMs, frame.timestampMs(), MAX_HANDSHAKE_SKEW_MS)) {
+                throw new GeneralSecurityException("E2EE_REPLY envelope timestamp outside 60s replay window");
+            }
+            if (replyTs != frame.timestampMs()) {
+                throw new GeneralSecurityException("E2EE_REPLY field and envelope timestampMs mismatch");
             }
 
             String serverStaticSpkiB64 = req(f, "serverStaticSpkiB64");
@@ -219,9 +224,10 @@ public final class PinnedEcdhE2eeChannel {
             String baseTranscript = "E2EE_REPLY|" + serverStaticSpkiB64 + "|" + serverEphSpkiB64
                     + "|" + clientEphB64 + "|" + clientNonceHex + "|" + serverNonceHex
                     + "|" + clientIdentity.spkiSha256Hex();
-            boolean sigVerified = verifySignature(serverStaticPub, baseTranscript, sigBytes);
-            if (!sigVerified && tsField != null && !tsField.isEmpty()) {
-                sigVerified = verifySignature(serverStaticPub, baseTranscript + "|" + tsField.trim(), sigBytes);
+            boolean sigVerified = verifySignature(serverStaticPub, baseTranscript + "|" + tsTrimmed, sigBytes);
+            if (!sigVerified) {
+                // Backward-compatibility fallback for pre-timestamp-bound daemon builds.
+                sigVerified = verifySignature(serverStaticPub, baseTranscript, sigBytes);
             }
             if (!sigVerified) {
                 throw new GeneralSecurityException("E2EE_REPLY server signature verification failed");
@@ -419,7 +425,7 @@ public final class PinnedEcdhE2eeChannel {
 
         String replyTranscript = "E2EE_REPLY|" + serverStaticSpkiB64 + "|" + serverEphSpkiB64
                 + "|" + clientEphSpkiB64 + "|" + clientNonceHex + "|" + serverNonceHex
-                + "|" + actualClientSpkiHex;
+                + "|" + actualClientSpkiHex + "|" + nowMs;
         byte[] replySig = signTranscript(serverIdentity.privateKey(), replyTranscript);
 
         Map<String, String> replyFields = new LinkedHashMap<>(5);
