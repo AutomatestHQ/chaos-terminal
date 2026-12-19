@@ -1,0 +1,502 @@
+#!/usr/bin/env python3
+"""Unit and integration regression tests for POSIX & tmux bridge safety (#93)."""
+
+import ast
+import errno
+import importlib.util
+import os
+import select
+import shutil
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+BRIDGES_DIR = REPO_ROOT / "chaos-server" / "src" / "main" / "resources" / "bridges"
+POSIX_ATTACH_PATH = BRIDGES_DIR / "posix_desktop_attach.py"
+TMUX_BRIDGE_PATH = BRIDGES_DIR / "tmux_raw_bridge.py"
+POSIX_PTY_BRIDGE_PATH = BRIDGES_DIR / "posix_pty_bridge.py"
+
+
+def _load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _parse_ast(path):
+    return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+
+
+def _extract_top_level_func(tree, func_name):
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == func_name:
+            return node
+    raise AssertionError(f"Function {func_name!r} not found in AST")
+
+
+def _extract_top_level_assign(tree, target_name):
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name) and t.id == target_name:
+                    return node
+    raise AssertionError(f"Assignment {target_name!r} not found in AST")
+
+
+def _compile_func(path, func_name, namespace):
+    tree = _parse_ast(path)
+    fn_node = _extract_top_level_func(tree, func_name)
+    mod = ast.Module(body=[fn_node], type_ignores=[])
+    ast.fix_missing_locations(mod)
+    exec(compile(mod, str(path), "exec"), namespace)
+    return namespace[func_name]
+
+
+def _called_names(func_node):
+    names = set()
+    for node in ast.walk(func_node):
+        if isinstance(node, ast.Call):
+            fn = node.func
+            if isinstance(fn, ast.Name):
+                names.add(fn.id)
+            elif isinstance(fn, ast.Attribute):
+                names.add(fn.attr)
+                if isinstance(fn.value, ast.Name):
+                    names.add(f"{fn.value.id}.{fn.attr}")
+    return names
+
+
+class PosixDesktopAttachSafetyTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = _load_module("posix_desktop_attach_mod", POSIX_ATTACH_PATH)
+
+    def test_valid_0600_and_0400_token_consumed_once(self):
+        with tempfile.TemporaryDirectory() as td:
+            for mode in (0o600, 0o400):
+                p = Path(td) / f"tok_{mode:o}.tok"
+                tok = "a" * 64
+                p.write_text(tok + "\n", encoding="ascii")
+                os.chmod(p, mode)
+                self.assertEqual(self.mod.read_and_consume_token_file(str(p)), tok)
+                self.assertFalse(p.exists())
+
+    def test_rejects_symlink_without_unlinking_link_or_target(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "target.tok"
+            target.write_text("b" * 64, encoding="ascii")
+            os.chmod(target, 0o600)
+            link = Path(td) / "link.tok"
+            os.symlink(target, link)
+
+            self.assertIsNone(self.mod.read_and_consume_token_file(str(link)))
+            self.assertTrue(link.is_symlink(), "Rejected symlink must NOT be unlinked")
+            self.assertTrue(target.exists(), "Target of rejected symlink must NOT be unlinked")
+
+    def test_rejects_permissive_modes_without_unlinking(self):
+        with tempfile.TemporaryDirectory() as td:
+            for mode in (0o644, 0o640, 0o660, 0o604, 0o700):
+                p = Path(td) / f"bad_{mode:o}.tok"
+                p.write_text("c" * 64, encoding="ascii")
+                os.chmod(p, mode)
+                self.assertIsNone(self.mod.read_and_consume_token_file(str(p)), f"mode {mode:o} must fail")
+                self.assertTrue(p.exists(), f"Rejected mode {mode:o} file must NOT be unlinked")
+
+    def test_rejects_wrong_owner_without_unlinking(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "foreign.tok"
+            p.write_text("d" * 64, encoding="ascii")
+            os.chmod(p, 0o600)
+            real_fstat = os.fstat
+
+            def fake_fstat(fd):
+                st = real_fstat(fd)
+                return types.SimpleNamespace(
+                    st_mode=st.st_mode,
+                    st_uid=os.geteuid() + 1,
+                    st_size=st.st_size,
+                    st_dev=st.st_dev,
+                    st_ino=st.st_ino,
+                )
+
+            with mock.patch.object(os, "fstat", side_effect=fake_fstat):
+                self.assertIsNone(self.mod.read_and_consume_token_file(str(p)))
+            self.assertTrue(p.exists(), "Foreign-owned token file must NOT be unlinked")
+
+    def test_rejects_fifo_and_oversized_file_without_unlinking(self):
+        with tempfile.TemporaryDirectory() as td:
+            fifo = Path(td) / "bad.fifo"
+            os.mkfifo(fifo, 0o600)
+            self.assertIsNone(self.mod.read_and_consume_token_file(str(fifo)))
+            self.assertTrue(fifo.exists(), "Rejected FIFO must NOT be unlinked")
+
+            big = Path(td) / "big.tok"
+            big.write_bytes(b"e" * (self.mod.MAX_TOKEN_FILE_BYTES + 10))
+            os.chmod(big, 0o600)
+            self.assertIsNone(self.mod.read_and_consume_token_file(str(big)))
+            self.assertTrue(big.exists(), "Oversized token file must NOT be unlinked")
+
+    def test_skips_unlink_if_inode_replaced_after_read(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "race.tok"
+            p.write_text("f" * 64, encoding="ascii")
+            os.chmod(p, 0o600)
+            real_lstat = os.lstat
+
+            def swapped_lstat(path):
+                st = real_lstat(path)
+                return types.SimpleNamespace(
+                    st_mode=st.st_mode,
+                    st_dev=st.st_dev,
+                    st_ino=st.st_ino + 99999,
+                )
+
+            with mock.patch.object(os, "lstat", side_effect=swapped_lstat):
+                self.assertEqual(self.mod.read_and_consume_token_file(str(p)), "f" * 64)
+            self.assertTrue(p.exists(), "Swapped inode must NOT be unlinked")
+
+    def test_send_frame_times_out_on_stalled_peer(self):
+        s_client, s_server = socket.socketpair()
+        try:
+            s_client.setblocking(False)
+            # Fill client send buffer so next send must block/timeout.
+            blob = b"x" * 65536
+            while True:
+                try:
+                    s_client.send(blob)
+                except BlockingIOError:
+                    break
+            t0 = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                self.mod.send_frame(s_client, self.mod.OP_DATA, b"Z" * 16384, timeout_s=0.15)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 1.5)
+        finally:
+            s_client.close()
+            s_server.close()
+
+    def test_main_handshake_times_out_on_stalled_server(self):
+        with tempfile.TemporaryDirectory() as td:
+            tok = Path(td) / "hs.tok"
+            tok.write_text("1" * 64, encoding="ascii")
+            os.chmod(tok, 0o600)
+
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            port = srv.getsockname()[1]
+            accepted = []
+            stop_srv = threading.Event()
+
+            def accept_and_stall():
+                conn, _ = srv.accept()
+                accepted.append(conn)
+                stop_srv.wait(timeout=2.0)
+
+            t = threading.Thread(target=accept_and_stall, daemon=True)
+            t.start()
+            try:
+                t0 = time.monotonic()
+                with (
+                    mock.patch.object(self.mod, "CONNECT_HANDSHAKE_TIMEOUT_S", 0.25),
+                    mock.patch.dict(os.environ, {"CHAOS_DESKTOP_ATTACH_TOKEN_FILE": str(tok)}),
+                    mock.patch.object(sys, "argv", ["posix_desktop_attach.py", str(port)]),
+                ):
+                    rc = self.mod.main()
+                elapsed = time.monotonic() - t0
+                self.assertEqual(rc, 1)
+                self.assertLess(elapsed, 1.5)
+            finally:
+                stop_srv.set()
+                for conn in accepted:
+                    conn.close()
+                srv.close()
+                t.join(timeout=1.5)
+
+
+class TmuxRawBridgeSafetyTest(unittest.TestCase):
+    def test_exit_status_path_removed_and_signal_handler_async_signal_safe(self):
+        src = TMUX_BRIDGE_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("exit_status_path", src)
+        self.assertIn('tempfile.mkdtemp(prefix=f"chaosterm-tmux-{expected_uid}-")', src)
+
+        tree = _parse_ast(TMUX_BRIDGE_PATH)
+        handler = _extract_top_level_func(tree, "_handle_bridge_shutdown")
+        called = _called_names(handler)
+        forbidden = {
+            "subprocess.run",
+            "run",
+            "restore_tmux_exit_options",
+            "terminate_attach_client",
+            "unlink_fifo_quietly",
+            "waitpid",
+            "os.waitpid",
+            "sleep",
+            "time.sleep",
+            "set",
+            "stop_event.set",
+            "logging",
+        }
+        self.assertFalse(called & forbidden, f"Unsafe calls in _handle_bridge_shutdown: {called & forbidden}")
+        self.assertIn("os.write", called)
+
+    def test_default_bp_cmds_covers_all_8_providers(self):
+        tree = _parse_ast(TMUX_BRIDGE_PATH)
+        assign = _extract_top_level_assign(tree, "default_bp_cmds")
+        vals = set(ast.literal_eval(assign.value))
+        expected = {
+            "agy",
+            "antigravity",
+            "claude",
+            "gemini",
+            "codex",
+            "grok",
+            "grok-cli",
+            "grok-build",
+            "copilot",
+            "gh-copilot",
+            "opencode",
+            "opencode-ai",
+            "cursor",
+            "cursor-agent",
+        }
+        self.assertTrue(expected.issubset(vals), f"Missing providers: {expected - vals}")
+
+    def test_private_fifo_dir_and_open_fifo_verified(self):
+        uid = os.getuid()
+        ns = {"tempfile": tempfile, "os": os, "stat": stat}
+        create_dir = _compile_func(TMUX_BRIDGE_PATH, "create_private_fifo_dir", ns)
+        open_fifo = _compile_func(TMUX_BRIDGE_PATH, "open_fifo_verified", ns)
+
+        dpath = create_dir(uid)
+        try:
+            st = os.lstat(dpath)
+            self.assertTrue(os.path.basename(dpath).startswith(f"chaosterm-tmux-{uid}-"))
+            self.assertTrue(stat.S_ISDIR(st.st_mode))
+            self.assertFalse(stat.S_ISLNK(st.st_mode))
+            self.assertEqual(st.st_uid, uid)
+            self.assertEqual(stat.S_IMODE(st.st_mode), 0o700)
+
+            reg = Path(dpath) / "regular.txt"
+            reg.write_text("not a fifo", encoding="utf-8")
+            with self.assertRaises(PermissionError):
+                open_fifo(str(reg), os.O_RDONLY | os.O_NONBLOCK, uid)
+
+            fifo = Path(dpath) / "real.fifo"
+            os.mkfifo(fifo, 0o600)
+            link = Path(dpath) / "link.fifo"
+            os.symlink(fifo, link)
+            with self.assertRaises(OSError) as ctx:
+                open_fifo(str(link), os.O_RDONLY | os.O_NONBLOCK, uid)
+            self.assertEqual(ctx.exception.errno, errno.ELOOP)
+
+            rfd = open_fifo(str(fifo), os.O_RDONLY | os.O_NONBLOCK, uid)
+            try:
+                wfd = open_fifo(str(fifo), os.O_WRONLY | os.O_NONBLOCK, uid)
+                os.close(wfd)
+            finally:
+                os.close(rfd)
+        finally:
+            shutil.rmtree(dpath, ignore_errors=True)
+
+    def test_fifo_to_stdout_retries_on_eintr(self):
+        reads = iter(
+            [
+                InterruptedError(errno.EINTR, "interrupted"),
+                OSError(errno.EINTR, "interrupted os"),
+                b"hello",
+                b"",
+            ]
+        )
+        written = []
+
+        def fake_read(_fd, _n):
+            item = next(reads)
+            if isinstance(item, BaseException):
+                raise item
+            return item
+
+        def fake_write_all(_fd, data):
+            written.append(data)
+
+        ns = {
+            "os": types.SimpleNamespace(read=fake_read),
+            "errno": errno,
+            "fifo_fd": 99,
+            "write_all": fake_write_all,
+        }
+        fn = _compile_func(TMUX_BRIDGE_PATH, "fifo_to_stdout", ns)
+        fn()
+        self.assertEqual(written, [b"hello"])
+
+    def _run_with_fake_tmux(self, pane_cmd, send_sigterm=False):
+        with tempfile.TemporaryDirectory() as td:
+            tmp_sub = Path(td) / "tmp"
+            tmp_sub.mkdir(mode=0o700)
+            log_file = Path(td) / "tmux.log"
+            fake_tmux = Path(td) / "fake_tmux.py"
+            fake_tmux.write_text(
+                f"""#!/usr/bin/env python3
+import signal, sys
+args = sys.argv[1:]
+with open({str(log_file)!r}, "a", encoding="utf-8") as lf:
+    lf.write(" ".join(args) + "\\n")
+if "list-panes" in args:
+    print(f"%1\\t1\\t1\\t0\\t\\t0\\t0\\t1\\t{pane_cmd}")
+elif "show-options" in args:
+    print("off")
+elif "display-message" in args:
+    fmt = args[-1]
+    if "window_width" in fmt:
+        print("80,24")
+    elif "cursor_y" in fmt:
+        print("0")
+    elif "pane_dead" in fmt:
+        if {str(send_sigterm)!r} == "True":
+            print("0\\t\\t\\t%1")
+        else:
+            print("1\\t0\\t\\t%1")
+elif "capture-pane" in args:
+    sys.stdout.buffer.write(b"READY\\n")
+elif "attach-session" in args:
+    if {str(send_sigterm)!r} == "True":
+        signal.pause()
+""",
+                encoding="utf-8",
+            )
+            os.chmod(fake_tmux, 0o755)
+
+            env = os.environ.copy()
+            env["CHAOSTERM_TMUX_BIN"] = str(fake_tmux)
+            env["TMPDIR"] = str(tmp_sub)
+            proc = subprocess.Popen(
+                [sys.executable, str(TMUX_BRIDGE_PATH), "80", "24", td, "sock", "sess", "external", "0"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+            )
+            try:
+                if send_sigterm:
+                    # Bootstrap header is emitted only after private 0700 FIFO dir is created and signal handlers installed.
+                    hdr = proc.stdout.read(12)
+                    self.assertEqual(len(hdr), 12)
+                    dirs = [p for p in tmp_sub.iterdir() if p.name.startswith(f"chaosterm-tmux-{os.getuid()}-")]
+                    self.assertEqual(len(dirs), 1, f"Expected private FIFO dir, got: {dirs}")
+                    self.assertEqual(stat.S_IMODE(os.lstat(dirs[0]).st_mode), 0o700)
+                    proc.send_signal(signal.SIGTERM)
+                out, err = proc.communicate(timeout=5.0)
+                if not send_sigterm:
+                    hdr = out[:12]
+                    self.assertEqual(hdr[:7], b"\x00CHAOST")
+                    plen = struct.unpack(">I", hdr[8:12])[0]
+                    payload = out[12 : 12 + plen]
+                else:
+                    payload = b""
+                remaining = [p for p in tmp_sub.iterdir() if p.name.startswith(f"chaosterm-tmux-{os.getuid()}-")]
+                self.assertEqual(remaining, [], f"FIFO dir leaked: {remaining}")
+                log_txt = log_file.read_text(encoding="utf-8") if log_file.exists() else ""
+                return proc.returncode, payload, log_txt, err.decode("utf-8", errors="replace")
+            finally:
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream:
+                        stream.close()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+
+    def test_live_fake_tmux_private_dir_cleanup_sigterm_and_all_provider_bp(self):
+        rc, _, log_txt, err = self._run_with_fake_tmux("claude", send_sigterm=True)
+        self.assertEqual(rc, 128 + signal.SIGTERM, f"stderr={err} log={log_txt}")
+        self.assertIn("pipe-pane -t %1", log_txt)
+
+        for provider in ("gemini", "grok", "copilot", "opencode", "cursor", "cursor-agent"):
+            rc, payload, _, err = self._run_with_fake_tmux(provider, send_sigterm=False)
+            self.assertEqual(rc, 0, f"provider={provider} stderr={err}")
+            self.assertIn(b"\x1b[?2004h", payload, f"Missing bracketed paste for {provider}")
+
+
+class PosixPtyBridgeSafetyTest(unittest.TestCase):
+    def test_term_handler_is_async_signal_safe(self):
+        tree = _parse_ast(POSIX_PTY_BRIDGE_PATH)
+        handler = _extract_top_level_func(tree, "_handle_bridge_term")
+        called = _called_names(handler)
+        forbidden = {"terminate_child_group", "waitpid", "os.waitpid", "sleep", "time.sleep", "set", "stop_event.set"}
+        self.assertFalse(called & forbidden, f"Unsafe calls in _handle_bridge_term: {called & forbidden}")
+        self.assertIn("os.write", called)
+
+    def test_sigterm_and_sighup_preserve_128_plus_sig(self):
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    str(POSIX_PTY_BRIDGE_PATH),
+                    "80",
+                    "24",
+                    tempfile.gettempdir(),
+                    "/bin/sh",
+                    "-c",
+                    "trap '' TERM HUP; echo READY; sleep 10",
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                buf = bytearray()
+                deadline = time.monotonic() + 3.0
+                while b"READY" not in buf and time.monotonic() < deadline:
+                    ready, _, _ = select.select([proc.stdout], [], [], 0.05)
+                    if ready:
+                        chunk = os.read(proc.stdout.fileno(), 4096)
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                self.assertIn(b"READY", buf)
+                proc.send_signal(sig)
+                rc = proc.wait(timeout=3.0)
+                self.assertEqual(rc, 128 + sig)
+            finally:
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream:
+                        stream.close()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+
+    def test_child_exit_shuts_down_promptly_with_stdin_kept_open(self):
+        proc = subprocess.Popen(
+            [sys.executable, str(POSIX_PTY_BRIDGE_PATH), "80", "24", tempfile.gettempdir(), "/bin/sh", "-c", "exit 7"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            t0 = time.monotonic()
+            rc = proc.wait(timeout=3.0)
+            elapsed = time.monotonic() - t0
+            self.assertEqual(rc, 7)
+            self.assertLess(elapsed, 1.5)
+        finally:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream:
+                    stream.close()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2.0)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

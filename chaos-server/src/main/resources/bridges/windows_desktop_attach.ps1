@@ -9,7 +9,22 @@ $ErrorActionPreference = "Stop"
 
 $tokFile = $env:CHAOS_DESKTOP_ATTACH_TOKEN_FILE
 $env:CHAOS_DESKTOP_ATTACH_TOKEN_FILE = $null
-if ([string]::IsNullOrWhiteSpace($tokFile) -or -not [System.IO.File]::Exists($tokFile)) {
+if ([string]::IsNullOrWhiteSpace($tokFile)) {
+    [Console]::Error.WriteLine("Missing CHAOS_DESKTOP_ATTACH_TOKEN_FILE capability grant.")
+    exit 78
+}
+
+try {
+    $tokAttrs = [System.IO.File]::GetAttributes($tokFile)
+} catch {
+    [Console]::Error.WriteLine("Missing CHAOS_DESKTOP_ATTACH_TOKEN_FILE capability grant.")
+    exit 78
+}
+if (($tokAttrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or ($tokAttrs -band [System.IO.FileAttributes]::Directory) -ne 0) {
+    [Console]::Error.WriteLine("Rejected reparse point or non-file CHAOS_DESKTOP_ATTACH_TOKEN_FILE.")
+    exit 78
+}
+if (-not [System.IO.File]::Exists($tokFile)) {
     [Console]::Error.WriteLine("Missing CHAOS_DESKTOP_ATTACH_TOKEN_FILE capability grant.")
     exit 78
 }
@@ -72,6 +87,11 @@ public static class HostWinConsoleAttach {
     private const byte OP_PING = 0x04;
     private const byte OP_PONG = 0x05;
     private const byte OP_WINDOW_CLOSED = 0x06;
+    private const int CONNECT_TIMEOUT_MS = 5000;
+    private const int HANDSHAKE_TIMEOUT_MS = 5000;
+    private const int WRITE_TIMEOUT_MS = 2000;
+    private const int READ_IDLE_TIMEOUT_MS = 45000;
+    private const int CTRL_CLOSE_LOCK_TIMEOUT_MS = 250;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct COORD {
@@ -166,11 +186,16 @@ public static class HostWinConsoleAttach {
         }
     }
 
-    private static void SendFrame(byte opcode, byte[] payload, int len) {
-        lock (sWriteLock) {
+    private static bool TrySendFrame(byte opcode, byte[] payload, int len, int lockTimeoutMs) {
+        bool lockTaken = false;
+        try {
+            Monitor.TryEnter(sWriteLock, lockTimeoutMs, ref lockTaken);
+            if (!lockTaken) {
+                return false;
+            }
             Stream st = sStream;
             if (st == null) {
-                return;
+                return false;
             }
             byte[] hdr = new byte[5];
             hdr[0] = opcode;
@@ -183,6 +208,17 @@ public static class HostWinConsoleAttach {
                 st.Write(payload, 0, len);
             }
             st.Flush();
+            return true;
+        } finally {
+            if (lockTaken) {
+                Monitor.Exit(sWriteLock);
+            }
+        }
+    }
+
+    private static void SendFrame(byte opcode, byte[] payload, int len) {
+        if (!TrySendFrame(opcode, payload, len, WRITE_TIMEOUT_MS)) {
+            throw new IOException("Timed out acquiring desktop attach write lock.");
         }
     }
 
@@ -193,7 +229,7 @@ public static class HostWinConsoleAttach {
         if (ctrlType == CTRL_CLOSE_EVENT || ctrlType == CTRL_LOGOFF_EVENT || ctrlType == CTRL_SHUTDOWN_EVENT) {
             sStopping = true;
             try {
-                SendFrame(OP_WINDOW_CLOSED, null, 0);
+                TrySendFrame(OP_WINDOW_CLOSED, null, 0, CTRL_CLOSE_LOCK_TIMEOUT_MS);
             } catch {
             }
             try {
@@ -245,8 +281,20 @@ public static class HostWinConsoleAttach {
 
             sClient = new TcpClient();
             sClient.NoDelay = true;
-            sClient.Connect("127.0.0.1", port);
+            sClient.ReceiveTimeout = HANDSHAKE_TIMEOUT_MS;
+            sClient.SendTimeout = WRITE_TIMEOUT_MS;
+            IAsyncResult ar = sClient.BeginConnect("127.0.0.1", port, null, null);
+            try {
+                if (!ar.AsyncWaitHandle.WaitOne(CONNECT_TIMEOUT_MS, false)) {
+                    return 1;
+                }
+                sClient.EndConnect(ar);
+            } finally {
+                ar.AsyncWaitHandle.Close();
+            }
             sStream = sClient.GetStream();
+            sStream.ReadTimeout = HANDSHAKE_TIMEOUT_MS;
+            sStream.WriteTimeout = WRITE_TIMEOUT_MS;
 
             byte[] hs = new byte[76];
             byte[] magic = Encoding.ASCII.GetBytes("CHAOSDM1");
@@ -268,6 +316,8 @@ public static class HostWinConsoleAttach {
             if (ackMagic != "CHAOSDOK" || ack[8] != 0x00) {
                 return 78;
             }
+            sClient.ReceiveTimeout = READ_IDLE_TIMEOUT_MS;
+            sStream.ReadTimeout = READ_IDLE_TIMEOUT_MS;
 
             Thread inputThread = new Thread(() => {
                 char[] cbuf = new char[256];

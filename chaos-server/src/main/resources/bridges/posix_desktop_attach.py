@@ -7,9 +7,11 @@ import os
 import select
 import signal
 import socket
+import stat
 import struct
 import sys
 import termios
+import time
 import tty
 
 OP_DATA = 0x01
@@ -20,6 +22,9 @@ OP_PONG = 0x05
 OP_WINDOW_CLOSED = 0x06
 
 MAX_PAYLOAD = 1_048_576
+MAX_TOKEN_FILE_BYTES = 256
+CONNECT_HANDSHAKE_TIMEOUT_S = 5.0
+WRITE_TIMEOUT_S = 2.0
 
 
 def clamp(val, lo, hi):
@@ -45,9 +50,83 @@ def recv_exact(sock, length):
     return bytes(chunks)
 
 
-def send_frame(sock, opcode, payload=b""):
-    hdr = struct.pack(">BI", opcode, len(payload))
-    sock.sendall(hdr + payload)
+def read_and_consume_token_file(tok_path):
+    """Open token file with O_NOFOLLOW, verify regular/owner/strict mode, then consume once."""
+    if not tok_path:
+        return None
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(tok_path, open_flags)
+    except OSError:
+        return None
+    st = None
+    raw = bytearray()
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+            return None
+        if stat.S_IMODE(st.st_mode) not in (0o600, 0o400):
+            return None
+        if st.st_size < 0 or st.st_size > MAX_TOKEN_FILE_BYTES:
+            return None
+        while len(raw) <= MAX_TOKEN_FILE_BYTES:
+            chunk = os.read(fd, MAX_TOKEN_FILE_BYTES + 1 - len(raw))
+            if not chunk:
+                break
+            raw.extend(chunk)
+        if len(raw) > MAX_TOKEN_FILE_BYTES:
+            return None
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    try:
+        lstat_after = os.lstat(tok_path)
+        if (
+            stat.S_ISREG(lstat_after.st_mode)
+            and lstat_after.st_dev == st.st_dev
+            and lstat_after.st_ino == st.st_ino
+        ):
+            os.unlink(tok_path)
+    except OSError:
+        pass
+    try:
+        return bytes(raw).decode("ascii").strip()
+    except UnicodeDecodeError:
+        return None
+
+
+def send_frame(sock, opcode, payload=b"", timeout_s=WRITE_TIMEOUT_S):
+    frame = struct.pack(">BI", opcode, len(payload)) + payload
+    view = memoryview(frame)
+    off = 0
+    total = len(frame)
+    deadline = time.monotonic() + timeout_s
+    while off < total:
+        try:
+            n = sock.send(view[off:])
+            if n <= 0:
+                raise OSError("CHAOSDM1 socket write closed")
+            off += n
+            continue
+        except InterruptedError:
+            continue
+        except BlockingIOError:
+            pass
+        except OSError as exc:
+            if exc.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                raise
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise TimeoutError("CHAOSDM1 socket write timed out")
+        _, writable, _ = select.select([], [sock], [], rem)
+        if not writable:
+            raise TimeoutError("CHAOSDM1 socket write timed out")
 
 
 def write_all_fd(fd, data):
@@ -75,18 +154,10 @@ def main():
     safe_title = sys.argv[2] if len(sys.argv) >= 3 else ""
 
     tok_path = os.environ.pop("CHAOS_DESKTOP_ATTACH_TOKEN_FILE", "")
-    if not tok_path or not os.path.isfile(tok_path):
-        sys.stderr.write("Missing CHAOS_DESKTOP_ATTACH_TOKEN_FILE capability grant.\n")
+    token_hex = read_and_consume_token_file(tok_path)
+    if token_hex is None:
+        sys.stderr.write("Missing or invalid CHAOS_DESKTOP_ATTACH_TOKEN_FILE capability grant.\n")
         return 78
-
-    try:
-        with open(tok_path, "r", encoding="ascii") as tf:
-            token_hex = tf.read().strip()
-    finally:
-        try:
-            os.unlink(tok_path)
-        except OSError:
-            pass
 
     if len(token_hex) != 64:
         sys.stderr.write("Invalid desktop capability token length.\n")
@@ -95,32 +166,36 @@ def main():
     is_tty = os.isatty(0)
     cols, rows = query_tty_size(0) if is_tty else (80, 24)
 
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    sock.connect(("127.0.0.1", port))
-
-    sig_r, sig_w = os.pipe()
-    os.set_blocking(sig_r, False)
-    os.set_blocking(sig_w, False)
-    pending_events = []
-
-    def on_winch(_signum, _frame):
-        pending_events.append("WINCH")
-        try:
-            os.write(sig_w, b"W")
-        except OSError:
-            pass
-
-    def on_close_sig(_signum, _frame):
-        pending_events.append("CLOSE")
-        try:
-            os.write(sig_w, b"C")
-        except OSError:
-            pass
-
+    sock = None
+    sig_r = None
+    sig_w = None
     saved_termios = None
     exit_code = 0
     try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.settimeout(CONNECT_HANDSHAKE_TIMEOUT_S)
+        sock.connect(("127.0.0.1", port))
+
+        sig_r, sig_w = os.pipe()
+        os.set_blocking(sig_r, False)
+        os.set_blocking(sig_w, False)
+        pending_events = []
+
+        def on_winch(_signum, _frame):
+            pending_events.append("WINCH")
+            try:
+                os.write(sig_w, b"W")
+            except OSError:
+                pass
+
+        def on_close_sig(_signum, _frame):
+            pending_events.append("CLOSE")
+            try:
+                os.write(sig_w, b"C")
+            except OSError:
+                pass
+
         hs = b"CHAOSDM1" + token_hex.encode("ascii") + struct.pack(">HH", cols, rows)
         sock.sendall(hs)
         ack = recv_exact(sock, 10)
@@ -159,17 +234,14 @@ def main():
                 while pending_events:
                     ev = pending_events.pop(0)
                     if ev == "CLOSE":
-                        sock.setblocking(True)
                         try:
-                            send_frame(sock, OP_WINDOW_CLOSED)
+                            send_frame(sock, OP_WINDOW_CLOSED, timeout_s=WRITE_TIMEOUT_S)
                         except OSError:
                             pass
                         return 0
                     if ev == "WINCH" and is_tty:
                         nc, nr = query_tty_size(0)
-                        sock.setblocking(True)
-                        send_frame(sock, OP_RESIZE, struct.pack(">HH", nc, nr))
-                        sock.setblocking(False)
+                        send_frame(sock, OP_RESIZE, struct.pack(">HH", nc, nr), timeout_s=WRITE_TIMEOUT_S)
 
             if 0 in readable:
                 try:
@@ -183,9 +255,7 @@ def main():
                 if not user_bytes:
                     stdin_open = False
                 else:
-                    sock.setblocking(True)
-                    send_frame(sock, OP_DATA, user_bytes)
-                    sock.setblocking(False)
+                    send_frame(sock, OP_DATA, user_bytes, timeout_s=WRITE_TIMEOUT_S)
 
             if sock in readable:
                 try:
@@ -208,13 +278,13 @@ def main():
                         if op == OP_DATA and payload:
                             write_all_fd(1, payload)
                         elif op == OP_PING:
-                            sock.setblocking(True)
-                            send_frame(sock, OP_PONG, payload[:8])
-                            sock.setblocking(False)
+                            send_frame(sock, OP_PONG, payload[:8], timeout_s=WRITE_TIMEOUT_S)
                         elif op == OP_EXIT and plen == 4:
                             raw_rc = struct.unpack(">i", payload)[0]
                             exit_code = raw_rc & 0xFF
                             return exit_code
+    except TimeoutError:
+        exit_code = 1
     except (EOFError, OSError):
         pass
     finally:
@@ -224,14 +294,16 @@ def main():
             except Exception:
                 pass
         for fd in (sig_r, sig_w):
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        if sock is not None:
             try:
-                os.close(fd)
+                sock.close()
             except OSError:
                 pass
-        try:
-            sock.close()
-        except OSError:
-            pass
     return exit_code
 
 

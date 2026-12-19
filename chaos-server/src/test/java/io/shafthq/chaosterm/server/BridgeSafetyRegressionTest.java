@@ -1,0 +1,255 @@
+package io.shafthq.chaosterm.server;
+
+import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertTrue;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.testng.SkipException;
+import org.testng.annotations.Test;
+
+/**
+ * Regression tests for Round 2 native bridge race, timeout, FIFO, signal, and ConPTY filter safety (#93).
+ */
+public final class BridgeSafetyRegressionTest {
+
+    private static String readBridgeResource(String resourcePath) throws IOException {
+        try (InputStream in = BridgeSafetyRegressionTest.class.getResourceAsStream(resourcePath)) {
+            assertNotNull(in, "Missing bridge resource: " + resourcePath);
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static String findPwshBinary() {
+        List<String> candidates = List.of(
+                System.getProperty("user.home", "") + "/.local/bin/pwsh",
+                "pwsh",
+                "powershell");
+        for (String cand : candidates) {
+            if (cand.startsWith("/")) {
+                if (Files.isExecutable(Path.of(cand))) {
+                    return cand;
+                }
+                continue;
+            }
+            try {
+                Process p = new ProcessBuilder(cand, "-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major")
+                        .redirectErrorStream(true)
+                        .start();
+                boolean done = p.waitFor(5, TimeUnit.SECONDS);
+                if (!done) {
+                    p.destroyForcibly();
+                    continue;
+                }
+                if (p.exitValue() == 0) {
+                    return cand;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    @Test
+    public void windowsConPtyBridgeGuardsResizeCloseSignalCodesHandlesAndDrain() throws IOException {
+        String ps = readBridgeResource(PtySessionManager.WINDOWS_CONPTY_BRIDGE_RESOURCE);
+        assertTrue(ps.contains("object pcLock = new object();"));
+        assertTrue(ps.contains("bool pcClosed = false;"));
+        assertTrue(ps.contains("if (!pcClosed && hPC != IntPtr.Zero)"));
+        assertTrue(ps.contains("ResizePseudoConsole(hPC, rz);"));
+        assertTrue(ps.contains("ClosePseudoConsole(pcToClose);"));
+        assertTrue(ps.contains("TerminateProcess(hProcCopy, (uint)(128 + sig));"));
+        assertTrue(!ps.contains("TerminateProcess(hProcCopy, 130);"));
+        assertTrue(ps.contains("if (!SetHandleInformation(ptyInWrite, HANDLE_FLAG_INHERIT, 0)) return 71;"));
+        assertTrue(ps.contains("if (!SetHandleInformation(ptyOutRead, HANDLE_FLAG_INHERIT, 0)) return 71;"));
+        assertTrue(ps.contains("if (lpSize == IntPtr.Zero || lpSize.ToInt64() <= 0) return 71;"));
+        assertTrue(ps.contains("Marshal.FreeHGlobal(attrList);"));
+        assertTrue(ps.contains("outProgressTicks"));
+        assertTrue(ps.contains("Interlocked.Exchange(ref outProgressTicks"));
+        assertTrue(ps.contains("idleCapTicks"));
+        assertTrue(ps.contains("totalCapTicks"));
+        assertTrue(!ps.contains("outPump.Join(400);"));
+    }
+
+    @Test
+    public void windowsDesktopAttachRejectsReparsePointBoundsTimeoutsAndTryEntersLock() throws IOException {
+        String ps = readBridgeResource(PtySessionManager.WINDOWS_DESKTOP_ATTACH_RESOURCE);
+        int reparseIdx = ps.indexOf("FileAttributes]::ReparsePoint");
+        int readIdx = ps.indexOf("ReadAllText($tokFile");
+        int deleteIdx = ps.indexOf("Delete($tokFile)");
+        assertTrue(reparseIdx > 0, "Missing ReparsePoint check");
+        assertTrue(reparseIdx < readIdx, "ReparsePoint check must precede ReadAllText");
+        assertTrue(reparseIdx < deleteIdx, "ReparsePoint check must precede Delete");
+        assertTrue(ps.contains("BeginConnect(\"127.0.0.1\", port, null, null)"));
+        assertTrue(ps.contains("WaitOne(CONNECT_TIMEOUT_MS, false)"));
+        assertTrue(ps.contains("sStream.ReadTimeout = HANDSHAKE_TIMEOUT_MS;"));
+        assertTrue(ps.contains("sStream.WriteTimeout = WRITE_TIMEOUT_MS;"));
+        assertTrue(ps.contains("sStream.ReadTimeout = READ_IDLE_TIMEOUT_MS;"));
+        assertTrue(ps.contains("sClient.ReceiveTimeout = READ_IDLE_TIMEOUT_MS;"));
+        assertTrue(ps.contains("sClient.SendTimeout = WRITE_TIMEOUT_MS;"));
+        assertTrue(ps.contains("Monitor.TryEnter(sWriteLock, lockTimeoutMs, ref lockTaken);"));
+        assertTrue(ps.contains("TrySendFrame(OP_WINDOW_CLOSED, null, 0, CTRL_CLOSE_LOCK_TIMEOUT_MS);"));
+    }
+
+    @Test
+    public void filterConPtyPrivateModesHandlesAllSplitSequenceCarryBoundaries() throws Exception {
+        String pwsh = findPwshBinary();
+        if (pwsh == null) {
+            throw new SkipException("pwsh/powershell unavailable on this host");
+        }
+        String ps = readBridgeResource(PtySessionManager.WINDOWS_CONPTY_BRIDGE_RESOURCE);
+        Matcher m = Pattern.compile("(?s)Add-Type -Language CSharp -TypeDefinition @\"\\r?\\n(.*?)\\r?\\n\"@")
+                .matcher(ps);
+        assertTrue(m.find(), "Could not extract C# definition from windows_conpty_bridge.ps1");
+
+        Path tmpDir = Files.createTempDirectory("chaosterm-conpty-filter-test-");
+        try {
+            Path csFile = tmpDir.resolve("bridge.cs");
+            Files.writeString(csFile, m.group(1), StandardCharsets.UTF_8);
+            Path driver = tmpDir.resolve("driver.ps1");
+            String script = String.join("\n",
+                    "Set-StrictMode -Version Latest",
+                    "$ErrorActionPreference = 'Stop'",
+                    "$cs = [System.IO.File]::ReadAllText('" + csFile.toString().replace("'", "''") + "')",
+                    "Add-Type -Language CSharp -TypeDefinition $cs",
+                    "function Run-SplitTest([byte[]]$inputBytes, [int[]]$chunkSizes) {",
+                    "  $carry = New-Object byte[] 8",
+                    "  [int]$carryLen = 0",
+                    "  $work = New-Object byte[] ($inputBytes.Length + 16)",
+                    "  $out = New-Object byte[] ($inputBytes.Length + 16)",
+                    "  $ms = New-Object System.IO.MemoryStream",
+                    "  $off = 0",
+                    "  $ci = 0",
+                    "  while ($off -lt $inputBytes.Length) {",
+                    "    $sz = $chunkSizes[$ci % $chunkSizes.Length]",
+                    "    $ci++",
+                    "    if ($off + $sz -gt $inputBytes.Length) { $sz = $inputBytes.Length - $off }",
+                    "    $chunk = New-Object byte[] $sz",
+                    "    [System.Buffer]::BlockCopy($inputBytes, $off, $chunk, 0, $sz)",
+                    "    $off += $sz",
+                    "    $n = [HostWinConPtyBridge]::FilterConPtyPrivateModes($chunk, $sz, $carry, [ref]$carryLen, $work, $out)",
+                    "    if ($n -gt 0) { $ms.Write($out, 0, $n) }",
+                    "  }",
+                    "  if ($carryLen -gt 0) { $ms.Write($carry, 0, $carryLen) }",
+                    "  return [System.Text.Encoding]::ASCII.GetString($ms.ToArray())",
+                    "}",
+                    "$esc = [char]0x1B",
+                    "$seqs = @(\"$esc[?9001h\", \"$esc[?9001l\", \"$esc[?1004h\", \"$esc[?1004l\")",
+                    "foreach ($seq in $seqs) {",
+                    "  $bytes = [System.Text.Encoding]::ASCII.GetBytes('A' + $seq + 'B')",
+                    "  for ($split = 1; $split -le 7; $split++) {",
+                    "    $got = Run-SplitTest $bytes @(($split + 1), 32)",
+                    "    if ($got -ne 'AB') { throw \"Split $split failed: got=[$got]\" }",
+                    "  }",
+                    "  $got1 = Run-SplitTest $bytes @(1)",
+                    "  if ($got1 -ne 'AB') { throw \"Byte-by-byte failed: got=[$got1]\" }",
+                    "}",
+                    "# Double ESC immediately before stripped mode",
+                    "$dbl = [System.Text.Encoding]::ASCII.GetBytes(\"$esc$esc[?1004hOK\")",
+                    "$gotDbl = Run-SplitTest $dbl @(1, 32)",
+                    "if ($gotDbl -ne \"$esc\" + 'OK') { throw \"Double ESC failed\" }",
+                    "# Partial prefix followed by mismatch must preserve all bytes",
+                    "$mis = [System.Text.Encoding]::ASCII.GetBytes(\"$esc[?900X!\")",
+                    "$gotMis = Run-SplitTest $mis @(4, 32)",
+                    "if ($gotMis -ne \"$esc[?900X!\") { throw \"Mismatch failed: got=[$gotMis]\" }",
+                    "# Trailing incomplete prefix must flush at EOF",
+                    "$tail = [System.Text.Encoding]::ASCII.GetBytes(\"HI$esc[?90\")",
+                    "$gotTail = Run-SplitTest $tail @(4, 32)",
+                    "if ($gotTail -ne \"HI$esc[?90\") { throw \"EOF carry flush failed: got=[$gotTail]\" }",
+                    "# Other CSI mode (bracketed paste) must pass through untouched",
+                    "$bp = [System.Text.Encoding]::ASCII.GetBytes(\"$esc[?2004hZ\")",
+                    "$gotBp = Run-SplitTest $bp @(3, 32)",
+                    "if ($gotBp -ne \"$esc[?2004hZ\") { throw \"Bracketed paste altered\" }",
+                    "Write-Output 'CONPTY_FILTER_OK'");
+            Files.writeString(driver, script, StandardCharsets.UTF_8);
+
+            Process p = new ProcessBuilder(pwsh, "-NoProfile", "-File", driver.toString())
+                    .redirectErrorStream(true)
+                    .start();
+            assertTrue(p.waitFor(20, TimeUnit.SECONDS), "pwsh FilterConPtyPrivateModes test timed out");
+            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals(p.exitValue(), 0, "pwsh failed: " + out);
+            assertTrue(out.contains("CONPTY_FILTER_OK"), "Missing OK marker: " + out);
+        } finally {
+            deleteRecursively(tmpDir);
+        }
+    }
+
+    @Test
+    public void windowsDesktopAttachReparsePointGuardRejectsSymlinkWithoutDeleting() throws Exception {
+        String pwsh = findPwshBinary();
+        if (pwsh == null) {
+            throw new SkipException("pwsh/powershell unavailable on this host");
+        }
+        String ps = readBridgeResource(PtySessionManager.WINDOWS_DESKTOP_ATTACH_RESOURCE);
+        int stopIdx = ps.indexOf("if ($tokenHex.Length -ne 64)");
+        assertTrue(stopIdx > 0, "Could not locate token validation boundary");
+        String prefix = ps.substring(0, stopIdx);
+
+        Path tmpDir = Files.createTempDirectory("chaosterm-win-reparse-test-");
+        try {
+            Path target = tmpDir.resolve("target.tok");
+            Files.writeString(target, "a".repeat(64), StandardCharsets.US_ASCII);
+            Path link = tmpDir.resolve("link.tok");
+            Files.createSymbolicLink(link, target);
+
+            Path driver = tmpDir.resolve("guard.ps1");
+            Files.writeString(driver, prefix + "\nWrite-Output 'SHOULD_NOT_REACH'\nexit 0\n", StandardCharsets.UTF_8);
+
+            ProcessBuilder pb = new ProcessBuilder(
+                            pwsh, "-NoProfile", "-NonInteractive", "-File", driver.toString(), "-Port", "12345")
+                    .redirectErrorStream(true);
+            pb.environment().put(DesktopTerminalLauncher.ENV_ATTACH_TOKEN_FILE, link.toString());
+            Process p = pb.start();
+            assertTrue(p.waitFor(15, TimeUnit.SECONDS), "pwsh ReparsePoint guard test timed out");
+            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals(p.exitValue(), 78, "Expected exit 78 for symlink token file; out=" + out);
+            assertTrue(Files.isSymbolicLink(link), "Rejected symlink must NOT be deleted");
+            assertTrue(Files.exists(target), "Target of rejected symlink must NOT be deleted");
+        } finally {
+            deleteRecursively(tmpDir);
+        }
+    }
+
+    @Test(groups = "posix-pty")
+    public void posixAndTmuxBridgeSafetyPythonSuitePasses() throws Exception {
+        Path script = Path.of("..", "scripts", "test_bridge_safety.py");
+        if (!Files.isRegularFile(script)) {
+            script = Path.of("scripts", "test_bridge_safety.py");
+        }
+        assertTrue(Files.isRegularFile(script), "Missing scripts/test_bridge_safety.py");
+        Process p = new ProcessBuilder(
+                        PtySessionManager.resolvePython3BinaryPath(),
+                        "-u",
+                        script.toAbsolutePath().normalize().toString())
+                .redirectErrorStream(true)
+                .start();
+        assertTrue(p.waitFor(90, TimeUnit.SECONDS), "scripts/test_bridge_safety.py timed out");
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(p.exitValue(), 0, "Python bridge safety suite failed:\n" + out);
+    }
+
+    private static void deleteRecursively(Path root) {
+        if (root == null || !Files.exists(root)) {
+            return;
+        }
+        try (var walk = Files.walk(root)) {
+            walk.sorted((a, b) -> b.getNameCount() - a.getNameCount())
+                    .forEach(p -> {
+                        try {
+                            Files.deleteIfExists(p);
+                        } catch (IOException ignored) {
+                        }
+                    });
+        } catch (IOException ignored) {
+        }
+    }
+}

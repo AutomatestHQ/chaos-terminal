@@ -55,6 +55,14 @@ _mfl = fcntl.fcntl(master_fd, fcntl.F_GETFL)
 fcntl.fcntl(master_fd, fcntl.F_SETFL, _mfl | os.O_NONBLOCK)
 stop_event = threading.Event()
 
+_sig_r, _sig_w = os.pipe()
+os.set_blocking(_sig_r, False)
+os.set_blocking(_sig_w, False)
+_in_stop_r, _in_stop_w = os.pipe()
+os.set_blocking(_in_stop_r, False)
+os.set_blocking(_in_stop_w, False)
+_term_sig = [0]
+
 MAX_QUEUED_INPUT_BYTES = 1048576
 PTY_WRITE_SLICE_BYTES = 2048
 ICANON_VEOF_FLUSH_BYTES = 3072
@@ -67,7 +75,22 @@ abort_gen = [0]
 def read_exact(fd, count):
     buf = bytearray()
     while len(buf) < count:
-        chunk = os.read(fd, count - len(buf))
+        if stop_event.is_set():
+            return None
+        try:
+            ready, _, _ = select.select([fd, _in_stop_r], [], [], 0.5)
+        except InterruptedError:
+            continue
+        except OSError:
+            return None
+        if _in_stop_r in ready or stop_event.is_set():
+            return None
+        if fd not in ready:
+            continue
+        try:
+            chunk = os.read(fd, count - len(buf))
+        except InterruptedError:
+            continue
         if not chunk:
             return None
         buf.extend(chunk)
@@ -113,9 +136,12 @@ def terminate_child_group():
 
 
 def _handle_bridge_term(signum, frame):
-    abort_gen[0] += 1
-    stop_event.set()
-    terminate_child_group()
+    if _term_sig[0] == 0:
+        _term_sig[0] = signum
+    try:
+        os.write(_sig_w, bytes((signum & 0xFF,)))
+    except OSError:
+        pass
 
 
 signal.signal(signal.SIGTERM, _handle_bridge_term)
@@ -347,7 +373,8 @@ def stdin_to_pty():
         while not stop_event.is_set():
             hdr = read_exact(0, 5)
             if hdr is None:
-                terminate_child_group()
+                if not stop_event.is_set():
+                    terminate_child_group()
                 break
             op, length = struct.unpack(">BI", hdr)
             if length > 1048576:
@@ -355,7 +382,8 @@ def stdin_to_pty():
                 break
             payload = read_exact(0, length) if length > 0 else b""
             if payload is None:
-                terminate_child_group()
+                if not stop_event.is_set():
+                    terminate_child_group()
                 break
             if op == 1:
                 if payload:
@@ -396,21 +424,64 @@ t_flush.start()
 t_in.start()
 
 exit_code = 0
-try:
-    _, status = os.waitpid(pid, 0)
-    if os.WIFEXITED(status):
-        exit_code = os.WEXITSTATUS(status)
-    elif os.WIFSIGNALED(status):
-        exit_code = 128 + os.WTERMSIG(status)
-except ChildProcessError:
-    exit_code = 0
+term_sig = 0
+reaped = False
+while not reaped:
+    if _term_sig[0] != 0 and term_sig == 0:
+        term_sig = _term_sig[0]
+        abort_gen[0] += 1
+        stop_event.set()
+        try:
+            os.write(_in_stop_w, b"x")
+        except OSError:
+            pass
+        with input_cond:
+            input_cond.notify_all()
+        terminate_child_group()
+        exit_code = 128 + term_sig
+        break
+    try:
+        res_pid, status = os.waitpid(pid, os.WNOHANG)
+        if res_pid == pid:
+            if os.WIFEXITED(status):
+                exit_code = os.WEXITSTATUS(status)
+            elif os.WIFSIGNALED(status):
+                exit_code = 128 + os.WTERMSIG(status)
+            reaped = True
+            break
+    except ChildProcessError:
+        if _term_sig[0] != 0:
+            term_sig = _term_sig[0]
+            exit_code = 128 + term_sig
+        else:
+            exit_code = 0
+        reaped = True
+        break
+    try:
+        r_sig, _, _ = select.select([_sig_r], [], [], 0.05)
+        if r_sig:
+            try:
+                os.read(_sig_r, 64)
+            except OSError:
+                pass
+    except InterruptedError:
+        continue
+    except OSError:
+        continue
 
-t_out.join(timeout=1.0)
 stop_event.set()
+try:
+    os.write(_in_stop_w, b"x")
+except OSError:
+    pass
 with input_cond:
     input_cond.notify_all()
-try:
-    os.close(master_fd)
-except Exception:
-    pass
+t_out.join(timeout=1.0)
+t_in.join(timeout=1.0)
+t_flush.join(timeout=1.0)
+for fd in (master_fd, _sig_r, _sig_w, _in_stop_r, _in_stop_w):
+    try:
+        os.close(fd)
+    except OSError:
+        pass
 sys.exit(exit_code)
