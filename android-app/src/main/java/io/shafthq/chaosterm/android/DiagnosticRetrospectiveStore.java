@@ -388,6 +388,7 @@ public final class DiagnosticRetrospectiveStore {
     }
 
     private void drainPendingPersist() {
+        boolean exitedCleanly = false;
         try {
             while (true) {
                 final long gen;
@@ -398,9 +399,11 @@ public final class DiagnosticRetrospectiveStore {
                         persistDrainScheduled.set(false);
                         // Re-check after clearing flag to avoid lost wakeup.
                         if (!persistDirty && !clearPending) {
+                            exitedCleanly = true;
                             break;
                         }
                         if (!persistDrainScheduled.compareAndSet(false, true)) {
+                            exitedCleanly = true;
                             break;
                         }
                     }
@@ -429,10 +432,12 @@ public final class DiagnosticRetrospectiveStore {
                 }
             }
         } finally {
-            persistDrainScheduled.set(false);
-            synchronized (lock) {
-                if (persistDirty || clearPending) {
-                    schedulePersistDrain();
+            if (!exitedCleanly) {
+                persistDrainScheduled.set(false);
+                synchronized (lock) {
+                    if (persistDirty || clearPending) {
+                        schedulePersistDrain();
+                    }
                 }
             }
             synchronized (ioLock) {

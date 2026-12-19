@@ -469,7 +469,17 @@ public final class GooglePkceAuthManager {
             }
             throw permanentEx;
         }
-        AuthSession session = parseAndVerifyTokenResponse(tokenJson, null);
+        final AuthSession session;
+        try {
+            session = parseAndVerifyTokenResponse(tokenJson, null);
+        } catch (IOException verifyEx) {
+            synchronized (EXCHANGE_LOCK) {
+                if (authEpoch == startEpoch && pendingPkceMatches(expectedState, codeVerifier)) {
+                    clearPendingPkceState();
+                }
+            }
+            throw verifyEx;
+        }
         synchronized (EXCHANGE_LOCK) {
             if (authEpoch != startEpoch) {
                 if (authCodeTrimmed.equals(lastCompletedCallbackCode)) {

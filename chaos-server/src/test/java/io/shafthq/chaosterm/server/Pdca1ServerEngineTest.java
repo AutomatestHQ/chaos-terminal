@@ -240,20 +240,29 @@ public final class Pdca1ServerEngineTest {
             Assert.assertEquals(second.state(), "needs_input");
             Assert.assertEquals(second.preview(), "Confirm action?");
 
-            // 3. Same file rewritten with new mtime invalidates cache even when size matches.
-            String sameLenJson =
+            // 3. Same file rewritten with new mtime and IDENTICAL size invalidates cache.
+            String sameLenV1 =
                     "{\"state\":\"working\",\"activeSubagents\":0,\"preview\":\"Step 2\",\"timestampMs\":" + (now + 3_000L) + "}";
-            Files.writeString(sigFile, sameLenJson, StandardCharsets.UTF_8);
-            Files.setLastModifiedTime(sigFile, java.nio.file.attribute.FileTime.fromMillis(now + 5_000L));
-            HookSignal third = reader.readSignal(sid, now + 5_000L);
-            Assert.assertTrue(third.isPresent());
-            Assert.assertEquals(third.preview(), "Step 2");
+            Files.writeString(sigFile, sameLenV1, StandardCharsets.UTF_8);
+            Files.setLastModifiedTime(sigFile, java.nio.file.attribute.FileTime.fromMillis(now + 4_000L));
+            long sizeBefore = Files.size(sigFile);
+            HookSignal thirdA = reader.readSignal(sid, now + 4_000L);
+            Assert.assertTrue(thirdA.isPresent());
+            Assert.assertEquals(thirdA.preview(), "Step 2");
 
-            // 4. Malformed file past transient grace populates error cache, then delete evicts it.
+            String sameLenV2 =
+                    "{\"state\":\"working\",\"activeSubagents\":0,\"preview\":\"Step 3\",\"timestampMs\":" + (now + 5_000L) + "}";
+            Files.writeString(sigFile, sameLenV2, StandardCharsets.UTF_8);
+            Files.setLastModifiedTime(sigFile, java.nio.file.attribute.FileTime.fromMillis(now + 5_000L));
+            Assert.assertEquals(Files.size(sigFile), sizeBefore, "Same-size rewrite must keep exact byte size");
+            HookSignal thirdB = reader.readSignal(sid, now + 5_000L);
+            Assert.assertTrue(thirdB.isPresent());
+            Assert.assertEquals(thirdB.preview(), "Step 3");
+
+            // 4. Malformed file past transient grace populates error cache; replacing it recovers cleanly.
             Files.writeString(sigFile, "{not-valid-json", StandardCharsets.UTF_8);
             Files.setLastModifiedTime(sigFile, java.nio.file.attribute.FileTime.fromMillis(now - 5_000L));
             Assert.assertFalse(reader.readSignal(sid, now + 6_000L).isPresent());
-            // Replace malformed file with valid signal -> must recover immediately (error entry evicted).
             Files.writeString(
                     sigFile,
                     "{\"state\":\"turn_complete\",\"activeSubagents\":0,\"preview\":\"Recovered\",\"timestampMs\":" + (now + 7_000L) + "}",
@@ -263,9 +272,17 @@ public final class Pdca1ServerEngineTest {
             Assert.assertTrue(recovered.isPresent());
             Assert.assertEquals(recovered.state(), "turn_complete");
 
-            // Delete clears cache entry cleanly.
+            // 5. Delete evicts cached entry even if a fresh file with identical content/mtime were inspected later.
             Files.delete(sigFile);
             Assert.assertFalse(reader.readSignal(sid, now + 8_000L).isPresent());
+            Files.writeString(
+                    sigFile,
+                    "{\"state\":\"needs_input\",\"activeSubagents\":0,\"preview\":\"AfterDelete\",\"timestampMs\":" + (now + 9_000L) + "}",
+                    StandardCharsets.UTF_8);
+            Files.setLastModifiedTime(sigFile, java.nio.file.attribute.FileTime.fromMillis(now + 9_000L));
+            HookSignal afterDelete = reader.readSignal(sid, now + 9_000L);
+            Assert.assertTrue(afterDelete.isPresent());
+            Assert.assertEquals(afterDelete.preview(), "AfterDelete");
         } finally {
             deleteRecursively(tmpDir);
         }

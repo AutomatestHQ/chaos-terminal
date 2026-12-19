@@ -1666,12 +1666,16 @@ public final class MtlsWsClient implements AutoCloseable {
                 if (autoSendQuietWatch) {
                     String quietJson =
                             WsEnvelopeCodec.encode(buildWatchModeSetEnvelope(true, autoWatchedIds));
-                    dispatchPlainJsonToTransport(establishedTransport, quietJson);
+                    if (!dispatchPlainJsonToTransport(establishedTransport, quietJson)) {
+                        throw new IOException("Write executor rejected post-auth watch-mode frame");
+                    }
                 } else if (autoAlertsMuted) {
                     String muteJson =
                             WsEnvelopeCodec.encode(
                                     buildWatchModeSetEnvelope(false, Collections.emptyList()));
-                    dispatchPlainJsonToTransport(establishedTransport, muteJson);
+                    if (!dispatchPlainJsonToTransport(establishedTransport, muteJson)) {
+                        throw new IOException("Write executor rejected post-auth mute frame");
+                    }
                 }
                 if (Boolean.TRUE.equals(this.hostSudoSupported)
                         && !Boolean.valueOf(this.localDesiredAllowSudo).equals(this.hostAllowSudo)) {
@@ -1680,7 +1684,9 @@ public final class MtlsWsClient implements AutoCloseable {
                                     WsEnvelope.updateHostSettings(
                                             "sudo-sync-" + requestSeq.incrementAndGet(),
                                             this.localDesiredAllowSudo));
-                    dispatchPlainJsonToTransport(establishedTransport, sudoSyncJson);
+                    if (!dispatchPlainJsonToTransport(establishedTransport, sudoSyncJson)) {
+                        throw new IOException("Write executor rejected post-auth sudo-sync frame");
+                    }
                 }
                 startKeepalivePing(gen, autoSendQuietWatch ? effectivePingIntervalSeconds() : 1L);
             }
@@ -2787,8 +2793,8 @@ public final class MtlsWsClient implements AutoCloseable {
         }
     }
 
-    private void dispatchPlainJsonToTransport(final ActiveTransport tp, final String plainJson) {
-        safeExecute(
+    private boolean dispatchPlainJsonToTransport(final ActiveTransport tp, final String plainJson) {
+        return safeExecute(
                 writeExecutor,
                 () -> {
                     if (tp.generation != connectionGeneration.get()) {

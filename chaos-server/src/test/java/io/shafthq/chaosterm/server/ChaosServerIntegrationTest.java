@@ -621,8 +621,11 @@ public final class ChaosServerIntegrationTest {
                         new io.shafthq.chaosterm.core.AnsiTerminalBuffer(attached.cols(), attached.rows(), 20_000);
                 java.util.concurrent.atomic.AtomicLong mobileLastChunkNs =
                         new java.util.concurrent.atomic.AtomicLong(System.nanoTime());
+                java.util.concurrent.atomic.AtomicLong mobileTotalBytes =
+                        new java.util.concurrent.atomic.AtomicLong(0L);
                 mobileMgr.subscribeWithReplay(attached.sessionId(), (sid, chunk, isReplay) -> {
                     mobileBuf.feedBytes(chunk);
+                    mobileTotalBytes.addAndGet(chunk.length);
                     mobileLastChunkNs.set(System.nanoTime());
                 });
                 awaitBufferContains(mobileBuf, "TMUX_DESKTOP_HISTORY_GUARD_OK", 5000);
@@ -631,10 +634,12 @@ public final class ChaosServerIntegrationTest {
                 // Simulate mobile client onConnected -> resizeSession(54, 30)
                 int mobileCols = 54;
                 int mobileRows = 30;
+                long beforeResizeBytes = mobileTotalBytes.get();
                 mobileBuf.resize(mobileCols, mobileRows);
                 mobileMgr.resizeSession(attached.sessionId(), mobileCols, mobileRows);
                 awaitTmuxWindowWidthEquals(deskSock, deskSessionName, String.valueOf(mobileCols), 5000);
-                awaitAtomicTimestampQuiet(mobileLastChunkNs, 120, 2000);
+                awaitCondition(3000, 20, () -> mobileTotalBytes.get() > beforeResizeBytes);
+                awaitAtomicTimestampQuiet(mobileLastChunkNs, 200, 2000);
                 awaitBufferLastTwoRowsPrompt(mobileBuf, visiblePrompt, mobileCols, 5000);
 
                 List<io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine> afterResize = mobileBuf.snapshotLines();
@@ -1567,8 +1572,9 @@ public final class ChaosServerIntegrationTest {
                     "TC-ADV2-03c: daemon must NOT force `mouse on` onto desktop chaos-desk-* sessions, got: " + mouseVal);
 
             mgr.resizeSession(headless.sessionId(), 90, 18);
-            awaitCondition(2000, 25, () -> mgr.listSessions(true).stream()
-                    .anyMatch(s -> s.sessionId().equals(headless.sessionId()) && s.rows() == 18));
+            assertTrue(awaitCondition(2000, 25, () -> mgr.listSessions(true).stream()
+                    .anyMatch(s -> s.sessionId().equals(headless.sessionId()) && s.rows() == 18)),
+                    "Headless session resize to 18 rows must settle");
 
             runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", c3Sock, "send-keys", "-t", "chaos-desk-213455-5602", "cd /tmp", "Enter"));
             long cwdDeadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(10_000);

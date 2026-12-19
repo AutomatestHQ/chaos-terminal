@@ -1870,6 +1870,9 @@ final class TerminalCopySheetController {
             final Dialog sheet,
             final TextView subHeader,
             final LinearLayout container) {
+        if (container.getTag() instanceof Integer prevTag && prevTag < 0) {
+            return;
+        }
         final int renderToken =
                 (container.getTag() instanceof Integer prev) ? (prev + 1) : 1;
         container.setTag(renderToken);

@@ -114,18 +114,40 @@ def _apply_windows_owner_only_acl(target: Path) -> None:
     if not icacls_bin or not whoami_bin:
         return
     try:
-        who = subprocess.run([whoami_bin], capture_output=True, text=True, check=False)
+        who = subprocess.run([whoami_bin], capture_output=True, text=True, check=False, timeout=5.0)
         principal = (who.stdout or "").strip()
-        if not principal or _UNSAFE_CTRL_RE.search(principal):
+        if who.returncode != 0 or not principal or _UNSAFE_CTRL_RE.search(principal):
             return
-        subprocess.run(
-            [icacls_bin, str(target), "/inheritance:r", "/grant:r", f"{principal}:(F)"],
+        grant = f"{principal}:(OI)(CI)(F)" if target.is_dir() else f"{principal}:(F)"
+        acl = subprocess.run(
+            [icacls_bin, str(target), "/inheritance:r", "/grant:r", grant],
             capture_output=True,
             text=True,
             check=False,
+            timeout=5.0,
         )
-    except OSError:
+        if acl.returncode != 0:
+            print(
+                f"[warn] icacls returned exit code {acl.returncode} while hardening {target}",
+                file=sys.stderr,
+            )
+    except (OSError, subprocess.TimeoutExpired):
         pass
+
+
+def _mkdir_private_parents(path: Path) -> None:
+    missing: list[Path] = []
+    cur = path
+    while not cur.exists():
+        missing.append(cur)
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for created in reversed(missing):
+        _apply_owner_only_chmod(created, 0o700)
+    _apply_owner_only_chmod(path, 0o700)
 
 
 def _apply_owner_only_chmod(target: Path, mode: int) -> None:
@@ -144,8 +166,7 @@ def ensure_private_dir(path: Path) -> Path:
     if path.is_symlink():
         raise RuntimeError(f"Refusing to use symlinked secrets/config directory: {path}")
     with _private_umask():
-        path.mkdir(parents=True, exist_ok=True, mode=0o700)
-        _apply_owner_only_chmod(path, 0o700)
+        _mkdir_private_parents(path)
     return path
 
 
@@ -177,8 +198,7 @@ def write_private_bytes(path: Path, payload: bytes) -> None:
 
     with _private_umask():
         if not parent.exists():
-            parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            _apply_owner_only_chmod(parent, 0o700)
+            _mkdir_private_parents(parent)
         tmp_path = parent / f".{path.name}.tmp-{os.getpid()}-{secrets.token_hex(8)}"
         open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         if hasattr(os, "O_BINARY"):

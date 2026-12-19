@@ -1432,15 +1432,45 @@ public final class CarbonAndroidPolicyAndStoreTest {
         java.util.concurrent.atomic.AtomicReference<
                         io.shafthq.chaosterm.core.TerminalAgentStateDetector.ClientSubagentSnapshot>
                 delivered = new java.util.concurrent.atomic.AtomicReference<>();
-        CountDownLatch latch = new CountDownLatch(1);
+        CountDownLatch latch = new CountDownLatch(2);
         model.resolveDeepSubagentSnapshotAsync(
                 snap -> {
                     delivered.set(snap);
                     latch.countDown();
                 });
-        Assert.assertTrue(latch.await(3, TimeUnit.SECONDS), "Deep async scan did not complete");
+        model.resolveDeepSubagentSnapshotAsync(snap -> latch.countDown());
+        Assert.assertTrue(latch.await(3, TimeUnit.SECONDS), "Both deep async callbacks must fire");
         Assert.assertNotNull(delivered.get());
         Assert.assertEquals(delivered.get().activeCount(), 1);
         Assert.assertEquals(model.cachedActiveSubagentCount(), 1);
+
+        // Same-size server roster update must not be masked by prior scan.
+        model.updateSubagentRoster(
+                1,
+                0,
+                List.of(
+                        new io.shafthq.chaosterm.core.TerminalAgentStateDetector.SubagentInfo(
+                                "AgentA", "m", "running", "1s", true)));
+        Assert.assertEquals(model.cachedSubagents().get(0).name(), "AgentA");
+        model.updateSubagentRoster(
+                1,
+                0,
+                List.of(
+                        new io.shafthq.chaosterm.core.TerminalAgentStateDetector.SubagentInfo(
+                                "AgentB", "m", "running", "2s", true)));
+        Assert.assertEquals(model.cachedSubagents().get(0).name(), "AgentB");
+        CountDownLatch rosterLatch = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<
+                        io.shafthq.chaosterm.core.TerminalAgentStateDetector.ClientSubagentSnapshot>
+                afterSwap = new java.util.concurrent.atomic.AtomicReference<>();
+        model.resolveDeepSubagentSnapshotAsync(
+                snap -> {
+                    afterSwap.set(snap);
+                    rosterLatch.countDown();
+                });
+        Assert.assertTrue(rosterLatch.await(3, TimeUnit.SECONDS));
+        Assert.assertTrue(
+                afterSwap.get().subagents().stream().anyMatch(s -> "AgentB".equals(s.name())),
+                "Post-swap scan must reflect AgentB, got " + afterSwap.get().subagents());
     }
 }
