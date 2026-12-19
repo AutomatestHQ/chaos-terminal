@@ -450,9 +450,9 @@ final class TerminalKeyDockController {
                 outState.putString(STATE_COMPOSER_DRAFT, draft);
             }
         }
-        List<String> entries = historyNavigator.entriesSnapshot();
-        if (!entries.isEmpty()) {
-            outState.putStringArrayList(STATE_COMMAND_HISTORY, new ArrayList<>(entries));
+        // Omit full command history (up to 400 KiB UTF-16) from Binder saved-state Parcel;
+        // restoreInstanceState() reloads history from diskCache to avoid TransactionTooLargeException.
+        if (!historyNavigator.isEmpty()) {
             outState.putInt(STATE_HISTORY_CURSOR, historyNavigator.historyCursor());
         }
         String savedUnsent = historyNavigator.savedUnsentDraftBeforeHistory();
@@ -479,8 +479,13 @@ final class TerminalKeyDockController {
                 int bundledCursor =
                         savedInstanceState.getInt(STATE_HISTORY_CURSOR, bundledHistory.size());
                 historyNavigator.restoreState(bundledHistory, bundledCursor, bundledUnsent);
-            } else if (diskCache != null && historyNavigator.isEmpty()) {
-                historyNavigator.restoreState(diskCache.loadCommandHistory(), -1, bundledUnsent);
+            } else {
+                List<String> loadedHistory =
+                        historyNavigator.isEmpty() && diskCache != null
+                                ? diskCache.loadCommandHistory()
+                                : historyNavigator.entriesSnapshot();
+                int bundledCursor = savedInstanceState.getInt(STATE_HISTORY_CURSOR, -1);
+                historyNavigator.restoreState(loadedHistory, bundledCursor, bundledUnsent);
             }
         } else if (diskCache != null && historyNavigator.isEmpty()) {
             historyNavigator.restoreState(diskCache.loadCommandHistory(), -1, "");
@@ -2368,17 +2373,21 @@ final class TerminalKeyDockController {
             StringBuilder sb = new StringBuilder();
             boolean appendedItem = false;
             for (int i = 0, n = clip.getItemCount(); i < n; i++) {
-                ClipData.Item item = clip.getItemAt(i);
-                if (item == null) {
-                    continue;
-                }
-                CharSequence coerced = item.coerceToText(context);
-                if (coerced != null && coerced.length() > 0) {
-                    if (appendedItem) {
-                        sb.append('\n');
+                try {
+                    ClipData.Item item = clip.getItemAt(i);
+                    if (item == null) {
+                        continue;
                     }
-                    sb.append(coerced);
-                    appendedItem = true;
+                    CharSequence coerced = item.coerceToText(context);
+                    if (coerced != null && coerced.length() > 0) {
+                        if (appendedItem) {
+                            sb.append('\n');
+                        }
+                        sb.append(coerced);
+                        appendedItem = true;
+                    }
+                } catch (RuntimeException ignoredItemEx) {
+                    // Preserve earlier readable clip items when a later item denies URI access.
                 }
             }
             return sb.toString();

@@ -485,20 +485,7 @@ final class TerminalUiKit {
     }
 
     static String readPrimaryClipboardText(Context context) {
-        if (context == null) {
-            return "";
-        }
-        ClipboardManager cm =
-                (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm == null || !cm.hasPrimaryClip()) {
-            return "";
-        }
-        ClipData clip = cm.getPrimaryClip();
-        if (clip == null || clip.getItemCount() <= 0) {
-            return "";
-        }
-        CharSequence text = clip.getItemAt(0).coerceToText(context);
-        return text != null ? text.toString() : "";
+        return TerminalKeyDockController.readAllClipboardPlainText(context);
     }
 
     static String extractAndConsumeDeepLinkSessionId(

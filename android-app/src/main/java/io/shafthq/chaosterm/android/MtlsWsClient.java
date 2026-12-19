@@ -892,19 +892,24 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     private void flushQueuedReconnectInputs(ActiveTransport tp) {
-        if (tp == null || !authenticated.get()) {
+        if (tp == null) {
             return;
         }
-        Set<String> liveIds;
-        String singleFallback = null;
-        synchronized (sessionsById) {
-            liveIds = new HashSet<>(sessionsById.keySet());
-            if (liveIds.size() == 1) {
-                singleFallback = liveIds.iterator().next();
+        final List<QueuedSessionInput> pending;
+        synchronized (this) {
+            if (!authenticated.get() || !isCurrentGeneration(tp.generation)) {
+                return;
             }
+            Set<String> liveIds;
+            String singleFallback = null;
+            synchronized (sessionsById) {
+                liveIds = new HashSet<>(sessionsById.keySet());
+                if (liveIds.size() == 1) {
+                    singleFallback = liveIds.iterator().next();
+                }
+            }
+            pending = reconnectInputBuffer.drainValid(System.nanoTime(), liveIds, singleFallback);
         }
-        List<QueuedSessionInput> pending =
-                reconnectInputBuffer.drainValid(System.nanoTime(), liveIds, singleFallback);
         if (pending.isEmpty()) {
             return;
         }
@@ -914,7 +919,28 @@ public final class MtlsWsClient implements AutoCloseable {
                             item.utf8Bytes(), MAX_SESSION_INPUT_CHUNK_UTF8_BYTES);
             for (byte[] chunk : chunks) {
                 final String plainJson = buildSessionInputJson(item.sessionId(), chunk);
-                dispatchPlainJsonToTransport(tp, plainJson);
+                safeExecute(
+                        writeExecutor,
+                        () -> {
+                            if (tp.generation != connectionGeneration.get()) {
+                                if (desiredConnected.get()) {
+                                    reconnectInputBuffer.enqueue(
+                                            item.sessionId(), chunk, System.nanoTime());
+                                }
+                                return;
+                            }
+                            try {
+                                writePlainJsonSync(tp, plainJson);
+                            } catch (IOException | GeneralSecurityException | RuntimeException e) {
+                                if (desiredConnected.get()) {
+                                    reconnectInputBuffer.enqueue(
+                                            item.sessionId(), chunk, System.nanoTime());
+                                }
+                                if (tp.generation == connectionGeneration.get()) {
+                                    closeActiveSocketQuietly();
+                                }
+                            }
+                        });
             }
         }
     }
@@ -1221,10 +1247,30 @@ public final class MtlsWsClient implements AutoCloseable {
         if (ioReaderExecutor != null) {
             ioReaderExecutor.shutdownNow();
         }
-        ioReaderExecutor = Executors.newSingleThreadExecutor();
+        ioReaderExecutor =
+                Executors.newSingleThreadExecutor(
+                        r -> {
+                            Thread t = new Thread(r, "chaosterm-ws-reader");
+                            t.setDaemon(true);
+                            return t;
+                        });
         if (!safeExecute(ioReaderExecutor, () -> runConnectionLifecycle(gen))) {
             this.handshakeInFlight = false;
         }
+    }
+
+    private boolean assignActiveSocketIfCurrent(long gen, Socket socket) {
+        final boolean accepted;
+        synchronized (this) {
+            accepted = isCurrentGeneration(gen) && desiredConnected.get();
+            if (accepted) {
+                this.activeSocket = socket;
+            }
+        }
+        if (!accepted) {
+            closeSocketQuietlyLocal(socket);
+        }
+        return accepted;
     }
 
     static int computePreAuthHandshakeSoTimeoutMs(int connectTimeoutMs) {
@@ -1437,10 +1483,8 @@ public final class MtlsWsClient implements AutoCloseable {
             char[] password = deviceGuard.loadClientPkcs12Password();
             try (InputStream p12In = deviceGuard.openClientPkcs12Stream()) {
                 if (config.lockedProductionBuild() && p12In == null) {
-                    if (isCurrentGeneration(gen)) {
-                        abortWithSecurityAlert(
-                                "Missing client PKCS#12 identity in locked production build.");
-                    }
+                    abortWithSecurityAlert(
+                            gen, "Missing client PKCS#12 identity in locked production build.");
                     return;
                 }
                 if (p12In != null) {
@@ -1499,10 +1543,9 @@ public final class MtlsWsClient implements AutoCloseable {
             OutputStream out;
             if (useWssRelay) {
                 if (clientKs == null) {
-                    if (isCurrentGeneration(gen)) {
-                        abortWithSecurityAlert(
-                                "Client PKCS#12 identity required for Internet E2EE connection.");
-                    }
+                    abortWithSecurityAlert(
+                            gen,
+                            "Client PKCS#12 identity required for Internet E2EE connection.");
                     return;
                 }
                 PinnedEcdhE2eeChannel.IdentityMaterial clientId =
@@ -1515,11 +1558,9 @@ public final class MtlsWsClient implements AutoCloseable {
                                     effectiveHost,
                                     effectivePort,
                                     WSS_CACHED_TUNNEL_PROBE_TIMEOUT_MS);
-                    if (!isCurrentGeneration(gen)) {
-                        closeSocketQuietlyLocal(socket);
+                    if (!assignActiveSocketIfCurrent(gen, socket)) {
                         return;
                     }
-                    this.activeSocket = socket;
                     in = new BufferedInputStream(socket.getInputStream(), 16 * 1024);
                     out = new BufferedOutputStream(socket.getOutputStream(), 16 * 1024);
                     performWebSocketUpgrade(effectiveHost, effectivePort, wsPath, in, out);
@@ -1558,11 +1599,9 @@ public final class MtlsWsClient implements AutoCloseable {
                     }
 
                     socket = openSniTlsSocket(effectiveHost, effectivePort, CONNECT_TIMEOUT_MS);
-                    if (!isCurrentGeneration(gen)) {
-                        closeSocketQuietlyLocal(socket);
+                    if (!assignActiveSocketIfCurrent(gen, socket)) {
                         return;
                     }
-                    this.activeSocket = socket;
                     in = new BufferedInputStream(socket.getInputStream(), 16 * 1024);
                     out = new BufferedOutputStream(socket.getOutputStream(), 16 * 1024);
                     performWebSocketUpgrade(effectiveHost, effectivePort, wsPath, in, out);
@@ -1570,11 +1609,9 @@ public final class MtlsWsClient implements AutoCloseable {
                     performMutualAuthHandshake(gen, authSession, in, out, localE2ee);
                 }
             } else {
-                if (!isCurrentGeneration(gen)) {
-                    closeSocketQuietlyLocal(socket);
+                if (!assignActiveSocketIfCurrent(gen, socket)) {
                     return;
                 }
-                this.activeSocket = socket;
                 // Direct LAN mTLS uses PinnedMtlsFactory (zero-CA constant-time leaf SPKI SHA-256 pinning
                 // + leaf.checkValidity() + hostMacProofHmacHex) rather than HTTPS SAN hostname matching
                 // so workstation DHCP LAN IP changes do not cause false-negative lockouts.
@@ -1594,13 +1631,14 @@ public final class MtlsWsClient implements AutoCloseable {
             final boolean autoSendQuietWatch;
             final boolean autoAlertsMuted;
             final List<String> autoWatchedIds;
+            final ActiveTransport establishedTransport;
             synchronized (this) {
                 if (!isCurrentGeneration(gen)) {
                     closeSocketQuietlyLocal(socket);
                     return;
                 }
                 socket.setSoTimeout(effectiveReadTimeoutMs());
-                this.activeTransport =
+                establishedTransport =
                         new ActiveTransport(
                                 gen,
                                 socket,
@@ -1608,6 +1646,7 @@ public final class MtlsWsClient implements AutoCloseable {
                                 localE2ee,
                                 useWssRelay,
                                 effectiveHost + ":" + effectivePort);
+                this.activeTransport = establishedTransport;
                 this.activeSocket = socket;
                 this.handshakeInFlight = false;
                 authenticated.set(true);
@@ -1619,53 +1658,41 @@ public final class MtlsWsClient implements AutoCloseable {
                 startKeepalivePing(gen, autoSendQuietWatch ? effectivePingIntervalSeconds() : 1L);
             }
 
-            if (autoSendQuietWatch) {
-                String quietJson =
-                        WsEnvelopeCodec.encode(buildWatchModeSetEnvelope(true, autoWatchedIds));
-                if (localE2ee != null) {
-                    quietJson = localE2ee.sealUtf8Frame(quietJson);
+            try {
+                if (autoSendQuietWatch) {
+                    String quietJson =
+                            WsEnvelopeCodec.encode(buildWatchModeSetEnvelope(true, autoWatchedIds));
+                    writePlainJsonSync(establishedTransport, quietJson);
+                } else if (autoAlertsMuted) {
+                    String muteJson =
+                            WsEnvelopeCodec.encode(
+                                    buildWatchModeSetEnvelope(false, Collections.emptyList()));
+                    writePlainJsonSync(establishedTransport, muteJson);
                 }
-                writeMaskedFrameSync(
-                        out, OPCODE_TEXT, quietJson.getBytes(StandardCharsets.UTF_8));
-            } else if (autoAlertsMuted) {
-                String muteJson =
-                        WsEnvelopeCodec.encode(
-                                buildWatchModeSetEnvelope(false, Collections.emptyList()));
-                if (localE2ee != null) {
-                    muteJson = localE2ee.sealUtf8Frame(muteJson);
+
+                if (Boolean.TRUE.equals(this.hostSudoSupported)
+                        && !Boolean.valueOf(this.localDesiredAllowSudo).equals(this.hostAllowSudo)) {
+                    String sudoSyncJson =
+                            WsEnvelopeCodec.encode(
+                                    WsEnvelope.updateHostSettings(
+                                            "sudo-sync-" + requestSeq.incrementAndGet(),
+                                            this.localDesiredAllowSudo));
+                    writePlainJsonSync(establishedTransport, sudoSyncJson);
                 }
-                writeMaskedFrameSync(
-                        out, OPCODE_TEXT, muteJson.getBytes(StandardCharsets.UTF_8));
+            } catch (GeneralSecurityException sealEx) {
+                throw new IOException("Failed to seal post-auth control frame", sealEx);
             }
 
-            if (Boolean.TRUE.equals(this.hostSudoSupported)
-                    && !Boolean.valueOf(this.localDesiredAllowSudo).equals(this.hostAllowSudo)) {
-                String sudoSyncJson =
-                        WsEnvelopeCodec.encode(
-                                WsEnvelope.updateHostSettings(
-                                        "sudo-sync-" + requestSeq.incrementAndGet(),
-                                        this.localDesiredAllowSudo));
-                if (localE2ee != null) {
-                    sudoSyncJson = localE2ee.sealUtf8Frame(sudoSyncJson);
-                }
-                writeMaskedFrameSync(
-                        out, OPCODE_TEXT, sudoSyncJson.getBytes(StandardCharsets.UTF_8));
-            }
-
-            flushQueuedReconnectInputs(this.activeTransport);
+            flushQueuedReconnectInputs(establishedTransport);
             List<TerminalSessionModel> current = snapshotSessions();
             mainHandler.post(() -> listener.onConnected(displayHost, displayPort, current));
 
             readLoop(gen, in, out, localE2ee);
         } catch (GooglePkceAuthManager.OAuthPermanentException oauthRevoked) {
-            if (isCurrentGeneration(gen)) {
-                abortWithSecurityAlert(oauthRevoked.getMessage());
-            }
+            abortWithSecurityAlert(gen, oauthRevoked.getMessage());
             return;
         } catch (SecurityAlertException sec) {
-            if (isCurrentGeneration(gen)) {
-                abortWithSecurityAlert(sec.getMessage());
-            }
+            abortWithSecurityAlert(gen, sec.getMessage());
             return;
         } catch (GeneralSecurityException secEx) {
             String msg =
@@ -1675,9 +1702,7 @@ public final class MtlsWsClient implements AutoCloseable {
             boolean fatalPinMismatch =
                     msg.contains("SPKI") || msg.contains("signature verification failed");
             if (fatalPinMismatch) {
-                if (isCurrentGeneration(gen)) {
-                    abortWithSecurityAlert("mTLS 1.3 / SPKI pin rejected peer: " + msg);
-                }
+                abortWithSecurityAlert(gen, "mTLS 1.3 / SPKI pin rejected peer: " + msg);
             } else if (isCurrentGeneration(gen)) {
                 authenticated.set(false);
                 cancelKeepalive();
@@ -1926,7 +1951,9 @@ public final class MtlsWsClient implements AutoCloseable {
                     resp.serverNonceHex() != null ? resp.serverNonceHex() : "";
             String hostMacProofHmacHex =
                     resp.hostMacProofHmacHex() != null ? resp.hostMacProofHmacHex() : "";
-            String expectedHostMacKeyHex = config.expectedHostMacProofHash();
+            String rawExpectedHostMacKeyHex = config.expectedHostMacProofHash();
+            String expectedHostMacKeyHex =
+                    rawExpectedHostMacKeyHex == null ? "" : rawExpectedHostMacKeyHex.trim();
 
             if (!expectedHostMacKeyHex.isEmpty()) {
                 if (serverNonceHex.isEmpty() || hostMacProofHmacHex.isEmpty()) {
@@ -1947,6 +1974,9 @@ public final class MtlsWsClient implements AutoCloseable {
                     throw new SecurityAlertException(
                             "Workstation MAC proof verification failed! Terminating mTLS tunnel.");
                 }
+            } else if (config.lockedProductionBuild()) {
+                throw new SecurityAlertException(
+                        "Locked build missing expected workstation MAC proof key.");
             }
 
             Long srvTs =
@@ -2621,11 +2651,18 @@ public final class MtlsWsClient implements AutoCloseable {
         mainHandler.post(() -> listener.onProtocolError(message));
     }
 
-    private void abortWithSecurityAlert(String fatalMessage) {
-        desiredConnected.set(false);
-        authenticated.set(false);
-        cancelScheduledReconnect();
-        cancelKeepalive();
+    private void abortWithSecurityAlert(long expectedGen, String fatalMessage) {
+        synchronized (this) {
+            if (!isCurrentGeneration(expectedGen)) {
+                return;
+            }
+            connectionGeneration.incrementAndGet();
+            desiredConnected.set(false);
+            authenticated.set(false);
+            this.handshakeInFlight = false;
+            cancelScheduledReconnect();
+            cancelKeepalive();
+        }
         markAllSessionsDisconnected();
         closeActiveSocketQuietly();
         mainHandler.post(() -> listener.onSecurityAlert(fatalMessage));
@@ -2829,10 +2866,14 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     private void closeActiveSocketQuietly() {
-        final ActiveTransport tp = this.activeTransport;
-        final Socket sock = this.activeSocket;
-        this.activeTransport = null;
-        this.activeSocket = null;
+        final ActiveTransport tp;
+        final Socket sock;
+        synchronized (this) {
+            tp = this.activeTransport;
+            sock = this.activeSocket;
+            this.activeTransport = null;
+            this.activeSocket = null;
+        }
         final Socket tpSock = (tp != null) ? tp.socket : null;
         if (tpSock == null && sock == null) {
             return;
@@ -2975,6 +3016,7 @@ public final class MtlsWsClient implements AutoCloseable {
                 if (fragmentedBuffer == null) {
                     throw new IOException("Unexpected WebSocket continuation frame");
                 }
+                // Retain lock block to satisfy CodeQL java/toctou-race-condition (#67) on size()+write().
                 synchronized (fragmentedBuffer) {
                     if (fragmentedBuffer.size() + framePayload.length > MAX_FRAME_PAYLOAD_BYTES) {
                         throw new IOException("Fragmented WebSocket message exceeds 4 MiB cap");
@@ -2993,7 +3035,9 @@ public final class MtlsWsClient implements AutoCloseable {
                     return new WsFrame(opcode, framePayload);
                 }
                 fragmentedOpcode = opcode;
-                fragmentedBuffer = new ByteArrayOutputStream(framePayload.length * 2);
+                int initialCap =
+                        (int) Math.min(Math.max((long) framePayload.length * 2L, 256L), 65_536L);
+                fragmentedBuffer = new ByteArrayOutputStream(initialCap);
                 fragmentedBuffer.write(framePayload);
             }
         }
