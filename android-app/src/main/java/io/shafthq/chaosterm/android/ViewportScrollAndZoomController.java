@@ -981,7 +981,6 @@ final class ViewportScrollAndZoomController {
         jumpLatestButton.setMinimumHeight(dp(48));
         jumpLatestButton.setMinWidth(dp(64));
         jumpLatestButton.setMinimumWidth(dp(64));
-        jumpLatestButton.setPadding(dp(12), dp(10), dp(12), dp(10));
         jumpLatestButton.setElevation(dp(6));
         styleJumpPillBackground(pal);
         jumpLatestButton.setContentDescription("Jump to bottom of terminal");
@@ -1013,6 +1012,7 @@ final class ViewportScrollAndZoomController {
                         dp(7),
                         0,
                         dp(7)));
+        jumpLatestButton.setPadding(dp(12), dp(10), dp(12), dp(10));
     }
 
     void bindViewportContainers(

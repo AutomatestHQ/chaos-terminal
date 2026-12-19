@@ -208,6 +208,132 @@ public final class Pdca1ServerEngineTest {
         }
     }
 
+    @Test
+    public void hookSignalReaderInvalidatesCacheOnChangeAndEvictsErrorEntries() throws Exception {
+        Path tmpDir = Files.createTempDirectory("chaosterm-hook-cache-");
+        try {
+            HookSignalReader reader = new HookSignalReader(tmpDir);
+            String sid = "cache-sess-1";
+            Path sigFile = tmpDir.resolve(sid + ".json");
+            long now = System.currentTimeMillis();
+
+            // 1. Valid signal populates cache.
+            Files.writeString(
+                    sigFile,
+                    "{\"state\":\"working\",\"activeSubagents\":1,\"preview\":\"Step 1\",\"timestampMs\":" + now + "}",
+                    StandardCharsets.UTF_8);
+            HookSignal first = reader.readSignal(sid, now);
+            Assert.assertTrue(first.isPresent());
+            Assert.assertEquals(first.state(), "working");
+            Assert.assertEquals(first.preview(), "Step 1");
+
+            // 2. Atomic replace with different size/inode invalidates cache immediately.
+            Path staged = tmpDir.resolve(sid + ".json.tmp");
+            Files.writeString(
+                    staged,
+                    "{\"state\":\"needs_input\",\"activeSubagents\":0,\"preview\":\"Confirm action?\",\"timestampMs\":" + (now + 50L) + "}",
+                    StandardCharsets.UTF_8);
+            Files.move(staged, sigFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            Files.setLastModifiedTime(sigFile, java.nio.file.attribute.FileTime.fromMillis(now + 2_000L));
+            HookSignal second = reader.readSignal(sid, now + 2_000L);
+            Assert.assertTrue(second.isPresent());
+            Assert.assertEquals(second.state(), "needs_input");
+            Assert.assertEquals(second.preview(), "Confirm action?");
+
+            // 3. Same file rewritten with new mtime and IDENTICAL size invalidates cache.
+            String sameLenV1 =
+                    "{\"state\":\"working\",\"activeSubagents\":0,\"preview\":\"Step 2\",\"timestampMs\":" + (now + 3_000L) + "}";
+            Files.writeString(sigFile, sameLenV1, StandardCharsets.UTF_8);
+            Files.setLastModifiedTime(sigFile, java.nio.file.attribute.FileTime.fromMillis(now + 4_000L));
+            long sizeBefore = Files.size(sigFile);
+            HookSignal thirdA = reader.readSignal(sid, now + 4_000L);
+            Assert.assertTrue(thirdA.isPresent());
+            Assert.assertEquals(thirdA.preview(), "Step 2");
+
+            String sameLenV2 =
+                    "{\"state\":\"working\",\"activeSubagents\":0,\"preview\":\"Step 3\",\"timestampMs\":" + (now + 5_000L) + "}";
+            Files.writeString(sigFile, sameLenV2, StandardCharsets.UTF_8);
+            Files.setLastModifiedTime(sigFile, java.nio.file.attribute.FileTime.fromMillis(now + 5_000L));
+            Assert.assertEquals(Files.size(sigFile), sizeBefore, "Same-size rewrite must keep exact byte size");
+            HookSignal thirdB = reader.readSignal(sid, now + 5_000L);
+            Assert.assertTrue(thirdB.isPresent());
+            Assert.assertEquals(thirdB.preview(), "Step 3");
+
+            // 4. Malformed file past transient grace populates error cache; replacing it recovers cleanly.
+            Files.writeString(sigFile, "{not-valid-json", StandardCharsets.UTF_8);
+            Files.setLastModifiedTime(sigFile, java.nio.file.attribute.FileTime.fromMillis(now - 5_000L));
+            Assert.assertFalse(reader.readSignal(sid, now + 6_000L).isPresent());
+            Files.writeString(
+                    sigFile,
+                    "{\"state\":\"turn_complete\",\"activeSubagents\":0,\"preview\":\"Recovered\",\"timestampMs\":" + (now + 7_000L) + "}",
+                    StandardCharsets.UTF_8);
+            Files.setLastModifiedTime(sigFile, java.nio.file.attribute.FileTime.fromMillis(now + 7_000L));
+            HookSignal recovered = reader.readSignal(sid, now + 7_000L);
+            Assert.assertTrue(recovered.isPresent());
+            Assert.assertEquals(recovered.state(), "turn_complete");
+
+            // 5. Delete evicts cached entry even if a fresh file with identical content/mtime were inspected later.
+            Files.delete(sigFile);
+            Assert.assertFalse(reader.readSignal(sid, now + 8_000L).isPresent());
+            Files.writeString(
+                    sigFile,
+                    "{\"state\":\"needs_input\",\"activeSubagents\":0,\"preview\":\"AfterDelete\",\"timestampMs\":" + (now + 9_000L) + "}",
+                    StandardCharsets.UTF_8);
+            Files.setLastModifiedTime(sigFile, java.nio.file.attribute.FileTime.fromMillis(now + 9_000L));
+            HookSignal afterDelete = reader.readSignal(sid, now + 9_000L);
+            Assert.assertTrue(afterDelete.isPresent());
+            Assert.assertEquals(afterDelete.preview(), "AfterDelete");
+        } finally {
+            deleteRecursively(tmpDir);
+        }
+    }
+
+    @Test(groups = "posix-pty")
+    public void ptySessionManagerReapsSessionOnStdoutEof() throws Exception {
+        String isolatedSocket = "chaosterm_eof_reap_" + System.nanoTime();
+        Path signalsDir = Files.createTempDirectory("chaosterm-eof-reap-sig-");
+        try (PtySessionManager mgr = new PtySessionManager(
+                false, isolatedSocket, new LinuxProcTreeInspector(), new HookSignalReader(signalsDir))) {
+            SessionSummary created = mgr.startSession(
+                    "eof-reap-test",
+                    System.getProperty("java.io.tmpdir"),
+                    80,
+                    24,
+                    "/bin/sh");
+            String sid = created.sessionId();
+            mgr.sendInput(sid, "exit 0\r".getBytes(StandardCharsets.UTF_8));
+
+            long deadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            boolean reaped = false;
+            while (System.nanoTime() < deadlineNs) {
+                SessionSummary found = mgr.listSessions().stream()
+                        .filter(s -> s.sessionId().equals(sid))
+                        .findFirst()
+                        .orElse(null);
+                if (found == null || !found.running()) {
+                    reaped = true;
+                    break;
+                }
+                java.util.concurrent.locks.LockSupport.parkNanos(
+                        java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(25));
+            }
+            Assert.assertTrue(reaped, "Expected session to exit/reap promptly after shell stdout EOF");
+        } finally {
+            try {
+                new ProcessBuilder(
+                                PtySessionManager.resolveTmuxBinaryPath(),
+                                "-L",
+                                isolatedSocket,
+                                "kill-server")
+                        .redirectErrorStream(true)
+                        .start()
+                        .waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Exception ignored) {
+            }
+            deleteRecursively(signalsDir);
+        }
+    }
+
     private static void writeSyntheticProc(
             Path procRoot,
             long pid,

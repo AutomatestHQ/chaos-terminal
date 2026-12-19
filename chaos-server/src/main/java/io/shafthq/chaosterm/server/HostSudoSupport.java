@@ -420,6 +420,10 @@ public final class HostSudoSupport {
     }
 
     static Path validateTrustedPosixExecutable(Path candidate) {
+        return validateTrustedPosixExecutable(candidate, currentEffectiveUid());
+    }
+
+    static Path validateTrustedPosixExecutable(Path candidate, Long effectiveUid) {
         if (candidate == null || !candidate.isAbsolute()) {
             return null;
         }
@@ -432,8 +436,7 @@ public final class HostSudoSupport {
                     return null;
                 }
                 long linkUid = lu.longValue();
-                Long euid = currentEffectiveUid();
-                if (linkUid != 0L && (euid == null || linkUid != euid.longValue())) {
+                if (linkUid != 0L && (effectiveUid == null || linkUid != effectiveUid.longValue())) {
                     return null;
                 }
             }
@@ -452,8 +455,7 @@ public final class HostSudoSupport {
                     return null;
                 }
                 long fileUid = u.longValue();
-                Long euid = currentEffectiveUid();
-                if (fileUid != 0L && (euid == null || fileUid != euid.longValue())) {
+                if (fileUid != 0L && (effectiveUid == null || fileUid != effectiveUid.longValue())) {
                     return null;
                 }
             }

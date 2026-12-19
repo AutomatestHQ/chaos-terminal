@@ -21,6 +21,8 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -72,6 +74,19 @@ public final class DiagnosticRetrospectiveStore {
     private final File logFile;
     private final File restoreMarkerFile;
     private final Object lock = new Object();
+    private final Object ioLock = new Object();
+    private final ExecutorService persistExecutor =
+            Executors.newSingleThreadExecutor(
+                    r -> {
+                        Thread t = new Thread(r, "chaosterm-diag-io");
+                        t.setDaemon(true);
+                        return t;
+                    });
+    private final AtomicBoolean persistDrainScheduled = new AtomicBoolean(false);
+    private boolean persistDirty = false;
+    private boolean clearPending = false;
+    private long pendingPersistGen = 0L;
+    private long completedPersistGen = 0L;
     private Deque<DiagnosticEntry> memoryRing = null;
 
     public DiagnosticRetrospectiveStore(File storageDir) {
@@ -166,6 +181,7 @@ public final class DiagnosticRetrospectiveStore {
                                         "Quarantined session_cache_v3.json after crash during cache restore",
                                         "");
                             }
+                            store.awaitPendingPersist(250L);
                         } catch (Throwable ignored) {
                             // Never throw from UncaughtExceptionHandler.
                         } finally {
@@ -299,8 +315,11 @@ public final class DiagnosticRetrospectiveStore {
                 memoryRing.pollFirst();
             }
             memoryRing.addLast(entry);
-            persistLocked();
+            pendingPersistGen++;
+            persistDirty = true;
+            clearPending = false;
         }
+        schedulePersistDrain();
     }
 
     public List<DiagnosticEntry> snapshotEntries() {
@@ -313,16 +332,116 @@ public final class DiagnosticRetrospectiveStore {
     public void clearAll() {
         synchronized (lock) {
             memoryRing = new ArrayDeque<>();
-            if (logFile != null && logFile.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                logFile.delete();
+            pendingPersistGen++;
+            persistDirty = false;
+            clearPending = true;
+        }
+        schedulePersistDrain();
+    }
+
+    /**
+     * Waits up to {@code maxWaitMs} for queued async diagnostic writes/clears to finish flushing.
+     */
+    public boolean awaitPendingPersist(long maxWaitMs) {
+        final long targetGen;
+        synchronized (lock) {
+            targetGen = pendingPersistGen;
+            if (completedPersistGen >= targetGen) {
+                return true;
             }
-            if (storageDir != null) {
-                File tmp = new File(storageDir, DIAGNOSTICS_FILENAME + ".tmp");
-                if (tmp.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    tmp.delete();
+        }
+        long deadlineNanos = System.nanoTime() + Math.max(0L, maxWaitMs) * 1_000_000L;
+        synchronized (ioLock) {
+            while (true) {
+                synchronized (lock) {
+                    if (completedPersistGen >= targetGen) {
+                        return true;
+                    }
                 }
+                long remainingNanos = deadlineNanos - System.nanoTime();
+                if (remainingNanos <= 0L) {
+                    return false;
+                }
+                try {
+                    ioLock.wait(remainingNanos / 1_000_000L, (int) (remainingNanos % 1_000_000L));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+        }
+    }
+
+    private void schedulePersistDrain() {
+        if (logFile == null && storageDir == null) {
+            synchronized (lock) {
+                completedPersistGen = pendingPersistGen;
+                persistDirty = false;
+                clearPending = false;
+            }
+            return;
+        }
+        if (!persistDrainScheduled.compareAndSet(false, true)) {
+            return;
+        }
+        persistExecutor.execute(this::drainPendingPersist);
+    }
+
+    private void drainPendingPersist() {
+        boolean exitedCleanly = false;
+        try {
+            while (true) {
+                final long gen;
+                final boolean doClear;
+                final List<DiagnosticEntry> snapshot;
+                synchronized (lock) {
+                    if (!persistDirty && !clearPending) {
+                        persistDrainScheduled.set(false);
+                        // Re-check after clearing flag to avoid lost wakeup.
+                        if (!persistDirty && !clearPending) {
+                            exitedCleanly = true;
+                            break;
+                        }
+                        if (!persistDrainScheduled.compareAndSet(false, true)) {
+                            exitedCleanly = true;
+                            break;
+                        }
+                    }
+                    gen = pendingPersistGen;
+                    doClear = clearPending;
+                    if (doClear) {
+                        clearPending = false;
+                        snapshot = null;
+                    } else {
+                        persistDirty = false;
+                        snapshot = memoryRing != null ? new ArrayList<>(memoryRing) : null;
+                    }
+                }
+                synchronized (ioLock) {
+                    if (doClear) {
+                        deletePersistedFilesOnIoThread();
+                    } else if (snapshot != null) {
+                        writeSnapshotOnIoThread(snapshot);
+                    }
+                    synchronized (lock) {
+                        if (gen > completedPersistGen) {
+                            completedPersistGen = gen;
+                        }
+                    }
+                    ioLock.notifyAll();
+                }
+            }
+        } finally {
+            if (!exitedCleanly) {
+                persistDrainScheduled.set(false);
+                synchronized (lock) {
+                    if (persistDirty || clearPending) {
+                        schedulePersistDrain();
+                    }
+                }
+            }
+            synchronized (ioLock) {
+                ioLock.notifyAll();
             }
         }
     }
@@ -895,16 +1014,30 @@ public final class DiagnosticRetrospectiveStore {
         }
     }
 
-    private void persistLocked() {
-        if (logFile == null || memoryRing == null) {
+    private void deletePersistedFilesOnIoThread() {
+        if (logFile != null && logFile.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            logFile.delete();
+        }
+        if (storageDir != null) {
+            File tmp = new File(storageDir, DIAGNOSTICS_FILENAME + ".tmp");
+            if (tmp.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
+        }
+    }
+
+    private void writeSnapshotOnIoThread(List<DiagnosticEntry> entries) {
+        if (logFile == null || entries == null) {
             return;
         }
         File parent = logFile.getParentFile();
         if (parent != null && !parent.exists() && !parent.mkdirs()) {
             return;
         }
-        StringBuilder sb = new StringBuilder(memoryRing.size() * 128);
-        for (DiagnosticEntry e : memoryRing) {
+        StringBuilder sb = new StringBuilder(entries.size() * 128);
+        for (DiagnosticEntry e : entries) {
             sb.append("{\"ts\":").append(e.timestampMs()).append(",\"cat\":");
             StrictJson.appendEscapedString(sb, e.category());
             sb.append(",\"sum\":");

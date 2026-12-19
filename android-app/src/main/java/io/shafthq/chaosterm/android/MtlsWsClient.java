@@ -398,17 +398,21 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     public void setLocalDesiredAllowSudo(boolean allowSudo) {
-        this.localDesiredAllowSudo = allowSudo;
+        synchronized (this) {
+            this.localDesiredAllowSudo = allowSudo;
+        }
     }
 
     public void sendSudoPolicyUpdate(boolean allowSudo) {
-        this.localDesiredAllowSudo = allowSudo;
-        if (!authenticated.get() || Boolean.FALSE.equals(this.hostSudoSupported)) {
-            return;
+        synchronized (this) {
+            this.localDesiredAllowSudo = allowSudo;
+            if (!authenticated.get() || Boolean.FALSE.equals(this.hostSudoSupported)) {
+                return;
+            }
+            enqueueEnvelopeIfConnected(
+                    WsEnvelope.updateHostSettings(
+                            "sudo-" + requestSeq.incrementAndGet(), allowSudo));
         }
-        enqueueEnvelopeIfConnected(
-                WsEnvelope.updateHostSettings(
-                        "sudo-" + requestSeq.incrementAndGet(), allowSudo));
     }
 
     void updateHostSudoMetadataFromFrame(
@@ -418,25 +422,27 @@ public final class MtlsWsClient implements AutoCloseable {
             Boolean restartNeeded,
             boolean notifyUi) {
         boolean changed = false;
-        if (supported != null && !supported.equals(this.hostSudoSupported)) {
-            this.hostSudoSupported = supported;
-            changed = true;
-        }
-        if (allow != null && !allow.equals(this.hostAllowSudo)) {
-            this.hostAllowSudo = allow;
-            changed = true;
-        }
-        if (osFamily != null && !osFamily.trim().isEmpty()) {
-            String cleanOs = osFamily.trim();
-            if (!cleanOs.equals(this.hostOsFamily)) {
-                this.hostOsFamily = cleanOs;
+        synchronized (this) {
+            if (supported != null && !supported.equals(this.hostSudoSupported)) {
+                this.hostSudoSupported = supported;
                 changed = true;
             }
-        }
-        if (restartNeeded != null
-                && !restartNeeded.equals(this.hostDaemonRestartNeededForSudo)) {
-            this.hostDaemonRestartNeededForSudo = restartNeeded;
-            changed = true;
+            if (allow != null && !allow.equals(this.hostAllowSudo)) {
+                this.hostAllowSudo = allow;
+                changed = true;
+            }
+            if (osFamily != null && !osFamily.trim().isEmpty()) {
+                String cleanOs = osFamily.trim();
+                if (!cleanOs.equals(this.hostOsFamily)) {
+                    this.hostOsFamily = cleanOs;
+                    changed = true;
+                }
+            }
+            if (restartNeeded != null
+                    && !restartNeeded.equals(this.hostDaemonRestartNeededForSudo)) {
+                this.hostDaemonRestartNeededForSudo = restartNeeded;
+                changed = true;
+            }
         }
         if (changed && notifyUi) {
             mainHandler.post(listener::onHostSudoMetadataUpdated);
@@ -568,17 +574,17 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     public void setQuietWatchMode(boolean quiet, List<String> requestedWatchedSessionIds) {
-        final boolean effectiveQuiet = quiet && !this.alertsMuted;
-        List<String> cleanIds =
-                this.alertsMuted
-                        ? Collections.emptyList()
-                        : sanitizeWatchedSessionIds(effectiveQuiet, requestedWatchedSessionIds);
-        final boolean isAuth;
+        final boolean effectiveQuiet;
         synchronized (this) {
+            effectiveQuiet = quiet && !this.alertsMuted;
+            List<String> cleanIds =
+                    this.alertsMuted
+                            ? Collections.emptyList()
+                            : sanitizeWatchedSessionIds(effectiveQuiet, requestedWatchedSessionIds);
             boolean modeChanged = (this.quietWatchMode != effectiveQuiet);
             this.quietWatchMode = effectiveQuiet;
             this.watchedSessionIds = cleanIds;
-            isAuth = this.authenticated.get();
+            boolean isAuth = this.authenticated.get();
             final Socket sock = this.activeSocket;
             final int nextTimeoutMs = effectiveReadTimeoutMs();
             if (isAuth && sock != null && !sock.isClosed()) {
@@ -597,6 +603,9 @@ public final class MtlsWsClient implements AutoCloseable {
                     startKeepalivePing(this.connectionGeneration.get(), initialDelaySec);
                 }
             }
+            if (isAuth) {
+                sendWatchModeSetAsync(effectiveQuiet, cleanIds);
+            }
         }
         if (effectiveQuiet) {
             synchronized (sessionsById) {
@@ -604,9 +613,6 @@ public final class MtlsWsClient implements AutoCloseable {
                     model.onQuietWatchArmed();
                 }
             }
-        }
-        if (isAuth) {
-            sendWatchModeSetAsync(effectiveQuiet, cleanIds);
         }
     }
 
@@ -1655,21 +1661,22 @@ public final class MtlsWsClient implements AutoCloseable {
                 autoSendQuietWatch = this.quietWatchMode && !autoAlertsMuted;
                 autoWatchedIds =
                         autoAlertsMuted ? Collections.emptyList() : this.watchedSessionIds;
-                startKeepalivePing(gen, autoSendQuietWatch ? effectivePingIntervalSeconds() : 1L);
-            }
-
-            try {
+                // Enqueue initial post-auth control frames onto single-threaded FIFO writeExecutor
+                // while holding `this`, preventing concurrent watch/sudo updates from overtaking them.
                 if (autoSendQuietWatch) {
                     String quietJson =
                             WsEnvelopeCodec.encode(buildWatchModeSetEnvelope(true, autoWatchedIds));
-                    writePlainJsonSync(establishedTransport, quietJson);
+                    if (!dispatchPlainJsonToTransport(establishedTransport, quietJson)) {
+                        throw new IOException("Write executor rejected post-auth watch-mode frame");
+                    }
                 } else if (autoAlertsMuted) {
                     String muteJson =
                             WsEnvelopeCodec.encode(
                                     buildWatchModeSetEnvelope(false, Collections.emptyList()));
-                    writePlainJsonSync(establishedTransport, muteJson);
+                    if (!dispatchPlainJsonToTransport(establishedTransport, muteJson)) {
+                        throw new IOException("Write executor rejected post-auth mute frame");
+                    }
                 }
-
                 if (Boolean.TRUE.equals(this.hostSudoSupported)
                         && !Boolean.valueOf(this.localDesiredAllowSudo).equals(this.hostAllowSudo)) {
                     String sudoSyncJson =
@@ -1677,10 +1684,11 @@ public final class MtlsWsClient implements AutoCloseable {
                                     WsEnvelope.updateHostSettings(
                                             "sudo-sync-" + requestSeq.incrementAndGet(),
                                             this.localDesiredAllowSudo));
-                    writePlainJsonSync(establishedTransport, sudoSyncJson);
+                    if (!dispatchPlainJsonToTransport(establishedTransport, sudoSyncJson)) {
+                        throw new IOException("Write executor rejected post-auth sudo-sync frame");
+                    }
                 }
-            } catch (GeneralSecurityException sealEx) {
-                throw new IOException("Failed to seal post-auth control frame", sealEx);
+                startKeepalivePing(gen, autoSendQuietWatch ? effectivePingIntervalSeconds() : 1L);
             }
 
             flushQueuedReconnectInputs(establishedTransport);
@@ -2785,8 +2793,8 @@ public final class MtlsWsClient implements AutoCloseable {
         }
     }
 
-    private void dispatchPlainJsonToTransport(final ActiveTransport tp, final String plainJson) {
-        safeExecute(
+    private boolean dispatchPlainJsonToTransport(final ActiveTransport tp, final String plainJson) {
+        return safeExecute(
                 writeExecutor,
                 () -> {
                     if (tp.generation != connectionGeneration.get()) {

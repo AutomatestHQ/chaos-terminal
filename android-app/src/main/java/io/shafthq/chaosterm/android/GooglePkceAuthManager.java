@@ -388,6 +388,11 @@ public final class GooglePkceAuthManager {
         if (redirectUri == null) {
             throw new IOException("Missing OAuth redirect URI");
         }
+        final long startEpoch;
+        final String authCodeTrimmed;
+        final String expectedState;
+        final String codeVerifier;
+        final String requestBody;
         synchronized (EXCHANGE_LOCK) {
             String oauthError = redirectUri.getQueryParameter("error");
             if (oauthError != null && !oauthError.isEmpty()) {
@@ -407,8 +412,8 @@ public final class GooglePkceAuthManager {
                 }
             }
 
-            String expectedState = deviceGuard.getEncryptedString(KEY_PKCE_STATE);
-            String codeVerifier = deviceGuard.getEncryptedString(KEY_PKCE_VERIFIER);
+            expectedState = deviceGuard.getEncryptedString(KEY_PKCE_STATE);
+            codeVerifier = deviceGuard.getEncryptedString(KEY_PKCE_VERIFIER);
             String createdMsRaw = deviceGuard.getEncryptedString(KEY_PKCE_CREATED_MS);
 
             if (returnedState == null
@@ -438,7 +443,9 @@ public final class GooglePkceAuthManager {
                         "OAuth PKCE authorization session expired; please retry");
             }
 
-            String requestBody =
+            authCodeTrimmed = authCode.trim();
+            startEpoch = authEpoch;
+            requestBody =
                     "client_id="
                             + urlEncode(oauthClientId)
                             + "&code="
@@ -448,22 +455,68 @@ public final class GooglePkceAuthManager {
                             + "&grant_type=authorization_code"
                             + "&redirect_uri="
                             + urlEncode(redirectUriValue);
+        }
 
-            final JSONObject tokenJson;
-            try {
-                tokenJson = postTokenRequest(requestBody);
-            } catch (OAuthPermanentException permanentEx) {
-                clearPendingPkceState();
-                throw permanentEx;
+        // Release EXCHANGE_LOCK across network I/O so signOut() / loadSavedSession() never block.
+        final JSONObject tokenJson;
+        try {
+            tokenJson = postTokenRequest(requestBody);
+        } catch (OAuthPermanentException permanentEx) {
+            synchronized (EXCHANGE_LOCK) {
+                if (authEpoch == startEpoch && pendingPkceMatches(expectedState, codeVerifier)) {
+                    clearPendingPkceState();
+                }
             }
-            // HTTP 2xx received: consume single-use PKCE verifier/state now.
+            throw permanentEx;
+        }
+        final AuthSession session;
+        try {
+            session = parseAndVerifyTokenResponse(tokenJson, null);
+        } catch (IOException verifyEx) {
+            synchronized (EXCHANGE_LOCK) {
+                if (authEpoch == startEpoch && pendingPkceMatches(expectedState, codeVerifier)) {
+                    clearPendingPkceState();
+                }
+            }
+            throw verifyEx;
+        }
+        synchronized (EXCHANGE_LOCK) {
+            if (authEpoch != startEpoch) {
+                if (authCodeTrimmed.equals(lastCompletedCallbackCode)) {
+                    AuthSession existing = loadSavedSession();
+                    if (existing != null) {
+                        return existing;
+                    }
+                }
+                throw new OAuthPermanentException(
+                        401,
+                        "signed_out",
+                        "OAuth session changed during token exchange; please retry");
+            }
+            if (!pendingPkceMatches(expectedState, codeVerifier)) {
+                throw new IOException("Invalid or superseded OAuth callback state");
+            }
+            // HTTP 2xx verified & state unchanged: consume single-use PKCE verifier/state and persist.
             clearPendingPkceState();
-            AuthSession session = parseAndVerifyTokenResponse(tokenJson, null);
             saveSession(session);
             authEpoch++;
-            lastCompletedCallbackCode = authCode.trim();
+            lastCompletedCallbackCode = authCodeTrimmed;
             return session;
         }
+    }
+
+    private boolean pendingPkceMatches(String expectedState, String expectedVerifier) {
+        String currentState = deviceGuard.getEncryptedString(KEY_PKCE_STATE);
+        String currentVerifier = deviceGuard.getEncryptedString(KEY_PKCE_VERIFIER);
+        if (currentState == null || currentVerifier == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+                        currentState.getBytes(StandardCharsets.UTF_8),
+                        expectedState.getBytes(StandardCharsets.UTF_8))
+                && MessageDigest.isEqual(
+                        currentVerifier.getBytes(StandardCharsets.UTF_8),
+                        expectedVerifier.getBytes(StandardCharsets.UTF_8));
     }
 
     /**

@@ -1080,7 +1080,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         int badgeTextColor;
         int badgeStrokeColor;
         int badgeFillColor;
-        int activeSubs = session.activeSubagentCount();
+        int activeSubs = session.cachedActiveSubagentCount();
         String subSuffix =
                 activeSubs > 0
                         ? (" · " + activeSubs + (activeSubs == 1 ? " subagent" : " subagents"))

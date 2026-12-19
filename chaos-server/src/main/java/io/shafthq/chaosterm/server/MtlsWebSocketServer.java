@@ -1119,7 +1119,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             long requiredOutputWatermark) {
     }
 
-    private static final class PendingOutputChunk {
+    static final class PendingOutputChunk {
         final String sessionId;
         byte[] data;
         final boolean isReplay;
@@ -1144,6 +1144,18 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             this.startOffset = startOffset;
             this.endOffset = endOffset;
         }
+    }
+
+    static PendingOutputChunk pollOldestEvictable(ArrayDeque<PendingOutputChunk> queue) {
+        Iterator<PendingOutputChunk> it = queue.iterator();
+        while (it.hasNext()) {
+            PendingOutputChunk cand = it.next();
+            if (!cand.replayComplete) {
+                it.remove();
+                return cand;
+            }
+        }
+        return null;
     }
 
     private final class ClientConnection {
@@ -1676,7 +1688,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                     }
                 }
                 if (!removed) {
-                    PendingOutputChunk oldest = outputQueue.pollFirst();
+                    PendingOutputChunk oldest = pollOldestEvictable(outputQueue);
                     if (oldest == null) {
                         break;
                     }

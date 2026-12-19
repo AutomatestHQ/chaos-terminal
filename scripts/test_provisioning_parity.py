@@ -870,6 +870,119 @@ class ProvisioningParityTests(unittest.TestCase):
             self.assertNotEqual(proc_canon_bypass.returncode, 0)
             self.assertIn("Missing keystore backup verification receipt", proc_canon_bypass.stderr)
 
+    def test_windows_ntfs_acl_hardening_and_posix_parent_dir_fsync(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            priv_dir = root / "secrets"
+            pal_file = priv_dir / "lock.properties"
+            rpf_file = root / "bundle-dir" / "lock-bundle.json"
+
+            calls: list[tuple[list[str], dict[str, object]]] = []
+
+            def fake_run(cmd, **kwargs):  # type: ignore[no-untyped-def]
+                calls.append((list(cmd), dict(kwargs)))
+                if cmd and "whoami" in str(cmd[0]).lower():
+                    return subprocess.CompletedProcess(cmd, 0, stdout="DOMAIN\\owner\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            def fake_which(name: str) -> str | None:
+                return f"C:\\Windows\\System32\\{name}.exe" if name in ("icacls", "whoami") else None
+
+            # 1. Mock os.name == "nt" across provision_and_lock and chaos_phone_fingerprint.
+            with (
+                mock.patch.object(pal.os, "name", "nt"),
+                mock.patch.object(rpf.os, "name", "nt"),
+                mock.patch.object(pal.shutil, "which", side_effect=fake_which),
+                mock.patch.object(rpf.shutil, "which", side_effect=fake_which),
+                mock.patch.object(pal.subprocess, "run", side_effect=fake_run),
+                mock.patch.object(rpf.subprocess, "run", side_effect=fake_run),
+            ):
+                pal.ensure_private_dir(priv_dir)
+                pal.write_private_bytes(pal_file, b"k=v\n")
+                rpf.write_private_file(rpf_file, "{}\n")
+
+            icacls_calls = [c for c in calls if c[0] and c[0][0].endswith("icacls.exe")]
+            self.assertGreaterEqual(len(icacls_calls), 6)
+            for argv, kwargs in icacls_calls:
+                self.assertEqual(argv[2:4], ["/inheritance:r", "/grant:r"])
+                self.assertIn(
+                    argv[4],
+                    ("DOMAIN\\owner:(F)", "DOMAIN\\owner:(OI)(CI)(F)"),
+                )
+                self.assertFalse(kwargs.get("shell", False))
+                self.assertEqual(kwargs.get("timeout"), 5.0)
+            by_target = {argv[1]: argv[4] for argv, _ in icacls_calls}
+            self.assertEqual(by_target.get(str(priv_dir)), "DOMAIN\\owner:(OI)(CI)(F)")
+            self.assertEqual(by_target.get(str(rpf_file.parent)), "DOMAIN\\owner:(OI)(CI)(F)")
+            self.assertEqual(by_target.get(str(pal_file)), "DOMAIN\\owner:(F)")
+            self.assertEqual(by_target.get(str(rpf_file)), "DOMAIN\\owner:(F)")
+
+            # 2. Control characters or non-zero whoami exit code must skip icacls invocation.
+            bad_calls: list[list[str]] = []
+
+            def bad_whoami(cmd, **kwargs):  # type: ignore[no-untyped-def]
+                bad_calls.append(list(cmd))
+                if cmd and "whoami" in str(cmd[0]).lower():
+                    return subprocess.CompletedProcess(cmd, 0, stdout="owner\x00evil\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            def fail_whoami(cmd, **kwargs):  # type: ignore[no-untyped-def]
+                bad_calls.append(list(cmd))
+                if cmd and "whoami" in str(cmd[0]).lower():
+                    return subprocess.CompletedProcess(cmd, 1, stdout="DOMAIN\\owner\n", stderr="err")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(pal.os, "name", "nt"),
+                mock.patch.object(rpf.os, "name", "nt"),
+                mock.patch.object(pal.shutil, "which", side_effect=fake_which),
+                mock.patch.object(rpf.shutil, "which", side_effect=fake_which),
+                mock.patch.object(pal.subprocess, "run", side_effect=bad_whoami),
+                mock.patch.object(rpf.subprocess, "run", side_effect=bad_whoami),
+            ):
+                pal._apply_windows_owner_only_acl(pal_file)
+                rpf._apply_windows_owner_only_acl(rpf_file)
+            with (
+                mock.patch.object(pal.os, "name", "nt"),
+                mock.patch.object(rpf.os, "name", "nt"),
+                mock.patch.object(pal.shutil, "which", side_effect=fake_which),
+                mock.patch.object(rpf.shutil, "which", side_effect=fake_which),
+                mock.patch.object(pal.subprocess, "run", side_effect=fail_whoami),
+                mock.patch.object(rpf.subprocess, "run", side_effect=fail_whoami),
+            ):
+                pal._apply_windows_owner_only_acl(pal_file)
+                rpf._apply_windows_owner_only_acl(rpf_file)
+            self.assertFalse(any(c[0].endswith("icacls.exe") for c in bad_calls))
+
+            # 2b. Nested newly created parent directories receive ACLs on Windows.
+            nested_calls: list[list[str]] = []
+
+            def track_nested(cmd, **kwargs):  # type: ignore[no-untyped-def]
+                nested_calls.append(list(cmd))
+                if cmd and "whoami" in str(cmd[0]).lower():
+                    return subprocess.CompletedProcess(cmd, 0, stdout="DOMAIN\\owner\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            nested_dir = root / "outer-new" / "inner-new"
+            with (
+                mock.patch.object(pal.os, "name", "nt"),
+                mock.patch.object(pal.shutil, "which", side_effect=fake_which),
+                mock.patch.object(pal.subprocess, "run", side_effect=track_nested),
+            ):
+                pal.ensure_private_dir(nested_dir)
+            nested_targets = {c[1] for c in nested_calls if c and c[0].endswith("icacls.exe")}
+            self.assertIn(str(root / "outer-new"), nested_targets)
+            self.assertIn(str(nested_dir), nested_targets)
+
+            # 3. POSIX parent-dir fsync runs after os.replace in chaos_phone_fingerprint when O_DIRECTORY exists.
+            if os.name != "nt" and hasattr(os, "O_DIRECTORY"):
+                with mock.patch.object(rpf, "_fsync_parent_dir") as mock_fsync:
+                    rpf.write_private_file(root / "posix-dir" / "bundle.json", "{}\n")
+                mock_fsync.assert_called_once_with(root / "posix-dir")
+                self.assertEqual(stat.S_IMODE((root / "posix-dir" / "bundle.json").stat().st_mode), 0o600)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -749,4 +749,62 @@ public final class CarbonProtocolCoreRegressionTest {
                             1_000));
         }
     }
+
+    @Test
+    public void e2eeReplyRejectsUnsignedTimestampAndUntrimmedTimestampWhitespace() throws Exception {
+        java.security.KeyPairGenerator kpg = java.security.KeyPairGenerator.getInstance("EC");
+        kpg.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
+        java.security.KeyPair clientKp = kpg.generateKeyPair();
+        java.security.KeyPair serverKp = kpg.generateKeyPair();
+        PinnedEcdhE2eeChannel.IdentityMaterial clientId =
+                new PinnedEcdhE2eeChannel.IdentityMaterial(clientKp.getPrivate(), clientKp.getPublic());
+        PinnedEcdhE2eeChannel.IdentityMaterial serverId =
+                new PinnedEcdhE2eeChannel.IdentityMaterial(serverKp.getPrivate(), serverKp.getPublic());
+
+        long now = 1_797_000_000_000L;
+        String hkdfBinding = "salt-01|hw-01|mac-01|dev-01|oid-01";
+        PinnedEcdhE2eeChannel.ClientHandshakeState hs =
+                PinnedEcdhE2eeChannel.initiateClientHandshake(
+                        clientId, serverId.spkiSha256Hex(), hkdfBinding, now);
+        PinnedEcdhE2eeChannel.ServerHandshakeResult srvRes =
+                PinnedEcdhE2eeChannel.acceptClientHandshake(
+                        hs.initFrameJson(), serverId, clientId.spkiSha256Hex(), hkdfBinding, now);
+
+        // 1. Untrimmed whitespace around valid timestampMs must be rejected as non-canonical.
+        String paddedTsReply = srvRes.replyFrameJson()
+                .replace("\"timestampMs\":\"" + now + "\"", "\"timestampMs\":\" " + now + " \"");
+        GeneralSecurityException paddedEx = Assert.expectThrows(
+                GeneralSecurityException.class,
+                () -> hs.completeWithServerReply(paddedTsReply, now + 10L));
+        Assert.assertTrue(paddedEx.getMessage().contains("Non-canonical"), paddedEx.getMessage());
+
+        // 2. Legacy signature omitting timestampMs from baseTranscript must be rejected (fallback sunset).
+        WireFrame initFrame = WireCodec.decode(hs.initFrameJson());
+        WireFrame replyFrame = WireCodec.decode(srvRes.replyFrameJson());
+        java.util.Map<String, String> f = new java.util.LinkedHashMap<>(replyFrame.fields());
+        String baseTranscript = "E2EE_REPLY|"
+                + f.get("serverStaticSpkiB64") + "|"
+                + f.get("serverEphSpkiB64") + "|"
+                + initFrame.fields().get("clientEphSpkiB64") + "|"
+                + initFrame.fields().get("clientNonceHex") + "|"
+                + f.get("serverNonceHex") + "|"
+                + clientId.spkiSha256Hex();
+        java.security.Signature sig = java.security.Signature.getInstance("SHA256withECDSA");
+        sig.initSign(serverId.privateKey());
+        sig.update(baseTranscript.getBytes(StandardCharsets.UTF_8));
+        f.put("signatureB64", java.util.Base64.getEncoder().encodeToString(sig.sign()));
+        String legacyUnsignedTsReply = WireCodec.encode(
+                new WireFrame(
+                        PinnedEcdhE2eeChannel.TYPE_E2EE_REPLY,
+                        replyFrame.seq(),
+                        replyFrame.timestampMs(),
+                        f,
+                        replyFrame.sessions()));
+
+        GeneralSecurityException sigEx = Assert.expectThrows(
+                GeneralSecurityException.class,
+                () -> hs.completeWithServerReply(legacyUnsignedTsReply, now + 10L));
+        Assert.assertTrue(
+                sigEx.getMessage().contains("signature verification failed"), sigEx.getMessage());
+    }
 }

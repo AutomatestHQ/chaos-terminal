@@ -1617,7 +1617,11 @@ final class TerminalCopySheetController {
 
         populateSubagentSheetList(session, pal, sheet, subHeader, dynamicListContainer);
         TerminalUiKit.addTopMarginView(card, dynamicListContainer, dp(4));
-        sheet.setOnDismissListener(d -> card.removeCallbacks(rebuildSubagentCardsRunnable));
+        sheet.setOnDismissListener(
+                d -> {
+                    card.removeCallbacks(rebuildSubagentCardsRunnable);
+                    dynamicListContainer.setTag(-1);
+                });
 
         TextView closeBtn =
                 TerminalUiKit.createActionPillButton(
@@ -1866,9 +1870,37 @@ final class TerminalCopySheetController {
             final Dialog sheet,
             final TextView subHeader,
             final LinearLayout container) {
+        if (container.getTag() instanceof Integer prevTag && prevTag < 0) {
+            return;
+        }
+        final int renderToken =
+                (container.getTag() instanceof Integer prev) ? (prev + 1) : 1;
+        container.setTag(renderToken);
+        renderSubagentSheetSnapshot(
+                session, pal, sheet, subHeader, container, session.cachedSubagentSnapshot());
+        session.resolveDeepSubagentSnapshotAsync(
+                deep ->
+                        activity.runOnUiThread(
+                                () -> {
+                                    if (activity.isFinishing()
+                                            || activity.isDestroyed()
+                                            || !(container.getTag() instanceof Integer cur)
+                                            || cur != renderToken) {
+                                        return;
+                                    }
+                                    renderSubagentSheetSnapshot(
+                                            session, pal, sheet, subHeader, container, deep);
+                                }));
+    }
+
+    private void renderSubagentSheetSnapshot(
+            final TerminalSessionModel session,
+            final ThemePalette pal,
+            final Dialog sheet,
+            final TextView subHeader,
+            final LinearLayout container,
+            final TerminalAgentStateDetector.ClientSubagentSnapshot deep) {
         container.removeAllViews();
-        TerminalAgentStateDetector.ClientSubagentSnapshot deep =
-                session.resolveDeepSubagentSnapshot();
         int activeCount = session.running() ? deep.activeCount() : 0;
         int hiddenCount = session.running() ? deep.hiddenCount() : 0;
         List<TerminalAgentStateDetector.SubagentInfo> items = deep.subagents();

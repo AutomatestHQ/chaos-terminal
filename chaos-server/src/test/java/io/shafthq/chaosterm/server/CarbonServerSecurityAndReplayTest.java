@@ -2097,4 +2097,73 @@ public final class CarbonServerSecurityAndReplayTest {
                     });
         }
     }
+
+    @Test
+    public void replayCompleteMarkerSurvivesEvictionFallbackAndClientInjectionIgnored() throws Exception {
+        // 1. Unit test fallback eviction preserves 0-byte replayComplete markers.
+        java.util.ArrayDeque<MtlsWebSocketServer.PendingOutputChunk> q = new java.util.ArrayDeque<>();
+        MtlsWebSocketServer.PendingOutputChunk marker =
+                new MtlsWebSocketServer.PendingOutputChunk("s1", new byte[0], true, false, true, 10L, 10L);
+        MtlsWebSocketServer.PendingOutputChunk data1 =
+                new MtlsWebSocketServer.PendingOutputChunk("s1", new byte[]{1, 2, 3}, false, false, false, 10L, 13L);
+        MtlsWebSocketServer.PendingOutputChunk data2 =
+                new MtlsWebSocketServer.PendingOutputChunk("s2", new byte[]{4, 5}, false, false, false, 0L, 2L);
+        q.addLast(marker);
+        q.addLast(data1);
+        q.addLast(data2);
+
+        MtlsWebSocketServer.PendingOutputChunk evicted1 = MtlsWebSocketServer.pollOldestEvictable(q);
+        Assert.assertSame(evicted1, data1);
+        Assert.assertTrue(q.contains(marker), "replayComplete marker must survive fallback eviction");
+        MtlsWebSocketServer.PendingOutputChunk evicted2 = MtlsWebSocketServer.pollOldestEvictable(q);
+        Assert.assertSame(evicted2, data2);
+        Assert.assertNull(MtlsWebSocketServer.pollOldestEvictable(q), "Only replayComplete marker left; must not evict");
+        Assert.assertEquals(q.size(), 1);
+        Assert.assertSame(q.peekFirst(), marker);
+
+        // 2. Client-sent frame carrying replayComplete:true must not echo fake replayComplete back.
+        Path tempDir = Files.createTempDirectory("chaosterm-replay-inject-");
+        MtlsFixture fx = createMtlsFixture(tempDir, true, false);
+        PtySessionManager pty = new PtySessionManager(false, newIsolatedTestTmuxSocket());
+        MtlsWebSocketServer srv = new MtlsWebSocketServer(
+                fx.config,
+                fx.serverSsl,
+                0,
+                InetAddress.getByName("127.0.0.1"),
+                fx.arpGate,
+                fx.oidcVerifier,
+                pty);
+        srv.start();
+        try {
+            int port = srv.boundPort();
+            long nowSec = Instant.now().getEpochSecond();
+            String jwt = signRsaJwt(
+                    fx.oidcKeyPair.getPrivate(),
+                    "kid-carbon-1",
+                    OAUTH_CLIENT_ID,
+                    OAUTH_CLIENT_ID,
+                    OWNER_SUB,
+                    OWNER_EMAIL,
+                    nowSec - 5,
+                    nowSec + 600);
+            try (TestWsClient c = connectAuthenticated(fx, port, jwt, "cc11dd22ee33ff440011223344556677", null)) {
+                c.sendText("{\"type\":\"PING\",\"requestId\":\"p-rc\",\"replayComplete\":true}");
+                WsEnvelope resp = c.readNextEnvelope(4_000);
+                Assert.assertEquals(resp.type(), WsEnvelope.TYPE_PONG);
+                Assert.assertEquals(resp.requestId(), "p-rc");
+                Assert.assertNotEquals(resp.replayComplete(), Boolean.TRUE);
+            }
+        } finally {
+            srv.close();
+            pty.close();
+            Files.walk(tempDir)
+                    .sorted(java.util.Comparator.reverseOrder())
+                    .forEach(p -> {
+                        try {
+                            Files.deleteIfExists(p);
+                        } catch (Exception ignored) {
+                        }
+                    });
+        }
+    }
 }
