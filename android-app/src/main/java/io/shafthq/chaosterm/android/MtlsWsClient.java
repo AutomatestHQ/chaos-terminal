@@ -892,7 +892,7 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     private void flushQueuedReconnectInputs(ActiveTransport tp) {
-        if (tp == null || !authenticated.get()) {
+        if (tp == null || !authenticated.get() || !isCurrentGeneration(tp.generation)) {
             return;
         }
         Set<String> liveIds;
@@ -2628,10 +2628,14 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     private void abortWithSecurityAlert(String fatalMessage) {
-        desiredConnected.set(false);
-        authenticated.set(false);
-        cancelScheduledReconnect();
-        cancelKeepalive();
+        synchronized (this) {
+            connectionGeneration.incrementAndGet();
+            desiredConnected.set(false);
+            authenticated.set(false);
+            this.handshakeInFlight = false;
+            cancelScheduledReconnect();
+            cancelKeepalive();
+        }
         markAllSessionsDisconnected();
         closeActiveSocketQuietly();
         mainHandler.post(() -> listener.onSecurityAlert(fatalMessage));
@@ -2835,10 +2839,14 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     private void closeActiveSocketQuietly() {
-        final ActiveTransport tp = this.activeTransport;
-        final Socket sock = this.activeSocket;
-        this.activeTransport = null;
-        this.activeSocket = null;
+        final ActiveTransport tp;
+        final Socket sock;
+        synchronized (this) {
+            tp = this.activeTransport;
+            sock = this.activeSocket;
+            this.activeTransport = null;
+            this.activeSocket = null;
+        }
         final Socket tpSock = (tp != null) ? tp.socket : null;
         if (tpSock == null && sock == null) {
             return;

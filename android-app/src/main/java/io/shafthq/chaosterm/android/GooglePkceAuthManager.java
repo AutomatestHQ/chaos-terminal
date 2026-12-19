@@ -62,6 +62,8 @@ public final class GooglePkceAuthManager {
                         return t;
                     });
     private static final Object EXCHANGE_LOCK = new Object();
+    private static final Object REFRESH_LOCK = new Object();
+    private static final Object SESSION_STORAGE_LOCK = new Object();
     private static long authEpoch = 0L;
 
     public interface RedirectExchangeCallback {
@@ -470,71 +472,75 @@ public final class GooglePkceAuthManager {
      * network drops from permanent {@code invalid_grant} revocations.
      */
     public AuthSession ensureFreshSession() throws IOException {
-        final AuthSession current;
-        final long startEpoch;
-        synchronized (EXCHANGE_LOCK) {
-            current = loadSavedSession();
-            startEpoch = authEpoch;
-            if (current == null) {
-                throw new OAuthPermanentException(401, "not_signed_in", "Not signed in with Google");
+        synchronized (REFRESH_LOCK) {
+            final AuthSession current;
+            final long startEpoch;
+            synchronized (EXCHANGE_LOCK) {
+                current = loadSavedSession();
+                startEpoch = authEpoch;
+                if (current == null) {
+                    throw new OAuthPermanentException(401, "not_signed_in", "Not signed in with Google");
+                }
+                if (!current.isExpiringSoon()) {
+                    return current;
+                }
+                if (current.refreshToken().isEmpty()) {
+                    if (!current.isStrictlyExpired()) {
+                        return current;
+                    }
+                    signOut();
+                    throw new OAuthPermanentException(
+                            401,
+                            "missing_refresh_token",
+                            "Google OIDC token expired; interactive PKCE sign-in required");
+                }
             }
-            if (!current.isExpiringSoon()) {
-                return current;
-            }
-            if (current.refreshToken().isEmpty()) {
+            String refreshBody =
+                    "client_id="
+                            + urlEncode(config.googleOauthClientId())
+                            + "&grant_type=refresh_token"
+                            + "&refresh_token="
+                            + urlEncode(current.refreshToken());
+            try {
+                JSONObject tokenJson = postTokenRequest(refreshBody);
+                AuthSession refreshed = parseAndVerifyTokenResponse(tokenJson, current.refreshToken());
+                synchronized (EXCHANGE_LOCK) {
+                    if (authEpoch != startEpoch) {
+                        throw new OAuthPermanentException(
+                                401,
+                                "signed_out",
+                                "Session changed during token refresh; interactive sign-in required");
+                    }
+                    saveSession(refreshed);
+                }
+                return refreshed;
+            } catch (OAuthPermanentException permanentGrantFailure) {
+                synchronized (EXCHANGE_LOCK) {
+                    if (authEpoch == startEpoch) {
+                        signOut();
+                    }
+                }
+                throw permanentGrantFailure;
+            } catch (IOException transientNetworkError) {
+                // Preserve Keystore session across transient Wi-Fi <-> cellular drops; use token if not yet expired.
                 if (!current.isStrictlyExpired()) {
                     return current;
                 }
-                signOut();
-                throw new OAuthPermanentException(
-                        401,
-                        "missing_refresh_token",
-                        "Google OIDC token expired; interactive PKCE sign-in required");
+                throw transientNetworkError;
             }
-        }
-        String refreshBody =
-                "client_id="
-                        + urlEncode(config.googleOauthClientId())
-                        + "&grant_type=refresh_token"
-                        + "&refresh_token="
-                        + urlEncode(current.refreshToken());
-        try {
-            JSONObject tokenJson = postTokenRequest(refreshBody);
-            AuthSession refreshed = parseAndVerifyTokenResponse(tokenJson, current.refreshToken());
-            synchronized (EXCHANGE_LOCK) {
-                if (authEpoch != startEpoch) {
-                    throw new OAuthPermanentException(
-                            401,
-                            "signed_out",
-                            "Session changed during token refresh; interactive sign-in required");
-                }
-                saveSession(refreshed);
-            }
-            return refreshed;
-        } catch (OAuthPermanentException permanentGrantFailure) {
-            synchronized (EXCHANGE_LOCK) {
-                if (authEpoch == startEpoch) {
-                    signOut();
-                }
-            }
-            throw permanentGrantFailure;
-        } catch (IOException transientNetworkError) {
-            // Preserve Keystore session across transient Wi-Fi <-> cellular drops; use token if not yet expired.
-            if (!current.isStrictlyExpired()) {
-                return current;
-            }
-            throw transientNetworkError;
         }
     }
 
     public AuthSession loadSavedSession() {
         final String raw;
         final String profileRaw;
-        try {
-            raw = deviceGuard.getEncryptedString(KEY_AUTH_SESSION_JSON);
-            profileRaw = deviceGuard.loadAuthDisplayProfileJson();
-        } catch (RuntimeException transientKeystoreEx) {
-            return null;
+        synchronized (SESSION_STORAGE_LOCK) {
+            try {
+                raw = deviceGuard.getEncryptedString(KEY_AUTH_SESSION_JSON);
+                profileRaw = deviceGuard.loadAuthDisplayProfileJson();
+            } catch (RuntimeException transientKeystoreEx) {
+                return null;
+            }
         }
         if (raw == null || raw.isEmpty()) {
             return null;
@@ -602,10 +608,13 @@ public final class GooglePkceAuthManager {
             profileObj.put("email", session.email());
             profileObj.put("name", session.displayName());
             profileObj.put("exp", session.expEpochSeconds());
-            if (!deviceGuard.putEncryptedString(KEY_AUTH_SESSION_JSON, tokenObj.toString())) {
-                throw new IOException("Failed to persist encrypted OIDC session in Keystore");
+            synchronized (SESSION_STORAGE_LOCK) {
+                deviceGuard.clearAuthDisplayProfile();
+                if (!deviceGuard.putEncryptedString(KEY_AUTH_SESSION_JSON, tokenObj.toString())) {
+                    throw new IOException("Failed to persist encrypted OIDC session in Keystore");
+                }
+                deviceGuard.saveAuthDisplayProfileJson(profileObj.toString());
             }
-            deviceGuard.saveAuthDisplayProfileJson(profileObj.toString());
         } catch (JSONException e) {
             throw new IOException("Failed to serialize authenticated OIDC session", e);
         }

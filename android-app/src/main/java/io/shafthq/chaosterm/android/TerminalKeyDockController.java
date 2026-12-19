@@ -479,8 +479,13 @@ final class TerminalKeyDockController {
                 int bundledCursor =
                         savedInstanceState.getInt(STATE_HISTORY_CURSOR, bundledHistory.size());
                 historyNavigator.restoreState(bundledHistory, bundledCursor, bundledUnsent);
-            } else if (diskCache != null && historyNavigator.isEmpty()) {
-                historyNavigator.restoreState(diskCache.loadCommandHistory(), -1, bundledUnsent);
+            } else {
+                List<String> loadedHistory =
+                        historyNavigator.isEmpty() && diskCache != null
+                                ? diskCache.loadCommandHistory()
+                                : historyNavigator.entriesSnapshot();
+                int bundledCursor = savedInstanceState.getInt(STATE_HISTORY_CURSOR, -1);
+                historyNavigator.restoreState(loadedHistory, bundledCursor, bundledUnsent);
             }
         } else if (diskCache != null && historyNavigator.isEmpty()) {
             historyNavigator.restoreState(diskCache.loadCommandHistory(), -1, "");
@@ -2372,13 +2377,17 @@ final class TerminalKeyDockController {
                 if (item == null) {
                     continue;
                 }
-                CharSequence coerced = item.coerceToText(context);
-                if (coerced != null && coerced.length() > 0) {
-                    if (appendedItem) {
-                        sb.append('\n');
+                try {
+                    CharSequence coerced = item.coerceToText(context);
+                    if (coerced != null && coerced.length() > 0) {
+                        if (appendedItem) {
+                            sb.append('\n');
+                        }
+                        sb.append(coerced);
+                        appendedItem = true;
                     }
-                    sb.append(coerced);
-                    appendedItem = true;
+                } catch (RuntimeException ignoredItemEx) {
+                    // Preserve earlier readable clip items when a later item denies URI access.
                 }
             }
             return sb.toString();
