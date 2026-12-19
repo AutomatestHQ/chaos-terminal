@@ -890,7 +890,7 @@ final class ViewportScrollAndZoomController {
         ultrawideSyncStrip.setOrientation(LinearLayout.HORIZONTAL);
         ultrawideSyncStrip.setGravity(Gravity.CENTER_VERTICAL);
         ultrawideSyncStrip.setMinimumHeight(dp(28));
-        ultrawideSyncStrip.setPadding(dp(8), dp(2), dp(6), dp(2));
+        ultrawideSyncStrip.setPadding(dp(8), 0, dp(6), 0);
         ultrawideSyncStrip.setBackground(
                 TerminalUiKit.roundedSurface(pal.bgElevated, dp(8), dp(1), pal.divider));
         ultrawideSyncStrip.setVisibility(View.GONE);
@@ -913,11 +913,16 @@ final class ViewportScrollAndZoomController {
         ultrawideFitToggleBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         ultrawideFitToggleBtn.setGravity(Gravity.CENTER);
         ultrawideFitToggleBtn.setSingleLine(true);
-        ultrawideFitToggleBtn.setMinHeight(dp(26));
-        ultrawideFitToggleBtn.setMinimumHeight(dp(26));
-        ultrawideFitToggleBtn.setPadding(dp(8), dp(2), dp(8), dp(2));
+        ultrawideFitToggleBtn.setMinHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
+        ultrawideFitToggleBtn.setMinimumHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
+        ultrawideFitToggleBtn.setPadding(dp(8), 0, dp(8), 0);
         ultrawideFitToggleBtn.setBackground(
-                TerminalUiKit.roundedSurface(pal.deepIonTint, dp(8), dp(1), pal.accentCyan));
+                new InsetDrawable(
+                        TerminalUiKit.roundedSurface(pal.deepIonTint, dp(8), dp(1), pal.accentCyan),
+                        0,
+                        dp(10),
+                        0,
+                        dp(10)));
         ultrawideFitToggleBtn.setOnClickListener(
                 v -> {
                     desktopFitModeEnabled = !desktopFitModeEnabled;
@@ -944,11 +949,16 @@ final class ViewportScrollAndZoomController {
         ultrawideSyncPtyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         ultrawideSyncPtyBtn.setGravity(Gravity.CENTER);
         ultrawideSyncPtyBtn.setSingleLine(true);
-        ultrawideSyncPtyBtn.setMinHeight(dp(26));
-        ultrawideSyncPtyBtn.setMinimumHeight(dp(26));
-        ultrawideSyncPtyBtn.setPadding(dp(8), dp(2), dp(8), dp(2));
+        ultrawideSyncPtyBtn.setMinHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
+        ultrawideSyncPtyBtn.setMinimumHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
+        ultrawideSyncPtyBtn.setPadding(dp(8), 0, dp(8), 0);
         ultrawideSyncPtyBtn.setBackground(
-                TerminalUiKit.roundedSurface(pal.bgCarbon, dp(8), dp(1), pal.accentBlue));
+                new InsetDrawable(
+                        TerminalUiKit.roundedSurface(pal.bgCarbon, dp(8), dp(1), pal.accentBlue),
+                        0,
+                        dp(10),
+                        0,
+                        dp(10)));
         ultrawideSyncPtyBtn.setOnClickListener(v -> syncActivePtyToPhoneNow());
         ultrawideSyncStrip.addView(
                 ultrawideSyncPtyBtn,
@@ -2131,10 +2141,22 @@ final class ViewportScrollAndZoomController {
             ultrawideDimLabel.setTextColor(pal.textMuted);
             ultrawideFitToggleBtn.setTextColor(pal.accentCyan);
             ultrawideFitToggleBtn.setBackground(
-                    TerminalUiKit.roundedSurface(pal.deepIonTint, dp(8), dp(1), pal.accentCyan));
+                    new InsetDrawable(
+                            TerminalUiKit.roundedSurface(
+                                    pal.deepIonTint, dp(8), dp(1), pal.accentCyan),
+                            0,
+                            dp(10),
+                            0,
+                            dp(10)));
             ultrawideSyncPtyBtn.setTextColor(pal.textPrimary);
             ultrawideSyncPtyBtn.setBackground(
-                    TerminalUiKit.roundedSurface(pal.bgCarbon, dp(8), dp(1), pal.accentBlue));
+                    new InsetDrawable(
+                            TerminalUiKit.roundedSurface(
+                                    pal.bgCarbon, dp(8), dp(1), pal.accentBlue),
+                            0,
+                            dp(10),
+                            0,
+                            dp(10)));
         }
         styleJumpPillBackground(pal);
         String activeSessionId = host.activeSessionId();

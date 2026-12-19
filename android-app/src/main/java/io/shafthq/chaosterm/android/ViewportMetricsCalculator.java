@@ -184,17 +184,23 @@ public final class ViewportMetricsCalculator {
         if (Math.ceil((double) baseAdvance * targetCols) <= usableWidthPx) {
             return maxSp;
         }
-        int minStep = Math.round(MIN_AUTO_FIT_SP * 50.0f);
-        int step = Math.round(maxSp * 50.0f);
-        while (step > minStep) {
-            float candidateSp = step * 0.02f;
+        int lo = Math.round(MIN_AUTO_FIT_SP * 50.0f);
+        int hi = Math.round(maxSp * 50.0f) - 1;
+        int best = lo;
+        while (lo <= hi) {
+            int mid = (lo + hi) >>> 1;
+            float candidateSp = mid * 0.02f;
             float adv = maxMonospaceCellAdvancePx(candidateSp, dm);
             if (Math.ceil((double) adv * targetCols) <= usableWidthPx) {
-                return Math.min(maxSp, candidateSp);
+                best = mid;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
             }
-            step--;
         }
-        return MIN_AUTO_FIT_SP;
+        return best > Math.round(MIN_AUTO_FIT_SP * 50.0f)
+                ? Math.min(maxSp, best * 0.02f)
+                : MIN_AUTO_FIT_SP;
     }
 
     public static float solveExactFitSp(

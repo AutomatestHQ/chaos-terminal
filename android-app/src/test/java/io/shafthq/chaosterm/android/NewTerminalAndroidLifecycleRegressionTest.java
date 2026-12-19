@@ -87,8 +87,11 @@ public class NewTerminalAndroidLifecycleRegressionTest {
 
             String report = store.buildRedactedDiagnosticReport(null, "INTERNET_E2EE", 28L);
             Assert.assertTrue(
-                    report.contains("Version: 4.1.2 · Android API "),
-                    "Diagnostics header must report current v4.1.2 release version: " + report);
+                    report.contains(
+                            "Version: "
+                                    + DiagnosticRetrospectiveStore.FALLBACK_APP_VERSION_NAME
+                                    + " · Android API "),
+                    "Diagnostics header must report current fallback release version: " + report);
             Assert.assertFalse(report.contains("Version: 3.5.0"));
             Assert.assertTrue(report.contains("Daemon: 4.1.2 · Mode: INTERNET_E2EE"));
             Assert.assertTrue(report.contains("Sessions: 2 active / 0 retained"));

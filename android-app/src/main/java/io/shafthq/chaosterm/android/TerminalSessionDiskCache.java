@@ -1145,7 +1145,18 @@ public final class TerminalSessionDiskCache {
         if (b64 == null || b64.isEmpty()) {
             return new byte[0];
         }
-        byte[] decoded = Base64.getDecoder().decode(b64.trim());
+        String clean = b64.trim();
+        if (clean.isEmpty()) {
+            return new byte[0];
+        }
+        if (maxBytes <= 0) {
+            return new byte[0];
+        }
+        long maxTailChars = (((long) maxBytes + 2L) / 3L) * 4L + 4L;
+        if (clean.length() % 4 == 0 && clean.length() > maxTailChars) {
+            clean = clean.substring((int) (clean.length() - maxTailChars));
+        }
+        byte[] decoded = Base64.getDecoder().decode(clean);
         return clampTail(decoded, maxBytes);
     }
 
