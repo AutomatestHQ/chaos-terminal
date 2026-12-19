@@ -229,7 +229,7 @@ public final class TuiClickableItemResolverTest {
                         .steps().get(0).wireBytes(),
                 "n");
 
-        // Stage 3 SGR & X10 + out-of-bounds X10 safety
+        // Stage 3 SGR & X10 + UTF-8 byte-length bounds (cap <= 95 for X10)
         List<String> plain = List.of("click target widget");
         TuiShortcutPlan sgr =
                 TuiClickableItemResolver.resolveDoubleTap(
@@ -238,13 +238,208 @@ public final class TuiClickableItemResolverTest {
         Assert.assertEquals(sgr.steps().get(1).wireBytes(), "\033[<0;7;1m");
         Assert.assertEquals(sgr.steps().get(1).gapAfterPrevMs(), 25L);
 
+        String[] sgrHigh = TerminalKeyEncoder.encodeMouseLeftClick(120, 45, true);
+        Assert.assertEquals(sgrHigh, new String[] {"\033[<0;120;45M", "\033[<0;120;45m"});
+
         TuiShortcutPlan x10 =
                 TuiClickableItemResolver.resolveDoubleTap(
                         plain, 1, 7, AgentKind.NONE, PromptSafetyState.BUSY_TURN, false, 0, 1000, false);
         Assert.assertEquals(x10.steps().get(0).wireBytes(), "\033[M '\041");
         Assert.assertEquals(x10.steps().get(1).wireBytes(), "\033[M#'\041");
-        Assert.assertEquals(TerminalKeyEncoder.encodeMouseLeftClick(224, 1, false).length, 0);
-        Assert.assertEquals(TerminalKeyEncoder.encodeMouseLeftClick(1, 224, false).length, 0);
+
+        String[] x10Max = TerminalKeyEncoder.encodeMouseLeftClick(95, 95, false);
+        Assert.assertEquals(x10Max.length, 2);
+        Assert.assertEquals(
+                x10Max[0].getBytes(java.nio.charset.StandardCharsets.UTF_8).length, 6);
+        Assert.assertEquals(
+                x10Max[1].getBytes(java.nio.charset.StandardCharsets.UTF_8).length, 6);
+        Assert.assertEquals(TerminalKeyEncoder.encodeMouseLeftClick(96, 1, false).length, 0);
+        Assert.assertEquals(TerminalKeyEncoder.encodeMouseLeftClick(100, 1, false).length, 0);
+        Assert.assertEquals(TerminalKeyEncoder.encodeMouseLeftClick(1, 96, false).length, 0);
+    }
+
+    @Test
+    public void advR1PromptSafetyStagePrecedenceOpenCodeAndWideGlyphs() {
+        // Boxed overflow glyph
+        Assert.assertEquals(TerminalAgentStateDetector.extractHiddenMoreCount("│ ↑ 10 more"), 10);
+
+        // detectPromptSafetyState hardening
+        Assert.assertEquals(
+                TuiClickableItemResolver.detectPromptSafetyState(
+                        List.of("❯ echo ok", "output line", "❯ "), -1, -1, false),
+                PromptSafetyState.IDLE_EMPTY_PROMPT);
+        Assert.assertEquals(
+                TuiClickableItemResolver.detectPromptSafetyState(
+                        List.of("1. prose item", "2. second item", "❯ draft here"), -1, -1, false),
+                PromptSafetyState.NON_EMPTY_PROMPT);
+        Assert.assertEquals(
+                TuiClickableItemResolver.detectPromptSafetyState(
+                        List.of("> message queue timeout"), -1, -1, false),
+                PromptSafetyState.NON_EMPTY_PROMPT);
+        Assert.assertEquals(
+                TuiClickableItemResolver.detectPromptSafetyState(
+                        List.of("prose mentioning esc to cancel", "user@host:~$ "), -1, -1, false),
+                PromptSafetyState.IDLE_EMPTY_PROMPT);
+        Assert.assertEquals(
+                TuiClickableItemResolver.detectPromptSafetyState(
+                        List.of("❯ only a echoed command"), -1, -1, false),
+                PromptSafetyState.NON_EMPTY_PROMPT);
+
+        // ctrl+c to exit prose ignored
+        Assert.assertTrue(
+                TuiClickableItemResolver.resolveDoubleTap(
+                                List.of("press ctrl+c to exit"),
+                                1,
+                                8,
+                                AgentKind.CLAUDE,
+                                PromptSafetyState.IDLE_EMPTY_PROMPT,
+                                false,
+                                0,
+                                0,
+                                false)
+                        .isEmpty());
+
+        // Non-busy esc to cancel must NOT flag isInterrupt
+        TuiShortcutPlan escIdle =
+                TuiClickableItemResolver.resolveDoubleTap(
+                        List.of("esc to cancel"),
+                        1,
+                        4,
+                        AgentKind.AGY,
+                        PromptSafetyState.IDLE_EMPTY_PROMPT,
+                        false,
+                        0,
+                        0,
+                        false);
+        Assert.assertEquals(escIdle.steps().get(0).wireBytes(), "\033");
+        Assert.assertFalse(escIdle.steps().get(0).isInterrupt());
+
+        // Stage-2 tapped widget beats non-tapped Stage-1 hint on same line
+        List<String> overflowWithHelp = List.of("  ↑ 10 more   (? for shortcuts)");
+        Assert.assertEquals(
+                TuiClickableItemResolver.resolveDoubleTap(
+                                overflowWithHelp,
+                                1,
+                                5,
+                                AgentKind.AGY,
+                                PromptSafetyState.IDLE_EMPTY_PROMPT,
+                                false,
+                                0,
+                                0,
+                                false)
+                        .steps()
+                        .get(0)
+                        .wireBytes(),
+                "/agents\r");
+
+        // OPENCODE horizontal button tapped beats non-tapped (esc to cancel)
+        List<String> ocButtonsWithCancel = List.of("[ Allow ]   Deny   (esc to cancel)");
+        TuiShortcutPlan ocAllow =
+                TuiClickableItemResolver.resolveDoubleTap(
+                        ocButtonsWithCancel,
+                        1,
+                        4,
+                        AgentKind.OPENCODE,
+                        PromptSafetyState.MODAL_OR_PICKER,
+                        false,
+                        0,
+                        0,
+                        false);
+        Assert.assertEquals(ocAllow.actionId(), "menu_opencode_button");
+        Assert.assertEquals(ocAllow.steps().get(0).wireBytes(), "\r");
+
+        // OPENCODE double-bracketed buttons & prose rejected
+        Assert.assertTrue(
+                TuiClickableItemResolver.resolveDoubleTap(
+                                List.of("[ Allow ]   [ Deny ]"),
+                                1,
+                                4,
+                                AgentKind.OPENCODE,
+                                PromptSafetyState.MODAL_OR_PICKER,
+                                false,
+                                0,
+                                0,
+                                false)
+                        .isEmpty());
+        Assert.assertTrue(
+                TuiClickableItemResolver.resolveDoubleTap(
+                                List.of("No changes needed; Allow fallback"),
+                                1,
+                                21,
+                                AgentKind.OPENCODE,
+                                PromptSafetyState.MODAL_OR_PICKER,
+                                false,
+                                0,
+                                0,
+                                false)
+                        .isEmpty());
+
+        // Interactive menu/digits blocked under NON_EMPTY_PROMPT & BUSY_TURN
+        List<String> numbered = List.of("1. Allow once", "2. Deny");
+        Assert.assertTrue(
+                TuiClickableItemResolver.resolveDoubleTap(
+                                numbered,
+                                1,
+                                4,
+                                AgentKind.GEMINI,
+                                PromptSafetyState.NON_EMPTY_PROMPT,
+                                false,
+                                0,
+                                0,
+                                false)
+                        .isEmpty());
+        Assert.assertTrue(
+                TuiClickableItemResolver.resolveDoubleTap(
+                                numbered,
+                                2,
+                                4,
+                                AgentKind.CLAUDE,
+                                PromptSafetyState.BUSY_TURN,
+                                false,
+                                0,
+                                0,
+                                false)
+                        .isEmpty());
+
+        // Wide glyph/emoji display-column tracking
+        // "🚀" = 2 cells (cols 1-2), "  " = cols 3-4, "(ctrl+o to expand)" starts at col 5
+        List<String> emojiLine = List.of("🚀  (ctrl+o to expand)   plain");
+        Assert.assertEquals(
+                TuiClickableItemResolver.resolveDoubleTap(
+                                emojiLine,
+                                1,
+                                5,
+                                AgentKind.AGY,
+                                PromptSafetyState.IDLE_EMPTY_PROMPT,
+                                false,
+                                3,
+                                0,
+                                false)
+                        .steps()
+                        .get(0)
+                        .wireBytes(),
+                "\u000F");
+
+        // Blockquote '> quote' does NOT reset tray ordinal
+        List<String> trayWithQuote =
+                List.of(
+                        "> ",
+                        "  • Agent(self: Worker One) · 10s",
+                        "> markdown quote",
+                        "  • Agent(self: Worker Two) · 20s");
+        TuiShortcutPlan secondWorker =
+                TuiClickableItemResolver.resolveDoubleTap(
+                        trayWithQuote,
+                        4,
+                        8,
+                        AgentKind.AGY,
+                        PromptSafetyState.IDLE_EMPTY_PROMPT,
+                        false,
+                        0,
+                        0,
+                        false);
+        Assert.assertEquals(secondWorker.label(), "Open subagent #2");
+        Assert.assertEquals(secondWorker.steps().size(), 3); // Down, Down, Enter
     }
 
     @Test

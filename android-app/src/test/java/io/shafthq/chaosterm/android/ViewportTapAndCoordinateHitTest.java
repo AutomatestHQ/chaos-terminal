@@ -43,6 +43,14 @@ public final class ViewportTapAndCoordinateHitTest {
         Assert.assertNull(
                 ViewportMetricsCalculator.resolveTapCoordinates(
                         -1, 100, 24, 80, 10f, 0, 10f, 2.0f));
+
+        // When displayLineCount < ptyRows, firstLiveAdapterPos must clamp to 0
+        ViewportMetricsCalculator.TapCoordinates shortBuf =
+                ViewportMetricsCalculator.resolveTapCoordinates(
+                        0, 5, 24, 80, 10f, 0, 10f, 2.0f);
+        Assert.assertNotNull(shortBuf);
+        Assert.assertTrue(shortBuf.inLiveViewport());
+        Assert.assertEquals(shortBuf.screenRow1Based(), 1);
     }
 
     @Test
@@ -71,10 +79,24 @@ public final class ViewportTapAndCoordinateHitTest {
                 TuiClickableItemResolver.resolveDoubleTap(
                                 lines, 3, 5, AgentKind.AGY, PromptSafetyState.IDLE_EMPTY_PROMPT, false, 0, 1000, true)
                         .isEmpty());
+
+        // Snapshot mismatch guard
+        io.shafthq.chaosterm.core.AnsiTerminalBuffer staleBuf =
+                new io.shafthq.chaosterm.core.AnsiTerminalBuffer(80, 4, 16);
+        staleBuf.appendAnsi("old line");
+        io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine stale =
+                staleBuf.snapshotLines().get(0);
+        Assert.assertFalse(MainActivity.matchesSnapshotRow(lines, 1, stale));
+        io.shafthq.chaosterm.core.AnsiTerminalBuffer freshBuf =
+                new io.shafthq.chaosterm.core.AnsiTerminalBuffer(80, 4, 16);
+        freshBuf.appendAnsi("  ↑ 10 more");
+        io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine fresh =
+                freshBuf.snapshotLines().get(0);
+        Assert.assertTrue(MainActivity.matchesSnapshotRow(lines, 2, fresh));
     }
 
     @Test
-    public void resolvedAgentKindFollowsStickyPrecedenceAndResetsOnRawShellOrExit() {
+    public void resolvedAgentKindFollowsStickyPrecedenceAndResetsOnRawShellAltScreenOrExit() {
         TerminalSessionModel model =
                 new TerminalSessionModel("r1", "ssh-box", "tmux", "~", "/bin/bash", true, 0, false);
         model.setServerAgentKind("claude");
@@ -90,15 +112,24 @@ public final class ViewportTapAndCoordinateHitTest {
         model.buffer().appendAnsi("streaming output...\r\n");
         Assert.assertEquals(model.resolvedAgentKind(), AgentKind.AGY);
 
-        // Raw shell prompt outside alt-screen resets sticky state
+        // Unattributed alt-screen TUI (e.g., vim/htop) resets sticky state to NONE
+        model.buffer().appendAnsi("\033[?1049hVIM - editing file.txt\r\n");
+        Assert.assertEquals(model.resolvedAgentKind(), AgentKind.NONE);
+
+        // Exit alt-screen -> set sticky again -> raw shell prompt resets sticky state
+        model.buffer().appendAnsi("\033[?1049l");
+        model.setServerAgentKind("codex");
+        Assert.assertEquals(model.resolvedAgentKind(), AgentKind.CODEX);
+        model.setServerAgentKind("");
         model.buffer().resetForReplay(80, 24);
         model.buffer().appendAnsi("user@host:~$ \r\n");
         Assert.assertEquals(model.resolvedAgentKind(), AgentKind.NONE);
 
-        // markExited resets both server and sticky kind
+        // markExited resets both server and sticky kind (and running == false returns NONE)
         model.setServerAgentKind("grok");
         Assert.assertEquals(model.resolvedAgentKind(), AgentKind.GROK);
         model.markExited(0);
+        Assert.assertFalse(model.running());
         Assert.assertEquals(model.resolvedAgentKind(), AgentKind.NONE);
     }
 }

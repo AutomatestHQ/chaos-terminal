@@ -41,7 +41,7 @@ public final class ViewportMetricsCalculator {
         }
         int safeRows = Math.max(1, ptyRows);
         int safeCols = Math.max(1, ptyCols);
-        int firstLiveAdapterPos = displayLineCount - safeRows;
+        int firstLiveAdapterPos = Math.max(0, displayLineCount - safeRows);
         int screenRow1Based = (adapterPos - firstLiveAdapterPos) + 1;
         boolean inLiveViewport = screenRow1Based >= 1 && screenRow1Based <= safeRows;
         float safeDensity = sanitizeDensity(density, 1.0f);

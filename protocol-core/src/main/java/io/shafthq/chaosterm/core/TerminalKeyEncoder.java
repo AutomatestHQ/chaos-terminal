@@ -235,7 +235,8 @@ public final class TerminalKeyEncoder {
     /**
      * Encodes a left-button mouse click (press + release pair) at 1-based terminal coordinates.
      * Uses DEC SGR ({@code ?1006h}) when {@code sgrEncoding} is true, or legacy X10 encoding for
-     * coordinates {@code <= 223}. Returns an empty array when coordinates are out of range.
+     * ASCII-safe coordinates {@code <= 95} (avoiding 2-byte UTF-8 expansion of bytes {@code >= 0x80}).
+     * Returns an empty array when coordinates are out of range.
      */
     public static String[] encodeMouseLeftClick(
             int col1Based, int row1Based, boolean sgrEncoding) {
@@ -248,7 +249,7 @@ public final class TerminalKeyEncoder {
                 "\033[<0;" + col1Based + ";" + row1Based + "m"
             };
         }
-        if (col1Based > 223 || row1Based > 223) {
+        if (col1Based > 95 || row1Based > 95) {
             return new String[0];
         }
         char cbPress = (char) 32;

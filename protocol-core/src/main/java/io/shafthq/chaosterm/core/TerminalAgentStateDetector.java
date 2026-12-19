@@ -14,7 +14,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Zero-config terminal session & AI CLI agent ({@code agy}, {@code claude}, {@code codex}) activity
+ * Zero-config terminal session & AI CLI agent ({@code agy}, {@code claude}, {@code gemini},
+ * {@code codex}, {@code grok}, {@code copilot}, {@code opencode}, {@code cursor}) activity
  * state machine combining kernel {@code /proc} snapshots, a lightweight shadow {@link AnsiTerminalBuffer},
  * standalone {@code BEL} storm-debounced signals, and {@code OSC 9 / 99 / 777} notifications.
  */
@@ -440,8 +441,8 @@ public final class TerminalAgentStateDetector {
             "^\\s*(?:[❯›▸]|\\(\\s*[*xX•]?\\s*\\)|\\[\\s*[xX\\*•]?\\s*\\])\\s*(?:[1-9][\\.\\)]|\\S+)");
 
     private static final Pattern HIDDEN_SUBAGENTS_MORE_PATTERN = Pattern.compile(
-            "(?i)(?:^\\s*(?:[↑↓▴▾▲▼+]|\\.\\.)\\s*(\\d{1,3})\\s+more(?:\\s+(?:sub-?agents?|agents?|tasks?|items?))?(?:\\.{2,3}|…)?\\b"
-                    + "|^\\s*(\\d{1,3})\\s+more(?:\\.{2,3}|…)\\s*$)");
+            "(?i)(?:^\\s*(?:[│┃|]\\s*)?(?:[↑↓▴▾▲▼+]|\\.\\.)\\s*(\\d{1,3})\\s+more(?:\\s+(?:sub-?agents?|agents?|tasks?|items?))?(?:\\.{2,3}|…)?\\b"
+                    + "|^\\s*(?:[│┃|]\\s*)?(\\d{1,3})\\s+more(?:\\.{2,3}|…)\\s*(?:[│┃|]\\s*)?$)");
 
     public static int extractHiddenMoreCount(String line) {
         if (line == null || line.isEmpty()) {
@@ -3048,6 +3049,16 @@ public final class TerminalAgentStateDetector {
 
     static boolean isWrappedSubagentContinuationPublic(String line) {
         return isWrappedSubagentContinuationLine(line);
+    }
+
+    static boolean isIdlePromptLineForTray(String line) {
+        if (line == null) {
+            return false;
+        }
+        String trimmed = line.trim();
+        return BARE_IDLE_PROMPT_LINE.matcher(line).matches()
+                || BOXED_IDLE_PROMPT_LINE.matcher(trimmed).matches()
+                || IDLE_AGENT_PLACEHOLDER_LINE.matcher(trimmed).matches();
     }
 
     static boolean isRawIdleShellPromptLine(String line) {

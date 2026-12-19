@@ -71,19 +71,27 @@ public final class TuiClickableItemResolver {
             Pattern.compile("(?i)\\besc(?:ape)?\\s+to\\s+(?:stop|interrupt|abort|cancel)\\b");
     private static final Pattern HELP_SHORTCUT_HINT_PATTERN =
             Pattern.compile("(?i)(?:\\?\\s+for\\s+(?:shortcuts|help)|press\\s+\\?\\s+for\\s+help)");
-    private static final Pattern INLINE_MOD_HINT_PATTERN =
+    private static final Pattern INLINE_EXIT_OR_QUIT_PATTERN =
+            Pattern.compile("(?i)\\b(?:ctrl\\s*[+\\-]\\s*c|esc(?:ape)?)\\s+to\\s+(?:exit|quit)\\b");
+    private static final Pattern INLINE_MOD_HINT_EXPLICIT_PATTERN =
             Pattern.compile(
-                    "(?i)(?:\\b(shift)\\s*[+\\-]\\s*(tab|down|up)\\b|"
-                            + "\\b(ctrl|alt)\\s*[+\\-]\\s*([a-z\\\\])\\b|"
+                    "(?i)(?:\\b(shift)\\s*[+\\-]\\s*(tab|down|up)\\s+to\\s+(?:open|expand|collapse|toggle|select|confirm|cycle|view|submit|switch|navigate)\\b|"
+                            + "\\b(ctrl|alt)\\s*[+\\-]\\s*([a-z\\\\])\\s+to\\s+(?:open|expand|collapse|toggle|select|confirm|cycle|view|submit|switch|show|hide|list|approve|focus)\\b|"
                             + "\\b(enter|tab|esc)\\s+to\\s+(?:open|expand|collapse|toggle|select|confirm|cycle|view|submit)\\b)");
+    private static final Pattern INLINE_MOD_HINT_WRAPPER_PATTERN =
+            Pattern.compile(
+                    "(?i)^[\\(\\[]\\s*(?:(shift)\\s*[+\\-]\\s*(tab|down|up)|(ctrl|alt)\\s*[+\\-]\\s*([a-z\\\\]))(?:\\s+to\\s+(?!exit\\b|quit\\b)[a-z]+)?\\s*[\\)\\]]$");
     private static final Pattern INLINE_YN_CHOICE_PATTERN =
             Pattern.compile("(?i)(?:\\[(y/n(?:/!)?(?:/\\?)?)\\]|\\((y/n(?:/!)?(?:/\\?)?)\\)|\\b(y/n)\\b)");
     private static final Pattern INLINE_NUMBERED_OPTION_PATTERN =
             Pattern.compile("(?:\\[\\s*([1-9])\\s*\\]|\\b([1-9])[.)])\\s+\\S+");
-    private static final Pattern HORIZONTAL_BUTTON_PATTERN =
+    private static final Pattern HORIZONTAL_BUTTON_BRACKETED_PATTERN =
             Pattern.compile(
-                    "(?i)\\[\\s*(Yes|No|Allow(?:\\s+once|\\s+always)?|Deny|Accept|Reject|Cancel|Proceed|Skip|Approve|OK)\\s*\\]"
-                            + "|\\b(Allow\\s+once|Allow\\s+always|Yes|No|Allow|Deny|Accept|Reject|Cancel|Proceed|Skip|Approve)\\b");
+                    "(?i)\\[\\s*(Yes|No|Allow(?:\\s+once|\\s+always)?|Deny|Accept|Reject|Cancel|Proceed|Skip|Approve|OK)\\s*\\]");
+    private static final Pattern HORIZONTAL_BUTTON_TOKEN_PATTERN =
+            Pattern.compile(
+                    "(?i)^(?:\\[\\s*(Yes|No|Allow(?:\\s+once|\\s+always)?|Deny|Accept|Reject|Cancel|Proceed|Skip|Approve|OK)\\s*\\]"
+                            + "|(Allow\\s+once|Allow\\s+always|Yes|No|Allow|Deny|Accept|Reject|Cancel|Proceed|Skip|Approve|OK))$");
     private static final Pattern WAITING_CONFIRM_ROW_PATTERN =
             Pattern.compile(
                     "(?i)(?:\\bwaiting\\s+for\\s+(?:approval|confirmation|input|permission)\\b|"
@@ -103,6 +111,10 @@ public final class TuiClickableItemResolver {
             Pattern.compile("^\\s*(?:([❯›▸\\*])|\\(\\s*([*xX•])?\\s*\\)|\\[\\s*([*xX•])?\\s*\\])?\\s*([1-9])[.)]\\s+\\S+");
     private static final Pattern MENU_ROW_CURSOR_OR_RADIO_PATTERN =
             Pattern.compile("^\\s*(?:([❯›▸])\\s+\\S+|(?:\\(\\s*([*xX•])?\\s*\\)|\\[\\s*([*xX•])?\\s*\\])\\s+\\S+)");
+    private static final Pattern MENU_ROW_RADIO_ONLY_PATTERN =
+            Pattern.compile("^\\s*(?:\\(\\s*([*xX•])?\\s*\\)|\\[\\s*([*xX•])?\\s*\\])\\s+\\S+");
+    private static final Pattern MENU_ROW_CURSOR_ONLY_PATTERN =
+            Pattern.compile("^\\s*[❯›▸]\\s+\\S+");
     private static final Pattern MENU_FOCUSED_PREFIX_PATTERN =
             Pattern.compile("^\\s*(?:[❯›▸\\*]|\\(\\s*[*xX•]\\s*\\)|\\[\\s*[*xX•]\\s*\\])");
     private static final Pattern STATUS_MODE_BADGE_PATTERN =
@@ -122,19 +134,23 @@ public final class TuiClickableItemResolver {
                             + "\\bctrl\\s*[+\\-]\\s*c\\s+to\\s+(?:interrupt|stop|abort|cancel)\\b|"
                             + "[\\u2801-\\u28FF]\\s+\\S|"
                             + "\\b(?:Thinking|Working|Generating|Running|Delegating)\\s*(?:\\.\\.\\.|…))");
-    private static final Pattern MODAL_CUE_PATTERN =
+    private static final Pattern MODAL_NAV_CUE_PATTERN =
             Pattern.compile(
                     "(?i)(?:\\buse\\s+arrow\\s+keys\\b|\\benter\\s+to\\s+(?:select|confirm|submit)\\b|"
                             + "\\bspace\\s+to\\s+toggle\\b|\\ballow\\s+once\\s*/\\s*deny\\b|"
                             + "\\bdo\\s+you\\s+want\\s+to\\s+(?:proceed|run|edit|create|delete|allow)\\b|"
                             + "\\[(?:y/n(?:/!)?(?:/\\?)?)\\]|\\((?:y/n(?:/!)?(?:/\\?)?)\\))");
     private static final Pattern PROMPT_LINE_PATTERN =
-            Pattern.compile("^\\s*(?:[╭┌┏│┃]\\s*)?[>❯›]\\s*(.*)$");
+            Pattern.compile("^\\s*(?:[╭┌┏│┃]\\s*)?[>❯›λ]\\s*(.*)$");
+    private static final Pattern PLAIN_SHELL_PROMPT_PATTERN =
+            Pattern.compile("^\\s*(?:\\([^\\n]{1,32}\\)\\s*)?(?:[\\w@.\\-]+[:~][^\\n]{0,120})?[$#%λ]\\s*$");
     private static final Pattern PROMPT_PLACEHOLDER_PATTERN =
             Pattern.compile(
-                    "(?i)^(?:ask\\s+anything|type\\s+(?:a\\s+)?(?:message|prompt|command)|"
+                    "(?i)^(?:ask\\s+anything|ask\\s+a\\s+follow[\\-\\s]?up|"
+                            + "type\\s+(?:a|your)\\s+(?:message|prompt|command)|"
                             + "send\\s+a\\s+message|write\\s+a\\s+(?:message|prompt)|"
-                            + "try\\s+\"[^\"]*\"|enter\\s+(?:a\\s+)?prompt|message\\b.*)?(?:\\.{2,3}|…)?\\s*$");
+                            + "message\\s+(?:the\\s+)?(?:agent|claude|assistant)|"
+                            + "try\\s+\"[^\"]*\"|enter\\s+(?:a\\s+)?prompt)?(?:\\.{2,3}|…)?\\s*$");
 
     private TuiClickableItemResolver() {}
 
@@ -148,9 +164,13 @@ public final class TuiClickableItemResolver {
         }
         int total = viewportLines.size();
         int scanStart = Math.max(0, total - 12);
-        boolean sawModal = false;
+        boolean sawModalCue = false;
+        boolean sawRadioRow = false;
         boolean sawBusy = false;
+        int numberedCount = 0;
+        int cursorOnlyCount = 0;
         int bottomPromptIdx = -1;
+        boolean bottomPromptIsPlainShell = false;
         String bottomPromptTail = "";
 
         for (int i = scanStart; i < total; i++) {
@@ -158,27 +178,58 @@ public final class TuiClickableItemResolver {
             if (TerminalAgentStateDetector.isBlankString(raw)) {
                 continue;
             }
-            if (MODAL_CUE_PATTERN.matcher(raw).find()
-                    || MENU_ROW_NUMBERED_PATTERN.matcher(raw).find()
-                    || MENU_ROW_CURSOR_OR_RADIO_PATTERN.matcher(raw).find()) {
-                sawModal = true;
-            }
-            if (BUSY_TURN_CUE_PATTERN.matcher(raw).find()) {
-                sawBusy = true;
+            if (PLAIN_SHELL_PROMPT_PATTERN.matcher(raw).matches()) {
+                bottomPromptIdx = i;
+                bottomPromptIsPlainShell = true;
+                bottomPromptTail = "";
+                continue;
             }
             Matcher pm = PROMPT_LINE_PATTERN.matcher(raw);
             if (pm.matches()) {
                 bottomPromptIdx = i;
+                bottomPromptIsPlainShell = false;
                 bottomPromptTail = pm.group(1) == null ? "" : pm.group(1).trim();
             }
         }
-        if (sawModal) {
+
+        for (int i = scanStart; i < total; i++) {
+            String raw = viewportLines.get(i);
+            if (TerminalAgentStateDetector.isBlankString(raw) || i == bottomPromptIdx) {
+                continue;
+            }
+            if (MODAL_NAV_CUE_PATTERN.matcher(raw).find()) {
+                sawModalCue = true;
+            }
+            if (MENU_ROW_RADIO_ONLY_PATTERN.matcher(raw).find()) {
+                sawRadioRow = true;
+            }
+            if (MENU_ROW_NUMBERED_PATTERN.matcher(raw).find()) {
+                numberedCount++;
+            }
+            if (MENU_ROW_CURSOR_ONLY_PATTERN.matcher(raw).find()) {
+                cursorOnlyCount++;
+            }
+            if (BUSY_TURN_CUE_PATTERN.matcher(raw).find()) {
+                sawBusy = true;
+            }
+        }
+
+        if (bottomPromptIdx >= 0 && bottomPromptIsPlainShell && !sawModalCue && !sawRadioRow) {
+            return PromptSafetyState.IDLE_EMPTY_PROMPT;
+        }
+        // Only treat numbered/cursor lists as modal when backed by nav/modal cue, radio rows,
+        // or multiple contiguous options with NO active non-empty prompt draft below them.
+        boolean tailEmptyOrPlaceholder =
+                bottomPromptIdx < 0
+                        || bottomPromptTail.isEmpty()
+                        || PROMPT_PLACEHOLDER_PATTERN.matcher(bottomPromptTail).matches();
+        boolean nonPromptDraftBelow = bottomPromptIdx >= 0 && !tailEmptyOrPlaceholder;
+        if (sawModalCue
+                || sawRadioRow
+                || (!nonPromptDraftBelow && (numberedCount >= 2 && cursorOnlyCount >= 1))) {
             return PromptSafetyState.MODAL_OR_PICKER;
         }
         if (bottomPromptIdx >= 0) {
-            boolean tailEmptyOrPlaceholder =
-                    bottomPromptTail.isEmpty()
-                            || PROMPT_PLACEHOLDER_PATTERN.matcher(bottomPromptTail).matches();
             if (!tailEmptyOrPlaceholder) {
                 return PromptSafetyState.NON_EMPTY_PROMPT;
             }
@@ -241,12 +292,12 @@ public final class TuiClickableItemResolver {
         PromptSafetyState safeState = safetyState == null ? PromptSafetyState.BUSY_TURN : safetyState;
         boolean inBottomSix = rowIdx >= Math.max(0, screenLines.size() - 6);
 
-        // Stage 1: Explicit inline shortcut hints (column-aware zone ordering)
-        TuiShortcutPlan stage1 =
+        // Stage 1 (primary): explicit inline shortcut hints strictly inside tapped zone(s)
+        TuiShortcutPlan stage1Hit =
                 resolveStage1InlineHint(
-                        line, safeCol, provider, safeState, decckm, kittyFlags, inBottomSix);
-        if (!stage1.isEmpty()) {
-            return stage1;
+                        line, safeCol, provider, safeState, decckm, kittyFlags, inBottomSix, true);
+        if (!stage1Hit.isEmpty()) {
+            return stage1Hit;
         }
 
         // Stage 2: Provider-specific semantic TUI widget matrix (7 classes x 8 providers)
@@ -266,6 +317,14 @@ public final class TuiClickableItemResolver {
             return stage2;
         }
 
+        // Stage 1 (fallback): non-tapped inline zones only when Stage 2 did not match
+        TuiShortcutPlan stage1Fallback =
+                resolveStage1InlineHint(
+                        line, safeCol, provider, safeState, decckm, kittyFlags, inBottomSix, false);
+        if (!stage1Fallback.isEmpty()) {
+            return stage1Fallback;
+        }
+
         // Stage 3: DEC SGR (1006) / X10 mouse click fallback (double-tap only)
         if (mouseTrackingMode != 0) {
             return buildMouseClickPlan(safeCol, screenRow1Based, sgrMouseEncoding);
@@ -280,20 +339,24 @@ public final class TuiClickableItemResolver {
             PromptSafetyState safetyState,
             boolean decckm,
             int kittyFlags,
-            boolean inBottomSix) {
+            boolean inBottomSix,
+            boolean tappedZonesOnly) {
         List<HitZone> zones = partitionHitZones(line);
-        List<HitZone> ordered = new ArrayList<>(zones.size());
+        boolean tappedAnyZone = false;
+        List<HitZone> candidates = new ArrayList<>(zones.size());
         for (HitZone z : zones) {
-            if (col1Based >= z.startCol1 && col1Based <= z.endCol1) {
-                ordered.add(z);
+            boolean hit = col1Based >= z.startCol1 && col1Based <= z.endCol1;
+            if (hit) {
+                tappedAnyZone = true;
+            }
+            if (tappedZonesOnly == hit) {
+                candidates.add(z);
             }
         }
-        for (HitZone z : zones) {
-            if (col1Based < z.startCol1 || col1Based > z.endCol1) {
-                ordered.add(z);
-            }
+        if (!tappedZonesOnly && tappedAnyZone) {
+            return TuiShortcutPlan.EMPTY;
         }
-        for (HitZone zone : ordered) {
+        for (HitZone zone : candidates) {
             TuiShortcutPlan plan =
                     matchInlineZone(
                             zone,
@@ -314,7 +377,9 @@ public final class TuiClickableItemResolver {
         List<HitZone> out = new ArrayList<>();
         Matcher spanM = PAREN_OR_BRACKET_SPAN.matcher(line);
         while (spanM.find()) {
-            out.add(new HitZone(spanM.start() + 1, spanM.end(), spanM.group()));
+            int sCol = charIndexToDisplayCol1(line, spanM.start());
+            int eCol = charEndToDisplayCol1Inclusive(line, spanM.end(), sCol);
+            out.add(new HitZone(sCol, eCol, spanM.group()));
         }
         int start = 0;
         Matcher sepM = MULTI_SPACE_OR_SEP.matcher(line);
@@ -336,8 +401,32 @@ public final class TuiClickableItemResolver {
             e--;
         }
         if (s < e) {
-            out.add(new HitZone(s + 1, e, line.substring(s, e)));
+            int sCol = charIndexToDisplayCol1(line, s);
+            int eCol = charEndToDisplayCol1Inclusive(line, e, sCol);
+            out.add(new HitZone(sCol, eCol, line.substring(s, e)));
         }
+    }
+
+    private static int charIndexToDisplayCol1(String line, int charIdx) {
+        int limit = Math.max(0, Math.min(charIdx, line.length()));
+        int cols = 0;
+        for (int i = 0; i < limit; ) {
+            int cp = line.codePointAt(i);
+            cols += Math.max(0, AnsiTerminalBuffer.wcwidth(cp));
+            i += Character.charCount(cp);
+        }
+        return cols + 1;
+    }
+
+    private static int charEndToDisplayCol1Inclusive(String line, int charEndExclusive, int minCol1) {
+        int limit = Math.max(0, Math.min(charEndExclusive, line.length()));
+        int cols = 0;
+        for (int i = 0; i < limit; ) {
+            int cp = line.codePointAt(i);
+            cols += Math.max(0, AnsiTerminalBuffer.wcwidth(cp));
+            i += Character.charCount(cp);
+        }
+        return Math.max(minCol1, cols);
     }
 
     private static TuiShortcutPlan matchInlineZone(
@@ -421,8 +510,18 @@ public final class TuiClickableItemResolver {
             return TuiShortcutPlan.EMPTY;
         }
 
-        Matcher modM = INLINE_MOD_HINT_PATTERN.matcher(text);
-        if (modM.find()) {
+        if (INLINE_EXIT_OR_QUIT_PATTERN.matcher(text).find()) {
+            return TuiShortcutPlan.EMPTY;
+        }
+
+        Matcher modM = INLINE_MOD_HINT_EXPLICIT_PATTERN.matcher(text);
+        if (!modM.find()) {
+            modM = INLINE_MOD_HINT_WRAPPER_PATTERN.matcher(text.trim());
+            if (!modM.find()) {
+                modM = null;
+            }
+        }
+        if (modM != null) {
             if (modM.group(1) != null) {
                 String keyTok = modM.group(2).toLowerCase(Locale.ROOT);
                 SpecialKey sk =
@@ -441,7 +540,7 @@ public final class TuiClickableItemResolver {
                 String mod = modM.group(3).toLowerCase(Locale.ROOT);
                 char keyCh = Character.toLowerCase(modM.group(4).charAt(0));
                 if ("ctrl".equals(mod)) {
-                    boolean interrupt = keyCh == 'c';
+                    boolean interrupt = keyCh == 'c' && safetyState == PromptSafetyState.BUSY_TURN;
                     return singleStep(
                             "inline_ctrl_" + keyCh,
                             encodeCtrl(keyCh, provider, kittyFlags),
@@ -454,18 +553,20 @@ public final class TuiClickableItemResolver {
                         false,
                         "Alt+" + Character.toUpperCase(keyCh));
             }
-            String plainKey = modM.group(5).toLowerCase(Locale.ROOT);
-            SpecialKey sk =
-                    switch (plainKey) {
-                        case "enter" -> SpecialKey.ENTER;
-                        case "tab" -> SpecialKey.TAB;
-                        default -> SpecialKey.ESCAPE;
-                    };
-            return singleStep(
-                    "inline_" + plainKey,
-                    encodeSpecial(sk, false, decckm, provider, kittyFlags),
-                    false,
-                    capitalize(plainKey));
+            if (modM.groupCount() >= 5 && modM.group(5) != null) {
+                String plainKey = modM.group(5).toLowerCase(Locale.ROOT);
+                SpecialKey sk =
+                        switch (plainKey) {
+                            case "enter" -> SpecialKey.ENTER;
+                            case "tab" -> SpecialKey.TAB;
+                            default -> SpecialKey.ESCAPE;
+                        };
+                return singleStep(
+                        "inline_" + plainKey,
+                        encodeSpecial(sk, false, decckm, provider, kittyFlags),
+                        false,
+                        capitalize(plainKey));
+            }
         }
 
         boolean allowInlineChoice =
@@ -476,7 +577,8 @@ public final class TuiClickableItemResolver {
             if (ynM.find()) {
                 int g = ynM.group(1) != null ? 1 : (ynM.group(2) != null ? 2 : 3);
                 String choiceToken = ynM.group(g);
-                int tokenStartCol1 = zone.startCol1 + ynM.start(g);
+                int tokenStartCol1 =
+                        zone.startCol1 + charIndexToDisplayCol1(text, ynM.start(g)) - 1;
                 String picked = pickInlineYnChar(choiceToken, col1Based - tokenStartCol1);
                 return singleStep("inline_yn_" + picked, picked, false, picked);
             }
@@ -490,8 +592,11 @@ public final class TuiClickableItemResolver {
                 if (firstDigit < 0) {
                     firstDigit = digit;
                 }
-                int optStartCol = zone.startCol1 + numM.start();
-                int optEndCol = zone.startCol1 + numM.end() - 1;
+                int optStartCol = zone.startCol1 + charIndexToDisplayCol1(text, numM.start()) - 1;
+                int optEndCol =
+                        zone.startCol1
+                                + charEndToDisplayCol1Inclusive(text, numM.end(), 1)
+                                - 1;
                 if (col1Based >= optStartCol && col1Based <= optEndCol) {
                     return singleStep("inline_opt_" + digit, String.valueOf(digit), false, "Option " + digit);
                 }
@@ -553,7 +658,7 @@ public final class TuiClickableItemResolver {
         if (lineIsCompletedTool) {
             if (nextLineHasExpandHint) {
                 TuiShortcutPlan nextHint =
-                        resolveStage1InlineHint(nextLine, 1, provider, safetyState, decckm, kittyFlags, false);
+                        resolveStage1InlineHint(nextLine, 1, provider, safetyState, decckm, kittyFlags, false, true);
                 if (!nextHint.isEmpty()) {
                     return nextHint;
                 }
@@ -579,7 +684,7 @@ public final class TuiClickableItemResolver {
         if (TODO_HEADER_PATTERN.matcher(line).find()) {
             if (nextLine != null && !TerminalAgentStateDetector.isBlankString(nextLine)) {
                 TuiShortcutPlan nextHint =
-                        resolveStage1InlineHint(nextLine, 1, provider, safetyState, decckm, kittyFlags, false);
+                        resolveStage1InlineHint(nextLine, 1, provider, safetyState, decckm, kittyFlags, false, true);
                 if (!nextHint.isEmpty()) {
                     return nextHint;
                 }
@@ -739,7 +844,10 @@ public final class TuiClickableItemResolver {
                 for (int i = 0; i < k; i++) {
                     steps.add(new WireStep(down, i == 0 ? 0L : GAP_TRAY_STEP_MS, false));
                 }
-                steps.add(new WireStep(enter, GAP_TRAY_STEP_MS, false));
+                if (safetyState == PromptSafetyState.IDLE_EMPTY_PROMPT
+                        || safetyState == PromptSafetyState.MODAL_OR_PICKER) {
+                    steps.add(new WireStep(enter, GAP_TRAY_STEP_MS, false));
+                }
                 yield new TuiShortcutPlan("tray_row_copilot", steps, "Open task #" + k);
             }
             case OPENCODE -> multiStep(
@@ -788,7 +896,13 @@ public final class TuiClickableItemResolver {
                     encodeSpecial(SpecialKey.TAB, false, decckm, provider, kittyFlags),
                     false,
                     "Tab");
-            case CODEX, CURSOR -> singleStep("confirm_row_enter", enter, false, "Enter");
+            case CODEX, CURSOR -> {
+                if (safetyState == PromptSafetyState.IDLE_EMPTY_PROMPT
+                        || safetyState == PromptSafetyState.MODAL_OR_PICKER) {
+                    yield singleStep("confirm_row_enter", enter, false, "Enter");
+                }
+                yield singleStep("confirm_row_down", down, false, "Down");
+            }
             case GROK -> singleStep(
                     "confirm_row_grok", encodeCtrl('\\', provider, kittyFlags), false, "Ctrl+\\");
             case COPILOT -> {
@@ -905,13 +1019,17 @@ public final class TuiClickableItemResolver {
             PromptSafetyState safetyState,
             boolean decckm,
             int kittyFlags) {
+        // Gate all interactive menu/button digits, arrows, and Enter strictly on MODAL_OR_PICKER
+        if (safetyState != PromptSafetyState.MODAL_OR_PICKER) {
+            return TuiShortcutPlan.EMPTY;
+        }
         String line = screenLines.get(rowIdx);
         String enter = encodeSpecial(SpecialKey.ENTER, false, decckm, provider, kittyFlags);
 
         if (provider == AgentKind.OPENCODE) {
             List<HitZone> buttons = findHorizontalButtons(line);
             if (buttons.size() >= 2) {
-                int targetIdx = 0;
+                int targetIdx = -1;
                 for (int i = 0; i < buttons.size(); i++) {
                     HitZone b = buttons.get(i);
                     if (col1Based >= b.startCol1 && col1Based <= b.endCol1) {
@@ -919,12 +1037,19 @@ public final class TuiClickableItemResolver {
                         break;
                     }
                 }
-                int focusedIdx = 0;
+                if (targetIdx < 0) {
+                    return TuiShortcutPlan.EMPTY;
+                }
+                int focusedIdx = -1;
+                int focusedCount = 0;
                 for (int i = 0; i < buttons.size(); i++) {
-                    if (buttons.get(i).text.startsWith("[")) {
+                    if (HORIZONTAL_BUTTON_BRACKETED_PATTERN.matcher(buttons.get(i).text).matches()) {
                         focusedIdx = i;
-                        break;
+                        focusedCount++;
                     }
+                }
+                if (focusedCount != 1) {
+                    return TuiShortcutPlan.EMPTY;
                 }
                 int delta = targetIdx - focusedIdx;
                 String arrow =
@@ -971,13 +1096,16 @@ public final class TuiClickableItemResolver {
         while (end + 1 < screenLines.size() && isMenuRow(screenLines.get(end + 1))) {
             end++;
         }
-        int focusedIdx = targetRowIdx;
+        int focusedIdx = -1;
         for (int i = start; i <= end; i++) {
             String r = screenLines.get(i);
             if (r != null && MENU_FOCUSED_PREFIX_PATTERN.matcher(r).find()) {
                 focusedIdx = i;
                 break;
             }
+        }
+        if (focusedIdx < 0) {
+            return TuiShortcutPlan.EMPTY;
         }
         int delta = targetRowIdx - focusedIdx;
         String arrow =
@@ -1036,18 +1164,41 @@ public final class TuiClickableItemResolver {
 
     private static List<HitZone> findHorizontalButtons(String line) {
         List<HitZone> out = new ArrayList<>();
-        Matcher m = HORIZONTAL_BUTTON_PATTERN.matcher(line);
-        while (m.find()) {
-            out.add(new HitZone(m.start() + 1, m.end(), m.group().trim()));
+        int start = 0;
+        Matcher sepM = MULTI_SPACE_OR_SEP.matcher(line);
+        while (sepM.find()) {
+            addHorizontalButtonZone(out, line, start, sepM.start());
+            start = sepM.end();
         }
+        addHorizontalButtonZone(out, line, start, line.length());
         return out;
+    }
+
+    private static void addHorizontalButtonZone(List<HitZone> out, String line, int start, int end) {
+        int s = start;
+        int e = end;
+        while (s < e && Character.isWhitespace(line.charAt(s))) {
+            s++;
+        }
+        while (e > s && Character.isWhitespace(line.charAt(e - 1))) {
+            e--;
+        }
+        if (s >= e) {
+            return;
+        }
+        String text = line.substring(s, e);
+        if (HORIZONTAL_BUTTON_TOKEN_PATTERN.matcher(text).matches()) {
+            int sCol = charIndexToDisplayCol1(line, s);
+            int eCol = charEndToDisplayCol1Inclusive(line, e, sCol);
+            out.add(new HitZone(sCol, eCol, text));
+        }
     }
 
     private static int computeSubagentTrayOrdinal(List<String> screenLines, int targetRowIdx) {
         int promptIdx = -1;
         for (int i = targetRowIdx - 1; i >= 0; i--) {
             String s = screenLines.get(i);
-            if (s != null && PROMPT_LINE_PATTERN.matcher(s).matches()) {
+            if (TerminalAgentStateDetector.isIdlePromptLineForTray(s)) {
                 promptIdx = i;
                 break;
             }

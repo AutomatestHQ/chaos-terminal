@@ -22,7 +22,8 @@ import java.util.regex.Pattern;
 
 /**
  * Bounded, zero-subprocess Linux {@code /proc} process-tree inspector resolving AI CLI agent
- * entrypoints ({@code agy}, {@code claude}, {@code codex}), manual {@code ?1049h} editors/pagers,
+ * entrypoints ({@code agy}, {@code claude}, {@code gemini}, {@code codex}, {@code grok},
+ * {@code copilot}, {@code opencode}, {@code cursor}), manual {@code ?1049h} editors/pagers,
  * MCP/LSP persistent sidecars, multi-threaded {@code /proc/<pid>/task/<tid>/children} forks,
  * PID-reuse-safe {@code (pid, startTimeTicks)} CPU tracking (RETRO-CARBON-09), and 15-second
  * 0-jiffy idle child graduation.
@@ -499,22 +500,25 @@ public final class LinuxProcTreeInspector {
 
             if (!directSidecar && !safeComm.isEmpty()) {
                 String commLow = safeComm.toLowerCase(Locale.ROOT);
-                if (commLow.contains("claude")) {
+                if (isExactOrDelimitedComm(commLow, "claude") || isExactOrDelimitedComm(commLow, "claude-code")) {
                     return new ClassifiedCommand(AgentKind.CLAUDE, "claude", false, false);
                 }
-                if (commLow.contains("codex")) {
+                if (isExactOrDelimitedComm(commLow, "codex") || isExactOrDelimitedComm(commLow, "codex-cli")) {
                     return new ClassifiedCommand(AgentKind.CODEX, "codex", false, false);
                 }
-                if (commLow.contains("antigravity") || commLow.equals("agy") || commLow.equals("agy-cli")) {
+                if (isExactOrDelimitedComm(commLow, "antigravity")
+                        || commLow.equals("agy")
+                        || commLow.equals("agy-cli")) {
                     return new ClassifiedCommand(AgentKind.AGY, "agy", false, false);
                 }
-                if (commLow.contains("opencode")) {
+                if (isExactOrDelimitedComm(commLow, "opencode") || isExactOrDelimitedComm(commLow, "opencode-ai")) {
                     return new ClassifiedCommand(AgentKind.OPENCODE, "opencode", false, false);
                 }
-                if (commLow.contains("copilot") && !commLow.contains("language-server")) {
+                if ((isExactOrDelimitedComm(commLow, "copilot") || isExactOrDelimitedComm(commLow, "gh-copilot"))
+                        && !commLow.contains("language-server")) {
                     return new ClassifiedCommand(AgentKind.COPILOT, "copilot", false, false);
                 }
-                if (commLow.contains("cursor-agent") || commLow.equals("cursor")) {
+                if (commLow.equals("cursor-agent")) {
                     return new ClassifiedCommand(AgentKind.CURSOR, "cursor", false, false);
                 }
                 if (commLow.equals("gemini") || commLow.equals("gemini-cli")) {
@@ -568,7 +572,7 @@ public final class LinuxProcTreeInspector {
                 || (fullToken != null && OPENCODE_PATH_SEGMENT.matcher(fullToken).find())) {
             return new AgentMatch(AgentKind.OPENCODE, "opencode");
         }
-        if ("cursor".equals(cleanBase) || "cursor-agent".equals(cleanBase)
+        if ("cursor-agent".equals(cleanBase)
                 || ("agent".equals(cleanBase)
                         && fullToken != null
                         && fullToken.toLowerCase(Locale.ROOT).contains(".cursor"))
@@ -579,6 +583,13 @@ public final class LinuxProcTreeInspector {
             return new AgentMatch(AgentKind.OTHER_AGENT, cleanBase);
         }
         return null;
+    }
+
+    private static boolean isExactOrDelimitedComm(String commLow, String token) {
+        return commLow.equals(token)
+                || commLow.startsWith(token + "-")
+                || commLow.startsWith(token + "_")
+                || commLow.startsWith(token + " ");
     }
 
     private static String stripNpmVersionSuffix(String tokenBase) {

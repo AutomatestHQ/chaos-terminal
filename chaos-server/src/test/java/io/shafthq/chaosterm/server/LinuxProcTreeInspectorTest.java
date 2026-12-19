@@ -138,6 +138,29 @@ public final class LinuxProcTreeInspectorTest {
         Assert.assertEquals(
                 LinuxProcTreeInspector.classifyArgv("node", List.of("/home/user/.nvm/versions/node/v22.0.0/bin/node", "/opt/antigravity-cli/dist/index.js")).agentKind(),
                 AgentKind.AGY);
+        Assert.assertEquals(
+                LinuxProcTreeInspector.classifyArgv("gemini", List.of("gemini-cli")).agentKind(),
+                AgentKind.GEMINI);
+        Assert.assertEquals(
+                LinuxProcTreeInspector.classifyArgv("grok", List.of("grok-build")).agentKind(),
+                AgentKind.GROK);
+        Assert.assertEquals(
+                LinuxProcTreeInspector.classifyArgv("copilot", List.of("gh-copilot")).agentKind(),
+                AgentKind.COPILOT);
+        Assert.assertEquals(
+                LinuxProcTreeInspector.classifyArgv("opencode", List.of("opencode-ai")).agentKind(),
+                AgentKind.OPENCODE);
+        Assert.assertEquals(
+                LinuxProcTreeInspector.classifyArgv("cursor-agent", List.of("cursor-agent")).agentKind(),
+                AgentKind.CURSOR);
+        Assert.assertEquals(
+                LinuxProcTreeInspector.classifyArgv("cursor", List.of("cursor", ".")).agentKind(),
+                AgentKind.NONE,
+                "Bare cursor GUI launcher must NOT classify as CURSOR agent TUI");
+        Assert.assertEquals(
+                LinuxProcTreeInspector.classifyArgv("my-claude-notes", List.of("node", "/tmp/helper.js")).agentKind(),
+                AgentKind.NONE,
+                "Unrelated comm substring must NOT falsely classify as CLAUDE");
 
         Path fakeCodex = Files.createTempDirectory("chaosterm-pdca2-codex-");
         try {

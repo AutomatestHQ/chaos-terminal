@@ -2022,10 +2022,17 @@ public final class MainActivity extends Activity
                 (wsClient != null && activeSessionId != null)
                         ? wsClient.getSession(activeSessionId)
                         : null;
-        if (cur == null || keyDockController == null || coords == null || !coords.inLiveViewport()) {
+        if (cur == null
+                || !cur.running()
+                || keyDockController == null
+                || coords == null
+                || !coords.inLiveViewport()) {
             return false;
         }
         List<String> viewportLines = extractLiveViewportPlainLines(cur);
+        if (!matchesSnapshotRow(viewportLines, coords.screenRow1Based(), line)) {
+            return false;
+        }
         TuiClickableItemResolver.PromptSafetyState safety =
                 TuiClickableItemResolver.detectPromptSafetyState(
                         viewportLines, -1, -1, cur.buffer().isInAltScreen());
@@ -2054,10 +2061,17 @@ public final class MainActivity extends Activity
                 (wsClient != null && activeSessionId != null)
                         ? wsClient.getSession(activeSessionId)
                         : null;
-        if (cur == null || keyDockController == null || coords == null || !coords.inLiveViewport()) {
+        if (cur == null
+                || !cur.running()
+                || keyDockController == null
+                || coords == null
+                || !coords.inLiveViewport()) {
             return false;
         }
         List<String> viewportLines = extractLiveViewportPlainLines(cur);
+        if (!matchesSnapshotRow(viewportLines, coords.screenRow1Based(), line)) {
+            return false;
+        }
         TuiClickableItemResolver.PromptSafetyState safety =
                 TuiClickableItemResolver.detectPromptSafetyState(
                         viewportLines, -1, -1, cur.buffer().isInAltScreen());
@@ -2077,6 +2091,21 @@ public final class MainActivity extends Activity
         }
         dispatchShortcutPlan(cur.sessionId(), plan);
         return true;
+    }
+
+    static boolean matchesSnapshotRow(
+            List<String> viewportLines, int screenRow1Based, StyledLine tappedLine) {
+        if (viewportLines == null
+                || screenRow1Based < 1
+                || screenRow1Based > viewportLines.size()) {
+            return false;
+        }
+        if (tappedLine == null) {
+            return true;
+        }
+        String tappedPlain = tappedLine.plainText() == null ? "" : tappedLine.plainText();
+        String livePlain = viewportLines.get(screenRow1Based - 1);
+        return tappedPlain.equals(livePlain == null ? "" : livePlain);
     }
 
     private List<String> extractLiveViewportPlainLines(TerminalSessionModel session) {

@@ -54,9 +54,10 @@ public final class TerminalSessionModel {
     private volatile long outputWatermark = 0L;
     private volatile String activityState = STATE_IDLE;
     private volatile String activeCommand = "";
-    private volatile TerminalAgentStateDetector.AgentKind serverAgentKind =
+    private final Object agentKindLock = new Object();
+    private TerminalAgentStateDetector.AgentKind serverAgentKind =
             TerminalAgentStateDetector.AgentKind.NONE;
-    private volatile TerminalAgentStateDetector.AgentKind stickyAgentKind =
+    private TerminalAgentStateDetector.AgentKind stickyAgentKind =
             TerminalAgentStateDetector.AgentKind.NONE;
     private volatile int activeSubagentCount = 0;
     private volatile int hiddenSubagentCount = 0;
@@ -1063,8 +1064,10 @@ public final class TerminalSessionModel {
         this.exitCode = exitCode;
         this.activityState = STATE_IDLE;
         this.activeCommand = "";
-        this.serverAgentKind = TerminalAgentStateDetector.AgentKind.NONE;
-        this.stickyAgentKind = TerminalAgentStateDetector.AgentKind.NONE;
+        synchronized (agentKindLock) {
+            this.serverAgentKind = TerminalAgentStateDetector.AgentKind.NONE;
+            this.stickyAgentKind = TerminalAgentStateDetector.AgentKind.NONE;
+        }
         this.activeSubagentCount = 0;
         this.hiddenSubagentCount = 0;
         this.subagents = Collections.emptyList();
@@ -1102,25 +1105,35 @@ public final class TerminalSessionModel {
     }
 
     public TerminalAgentStateDetector.AgentKind serverAgentKind() {
-        return serverAgentKind;
+        synchronized (agentKindLock) {
+            return serverAgentKind;
+        }
     }
 
     public void setServerAgentKind(String wireName) {
         TerminalAgentStateDetector.AgentKind parsed =
                 TerminalAgentStateDetector.AgentKind.fromWireName(wireName);
-        this.serverAgentKind = parsed;
-        if (parsed != TerminalAgentStateDetector.AgentKind.NONE
-                && parsed != TerminalAgentStateDetector.AgentKind.OTHER_AGENT) {
-            this.stickyAgentKind = parsed;
+        synchronized (agentKindLock) {
+            this.serverAgentKind = parsed;
+            if (parsed != TerminalAgentStateDetector.AgentKind.NONE
+                    && parsed != TerminalAgentStateDetector.AgentKind.OTHER_AGENT) {
+                this.stickyAgentKind = parsed;
+            }
         }
     }
 
     /**
      * Resolves the effective interactive agent provider using precedence:
      * specific viewport match &gt; specific server {@code agentKind} &gt; sticky session kind
-     * (cleared when returning to a raw shell prompt outside alt-screen).
+     * (cleared when exiting, entering unattributed alt-screen TUIs, or returning to a shell prompt).
      */
     public TerminalAgentStateDetector.AgentKind resolvedAgentKind() {
+        if (!running) {
+            synchronized (agentKindLock) {
+                this.stickyAgentKind = TerminalAgentStateDetector.AgentKind.NONE;
+                return TerminalAgentStateDetector.AgentKind.NONE;
+            }
+        }
         List<AnsiTerminalBuffer.StyledLine> snap = snapshotDisplayLines();
         List<String> tailNonEmpty = new ArrayList<>(24);
         for (int i = snap.size() - 1; i >= 0 && tailNonEmpty.size() < 24; i--) {
@@ -1133,32 +1146,40 @@ public final class TerminalSessionModel {
         TerminalAgentStateDetector.AgentKind viewportKind =
                 TerminalAgentStateDetector.inferAgentKindFromViewport(
                         tailNonEmpty, buffer.latestTitle());
-        if (viewportKind != TerminalAgentStateDetector.AgentKind.NONE
-                && viewportKind != TerminalAgentStateDetector.AgentKind.OTHER_AGENT) {
-            this.stickyAgentKind = viewportKind;
-            return viewportKind;
-        }
-        TerminalAgentStateDetector.AgentKind srv = this.serverAgentKind;
-        if (srv != TerminalAgentStateDetector.AgentKind.NONE
-                && srv != TerminalAgentStateDetector.AgentKind.OTHER_AGENT) {
-            this.stickyAgentKind = srv;
-            return srv;
-        }
-        if (!buffer.isInAltScreen()
-                && srv == TerminalAgentStateDetector.AgentKind.NONE
-                && viewportKind == TerminalAgentStateDetector.AgentKind.NONE
-                && !tailNonEmpty.isEmpty()) {
-            String lastLine = tailNonEmpty.get(tailNonEmpty.size() - 1);
-            if (isRawShellPrompt(lastLine)) {
+        boolean inAltScreen = buffer.isInAltScreen();
+        synchronized (agentKindLock) {
+            if (!running) {
                 this.stickyAgentKind = TerminalAgentStateDetector.AgentKind.NONE;
                 return TerminalAgentStateDetector.AgentKind.NONE;
             }
+            if (viewportKind != TerminalAgentStateDetector.AgentKind.NONE
+                    && viewportKind != TerminalAgentStateDetector.AgentKind.OTHER_AGENT) {
+                this.stickyAgentKind = viewportKind;
+                return viewportKind;
+            }
+            TerminalAgentStateDetector.AgentKind srv = this.serverAgentKind;
+            if (srv != TerminalAgentStateDetector.AgentKind.NONE
+                    && srv != TerminalAgentStateDetector.AgentKind.OTHER_AGENT) {
+                this.stickyAgentKind = srv;
+                return srv;
+            }
+            if (srv == TerminalAgentStateDetector.AgentKind.NONE
+                    && viewportKind == TerminalAgentStateDetector.AgentKind.NONE) {
+                if (inAltScreen) {
+                    this.stickyAgentKind = TerminalAgentStateDetector.AgentKind.NONE;
+                    return TerminalAgentStateDetector.AgentKind.NONE;
+                }
+                if (!tailNonEmpty.isEmpty()
+                        && isRawShellPrompt(tailNonEmpty.get(tailNonEmpty.size() - 1))) {
+                    this.stickyAgentKind = TerminalAgentStateDetector.AgentKind.NONE;
+                    return TerminalAgentStateDetector.AgentKind.NONE;
+                }
+            }
+            if (this.stickyAgentKind != TerminalAgentStateDetector.AgentKind.NONE) {
+                return this.stickyAgentKind;
+            }
+            return srv;
         }
-        TerminalAgentStateDetector.AgentKind sticky = this.stickyAgentKind;
-        if (sticky != TerminalAgentStateDetector.AgentKind.NONE) {
-            return sticky;
-        }
-        return srv;
     }
 
     private static boolean isRawShellPrompt(String line) {
