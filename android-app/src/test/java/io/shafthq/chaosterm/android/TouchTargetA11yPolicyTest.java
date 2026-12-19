@@ -57,4 +57,54 @@ public final class TouchTargetA11yPolicyTest {
                         -5, 10, 10, 50, 30, 10, 30, 50, 50, -4);
         Assert.assertEquals(zeroed, new int[] {10, 0, 50, 0, 10, 0, 50, 0});
     }
+
+    @Test
+    public void testCompactComposerMeets48dpTouchTargetsWithoutCrampingNarrowViewports() {
+        Assert.assertTrue(
+                TerminalUiKit.COMPOSER_LINE_PASTE_WIDTH_DP >= TerminalUiKit.MIN_TOUCH_TARGET_DP);
+        Assert.assertTrue(
+                TerminalUiKit.COMPOSER_HISTORY_BUTTON_WIDTH_DP
+                        >= TerminalUiKit.MIN_TOUCH_TARGET_DP);
+        Assert.assertTrue(
+                TerminalUiKit.COMPOSER_HISTORY_BUTTON_HEIGHT_DP
+                        >= TerminalUiKit.MIN_TOUCH_TARGET_DP);
+
+        Assert.assertTrue(TerminalUiKit.COMPOSER_ACTION_FIXED_ROW_DP <= 320);
+        Assert.assertTrue(TerminalUiKit.useTwoRowLineComposer(0));
+        Assert.assertTrue(TerminalUiKit.useTwoRowLineComposer(320));
+        Assert.assertTrue(TerminalUiKit.useTwoRowLineComposer(360));
+        Assert.assertTrue(TerminalUiKit.useTwoRowLineComposer(389));
+        Assert.assertTrue(TerminalUiKit.useTwoRowLineComposer(390));
+        Assert.assertTrue(TerminalUiKit.useTwoRowLineComposer(449));
+        Assert.assertFalse(TerminalUiKit.useTwoRowLineComposer(450));
+        Assert.assertFalse(TerminalUiKit.useTwoRowLineComposer(640));
+
+        for (int widthDp : new int[] {320, 360, 389, 390, 412, 449, 450, 640, 800}) {
+            Assert.assertTrue(
+                    TerminalUiKit.estimateComposerInputWidthDp(widthDp) >= 160,
+                    "Composer typing width regressed below 160dp at width=" + widthDp + "dp");
+        }
+    }
+
+    @Test
+    public void testComposerControllerUses48dpConstantsForPasteAndHistoryControls()
+            throws Exception {
+        java.nio.file.Path ctrl =
+                java.nio.file.Path.of(
+                        "android-app/src/main/java/io/shafthq/chaosterm/android/TerminalKeyDockController.java");
+        if (!java.nio.file.Files.isRegularFile(ctrl)) {
+            ctrl =
+                    java.nio.file.Path.of(
+                            "src/main/java/io/shafthq/chaosterm/android/TerminalKeyDockController.java");
+        }
+        String src = java.nio.file.Files.readString(ctrl);
+        Assert.assertTrue(src.contains("TerminalUiKit.COMPOSER_LINE_PASTE_WIDTH_DP"));
+        Assert.assertTrue(src.contains("TerminalUiKit.COMPOSER_HISTORY_BUTTON_WIDTH_DP"));
+        Assert.assertTrue(src.contains("TerminalUiKit.COMPOSER_HISTORY_BUTTON_HEIGHT_DP"));
+        Assert.assertTrue(src.contains("TerminalUiKit.useTwoRowLineComposer("));
+        Assert.assertFalse(src.contains("linePasteBtn.setMinWidth(dp(40))"));
+        Assert.assertFalse(src.contains("linePasteBtn.setMinimumWidth(dp(40))"));
+        Assert.assertFalse(src.contains("new LinearLayout.LayoutParams(dp(40), dp(24))"));
+        Assert.assertFalse(src.contains("new LinearLayout.LayoutParams(dp(40), dp(48))"));
+    }
 }

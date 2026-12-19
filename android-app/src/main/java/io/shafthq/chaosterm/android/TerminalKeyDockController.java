@@ -356,6 +356,10 @@ final class TerminalKeyDockController {
     private GradientDrawable shiftModBg;
 
     private LinearLayout chatBubbleContainer;
+    private LinearLayout composerActionHeaderRow;
+    private View composerHeaderSpacer;
+    private LinearLayout composerInputRow;
+    private int lastComposerScreenWidthDp = TerminalUiKit.COMPACT_COMPOSER_SINGLE_ROW_MIN_DP - 1;
     private GradientDrawable chatBubbleBg;
     private TextView inputModeToggleChip;
     private GradientDrawable inputModeToggleBg;
@@ -605,12 +609,35 @@ final class TerminalKeyDockController {
         composerDockLayout.addView(buildPrimaryRemoteKeyStrip());
 
         chatBubbleContainer = new LinearLayout(activity);
-        chatBubbleContainer.setOrientation(LinearLayout.HORIZONTAL);
+        chatBubbleContainer.setOrientation(LinearLayout.VERTICAL);
         chatBubbleContainer.setBaselineAligned(false);
         chatBubbleContainer.setGravity(Gravity.CENTER_VERTICAL);
         chatBubbleContainer.setPadding(dp(6), dp(3), dp(6), dp(3));
         chatBubbleBg = TerminalUiKit.roundedSurface(pal.bgElevated, dp(24), dp(1), pal.border);
         chatBubbleContainer.setBackground(chatBubbleBg);
+
+        composerActionHeaderRow = new LinearLayout(activity);
+        composerActionHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
+        composerActionHeaderRow.setBaselineAligned(false);
+        composerActionHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
+        composerActionHeaderRow.setVisibility(View.GONE);
+        composerHeaderSpacer = new View(activity);
+        composerActionHeaderRow.addView(
+                composerHeaderSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        composerInputRow = new LinearLayout(activity);
+        composerInputRow.setOrientation(LinearLayout.HORIZONTAL);
+        composerInputRow.setBaselineAligned(false);
+        composerInputRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        chatBubbleContainer.addView(
+                composerActionHeaderRow,
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        chatBubbleContainer.addView(
+                composerInputRow,
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         inputModeToggleChip = new TextView(activity);
         inputModeToggleChip.setText("⏎ Line");
@@ -619,8 +646,8 @@ final class TerminalKeyDockController {
         inputModeToggleChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         inputModeToggleChip.setGravity(Gravity.CENTER);
         inputModeToggleChip.setSingleLine(true);
-        inputModeToggleChip.setMinHeight(dp(48));
-        inputModeToggleChip.setMinimumHeight(dp(48));
+        inputModeToggleChip.setMinHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
+        inputModeToggleChip.setMinimumHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
         inputModeToggleChip.setMinWidth(dp(68));
         inputModeToggleChip.setMinimumWidth(dp(68));
         inputModeToggleChip.setPadding(dp(10), 0, dp(10), 0);
@@ -629,10 +656,6 @@ final class TerminalKeyDockController {
         inputModeToggleChip.setContentDescription(
                 "Input mode: Line buffered. Tap to switch to live Raw terminal mode");
         inputModeToggleChip.setOnClickListener(v -> toggleRawInputMode());
-        LinearLayout.LayoutParams modeToggleLp =
-                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
-        modeToggleLp.gravity = Gravity.BOTTOM;
-        chatBubbleContainer.addView(inputModeToggleChip, modeToggleLp);
 
         commandEditText =
                 new RawTerminalEditText(
@@ -796,7 +819,7 @@ final class TerminalKeyDockController {
         LinearLayout.LayoutParams cmdLp =
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         cmdLp.gravity = Gravity.BOTTOM;
-        chatBubbleContainer.addView(commandEditText, cmdLp);
+        composerInputRow.addView(commandEditText, cmdLp);
 
         linePasteBtn = new TextView(activity);
         linePasteBtn.setText("📋");
@@ -806,10 +829,12 @@ final class TerminalKeyDockController {
         linePasteBtn.setGravity(Gravity.CENTER);
         linePasteBtn.setSingleLine(true);
         linePasteBtn.setIncludeFontPadding(false);
-        linePasteBtn.setMinWidth(dp(40));
-        linePasteBtn.setMinimumWidth(dp(40));
-        linePasteBtn.setMinHeight(dp(48));
-        linePasteBtn.setMinimumHeight(dp(48));
+        int pasteW = dp(TerminalUiKit.COMPOSER_LINE_PASTE_WIDTH_DP);
+        int targetH = dp(TerminalUiKit.MIN_TOUCH_TARGET_DP);
+        linePasteBtn.setMinWidth(pasteW);
+        linePasteBtn.setMinimumWidth(pasteW);
+        linePasteBtn.setMinHeight(targetH);
+        linePasteBtn.setMinimumHeight(targetH);
         linePasteBtn.setClickable(true);
         linePasteBtn.setFocusable(true);
         linePasteBtn.setContentDescription("Paste into text box or Paste and Send");
@@ -838,13 +863,12 @@ final class TerminalKeyDockController {
                     insertOrAppendIntoLineComposer(clipText, true);
                     return true;
                 });
-        LinearLayout.LayoutParams pasteLp = new LinearLayout.LayoutParams(dp(40), dp(48));
-        pasteLp.gravity = Gravity.BOTTOM;
-        chatBubbleContainer.addView(linePasteBtn, pasteLp);
 
         lineHistoryStackLayout = new LinearLayout(activity);
-        lineHistoryStackLayout.setOrientation(LinearLayout.VERTICAL);
+        lineHistoryStackLayout.setOrientation(LinearLayout.HORIZONTAL);
         lineHistoryStackLayout.setGravity(Gravity.CENTER);
+        int histW = dp(TerminalUiKit.COMPOSER_HISTORY_BUTTON_WIDTH_DP);
+        int histH = dp(TerminalUiKit.COMPOSER_HISTORY_BUTTON_HEIGHT_DP);
         lineHistoryUpBtn =
                 createHistoryStackArrowButton(
                         pal, "↑", "Recall previous command in history", -1);
@@ -852,23 +876,16 @@ final class TerminalKeyDockController {
                 createHistoryStackArrowButton(
                         pal, "↓", "Recall next command in history", +1);
         lineHistoryStackLayout.addView(
-                lineHistoryUpBtn, new LinearLayout.LayoutParams(dp(40), dp(24)));
+                lineHistoryUpBtn, new LinearLayout.LayoutParams(histW, histH));
         lineHistoryStackLayout.addView(
-                lineHistoryDownBtn, new LinearLayout.LayoutParams(dp(40), dp(24)));
-        LinearLayout.LayoutParams historyStackLp = new LinearLayout.LayoutParams(dp(40), dp(48));
-        historyStackLp.gravity = Gravity.BOTTOM;
-        chatBubbleContainer.addView(lineHistoryStackLayout, historyStackLp);
-        // Keep columns at 40dp (<390dp phone width budget) and expand vertically only within
-        // the unoccluded 7dp top/bottom clearance so hits never bleed into primaryKeyStrip.
-        TerminalUiKit.installVerticalPairTouchDelegates(
-                composerDockLayout, lineHistoryUpBtn, lineHistoryDownBtn, dp(7));
+                lineHistoryDownBtn, new LinearLayout.LayoutParams(histW, histH));
         syncHistoryButtonsUi();
 
         float density = activity.getResources().getDisplayMetrics().density;
         sendButton = new ImageView(activity);
         sendButton.setScaleType(ImageView.ScaleType.CENTER);
-        sendButton.setMinimumWidth(dp(48));
-        sendButton.setMinimumHeight(dp(48));
+        sendButton.setMinimumWidth(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
+        sendButton.setMinimumHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
         sendButton.setClickable(true);
         sendButton.setFocusable(true);
         sendButton.setContentDescription("Send command to ChaosTerminal");
@@ -882,10 +899,13 @@ final class TerminalKeyDockController {
                 TerminalVectorIcons.createSendArrowDrawable(density, 0xFFFFFFFF));
         sendButton.setOnClickListener(v -> dispatchComposerCommand());
 
-        LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        LinearLayout.LayoutParams sendLp =
+                new LinearLayout.LayoutParams(
+                        dp(TerminalUiKit.MIN_TOUCH_TARGET_DP),
+                        dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
         sendLp.gravity = Gravity.BOTTOM;
         sendLp.setMarginStart(dp(2));
-        chatBubbleContainer.addView(sendButton, sendLp);
+        composerInputRow.addView(sendButton, sendLp);
 
         rawModeControlsRow = new LinearLayout(activity);
         rawModeControlsRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -934,7 +954,9 @@ final class TerminalKeyDockController {
         LinearLayout.LayoutParams rawRowLp =
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         rawRowLp.gravity = Gravity.BOTTOM;
-        chatBubbleContainer.addView(rawModeControlsRow, rawRowLp);
+        composerInputRow.addView(rawModeControlsRow, rawRowLp);
+
+        syncComposerResponsiveLayout(activity.getResources().getConfiguration().screenWidthDp);
 
         composerDockLayout.addView(chatBubbleContainer);
         return composerDockLayout;
@@ -1016,6 +1038,9 @@ final class TerminalKeyDockController {
     }
 
     void updatePrimaryKeyStripFlexWeights(Configuration cfg) {
+        if (cfg != null && cfg.screenWidthDp > 0) {
+            syncComposerResponsiveLayout(cfg.screenWidthDp);
+        }
         if (primaryKeyStripRow == null) {
             return;
         }
@@ -1031,6 +1056,73 @@ final class TerminalKeyDockController {
                 child.setLayoutParams(lp);
             }
         }
+    }
+
+    private void syncComposerResponsiveLayout(int screenWidthDp) {
+        if (screenWidthDp > 0) {
+            lastComposerScreenWidthDp = screenWidthDp;
+        }
+        if (composerActionHeaderRow == null
+                || composerInputRow == null
+                || inputModeToggleChip == null
+                || linePasteBtn == null
+                || lineHistoryStackLayout == null
+                || sendButton == null
+                || rawModeControlsRow == null) {
+            return;
+        }
+        boolean twoRowLine =
+                !rawInputMode && TerminalUiKit.useTwoRowLineComposer(lastComposerScreenWidthDp);
+        int targetH = dp(TerminalUiKit.MIN_TOUCH_TARGET_DP);
+        int pasteW = dp(TerminalUiKit.COMPOSER_LINE_PASTE_WIDTH_DP);
+        int histW = dp(TerminalUiKit.COMPOSER_HISTORY_BUTTON_WIDTH_DP) * 2;
+        int histH = dp(TerminalUiKit.COMPOSER_HISTORY_BUTTON_HEIGHT_DP);
+        int gravity = twoRowLine ? Gravity.CENTER_VERTICAL : Gravity.BOTTOM;
+
+        LinearLayout.LayoutParams modeLp =
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, targetH);
+        modeLp.gravity = gravity;
+        LinearLayout.LayoutParams pasteLp = new LinearLayout.LayoutParams(pasteW, targetH);
+        pasteLp.gravity = gravity;
+        LinearLayout.LayoutParams histLp = new LinearLayout.LayoutParams(histW, histH);
+        histLp.gravity = gravity;
+
+        if (twoRowLine) {
+            moveViewToParent(inputModeToggleChip, composerActionHeaderRow, 0, modeLp);
+            moveViewToParent(linePasteBtn, composerActionHeaderRow, 2, pasteLp);
+            moveViewToParent(lineHistoryStackLayout, composerActionHeaderRow, 3, histLp);
+            composerActionHeaderRow.setVisibility(View.VISIBLE);
+        } else {
+            moveViewToParent(inputModeToggleChip, composerInputRow, 0, modeLp);
+            moveViewToParent(linePasteBtn, composerInputRow, 2, pasteLp);
+            moveViewToParent(lineHistoryStackLayout, composerInputRow, 3, histLp);
+            composerActionHeaderRow.setVisibility(View.GONE);
+        }
+
+        if (rawInputMode) {
+            cancelActiveKeyRepeat();
+            linePasteBtn.setVisibility(View.GONE);
+            lineHistoryStackLayout.setVisibility(View.GONE);
+            sendButton.setVisibility(View.GONE);
+            rawModeControlsRow.setVisibility(View.VISIBLE);
+        } else {
+            rawModeControlsRow.setVisibility(View.GONE);
+            linePasteBtn.setVisibility(View.VISIBLE);
+            lineHistoryStackLayout.setVisibility(View.VISIBLE);
+            sendButton.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private static void moveViewToParent(
+            View child, LinearLayout target, int index, LinearLayout.LayoutParams lp) {
+        if (child.getParent() == target && target.indexOfChild(child) == index) {
+            child.setLayoutParams(lp);
+            return;
+        }
+        if (child.getParent() instanceof ViewGroup oldParent) {
+            oldParent.removeView(child);
+        }
+        target.addView(child, Math.min(index, target.getChildCount()), lp);
     }
 
     private HorizontalScrollView buildSpecialKeysTray() {
@@ -2804,15 +2896,7 @@ final class TerminalKeyDockController {
             commandEditText.setLayoutParams(new LinearLayout.LayoutParams(rawPx, rawPx, 0f));
             commandEditText.requestFocus();
 
-            if (linePasteBtn != null) {
-                linePasteBtn.setVisibility(View.GONE);
-            }
-            if (lineHistoryStackLayout != null) {
-                cancelActiveKeyRepeat();
-                lineHistoryStackLayout.setVisibility(View.GONE);
-            }
-            sendButton.setVisibility(View.GONE);
-            rawModeControlsRow.setVisibility(View.VISIBLE);
+            syncComposerResponsiveLayout(lastComposerScreenWidthDp);
             chatBubbleBg.setStroke(
                     commandEditText.hasFocus() ? Math.max(2, dp(2)) : dp(1),
                     commandEditText.hasFocus() ? pal.accentCyan : pal.border);
@@ -2845,14 +2929,7 @@ final class TerminalKeyDockController {
             commandEditText.setLayoutParams(lineCmdLp);
             commandEditText.requestFocus();
 
-            rawModeControlsRow.setVisibility(View.GONE);
-            if (linePasteBtn != null) {
-                linePasteBtn.setVisibility(View.VISIBLE);
-            }
-            if (lineHistoryStackLayout != null) {
-                lineHistoryStackLayout.setVisibility(View.VISIBLE);
-            }
-            sendButton.setVisibility(View.VISIBLE);
+            syncComposerResponsiveLayout(lastComposerScreenWidthDp);
             syncHistoryButtonsUi();
             chatBubbleBg.setStroke(
                     commandEditText.hasFocus() ? Math.max(2, dp(2)) : dp(1),
@@ -2897,10 +2974,10 @@ final class TerminalKeyDockController {
         btn.setSingleLine(true);
         btn.setIncludeFontPadding(false);
         btn.setPadding(0, 0, 0, 0);
-        btn.setMinWidth(dp(40));
-        btn.setMinimumWidth(dp(40));
-        btn.setMinHeight(dp(24));
-        btn.setMinimumHeight(dp(24));
+        btn.setMinWidth(dp(TerminalUiKit.COMPOSER_HISTORY_BUTTON_WIDTH_DP));
+        btn.setMinimumWidth(dp(TerminalUiKit.COMPOSER_HISTORY_BUTTON_WIDTH_DP));
+        btn.setMinHeight(dp(TerminalUiKit.COMPOSER_HISTORY_BUTTON_HEIGHT_DP));
+        btn.setMinimumHeight(dp(TerminalUiKit.COMPOSER_HISTORY_BUTTON_HEIGHT_DP));
         btn.setClickable(true);
         btn.setFocusable(true);
         btn.setContentDescription(contentDesc);

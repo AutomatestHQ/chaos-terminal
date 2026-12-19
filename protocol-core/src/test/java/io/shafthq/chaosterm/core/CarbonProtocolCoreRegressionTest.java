@@ -691,6 +691,61 @@ public final class CarbonProtocolCoreRegressionTest {
     }
 
     @Test
+    public void verifyLegacySudoWireFallbacksRetiredAtTopLevelAndServerHealth() {
+        String legacyOnlyTop =
+                "{\"type\":\"server_hello\",\"protocolVersion\":1,\"enableSudo\":true,"
+                        + "\"daemonNoNewPrivsLocked\":true}";
+        WsEnvelope decodedLegacyTop = WsEnvelopeCodec.decode(legacyOnlyTop);
+        Assert.assertNull(decodedLegacyTop.allowSudo());
+        Assert.assertNull(decodedLegacyTop.daemonRestartNeededForSudo());
+
+        String canonicalFalseWithLegacyTrueTop =
+                "{\"type\":\"server_hello\",\"protocolVersion\":1,\"allowSudo\":false,"
+                        + "\"enableSudo\":true,\"daemonRestartNeededForSudo\":false,"
+                        + "\"daemonNoNewPrivsLocked\":true}";
+        WsEnvelope decodedMixedTop = WsEnvelopeCodec.decode(canonicalFalseWithLegacyTrueTop);
+        Assert.assertEquals(decodedMixedTop.allowSudo(), Boolean.FALSE);
+        Assert.assertEquals(decodedMixedTop.daemonRestartNeededForSudo(), Boolean.FALSE);
+
+        String canonicalTrueTop =
+                "{\"type\":\"server_hello\",\"protocolVersion\":1,\"allowSudo\":true,"
+                        + "\"daemonRestartNeededForSudo\":true}";
+        WsEnvelope decodedCanonicalTop = WsEnvelopeCodec.decode(canonicalTrueTop);
+        Assert.assertEquals(decodedCanonicalTop.allowSudo(), Boolean.TRUE);
+        Assert.assertEquals(decodedCanonicalTop.daemonRestartNeededForSudo(), Boolean.TRUE);
+
+        String legacyOnlyHealth =
+                "{\"type\":\"server_health\",\"requestId\":\"h-1\",\"serverHealth\":{"
+                        + "\"daemonVersion\":\"4.3.1\",\"enableSudo\":true,"
+                        + "\"daemonNoNewPrivsLocked\":true}}";
+        WsEnvelope.ServerHealthSnapshot legacySnap =
+                WsEnvelopeCodec.decode(legacyOnlyHealth).serverHealth();
+        Assert.assertNotNull(legacySnap);
+        Assert.assertNull(legacySnap.allowSudo());
+        Assert.assertNull(legacySnap.daemonRestartNeededForSudo());
+
+        String canonicalFalseWithLegacyTrueHealth =
+                "{\"type\":\"server_health\",\"requestId\":\"h-2\",\"serverHealth\":{"
+                        + "\"daemonVersion\":\"4.3.1\",\"allowSudo\":false,\"enableSudo\":true,"
+                        + "\"daemonRestartNeededForSudo\":false,\"daemonNoNewPrivsLocked\":true}}";
+        WsEnvelope.ServerHealthSnapshot mixedSnap =
+                WsEnvelopeCodec.decode(canonicalFalseWithLegacyTrueHealth).serverHealth();
+        Assert.assertNotNull(mixedSnap);
+        Assert.assertEquals(mixedSnap.allowSudo(), Boolean.FALSE);
+        Assert.assertEquals(mixedSnap.daemonRestartNeededForSudo(), Boolean.FALSE);
+
+        String canonicalTrueHealth =
+                "{\"type\":\"server_health\",\"requestId\":\"h-3\",\"serverHealth\":{"
+                        + "\"daemonVersion\":\"4.3.1\",\"allowSudo\":true,"
+                        + "\"daemonRestartNeededForSudo\":true}}";
+        WsEnvelope.ServerHealthSnapshot canonicalSnap =
+                WsEnvelopeCodec.decode(canonicalTrueHealth).serverHealth();
+        Assert.assertNotNull(canonicalSnap);
+        Assert.assertEquals(canonicalSnap.allowSudo(), Boolean.TRUE);
+        Assert.assertEquals(canonicalSnap.daemonRestartNeededForSudo(), Boolean.TRUE);
+    }
+
+    @Test
     public void verifyBeaconRejectsApiTrycloudflarePoisoningAndSkipsToFreshestValidTunnel() throws Exception {
         Assert.assertFalse(EncryptedRendezvousBeacon.isValidTunnelWssEndpoint("wss://api.trycloudflare.com"));
         Assert.assertFalse(EncryptedRendezvousBeacon.isValidTunnelWssEndpoint("wss://trycloudflare.com"));

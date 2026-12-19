@@ -56,6 +56,16 @@ final class TerminalUiKit {
 
     static final int WIDE_RAIL_BREAKPOINT_DP = 640;
     static final int MIN_TOUCH_TARGET_DP = 48;
+    static final int COMPACT_COMPOSER_SINGLE_ROW_MIN_DP = 450;
+    static final int COMPOSER_LINE_PASTE_WIDTH_DP = MIN_TOUCH_TARGET_DP;
+    static final int COMPOSER_HISTORY_BUTTON_WIDTH_DP = MIN_TOUCH_TARGET_DP;
+    static final int COMPOSER_HISTORY_BUTTON_HEIGHT_DP = MIN_TOUCH_TARGET_DP;
+    // dock(16) + bubble(12) + mode(68) + paste(48) + historyUp(48) + historyDown(48)
+    static final int COMPOSER_ACTION_FIXED_ROW_DP = 240;
+    // + send(48) + sendMarginStart(2)
+    static final int COMPOSER_SINGLE_ROW_FIXED_DP = 290;
+    // dock(16) + bubble(12) + send(48) + sendMarginStart(2)
+    static final int COMPOSER_TWO_ROW_INPUT_FIXED_DP = 78;
     static final int LARGE_PASTE_CHAR_THRESHOLD = 4_096;
     static final int LARGE_PASTE_LINE_THRESHOLD = 40;
     private static final long FOREGROUND_ALERT_HUD_AUTO_HIDE_MS = 8_000L;
@@ -63,6 +73,19 @@ final class TerminalUiKit {
     static final long PARTIAL_REPLAY_AUTO_DISMISS_MS = 6_000L;
 
     private TerminalUiKit() {}
+
+    static boolean useTwoRowLineComposer(int screenWidthDp) {
+        return screenWidthDp < COMPACT_COMPOSER_SINGLE_ROW_MIN_DP;
+    }
+
+    static int estimateComposerInputWidthDp(int screenWidthDp) {
+        int safeW = Math.max(0, screenWidthDp);
+        int fixed =
+                useTwoRowLineComposer(safeW)
+                        ? COMPOSER_TWO_ROW_INPUT_FIXED_DP
+                        : COMPOSER_SINGLE_ROW_FIXED_DP;
+        return Math.max(0, safeW - fixed);
+    }
 
     static int dp(Context context, int value) {
         return Math.round(value * context.getResources().getDisplayMetrics().density);

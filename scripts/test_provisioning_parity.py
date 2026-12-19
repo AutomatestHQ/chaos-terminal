@@ -1074,6 +1074,173 @@ class ProvisioningParityTests(unittest.TestCase):
                     ia.atomic_copy_file(root / "ia-posix" / "unit.service", copy_dst)
                 mock_copy_fsync.assert_called_once_with(copy_dst.parent)
 
+    def test_standalone_private_fs_self_containment_and_parity(self) -> None:
+        """Issue #73: verify standalone ZIP self-containment and identical hardening across all 3 scripts."""
+        import ast
+
+        script_specs = (
+            ("install_autostart.py", "atomic_write_mode_bytes", "bytes"),
+            ("provision_and_lock.py", "write_private_bytes", "bytes"),
+            ("chaos_phone_fingerprint.py", "write_private_file", "str"),
+        )
+        shared_helpers = (
+            "_private_umask",
+            "_apply_windows_owner_only_acl",
+            "_mkdir_private_parents",
+            "_apply_owner_only_chmod",
+            "_fsync_parent_dir",
+        )
+        local_script_stems = {p.stem for p in SCRIPTS_DIR.glob("*.py")}
+        required_tokens: dict[str, tuple[str, ...]] = {
+            "_private_umask": ("os.umask(0o077)",),
+            "_apply_windows_owner_only_acl": (
+                "icacls",
+                "whoami",
+                "/inheritance:r",
+                "/grant:r",
+                "(OI)(CI)(F)",
+                "(F)",
+                "_UNSAFE_CTRL_RE",
+                "timeout=5.0",
+            ),
+            "_mkdir_private_parents": ("mode=0o700", "_apply_owner_only_chmod"),
+            "_apply_owner_only_chmod": ("_apply_windows_owner_only_acl", "0o700", "0o600", "os.chmod"),
+            "_fsync_parent_dir": ("O_DIRECTORY", "O_RDONLY", "os.fsync", "os.close"),
+        }
+        required_writer_tokens = (
+            "is_symlink",
+            "_private_umask",
+            "_mkdir_private_parents",
+            "O_WRONLY",
+            "O_CREAT",
+            "O_EXCL",
+            "O_NOFOLLOW",
+            "O_BINARY",
+            "os.fsync",
+            "_apply_owner_only_chmod",
+            "os.replace",
+            "_fsync_parent_dir",
+            "unlink(missing_ok=True)",
+        )
+
+        # 1. AST parity & zero sibling-module imports across all 3 standalone scripts.
+        for filename, writer_name, _ in script_specs:
+            src_path = SCRIPTS_DIR / filename
+            source = src_path.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=filename)
+
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".", 1)[0]
+                        self.assertNotIn(
+                            top,
+                            local_script_stems,
+                            f"{filename} must remain standalone (imports sibling {top!r})",
+                        )
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    self.assertEqual(node.level, 0, f"{filename} must not use relative imports")
+                    top = node.module.split(".", 1)[0]
+                    self.assertNotIn(
+                        top,
+                        local_script_stems,
+                        f"{filename} must remain standalone (imports sibling {top!r})",
+                    )
+
+            fn_nodes = {
+                node.name: node
+                for node in tree.body
+                if isinstance(node, ast.FunctionDef)
+            }
+            for helper_name in shared_helpers:
+                self.assertIn(helper_name, fn_nodes, f"{filename} missing {helper_name}")
+                seg = ast.get_source_segment(source, fn_nodes[helper_name]) or ""
+                for token in required_tokens[helper_name]:
+                    self.assertIn(token, seg, f"{filename}:{helper_name} drifted (missing {token!r})")
+
+            self.assertIn(writer_name, fn_nodes, f"{filename} missing {writer_name}")
+            writer_seg = ast.get_source_segment(source, fn_nodes[writer_name]) or ""
+            for token in required_writer_tokens:
+                self.assertIn(token, writer_seg, f"{filename}:{writer_name} drifted (missing {token!r})")
+            for call in ast.walk(fn_nodes["_apply_windows_owner_only_acl"]):
+                if isinstance(call, ast.Call):
+                    for kw in call.keywords:
+                        if kw.arg == "shell":
+                            self.assertIsInstance(kw.value, ast.Constant, f"{filename}: dynamic shell= forbidden")
+                            self.assertIs(kw.value.value, False, f"{filename}: shell=True forbidden")
+
+        # 2. Isolated single-file import test (mimics unpacked daemon-template ZIP layout).
+        for filename, _, _ in script_specs:
+            with tempfile.TemporaryDirectory() as iso_dir:
+                iso_script = Path(iso_dir) / filename
+                shutil.copy2(SCRIPTS_DIR / filename, iso_script)
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        "-I",
+                        "-c",
+                        (
+                            "import importlib.util, sys; "
+                            f"spec = importlib.util.spec_from_file_location('m', {str(iso_script)!r}); "
+                            "mod = importlib.util.module_from_spec(spec); "
+                            "sys.modules['m'] = mod; "
+                            "spec.loader.exec_module(mod)"
+                        ),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"{filename} failed isolated standalone import: {proc.stderr}",
+                )
+
+        # 3. Behavioral parity: symlink refusal (target + parent) & umask restoration.
+        import install_autostart as ia
+
+        writers = (
+            ("install_autostart", ia._private_umask, ia.atomic_write_mode_bytes, b"ok\n"),
+            ("provision_and_lock", pal._private_umask, pal.write_private_bytes, b"ok\n"),
+            ("chaos_phone_fingerprint", rpf._private_umask, rpf.write_private_file, "ok\n"),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for label, umask_ctx, writer_fn, payload in writers:
+                if os.name != "nt":
+                    prev_umask = os.umask(0o022)
+                    try:
+                        with umask_ctx():
+                            active_umask = os.umask(0o077)
+                            os.umask(active_umask)
+                            self.assertEqual(active_umask, 0o077, f"{label}: _private_umask did not set 0077")
+                        restored = os.umask(0o022)
+                        self.assertEqual(restored, 0o022, f"{label}: _private_umask did not restore prior umask")
+                    finally:
+                        os.umask(prev_umask)
+
+                    real_dir = root / f"{label}-real-dir"
+                    real_dir.mkdir(mode=0o700)
+                    real_target = real_dir / "target.txt"
+                    real_target.write_text("orig\n", encoding="utf-8")
+                    link_target = root / f"{label}-link.txt"
+                    link_target.symlink_to(real_target)
+                    link_dir = root / f"{label}-link-dir"
+                    link_dir.symlink_to(real_dir)
+
+                    with self.assertRaisesRegex(RuntimeError, "symlinked"):
+                        writer_fn(link_target, payload)  # type: ignore[arg-type]
+                    with self.assertRaisesRegex(RuntimeError, "symlinked parent"):
+                        writer_fn(link_dir / "nested.txt", payload)  # type: ignore[arg-type]
+
+                dest = root / f"{label}-out" / "secret.txt"
+                writer_fn(dest, payload)  # type: ignore[arg-type]
+                self.assertTrue(dest.is_file())
+                if os.name != "nt":
+                    self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
+                    self.assertEqual(stat.S_IMODE(dest.parent.stat().st_mode), 0o700)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
