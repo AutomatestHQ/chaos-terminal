@@ -956,32 +956,92 @@ class ProvisioningParityTests(unittest.TestCase):
                 rpf._apply_windows_owner_only_acl(rpf_file)
             self.assertFalse(any(c[0].endswith("icacls.exe") for c in bad_calls))
 
-            # 2b. Nested newly created parent directories receive ACLs on Windows.
-            nested_calls: list[list[str]] = []
+            # 2b. Nested newly created parent directories receive (OI)(CI)(F) ACLs once each on Windows.
+            import contextlib
+            import install_autostart as ia
+            import io
+
+            nested_calls: list[tuple[list[str], dict[str, object]]] = []
 
             def track_nested(cmd, **kwargs):  # type: ignore[no-untyped-def]
-                nested_calls.append(list(cmd))
+                nested_calls.append((list(cmd), dict(kwargs)))
                 if cmd and "whoami" in str(cmd[0]).lower():
                     return subprocess.CompletedProcess(cmd, 0, stdout="DOMAIN\\owner\n", stderr="")
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
             nested_dir = root / "outer-new" / "inner-new"
+            rpf_nested = root / "rpf-outer" / "rpf-inner" / "bundle.json"
+            ia_nested = root / "ia-outer" / "ia-inner" / "unit.service"
             with (
                 mock.patch.object(pal.os, "name", "nt"),
+                mock.patch.object(rpf.os, "name", "nt"),
+                mock.patch.object(ia.os, "name", "nt"),
                 mock.patch.object(pal.shutil, "which", side_effect=fake_which),
+                mock.patch.object(rpf.shutil, "which", side_effect=fake_which),
+                mock.patch.object(ia.shutil, "which", side_effect=fake_which),
                 mock.patch.object(pal.subprocess, "run", side_effect=track_nested),
+                mock.patch.object(rpf.subprocess, "run", side_effect=track_nested),
+                mock.patch.object(ia.subprocess, "run", side_effect=track_nested),
             ):
                 pal.ensure_private_dir(nested_dir)
-            nested_targets = {c[1] for c in nested_calls if c and c[0].endswith("icacls.exe")}
-            self.assertIn(str(root / "outer-new"), nested_targets)
-            self.assertIn(str(nested_dir), nested_targets)
+                rpf.write_private_file(rpf_nested, "{}\n")
+                ia.atomic_write_private_bytes(ia_nested, b"ok\n")
+            nested_icacls = [c for c in nested_calls if c[0] and c[0][0].endswith("icacls.exe")]
+            nested_by_target = {argv[1]: argv[4] for argv, _ in nested_icacls}
+            for dir_target in (
+                root / "outer-new",
+                nested_dir,
+                root / "rpf-outer",
+                rpf_nested.parent,
+                root / "ia-outer",
+                ia_nested.parent,
+            ):
+                self.assertEqual(nested_by_target.get(str(dir_target)), "DOMAIN\\owner:(OI)(CI)(F)")
+                self.assertEqual(
+                    sum(1 for argv, _ in nested_icacls if argv[1] == str(dir_target)),
+                    1,
+                    f"Expected single icacls call for newly created dir {dir_target}",
+                )
+            self.assertEqual(nested_by_target.get(str(rpf_nested)), "DOMAIN\\owner:(F)")
+            self.assertEqual(nested_by_target.get(str(ia_nested)), "DOMAIN\\owner:(F)")
 
-            # 3. POSIX parent-dir fsync runs after os.replace in chaos_phone_fingerprint when O_DIRECTORY exists.
+            # 2c. Non-zero icacls exit code logs a sanitized warning without leaking the target path.
+            def fail_icacls(cmd, **kwargs):  # type: ignore[no-untyped-def]
+                if cmd and "whoami" in str(cmd[0]).lower():
+                    return subprocess.CompletedProcess(cmd, 0, stdout="DOMAIN\\owner\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 5, stdout="", stderr="denied")
+
+            err_buf = io.StringIO()
+            with (
+                contextlib.redirect_stderr(err_buf),
+                mock.patch.object(pal.os, "name", "nt"),
+                mock.patch.object(rpf.os, "name", "nt"),
+                mock.patch.object(ia.os, "name", "nt"),
+                mock.patch.object(pal.shutil, "which", side_effect=fake_which),
+                mock.patch.object(rpf.shutil, "which", side_effect=fake_which),
+                mock.patch.object(ia.shutil, "which", side_effect=fake_which),
+                mock.patch.object(pal.subprocess, "run", side_effect=fail_icacls),
+                mock.patch.object(rpf.subprocess, "run", side_effect=fail_icacls),
+                mock.patch.object(ia.subprocess, "run", side_effect=fail_icacls),
+            ):
+                pal._apply_windows_owner_only_acl(pal_file)
+                rpf._apply_windows_owner_only_acl(rpf_file)
+                ia._apply_windows_owner_only_acl(ia_nested)
+            stderr_text = err_buf.getvalue()
+            self.assertEqual(stderr_text.count("icacls returned exit code 5"), 3)
+            self.assertNotIn(str(pal_file), stderr_text)
+            self.assertNotIn(str(rpf_file), stderr_text)
+            self.assertNotIn(str(ia_nested), stderr_text)
+
+            # 3. POSIX parent-dir fsync runs after os.replace when O_DIRECTORY exists.
             if os.name != "nt" and hasattr(os, "O_DIRECTORY"):
                 with mock.patch.object(rpf, "_fsync_parent_dir") as mock_fsync:
                     rpf.write_private_file(root / "posix-dir" / "bundle.json", "{}\n")
                 mock_fsync.assert_called_once_with(root / "posix-dir")
                 self.assertEqual(stat.S_IMODE((root / "posix-dir" / "bundle.json").stat().st_mode), 0o600)
+                with mock.patch.object(ia, "_fsync_parent_dir") as mock_ia_fsync:
+                    ia.atomic_write_private_bytes(root / "ia-posix" / "unit.service", b"ok\n")
+                mock_ia_fsync.assert_called_once_with(root / "ia-posix")
 
 
 if __name__ == "__main__":

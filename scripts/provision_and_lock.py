@@ -146,9 +146,11 @@ def _mkdir_private_parents(path: Path) -> None:
             break
         cur = parent
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    for created in reversed(missing):
-        _apply_owner_only_chmod(created, 0o700)
-    _apply_owner_only_chmod(path, 0o700)
+    if missing:
+        for created in reversed(missing):
+            _apply_owner_only_chmod(created, 0o700)
+    else:
+        _apply_owner_only_chmod(path, 0o700)
 
 
 def _apply_owner_only_chmod(target: Path, mode: int) -> None:

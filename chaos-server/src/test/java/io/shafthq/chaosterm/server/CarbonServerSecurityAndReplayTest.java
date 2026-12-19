@@ -391,10 +391,10 @@ public final class CarbonServerSecurityAndReplayTest {
             // Now exit session while client is offline; reconnect #3 with postDeltaWatermark must deliver
             // OFFLINE_GOODBYE + SESSION_EXITED(7) from recentlyExitedScrollbacks!
             ptyManager.sendInput(liveSid, "EXIT:7\n".getBytes(StandardCharsets.UTF_8));
-            long exitWaitDeadline = System.currentTimeMillis() + 4_000L;
+            long exitWaitDeadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(4_000L);
             while (ptyManager.getRecentExitedScrollback(liveSid, System.currentTimeMillis()) == null
-                    && System.currentTimeMillis() < exitWaitDeadline) {
-                Thread.sleep(25L);
+                    && System.nanoTime() < exitWaitDeadlineNs) {
+                java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(25L));
             }
             Assert.assertNotNull(ptyManager.getRecentExitedScrollback(liveSid, System.currentTimeMillis()));
 
@@ -455,9 +455,9 @@ public final class CarbonServerSecurityAndReplayTest {
                 boolean sawServerPing = silentPeer.awaitRawPingOpcode(1_500L);
                 Assert.assertTrue(sawServerPing, "Server must emit proactive RFC 6455 PING frame on idle socket");
                 // Do NOT reply with PONG; verify server evicts dead peer cleanly
-                long evictDeadline = System.currentTimeMillis() + 2_500L;
-                while (server.activeClientCount() > 0 && System.currentTimeMillis() < evictDeadline) {
-                    Thread.sleep(40L);
+                long evictDeadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2_500L);
+                while (server.activeClientCount() > 0 && System.nanoTime() < evictDeadlineNs) {
+                    java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(40L));
                 }
                 Assert.assertEquals(server.activeClientCount(), 0, "Unresponsive peer must be evicted after pong timeout");
             } finally {
@@ -1372,14 +1372,14 @@ public final class CarbonServerSecurityAndReplayTest {
             String sessionId,
             String needle,
             long timeoutMs) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + timeoutMs;
-        while (System.currentTimeMillis() < deadline) {
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (System.nanoTime() < deadlineNs) {
             byte[] snap = ptyManager.snapshotScrollback(sessionId);
             String text = new String(snap, StandardCharsets.UTF_8);
             if (text.contains(needle)) {
                 return ptyManager.currentOutputWatermark(sessionId);
             }
-            Thread.sleep(25L);
+            java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(25L));
         }
         Assert.fail("Timed out waiting for scrollback of " + sessionId + " to contain: " + needle);
         return 0L;

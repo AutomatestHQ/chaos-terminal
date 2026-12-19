@@ -272,7 +272,7 @@ public final class Pdca1ServerEngineTest {
             Assert.assertTrue(recovered.isPresent());
             Assert.assertEquals(recovered.state(), "turn_complete");
 
-            // 5. Delete evicts cached entry even if a fresh file with identical content/mtime were inspected later.
+            // 5. Deleted file returns none; recreated signal file reads fresh payload cleanly.
             Files.delete(sigFile);
             Assert.assertFalse(reader.readSignal(sid, now + 8_000L).isPresent());
             Files.writeString(

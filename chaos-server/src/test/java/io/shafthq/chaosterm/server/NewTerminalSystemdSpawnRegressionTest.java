@@ -416,13 +416,15 @@ public class NewTerminalSystemdSpawnRegressionTest {
                                 silentFailScript.toAbsolutePath().toString(),
                                 "pty",
                                 Boolean.FALSE);
-                long waitZeroDeadline = System.currentTimeMillis() + 3_000L;
+                long waitZeroDeadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(3_000L);
                 while (popMgr.listSessions(false).stream()
                                 .anyMatch(s -> s.sessionId().equals(rapidZero.sessionId()))
-                        && System.currentTimeMillis() < waitZeroDeadline) {
-                    Thread.sleep(25L);
+                        && System.nanoTime() < waitZeroDeadlineNs) {
+                    java.util.concurrent.locks.LockSupport.parkNanos(
+                            java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(25L));
                 }
-                Thread.sleep(80L);
+                java.util.concurrent.locks.LockSupport.parkNanos(
+                        java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(80L));
                 Assert.assertEquals(
                         popMgr.retainedExitedSessionsCount(),
                         0,
@@ -444,11 +446,12 @@ public class NewTerminalSystemdSpawnRegressionTest {
                                 noisyExitScript.toAbsolutePath().toString(),
                                 "pty",
                                 Boolean.FALSE);
-                long waitNoisyDeadline = System.currentTimeMillis() + 3_000L;
+                long waitNoisyDeadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(3_000L);
                 while (popMgr.getRecentExitedScrollback(noisy.sessionId(), System.currentTimeMillis())
                                 == null
-                        && System.currentTimeMillis() < waitNoisyDeadline) {
-                    Thread.sleep(25L);
+                        && System.nanoTime() < waitNoisyDeadlineNs) {
+                    java.util.concurrent.locks.LockSupport.parkNanos(
+                            java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(25L));
                 }
                 Assert.assertEquals(popMgr.retainedExitedSessionsCount(), 1);
                 Assert.assertEquals(

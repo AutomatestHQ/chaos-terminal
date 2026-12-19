@@ -638,7 +638,9 @@ public final class ChaosServerIntegrationTest {
                 mobileBuf.resize(mobileCols, mobileRows);
                 mobileMgr.resizeSession(attached.sessionId(), mobileCols, mobileRows);
                 awaitTmuxWindowWidthEquals(deskSock, deskSessionName, String.valueOf(mobileCols), 5000);
-                awaitCondition(3000, 20, () -> mobileTotalBytes.get() > beforeResizeBytes);
+                assertTrue(
+                        awaitCondition(3000, 20, () -> mobileTotalBytes.get() > beforeResizeBytes),
+                        "Expected resize redraw bytes after mobile resize");
                 awaitAtomicTimestampQuiet(mobileLastChunkNs, 200, 2000);
                 awaitBufferLastTwoRowsPrompt(mobileBuf, visiblePrompt, mobileCols, 5000);
 

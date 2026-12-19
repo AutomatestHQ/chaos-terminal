@@ -96,32 +96,66 @@ def _apply_windows_owner_only_acl(target: Path) -> None:
     if not icacls_bin or not whoami_bin:
         return
     try:
-        who = subprocess.run([whoami_bin], capture_output=True, text=True, check=False)
+        who = subprocess.run([whoami_bin], capture_output=True, text=True, check=False, timeout=5.0)
         principal = (who.stdout or "").strip()
-        if not principal or _UNSAFE_CTRL_RE.search(principal):
+        if who.returncode != 0 or not principal or _UNSAFE_CTRL_RE.search(principal):
             return
-        subprocess.run(
-            [icacls_bin, str(target), "/inheritance:r", "/grant:r", f"{principal}:(F)"],
+        is_dir = target.is_dir()
+        grant = f"{principal}:(OI)(CI)(F)" if is_dir else f"{principal}:(F)"
+        acl = subprocess.run(
+            [icacls_bin, str(target), "/inheritance:r", "/grant:r", grant],
             capture_output=True,
             text=True,
             check=False,
+            timeout=5.0,
         )
+        if acl.returncode != 0:
+            kind = "directory" if is_dir else "file"
+            print(
+                f"[warn] icacls returned exit code {acl.returncode} while hardening {kind}",
+                file=sys.stderr,
+            )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def _mkdir_private_parents(path: Path) -> None:
+    missing: list[Path] = []
+    cur = path
+    while not cur.exists():
+        missing.append(cur)
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if missing:
+        for created in reversed(missing):
+            _apply_owner_only_chmod(created, 0o700)
+    else:
+        _apply_owner_only_chmod(path, 0o700)
+
+
+def _fsync_parent_dir(parent: Path) -> None:
+    if os.name == "nt" or platform.system().lower() == "windows" or not hasattr(os, "O_DIRECTORY"):
+        return
+    try:
+        dir_fd = os.open(str(parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
     except OSError:
         pass
+    finally:
+        os.close(dir_fd)
 
 
 def ensure_private_dir(path: Path) -> Path:
     if path.is_symlink():
         raise RuntimeError(f"Refusing to use symlinked directory: {path}")
     with _private_umask():
-        path.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if os.name != "nt":
-            try:
-                os.chmod(path, 0o700)
-            except OSError:
-                pass
-        else:
-            _apply_windows_owner_only_acl(path)
+        _mkdir_private_parents(path)
     return path
 
 
@@ -167,7 +201,7 @@ def atomic_write_mode_bytes(path: Path, payload: bytes, mode: int = 0o600) -> No
 
     with _private_umask():
         if not parent.exists():
-            parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            _mkdir_private_parents(parent)
         tmp_path = parent / f".{path.name}.tmp-{os.getpid()}-{secrets.token_hex(8)}"
         open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         if hasattr(os, "O_BINARY"):
@@ -181,6 +215,7 @@ def atomic_write_mode_bytes(path: Path, payload: bytes, mode: int = 0o600) -> No
             _apply_owner_only_chmod(tmp_path, mode)
             os.replace(tmp_path, path)
             _apply_owner_only_chmod(path, mode)
+            _fsync_parent_dir(parent)
         except BaseException:
             try:
                 tmp_path.unlink(missing_ok=True)
@@ -224,6 +259,7 @@ def atomic_copy_file(source: Path, destination: Path, mode: int = 0o600) -> Path
             _apply_owner_only_chmod(tmp_path, mode)
             os.replace(tmp_path, destination)
             _apply_owner_only_chmod(destination, mode)
+            _fsync_parent_dir(destination.parent)
         except BaseException:
             try:
                 tmp_path.unlink(missing_ok=True)
