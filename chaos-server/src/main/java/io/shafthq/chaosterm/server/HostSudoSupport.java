@@ -409,7 +409,7 @@ public final class HostSudoSupport {
         return base.toLowerCase(Locale.ROOT);
     }
 
-    private static String resolveTrustedPython3BinaryPath() {
+    static String resolveTrustedPython3BinaryPath() {
         for (String fixedPath : TRUSTED_PYTHON3_PATHS) {
             try {
                 Path candidate = Path.of(fixedPath);
@@ -476,7 +476,6 @@ public final class HostSudoSupport {
                 }
             } catch (RuntimeException ignored) {
             }
-            return null;
         }
         return null;
     }

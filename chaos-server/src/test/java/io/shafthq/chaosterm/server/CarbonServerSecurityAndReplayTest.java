@@ -1935,4 +1935,138 @@ public final class CarbonServerSecurityAndReplayTest {
                     });
         }
     }
+
+    @Test
+    public void round1RedactionMacCacheAndTrustedPythonHardening() throws Exception {
+        String prefix = "x".repeat(500) + " ";
+        String jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJvd25lciJ9.sigpart9876543210";
+        String redactedJwt = ServerRetrospectiveStore.redactSensitiveTokens(prefix + jwt);
+        Assert.assertFalse(redactedJwt.contains("eyJhbGciOi"), "JWT crossing char 512 must be redacted: " + redactedJwt);
+        Assert.assertTrue(redactedJwt.length() <= 512);
+
+        String longHex = "ab".repeat(24);
+        String redactedHex = ServerRetrospectiveStore.redactSensitiveTokens(prefix + longHex);
+        Assert.assertFalse(redactedHex.contains("abababab"), "Long hex crossing char 512 must be redacted: " + redactedHex);
+
+        String trustedPy = HostSudoSupport.resolveTrustedPython3BinaryPath();
+        if (trustedPy != null && !trustedPy.isEmpty()) {
+            Assert.assertEquals(PtySessionManager.resolvePython3BinaryPath(), trustedPy);
+        }
+
+        String macHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, CLIENT_MAC);
+        BuildLockConfig macCfg = new BuildLockConfig(
+                SALT_HEX,
+                "11".repeat(32),
+                macHash,
+                "33".repeat(32),
+                "44".repeat(32),
+                OAUTH_CLIENT_ID,
+                "55".repeat(32),
+                "/tmp/unused.p12",
+                "unused".toCharArray(),
+                true,
+                false);
+        Path tempDir = Files.createTempDirectory("chaosterm-r1-mac-cache-");
+        try {
+            Path arpFile = tempDir.resolve("arp");
+            StringBuilder arp = new StringBuilder(
+                    "IP address       HW type     Flags       HW address            Mask     Device\n"
+                            + "192.168.10.10    0x1         0x2         " + CLIENT_MAC + "     *        eth0\n");
+            for (int i = 1; i <= 70; i++) {
+                String spoofMac = String.format(java.util.Locale.ROOT, "02:00:aa:bb:00:%02x", i);
+                arp.append("192.168.10.").append(100 + i)
+                        .append("   0x1         0x2         ").append(spoofMac).append("     *        eth0\n");
+            }
+            Files.writeString(arpFile, arp.toString(), StandardCharsets.UTF_8);
+            KernelArpMacGate gate = new KernelArpMacGate(macCfg, arpFile, (argv, t) -> Optional.empty(), false, true);
+            Assert.assertTrue(gate.evaluate(java.net.InetAddress.getByName("192.168.10.10"))
+                    instanceof KernelArpMacGate.GateDecision.Allowed);
+            Assert.assertTrue(gate.isVerifiedMacCachedForTest(CLIENT_MAC));
+            for (int i = 1; i <= 70; i++) {
+                Assert.assertTrue(gate.evaluate(java.net.InetAddress.getByName("192.168.10." + (100 + i)))
+                        instanceof KernelArpMacGate.GateDecision.Rejected);
+            }
+            Assert.assertTrue(
+                    gate.isVerifiedMacCachedForTest(CLIENT_MAC),
+                    "Spoofed MAC flood must not evict owner MAC from verified cache");
+        } finally {
+            Files.deleteIfExists(tempDir.resolve("arp"));
+            Files.deleteIfExists(tempDir);
+        }
+    }
+
+    @Test
+    public void round1MtlsRejectsUnboundDeviceSealAndNullSessionIdKeepsSocketAlive() throws Exception {
+        Path tempDir = Files.createTempDirectory("chaosterm-r1-ws-");
+        MtlsFixture fx = createMtlsFixture(tempDir, true, false);
+        PtySessionManager pty = new PtySessionManager(false, newIsolatedTestTmuxSocket());
+        MtlsWebSocketServer srv = new MtlsWebSocketServer(
+                fx.config,
+                fx.serverSsl,
+                0,
+                InetAddress.getByName("127.0.0.1"),
+                fx.arpGate,
+                fx.oidcVerifier,
+                pty);
+        try {
+            srv.start();
+            int port = srv.boundPort();
+            long nowSec = Instant.now().getEpochSecond();
+            String jwt = signRsaJwt(
+                    fx.oidcKeyPair.getPrivate(),
+                    "kid-carbon-1",
+                    OAUTH_CLIENT_ID,
+                    OAUTH_CLIENT_ID,
+                    OWNER_SUB,
+                    OWNER_EMAIL,
+                    nowSec - 5,
+                    nowSec + 600);
+
+            // Locked build MUST reject plaintext deviceSeal fallback lacking clientDeviceSealHash / clientAndroidIdHash
+            try (TestWsClient c = TestWsClient.connect(fx.clientSsl, port)) {
+                long nowMs = System.currentTimeMillis();
+                String nonce = "aa11bb22cc33dd44ee55ff6677889900";
+                String transcript = "AUTH_HELLO|" + jwt + "|||" + nowMs + "|" + nonce + "|" + fx.serverSpki;
+                String hmac = LockHashEngine.hmacSha256Hex(LockHashEngine.decodeHex(SALT_HEX), transcript);
+                WsEnvelope unboundHello = WsEnvelope.authHelloWithResume(
+                        "auth-unbound", jwt, DEVICE_SEAL, null, nowMs, nonce, hmac, null, null);
+                c.sendText(WsEnvelopeCodec.encode(unboundHello));
+                WsEnvelope resp = c.readNextEnvelope(4_000);
+                Assert.assertEquals(resp.type(), WsEnvelope.TYPE_AUTH_ERROR);
+            }
+
+            // Null/blank sessionId on input/resize/signal/stop MUST return BAD_REQUEST and keep connection alive
+            try (TestWsClient c = connectAuthenticated(fx, port, jwt, "bb11cc22dd33ee44ff55667788990011", null)) {
+                String[] payloads = new String[]{
+                    "{\"type\":\"SESSION_INPUT\",\"requestId\":\"r-in\",\"dataB64\":\"YQ==\"}",
+                    "{\"type\":\"SESSION_RESIZE\",\"requestId\":\"r-rz\",\"cols\":80,\"rows\":24}",
+                    "{\"type\":\"SESSION_SIGNAL\",\"requestId\":\"r-sg\",\"signal\":\"INT\"}",
+                    "{\"type\":\"SESSION_STOP\",\"requestId\":\"r-st\",\"sessionId\":\"   \"}"
+                };
+                String[] expectedIds = new String[]{"r-in", "r-rz", "r-sg", "r-st"};
+                for (int i = 0; i < payloads.length; i++) {
+                    c.sendText(payloads[i]);
+                    WsEnvelope err = c.readNextEnvelope(4_000);
+                    Assert.assertEquals(err.type(), WsEnvelope.TYPE_ERROR, "payload=" + payloads[i]);
+                    Assert.assertEquals(err.code(), "BAD_REQUEST", "payload=" + payloads[i]);
+                    Assert.assertEquals(err.requestId(), expectedIds[i]);
+                }
+                c.sendText(WsEnvelopeCodec.encode(WsEnvelope.ping("ping-alive")));
+                WsEnvelope pong = c.readNextEnvelope(4_000);
+                Assert.assertEquals(pong.type(), WsEnvelope.TYPE_PONG);
+                Assert.assertEquals(pong.requestId(), "ping-alive");
+            }
+        } finally {
+            srv.close();
+            pty.close();
+            Files.walk(tempDir)
+                    .sorted(java.util.Comparator.reverseOrder())
+                    .forEach(p -> {
+                        try {
+                            Files.deleteIfExists(p);
+                        } catch (Exception ignored) {
+                        }
+                    });
+        }
+    }
 }

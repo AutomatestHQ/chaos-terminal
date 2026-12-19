@@ -812,18 +812,23 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         }
 
         boolean deviceMatched;
-        if (hello.clientDeviceSealHash() != null && !hello.clientDeviceSealHash().isEmpty()) {
-            deviceMatched = LockHashEngine.constantTimeEqualsHex(
-                    hello.clientDeviceSealHash(), config.allowedPhoneDeviceHash())
-                    || (hello.clientAndroidIdHash() != null
+        boolean hasDeviceSealHash = hello.clientDeviceSealHash() != null && !hello.clientDeviceSealHash().isEmpty();
+        boolean hasAndroidIdHash = hello.clientAndroidIdHash() != null && !hello.clientAndroidIdHash().isEmpty();
+        if (hasDeviceSealHash || hasAndroidIdHash) {
+            deviceMatched = (hasDeviceSealHash
+                    && LockHashEngine.constantTimeEqualsHex(
+                            hello.clientDeviceSealHash(), config.allowedPhoneDeviceHash()))
+                    || (hasAndroidIdHash
                     && LockHashEngine.constantTimeEqualsHex(
                             hello.clientAndroidIdHash(), config.allowedPhoneDeviceHash()));
-        } else {
+        } else if (!config.lockedBuild()) {
             deviceMatched = LockHashEngine.matchesConstantTime(
                     config.installationSaltHex(),
                     hello.deviceSeal(),
                     config.allowedPhoneDeviceHash(),
                     config.pbkdf2Iterations());
+        } else {
+            deviceMatched = false;
         }
         GoogleOidcVerifier.VerificationResult oidcResult = oidcVerifier.verify(hello.idToken());
 
@@ -2114,21 +2119,36 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                         }
                     }
                     case WsEnvelope.TYPE_SESSION_INPUT -> {
-                        if (frame.sessionId() != null && !frame.sessionId().isBlank()) {
-                            ptyManager.ensureLiveOutputSubscription(frame.sessionId(), this.outputListener);
+                        if (frame.sessionId() == null || frame.sessionId().isBlank()) {
+                            enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", "Missing sessionId"));
+                            break;
                         }
+                        ptyManager.ensureLiveOutputSubscription(frame.sessionId(), this.outputListener);
                         byte[] inputBytes = frame.decodeDataBytes();
                         ptyManager.sendInput(frame.sessionId(), inputBytes);
                     }
                     case WsEnvelope.TYPE_SESSION_RESIZE -> {
+                        if (frame.sessionId() == null || frame.sessionId().isBlank()) {
+                            enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", "Missing sessionId"));
+                            break;
+                        }
                         int cols = (frame.cols() != null) ? frame.cols() : 80;
                         int rows = (frame.rows() != null) ? frame.rows() : 24;
                         switchActiveMobileSizedSession(frame.sessionId());
                         ptyManager.resizeSession(frame.sessionId(), cols, rows);
                     }
-                    case WsEnvelope.TYPE_SESSION_SIGNAL ->
-                            ptyManager.sendSignal(frame.sessionId(), frame.signal());
+                    case WsEnvelope.TYPE_SESSION_SIGNAL -> {
+                        if (frame.sessionId() == null || frame.sessionId().isBlank()) {
+                            enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", "Missing sessionId"));
+                            break;
+                        }
+                        ptyManager.sendSignal(frame.sessionId(), frame.signal());
+                    }
                     case WsEnvelope.TYPE_SESSION_STOP -> {
+                        if (frame.sessionId() == null || frame.sessionId().isBlank()) {
+                            enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", "Missing sessionId"));
+                            break;
+                        }
                         boolean force = Boolean.TRUE.equals(frame.force());
                         boolean stopped;
                         suppressListBroadcastForCaller.set(this);

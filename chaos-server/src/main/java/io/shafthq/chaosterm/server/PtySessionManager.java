@@ -2541,6 +2541,11 @@ public final class PtySessionManager implements AutoCloseable {
         if (cached != null) {
             return cached;
         }
+        String trusted = HostSudoSupport.resolveTrustedPython3BinaryPath();
+        if (trusted != null && !trusted.isEmpty()) {
+            cachedPython3BinaryPath = trusted;
+            return trusted;
+        }
         String pathEnv = System.getenv("PATH");
         if (pathEnv != null && !pathEnv.isBlank()) {
             for (String entry : pathEnv.split(reQuotePathSep())) {

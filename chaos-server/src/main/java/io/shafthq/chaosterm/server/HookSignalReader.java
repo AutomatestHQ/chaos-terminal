@@ -173,7 +173,9 @@ public final class HookSignalReader {
                         postAttrs.size());
                 String json = new String(rawBytes, StandardCharsets.UTF_8);
                 parsed = parseStrictJson(json);
-                cacheBySessionId.put(clean, new CachedSignal(postKey, parsed));
+                if (cacheKey.equals(postKey)) {
+                    cacheBySessionId.put(clean, new CachedSignal(postKey, parsed));
+                }
             } catch (IllegalArgumentException e) {
                 long mtimeMs = attrs.lastModifiedTime().toMillis();
                 long wallNow = System.currentTimeMillis();

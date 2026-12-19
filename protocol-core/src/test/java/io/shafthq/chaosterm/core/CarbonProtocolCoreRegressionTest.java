@@ -688,5 +688,15 @@ public final class CarbonProtocolCoreRegressionTest {
         Assert.assertEquals(
                 verified.wssUrl(),
                 "wss://link-revolutionary-knee-waters.trycloudflare.com");
+
+        for (String badTopic : new String[]{"a/b", "a?x=1", "a#frag", "..", "a b"}) {
+            Assert.expectThrows(
+                    IllegalArgumentException.class,
+                    () -> EncryptedRendezvousBeacon.publishBeaconHttps(
+                            "https://relay.example.invalid",
+                            badTopic,
+                            "RTB1.stub",
+                            1_000));
+        }
     }
 }

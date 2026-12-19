@@ -51,6 +51,7 @@ public final class KernelArpMacGate {
     private final boolean strictLanOnly;
     private final ConcurrentHashMap<String, Deque<Long>> rateWindows = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Boolean> verifiedMacCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Boolean> rejectedMacCache = new ConcurrentHashMap<>();
 
     public KernelArpMacGate(BuildLockConfig config) {
         this(config, false);
@@ -221,23 +222,30 @@ public final class KernelArpMacGate {
     }
 
     private boolean matchesPhoneMacConstantTimeCached(String normalizedMac) {
-        Boolean cached = verifiedMacCache.get(normalizedMac);
-        if (cached != null) {
-            return cached;
+        if (Boolean.TRUE.equals(verifiedMacCache.get(normalizedMac))) {
+            return true;
+        }
+        if (Boolean.TRUE.equals(rejectedMacCache.get(normalizedMac))) {
+            return false;
         }
         boolean matched = LockHashEngine.matchesConstantTime(
                 config.installationSaltHex(),
                 normalizedMac,
                 config.allowedPhoneMacHash(),
                 config.pbkdf2Iterations());
-        if (verifiedMacCache.size() >= MAX_CACHED_VERIFIED_MACS) {
-            Iterator<String> it = verifiedMacCache.keySet().iterator();
+        ConcurrentHashMap<String, Boolean> targetCache = matched ? verifiedMacCache : rejectedMacCache;
+        if (targetCache.size() >= MAX_CACHED_VERIFIED_MACS) {
+            Iterator<String> it = targetCache.keySet().iterator();
             if (it.hasNext()) {
-                verifiedMacCache.remove(it.next());
+                targetCache.remove(it.next());
             }
         }
-        verifiedMacCache.put(normalizedMac, matched);
+        targetCache.put(normalizedMac, Boolean.TRUE);
         return matched;
+    }
+
+    boolean isVerifiedMacCachedForTest(String normalizedMac) {
+        return Boolean.TRUE.equals(verifiedMacCache.get(normalizedMac));
     }
 
     public String verifyOrThrow(InetAddress remoteAddr) {

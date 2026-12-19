@@ -313,13 +313,16 @@ public final class ServerRetrospectiveStore {
         }
     }
 
+    private static final int MAX_REDACT_INPUT_CHARS = 8_192;
+    private static final int MAX_REDACTED_OUTPUT_CHARS = 512;
+
     public static String redactSensitiveTokens(String raw) {
         if (raw == null || raw.isBlank()) {
             return "";
         }
         String s = raw.trim();
-        if (s.length() > 512) {
-            s = s.substring(0, 512);
+        if (s.length() > MAX_REDACT_INPUT_CHARS) {
+            s = s.substring(0, MAX_REDACT_INPUT_CHARS);
         }
         s = JWT_REDACT_PATTERN.matcher(s).replaceAll("<redacted-jwt>");
         s = ENDPOINT_URL_REDACT_PATTERN.matcher(s).replaceAll("<redacted-url>");
@@ -329,6 +332,13 @@ public final class ServerRetrospectiveStore {
         s = HOME_PATH_REDACT_PATTERN.matcher(s).replaceAll("~");
         s = WINDOWS_USERS_REDACT_PATTERN.matcher(s).replaceAll("~");
         s = LONG_HEX_REDACT_PATTERN.matcher(s).replaceAll("<redacted-hex>");
+        if (s.length() > MAX_REDACTED_OUTPUT_CHARS) {
+            int end = MAX_REDACTED_OUTPUT_CHARS;
+            if (Character.isHighSurrogate(s.charAt(end - 1))) {
+                end--;
+            }
+            s = s.substring(0, end);
+        }
         return s;
     }
 
