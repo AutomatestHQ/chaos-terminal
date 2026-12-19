@@ -87,7 +87,7 @@ final class WorkspaceSettingsController {
             return new HostSudoUiState(
                     true,
                     true,
-                    "Enabled for new tabs — refresh workstation autostart to v4.2.0 to clear unit NoNewPrivileges");
+                    "Enabled for new tabs — refresh workstation autostart to the current daemon release to clear unit NoNewPrivileges");
         }
         String subtitle =
                 prefAllowSudo

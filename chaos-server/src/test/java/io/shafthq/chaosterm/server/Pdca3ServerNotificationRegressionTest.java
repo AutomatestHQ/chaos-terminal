@@ -142,8 +142,14 @@ public final class Pdca3ServerNotificationRegressionTest {
             }
             Assert.assertTrue(sawQOn);
 
-            harness.ptyMgr.sendInput(sid, "echo F7_QUIET_CATCHUP_OK\n".getBytes(StandardCharsets.UTF_8));
-            Thread.sleep(250L);
+            // Split marker so PTY input echo cannot satisfy scrollback polling before bash executes.
+            harness.ptyMgr.sendInput(sid, "echo F7_QUIET_\"\"CATCHUP_OK\n".getBytes(StandardCharsets.UTF_8));
+            TestWaitHelper.awaitConditionOrFail(
+                    () -> new String(harness.ptyMgr.snapshotScrollback(sid), StandardCharsets.UTF_8)
+                            .contains("F7_QUIET_CATCHUP_OK"),
+                    4_000L,
+                    25L,
+                    "Expected F7_QUIET_CATCHUP_OK in PTY scrollback before quiet wake");
 
             client.sendEnvelopeJson("{\"type\":\"WATCH_MODE_SET\",\"requestId\":\"q-off\",\"quiet\":false}");
             StringBuilder catchup = new StringBuilder();

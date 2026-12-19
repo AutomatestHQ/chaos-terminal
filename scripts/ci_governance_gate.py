@@ -664,19 +664,80 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
     if facts.get("schema_version") != "1.0":
         errors.append(f"Unsupported canonical-facts.json schema_version: {facts.get('schema_version')!r}")
 
+    release_version = facts.get("release_version")
+    version_code = facts.get("android_version_code")
+    if not isinstance(release_version, str) or not release_version.strip():
+        errors.append("canonical-facts.json missing non-empty string `release_version`")
+    if not isinstance(version_code, int) or isinstance(version_code, bool) or version_code <= 0:
+        errors.append("canonical-facts.json missing positive integer `android_version_code`")
+
     manifest_path = repo_root / "android-app" / "src" / "main" / "AndroidManifest.xml"
     if manifest_path.is_file():
         manifest_xml = manifest_path.read_text(encoding="utf-8")
         if f'package="{facts.get("android_package")}"' not in manifest_xml:
             errors.append("canonical-facts.json `android_package` does not match AndroidManifest.xml")
-        if f'android:versionName="{facts.get("release_version")}"' not in manifest_xml:
+        if f'android:versionName="{release_version}"' not in manifest_xml:
             errors.append("canonical-facts.json `release_version` does not match AndroidManifest.xml versionName")
-        if f'android:versionCode="{facts.get("android_version_code")}"' not in manifest_xml:
+        if f'android:versionCode="{version_code}"' not in manifest_xml:
             errors.append("canonical-facts.json `android_version_code` does not match AndroidManifest.xml versionCode")
         if f'android:minSdkVersion="{facts.get("android_min_sdk")}"' not in manifest_xml:
             errors.append("canonical-facts.json `android_min_sdk` does not match AndroidManifest.xml minSdkVersion")
         if f'android:targetSdkVersion="{facts.get("android_target_sdk")}"' not in manifest_xml:
             errors.append("canonical-facts.json `android_target_sdk` does not match AndroidManifest.xml targetSdkVersion")
+
+    server_pom_path = repo_root / "chaos-server" / "pom.xml"
+    if server_pom_path.is_file():
+        server_pom_xml = server_pom_path.read_text(encoding="utf-8")
+        m_impl_ver = re.search(r"<Implementation-Version>([^<]+)</Implementation-Version>", server_pom_xml)
+        if not m_impl_ver or m_impl_ver.group(1).strip() != release_version:
+            found = m_impl_ver.group(1).strip() if m_impl_ver else None
+            errors.append(
+                f"chaos-server/pom.xml <Implementation-Version> ({found!r}) != canonical-facts release_version ({release_version!r})"
+            )
+
+    retro_store_path = (
+        repo_root / "android-app/src/main/java/io/shafthq/chaosterm/android/DiagnosticRetrospectiveStore.java"
+    )
+    if retro_store_path.is_file():
+        rs_txt = retro_store_path.read_text(encoding="utf-8")
+        m_fb_ver = re.search(r'\bFALLBACK_APP_VERSION_NAME\s*=\s*"([^"]+)"', rs_txt)
+        if not m_fb_ver or m_fb_ver.group(1) != release_version:
+            found = m_fb_ver.group(1) if m_fb_ver else None
+            errors.append(
+                f"DiagnosticRetrospectiveStore.FALLBACK_APP_VERSION_NAME ({found!r}) != canonical-facts release_version ({release_version!r})"
+            )
+
+    agents_path = repo_root / "AGENTS.md"
+    if agents_path.is_file():
+        agents_txt = agents_path.read_text(encoding="utf-8")
+        m_ag_ver = re.search(r"`v(\d+\.\d+\.\d+[^`]*)`", agents_txt)
+        if not m_ag_ver or m_ag_ver.group(1) != release_version:
+            found = m_ag_ver.group(1) if m_ag_ver else None
+            errors.append(
+                f"AGENTS.md release_version ({found!r}) != canonical-facts release_version ({release_version!r})"
+            )
+        m_ag_vc = re.search(r"`versionCode=(\d+)`", agents_txt)
+        if not m_ag_vc or m_ag_vc.group(1) != str(version_code):
+            found = m_ag_vc.group(1) if m_ag_vc else None
+            errors.append(
+                f"AGENTS.md versionCode ({found!r}) != canonical-facts android_version_code ({version_code!r})"
+            )
+
+    arch_path = repo_root / "ARCHITECTURE.md"
+    if arch_path.is_file():
+        arch_txt = arch_path.read_text(encoding="utf-8")
+        m_ar_ver = re.search(r"\brelease\s+`([^`]+)`", arch_txt)
+        if not m_ar_ver or m_ar_ver.group(1) != release_version:
+            found = m_ar_ver.group(1) if m_ar_ver else None
+            errors.append(
+                f"ARCHITECTURE.md release_version ({found!r}) != canonical-facts release_version ({release_version!r})"
+            )
+        m_ar_vc = re.search(r"`versionCode=(\d+)`", arch_txt)
+        if not m_ar_vc or m_ar_vc.group(1) != str(version_code):
+            found = m_ar_vc.group(1) if m_ar_vc else None
+            errors.append(
+                f"ARCHITECTURE.md versionCode ({found!r}) != canonical-facts android_version_code ({version_code!r})"
+            )
 
     pom_path = repo_root / "pom.xml"
     if pom_path.is_file():
@@ -754,15 +815,15 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
             if max_c != facts.get("terminal_max_cols"):
                 errors.append(f"AnsiTerminalBuffer.MAX_TERMINAL_COLS ({max_c}) != {facts.get('terminal_max_cols')}")
 
-    if (repo_root / "chaos-server/src/main/java/io/shafthq/chaosterm/server/RuntimeDaemonConfig.java").is_file():
-        daemon_main = repo_root / "chaos-server/src/main/java/io/shafthq/chaosterm/server/ChaosDaemonMain.java"
-        if daemon_main.is_file():
-            dm_txt = daemon_main.read_text(encoding="utf-8")
-            m_ver = re.search(r'VERSION\s*=\s*"([^"]+)"', dm_txt)
-            if m_ver and m_ver.group(1) != facts.get("release_version"):
-                errors.append(
-                    f"ChaosDaemonMain.VERSION ({m_ver.group(1)!r}) != canonical-facts release_version ({facts.get('release_version')!r})"
-                )
+    daemon_main = repo_root / "chaos-server/src/main/java/io/shafthq/chaosterm/server/ChaosDaemonMain.java"
+    if daemon_main.is_file():
+        dm_txt = daemon_main.read_text(encoding="utf-8")
+        m_ver = re.search(r'\bVERSION\s*=\s*"([^"]+)"', dm_txt)
+        if not m_ver or m_ver.group(1) != release_version:
+            found = m_ver.group(1) if m_ver else None
+            errors.append(
+                f"ChaosDaemonMain.VERSION ({found!r}) != canonical-facts release_version ({release_version!r})"
+            )
 
     live_java_stems = {
         p.stem

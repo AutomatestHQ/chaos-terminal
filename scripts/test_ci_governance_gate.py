@@ -38,7 +38,7 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
             "# ChaosTerminal — Canonical Agent Governance",
             "",
             "## Identity & Naming Bridge",
-            "Maps ChaosTerminal (*by Automatest*) to `io.shafthq.chaosterm`.",
+            "Maps ChaosTerminal (*by Automatest*, `v3.5.0`) to `io.shafthq.chaosterm` (`versionCode=12`).",
             "",
             "## Module & Entry-Point Map",
             "- See [docs/INDEX.md](docs/INDEX.md) and [ARCHITECTURE.md](ARCHITECTURE.md).",
@@ -152,6 +152,7 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
     )
     (root / "ARCHITECTURE.md").write_text(
         "# Architecture\n\n"
+        "release `3.5.0` (`versionCode=12`).\n"
         "Uses `KernelArpMacGate.java`, `PinnedMtlsFactory.SpkiPinnedTrustManager`, and `PtySessionManager.java`.\n"
         "Back to [README.md](README.md#manual-pairing--setup) and [docs/INDEX.md](docs/INDEX.md).\n",
         encoding="utf-8",
@@ -305,6 +306,19 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
     (srv_pkg / "GoogleOidcVerifier.java").write_text(
         "public class GoogleOidcVerifier { public static final long CLOCK_SKEW_SECONDS = 30L; "
         "private static final long UNKNOWN_KID_REFRESH_COOLDOWN_SECONDS = 30L; }\n",
+        encoding="utf-8",
+    )
+    (root / "chaos-server").mkdir(parents=True, exist_ok=True)
+    (root / "chaos-server/pom.xml").write_text(
+        "<project><Implementation-Version>3.5.0</Implementation-Version></project>\n",
+        encoding="utf-8",
+    )
+    (srv_pkg / "ChaosDaemonMain.java").write_text(
+        'public class ChaosDaemonMain { public static final String VERSION = "3.5.0"; }\n',
+        encoding="utf-8",
+    )
+    (and_pkg / "DiagnosticRetrospectiveStore.java").write_text(
+        'public class DiagnosticRetrospectiveStore { static final String FALLBACK_APP_VERSION_NAME = "3.5.0"; }\n',
         encoding="utf-8",
     )
     (and_pkg / "PhoneDeviceGuard.java").write_text("public class PhoneDeviceGuard {}\n", encoding="utf-8")
@@ -537,6 +551,85 @@ class CiGovernanceGateTests(unittest.TestCase):
             )
             errs = cgg._check_codeql_suppressions_parity(root)
             self.assertTrue(any("DeletedMethodName" in e for e in errs), errs)
+
+    def test_version_parity_fails_closed_on_any_single_file_mismatch(self) -> None:
+        mutations: list[tuple[str, str, str, str]] = [
+            (
+                "android-app/src/main/AndroidManifest.xml",
+                'android:versionName="3.5.0"',
+                'android:versionName="3.4.9"',
+                "versionName",
+            ),
+            (
+                "android-app/src/main/AndroidManifest.xml",
+                'android:versionCode="12"',
+                'android:versionCode="11"',
+                "versionCode",
+            ),
+            (
+                "chaos-server/pom.xml",
+                "<Implementation-Version>3.5.0</Implementation-Version>",
+                "<Implementation-Version>3.4.9</Implementation-Version>",
+                "Implementation-Version",
+            ),
+            (
+                "chaos-server/src/main/java/io/shafthq/chaosterm/server/ChaosDaemonMain.java",
+                'VERSION = "3.5.0"',
+                'VERSION = "3.4.9"',
+                "ChaosDaemonMain.VERSION",
+            ),
+            (
+                "chaos-server/src/main/java/io/shafthq/chaosterm/server/ChaosDaemonMain.java",
+                'public static final String VERSION = "3.5.0";',
+                "",
+                "ChaosDaemonMain.VERSION",
+            ),
+            (
+                "android-app/src/main/java/io/shafthq/chaosterm/android/DiagnosticRetrospectiveStore.java",
+                'FALLBACK_APP_VERSION_NAME = "3.5.0"',
+                'FALLBACK_APP_VERSION_NAME = "3.4.9"',
+                "FALLBACK_APP_VERSION_NAME",
+            ),
+            (
+                "AGENTS.md",
+                "`v3.5.0`",
+                "`v3.4.9`",
+                "AGENTS.md release_version",
+            ),
+            (
+                "AGENTS.md",
+                "`versionCode=12`",
+                "`versionCode=11`",
+                "AGENTS.md versionCode",
+            ),
+            (
+                "ARCHITECTURE.md",
+                "release `3.5.0`",
+                "release `3.4.9`",
+                "ARCHITECTURE.md release_version",
+            ),
+            (
+                "ARCHITECTURE.md",
+                "`versionCode=12`",
+                "`versionCode=11`",
+                "ARCHITECTURE.md versionCode",
+            ),
+        ]
+        for rel_path, old, new, expected_substring in mutations:
+            with self.subTest(rel_path=rel_path, old=old, new=new):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    _seed_valid_synthetic_repo(root)
+                    target = root / rel_path
+                    original = target.read_text(encoding="utf-8")
+                    self.assertIn(old, original)
+                    target.write_text(original.replace(old, new, 1), encoding="utf-8")
+                    errs = cgg._check_canonical_facts_parity(root)
+                    self.assertTrue(
+                        any(expected_substring in e for e in errs),
+                        f"Expected mismatch containing {expected_substring!r} for {rel_path}, got {errs}",
+                    )
+
 
 
 class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):

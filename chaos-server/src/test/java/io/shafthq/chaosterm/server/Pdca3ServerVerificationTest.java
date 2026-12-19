@@ -124,12 +124,31 @@ public final class Pdca3ServerVerificationTest {
                     "-s", "claude", "-x", "120", "-y", "36",
                     "python3", "-u", tuiScript.toString(), readyFlag.toString(), resultFile.toString());
 
-            long readyDeadline = System.currentTimeMillis() + 5_000L;
-            while (!Files.exists(readyFlag) && System.currentTimeMillis() < readyDeadline) {
-                Thread.sleep(40L);
-            }
-            Assert.assertTrue(Files.exists(readyFlag), "Live tmux raw TUI pane must initialize DECSET modes");
-            Thread.sleep(120L);
+            TestWaitHelper.awaitConditionOrFail(
+                    () -> Files.exists(readyFlag),
+                    5_000L,
+                    40L,
+                    "Live tmux raw TUI pane must initialize DECSET modes");
+            TestWaitHelper.awaitConditionOrFail(
+                    () -> {
+                        try {
+                            return runBoundedCommandOutput(
+                                            2_000L,
+                                            PtySessionManager.resolveTmuxBinaryPath(),
+                                            "-L",
+                                            tmuxSock,
+                                            "capture-pane",
+                                            "-p",
+                                            "-t",
+                                            "claude")
+                                    .contains("READY_TUI>");
+                        } catch (Exception e) {
+                            return false;
+                        }
+                    },
+                    5_000L,
+                    30L,
+                    "Live tmux raw TUI pane must render READY_TUI> prompt");
 
             try (E2eeClient c1 = harness.connectE2eeClient()) {
                 String tmuxSid = null;
@@ -318,11 +337,11 @@ public final class Pdca3ServerVerificationTest {
             SessionSummary s = mgr.startSession("icanon-32k", tmpDir.toString(), 100, 30,
                     launcherSh.toString(), "pty", Boolean.FALSE);
 
-            long rDeadline = System.currentTimeMillis() + 5_000L;
-            while (!Files.exists(icanonReady) && System.currentTimeMillis() < rDeadline) {
-                Thread.sleep(30L);
-            }
-            Assert.assertTrue(Files.exists(icanonReady), "ICANON child reader must be ready");
+            TestWaitHelper.awaitConditionOrFail(
+                    () -> Files.exists(icanonReady),
+                    5_000L,
+                    30L,
+                    "ICANON child reader must be ready");
 
             // Build 32,768-byte single-paragraph payload containing ZERO newlines + 1 trailing '\n'
             byte[] singleParagraph32k = new byte[32_768];
@@ -339,11 +358,10 @@ public final class Pdca3ServerVerificationTest {
             Assert.assertTrue(sendCallElapsedMs < 1_500L,
                     "ADV2-SRV-02/07: Non-blocking stdin_to_pty must drain 32 KB without stalling Java caller");
 
-            long doneDeadline = System.currentTimeMillis() + 10_000L;
-            while (!Files.exists(icanonResult) && System.currentTimeMillis() < doneDeadline) {
-                Thread.sleep(40L);
-            }
-            Assert.assertTrue(Files.exists(icanonResult),
+            TestWaitHelper.awaitConditionOrFail(
+                    () -> Files.exists(icanonResult),
+                    10_000L,
+                    40L,
                     "ADV2-SRV-02: 32 KB single-paragraph paste into ICANON PTY must NOT deadlock at 11,776 bytes");
             Assert.assertEquals(Files.readString(icanonResult, StandardCharsets.UTF_8).trim(),
                     "32768:" + expectedSha256,
@@ -358,28 +376,33 @@ public final class Pdca3ServerVerificationTest {
                     abortOut.writeBytes(chunk);
                 }
             });
-            Thread.sleep(150L);
+            mgr.sendInput(sAbort.sessionId(), "echo PASTE_ABORT_\"\"READY\n".getBytes(StandardCharsets.UTF_8));
+            TestWaitHelper.awaitConditionOrFail(
+                    () -> {
+                        synchronized (abortOut) {
+                            return abortOut.toString(StandardCharsets.UTF_8).contains("PASTE_ABORT_READY");
+                        }
+                    },
+                    4_000L,
+                    25L,
+                    "paste-abort shell must be ready before huge paste");
             byte[] hugePaste = new byte[128 * 1024];
             Arrays.fill(hugePaste, (byte) 'Z');
             mgr.sendInput(sAbort.sessionId(), hugePaste);
             // Immediately send Ctrl+C (\x03) + echo marker
             mgr.sendInput(sAbort.sessionId(), new byte[]{0x03});
+            // allow-sleep: short spacing after Ctrl+C so bridge drains abort ahead of recovery command
             Thread.sleep(80L);
             mgr.sendInput(sAbort.sessionId(), "echo AFTER_CTRL_C_ABORT_OK\n".getBytes(StandardCharsets.UTF_8));
 
-            long abortDeadline = System.currentTimeMillis() + 4_000L;
-            boolean sawRecovery = false;
-            while (System.currentTimeMillis() < abortDeadline) {
-                String txt;
-                synchronized (abortOut) {
-                    txt = abortOut.toString(StandardCharsets.UTF_8);
-                }
-                if (txt.contains("AFTER_CTRL_C_ABORT_OK")) {
-                    sawRecovery = true;
-                    break;
-                }
-                Thread.sleep(40L);
-            }
+            boolean sawRecovery = TestWaitHelper.awaitCondition(
+                    () -> {
+                        synchronized (abortOut) {
+                            return abortOut.toString(StandardCharsets.UTF_8).contains("AFTER_CTRL_C_ABORT_OK");
+                        }
+                    },
+                    4_000L,
+                    40L);
             Assert.assertTrue(sawRecovery, "Ctrl+C must immediately abort pending 128 KB paste queue");
         }
     }
@@ -413,15 +436,41 @@ public final class Pdca3ServerVerificationTest {
                     }
                 });
 
-                Thread.sleep(250L);
+                TestWaitHelper.awaitConditionOrFail(
+                        () -> {
+                            try {
+                                String roe = runBoundedCommandOutput(
+                                        2_000L, "tmux", "-L", tmuxSock, "show-options", "-p", "-v", "-t", "split-iso", "remain-on-exit").trim();
+                                String piped = runBoundedCommandOutput(
+                                        2_000L, "tmux", "-L", tmuxSock, "display-message", "-p", "-t", "split-iso", "#{pane_pipe}").trim();
+                                return "on".equalsIgnoreCase(roe) && "1".equals(piped);
+                            } catch (Exception e) {
+                                return false;
+                            }
+                        },
+                        5_000L,
+                        25L,
+                        "ADV2-SRV-03: Primary pane remain-on-exit and pipe-pane bridge must be armed before split");
                 // Open a split pane in split-iso that exits with status 77
                 runBoundedCommand(5_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "split-window", "-t", "split-iso", "/bin/sh -c 'exit 77'");
-                Thread.sleep(300L);
-
+                java.util.concurrent.atomic.AtomicReference<String> lastPanesOut = new java.util.concurrent.atomic.AtomicReference<>("");
+                boolean splitClosed = TestWaitHelper.awaitCondition(
+                        () -> {
+                            try {
+                                String out = runBoundedCommandOutput(2_000L, "tmux", "-L", tmuxSock, "list-panes", "-t", "split-iso", "-F", "#{pane_id}:#{pane_dead}");
+                                lastPanesOut.set(out);
+                                String[] lines = out.trim().split("\\R");
+                                return lines.length == 1 && lines[0].endsWith(":0");
+                            } catch (Exception e) {
+                                return false;
+                            }
+                        },
+                        5_000L,
+                        25L);
                 // Verify split pane closed immediately (NOT stuck as "Pane is dead") and only 1 pane remains
-                String panesOut = runBoundedCommandOutput(5_000L, "tmux", "-L", tmuxSock, "list-panes", "-t", "split-iso", "-F", "#{pane_id}:#{pane_dead}");
+                String panesOut = lastPanesOut.get();
                 String[] paneLines = panesOut.trim().split("\\R");
-                Assert.assertEquals(paneLines.length, 1,
+                Assert.assertTrue(splitClosed && paneLines.length == 1,
                         "ADV2-SRV-03: Split pane must NOT inherit remain-on-exit on, got panes: " + panesOut);
                 Assert.assertTrue(paneLines[0].endsWith(":0"), "Primary pane must still be alive: " + panesOut);
 
@@ -438,7 +487,21 @@ public final class Pdca3ServerVerificationTest {
             try (PtySessionManager mgr2 = new PtySessionManager(true, tmuxSock)) {
                 List<SessionSummary> d2 = mgr2.listSessions(true);
                 Assert.assertTrue(d2.stream().anyMatch(s -> s.title().startsWith("desktop-live")));
-                Thread.sleep(250L);
+                TestWaitHelper.awaitConditionOrFail(
+                        () -> {
+                            try {
+                                String roe = runBoundedCommandOutput(
+                                        2_000L, "tmux", "-L", tmuxSock, "show-options", "-p", "-v", "-t", "desktop-live", "remain-on-exit").trim();
+                                String piped = runBoundedCommandOutput(
+                                        2_000L, "tmux", "-L", tmuxSock, "display-message", "-p", "-t", "desktop-live", "#{pane_pipe}").trim();
+                                return "on".equalsIgnoreCase(roe) && "1".equals(piped);
+                            } catch (Exception e) {
+                                return false;
+                            }
+                        },
+                        5_000L,
+                        25L,
+                        "ADV2-SRV-03: desktop-live remain-on-exit and pipe-pane bridge must be armed before verifying close() cleanup");
             } // mgr2.close() invokes terminate(true) + detachTmuxPipePaneQuietly
 
             String roeAfterClose = runBoundedCommandOutput(
@@ -451,19 +514,23 @@ public final class Pdca3ServerVerificationTest {
                     "ADV2-SRV-03: pane-died hook MUST be unset after daemon close(), got: " + hooksAfterClose);
 
             // Typing `exit` on desktop after daemon shutdown must close session in < 250ms (never "Pane is dead")
-            long tExit0 = System.currentTimeMillis();
             runBoundedCommand(5_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "send-keys", "-t", "desktop-live", "exit", "Enter");
-            boolean closedFast = false;
-            while ((System.currentTimeMillis() - tExit0) < 1_000L) {
-                Process hp = new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "has-session", "-t", "desktop-live")
-                        .redirectErrorStream(true).start();
-                hp.waitFor(500, TimeUnit.MILLISECONDS);
-                if (hp.exitValue() != 0) {
-                    closedFast = true;
-                    break;
-                }
-                Thread.sleep(20L);
-            }
+            boolean closedFast = TestWaitHelper.awaitCondition(
+                    () -> {
+                        try {
+                            Process hp = new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "has-session", "-t", "desktop-live")
+                                    .redirectErrorStream(true).start();
+                            hp.waitFor(500, TimeUnit.MILLISECONDS);
+                            return hp.exitValue() != 0;
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            return false;
+                        } catch (Exception e) {
+                            return false;
+                        }
+                    },
+                    1_000L,
+                    20L);
             Assert.assertTrue(closedFast, "Desktop tmux session must close cleanly on exit without 'Pane is dead'");
         } finally {
             runBoundedCommandQuietly(2_000L, "tmux", "-L", tmuxSock, "kill-server");

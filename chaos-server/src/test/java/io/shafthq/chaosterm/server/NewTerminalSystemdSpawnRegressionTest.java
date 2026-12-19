@@ -265,7 +265,8 @@ public class NewTerminalSystemdSpawnRegressionTest {
                                 + "): "
                                 + transientGuiRes.get().stdout());
 
-                // Wait 1.2s (> 4 watchdog ticks after transient client exit) and verify session is STILL alive!
+                // Measured negative non-occurrence window (> 4 watchdog ticks after transient client exit):
+                // verify the mobile-spawned headed session stays alive without being falsely reaped.
                 Thread.sleep(1_200L);
                 List<SessionSummary> activeNow = mgr.listSessions(true);
                 Assert.assertEquals(
@@ -507,22 +508,21 @@ public class NewTerminalSystemdSpawnRegressionTest {
     private static void waitForOutputSubstring(
             ByteArrayOutputStream out, String expected, long timeoutMs)
             throws InterruptedException {
-        long deadline = System.currentTimeMillis() + timeoutMs;
-        while (System.currentTimeMillis() < deadline) {
-            String current;
+        boolean found = TestWaitHelper.awaitCondition(
+                () -> {
+                    synchronized (out) {
+                        return out.toString(StandardCharsets.UTF_8).contains(expected);
+                    }
+                },
+                timeoutMs,
+                40L);
+        if (!found) {
+            String finalOut;
             synchronized (out) {
-                current = out.toString(StandardCharsets.UTF_8);
+                finalOut = out.toString(StandardCharsets.UTF_8);
             }
-            if (current.contains(expected)) {
-                return;
-            }
-            Thread.sleep(40L);
+            Assert.fail("Timed out waiting for '" + expected + "' in PTY output: " + finalOut);
         }
-        String finalOut;
-        synchronized (out) {
-            finalOut = out.toString(StandardCharsets.UTF_8);
-        }
-        Assert.fail("Timed out waiting for '" + expected + "' in PTY output: " + finalOut);
     }
 
     private static void parkMsWithInterrupt(long ms) throws InterruptedException {
