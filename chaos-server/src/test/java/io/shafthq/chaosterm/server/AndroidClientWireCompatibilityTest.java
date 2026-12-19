@@ -711,12 +711,19 @@ public final class AndroidClientWireCompatibilityTest {
                 // ADV3-05: Detached chaos-desk-* orphan (0 external GUI clients attached at startup) must be reaped automatically!
                 boolean reaped = TestWaitHelper.awaitCondition(() -> {
                     try {
-                        return new ProcessBuilder(resolveSystemBinary("tmux"), "-L", sock, "has-session", "-t", "chaos-desk-instant")
-                                .start().waitFor() != 0;
+                        Process p = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", sock, "has-session", "-t", "chaos-desk-instant")
+                                .redirectErrorStream(true)
+                                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                                .start();
+                        if (!p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                            p.destroyForcibly();
+                            return false;
+                        }
+                        return p.exitValue() != 0;
                     } catch (InterruptedException ie) {
                         Thread.currentThread().interrupt();
                         return false;
-                    } catch (Exception e) {
+                    } catch (java.io.IOException e) {
                         return false;
                     }
                 }, 2_500L, 60L);

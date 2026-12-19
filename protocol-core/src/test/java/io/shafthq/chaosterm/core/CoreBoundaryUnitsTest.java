@@ -60,6 +60,8 @@ public final class CoreBoundaryUnitsTest {
         // Overflow clamp on expiry computation near Long.MAX_VALUE
         Assert.assertEquals(cache.recordIfFresh("cd", Long.MAX_VALUE - 10L, 2), Verdict.ACCEPTED);
         Assert.assertEquals(cache.size(), 2);
+        // CACHE_FULL when maxTrackedNonces live entries have not expired
+        Assert.assertEquals(cache.recordIfFresh("ef", 6_500L, 2), Verdict.CACHE_FULL);
         // Next lookup at full capacity lazily prunes expired "ab" before checking "cd"
         Assert.assertEquals(cache.recordIfFresh("cd", Long.MAX_VALUE - 1L, 2), Verdict.REPLAYED);
         Assert.assertEquals(cache.size(), 1);
@@ -147,6 +149,27 @@ public final class CoreBoundaryUnitsTest {
         sm.setListener(null);
         Assert.assertEquals(sm.onTap(Modifier.ALT), State.LATCHED);
         Assert.assertEquals(notifications.get(), 2);
+
+        // Exact 320ms inclusive double-tap lock boundary vs 321ms unlock boundary
+        sm.clearAll();
+        clock.set(10_000L);
+        Assert.assertEquals(sm.onTap(Modifier.CTRL), State.LATCHED);
+        clock.set(10_320L);
+        Assert.assertEquals(sm.onTap(Modifier.CTRL), State.LOCKED);
+        Assert.assertEquals(sm.onTap(Modifier.CTRL), State.OFF);
+
+        clock.set(11_000L);
+        Assert.assertEquals(sm.onTap(Modifier.SHIFT), State.LATCHED);
+        clock.set(11_321L);
+        Assert.assertEquals(sm.onTap(Modifier.SHIFT), State.OFF);
+
+        // onLongPress locks immediately and survives consumeForKeyDispatch while latched ALT clears
+        Assert.assertEquals(sm.onLongPress(Modifier.CTRL), State.LOCKED);
+        Assert.assertEquals(sm.onTap(Modifier.ALT), State.LATCHED);
+        Chord dispatched = sm.consumeForKeyDispatch();
+        Assert.assertEquals(dispatched, new Chord(true, true, false));
+        Assert.assertEquals(sm.stateOf(Modifier.CTRL), State.LOCKED);
+        Assert.assertEquals(sm.stateOf(Modifier.ALT), State.OFF);
 
         // Exhaustive Chord helper flags & xterm modifier parameter (1..8)
         for (int mask = 0; mask < 8; mask++) {

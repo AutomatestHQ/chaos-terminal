@@ -46,7 +46,7 @@ import java.util.regex.Pattern;
 import javax.net.ssl.SSLContext;
 
 /**
- * CLI entrypoint for the {@code chaos-server} standalone Java 17 terminal daemon (v3.5.0).
+ * CLI entrypoint for the {@code chaos-server} standalone Java 17 terminal daemon.
  *
  * <p>Wires {@link RuntimeDaemonConfig}, {@link ServerRetrospectiveStore}, zero-{@code argv}
  * {@code TUNNEL_TOKEN} passing ({@code CWE-214}), {@code cloudflared /ready} watchdog supervision,

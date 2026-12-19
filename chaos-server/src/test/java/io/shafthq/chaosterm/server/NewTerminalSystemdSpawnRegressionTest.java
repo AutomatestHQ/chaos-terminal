@@ -265,7 +265,7 @@ public class NewTerminalSystemdSpawnRegressionTest {
                                 + "): "
                                 + transientGuiRes.get().stdout());
 
-                // Measured negative non-occurrence window (> 4 watchdog ticks after transient client exit):
+                // allow-sleep: measured negative non-occurrence window (> 4 watchdog ticks after transient client exit)
                 // verify the mobile-spawned headed session stays alive without being falsely reaped.
                 Thread.sleep(1_200L);
                 List<SessionSummary> activeNow = mgr.listSessions(true);
@@ -295,15 +295,16 @@ public class NewTerminalSystemdSpawnRegressionTest {
             }
         } finally {
             System.setIn(prevIn);
-            Files.walk(wrapperDir)
-                    .sorted((a, b) -> b.compareTo(a))
-                    .forEach(
-                            p -> {
-                                try {
-                                    Files.deleteIfExists(p);
-                                } catch (Exception ignored) {
-                                }
-                            });
+            try (var walk = Files.walk(wrapperDir)) {
+                walk.sorted((a, b) -> b.compareTo(a))
+                        .forEach(
+                                p -> {
+                                    try {
+                                        Files.deleteIfExists(p);
+                                    } catch (Exception ignored) {
+                                    }
+                                });
+            }
         }
     }
 
@@ -417,12 +418,12 @@ public class NewTerminalSystemdSpawnRegressionTest {
                                 silentFailScript.toAbsolutePath().toString(),
                                 "pty",
                                 Boolean.FALSE);
-                long waitZeroDeadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(3_000L);
-                while (popMgr.listSessions(false).stream()
-                                .anyMatch(s -> s.sessionId().equals(rapidZero.sessionId()))
-                        && waitZeroDeadlineNs - System.nanoTime() > 0L) {
-                    parkMsWithInterrupt(25L);
-                }
+                TestWaitHelper.awaitConditionOrFail(
+                        () -> popMgr.listSessions(false).stream()
+                                .noneMatch(s -> s.sessionId().equals(rapidZero.sessionId())),
+                        3_000L,
+                        25L,
+                        "P1-SRV-01: rapid-zero session did not exit within 3s");
                 parkMsWithInterrupt(80L);
                 Assert.assertEquals(
                         popMgr.retainedExitedSessionsCount(),
@@ -445,12 +446,11 @@ public class NewTerminalSystemdSpawnRegressionTest {
                                 noisyExitScript.toAbsolutePath().toString(),
                                 "pty",
                                 Boolean.FALSE);
-                long waitNoisyDeadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(3_000L);
-                while (popMgr.getRecentExitedScrollback(noisy.sessionId(), System.currentTimeMillis())
-                                == null
-                        && waitNoisyDeadlineNs - System.nanoTime() > 0L) {
-                    parkMsWithInterrupt(25L);
-                }
+                TestWaitHelper.awaitConditionOrFail(
+                        () -> popMgr.getRecentExitedScrollback(noisy.sessionId(), System.currentTimeMillis()) != null,
+                        3_000L,
+                        25L,
+                        "P1-SRV-01: noisy-exit scrollback was not retained within 3s");
                 Assert.assertEquals(popMgr.retainedExitedSessionsCount(), 1);
                 Assert.assertEquals(
                         popMgr.retainedExitedSessionsCountAt(System.currentTimeMillis() + 5_000L),
@@ -458,15 +458,16 @@ public class NewTerminalSystemdSpawnRegressionTest {
                         "P1-SRV-01: retainedExitedSessionsCount must prune expired TTL entries");
             }
         } finally {
-            Files.walk(tmpDir)
-                    .sorted((a, b) -> b.compareTo(a))
-                    .forEach(
-                            p -> {
-                                try {
-                                    Files.deleteIfExists(p);
-                                } catch (Exception ignored) {
-                                }
-                            });
+            try (var walk = Files.walk(tmpDir)) {
+                walk.sorted((a, b) -> b.compareTo(a))
+                        .forEach(
+                                p -> {
+                                    try {
+                                        Files.deleteIfExists(p);
+                                    } catch (Exception ignored) {
+                                    }
+                                });
+            }
         }
     }
 

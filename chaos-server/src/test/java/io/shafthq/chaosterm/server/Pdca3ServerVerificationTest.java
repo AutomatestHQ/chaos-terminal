@@ -436,13 +436,14 @@ public final class Pdca3ServerVerificationTest {
                     }
                 });
 
+                String tmuxBin = PtySessionManager.resolveTmuxBinaryPath();
                 TestWaitHelper.awaitConditionOrFail(
                         () -> {
                             try {
                                 String roe = runBoundedCommandOutput(
-                                        2_000L, "tmux", "-L", tmuxSock, "show-options", "-p", "-v", "-t", "split-iso", "remain-on-exit").trim();
+                                        2_000L, tmuxBin, "-L", tmuxSock, "show-options", "-p", "-v", "-t", "split-iso", "remain-on-exit").trim();
                                 String piped = runBoundedCommandOutput(
-                                        2_000L, "tmux", "-L", tmuxSock, "display-message", "-p", "-t", "split-iso", "#{pane_pipe}").trim();
+                                        2_000L, tmuxBin, "-L", tmuxSock, "display-message", "-p", "-t", "split-iso", "#{pane_pipe}").trim();
                                 return "on".equalsIgnoreCase(roe) && "1".equals(piped);
                             } catch (Exception e) {
                                 return false;
@@ -452,12 +453,12 @@ public final class Pdca3ServerVerificationTest {
                         25L,
                         "ADV2-SRV-03: Primary pane remain-on-exit and pipe-pane bridge must be armed before split");
                 // Open a split pane in split-iso that exits with status 77
-                runBoundedCommand(5_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "split-window", "-t", "split-iso", "/bin/sh -c 'exit 77'");
+                runBoundedCommand(5_000L, tmuxBin, "-L", tmuxSock, "split-window", "-t", "split-iso", "/bin/sh -c 'exit 77'");
                 java.util.concurrent.atomic.AtomicReference<String> lastPanesOut = new java.util.concurrent.atomic.AtomicReference<>("");
                 boolean splitClosed = TestWaitHelper.awaitCondition(
                         () -> {
                             try {
-                                String out = runBoundedCommandOutput(2_000L, "tmux", "-L", tmuxSock, "list-panes", "-t", "split-iso", "-F", "#{pane_id}:#{pane_dead}");
+                                String out = runBoundedCommandOutput(2_000L, tmuxBin, "-L", tmuxSock, "list-panes", "-t", "split-iso", "-F", "#{pane_id}:#{pane_dead}");
                                 lastPanesOut.set(out);
                                 String[] lines = out.trim().split("\\R");
                                 return lines.length == 1 && lines[0].endsWith(":0");
@@ -482,7 +483,8 @@ public final class Pdca3ServerVerificationTest {
             }
 
             // 2. Daemon shutdown / close() cleanup test: live external session must revert remain-on-exit off
-            runBoundedCommand(5_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "new-session", "-d",
+            String tmuxBin = PtySessionManager.resolveTmuxBinaryPath();
+            runBoundedCommand(5_000L, tmuxBin, "-L", tmuxSock, "new-session", "-d",
                     "-s", "desktop-live", "-x", "120", "-y", "36", "/bin/sh");
             try (PtySessionManager mgr2 = new PtySessionManager(true, tmuxSock)) {
                 List<SessionSummary> d2 = mgr2.listSessions(true);
@@ -491,9 +493,9 @@ public final class Pdca3ServerVerificationTest {
                         () -> {
                             try {
                                 String roe = runBoundedCommandOutput(
-                                        2_000L, "tmux", "-L", tmuxSock, "show-options", "-p", "-v", "-t", "desktop-live", "remain-on-exit").trim();
+                                        2_000L, tmuxBin, "-L", tmuxSock, "show-options", "-p", "-v", "-t", "desktop-live", "remain-on-exit").trim();
                                 String piped = runBoundedCommandOutput(
-                                        2_000L, "tmux", "-L", tmuxSock, "display-message", "-p", "-t", "desktop-live", "#{pane_pipe}").trim();
+                                        2_000L, tmuxBin, "-L", tmuxSock, "display-message", "-p", "-t", "desktop-live", "#{pane_pipe}").trim();
                                 return "on".equalsIgnoreCase(roe) && "1".equals(piped);
                             } catch (Exception e) {
                                 return false;
@@ -505,27 +507,32 @@ public final class Pdca3ServerVerificationTest {
             } // mgr2.close() invokes terminate(true) + detachTmuxPipePaneQuietly
 
             String roeAfterClose = runBoundedCommandOutput(
-                    5_000L, "tmux", "-L", tmuxSock, "show-options", "-p", "-v", "-t", "desktop-live", "remain-on-exit").trim();
+                    5_000L, tmuxBin, "-L", tmuxSock, "show-options", "-p", "-v", "-t", "desktop-live", "remain-on-exit").trim();
             Assert.assertFalse("on".equalsIgnoreCase(roeAfterClose),
                     "ADV2-SRV-03: Pane remain-on-exit MUST be unset after daemon close(), got: " + roeAfterClose);
             String hooksAfterClose = runBoundedCommandOutput(
-                    5_000L, "tmux", "-L", tmuxSock, "show-hooks", "-t", "desktop-live").trim();
+                    5_000L, tmuxBin, "-L", tmuxSock, "show-hooks", "-t", "desktop-live").trim();
             Assert.assertFalse(hooksAfterClose.contains("pane-died"),
                     "ADV2-SRV-03: pane-died hook MUST be unset after daemon close(), got: " + hooksAfterClose);
 
             // Typing `exit` on desktop after daemon shutdown must close session in < 250ms (never "Pane is dead")
-            runBoundedCommand(5_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "send-keys", "-t", "desktop-live", "exit", "Enter");
+            runBoundedCommand(5_000L, tmuxBin, "-L", tmuxSock, "send-keys", "-t", "desktop-live", "exit", "Enter");
             boolean closedFast = TestWaitHelper.awaitCondition(
                     () -> {
                         try {
-                            Process hp = new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "has-session", "-t", "desktop-live")
-                                    .redirectErrorStream(true).start();
-                            hp.waitFor(500, TimeUnit.MILLISECONDS);
+                            Process hp = new ProcessBuilder(tmuxBin, "-L", tmuxSock, "has-session", "-t", "desktop-live")
+                                    .redirectErrorStream(true)
+                                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                                    .start();
+                            if (!hp.waitFor(500, TimeUnit.MILLISECONDS)) {
+                                hp.destroyForcibly();
+                                return false;
+                            }
                             return hp.exitValue() != 0;
                         } catch (InterruptedException ie) {
                             Thread.currentThread().interrupt();
                             return false;
-                        } catch (Exception e) {
+                        } catch (java.io.IOException e) {
                             return false;
                         }
                     },
@@ -533,7 +540,7 @@ public final class Pdca3ServerVerificationTest {
                     20L);
             Assert.assertTrue(closedFast, "Desktop tmux session must close cleanly on exit without 'Pane is dead'");
         } finally {
-            runBoundedCommandQuietly(2_000L, "tmux", "-L", tmuxSock, "kill-server");
+            runBoundedCommandQuietly(2_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "kill-server");
         }
     }
 
@@ -811,15 +818,18 @@ public final class Pdca3ServerVerificationTest {
         }
     }
 
-    private static String runBoundedCommandOutput(long timeoutMs, String... argv) throws Exception {
-        Process p = new ProcessBuilder(argv).redirectErrorStream(true).start();
-        try (InputStream in = p.getInputStream()) {
-            if (!p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
-                p.destroyForcibly();
-                throw new AssertionError("Command timed out: " + Arrays.toString(argv));
-            }
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+    private static String runBoundedCommandOutput(long timeoutMs, String... argv) {
+        BoundedProcessRunner.ProcessResult res =
+                BoundedProcessRunner.run(List.of(argv), timeoutMs, 64 * 1024)
+                        .orElseThrow(() -> new AssertionError("Command failed to launch: " + Arrays.toString(argv)));
+        if (res.timedOut()) {
+            throw new AssertionError("Command timed out: " + Arrays.toString(argv));
         }
+        if (res.exitCode() != 0) {
+            throw new AssertionError(
+                    "Command failed (" + res.exitCode() + "): " + Arrays.toString(argv) + " -> " + res.stdout());
+        }
+        return res.stdout();
     }
 
     private static void runBoundedCommandQuietly(long timeoutMs, String... argv) {

@@ -5,6 +5,7 @@ import io.shafthq.chaosterm.core.StrictJson;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector.HookSignal;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystemException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,6 +13,7 @@ import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -38,7 +40,10 @@ public final class ServerEdgeBoundaryTest {
                 case "flood" -> System.out.print("X".repeat(2_048));
                 case "wait" -> {
                     Path sentinel = Path.of(args[1]);
-                    Files.writeString(sentinel, "started", StandardCharsets.UTF_8);
+                    Files.writeString(
+                            sentinel,
+                            Long.toString(ProcessHandle.current().pid()),
+                            StandardCharsets.UTF_8);
                     new CountDownLatch(1).await(30L, TimeUnit.SECONDS);
                 }
                 default -> System.exit(2);
@@ -62,42 +67,59 @@ public final class ServerEdgeBoundaryTest {
         return FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
     }
 
+    private static boolean isWindowsHost() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+    }
+
+    private static boolean tryCreateSymlink(Path link, Path target) throws IOException {
+        try {
+            Files.createSymbolicLink(link, target);
+            return true;
+        } catch (UnsupportedOperationException | FileSystemException e) {
+            if (isWindowsHost()) {
+                return false;
+            }
+            throw e;
+        }
+    }
+
     @Test
     public void serverRetrospectiveStore_rejectsSymlinksAndTruncatesOversizedRecords() throws Exception {
         Path tmp = Files.createTempDirectory("chaosterm-retro-edge-");
         try {
-            // 1. Symlink state directory rejected
+            // 1. Symlink state directory rejected (mandatory on POSIX; best-effort on non-elevated Windows)
             Path realDir = tmp.resolve("real-state");
             Files.createDirectories(realDir);
             Path symDir = tmp.resolve("sym-state");
-            Files.createSymbolicLink(symDir, realDir);
-            Assert.expectThrows(SecurityException.class, () -> new ServerRetrospectiveStore(symDir));
-
-            // 2. Symlink active log file rejected
-            Path activeDir = tmp.resolve("active-sym-state");
-            ServerRetrospectiveStore activeSymStore = new ServerRetrospectiveStore(activeDir);
             Path outsideFile = tmp.resolve("outside.ndjson");
             Files.writeString(outsideFile, "do-not-touch\n", StandardCharsets.UTF_8);
-            Files.createSymbolicLink(activeSymStore.activeLogPath(), outsideFile);
-            Assert.expectThrows(
-                    SecurityException.class,
-                    () -> activeSymStore.record("INFO", "CAT", "CODE", "detail", 1_765_000_000_000L));
-            Assert.assertEquals(Files.readString(outsideFile, StandardCharsets.UTF_8), "do-not-touch\n");
+            if (tryCreateSymlink(symDir, realDir)) {
+                Assert.expectThrows(SecurityException.class, () -> new ServerRetrospectiveStore(symDir));
 
-            // 3. Symlink rotated log file rejected
-            Path rotDir = tmp.resolve("rot-sym-state");
-            ServerRetrospectiveStore rotSymStore = new ServerRetrospectiveStore(rotDir, 512L, 8);
-            Files.createSymbolicLink(rotSymStore.rotatedLogPath(), outsideFile);
-            Assert.expectThrows(
-                    SecurityException.class,
-                    () -> rotSymStore.record("INFO", "CAT", "CODE", "detail", 1_765_000_000_000L));
+                // 2. Symlink active log file rejected
+                Path activeDir = tmp.resolve("active-sym-state");
+                ServerRetrospectiveStore activeSymStore = new ServerRetrospectiveStore(activeDir);
+                Files.createSymbolicLink(activeSymStore.activeLogPath(), outsideFile);
+                Assert.expectThrows(
+                        SecurityException.class,
+                        () -> activeSymStore.record("INFO", "CAT", "CODE", "detail", 1_765_000_000_000L));
+                Assert.assertEquals(Files.readString(outsideFile, StandardCharsets.UTF_8), "do-not-touch\n");
 
-            // 4. writeAtomicOwnerOnlyText rejects symlink target
-            Path symTarget = tmp.resolve("atomic-link.txt");
-            Files.createSymbolicLink(symTarget, outsideFile);
-            Assert.expectThrows(
-                    SecurityException.class,
-                    () -> ServerRetrospectiveStore.writeAtomicOwnerOnlyText(symTarget, "overwrite"));
+                // 3. Symlink rotated log file rejected
+                Path rotDir = tmp.resolve("rot-sym-state");
+                ServerRetrospectiveStore rotSymStore = new ServerRetrospectiveStore(rotDir, 512L, 8);
+                Files.createSymbolicLink(rotSymStore.rotatedLogPath(), outsideFile);
+                Assert.expectThrows(
+                        SecurityException.class,
+                        () -> rotSymStore.record("INFO", "CAT", "CODE", "detail", 1_765_000_000_000L));
+
+                // 4. writeAtomicOwnerOnlyText rejects symlink target
+                Path symTarget = tmp.resolve("atomic-link.txt");
+                Files.createSymbolicLink(symTarget, outsideFile);
+                Assert.expectThrows(
+                        SecurityException.class,
+                        () -> ServerRetrospectiveStore.writeAtomicOwnerOnlyText(symTarget, "overwrite"));
+            }
 
             // 5. Oversized token & detail truncation + redaction + rotation
             Path validDir = tmp.resolve("valid-state");
@@ -186,6 +208,7 @@ public final class ServerEdgeBoundaryTest {
                     15L,
                     "Child JVM helper did not create startup sentinel");
 
+            long childPid = Long.parseLong(Files.readString(sentinel, StandardCharsets.UTF_8).trim());
             long startNs = System.nanoTime();
             runnerThread.interrupt();
             runnerThread.join(10_000L);
@@ -195,6 +218,11 @@ public final class ServerEdgeBoundaryTest {
             Assert.assertTrue(elapsedMs < 10_000L, "Expected fast termination on interrupt, took " + elapsedMs + "ms");
             Assert.assertEquals(resultRef.get(), Optional.empty());
             Assert.assertTrue(interruptedFlag.get(), "Interrupted status must be preserved on return");
+            TestWaitHelper.awaitConditionOrFail(
+                    () -> ProcessHandle.of(childPid).map(ph -> !ph.isAlive()).orElse(true),
+                    5_000L,
+                    25L,
+                    "Interrupted child JVM PID " + childPid + " must terminate after destroyForcibly()");
 
             // 4. Timeout path destroys long child and reports timedOut=true
             Path timeoutSentinel = tmp.resolve("child-timeout");

@@ -35,6 +35,7 @@ import subprocess
 import sys
 import time
 from urllib.parse import unquote
+import xml.etree.ElementTree as ET
 import zipfile
 
 try:
@@ -650,6 +651,53 @@ def _parse_java_int_constant(java_text: str, const_names: tuple[str, ...]) -> in
     return None
 
 
+def _strip_html_comments_and_fences(md_text: str) -> str:
+    no_fences = _strip_fenced_code_blocks(md_text)
+    return re.sub(r"<!--.*?-->", "", no_fences, flags=re.DOTALL)
+
+
+def _extract_markdown_section(md_text: str, heading_prefix: str) -> str | None:
+    lines = md_text.splitlines()
+    start_idx: int | None = None
+    for idx, line in enumerate(lines):
+        if line.strip().startswith(heading_prefix):
+            start_idx = idx
+            break
+    if start_idx is None:
+        return None
+    end_idx = len(lines)
+    for idx in range(start_idx + 1, len(lines)):
+        if re.match(r"^##\s+", lines[idx]):
+            end_idx = idx
+            break
+    return "\n".join(lines[start_idx:end_idx])
+
+
+def _extract_markdown_intro(md_text: str) -> str:
+    lines = md_text.splitlines()
+    for idx, line in enumerate(lines):
+        if re.match(r"^##\s+", line):
+            return "\n".join(lines[:idx])
+    return md_text
+
+
+def _assert_singleton_value(
+    errors: list[str],
+    label: str,
+    values: list[str],
+    expected: str,
+) -> None:
+    if not values:
+        errors.append(f"{label} (None) != canonical-facts expected ({expected!r})")
+        return
+    unique = sorted(set(values))
+    if len(unique) != 1:
+        errors.append(f"{label} has conflicting duplicate values {unique!r} != canonical-facts ({expected!r})")
+        return
+    if unique[0] != expected:
+        errors.append(f"{label} ({unique[0]!r}) != canonical-facts ({expected!r})")
+
+
 def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
     errors: list[str] = []
     facts_path = repo_root / "docs" / "governance" / "canonical-facts.json"
@@ -666,78 +714,110 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
 
     release_version = facts.get("release_version")
     version_code = facts.get("android_version_code")
-    if not isinstance(release_version, str) or not release_version.strip():
+    valid_release = isinstance(release_version, str) and bool(release_version.strip())
+    valid_vc = isinstance(version_code, int) and not isinstance(version_code, bool) and version_code > 0
+    if not valid_release:
         errors.append("canonical-facts.json missing non-empty string `release_version`")
-    if not isinstance(version_code, int) or isinstance(version_code, bool) or version_code <= 0:
+    if not valid_vc:
         errors.append("canonical-facts.json missing positive integer `android_version_code`")
+    expected_ver = release_version.strip() if valid_release else ""
+    expected_vc_str = str(version_code) if valid_vc else ""
 
     manifest_path = repo_root / "android-app" / "src" / "main" / "AndroidManifest.xml"
-    if manifest_path.is_file():
-        manifest_xml = manifest_path.read_text(encoding="utf-8")
-        if f'package="{facts.get("android_package")}"' not in manifest_xml:
-            errors.append("canonical-facts.json `android_package` does not match AndroidManifest.xml")
-        if f'android:versionName="{release_version}"' not in manifest_xml:
-            errors.append("canonical-facts.json `release_version` does not match AndroidManifest.xml versionName")
-        if f'android:versionCode="{version_code}"' not in manifest_xml:
-            errors.append("canonical-facts.json `android_version_code` does not match AndroidManifest.xml versionCode")
-        if f'android:minSdkVersion="{facts.get("android_min_sdk")}"' not in manifest_xml:
-            errors.append("canonical-facts.json `android_min_sdk` does not match AndroidManifest.xml minSdkVersion")
-        if f'android:targetSdkVersion="{facts.get("android_target_sdk")}"' not in manifest_xml:
-            errors.append("canonical-facts.json `android_target_sdk` does not match AndroidManifest.xml targetSdkVersion")
+    if not manifest_path.is_file():
+        errors.append("Missing required version-parity file: android-app/src/main/AndroidManifest.xml")
+    else:
+        raw_manifest = manifest_path.read_text(encoding="utf-8")
+        cleaned_manifest = re.sub(r"<!--.*?-->", "", raw_manifest, flags=re.DOTALL)
+        try:
+            m_root = ET.fromstring(cleaned_manifest)
+            ans = "{http://schemas.android.com/apk/res/android}"
+            if m_root.attrib.get("package") != facts.get("android_package"):
+                errors.append("canonical-facts.json `android_package` does not match AndroidManifest.xml")
+            if valid_release and m_root.attrib.get(f"{ans}versionName") != expected_ver:
+                errors.append(
+                    f"AndroidManifest.xml versionName ({m_root.attrib.get(f'{ans}versionName')!r}) != canonical-facts release_version ({expected_ver!r})"
+                )
+            if valid_vc and m_root.attrib.get(f"{ans}versionCode") != expected_vc_str:
+                errors.append(
+                    f"AndroidManifest.xml versionCode ({m_root.attrib.get(f'{ans}versionCode')!r}) != canonical-facts android_version_code ({expected_vc_str!r})"
+                )
+            uses_sdk = m_root.find("uses-sdk")
+            min_sdk = uses_sdk.attrib.get(f"{ans}minSdkVersion") if uses_sdk is not None else None
+            target_sdk = uses_sdk.attrib.get(f"{ans}targetSdkVersion") if uses_sdk is not None else None
+            if min_sdk != str(facts.get("android_min_sdk")):
+                errors.append("canonical-facts.json `android_min_sdk` does not match AndroidManifest.xml minSdkVersion")
+            if target_sdk != str(facts.get("android_target_sdk")):
+                errors.append("canonical-facts.json `android_target_sdk` does not match AndroidManifest.xml targetSdkVersion")
+        except ET.ParseError as exc:
+            errors.append(f"AndroidManifest.xml invalid XML: {exc}")
 
     server_pom_path = repo_root / "chaos-server" / "pom.xml"
-    if server_pom_path.is_file():
-        server_pom_xml = server_pom_path.read_text(encoding="utf-8")
-        m_impl_ver = re.search(r"<Implementation-Version>([^<]+)</Implementation-Version>", server_pom_xml)
-        if not m_impl_ver or m_impl_ver.group(1).strip() != release_version:
-            found = m_impl_ver.group(1).strip() if m_impl_ver else None
-            errors.append(
-                f"chaos-server/pom.xml <Implementation-Version> ({found!r}) != canonical-facts release_version ({release_version!r})"
-            )
+    if not server_pom_path.is_file():
+        errors.append("Missing required version-parity file: chaos-server/pom.xml")
+    else:
+        raw_server_pom = server_pom_path.read_text(encoding="utf-8")
+        try:
+            sp_root = ET.fromstring(raw_server_pom)
+            impl_versions = [
+                (elem.text or "").strip()
+                for elem in sp_root.iter()
+                if elem.tag.split("}")[-1] == "Implementation-Version"
+            ]
+            if valid_release:
+                _assert_singleton_value(
+                    errors, "chaos-server/pom.xml <Implementation-Version>", impl_versions, expected_ver
+                )
+        except ET.ParseError as exc:
+            errors.append(f"chaos-server/pom.xml invalid XML: {exc}")
 
     retro_store_path = (
         repo_root / "android-app/src/main/java/io/shafthq/chaosterm/android/DiagnosticRetrospectiveStore.java"
     )
-    if retro_store_path.is_file():
-        rs_txt = retro_store_path.read_text(encoding="utf-8")
-        m_fb_ver = re.search(r'\bFALLBACK_APP_VERSION_NAME\s*=\s*"([^"]+)"', rs_txt)
-        if not m_fb_ver or m_fb_ver.group(1) != release_version:
-            found = m_fb_ver.group(1) if m_fb_ver else None
-            errors.append(
-                f"DiagnosticRetrospectiveStore.FALLBACK_APP_VERSION_NAME ({found!r}) != canonical-facts release_version ({release_version!r})"
+    if not retro_store_path.is_file():
+        errors.append(
+            "Missing required version-parity file: android-app/src/main/java/io/shafthq/chaosterm/android/DiagnosticRetrospectiveStore.java"
+        )
+    else:
+        rs_txt = _strip_java_comments_preserving_lines(retro_store_path.read_text(encoding="utf-8"))
+        fb_matches = re.findall(r'\bstatic\s+final\s+String\s+FALLBACK_APP_VERSION_NAME\s*=\s*"([^"]+)"', rs_txt)
+        if valid_release:
+            _assert_singleton_value(
+                errors, "DiagnosticRetrospectiveStore.FALLBACK_APP_VERSION_NAME", fb_matches, expected_ver
             )
 
     agents_path = repo_root / "AGENTS.md"
-    if agents_path.is_file():
-        agents_txt = agents_path.read_text(encoding="utf-8")
-        m_ag_ver = re.search(r"`v(\d+\.\d+\.\d+[^`]*)`", agents_txt)
-        if not m_ag_ver or m_ag_ver.group(1) != release_version:
-            found = m_ag_ver.group(1) if m_ag_ver else None
-            errors.append(
-                f"AGENTS.md release_version ({found!r}) != canonical-facts release_version ({release_version!r})"
-            )
-        m_ag_vc = re.search(r"`versionCode=(\d+)`", agents_txt)
-        if not m_ag_vc or m_ag_vc.group(1) != str(version_code):
-            found = m_ag_vc.group(1) if m_ag_vc else None
-            errors.append(
-                f"AGENTS.md versionCode ({found!r}) != canonical-facts android_version_code ({version_code!r})"
-            )
+    if not agents_path.is_file():
+        errors.append("Missing required version-parity file: AGENTS.md")
+    else:
+        agents_clean = _strip_html_comments_and_fences(agents_path.read_text(encoding="utf-8"))
+        agents_id = _extract_markdown_section(agents_clean, "## Identity & Naming Bridge")
+        if agents_id is None:
+            errors.append("AGENTS.md missing `## Identity & Naming Bridge` section for version parity")
+        else:
+            if valid_release:
+                ag_vers = re.findall(r"`v(\d+\.\d+\.\d+[^`]*)`", agents_id)
+                _assert_singleton_value(errors, "AGENTS.md release_version", ag_vers, expected_ver)
+            if valid_vc:
+                ag_vcs = re.findall(r"`versionCode=(\d+)`", agents_id)
+                _assert_singleton_value(errors, "AGENTS.md versionCode", ag_vcs, expected_vc_str)
 
     arch_path = repo_root / "ARCHITECTURE.md"
-    if arch_path.is_file():
-        arch_txt = arch_path.read_text(encoding="utf-8")
-        m_ar_ver = re.search(r"\brelease\s+`([^`]+)`", arch_txt)
-        if not m_ar_ver or m_ar_ver.group(1) != release_version:
-            found = m_ar_ver.group(1) if m_ar_ver else None
-            errors.append(
-                f"ARCHITECTURE.md release_version ({found!r}) != canonical-facts release_version ({release_version!r})"
-            )
-        m_ar_vc = re.search(r"`versionCode=(\d+)`", arch_txt)
-        if not m_ar_vc or m_ar_vc.group(1) != str(version_code):
-            found = m_ar_vc.group(1) if m_ar_vc else None
-            errors.append(
-                f"ARCHITECTURE.md versionCode ({found!r}) != canonical-facts android_version_code ({version_code!r})"
-            )
+    if not arch_path.is_file():
+        errors.append("Missing required version-parity file: ARCHITECTURE.md")
+    else:
+        arch_clean = _strip_html_comments_and_fences(arch_path.read_text(encoding="utf-8"))
+        if valid_release:
+            arch_intro = _extract_markdown_intro(arch_clean)
+            ar_vers = re.findall(r"\brelease\s+`([^`]+)`", arch_intro)
+            _assert_singleton_value(errors, "ARCHITECTURE.md release_version", ar_vers, expected_ver)
+        if valid_vc:
+            arch_id = _extract_markdown_section(arch_clean, "## 1. Identity & Backward-Compatibility Naming Bridge")
+            if arch_id is None:
+                errors.append("ARCHITECTURE.md missing `## 1. Identity & Backward-Compatibility Naming Bridge` section")
+            else:
+                ar_vcs = re.findall(r"`versionCode=(\d+)`", arch_id)
+                _assert_singleton_value(errors, "ARCHITECTURE.md versionCode", ar_vcs, expected_vc_str)
 
     pom_path = repo_root / "pom.xml"
     if pom_path.is_file():
@@ -816,14 +896,15 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
                 errors.append(f"AnsiTerminalBuffer.MAX_TERMINAL_COLS ({max_c}) != {facts.get('terminal_max_cols')}")
 
     daemon_main = repo_root / "chaos-server/src/main/java/io/shafthq/chaosterm/server/ChaosDaemonMain.java"
-    if daemon_main.is_file():
-        dm_txt = daemon_main.read_text(encoding="utf-8")
-        m_ver = re.search(r'\bVERSION\s*=\s*"([^"]+)"', dm_txt)
-        if not m_ver or m_ver.group(1) != release_version:
-            found = m_ver.group(1) if m_ver else None
-            errors.append(
-                f"ChaosDaemonMain.VERSION ({found!r}) != canonical-facts release_version ({release_version!r})"
-            )
+    if not daemon_main.is_file():
+        errors.append(
+            "Missing required version-parity file: chaos-server/src/main/java/io/shafthq/chaosterm/server/ChaosDaemonMain.java"
+        )
+    else:
+        dm_txt = _strip_java_comments_preserving_lines(daemon_main.read_text(encoding="utf-8"))
+        dm_matches = re.findall(r'\bstatic\s+final\s+String\s+VERSION\s*=\s*"([^"]+)"', dm_txt)
+        if valid_release:
+            _assert_singleton_value(errors, "ChaosDaemonMain.VERSION", dm_matches, expected_ver)
 
     live_java_stems = {
         p.stem
