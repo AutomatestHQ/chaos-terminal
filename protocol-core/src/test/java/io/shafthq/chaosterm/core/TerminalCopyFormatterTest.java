@@ -210,4 +210,32 @@ public final class TerminalCopyFormatterTest {
                 TerminalCopyFormatter.formatLines(flagBoundary, 0, 1, 80, Mode.SINGLE_LINE),
                 "python3 script.py delegation mode single --target /media/dev/Data");
     }
+
+    @Test
+    public void pureHorizontalBoxBorderStopsCommandBlockRangeAndAlertTruncatesCodePointSafely() {
+        List<StyledLine> boxed =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(1L, "echo first", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "────────────────────", false),
+                        TerminalCopyFormatter.plainStyledLine(3L, "echo second", false));
+        Assert.assertFalse(TerminalCopyFormatter.isLogicalContinuation(boxed.get(0), boxed.get(1), 80));
+        Assert.assertFalse(TerminalCopyFormatter.isLogicalContinuation(boxed.get(1), boxed.get(2), 80));
+        Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(boxed, 0, 80), new int[]{0, 0});
+        Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(boxed, 2, 80), new int[]{2, 2});
+
+        int maxChars = WsEnvelope.MAX_SESSION_ALERT_MESSAGE_CHARS;
+        String emojiAtBoundary = "a".repeat(maxChars - 2) + "\uD83D\uDE00" + "tail";
+        WsEnvelope alert = WsEnvelope.builder(WsEnvelope.TYPE_SESSION_ALERT)
+                .sessionId("s1")
+                .title("t1")
+                .alertKind("FINISHED")
+                .alertSeq(1L)
+                .message(emojiAtBoundary)
+                .activityState("IDLE")
+                .build();
+        Assert.assertTrue(alert.message().endsWith("…"));
+        Assert.assertFalse(
+                Character.isHighSurrogate(alert.message().charAt(alert.message().length() - 2)),
+                "Alert truncation must not leave a lone high surrogate before ellipsis");
+    }
 }

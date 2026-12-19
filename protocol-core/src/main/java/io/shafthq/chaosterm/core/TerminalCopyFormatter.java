@@ -277,7 +277,7 @@ public final class TerminalCopyFormatter {
                 next.softWrapped(),
                 next.isCommandBubble());
         if (cPrev.pureBoxBorder || cNext.pureBoxBorder) {
-            return cPrev.hadGutter || cNext.hadGutter || cPrev.pureBoxBorder || cNext.pureBoxBorder;
+            return false;
         }
         if (hasUnescapedTrailingBackslash(cPrev.rawContent)) {
             return true;

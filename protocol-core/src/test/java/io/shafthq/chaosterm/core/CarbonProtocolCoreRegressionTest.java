@@ -337,6 +337,18 @@ public final class CarbonProtocolCoreRegressionTest {
         Assert.expectThrows(GeneralSecurityException.class,
                 () -> validHs.completeWithServerReply(srvRes.replyFrameJson(), now + 60_001L));
 
+        // Tampered timestampMs in E2EE_REPLY MUST fail signature verification (timestampMs is signed)
+        String tamperedTsReply = srvRes.replyFrameJson()
+                .replace("\"timestampMs\":\"" + now + "\"", "\"timestampMs\":\"" + (now + 1L) + "\"");
+        Assert.expectThrows(GeneralSecurityException.class,
+                () -> validHs.completeWithServerReply(tamperedTsReply, now + 10L));
+
+        // Missing timestampMs in E2EE_REPLY MUST be rejected
+        String missingTsReply = srvRes.replyFrameJson()
+                .replace("\"timestampMs\":\"" + now + "\",", "");
+        Assert.expectThrows(GeneralSecurityException.class,
+                () -> validHs.completeWithServerReply(missingTsReply, now + 10L));
+
         PinnedEcdhE2eeChannel clientCh = validHs.completeWithServerReply(srvRes.replyFrameJson(), now + 10L);
         PinnedEcdhE2eeChannel serverCh = srvRes.channel();
 

@@ -517,7 +517,6 @@ public final class WsEnvelopeCodec {
     private static final int MAX_SUBAGENT_FIELD_CHARS = 200;
     private static final int MAX_OPTION_LABEL_CHARS = 240;
     private static final int MAX_OPTION_DESC_CHARS = 480;
-    private static final int MAX_OPTION_WIRE_CHARS = 240;
 
     private static String sanitizeWireValue(String mode, String wire) {
         if (wire == null || wire.isEmpty()) {
