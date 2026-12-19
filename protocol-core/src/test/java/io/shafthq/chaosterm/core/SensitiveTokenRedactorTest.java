@@ -80,6 +80,11 @@ public final class SensitiveTokenRedactorTest {
         Assert.assertEquals(SensitiveTokenRedactor.redact(out), out);
         Assert.assertEquals(SensitiveTokenRedactor.redact("Authorization: Bearer " + jwt), "Authorization: Bearer <redacted-jwt>");
         Assert.assertEquals(SensitiveTokenRedactor.redact("Bearer Bearer realTok"), "Bearer Bearer <redacted-token>");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("Authorization: Bearer Bearer realTok"), "Authorization: Bearer Bearer <redacted-token>");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("Authorization: Token Bearer realTok"), "Authorization: Token Bearer <redacted-token>");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("Authorization: Basic Bearer realTok"), "Authorization: Basic Bearer <redacted-token>");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("Authorization: Bearer \"tok_quoted\""), "Authorization: Bearer \"<redacted-token>\"");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("Bearer \\\"tok_esc\\\""), "Bearer \\\"<redacted-token>\\\"");
         Assert.assertEquals(SensitiveTokenRedactor.redact("TUNNEL_TOKEN=Bearer realSecret123"), "TUNNEL_TOKEN=<redacted-secret> <redacted-token>");
         Assert.assertEquals(SensitiveTokenRedactor.redact("client_secret=\"\""), "client_secret=\"\"");
         Assert.assertEquals(SensitiveTokenRedactor.redact("beyJnotjwt.a.b"), "beyJnotjwt.a.b");
@@ -117,6 +122,32 @@ public final class SensitiveTokenRedactorTest {
         Assert.assertFalse(outEsc.contains("dXNlcg=="), outEsc);
         Assert.assertEquals(outEsc, "\\\"client_secret\\\": \\\"<redacted-secret>\\\" CHAOSTERM_FOO_PASSWORD=\\\"<redacted-secret>\\\" \\\"Authorization\\\": \\\"Basic <redacted-token>\\\"");
         Assert.assertEquals(SensitiveTokenRedactor.redact(outEsc), outEsc);
+
+        // Double-JSON-escaped inner quotes (\\\" -> 3 backslashes) and trailing escaped backslashes (\\\\\" -> 5 backslashes)
+        String dblEscDigest = "\\\"Authorization\\\": \\\"Digest username=\\\\\\\"alice\\\\\\\", response=\\\\\\\"deadbeef\\\\\\\"\\\"";
+        String outDblDigest = SensitiveTokenRedactor.redact(dblEscDigest);
+        Assert.assertFalse(outDblDigest.contains("alice"), outDblDigest);
+        Assert.assertFalse(outDblDigest.contains("deadbeef"), outDblDigest);
+        Assert.assertEquals(outDblDigest, "\\\"Authorization\\\": \\\"Digest <redacted-token>\\\"");
+
+        String dblEscSecret = "\\\"client_secret\\\": \\\"cs_with \\\\\\\"esc\\\\\\\" val\\\"";
+        String outDblSecret = SensitiveTokenRedactor.redact(dblEscSecret);
+        Assert.assertFalse(outDblSecret.contains("cs_with"), outDblSecret);
+        Assert.assertFalse(outDblSecret.contains("esc"), outDblSecret);
+        Assert.assertEquals(outDblSecret, "\\\"client_secret\\\": \\\"<redacted-secret>\\\"");
+
+        String fiveBs = "\\\"client_secret\\\": \\\"tok\\\\\\\\\\\" next=ok";
+        String outFiveBs = SensitiveTokenRedactor.redact(fiveBs);
+        Assert.assertFalse(outFiveBs.contains("tok"), outFiveBs);
+        Assert.assertEquals(outFiveBs, "\\\"client_secret\\\": \\\"<redacted-secret>\\\" next=ok");
+
+        // Unquoted Digest must not split inside quoted parameter values containing ';' or '|'
+        String digestQuotedDelims = "Authorization: Digest username=\"a;b\", response=\"c|d\" | Authorization: raw_after_digest";
+        String outDigestQuoted = SensitiveTokenRedactor.redact(digestQuotedDelims);
+        Assert.assertFalse(outDigestQuoted.contains("a;b"), outDigestQuoted);
+        Assert.assertFalse(outDigestQuoted.contains("c|d"), outDigestQuoted);
+        Assert.assertFalse(outDigestQuoted.contains("raw_after_digest"), outDigestQuoted);
+        Assert.assertEquals(outDigestQuoted, "Authorization: Digest <redacted-token> | Authorization: <redacted-token>");
 
         // Multiline quoted secrets (closed & unclosed)
         String multilineClosed = "client_secret=\"line1\nline2\" ok=1";
@@ -163,6 +194,9 @@ public final class SensitiveTokenRedactorTest {
         Assert.assertEquals(
                 SensitiveTokenRedactor.redact("fe80::1:timeout fe80::1:refused 2001:db8::1:denied ::1:error fe80::1.local"),
                 "<redacted-ip>:timeout <redacted-ip>:refused <redacted-ip>:denied <redacted-ip>:error <redacted-ip>.local");
+        Assert.assertEquals(
+                SensitiveTokenRedactor.redact("foo.fe80::1 err...::1"),
+                "foo.<redacted-ip> err...<redacted-ip>");
 
         // Non-IPv6 literals must remain untouched
         String benign = "ts=12:34:56 ms=09:15:00.123 iso=2026-12-19T21:03:48Z host=localhost:9443 "

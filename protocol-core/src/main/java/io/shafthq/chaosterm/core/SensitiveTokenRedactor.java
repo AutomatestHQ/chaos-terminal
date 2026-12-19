@@ -272,7 +272,7 @@ public final class SensitiveTokenRedactor {
                 int valStart = quoted[0];
                 int valEnd = quoted[1];
                 nextCursor = quoted[2];
-                int schemeEnd = matchAuthSchemePrefixEnd(input, valStart, valEnd);
+                int schemeEnd = headerSchemeEnd(input, valStart, valEnd);
                 credStart = schemeEnd >= 0 ? schemeEnd : valStart;
                 credEnd = valEnd;
                 while (credEnd > credStart
@@ -280,33 +280,16 @@ public final class SensitiveTokenRedactor {
                     credEnd--;
                 }
             } else {
-                int schemeEnd = matchAuthSchemePrefixEnd(input, pos, len);
-                if (schemeEnd >= 0) {
-                    boolean isDigest = input.regionMatches(true, pos, "digest", 0, 6);
-                    credStart = schemeEnd;
-                    credEnd = credStart;
-                    if (isDigest) {
-                        while (credEnd < len && !isDigestValueTerminator(input.charAt(credEnd))) {
-                            credEnd++;
-                        }
-                        while (credEnd > credStart
-                                && (input.charAt(credEnd - 1) == ' '
-                                        || input.charAt(credEnd - 1) == '\t')) {
-                            credEnd--;
-                        }
-                    } else {
-                        while (credEnd < len && !isBearerTokenTerminator(input.charAt(credEnd))) {
-                            credEnd++;
-                        }
-                    }
-                } else {
-                    credStart = pos;
-                    credEnd = pos;
-                    while (credEnd < len && !isBearerTokenTerminator(input.charAt(credEnd))) {
-                        credEnd++;
-                    }
+                int[] unquoted = selectUnquotedHeaderValueSpan(input, pos, len);
+                if (unquoted == null) {
+                    // Repeated scheme keyword like "Authorization: Bearer Bearer <tok>" -> let bearer pass handle it.
+                    int repeatPos = headerSchemeEnd(input, pos, len);
+                    i = repeatPos >= 0 ? repeatPos : pos;
+                    continue;
                 }
-                nextCursor = credEnd;
+                credStart = unquoted[0];
+                credEnd = unquoted[1];
+                nextCursor = unquoted[2];
             }
             if (credEnd > credStart && !isKnownRedactedPlaceholder(input, credStart, credEnd)) {
                 if (out == null) {
@@ -440,12 +423,23 @@ public final class SensitiveTokenRedactor {
         while (valEnd < len) {
             char vc = s.charAt(valEnd);
             if (escapedQuote) {
-                if (vc == '\\' && valEnd + 1 < len) {
-                    if (s.charAt(valEnd + 1) == quote) {
-                        nextCursor = valEnd + 2;
-                        break;
+                if (vc == '\\') {
+                    int bs = 1;
+                    while (valEnd + bs < len && s.charAt(valEnd + bs) == '\\') {
+                        bs++;
                     }
-                    valEnd += 2;
+                    if (valEnd + bs < len && s.charAt(valEnd + bs) == quote) {
+                        // In JSON-escaped strings, a closing quote has 1, 5, 9, ... leading backslashes;
+                        // 3, 7, ... represents an escaped inner quote (\\\" -> literal \").
+                        if ((bs & 3) == 1) {
+                            valEnd = valEnd + bs - 1;
+                            nextCursor = valEnd + 2;
+                            break;
+                        }
+                        valEnd += bs + 1;
+                        continue;
+                    }
+                    valEnd += bs;
                     continue;
                 }
                 valEnd++;
@@ -464,7 +458,64 @@ public final class SensitiveTokenRedactor {
         return new int[]{valStart, valEnd, nextCursor};
     }
 
-    private static int matchAuthSchemePrefixEnd(String s, int start, int limit) {
+    private static int[] selectUnquotedHeaderValueSpan(String input, int pos, int len) {
+        int schemeEnd = headerSchemeEnd(input, pos, len);
+        int credStart = schemeEnd >= 0 ? schemeEnd : pos;
+        if (schemeEnd >= 0 && input.regionMatches(true, pos, "digest", 0, 6)) {
+            int credEnd = scanDigestHeaderValueEnd(input, credStart, len);
+            return new int[]{credStart, credEnd, credEnd};
+        }
+        int[] quotedCred = scanQuotedValueSpan(input, credStart);
+        if (quotedCred != null) {
+            return quotedCred;
+        }
+        int credEnd = credStart;
+        while (credEnd < len && !isBearerTokenTerminator(input.charAt(credEnd))) {
+            credEnd++;
+        }
+        if (credEnd - credStart == 6
+                && input.regionMatches(true, credStart, "bearer", 0, 6)
+                && credEnd < len
+                && (input.charAt(credEnd) == ' ' || input.charAt(credEnd) == '\t')) {
+            return null;
+        }
+        return new int[]{credStart, credEnd, credEnd};
+    }
+
+    private static int scanDigestHeaderValueEnd(String input, int start, int len) {
+        int credEnd = start;
+        boolean inQuote = false;
+        while (credEnd < len) {
+            char c = input.charAt(credEnd);
+            if (inQuote) {
+                if (c == '\\' && credEnd + 1 < len) {
+                    credEnd += 2;
+                    continue;
+                }
+                if (c == '"') {
+                    inQuote = false;
+                }
+                credEnd++;
+                continue;
+            }
+            if (c == '"') {
+                inQuote = true;
+                credEnd++;
+                continue;
+            }
+            if (isDigestValueTerminator(c)) {
+                break;
+            }
+            credEnd++;
+        }
+        while (credEnd > start
+                && (input.charAt(credEnd - 1) == ' ' || input.charAt(credEnd - 1) == '\t')) {
+            credEnd--;
+        }
+        return credEnd;
+    }
+
+    private static int headerSchemeEnd(String s, int start, int limit) {
         String[] schemes = {"bearer", "basic", "token", "apikey", "digest"};
         for (int idx = 0; idx < schemes.length; idx++) {
             String scheme = schemes[idx];
@@ -512,16 +563,29 @@ public final class SensitiveTokenRedactor {
             while (pos < len && (input.charAt(pos) == ' ' || input.charAt(pos) == '\t')) {
                 pos++;
             }
-            int tokStart = pos;
-            int tokEnd = pos;
-            while (tokEnd < len && !isBearerTokenTerminator(input.charAt(tokEnd))) {
-                tokEnd++;
+            int[] quotedTok = scanQuotedValueSpan(input, pos);
+            int tokStart;
+            int tokEnd;
+            int nextCursor;
+            if (quotedTok != null) {
+                tokStart = quotedTok[0];
+                tokEnd = quotedTok[1];
+                nextCursor = quotedTok[2];
+            } else {
+                tokStart = pos;
+                tokEnd = pos;
+                while (tokEnd < len && !isBearerTokenTerminator(input.charAt(tokEnd))) {
+                    tokEnd++;
+                }
+                nextCursor = tokEnd;
             }
             if (tokEnd <= tokStart) {
-                i = pos;
+                i = Math.max(nextCursor, pos);
                 continue;
             }
-            if (tokEnd - tokStart == 6 && input.regionMatches(true, tokStart, "bearer", 0, 6)) {
+            if (quotedTok == null
+                    && tokEnd - tokStart == 6
+                    && input.regionMatches(true, tokStart, "bearer", 0, 6)) {
                 i = tokStart;
                 continue;
             }
@@ -532,7 +596,7 @@ public final class SensitiveTokenRedactor {
                 out.append(input, copiedUpTo, tokStart).append(REDACTED_TOKEN);
                 copiedUpTo = tokEnd;
             }
-            i = tokEnd;
+            i = Math.max(nextCursor, pos);
         }
         if (out == null) {
             return input;
@@ -653,7 +717,10 @@ public final class SensitiveTokenRedactor {
                 effectiveEnd = trim - 1;
             }
             int candStart = spanStart;
-            if (candStart > 0 && isIdentChar(input.charAt(candStart - 1))) {
+            while (candStart < effectiveEnd && input.charAt(candStart) == '.') {
+                candStart++;
+            }
+            if (candStart == spanStart && candStart > 0 && isIdentChar(input.charAt(candStart - 1))) {
                 int firstColon = input.indexOf(':', candStart);
                 if (firstColon < 0 || firstColon >= effectiveEnd) {
                     i = spanEnd;

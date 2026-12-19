@@ -251,20 +251,28 @@ public final class HostSudoSupportTest {
             String exact127Py = "/" + "a".repeat(123); // "#!" + 124 chars + "\n" = 127 bytes <= 127
             Assert.assertTrue(HostSudoSupport.renderNnpExecPythonScript(binDir, exact127Py).startsWith("#!" + exact127Py + "\n"));
 
-            // Python double-quoted string escaping neutralizes newlines, CR, NUL, quotes, and backslashes.
+            // Python double-quoted string escaping neutralizes newlines, CR, NUL, quotes, and backslashes cross-platform.
             Assert.assertEquals(
                     HostSudoSupport.pythonDoubleQuotedString("/tmp/ct\nline\rnext\0nul\"q\\s"),
                     "/tmp/ct\\nline\\rnext\\x00nul\\\"q\\\\s");
-            Path weirdDir = Path.of("/tmp/ct\nline\rnext\"q\\s");
             String realPy = HostSudoSupport.resolveTrustedPython3BinaryPath();
             String escapedTarget = !realPy.isEmpty() ? realPy : "/usr/bin/python3";
-            String escapedScript = HostSudoSupport.renderNnpExecPythonScript(weirdDir, escapedTarget);
-            Assert.assertTrue(
-                    escapedScript.contains("_NOSUDO_BIN = \"/tmp/ct\\nline\\rnext\\\"q\\\\s\""),
-                    "Expected fully escaped Python string literal: " + escapedScript);
+            if (!HostSudoSupport.OS_WINDOWS.equals(
+                    HostSudoSupport.detectHostOsFamily(System.getProperty("os.name", "")))) {
+                Path weirdDir = Path.of("/tmp/ct\nline\rnext\"q\\s");
+                String escapedScript = HostSudoSupport.renderNnpExecPythonScript(weirdDir, escapedTarget);
+                Assert.assertTrue(
+                        escapedScript.contains("_NOSUDO_BIN = \"/tmp/ct\\nline\\rnext\\\"q\\\\s\""),
+                        "Expected fully escaped Python string literal: " + escapedScript);
+            } else {
+                Path winSafeDir = tmp.resolve("bin-nosudo");
+                String winScript = HostSudoSupport.renderNnpExecPythonScript(winSafeDir, escapedTarget);
+                String expectedEsc = HostSudoSupport.pythonDoubleQuotedString(winSafeDir.toString());
+                Assert.assertTrue(winScript.contains("_NOSUDO_BIN = \"" + expectedEsc + "\""));
+            }
 
             // Non-empty absolute pinned interpreter emits pinned shebang & runtime availability exit 126 check.
-            String missingAbsPy = tmp.resolve("missing-python3").toString();
+            String missingAbsPy = "/nonexistent/chaosterm-missing-python3";
             String missingPinnedScript = HostSudoSupport.renderNnpExecPythonScript(binDir, missingAbsPy);
             Assert.assertTrue(missingPinnedScript.startsWith("#!" + missingAbsPy + "\n"));
             Assert.assertFalse(missingPinnedScript.contains("/usr/bin/env python3"));
@@ -307,9 +315,16 @@ public final class HostSudoSupportTest {
                         && Files.isReadable(Path.of("/proc/self/status"))) {
                     List<String> probeCmd = support.preparePosixShellCommand(
                             List.of("/bin/cat", "/proc/self/status"), realPy, true);
-                    Process nnpProc = new ProcessBuilder(probeCmd).redirectErrorStream(true).start();
-                    String statusOut = new String(nnpProc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-                    Assert.assertTrue(nnpProc.waitFor(5, TimeUnit.SECONDS));
+                    Path nnpOut = Files.createTempFile(tmp, "chaosterm-nnp-out-", ".log");
+                    Process nnpProc = new ProcessBuilder(probeCmd)
+                            .redirectErrorStream(true)
+                            .redirectOutput(nnpOut.toFile())
+                            .start();
+                    if (!nnpProc.waitFor(5, TimeUnit.SECONDS)) {
+                        nnpProc.destroyForcibly();
+                        Assert.fail("nnp-exec probe timed out");
+                    }
+                    String statusOut = Files.readString(nnpOut, StandardCharsets.UTF_8);
                     Assert.assertEquals(nnpProc.exitValue(), 0, "nnp-exec failed: " + statusOut);
                     Assert.assertTrue(
                             HostSudoSupport.parseLinuxProcNoNewPrivsLocked(statusOut),
