@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deterministic zero-Gradle / zero-AAR standalone Android API 35+ APK builder for io.shafthq.chaosterm.android (ChaosTerminal).
-# Pipeline: JDK/SDK preflight -> stage 0600 AndroidManifest.merged.xml -> aapt2 compile -> aapt2 link -> javac --release 17 -> d8 --min-api 29 -> zip -X -> zipalign -> apksigner (env: secrets, RETRO-CARBON-16)
+# Pipeline: JDK/SDK preflight -> stage 0600 AndroidManifest.merged.xml -> aapt2 compile -> aapt2 link -> javac --release 17 -> d8 --min-api 29 -> zipfile (1980-01-01) -> zipalign -> apksigner (env: secrets, RETRO-CARBON-16)
 set -euo pipefail
 
 RUN_JVM_TESTS=0
@@ -373,6 +373,15 @@ discover_protocol_core_jar() {
   return 1
 }
 
+run_mvn() {
+  local retry_wrapper="$REPO_ROOT/scripts/mvn_retry.sh"
+  if [ -f "$retry_wrapper" ]; then
+    bash "$retry_wrapper" "$@"
+  else
+    mvn "$@"
+  fi
+}
+
 if [ -n "${CHAOSTERM_CORE_CLASSES:-}" ]; then
   if [ ! -e "$CHAOSTERM_CORE_CLASSES" ]; then
     echo "ERROR: Explicit CHAOSTERM_CORE_CLASSES path does not exist: $CHAOSTERM_CORE_CLASSES" >&2
@@ -385,7 +394,7 @@ else
       exit 1
     fi
     echo "[preflight] Building protocol-core JAR via Maven..."
-    mvn -B -ntp "-Dmaven.repo.local=$(to_host_path "$M2_REPO")" -f "$(to_host_path "$REPO_ROOT/pom.xml")" -pl protocol-core package -DskipTests
+    run_mvn -B -ntp "-Dmaven.repo.local=$(to_host_path "$M2_REPO")" -f "$(to_host_path "$REPO_ROOT/pom.xml")" -pl protocol-core package -DskipTests
     if ! CHAOSTERM_CORE_CLASSES="$(discover_protocol_core_jar)"; then
       echo "ERROR: Failed to locate built protocol-core-*.jar in $REPO_ROOT/protocol-core/target/" >&2
       exit 1
@@ -538,7 +547,7 @@ else
 fi
 
 "$PYTHON_BIN" -c 'import pathlib, shutil, sys; p = pathlib.Path(sys.argv[1]); shutil.rmtree(p) if p.exists() else None' "$(to_host_path "$BUILD_DIR")"
-mkdir -p "$GEN_SRC_DIR" "$CLASSES_DIR" "$DEX_DIR" "$SCRIPT_DIR/src/main/assets"
+mkdir -p "$GEN_SRC_DIR" "$CLASSES_DIR" "$DEX_DIR"
 
 # Stage 0600 AndroidManifest.merged.xml inside $BUILD_DIR without mutating tracked src/main/AndroidManifest.xml.
 "$PYTHON_BIN" - "$(to_host_path "$SCRIPT_DIR/src/main/AndroidManifest.xml")" "$(to_host_path "$SCRIPT_DIR/src/main/assets/chaosterm-lock.properties")" "$(to_host_path "$MERGED_MANIFEST")" << 'PY'
@@ -562,13 +571,13 @@ if lock_props.is_file():
         else:
             continue
         if k.strip() == "GOOGLE_OAUTH_CLIENT_ID":
-            oauth_client_id = v.strip().replace("\\:", ":").replace("\\=", "=").replace("\\\\", "\\")
+            oauth_client_id = re.sub(r"\\([:=\\])", r"\1", v.strip())
             break
 
 suffix = ".apps.googleusercontent.com"
 if oauth_client_id.endswith(suffix):
     prefix = oauth_client_id[: -len(suffix)]
-    if prefix and not prefix.startswith(("chaosterm-", "unsealed-")):
+    if prefix and not prefix.startswith(("chaosterm-", "unsealed-", "chaos-terminal-")):
         if not re.fullmatch(r"[A-Za-z0-9._-]+", prefix):
             raise SystemExit(f"ERROR: Invalid characters in GOOGLE_OAUTH_CLIENT_ID prefix: {prefix!r}")
         rev_scheme = f"com.googleusercontent.apps.{prefix}"
@@ -597,13 +606,18 @@ echo "[1/7] Compiling Android resources with aapt2..."
   -o "$(to_host_path "$RES_ZIP")"
 
 echo "[2/7] Linking staged AndroidManifest.merged.xml + resources against API 35..."
+AAPT2_LINK_ARGS=(
+  -I "$(to_host_path "$ANDROID_JAR")"
+  --manifest "$(to_host_path "$MERGED_MANIFEST")"
+  --java "$(to_host_path "$GEN_SRC_DIR")"
+  --min-sdk-version 29
+  --target-sdk-version 35
+)
+if [ -d "$SCRIPT_DIR/src/main/assets" ]; then
+  AAPT2_LINK_ARGS+=(-A "$(to_host_path "$SCRIPT_DIR/src/main/assets")")
+fi
 "$AAPT2" link \
-  -I "$(to_host_path "$ANDROID_JAR")" \
-  --manifest "$(to_host_path "$MERGED_MANIFEST")" \
-  --java "$(to_host_path "$GEN_SRC_DIR")" \
-  --min-sdk-version 29 \
-  --target-sdk-version 35 \
-  -A "$(to_host_path "$SCRIPT_DIR/src/main/assets")" \
+  "${AAPT2_LINK_ARGS[@]}" \
   -o "$(to_host_path "$UNALIGNED_APK")" \
   "$(to_host_path "$RES_ZIP")"
 
@@ -676,19 +690,69 @@ if [ "$RUN_JVM_TESTS" -eq 1 ]; then
     echo "[jvm-tests] No Android JVM test sources found under src/test/java; skipping."
   else
     echo "[jvm-tests] Compiling & executing pure-JVM Android TestNG suite (${#TEST_SOURCES[@]} source file(s))..."
-    TESTNG_JAR="$(find "$M2_REPO/org/testng/testng" -name "testng-*.jar" ! -name "*-sources.jar" ! -name "*-javadoc.jar" 2>/dev/null | sort -V | tail -n 1 || true)"
+    pick_latest_jar() {
+      local prefix="$1"
+      shift
+      local host_roots=()
+      local raw_root=""
+      for raw_root in "$@"; do
+        host_roots+=("$(to_host_path "$raw_root")")
+      done
+      if [ "${#host_roots[@]}" -eq 0 ]; then
+        return 0
+      fi
+      local picked=""
+      picked="$("$PYTHON_BIN" - "$prefix" "${host_roots[@]}" << 'PY'
+import pathlib, re, sys
+prefix = sys.argv[1]
+ver_re = re.compile(r"(\d+(?:\.\d+)*)(?:[.-](.+))?")
+matches = []
+for raw_root in sys.argv[2:]:
+    root = pathlib.Path(raw_root)
+    if not root.is_dir():
+        continue
+    for p in root.rglob(f"{prefix}-*.jar"):
+        if (
+            not p.is_file()
+            or p.name.startswith("original-")
+            or p.name.endswith(("-sources.jar", "-javadoc.jar", "-tests.jar"))
+        ):
+            continue
+        m = ver_re.fullmatch(p.stem[len(prefix) + 1:])
+        if not m:
+            continue
+        nums = tuple(int(x) for x in m.group(1).split("."))
+        qualifier = m.group(2)
+        is_ga = 1 if not qualifier else 0
+        matches.append((is_ga, nums, (qualifier or "").lower(), str(p)))
+if matches:
+    matches.sort()
+    print(matches[-1][3])
+PY
+      )"
+      picked="${picked%$'\r'}"
+      if [ -n "$picked" ]; then
+        printf '%s\n' "$picked"
+      fi
+    }
+
+    TESTNG_JAR="$(pick_latest_jar testng "$M2_REPO/org/testng/testng" || true)"
     if [ -z "$TESTNG_JAR" ] && command -v mvn >/dev/null 2>&1; then
-      mvn -B -ntp "-Dmaven.repo.local=$(to_host_path "$M2_REPO")" -f "$(to_host_path "$REPO_ROOT/pom.xml")" -pl protocol-core test-compile >/dev/null
-      TESTNG_JAR="$(find "$M2_REPO/org/testng/testng" -name "testng-*.jar" ! -name "*-sources.jar" ! -name "*-javadoc.jar" 2>/dev/null | sort -V | tail -n 1 || true)"
+      MVN_TEST_LOG="$BUILD_DIR/mvn-test-compile.log"
+      if ! run_mvn -B -ntp "-Dmaven.repo.local=$(to_host_path "$M2_REPO")" -f "$(to_host_path "$REPO_ROOT/pom.xml")" -pl protocol-core test-compile >"$MVN_TEST_LOG" 2>&1; then
+        cat "$MVN_TEST_LOG" >&2
+        exit 1
+      fi
+      TESTNG_JAR="$(pick_latest_jar testng "$M2_REPO/org/testng/testng" || true)"
     fi
     if [ -z "$TESTNG_JAR" ]; then
       echo "ERROR: Could not locate TestNG JAR under $M2_REPO for --run-jvm-tests." >&2
       exit 1
     fi
-    JCOMMANDER_JAR="$(find "$M2_REPO/org/jcommander/jcommander" "$M2_REPO/com/beust/jcommander" -name "jcommander-*.jar" ! -name "*-sources.jar" 2>/dev/null | sort -V | tail -n 1 || true)"
-    SLF4J_API_JAR="$(find "$M2_REPO/org/slf4j/slf4j-api" -name "slf4j-api-*.jar" ! -name "*-sources.jar" 2>/dev/null | sort -V | tail -n 1 || true)"
-    SLF4J_SIMPLE_JAR="$(find "$M2_REPO/org/slf4j/slf4j-simple" -name "slf4j-simple-*.jar" ! -name "*-sources.jar" 2>/dev/null | sort -V | tail -n 1 || true)"
-    JQUERY_JAR="$(find "$M2_REPO/org/webjars/jquery" -name "jquery-*.jar" ! -name "*-sources.jar" 2>/dev/null | sort -V | tail -n 1 || true)"
+    JCOMMANDER_JAR="$(pick_latest_jar jcommander "$M2_REPO/org/jcommander/jcommander" "$M2_REPO/com/beust/jcommander" || true)"
+    SLF4J_API_JAR="$(pick_latest_jar slf4j-api "$M2_REPO/org/slf4j/slf4j-api" || true)"
+    SLF4J_SIMPLE_JAR="$(pick_latest_jar slf4j-simple "$M2_REPO/org/slf4j/slf4j-simple" || true)"
+    JQUERY_JAR="$(pick_latest_jar jquery "$M2_REPO/org/webjars/jquery" || true)"
 
     TEST_CP="$(to_host_path "$CLASSES_DIR")${CP_SEP}$(to_host_path "$CHAOSTERM_CORE_CLASSES")${CP_SEP}$(to_host_path "$ANDROID_JAR")${CP_SEP}$(to_host_path "$TESTNG_JAR")"
     for extra_jar in "$JCOMMANDER_JAR" "$SLF4J_API_JAR" "$SLF4J_SIMPLE_JAR" "$JQUERY_JAR"; do
@@ -756,21 +820,28 @@ fi
   --output "$(to_host_path "$DEX_DIR")" \
   "${D8_INPUTS[@]}"
 
-echo "[5/7] Packaging classes.dex into APK (reproducible zip -X / python zipfile)..."
-if [ "$IS_WINDOWS" -eq 0 ] && command -v zip >/dev/null 2>&1; then
-  (cd "$DEX_DIR" && TZ=UTC zip -q -X -0 -u "$UNALIGNED_APK" classes*.dex)
-else
-  "$PYTHON_BIN" - "$(to_host_path "$DEX_DIR")" "$(to_host_path "$UNALIGNED_APK")" << 'PY'
+echo "[5/7] Packaging classes.dex into APK (reproducible 1980-01-01 timestamps)..."
+"$PYTHON_BIN" - "$(to_host_path "$DEX_DIR")" "$(to_host_path "$UNALIGNED_APK")" << 'PY'
 import pathlib, sys, zipfile
 dex_dir = pathlib.Path(sys.argv[1])
 apk_path = pathlib.Path(sys.argv[2])
+dex_files = sorted(dex_dir.glob("classes*.dex"))
+if not dex_files:
+    print(f"ERROR: No classes*.dex files emitted under {dex_dir}.", file=sys.stderr)
+    sys.exit(1)
 with zipfile.ZipFile(apk_path, "a", compression=zipfile.ZIP_STORED) as zf:
-    for dex in sorted(dex_dir.glob("classes*.dex")):
+    existing = set(zf.namelist())
+    for dex in dex_files:
+        if dex.name in existing:
+            print(f"ERROR: Duplicate APK entry '{dex.name}' already exists in {apk_path}.", file=sys.stderr)
+            sys.exit(1)
         info = zipfile.ZipInfo(dex.name, date_time=(1980, 1, 1, 0, 0, 0))
         info.compress_type = zipfile.ZIP_STORED
+        info.create_system = 0
+        info.external_attr = 0o644 << 16
         zf.writestr(info, dex.read_bytes())
+        existing.add(dex.name)
 PY
-fi
 
 echo "[6/7] Page-aligning APK (4-byte / page alignment) with zipalign..."
 "$ZIPALIGN" -p 4 "$(to_host_path "$UNALIGNED_APK")" "$(to_host_path "$ALIGNED_APK")"

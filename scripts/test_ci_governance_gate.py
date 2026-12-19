@@ -689,7 +689,7 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             plist_data = plistlib.loads(plist_file.read_bytes())
             self.assertEqual(plist_data["Umask"], 0o077)
 
-            _, exec_argv = ia.build_daemon_command_Lists(
+            _, exec_argv = ia.build_daemon_command_lists(
                 java_bin=Path("C:/Java/bin/java.exe"),
                 daemon_jar=Path("C:/ChaosTerminal/chaos-terminal-daemon.jar"),
                 mode="lan-only",
