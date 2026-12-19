@@ -140,15 +140,15 @@ final class TerminalCopySheetController {
 
         findPrevBtn = createCompactFindHudBtn("▲", "Previous search match");
         findPrevBtn.setOnClickListener(v -> stepFindMatch(-1));
-        findHudBar.addView(findPrevBtn, new LinearLayout.LayoutParams(dp(36), dp(38)));
+        findHudBar.addView(findPrevBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         findNextBtn = createCompactFindHudBtn("▼", "Next search match");
         findNextBtn.setOnClickListener(v -> stepFindMatch(+1));
-        findHudBar.addView(findNextBtn, new LinearLayout.LayoutParams(dp(36), dp(38)));
+        findHudBar.addView(findNextBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         findCloseBtn = createCompactFindHudBtn("✕", "Close scrollback search");
         findCloseBtn.setOnClickListener(v -> closeFindInScrollback());
-        findHudBar.addView(findCloseBtn, new LinearLayout.LayoutParams(dp(36), dp(38)));
+        findHudBar.addView(findCloseBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         findInputView.addTextChangedListener(
                 new TextWatcher() {

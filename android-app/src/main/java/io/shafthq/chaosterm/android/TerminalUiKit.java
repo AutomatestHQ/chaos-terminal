@@ -1120,7 +1120,7 @@ final class TerminalUiKit {
             topCopyBtn.setClickable(true);
             topCopyBtn.setFocusable(true);
             topCopyBtn.setOnClickListener(v -> actions.onOpenMultiLineCopy());
-            topAppBarLayout.addView(topCopyBtn, new LinearLayout.LayoutParams(d(44), d(48)));
+            topAppBarLayout.addView(topCopyBtn, new LinearLayout.LayoutParams(d(48), d(48)));
 
             topQuickAddBtn = new ImageView(activity);
             topQuickAddBtn.setScaleType(ImageView.ScaleType.CENTER);
@@ -1135,7 +1135,7 @@ final class TerminalUiKit {
                         actions.onCustomNewTerminal();
                         return true;
                     });
-            topAppBarLayout.addView(topQuickAddBtn, new LinearLayout.LayoutParams(d(44), d(48)));
+            topAppBarLayout.addView(topQuickAddBtn, new LinearLayout.LayoutParams(d(48), d(48)));
 
             topSettingsBtn = new ImageView(activity);
             topSettingsBtn.setScaleType(ImageView.ScaleType.CENTER);
@@ -1145,7 +1145,7 @@ final class TerminalUiKit {
             topSettingsBtn.setClickable(true);
             topSettingsBtn.setFocusable(true);
             topSettingsBtn.setOnClickListener(v -> actions.onOpenSettings());
-            topAppBarLayout.addView(topSettingsBtn, new LinearLayout.LayoutParams(d(44), d(48)));
+            topAppBarLayout.addView(topSettingsBtn, new LinearLayout.LayoutParams(d(48), d(48)));
 
             applyResponsiveChrome(activity.getResources().getConfiguration());
             return topAppBarLayout;
@@ -1234,16 +1234,16 @@ final class TerminalUiKit {
             partialReplayDismissBtn =
                     createCompactBannerButton(
                             activity, "Got it", pal.bgElevated, pal.textMuted, pal.border);
-            partialReplayDismissBtn.setMinHeight(d(26));
-            partialReplayDismissBtn.setMinimumHeight(d(26));
-            partialReplayDismissBtn.setPadding(d(8), 0, d(8), 0);
+            partialReplayDismissBtn.setMinHeight(d(MIN_TOUCH_TARGET_DP));
+            partialReplayDismissBtn.setMinimumHeight(d(MIN_TOUCH_TARGET_DP));
             partialReplayDismissBtn.setBackground(
                     new InsetDrawable(
-                            roundedSurface(pal.bgElevated, d(8), d(1), pal.border),
+                            roundedSurface(pal.bgElevated, d(10), d(1), pal.border),
                             0,
-                            d(3),
+                            d(9),
                             0,
-                            d(3)));
+                            d(9)));
+            partialReplayDismissBtn.setPadding(d(8), d(9), d(8), d(9));
             partialReplayDismissBtn.setContentDescription("Dismiss partial scrollback banner");
             partialReplayDismissBtn.setOnClickListener(
                     v -> {
@@ -1295,9 +1295,16 @@ final class TerminalUiKit {
                             pal.jumpPillFill,
                             pal.jumpPillText,
                             pal.accentCyan);
-            agentQuestionAnswerBtn.setMinHeight(d(34));
-            agentQuestionAnswerBtn.setMinimumHeight(d(34));
-            agentQuestionAnswerBtn.setPadding(d(10), d(4), d(10), d(4));
+            agentQuestionAnswerBtn.setMinHeight(d(MIN_TOUCH_TARGET_DP));
+            agentQuestionAnswerBtn.setMinimumHeight(d(MIN_TOUCH_TARGET_DP));
+            agentQuestionAnswerBtn.setBackground(
+                    new InsetDrawable(
+                            roundedSurface(pal.jumpPillFill, d(12), d(1), pal.accentCyan),
+                            0,
+                            d(7),
+                            0,
+                            d(7)));
+            agentQuestionAnswerBtn.setPadding(d(10), d(7), d(10), d(7));
             agentQuestionAnswerBtn.setOnClickListener(v -> actions.onOpenActiveQuestionSheet());
             LinearLayout.LayoutParams ansLp =
                     new LinearLayout.LayoutParams(
@@ -1309,11 +1316,18 @@ final class TerminalUiKit {
             agentQuestionDismissBtn =
                     createCompactBannerButton(
                             activity, "✕", pal.bgElevated, pal.textMuted, pal.border);
-            agentQuestionDismissBtn.setMinWidth(d(34));
-            agentQuestionDismissBtn.setMinimumWidth(d(34));
-            agentQuestionDismissBtn.setMinHeight(d(34));
-            agentQuestionDismissBtn.setMinimumHeight(d(34));
-            agentQuestionDismissBtn.setPadding(d(6), d(4), d(6), d(4));
+            agentQuestionDismissBtn.setMinWidth(d(MIN_TOUCH_TARGET_DP));
+            agentQuestionDismissBtn.setMinimumWidth(d(MIN_TOUCH_TARGET_DP));
+            agentQuestionDismissBtn.setMinHeight(d(MIN_TOUCH_TARGET_DP));
+            agentQuestionDismissBtn.setMinimumHeight(d(MIN_TOUCH_TARGET_DP));
+            agentQuestionDismissBtn.setBackground(
+                    new InsetDrawable(
+                            roundedSurface(pal.bgElevated, d(12), d(1), pal.border),
+                            d(7),
+                            d(7),
+                            d(7),
+                            d(7)));
+            agentQuestionDismissBtn.setPadding(d(7), d(7), d(7), d(7));
             agentQuestionDismissBtn.setContentDescription("Dismiss agent question banner");
             agentQuestionDismissBtn.setOnClickListener(
                     v -> {
@@ -1358,9 +1372,16 @@ final class TerminalUiKit {
                             pal.jumpPillFill,
                             pal.jumpPillText,
                             pal.accentCyan);
-            activeSubagentsInspectBtn.setMinHeight(d(28));
-            activeSubagentsInspectBtn.setMinimumHeight(d(28));
-            activeSubagentsInspectBtn.setPadding(d(9), d(2), d(9), d(2));
+            activeSubagentsInspectBtn.setMinHeight(d(MIN_TOUCH_TARGET_DP));
+            activeSubagentsInspectBtn.setMinimumHeight(d(MIN_TOUCH_TARGET_DP));
+            activeSubagentsInspectBtn.setBackground(
+                    new InsetDrawable(
+                            roundedSurface(pal.jumpPillFill, d(10), d(1), pal.accentCyan),
+                            0,
+                            d(10),
+                            0,
+                            d(10)));
+            activeSubagentsInspectBtn.setPadding(d(9), d(10), d(9), d(10));
             activeSubagentsInspectBtn.setOnClickListener(v -> actions.onOpenSubagentsSheet());
             LinearLayout.LayoutParams insLp =
                     new LinearLayout.LayoutParams(
@@ -1372,9 +1393,16 @@ final class TerminalUiKit {
             activeSubagentsTuiBtn =
                     createCompactBannerButton(
                             activity, "⇄ TUI", pal.bgElevated, pal.textPrimary, pal.border);
-            activeSubagentsTuiBtn.setMinHeight(d(28));
-            activeSubagentsTuiBtn.setMinimumHeight(d(28));
-            activeSubagentsTuiBtn.setPadding(d(8), d(2), d(8), d(2));
+            activeSubagentsTuiBtn.setMinHeight(d(MIN_TOUCH_TARGET_DP));
+            activeSubagentsTuiBtn.setMinimumHeight(d(MIN_TOUCH_TARGET_DP));
+            activeSubagentsTuiBtn.setBackground(
+                    new InsetDrawable(
+                            roundedSurface(pal.bgElevated, d(10), d(1), pal.border),
+                            0,
+                            d(10),
+                            0,
+                            d(10)));
+            activeSubagentsTuiBtn.setPadding(d(8), d(10), d(8), d(10));
             activeSubagentsTuiBtn.setContentDescription("Focus or expand subagents tray in terminal TUI");
             activeSubagentsTuiBtn.setOnClickListener(v -> actions.onQuickExpandSubagentsTui());
             activeSubagentsBannerView.addView(activeSubagentsTuiBtn);
@@ -2026,6 +2054,7 @@ final class TerminalUiKit {
                                 d(9),
                                 0,
                                 d(9)));
+                partialReplayDismissBtn.setPadding(d(8), d(9), d(8), d(9));
             }
             if (agentQuestionBannerView != null && agentQuestionBannerBg != null) {
                 agentQuestionBannerBg.setColor(pal.amberTint);
@@ -2033,10 +2062,22 @@ final class TerminalUiKit {
                 agentQuestionBannerText.setTextColor(pal.textPrimary);
                 agentQuestionAnswerBtn.setTextColor(pal.jumpPillText);
                 agentQuestionAnswerBtn.setBackground(
-                        roundedSurface(pal.jumpPillFill, d(12), d(1), pal.accentCyan));
+                        new InsetDrawable(
+                                roundedSurface(pal.jumpPillFill, d(12), d(1), pal.accentCyan),
+                                0,
+                                d(7),
+                                0,
+                                d(7)));
+                agentQuestionAnswerBtn.setPadding(d(10), d(7), d(10), d(7));
                 agentQuestionDismissBtn.setTextColor(pal.textMuted);
                 agentQuestionDismissBtn.setBackground(
-                        roundedSurface(pal.bgElevated, d(12), d(1), pal.border));
+                        new InsetDrawable(
+                                roundedSurface(pal.bgElevated, d(12), d(1), pal.border),
+                                d(7),
+                                d(7),
+                                d(7),
+                                d(7)));
+                agentQuestionDismissBtn.setPadding(d(7), d(7), d(7), d(7));
             }
             if (activeSubagentsBannerView != null && activeSubagentsBannerBg != null) {
                 activeSubagentsBannerBg.setColor(pal.rawCyanTint);
@@ -2044,10 +2085,22 @@ final class TerminalUiKit {
                 activeSubagentsBannerText.setTextColor(pal.accentCyan);
                 activeSubagentsInspectBtn.setTextColor(pal.jumpPillText);
                 activeSubagentsInspectBtn.setBackground(
-                        roundedSurface(pal.jumpPillFill, d(10), d(1), pal.accentCyan));
+                        new InsetDrawable(
+                                roundedSurface(pal.jumpPillFill, d(10), d(1), pal.accentCyan),
+                                0,
+                                d(10),
+                                0,
+                                d(10)));
+                activeSubagentsInspectBtn.setPadding(d(9), d(10), d(9), d(10));
                 activeSubagentsTuiBtn.setTextColor(pal.textPrimary);
                 activeSubagentsTuiBtn.setBackground(
-                        roundedSurface(pal.bgElevated, d(10), d(1), pal.border));
+                        new InsetDrawable(
+                                roundedSurface(pal.bgElevated, d(10), d(1), pal.border),
+                                0,
+                                d(10),
+                                0,
+                                d(10)));
+                activeSubagentsTuiBtn.setPadding(d(8), d(10), d(8), d(10));
             }
             if (topHandshakeBannerView != null) {
                 topHandshakeBannerView.setBackground(
