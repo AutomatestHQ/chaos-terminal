@@ -130,6 +130,26 @@ public final class TerminalAgentStateDetector {
         }
     }
 
+    public record ClientSubagentSnapshot(
+            int activeCount,
+            int hiddenCount,
+            List<SubagentInfo> subagents) {
+        public ClientSubagentSnapshot {
+            activeCount = Math.max(0, activeCount);
+            hiddenCount = Math.max(0, hiddenCount);
+            subagents =
+                    subagents == null
+                            ? Collections.emptyList()
+                            : Collections.unmodifiableList(new ArrayList<>(subagents));
+        }
+    }
+
+    public enum TapExpandTarget {
+        NONE,
+        SUBAGENTS_INSPECTOR,
+        TUI_CTRL_O
+    }
+
     public record PromptOption(
             int number,
             String label,
@@ -338,6 +358,9 @@ public final class TerminalAgentStateDetector {
 
     private static final Pattern SELF_PREFIX_STRIP_PATTERN = Pattern.compile(
             "(?i)^self\\s*:\\s*");
+
+    private static final Pattern ROLE_SLUG_PREFIX_EXTRACT_PATTERN = Pattern.compile(
+            "^([a-z0-9][a-z0-9_\\-./]{1,48})\\s*:\\s*(\\S.*)$");
 
     private static final Pattern LEADING_DOT_SEP_PATTERN = Pattern.compile(
             "^\\s*[·•|]\\s*");
@@ -2221,6 +2244,14 @@ public final class TerminalAgentStateDetector {
             if (hm.matches()) {
                 String cleanName = stripSelfPrefix(hm.group(1));
                 String rest = hm.group(2) == null ? "" : hm.group(2);
+                if (!LIVE_TRAY_ELAPSED_TIMER_PATTERN.matcher(rest).find() && i + 1 < n) {
+                    String wrappedContinuation = peekWrappedSubagentContinuation(viewportNonEmptyLines, i + 1, belowPrompt);
+                    if (!wrappedContinuation.isEmpty()) {
+                        rest = rest.trim().isEmpty()
+                                ? (" · " + wrappedContinuation)
+                                : (rest + " · " + wrappedContinuation);
+                    }
+                }
                 boolean isCompletedToolHeader = COMPLETED_TOOL_CALL_LOG_HINT_PATTERN.matcher(rest).find()
                         || rest.trim().startsWith("(");
                 boolean hasLiveTimer = LIVE_TRAY_ELAPSED_TIMER_PATTERN.matcher(rest).find();
@@ -2229,6 +2260,13 @@ public final class TerminalAgentStateDetector {
                         && !isCompletedToolHeader
                         && (belowPrompt || hasLiveTimer || (!sawFinishedProseBelow && hasDotDetails))) {
                     activeTray.add(parseActiveTraySubagent(cleanName, rest));
+                    continue;
+                }
+            }
+
+            if (belowPrompt && i > bottomPromptIdx + 1 && isWrappedSubagentContinuationLine(line)) {
+                Matcher prevHm = SUBAGENT_HEADER_LINE_PATTERN.matcher(viewportNonEmptyLines.get(i - 1));
+                if (prevHm.matches()) {
                     continue;
                 }
             }
@@ -2289,12 +2327,334 @@ public final class TerminalAgentStateDetector {
                 footerCount);
     }
 
-    private static String stripSelfPrefix(String rawName) {
+    public static String stripSelfPrefix(String rawName) {
         if (rawName == null) {
             return "";
         }
         String trimmed = rawName.trim();
-        return SELF_PREFIX_STRIP_PATTERN.matcher(trimmed).replaceFirst("").trim();
+        String withoutSelf = SELF_PREFIX_STRIP_PATTERN.matcher(trimmed).replaceFirst("").trim();
+        Matcher rm = ROLE_SLUG_PREFIX_EXTRACT_PATTERN.matcher(withoutSelf);
+        if (rm.matches()) {
+            String roleSlug = rm.group(1).trim();
+            String display = rm.group(2).trim();
+            if (!display.isEmpty()) {
+                String normSlug = roleSlug.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "");
+                String normDisp = display.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "");
+                if (normDisp.startsWith(normSlug) || normDisp.contains(normSlug)) {
+                    return display;
+                }
+                return display + " (" + roleSlug + ")";
+            }
+        }
+        return withoutSelf;
+    }
+
+    private static String peekWrappedSubagentContinuation(
+            List<String> nonEmptyLines, int nextIdx, boolean belowPrompt) {
+        if (nextIdx < 0 || nextIdx >= nonEmptyLines.size()) {
+            return "";
+        }
+        String nextLine = nonEmptyLines.get(nextIdx);
+        if (!isWrappedSubagentContinuationLine(nextLine)) {
+            return "";
+        }
+        if (LIVE_TRAY_ELAPSED_TIMER_PATTERN.matcher(" · " + nextLine.trim()).find()
+                || LIVE_TRAY_ELAPSED_TIMER_PATTERN.matcher(nextLine).find()
+                || belowPrompt) {
+            return nextLine.trim();
+        }
+        return "";
+    }
+
+    private static boolean isWrappedSubagentContinuationLine(String line) {
+        if (line == null) {
+            return false;
+        }
+        String trimmed = line.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        if (SUBAGENT_HEADER_LINE_PATTERN.matcher(line).matches()
+                || HIDDEN_SUBAGENTS_MORE_PATTERN.matcher(line).find()
+                || BARE_IDLE_PROMPT_LINE.matcher(line).matches()
+                || BOXED_IDLE_PROMPT_LINE.matcher(trimmed).matches()
+                || TUI_DIVIDER_OR_BOX_BORDER_LINE.matcher(trimmed).matches()
+                || ONLY_CANCEL_HINTS_LINE.matcher(trimmed).matches()
+                || SOFT_CANCEL_HINT_PATTERN.matcher(trimmed).find()
+                || HARD_INTERRUPT_HINT_PATTERN.matcher(trimmed).find()
+                || FOOTER_SUBAGENT_COUNT_EXTRACT.matcher(trimmed).find()) {
+            return false;
+        }
+        return true;
+    }
+
+    public static ClientSubagentSnapshot scanClientBufferSubagents(
+            List<AnsiTerminalBuffer.StyledLine> displayLines,
+            int maxHistoryLines,
+            int serverActiveCount,
+            int serverHiddenCount,
+            List<SubagentInfo> serverSubagents) {
+        int safeSrvActive = Math.max(0, serverActiveCount);
+        int safeSrvHidden = Math.max(0, serverHiddenCount);
+        List<SubagentInfo> safeSrvList =
+                serverSubagents == null ? Collections.emptyList() : serverSubagents;
+        if (displayLines == null || displayLines.isEmpty()) {
+            return new ClientSubagentSnapshot(safeSrvActive, safeSrvHidden, safeSrvList);
+        }
+
+        int totalLines = displayLines.size();
+        List<String> tailNonEmpty = new ArrayList<>(40);
+        for (int i = totalLines - 1; i >= 0 && tailNonEmpty.size() < 40; i--) {
+            AnsiTerminalBuffer.StyledLine sl = displayLines.get(i);
+            String plain = (sl != null && sl.plainText() != null) ? sl.plainText() : "";
+            if (!plain.trim().isEmpty()) {
+                tailNonEmpty.add(plain);
+            }
+        }
+        Collections.reverse(tailNonEmpty);
+
+        List<SubagentInfo> activeTray = new ArrayList<>(6);
+        int hiddenCount = 0;
+        int footerCount = 0;
+        int n = tailNonEmpty.size();
+        int bottomPromptIdx = -1;
+        for (int i = n - 1; i >= 0; i--) {
+            String cand = tailNonEmpty.get(i);
+            String cTrim = cand.trim();
+            if (BARE_IDLE_PROMPT_LINE.matcher(cand).matches()
+                    || BOXED_IDLE_PROMPT_LINE.matcher(cTrim).matches()
+                    || IDLE_AGENT_PLACEHOLDER_LINE.matcher(cTrim).matches()) {
+                bottomPromptIdx = i;
+                break;
+            }
+        }
+
+        boolean sawFinishedProseBelow = false;
+        for (int i = n - 1; i >= 0; i--) {
+            String line = tailNonEmpty.get(i);
+            String trimmed = line.trim();
+            boolean belowPrompt = bottomPromptIdx >= 0 && i > bottomPromptIdx;
+
+            Matcher moreM = HIDDEN_SUBAGENTS_MORE_PATTERN.matcher(line);
+            if (moreM.find() && (belowPrompt || !sawFinishedProseBelow)) {
+                try {
+                    hiddenCount = Math.max(hiddenCount, Integer.parseInt(moreM.group(1)));
+                } catch (NumberFormatException ignored) {
+                }
+                continue;
+            }
+
+            if (belowPrompt || !sawFinishedProseBelow) {
+                String unquoted = INLINE_CODE_OR_DOUBLE_QUOTED_SPAN.matcher(line).replaceAll(" ");
+                Matcher fm = FOOTER_SUBAGENT_COUNT_EXTRACT.matcher(unquoted);
+                while (fm.find()) {
+                    for (int g = 1; g <= fm.groupCount(); g++) {
+                        String ds = fm.group(g);
+                        if (ds != null) {
+                            try {
+                                footerCount = Math.max(footerCount, Integer.parseInt(ds));
+                            } catch (NumberFormatException ignored) {
+                            }
+                        }
+                    }
+                }
+            }
+
+            Matcher hm = SUBAGENT_HEADER_LINE_PATTERN.matcher(line);
+            if (hm.matches()) {
+                String cleanName = stripSelfPrefix(hm.group(1));
+                String rest = hm.group(2) == null ? "" : hm.group(2);
+                if (!LIVE_TRAY_ELAPSED_TIMER_PATTERN.matcher(rest).find() && i + 1 < n) {
+                    String cont = peekWrappedSubagentContinuation(tailNonEmpty, i + 1, belowPrompt);
+                    if (!cont.isEmpty()) {
+                        rest = rest.trim().isEmpty() ? (" · " + cont) : (rest + " · " + cont);
+                    }
+                }
+                boolean isCompletedToolHeader =
+                        COMPLETED_TOOL_CALL_LOG_HINT_PATTERN.matcher(rest).find()
+                                || rest.trim().startsWith("(");
+                boolean hasLiveTimer = LIVE_TRAY_ELAPSED_TIMER_PATTERN.matcher(rest).find();
+                boolean hasDotDetails = LEADING_DOT_SEP_PATTERN.matcher(rest).find();
+                if (!cleanName.isEmpty()
+                        && !isCompletedToolHeader
+                        && (belowPrompt || hasLiveTimer || (!sawFinishedProseBelow && hasDotDetails))) {
+                    activeTray.add(parseActiveTraySubagent(cleanName, rest));
+                    continue;
+                }
+            }
+
+            if (belowPrompt && i > bottomPromptIdx + 1 && isWrappedSubagentContinuationLine(line)) {
+                Matcher prevHm = SUBAGENT_HEADER_LINE_PATTERN.matcher(tailNonEmpty.get(i - 1));
+                if (prevHm.matches()) {
+                    continue;
+                }
+            }
+
+            if (!belowPrompt
+                    && !BARE_IDLE_PROMPT_LINE.matcher(line).matches()
+                    && !BOXED_IDLE_PROMPT_LINE.matcher(trimmed).matches()
+                    && !BOXED_PROMPT_TOP_BORDER_LINE.matcher(trimmed).matches()
+                    && !TUI_DIVIDER_OR_BOX_BORDER_LINE.matcher(trimmed).matches()
+                    && !TUI_PASSIVE_FOOTER_LINE.matcher(trimmed).find()
+                    && !ONLY_CANCEL_HINTS_LINE.matcher(trimmed).matches()) {
+                sawFinishedProseBelow = true;
+            }
+        }
+        Collections.reverse(activeTray);
+
+        int clientActiveCount = Math.max(activeTray.size() + hiddenCount, footerCount);
+        int effectiveActiveCount = Math.max(safeSrvActive, clientActiveCount);
+
+        int safeHistoryCap = Math.max(64, maxHistoryLines);
+        int histStart = Math.max(0, totalLines - safeHistoryCap);
+        Map<String, TranscriptSubagentCandidate> transcriptByKey = new LinkedHashMap<>();
+        for (int i = histStart; i < totalLines; i++) {
+            AnsiTerminalBuffer.StyledLine sl = displayLines.get(i);
+            String line = (sl != null && sl.plainText() != null) ? sl.plainText() : "";
+            if (line.trim().isEmpty()) {
+                continue;
+            }
+            Matcher lm = SUBAGENT_LIFECYCLE_LINE_PATTERN.matcher(line);
+            if (lm.find()) {
+                String name = stripSelfPrefix(lm.group(1));
+                String verb = lm.group(3).toLowerCase(Locale.ROOT);
+                if (!name.isEmpty()) {
+                    String key = name.toLowerCase(Locale.ROOT);
+                    boolean launched = "launched".equals(verb);
+                    transcriptByKey.remove(key);
+                    transcriptByKey.put(key, new TranscriptSubagentCandidate(name, verb, launched));
+                }
+                continue;
+            }
+            Matcher hm = SUBAGENT_HEADER_LINE_PATTERN.matcher(line);
+            if (hm.matches()) {
+                String name = stripSelfPrefix(hm.group(1));
+                String rest = hm.group(2) == null ? "" : hm.group(2);
+                if (name.isEmpty()) {
+                    continue;
+                }
+                String nextPlain = "";
+                if (i + 1 < totalLines) {
+                    AnsiTerminalBuffer.StyledLine nsl = displayLines.get(i + 1);
+                    nextPlain = (nsl != null && nsl.plainText() != null) ? nsl.plainText().trim() : "";
+                }
+                boolean hasExpandHint =
+                        COMPLETED_TOOL_CALL_LOG_HINT_PATTERN.matcher(rest).find()
+                                || COMPLETED_TOOL_CALL_LOG_HINT_PATTERN.matcher(nextPlain).find();
+                boolean hasLiveTimer =
+                        LIVE_TRAY_ELAPSED_TIMER_PATTERN.matcher(rest).find()
+                                || LIVE_TRAY_ELAPSED_TIMER_PATTERN.matcher(" · " + nextPlain).find();
+                if (hasExpandHint || rest.trim().startsWith("(") || !hasLiveTimer) {
+                    String key = name.toLowerCase(Locale.ROOT);
+                    transcriptByKey.remove(key);
+                    String statusNote = hasExpandHint ? "completed" : rest.trim();
+                    transcriptByKey.put(
+                            key, new TranscriptSubagentCandidate(name, statusNote, !hasExpandHint));
+                }
+            }
+        }
+
+        int maxMerged = 24;
+        Map<String, SubagentInfo> merged = new LinkedHashMap<>();
+        for (int i = 0; i < activeTray.size() && merged.size() < maxMerged; i++) {
+            SubagentInfo ti = activeTray.get(i);
+            String key = ti.name().toLowerCase(Locale.ROOT);
+            if (!key.isEmpty()) {
+                merged.put(key, ti);
+            }
+        }
+        for (int i = 0; i < safeSrvList.size() && merged.size() < maxMerged; i++) {
+            SubagentInfo si = safeSrvList.get(i);
+            String cleanName = stripSelfPrefix(si.name());
+            String key = cleanName.toLowerCase(Locale.ROOT);
+            if (!key.isEmpty() && !merged.containsKey(key)) {
+                boolean keepActive = si.active() && effectiveActiveCount > 0;
+                merged.put(
+                        key,
+                        new SubagentInfo(
+                                cleanName, si.model(), si.status(), si.elapsed(), keepActive));
+            }
+        }
+        List<TranscriptSubagentCandidate> tcList = new ArrayList<>(transcriptByKey.values());
+        int activeListedSoFar = 0;
+        for (SubagentInfo v : merged.values()) {
+            if (v.active()) {
+                activeListedSoFar++;
+            }
+        }
+        for (int i = tcList.size() - 1; i >= 0 && merged.size() < maxMerged; i--) {
+            TranscriptSubagentCandidate tc = tcList.get(i);
+            String key = tc.name.toLowerCase(Locale.ROOT);
+            if (key.isEmpty() || merged.containsKey(key)) {
+                continue;
+            }
+            boolean markActive = tc.tentativelyLaunched && activeListedSoFar < effectiveActiveCount;
+            if (markActive) {
+                activeListedSoFar++;
+            }
+            merged.put(key, new SubagentInfo(tc.name, "", tc.status, "", markActive));
+        }
+
+        int effectiveHidden =
+                Math.max(
+                        safeSrvHidden,
+                        Math.max(hiddenCount, Math.max(0, effectiveActiveCount - activeListedSoFar)));
+        return new ClientSubagentSnapshot(
+                effectiveActiveCount, effectiveHidden, new ArrayList<>(merged.values()));
+    }
+
+    public static TapExpandTarget classifyTerminalTapExpandTarget(
+            List<AnsiTerminalBuffer.StyledLine> displayLines, int tappedIndex) {
+        if (displayLines == null || tappedIndex < 0 || tappedIndex >= displayLines.size()) {
+            return TapExpandTarget.NONE;
+        }
+        AnsiTerminalBuffer.StyledLine sl = displayLines.get(tappedIndex);
+        String line = (sl != null && sl.plainText() != null) ? sl.plainText() : "";
+        String trimmed = line.trim();
+        if (trimmed.isEmpty()) {
+            return TapExpandTarget.NONE;
+        }
+        if (SUBAGENT_HEADER_LINE_PATTERN.matcher(line).matches()
+                || HIDDEN_SUBAGENTS_MORE_PATTERN.matcher(line).find()
+                || SUBAGENT_LIFECYCLE_LINE_PATTERN.matcher(line).find()) {
+            return TapExpandTarget.SUBAGENTS_INSPECTOR;
+        }
+        String unquoted = INLINE_CODE_OR_DOUBLE_QUOTED_SPAN.matcher(line).replaceAll(" ");
+        if (FOOTER_SUBAGENT_COUNT_EXTRACT.matcher(unquoted).find()) {
+            return TapExpandTarget.SUBAGENTS_INSPECTOR;
+        }
+        if (tappedIndex > 0) {
+            AnsiTerminalBuffer.StyledLine prevSl = displayLines.get(tappedIndex - 1);
+            String prevLine = (prevSl != null && prevSl.plainText() != null) ? prevSl.plainText() : "";
+            if (SUBAGENT_HEADER_LINE_PATTERN.matcher(prevLine).matches()
+                    && (COMPLETED_TOOL_CALL_LOG_HINT_PATTERN.matcher(line).find()
+                            || isWrappedSubagentContinuationLine(line))) {
+                return TapExpandTarget.SUBAGENTS_INSPECTOR;
+            }
+            if (COMPLETED_TOOL_CALL_LOG_HINT_PATTERN.matcher(line).find()
+                    && TOOL_CALL_TRANSCRIPT_HEADER_LINE.matcher(prevLine).find()) {
+                return TapExpandTarget.TUI_CTRL_O;
+            }
+        }
+        if (tappedIndex + 1 < displayLines.size() && SOFT_CANCEL_HINT_PATTERN.matcher(line).find()) {
+            AnsiTerminalBuffer.StyledLine nextSl = displayLines.get(tappedIndex + 1);
+            String nextLine = (nextSl != null && nextSl.plainText() != null) ? nextSl.plainText() : "";
+            String nextUnquoted = INLINE_CODE_OR_DOUBLE_QUOTED_SPAN.matcher(nextLine).replaceAll(" ");
+            if (FOOTER_SUBAGENT_COUNT_EXTRACT.matcher(nextUnquoted).find()) {
+                return TapExpandTarget.SUBAGENTS_INSPECTOR;
+            }
+        }
+        if (COMPLETED_TOOL_CALL_LOG_HINT_PATTERN.matcher(line).find()) {
+            return TapExpandTarget.TUI_CTRL_O;
+        }
+        if (TOOL_CALL_TRANSCRIPT_HEADER_LINE.matcher(line).find() && tappedIndex + 1 < displayLines.size()) {
+            AnsiTerminalBuffer.StyledLine nextSl = displayLines.get(tappedIndex + 1);
+            String nextLine = (nextSl != null && nextSl.plainText() != null) ? nextSl.plainText() : "";
+            if (COMPLETED_TOOL_CALL_LOG_HINT_PATTERN.matcher(nextLine).find()) {
+                return TapExpandTarget.TUI_CTRL_O;
+            }
+        }
+        return TapExpandTarget.NONE;
     }
 
     private static SubagentInfo parseActiveTraySubagent(String cleanName, String rawRest) {

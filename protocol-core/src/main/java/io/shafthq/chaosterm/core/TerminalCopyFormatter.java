@@ -183,6 +183,14 @@ public final class TerminalCopyFormatter {
             return stripWhitespace(sb.toString());
         }
 
+        int maxObservedRowWidth = 0;
+        for (int i = 0; i < cleaned.size(); i++) {
+            int w = displayColumnWidth(stripTrailingWhitespace(cleaned.get(i).rawContent));
+            if (w > maxObservedRowWidth) {
+                maxObservedRowWidth = w;
+            }
+        }
+
         StringBuilder out = new StringBuilder(cleaned.size() * 64);
         boolean hasEmittedToken = false;
         char activeQuote = 0;
@@ -239,8 +247,8 @@ public final class TerminalCopyFormatter {
             if (joinOnSameLine) {
                 boolean exactMidTokenSplice =
                         !backslashCont
-                                && isExactCellWrapWithoutWhitespace(
-                                        cur, nxt, terminalCols);
+                                && shouldSpliceMidTokenWithoutSpace(
+                                        cur, nxt, terminalCols, maxObservedRowWidth, activeQuote);
                 if (!exactMidTokenSplice && out.length() > 0 && out.charAt(out.length() - 1) != ' ') {
                     out.append(' ');
                 }
@@ -298,6 +306,13 @@ public final class TerminalCopyFormatter {
                 || (nextIndent >= Math.max(2, prevIndent + 2) && !looksLikeFreshPrompt(nextTrim))) {
             return true;
         }
+        int pairMaxWidth =
+                Math.max(
+                        displayColumnWidth(prevTrim),
+                        displayColumnWidth(stripTrailingWhitespace(next.rawContent)));
+        if (shouldSpliceMidTokenWithoutSpace(prev, next, terminalCols, pairMaxWidth, (char) 0)) {
+            return true;
+        }
         int minFullWidth = (terminalCols > 16) ? (terminalCols - 2) : 60;
         if (displayColumnWidth(prevTrim) >= minFullWidth) {
             int lastCp = prevTrim.codePointBefore(prevTrim.length());
@@ -340,24 +355,239 @@ public final class TerminalCopyFormatter {
                 || trimmed.startsWith(">>> ");
     }
 
-    private static boolean isExactCellWrapWithoutWhitespace(
-            CleanedRow prev, CleanedRow next, int terminalCols) {
-        if (prev.hadGutter || next.hadGutter) {
-            return false;
-        }
+    private static final Pattern KNOWN_FILE_EXT_TOKEN_RE =
+            Pattern.compile(
+                    "(?i)^[A-Za-z0-9._-]+\\.(?:py|sh|bash|zsh|ps1|js|mjs|cjs|ts|tsx|jsx|java|kt|kts|"
+                            + "json|jsonl|yml|yaml|toml|xml|html|css|scss|md|txt|log|csv|tsv|sql|db|"
+                            + "apk|aab|jar|war|zip|gz|tgz|xz|bz2|tar|7z|p12|pfx|jks|keystore|pem|crt|"
+                            + "cer|key|pub|service|socket|timer|conf|cfg|ini|env|properties|lock|"
+                            + "gradle|rb|go|rs|c|cc|cpp|h|hpp|swift|php|pl|lua|r|ipynb|pdf|png|jpg|"
+                            + "jpeg|webp|svg|gif|mp4|mov|wav|mp3)(?:[:#?].*)?$");
+
+    private static final Pattern HEX_OR_DIGEST_FRAGMENT_RE =
+            Pattern.compile("^(?:sha(?:256|384|512)-)?[0-9a-fA-F-]{8,}$");
+
+    private static final Pattern IDENTIFIER_OR_PATH_TAIL_RE =
+            Pattern.compile("^[A-Za-z0-9._/~:-]{2,}$");
+
+    private static boolean shouldSpliceMidTokenWithoutSpace(
+            CleanedRow prev,
+            CleanedRow next,
+            int terminalCols,
+            int maxObservedRowWidth,
+            char activeQuote) {
         if (prev.rawContent.isEmpty() || next.rawContent.isEmpty()) {
             return false;
         }
-        int lastCp = prev.rawContent.codePointBefore(prev.rawContent.length());
-        int firstNextCp = next.rawContent.codePointAt(0);
-        if (Character.isWhitespace(lastCp) || Character.isWhitespace(firstNextCp)) {
+        String prevRight = stripTrailingWhitespace(prev.rawContent);
+        String nextTrim = next.rawContent.trim();
+        if (prevRight.isEmpty() || nextTrim.isEmpty()) {
             return false;
         }
-        if (prev.softWrapped) {
+
+        int minFullWidth = (terminalCols > 16) ? (terminalCols - 2) : 60;
+        boolean prevHadTrailingSpace = prev.rawContent.length() > prevRight.length();
+        int nextLeadSpaces = countLeadingSpaces(next.rawContent);
+
+        if (!prev.hadGutter && !next.hadGutter && !prevHadTrailingSpace && nextLeadSpaces == 0) {
+            if (prev.softWrapped) {
+                return true;
+            }
+            if (displayColumnWidth(prevRight) >= minFullWidth) {
+                return true;
+            }
+        }
+
+        int effectiveWrapCols =
+                (maxObservedRowWidth >= 28)
+                        ? Math.min(minFullWidth, maxObservedRowWidth)
+                        : minFullWidth;
+        int prevWidth = displayColumnWidth(prevRight);
+        if (prevWidth < Math.max(20, effectiveWrapCols - 3)) {
+            return false;
+        }
+
+        String lastTok = extractLastWhitespaceToken(prevRight);
+        String firstTok = extractFirstWhitespaceToken(nextTrim);
+        return isMidTokenContinuation(lastTok, firstTok, activeQuote);
+    }
+
+    private static String extractLastWhitespaceToken(String rightTrimmed) {
+        int end = rightTrimmed.length();
+        int idx = end;
+        while (idx > 0) {
+            int cp = Character.codePointBefore(rightTrimmed, idx);
+            if (Character.isWhitespace(cp)) {
+                break;
+            }
+            idx -= Character.charCount(cp);
+        }
+        return rightTrimmed.substring(idx, end);
+    }
+
+    private static String extractFirstWhitespaceToken(String trimmed) {
+        int len = trimmed.length();
+        int idx = 0;
+        while (idx < len) {
+            int cp = Character.codePointAt(trimmed, idx);
+            if (Character.isWhitespace(cp)) {
+                break;
+            }
+            idx += Character.charCount(cp);
+        }
+        return trimmed.substring(0, idx);
+    }
+
+    private static boolean isMidTokenContinuation(
+            String rawLastTok, String rawFirstTok, char activeQuote) {
+        if (rawLastTok == null || rawFirstTok == null) {
+            return false;
+        }
+        String lastTok = stripLeadingWrapperPunct(rawLastTok);
+        String firstTok = stripTrailingWrapperPunct(rawFirstTok);
+        if (lastTok.isEmpty() || firstTok.isEmpty()) {
+            return false;
+        }
+        if (isShellOperatorOrCommandKeyword(lastTok) || isShellOperatorToken(firstTok)) {
+            return false;
+        }
+        char lastCh = rawLastTok.charAt(rawLastTok.length() - 1);
+        if (lastCh == '"'
+                || lastCh == '\''
+                || lastCh == '`'
+                || lastCh == ')'
+                || lastCh == ']'
+                || lastCh == '}'
+                || lastCh == ';'
+                || lastCh == ',') {
+            return false;
+        }
+        char firstCh = rawFirstTok.charAt(0);
+        if (firstCh == '"'
+                || firstCh == '\''
+                || firstCh == '`'
+                || firstCh == '('
+                || firstCh == '['
+                || firstCh == '{'
+                || firstCh == '$') {
+            return false;
+        }
+
+        boolean lastIsPathOrUrl = isPathOrUrlToken(lastTok);
+        boolean firstHasSlash = firstTok.indexOf('/') >= 0;
+        boolean firstHasFileExt = KNOWN_FILE_EXT_TOKEN_RE.matcher(firstTok).matches();
+
+        if (firstTok.startsWith("-")) {
+            if (!(lastIsPathOrUrl && (firstHasSlash || firstHasFileExt) && !firstTok.startsWith("--"))) {
+                return false;
+            }
+        }
+        if (lastTok.startsWith("-") && !lastTok.endsWith("=") && !lastIsPathOrUrl) {
+            if (firstTok.startsWith("/") || firstTok.startsWith("~/") || !firstHasFileExt) {
+                return false;
+            }
+        }
+        if (!lastTok.endsWith("=") && startsWithTopLevelFilesystemRoot(firstTok)) {
+            return false;
+        }
+        if (activeQuote != 0 && !lastIsPathOrUrl && !firstHasSlash) {
+            return false;
+        }
+
+        if (lastIsPathOrUrl) {
+            return IDENTIFIER_OR_PATH_TAIL_RE.matcher(firstTok).matches();
+        }
+        if (lastTok.endsWith("=") || lastTok.endsWith(".")) {
+            return IDENTIFIER_OR_PATH_TAIL_RE.matcher(firstTok).matches();
+        }
+        if (firstHasSlash && IDENTIFIER_OR_PATH_TAIL_RE.matcher(lastTok).matches()) {
             return true;
         }
-        int minFullWidth = (terminalCols > 16) ? (terminalCols - 2) : 60;
-        return displayColumnWidth(prev.rawContent) >= minFullWidth;
+        if ((firstHasFileExt || (firstTok.startsWith(".") && firstTok.length() >= 2 && Character.isLetterOrDigit(firstTok.charAt(1))))
+                && IDENTIFIER_OR_PATH_TAIL_RE.matcher(lastTok).matches()) {
+            return true;
+        }
+        return HEX_OR_DIGEST_FRAGMENT_RE.matcher(lastTok).matches()
+                && HEX_OR_DIGEST_FRAGMENT_RE.matcher(firstTok).matches();
+    }
+
+    private static String stripLeadingWrapperPunct(String tok) {
+        int start = 0;
+        while (start < tok.length()) {
+            char c = tok.charAt(start);
+            if (c == '`' || c == '"' || c == '\'' || c == '(' || c == '[') {
+                start++;
+            } else {
+                break;
+            }
+        }
+        return start == 0 ? tok : tok.substring(start);
+    }
+
+    private static String stripTrailingWrapperPunct(String tok) {
+        int end = tok.length();
+        while (end > 0) {
+            char c = tok.charAt(end - 1);
+            if (c == '`' || c == '"' || c == '\'' || c == ')' || c == ']' || c == ',' || c == ';') {
+                end--;
+            } else {
+                break;
+            }
+        }
+        return end == tok.length() ? tok : tok.substring(0, end);
+    }
+
+    private static boolean isPathOrUrlToken(String tok) {
+        return tok.indexOf('/') >= 0 || tok.contains("://") || tok.indexOf('\\') >= 0;
+    }
+
+    private static boolean startsWithTopLevelFilesystemRoot(String tok) {
+        if (tok.startsWith("~/")) {
+            return true;
+        }
+        if (!tok.startsWith("/")) {
+            return false;
+        }
+        String[] roots = {
+            "/home/", "/tmp/", "/media/", "/mnt/", "/usr/", "/var/", "/etc/", "/opt/",
+            "/root/", "/proc/", "/sys/", "/dev/", "/run/", "/srv/", "/sdcard/", "/storage/",
+            "/data/", "/Users/", "/Volumes/", "/Applications/", "/Library/", "/workspace/"
+        };
+        for (int i = 0; i < roots.length; i++) {
+            if (tok.startsWith(roots[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isShellOperatorToken(String tok) {
+        return "|".equals(tok)
+                || "||".equals(tok)
+                || "&&".equals(tok)
+                || "&".equals(tok)
+                || ";".equals(tok)
+                || ">".equals(tok)
+                || ">>".equals(tok)
+                || "<".equals(tok)
+                || "2>&1".equals(tok);
+    }
+
+    private static boolean isShellOperatorOrCommandKeyword(String tok) {
+        if (isShellOperatorToken(tok)) {
+            return true;
+        }
+        String[] cmds = {
+            "cd", "bash", "sh", "zsh", "python", "python3", "java", "javac", "mvn", "gradle",
+            "git", "curl", "wget", "sudo", "echo", "cat", "ls", "rm", "cp", "mv", "mkdir",
+            "chmod", "chown", "export", "env", "rclone", "adb", "tmux", "systemctl", "journalctl"
+        };
+        for (int i = 0; i < cmds.length; i++) {
+            if (cmds[i].equals(tok)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static CleanedRow cleanSingleRow(

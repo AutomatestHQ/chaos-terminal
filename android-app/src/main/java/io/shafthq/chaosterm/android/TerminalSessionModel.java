@@ -57,6 +57,15 @@ public final class TerminalSessionModel {
     private volatile int activeSubagentCount = 0;
     private volatile int hiddenSubagentCount = 0;
     private volatile List<TerminalAgentStateDetector.SubagentInfo> subagents = Collections.emptyList();
+    private final Object clientSubagentCacheLock = new Object();
+    private long cachedClientSubagentBufferRev = -1L;
+    private int cachedClientSubagentSrvActive = -1;
+    private int cachedClientSubagentSrvHidden = -1;
+    private int cachedClientSubagentSrvSize = -1;
+    private long lastClientSubagentScanNanos = 0L;
+    private boolean cachedClientSubagentWasDeep = false;
+    private TerminalAgentStateDetector.ClientSubagentSnapshot cachedClientSubagentSnapshot =
+            new TerminalAgentStateDetector.ClientSubagentSnapshot(0, 0, Collections.emptyList());
     private volatile TerminalAgentStateDetector.AgentQuestionPrompt latestQuestionPrompt = null;
     private volatile int serverCols;
     private volatile int serverRows;
@@ -1097,16 +1106,68 @@ public final class TerminalSessionModel {
         return STATE_TASK_FINISHED.equals(activityState);
     }
 
+    private TerminalAgentStateDetector.ClientSubagentSnapshot resolveMergedSubagentSnapshot(
+            boolean forceDeepHistory) {
+        long bufRev = buffer.outputRevision();
+        int srvActive = running ? activeSubagentCount : 0;
+        int srvHidden = running ? hiddenSubagentCount : 0;
+        List<TerminalAgentStateDetector.SubagentInfo> srvList = subagents;
+        int srvSize = srvList != null ? srvList.size() : 0;
+        long nowNs = System.nanoTime();
+
+        synchronized (clientSubagentCacheLock) {
+            boolean exactMatch =
+                    bufRev == cachedClientSubagentBufferRev
+                            && srvActive == cachedClientSubagentSrvActive
+                            && srvHidden == cachedClientSubagentSrvHidden
+                            && srvSize == cachedClientSubagentSrvSize
+                            && (!forceDeepHistory || cachedClientSubagentWasDeep);
+            if (exactMatch) {
+                return cachedClientSubagentSnapshot;
+            }
+            boolean onlyBufRevChanged =
+                    !forceDeepHistory
+                            && cachedClientSubagentBufferRev >= 0L
+                            && srvActive == cachedClientSubagentSrvActive
+                            && srvHidden == cachedClientSubagentSrvHidden
+                            && srvSize == cachedClientSubagentSrvSize;
+            if (onlyBufRevChanged && (nowNs - lastClientSubagentScanNanos) < 160_000_000L) {
+                return cachedClientSubagentSnapshot;
+            }
+        }
+
+        List<AnsiTerminalBuffer.StyledLine> snap = snapshotDisplayLines();
+        int historyDepth = forceDeepHistory ? 4_000 : 320;
+        TerminalAgentStateDetector.ClientSubagentSnapshot computed =
+                TerminalAgentStateDetector.scanClientBufferSubagents(
+                        snap, historyDepth, srvActive, srvHidden, srvList);
+
+        synchronized (clientSubagentCacheLock) {
+            cachedClientSubagentBufferRev = bufRev;
+            cachedClientSubagentSrvActive = srvActive;
+            cachedClientSubagentSrvHidden = srvHidden;
+            cachedClientSubagentSrvSize = srvSize;
+            lastClientSubagentScanNanos = nowNs;
+            cachedClientSubagentWasDeep = forceDeepHistory;
+            cachedClientSubagentSnapshot = computed;
+            return computed;
+        }
+    }
+
     public int activeSubagentCount() {
-        return running ? activeSubagentCount : 0;
+        return running ? resolveMergedSubagentSnapshot(false).activeCount() : 0;
     }
 
     public int hiddenSubagentCount() {
-        return running ? hiddenSubagentCount : 0;
+        return running ? resolveMergedSubagentSnapshot(false).hiddenCount() : 0;
     }
 
     public List<TerminalAgentStateDetector.SubagentInfo> subagents() {
-        return running ? subagents : Collections.emptyList();
+        return running ? resolveMergedSubagentSnapshot(false).subagents() : Collections.emptyList();
+    }
+
+    public TerminalAgentStateDetector.ClientSubagentSnapshot resolveDeepSubagentSnapshot() {
+        return resolveMergedSubagentSnapshot(true);
     }
 
     public void updateSubagentRoster(

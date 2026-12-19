@@ -17,7 +17,7 @@ OAuth 2.0 Android Client bindings, or sealed local credentials, **ChaosTerminal*
 | :--- | :--- | :--- |
 | Product & Parent Brand | `ChaosTerminal` (*by Automatest*, `AutomatestHQ/chaos-terminal`) | User-facing documentation, UI & release artifacts |
 | Java Packages | `io.shafthq.chaosterm.{core,server,android}` | Binary & source compatibility across modules |
-| Android Application ID | `io.shafthq.chaosterm.android` (`versionCode=26`) | Frozen for APK signing SHA-1 & OAuth client attestation |
+| Android Application ID | `io.shafthq.chaosterm.android` (`versionCode=27`) | Frozen for APK signing SHA-1 & OAuth client attestation |
 | OAuth Redirect Scheme | `com.googleusercontent.apps.<client_prefix>:/oauth2redirect` & `io.shafthq.chaosterm.android:/oauth2redirect` | Staged into build manifest overlay during APK packaging |
 | Keystore & Vault Storage | `MASTER_AES256_GCM` (`io.shafthq.chaosterm.android`), `chaosterm_keystore_vault`, `chaosterm_app_prefs`, `session_cache_v3.json` | Preserves StrongBox/TEE keys and encrypted session state |
 | Sealed Lock & WebSocket Path | `chaosterm-lock.properties` (`210,000` PBKDF2 default & floor), `/chaosterm/ws`, `CHAOSTERM_*` domain separators | Wire & cryptographic parity across Java 17 and Python 3.10+ |

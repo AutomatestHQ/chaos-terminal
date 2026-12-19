@@ -153,4 +153,61 @@ public final class TerminalCopyFormatterTest {
         Assert.assertEquals(TerminalCopyFormatter.stripTrailingWhitespace(null), "");
         Assert.assertEquals(TerminalCopyFormatter.stripWhitespace(null), "");
     }
+
+    @Test
+    public void testIndentedTuiWrappedCommandPathSplicesWithoutInsertingMidTokenSpace() {
+        List<StyledLine> agyLines =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(305L, "  python3", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                306L,
+                                "  /home/dev/.local/share/chaos-engine/current/too",
+                                false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                307L,
+                                "  l.py delegation mode single --root",
+                                false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                308L,
+                                "  /media/dev/Data",
+                                false));
+
+        String expected =
+                "python3 /home/dev/.local/share/chaos-engine/current/tool.py"
+                        + " delegation mode single --root /media/dev/Data";
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(agyLines, 0, 3, 80, Mode.SINGLE_LINE),
+                expected);
+
+        List<StyledLine> stageWrap =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                10L,
+                                "  Command to authorize: bash /tmp/chaos-control-v3.   ",
+                                false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                11L,
+                                "  2.0-stage/payload/upgrade-desktop.sh   ",
+                                false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(stageWrap, 0, 1, 80, Mode.SINGLE_LINE),
+                "Command to authorize: bash /tmp/chaos-control-v3.2.0-stage/payload/upgrade-desktop.sh");
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(stageWrap, 0, 1, 80, Mode.SMART_MULTILINE),
+                "Command to authorize: bash /tmp/chaos-control-v3.2.0-stage/payload/upgrade-desktop.sh");
+
+        List<StyledLine> flagBoundary =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                20L,
+                                "  python3 script.py delegation mode single --target",
+                                false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                21L,
+                                "  /media/dev/Data",
+                                false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(flagBoundary, 0, 1, 80, Mode.SINGLE_LINE),
+                "python3 script.py delegation mode single --target /media/dev/Data");
+    }
 }

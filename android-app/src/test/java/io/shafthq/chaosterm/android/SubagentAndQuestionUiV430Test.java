@@ -360,4 +360,76 @@ public final class SubagentAndQuestionUiV430Test {
         Assert.assertTrue(model.subagents().isEmpty());
         Assert.assertNull(model.latestQuestionPrompt());
     }
+
+    @Test
+    public void clientBufferScannerExtractsWrappedRoleSubagentsOverflowCountAndTapTargets() {
+        TerminalSessionModel model =
+                new TerminalSessionModel("s2", "Orchestrator", "tmux", "~", "/bin/bash", true, 0, false);
+        model.setActivityState(TerminalSessionModel.STATE_WORKING);
+
+        String terminalFrame =
+                "• Agent(code-explorer: Architecture Mapper) (ctrl+o to expand)\r\n"
+                        + "3.7k in | 736 out | 673 thinking\r\n"
+                        + "• Bash(rclone lsjson gdrive:chaos-terminal 2>&1 || true)\r\n"
+                        + "(ctrl+o to expand)\r\n"
+                        + "> \r\n"
+                        + "────────────────────────────────────────────────────────\r\n"
+                        + "  • Agent(adversarial-reviewer: Adversarial Reviewer R2)\r\n"
+                        + "Reading file · 45s\r\n"
+                        + "  ↓ 10 more\r\n"
+                        + "────────────────────────────────────────────────────────\r\n"
+                        + "esc to cancel          auto · Orchestrator · Gemini Neon\r\n"
+                        + "· high · 11 subagent(s)\r\n";
+        model.buffer().appendAnsi(terminalFrame);
+
+        Assert.assertEquals(model.activeSubagentCount(), 11);
+        Assert.assertEquals(model.hiddenSubagentCount(), 10);
+        Assert.assertEquals(
+                TerminalUiKit.formatTopSessionStatePillText(model), "Running · 11 subagents ▾");
+
+        List<SubagentInfo> discovered = model.resolveDeepSubagentSnapshot().subagents();
+        Assert.assertTrue(discovered.size() >= 2, "Expected active tray + scrollback subagents, got " + discovered);
+        SubagentInfo lead = discovered.get(0);
+        Assert.assertEquals(lead.name(), "Adversarial Reviewer R2");
+        Assert.assertEquals(lead.status(), "Reading file");
+        Assert.assertEquals(lead.elapsed(), "45s");
+        Assert.assertTrue(lead.active());
+
+        List<io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine> lines = model.snapshotDisplayLines();
+        int agentTrayIdx = -1;
+        int wrappedStatusIdx = -1;
+        int moreIdx = -1;
+        int footerCountIdx = -1;
+        int bashExpandIdx = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            String p = lines.get(i).plainText();
+            if (p.contains("Adversarial Reviewer R2")) {
+                agentTrayIdx = i;
+            } else if (p.contains("Reading file · 45s")) {
+                wrappedStatusIdx = i;
+            } else if (p.contains("10 more")) {
+                moreIdx = i;
+            } else if (p.contains("11 subagent(s)")) {
+                footerCountIdx = i;
+            } else if (p.trim().equals("(ctrl+o to expand)")) {
+                bashExpandIdx = i;
+            }
+        }
+        Assert.assertTrue(agentTrayIdx >= 0 && wrappedStatusIdx >= 0 && moreIdx >= 0 && footerCountIdx >= 0 && bashExpandIdx >= 0);
+        Assert.assertEquals(
+                TerminalAgentStateDetector.classifyTerminalTapExpandTarget(lines, agentTrayIdx),
+                TerminalAgentStateDetector.TapExpandTarget.SUBAGENTS_INSPECTOR);
+        Assert.assertEquals(
+                TerminalAgentStateDetector.classifyTerminalTapExpandTarget(lines, wrappedStatusIdx),
+                TerminalAgentStateDetector.TapExpandTarget.SUBAGENTS_INSPECTOR);
+        Assert.assertEquals(
+                TerminalAgentStateDetector.classifyTerminalTapExpandTarget(lines, moreIdx),
+                TerminalAgentStateDetector.TapExpandTarget.SUBAGENTS_INSPECTOR);
+        Assert.assertEquals(
+                TerminalAgentStateDetector.classifyTerminalTapExpandTarget(lines, footerCountIdx),
+                TerminalAgentStateDetector.TapExpandTarget.SUBAGENTS_INSPECTOR);
+        Assert.assertEquals(
+                TerminalAgentStateDetector.classifyTerminalTapExpandTarget(lines, bashExpandIdx),
+                TerminalAgentStateDetector.TapExpandTarget.TUI_CTRL_O);
+    }
 }

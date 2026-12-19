@@ -25,6 +25,7 @@ import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import io.shafthq.chaosterm.android.TerminalSessionDiskCache.KeepaliveProfile;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
+import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import io.shafthq.chaosterm.core.TerminalScrollController;
 import io.shafthq.chaosterm.core.WsEnvelope;
 import java.util.Collections;
@@ -2012,6 +2013,57 @@ public final class MainActivity extends Activity
     }
 
     @Override
+    public void onOpenSubagentsSheet() {
+        TerminalSessionModel cur =
+                (wsClient != null && activeSessionId != null)
+                        ? wsClient.getSession(activeSessionId)
+                        : null;
+        if (cur != null && copySheetController != null) {
+            copySheetController.showSubagentsInspectorSheet(cur);
+        }
+    }
+
+    @Override
+    public void onQuickExpandSubagentsTui() {
+        TerminalSessionModel cur =
+                (wsClient != null && activeSessionId != null)
+                        ? wsClient.getSession(activeSessionId)
+                        : null;
+        if (cur == null || keyDockController == null) {
+            return;
+        }
+        String ctrlT = cur.buffer().kittyKeyboardFlags() != 0 ? "\033[116;5u" : "\u0014";
+        keyDockController.dispatchRawWireSequenceToActiveSession(ctrlT);
+        Toast.makeText(this, "Toggled TUI Subagent Tasks (Ctrl+T)", Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    public boolean onSingleTapTerminalLine(StyledLine line, int position) {
+        TerminalSessionModel cur =
+                (wsClient != null && activeSessionId != null)
+                        ? wsClient.getSession(activeSessionId)
+                        : null;
+        if (cur == null || copySheetController == null) {
+            return false;
+        }
+        TerminalAgentStateDetector.TapExpandTarget target =
+                TerminalAgentStateDetector.classifyTerminalTapExpandTarget(
+                        cur.snapshotDisplayLines(), position);
+        if (target == TerminalAgentStateDetector.TapExpandTarget.SUBAGENTS_INSPECTOR) {
+            copySheetController.showSubagentsInspectorSheet(cur);
+            return true;
+        }
+        if (target == TerminalAgentStateDetector.TapExpandTarget.TUI_CTRL_O
+                && keyDockController != null) {
+            String ctrlO = cur.buffer().kittyKeyboardFlags() != 0 ? "\033[111;5u" : "\u000F";
+            keyDockController.dispatchRawWireSequenceToActiveSession(ctrlO);
+            Toast.makeText(this, "Sent Ctrl+O to expand in terminal", Toast.LENGTH_SHORT).show();
+            return true;
+        }
+        return false;
+    }
+
+    @Override
     public void onTopStatePillTapped() {
         TerminalSessionModel cur =
                 (wsClient != null && activeSessionId != null)
@@ -2020,7 +2072,7 @@ public final class MainActivity extends Activity
         if (cur == null || copySheetController == null) {
             return;
         }
-        if (cur.needsInput() || cur.latestQuestionPrompt() != null) {
+        if (cur.needsInput() || (cur.latestQuestionPrompt() != null && cur.activeSubagentCount() == 0)) {
             copySheetController.showAgentQuestionChooserSheet(cur);
         } else {
             copySheetController.showSubagentsInspectorSheet(cur);

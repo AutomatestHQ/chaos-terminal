@@ -1467,10 +1467,6 @@ final class TerminalCopySheetController {
         String sessionTitle =
                 SessionNameStore.resolveDisplayName(
                         activity, session.sessionId(), session.displayTitle());
-        int activeCount = session.activeSubagentCount();
-        int hiddenCount = session.hiddenSubagentCount();
-        List<TerminalAgentStateDetector.SubagentInfo> items =
-                resolveSubagentsWithSnapshotFallback(session);
 
         TextView header = new TextView(activity);
         header.setText("SUBAGENTS · " + sessionTitle);
@@ -1479,57 +1475,43 @@ final class TerminalCopySheetController {
         header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         card.addView(header);
 
-        TextView subHeader = new TextView(activity);
-        String summaryText =
-                activeCount
-                        + (activeCount == 1 ? " active subagent" : " active subagents")
-                        + (hiddenCount > 0 ? (" (+" + hiddenCount + " collapsed in TUI)") : "")
-                        + " • "
-                        + items.size()
-                        + " listed";
-        subHeader.setText(summaryText);
+        final TextView subHeader = new TextView(activity);
         subHeader.setTextColor(pal.textMuted);
         subHeader.setTypeface(Typeface.MONOSPACE);
         subHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         TerminalUiKit.addTopMarginView(card, subHeader, dp(4));
 
-        // 1-tap TUI expand & cycle action bar
+        final LinearLayout dynamicListContainer = new LinearLayout(activity);
+        dynamicListContainer.setOrientation(LinearLayout.VERTICAL);
+
+        final Runnable rebuildSubagentCardsRunnable =
+                () -> {
+                    if (activity.isFinishing() || activity.isDestroyed() || !sheet.isShowing()) {
+                        return;
+                    }
+                    populateSubagentSheetList(
+                            session, pal, sheet, subHeader, dynamicListContainer);
+                };
+
+        final Runnable scheduleLiveSheetRefresh =
+                () -> {
+                    card.removeCallbacks(rebuildSubagentCardsRunnable);
+                    card.postDelayed(rebuildSubagentCardsRunnable, 240L);
+                    card.postDelayed(rebuildSubagentCardsRunnable, 680L);
+                };
+
         LinearLayout tuiRow = new LinearLayout(activity);
         tuiRow.setOrientation(LinearLayout.HORIZONTAL);
         tuiRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView expandCtrlOBtn =
+        TextView focusTrayBtn =
                 TerminalUiKit.createCompactBannerButton(
                         activity,
-                        "⇄ Expand TUI (Ctrl+O)",
+                        "↓ Focus Tray",
                         pal.jumpPillFill,
                         pal.jumpPillText,
                         pal.accentCyan);
-        expandCtrlOBtn.setOnClickListener(
-                v -> {
-                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                    String ctrlO =
-                            session.buffer().kittyKeyboardFlags() != 0 ? "\033[111;5u" : "\u000F";
-                    boolean sent =
-                            keyDockController.dispatchRawWireSequenceToSession(
-                                    session.sessionId(), ctrlO);
-                    Toast.makeText(
-                                    activity,
-                                    sent
-                                            ? "Sent Ctrl+O to expand/toggle subagents in terminal"
-                                            : "Session is no longer active",
-                                    Toast.LENGTH_SHORT)
-                            .show();
-                });
-        LinearLayout.LayoutParams ctrlOLp =
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        ctrlOLp.setMarginEnd(dp(6));
-        tuiRow.addView(expandCtrlOBtn, ctrlOLp);
-
-        TextView nextRowBtn =
-                TerminalUiKit.createCompactBannerButton(
-                        activity, "↓ Next Row", pal.bgElevated, pal.textPrimary, pal.border);
-        nextRowBtn.setOnClickListener(
+        focusTrayBtn.setOnClickListener(
                 v -> {
                     v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                     boolean sent =
@@ -1538,166 +1520,104 @@ final class TerminalCopySheetController {
                     if (!sent) {
                         Toast.makeText(activity, "Session is no longer active", Toast.LENGTH_SHORT)
                                 .show();
+                    } else {
+                        scheduleLiveSheetRefresh.run();
+                    }
+                });
+        LinearLayout.LayoutParams focusLp =
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        focusLp.setMarginEnd(dp(6));
+        tuiRow.addView(focusTrayBtn, focusLp);
+
+        TextView tasksCtrlTBtn =
+                TerminalUiKit.createCompactBannerButton(
+                        activity, "☰ Tasks (Ctrl+T)", pal.bgElevated, pal.accentCyan, pal.accentCyan);
+        tasksCtrlTBtn.setOnClickListener(
+                v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                    String ctrlT =
+                            session.buffer().kittyKeyboardFlags() != 0 ? "\033[116;5u" : "\u0014";
+                    boolean sent =
+                            keyDockController.dispatchRawWireSequenceToSession(
+                                    session.sessionId(), ctrlT);
+                    if (!sent) {
+                        Toast.makeText(activity, "Session is no longer active", Toast.LENGTH_SHORT)
+                                .show();
+                    } else {
+                        scheduleLiveSheetRefresh.run();
+                    }
+                });
+        LinearLayout.LayoutParams ctrlTLp =
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ctrlTLp.setMarginEnd(dp(6));
+        tuiRow.addView(tasksCtrlTBtn, ctrlTLp);
+
+        TextView expandCtrlOBtn =
+                TerminalUiKit.createCompactBannerButton(
+                        activity, "⇄ Ctrl+O", pal.bgElevated, pal.textPrimary, pal.border);
+        expandCtrlOBtn.setOnClickListener(
+                v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                    String ctrlO =
+                            session.buffer().kittyKeyboardFlags() != 0 ? "\033[111;5u" : "\u000F";
+                    boolean sent =
+                            keyDockController.dispatchRawWireSequenceToSession(
+                                    session.sessionId(), ctrlO);
+                    if (!sent) {
+                        Toast.makeText(activity, "Session is no longer active", Toast.LENGTH_SHORT)
+                                .show();
+                    } else {
+                        scheduleLiveSheetRefresh.run();
                     }
                 });
         tuiRow.addView(
-                nextRowBtn,
+                expandCtrlOBtn,
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT));
-        TerminalUiKit.addTopMarginView(card, tuiRow, dp(12));
+        TerminalUiKit.addTopMarginView(card, tuiRow, dp(10));
 
-        if (items.isEmpty()) {
-            TextView emptyNote = new TextView(activity);
-            emptyNote.setText(
-                    activeCount > 0
-                            ? ("Terminal reports "
-                                    + activeCount
-                                    + " active background subagent(s). Tap 'Expand TUI (Ctrl+O)' above to expand full details inside the terminal.")
-                            : "No active or recent subagents detected in the current viewport.");
-            emptyNote.setTextColor(pal.textMuted);
-            emptyNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            emptyNote.setPadding(dp(12), dp(12), dp(12), dp(12));
-            emptyNote.setBackground(
-                    TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border));
-            TerminalUiKit.addTopMarginView(card, emptyNote, dp(10));
-        } else {
-            for (int i = 0; i < items.size(); i++) {
-                final TerminalAgentStateDetector.SubagentInfo sub = items.get(i);
-                LinearLayout itemCard = new LinearLayout(activity);
-                itemCard.setOrientation(LinearLayout.VERTICAL);
-                itemCard.setPadding(dp(12), dp(10), dp(12), dp(10));
-                int strokeCol = sub.active() ? pal.accentCyan : pal.border;
-                int fillCol = sub.active() ? pal.rawCyanTint : pal.bgElevated;
-                itemCard.setBackground(
-                        TerminalUiKit.roundedSurface(fillCol, dp(12), dp(1), strokeCol));
+        LinearLayout navRow = new LinearLayout(activity);
+        navRow.setOrientation(LinearLayout.HORIZONTAL);
+        navRow.setGravity(Gravity.CENTER_VERTICAL);
 
-                LinearLayout topRow = new LinearLayout(activity);
-                topRow.setOrientation(LinearLayout.HORIZONTAL);
-                topRow.setGravity(Gravity.CENTER_VERTICAL);
-
-                TextView nameView = new TextView(activity);
-                nameView.setText((sub.active() ? "● " : "✓ ") + sub.name());
-                nameView.setTextColor(pal.textPrimary);
-                nameView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-                nameView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-                nameView.setMaxLines(2);
-                nameView.setEllipsize(TextUtils.TruncateAt.END);
-                topRow.addView(
-                        nameView,
-                        new LinearLayout.LayoutParams(
-                                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-                TextView statePill = new TextView(activity);
-                String pillLabel =
-                        sub.active()
-                                ? (sub.elapsed().isEmpty()
-                                        ? "Running"
-                                        : ("Running · " + sub.elapsed()))
-                                : "Done";
-                statePill.setText(pillLabel);
-                statePill.setTextColor(sub.active() ? pal.accentCyan : pal.emerald);
-                statePill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-                statePill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
-                statePill.setPadding(dp(8), dp(2), dp(8), dp(2));
-                statePill.setBackground(
-                        TerminalUiKit.roundedSurface(
-                                pal.bgCarbon,
-                                dp(8),
-                                dp(1),
-                                sub.active() ? pal.accentCyan : pal.emerald));
-                topRow.addView(statePill);
-                itemCard.addView(topRow);
-
-                String metaDetail =
-                        (!sub.model().isEmpty() && !sub.status().isEmpty())
-                                ? (sub.model() + " — " + sub.status())
-                                : (!sub.model().isEmpty() ? sub.model() : sub.status());
-                if (!metaDetail.isEmpty()) {
-                    TextView detailView = new TextView(activity);
-                    detailView.setText(metaDetail);
-                    detailView.setTextColor(pal.textMuted);
-                    detailView.setTypeface(Typeface.MONOSPACE);
-                    detailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-                    detailView.setMaxLines(3);
-                    detailView.setEllipsize(TextUtils.TruncateAt.END);
-                    TerminalUiKit.addTopMarginView(itemCard, detailView, dp(4));
-                }
-
-                LinearLayout actionRow = new LinearLayout(activity);
-                actionRow.setOrientation(LinearLayout.HORIZONTAL);
-                actionRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-
-                TextView jumpBtn =
-                        TerminalUiKit.createCompactBannerButton(
-                                activity,
-                                "🔍 Jump in Transcript",
-                                pal.bgCarbon,
-                                pal.accentCyan,
-                                pal.border);
-                jumpBtn.setOnClickListener(
-                        v -> {
-                            boolean isActiveSession =
-                                    session.sessionId().equals(host.activeSessionId());
-                            int matchIdx =
-                                    isActiveSession
-                                            ? findLatestLineContaining(sub.name())
-                                            : -1;
-                            sheet.dismiss();
-                            if (matchIdx >= 0) {
-                                viewportController.scrollToSearchMatchLine(matchIdx);
-                            } else if (!isActiveSession) {
-                                Toast.makeText(
-                                                activity,
-                                                "Switch to that session tab to jump in transcript",
-                                                Toast.LENGTH_SHORT)
-                                        .show();
-                            } else {
-                                Toast.makeText(
-                                                activity,
-                                                "No earlier scrollback match for " + sub.name(),
-                                                Toast.LENGTH_SHORT)
-                                        .show();
-                            }
-                        });
-                LinearLayout.LayoutParams jumpLp =
-                        new LinearLayout.LayoutParams(
-                                ViewGroup.LayoutParams.WRAP_CONTENT,
-                                ViewGroup.LayoutParams.WRAP_CONTENT);
-                jumpLp.setMarginEnd(dp(6));
-                actionRow.addView(jumpBtn, jumpLp);
-
-                TextView mentionBtn =
-                        TerminalUiKit.createCompactBannerButton(
-                                activity, "✎ Mention", pal.bgCarbon, pal.textPrimary, pal.border);
-                mentionBtn.setOnClickListener(
-                        v -> {
-                            sheet.dismiss();
-                            keyDockController.insertOrAppendIntoLineComposer(sub.name(), true);
-                        });
-                actionRow.addView(mentionBtn);
-                TerminalUiKit.addTopMarginView(itemCard, actionRow, dp(8));
-
-                TerminalUiKit.addTopMarginView(card, itemCard, dp(10));
+        String[][] navSpecs = {
+            {"↑ Prev", "\u001B[A"},
+            {"↓ Next", "\u001B[B"},
+            {"⏎ Open", "\r"},
+            {"⎋ Back", "\u001B"}
+        };
+        for (int nIdx = 0; nIdx < navSpecs.length; nIdx++) {
+            final String seq = navSpecs[nIdx][1];
+            TextView nb =
+                    TerminalUiKit.createCompactBannerButton(
+                            activity,
+                            navSpecs[nIdx][0],
+                            pal.bgElevated,
+                            pal.textPrimary,
+                            pal.border);
+            nb.setOnClickListener(
+                    v -> {
+                        v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                        boolean sent =
+                                keyDockController.dispatchRawWireSequenceToSession(
+                                        session.sessionId(), seq);
+                        if (sent) {
+                            scheduleLiveSheetRefresh.run();
+                        }
+                    });
+            LinearLayout.LayoutParams nlp =
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (nIdx + 1 < navSpecs.length) {
+                nlp.setMarginEnd(dp(5));
             }
+            navRow.addView(nb, nlp);
         }
+        TerminalUiKit.addTopMarginView(card, navRow, dp(6));
 
-        if (hiddenCount > 0) {
-            TextView overflowCard = new TextView(activity);
-            overflowCard.setText(
-                    "+ "
-                            + hiddenCount
-                            + " additional active subagent(s) collapsed in tray (↓ "
-                            + hiddenCount
-                            + " more). Tap 'Expand TUI (Ctrl+O)' above to view all in terminal.");
-            overflowCard.setTextColor(pal.amber);
-            overflowCard.setTypeface(Typeface.MONOSPACE);
-            overflowCard.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-            overflowCard.setPadding(dp(12), dp(10), dp(12), dp(10));
-            overflowCard.setBackground(
-                    TerminalUiKit.roundedSurface(pal.amberTint, dp(12), dp(1), pal.amber));
-            TerminalUiKit.addTopMarginView(card, overflowCard, dp(10));
-        }
+        populateSubagentSheetList(session, pal, sheet, subHeader, dynamicListContainer);
+        TerminalUiKit.addTopMarginView(card, dynamicListContainer, dp(4));
+        sheet.setOnDismissListener(d -> card.removeCallbacks(rebuildSubagentCardsRunnable));
 
         TextView closeBtn =
                 TerminalUiKit.createActionPillButton(
@@ -1940,49 +1860,186 @@ final class TerminalCopySheetController {
         return -1;
     }
 
-    private static List<TerminalAgentStateDetector.SubagentInfo>
-            resolveSubagentsWithSnapshotFallback(TerminalSessionModel session) {
-        List<TerminalAgentStateDetector.SubagentInfo> existing = session.subagents();
-        if (existing != null && !existing.isEmpty()) {
-            return existing;
-        }
-        List<StyledLine> snap = session.snapshotDisplayLines();
-        if (snap == null || snap.isEmpty()) {
-            return Collections.emptyList();
-        }
-        List<TerminalAgentStateDetector.SubagentInfo> fallback = new ArrayList<>();
-        int start = Math.max(0, snap.size() - 80);
-        for (int i = snap.size() - 1; i >= start && fallback.size() < 12; i--) {
-            StyledLine sl = snap.get(i);
-            String line = (sl != null && sl.plainText() != null) ? sl.plainText().trim() : "";
-            int idx = line.indexOf("Agent(");
-            if (idx < 0) {
-                idx = line.indexOf("Task(");
-            }
-            if (idx >= 0) {
-                int open = line.indexOf('(', idx);
-                int close = line.indexOf(')', open + 1);
-                if (open > 0 && close > open + 1) {
-                    String rawName = line.substring(open + 1, close).trim();
-                    if (rawName.startsWith("self:")) {
-                        rawName = rawName.substring(5).trim();
-                    }
-                    if (!rawName.isEmpty()) {
-                        boolean completedHint = line.contains("(ctrl+o to expand)");
-                        String safeName =
-                                TerminalAgentStateDetector.sanitizeAndRedact(rawName, 200);
-                        String safeStatus =
-                                TerminalAgentStateDetector.sanitizeAndRedact(
-                                        line.substring(Math.min(line.length(), close + 1)).trim(),
-                                        200);
-                        fallback.add(
-                                new TerminalAgentStateDetector.SubagentInfo(
-                                        safeName, "", safeStatus, "", !completedHint));
-                    }
+    private void populateSubagentSheetList(
+            final TerminalSessionModel session,
+            final ThemePalette pal,
+            final Dialog sheet,
+            final TextView subHeader,
+            final LinearLayout container) {
+        container.removeAllViews();
+        TerminalAgentStateDetector.ClientSubagentSnapshot deep =
+                session.resolveDeepSubagentSnapshot();
+        int activeCount = session.running() ? deep.activeCount() : 0;
+        int hiddenCount = session.running() ? deep.hiddenCount() : 0;
+        List<TerminalAgentStateDetector.SubagentInfo> items = deep.subagents();
+
+        String summaryText =
+                activeCount
+                        + (activeCount == 1 ? " active subagent" : " active subagents")
+                        + (hiddenCount > 0 ? (" (+" + hiddenCount + " collapsed in tray)") : "")
+                        + " • "
+                        + items.size()
+                        + " discovered";
+        subHeader.setText(summaryText);
+
+        if (items.isEmpty()) {
+            TextView emptyNote = new TextView(activity);
+            emptyNote.setText(
+                    activeCount > 0
+                            ? ("Terminal reports "
+                                    + activeCount
+                                    + " active background subagent(s). Tap '↓ Focus Tray' or '☰ Tasks (Ctrl+T)' above to reveal all agents in the live TUI.")
+                            : "No active or recent subagents detected in scrollback.");
+            emptyNote.setTextColor(pal.textMuted);
+            emptyNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            emptyNote.setPadding(dp(12), dp(12), dp(12), dp(12));
+            emptyNote.setBackground(
+                    TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border));
+            TerminalUiKit.addTopMarginView(container, emptyNote, dp(8));
+        } else {
+            for (int i = 0; i < items.size(); i++) {
+                final TerminalAgentStateDetector.SubagentInfo sub = items.get(i);
+                final String safeSubName =
+                        TerminalAgentStateDetector.sanitizeAndRedact(sub.name(), 200);
+                final String safeModel =
+                        TerminalAgentStateDetector.sanitizeAndRedact(sub.model(), 120);
+                final String safeStatus =
+                        TerminalAgentStateDetector.sanitizeAndRedact(sub.status(), 200);
+
+                LinearLayout itemCard = new LinearLayout(activity);
+                itemCard.setOrientation(LinearLayout.VERTICAL);
+                itemCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+                int strokeCol = sub.active() ? pal.accentCyan : pal.border;
+                int fillCol = sub.active() ? pal.rawCyanTint : pal.bgElevated;
+                itemCard.setBackground(
+                        TerminalUiKit.roundedSurface(fillCol, dp(12), dp(1), strokeCol));
+
+                LinearLayout topRow = new LinearLayout(activity);
+                topRow.setOrientation(LinearLayout.HORIZONTAL);
+                topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+                TextView nameView = new TextView(activity);
+                nameView.setText((sub.active() ? "● " : "✓ ") + safeSubName);
+                nameView.setTextColor(pal.textPrimary);
+                nameView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                nameView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                nameView.setMaxLines(2);
+                nameView.setEllipsize(TextUtils.TruncateAt.END);
+                topRow.addView(
+                        nameView,
+                        new LinearLayout.LayoutParams(
+                                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView statePill = new TextView(activity);
+                String pillLabel =
+                        sub.active()
+                                ? (sub.elapsed().isEmpty()
+                                        ? "Running"
+                                        : ("Running · " + sub.elapsed()))
+                                : "Done";
+                statePill.setText(pillLabel);
+                statePill.setTextColor(sub.active() ? pal.accentCyan : pal.emerald);
+                statePill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                statePill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+                statePill.setPadding(dp(8), dp(2), dp(8), dp(2));
+                statePill.setBackground(
+                        TerminalUiKit.roundedSurface(
+                                pal.bgCarbon,
+                                dp(8),
+                                dp(1),
+                                sub.active() ? pal.accentCyan : pal.emerald));
+                topRow.addView(statePill);
+                itemCard.addView(topRow);
+
+                String metaDetail =
+                        (!safeModel.isEmpty() && !safeStatus.isEmpty())
+                                ? (safeModel + " — " + safeStatus)
+                                : (!safeModel.isEmpty() ? safeModel : safeStatus);
+                if (!metaDetail.isEmpty()) {
+                    TextView detailView = new TextView(activity);
+                    detailView.setText(metaDetail);
+                    detailView.setTextColor(pal.textMuted);
+                    detailView.setTypeface(Typeface.MONOSPACE);
+                    detailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                    detailView.setMaxLines(3);
+                    detailView.setEllipsize(TextUtils.TruncateAt.END);
+                    TerminalUiKit.addTopMarginView(itemCard, detailView, dp(4));
                 }
+
+                LinearLayout actionRow = new LinearLayout(activity);
+                actionRow.setOrientation(LinearLayout.HORIZONTAL);
+                actionRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+
+                TextView jumpBtn =
+                        TerminalUiKit.createCompactBannerButton(
+                                activity,
+                                "🔍 Jump in Transcript",
+                                pal.bgCarbon,
+                                pal.accentCyan,
+                                pal.border);
+                jumpBtn.setOnClickListener(
+                        v -> {
+                            boolean isActiveSession =
+                                    session.sessionId().equals(host.activeSessionId());
+                            int matchIdx =
+                                    isActiveSession
+                                            ? findLatestLineContaining(safeSubName)
+                                            : -1;
+                            sheet.dismiss();
+                            if (matchIdx >= 0) {
+                                viewportController.scrollToSearchMatchLine(matchIdx);
+                            } else if (!isActiveSession) {
+                                Toast.makeText(
+                                                activity,
+                                                "Switch to that session tab to jump in transcript",
+                                                Toast.LENGTH_SHORT)
+                                        .show();
+                            } else {
+                                Toast.makeText(
+                                                activity,
+                                                "No earlier scrollback match for " + safeSubName,
+                                                Toast.LENGTH_SHORT)
+                                        .show();
+                            }
+                        });
+                LinearLayout.LayoutParams jumpLp =
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
+                jumpLp.setMarginEnd(dp(6));
+                actionRow.addView(jumpBtn, jumpLp);
+
+                TextView mentionBtn =
+                        TerminalUiKit.createCompactBannerButton(
+                                activity, "✎ Mention", pal.bgCarbon, pal.textPrimary, pal.border);
+                mentionBtn.setOnClickListener(
+                        v -> {
+                            sheet.dismiss();
+                            keyDockController.insertOrAppendIntoLineComposer(safeSubName, true);
+                        });
+                actionRow.addView(mentionBtn);
+                TerminalUiKit.addTopMarginView(itemCard, actionRow, dp(8));
+
+                TerminalUiKit.addTopMarginView(container, itemCard, dp(8));
             }
         }
-        return fallback;
+
+        if (hiddenCount > 0) {
+            TextView overflowCard = new TextView(activity);
+            overflowCard.setText(
+                    "+ "
+                            + hiddenCount
+                            + " additional active subagent(s) collapsed in TUI tray (↓ "
+                            + hiddenCount
+                            + " more). Use '↓ Focus Tray', '↓ Next', or '☰ Tasks (Ctrl+T)' above to cycle & reveal them live.");
+            overflowCard.setTextColor(pal.amber);
+            overflowCard.setTypeface(Typeface.MONOSPACE);
+            overflowCard.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            overflowCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+            overflowCard.setBackground(
+                    TerminalUiKit.roundedSurface(pal.amberTint, dp(12), dp(1), pal.amber));
+            TerminalUiKit.addTopMarginView(container, overflowCard, dp(8));
+        }
     }
 
     private static TerminalAgentStateDetector.AgentQuestionPrompt

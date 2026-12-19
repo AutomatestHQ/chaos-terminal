@@ -57,6 +57,10 @@ final class ViewportScrollAndZoomController {
 
         void onLongPressTerminalLine(StyledLine line, int position);
 
+        default boolean onSingleTapTerminalLine(StyledLine line, int position) {
+            return false;
+        }
+
         void refreshActiveSessionViewport(boolean forceDrawerUpdate, boolean forceViewportUpdate);
 
         void persistWorkspacePrefsAsync();
@@ -1264,21 +1268,30 @@ final class ViewportScrollAndZoomController {
                         new GestureDetector.SimpleOnGestureListener() {
                             @Override
                             public boolean onSingleTapConfirmed(MotionEvent e) {
+                                StyledLine tapped = null;
+                                int pos = -1;
+                                if (terminalListView != null && terminalAdapter != null) {
+                                    pos =
+                                            terminalListView.pointToPosition(
+                                                    Math.round(e.getX()), Math.round(e.getY()));
+                                    if (pos >= 0 && pos < terminalAdapter.getCount()) {
+                                        tapped = terminalAdapter.getItem(pos);
+                                    }
+                                }
+                                if (pos >= 0 && host.onSingleTapTerminalLine(tapped, pos)) {
+                                    if (terminalListView != null) {
+                                        terminalListView.performHapticFeedback(
+                                                HapticFeedbackConstants.CLOCK_TICK);
+                                    }
+                                    return true;
+                                }
                                 if (host.isRawInputMode()) {
                                     host.focusAndShowSoftKeyboard();
                                     return true;
                                 }
-                                if (terminalListView != null && terminalAdapter != null) {
-                                    int pos =
-                                            terminalListView.pointToPosition(
-                                                    Math.round(e.getX()), Math.round(e.getY()));
-                                    if (pos >= 0 && pos < terminalAdapter.getCount()) {
-                                        StyledLine tapped = terminalAdapter.getItem(pos);
-                                        if (tapped != null && tapped.cursorCol() >= 0) {
-                                            host.focusAndShowSoftKeyboard();
-                                            return true;
-                                        }
-                                    }
+                                if (tapped != null && tapped.cursorCol() >= 0) {
+                                    host.focusAndShowSoftKeyboard();
+                                    return true;
                                 }
                                 return false;
                             }
