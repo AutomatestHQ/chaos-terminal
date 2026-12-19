@@ -512,6 +512,14 @@ public final class MainActivity extends Activity
     }
 
     @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            TerminalUiKit.flushOverdueClipboardAutoClear(this);
+        }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         activityStarted = true;
@@ -523,6 +531,7 @@ public final class MainActivity extends Activity
             } else if (activePalette != null) {
                 activePalette.applySystemBars(getWindow());
             }
+            TerminalUiKit.flushOverdueClipboardAutoClear(this);
             if (watchController != null) {
                 watchController.refreshNotificationPermissionState();
                 if (!watchStartedForCurrentResume) {

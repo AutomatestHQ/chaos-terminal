@@ -159,6 +159,27 @@ public final class TouchTargetA11yPolicyTest {
         Assert.assertFalse(uiKit.contains("topSubtitleRow.setMinimumHeight(d(24));"));
         Assert.assertFalse(uiKit.contains("topSessionStatePillView.setMinHeight(d(22));"));
         Assert.assertFalse(uiKit.contains("topSessionStatePillView.setMinimumHeight(d(22));"));
+        int bgIdx =
+                uiKit.indexOf(
+                        "topSessionStatePillView.setBackground(\n                    new InsetDrawable(topSessionStatePillBg, 0, pillVInset, 0, pillVInset));");
+        int padIdx =
+                uiKit.indexOf(
+                        "topSessionStatePillView.setPadding(d(8), pillVInset, d(8), pillVInset);");
+        Assert.assertTrue(bgIdx > 0, "topSessionStatePillView must wrap pill bg in InsetDrawable");
+        Assert.assertTrue(padIdx > bgIdx, "setBackground must precede setPadding on pill view");
+        Assert.assertTrue(
+                uiKit.contains("topSessionStatePillView.setEllipsize(TextUtils.TruncateAt.END);"));
+        Assert.assertTrue(uiKit.contains("topSessionStatePillView.setClickable(false);"));
+        Assert.assertTrue(uiKit.contains("topSessionStatePillView.setFocusable(false);"));
+        Assert.assertTrue(
+                uiKit.contains(
+                        "topSessionStatePillView.setImportantForAccessibility(\n                    View.IMPORTANT_FOR_ACCESSIBILITY_NO);"));
+        Assert.assertTrue(
+                uiKit.contains("topSubtitleRow.setContentDescription("));
+        Assert.assertEquals(TerminalUiKit.resolveTopStatePillMaxWidthDp(true, true), 72);
+        Assert.assertEquals(TerminalUiKit.resolveTopStatePillMaxWidthDp(true, false), 112);
+        Assert.assertEquals(TerminalUiKit.resolveTopStatePillMaxWidthDp(false, true), 150);
+        Assert.assertEquals(TerminalUiKit.resolveTopStatePillMaxWidthDp(false, false), 200);
 
         String viewportCtrl =
                 readSource(
@@ -174,76 +195,110 @@ public final class TouchTargetA11yPolicyTest {
     @Test
     public void testOAuthRedirectValidatorRejectsSpoofedComponentsAndAcceptsExactRedirect()
             throws Exception {
-        Assert.assertEquals(
-                OAuthRedirectActivity.EXPECTED_REDIRECT_SCHEME,
-                AndroidLockConfig.GOOGLE_REDIRECT_SCHEME);
+        String defaultScheme = AndroidLockConfig.GOOGLE_REDIRECT_SCHEME;
+        String sealedGoogleScheme = "com.googleusercontent.apps.1234567890-sealed";
+        String customScheme = "com.example.chaosterm.custom";
         Assert.assertEquals(OAuthRedirectActivity.EXPECTED_REDIRECT_PATH, "/oauth2redirect");
 
+        // Default unsealed scheme
         Assert.assertTrue(
                 OAuthRedirectActivity.isValidRedirectComponents(
-                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME, null, null, "/oauth2redirect"));
+                        defaultScheme, defaultScheme, null, null, "/oauth2redirect"));
         Assert.assertTrue(
                 OAuthRedirectActivity.isValidRedirectComponents(
-                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME, "", "", "/oauth2redirect"));
+                        defaultScheme, defaultScheme, "", "", "/oauth2redirect"));
 
-        Assert.assertFalse(
-                OAuthRedirectActivity.isValidRedirectComponents(null, null, null, "/oauth2redirect"));
+        // Sealed Google OAuth scheme must accept exact sealed scheme and reject hardcoded default
+        Assert.assertTrue(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        sealedGoogleScheme, sealedGoogleScheme, null, null, "/oauth2redirect"));
         Assert.assertFalse(
                 OAuthRedirectActivity.isValidRedirectComponents(
-                        "https", null, null, "/oauth2redirect"));
+                        sealedGoogleScheme, defaultScheme, null, null, "/oauth2redirect"));
+
+        // Custom GOOGLE_REDIRECT_SCHEME
+        Assert.assertTrue(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        customScheme, customScheme, null, null, "/oauth2redirect"));
         Assert.assertFalse(
                 OAuthRedirectActivity.isValidRedirectComponents(
-                        "IO.SHAFTHQ.CHAOSTERM.ANDROID", null, null, "/oauth2redirect"));
+                        customScheme, sealedGoogleScheme, null, null, "/oauth2redirect"));
+
+        // Null / empty expectedScheme must fail closed
         Assert.assertFalse(
                 OAuthRedirectActivity.isValidRedirectComponents(
-                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME,
+                        null, defaultScheme, null, null, "/oauth2redirect"));
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        null, null, null, null, "/oauth2redirect"));
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        "", "", null, null, "/oauth2redirect"));
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        "", defaultScheme, null, null, "/oauth2redirect"));
+
+        // Spoofed / malformed URI components
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        defaultScheme, null, null, null, "/oauth2redirect"));
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        defaultScheme, "https", null, null, "/oauth2redirect"));
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        defaultScheme, "IO.SHAFTHQ.CHAOSTERM.ANDROID", null, null, "/oauth2redirect"));
+        Assert.assertFalse(
+                OAuthRedirectActivity.isValidRedirectComponents(
+                        defaultScheme,
+                        defaultScheme,
                         "example.com",
                         "example.com",
                         "/oauth2redirect"));
         Assert.assertFalse(
                 OAuthRedirectActivity.isValidRedirectComponents(
-                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME,
-                        ":8080",
-                        "",
-                        "/oauth2redirect"));
+                        defaultScheme, defaultScheme, ":8080", "", "/oauth2redirect"));
         Assert.assertFalse(
                 OAuthRedirectActivity.isValidRedirectComponents(
-                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME,
+                        defaultScheme,
+                        defaultScheme,
                         "user@example.com",
                         "example.com",
                         "/oauth2redirect"));
         Assert.assertFalse(
                 OAuthRedirectActivity.isValidRedirectComponents(
-                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME,
-                        null,
-                        "example.com",
-                        "/oauth2redirect"));
+                        defaultScheme, defaultScheme, null, "example.com", "/oauth2redirect"));
         Assert.assertFalse(
                 OAuthRedirectActivity.isValidRedirectComponents(
-                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME, null, null, null));
+                        defaultScheme, defaultScheme, null, null, null));
         Assert.assertFalse(
                 OAuthRedirectActivity.isValidRedirectComponents(
-                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME, null, null, ""));
+                        defaultScheme, defaultScheme, null, null, ""));
         Assert.assertFalse(
                 OAuthRedirectActivity.isValidRedirectComponents(
-                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME, null, null, "/oauth2redirect/"));
+                        defaultScheme, defaultScheme, null, null, "/oauth2redirect/"));
         Assert.assertFalse(
                 OAuthRedirectActivity.isValidRedirectComponents(
-                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME,
-                        null,
-                        null,
-                        "/oauth2redirect/extra"));
+                        defaultScheme, defaultScheme, null, null, "/oauth2redirect/extra"));
         Assert.assertFalse(
                 OAuthRedirectActivity.isValidRedirectComponents(
-                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME, null, null, "/other"));
+                        defaultScheme, defaultScheme, null, null, "/other"));
 
         String oauthSrc =
                 readSource(
                         "src/main/java/io/shafthq/chaosterm/android/OAuthRedirectActivity.java");
-        int guardIdx = oauthSrc.indexOf("if (!isValidRedirectUri(redirectUri))");
+        Assert.assertTrue(
+                oauthSrc.contains(
+                        "AndroidLockConfig.load(getApplicationContext()).googleRedirectScheme()"));
+        Assert.assertFalse(oauthSrc.contains("AndroidLockConfig.GOOGLE_REDIRECT_SCHEME"));
+        int guardIdx = oauthSrc.indexOf("if (!isValidRedirectUri(redirectUri, expectedScheme))");
+        int setIntentIdx = oauthSrc.indexOf("setIntent(intent);");
         int latchIdx = oauthSrc.indexOf("handlingCallback = true;");
         Assert.assertTrue(guardIdx > 0, "OAuthRedirectActivity must validate redirectUri");
-        Assert.assertTrue(latchIdx > guardIdx, "redirectUri validation must precede handlingCallback latch");
+        Assert.assertTrue(
+                setIntentIdx > guardIdx, "setIntent(intent) must run after redirect validation");
+        Assert.assertTrue(
+                latchIdx > guardIdx, "redirectUri validation must precede handlingCallback latch");
         Assert.assertTrue(oauthSrc.contains("View.ACCESSIBILITY_LIVE_REGION_POLITE"));
         Assert.assertTrue(oauthSrc.contains("spinner.setContentDescription("));
         Assert.assertTrue(oauthSrc.contains("TerminalUiKit.applyWindowPrivacy(getWindow(), this);"));
@@ -266,38 +321,74 @@ public final class TouchTargetA11yPolicyTest {
         Assert.assertEquals(TerminalUiKit.updateWindowSecureFlag(secured, false), baseFlags);
         Assert.assertEquals(TerminalUiKit.updateWindowSecureFlag(baseFlags, false), baseFlags);
 
-        // Match-only clipboard auto-clear predicate
+        // SHA-256 hex digest helper
+        Assert.assertEquals(TerminalUiKit.sha256HexUtf8(null), "");
+        Assert.assertEquals(TerminalUiKit.sha256HexUtf8(""), "");
+        Assert.assertEquals(
+                TerminalUiKit.sha256HexUtf8("abc"),
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        String tokenDigest = TerminalUiKit.sha256HexUtf8("ABC123");
+
+        // Match-only clipboard auto-clear predicate (SHA-256 + itemCount == 1)
         Assert.assertTrue(
                 TerminalUiKit.shouldClearClipboardClip(
-                        "ChaosTerminal Token", "ABC123", "ChaosTerminal Token", "ABC123"));
+                        "ChaosTerminal Token", tokenDigest, "ChaosTerminal Token", "ABC123", 1));
         Assert.assertFalse(
                 TerminalUiKit.shouldClearClipboardClip(
-                        "ChaosTerminal Token", "ABC123", "ChaosTerminal Token", "OTHER"));
+                        "ChaosTerminal Token", tokenDigest, "ChaosTerminal Token", "ABC123", 0));
         Assert.assertFalse(
                 TerminalUiKit.shouldClearClipboardClip(
-                        "ChaosTerminal Token", "ABC123", "OtherApp", "ABC123"));
+                        "ChaosTerminal Token", tokenDigest, "ChaosTerminal Token", "ABC123", 2));
         Assert.assertFalse(
                 TerminalUiKit.shouldClearClipboardClip(
-                        "ChaosTerminal Token", "ABC123", null, "ABC123"));
+                        "ChaosTerminal Token", tokenDigest, "ChaosTerminal Token", "ABC123", -1));
         Assert.assertFalse(
                 TerminalUiKit.shouldClearClipboardClip(
-                        "ChaosTerminal Token", "ABC123", "ChaosTerminal Token", null));
+                        "ChaosTerminal Token", tokenDigest, "ChaosTerminal Token", "OTHER", 1));
         Assert.assertFalse(
                 TerminalUiKit.shouldClearClipboardClip(
-                        null, "ABC123", null, "ABC123"));
+                        "ChaosTerminal Token", tokenDigest, "OtherApp", "ABC123", 1));
         Assert.assertFalse(
                 TerminalUiKit.shouldClearClipboardClip(
-                        "", "ABC123", "", "ABC123"));
+                        "ChaosTerminal Token", tokenDigest, null, "ABC123", 1));
         Assert.assertFalse(
                 TerminalUiKit.shouldClearClipboardClip(
-                        "ChaosTerminal Token", "", "ChaosTerminal Token", ""));
+                        "ChaosTerminal Token", tokenDigest, "ChaosTerminal Token", null, 1));
+        Assert.assertFalse(
+                TerminalUiKit.shouldClearClipboardClip(
+                        null, tokenDigest, null, "ABC123", 1));
+        Assert.assertFalse(
+                TerminalUiKit.shouldClearClipboardClip(
+                        "", tokenDigest, "", "ABC123", 1));
+        Assert.assertFalse(
+                TerminalUiKit.shouldClearClipboardClip(
+                        "ChaosTerminal Token", "", "ChaosTerminal Token", "", 1));
+        Assert.assertFalse(
+                TerminalUiKit.shouldClearClipboardClip(
+                        "ChaosTerminal Token", null, "ChaosTerminal Token", "ABC123", 1));
 
         String uiKit =
                 readSource("src/main/java/io/shafthq/chaosterm/android/TerminalUiKit.java");
         Assert.assertTrue(uiKit.contains("Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU"));
         Assert.assertTrue(uiKit.contains("ClipDescription.EXTRA_IS_SENSITIVE"));
-        Assert.assertTrue(uiKit.contains("Build.VERSION.SDK_INT >= Build.VERSION_CODES.P"));
         Assert.assertTrue(uiKit.contains("cm.clearPrimaryClip();"));
+        Assert.assertFalse(
+                uiKit.contains("Build.VERSION.SDK_INT >= Build.VERSION_CODES.P"),
+                "Dead < API 28 branch must be removed for minSdkVersion 29");
+        Assert.assertTrue(uiKit.contains("private record PendingClipboardClear("));
+        Assert.assertTrue(uiKit.contains("String expectedSha256Hex"));
+        Assert.assertFalse(
+                uiKit.contains("String expectedText"),
+                "Pending auto-clear closure must not retain plaintext secret");
+        Assert.assertTrue(uiKit.contains("updateWindowSecureFlag(currentFlags, enabled)"));
+        Assert.assertTrue(uiKit.contains("if (itemCount != 1)"));
+        Assert.assertTrue(uiKit.contains("cm.setPrimaryClip(clip);"));
+        Assert.assertTrue(uiKit.contains("Failed to copy text to clipboard"));
+
+        String mainSrc =
+                readSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
+        Assert.assertTrue(
+                mainSrc.contains("TerminalUiKit.flushOverdueClipboardAutoClear(this);"));
 
         String settingsSrc =
                 readSource(
@@ -305,5 +396,28 @@ public final class TouchTargetA11yPolicyTest {
         Assert.assertTrue(settingsSrc.contains("Screen privacy (FLAG_SECURE)"));
         Assert.assertTrue(settingsSrc.contains("Auto-clear sensitive clipboard"));
         Assert.assertTrue(settingsSrc.contains("TerminalUiKit.copySensitiveToClipboard("));
+
+        // #77 normal terminal copy paths remain non-sensitive
+        String copySheetSrc =
+                readSource(
+                        "src/main/java/io/shafthq/chaosterm/android/TerminalCopySheetController.java");
+        Assert.assertTrue(
+                copySheetSrc.contains(
+                        "TerminalUiKit.copyToClipboard(\n                            activity, \"ChaosTerminal Unbroken Copy\", formatted);"));
+        Assert.assertTrue(
+                copySheetSrc.contains(
+                        "TerminalUiKit.copyToClipboard(activity, \"ChaosTerminal Line\", trimmedLine);"));
+        Assert.assertTrue(
+                copySheetSrc.contains(
+                        "TerminalUiKit.copyToClipboard(activity, \"ChaosTerminal Copy\", out);"));
+        Assert.assertTrue(
+                copySheetSrc.contains(
+                        "TerminalUiKit.copyToClipboard(activity, \"ChaosTerminal Lines\", out);"));
+        Assert.assertTrue(
+                copySheetSrc.contains(
+                        "TerminalUiKit.copySensitiveToClipboard(\n                                    activity, \"ChaosTerminal Token\", tok);"));
+        Assert.assertTrue(
+                copySheetSrc.contains(
+                        "TerminalUiKit.copySensitiveToClipboard(\n                            activity, \"ChaosTerminal Sensitive Line\", trimmedLine);"));
     }
 }

@@ -14,7 +14,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 
 /**
- * SingleTask RFC 8252 OAuth 2.0 PKCE redirect receiver ({@code io.shafthq.chaosterm.android:/oauth2redirect}).
+ * SingleTask RFC 8252 OAuth 2.0 PKCE redirect receiver ({@code <googleRedirectScheme>:/oauth2redirect}).
  * Reuses the process singleton {@link TerminalWatchController} ({@code RETRO-CARBON-13}) without
  * aborting an in-flight token exchange on Activity destruction.
  */
@@ -23,15 +23,17 @@ public final class OAuthRedirectActivity extends Activity {
     public static final String EXTRA_AUTH_COMPLETED = "io.shafthq.chaosterm.android.AUTH_COMPLETED";
     public static final String EXTRA_AUTH_SUCCESS = "io.shafthq.chaosterm.android.AUTH_SUCCESS";
     public static final String EXTRA_AUTH_ERROR = "io.shafthq.chaosterm.android.AUTH_ERROR";
-    static final String EXPECTED_REDIRECT_SCHEME = AndroidLockConfig.GOOGLE_REDIRECT_SCHEME;
     static final String EXPECTED_REDIRECT_PATH = "/oauth2redirect";
 
     private volatile boolean handlingCallback = false;
     private volatile boolean uiDetached = false;
 
     static boolean isValidRedirectComponents(
-            String scheme, String authority, String host, String path) {
-        if (scheme == null || !EXPECTED_REDIRECT_SCHEME.equals(scheme)) {
+            String expectedScheme, String scheme, String authority, String host, String path) {
+        if (expectedScheme == null || expectedScheme.isEmpty()) {
+            return false;
+        }
+        if (scheme == null || !expectedScheme.equals(scheme)) {
             return false;
         }
         if (authority != null && !authority.isEmpty()) {
@@ -43,12 +45,16 @@ public final class OAuthRedirectActivity extends Activity {
         return EXPECTED_REDIRECT_PATH.equals(path);
     }
 
-    static boolean isValidRedirectUri(Uri uri) {
+    static boolean isValidRedirectUri(Uri uri, String expectedScheme) {
         if (uri == null) {
             return false;
         }
         return isValidRedirectComponents(
-                uri.getScheme(), uri.getAuthority(), uri.getHost(), uri.getPath());
+                expectedScheme,
+                uri.getScheme(),
+                uri.getAuthority(),
+                uri.getHost(),
+                uri.getPath());
     }
 
     @Override
@@ -58,14 +64,13 @@ public final class OAuthRedirectActivity extends Activity {
         TerminalUiKit.applyWindowPrivacy(getWindow(), this);
         palette.applySystemBars(getWindow());
         setContentView(buildQuantumProgressView(palette));
-        processRedirectIntent(getIntent());
+        processRedirectIntent(getIntent(), false);
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        setIntent(intent);
-        processRedirectIntent(intent);
+        processRedirectIntent(intent, true);
     }
 
     @Override
@@ -75,7 +80,7 @@ public final class OAuthRedirectActivity extends Activity {
         super.onDestroy();
     }
 
-    private void processRedirectIntent(Intent intent) {
+    private void processRedirectIntent(Intent intent, boolean updateStoredIntent) {
         if (handlingCallback) {
             return;
         }
@@ -84,13 +89,18 @@ public final class OAuthRedirectActivity extends Activity {
             routeBackToMain(false, "OAuth redirect URI was empty.");
             return;
         }
-        if (!isValidRedirectUri(redirectUri)) {
+        final String expectedScheme =
+                AndroidLockConfig.load(getApplicationContext()).googleRedirectScheme();
+        if (!isValidRedirectUri(redirectUri, expectedScheme)) {
             DiagnosticRetrospectiveStore.recordEvent(
                     getApplicationContext(),
                     "oauth_pkce",
                     "Rejected OAuth redirect with unexpected scheme/host/path");
             routeBackToMain(false, "OAuth redirect URI did not match expected scheme/path.");
             return;
+        }
+        if (updateStoredIntent) {
+            setIntent(intent);
         }
         handlingCallback = true;
 
