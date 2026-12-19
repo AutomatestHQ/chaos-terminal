@@ -219,6 +219,146 @@ public final class HostSudoSupportTest {
         Assert.assertFalse(HostSudoSupport.parseLinuxProcNoNewPrivsLocked("   \n\t  "));
     }
 
+    @Test
+    public void nnpExecPinsPython3FailsClosedWith126AndShimAcceptsMacOsAclMarker() throws Exception {
+        Path tmp = Files.createTempDirectory("chaosterm-nnp-pin-");
+        try {
+            Path binDir = tmp.resolve("bin-nosudo");
+            Files.createDirectories(binDir);
+
+            // Absent / untrusted interpreter paths must emit fail-closed #!/bin/sh exit 126 stub.
+            for (String badPy : new String[]{"", "python3", "/tmp/bad\npath", "/tmp/bad\"path"}) {
+                String stub = HostSudoSupport.renderNnpExecPythonScript(binDir, badPy);
+                Assert.assertTrue(stub.startsWith("#!/bin/sh\n"), "Expected #!/bin/sh fail-closed stub for: " + badPy);
+                Assert.assertFalse(stub.contains("/usr/bin/env python3"));
+                Assert.assertTrue(stub.contains("exit 126"));
+                if (Files.isExecutable(Path.of("/bin/sh"))) {
+                    Path script = writeText(tmp.resolve("fail-closed.sh"), stub, PERMS_0700);
+                    Process p = new ProcessBuilder("/bin/sh", script.toString(), "/bin/true")
+                            .redirectErrorStream(true)
+                            .start();
+                    Assert.assertTrue(p.waitFor(5, TimeUnit.SECONDS));
+                    Assert.assertEquals(p.exitValue(), 126);
+                }
+            }
+
+            // Null path and >127-byte Linux BINPRM_BUF_SIZE shebang behave identically (fail closed).
+            Assert.assertTrue(HostSudoSupport.renderNnpExecPythonScript(binDir, null).startsWith("#!/bin/sh\n"));
+            String overlongPy = "/" + "a".repeat(124); // "#!" + 125 chars + "\n" = 128 bytes > 127
+            Assert.assertTrue(
+                    HostSudoSupport.renderNnpExecPythonScript(binDir, overlongPy).startsWith("#!/bin/sh\n"),
+                    "Overlong >127-byte shebang must fail closed");
+            String exact127Py = "/" + "a".repeat(123); // "#!" + 124 chars + "\n" = 127 bytes <= 127
+            Assert.assertTrue(HostSudoSupport.renderNnpExecPythonScript(binDir, exact127Py).startsWith("#!" + exact127Py + "\n"));
+
+            // Python double-quoted string escaping neutralizes newlines, CR, NUL, quotes, and backslashes cross-platform.
+            Assert.assertEquals(
+                    HostSudoSupport.pythonDoubleQuotedString("/tmp/ct\nline\rnext\0nul\"q\\s"),
+                    "/tmp/ct\\nline\\rnext\\x00nul\\\"q\\\\s");
+            String realPy = HostSudoSupport.resolveTrustedPython3BinaryPath();
+            String escapedTarget = !realPy.isEmpty() ? realPy : "/usr/bin/python3";
+            if (!HostSudoSupport.OS_WINDOWS.equals(
+                    HostSudoSupport.detectHostOsFamily(System.getProperty("os.name", "")))) {
+                Path weirdDir = Path.of("/tmp/ct\nline\rnext\"q\\s");
+                String escapedScript = HostSudoSupport.renderNnpExecPythonScript(weirdDir, escapedTarget);
+                Assert.assertTrue(
+                        escapedScript.contains("_NOSUDO_BIN = \"/tmp/ct\\nline\\rnext\\\"q\\\\s\""),
+                        "Expected fully escaped Python string literal: " + escapedScript);
+            } else {
+                Path winSafeDir = tmp.resolve("bin-nosudo");
+                String winScript = HostSudoSupport.renderNnpExecPythonScript(winSafeDir, escapedTarget);
+                String expectedEsc = HostSudoSupport.pythonDoubleQuotedString(winSafeDir.toString());
+                Assert.assertTrue(winScript.contains("_NOSUDO_BIN = \"" + expectedEsc + "\""));
+            }
+
+            // Non-empty absolute pinned interpreter emits pinned shebang & runtime availability exit 126 check.
+            String missingAbsPy = "/nonexistent/chaosterm-missing-python3";
+            String missingPinnedScript = HostSudoSupport.renderNnpExecPythonScript(binDir, missingAbsPy);
+            Assert.assertTrue(missingPinnedScript.startsWith("#!" + missingAbsPy + "\n"));
+            Assert.assertFalse(missingPinnedScript.contains("/usr/bin/env python3"));
+            Assert.assertTrue(missingPinnedScript.contains("os._exit(126)"));
+
+            if (!realPy.isEmpty() && Files.isExecutable(Path.of(realPy))) {
+                Path pyScript = writeText(tmp.resolve("missing-pin.py"), missingPinnedScript, PERMS_0700);
+                Process p = new ProcessBuilder(realPy, "-I", "-S", pyScript.toString(), "/bin/true")
+                        .redirectErrorStream(true)
+                        .start();
+                Assert.assertTrue(p.waitFor(5, TimeUnit.SECONDS));
+                Assert.assertEquals(p.exitValue(), 126);
+
+                String validPinnedScript = HostSudoSupport.renderNnpExecPythonScript(binDir, realPy);
+                Assert.assertTrue(validPinnedScript.startsWith("#!" + realPy + "\n"));
+                Assert.assertFalse(validPinnedScript.contains("/usr/bin/env python3"));
+                Assert.assertTrue(validPinnedScript.contains("prctl(38, 1, 0, 0, 0)"));
+            }
+
+            // Written guard files from HostSudoSupport must reflect pinned nnp-exec and macOS '+' ACL glob.
+            Path stubSudo = createStubSudoBinary(tmp.resolve("bin"));
+            Path statusZero = writeText(tmp.resolve("proc-status"), "NoNewPrivs:\t0\n", PERMS_0600);
+            HostSudoSupport support = new HostSudoSupport(tmp.resolve("home"), "Linux", List.of(stubSudo), statusZero);
+            String writtenNnp = Files.readString(support.snapshot().nnpExecHelperPath(), StandardCharsets.UTF_8);
+            Assert.assertFalse(writtenNnp.contains("/usr/bin/env python3"));
+            if (!realPy.isEmpty()) {
+                Assert.assertTrue(writtenNnp.startsWith("#!" + realPy + "\n"));
+            } else {
+                Assert.assertTrue(writtenNnp.startsWith("#!/bin/sh\n"));
+            }
+
+            // preparePosixShellCommand must isolate python3 with -I -S (or fall back to /bin/sh exit-126 stub).
+            List<String> wrappedCmd = support.preparePosixShellCommand(List.of("/bin/true"), realPy, true);
+            if (!realPy.isEmpty()) {
+                Assert.assertEquals(
+                        wrappedCmd,
+                        List.of(realPy, "-I", "-S", support.snapshot().nnpExecHelperPath().toString(), "/bin/true"));
+                // Happy-path Linux execution enforces kernel NoNewPrivs=1 via prctl(38, 1, 0, 0, 0).
+                if (HostSudoSupport.OS_LINUX.equals(HostSudoSupport.detectHostOsFamily(System.getProperty("os.name", "")))
+                        && Files.isReadable(Path.of("/proc/self/status"))) {
+                    List<String> probeCmd = support.preparePosixShellCommand(
+                            List.of("/bin/cat", "/proc/self/status"), realPy, true);
+                    Path nnpOut = Files.createTempFile(tmp, "chaosterm-nnp-out-", ".log");
+                    Process nnpProc = new ProcessBuilder(probeCmd)
+                            .redirectErrorStream(true)
+                            .redirectOutput(nnpOut.toFile())
+                            .start();
+                    if (!nnpProc.waitFor(5, TimeUnit.SECONDS)) {
+                        nnpProc.destroyForcibly();
+                        Assert.fail("nnp-exec probe timed out");
+                    }
+                    String statusOut = Files.readString(nnpOut, StandardCharsets.UTF_8);
+                    Assert.assertEquals(nnpProc.exitValue(), 0, "nnp-exec failed: " + statusOut);
+                    Assert.assertTrue(
+                            HostSudoSupport.parseLinuxProcNoNewPrivsLocked(statusOut),
+                            "Expected NoNewPrivs: 1 under nnp-exec: " + statusOut);
+                }
+            } else {
+                Assert.assertEquals(
+                        wrappedCmd,
+                        List.of("/bin/sh", support.snapshot().nnpExecHelperPath().toString(), "/bin/true"));
+            }
+
+            String writtenShim = Files.readString(support.snapshot().noSudoBinDir().resolve("sudo"), StandardCharsets.UTF_8);
+            Assert.assertTrue(writtenShim.contains("-r[w-]-------\\ *|-r[w-]-------.\\ *|-r[w-]-------@\\ *|-r[w-]-------+\\ *"));
+            Assert.assertTrue(writtenShim.contains("(0o600,0o400)"));
+
+            // Java mode-output helper matches shim ACL indicator parity (space required after . / @ / +).
+            Assert.assertTrue(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------  1 u g 20 file"));
+            Assert.assertTrue(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------. 1 u g 20 file"));
+            Assert.assertTrue(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------@ 1 u g 20 file"));
+            Assert.assertTrue(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------+ 1 u g 20 file"));
+            Assert.assertTrue(HostSudoSupport.hasStrictPosixLsModeOutput("-r--------+ 1 u g 20 file"));
+            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------+x 1 u g 20 file"));
+            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------.x 1 u g 20 file"));
+            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------@x 1 u g 20 file"));
+            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-r-----+ 1 u g 20 file"));
+            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rwx-------+ 1 u g 20 file"));
+            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------* 1 u g 20 file"));
+            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rw----r--  1 u g 20 file"));
+            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("lrw-------  1 u g 20 file"));
+        } finally {
+            deleteRecursively(tmp);
+        }
+    }
+
     private static void assertShimMatches(HostSudoSupport support, boolean expectedAllowed, String caseName)
             throws Exception {
         if (HostSudoSupport.OS_WINDOWS.equals(HostSudoSupport.detectHostOsFamily(System.getProperty("os.name", "")))) {

@@ -367,9 +367,15 @@ public final class HostSudoSupport {
                 && OS_LINUX.equals(hostOsFamily)
                 && !isAllowSudo()
                 && Files.isRegularFile(nnpExecHelperPath)) {
-            String pyBin = (python3Binary == null || python3Binary.isBlank()) ? "python3" : python3Binary;
-            List<String> wrapped = new ArrayList<>(2 + adjusted.size());
-            wrapped.add(pyBin);
+            List<String> wrapped = new ArrayList<>(4 + adjusted.size());
+            if (isSafePinnedInterpreterPath(trustedPython3BinaryPath)) {
+                wrapped.add(trustedPython3BinaryPath);
+                wrapped.add("-I");
+                wrapped.add("-S");
+            } else {
+                // nnpExecHelperPath is a fail-closed #!/bin/sh exit-126 stub when no trusted python3 exists.
+                wrapped.add("/bin/sh");
+            }
             wrapped.add(nnpExecHelperPath.toString());
             wrapped.addAll(adjusted);
             return List.copyOf(wrapped);
@@ -535,17 +541,26 @@ public final class HostSudoSupport {
             if (res.isEmpty() || !res.get().isSuccess()) {
                 return false;
             }
-            String out = res.get().stdout();
-            if (out.length() < 11) {
-                return false;
-            }
-            String modeCol = out.substring(0, 10);
-            char indicator = out.charAt(10);
-            return ("-rw-------".equals(modeCol) || "-r--------".equals(modeCol))
-                    && (indicator == ' ' || indicator == '.' || indicator == '@');
+            return hasStrictPosixLsModeOutput(res.get().stdout());
         } catch (RuntimeException ignored) {
             return false;
         }
+    }
+
+    static boolean hasStrictPosixLsModeOutput(String out) {
+        if (out == null || out.length() < 12) {
+            return false;
+        }
+        String modeCol = out.substring(0, 10);
+        if (!"-rw-------".equals(modeCol) && !"-r--------".equals(modeCol)) {
+            return false;
+        }
+        char indicator = out.charAt(10);
+        if (indicator == ' ') {
+            return true;
+        }
+        return (indicator == '.' || indicator == '@' || indicator == '+')
+                && out.charAt(11) == ' ';
     }
 
     private static boolean readPersistedAllowSudoDefaultFalse(Path settingsFile) {
@@ -676,7 +691,7 @@ public final class HostSudoSupport {
                 + "if [ -n \"$CT_PYTHON3\" ] && [ -x \"$CT_PYTHON3\" ] && [ ! -L \"$CT_SETTINGS\" ] && [ -f \"$CT_SETTINGS\" ]; then\n"
                 + "  CT_MODE=$(LC_ALL=C command -p ls -ld -- \"$CT_SETTINGS\" 2>/dev/null)\n"
                 + "  case \"$CT_MODE\" in\n"
-                + "    -r[w-]-------\\ *|-r[w-]-------.\\ *|-r[w-]-------@\\ *)\n"
+                + "    -r[w-]-------\\ *|-r[w-]-------.\\ *|-r[w-]-------@\\ *|-r[w-]-------+\\ *)\n"
                 + "      if \"$CT_PYTHON3\" -I -S -c \"$CT_PY_CHECK\" \"$CT_SETTINGS\" >/dev/null 2>&1; then\n"
                 + "        CT_ALLOWED=1\n"
                 + "      fi\n"
@@ -701,11 +716,25 @@ public final class HostSudoSupport {
     }
 
     private String renderNnpExecPythonScript() {
-        String escapedBinDir = noSudoBinDir.toString().replace("\\", "\\\\").replace("\"", "\\\"");
-        return "#!/usr/bin/env python3\n"
+        return renderNnpExecPythonScript(noSudoBinDir, trustedPython3BinaryPath);
+    }
+
+    static String renderNnpExecPythonScript(Path noSudoBinDir, String trustedPython3BinaryPath) {
+        if (!isSafePinnedInterpreterPath(trustedPython3BinaryPath)) {
+            return "#!/bin/sh\n"
+                    + "printf '%s\\n' 'ChaosTerminal: trusted python3 interpreter is unavailable; refusing nnp-exec.' >&2\n"
+                    + "exit 126\n";
+        }
+        String escapedBinDir = pythonDoubleQuotedString(noSudoBinDir.toString());
+        String escapedPython3 = pythonDoubleQuotedString(trustedPython3BinaryPath);
+        return "#!" + trustedPython3BinaryPath + "\n"
                 + "import ctypes\n"
                 + "import os\n"
                 + "import sys\n\n"
+                + "_PINNED_PYTHON3 = \"" + escapedPython3 + "\"\n"
+                + "if not (os.path.isabs(_PINNED_PYTHON3) and os.path.isfile(_PINNED_PYTHON3) and os.access(_PINNED_PYTHON3, os.X_OK)):\n"
+                + "    sys.stderr.write(\"ChaosTerminal: trusted python3 interpreter is unavailable\\n\")\n"
+                + "    os._exit(126)\n"
                 + "_NOSUDO_BIN = \"" + escapedBinDir + "\"\n"
                 + "cur_path = os.environ.get(\"PATH\", \"\")\n"
                 + "parts = [p for p in cur_path.split(\":\") if p and p != _NOSUDO_BIN]\n"
@@ -778,6 +807,36 @@ public final class HostSudoSupport {
                 + "unset _ct_zd\n"
                 + "export " + ENV_NOSUDO_BIN + "=" + quotedBin + "\n"
                 + "export PATH=\"$" + ENV_NOSUDO_BIN + ":$PATH\"\n";
+    }
+
+    static String pythonDoubleQuotedString(String value) {
+        String s = (value == null) ? "" : value;
+        StringBuilder sb = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\' -> sb.append("\\\\");
+                case '"' -> sb.append("\\\"");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\0' -> sb.append("\\x00");
+                default -> sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static boolean isSafePinnedInterpreterPath(String path) {
+        if (path == null || path.isEmpty() || !path.startsWith("/")) {
+            return false;
+        }
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (c <= 0x20 || c == 0x7f || c == '\\' || c == '"') {
+                return false;
+            }
+        }
+        return ("#!" + path + "\n").getBytes(StandardCharsets.UTF_8).length <= 127;
     }
 
     private static void writeAtomicPosixFile(Path target, String content, boolean executable) throws IOException {
