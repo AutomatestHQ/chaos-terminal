@@ -9,7 +9,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
  * Thread-safe session metadata, byte-offset {@code outputWatermark}, and ANSI scrollback buffer
@@ -64,6 +67,17 @@ public final class TerminalSessionModel {
     private int cachedClientSubagentSrvSize = -1;
     private long lastClientSubagentScanNanos = 0L;
     private boolean cachedClientSubagentWasDeep = false;
+    private static final ExecutorService SUBAGENT_SCAN_EXECUTOR =
+            Executors.newSingleThreadExecutor(
+                    r -> {
+                        Thread t = new Thread(r, "chaosterm-subagent-scan");
+                        t.setDaemon(true);
+                        return t;
+                    });
+    private final AtomicBoolean clientSubagentScanInFlight = new AtomicBoolean(false);
+    private boolean pendingDeepSubagentScan = false;
+    private Consumer<TerminalAgentStateDetector.ClientSubagentSnapshot>
+            pendingDeepSubagentCallback = null;
     private TerminalAgentStateDetector.ClientSubagentSnapshot cachedClientSubagentSnapshot =
             new TerminalAgentStateDetector.ClientSubagentSnapshot(0, 0, Collections.emptyList());
     private volatile TerminalAgentStateDetector.AgentQuestionPrompt latestQuestionPrompt = null;
@@ -1143,6 +1157,25 @@ public final class TerminalSessionModel {
                         snap, historyDepth, srvActive, srvHidden, srvList);
 
         synchronized (clientSubagentCacheLock) {
+            boolean staleBuffer = bufRev < cachedClientSubagentBufferRev;
+            int liveSrvActive = running ? activeSubagentCount : 0;
+            int liveSrvHidden = running ? hiddenSubagentCount : 0;
+            List<TerminalAgentStateDetector.SubagentInfo> liveSrvList = subagents;
+            int liveSrvSize = liveSrvList != null ? liveSrvList.size() : 0;
+            boolean staleServerRoster =
+                    srvActive != liveSrvActive
+                            || srvHidden != liveSrvHidden
+                            || srvSize != liveSrvSize;
+            boolean downgradesDeep =
+                    bufRev == cachedClientSubagentBufferRev
+                            && cachedClientSubagentWasDeep
+                            && !forceDeepHistory
+                            && srvActive == cachedClientSubagentSrvActive
+                            && srvHidden == cachedClientSubagentSrvHidden
+                            && srvSize == cachedClientSubagentSrvSize;
+            if (staleBuffer || staleServerRoster || downgradesDeep) {
+                return cachedClientSubagentSnapshot;
+            }
             cachedClientSubagentBufferRev = bufRev;
             cachedClientSubagentSrvActive = srvActive;
             cachedClientSubagentSrvHidden = srvHidden;
@@ -1152,6 +1185,144 @@ public final class TerminalSessionModel {
             cachedClientSubagentSnapshot = computed;
             return computed;
         }
+    }
+
+    /**
+     * Non-blocking snapshot read for UI-thread callers; schedules a coalesced background scan
+     * when buffer revision or server subagent metadata is stale.
+     */
+    public TerminalAgentStateDetector.ClientSubagentSnapshot cachedSubagentSnapshot() {
+        if (!running) {
+            return new TerminalAgentStateDetector.ClientSubagentSnapshot(
+                    0, 0, Collections.emptyList());
+        }
+        long bufRev = buffer.outputRevision();
+        int srvActive = activeSubagentCount;
+        int srvHidden = hiddenSubagentCount;
+        List<TerminalAgentStateDetector.SubagentInfo> srvList = subagents;
+        int srvSize = srvList != null ? srvList.size() : 0;
+        long nowNs = System.nanoTime();
+        final TerminalAgentStateDetector.ClientSubagentSnapshot current;
+        boolean needsAsyncScan;
+        synchronized (clientSubagentCacheLock) {
+            current = cachedClientSubagentSnapshot;
+            boolean exactMatch =
+                    bufRev == cachedClientSubagentBufferRev
+                            && srvActive == cachedClientSubagentSrvActive
+                            && srvHidden == cachedClientSubagentSrvHidden
+                            && srvSize == cachedClientSubagentSrvSize;
+            boolean onlyBufRevChanged =
+                    cachedClientSubagentBufferRev >= 0L
+                            && srvActive == cachedClientSubagentSrvActive
+                            && srvHidden == cachedClientSubagentSrvHidden
+                            && srvSize == cachedClientSubagentSrvSize;
+            needsAsyncScan =
+                    !exactMatch
+                            && (!onlyBufRevChanged
+                                    || (nowNs - lastClientSubagentScanNanos) >= 160_000_000L);
+        }
+        if (needsAsyncScan) {
+            scheduleBackgroundSubagentScan(false, null);
+        }
+        return current;
+    }
+
+    public int cachedActiveSubagentCount() {
+        return running ? cachedSubagentSnapshot().activeCount() : 0;
+    }
+
+    public int cachedHiddenSubagentCount() {
+        return running ? cachedSubagentSnapshot().hiddenCount() : 0;
+    }
+
+    public List<TerminalAgentStateDetector.SubagentInfo> cachedSubagents() {
+        return running ? cachedSubagentSnapshot().subagents() : Collections.emptyList();
+    }
+
+    /**
+     * Schedules a deep (4,000-row) scrollback scan on the background worker and invokes
+     * {@code onReady} with the fresh snapshot (or the cached snapshot if already fresh).
+     */
+    public void resolveDeepSubagentSnapshotAsync(
+            Consumer<TerminalAgentStateDetector.ClientSubagentSnapshot> onReady) {
+        if (!running) {
+            if (onReady != null) {
+                onReady.accept(
+                        new TerminalAgentStateDetector.ClientSubagentSnapshot(
+                                0, 0, Collections.emptyList()));
+            }
+            return;
+        }
+        long bufRev = buffer.outputRevision();
+        int srvActive = activeSubagentCount;
+        int srvHidden = hiddenSubagentCount;
+        List<TerminalAgentStateDetector.SubagentInfo> srvList = subagents;
+        int srvSize = srvList != null ? srvList.size() : 0;
+        synchronized (clientSubagentCacheLock) {
+            boolean exactDeep =
+                    bufRev == cachedClientSubagentBufferRev
+                            && srvActive == cachedClientSubagentSrvActive
+                            && srvHidden == cachedClientSubagentSrvHidden
+                            && srvSize == cachedClientSubagentSrvSize
+                            && cachedClientSubagentWasDeep;
+            if (exactDeep) {
+                if (onReady != null) {
+                    onReady.accept(cachedClientSubagentSnapshot);
+                }
+                return;
+            }
+        }
+        scheduleBackgroundSubagentScan(true, onReady);
+    }
+
+    private void scheduleBackgroundSubagentScan(
+            boolean deep,
+            Consumer<TerminalAgentStateDetector.ClientSubagentSnapshot> onReady) {
+        synchronized (clientSubagentCacheLock) {
+            if (deep) {
+                pendingDeepSubagentScan = true;
+                if (onReady != null) {
+                    pendingDeepSubagentCallback = onReady;
+                }
+            }
+        }
+        if (!clientSubagentScanInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        SUBAGENT_SCAN_EXECUTOR.execute(
+                () -> {
+                    boolean reschedule = false;
+                    try {
+                        while (true) {
+                            final boolean runDeep;
+                            final Consumer<TerminalAgentStateDetector.ClientSubagentSnapshot> cb;
+                            synchronized (clientSubagentCacheLock) {
+                                runDeep = pendingDeepSubagentScan;
+                                cb = pendingDeepSubagentCallback;
+                                pendingDeepSubagentScan = false;
+                                pendingDeepSubagentCallback = null;
+                            }
+                            TerminalAgentStateDetector.ClientSubagentSnapshot res =
+                                    resolveMergedSubagentSnapshot(runDeep);
+                            if (cb != null) {
+                                cb.accept(res);
+                            }
+                            synchronized (clientSubagentCacheLock) {
+                                if (!pendingDeepSubagentScan) {
+                                    break;
+                                }
+                            }
+                        }
+                    } finally {
+                        clientSubagentScanInFlight.set(false);
+                        synchronized (clientSubagentCacheLock) {
+                            reschedule = pendingDeepSubagentScan;
+                        }
+                    }
+                    if (reschedule) {
+                        scheduleBackgroundSubagentScan(false, null);
+                    }
+                });
     }
 
     public int activeSubagentCount() {
@@ -1174,12 +1345,26 @@ public final class TerminalSessionModel {
             int activeCount,
             int hiddenCount,
             List<TerminalAgentStateDetector.SubagentInfo> nextSubagents) {
-        this.activeSubagentCount = Math.max(0, activeCount);
-        this.hiddenSubagentCount = Math.max(0, hiddenCount);
-        if (nextSubagents == null || nextSubagents.isEmpty()) {
-            this.subagents = Collections.emptyList();
-        } else {
-            this.subagents = Collections.unmodifiableList(new ArrayList<>(nextSubagents));
+        int safeActive = Math.max(0, activeCount);
+        int safeHidden = Math.max(0, hiddenCount);
+        List<TerminalAgentStateDetector.SubagentInfo> cleanList =
+                (nextSubagents == null || nextSubagents.isEmpty())
+                        ? Collections.emptyList()
+                        : Collections.unmodifiableList(new ArrayList<>(nextSubagents));
+        this.activeSubagentCount = safeActive;
+        this.hiddenSubagentCount = safeHidden;
+        this.subagents = cleanList;
+        synchronized (clientSubagentCacheLock) {
+            // Expose authoritative server roster immediately to UI callers without waiting on
+            // background scrollback merge; invalidate buffer rev so next async scan re-merges.
+            cachedClientSubagentBufferRev = -1L;
+            cachedClientSubagentSrvActive = safeActive;
+            cachedClientSubagentSrvHidden = safeHidden;
+            cachedClientSubagentSrvSize = cleanList.size();
+            cachedClientSubagentWasDeep = false;
+            cachedClientSubagentSnapshot =
+                    new TerminalAgentStateDetector.ClientSubagentSnapshot(
+                            safeActive, safeHidden, cleanList);
         }
     }
 

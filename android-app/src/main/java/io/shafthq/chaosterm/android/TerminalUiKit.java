@@ -529,8 +529,8 @@ final class TerminalUiKit {
         if (active == null) {
             return "Idle";
         }
-        int activeSubs = active.activeSubagentCount();
-        int totalSubs = active.subagents().size();
+        int activeSubs = active.cachedActiveSubagentCount();
+        int totalSubs = active.cachedSubagents().size();
         if (active.needsInput()) {
             if (activeSubs > 0) {
                 return "Needs Input · "
@@ -1413,10 +1413,10 @@ final class TerminalUiKit {
             if (activeSubagentsBannerView == null || activeSubagentsBannerText == null) {
                 return;
             }
-            int activeSubs = (active != null && active.running()) ? active.activeSubagentCount() : 0;
-            int hiddenSubs = (active != null && active.running()) ? active.hiddenSubagentCount() : 0;
+            int activeSubs = (active != null && active.running()) ? active.cachedActiveSubagentCount() : 0;
+            int hiddenSubs = (active != null && active.running()) ? active.cachedHiddenSubagentCount() : 0;
             List<TerminalAgentStateDetector.SubagentInfo> subs =
-                    active != null ? active.subagents() : Collections.emptyList();
+                    active != null ? active.cachedSubagents() : Collections.emptyList();
             if (activeSubs <= 0) {
                 if (activeSubagentsBannerView.getVisibility() != View.GONE) {
                     activeSubagentsBannerView.setVisibility(View.GONE);
@@ -1815,7 +1815,7 @@ final class TerminalUiKit {
                 pillStrokeColor = pal.divider;
                 pillFillColor = pal.bgElevated;
             } else {
-                boolean hasSubHistory = !active.subagents().isEmpty();
+                boolean hasSubHistory = !active.cachedSubagents().isEmpty();
                 pillTextColor = hasSubHistory ? pal.accentCyan : pal.textMuted;
                 pillStrokeColor = hasSubHistory ? pal.accentBlue : pal.divider;
                 pillFillColor = pal.bgElevated;

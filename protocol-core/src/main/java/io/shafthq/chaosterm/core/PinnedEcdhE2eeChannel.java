@@ -176,6 +176,9 @@ public final class PinnedEcdhE2eeChannel {
                 throw new GeneralSecurityException("E2EE_REPLY missing required timestampMs field");
             }
             final String tsTrimmed = tsField.trim();
+            if (!tsField.equals(tsTrimmed)) {
+                throw new GeneralSecurityException("Non-canonical E2EE_REPLY timestampMs field");
+            }
             final long replyTs;
             try {
                 replyTs = Long.parseLong(tsTrimmed);
@@ -225,10 +228,6 @@ public final class PinnedEcdhE2eeChannel {
                     + "|" + clientEphB64 + "|" + clientNonceHex + "|" + serverNonceHex
                     + "|" + clientIdentity.spkiSha256Hex();
             boolean sigVerified = verifySignature(serverStaticPub, baseTranscript + "|" + tsTrimmed, sigBytes);
-            if (!sigVerified) {
-                // Backward-compatibility fallback for pre-timestamp-bound daemon builds.
-                sigVerified = verifySignature(serverStaticPub, baseTranscript, sigBytes);
-            }
             if (!sigVerified) {
                 throw new GeneralSecurityException("E2EE_REPLY server signature verification failed");
             }

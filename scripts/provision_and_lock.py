@@ -102,21 +102,55 @@ def _private_umask() -> Iterator[None]:
         os.umask(prev)
 
 
+_UNSAFE_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _apply_windows_owner_only_acl(target: Path) -> None:
+    """Best-effort Windows owner-only NTFS ACL hardening via `icacls` (fixed-argv, zero shell=True)."""
+    if os.name != "nt" and platform.system().lower() != "windows":
+        return
+    icacls_bin = shutil.which("icacls")
+    whoami_bin = shutil.which("whoami")
+    if not icacls_bin or not whoami_bin:
+        return
+    try:
+        who = subprocess.run([whoami_bin], capture_output=True, text=True, check=False)
+        principal = (who.stdout or "").strip()
+        if not principal or _UNSAFE_CTRL_RE.search(principal):
+            return
+        subprocess.run(
+            [icacls_bin, str(target), "/inheritance:r", "/grant:r", f"{principal}:(F)"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        pass
+
+
+def _apply_owner_only_chmod(target: Path, mode: int) -> None:
+    if os.name == "nt":
+        _apply_windows_owner_only_acl(target)
+        return
+    safe_mode = 0o700 if (int(mode) & 0o100) else 0o600
+    try:
+        os.chmod(target, safe_mode)
+    except OSError:
+        pass
+
+
 def ensure_private_dir(path: Path) -> Path:
     """Create a private 0700 directory (refusing symlinks)."""
     if path.is_symlink():
         raise RuntimeError(f"Refusing to use symlinked secrets/config directory: {path}")
     with _private_umask():
         path.mkdir(parents=True, exist_ok=True, mode=0o700)
-        try:
-            os.chmod(path, 0o700)
-        except OSError:
-            pass
+        _apply_owner_only_chmod(path, 0o700)
     return path
 
 
 def _fsync_parent_dir(parent: Path) -> None:
-    if platform.system().lower() == "windows" or not hasattr(os, "O_DIRECTORY"):
+    if os.name == "nt" or platform.system().lower() == "windows" or not hasattr(os, "O_DIRECTORY"):
         return
     try:
         dir_fd = os.open(str(parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
@@ -144,6 +178,7 @@ def write_private_bytes(path: Path, payload: bytes) -> None:
     with _private_umask():
         if not parent.exists():
             parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            _apply_owner_only_chmod(parent, 0o700)
         tmp_path = parent / f".{path.name}.tmp-{os.getpid()}-{secrets.token_hex(8)}"
         open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         if hasattr(os, "O_BINARY"):
@@ -154,11 +189,9 @@ def write_private_bytes(path: Path, payload: bytes) -> None:
                 handle.write(payload)
                 handle.flush()
                 os.fsync(handle.fileno())
-            try:
-                os.chmod(tmp_path, 0o600)
-            except OSError:
-                pass
+            _apply_owner_only_chmod(tmp_path, 0o600)
             os.replace(tmp_path, path)
+            _apply_owner_only_chmod(path, 0o600)
             _fsync_parent_dir(parent)
         except BaseException:
             try:
@@ -542,7 +575,7 @@ def generate_ecdsa_p256_leaf_p12(
 
     with _private_umask(), tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
-        os.chmod(tmp, 0o700)
+        _apply_owner_only_chmod(tmp, 0o700)
         staged_p12 = tmp / "leaf.p12"
 
         if keytool_bin:
@@ -839,7 +872,7 @@ def ensure_apk_release_keystore(
         password = secrets.token_hex(32)
         with _private_umask(), tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            os.chmod(tmp, 0o700)
+            _apply_owner_only_chmod(tmp, 0o700)
             staged_ks = tmp / "android-release-signing.p12"
 
             if keytool_bin:

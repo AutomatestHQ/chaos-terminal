@@ -94,6 +94,7 @@ public class NewTerminalAndroidLifecycleRegressionTest {
             Assert.assertTrue(report.contains("Sessions: 2 active / 0 retained"));
             Assert.assertTrue(report.contains("session_create: Requested term-2 (headless, 46x34)"));
             Assert.assertTrue(report.contains("session_created: Attached term-2 (sid-2)"));
+            Assert.assertTrue(store.awaitPendingPersist(2_000L));
         } finally {
             Files.walk(tmpDir)
                     .sorted((a, b) -> b.compareTo(a))

@@ -376,6 +376,7 @@ public final class CarbonAndroidPolicyAndStoreTest {
             Assert.assertFalse(sessionCacheFile.exists());
             Assert.assertEquals(store.snapshotEntries().size(), 1);
             Assert.assertEquals(store.snapshotEntries().get(0).category(), "cache_quarantine");
+            Assert.assertTrue(store.awaitPendingPersist(2_000L));
         } finally {
             deleteDirQuietly(tempDir.toFile());
         }
@@ -1342,5 +1343,104 @@ public final class CarbonAndroidPolicyAndStoreTest {
                 MtlsWsClient.isEphemeralQuickTunnelHost(
                         "bridge-letters-wells-roots.trycloudflare.com"));
         Assert.assertFalse(MtlsWsClient.isEphemeralQuickTunnelHost("term.automatest.org"));
+    }
+
+    @Test
+    public void verifyViewportMetrics5ArgBinarySearchParity() {
+        int[] widths = {320, 480, 720, 1080, 1440};
+        int[] colsSet = {40, 80, 120, 160};
+        float[] baseSps = {9.0f, 12.0f, 14.5f, 18.0f};
+        float[] scaledDensities = {1.5f, 2.0f, 2.75f, 3.5f};
+        for (int width : widths) {
+            for (int cols : colsSet) {
+                for (float baseSp : baseSps) {
+                    for (float sd : scaledDensities) {
+                        float solved =
+                                ViewportMetricsCalculator.solveExactFitSp(
+                                        width, cols, baseSp, sd, sd);
+                        float maxClamped =
+                                Math.max(ViewportMetricsCalculator.MIN_AUTO_FIT_SP, baseSp);
+                        Assert.assertTrue(solved >= ViewportMetricsCalculator.MIN_AUTO_FIT_SP);
+                        Assert.assertTrue(solved <= maxClamped + 1e-4f);
+                        // Verify maximal feasible 0.02sp step matches exhaustive linear scan.
+                        float expected = ViewportMetricsCalculator.MIN_AUTO_FIT_SP;
+                        int lo = Math.round(ViewportMetricsCalculator.MIN_AUTO_FIT_SP * 50.0f);
+                        int hi = Math.round(maxClamped * 50.0f);
+                        for (int step = hi; step >= lo; step--) {
+                            float cand = step * 0.02f;
+                            float adv =
+                                    ViewportMetricsCalculator.maxMonospaceCellAdvancePx(
+                                            cand, sd, sd);
+                            if (Math.ceil((double) adv * cols) <= width) {
+                                expected = Math.min(maxClamped, cand);
+                                break;
+                            }
+                        }
+                        Assert.assertEquals(
+                                solved,
+                                expected,
+                                1e-4f,
+                                "w=" + width + " cols=" + cols + " base=" + baseSp + " sd=" + sd);
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    public void verifyDiagnosticRetrospectiveStoreAsyncFlushAndClearOrdering() throws Exception {
+        Path tmpDir = Files.createTempDirectory("chaosterm-diag-async-");
+        try {
+            DiagnosticRetrospectiveStore store =
+                    new DiagnosticRetrospectiveStore(tmpDir.toFile());
+            for (int i = 0; i < 5; i++) {
+                store.appendEntry(1_700_000_000_000L + i, "test_cat", "event-" + i, "detail-" + i);
+            }
+            Assert.assertEquals(store.snapshotEntries().size(), 5);
+            Assert.assertTrue(store.awaitPendingPersist(2_000L));
+            Path logPath = tmpDir.resolve(DiagnosticRetrospectiveStore.DIAGNOSTICS_FILENAME);
+            Assert.assertTrue(Files.isRegularFile(logPath));
+            String persisted = Files.readString(logPath, StandardCharsets.UTF_8);
+            Assert.assertTrue(persisted.contains("event-4"));
+
+            // Clear queued right after append must win and leave no resurrected file.
+            store.appendEntry(1_700_000_000_010L, "test_cat", "stale-before-clear", "");
+            store.clearAll();
+            Assert.assertTrue(store.awaitPendingPersist(2_000L));
+            Assert.assertFalse(Files.exists(logPath));
+            Assert.assertTrue(store.snapshotEntries().isEmpty());
+        } finally {
+            deleteDirQuietly(tmpDir.toFile());
+        }
+    }
+
+    @Test
+    public void verifySubagentAsyncDeepSnapshotAndCachedRead() throws Exception {
+        TerminalSessionModel model =
+                new TerminalSessionModel(
+                        "sub-async-1", "Orchestrator", "tmux", "~", "/bin/bash", true, 0, false);
+        model.setActivityState(TerminalSessionModel.STATE_WORKING);
+        String frame =
+                "  • Agent(adversarial-reviewer: Async Reviewer)\r\n"
+                        + "Reading file · 12s\r\n"
+                        + "· high · 1 subagent(s)\r\n";
+        model.buffer().appendAnsi(frame);
+
+        // Non-blocking cached read triggers background scan without throwing.
+        model.cachedSubagentSnapshot();
+
+        java.util.concurrent.atomic.AtomicReference<
+                        io.shafthq.chaosterm.core.TerminalAgentStateDetector.ClientSubagentSnapshot>
+                delivered = new java.util.concurrent.atomic.AtomicReference<>();
+        CountDownLatch latch = new CountDownLatch(1);
+        model.resolveDeepSubagentSnapshotAsync(
+                snap -> {
+                    delivered.set(snap);
+                    latch.countDown();
+                });
+        Assert.assertTrue(latch.await(3, TimeUnit.SECONDS), "Deep async scan did not complete");
+        Assert.assertNotNull(delivered.get());
+        Assert.assertEquals(delivered.get().activeCount(), 1);
+        Assert.assertEquals(model.cachedActiveSubagentCount(), 1);
     }
 }

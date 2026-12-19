@@ -588,16 +588,18 @@ if oauth_client_id.endswith(suffix):
             overlay = anchor + f'\n                <data android:path="/oauth2redirect" android:scheme="{rev_scheme}" />'
             xml = xml.replace(anchor, overlay, 1)
 
-old_umask = os.umask(0o077)
+old_umask = os.umask(0o077) if os.name != "nt" else None
 try:
     fd = os.open(str(dst_manifest), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(xml)
         fh.flush()
         os.fsync(fh.fileno())
-    os.chmod(dst_manifest, 0o600)
+    if os.name != "nt":
+        os.chmod(dst_manifest, 0o600)
 finally:
-    os.umask(old_umask)
+    if old_umask is not None:
+        os.umask(old_umask)
 PY
 
 echo "[1/7] Compiling Android resources with aapt2..."
@@ -756,8 +758,11 @@ PY
 
     TEST_CP="$(to_host_path "$CLASSES_DIR")${CP_SEP}$(to_host_path "$CHAOSTERM_CORE_CLASSES")${CP_SEP}$(to_host_path "$ANDROID_JAR")${CP_SEP}$(to_host_path "$TESTNG_JAR")"
     for extra_jar in "$JCOMMANDER_JAR" "$SLF4J_API_JAR" "$SLF4J_SIMPLE_JAR" "$JQUERY_JAR"; do
-      if [ -n "$extra_jar" ] && [ -f "$extra_jar" ]; then
-        TEST_CP="${TEST_CP}${CP_SEP}$(to_host_path "$extra_jar")"
+      if [ -n "$extra_jar" ]; then
+        extra_jar_posix="$(to_posix_path "$extra_jar")"
+        if [ -f "$extra_jar_posix" ]; then
+          TEST_CP="${TEST_CP}${CP_SEP}$(to_host_path "$extra_jar")"
+        fi
       fi
     done
 
@@ -825,7 +830,7 @@ echo "[5/7] Packaging classes.dex into APK (reproducible 1980-01-01 timestamps).
 import pathlib, sys, zipfile
 dex_dir = pathlib.Path(sys.argv[1])
 apk_path = pathlib.Path(sys.argv[2])
-dex_files = sorted(dex_dir.glob("classes*.dex"))
+dex_files = sorted(p for p in dex_dir.glob("classes*.dex") if p.is_file())
 if not dex_files:
     print(f"ERROR: No classes*.dex files emitted under {dex_dir}.", file=sys.stderr)
     sys.exit(1)

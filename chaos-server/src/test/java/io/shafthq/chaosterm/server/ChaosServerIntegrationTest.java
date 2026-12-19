@@ -41,6 +41,8 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLSocket;
@@ -496,18 +498,18 @@ public final class ChaosServerIntegrationTest {
                 + "\\[\\e[01;34m\\]/home/dev/workdir/automatest-web-app\\[\\e[00m\\]$ ' "
                 + "/bin/bash --norc --noprofile -i\r";
         manager.sendInput(rsid, launchCleanBash.getBytes(StandardCharsets.UTF_8));
-        awaitOutputContains(rawStream, "/home/dev/workdir/automatest-web-app", 5000);
-        Thread.sleep(120);
+        awaitBufferLastTwoRowsPrompt(termBuf, visiblePrompt, cols, 5000);
+        awaitStreamQuiet(rawStream, 80, 2000);
 
         // Clear screen inside clean interactive bash and emit 2 historical sentinel lines above the prompt
         manager.sendInput(rsid, "\u000C".getBytes(StandardCharsets.UTF_8));
-        Thread.sleep(120);
+        awaitStreamQuiet(rawStream, 80, 2000);
         termBuf.clear();
 
         String sentinelCmd = "printf 'HIST_GUARD_ROW_01_PRISTINE\\nHIST_GUARD_ROW_02_PRISTINE\\n'\r";
         manager.sendInput(rsid, sentinelCmd.getBytes(StandardCharsets.UTF_8));
         awaitBufferContains(termBuf, "HIST_GUARD_ROW_02_PRISTINE", 5000);
-        Thread.sleep(100);
+        awaitBufferLastTwoRowsPrompt(termBuf, visiblePrompt, cols, 5000);
 
         // Execute three 70..124 char commands so readline history has multi-row wrapped entries
         String cmdA = "true --host-daemon-unzip-simulation ~/Downloads/chaos_terminal_v4_host_daemon.zip -d ~/chaos-terminal-bin";
@@ -519,7 +521,7 @@ public final class ChaosServerIntegrationTest {
             int beforeCount = countOccurrences(termBuf.plainTextPreview().replace("\n", ""), "automatest-web-app$ ");
             manager.sendInput(rsid, (cmd + "\r").getBytes(StandardCharsets.UTF_8));
             awaitPromptCountAtLeast(termBuf, beforeCount + 1, 5000);
-            Thread.sleep(80);
+            awaitBufferLastTwoRowsPrompt(termBuf, visiblePrompt, cols, 5000);
         }
 
         // Snapshot all historical lines strictly above the final active 2-row 86-char prompt!
@@ -583,16 +585,17 @@ public final class ChaosServerIntegrationTest {
                 "tmux", "-L", deskSock, "new-session", "-d",
                 "-s", deskSessionName, "-x", "140", "-y", "36", bashInit));
         try {
-            Thread.sleep(250);
+            awaitTmuxPaneContains(deskSock, deskSessionName, "automatest-web-app$", 5000);
             String cmd1 = "true --unzip-desktop ~/Downloads/chaos_terminal_v4_host_daemon.zip -d ~/chaos-terminal-bin";
             String cmd2 = "true --install-autostart ~/chaos-terminal-bin/install-host-autostart.sh";
             runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", deskSock, "send-keys", "-t", deskSessionName,
                     "echo TMUX_DESKTOP_HISTORY_GUARD_OK", "Enter"));
-            Thread.sleep(100);
+            awaitTmuxPaneContains(deskSock, deskSessionName, "TMUX_DESKTOP_HISTORY_GUARD_OK", 5000);
             runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", deskSock, "send-keys", "-t", deskSessionName, cmd1, "Enter"));
-            Thread.sleep(100);
+            awaitTmuxPaneContains(deskSock, deskSessionName, "--unzip-desktop", 5000);
             runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", deskSock, "send-keys", "-t", deskSessionName, cmd2, "Enter"));
-            Thread.sleep(150);
+            awaitTmuxPaneContains(deskSock, deskSessionName, "--install-autostart", 5000);
+            awaitTmuxPaneEndsWithPrompt(deskSock, deskSessionName, visiblePrompt, 5000);
 
             try (PtySessionManager mobileMgr = new PtySessionManager(true, deskSock)) {
                 SessionSummary attached = mobileMgr.listSessions().stream()
@@ -601,28 +604,38 @@ public final class ChaosServerIntegrationTest {
                         .orElseThrow(() -> new AssertionError("Failed to discover desktop session " + deskSessionName));
                 assertTrue(attached.cols() == 140,
                         "ADV1-03: Discovered tmux session must preserve live 140-col desktop width, got " + attached.cols());
-                Thread.sleep(250);
-                Process geomCheck = new ProcessBuilder(
-                        List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", deskSock, "display-message", "-p", "-t", deskSessionName, "#{window_width}"))
-                        .redirectErrorStream(true).start();
-                String liveDeskWidth = new String(geomCheck.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
-                geomCheck.waitFor(2, TimeUnit.SECONDS);
-                assertEqualsStr("140", liveDeskWidth,
-                        "ADV1-03: Passive -f ignore-size bridge must NEVER shrink 140-col desktop tmux before mobile resizes!");
+                long widthHoldEndNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(250);
+                while (System.nanoTime() < widthHoldEndNs) {
+                    Process geomCheck = new ProcessBuilder(
+                            List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", deskSock, "display-message", "-p", "-t", deskSessionName, "#{window_width}"))
+                            .redirectErrorStream(true).start();
+                    String liveDeskWidth = new String(geomCheck.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+                    geomCheck.waitFor(2, TimeUnit.SECONDS);
+                    assertEqualsStr("140", liveDeskWidth,
+                            "ADV1-03: Passive -f ignore-size bridge must NEVER shrink 140-col desktop tmux before mobile resizes!");
+                    pollPauseMs(40);
+                }
 
                 // Initialize mobile buffer at server's initial cols/rows (matching MtlsWsClient.applyJsonToModel!)
                 io.shafthq.chaosterm.core.AnsiTerminalBuffer mobileBuf =
                         new io.shafthq.chaosterm.core.AnsiTerminalBuffer(attached.cols(), attached.rows(), 20_000);
-                mobileMgr.subscribeWithReplay(attached.sessionId(), (sid, chunk, isReplay) -> mobileBuf.feedBytes(chunk));
+                java.util.concurrent.atomic.AtomicLong mobileLastChunkNs =
+                        new java.util.concurrent.atomic.AtomicLong(System.nanoTime());
+                mobileMgr.subscribeWithReplay(attached.sessionId(), (sid, chunk, isReplay) -> {
+                    mobileBuf.feedBytes(chunk);
+                    mobileLastChunkNs.set(System.nanoTime());
+                });
                 awaitBufferContains(mobileBuf, "TMUX_DESKTOP_HISTORY_GUARD_OK", 5000);
-                Thread.sleep(150);
+                awaitBufferEndsWithPrompt(mobileBuf, visiblePrompt, 5000);
 
                 // Simulate mobile client onConnected -> resizeSession(54, 30)
                 int mobileCols = 54;
                 int mobileRows = 30;
                 mobileBuf.resize(mobileCols, mobileRows);
                 mobileMgr.resizeSession(attached.sessionId(), mobileCols, mobileRows);
-                Thread.sleep(200);
+                awaitTmuxWindowWidthEquals(deskSock, deskSessionName, String.valueOf(mobileCols), 5000);
+                awaitAtomicTimestampQuiet(mobileLastChunkNs, 120, 2000);
+                awaitBufferLastTwoRowsPrompt(mobileBuf, visiblePrompt, mobileCols, 5000);
 
                 List<io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine> afterResize = mobileBuf.snapshotLines();
                 int promptIdx = afterResize.size() - 2;
@@ -670,29 +683,171 @@ public final class ChaosServerIntegrationTest {
         return count;
     }
 
-    private static void awaitBufferContains(
-            io.shafthq.chaosterm.core.AnsiTerminalBuffer buf, String needle, long timeoutMs) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + timeoutMs;
-        while (System.currentTimeMillis() < deadline) {
-            if (buf.plainTextPreview().contains(needle)) {
+    private static void pollPauseMs(long ms) throws InterruptedException {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Interrupted while polling");
+        }
+        LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(Math.max(1L, ms)));
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Interrupted while polling");
+        }
+    }
+
+    private static boolean awaitCondition(long timeoutMs, long pollMs, BooleanSupplier cond)
+            throws InterruptedException {
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (System.nanoTime() < deadlineNs) {
+            if (cond.getAsBoolean()) {
+                return true;
+            }
+            pollPauseMs(pollMs);
+        }
+        return cond.getAsBoolean();
+    }
+
+    private static void awaitStreamQuiet(ByteArrayOutputStream buffer, long quietMs, long maxWaitMs)
+            throws InterruptedException {
+        long startNs = System.nanoTime();
+        long deadlineNs = startNs + TimeUnit.MILLISECONDS.toNanos(maxWaitMs);
+        long quietNs = TimeUnit.MILLISECONDS.toNanos(quietMs);
+        int lastSize;
+        synchronized (buffer) {
+            lastSize = buffer.size();
+        }
+        long lastChangeNs = startNs;
+        while (System.nanoTime() < deadlineNs) {
+            pollPauseMs(15);
+            int curSize;
+            synchronized (buffer) {
+                curSize = buffer.size();
+            }
+            long nowNs = System.nanoTime();
+            if (curSize != lastSize) {
+                lastSize = curSize;
+                lastChangeNs = nowNs;
+            } else if ((nowNs - lastChangeNs) >= quietNs) {
                 return;
             }
-            Thread.sleep(25);
         }
-        throw new AssertionError("Timed out awaiting [" + needle + "] in AnsiTerminalBuffer:\n" + buf.plainTextPreview());
+    }
+
+    private static void awaitBufferEndsWithPrompt(
+            io.shafthq.chaosterm.core.AnsiTerminalBuffer buf, String prompt, long timeoutMs)
+            throws InterruptedException {
+        String trimmedPrompt = prompt.stripTrailing();
+        boolean ok = awaitCondition(timeoutMs, 20,
+                () -> buf.plainTextPreview().stripTrailing().endsWith(trimmedPrompt));
+        if (!ok) {
+            throw new AssertionError("Timed out awaiting trailing prompt [" + trimmedPrompt + "]:\n"
+                    + buf.plainTextPreview());
+        }
+    }
+
+    private static void awaitBufferLastTwoRowsPrompt(
+            io.shafthq.chaosterm.core.AnsiTerminalBuffer buf, String prompt, int cols, long timeoutMs)
+            throws InterruptedException {
+        String row0 = prompt.substring(0, cols);
+        String row1 = prompt.substring(cols);
+        boolean ok = awaitCondition(timeoutMs, 20, () -> {
+            List<io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine> snap = buf.snapshotLines();
+            return snap.size() >= 2
+                    && row0.equals(snap.get(snap.size() - 2).plainText())
+                    && row1.equals(snap.get(snap.size() - 1).plainText());
+        });
+        if (!ok) {
+            throw new AssertionError("Timed out awaiting 2-row prompt [" + prompt + "]:\n"
+                    + buf.plainTextPreview());
+        }
+    }
+
+    private static String captureTmuxPane(String socket, String sessionName) throws Exception {
+        Process proc = new ProcessBuilder(
+                List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", socket, "capture-pane", "-p", "-t", sessionName))
+                .redirectErrorStream(true).start();
+        String out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        proc.waitFor(2, TimeUnit.SECONDS);
+        return out;
+    }
+
+    private static void awaitTmuxWindowWidthEquals(
+            String socket, String sessionName, String expectedWidth, long timeoutMs) throws Exception {
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        String last = "";
+        while (System.nanoTime() < deadlineNs) {
+            Process p = new ProcessBuilder(
+                    List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", socket,
+                            "display-message", "-p", "-t", sessionName, "#{window_width}"))
+                    .redirectErrorStream(true).start();
+            last = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            p.waitFor(2, TimeUnit.SECONDS);
+            if (expectedWidth.equals(last)) {
+                return;
+            }
+            pollPauseMs(25);
+        }
+        throw new AssertionError("Timed out awaiting tmux window_width=" + expectedWidth + ", got: " + last);
+    }
+
+    private static void awaitAtomicTimestampQuiet(
+            java.util.concurrent.atomic.AtomicLong lastChangeNs, long quietMs, long maxWaitMs)
+            throws InterruptedException {
+        long startNs = System.nanoTime();
+        long deadlineNs = startNs + TimeUnit.MILLISECONDS.toNanos(maxWaitMs);
+        long quietNs = TimeUnit.MILLISECONDS.toNanos(quietMs);
+        while (System.nanoTime() < deadlineNs) {
+            if ((System.nanoTime() - lastChangeNs.get()) >= quietNs) {
+                return;
+            }
+            pollPauseMs(20);
+        }
+    }
+
+    private static void awaitTmuxPaneContains(
+            String socket, String sessionName, String needle, long timeoutMs) throws Exception {
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        String last = "";
+        while (System.nanoTime() < deadlineNs) {
+            last = captureTmuxPane(socket, sessionName);
+            if (last.contains(needle)) {
+                return;
+            }
+            pollPauseMs(25);
+        }
+        throw new AssertionError("Timed out awaiting [" + needle + "] in tmux pane:\n" + last);
+    }
+
+    private static void awaitTmuxPaneEndsWithPrompt(
+            String socket, String sessionName, String prompt, long timeoutMs) throws Exception {
+        String trimmedPrompt = prompt.stripTrailing();
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        String last = "";
+        while (System.nanoTime() < deadlineNs) {
+            last = captureTmuxPane(socket, sessionName);
+            if (last.stripTrailing().endsWith(trimmedPrompt)) {
+                return;
+            }
+            pollPauseMs(25);
+        }
+        throw new AssertionError("Timed out awaiting trailing tmux prompt [" + trimmedPrompt + "]:\n" + last);
+    }
+
+    private static void awaitBufferContains(
+            io.shafthq.chaosterm.core.AnsiTerminalBuffer buf, String needle, long timeoutMs) throws InterruptedException {
+        boolean ok = awaitCondition(timeoutMs, 20, () -> buf.plainTextPreview().contains(needle));
+        if (!ok) {
+            throw new AssertionError("Timed out awaiting [" + needle + "] in AnsiTerminalBuffer:\n" + buf.plainTextPreview());
+        }
     }
 
     private static void awaitPromptCountAtLeast(
             io.shafthq.chaosterm.core.AnsiTerminalBuffer buf, int minCount, long timeoutMs) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + timeoutMs;
-        while (System.currentTimeMillis() < deadline) {
+        boolean ok = awaitCondition(timeoutMs, 20, () -> {
             String joined = buf.plainTextPreview().replace("\n", "");
-            if (countOccurrences(joined, "automatest-web-app$ ") >= minCount) {
-                return;
-            }
-            Thread.sleep(25);
+            return countOccurrences(joined, "automatest-web-app$ ") >= minCount;
+        });
+        if (!ok) {
+            throw new AssertionError("Timed out awaiting prompt count >= " + minCount + ":\n" + buf.plainTextPreview());
         }
-        throw new AssertionError("Timed out awaiting prompt count >= " + minCount + ":\n" + buf.plainTextPreview());
     }
 
     private static void awaitActiveWrappedPromptEquals(
@@ -701,9 +856,9 @@ public final class ChaosServerIntegrationTest {
             int cols,
             String expectedLogical,
             long timeoutMs) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + timeoutMs;
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
         String lastActual = "";
-        while (System.currentTimeMillis() < deadline) {
+        while (System.nanoTime() < deadlineNs) {
             List<io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine> snap = buf.snapshotLines();
             if (snap.size() > promptStartIdx) {
                 StringBuilder sb = new StringBuilder();
@@ -726,7 +881,7 @@ public final class ChaosServerIntegrationTest {
                     }
                 }
             }
-            Thread.sleep(25);
+            pollPauseMs(20);
         }
         throw new AssertionError("Timed out awaiting wrapped readline state:\nExpected: <"
                 + expectedLogical + ">\nActual:   <" + lastActual + ">\nFull buffer:\n" + buf.plainTextPreview());
@@ -1098,16 +1253,13 @@ public final class ChaosServerIntegrationTest {
 
     private static void awaitOutputContains(ByteArrayOutputStream buffer, String needle, long timeoutMs)
             throws InterruptedException {
-        long deadline = System.currentTimeMillis() + timeoutMs;
-        while (System.currentTimeMillis() < deadline) {
-            String snap;
+        boolean ok = awaitCondition(timeoutMs, 20, () -> {
             synchronized (buffer) {
-                snap = buffer.toString(StandardCharsets.UTF_8);
+                return buffer.toString(StandardCharsets.UTF_8).contains(needle);
             }
-            if (snap.contains(needle)) {
-                return;
-            }
-            Thread.sleep(25);
+        });
+        if (ok) {
+            return;
         }
         String finalSnap;
         synchronized (buffer) {
@@ -1381,16 +1533,16 @@ public final class ChaosServerIntegrationTest {
 
         // Wait deterministically until both simulated desktop clients have registered with tmux
         // before starting PtySessionManager so the external_gui_watchdog never races startup on slower CI runners.
-        long attachDeadline = System.currentTimeMillis() + 8_000;
+        long attachDeadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(8_000);
         boolean bothAttached = false;
-        while (System.currentTimeMillis() < attachDeadline) {
+        while (System.nanoTime() < attachDeadlineNs) {
             boolean c1 = hasTmuxAttachedClient(c3Sock, "chaos-desk-213412-5501");
             boolean c2 = hasTmuxAttachedClient(c3Sock, "chaos-desk-213455-5602");
             if (c1 && c2) {
                 bothAttached = true;
                 break;
             }
-            Thread.sleep(50);
+            pollPauseMs(25);
         }
         assertTrue(bothAttached, "Both simulated desktop tmux clients must attach before discovery starts");
 
@@ -1415,15 +1567,16 @@ public final class ChaosServerIntegrationTest {
                     "TC-ADV2-03c: daemon must NOT force `mouse on` onto desktop chaos-desk-* sessions, got: " + mouseVal);
 
             mgr.resizeSession(headless.sessionId(), 90, 18);
-            Thread.sleep(200);
+            awaitCondition(2000, 25, () -> mgr.listSessions(true).stream()
+                    .anyMatch(s -> s.sessionId().equals(headless.sessionId()) && s.rows() == 18));
 
             runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", c3Sock, "send-keys", "-t", "chaos-desk-213455-5602", "cd /tmp", "Enter"));
-            long cwdDeadline = System.currentTimeMillis() + 10_000;
-            long retryAt = System.currentTimeMillis() + 3_000;
+            long cwdDeadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(10_000);
+            long retryAtNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(3_000);
             boolean retriedCwd = false;
             boolean sawTmpCwd = false;
-            while (System.currentTimeMillis() < cwdDeadline) {
-                Thread.sleep(250);
+            while (System.nanoTime() < cwdDeadlineNs) {
+                pollPauseMs(50);
                 for (SessionSummary s : mgr.listSessions(true)) {
                     if ("desk".equals(s.backend()) && ("/tmp".equals(s.cwd()) || "/private/tmp".equals(s.cwd()))) {
                         sawTmpCwd = true;
@@ -1431,7 +1584,7 @@ public final class ChaosServerIntegrationTest {
                     }
                 }
                 if (sawTmpCwd) break;
-                if (!retriedCwd && System.currentTimeMillis() >= retryAt) {
+                if (!retriedCwd && System.nanoTime() >= retryAtNs) {
                     retriedCwd = true;
                     runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", c3Sock, "send-keys", "-t", "chaos-desk-213455-5602", "cd /tmp", "Enter"));
                 }
@@ -1445,9 +1598,9 @@ public final class ChaosServerIntegrationTest {
             extGuiClient1.getOutputStream().close();
             assertTrue(extGuiClient1.waitFor(5, TimeUnit.SECONDS), "Simulated gnome-terminal #1 closed cleanly");
 
-            long reapDeadline = System.currentTimeMillis() + 2000;
+            long reapDeadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2000);
             boolean reaped = false;
-            while (System.currentTimeMillis() < reapDeadline) {
+            while (System.nanoTime() < reapDeadlineNs) {
                 Process hasProc = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", c3Sock, "has-session", "-t", "chaos-desk-213412-5501")
                         .redirectErrorStream(true).start();
                 hasProc.waitFor(1, TimeUnit.SECONDS);
@@ -1456,7 +1609,7 @@ public final class ChaosServerIntegrationTest {
                     reaped = true;
                     break;
                 }
-                Thread.sleep(100);
+                pollPauseMs(25);
             }
             assertTrue(reaped, "TC-ADV2-02: chaos-desk-213412-5501 must be reaped immediately when external desktop client closes");
             assertTrue(mgr.listSessions().stream().anyMatch(s -> s.sessionId().equals(headless.sessionId())),

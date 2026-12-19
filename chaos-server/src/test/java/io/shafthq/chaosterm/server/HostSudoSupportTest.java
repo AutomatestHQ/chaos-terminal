@@ -271,6 +271,45 @@ public final class HostSudoSupportTest {
         }
     }
 
+    @Test
+    public void validateTrustedPosixExecutableChecksSymlinkAndTargetOwnership() throws Exception {
+        Path tmp = Files.createTempDirectory("chaosterm-sudo-exec-");
+        try {
+            if (!isPosix(tmp)) {
+                return;
+            }
+            Path realExe = createStubSudoBinary(tmp.resolve("real"));
+            Long fileUid = ((Number) Files.readAttributes(realExe, "unix:uid", LinkOption.NOFOLLOW_LINKS).get("uid")).longValue();
+            long mismatchedUid = fileUid + 1L;
+
+            Path symlinkExe = tmp.resolve("sudo-link");
+            Files.createSymbolicLink(symlinkExe, realExe);
+
+            // Relative path fails closed.
+            Assert.assertNull(HostSudoSupport.validateTrustedPosixExecutable(Path.of("sudo-stub"), fileUid));
+            // Matching owner UID passes for both direct executable and symlink.
+            Assert.assertEquals(HostSudoSupport.validateTrustedPosixExecutable(realExe, fileUid), realExe.toRealPath());
+            Assert.assertEquals(HostSudoSupport.validateTrustedPosixExecutable(symlinkExe, fileUid), realExe.toRealPath());
+            // Null euid fails closed on non-root files and symlinks.
+            if (fileUid != 0L) {
+                Assert.assertNull(HostSudoSupport.validateTrustedPosixExecutable(realExe, null));
+                Assert.assertNull(HostSudoSupport.validateTrustedPosixExecutable(symlinkExe, null));
+                // Mismatched symlink UID and target UID both fail closed.
+                Assert.assertNull(HostSudoSupport.validateTrustedPosixExecutable(realExe, mismatchedUid));
+                Assert.assertNull(HostSudoSupport.validateTrustedPosixExecutable(symlinkExe, mismatchedUid));
+            }
+            // Group/world-writable target fails closed even when owned by euid.
+            Path writableExe = createStubSudoBinary(tmp.resolve("writable"));
+            Files.setPosixFilePermissions(writableExe, PosixFilePermissions.fromString("rwxrwxr-x"));
+            Path writableLink = tmp.resolve("writable-link");
+            Files.createSymbolicLink(writableLink, writableExe);
+            Assert.assertNull(HostSudoSupport.validateTrustedPosixExecutable(writableExe, fileUid));
+            Assert.assertNull(HostSudoSupport.validateTrustedPosixExecutable(writableLink, fileUid));
+        } finally {
+            deleteRecursively(tmp);
+        }
+    }
+
     private static Path createStubSudoBinary(Path dir) throws IOException {
         Files.createDirectories(dir);
         Path stub = dir.resolve("sudo-stub");

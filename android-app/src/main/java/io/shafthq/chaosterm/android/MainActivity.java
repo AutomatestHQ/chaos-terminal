@@ -851,6 +851,8 @@ public final class MainActivity extends Activity
         lastDiskCacheSaveUptimeMs = SystemClock.uptimeMillis();
         lastSnapshotSignature = sig;
         diskCache.saveSessionsNow(sessions, prefs);
+        // Ensure prior async command-history saves flush even when snapshot signature changed.
+        diskCache.awaitPendingAsyncFlush(120L);
     }
 
     @Override
@@ -2072,7 +2074,8 @@ public final class MainActivity extends Activity
         if (cur == null || copySheetController == null) {
             return;
         }
-        if (cur.needsInput() || (cur.latestQuestionPrompt() != null && cur.activeSubagentCount() == 0)) {
+        if (cur.needsInput()
+                || (cur.latestQuestionPrompt() != null && cur.cachedActiveSubagentCount() == 0)) {
             copySheetController.showAgentQuestionChooserSheet(cur);
         } else {
             copySheetController.showSubagentsInspectorSheet(cur);
