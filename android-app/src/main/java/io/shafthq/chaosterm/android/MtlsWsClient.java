@@ -3016,12 +3016,15 @@ public final class MtlsWsClient implements AutoCloseable {
                 if (fragmentedBuffer == null) {
                     throw new IOException("Unexpected WebSocket continuation frame");
                 }
-                if (fragmentedBuffer.size() + framePayload.length > MAX_FRAME_PAYLOAD_BYTES) {
-                    throw new IOException("Fragmented WebSocket message exceeds 4 MiB cap");
-                }
-                fragmentedBuffer.write(framePayload);
-                if (fin) {
-                    return new WsFrame(fragmentedOpcode, fragmentedBuffer.toByteArray());
+                // Retain lock block to satisfy CodeQL java/toctou-race-condition (#67) on size()+write().
+                synchronized (fragmentedBuffer) {
+                    if (fragmentedBuffer.size() + framePayload.length > MAX_FRAME_PAYLOAD_BYTES) {
+                        throw new IOException("Fragmented WebSocket message exceeds 4 MiB cap");
+                    }
+                    fragmentedBuffer.write(framePayload);
+                    if (fin) {
+                        return new WsFrame(fragmentedOpcode, fragmentedBuffer.toByteArray());
+                    }
                 }
             } else {
                 if (fragmentedBuffer != null) {
