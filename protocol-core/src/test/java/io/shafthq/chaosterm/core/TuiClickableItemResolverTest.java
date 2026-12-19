@@ -443,6 +443,161 @@ public final class TuiClickableItemResolverTest {
     }
 
     @Test
+    public void advR2BlockerRegressions_copilotEnter_inlineEnterCtrlX_staleModalAndSingleSpaceSpans() {
+        // BLOCKER 1: COPILOT focused tray row must NOT emit '\r' under NON_EMPTY_PROMPT or BUSY_TURN
+        List<String> copilotTray = List.of("  ▸ Agent(worker) · 12s");
+        Assert.assertTrue(
+                TuiClickableItemResolver.resolveDoubleTap(
+                                copilotTray,
+                                1,
+                                8,
+                                AgentKind.COPILOT,
+                                PromptSafetyState.NON_EMPTY_PROMPT,
+                                false,
+                                0,
+                                0,
+                                false)
+                        .isEmpty());
+        Assert.assertTrue(
+                TuiClickableItemResolver.resolveDoubleTap(
+                                copilotTray,
+                                1,
+                                8,
+                                AgentKind.COPILOT,
+                                PromptSafetyState.BUSY_TURN,
+                                false,
+                                0,
+                                0,
+                                false)
+                        .isEmpty());
+        Assert.assertEquals(
+                TuiClickableItemResolver.resolveDoubleTap(
+                                copilotTray,
+                                1,
+                                8,
+                                AgentKind.COPILOT,
+                                PromptSafetyState.IDLE_EMPTY_PROMPT,
+                                false,
+                                0,
+                                0,
+                                false)
+                        .steps()
+                        .get(0)
+                        .wireBytes(),
+                "\r");
+
+        // BLOCKER 2: inline "enter to confirm" & non-arrow "ctrl+x e" gated on safe prompt state
+        List<String> enterTip = List.of("Tip: press enter to confirm", "> draft");
+        Assert.assertTrue(
+                TuiClickableItemResolver.resolveDoubleTap(
+                                enterTip,
+                                1,
+                                15,
+                                AgentKind.CLAUDE,
+                                PromptSafetyState.NON_EMPTY_PROMPT,
+                                false,
+                                0,
+                                0,
+                                false)
+                        .isEmpty());
+        Assert.assertEquals(
+                TuiClickableItemResolver.resolveDoubleTap(
+                                enterTip,
+                                1,
+                                15,
+                                AgentKind.CLAUDE,
+                                PromptSafetyState.IDLE_EMPTY_PROMPT,
+                                false,
+                                0,
+                                0,
+                                false)
+                        .steps()
+                        .get(0)
+                        .wireBytes(),
+                "\r");
+
+        List<String> ctrlXEdit = List.of("Use ctrl+x e to edit", "> draft");
+        Assert.assertTrue(
+                TuiClickableItemResolver.resolveDoubleTap(
+                                ctrlXEdit,
+                                1,
+                                8,
+                                AgentKind.AGY,
+                                PromptSafetyState.NON_EMPTY_PROMPT,
+                                false,
+                                0,
+                                0,
+                                false)
+                        .isEmpty());
+        Assert.assertEquals(
+                TuiClickableItemResolver.resolveDoubleTap(
+                                ctrlXEdit,
+                                1,
+                                8,
+                                AgentKind.AGY,
+                                PromptSafetyState.IDLE_EMPTY_PROMPT,
+                                false,
+                                0,
+                                0,
+                                false)
+                        .steps()
+                        .size(),
+                2);
+
+        // BLOCKER 3: stale modal cues above draft, plain shell, or active spinner
+        Assert.assertEquals(
+                TuiClickableItemResolver.detectPromptSafetyState(
+                        List.of("Proceed? [y/n]", "❯ git commit -m wip"), -1, -1, false),
+                PromptSafetyState.NON_EMPTY_PROMPT);
+        Assert.assertEquals(
+                TuiClickableItemResolver.detectPromptSafetyState(
+                        List.of("enter to submit", "user@host:~$ "), -1, -1, false),
+                PromptSafetyState.IDLE_EMPTY_PROMPT);
+        Assert.assertEquals(
+                TuiClickableItemResolver.detectPromptSafetyState(
+                        List.of("Allow once / Deny", "⠋ Thinking..."), -1, -1, false),
+                PromptSafetyState.BUSY_TURN);
+        Assert.assertEquals(
+                TuiClickableItemResolver.detectPromptSafetyState(
+                        List.of("Do you want to proceed?", "❯ 1. Yes", "  2. No"), -1, -1, false),
+                PromptSafetyState.MODAL_OR_PICKER);
+
+        // MINOR: single-space separated parenthesized hints split into distinct zones
+        List<String> singleSpaceHints = List.of("(ctrl+o) (ctrl+t)");
+        Assert.assertEquals(
+                TuiClickableItemResolver.resolveDoubleTap(
+                                singleSpaceHints,
+                                1,
+                                12,
+                                AgentKind.CLAUDE,
+                                PromptSafetyState.IDLE_EMPTY_PROMPT,
+                                false,
+                                0,
+                                0,
+                                false)
+                        .steps()
+                        .get(0)
+                        .wireBytes(),
+                "\u0014");
+
+        // MINOR: echoed "/btw foo" transcript does NOT emit spurious Esc pre-dismiss
+        List<String> echoedBtw =
+                List.of("> /btw check logs", "> ", "  • Agent(self: Worker) · 5s");
+        TuiShortcutPlan noEsc =
+                TuiClickableItemResolver.resolveDoubleTap(
+                        echoedBtw,
+                        3,
+                        8,
+                        AgentKind.AGY,
+                        PromptSafetyState.IDLE_EMPTY_PROMPT,
+                        false,
+                        0,
+                        0,
+                        false);
+        Assert.assertEquals(noEsc.steps().get(0).wireBytes(), "\033[B");
+    }
+
+    @Test
     public void wsEnvelopeAndSessionSummaryAgentKindRemainBackwardCompatible() {
         String legacyJson = "{\"type\":\"SESSION_LIST\",\"sessions\":[{\"id\":\"s1\",\"title\":\"sh\",\"alive\":true}]}";
         WsEnvelope legacy = WsEnvelopeCodec.decode(legacyJson);

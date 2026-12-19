@@ -47,15 +47,19 @@ public final class ViewportMetricsCalculator {
         float safeDensity = sanitizeDensity(density, 1.0f);
         int rowHorizPadPx = Math.round(ROW_HORIZ_PAD_DP * safeDensity);
         float safeAdvance = Math.max(1f, cellAdvancePx);
-        int col1Based =
-                Math.max(
-                        1,
-                        Math.min(
-                                safeCols,
-                                (int) Math.floor(
-                                                Math.max(0f, tapX - listPaddingLeftPx - rowHorizPadPx)
-                                                        / safeAdvance)
-                                        + 1));
+        int col1Based;
+        if (Float.isNaN(tapX) || tapX == Float.NEGATIVE_INFINITY) {
+            col1Based = 1;
+        } else if (tapX == Float.POSITIVE_INFINITY) {
+            col1Based = safeCols;
+        } else {
+            double rawCol =
+                    Math.floor(
+                                    Math.max(0.0, (double) tapX - listPaddingLeftPx - rowHorizPadPx)
+                                            / safeAdvance)
+                            + 1.0;
+            col1Based = (rawCol >= safeCols) ? safeCols : Math.max(1, (int) rawCol);
+        }
         return new TapCoordinates(adapterPos, screenRow1Based, col1Based, inLiveViewport);
     }
 

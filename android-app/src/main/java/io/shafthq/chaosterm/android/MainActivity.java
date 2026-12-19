@@ -2024,6 +2024,7 @@ public final class MainActivity extends Activity
                         : null;
         if (cur == null
                 || !cur.running()
+                || cur.isReplayInProgress()
                 || keyDockController == null
                 || coords == null
                 || !coords.inLiveViewport()) {
@@ -2063,6 +2064,7 @@ public final class MainActivity extends Activity
                         : null;
         if (cur == null
                 || !cur.running()
+                || cur.isReplayInProgress()
                 || keyDockController == null
                 || coords == null
                 || !coords.inLiveViewport()) {
@@ -2101,7 +2103,7 @@ public final class MainActivity extends Activity
             return false;
         }
         if (tappedLine == null) {
-            return true;
+            return false;
         }
         String tappedPlain = tappedLine.plainText() == null ? "" : tappedLine.plainText();
         String livePlain = viewportLines.get(screenRow1Based - 1);

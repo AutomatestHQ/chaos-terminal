@@ -161,6 +161,14 @@ public final class LinuxProcTreeInspectorTest {
                 LinuxProcTreeInspector.classifyArgv("my-claude-notes", List.of("node", "/tmp/helper.js")).agentKind(),
                 AgentKind.NONE,
                 "Unrelated comm substring must NOT falsely classify as CLAUDE");
+        Assert.assertEquals(
+                LinuxProcTreeInspector.classifyArgv("copilot-languag", List.of("node", "/tmp/server.js")).agentKind(),
+                AgentKind.NONE,
+                "Linux 15-char truncated copilot-languag comm must NOT classify as COPILOT");
+        Assert.assertEquals(
+                LinuxProcTreeInspector.classifyArgv("agent", List.of("/home/dev/.cursor/extensions/ext/agent.js")).agentKind(),
+                AgentKind.NONE,
+                "Unrelated extension script under .cursor/extensions must NOT classify as CURSOR");
 
         Path fakeCodex = Files.createTempDirectory("chaosterm-pdca2-codex-");
         try {

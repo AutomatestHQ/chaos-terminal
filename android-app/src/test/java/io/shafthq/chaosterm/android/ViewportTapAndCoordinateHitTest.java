@@ -51,6 +51,23 @@ public final class ViewportTapAndCoordinateHitTest {
         Assert.assertNotNull(shortBuf);
         Assert.assertTrue(shortBuf.inLiveViewport());
         Assert.assertEquals(shortBuf.screenRow1Based(), 1);
+
+        // Non-finite tapX safety (NaN / -Inf -> 1, +Inf -> ptyCols)
+        Assert.assertEquals(
+                ViewportMetricsCalculator.resolveTapCoordinates(
+                                99, 100, 24, 80, Float.NaN, 0, 10f, 2.0f)
+                        .col1Based(),
+                1);
+        Assert.assertEquals(
+                ViewportMetricsCalculator.resolveTapCoordinates(
+                                99, 100, 24, 80, Float.NEGATIVE_INFINITY, 0, 10f, 2.0f)
+                        .col1Based(),
+                1);
+        Assert.assertEquals(
+                ViewportMetricsCalculator.resolveTapCoordinates(
+                                99, 100, 24, 80, Float.POSITIVE_INFINITY, 0, 10f, 2.0f)
+                        .col1Based(),
+                80);
     }
 
     @Test
@@ -93,6 +110,8 @@ public final class ViewportTapAndCoordinateHitTest {
         io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine fresh =
                 freshBuf.snapshotLines().get(0);
         Assert.assertTrue(MainActivity.matchesSnapshotRow(lines, 2, fresh));
+        // BLOCKER 4: null tappedLine MUST fail closed
+        Assert.assertFalse(MainActivity.matchesSnapshotRow(lines, 1, null));
     }
 
     @Test
@@ -124,6 +143,18 @@ public final class ViewportTapAndCoordinateHitTest {
         model.buffer().resetForReplay(80, 24);
         model.buffer().appendAnsi("user@host:~$ \r\n");
         Assert.assertEquals(model.resolvedAgentKind(), AgentKind.NONE);
+
+        // Raw-shell prompt tightening: "Progress: 100%" and "##" must NOT clear sticky kind
+        model.setServerAgentKind("claude");
+        Assert.assertEquals(model.resolvedAgentKind(), AgentKind.CLAUDE);
+        model.setServerAgentKind("");
+        model.buffer().resetForReplay(80, 24);
+        model.buffer().appendAnsi("Progress: 100%\r\n");
+        Assert.assertEquals(model.resolvedAgentKind(), AgentKind.CLAUDE);
+
+        // serverAgentKind == OTHER_AGENT clears sticky state
+        model.setServerAgentKind("other");
+        Assert.assertEquals(model.resolvedAgentKind(), AgentKind.OTHER_AGENT);
 
         // markExited resets both server and sticky kind (and running == false returns NONE)
         model.setServerAgentKind("grok");

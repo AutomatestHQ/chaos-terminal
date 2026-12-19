@@ -55,6 +55,7 @@ public final class TerminalSessionModel {
     private volatile String activityState = STATE_IDLE;
     private volatile String activeCommand = "";
     private final Object agentKindLock = new Object();
+    private long agentKindWriteGen = 0L;
     private TerminalAgentStateDetector.AgentKind serverAgentKind =
             TerminalAgentStateDetector.AgentKind.NONE;
     private TerminalAgentStateDetector.AgentKind stickyAgentKind =
@@ -1064,10 +1065,7 @@ public final class TerminalSessionModel {
         this.exitCode = exitCode;
         this.activityState = STATE_IDLE;
         this.activeCommand = "";
-        synchronized (agentKindLock) {
-            this.serverAgentKind = TerminalAgentStateDetector.AgentKind.NONE;
-            this.stickyAgentKind = TerminalAgentStateDetector.AgentKind.NONE;
-        }
+        clearAgentKinds();
         this.activeSubagentCount = 0;
         this.hiddenSubagentCount = 0;
         this.subagents = Collections.emptyList();
@@ -1110,14 +1108,25 @@ public final class TerminalSessionModel {
         }
     }
 
+    public void clearAgentKinds() {
+        synchronized (agentKindLock) {
+            this.agentKindWriteGen++;
+            this.serverAgentKind = TerminalAgentStateDetector.AgentKind.NONE;
+            this.stickyAgentKind = TerminalAgentStateDetector.AgentKind.NONE;
+        }
+    }
+
     public void setServerAgentKind(String wireName) {
         TerminalAgentStateDetector.AgentKind parsed =
                 TerminalAgentStateDetector.AgentKind.fromWireName(wireName);
         synchronized (agentKindLock) {
+            this.agentKindWriteGen++;
             this.serverAgentKind = parsed;
             if (parsed != TerminalAgentStateDetector.AgentKind.NONE
                     && parsed != TerminalAgentStateDetector.AgentKind.OTHER_AGENT) {
                 this.stickyAgentKind = parsed;
+            } else if (parsed == TerminalAgentStateDetector.AgentKind.OTHER_AGENT) {
+                this.stickyAgentKind = TerminalAgentStateDetector.AgentKind.NONE;
             }
         }
     }
@@ -1128,11 +1137,13 @@ public final class TerminalSessionModel {
      * (cleared when exiting, entering unattributed alt-screen TUIs, or returning to a shell prompt).
      */
     public TerminalAgentStateDetector.AgentKind resolvedAgentKind() {
-        if (!running) {
-            synchronized (agentKindLock) {
+        final long startGen;
+        synchronized (agentKindLock) {
+            if (!running) {
                 this.stickyAgentKind = TerminalAgentStateDetector.AgentKind.NONE;
                 return TerminalAgentStateDetector.AgentKind.NONE;
             }
+            startGen = this.agentKindWriteGen;
         }
         List<AnsiTerminalBuffer.StyledLine> snap = snapshotDisplayLines();
         List<String> tailNonEmpty = new ArrayList<>(24);
@@ -1152,7 +1163,9 @@ public final class TerminalSessionModel {
                 this.stickyAgentKind = TerminalAgentStateDetector.AgentKind.NONE;
                 return TerminalAgentStateDetector.AgentKind.NONE;
             }
-            if (viewportKind != TerminalAgentStateDetector.AgentKind.NONE
+            boolean concurrentWrite = (this.agentKindWriteGen != startGen);
+            if (!concurrentWrite
+                    && viewportKind != TerminalAgentStateDetector.AgentKind.NONE
                     && viewportKind != TerminalAgentStateDetector.AgentKind.OTHER_AGENT) {
                 this.stickyAgentKind = viewportKind;
                 return viewportKind;
@@ -1162,6 +1175,10 @@ public final class TerminalSessionModel {
                     && srv != TerminalAgentStateDetector.AgentKind.OTHER_AGENT) {
                 this.stickyAgentKind = srv;
                 return srv;
+            }
+            if (srv == TerminalAgentStateDetector.AgentKind.OTHER_AGENT) {
+                this.stickyAgentKind = TerminalAgentStateDetector.AgentKind.NONE;
+                return TerminalAgentStateDetector.AgentKind.OTHER_AGENT;
             }
             if (srv == TerminalAgentStateDetector.AgentKind.NONE
                     && viewportKind == TerminalAgentStateDetector.AgentKind.NONE) {
@@ -1184,16 +1201,14 @@ public final class TerminalSessionModel {
 
     private static boolean isRawShellPrompt(String line) {
         String trimmed = line == null ? "" : line.trim();
-        if (trimmed.isEmpty()) {
+        if (trimmed.isEmpty() || trimmed.equals("##") || trimmed.endsWith("%%")) {
             return false;
         }
-        return trimmed.endsWith("$")
-                || trimmed.endsWith("#")
-                || trimmed.endsWith("%")
-                || (trimmed.contains("@")
-                        && (trimmed.endsWith("$")
-                                || trimmed.endsWith("#")
-                                || trimmed.endsWith("%")));
+        return trimmed.matches(
+                "(?i)^(?:\\([^\\n]{1,32}\\)\\s*)?"
+                        + "(?:[\\w.\\-]+@[\\w.\\-]+:[^\\s]{0,120}"
+                        + "|[\\w.\\-]+:(?:~|/)[^\\s]{0,120}"
+                        + "|~[^\\s]{0,80})?[$#%λ]$");
     }
 
     public boolean isWorking() {

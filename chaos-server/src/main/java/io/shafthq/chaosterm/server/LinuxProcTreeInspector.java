@@ -66,7 +66,7 @@ public final class LinuxProcTreeInspector {
             "eslint_d", "watchman", "gradle-daemon", "kotlin-compiler-daemon",
             "pylsp", "lua-language-server", "bash-language-server",
             "gitstatusd", "ssh-agent", "gpg-agent", "dbus-daemon",
-            "fswatch", "inotifywait", "copilot-language-server");
+            "fswatch", "inotifywait", "copilot-language-server", "copilot-languag");
 
     private static final Pattern SIDECAR_TOKEN_PATH_PATTERN = Pattern.compile(
             "(?i)(?:@modelcontextprotocol/|modelcontextprotocol|"
@@ -96,7 +96,7 @@ public final class LinuxProcTreeInspector {
     private static final Pattern OPENCODE_PATH_SEGMENT = Pattern.compile(
             "(?i)(?:^|[/\\\\])(opencode|opencode-ai)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$)");
     private static final Pattern CURSOR_PATH_SEGMENT = Pattern.compile(
-            "(?i)(?:(?:^|[/\\\\])(cursor-agent)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$)|[/\\\\]\\.cursor[/\\\\]agent(?:$|[/\\\\]))");
+            "(?i)(?:(?:^|[/\\\\])(cursor-agent)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$)|[/\\\\]\\.cursor[/\\\\](?:bin[/\\\\])?agent(?:$|[/\\\\]))");
 
     private static final Pattern CODEX_BINARY_BASENAME = Pattern.compile(
             "(?i)^codex(?:-(?:cli|(?:[a-z0-9_]+-)*linux(?:-[a-z0-9_]+)*))?$");
@@ -515,7 +515,8 @@ public final class LinuxProcTreeInspector {
                     return new ClassifiedCommand(AgentKind.OPENCODE, "opencode", false, false);
                 }
                 if ((isExactOrDelimitedComm(commLow, "copilot") || isExactOrDelimitedComm(commLow, "gh-copilot"))
-                        && !commLow.contains("language-server")) {
+                        && !commLow.contains("language-server")
+                        && !commLow.startsWith("copilot-languag")) {
                     return new ClassifiedCommand(AgentKind.COPILOT, "copilot", false, false);
                 }
                 if (commLow.equals("cursor-agent")) {
@@ -573,9 +574,6 @@ public final class LinuxProcTreeInspector {
             return new AgentMatch(AgentKind.OPENCODE, "opencode");
         }
         if ("cursor-agent".equals(cleanBase)
-                || ("agent".equals(cleanBase)
-                        && fullToken != null
-                        && fullToken.toLowerCase(Locale.ROOT).contains(".cursor"))
                 || (fullToken != null && CURSOR_PATH_SEGMENT.matcher(fullToken).find())) {
             return new AgentMatch(AgentKind.CURSOR, "cursor");
         }
