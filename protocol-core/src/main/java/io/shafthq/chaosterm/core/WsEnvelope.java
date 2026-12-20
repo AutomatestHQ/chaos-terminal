@@ -46,6 +46,7 @@ public final class WsEnvelope {
     public static final String TYPE_SET_SUDO_POLICY = "SET_SUDO_POLICY";
     public static final String TYPE_AGUI_INTERRUPT = "AGUI_INTERRUPT";
     public static final String TYPE_AGUI_RESUME = "AGUI_RESUME";
+    public static final String TYPE_AGUI_APPROVAL_KEY = "AGUI_APPROVAL_KEY";
     public static final String TYPE_VOICE_PTT = "VOICE_PTT";
     public static final String TYPE_CC_EMERGENCY_STOP = "CC_EMERGENCY_STOP";
     public static final String TYPE_STOP_ACK = "STOP_ACK";

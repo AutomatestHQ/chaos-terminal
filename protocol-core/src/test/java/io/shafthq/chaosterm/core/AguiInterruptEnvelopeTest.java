@@ -110,5 +110,18 @@ public final class AguiInterruptEnvelopeTest {
         Assert.assertFalse(
                 AguiSignatureVerifier.verifyResume(
                         interrupt, tampered, kp.getPublic().getEncoded(), System.currentTimeMillis()));
+        String wire = AguiInterruptEnvelope.wireResumeJson(signed);
+        Assert.assertTrue(wire.contains("\"signature\":\"" + signed.signatureP1363Hex() + "\""));
+        Assert.assertFalse(AguiInterruptEnvelope.canonicalResumeJson(signed).contains("signature"));
+        AguiInterruptEnvelope.Resume parsed = AguiInterruptEnvelope.parseResume(wire);
+        Assert.assertEquals(parsed.signatureP1363Hex(), signed.signatureP1363Hex());
+        Assert.assertTrue(
+                AguiSignatureVerifier.verifyResume(
+                        interrupt, parsed, kp.getPublic().getEncoded(), System.currentTimeMillis()));
+        Assert.assertThrows(
+                IllegalArgumentException.class, () -> AguiInterruptEnvelope.wireResumeJson(unsigned));
+        Assert.assertThrows(
+                IllegalArgumentException.class,
+                () -> AguiInterruptEnvelope.parseResume(AguiInterruptEnvelope.canonicalResumeJson(signed)));
     }
 }

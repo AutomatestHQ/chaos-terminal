@@ -115,6 +115,10 @@ public final class VoiceIpcForwarder {
         return queue.size();
     }
 
+    public synchronized void clear() {
+        queue.clear();
+    }
+
     public void persistHeadForTest() throws IOException {
         requireSecureDirectory();
         String head;

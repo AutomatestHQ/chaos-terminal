@@ -33,6 +33,8 @@ public final class VoiceAndEmergencyStopLaneTest {
             }
             Assert.assertEquals(forwarder.queuedCount(), VoiceIpcForwarder.MAX_QUEUE);
             Assert.assertTrue(forwarder.droppedCount() >= 3);
+            forwarder.clear();
+            Assert.assertEquals(forwarder.queuedCount(), 0);
             if (posix) {
                 Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwxr-xr-x"));
                 Assert.assertThrows(Exception.class, forwarder::requireSecureDirectory);

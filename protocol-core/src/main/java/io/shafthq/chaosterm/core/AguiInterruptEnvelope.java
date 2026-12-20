@@ -119,6 +119,70 @@ public final class AguiInterruptEnvelope {
         return canonicalResumeJson(resume).getBytes(StandardCharsets.UTF_8);
     }
 
+    /** Wire resume includes the signature. Signing bytes stay {@link #canonicalResumeJson}. */
+    public static String wireResumeJson(Resume resume) {
+        Objects.requireNonNull(resume, "resume");
+        if (resume.signatureP1363Hex() == null || resume.signatureP1363Hex().trim().isEmpty()) {
+            throw new IllegalArgumentException("resume signature is required");
+        }
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("alg", resume.alg());
+        map.put("batch_lease_scope", resume.batchLeaseScope());
+        map.put("decision", resume.decision());
+        map.put("expires_at", Long.valueOf(resume.expiresAtEpochMs()));
+        map.put("interrupt_id", resume.interruptId());
+        map.put("nonce", resume.nonce());
+        map.put("payload_sha256", resume.payloadSha256());
+        map.put("run_id", resume.runId());
+        map.put("signature", resume.signatureP1363Hex().trim().toLowerCase(Locale.ROOT));
+        map.put("tenant_id", resume.tenantId());
+        return AguiCanonicalJson.canonicalize(map);
+    }
+
+    public static Resume parseResume(String raw) {
+        String bounded = AguiCanonicalJson.requireBounded(raw, MAX_PAYLOAD_CHARS);
+        Map<String, Object> map = StrictJson.parseObjectRejectingDuplicateKeys(
+                bounded, MAX_PAYLOAD_CHARS, StrictJson.DEFAULT_MAX_DEPTH);
+        String tenantId = requireId("tenant_id", firstString(map, "tenant_id", "tenantId"));
+        String runId = requireId("run_id", firstString(map, "run_id", "runId"));
+        String interruptId = requireId("interrupt_id", firstString(map, "interrupt_id", "interruptId"));
+        String nonce = requireId("nonce", firstString(map, "nonce"));
+        String payloadSha = firstString(map, "payload_sha256", "payloadSha256");
+        if (payloadSha == null || payloadSha.trim().length() != 64) {
+            throw new IllegalArgumentException("payload_sha256 is required");
+        }
+        String decision = normalizeDecision(firstString(map, "decision"));
+        String scope = firstString(map, "batch_lease_scope", "batchLeaseScope");
+        if (scope == null || scope.trim().isEmpty()) {
+            scope = "single";
+        } else {
+            scope = scope.trim();
+        }
+        Long expires = firstLong(map, "expires_at", "expiresAt");
+        if (expires == null || expires.longValue() <= 0L) {
+            throw new IllegalArgumentException("expires_at must be a positive epoch millis");
+        }
+        String alg = firstString(map, "alg");
+        if (alg == null || alg.trim().isEmpty()) {
+            throw new IllegalArgumentException("alg is required");
+        }
+        String signature = firstString(map, "signature", "signatureP1363Hex");
+        if (signature == null || signature.trim().isEmpty()) {
+            throw new IllegalArgumentException("resume signature is required");
+        }
+        return new Resume(
+                tenantId,
+                runId,
+                interruptId,
+                payloadSha.trim().toLowerCase(Locale.ROOT),
+                decision,
+                scope,
+                nonce,
+                expires.longValue(),
+                alg.trim(),
+                signature.trim().toLowerCase(Locale.ROOT));
+    }
+
     public static Resume unsignedResume(Interrupt interrupt, String decision) {
         Objects.requireNonNull(interrupt, "interrupt");
         String normalized = normalizeDecision(decision);

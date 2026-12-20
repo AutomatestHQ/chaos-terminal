@@ -106,6 +106,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     private final ServerRetrospectiveStore retroStore;
     private final EmergencyStopLane emergencyStopLane = new EmergencyStopLane();
     private final VoiceIpcForwarder voiceIpcForwarder;
+    private final AguiResumeGate aguiResumeGate = new AguiResumeGate();
     private final Supplier<ExternalTunnelHealth> tunnelHealthSupplier;
 
     private final long authDeadlineMs;
@@ -1784,7 +1785,15 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                         }
                     }
                     if (!freed) {
-                        controlQueue.pollFirst();
+                        PendingControlFrame oldest = controlQueue.peekFirst();
+                        if (oldest != null
+                                && (WsEnvelope.TYPE_STOP_ACK.equals(oldest.envelope().type())
+                                        || WsEnvelope.TYPE_CC_EMERGENCY_STOP.equals(oldest.envelope().type())
+                                        || EmergencyStopFrames.isPriorityControlType(oldest.envelope().type()))) {
+                            controlQueue.pollLast();
+                        } else {
+                            controlQueue.pollFirst();
+                        }
                     }
                 }
                 if (EmergencyStopFrames.isPriorityControlType(frame.type())
@@ -2084,6 +2093,12 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                                         frame.nonceHex() == null ? "nonce-stop-fallback" : frame.nonceHex(),
                                         0L));
                         EmergencyStopFrames.Stop stop = EmergencyStopFrames.decodeStop(payload);
+                        for (SessionSummary session : ptyManager.listSessions()) {
+                            if (session != null && session.sessionId() != null) {
+                                ptyManager.stopSession(session.sessionId(), true);
+                            }
+                        }
+                        voiceIpcForwarder.clear();
                         EmergencyStopFrames.Ack ack =
                                 emergencyStopLane.accept(stop, startedNs, System.nanoTime());
                         enqueueFrame(WsEnvelope.builder(WsEnvelope.TYPE_STOP_ACK)
@@ -2096,11 +2111,38 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                             voiceIpcForwarder.offer(frame.data());
                         }
                     }
+                    case WsEnvelope.TYPE_AGUI_APPROVAL_KEY -> {
+                        try {
+                            aguiResumeGate.pinApprovalKey(frame.data());
+                        } catch (IllegalArgumentException ex) {
+                            enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", ex.getMessage()));
+                        }
+                    }
+                    case WsEnvelope.TYPE_AGUI_INTERRUPT -> {
+                        try {
+                            String interruptJson = aguiResumeGate.rememberInterrupt(frame.data());
+                            WsEnvelope interruptFrame = WsEnvelope.builder(WsEnvelope.TYPE_AGUI_INTERRUPT)
+                                    .requestId(frame.requestId())
+                                    .data(interruptJson)
+                                    .build();
+                            for (ClientConnection peer : authenticatedClients) {
+                                peer.enqueueFrame(interruptFrame);
+                            }
+                        } catch (IllegalArgumentException ex) {
+                            enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", ex.getMessage()));
+                        }
+                    }
                     case WsEnvelope.TYPE_AGUI_RESUME -> {
                         if (frame.data() == null || frame.data().trim().isEmpty()) {
                             enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", "Missing AG-UI resume"));
                         } else if (frame.data().length() > AguiInterruptEnvelope.MAX_PAYLOAD_CHARS) {
                             enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", "AG-UI resume exceeds cap"));
+                        } else {
+                            try {
+                                aguiResumeGate.acceptResume(frame.data(), System.currentTimeMillis());
+                            } catch (IllegalArgumentException ex) {
+                                enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", ex.getMessage()));
+                            }
                         }
                     }
                     case WsEnvelope.TYPE_PING -> enqueueFrame(

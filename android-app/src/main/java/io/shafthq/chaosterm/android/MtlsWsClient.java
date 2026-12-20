@@ -417,6 +417,21 @@ public final class MtlsWsClient implements AutoCloseable {
         enqueueEnvelopeIfConnected(WsEnvelope.builder(WsEnvelope.TYPE_AGUI_RESUME).data(resumeJson).build());
     }
 
+    private void sendAguiApprovalKey(ActiveTransport transport) throws IOException {
+        try {
+            String spki = Base64.encodeToString(PhysicalApprovalCrypto.publicSpki(), Base64.NO_WRAP);
+            String keyJson = WsEnvelopeCodec.encode(
+                    WsEnvelope.builder(WsEnvelope.TYPE_AGUI_APPROVAL_KEY).data(spki).build());
+            if (!dispatchPlainJsonToTransport(transport, keyJson)) {
+                throw new IOException("Write executor rejected AG-UI approval key");
+            }
+        } catch (IOException ex) {
+            throw ex;
+        } catch (Exception ignored) {
+            // Resume stays fail-closed until the daemon has a pinned approval key.
+        }
+    }
+
     public void sendSudoPolicyUpdate(boolean allowSudo) {
         synchronized (this) {
             this.localDesiredAllowSudo = allowSudo;
@@ -1617,6 +1632,7 @@ public final class MtlsWsClient implements AutoCloseable {
                 this.activeSocket = socket;
                 this.handshakeInFlight = false;
                 authenticated.set(true);
+                sendAguiApprovalKey(establishedTransport);
                 reconnectAttempt = 0;
                 autoAlertsMuted = this.alertsMuted;
                 autoSendQuietWatch = this.quietWatchMode && !autoAlertsMuted;

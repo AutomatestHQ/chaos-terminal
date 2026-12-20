@@ -1785,27 +1785,28 @@ public final class MainActivity extends Activity
                     (parsed, decision) -> {
                         AguiInterruptEnvelope.Resume unsigned =
                                 AguiInterruptEnvelope.unsignedResume(parsed, decision);
-                        String sig = "";
+                        String sig;
                         try {
                             sig = PhysicalApprovalCrypto.signResumeHex(unsigned);
                         } catch (Exception ignored) {
-                            sig = "";
+                            return;
                         }
-                        if (wsClient != null) {
-                            wsClient.sendAguiResume(
-                                    AguiInterruptEnvelope.canonicalResumeJson(
-                                            new AguiInterruptEnvelope.Resume(
-                                                    unsigned.tenantId(),
-                                                    unsigned.runId(),
-                                                    unsigned.interruptId(),
-                                                    unsigned.payloadSha256(),
-                                                    unsigned.decision(),
-                                                    unsigned.batchLeaseScope(),
-                                                    unsigned.nonce(),
-                                                    unsigned.expiresAtEpochMs(),
-                                                    "ES256",
-                                                    sig)));
+                        if (sig == null || sig.isEmpty() || wsClient == null) {
+                            return;
                         }
+                        wsClient.sendAguiResume(
+                                AguiInterruptEnvelope.wireResumeJson(
+                                        new AguiInterruptEnvelope.Resume(
+                                                unsigned.tenantId(),
+                                                unsigned.runId(),
+                                                unsigned.interruptId(),
+                                                unsigned.payloadSha256(),
+                                                unsigned.decision(),
+                                                unsigned.batchLeaseScope(),
+                                                unsigned.nonce(),
+                                                unsigned.expiresAtEpochMs(),
+                                                "ES256",
+                                                sig)));
                     });
         } catch (RuntimeException ignored) {
             // Fail closed: malformed interrupts never open the sheet.
