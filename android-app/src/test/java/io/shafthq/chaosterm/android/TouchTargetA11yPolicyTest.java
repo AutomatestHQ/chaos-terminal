@@ -1,5 +1,8 @@
 package io.shafthq.chaosterm.android;
 
+import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
+import java.util.Arrays;
+import java.util.Collections;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
@@ -176,6 +179,59 @@ public final class TouchTargetA11yPolicyTest {
                         "topSessionStatePillView.setImportantForAccessibility(\n                    View.IMPORTANT_FOR_ACCESSIBILITY_NO);"));
         Assert.assertTrue(
                 uiKit.contains("topSubtitleRow.setContentDescription("));
+        Assert.assertTrue(
+                uiKit.contains("topSubtitleRow.setOnClickListener(null);"));
+        Assert.assertTrue(
+                uiKit.contains("boolean interactive = isTopStatePillInteractive(active);"));
+        Assert.assertTrue(
+                uiKit.contains("topSubtitleRow.setClickable(interactive);"));
+        Assert.assertTrue(
+                uiKit.contains("topSubtitleRow.setFocusable(interactive);"));
+        Assert.assertTrue(
+                uiKit.contains(
+                        "lastRenderedTitle = null;\n            topSessionTitleView.setText(\"ChaosTerminal\");"));
+        Assert.assertTrue(
+                uiKit.contains(
+                        "lastRenderedCwdMeta = null;\n            topSessionCwdView.setImportantForAccessibility("));
+        Assert.assertTrue(
+                uiKit.contains(
+                        "topSessionCwdView.setTextColor((pal != null ? pal : ThemePalette.DARK).textMuted);"));
+        Assert.assertTrue(
+                uiKit.contains("topSessionCwdView.setVisibility(\n                    (fallbackHostPort == null || fallbackHostPort.isEmpty())"));
+        Assert.assertTrue(
+                uiKit.contains("if (key == lastTopStatePillMaxWidthKey) {"));
+        Assert.assertTrue(
+                uiKit.contains("updateTopStatePillMaxWidth(lastTopBarCompact, cwdVisible);"));
+
+        Assert.assertFalse(TerminalUiKit.isTopStatePillInteractive(null));
+        TerminalSessionModel idleModel =
+                new TerminalSessionModel(
+                        "s-a11y", "Shell", "tmux", "~", "/bin/bash", true, 0, false);
+        Assert.assertFalse(TerminalUiKit.isTopStatePillInteractive(idleModel));
+        idleModel.setActivityState(TerminalSessionModel.STATE_NEEDS_INPUT);
+        Assert.assertTrue(TerminalUiKit.isTopStatePillInteractive(idleModel));
+        idleModel.setActivityState(TerminalSessionModel.STATE_IDLE);
+        Assert.assertFalse(TerminalUiKit.isTopStatePillInteractive(idleModel));
+        idleModel.setLatestQuestionPrompt(
+                new TerminalAgentStateDetector.AgentQuestionPrompt(
+                        "Proceed?",
+                        TerminalAgentStateDetector.PROMPT_KIND_YES_NO,
+                        Collections.emptyList()));
+        Assert.assertTrue(TerminalUiKit.isTopStatePillInteractive(idleModel));
+
+        Assert.assertEquals(
+                TerminalUiKit.formatTopSubtitleContentDescription("Running", "", false),
+                "Session state: Running");
+        Assert.assertEquals(
+                TerminalUiKit.formatTopSubtitleContentDescription("Running", "Offline", false),
+                "Session state: Running, Offline");
+        Assert.assertEquals(
+                TerminalUiKit.formatTopSubtitleContentDescription("Needs Input ▾", "", true),
+                "Session state: Needs Input ▾, tap to answer");
+        Assert.assertEquals(
+                TerminalUiKit.formatTopSubtitleContentDescription(
+                        "Needs Input ▾", "Offline", true),
+                "Session state: Needs Input ▾, Offline, tap to answer");
         Assert.assertEquals(TerminalUiKit.resolveTopStatePillMaxWidthDp(true, true), 72);
         Assert.assertEquals(TerminalUiKit.resolveTopStatePillMaxWidthDp(true, false), 112);
         Assert.assertEquals(TerminalUiKit.resolveTopStatePillMaxWidthDp(false, true), 150);
@@ -376,10 +432,60 @@ public final class TouchTargetA11yPolicyTest {
                 uiKit.contains("Build.VERSION.SDK_INT >= Build.VERSION_CODES.P"),
                 "Dead < API 28 branch must be removed for minSdkVersion 29");
         Assert.assertTrue(uiKit.contains("private record PendingClipboardClear("));
+        Assert.assertTrue(uiKit.contains("byte[] expectedSalt"));
         Assert.assertTrue(uiKit.contains("String expectedSha256Hex"));
+        Assert.assertFalse(
+                uiKit.contains("long generation,"),
+                "Unread PendingClipboardClear.generation() component must be dropped");
         Assert.assertFalse(
                 uiKit.contains("String expectedText"),
                 "Pending auto-clear closure must not retain plaintext secret");
+        Assert.assertTrue(uiKit.contains("generateClipboardSalt()"));
+
+        byte[] saltA = TerminalUiKit.generateClipboardSalt();
+        byte[] saltB = TerminalUiKit.generateClipboardSalt();
+        Assert.assertEquals(saltA.length, 16);
+        Assert.assertEquals(saltB.length, 16);
+        Assert.assertFalse(Arrays.equals(saltA, saltB), "Per-entry clipboard salts must vary");
+
+        String unsaltedOtp = TerminalUiKit.sha256HexUtf8("123456");
+        String saltedOtpA = TerminalUiKit.saltedSha256HexUtf8(saltA, "123456");
+        String saltedOtpB = TerminalUiKit.saltedSha256HexUtf8(saltB, "123456");
+        Assert.assertEquals(saltedOtpA, TerminalUiKit.saltedSha256HexUtf8(saltA, "123456"));
+        Assert.assertNotEquals(saltedOtpA, unsaltedOtp);
+        Assert.assertNotEquals(saltedOtpA, saltedOtpB);
+        Assert.assertTrue(
+                TerminalUiKit.shouldClearClipboardClip(
+                        "ChaosTerminal Token",
+                        saltA,
+                        saltedOtpA,
+                        "ChaosTerminal Token",
+                        "123456",
+                        1));
+        Assert.assertFalse(
+                TerminalUiKit.shouldClearClipboardClip(
+                        "ChaosTerminal Token",
+                        saltB,
+                        saltedOtpA,
+                        "ChaosTerminal Token",
+                        "123456",
+                        1));
+        Assert.assertFalse(
+                TerminalUiKit.shouldClearClipboardClip(
+                        "ChaosTerminal Token",
+                        null,
+                        saltedOtpA,
+                        "ChaosTerminal Token",
+                        "123456",
+                        1));
+        Assert.assertFalse(
+                TerminalUiKit.shouldClearClipboardClip(
+                        "ChaosTerminal Token",
+                        saltA,
+                        saltedOtpA,
+                        "ChaosTerminal Token",
+                        "654321",
+                        1));
         Assert.assertTrue(uiKit.contains("updateWindowSecureFlag(currentFlags, enabled)"));
         Assert.assertTrue(uiKit.contains("if (itemCount != 1)"));
         Assert.assertTrue(uiKit.contains("cm.setPrimaryClip(clip);"));
@@ -389,6 +495,17 @@ public final class TouchTargetA11yPolicyTest {
                 readSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
         Assert.assertTrue(
                 mainSrc.contains("TerminalUiKit.flushOverdueClipboardAutoClear(this);"));
+        Assert.assertTrue(
+                mainSrc.contains(
+                        "dialog.setOnShowListener(\n                d -> TerminalUiKit.flushOverdueClipboardAutoClear(MainActivity.this));"));
+        Assert.assertTrue(
+                mainSrc.contains("if (activeModalDialog == dialog && dialog.isShowing())"));
+        Assert.assertTrue(
+                mainSrc.contains(
+                        "decor.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);"));
+        Assert.assertTrue(
+                mainSrc.contains(
+                        "decor.getViewTreeObserver().removeOnWindowFocusChangeListener(listener);"));
 
         String settingsSrc =
                 readSource(
@@ -396,6 +513,7 @@ public final class TouchTargetA11yPolicyTest {
         Assert.assertTrue(settingsSrc.contains("Screen privacy (FLAG_SECURE)"));
         Assert.assertTrue(settingsSrc.contains("Auto-clear sensitive clipboard"));
         Assert.assertTrue(settingsSrc.contains("TerminalUiKit.copySensitiveToClipboard("));
+        Assert.assertFalse(settingsSrc.contains("diagDialog.setOnDismissListener("));
 
         // #77 normal terminal copy paths remain non-sensitive
         String copySheetSrc =

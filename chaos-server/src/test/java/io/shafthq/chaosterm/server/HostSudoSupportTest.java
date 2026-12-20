@@ -242,14 +242,15 @@ public final class HostSudoSupportTest {
                 }
             }
 
-            // Null path and >127-byte Linux BINPRM_BUF_SIZE shebang behave identically (fail closed).
+            // Null path and >127-byte Linux BINPRM_BUF_SIZE shebang (including " -IS\n") fail closed.
             Assert.assertTrue(HostSudoSupport.renderNnpExecPythonScript(binDir, null).startsWith("#!/bin/sh\n"));
-            String overlongPy = "/" + "a".repeat(124); // "#!" + 125 chars + "\n" = 128 bytes > 127
+            String overlongPy = "/" + "a".repeat(120); // "#!" + 121 chars + " -IS\n" = 128 bytes > 127
             Assert.assertTrue(
                     HostSudoSupport.renderNnpExecPythonScript(binDir, overlongPy).startsWith("#!/bin/sh\n"),
                     "Overlong >127-byte shebang must fail closed");
-            String exact127Py = "/" + "a".repeat(123); // "#!" + 124 chars + "\n" = 127 bytes <= 127
-            Assert.assertTrue(HostSudoSupport.renderNnpExecPythonScript(binDir, exact127Py).startsWith("#!" + exact127Py + "\n"));
+            String exact127Py = "/" + "a".repeat(119); // "#!" + 120 chars + " -IS\n" = 127 bytes <= 127
+            Assert.assertTrue(HostSudoSupport.renderNnpExecPythonScript(binDir, exact127Py)
+                    .startsWith("#!" + exact127Py + " -IS\n"));
 
             // Python double-quoted string escaping neutralizes newlines, CR, NUL, quotes, and backslashes cross-platform.
             Assert.assertEquals(
@@ -271,10 +272,10 @@ public final class HostSudoSupportTest {
                 Assert.assertTrue(winScript.contains("_NOSUDO_BIN = \"" + expectedEsc + "\""));
             }
 
-            // Non-empty absolute pinned interpreter emits pinned shebang & runtime availability exit 126 check.
+            // Non-empty absolute pinned interpreter emits pinned -IS shebang & runtime availability exit 126 check.
             String missingAbsPy = "/nonexistent/chaosterm-missing-python3";
             String missingPinnedScript = HostSudoSupport.renderNnpExecPythonScript(binDir, missingAbsPy);
-            Assert.assertTrue(missingPinnedScript.startsWith("#!" + missingAbsPy + "\n"));
+            Assert.assertTrue(missingPinnedScript.startsWith("#!" + missingAbsPy + " -IS\n"));
             Assert.assertFalse(missingPinnedScript.contains("/usr/bin/env python3"));
             Assert.assertTrue(missingPinnedScript.contains("os._exit(126)"));
 
@@ -287,19 +288,19 @@ public final class HostSudoSupportTest {
                 Assert.assertEquals(p.exitValue(), 126);
 
                 String validPinnedScript = HostSudoSupport.renderNnpExecPythonScript(binDir, realPy);
-                Assert.assertTrue(validPinnedScript.startsWith("#!" + realPy + "\n"));
+                Assert.assertTrue(validPinnedScript.startsWith("#!" + realPy + " -IS\n"));
                 Assert.assertFalse(validPinnedScript.contains("/usr/bin/env python3"));
                 Assert.assertTrue(validPinnedScript.contains("prctl(38, 1, 0, 0, 0)"));
             }
 
-            // Written guard files from HostSudoSupport must reflect pinned nnp-exec and macOS '+' ACL glob.
+            // Written guard files from HostSudoSupport must reflect pinned -IS nnp-exec and macOS '+' ACL glob.
             Path stubSudo = createStubSudoBinary(tmp.resolve("bin"));
             Path statusZero = writeText(tmp.resolve("proc-status"), "NoNewPrivs:\t0\n", PERMS_0600);
             HostSudoSupport support = new HostSudoSupport(tmp.resolve("home"), "Linux", List.of(stubSudo), statusZero);
             String writtenNnp = Files.readString(support.snapshot().nnpExecHelperPath(), StandardCharsets.UTF_8);
             Assert.assertFalse(writtenNnp.contains("/usr/bin/env python3"));
             if (!realPy.isEmpty()) {
-                Assert.assertTrue(writtenNnp.startsWith("#!" + realPy + "\n"));
+                Assert.assertTrue(writtenNnp.startsWith("#!" + realPy + " -IS\n"));
             } else {
                 Assert.assertTrue(writtenNnp.startsWith("#!/bin/sh\n"));
             }
@@ -329,6 +330,42 @@ public final class HostSudoSupportTest {
                     Assert.assertTrue(
                             HostSudoSupport.parseLinuxProcNoNewPrivsLocked(statusOut),
                             "Expected NoNewPrivs: 1 under nnp-exec: " + statusOut);
+
+                    // Direct shebang execution (-IS) must also enforce NoNewPrivs=1 and isolated/no-site flags.
+                    Path directOut = Files.createTempFile(tmp, "chaosterm-nnp-direct-", ".log");
+                    Process directProc = new ProcessBuilder(
+                                    support.snapshot().nnpExecHelperPath().toString(),
+                                    "/bin/cat",
+                                    "/proc/self/status")
+                            .redirectErrorStream(true)
+                            .redirectOutput(directOut.toFile())
+                            .start();
+                    if (!directProc.waitFor(5, TimeUnit.SECONDS)) {
+                        directProc.destroyForcibly();
+                        Assert.fail("direct nnp-exec shebang probe timed out");
+                    }
+                    String directStatus = Files.readString(directOut, StandardCharsets.UTF_8);
+                    Assert.assertEquals(directProc.exitValue(), 0, "direct nnp-exec failed: " + directStatus);
+                    Assert.assertTrue(
+                            HostSudoSupport.parseLinuxProcNoNewPrivsLocked(directStatus),
+                            "Expected NoNewPrivs: 1 under direct -IS shebang: " + directStatus);
+
+                    Path flagsScript = writeText(
+                            tmp.resolve("check-is-flags.py"),
+                            "#!" + realPy + " -IS\nimport sys\nprint(sys.flags.isolated, sys.flags.no_site)\n",
+                            PERMS_0700);
+                    Path flagsOut = Files.createTempFile(tmp, "chaosterm-nnp-flags-", ".log");
+                    Process flagsProc = new ProcessBuilder(flagsScript.toString())
+                            .redirectErrorStream(true)
+                            .redirectOutput(flagsOut.toFile())
+                            .start();
+                    if (!flagsProc.waitFor(5, TimeUnit.SECONDS)) {
+                        flagsProc.destroyForcibly();
+                        Assert.fail("shebang -IS flag probe timed out");
+                    }
+                    String flagsText = Files.readString(flagsOut, StandardCharsets.UTF_8).trim();
+                    Assert.assertEquals(flagsProc.exitValue(), 0, "shebang -IS probe failed: " + flagsText);
+                    Assert.assertEquals(flagsText, "1 1", "Expected isolated=1 and no_site=1 under -IS shebang");
                 }
             } else {
                 Assert.assertEquals(

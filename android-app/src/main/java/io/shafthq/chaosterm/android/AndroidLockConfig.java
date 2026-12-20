@@ -99,11 +99,24 @@ public final class AndroidLockConfig {
         AssetManager assets = context.getAssets();
         if (assets != null) {
             try (InputStream in = assets.open(ASSET_PROPERTIES_NAME)) {
-                props.load(in);
+                props = loadPropertiesSafely(in);
             } catch (IOException ignored) {
             }
         }
         return fromProperties(props);
+    }
+
+    static Properties loadPropertiesSafely(InputStream in) {
+        Properties props = new Properties();
+        if (in == null) {
+            return props;
+        }
+        try {
+            props.load(in);
+        } catch (IOException | IllegalArgumentException ignored) {
+            props.clear();
+        }
+        return props;
     }
 
     static AndroidLockConfig fromProperties(Properties props) {

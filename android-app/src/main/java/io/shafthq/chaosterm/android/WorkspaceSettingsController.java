@@ -1457,13 +1457,6 @@ final class WorkspaceSettingsController {
         actionRow2.addView(closeActionBtn, clLp);
         TerminalUiKit.addTopMarginView(card, actionRow2, dp(8));
 
-        diagDialog.setOnDismissListener(
-                d -> {
-                    if (activeDiagnosticsRefreshHook == renderReport) {
-                        activeDiagnosticsRefreshHook = null;
-                    }
-                });
-
         FrameLayout marginBox = new FrameLayout(activity);
         FrameLayout.LayoutParams cardLp =
                 new FrameLayout.LayoutParams(

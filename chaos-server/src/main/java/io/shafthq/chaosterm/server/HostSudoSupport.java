@@ -65,6 +65,7 @@ public final class HostSudoSupport {
 
     private static final int MAX_HOST_SETTINGS_BYTES = 16_384;
     private static final int MAX_HOST_SETTINGS_DEPTH = 8;
+    private static final String NNP_PYTHON_SHEBANG_FLAGS = " -IS";
     static final List<String> TRUSTED_PYTHON3_PATHS = List.of(
             "/usr/bin/python3",
             "/bin/python3",
@@ -345,6 +346,14 @@ public final class HostSudoSupport {
      * and optionally wraps the command in {@code chaosterm_nnp_exec.py} on Linux when
      * {@code wrapWithLinuxNnpExec} is true (used for {@code tmux respawn-pane} so the {@code tmux}
      * server daemon itself stays {@code NoNewPrivs: 0}).
+     *
+     * @param commandArgv shell command argv to prepare (returned unchanged if null, empty, or on Windows)
+     * @param python3Binary deprecated/unused; retained for API compatibility and intentionally ignored
+     *     in favor of the trusted, pinned {@code python3} resolved by this instance (remove in the
+     *     next breaking API cleanup)
+     * @param wrapWithLinuxNnpExec whether to wrap with {@code chaosterm_nnp_exec.py} on Linux when
+     *     {@code allowSudo} is false
+     * @return adjusted immutable command argv list (or original reference when unchanged)
      */
     public List<String> preparePosixShellCommand(
             List<String> commandArgv,
@@ -727,7 +736,9 @@ public final class HostSudoSupport {
         }
         String escapedBinDir = pythonDoubleQuotedString(noSudoBinDir.toString());
         String escapedPython3 = pythonDoubleQuotedString(trustedPython3BinaryPath);
-        return "#!" + trustedPython3BinaryPath + "\n"
+        // Single combined flag token ("-IS") obeys Linux kernel single-argument shebang parsing
+        // while keeping isolated (-I) and no-site (-S) enforcement on direct script execution.
+        return "#!" + trustedPython3BinaryPath + NNP_PYTHON_SHEBANG_FLAGS + "\n"
                 + "import ctypes\n"
                 + "import os\n"
                 + "import sys\n\n"
@@ -836,7 +847,7 @@ public final class HostSudoSupport {
                 return false;
             }
         }
-        return ("#!" + path + "\n").getBytes(StandardCharsets.UTF_8).length <= 127;
+        return ("#!" + path + NNP_PYTHON_SHEBANG_FLAGS + "\n").getBytes(StandardCharsets.UTF_8).length <= 127;
     }
 
     private static void writeAtomicPosixFile(Path target, String content, boolean executable) throws IOException {

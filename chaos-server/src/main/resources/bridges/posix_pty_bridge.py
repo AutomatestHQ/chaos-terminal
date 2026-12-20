@@ -43,6 +43,14 @@ master_fd, slave_fd = pty.openpty()
 winsz = struct.pack("HHHH", rows, cols, 0, 0)
 fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, winsz)
 
+if _term_sig[0] != 0:
+    for fd in (master_fd, slave_fd, _sig_r, _sig_w):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    sys.exit(128 + _term_sig[0])
+
 pid = os.fork()
 if pid == 0:
     try:
@@ -156,7 +164,12 @@ def terminate_child_group():
             try:
                 os.killpg(pid, sig)
             except ProcessLookupError:
-                return
+                try:
+                    os.kill(pid, sig)
+                except ProcessLookupError:
+                    return
+                except Exception:
+                    return
             except Exception:
                 try:
                     os.kill(pid, sig)
@@ -483,7 +496,16 @@ while True:
             exit_code = 0
         break
     if stop_event.is_set():
-        terminate_child_group()
+        grace_deadline = time.monotonic() + 0.08
+        reaped_grace = False
+        while True:
+            with reap_lock:
+                reaped_grace = _try_reap_locked()
+            if reaped_grace or _term_sig[0] != 0 or time.monotonic() >= grace_deadline:
+                break
+            time.sleep(0.005)
+        if not reaped_grace:
+            terminate_child_group()
         with reap_lock:
             saved_status = reaped_status[0]
         if _term_sig[0] != 0:

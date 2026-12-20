@@ -10,7 +10,6 @@ import java.util.AbstractList;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -87,7 +86,7 @@ public final class AnsiTerminalBuffer {
 
     private static final int WIDE_CONT_CELL = -1;
 
-    private static final int[] XTERM_256_PALETTE = buildXterm256Palette();
+    private static final int[] XTERM_256_PALETTE = AnsiTerminalTextSupport.buildXterm256Palette();
 
     public static final class StyledSpan {
         private final String text;
@@ -1581,14 +1580,7 @@ public final class AnsiTerminalBuffer {
     }
 
     private static boolean isPurePrintableAscii(String s) {
-        int n = s.length();
-        for (int i = 0; i < n; i++) {
-            char c = s.charAt(i);
-            if (c < 0x20 || c >= 0x7F) {
-                return false;
-            }
-        }
-        return true;
+        return AnsiTerminalTextSupport.isPurePrintableAscii(s);
     }
 
     private static void decodeStyledLineIntoMutable(StyledLine sl, MutableLine ml) {
@@ -1645,19 +1637,19 @@ public final class AnsiTerminalBuffer {
                         if (emojiCapable) {
                             pendingZwj = true;
                             unpairedRegional = false;
-                        } else if (isCursiveScriptJoinable(ml.codePoints[baseCol])) {
+                        } else if (AnsiTerminalTextSupport.isCursiveScriptJoinable(ml.codePoints[baseCol])) {
                             ml.appendCombiningMark(baseCol, 0x200D);
                         }
                         continue;
                     }
                     if (pendingZwj) {
                         pendingZwj = false;
-                        if (isZwjJoinableEmoji(cp)) {
+                        if (AnsiTerminalTextSupport.isZwjJoinableEmoji(cp)) {
                             ml.appendCombiningMark(baseCol, 0x200D);
                             ml.appendCombiningMark(baseCol, cp);
                             unpairedRegional = false;
                             emojiCapable = true;
-                            modifierBase = isEmojiModifierBase(cp);
+                            modifierBase = AnsiTerminalTextSupport.isEmojiModifierBase(cp);
                             if (!ml.isWideLeadAt(baseCol)) {
                                 ml.promoteSingleToWideInPlace(baseCol);
                                 col = baseCol + 2;
@@ -1665,14 +1657,14 @@ public final class AnsiTerminalBuffer {
                             continue;
                         }
                     }
-                    if (isRegionalIndicator(cp) && unpairedRegional) {
+                    if (AnsiTerminalTextSupport.isRegionalIndicator(cp) && unpairedRegional) {
                         ml.appendCombiningMark(baseCol, cp);
                         unpairedRegional = false;
                         pendingZwj = false;
                         modifierBase = false;
                         continue;
                     }
-                    if (isSkinToneModifier(cp) && modifierBase) {
+                    if (AnsiTerminalTextSupport.isSkinToneModifier(cp) && modifierBase) {
                         ml.appendCombiningMark(baseCol, cp);
                         unpairedRegional = false;
                         pendingZwj = false;
@@ -1686,7 +1678,7 @@ public final class AnsiTerminalBuffer {
                     }
                     if (cp == 0xFE0F) {
                         ml.appendCombiningMark(baseCol, 0xFE0F);
-                        if (isVs16EmojiWidenable(ml.codePoints[baseCol]) && !ml.isWideLeadAt(baseCol)) {
+                        if (AnsiTerminalTextSupport.isVs16EmojiWidenable(ml.codePoints[baseCol]) && !ml.isWideLeadAt(baseCol)) {
                             ml.promoteSingleToWideInPlace(baseCol);
                             col = baseCol + 2;
                             emojiCapable = true;
@@ -1705,17 +1697,17 @@ public final class AnsiTerminalBuffer {
                     baseCol = col;
                     col += 2;
                     pendingZwj = false;
-                    unpairedRegional = isRegionalIndicator(cp);
-                    emojiCapable = isEmojiCapableBase(cp);
-                    modifierBase = isEmojiModifierBase(cp);
+                    unpairedRegional = AnsiTerminalTextSupport.isRegionalIndicator(cp);
+                    emojiCapable = AnsiTerminalTextSupport.isEmojiCapableBase(cp);
+                    modifierBase = AnsiTerminalTextSupport.isEmojiModifierBase(cp);
                 } else {
                     ml.setCell(col, cp, fg, bg, flg);
                     baseCol = col;
                     col += 1;
                     pendingZwj = false;
                     unpairedRegional = false;
-                    emojiCapable = isEmojiCapableBase(cp);
-                    modifierBase = isEmojiModifierBase(cp);
+                    emojiCapable = AnsiTerminalTextSupport.isEmojiCapableBase(cp);
+                    modifierBase = AnsiTerminalTextSupport.isEmojiModifierBase(cp);
                 }
             }
         }
@@ -2766,7 +2758,8 @@ public final class AnsiTerminalBuffer {
             Osc99Draft draft = osc99Drafts.computeIfAbsent(id, k -> new Osc99Draft());
             StringBuilder targetText = isTitlePart ? draft.title : draft.body;
             StringBuilder pendingB64 = isTitlePart ? draft.pendingTitleBase64 : draft.pendingBodyBase64;
-            appendOsc99ChunkToDraft(targetText, pendingB64, rawPayload, base64Encoded, isDone);
+            AnsiTerminalTextSupport.appendOsc99ChunkToDraft(
+                    targetText, pendingB64, rawPayload, base64Encoded, isDone, MAX_OSC_CHARS);
             if (isDone) {
                 osc99Drafts.remove(id);
                 flushOsc99Draft(draft);
@@ -2774,7 +2767,7 @@ public final class AnsiTerminalBuffer {
             return;
         }
 
-        String decoded = decodeOsc99SingleChunk(rawPayload, base64Encoded).trim();
+        String decoded = AnsiTerminalTextSupport.decodeOsc99SingleChunk(rawPayload, base64Encoded).trim();
         if (decoded.isEmpty()) {
             return;
         }
@@ -2793,81 +2786,14 @@ public final class AnsiTerminalBuffer {
         }
     }
 
-    private static String decodeOsc99SingleChunk(String rawPayload, boolean base64Encoded) {
-        if (!base64Encoded || rawPayload.isEmpty()) {
-            return rawPayload;
-        }
-        try {
-            return new String(Base64.getDecoder().decode(rawPayload.trim()), StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException ignored) {
-            return rawPayload;
-        }
-    }
-
-    private static void appendOsc99ChunkToDraft(
-            StringBuilder targetText,
-            StringBuilder pendingB64,
-            String rawPayload,
-            boolean base64Encoded,
-            boolean finalChunk
-    ) {
-        if (!base64Encoded) {
-            int room = Math.max(0, MAX_OSC_CHARS - targetText.length());
-            if (room > 0 && !rawPayload.isEmpty()) {
-                targetText.append(rawPayload, 0, Math.min(rawPayload.length(), room));
-            }
-            return;
-        }
-        String trimmed = rawPayload.trim();
-        if (pendingB64.length() == 0 && !trimmed.isEmpty()) {
-            try {
-                String decoded = new String(Base64.getDecoder().decode(trimmed), StandardCharsets.UTF_8);
-                int room = Math.max(0, MAX_OSC_CHARS - targetText.length());
-                if (room > 0) {
-                    targetText.append(decoded, 0, Math.min(decoded.length(), room));
-                }
-                return;
-            } catch (IllegalArgumentException ignored) {
-                // Fall through to stream-split Base64 assembly across d=0 chunks
-            }
-        }
-        if (!trimmed.isEmpty() && pendingB64.length() < MAX_OSC_CHARS * 2) {
-            pendingB64.append(trimmed);
-        }
-        int fullQuadsLen = (pendingB64.length() / 4) * 4;
-        if (finalChunk && pendingB64.length() > 0) {
-            try {
-                String decoded = new String(Base64.getDecoder().decode(pendingB64.toString()), StandardCharsets.UTF_8);
-                pendingB64.setLength(0);
-                int room = Math.max(0, MAX_OSC_CHARS - targetText.length());
-                if (room > 0) {
-                    targetText.append(decoded, 0, Math.min(decoded.length(), room));
-                }
-                return;
-            } catch (IllegalArgumentException ignored) {
-                pendingB64.setLength(0);
-            }
-        } else if (fullQuadsLen > 0 && pendingB64.indexOf("=") < 0) {
-            String quadSlice = pendingB64.substring(0, fullQuadsLen);
-            try {
-                String decoded = new String(Base64.getDecoder().decode(quadSlice), StandardCharsets.UTF_8);
-                pendingB64.delete(0, fullQuadsLen);
-                int room = Math.max(0, MAX_OSC_CHARS - targetText.length());
-                if (room > 0) {
-                    targetText.append(decoded, 0, Math.min(decoded.length(), room));
-                }
-            } catch (IllegalArgumentException ignored) {
-                // Wait for final chunk
-            }
-        }
-    }
-
     private void flushOsc99Draft(Osc99Draft draft) {
         if (draft.pendingTitleBase64.length() > 0) {
-            appendOsc99ChunkToDraft(draft.title, draft.pendingTitleBase64, "", true, true);
+            AnsiTerminalTextSupport.appendOsc99ChunkToDraft(
+                    draft.title, draft.pendingTitleBase64, "", true, true, MAX_OSC_CHARS);
         }
         if (draft.pendingBodyBase64.length() > 0) {
-            appendOsc99ChunkToDraft(draft.body, draft.pendingBodyBase64, "", true, true);
+            AnsiTerminalTextSupport.appendOsc99ChunkToDraft(
+                    draft.body, draft.pendingBodyBase64, "", true, true, MAX_OSC_CHARS);
         }
         String finalTitle = draft.title.toString().trim();
         String finalBody = draft.body.toString().trim();
@@ -3721,33 +3647,33 @@ public final class AnsiTerminalBuffer {
                 if (clusterEmojiCapable) {
                     clusterPendingZwj = true;
                     clusterUnpairedRegional = false;
-                } else if (isCursiveScriptJoinable(activeLine.codePoints[baseCol])) {
+                } else if (AnsiTerminalTextSupport.isCursiveScriptJoinable(activeLine.codePoints[baseCol])) {
                     activeLine.appendCombiningMark(baseCol, 0x200D);
                 }
                 return;
             }
             if (clusterPendingZwj) {
                 clusterPendingZwj = false;
-                if (isZwjJoinableEmoji(codePoint)) {
+                if (AnsiTerminalTextSupport.isZwjJoinableEmoji(codePoint)) {
                     activeLine.appendCombiningMark(baseCol, 0x200D);
                     activeLine.appendCombiningMark(baseCol, codePoint);
                     clusterUnpairedRegional = false;
                     clusterEmojiCapable = true;
-                    clusterModifierBase = isEmojiModifierBase(codePoint);
+                    clusterModifierBase = AnsiTerminalTextSupport.isEmojiModifierBase(codePoint);
                     if (!activeLine.isWideLeadAt(baseCol)) {
                         widenActiveClusterToTwoCells();
                     }
                     return;
                 }
             }
-            if (isRegionalIndicator(codePoint) && clusterUnpairedRegional) {
+            if (AnsiTerminalTextSupport.isRegionalIndicator(codePoint) && clusterUnpairedRegional) {
                 activeLine.appendCombiningMark(baseCol, codePoint);
                 clusterUnpairedRegional = false;
                 clusterPendingZwj = false;
                 clusterModifierBase = false;
                 return;
             }
-            if (isSkinToneModifier(codePoint) && clusterModifierBase) {
+            if (AnsiTerminalTextSupport.isSkinToneModifier(codePoint) && clusterModifierBase) {
                 activeLine.appendCombiningMark(baseCol, codePoint);
                 clusterUnpairedRegional = false;
                 clusterPendingZwj = false;
@@ -3760,7 +3686,7 @@ public final class AnsiTerminalBuffer {
             }
             if (codePoint == 0xFE0F) {
                 activeLine.appendCombiningMark(baseCol, 0xFE0F);
-                if (isVs16EmojiWidenable(activeLine.codePoints[baseCol]) && !activeLine.isWideLeadAt(baseCol)) {
+                if (AnsiTerminalTextSupport.isVs16EmojiWidenable(activeLine.codePoints[baseCol]) && !activeLine.isWideLeadAt(baseCol)) {
                     widenActiveClusterToTwoCells();
                     clusterEmojiCapable = true;
                 }
@@ -3825,9 +3751,9 @@ public final class AnsiTerminalBuffer {
             clusterNextCursorCol = cursorCol;
             clusterPendingWrap = pendingWrap;
             clusterPendingZwj = false;
-            clusterUnpairedRegional = isRegionalIndicator(codePoint);
-            clusterEmojiCapable = isEmojiCapableBase(codePoint);
-            clusterModifierBase = isEmojiModifierBase(codePoint);
+            clusterUnpairedRegional = AnsiTerminalTextSupport.isRegionalIndicator(codePoint);
+            clusterEmojiCapable = AnsiTerminalTextSupport.isEmojiCapableBase(codePoint);
+            clusterModifierBase = AnsiTerminalTextSupport.isEmojiModifierBase(codePoint);
             return;
         }
 
@@ -3860,83 +3786,8 @@ public final class AnsiTerminalBuffer {
         clusterPendingWrap = pendingWrap;
         clusterPendingZwj = false;
         clusterUnpairedRegional = false;
-        clusterEmojiCapable = isEmojiCapableBase(codePoint);
-        clusterModifierBase = isEmojiModifierBase(codePoint);
-    }
-
-    private static boolean isRegionalIndicator(int cp) {
-        return cp >= 0x1F1E6 && cp <= 0x1F1FF;
-    }
-
-    private static boolean isSkinToneModifier(int cp) {
-        return cp >= 0x1F3FB && cp <= 0x1F3FF;
-    }
-
-    private static boolean isEmojiCapableBase(int cp) {
-        return (cp >= 0x2600 && cp <= 0x27BF)
-                || cp == 0x2B50
-                || (cp >= 0x1F1E6 && cp <= 0x1FAFF);
-    }
-
-    private static boolean isEmojiModifierBase(int cp) {
-        return cp == 0x261D
-                || cp == 0x26F9
-                || (cp >= 0x270A && cp <= 0x270D)
-                || cp == 0x1F385
-                || (cp >= 0x1F3C2 && cp <= 0x1F3C4)
-                || cp == 0x1F3C7
-                || (cp >= 0x1F3CA && cp <= 0x1F3CC)
-                || (cp >= 0x1F442 && cp <= 0x1F443)
-                || (cp >= 0x1F446 && cp <= 0x1F450)
-                || (cp >= 0x1F466 && cp <= 0x1F478)
-                || cp == 0x1F47C
-                || (cp >= 0x1F481 && cp <= 0x1F483)
-                || (cp >= 0x1F485 && cp <= 0x1F487)
-                || cp == 0x1F4AA
-                || (cp >= 0x1F574 && cp <= 0x1F575)
-                || cp == 0x1F57A
-                || cp == 0x1F590
-                || (cp >= 0x1F595 && cp <= 0x1F596)
-                || (cp >= 0x1F645 && cp <= 0x1F647)
-                || (cp >= 0x1F64B && cp <= 0x1F64F)
-                || cp == 0x1F6A3
-                || (cp >= 0x1F6B4 && cp <= 0x1F6B6)
-                || cp == 0x1F6C0
-                || cp == 0x1F6CC
-                || cp == 0x1F90C
-                || cp == 0x1F90F
-                || (cp >= 0x1F918 && cp <= 0x1F91F)
-                || cp == 0x1F926
-                || (cp >= 0x1F930 && cp <= 0x1F939)
-                || (cp >= 0x1F93C && cp <= 0x1F93E)
-                || cp == 0x1F977
-                || (cp >= 0x1F9B5 && cp <= 0x1F9B6)
-                || (cp >= 0x1F9B8 && cp <= 0x1F9B9)
-                || cp == 0x1F9BB
-                || (cp >= 0x1F9CD && cp <= 0x1F9CF)
-                || (cp >= 0x1F9D1 && cp <= 0x1F9DD)
-                || (cp >= 0x1FAF0 && cp <= 0x1FAF8);
-    }
-
-    private static boolean isZwjJoinableEmoji(int cp) {
-        return isEmojiCapableBase(cp) || isVs16EmojiWidenable(cp);
-    }
-
-    private static boolean isCursiveScriptJoinable(int cp) {
-        return (cp >= 0x0600 && cp <= 0x08FF) || (cp >= 0x0900 && cp <= 0x0DFF);
-    }
-
-    private static boolean isVs16EmojiWidenable(int cp) {
-        return cp == 0x00A9 || cp == 0x00AE
-                || cp == 0x203C || cp == 0x2049
-                || cp == 0x2122 || cp == 0x2139
-                || (cp >= 0x2194 && cp <= 0x21AA)
-                || (cp >= 0x231A && cp <= 0x27BF)
-                || (cp >= 0x2934 && cp <= 0x2935)
-                || (cp >= 0x2B05 && cp <= 0x2B55)
-                || cp == 0x3030 || cp == 0x303D
-                || cp == 0x3297 || cp == 0x3299
-                || (cp >= 0x1F000 && cp <= 0x1FAFF);
+        clusterEmojiCapable = AnsiTerminalTextSupport.isEmojiCapableBase(codePoint);
+        clusterModifierBase = AnsiTerminalTextSupport.isEmojiModifierBase(codePoint);
     }
 
     public static final class CursorClusterHit {
@@ -3973,164 +3824,14 @@ public final class AnsiTerminalBuffer {
      * emoji-capable codepoints identically to {@link AnsiTerminalBuffer}.
      */
     public static CursorClusterHit resolveCursorCluster(CharSequence s, int targetCol) {
-        int len = s.length();
-        int col = 0;
-        int i = 0;
-        while (i < len) {
-            int clusterStart = i;
-            int cp = Character.codePointAt(s, i);
-            i += Character.charCount(cp);
-            int w = Math.max(1, wcwidth(cp));
-            boolean unpairedRegional = isRegionalIndicator(cp);
-            boolean emojiCapable = isZwjJoinableEmoji(cp);
-            boolean modifierBase = isEmojiModifierBase(cp);
-            while (i < len) {
-                int nextCp = Character.codePointAt(s, i);
-                if (unpairedRegional && isRegionalIndicator(nextCp)) {
-                    i += Character.charCount(nextCp);
-                    unpairedRegional = false;
-                    modifierBase = false;
-                    w = 2;
-                    continue;
-                }
-                if (nextCp == 0x200D) {
-                    i += Character.charCount(nextCp);
-                    if (emojiCapable && i < len) {
-                        int joined = Character.codePointAt(s, i);
-                        if (isZwjJoinableEmoji(joined)) {
-                            i += Character.charCount(joined);
-                            modifierBase = isEmojiModifierBase(joined);
-                            w = 2;
-                            continue;
-                        }
-                    }
-                    break;
-                }
-                if (nextCp == 0xFE0F) {
-                    i += Character.charCount(nextCp);
-                    if (emojiCapable || isVs16EmojiWidenable(cp)) {
-                        emojiCapable = true;
-                        w = 2;
-                    }
-                    continue;
-                }
-                if (isSkinToneModifier(nextCp)) {
-                    if (modifierBase) {
-                        i += Character.charCount(nextCp);
-                        modifierBase = false;
-                        emojiCapable = true;
-                        w = 2;
-                        continue;
-                    }
-                    break;
-                }
-                if (wcwidth(nextCp) == 0) {
-                    i += Character.charCount(nextCp);
-                    continue;
-                }
-                break;
-            }
-            if (targetCol >= col && targetCol < col + w) {
-                return new CursorClusterHit(clusterStart, i, 0);
-            }
-            col += w;
-        }
-        return new CursorClusterHit(-1, -1, Math.max(0, targetCol - col));
+        return AnsiTerminalTextSupport.resolveCursorCluster(s, targetCol);
     }
 
     /**
      * Fast zero-dependency POSIX/xterm terminal column width ({@code 0}, {@code 1}, or {@code 2}).
      */
     public static int wcwidth(int cp) {
-        if (cp < 0x20 || (cp >= 0x7F && cp < 0xA0)) {
-            return 0;
-        }
-        // Fast ASCII path (0x20..0x7E)
-        if (cp < 0x7F) {
-            return 1;
-        }
-        if (cp == 0x00AD) { // Soft hyphen occupies 1 cell in VT100/wcwidth
-            return 1;
-        }
-        // Zero-width joiner, variation selectors, Hangul Jungseong/Jongseong conjoining Jamo, combining/format marks
-        if ((cp >= 0x1160 && cp <= 0x11FF)
-                || (cp >= 0x200B && cp <= 0x200F)
-                || (cp >= 0xFE00 && cp <= 0xFE0F)
-                || cp == 0xFEFF
-                || (cp >= 0xE0100 && cp <= 0xE01EF)) {
-            return 0;
-        }
-        int charType = Character.getType(cp);
-        if (charType == Character.NON_SPACING_MARK
-                || charType == Character.ENCLOSING_MARK
-                || charType == Character.FORMAT) {
-            return 0;
-        }
-        if (isWideCodePoint(cp)) {
-            return 2;
-        }
-        return 1;
-    }
-
-    private static boolean isWideCodePoint(int cp) {
-        if (cp < 0x1100) {
-            return false;
-        }
-        if (cp <= 0x115F) {
-            return true; // Hangul Choseong Jamo
-        }
-        if (cp < 0x231A) {
-            return false;
-        }
-        if (cp <= 0x2BEF) {
-            return cp == 0x231A || cp == 0x231B
-                    || cp == 0x2329 || cp == 0x232A
-                    || (cp >= 0x23E9 && cp <= 0x23EC)
-                    || cp == 0x23F0 || cp == 0x23F3
-                    || cp == 0x25FD || cp == 0x25FE
-                    || cp == 0x2614 || cp == 0x2615
-                    || (cp >= 0x2648 && cp <= 0x2653)
-                    || cp == 0x267F || cp == 0x2693 || cp == 0x26A1
-                    || cp == 0x26AA || cp == 0x26AB
-                    || cp == 0x26BD || cp == 0x26BE
-                    || cp == 0x26C4 || cp == 0x26C5
-                    || cp == 0x26CE || cp == 0x26D4 || cp == 0x26EA
-                    || cp == 0x26F2 || cp == 0x26F3 || cp == 0x26F5
-                    || cp == 0x26FA || cp == 0x26FD
-                    || cp == 0x2705 || cp == 0x270A || cp == 0x270B
-                    || cp == 0x2728 || cp == 0x274C || cp == 0x274E
-                    || (cp >= 0x2753 && cp <= 0x2755) || cp == 0x2757
-                    || (cp >= 0x2795 && cp <= 0x2797)
-                    || cp == 0x27B0 || cp == 0x27BF
-                    || cp == 0x2B1B || cp == 0x2B1C || cp == 0x2B50 || cp == 0x2B55;
-        }
-        return (cp >= 0x2E80 && cp <= 0x303E)
-                || (cp >= 0x3040 && cp <= 0x33FF)
-                || (cp >= 0x3400 && cp <= 0x4DBF)
-                || (cp >= 0x4E00 && cp <= 0xA4CF)
-                || (cp >= 0xA960 && cp <= 0xA97C)
-                || (cp >= 0xAC00 && cp <= 0xD7A3)
-                || (cp >= 0xF900 && cp <= 0xFAFF)
-                || (cp >= 0xFE10 && cp <= 0xFE19)
-                || (cp >= 0xFE30 && cp <= 0xFE6F)
-                || (cp >= 0xFF01 && cp <= 0xFF60)
-                || (cp >= 0xFFE0 && cp <= 0xFFE6)
-                || (cp >= 0x16FE0 && cp <= 0x16FE4)
-                || (cp >= 0x16FF0 && cp <= 0x16FF1)
-                || (cp >= 0x17000 && cp <= 0x187F7)
-                || (cp >= 0x18800 && cp <= 0x18CD5)
-                || (cp >= 0x18D00 && cp <= 0x18D08)
-                || (cp >= 0x1AFF0 && cp <= 0x1B2FB)
-                || cp == 0x1F004 || cp == 0x1F0CF || cp == 0x1F18E
-                || (cp >= 0x1F191 && cp <= 0x1F19A)
-                || (cp >= 0x1F1E6 && cp <= 0x1F265)
-                || (cp >= 0x1F300 && cp <= 0x1F64F)
-                || (cp >= 0x1F680 && cp <= 0x1F6FF)
-                || (cp >= 0x1F7E0 && cp <= 0x1F7EB) || cp == 0x1F7F0
-                || (cp >= 0x1F900 && cp <= 0x1F9FF)
-                || (cp >= 0x1FA70 && cp <= 0x1FAFF)
-                || (cp >= 0x20000 && cp <= 0x2FFFD)
-                || (cp >= 0x30000 && cp <= 0x3FFFD);
+        return AnsiTerminalTextSupport.wcwidth(cp);
     }
 
     private void pushHistoryLine(StyledLine line) {
@@ -4144,63 +3845,15 @@ public final class AnsiTerminalBuffer {
     }
 
     private static int parseSingleParam(String params, int defaultValue) {
-        if (params == null || params.isEmpty()) {
-            return defaultValue;
-        }
-        int semi = params.indexOf(';');
-        String first = semi >= 0 ? params.substring(0, semi) : params;
-        return parseNonNegativeInt(first, defaultValue);
+        return AnsiTerminalTextSupport.parseSingleParam(params, defaultValue);
     }
 
     private static int parseNonNegativeInt(String token, int defaultValue) {
-        if (token == null || token.isEmpty()) {
-            return defaultValue;
-        }
-        int acc = 0;
-        for (int i = 0; i < token.length(); i++) {
-            char c = token.charAt(i);
-            if (c < '0' || c > '9') {
-                return defaultValue;
-            }
-            acc = Math.min(1_000_000, acc * 10 + (c - '0'));
-        }
-        return acc;
+        return AnsiTerminalTextSupport.parseNonNegativeInt(token, defaultValue);
     }
 
     private static int clampRange(int value, int min, int max) {
-        return Math.max(min, Math.min(max, value));
-    }
-
-    private static int[] buildXterm256Palette() {
-        int[] palette = new int[256];
-        palette[0] = 0xFF000000;
-        palette[1] = 0xFFCD0000;
-        palette[2] = 0xFF00CD00;
-        palette[3] = 0xFFCDCD00;
-        palette[4] = 0xFF0000EE;
-        palette[5] = 0xFFCD00CD;
-        palette[6] = 0xFF00CDCD;
-        palette[7] = 0xFFE5E5E5;
-        palette[8] = 0xFF7F7F7F;
-        palette[9] = 0xFFFF0000;
-        palette[10] = 0xFF00FF00;
-        palette[11] = 0xFFFFFF00;
-        palette[12] = 0xFF5C5CFF;
-        palette[13] = 0xFFFF00FF;
-        palette[14] = 0xFF00FFFF;
-        palette[15] = 0xFFFFFFFF;
-        int[] steps = {0, 95, 135, 175, 215, 255};
-        for (int i = 0; i < 216; i++) {
-            int r = steps[i / 36];
-            int g = steps[(i / 6) % 6];
-            int b = steps[i % 6];
-            palette[16 + i] = 0xFF000000 | (r << 16) | (g << 8) | b;
-        }
-        for (int i = 0; i < 24; i++) {
-            int gray = 8 + i * 10;
-            palette[232 + i] = 0xFF000000 | (gray << 16) | (gray << 8) | gray;
-        }
-        return palette;
+        return AnsiTerminalTextSupport.clampRange(value, min, max);
     }
 
     private static final class MutableLine {

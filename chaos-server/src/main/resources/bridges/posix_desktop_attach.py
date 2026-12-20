@@ -81,23 +81,54 @@ def _send_bytes_deadline(sock, data, deadline):
             raise TimeoutError("CHAOSDM1 socket write timed out")
 
 
+_MACOS_ROOT_SYMLINK_TARGETS = {
+    "/tmp": "/private/tmp",
+    "/var": "/private/var",
+}
+
+
+def _is_safe_parent_dir(parent_dir):
+    if not parent_dir:
+        return False
+    euid = os.geteuid() if hasattr(os, "geteuid") else None
+    cur = os.path.abspath(parent_dir)
+    while True:
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            return False
+        if stat.S_ISLNK(st.st_mode):
+            expected_target = (
+                _MACOS_ROOT_SYMLINK_TARGETS.get(cur) if sys.platform == "darwin" else None
+            )
+            if (
+                expected_target is None
+                or (euid is not None and st.st_uid != 0)
+                or os.path.realpath(cur) != expected_target
+            ):
+                return False
+            cur = expected_target
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            return False
+        if euid is not None:
+            if st.st_uid not in (euid, 0):
+                return False
+            if (st.st_mode & 0o022) != 0 and not (st.st_mode & stat.S_ISVTX):
+                return False
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return True
+        cur = parent
+
+
 def read_and_consume_token_file(tok_path):
     """Open token file with O_NOFOLLOW, verify regular/owner/nlink/parent/strict mode, then consume once."""
     if not tok_path:
         return None
     parent_dir = os.path.dirname(os.path.abspath(tok_path))
-    try:
-        pst = os.lstat(parent_dir)
-    except OSError:
+    if not _is_safe_parent_dir(parent_dir):
         return None
-    if stat.S_ISLNK(pst.st_mode) or not stat.S_ISDIR(pst.st_mode):
-        return None
-    if hasattr(os, "geteuid"):
-        euid = os.geteuid()
-        if pst.st_uid not in (euid, 0):
-            return None
-        if (pst.st_mode & 0o022) != 0 and not (pst.st_mode & stat.S_ISVTX):
-            return None
     open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(tok_path, open_flags)
@@ -214,6 +245,7 @@ def main():
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         sock.settimeout(CONNECT_HANDSHAKE_TIMEOUT_S)
         sock.connect(("127.0.0.1", port))
+        sock.setblocking(False)
 
         sig_r, sig_w = os.pipe()
         os.set_blocking(sig_r, False)

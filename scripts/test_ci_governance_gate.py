@@ -313,7 +313,7 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
     )
     (root / "chaos-server").mkdir(parents=True, exist_ok=True)
     (root / "chaos-server/pom.xml").write_text(
-        "<project><Implementation-Version>3.5.0</Implementation-Version></project>\n",
+        "<project><manifestEntries><Implementation-Version>3.5.0</Implementation-Version></manifestEntries></project>\n",
         encoding="utf-8",
     )
     (srv_pkg / "ChaosDaemonMain.java").write_text(
@@ -680,8 +680,10 @@ class CiGovernanceGateTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (root / "chaos-server/pom.xml").write_text(
-                "<project><!-- <Implementation-Version>3.5.0</Implementation-Version> -->"
-                "<Implementation-Version>3.4.9</Implementation-Version></project>\n",
+                "<project><manifestEntries>"
+                "<!-- <Implementation-Version>3.5.0</Implementation-Version> -->"
+                "<Implementation-Version>3.4.9</Implementation-Version>"
+                "</manifestEntries></project>\n",
                 encoding="utf-8",
             )
             agents_path = root / "AGENTS.md"
@@ -724,6 +726,207 @@ class CiGovernanceGateTests(unittest.TestCase):
             )
             errs = cgg._check_canonical_facts_parity(root)
             self.assertTrue(any("conflicting duplicate" in e for e in errs), errs)
+
+        # (f) Padded release_version whitespace fails closed
+        for padded in (" 3.5.0", "3.5.0 ", " 3.5.0\n"):
+            with self.subTest(case="padded_release_version", padded=padded):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    _seed_valid_synthetic_repo(root)
+                    facts_path = root / "docs/governance/canonical-facts.json"
+                    facts = json.loads(facts_path.read_text(encoding="utf-8"))
+                    facts["release_version"] = padded
+                    facts_path.write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8")
+                    errs = cgg._check_canonical_facts_parity(root)
+                    self.assertTrue(any("release_version" in e and "whitespace" in e for e in errs), errs)
+
+        # (g) AndroidManifest raw XML parse (commented-out or duplicate/missing <uses-sdk> rejected)
+        for case, bad_manifest in (
+            (
+                "duplicate_uses_sdk",
+                '<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
+                'package="io.shafthq.chaosterm.android" android:versionCode="12" android:versionName="3.5.0">'
+                '<uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>'
+                '<uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/></manifest>\n',
+            ),
+            (
+                "missing_uses_sdk",
+                '<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
+                'package="io.shafthq.chaosterm.android" android:versionCode="12" android:versionName="3.5.0">'
+                '</manifest>\n',
+            ),
+            (
+                "invalid_xml_comment_double_dash",
+                '<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
+                'package="io.shafthq.chaosterm.android" android:versionCode="12" android:versionName="3.5.0">'
+                '<!-- bad -- comment -->'
+                '<uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/></manifest>\n',
+            ),
+        ):
+            with self.subTest(case=case):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    _seed_valid_synthetic_repo(root)
+                    (root / "android-app/src/main/AndroidManifest.xml").write_text(bad_manifest, encoding="utf-8")
+                    errs = cgg._check_canonical_facts_parity(root)
+                    if case == "invalid_xml_comment_double_dash":
+                        self.assertTrue(any("invalid XML" in e for e in errs), errs)
+                    else:
+                        self.assertTrue(any("exactly one <uses-sdk>" in e for e in errs), errs)
+
+        # (h) Single-pass markdown fence/HTML-comment lexer, exact heading match, duplicate section rejection
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _seed_valid_synthetic_repo(root)
+            agents_path = root / "AGENTS.md"
+            agents_txt = agents_path.read_text(encoding="utf-8")
+            # Fence inside HTML comment must NOT swallow subsequent real version text
+            agents_path.write_text(
+                agents_txt.replace(
+                    "`v3.5.0`",
+                    "<!--\n```\n-->\n`v3.4.9`",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errs = cgg._check_canonical_facts_parity(root)
+            self.assertTrue(any("AGENTS.md release_version" in e and "3.4.9" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _seed_valid_synthetic_repo(root)
+            agents_path = root / "AGENTS.md"
+            agents_txt = agents_path.read_text(encoding="utf-8")
+            # HTML comment inside fenced code block must NOT swallow following real heading/version
+            agents_path.write_text(
+                "```md\n<!--\n```\n" + agents_txt.replace("`v3.5.0`", "`v3.4.9`", 1),
+                encoding="utf-8",
+            )
+            errs = cgg._check_canonical_facts_parity(root)
+            self.assertTrue(any("AGENTS.md release_version" in e and "3.4.9" in e for e in errs), errs)
+
+        for abrupt_comment in ("<!-->", "<!--->"):
+            with self.subTest(case="abrupt_empty_html_comment", comment=abrupt_comment):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    _seed_valid_synthetic_repo(root)
+                    agents_path = root / "AGENTS.md"
+                    agents_txt = agents_path.read_text(encoding="utf-8")
+                    agents_path.write_text(
+                        agents_txt.replace(
+                            "`v3.5.0`",
+                            f"`v3.5.0` {abrupt_comment} `v3.4.9` -->",
+                            1,
+                        ),
+                        encoding="utf-8",
+                    )
+                    errs = cgg._check_canonical_facts_parity(root)
+                    self.assertTrue(any("conflicting duplicate" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _seed_valid_synthetic_repo(root)
+            agents_path = root / "AGENTS.md"
+            agents_txt = agents_path.read_text(encoding="utf-8")
+            # Prefix-only heading must NOT match exact heading requirement
+            agents_path.write_text(
+                agents_txt.replace("## Identity & Naming Bridge", "## Identity & Naming Bridge Extra", 1),
+                encoding="utf-8",
+            )
+            errs = cgg._check_canonical_facts_parity(root)
+            self.assertTrue(any("missing `## Identity & Naming Bridge`" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _seed_valid_synthetic_repo(root)
+            agents_path = root / "AGENTS.md"
+            agents_txt = agents_path.read_text(encoding="utf-8")
+            # Duplicate canonical heading fails closed
+            agents_path.write_text(
+                agents_txt + "\n## Identity & Naming Bridge\n`v3.5.0` `versionCode=12`\n",
+                encoding="utf-8",
+            )
+            errs = cgg._check_canonical_facts_parity(root)
+            self.assertTrue(any("duplicate heading" in e for e in errs), errs)
+
+        # (i) <Implementation-Version> outside <manifestEntries> fails closed
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _seed_valid_synthetic_repo(root)
+            (root / "chaos-server/pom.xml").write_text(
+                "<project><Implementation-Version>3.5.0</Implementation-Version></project>\n",
+                encoding="utf-8",
+            )
+            errs = cgg._check_canonical_facts_parity(root)
+            self.assertTrue(any("Implementation-Version" in e and "None" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _seed_valid_synthetic_repo(root)
+            (root / "chaos-server/pom.xml").write_text(
+                "<project><Implementation-Version>3.5.0</Implementation-Version>"
+                "<manifestEntries><Implementation-Version>3.4.9</Implementation-Version></manifestEntries></project>\n",
+                encoding="utf-8",
+            )
+            errs = cgg._check_canonical_facts_parity(root)
+            self.assertTrue(any("Implementation-Version" in e and "3.4.9" in e for e in errs), errs)
+
+        # (j) Root pom.xml <maven.compiler.release> parsed via ET (namespace-aware & rejects comments/drift/bad XML)
+        for case, bad_pom, expected in (
+            (
+                "commented_out",
+                '<project xmlns="http://maven.apache.org/POM/4.0.0">'
+                '<!-- <properties><maven.compiler.release>17</maven.compiler.release></properties> -->'
+                '</project>\n',
+                "None",
+            ),
+            (
+                "wrong_release_ns",
+                '<project xmlns="http://maven.apache.org/POM/4.0.0">'
+                '<properties><maven.compiler.release>21</maven.compiler.release></properties>'
+                '</project>\n',
+                "21",
+            ),
+            (
+                "invalid_xml",
+                "<project><properties><maven.compiler.release>17</properties></project>\n",
+                "invalid XML",
+            ),
+        ):
+            with self.subTest(case=f"root_pom_{case}"):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    _seed_valid_synthetic_repo(root)
+                    (root / "pom.xml").write_text(bad_pom, encoding="utf-8")
+                    errs = cgg._check_canonical_facts_parity(root)
+                    self.assertTrue(any(expected in e for e in errs), errs)
+
+        # (k) Java text blocks blanked before VERSION / FALLBACK_APP_VERSION_NAME extraction
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _seed_valid_synthetic_repo(root)
+            (root / "chaos-server/src/main/java/io/shafthq/chaosterm/server/ChaosDaemonMain.java").write_text(
+                'public class ChaosDaemonMain {\n'
+                '    String doc = """\n'
+                '        public static final String VERSION = "3.5.0";\n'
+                '        """;\n'
+                '    public static final String VERSION = "3.4.9";\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            (root / "android-app/src/main/java/io/shafthq/chaosterm/android/DiagnosticRetrospectiveStore.java").write_text(
+                'public class DiagnosticRetrospectiveStore {\n'
+                '    String doc = """\n'
+                '        \\"\\"\\"\n'
+                '        static final String FALLBACK_APP_VERSION_NAME = "3.5.0";\n'
+                '        """;\n'
+                '    static final String FALLBACK_APP_VERSION_NAME = "3.4.9";\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errs = cgg._check_canonical_facts_parity(root)
+            self.assertTrue(any("ChaosDaemonMain.VERSION" in e and "3.4.9" in e for e in errs), errs)
+            self.assertTrue(any("FALLBACK_APP_VERSION_NAME" in e and "3.4.9" in e for e in errs), errs)
 
 
 

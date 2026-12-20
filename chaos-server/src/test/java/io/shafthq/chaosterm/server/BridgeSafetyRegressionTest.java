@@ -123,6 +123,75 @@ public final class BridgeSafetyRegressionTest {
         assertTrue(ps.contains("sClient.SendTimeout = WRITE_TIMEOUT_MS;"));
         assertTrue(ps.contains("Monitor.TryEnter(sWriteLock, lockTimeoutMs, ref lockTaken);"));
         assertTrue(ps.contains("TrySendFrame(OP_WINDOW_CLOSED, null, 0, CTRL_CLOSE_LOCK_TIMEOUT_MS);"));
+        assertTrue(ps.contains("[ValidateRange(1, 65535)]"));
+        assertTrue(ps.contains("FILE_TYPE_DISK"));
+        assertTrue(ps.contains("info.nNumberOfLinks != 1"));
+        assertTrue(ps.contains("GC.KeepAlive(sfh);"));
+        assertTrue(ps.contains("catch (ObjectDisposedException)"));
+        assertTrue(ps.contains("bool markedDelete = SetFileInformationByHandle("));
+    }
+
+    @Test
+    public void windowsDesktopAttachReadAndConsumeTokenFileRuntime() throws Exception {
+        if (!PtySessionManager.isWindowsHost()) {
+            return;
+        }
+        String pwsh = findPwshBinary();
+        if (pwsh == null) {
+            throw new SkipException("pwsh/powershell unavailable on this host");
+        }
+        String ps = readBridgeResource(PtySessionManager.WINDOWS_DESKTOP_ATTACH_RESOURCE);
+        Matcher m = Pattern.compile("(?s)Add-Type -Language CSharp -TypeDefinition @\"\\r?\\n(.*?)\\r?\\n\"@")
+                .matcher(ps);
+        assertTrue(m.find(), "Could not extract C# definition from windows_desktop_attach.ps1");
+
+        Path tmpDir = Files.createTempDirectory("chaosterm-win-tok-test-");
+        try {
+            Path csFile = tmpDir.resolve("attach.cs");
+            Files.writeString(csFile, m.group(1), StandardCharsets.UTF_8);
+            Path driver = tmpDir.resolve("driver.ps1");
+            String escapedCs = csFile.toString().replace("'", "''");
+            String escapedDir = tmpDir.toString().replace("'", "''");
+            String script = String.join("\n",
+                    "Set-StrictMode -Version Latest",
+                    "$ErrorActionPreference = 'Stop'",
+                    "$cs = [System.IO.File]::ReadAllText('" + escapedCs + "')",
+                    "Add-Type -Language CSharp -TypeDefinition $cs",
+                    "$dir = '" + escapedDir + "'",
+                    "$tok = ('a' * 64)",
+                    "$valid = Join-Path $dir 'valid.tok'",
+                    "[System.IO.File]::WriteAllText($valid, $tok + \"`n\", [System.Text.Encoding]::ASCII)",
+                    "$got = [HostWinConsoleAttach]::ReadAndConsumeTokenFile($valid)",
+                    "if ($got -ne $tok) { throw \"Expected token mismatch: got=[$got]\" }",
+                    "if (Test-Path -LiteralPath $valid) { throw 'Valid token file was not deleted after consume' }",
+                    "$big = Join-Path $dir 'big.tok'",
+                    "[System.IO.File]::WriteAllText($big, ('b' * 300), [System.Text.Encoding]::ASCII)",
+                    "if ($null -ne [HostWinConsoleAttach]::ReadAndConsumeTokenFile($big)) { throw 'Oversized file must fail' }",
+                    "if (-not (Test-Path -LiteralPath $big)) { throw 'Oversized file must not be deleted' }",
+                    "$orig = Join-Path $dir 'orig.tok'",
+                    "$hard = Join-Path $dir 'hard.tok'",
+                    "[System.IO.File]::WriteAllText($orig, ('c' * 64), [System.Text.Encoding]::ASCII)",
+                    "New-Item -ItemType HardLink -Path $hard -Target $orig | Out-Null",
+                    "if ($null -ne [HostWinConsoleAttach]::ReadAndConsumeTokenFile($hard)) { throw 'Hardlink must fail' }",
+                    "if (-not (Test-Path -LiteralPath $orig) -or -not (Test-Path -LiteralPath $hard)) { throw 'Hardlink files must not be deleted' }",
+                    "if ($null -ne [HostWinConsoleAttach]::ReadAndConsumeTokenFile($dir)) { throw 'Directory must fail' }",
+                    "if ($null -ne [HostWinConsoleAttach]::ReadAndConsumeTokenFile((Join-Path $dir 'missing.tok'))) { throw 'Missing file must fail' }",
+                    "Write-Output 'WIN_TOK_CONSUME_OK'");
+            Files.writeString(driver, script, StandardCharsets.UTF_8);
+
+            Process p = new ProcessBuilder(pwsh, "-NoProfile", "-NonInteractive", "-File", driver.toString())
+                    .redirectErrorStream(true)
+                    .start();
+            if (!p.waitFor(20, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                Assert.fail("pwsh ReadAndConsumeTokenFile runtime test timed out");
+            }
+            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals(p.exitValue(), 0, "pwsh failed: " + out);
+            assertTrue(out.contains("WIN_TOK_CONSUME_OK"), "Missing OK marker: " + out);
+        } finally {
+            deleteRecursively(tmpDir);
+        }
     }
 
     @Test

@@ -9,7 +9,10 @@ import io.shafthq.chaosterm.core.LockHashEngine;
 import io.shafthq.chaosterm.core.ModifierStateMachine;
 import io.shafthq.chaosterm.core.SessionSummary;
 import io.shafthq.chaosterm.core.TerminalKeyEncoder;
+import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -19,6 +22,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -212,6 +216,48 @@ public final class CarbonAndroidPolicyAndStoreTest {
         Assert.assertEquals(
                 AndroidLockConfig.clampPbkdf2Iterations(10_000),
                 LockHashEngine.PBKDF2_MIN_ITERATIONS);
+    }
+
+    @Test
+    public void testAndroidLockConfigLoadPropertiesSafelyFailsClosedOnMalformedUnicodeEscape() {
+        byte[] malformedMidStream =
+                "DEFAULT_CHAOS_HOST=evil.example\nBROKEN=\\u12ZZ\nLOCKED_PRODUCTION_BUILD=true\n"
+                        .getBytes(StandardCharsets.ISO_8859_1);
+        Properties midProps =
+                AndroidLockConfig.loadPropertiesSafely(
+                        new ByteArrayInputStream(malformedMidStream));
+        Assert.assertTrue(midProps.isEmpty());
+        AndroidLockConfig midCfg = AndroidLockConfig.fromProperties(midProps);
+        Assert.assertEquals(midCfg.defaultServerHost(), AndroidLockConfig.DEFAULT_CHAOS_HOST);
+        Assert.assertEquals(
+                midCfg.pinnedServerSpkiSha256Hex(),
+                AndroidLockConfig.PINNED_CHAOS_SPKI_SHA256_HEX);
+        Assert.assertEquals(
+                midCfg.lockedProductionBuild(), AndroidLockConfig.LOCKED_PRODUCTION_BUILD);
+
+        byte[] truncatedEscape = "BROKEN=\\u12".getBytes(StandardCharsets.ISO_8859_1);
+        Assert.assertTrue(
+                AndroidLockConfig.loadPropertiesSafely(new ByteArrayInputStream(truncatedEscape))
+                        .isEmpty());
+
+        InputStream failingStream =
+                new InputStream() {
+                    @Override
+                    public int read() throws IOException {
+                        throw new IOException("simulated read failure");
+                    }
+                };
+        Assert.assertTrue(AndroidLockConfig.loadPropertiesSafely(failingStream).isEmpty());
+        Assert.assertTrue(AndroidLockConfig.loadPropertiesSafely(null).isEmpty());
+
+        byte[] valid =
+                "DEFAULT_CHAOS_HOST=10.10.10.5\nDEFAULT_CHAOS_PORT=9444\n"
+                        .getBytes(StandardCharsets.ISO_8859_1);
+        Properties validProps =
+                AndroidLockConfig.loadPropertiesSafely(new ByteArrayInputStream(valid));
+        AndroidLockConfig validCfg = AndroidLockConfig.fromProperties(validProps);
+        Assert.assertEquals(validCfg.defaultServerHost(), "10.10.10.5");
+        Assert.assertEquals(validCfg.defaultServerPort(), 9444);
     }
 
     @Test

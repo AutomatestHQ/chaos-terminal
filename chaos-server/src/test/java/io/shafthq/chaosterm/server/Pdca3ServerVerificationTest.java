@@ -287,7 +287,7 @@ public final class Pdca3ServerVerificationTest {
             }
         } finally {
             harness.close();
-            runBoundedCommandQuietly(2_000L, "tmux", "-L", tmuxSock, "kill-server");
+            runBoundedCommandQuietly(2_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "kill-server");
         }
     }
 
@@ -821,12 +821,12 @@ public final class Pdca3ServerVerificationTest {
     private static String runBoundedCommandOutput(long timeoutMs, String... argv) {
         BoundedProcessRunner.ProcessResult res =
                 BoundedProcessRunner.run(List.of(argv), timeoutMs, 64 * 1024)
-                        .orElseThrow(() -> new AssertionError("Command failed to launch: " + Arrays.toString(argv)));
+                        .orElseThrow(() -> new IllegalStateException("Command failed to launch: " + Arrays.toString(argv)));
         if (res.timedOut()) {
-            throw new AssertionError("Command timed out: " + Arrays.toString(argv));
+            throw new IllegalStateException("Command timed out: " + Arrays.toString(argv));
         }
         if (res.exitCode() != 0) {
-            throw new AssertionError(
+            throw new IllegalStateException(
                     "Command failed (" + res.exitCode() + "): " + Arrays.toString(argv) + " -> " + res.stdout());
         }
         return res.stdout();
@@ -1143,12 +1143,19 @@ public final class Pdca3ServerVerificationTest {
     public void cleanupIsolatedTestTmuxSocketsAfterMethod() {
         for (String sock : TRACKED_TEST_TMUX_SOCKETS) {
             if (sock != null && !sock.isBlank()) {
+                Process p = null;
                 try {
-                    new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server")
-                            .redirectErrorStream(true)
-                            .start()
-                            .waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+                    p = new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server")
+                            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                            .redirectError(ProcessBuilder.Redirect.DISCARD)
+                            .start();
+                    if (!p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                        p.destroyForcibly();
+                    }
                 } catch (Exception ignored) {
+                    if (p != null) {
+                        p.destroyForcibly();
+                    }
                 }
             }
         }

@@ -46,6 +46,7 @@ import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -71,6 +72,8 @@ final class TerminalUiKit {
     static final String PREF_CLIPBOARD_AUTO_CLEAR_SENSITIVE = "clipboard_auto_clear_sensitive";
     static final boolean DEFAULT_CLIPBOARD_AUTO_CLEAR_SENSITIVE = false;
     static final long CLIPBOARD_AUTO_CLEAR_DELAY_MS = 60_000L;
+    private static final int CLIPBOARD_SALT_BYTES = 16;
+    private static final SecureRandom CLIPBOARD_SALT_RANDOM = new SecureRandom();
     private static final Object CLIPBOARD_CLEAR_LOCK = new Object();
     private static Handler clipboardClearHandler;
     private static Runnable pendingClipboardClearRunnable;
@@ -78,9 +81,9 @@ final class TerminalUiKit {
     private static long clipboardClearGeneration = 0L;
 
     private record PendingClipboardClear(
-            long generation,
             long deadlineElapsedMs,
             String expectedLabel,
+            byte[] expectedSalt,
             String expectedSha256Hex) {}
     static final int COMPACT_COMPOSER_SINGLE_ROW_MIN_DP = 450;
     static final int COMPOSER_LINE_PASTE_WIDTH_DP = MIN_TOUCH_TARGET_DP;
@@ -604,14 +607,27 @@ final class TerminalUiKit {
         applyWindowPrivacy(window, loadScreenPrivacyEnabled(context));
     }
 
+    static byte[] generateClipboardSalt() {
+        byte[] salt = new byte[CLIPBOARD_SALT_BYTES];
+        CLIPBOARD_SALT_RANDOM.nextBytes(salt);
+        return salt;
+    }
+
     static String sha256HexUtf8(String text) {
+        return saltedSha256HexUtf8(null, text);
+    }
+
+    static String saltedSha256HexUtf8(byte[] salt, String text) {
         if (text == null || text.isEmpty()) {
             return "";
         }
         try {
-            byte[] digest =
-                    MessageDigest.getInstance("SHA-256")
-                            .digest(text.getBytes(StandardCharsets.UTF_8));
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            if (salt != null && salt.length > 0) {
+                md.update(salt);
+                md.update((byte) 0x00);
+            }
+            byte[] digest = md.digest(text.getBytes(StandardCharsets.UTF_8));
             char[] hex = new char[digest.length * 2];
             final char[] alphabet = "0123456789abcdef".toCharArray();
             for (int i = 0; i < digest.length; i++) {
@@ -627,6 +643,7 @@ final class TerminalUiKit {
 
     static boolean shouldClearClipboardClip(
             String expectedLabel,
+            byte[] expectedSalt,
             String expectedSha256Hex,
             String currentLabel,
             String currentText,
@@ -646,10 +663,20 @@ final class TerminalUiKit {
         if (currentText == null || currentText.isEmpty()) {
             return false;
         }
-        String currentSha256Hex = sha256HexUtf8(currentText);
+        String currentSha256Hex = saltedSha256HexUtf8(expectedSalt, currentText);
         return MessageDigest.isEqual(
                 expectedSha256Hex.getBytes(StandardCharsets.US_ASCII),
                 currentSha256Hex.getBytes(StandardCharsets.US_ASCII));
+    }
+
+    static boolean shouldClearClipboardClip(
+            String expectedLabel,
+            String expectedSha256Hex,
+            String currentLabel,
+            String currentText,
+            int itemCount) {
+        return shouldClearClipboardClip(
+                expectedLabel, null, expectedSha256Hex, currentLabel, currentText, itemCount);
     }
 
     static void cancelPendingClipboardAutoClear() {
@@ -688,7 +715,10 @@ final class TerminalUiKit {
     }
 
     private static void scheduleClipboardAutoClear(
-            final Context appCtx, final String expectedLabel, final String expectedSha256Hex) {
+            final Context appCtx,
+            final String expectedLabel,
+            final byte[] expectedSalt,
+            final String expectedSha256Hex) {
         if (appCtx == null || expectedSha256Hex == null || expectedSha256Hex.isEmpty()) {
             return;
         }
@@ -702,9 +732,9 @@ final class TerminalUiKit {
             final long gen = ++clipboardClearGeneration;
             final PendingClipboardClear pending =
                     new PendingClipboardClear(
-                            gen,
                             SystemClock.elapsedRealtime() + CLIPBOARD_AUTO_CLEAR_DELAY_MS,
                             expectedLabel,
+                            expectedSalt,
                             expectedSha256Hex);
             pendingClipboardClear = pending;
             Runnable task =
@@ -760,6 +790,7 @@ final class TerminalUiKit {
             String currentText = rawItem != null ? rawItem.toString() : null;
             if (!shouldClearClipboardClip(
                     pending.expectedLabel(),
+                    pending.expectedSalt(),
                     pending.expectedSha256Hex(),
                     currentLabel,
                     currentText,
@@ -806,8 +837,12 @@ final class TerminalUiKit {
             cancelPendingClipboardAutoClear();
             boolean scheduledClear = false;
             if (sensitive && !safeValue.isEmpty() && loadClipboardAutoClearEnabled(context)) {
+                byte[] salt = generateClipboardSalt();
                 scheduleClipboardAutoClear(
-                        context.getApplicationContext(), safeLabel, sha256HexUtf8(safeValue));
+                        context.getApplicationContext(),
+                        safeLabel,
+                        salt,
+                        saltedSha256HexUtf8(salt, safeValue));
                 scheduledClear = true;
             }
             String toastText =
@@ -903,6 +938,20 @@ final class TerminalUiKit {
             return "Idle · " + totalSubs + (totalSubs == 1 ? " subagent" : " subagents");
         }
         return "Idle";
+    }
+
+    static boolean isTopStatePillInteractive(TerminalSessionModel active) {
+        return active != null && (active.needsInput() || active.latestQuestionPrompt() != null);
+    }
+
+    static String formatTopSubtitleContentDescription(
+            String statePillText, String statusNote, boolean interactive) {
+        boolean cwdVisible = statusNote != null && !statusNote.isEmpty();
+        String base =
+                cwdVisible
+                        ? ("Session state: " + statePillText + ", " + statusNote)
+                        : ("Session state: " + statePillText);
+        return interactive ? (base + ", tap to answer") : base;
     }
 
     static int resolveTopStatePillMaxWidthDp(boolean compact, boolean cwdVisible) {
@@ -1028,6 +1077,9 @@ final class TerminalUiKit {
         GradientDrawable topSessionStatePillBg;
         TextView topSessionCwdView;
         private boolean lastTopBarCompact = false;
+        private int lastTopStatePillMaxWidthKey = -1;
+        private boolean lastTopSubtitleInteractive = false;
+        private final View.OnClickListener topSubtitleClickListener;
 
         TextView foregroundAlertHudChip;
         GradientDrawable foregroundAlertHudBg;
@@ -1090,6 +1142,7 @@ final class TerminalUiKit {
         WorkspaceChromeViews(Activity activity, ChromeActions actions) {
             this.activity = activity;
             this.actions = actions;
+            this.topSubtitleClickListener = v -> this.actions.onTopStatePillTapped();
         }
 
         String foregroundAlertTargetSessionId() {
@@ -1394,7 +1447,7 @@ final class TerminalUiKit {
             topSubtitleRow.setOrientation(LinearLayout.HORIZONTAL);
             topSubtitleRow.setGravity(Gravity.CENTER_VERTICAL);
             topSubtitleRow.setMinimumHeight(d(MIN_TOUCH_TARGET_DP));
-            topSubtitleRow.setOnClickListener(v -> actions.onTopStatePillTapped());
+            topSubtitleRow.setOnClickListener(null);
             topSubtitleRow.setClickable(false);
             topSubtitleRow.setFocusable(false);
             LinearLayout.LayoutParams subtitleRowLp =
@@ -1915,6 +1968,19 @@ final class TerminalUiKit {
             return loadingHandshakeCard;
         }
 
+        private void updateTopStatePillMaxWidth(boolean compact, boolean cwdVisible) {
+            if (topSessionStatePillView == null) {
+                return;
+            }
+            int key = (compact ? 2 : 0) | (cwdVisible ? 1 : 0);
+            if (key == lastTopStatePillMaxWidthKey) {
+                return;
+            }
+            lastTopStatePillMaxWidthKey = key;
+            topSessionStatePillView.setMaxWidth(
+                    d(resolveTopStatePillMaxWidthDp(compact, cwdVisible)));
+        }
+
         void applyResponsiveChrome(Configuration cfg) {
             Configuration effectiveCfg =
                     (cfg != null) ? cfg : activity.getResources().getConfiguration();
@@ -1948,8 +2014,7 @@ final class TerminalUiKit {
                 boolean cwdVisible =
                         topSessionCwdView != null
                                 && topSessionCwdView.getVisibility() == View.VISIBLE;
-                topSessionStatePillView.setMaxWidth(
-                        d(resolveTopStatePillMaxWidthDp(compact, cwdVisible)));
+                updateTopStatePillMaxWidth(lastTopBarCompact, cwdVisible);
             }
             if (topSessionCwdView != null) {
                 topSessionCwdView.setTextSize(
@@ -1983,14 +2048,17 @@ final class TerminalUiKit {
             }
         }
 
-        void bindNoActiveSessionHeader(String fallbackHostPort) {
+        void bindNoActiveSessionHeader(String fallbackHostPort, ThemePalette pal) {
             if (agentQuestionBannerView != null
                     && agentQuestionBannerView.getVisibility() != View.GONE) {
                 agentQuestionBannerView.setVisibility(View.GONE);
                 syncHeaderSlotVisibility();
             }
+            lastRenderedTitle = null;
             topSessionTitleView.setText("ChaosTerminal");
             if (topSubtitleRow != null) {
+                lastTopSubtitleInteractive = false;
+                topSubtitleRow.setOnClickListener(null);
                 topSubtitleRow.setClickable(false);
                 topSubtitleRow.setFocusable(false);
                 topSubtitleRow.setContentDescription(null);
@@ -1999,8 +2067,14 @@ final class TerminalUiKit {
                 topSessionStatePillView.setVisibility(View.GONE);
                 lastRenderedTopStatePill = null;
             }
+            lastRenderedCwdMeta = null;
             topSessionCwdView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            topSessionCwdView.setTextColor((pal != null ? pal : ThemePalette.DARK).textMuted);
             topSessionCwdView.setText(fallbackHostPort);
+            topSessionCwdView.setVisibility(
+                    (fallbackHostPort == null || fallbackHostPort.isEmpty())
+                            ? View.GONE
+                            : View.VISIBLE);
         }
 
         void bindActiveSessionHeader(
@@ -2068,18 +2142,19 @@ final class TerminalUiKit {
             }
 
             boolean cwdVisible = !statusNote.isEmpty();
+            boolean interactive = isTopStatePillInteractive(active);
             if (topSubtitleRow != null) {
-                topSubtitleRow.setClickable(true);
-                topSubtitleRow.setFocusable(true);
+                if (interactive != lastTopSubtitleInteractive) {
+                    lastTopSubtitleInteractive = interactive;
+                    topSubtitleRow.setOnClickListener(interactive ? topSubtitleClickListener : null);
+                    topSubtitleRow.setClickable(interactive);
+                    topSubtitleRow.setFocusable(interactive);
+                }
                 topSubtitleRow.setContentDescription(
-                        cwdVisible
-                                ? ("Session state: " + statePillText + ", " + statusNote)
-                                : ("Session state: " + statePillText));
+                        formatTopSubtitleContentDescription(
+                                statePillText, statusNote, interactive));
             }
-            if (topSessionStatePillView != null) {
-                topSessionStatePillView.setMaxWidth(
-                        d(resolveTopStatePillMaxWidthDp(lastTopBarCompact, cwdVisible)));
-            }
+            updateTopStatePillMaxWidth(lastTopBarCompact, cwdVisible);
             topSessionCwdView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
 
             String fullKey = pal.isLight + "|" + statusColor + "|" + statusNote;
