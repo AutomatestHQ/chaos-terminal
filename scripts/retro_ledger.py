@@ -39,6 +39,12 @@ MODULE_HEADINGS: tuple[tuple[str, str], ...] = (
     ("android-app", "android-app"),
     ("scripts-ci", "scripts & ci"),
 )
+COMPACT_MODULE_HEADINGS: dict[str, str] = {
+    "protocol-core": "core",
+    "chaos-server": "server",
+    "android-app": "android",
+    "scripts-ci": "ci",
+}
 VALID_MODULES = tuple(m for m, _ in MODULE_HEADINGS)
 
 ID_RE = re.compile(r"^(?:RETRO-[A-Z0-9._-]+|ADV[0-9A-Za-z._-]+|PDCA-[0-9]+)$")
@@ -369,13 +375,21 @@ def format_query_output(matched: list[dict[str, Any]], query_target: str, as_jso
     return "".join(lines)
 
 
+def _compact_digest(text: str) -> str:
+    return (
+        text.replace(" & ", "&")
+        .replace("; ", ";")
+        .replace(", ", ",")
+        .replace(" with ", " w/")
+    )
+
+
 def render_active_invariants_markdown(entries: list[dict[str, Any]], ledger_sha256: str) -> str:
     lines: list[str] = [
-        "<!-- DO NOT EDIT MANUALLY: rendered by scripts/retro_ledger.py -->",
+        "<!-- GENERATED: retro_ledger.py -->",
         f"<!-- LEDGER-SHA256: {ledger_sha256} -->",
-        "# Active Engineering Invariants",
-        "",
-        "Digested from [ledger.jsonl](ledger.jsonl) | Hub: [docs/INDEX.md](../INDEX.md)",
+        "# Active Invariants",
+        "[ledger](ledger.jsonl)|[INDEX](../INDEX.md)",
     ]
 
     for mod_key, mod_heading in MODULE_HEADINGS:
@@ -385,10 +399,10 @@ def render_active_invariants_markdown(entries: list[dict[str, Any]], ledger_sha2
         ]
         if not mod_entries:
             continue
-        lines.append("")
-        lines.append(f"## {mod_heading}")
+        compact_heading = COMPACT_MODULE_HEADINGS.get(mod_key, mod_heading)
+        lines.append(f"## {compact_heading}")
         for e in mod_entries:
-            bullet = f"- `{e['id']}`: {e['digest']}"
+            bullet = f"- {e['id']}:{_compact_digest(e['digest'])}"
             if len(bullet.encode("utf-8")) > MAX_LINE_BYTES:
                 raise LedgerError(f"Rendered line exceeds {MAX_LINE_BYTES} B: {bullet}")
             lines.append(bullet)

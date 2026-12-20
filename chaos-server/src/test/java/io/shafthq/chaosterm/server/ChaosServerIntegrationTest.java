@@ -611,7 +611,7 @@ public final class ChaosServerIntegrationTest {
             awaitTmuxPaneContains(deskSock, deskSessionName, "--install-autostart", 5000);
             awaitTmuxPaneEndsWithPrompt(deskSock, deskSessionName, visiblePrompt, 5000);
 
-            try (PtySessionManager mobileMgr = new PtySessionManager(true, deskSock)) {
+            try (PtySessionManager mobileMgr = new PtySessionManager(true, deskSock, "headless")) {
                 SessionSummary attached = mobileMgr.listSessions().stream()
                         .filter(s -> "desk".equals(s.backend()) || s.title().startsWith("desk #") || s.title().contains(deskSessionName))
                         .findFirst()
@@ -1163,11 +1163,11 @@ public final class ChaosServerIntegrationTest {
         Process proc = pb.start();
         byte[] out;
         try (InputStream in = proc.getInputStream()) {
+            out = in.readAllBytes();
             if (!proc.waitFor(10, TimeUnit.SECONDS)) {
                 terminateTestProcessTree(proc);
                 throw new AssertionError("Command timed out: " + argv);
             }
-            out = in.readAllBytes();
         } finally {
             terminateTestProcessTree(proc);
         }
@@ -1521,7 +1521,11 @@ public final class ChaosServerIntegrationTest {
         String hookOut;
         try {
             hookOut = new String(hookProc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            assertTrue(hookProc.waitFor(5, TimeUnit.SECONDS) && hookProc.exitValue() == 0,
+            if (!hookProc.waitFor(5, TimeUnit.SECONDS)) {
+                terminateTestProcessTree(hookProc);
+                throw new AssertionError("TC-ADV2-03a: desktop-terminal-hook.sh timed out");
+            }
+            assertTrue(hookProc.exitValue() == 0,
                     "TC-ADV2-03a: desktop-terminal-hook.sh must survive non-zero tmux exit without killing interactive bash");
         } finally {
             terminateTestProcessTree(hookProc);
@@ -1581,7 +1585,7 @@ public final class ChaosServerIntegrationTest {
             }
             assertTrue(bothAttached, "Both simulated desktop tmux clients must attach before discovery starts");
 
-            try (PtySessionManager mgr = new PtySessionManager(true, c3Sock)) {
+            try (PtySessionManager mgr = new PtySessionManager(true, c3Sock, "headless")) {
                 SessionSummary headless = mgr.startSession("bg-worker", "/tmp", 90, 28, "/bin/sh", "tmux", Boolean.FALSE);
                 List<SessionSummary> initial = mgr.listSessions(true);
                 assertTrue(initial.stream().anyMatch(s -> s.title().startsWith("my session · ")),
@@ -1597,7 +1601,9 @@ public final class ChaosServerIntegrationTest {
                 Process mouseQuery = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", c3Sock, "show-options", "-v", "-t", "chaos-desk-213412-5501", "mouse")
                         .redirectErrorStream(true).start();
                 String mouseVal = new String(mouseQuery.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
-                mouseQuery.waitFor(2, TimeUnit.SECONDS);
+                if (!mouseQuery.waitFor(2, TimeUnit.SECONDS)) {
+                    terminateTestProcessTree(mouseQuery);
+                }
                 assertTrue(!"on".equalsIgnoreCase(mouseVal),
                         "TC-ADV2-03c: daemon must NOT force `mouse on` onto desktop chaos-desk-* sessions, got: " + mouseVal);
 
@@ -1639,7 +1645,14 @@ public final class ChaosServerIntegrationTest {
                 while (System.nanoTime() < reapDeadlineNs) {
                     Process hasProc = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", c3Sock, "has-session", "-t", "chaos-desk-213412-5501")
                             .redirectErrorStream(true).start();
-                    hasProc.waitFor(1, TimeUnit.SECONDS);
+                    try (java.io.InputStream hasOut = hasProc.getInputStream()) {
+                        hasOut.readAllBytes();
+                        if (!hasProc.waitFor(1, TimeUnit.SECONDS)) {
+                            terminateTestProcessTree(hasProc);
+                        }
+                    } finally {
+                        terminateTestProcessTree(hasProc);
+                    }
                     boolean inList = mgr.listSessions().stream().anyMatch(s -> s.sessionId().equals(desk1.sessionId()));
                     if (hasProc.exitValue() != 0 && !inList) {
                         reaped = true;
@@ -1654,7 +1667,16 @@ public final class ChaosServerIntegrationTest {
         } finally {
             terminateTestProcessTree(extGuiClient1);
             terminateTestProcessTree(extGuiClient2);
-            new ProcessBuilder(resolveSystemBinary("tmux"), "-L", c3Sock, "kill-server").start().waitFor(2, TimeUnit.SECONDS);
+            Process killServer = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", c3Sock, "kill-server")
+                    .redirectErrorStream(true).start();
+            try (java.io.InputStream killOut = killServer.getInputStream()) {
+                killOut.readAllBytes();
+                if (!killServer.waitFor(2, TimeUnit.SECONDS)) {
+                    terminateTestProcessTree(killServer);
+                }
+            } finally {
+                terminateTestProcessTree(killServer);
+            }
         }
     }
 

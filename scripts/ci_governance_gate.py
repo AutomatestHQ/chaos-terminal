@@ -23,6 +23,7 @@ Python 3.10+ standard library only (zero external pip dependencies, RETRO-CARBON
 from __future__ import annotations
 
 import argparse
+import ast
 from concurrent.futures import Future, ThreadPoolExecutor
 import fnmatch
 import hashlib
@@ -181,6 +182,9 @@ ANDROID_API29_FORBIDDEN_STDLIB_RE = re.compile(
     r"|\bFiles\.(?:readString|writeString)\s*\("
     r"|\.repeat\s*\(|\.lines\s*\("
 )
+_UNICODE_CHARACTER_CLASS_RE = re.compile(r"\b(?:Pattern\s*\.\s*)?UNICODE_CHARACTER_CLASS\b")
+_ICU_INLINE_U_FLAG_RE = re.compile(r"\(\?[idmsuxU-]*U[idmsuxU-]*[):]")
+_JAVA_THREAD_SLEEP_RE = re.compile(r"\bThread\s*\.\s*sleep\s*\(")
 _JAVA_COMMENT_OR_STRING_RE = re.compile(
     r'"""(?:\\[\s\S]|"(?!"")|[^\\"])*"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*'
 )
@@ -193,6 +197,10 @@ _CAMEL_SUBTOKEN_RE = re.compile(r"[A-Z]?[a-z]+[0-9]*|[A-Z]+(?=[A-Z][a-z]|[^A-Za-
 
 def _xml_local_name(tag: str) -> str:
     return tag.split("}", 1)[-1]
+
+
+def _split_lines_lf(text: str) -> list[str]:
+    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
 
 def _strip_java_comments_preserving_lines(source: str) -> str:
@@ -208,10 +216,77 @@ def _strip_java_comments_preserving_lines(source: str) -> str:
     return _JAVA_COMMENT_OR_STRING_RE.sub(_repl, source)
 
 
+def _strip_java_comments_and_strings_preserving_lines(source: str) -> str:
+    """Blank comments, strings, char literals, and text blocks while preserving line count and token boundaries."""
+    return _JAVA_COMMENT_OR_STRING_RE.sub(lambda m: " " + ("\n" * m.group(0).count("\n")), source)
+
+
+def _scan_java_icu_u_violations(source: str) -> list[tuple[int, str]]:
+    """Detect (?U)/inline U regex flag clusters in string literals and UNICODE_CHARACTER_CLASS in code."""
+    hits: list[tuple[int, str]] = []
+    pos = 0
+    for m in _JAVA_COMMENT_OR_STRING_RE.finditer(source):
+        code_chunk = source[pos:m.start()]
+        for m_u in _UNICODE_CHARACTER_CLASS_RE.finditer(code_chunk):
+            hits.append((source.count("\n", 0, pos + m_u.start()) + 1, m_u.group(0)))
+        tok = m.group(0)
+        if tok.startswith('"'):
+            for m_flag in _ICU_INLINE_U_FLAG_RE.finditer(tok):
+                j = m_flag.start() - 1
+                bs_count = 0
+                while j >= 0 and tok[j] == "\\":
+                    bs_count += 1
+                    j -= 1
+                if bs_count % 4 == 0:
+                    hits.append((source.count("\n", 0, m.start() + m_flag.start()) + 1, m_flag.group(0)))
+        pos = m.end()
+    tail = source[pos:]
+    for m_u in _UNICODE_CHARACTER_CLASS_RE.finditer(tail):
+        hits.append((source.count("\n", 0, pos + m_u.start()) + 1, m_u.group(0)))
+    return hits
+
+
+def _scan_python_time_sleep_violations(source: str) -> list[tuple[int, str]]:
+    """AST-based scan for time.sleep( calls (including aliases) outside comments and strings."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        return [(exc.lineno or 1, f"Syntax error prevents zero-sleep AST scan: {exc.msg}")]
+
+    time_aliases: set[str] = {"time"}
+    sleep_aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "time":
+                    time_aliases.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module == "time":
+            for alias in node.names:
+                if alias.name == "sleep":
+                    sleep_aliases.add(alias.asname or alias.name)
+
+    hits: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if (
+            isinstance(func, ast.Attribute)
+            and func.attr == "sleep"
+            and isinstance(func.value, ast.Name)
+            and func.value.id in time_aliases
+        ):
+            hits.append((node.lineno, f"Forbidden {func.value.id}.sleep( in Python test file"))
+        elif isinstance(func, ast.Name) and func.id in sleep_aliases:
+            hits.append((node.lineno, f"Forbidden time.sleep alias '{func.id}(' in Python test file"))
+    hits.sort()
+    return hits
+
+
 def compute_agents_contract_sha256(agents_md_text: str) -> str:
     """Frozen cross-swimlane deterministic AGENTS.md contract hash (Section 2.1.1)."""
     lines: list[str] = []
-    for raw_line in agents_md_text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+    for raw_line in _split_lines_lf(agents_md_text):
         stripped = raw_line.rstrip(" \t")
         if STAMP_LINE_RE.match(stripped.strip()):
             continue
@@ -239,7 +314,7 @@ def _parse_toml_text(raw_text: str) -> dict[str, object]:
     if tomllib is not None:
         return tomllib.loads(raw_text)
     result: dict[str, object] = {}
-    for raw_line in raw_text.splitlines():
+    for raw_line in _split_lines_lf(raw_text):
         line = raw_line.split("#", 1)[0].strip()
         if not line or line.startswith("["):
             continue
@@ -267,7 +342,7 @@ def list_repo_files(repo_root: Path) -> list[str]:
         if proc.returncode == 0:
             unique = {
                 p.strip()
-                for p in proc.stdout.splitlines()
+                for p in _split_lines_lf(proc.stdout)
                 if p.strip() and (repo_root / p.strip()).is_file()
             }
             return sorted(unique)
@@ -343,12 +418,12 @@ def check_agent_parity(repo_root: Path) -> list[str]:
     agents_text = agents_path.read_text(encoding="utf-8")
     expected_sha = compute_agents_contract_sha256(agents_text)
 
-    agent_lines = {line.strip() for line in agents_text.splitlines()}
+    agent_lines = {line.strip() for line in _split_lines_lf(agents_text)}
     for heading in REQUIRED_AGENTS_H2_HEADINGS:
         if heading not in agent_lines:
             errors.append(f"AGENTS.md missing required frozen H2 heading: {heading!r}")
 
-    for lineno, line in enumerate(agents_text.splitlines(), start=1):
+    for lineno, line in enumerate(_split_lines_lf(agents_text), start=1):
         m = STAMP_LINE_RE.match(line.strip())
         if m and m.group(1) != expected_sha:
             errors.append(f"AGENTS.md:{lineno} embedded GOVERNANCE-CONTRACT-SHA256={m.group(1)} != {expected_sha}")
@@ -359,7 +434,7 @@ def check_agent_parity(repo_root: Path) -> list[str]:
             errors.append(f"Missing L0 host shim: {shim_rel}")
             continue
         shim_text = shim_path.read_text(encoding="utf-8")
-        stamps = [m.group(1) for line in shim_text.splitlines() if (m := STAMP_LINE_RE.match(line.strip()))]
+        stamps = [m.group(1) for line in _split_lines_lf(shim_text) if (m := STAMP_LINE_RE.match(line.strip()))]
         if not stamps:
             errors.append(f"{shim_rel} missing `<!-- GOVERNANCE-CONTRACT-SHA256: <64-hex> -->` stamp line")
         elif any(s != expected_sha for s in stamps):
@@ -416,7 +491,7 @@ def check_agent_parity(repo_root: Path) -> list[str]:
         errors.append("Missing L1 discovery sitemap: llms.txt")
     else:
         llms_text = llms_path.read_text(encoding="utf-8").lstrip("\ufeff")
-        non_empty = [ln.strip() for ln in llms_text.splitlines() if ln.strip()]
+        non_empty = [ln.strip() for ln in _split_lines_lf(llms_text) if ln.strip()]
         if not non_empty or not non_empty[0].startswith("# "):
             errors.append("llms.txt must start with an H1 `# <Title>` heading per llmstxt.org")
         if not any(ln.startswith("> ") for ln in non_empty):
@@ -1340,7 +1415,7 @@ def check_hygiene(
 
     for yf in yaml_files:
         rel_yf = yf.relative_to(repo_root).as_posix()
-        for lineno, line in enumerate(yf.read_text(encoding="utf-8").splitlines(), start=1):
+        for lineno, line in enumerate(_split_lines_lf(yf.read_text(encoding="utf-8")), start=1):
             stripped = line.strip()
             if not stripped or stripped.startswith("#") or "uses:" not in stripped:
                 continue
@@ -1440,6 +1515,21 @@ def check_hygiene(
                         f"{rel}:{ln} -> Android API 30+ stdlib call '{m_api29.group(0).strip()}' "
                         f"forbidden under minSdk 29 zero-desugar"
                     )
+                for ln, tok in _scan_java_icu_u_violations(content):
+                    errors.append(
+                        f"{rel}:{ln} -> Android API 29 ICU regex '{tok}' rejected under minSdk 29 "
+                        f"(PatternSyntaxException)"
+                    )
+
+            if rel.endswith(".java") and "/src/test/" in rel and "Test" in Path(rel).name:
+                test_code_only = _strip_java_comments_and_strings_preserving_lines(content)
+                for m_sleep in _JAVA_THREAD_SLEEP_RE.finditer(test_code_only):
+                    ln = test_code_only.count("\n", 0, m_sleep.start()) + 1
+                    errors.append(f"{rel}:{ln} -> Forbidden Thread.sleep( in Java test file")
+
+            if rel.startswith("scripts/test_") and rel.endswith(".py") and "/" not in rel[len("scripts/"):]:
+                for ln, msg in _scan_python_time_sleep_violations(content):
+                    errors.append(f"{rel}:{ln} -> {msg}")
 
     return errors
 

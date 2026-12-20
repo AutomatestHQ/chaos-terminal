@@ -500,6 +500,161 @@ class CiGovernanceGateTests(unittest.TestCase):
         errs = cgg.check_hygiene(REPO_ROOT)
         self.assertEqual(errs, [], f"Live repository hygiene errors: {errs}")
 
+    def test_hygiene_blocks_android_api29_icu_u_flags_and_allows_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            and_dir = root / "android-app/src/main/java/io/shafthq/chaosterm/android"
+            core_dir = root / "protocol-core/src/main/java/io/shafthq/chaosterm/core"
+            srv_dir = root / "chaos-server/src/main/java/io/shafthq/chaosterm/server"
+            for d in (and_dir, core_dir, srv_dir):
+                d.mkdir(parents=True, exist_ok=True)
+
+            (and_dir / "BadIcu.java").write_text(
+                "// Android API 29 bans (?U), (?iU), and Pattern.UNICODE_CHARACTER_CLASS\n"
+                "/* (?sU) Pattern.UNICODE_CHARACTER_CLASS */\n"
+                'class BadIcu { String doc = "Pattern.UNICODE_CHARACTER_CLASS in text";\n'
+                '  String a = "\\\\(?U)";\n'
+                '  String b = "(?:USER)(?<U>x)";\n'
+                '  String c = "(?U)\\\\s+";\n'
+                '  String d = "(?iU)foo";\n'
+                '  String e = "bar\\\\\\\\(?sU)";\n'
+                '  String f = "(?U:abc)";\n'
+                '  String g = """\n'
+                "    (?imU)\n"
+                '    """;\n'
+                "  int h = Pattern.UNICODE_CHARACTER_CLASS;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (core_dir / "BadCoreIcu.java").write_text(
+                "import static java.util.regex.Pattern.UNICODE_CHARACTER_CLASS;\n"
+                'class BadCoreIcu { String p = "(?sU)"; }\n',
+                encoding="utf-8",
+            )
+            (srv_dir / "ServerIcuOk.java").write_text(
+                'class ServerIcuOk { String p = "(?U)"; int f = Pattern.UNICODE_CHARACTER_CLASS; }\n',
+                encoding="utf-8",
+            )
+
+            prelisted = [
+                "android-app/src/main/java/io/shafthq/chaosterm/android/BadIcu.java",
+                "protocol-core/src/main/java/io/shafthq/chaosterm/core/BadCoreIcu.java",
+                "chaos-server/src/main/java/io/shafthq/chaosterm/server/ServerIcuOk.java",
+            ]
+            errs = cgg.check_hygiene(root, prelisted_files=prelisted)
+            self.assertEqual(len(errs), 8, errs)
+            for needle in (
+                ("BadIcu.java:6", "(?U)"),
+                ("BadIcu.java:7", "(?iU)"),
+                ("BadIcu.java:8", "(?sU)"),
+                ("BadIcu.java:9", "(?U:"),
+                ("BadIcu.java:11", "(?imU)"),
+                ("BadIcu.java:13", "Pattern.UNICODE_CHARACTER_CLASS"),
+                ("BadCoreIcu.java:1", "Pattern.UNICODE_CHARACTER_CLASS"),
+                ("BadCoreIcu.java:2", "(?sU)"),
+            ):
+                self.assertTrue(any(needle[0] in e and needle[1] in e for e in errs), (needle, errs))
+
+    def test_hygiene_blocks_sleep_in_java_and_python_tests_without_comment_false_positives(self) -> None:
+        j_sleep = "Thread" + ".sleep"
+        p_sleep = "time" + ".sleep"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            srv_test = root / "chaos-server/src/test/java/io/shafthq/chaosterm/server"
+            and_test = root / "android-app/src/test/java/io/shafthq/chaosterm/android"
+            srv_main = root / "chaos-server/src/main/java/io/shafthq/chaosterm/server"
+            scripts_dir = root / "scripts"
+            for d in (srv_test, and_test, srv_main, scripts_dir):
+                d.mkdir(parents=True, exist_ok=True)
+
+            (srv_test / "BadSleepTest.java").write_text(
+                f"// {j_sleep}(10);\n"
+                f"/* {j_sleep}(20); */\n"
+                f'class BadSleepTest {{ String s = "{j_sleep}(30)";\n'
+                f"  void f() throws Exception {{ {j_sleep}(5); }}\n"
+                "  void g() throws Exception { Thread/*x*/.sleep(1); } }\n",
+                encoding="utf-8",
+            )
+            (and_test / "TestHelperSleep.java").write_text(
+                f"class TestHelperSleep {{ void h() throws Exception {{ java.lang.{j_sleep}(2); }} }}\n",
+                encoding="utf-8",
+            )
+            (srv_main / "MainSleepOk.java").write_text(
+                f"class MainSleepOk {{ void ok() throws Exception {{ {j_sleep}(1); }} }}\n",
+                encoding="utf-8",
+            )
+            (scripts_dir / "test_bad_sleep.py").write_text(
+                f"# {p_sleep}(1)\n"
+                f'"""{p_sleep}(2)"""\n'
+                "import time as t\n"
+                "from time import sleep as snooze\n"
+                f'S = "{p_sleep}(3)"\n'
+                f"{p_sleep}(0.01)\n"
+                "t.sleep(0.01)\n"
+                "snooze(0.01)\n",
+                encoding="utf-8",
+            )
+            (scripts_dir / "test_syntax_bad.py").write_text("def broken(:\n", encoding="utf-8")
+            (scripts_dir / "non_test_helper.py").write_text(f"import time\n{p_sleep}(0.01)\n", encoding="utf-8")
+
+            prelisted = [
+                "chaos-server/src/test/java/io/shafthq/chaosterm/server/BadSleepTest.java",
+                "android-app/src/test/java/io/shafthq/chaosterm/android/TestHelperSleep.java",
+                "chaos-server/src/main/java/io/shafthq/chaosterm/server/MainSleepOk.java",
+                "scripts/test_bad_sleep.py",
+                "scripts/test_syntax_bad.py",
+                "scripts/non_test_helper.py",
+            ]
+            errs = cgg.check_hygiene(root, prelisted_files=prelisted)
+            self.assertEqual(len(errs), 7, errs)
+            for needle in (
+                "BadSleepTest.java:4",
+                "BadSleepTest.java:5",
+                "TestHelperSleep.java:1",
+                "test_bad_sleep.py:6",
+                "test_bad_sleep.py:7",
+                "test_bad_sleep.py:8",
+                "test_syntax_bad.py:1",
+            ):
+                self.assertTrue(any(needle in e for e in errs), (needle, errs))
+
+    def test_cr_crlf_and_unicode_sep_alignment_in_parity_toml_and_hygiene(self) -> None:
+        self.assertEqual(cgg._split_lines_lf("a\r\nb\rc\nd\u2028e\x85f\fg\vh"), ["a", "b", "c", "d\u2028e\x85f\fg\vh"])
+        orig_toml = cgg.tomllib
+        try:
+            cgg.tomllib = None  # type: ignore[assignment]
+            parsed = cgg._parse_toml_text('project_doc = "AGENTS.md"\r# note\r\nprotected_globs = ["*.p12"]\r\n')
+            self.assertEqual(parsed["project_doc"], "AGENTS.md")
+            self.assertEqual(parsed["protected_globs"], ["*.p12"])
+        finally:
+            cgg.tomllib = orig_toml
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _seed_valid_synthetic_repo(root)
+            for rel in ("AGENTS.md", "CLAUDE.md", "llms.txt"):
+                p = root / rel
+                raw = p.read_text(encoding="utf-8")
+                sep = "\r\n" if rel != "CLAUDE.md" else "\r"
+                p.write_bytes(raw.replace("\n", sep).encode("utf-8"))
+            self.assertEqual(cgg.check_agent_parity(root), [])
+
+            agents = root / "AGENTS.md"
+            spoof = agents.read_text(encoding="utf-8").replace(
+                "## Canonical Commands", "Prefix\u2028## Canonical Commands", 1
+            )
+            agents.write_text(spoof, encoding="utf-8")
+            errs = cgg.check_agent_parity(root)
+            self.assertTrue(any("Canonical Commands" in e for e in errs), errs)
+
+            wf = root / ".github/workflows/ci.yml"
+            wf.write_bytes(
+                b"name: CI\r\njobs:\r  b:\r\n    # line4\xe2\x80\xa8note\r\n"
+                b"    steps:\r\n      - uses: actions/checkout@v4\r\n"
+            )
+            hy_errs = cgg.check_hygiene(root, prelisted_files=[])
+            self.assertTrue(any("ci.yml:6" in e and "unpinned GitHub Action" in e for e in hy_errs), hy_errs)
+
     def test_dependabot_grouped_weekly_and_cyclonedx_plugin_management_parity(self) -> None:
         dep_yml = (REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
         self.assertIn('package-ecosystem: "maven"', dep_yml)

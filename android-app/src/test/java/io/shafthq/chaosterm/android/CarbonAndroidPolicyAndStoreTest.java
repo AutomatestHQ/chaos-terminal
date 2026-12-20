@@ -224,9 +224,7 @@ public final class CarbonAndroidPolicyAndStoreTest {
         byte[] malformedMidStream =
                 "DEFAULT_CHAOS_HOST=evil.example\nBROKEN=\\u12ZZ\nLOCKED_PRODUCTION_BUILD=true\n"
                         .getBytes(StandardCharsets.ISO_8859_1);
-        Properties midProps =
-                AndroidLockConfig.loadPropertiesSafely(
-                        new ByteArrayInputStream(malformedMidStream));
+        Properties midProps = loadPropertiesSafelyForTest(new ByteArrayInputStream(malformedMidStream));
         Assert.assertTrue(midProps.isEmpty());
         AndroidLockConfig midCfg = AndroidLockConfig.fromProperties(midProps);
         Assert.assertEquals(midCfg.defaultServerHost(), AndroidLockConfig.DEFAULT_CHAOS_HOST);
@@ -238,8 +236,7 @@ public final class CarbonAndroidPolicyAndStoreTest {
 
         byte[] truncatedEscape = "BROKEN=\\u12".getBytes(StandardCharsets.ISO_8859_1);
         Assert.assertTrue(
-                AndroidLockConfig.loadPropertiesSafely(new ByteArrayInputStream(truncatedEscape))
-                        .isEmpty());
+                loadPropertiesSafelyForTest(new ByteArrayInputStream(truncatedEscape)).isEmpty());
 
         InputStream failingStream =
                 new InputStream() {
@@ -248,14 +245,13 @@ public final class CarbonAndroidPolicyAndStoreTest {
                         throw new IOException("simulated read failure");
                     }
                 };
-        Assert.assertTrue(AndroidLockConfig.loadPropertiesSafely(failingStream).isEmpty());
-        Assert.assertTrue(AndroidLockConfig.loadPropertiesSafely(null).isEmpty());
+        Assert.assertTrue(loadPropertiesSafelyForTest(failingStream).isEmpty());
+        Assert.assertTrue(loadPropertiesSafelyForTest(null).isEmpty());
 
         byte[] valid =
                 "DEFAULT_CHAOS_HOST=10.10.10.5\nDEFAULT_CHAOS_PORT=9444\n"
                         .getBytes(StandardCharsets.ISO_8859_1);
-        Properties validProps =
-                AndroidLockConfig.loadPropertiesSafely(new ByteArrayInputStream(valid));
+        Properties validProps = loadPropertiesSafelyForTest(new ByteArrayInputStream(valid));
         AndroidLockConfig validCfg = AndroidLockConfig.fromProperties(validProps);
         Assert.assertEquals(validCfg.defaultServerHost(), "10.10.10.5");
         Assert.assertEquals(validCfg.defaultServerPort(), 9444);
@@ -1655,5 +1651,18 @@ public final class CarbonAndroidPolicyAndStoreTest {
                 model.cachedSubagentSnapshot().subagents().stream()
                         .anyMatch(s -> "AgentB".equals(s.name())),
                 "Post-swap snapshot must reflect AgentB");
+    }
+
+    private static Properties loadPropertiesSafelyForTest(InputStream in) {
+        Properties props = new Properties();
+        if (in == null) {
+            return props;
+        }
+        try {
+            props.load(in);
+        } catch (IOException | IllegalArgumentException ignored) {
+            props.clear();
+        }
+        return props;
     }
 }

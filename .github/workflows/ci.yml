@@ -80,6 +80,33 @@ jobs:
         run: |
           python scripts/test_provisioning_parity.py
 
+  protocol-core-fast-unit:
+    name: Fast protocol-core Unit Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest","windows-latest"]') || fromJSON('["ubuntu-latest","macos-latest","windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Temurin JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: "temurin"
+          java-version: "17"
+          cache: "maven"
+
+      - name: Run protocol-core TestNG suite
+        run: bash scripts/mvn_retry.sh -B -ntp -pl protocol-core test
+
   jvm-protocol-and-chaos-server:
     name: Build & Test protocol-core and Daemon JAR (${{ matrix.os }})
     strategy:
@@ -230,6 +257,11 @@ jobs:
             chaos-server/src/main/resources/bridges/tmux_raw_bridge.py
           python3 scripts/test_bridge_safety.py
           if [ -x /usr/bin/python3 ]; then
+            /usr/bin/python3 -m py_compile \
+              scripts/test_bridge_safety.py \
+              chaos-server/src/main/resources/bridges/posix_desktop_attach.py \
+              chaos-server/src/main/resources/bridges/posix_pty_bridge.py \
+              chaos-server/src/main/resources/bridges/tmux_raw_bridge.py
             /usr/bin/python3 scripts/test_bridge_safety.py
           fi
 
@@ -239,3 +271,23 @@ jobs:
             -Dtest=BridgeSafetyRegressionTest,HostSudoSupportTest,Pdca3ServerVerificationTest \
             -Dsurefire.failIfNoSpecifiedTests=false \
             -DexcludedGroups=linux-n-tty
+          python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+          names = {
+              "BridgeSafetyRegressionTest",
+              "HostSudoSupportTest",
+              "Pdca3ServerVerificationTest",
+          }
+          total = 0
+          seen = set()
+          for path in glob.glob("chaos-server/target/surefire-reports/TEST-*.xml"):
+              root = ET.parse(path).getroot()
+              cls = root.attrib.get("name", "").rsplit(".", 1)[-1]
+              if cls in names:
+                  seen.add(cls)
+                  total += int(root.attrib.get("tests", "0"))
+          if seen != names or total <= 0:
+              raise SystemExit(f"macOS targeted tests missing or empty: seen={sorted(seen)} total={total}")
+          print(f"macOS targeted Surefire tests executed: {total}")
+          PY

@@ -274,11 +274,56 @@ public final class PtySessionManager implements AutoCloseable {
         this(enableTmuxDiscovery, tmuxSocketName, new LinuxProcTreeInspector());
     }
 
+    /**
+     * Test/CI constructor that pins desktop GUI launch mode (for example {@code headless}) so
+     * isolated tmux discovery never spawns host Terminal/osascript windows.
+     */
+    public PtySessionManager(
+            boolean enableTmuxDiscovery, String tmuxSocketName, String configuredDesktopTerminal) {
+        this(
+                enableTmuxDiscovery,
+                tmuxSocketName,
+                TMUX_POLL_INTERVAL_MS,
+                RuntimeDaemonConfig.DEFAULT_MAX_SESSIONS,
+                SCROLLBACK_BUFFER_BYTES,
+                INITIAL_TAIL_REPLAY_BYTES,
+                MAX_RECENT_EXITED_SESSIONS,
+                RECENT_EXITED_SCROLLBACK_TTL_MS,
+                null,
+                null,
+                configuredDesktopTerminal,
+                ServerRetrospectiveStore.inMemory(),
+                new LinuxProcTreeInspector(),
+                HookSignalReader.fromEnvironment());
+    }
+
     public PtySessionManager(
             boolean enableTmuxDiscovery,
             String tmuxSocketName,
             LinuxProcTreeInspector procInspector) {
         this(enableTmuxDiscovery, tmuxSocketName, procInspector, HookSignalReader.fromEnvironment());
+    }
+
+    public PtySessionManager(
+            boolean enableTmuxDiscovery,
+            String tmuxSocketName,
+            LinuxProcTreeInspector procInspector,
+            String configuredDesktopTerminal) {
+        this(
+                enableTmuxDiscovery,
+                tmuxSocketName,
+                TMUX_POLL_INTERVAL_MS,
+                RuntimeDaemonConfig.DEFAULT_MAX_SESSIONS,
+                SCROLLBACK_BUFFER_BYTES,
+                INITIAL_TAIL_REPLAY_BYTES,
+                MAX_RECENT_EXITED_SESSIONS,
+                RECENT_EXITED_SCROLLBACK_TTL_MS,
+                null,
+                null,
+                configuredDesktopTerminal,
+                ServerRetrospectiveStore.inMemory(),
+                procInspector,
+                HookSignalReader.fromEnvironment());
     }
 
     public PtySessionManager(
