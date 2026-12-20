@@ -189,6 +189,37 @@ public final class ChaosDaemonCliSecurityTest {
         }
     }
 
+    @Test
+    public void statusJsonAndPairUriAreParsedAndStatusJsonLeaksNoSecrets() {
+        ChaosDaemonMain.CliOptions status = ChaosDaemonMain.parseArgs(new String[] {"--status-json"});
+        Assert.assertTrue(status.statusJson());
+        ChaosDaemonMain.CliOptions pair = ChaosDaemonMain.parseArgs(new String[] {"--pair-uri"});
+        Assert.assertTrue(pair.pairUri());
+
+        ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+        ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+        long started = System.nanoTime();
+        int exit;
+        try (PrintStream out = new PrintStream(outBuf, true, StandardCharsets.UTF_8);
+                PrintStream err = new PrintStream(errBuf, true, StandardCharsets.UTF_8)) {
+            exit = ChaosDaemonMain.executeCli(new String[] {"--status-json"}, Map.of(), out, err);
+        }
+        long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
+        String json = outBuf.toString(StandardCharsets.UTF_8).trim();
+        Assert.assertTrue(json.startsWith("{") && json.endsWith("}"), json);
+        Assert.assertTrue(json.contains("\"version\""), json);
+        Assert.assertTrue(json.contains("\"mtlsListener\""), json);
+        Assert.assertTrue(json.contains("\"pinnedClientSpkiCount\""), json);
+        Assert.assertFalse(json.toLowerCase().contains("password"), json);
+        Assert.assertFalse(json.contains("BEGIN "), json);
+        Assert.assertTrue(elapsedMs < 500L, "status-json exceeded 500ms: " + elapsedMs);
+        Assert.assertTrue(
+                exit == ChaosDaemonMain.EX_OK
+                        || exit == ChaosDaemonMain.EX_CONFIG
+                        || exit == ChaosDaemonMain.EX_UNAVAILABLE,
+                "unexpected status-json exit " + exit);
+    }
+
     private static SecurityException expectSecurityException(Runnable action) {
         try {
             action.run();

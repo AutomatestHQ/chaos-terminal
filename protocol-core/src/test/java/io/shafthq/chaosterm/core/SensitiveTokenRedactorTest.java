@@ -93,6 +93,26 @@ public final class SensitiveTokenRedactorTest {
     }
 
     @Test
+    public void redactsWindowsNbspPathsUnicodeSpacesAndLoneCarriageReturn() {
+        String nbspBranch1 = "C:\\Users\\mary\u00A0\\secrets";
+        String nbspBranch2 = "C:\\Users\\mary\u00A0a b\nnext";
+        String out1 = SensitiveTokenRedactor.redact(nbspBranch1);
+        String out2 = SensitiveTokenRedactor.redact(nbspBranch2);
+        Assert.assertFalse(out1.contains("mary"), out1);
+        Assert.assertFalse(out2.contains("mary"), out2);
+
+        for (String spacer : new String[] {"\u1680", "\u2003", "\u205F"}) {
+            String raw = "/" + "home/erin" + spacer + "docs/file";
+            String redacted = SensitiveTokenRedactor.redact(raw);
+            Assert.assertFalse(redacted.contains("erin"), spacer + " -> " + redacted);
+        }
+
+        String loneCr = "keep\ralice-secret";
+        String loneOut = SensitiveTokenRedactor.redact(loneCr);
+        Assert.assertFalse(loneOut.contains("\r"), "lone CR must be normalized: " + loneOut);
+    }
+
+    @Test
     public void redactsAuthorizationSchemesJsonEscapedMultilineAndPathsWithSpaces() {
         String rawAuth = "Authorization: Basic dXNlcjpwYXNz"
                 + " | authorization: Token ghp_tok_123"

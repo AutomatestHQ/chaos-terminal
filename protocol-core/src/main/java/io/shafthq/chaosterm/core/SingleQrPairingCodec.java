@@ -1,0 +1,167 @@
+package io.shafthq.chaosterm.core;
+
+import java.net.URI;
+import java.net.URLDecoder;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * Dual-pin Single-QR mTLS 1.3 + SPKI pairing URI codec shared by the workstation generator and
+ * Android intake. Fail-closed: rejects unknown schemes, non-TLSv1.3 transports, malformed pins,
+ * and any secret/token query keys.
+ */
+public final class SingleQrPairingCodec {
+
+    public static final String SCHEME = "chaosterm";
+    public static final String HOST = "pair";
+    public static final String PATH = "/v1";
+    public static final String TLS_PROTOCOL = PinnedMtlsFactory.TLS_PROTOCOL;
+
+    private static final int SPKI_HEX_LEN = 64;
+
+    private SingleQrPairingCodec() {}
+
+    public record Payload(
+            String serverSpkiSha256Hex,
+            String nextServerSpkiSha256Hex,
+            String clientSpkiSha256Hex,
+            String slots) {}
+
+    public static String encode(Payload payload) {
+        Objects.requireNonNull(payload, "payload");
+        String server = requireSpki("serverSpki", payload.serverSpkiSha256Hex());
+        String next = optionalSpki("nextServerSpki", payload.nextServerSpkiSha256Hex());
+        String client = optionalSpki("clientSpki", payload.clientSpkiSha256Hex());
+        String slots = normalizeSlots(payload.slots());
+        StringBuilder sb = new StringBuilder(192);
+        sb.append(SCHEME).append("://").append(HOST).append(PATH);
+        sb.append("?tls=").append(TLS_PROTOCOL);
+        sb.append("&serverSpki=").append(server);
+        if (!next.isEmpty()) {
+            sb.append("&nextServerSpki=").append(next);
+        }
+        if (!client.isEmpty()) {
+            sb.append("&clientSpki=").append(client);
+        }
+        sb.append("&slots=").append(slots);
+        return sb.toString();
+    }
+
+    public static Payload decode(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            throw new IllegalArgumentException("pairing URI must not be blank");
+        }
+        URI uri;
+        try {
+            uri = URI.create(raw.trim());
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("pairing URI is malformed");
+        }
+        if (!SCHEME.equalsIgnoreCase(uri.getScheme())
+                || !HOST.equalsIgnoreCase(uri.getHost())
+                || !PATH.equals(uri.getPath())) {
+            throw new IllegalArgumentException("pairing URI must be chaosterm://pair/v1");
+        }
+        Map<String, String> query = parseQuery(uri.getRawQuery());
+        rejectSecretKeys(query);
+        String tls = query.getOrDefault("tls", "");
+        if (!TLS_PROTOCOL.equals(tls)) {
+            throw new IllegalArgumentException("pairing URI requires TLSv1.3");
+        }
+        String server = requireSpki("serverSpki", query.get("serverSpki"));
+        String next = optionalSpki("nextServerSpki", query.get("nextServerSpki"));
+        String client = optionalSpki("clientSpki", query.get("clientSpki"));
+        String slots = normalizeSlots(query.get("slots"));
+        return new Payload(server, next, client, slots);
+    }
+
+    public static boolean acceptsPinnedServerSpki(Payload payload, String currentlyPinnedSpkiHex) {
+        if (payload == null || currentlyPinnedSpkiHex == null || currentlyPinnedSpkiHex.trim().isEmpty()) {
+            return false;
+        }
+        String pinned = currentlyPinnedSpkiHex.trim().toLowerCase(Locale.ROOT);
+        return pinned.equals(payload.serverSpkiSha256Hex())
+                || (!payload.nextServerSpkiSha256Hex().isEmpty()
+                        && pinned.equals(payload.nextServerSpkiSha256Hex()));
+    }
+
+    private static Map<String, String> parseQuery(String rawQuery) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (rawQuery == null || rawQuery.isEmpty()) {
+            return out;
+        }
+        for (String part : rawQuery.split("&")) {
+            if (part.isEmpty()) {
+                continue;
+            }
+            int eq = part.indexOf('=');
+            String key = urlDecode(eq < 0 ? part : part.substring(0, eq));
+            String value = eq < 0 ? "" : urlDecode(part.substring(eq + 1));
+            if (out.containsKey(key)) {
+                throw new IllegalArgumentException("duplicate pairing URI query key");
+            }
+            out.put(key, value);
+        }
+        return out;
+    }
+
+    private static void rejectSecretKeys(Map<String, String> query) {
+        for (String key : query.keySet()) {
+            String lower = key.toLowerCase(Locale.ROOT);
+            if (lower.contains("token")
+                    || lower.contains("secret")
+                    || lower.contains("password")
+                    || lower.contains("passwd")
+                    || lower.contains("private")) {
+                throw new IllegalArgumentException("pairing URI must not carry secret query keys");
+            }
+        }
+    }
+
+    private static String requireSpki(String field, String raw) {
+        String hex = optionalSpki(field, raw);
+        if (hex.isEmpty()) {
+            throw new IllegalArgumentException(field + " must be 64 hex chars");
+        }
+        return hex;
+    }
+
+    private static String optionalSpki(String field, String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return "";
+        }
+        String hex = raw.trim().toLowerCase(Locale.ROOT);
+        if (hex.length() != SPKI_HEX_LEN) {
+            throw new IllegalArgumentException(field + " must be 64 hex chars");
+        }
+        for (int i = 0; i < hex.length(); i++) {
+            char c = hex.charAt(i);
+            boolean hexChar = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            if (!hexChar) {
+                throw new IllegalArgumentException(field + " must be 64 hex chars");
+            }
+        }
+        return hex;
+    }
+
+    private static String normalizeSlots(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return "chaosterm";
+        }
+        String slots = raw.trim().toLowerCase(Locale.ROOT);
+        if (!slots.matches("chaosterm(,chaoscontrol)?")) {
+            throw new IllegalArgumentException("slots must be chaosterm or chaosterm,chaoscontrol");
+        }
+        return slots;
+    }
+
+    private static String urlDecode(String raw) {
+        try {
+            return URLDecoder.decode(raw, "UTF-8");
+        } catch (java.io.UnsupportedEncodingException ex) {
+            throw new IllegalArgumentException("pairing URI query is not UTF-8");
+        }
+    }
+}

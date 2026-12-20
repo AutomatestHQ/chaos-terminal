@@ -907,9 +907,11 @@ def dead_pane_watchdog():
         time.sleep(0.04)
 
 
-threading.Thread(target=dead_pane_watchdog, daemon=True).start()
+# Hold the FIFO writer open before the watchdog can reap a dead pane, otherwise
+# close_fifo_writer_hold() can race ahead of the reader open under CI load.
 _fifo_writer_hold_box = [open_fifo_verified(fifo_path, os.O_WRONLY | os.O_NONBLOCK, uid)]
 _fifo_hold_lock = threading.Lock()
+threading.Thread(target=dead_pane_watchdog, daemon=True).start()
 
 
 def close_fifo_writer_hold():

@@ -62,7 +62,8 @@ final class AnsiTerminalTextSupport {
             }
         }
         if (!trimmed.isEmpty() && pendingB64.length() < maxOscChars * 2) {
-            pendingB64.append(trimmed);
+            int room = (maxOscChars * 2) - pendingB64.length();
+            pendingB64.append(trimmed, 0, Math.min(trimmed.length(), room));
         }
         int fullQuadsLen = (pendingB64.length() / 4) * 4;
         if (finalChunk && pendingB64.length() > 0) {

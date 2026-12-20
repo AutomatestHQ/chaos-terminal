@@ -110,7 +110,7 @@ public final class ReadOnlyInputRegressionTest {
                     1_500L,
                     4_096);
 
-            try (PtySessionManager mgr = new PtySessionManager(true, sock)) {
+            try (PtySessionManager mgr = new PtySessionManager(true, sock, "headless")) {
                 String prepped = mgr.resolveAndPrepareActiveTmuxPaneForInput(sessName);
                 Assert.assertEquals(prepped, activeBefore);
 

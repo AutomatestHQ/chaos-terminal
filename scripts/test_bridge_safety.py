@@ -749,5 +749,18 @@ class PosixPtyBridgeSafetyTest(unittest.TestCase):
                 proc.wait(timeout=2.0)
 
 
+    def test_fifo_writer_hold_opens_before_dead_pane_watchdog(self):
+        source = TMUX_BRIDGE_PATH.read_text(encoding="utf-8")
+        hold_at = source.find("_fifo_writer_hold_box = [open_fifo_verified(")
+        watch_at = source.find("threading.Thread(target=dead_pane_watchdog")
+        self.assertGreaterEqual(hold_at, 0, "FIFO writer hold open is missing")
+        self.assertGreaterEqual(watch_at, 0, "dead_pane_watchdog thread start is missing")
+        self.assertLess(
+            hold_at,
+            watch_at,
+            "FIFO writer hold must open before dead_pane_watchdog starts",
+        )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

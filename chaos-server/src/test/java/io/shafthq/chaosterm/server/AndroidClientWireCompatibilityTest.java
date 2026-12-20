@@ -596,7 +596,7 @@ public final class AndroidClientWireCompatibilityTest {
                 cfg, () -> new GoogleOidcVerifier.JwksResponse(jwks, java.util.Optional.of("max-age=600")), java.time.Clock.systemUTC());
         KernelArpMacGate arpGate = new KernelArpMacGate(cfg, arpFile, (a, t) -> java.util.Optional.empty(), false);
 
-        try (PtySessionManager pty = new PtySessionManager(true, raceSock);
+        try (PtySessionManager pty = new PtySessionManager(true, raceSock, "headless");
              MtlsWebSocketServer ws = new MtlsWebSocketServer(
                      cfg, srvSsl, 0, java.net.InetAddress.getByName("127.0.0.1"), arpGate, oidc, pty, srvId)) {
             int relayPort = ws.startLoopbackInternetRelay(0);
@@ -699,7 +699,7 @@ public final class AndroidClientWireCompatibilityTest {
     @Test(groups = "posix-pty")
     public void verifyCycle3ForceDiscoveryTruePartialReplayAndPreExistingDeskOrphanReap() throws Exception {
         String sock = "adv3-act-" + java.util.UUID.randomUUID().toString().substring(0, 8);
-        try (PtySessionManager pty = new PtySessionManager(true, sock)) {
+        try (PtySessionManager pty = new PtySessionManager(true, sock, "headless")) {
             // ADV3-01: Immediate tmux session created within <50ms of constructor's t=0 poll MUST be returned by listSessions(true)
             int rc = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", sock, "new-session", "-d", "-s", "chaos-desk-instant", "-x", "180", "-y", "44")
                     .start().waitFor();

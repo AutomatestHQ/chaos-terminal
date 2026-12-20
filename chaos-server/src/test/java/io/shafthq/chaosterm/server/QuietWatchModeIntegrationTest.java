@@ -676,7 +676,7 @@ public final class QuietWatchModeIntegrationTest {
                         "Pre-existing tmux pane must render historical prompt before attach");
                 List<WsEnvelope> tmuxAlerts = new java.util.concurrent.CopyOnWriteArrayList<>();
                 List<String> tmuxExits = new java.util.concurrent.CopyOnWriteArrayList<>();
-                try (PtySessionManager tmuxPty = new PtySessionManager(true, sock, new LinuxProcTreeInspector())) {
+                try (PtySessionManager tmuxPty = new PtySessionManager(true, sock, new LinuxProcTreeInspector(), "headless")) {
                     tmuxPty.addSessionAlertListener(tmuxAlerts::add);
                     tmuxPty.addSessionExitListener((id, code) -> tmuxExits.add(id + ":" + code));
 

@@ -199,19 +199,6 @@ public final class AndroidLockConfig {
         return out.toByteArray();
     }
 
-    static Properties loadPropertiesSafely(InputStream in) {
-        Properties props = new Properties();
-        if (in == null) {
-            return props;
-        }
-        try {
-            props.load(in);
-        } catch (IOException | IllegalArgumentException ignored) {
-            props.clear();
-        }
-        return props;
-    }
-
     static AndroidLockConfig fromProperties(Properties props) {
         Properties safeProps = (props != null) ? props : new Properties();
         int parsedPort = DEFAULT_CHAOS_PORT;

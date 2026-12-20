@@ -104,6 +104,8 @@ public final class ChaosDaemonMain {
             boolean doctorJson,
             boolean doctorQuiet,
             boolean doctorOffline,
+            boolean statusJson,
+            boolean pairUri,
             Path explicitConfigPath,
             Path explicitDaemonPropsPath,
             CliRuntimeOverrides runtimeOverrides) {
@@ -126,6 +128,8 @@ public final class ChaosDaemonMain {
                     lanOnly,
                     probeOnly,
                     printVersion,
+                    false,
+                    false,
                     false,
                     false,
                     false,
@@ -296,6 +300,17 @@ public final class ChaosDaemonMain {
             return EX_OK;
         }
 
+        if (options.statusJson() && options.pairUri()) {
+            err.println("ChaosTerminal CLI error: --status-json and --pair-uri are mutually exclusive");
+            return EX_USAGE;
+        }
+        if (options.statusJson()) {
+            return runStatusJson(options, safeEnv, out, err);
+        }
+        if (options.pairUri()) {
+            return runPairUri(options, safeEnv, out, err);
+        }
+
         if (options.doctorMode()) {
             return runDoctor(options, safeEnv, probeOverride, out, err);
         }
@@ -348,6 +363,8 @@ public final class ChaosDaemonMain {
         boolean doctorJson = false;
         boolean doctorQuiet = false;
         boolean doctorOffline = false;
+        boolean statusJson = false;
+        boolean pairUri = false;
         Path explicitConfigPath = null;
         Path explicitDaemonPropsPath = null;
 
@@ -390,6 +407,8 @@ public final class ChaosDaemonMain {
                     case "--json" -> doctorJson = true;
                     case "--quiet" -> doctorQuiet = true;
                     case "--offline" -> doctorOffline = true;
+                    case "--status-json" -> statusJson = true;
+                    case "--pair-uri" -> pairUri = true;
                     case "--internet-tunnel" -> {
                         internetTunnel = true;
                         ovInternetTunnel = Boolean.TRUE;
@@ -534,6 +553,8 @@ public final class ChaosDaemonMain {
                 doctorJson,
                 doctorQuiet,
                 doctorOffline,
+                statusJson,
+                pairUri,
                 explicitConfigPath,
                 explicitDaemonPropsPath,
                 overrides);
@@ -559,6 +580,8 @@ public final class ChaosDaemonMain {
         out.println("  --version, -v                     Print daemon version banner");
         out.println("  --help, -h                        Print this help message");
         out.println("  --doctor [--json] [--quiet] [--offline]  Run 7-gate zero-PII self-test (exit 0/69/78)");
+        out.println("  --status-json                     Print <500ms mesh readiness JSON (zero secrets)");
+        out.println("  --pair-uri                        Print Single-QR mTLS 1.3 + SPKI pairing URI");
         out.println("  --probe                           Print redacted hardware fingerprint hashes");
         out.println("  --config <path>                   External 0600 chaosterm-lock.properties path");
         out.println("  --daemon-props <path>             External 0600 daemon.properties path");
@@ -805,6 +828,119 @@ public final class ChaosDaemonMain {
             }
         }
         return finalExitCode;
+    }
+
+    private static int runStatusJson(
+            CliOptions options, Map<String, String> env, PrintStream out, PrintStream err) {
+        long startedNs = System.nanoTime();
+        BuildLockConfig config = null;
+        RuntimeDaemonConfig runtimeConfig = null;
+        String status = "UNAVAILABLE";
+        int exit = EX_UNAVAILABLE;
+        int pinCount = 0;
+        boolean tmuxReady = false;
+        int sessionCount = 0;
+        String listener = "down";
+        try {
+            config = BuildLockConfig.loadWithPrecedence(options.explicitConfigPath(), env);
+            RuntimeDaemonConfig.Builder rtBuilder =
+                    RuntimeDaemonConfig.builderWithFileAndEnv(options.explicitDaemonPropsPath(), env);
+            options.runtimeOverrides().applyTo(rtBuilder);
+            runtimeConfig = rtBuilder.build();
+            String clientPin = config.pinnedClientSpkiSha256Hex();
+            pinCount = (clientPin == null || clientPin.isBlank() || config.isUnsealedTemplate()) ? 0 : 1;
+            List<SessionSummary> sessions =
+                    PtySessionManager.probeReadOnlyTmuxSessions(
+                            runtimeConfig != null ? runtimeConfig.tmuxSocket() : null);
+            sessionCount = sessions.size();
+            tmuxReady = true;
+            listener = probeLocalMtlsListener(options.port()) ? "up" : "down";
+            if (config.isUnsealedTemplate()) {
+                status = "CONFIG_ERROR";
+                exit = EX_CONFIG;
+            } else {
+                status = "HEALTHY";
+                exit = EX_OK;
+            }
+        } catch (RuntimeException e) {
+            err.println(
+                    "ChaosTerminal status probe failed: "
+                            + ServerRetrospectiveStore.redactSensitiveTokens(e.getMessage()));
+            status = "CONFIG_ERROR";
+            exit = EX_CONFIG;
+        }
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs);
+        String json =
+                "{\"status\":\""
+                        + status
+                        + "\",\"version\":\""
+                        + VERSION
+                        + "\",\"mtlsListener\":\""
+                        + listener
+                        + "\",\"pinnedClientSpkiCount\":"
+                        + pinCount
+                        + ",\"tmuxReady\":"
+                        + tmuxReady
+                        + ",\"sessionCount\":"
+                        + sessionCount
+                        + ",\"elapsedMs\":"
+                        + elapsedMs
+                        + "}";
+        String redacted = io.shafthq.chaosterm.core.SensitiveTokenRedactor.redact(json);
+        out.println(redacted.equals(json) ? json : redacted);
+        return exit;
+    }
+
+    private static boolean probeLocalMtlsListener(int port) {
+        try (java.net.Socket socket = new java.net.Socket()) {
+            socket.connect(new java.net.InetSocketAddress("127.0.0.1", port), 200);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static int runPairUri(
+            CliOptions options, Map<String, String> env, PrintStream out, PrintStream err) {
+        char[] ksPass = null;
+        try {
+            BuildLockConfig config = BuildLockConfig.loadWithPrecedence(options.explicitConfigPath(), env);
+            if (config.isUnsealedTemplate()) {
+                err.println("ChaosTerminal pair URI unavailable: unsealed configuration");
+                return EX_CONFIG;
+            }
+            ksPass = config.serverKeystorePasswordChars();
+            KeyStore serverKs = loadServerKeyStore(config, ksPass);
+            X509Certificate leaf = firstLeafCertificate(serverKs);
+            String serverSpki = PinnedMtlsFactory.spkiSha256Hex(leaf);
+            String uri =
+                    io.shafthq.chaosterm.core.SingleQrPairingCodec.encode(
+                            new io.shafthq.chaosterm.core.SingleQrPairingCodec.Payload(
+                                    serverSpki, "", config.pinnedClientSpkiSha256Hex(), "chaosterm"));
+            out.println(uri);
+            return EX_OK;
+        } catch (Exception e) {
+            err.println(
+                    "ChaosTerminal pair URI failed: "
+                            + ServerRetrospectiveStore.redactSensitiveTokens(e.getMessage()));
+            return EX_CONFIG;
+        } finally {
+            if (ksPass != null) {
+                Arrays.fill(ksPass, '\0');
+            }
+        }
+    }
+
+    private static X509Certificate firstLeafCertificate(KeyStore ks) throws GeneralSecurityException {
+        Enumeration<String> aliases = ks.aliases();
+        while (aliases.hasMoreElements()) {
+            String alias = aliases.nextElement();
+            Certificate cert = ks.getCertificate(alias);
+            if (cert instanceof X509Certificate x509) {
+                return x509;
+            }
+        }
+        throw new GeneralSecurityException("PKCS12 keystore contains no X.509 leaf certificate");
     }
 
     private static void verifyLeafCertificateConstraint(KeyStore ks) throws GeneralSecurityException {

@@ -31,6 +31,8 @@ class RetroLedgerVerificationTest(unittest.TestCase):
         self.assertGreaterEqual(stats["registered_tags"], 77)
         self.assertGreaterEqual(stats["discovered_code_tags"], 61)
         self.assertLessEqual(stats["rendered_bytes"], rl.ACTIVE_MD_MAX_BYTES)
+        # Keep >= 250 B L1 headroom below the 2560 B hard cap.
+        self.assertLessEqual(stats["rendered_bytes"], rl.ACTIVE_MD_MAX_BYTES - 250)
 
         buf = io.StringIO()
         with redirect_stdout(buf):

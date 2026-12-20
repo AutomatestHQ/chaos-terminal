@@ -120,9 +120,9 @@ public final class AnsiTerminalTextSupportTest {
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(capTarget, capPending, "!", true, false, 4);
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(capTarget, capPending, "123456789", true, false, 4);
         int lenAtCap = capPending.length();
-        Assert.assertEquals(lenAtCap, 10);
+        Assert.assertEquals(lenAtCap, 8, "pendingB64 must clamp to maxOscChars * 2 on chunk boundaries");
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(capTarget, capPending, "zzzz", true, false, 4);
-        Assert.assertEquals(capPending.length(), 10);
+        Assert.assertEquals(capPending.length(), 8);
     }
 
     @Test

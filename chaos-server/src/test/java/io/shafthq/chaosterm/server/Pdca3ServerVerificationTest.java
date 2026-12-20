@@ -434,7 +434,7 @@ public final class Pdca3ServerVerificationTest {
 
             CountDownLatch exitLatch = new CountDownLatch(1);
             AtomicInteger capturedExitCode = new AtomicInteger(-999);
-            try (PtySessionManager mgr = new PtySessionManager(true, tmuxSock)) {
+            try (PtySessionManager mgr = new PtySessionManager(true, tmuxSock, "headless")) {
                 List<SessionSummary> discovered = mgr.listSessions(true);
                 SessionSummary mainSess = discovered.stream()
                         .filter(s -> s.title().startsWith("split-iso"))
@@ -498,7 +498,7 @@ public final class Pdca3ServerVerificationTest {
             String tmuxBin = PtySessionManager.resolveTmuxBinaryPath();
             runBoundedCommand(5_000L, tmuxBin, "-L", tmuxSock, "new-session", "-d",
                     "-s", "desktop-live", "-x", "120", "-y", "36", "/bin/sh");
-            try (PtySessionManager mgr2 = new PtySessionManager(true, tmuxSock)) {
+            try (PtySessionManager mgr2 = new PtySessionManager(true, tmuxSock, "headless")) {
                 List<SessionSummary> d2 = mgr2.listSessions(true);
                 Assert.assertTrue(d2.stream().anyMatch(s -> s.title().startsWith("desktop-live")));
                 TestWaitHelper.awaitConditionOrFail(
