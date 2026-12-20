@@ -220,6 +220,58 @@ public final class SensitiveTokenRedactorTest {
         Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\alice; ok=1"), "~; ok=1");
         Assert.assertEquals(SensitiveTokenRedactor.redact("(C:\\Users\\alice)"), "(~)");
         Assert.assertEquals(SensitiveTokenRedactor.redact("[C:\\Users\\alice]"), "[~]");
+
+        // #107: mid-string CRLF lowercase multi-word usernames must not leak word 2+
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane\r\nnext"), "~\nnext");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("mac=/Users/mary jane\r\nnext"), "mac=~\nnext");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\r\nnext"), "~\nnext");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("win=C:\\Users\\mary jane\r\nnext"), "win=~\nnext");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\\\Users\\\\mary jane\r\nnext"), "~\nnext");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\r\n"), "~");
+
+        // Adv R1: bare '\r' mid-string Unix/Windows; lowercase EOF intentionally capped at {1,2}+ (3 words)
+        // so 4-word "/Users/alice failed to open" preserves trailing prose while 3-word lowercase EOF redacts.
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane\rnext"), "~ next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("mac=/Users/mary jane\rnext"), "mac=~ next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\rnext"), "~ next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("win=C:\\Users\\mary jane\rnext"), "win=~ next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane watson"), "~");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane watson"), "~");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/alice failed to open"), "~ failed to open");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\alice failed to open"), "~ failed to open");
+
+        // #107: Windows lowercase Unicode EOF (NFC & NFD), single-word ':', and lone/trailing apostrophe
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\josé garcía"), "~");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\jose\u0301 garci\u0301a"), "~");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/alice:"), "~:");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\alice:"), "~:");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/alice: denied"), "~: denied");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\alice: denied"), "~: denied");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/'"), "/Users/'");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/alice'"), "~'");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\alice'"), "~'");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/O'Connor'"), "~'");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\O'Connor'"), "~'");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/Jane O'Connor'"), "~'");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane' next"), "~' next");
+
+        // #107: undelimited caseless Unicode (\p{Lo}) multi-word names (Arabic/CJK)
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/أحمد علي"), "~");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\أحمد علي"), "~");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/محمد عبد الله"), "~");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/山田 太郎"), "~");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/أحمد علي failed to open"), "~ failed to open");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/أحمد علي: denied"), "~: denied");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\山田 太郎\\docs"), "~\\docs");
+
+        // #107: curly apostrophe U+2019 in usernames and surrounding quotes
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/O\u2019Connor/repo"), "~/repo");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/Jane O\u2019Connor"), "~");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\Jane O\u2019Connor\\repo"), "~\\repo");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/d\u2019artagnan/repo"), "~/repo");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/O\u2019Connor\u2019"), "~\u2019");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("\u2019/Users/Jane O\u2019Connor\u2019, ok=1"), "\u2019~\u2019, ok=1");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane\u2019 next"), "~\u2019 next");
     }
 
     @Test
@@ -352,8 +404,11 @@ public final class SensitiveTokenRedactorTest {
                 "Authorization: " + "Bearer ".repeat(2_000),
                 "/Users/" + "a ".repeat(5_000),
                 "/Users/" + "A ".repeat(5_000),
+                "/Users/" + "أ ".repeat(5_000),
                 "C:\\Users\\" + "a ".repeat(5_000),
                 "C:\\Users\\" + "A ".repeat(5_000),
+                "C:\\Users\\" + "山 ".repeat(5_000),
+                "/Users/mary jane\r\n".repeat(500),
                 "https://" + "a".repeat(10_000)
         };
         for (String probe : probes) {

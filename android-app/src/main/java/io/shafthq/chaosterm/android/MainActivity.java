@@ -166,6 +166,8 @@ public final class MainActivity extends Activity
     private long lastDrawerRenderUptimeMs = 0L;
 
     private Dialog activeModalDialog = null;
+    private Dialog activeModalFocusOwner = null;
+    private ViewTreeObserver.OnWindowFocusChangeListener activeModalFocusListener = null;
     private ActionMode activeActionMode = null;
     private Object backInvokedCallbackObj = null;
     private boolean backInvokedRegistered = false;
@@ -693,6 +695,7 @@ public final class MainActivity extends Activity
             settingsController.clearActiveSettingsRefreshHook();
         }
         mainHandler.removeCallbacksAndMessages(null);
+        detachActiveModalFocusListener(null);
         if (activeModalDialog != null && activeModalDialog.isShowing()) {
             try {
                 activeModalDialog.dismiss();
@@ -780,33 +783,43 @@ public final class MainActivity extends Activity
         }
     }
 
+    private void detachActiveModalFocusListener(Dialog targetDialog) {
+        ViewTreeObserver.OnWindowFocusChangeListener listener = activeModalFocusListener;
+        if (listener == null
+                || (targetDialog != null && targetDialog != activeModalFocusOwner)) {
+            return;
+        }
+        Window w = activeModalFocusOwner != null ? activeModalFocusOwner.getWindow() : null;
+        View decor = (w != null) ? w.getDecorView() : null;
+        if (decor != null && decor.getViewTreeObserver().isAlive()) {
+            decor.getViewTreeObserver().removeOnWindowFocusChangeListener(listener);
+        }
+        activeModalFocusListener = null;
+        activeModalFocusOwner = null;
+    }
+
     @Override
     public void showTrackedDialog(final Dialog dialog) {
         if (dialog == null || isFinishing() || isDestroyed()) {
             return;
         }
-        if (activeModalDialog != null
-                && activeModalDialog != dialog
-                && activeModalDialog.isShowing()) {
-            try {
-                activeModalDialog.dismiss();
-            } catch (RuntimeException ignored) {
+        if (activeModalDialog != null && activeModalDialog != dialog) {
+            detachActiveModalFocusListener(null);
+            if (activeModalDialog.isShowing()) {
+                try {
+                    activeModalDialog.dismiss();
+                } catch (RuntimeException ignored) {
+                }
             }
+        } else if (activeModalFocusOwner == dialog) {
+            detachActiveModalFocusListener(dialog);
         }
         activeModalDialog = dialog;
-        final ViewTreeObserver.OnWindowFocusChangeListener[] focusListenerRef =
-                new ViewTreeObserver.OnWindowFocusChangeListener[1];
         dialog.setOnShowListener(
                 d -> TerminalUiKit.flushOverdueClipboardAutoClear(MainActivity.this));
         dialog.setOnDismissListener(
                 d -> {
-                    ViewTreeObserver.OnWindowFocusChangeListener listener = focusListenerRef[0];
-                    Window w = dialog.getWindow();
-                    View decor = (listener != null && w != null) ? w.getDecorView() : null;
-                    if (decor != null && decor.getViewTreeObserver().isAlive()) {
-                        decor.getViewTreeObserver().removeOnWindowFocusChangeListener(listener);
-                    }
-                    focusListenerRef[0] = null;
+                    detachActiveModalFocusListener(dialog);
                     if (activeModalDialog == dialog) {
                         activeModalDialog = null;
                         if (settingsController != null) {
@@ -821,19 +834,25 @@ public final class MainActivity extends Activity
                 Window dialogWindow = dialog.getWindow();
                 View decor = dialogWindow != null ? dialogWindow.getDecorView() : null;
                 if (decor != null && decor.getViewTreeObserver().isAlive()) {
+                    detachActiveModalFocusListener(null);
                     ViewTreeObserver.OnWindowFocusChangeListener focusListener =
                             hasFocus -> {
                                 if (hasFocus) {
                                     TerminalUiKit.flushOverdueClipboardAutoClear(MainActivity.this);
                                 }
                             };
-                    focusListenerRef[0] = focusListener;
+                    activeModalFocusOwner = dialog;
+                    activeModalFocusListener = focusListener;
                     decor.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
                 }
             }
         } catch (RuntimeException ignored) {
+            detachActiveModalFocusListener(dialog);
             if (activeModalDialog == dialog) {
                 activeModalDialog = null;
+                if (settingsController != null) {
+                    settingsController.clearActiveSettingsRefreshHook();
+                }
             }
         }
     }
@@ -994,6 +1013,7 @@ public final class MainActivity extends Activity
         unreadSessionIds.clear();
         lastSeenRevisionBySession.clear();
         chromeViews.dismissForegroundAlertHudChip();
+        chromeViews.resetAgentQuestionBannerState();
         keyDockController.dismissCommandEchoChipImmediate();
         lastSnapshotSignature =
                 TerminalSessionDiskCache.computeSnapshotSignature(
@@ -1722,11 +1742,33 @@ public final class MainActivity extends Activity
         }
         String sid = alert.sessionId();
         if (sid.equals(activeSessionId)) {
+            boolean allowNeedsInputCue = true;
             if ("NEEDS_INPUT".equals(alert.alertKind())) {
-                chromeViews.unDismissAgentQuestionBanner();
+                TerminalSessionModel active = wsClient != null ? wsClient.getSession(sid) : null;
+                TerminalAgentStateDetector.AgentQuestionPrompt alertQp = alert.questionPrompt();
+                TerminalAgentStateDetector.AgentQuestionPrompt activeQp =
+                        active != null ? active.latestQuestionPrompt() : null;
+                TerminalUiKit.AgentQuestionBannerPolicy.AlertPrompt resolved =
+                        TerminalUiKit.AgentQuestionBannerPolicy.resolveNeedsInputAlertPrompt(
+                                alertQp != null ? alertQp.fullQuestion() : null,
+                                (alertQp != null && alertQp.options() != null)
+                                        ? alertQp.options().size()
+                                        : 0,
+                                alert.message(),
+                                activeQp != null ? activeQp.fullQuestion() : null,
+                                (activeQp != null && activeQp.options() != null)
+                                        ? activeQp.options().size()
+                                        : 0,
+                                active != null ? active.previewLine() : null);
+                String alertRawQ = resolved.rawQuestion();
+                int alertOptCount = resolved.optionCount();
+                allowNeedsInputCue =
+                        chromeViews.onNeedsInputAlert(sid, alertRawQ, alertOptCount);
             }
             refreshActiveSessionViewport(true, false);
-            if ("NEEDS_INPUT".equals(alert.alertKind()) && rootInsetsContainer != null) {
+            if ("NEEDS_INPUT".equals(alert.alertKind())
+                    && allowNeedsInputCue
+                    && rootInsetsContainer != null) {
                 int hapticCode =
                         (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
                                 ? HapticFeedbackConstants.CONFIRM
@@ -2040,7 +2082,22 @@ public final class MainActivity extends Activity
     }
 
     @Override public boolean recalculateViewportOnUserInput() { return viewportController.recalculateViewportOnUserInput(); }
-    @Override public void onUserPromptSubmitted() { viewportController.onUserPromptSubmitted(); }
+    @Override
+    public void onUserPromptSubmitted() {
+        if (chromeViews != null) {
+            chromeViews.onUserInputSubmittedForActiveSession(activeSessionId);
+        }
+        viewportController.onUserPromptSubmitted();
+    }
+
+    @Override
+    public void onQuestionAnswerDispatched(String sessionId) {
+        if (chromeViews != null
+                && sessionId != null
+                && sessionId.equals(activeSessionId)) {
+            chromeViews.onUserInputSubmittedForActiveSession(sessionId);
+        }
+    }
     @Override public void onUserScrollGestureStarted() { }
     @Override public void onPasteToTerminalRequested(String pasteText) { copySheetController.handlePasteToTerminalRequest(pasteText); }
     @Override public void onSessionTitleChanged() { chromeViews.invalidateCachedTitle(); refreshActiveSessionViewport(true, true); }

@@ -54,6 +54,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 
 /**
  * Shared pure-Java UI view builders, workspace chrome views (top bar, status banners, HUD chips,
@@ -100,6 +101,368 @@ final class TerminalUiKit {
     private static final long FOREGROUND_ALERT_HUD_AUTO_HIDE_MS = 8_000L;
     private static final long FOREGROUND_QUESTION_HUD_AUTO_HIDE_MS = 16_000L;
     static final long PARTIAL_REPLAY_AUTO_DISMISS_MS = 6_000L;
+    static final long AGENT_QUESTION_HIDE_DEBOUNCE_MS = 400L;
+    private static final String DEFAULT_AGENT_QUESTION_TEXT =
+            "Agent is asking a question and waiting for your choice.";
+
+    static final class AgentQuestionBannerPolicy {
+        enum Action {
+            NOOP,
+            SHOW_OR_UPDATE,
+            HIDE_IMMEDIATE,
+            SCHEDULE_DEBOUNCED_HIDE
+        }
+
+        record Decision(
+                Action action,
+                boolean cancelPendingHide,
+                boolean textChanged,
+                boolean themeChanged,
+                String displayText,
+                String fingerprint) {
+            static final Decision NOOP =
+                    new Decision(Action.NOOP, false, false, false, null, null);
+        }
+
+        private String dismissedFingerprint = null;
+        private String submittedSuppressionFingerprint = null;
+        private String currentFingerprint = null;
+        private String currentDisplayText = null;
+        private boolean visible = false;
+        private boolean pendingDebouncedHide = false;
+        private int lastBoundThemeKey = Integer.MIN_VALUE;
+
+        // O(1) memoization tuple checked before invoking sanitizer / regex.
+        private boolean memoValid = false;
+        private String memoSessionId = null;
+        private String memoRawQuestion = null;
+        private int memoOptCount = -1;
+        private boolean memoShouldOffer = false;
+        private int memoPaletteKey = Integer.MIN_VALUE;
+        private boolean memoSessionRunning = false;
+        private boolean memoSessionWorking = false;
+        private String memoDismissedFingerprint = null;
+        private String memoSubmittedSuppression = null;
+        private String memoCachedFingerprint = null;
+        private String memoCleanQuestion = null;
+
+        String dismissedFingerprint() {
+            return dismissedFingerprint;
+        }
+
+        boolean isVisible() {
+            return visible;
+        }
+
+        boolean isPendingDebouncedHide() {
+            return pendingDebouncedHide;
+        }
+
+        record AlertPrompt(String rawQuestion, int optionCount) {}
+
+        static AlertPrompt resolveNeedsInputAlertPrompt(
+                String alertQuestion,
+                int alertOptCount,
+                String alertMessage,
+                String activeQuestion,
+                int activeOptCount,
+                String activePreview) {
+            if (alertQuestion != null && !alertQuestion.isEmpty()) {
+                return new AlertPrompt(alertQuestion, Math.max(0, alertOptCount));
+            }
+            if (activeQuestion != null && !activeQuestion.isEmpty()) {
+                return new AlertPrompt(activeQuestion, Math.max(0, activeOptCount));
+            }
+            if (alertMessage != null && !alertMessage.isEmpty()) {
+                return new AlertPrompt(alertMessage, 0);
+            }
+            return new AlertPrompt(activePreview == null ? "" : activePreview, 0);
+        }
+
+        static String normalizeQuestion(String rawQuestion, Function<String, String> sanitizer) {
+            String safeRaw = rawQuestion == null ? "" : rawQuestion;
+            String sanitized = sanitizer != null ? sanitizer.apply(safeRaw) : safeRaw;
+            if (sanitized == null) {
+                sanitized = "";
+            }
+            String cleanOneLine = sanitized.replaceAll("\\s+", " ").trim();
+            return cleanOneLine.isEmpty() ? DEFAULT_AGENT_QUESTION_TEXT : cleanOneLine;
+        }
+
+        static String buildFingerprint(String sessionId, String cleanOneLine, int optCount) {
+            return (sessionId == null ? "" : sessionId)
+                    + "|"
+                    + cleanOneLine
+                    + "|"
+                    + Math.max(0, optCount);
+        }
+
+        private static String buildDisplayText(String cleanOneLine, int optCount) {
+            int safeOpts = Math.max(0, optCount);
+            String prefix =
+                    safeOpts > 0
+                            ? ("❓ Question (" + safeOpts + " options): ")
+                            : "❓ Agent Question: ";
+            return prefix + cleanOneLine;
+        }
+
+        void invalidateMemo() {
+            memoValid = false;
+            memoCachedFingerprint = null;
+            memoCleanQuestion = null;
+        }
+
+        void reset() {
+            dismissedFingerprint = null;
+            submittedSuppressionFingerprint = null;
+            currentFingerprint = null;
+            currentDisplayText = null;
+            visible = false;
+            pendingDebouncedHide = false;
+            lastBoundThemeKey = Integer.MIN_VALUE;
+            invalidateMemo();
+        }
+
+        boolean onNeedsInputAlert(
+                String sessionId,
+                String rawQuestion,
+                int optCount,
+                Function<String, String> sanitizer) {
+            if (sessionId == null || sessionId.isEmpty()) {
+                return false;
+            }
+            String cleanOneLine = normalizeQuestion(rawQuestion, sanitizer);
+            String incomingFp = buildFingerprint(sessionId, cleanOneLine, optCount);
+            if (dismissedFingerprint != null && incomingFp.equals(dismissedFingerprint)) {
+                return false;
+            }
+            dismissedFingerprint = null;
+            submittedSuppressionFingerprint = null;
+            invalidateMemo();
+            return true;
+        }
+
+        boolean onUserDismissed() {
+            dismissedFingerprint = currentFingerprint;
+            submittedSuppressionFingerprint = null;
+            boolean hadPending = pendingDebouncedHide;
+            pendingDebouncedHide = false;
+            boolean wasVisible = visible;
+            visible = false;
+            if (memoValid && Objects.equals(memoCachedFingerprint, dismissedFingerprint)) {
+                memoDismissedFingerprint = dismissedFingerprint;
+                memoSubmittedSuppression = null;
+            } else {
+                invalidateMemo();
+            }
+            return hadPending || wasVisible;
+        }
+
+        boolean onUserInputSubmitted(String sessionId) {
+            if (sessionId != null && !sessionId.isEmpty()) {
+                String prefix = sessionId + "|";
+                if (dismissedFingerprint != null && dismissedFingerprint.startsWith(prefix)) {
+                    dismissedFingerprint = null;
+                }
+                if (currentFingerprint != null && currentFingerprint.startsWith(prefix)) {
+                    submittedSuppressionFingerprint = currentFingerprint;
+                } else {
+                    submittedSuppressionFingerprint = null;
+                }
+            } else {
+                dismissedFingerprint = null;
+                submittedSuppressionFingerprint = null;
+            }
+            boolean hadPending = pendingDebouncedHide;
+            pendingDebouncedHide = false;
+            boolean wasVisible = visible;
+            visible = false;
+            invalidateMemo();
+            return hadPending || wasVisible;
+        }
+
+        boolean onDebouncedHideTimerFired() {
+            if (!pendingDebouncedHide) {
+                return false;
+            }
+            pendingDebouncedHide = false;
+            visible = false;
+            invalidateMemo();
+            return true;
+        }
+
+        Decision bind(
+                String sessionId,
+                boolean sessionRunning,
+                boolean sessionWorking,
+                boolean shouldOffer,
+                String rawQuestion,
+                int optCount,
+                int paletteKey,
+                Function<String, String> sanitizer) {
+            int safeOpts = Math.max(0, optCount);
+            String safeRaw = rawQuestion == null ? "" : rawQuestion;
+            boolean sameSessionAndContent =
+                    memoValid
+                            && Objects.equals(sessionId, memoSessionId)
+                            && Objects.equals(safeRaw, memoRawQuestion)
+                            && safeOpts == memoOptCount;
+
+            if (sameSessionAndContent
+                    && shouldOffer == memoShouldOffer
+                    && paletteKey == memoPaletteKey
+                    && sessionRunning == memoSessionRunning
+                    && sessionWorking == memoSessionWorking
+                    && Objects.equals(dismissedFingerprint, memoDismissedFingerprint)
+                    && Objects.equals(
+                            submittedSuppressionFingerprint, memoSubmittedSuppression)) {
+                return Decision.NOOP;
+            }
+
+            if (!shouldOffer) {
+                boolean sameSession = memoValid && Objects.equals(sessionId, memoSessionId);
+                boolean cancelHide = false;
+                Action action = Action.NOOP;
+                if (visible) {
+                    if (sameSession && sessionRunning && sessionWorking) {
+                        if (!pendingDebouncedHide) {
+                            pendingDebouncedHide = true;
+                            action = Action.SCHEDULE_DEBOUNCED_HIDE;
+                        }
+                    } else {
+                        cancelHide = pendingDebouncedHide;
+                        pendingDebouncedHide = false;
+                        visible = false;
+                        action = Action.HIDE_IMMEDIATE;
+                    }
+                } else if (pendingDebouncedHide) {
+                    if (!sameSession || !sessionRunning || !sessionWorking) {
+                        cancelHide = true;
+                        pendingDebouncedHide = false;
+                        action = Action.HIDE_IMMEDIATE;
+                    }
+                }
+                submittedSuppressionFingerprint = null;
+                saveMemo(
+                        sessionId,
+                        safeRaw,
+                        safeOpts,
+                        false,
+                        paletteKey,
+                        sessionRunning,
+                        sessionWorking,
+                        null,
+                        null);
+                if (action == Action.NOOP && !cancelHide) {
+                    return Decision.NOOP;
+                }
+                return new Decision(action, cancelHide, false, false, null, null);
+            }
+
+            final String cleanOneLine;
+            final String fingerprint;
+            if (sameSessionAndContent
+                    && memoCachedFingerprint != null
+                    && memoCleanQuestion != null) {
+                cleanOneLine = memoCleanQuestion;
+                fingerprint = memoCachedFingerprint;
+            } else {
+                cleanOneLine = normalizeQuestion(safeRaw, sanitizer);
+                fingerprint = buildFingerprint(sessionId, cleanOneLine, safeOpts);
+            }
+
+            if (submittedSuppressionFingerprint != null
+                    && !fingerprint.equals(submittedSuppressionFingerprint)) {
+                submittedSuppressionFingerprint = null;
+            }
+
+            if (fingerprint.equals(dismissedFingerprint)
+                    || fingerprint.equals(submittedSuppressionFingerprint)) {
+                boolean cancelHide = pendingDebouncedHide;
+                pendingDebouncedHide = false;
+                boolean wasVisible = visible;
+                visible = false;
+                saveMemo(
+                        sessionId,
+                        safeRaw,
+                        safeOpts,
+                        true,
+                        paletteKey,
+                        sessionRunning,
+                        sessionWorking,
+                        fingerprint,
+                        cleanOneLine);
+                if (wasVisible || cancelHide) {
+                    return new Decision(
+                            Action.HIDE_IMMEDIATE, cancelHide, false, false, null, fingerprint);
+                }
+                return Decision.NOOP;
+            }
+
+            boolean cancelHide = pendingDebouncedHide;
+            pendingDebouncedHide = false;
+            boolean textChanged = !Objects.equals(fingerprint, currentFingerprint);
+            boolean themeChanged = (paletteKey != lastBoundThemeKey);
+            String displayText =
+                    textChanged ? buildDisplayText(cleanOneLine, safeOpts) : currentDisplayText;
+            currentDisplayText = displayText;
+            currentFingerprint = fingerprint;
+            lastBoundThemeKey = paletteKey;
+            visible = true;
+            saveMemo(
+                    sessionId,
+                    safeRaw,
+                    safeOpts,
+                    true,
+                    paletteKey,
+                    sessionRunning,
+                    sessionWorking,
+                    fingerprint,
+                    cleanOneLine);
+            return new Decision(
+                    Action.SHOW_OR_UPDATE,
+                    cancelHide,
+                    textChanged,
+                    themeChanged,
+                    displayText,
+                    fingerprint);
+        }
+
+        private void saveMemo(
+                String sessionId,
+                String rawQuestion,
+                int optCount,
+                boolean shouldOffer,
+                int paletteKey,
+                boolean sessionRunning,
+                boolean sessionWorking,
+                String cachedFingerprint,
+                String cleanQuestion) {
+            this.memoValid = true;
+            this.memoSessionId = sessionId;
+            this.memoRawQuestion = rawQuestion;
+            this.memoOptCount = optCount;
+            this.memoShouldOffer = shouldOffer;
+            this.memoPaletteKey = paletteKey;
+            this.memoSessionRunning = sessionRunning;
+            this.memoSessionWorking = sessionWorking;
+            this.memoDismissedFingerprint = this.dismissedFingerprint;
+            this.memoSubmittedSuppression = this.submittedSuppressionFingerprint;
+            this.memoCachedFingerprint = cachedFingerprint;
+            this.memoCleanQuestion = cleanQuestion;
+        }
+    }
+
+    static int computeQuestionBannerPaletteKey(ThemePalette pal) {
+        if (pal == null) {
+            return 0;
+        }
+        int hash = 1;
+        hash = 31 * hash + pal.amberTint;
+        hash = 31 * hash + pal.amber;
+        hash = 31 * hash + pal.textPrimary;
+        return hash == 0 ? 1 : hash;
+    }
 
     private TerminalUiKit() {}
 
@@ -1092,8 +1455,20 @@ final class TerminalUiKit {
         TextView agentQuestionBannerText;
         TextView agentQuestionAnswerBtn;
         TextView agentQuestionDismissBtn;
-        private String dismissedQuestionFingerprint = null;
-        private String lastRenderedQuestionBannerKey = null;
+        private final AgentQuestionBannerPolicy agentQuestionBannerPolicy =
+                new AgentQuestionBannerPolicy();
+        private final Runnable debouncedHideQuestionBannerRunnable =
+                () -> {
+                    if (agentQuestionBannerPolicy.onDebouncedHideTimerFired()) {
+                        applyAgentQuestionBannerVisibility(View.GONE);
+                    }
+                };
+        private boolean headerSlotSyncPosted = false;
+        private final Runnable syncHeaderSlotVisibilityRunnable =
+                () -> {
+                    headerSlotSyncPosted = false;
+                    syncHeaderSlotVisibility();
+                };
 
         LinearLayout topHandshakeBannerView;
         TextView topHandshakeBannerText;
@@ -1202,7 +1577,12 @@ final class TerminalUiKit {
             int desired = anyVis ? View.VISIBLE : View.GONE;
             if (topHudHeaderSlot.getVisibility() != desired) {
                 if (topHudHeaderSlot.isInLayout()) {
-                    topHudHeaderSlot.post(this::syncHeaderSlotVisibility);
+                    if (!headerSlotSyncPosted) {
+                        headerSlotSyncPosted = true;
+                        if (!topHudHeaderSlot.post(syncHeaderSlotVisibilityRunnable)) {
+                            headerSlotSyncPosted = false;
+                        }
+                    }
                 } else {
                     topHudHeaderSlot.setVisibility(desired);
                 }
@@ -1214,10 +1594,15 @@ final class TerminalUiKit {
         }
 
         void onDestroyCleanup() {
+            headerSlotSyncPosted = false;
             if (foregroundAlertHudChip != null) {
                 foregroundAlertHudChip.removeCallbacks(hideForegroundAlertHudRunnable);
             }
+            if (agentQuestionBannerView != null) {
+                agentQuestionBannerView.removeCallbacks(debouncedHideQuestionBannerRunnable);
+            }
             if (topHudHeaderSlot != null) {
+                topHudHeaderSlot.removeCallbacks(syncHeaderSlotVisibilityRunnable);
                 topHudHeaderSlot.removeCallbacks(autoDismissPartialBannerRunnable);
             }
             if (partialReplayBannerView != null) {
@@ -1278,7 +1663,6 @@ final class TerminalUiKit {
             topHudHeaderSlot.setPadding(d(8), d(2), d(8), d(2));
             addHudChildWithBottomMargin(
                     topHudHeaderSlot, copySheetController.buildFindInScrollbackHudBar(), d(2));
-            addHudChildWithBottomMargin(topHudHeaderSlot, buildAgentQuestionBanner(pal), d(2));
             addHudChildWithBottomMargin(topHudHeaderSlot, buildForegroundAlertHudChip(pal), d(2));
             addHudChildWithBottomMargin(topHudHeaderSlot, buildTopHandshakeIndicatorBanner(pal), d(2));
             addHudChildWithBottomMargin(topHudHeaderSlot, buildPartialReplayBanner(pal), d(2));
@@ -1311,11 +1695,20 @@ final class TerminalUiKit {
                     buildLoadingHandshakeCard(pal),
                     new FrameLayout.LayoutParams(wrap, wrap, Gravity.CENTER));
 
-            // ADV2-UX-02 & ADV2-UX-04: Zero-SIGWINCH HUD & compact bottom-end Jump pill
-            FrameLayout.LayoutParams syncPillLp =
-                    new FrameLayout.LayoutParams(wrap, wrap, Gravity.TOP | Gravity.END);
-            syncPillLp.setMargins(d(8), d(8), d(10), 0);
-            viewportFrame.addView(buildSyncSpinnerPill(pal), syncPillLp);
+            // ADV1-UX-02A, ADV2-UX-02 & ADV2-UX-04: Zero-SIGWINCH top overlay stacks Sync pill below banner.
+            LinearLayout topViewportOverlay = new LinearLayout(activity);
+            topViewportOverlay.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams questionBannerLp =
+                    new LinearLayout.LayoutParams(match, wrap);
+            questionBannerLp.bottomMargin = d(4);
+            topViewportOverlay.addView(buildAgentQuestionBanner(pal), questionBannerLp);
+            LinearLayout.LayoutParams syncPillLp = new LinearLayout.LayoutParams(wrap, wrap);
+            syncPillLp.gravity = Gravity.END;
+            topViewportOverlay.addView(buildSyncSpinnerPill(pal), syncPillLp);
+            FrameLayout.LayoutParams topOverlayLp =
+                    new FrameLayout.LayoutParams(match, wrap, Gravity.TOP);
+            topOverlayLp.setMargins(d(8), d(6), d(8), 0);
+            viewportFrame.addView(topViewportOverlay, topOverlayLp);
 
             LinearLayout bottomHudOverlay = new LinearLayout(activity);
             bottomHudOverlay.setOrientation(LinearLayout.VERTICAL);
@@ -1659,7 +2052,7 @@ final class TerminalUiKit {
             agentQuestionBannerView.setOrientation(LinearLayout.HORIZONTAL);
             agentQuestionBannerView.setGravity(Gravity.CENTER_VERTICAL);
             agentQuestionBannerView.setPadding(d(10), d(6), d(8), d(6));
-            agentQuestionBannerView.setElevation(d(6));
+            agentQuestionBannerView.setElevation(d(7));
             agentQuestionBannerBg =
                     roundedSurface(pal.amberTint, d(12), Math.max(2, d(1)), pal.amber);
             agentQuestionBannerView.setBackground(agentQuestionBannerBg);
@@ -1722,16 +2115,49 @@ final class TerminalUiKit {
             agentQuestionDismissBtn.setContentDescription("Dismiss agent question banner");
             agentQuestionDismissBtn.setOnClickListener(
                     v -> {
-                        dismissedQuestionFingerprint = lastRenderedQuestionBannerKey;
-                        agentQuestionBannerView.setVisibility(View.GONE);
-                        syncHeaderSlotVisibility();
+                        if (agentQuestionBannerView != null) {
+                            agentQuestionBannerView.removeCallbacks(
+                                    debouncedHideQuestionBannerRunnable);
+                        }
+                        agentQuestionBannerPolicy.onUserDismissed();
+                        applyAgentQuestionBannerVisibility(View.GONE);
                     });
             agentQuestionBannerView.addView(agentQuestionDismissBtn);
             return agentQuestionBannerView;
         }
 
-        void unDismissAgentQuestionBanner() {
-            this.dismissedQuestionFingerprint = null;
+        private void applyAgentQuestionBannerVisibility(int nextVis) {
+            if (agentQuestionBannerView != null
+                    && agentQuestionBannerView.getVisibility() != nextVis) {
+                agentQuestionBannerView.setVisibility(nextVis);
+            }
+        }
+
+        private void cancelPendingQuestionBannerHide() {
+            if (agentQuestionBannerView != null) {
+                agentQuestionBannerView.removeCallbacks(debouncedHideQuestionBannerRunnable);
+            }
+        }
+
+        boolean onNeedsInputAlert(String sessionId, String rawQuestion, int optionCount) {
+            return agentQuestionBannerPolicy.onNeedsInputAlert(
+                    sessionId,
+                    rawQuestion,
+                    optionCount,
+                    raw -> TerminalWatchController.sanitizeTerminalPreview(raw, 220));
+        }
+
+        void onUserInputSubmittedForActiveSession(String sessionId) {
+            if (agentQuestionBannerPolicy.onUserInputSubmitted(sessionId)) {
+                cancelPendingQuestionBannerHide();
+                applyAgentQuestionBannerVisibility(View.GONE);
+            }
+        }
+
+        void resetAgentQuestionBannerState() {
+            cancelPendingQuestionBannerHide();
+            agentQuestionBannerPolicy.reset();
+            applyAgentQuestionBannerVisibility(View.GONE);
         }
 
         void bindAgentQuestionBanner(TerminalSessionModel active, ThemePalette pal) {
@@ -1742,50 +2168,59 @@ final class TerminalUiKit {
                     active != null ? active.latestQuestionPrompt() : null;
             boolean shouldOfferBanner =
                     active != null && active.running() && (active.needsInput() || qp != null);
-            if (!shouldOfferBanner) {
-                if (agentQuestionBannerView.getVisibility() != View.GONE) {
-                    agentQuestionBannerView.setVisibility(View.GONE);
-                    syncHeaderSlotVisibility();
-                }
-                return;
-            }
+            String sessionId = active != null ? active.sessionId() : null;
+            boolean running = active != null && active.running();
+            boolean working = active != null && active.isWorking();
             String rawQ =
-                    (qp != null && !qp.fullQuestion().isEmpty())
-                            ? qp.fullQuestion()
-                            : active.previewLine();
-            String cleanOneLine =
-                    TerminalWatchController.sanitizeTerminalPreview(rawQ, 220)
-                            .replace('\n', ' ')
-                            .replaceAll("\\s{2,}", " ")
-                            .trim();
-            if (cleanOneLine.isEmpty()) {
-                cleanOneLine = "Agent is asking a question and waiting for your choice.";
+                    shouldOfferBanner
+                            ? ((qp != null && !qp.fullQuestion().isEmpty())
+                                    ? qp.fullQuestion()
+                                    : active.previewLine())
+                            : "";
+            int optCount =
+                    (shouldOfferBanner && qp != null && qp.options() != null)
+                            ? qp.options().size()
+                            : 0;
+            int paletteKey = computeQuestionBannerPaletteKey(pal);
+            AgentQuestionBannerPolicy.Decision decision =
+                    agentQuestionBannerPolicy.bind(
+                            sessionId,
+                            running,
+                            working,
+                            shouldOfferBanner,
+                            rawQ,
+                            optCount,
+                            paletteKey,
+                            raw -> TerminalWatchController.sanitizeTerminalPreview(raw, 220));
+            if (decision.cancelPendingHide()) {
+                cancelPendingQuestionBannerHide();
             }
-            int optCount = (qp != null && qp.options() != null) ? qp.options().size() : 0;
-            String key = active.sessionId() + "|" + cleanOneLine + "|" + optCount;
-            if (key.equals(dismissedQuestionFingerprint)) {
-                if (agentQuestionBannerView.getVisibility() != View.GONE) {
-                    agentQuestionBannerView.setVisibility(View.GONE);
-                    syncHeaderSlotVisibility();
-                }
-                return;
-            }
-            if (!Objects.equals(key, lastRenderedQuestionBannerKey)) {
-                lastRenderedQuestionBannerKey = key;
-                String prefix =
-                        optCount > 0
-                                ? ("❓ Question (" + optCount + " options): ")
-                                : "❓ Agent Question: ";
-                agentQuestionBannerText.setText(prefix + cleanOneLine);
-            }
-            if (pal != null && agentQuestionBannerBg != null) {
-                agentQuestionBannerBg.setColor(pal.amberTint);
-                agentQuestionBannerBg.setStroke(Math.max(2, d(1)), pal.amber);
-                agentQuestionBannerText.setTextColor(pal.textPrimary);
-            }
-            if (agentQuestionBannerView.getVisibility() != View.VISIBLE) {
-                agentQuestionBannerView.setVisibility(View.VISIBLE);
-                syncHeaderSlotVisibility();
+            switch (decision.action()) {
+                case NOOP:
+                    return;
+                case HIDE_IMMEDIATE:
+                    applyAgentQuestionBannerVisibility(View.GONE);
+                    return;
+                case SCHEDULE_DEBOUNCED_HIDE:
+                    cancelPendingQuestionBannerHide();
+                    if (!agentQuestionBannerView.postDelayed(
+                            debouncedHideQuestionBannerRunnable, AGENT_QUESTION_HIDE_DEBOUNCE_MS)) {
+                        if (agentQuestionBannerPolicy.onDebouncedHideTimerFired()) {
+                            applyAgentQuestionBannerVisibility(View.GONE);
+                        }
+                    }
+                    return;
+                case SHOW_OR_UPDATE:
+                    if (decision.textChanged() && decision.displayText() != null) {
+                        agentQuestionBannerText.setText(decision.displayText());
+                    }
+                    if (decision.themeChanged() && pal != null && agentQuestionBannerBg != null) {
+                        agentQuestionBannerBg.setColor(pal.amberTint);
+                        agentQuestionBannerBg.setStroke(Math.max(2, d(1)), pal.amber);
+                        agentQuestionBannerText.setTextColor(pal.textPrimary);
+                    }
+                    applyAgentQuestionBannerVisibility(View.VISIBLE);
+                    return;
             }
         }
 
@@ -2049,11 +2484,10 @@ final class TerminalUiKit {
         }
 
         void bindNoActiveSessionHeader(String fallbackHostPort, ThemePalette pal) {
-            if (agentQuestionBannerView != null
-                    && agentQuestionBannerView.getVisibility() != View.GONE) {
-                agentQuestionBannerView.setVisibility(View.GONE);
-                syncHeaderSlotVisibility();
-            }
+            agentQuestionBannerPolicy.bind(
+                    null, false, false, false, "", 0, computeQuestionBannerPaletteKey(pal), null);
+            cancelPendingQuestionBannerHide();
+            applyAgentQuestionBannerVisibility(View.GONE);
             lastRenderedTitle = null;
             topSessionTitleView.setText("ChaosTerminal");
             if (topSubtitleRow != null) {

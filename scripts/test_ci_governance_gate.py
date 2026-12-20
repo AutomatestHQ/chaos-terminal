@@ -653,8 +653,9 @@ class CiGovernanceGateTests(unittest.TestCase):
                     errs = cgg._check_canonical_facts_parity(root)
                     self.assertTrue(any(expected_msg in e for e in errs), errs)
 
-        # (b) Deleting any of the 6 non-facts version-surface files fails closed
+        # (b) Deleting any of the 7 non-facts version-surface files (incl. root pom.xml) fails closed
         for rel_path in (
+            "pom.xml",
             "android-app/src/main/AndroidManifest.xml",
             "chaos-server/pom.xml",
             "chaos-server/src/main/java/io/shafthq/chaosterm/server/ChaosDaemonMain.java",
@@ -928,6 +929,74 @@ class CiGovernanceGateTests(unittest.TestCase):
             self.assertTrue(any("ChaosDaemonMain.VERSION" in e and "3.4.9" in e for e in errs), errs)
             self.assertTrue(any("FALLBACK_APP_VERSION_NAME" in e and "3.4.9" in e for e in errs), errs)
 
+    def test_markdown_cr_crlf_unicode_sep_and_pom_profile_plugin_management_skip(self) -> None:
+        # CR/CRLF normalized identically to _lex_markdown; Unicode separators do not split headings/lines.
+        cr_md = "Intro\r`v3.5.0`\r\n## Target Section\r\nLine A [ok](doc.md)\rLine B\r\n## Next\r\nTail\r\n"
+        self.assertEqual(cgg._extract_markdown_intro(cr_md), "Intro\n`v3.5.0`")
+        self.assertEqual(cgg._extract_markdown_intro("NoHeading\rLine2\r\n"), "NoHeading\nLine2\n")
+        self.assertEqual(
+            cgg._extract_markdown_section(cr_md, "## Target Section"),
+            "## Target Section\nLine A [ok](doc.md)\nLine B",
+        )
+        self.assertIn("target-section", cgg.compute_gfm_anchors(cr_md))
+        self.assertEqual(cgg._extract_markdown_links(cr_md), [(4, "doc.md")])
+
+        # Budget line counting ignores \x0b/\x0c/\x1c-\x1e and does not overcount a trailing newline.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _seed_valid_synthetic_repo(root)
+            budget_path = root / "docs/governance/always-loaded-budget.json"
+            budget = json.loads(budget_path.read_text(encoding="utf-8"))
+            budget["budgets"]["host_shims_l0"]["files"] = ["CLAUDE.md"]
+            budget["budgets"]["host_shims_l0"]["max_lines_each"] = 2
+            budget_path.write_text(json.dumps(budget, indent=2) + "\n", encoding="utf-8")
+            (root / "CLAUDE.md").write_bytes(b"line1\x0bpart\x0cpart\x1cpart\x1dpart\x1epart\nline2\n")
+            self.assertEqual(cgg.check_budget(root), [])
+            (root / "CLAUDE.md").write_bytes(b"line1\nline2\nline3\n")
+            self.assertTrue(any("line count 3 exceeds max_lines_each 2" in e for e in cgg.check_budget(root)))
+
+        for sep in ("\u2028", "\x85", "\f", "\v"):
+            with self.subTest(sep=repr(sep)):
+                spoof = f"Prefix{sep}## Target Section\nBody\n"
+                self.assertIsNone(cgg._extract_markdown_section(spoof, "## Target Section"))
+                self.assertNotIn("target-section", cgg.compute_gfm_anchors(spoof))
+                link_md = f"L1{sep}[x](a.md)\n[y](b.md)\n"
+                self.assertEqual(cgg._extract_markdown_links(link_md), [(1, "a.md"), (2, "b.md")])
+
+        # <profile> and <pluginManagement> <manifestEntries><Implementation-Version> are skipped.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _seed_valid_synthetic_repo(root)
+            (root / "chaos-server/pom.xml").write_text(
+                '<project xmlns="http://maven.apache.org/POM/4.0.0">'
+                "<profiles><profile><build><plugins><plugin><configuration><archive>"
+                "<manifestEntries><Implementation-Version>9.9.9</Implementation-Version></manifestEntries>"
+                "</archive></configuration></plugin></plugins></build></profile></profiles>"
+                "<build><pluginManagement><plugins><plugin><configuration><archive>"
+                "<manifestEntries><Implementation-Version>8.8.8</Implementation-Version></manifestEntries>"
+                "</archive></configuration></plugin></plugins></pluginManagement>"
+                "<plugins><plugin><configuration><archive>"
+                "<manifestEntries><Implementation-Version>3.5.0</Implementation-Version></manifestEntries>"
+                "</archive></configuration></plugin></plugins></build></project>\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(cgg._check_canonical_facts_parity(root), [])
+
+            # If only <profile>/<pluginManagement> declares Implementation-Version, fail closed.
+            (root / "chaos-server/pom.xml").write_text(
+                "<project>"
+                "<profiles><profile><manifestEntries>"
+                "<Implementation-Version>3.5.0</Implementation-Version>"
+                "</manifestEntries></profile></profiles>"
+                "<build><pluginManagement><manifestEntries>"
+                "<Implementation-Version>3.5.0</Implementation-Version>"
+                "</manifestEntries></pluginManagement></build>"
+                "</project>\n",
+                encoding="utf-8",
+            )
+            errs = cgg._check_canonical_facts_parity(root)
+            self.assertTrue(any("Implementation-Version" in e and "None" in e for e in errs), errs)
+
 
 
 class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
@@ -979,8 +1048,12 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
         self.assertEqual(norm_san, "ip:192.168.1.10,dns:chaos-terminal.local")
         self.assertIn("IP:192.168.1.10,DNS:chaos-terminal.local", ossl_san)
 
-        props_txt = pal.format_java_properties("Header", {"LEADING_SPACE": "  hello\tworld"})
+        props_txt = pal.format_java_properties(
+            "Header",
+            {"LEADING_SPACE": "  hello\tworld", "ESCAPED": "\\u0041\n"},
+        )
         self.assertIn("LEADING_SPACE=\\  hello\\tworld", props_txt)
+        self.assertIn(r"ESCAPED=\\u0041\n", props_txt)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)

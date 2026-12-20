@@ -381,6 +381,12 @@ final class PtyHostSupport {
     }
 
     static int parsePosixSignalNumber(String signalName) {
+        boolean isMacOs = HostSudoSupport.OS_MACOS.equals(
+                HostSudoSupport.detectHostOsFamily(System.getProperty("os.name", "Linux")));
+        return parsePosixSignalNumber(signalName, isMacOs);
+    }
+
+    static int parsePosixSignalNumber(String signalName, boolean isMacOs) {
         if (signalName == null || signalName.isBlank()) {
             throw new IllegalArgumentException("signalName must not be blank");
         }
@@ -394,9 +400,9 @@ final class PtyHostSupport {
             case "SIGQUIT" -> 3;
             case "SIGKILL" -> 9;
             case "SIGTERM" -> 15;
-            case "SIGCONT" -> 18;
-            case "SIGSTOP" -> 19;
-            case "SIGTSTP" -> 20;
+            case "SIGCONT" -> isMacOs ? 19 : 18;
+            case "SIGSTOP" -> isMacOs ? 17 : 19;
+            case "SIGTSTP" -> isMacOs ? 18 : 20;
             case "SIGWINCH" -> 28;
             default -> throw new IllegalArgumentException("Unsupported POSIX signal: " + signalName);
         };

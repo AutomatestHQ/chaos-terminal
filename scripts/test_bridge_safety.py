@@ -78,6 +78,7 @@ def _called_names(func_node):
     return names
 
 
+@unittest.skipIf(os.name == "nt", "POSIX-only attach bridge (imports fcntl/termios/tty)")
 class PosixDesktopAttachSafetyTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -210,10 +211,8 @@ class PosixDesktopAttachSafetyTest(unittest.TestCase):
             def fake_realpath_ok(path):
                 return "/private/tmp" if path == "/tmp" else path
 
-            with (
-                mock.patch.object(os, "lstat", side_effect=fake_lstat_ok),
-                mock.patch.object(os.path, "realpath", side_effect=fake_realpath_ok),
-            ):
+            with mock.patch.object(os, "lstat", side_effect=fake_lstat_ok), \
+                mock.patch.object(os.path, "realpath", side_effect=fake_realpath_ok):
                 self.assertTrue(self.mod._is_safe_parent_dir("/tmp/chaosterm-dir"))
 
             def fake_lstat_nonroot(path):
@@ -221,16 +220,12 @@ class PosixDesktopAttachSafetyTest(unittest.TestCase):
                     return types.SimpleNamespace(st_mode=stat.S_IFLNK | 0o700, st_uid=os.geteuid() + 1)
                 return types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=0)
 
-            with (
-                mock.patch.object(os, "lstat", side_effect=fake_lstat_nonroot),
-                mock.patch.object(os.path, "realpath", side_effect=fake_realpath_ok),
-            ):
+            with mock.patch.object(os, "lstat", side_effect=fake_lstat_nonroot), \
+                mock.patch.object(os.path, "realpath", side_effect=fake_realpath_ok):
                 self.assertFalse(self.mod._is_safe_parent_dir("/tmp/chaosterm-dir"))
 
-            with (
-                mock.patch.object(os, "lstat", side_effect=fake_lstat_ok),
-                mock.patch.object(os.path, "realpath", return_value="/other/tmp"),
-            ):
+            with mock.patch.object(os, "lstat", side_effect=fake_lstat_ok), \
+                mock.patch.object(os.path, "realpath", return_value="/other/tmp"):
                 self.assertFalse(self.mod._is_safe_parent_dir("/tmp/chaosterm-dir"))
 
     def test_skips_unlink_if_inode_replaced_after_read(self):
@@ -296,11 +291,9 @@ class PosixDesktopAttachSafetyTest(unittest.TestCase):
             t.start()
             try:
                 t0 = time.monotonic()
-                with (
-                    mock.patch.object(self.mod, "CONNECT_HANDSHAKE_TIMEOUT_S", 0.25),
-                    mock.patch.dict(os.environ, {"CHAOS_DESKTOP_ATTACH_TOKEN_FILE": str(tok)}),
-                    mock.patch.object(sys, "argv", ["posix_desktop_attach.py", str(port)]),
-                ):
+                with mock.patch.object(self.mod, "CONNECT_HANDSHAKE_TIMEOUT_S", 0.25), \
+                    mock.patch.dict(os.environ, {"CHAOS_DESKTOP_ATTACH_TOKEN_FILE": str(tok)}), \
+                    mock.patch.object(sys, "argv", ["posix_desktop_attach.py", str(port)]):
                     rc = self.mod.main()
                 elapsed = time.monotonic() - t0
                 self.assertEqual(rc, 1)
@@ -311,6 +304,23 @@ class PosixDesktopAttachSafetyTest(unittest.TestCase):
                     conn.close()
                 srv.close()
                 t.join(timeout=1.5)
+
+    def test_main_handshake_returns_1_on_py39_socket_timeout(self):
+        class Py39SocketTimeout(OSError):
+            pass
+
+        with tempfile.TemporaryDirectory() as td:
+            tok = Path(td) / "hs39.tok"
+            tok.write_text("2" * 64, encoding="ascii")
+            os.chmod(tok, 0o600)
+
+            fake_sock = mock.MagicMock()
+            fake_sock.connect.side_effect = Py39SocketTimeout("timed out")
+            with mock.patch.object(socket, "socket", return_value=fake_sock), \
+                mock.patch.object(socket, "timeout", Py39SocketTimeout), \
+                mock.patch.dict(os.environ, {"CHAOS_DESKTOP_ATTACH_TOKEN_FILE": str(tok)}), \
+                mock.patch.object(sys, "argv", ["posix_desktop_attach.py", "12345"]):
+                self.assertEqual(self.mod.main(), 1)
 
 
 class TmuxRawBridgeSafetyTest(unittest.TestCase):
@@ -361,6 +371,7 @@ class TmuxRawBridgeSafetyTest(unittest.TestCase):
         }
         self.assertTrue(expected.issubset(vals), f"Missing providers: {expected - vals}")
 
+    @unittest.skipIf(os.name == "nt", "POSIX-only FIFO/uid test")
     def test_private_fifo_dir_and_open_fifo_verified(self):
         uid = os.getuid()
         ns = {"tempfile": tempfile, "os": os, "stat": stat}
@@ -428,6 +439,66 @@ class TmuxRawBridgeSafetyTest(unittest.TestCase):
         fn()
         self.assertEqual(written, [b"hello"])
 
+    @unittest.skipIf(os.name == "nt", "POSIX-only non-blocking pipe test")
+    def test_read_nonblocking_caps_bytes_and_leaves_excess_in_pipe(self):
+        tree = _parse_ast(TMUX_BRIDGE_PATH)
+        max_assign = _extract_top_level_assign(tree, "MAX_BOOTSTRAP_BYTES")
+        const_ns = {}
+        exec(compile(ast.Module(body=[max_assign], type_ignores=[]), str(TMUX_BRIDGE_PATH), "exec"), {"__builtins__": {}}, const_ns)
+        max_bootstrap = const_ns["MAX_BOOTSTRAP_BYTES"]
+        self.assertIsInstance(max_bootstrap, int)
+        self.assertGreater(max_bootstrap, 0)
+        read_nb = _compile_func(
+            TMUX_BRIDGE_PATH,
+            "read_nonblocking",
+            {"os": os, "errno": errno, "MAX_BOOTSTRAP_BYTES": max_bootstrap},
+        )
+        rfd, wfd = os.pipe()
+        try:
+            os.set_blocking(rfd, False)
+            os.set_blocking(wfd, False)
+            self.assertEqual(read_nb(rfd, max_bytes=4), (b"", False))
+            os.write(wfd, b"abc")
+            self.assertEqual(read_nb(rfd, max_bytes=0), (b"", True))
+            self.assertEqual(read_nb(rfd, max_bytes=10), (b"abc", False))
+            os.write(wfd, b"wxyz")
+            self.assertEqual(read_nb(rfd, max_bytes=4), (b"wxyz", True))
+            self.assertEqual(read_nb(rfd, max_bytes=4), (b"", False))
+            os.write(wfd, b"abcdefghij")
+            self.assertEqual(read_nb(rfd, max_bytes=4), (b"abcd", True))
+            self.assertEqual(read_nb(rfd, max_bytes=64), (b"efghij", False))
+        finally:
+            os.close(rfd)
+            os.close(wfd)
+
+    def test_merge_history_and_fifo_edge_cases(self):
+        merge = _compile_func(TMUX_BRIDGE_PATH, "_merge_history_and_fifo", {})
+        # Empty inputs
+        self.assertEqual(merge(b"", b""), b"")
+        self.assertEqual(merge(b"hist", b""), b"hist")
+        self.assertEqual(merge(b"", b"fifo"), b"fifo")
+        # CRLF tail overlap & blank-line-only overlap preserved
+        self.assertEqual(merge(b"line1\nline2", b"line2\r\n"), b"line1\nline2\r\n")
+        self.assertEqual(merge(b"abc", b"abc\r\n"), b"abc\r\n")
+        self.assertEqual(merge(b"abc", b"\r\n"), b"abc\r\n")
+        self.assertEqual(merge(b"A\r\n", b"\r\nB\r\n"), b"A\r\n\r\nB\r\n")
+        # 1-byte guard: skip accidental 1-byte overlap unless full history is 1 byte
+        self.assertEqual(merge(b"abcd", b"dXYZ"), b"abcddXYZ")
+        self.assertEqual(merge(b"pass", b"s"), b"passs")
+        self.assertEqual(merge(b"d", b"dXYZ"), b"dXYZ")
+        self.assertEqual(merge(b"A", b"A\r\n"), b"A\r\n")
+        # Repeated line & non-matching divergence
+        self.assertEqual(merge(b"dup\ndup\n", b"dup\nNEXT"), b"dup\ndup\nNEXT")
+        self.assertEqual(merge(b"aaa\nbbb\n", b"aaa\nccc\n"), b"aaa\nbbb\naaa\nccc\n")
+        self.assertEqual(merge(b"prefix-1234", b"prefix-5678"), b"prefix-1234prefix-5678")
+        # ANSI divergence vs ANSI overlap
+        self.assertEqual(
+            merge(b"\x1b[31mhi\x1b[0m", b"\x1b[32mhi\x1b[0m"),
+            b"\x1b[31mhi\x1b[0m\x1b[32mhi\x1b[0m",
+        )
+        self.assertEqual(merge(b"prompt \x1b[32mok", b"\x1b[32mok\r\n"), b"prompt \x1b[32mok\r\n")
+
+    @unittest.skipIf(os.name == "nt", "POSIX-only uid/FIFO dir test")
     def test_cleanup_stale_fifos_reaps_only_old_empty_dirs(self):
         uid = os.getuid()
         prefix = f"chaosterm-tmux-{uid}-"
@@ -539,6 +610,7 @@ elif "attach-session" in args:
                     proc.kill()
                     proc.wait(timeout=2.0)
 
+    @unittest.skipIf(os.name == "nt", "POSIX-only live tmux/pipe select/SIGTERM test")
     def test_live_fake_tmux_private_dir_cleanup_sigterm_and_all_provider_bp(self):
         rc, _, log_txt, err = self._run_with_fake_tmux("claude", send_sigterm=True)
         self.assertEqual(rc, 128 + signal.SIGTERM, f"stderr={err} log={log_txt}")
@@ -585,6 +657,7 @@ class PosixPtyBridgeSafetyTest(unittest.TestCase):
         self.assertGreater(guard_idx, 0)
         self.assertLess(guard_idx, fork_idx, "Must check _term_sig[0] != 0 before os.fork()")
 
+    @unittest.skipIf(os.name == "nt", "POSIX-only SIGHUP/killpg test")
     def test_terminate_child_group_falls_back_to_kill_pid_on_esrch(self):
         calls = []
 
@@ -613,6 +686,7 @@ class PosixPtyBridgeSafetyTest(unittest.TestCase):
         self.assertIn(("killpg", 4321, signal.SIGHUP), calls)
         self.assertIn(("kill", 4321, signal.SIGHUP), calls)
 
+    @unittest.skipIf(os.name == "nt", "POSIX-only PTY/signal bridge test")
     def test_sigterm_and_sighup_preserve_128_plus_sig(self):
         for sig in (signal.SIGTERM, signal.SIGHUP):
             proc = subprocess.Popen(
@@ -652,6 +726,7 @@ class PosixPtyBridgeSafetyTest(unittest.TestCase):
                     proc.kill()
                     proc.wait(timeout=2.0)
 
+    @unittest.skipIf(os.name == "nt", "POSIX-only PTY bridge test")
     def test_child_exit_shuts_down_promptly_with_stdin_kept_open(self):
         proc = subprocess.Popen(
             [sys.executable, str(POSIX_PTY_BRIDGE_PATH), "80", "24", tempfile.gettempdir(), "/bin/sh", "-c", "exit 7"],

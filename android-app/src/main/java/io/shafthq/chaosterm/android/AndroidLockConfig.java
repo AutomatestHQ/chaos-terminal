@@ -3,6 +3,9 @@ package io.shafthq.chaosterm.android;
 import android.content.Context;
 import android.content.res.AssetManager;
 import io.shafthq.chaosterm.core.LockHashEngine;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Properties;
@@ -91,19 +94,96 @@ public final class AndroidLockConfig {
         this.lockedProductionBuild = lockedProductionBuild;
     }
 
+    static final int MAX_LOCK_ASSET_BYTES = 64 * 1024;
+
+    @FunctionalInterface
+    interface AssetStreamSupplier {
+        InputStream open(String assetName) throws IOException;
+    }
+
     public static AndroidLockConfig load(Context context) {
         if (context == null) {
             return compileTimeDefaults();
         }
-        Properties props = new Properties();
         AssetManager assets = context.getAssets();
-        if (assets != null) {
-            try (InputStream in = assets.open(ASSET_PROPERTIES_NAME)) {
-                props = loadPropertiesSafely(in);
-            } catch (IOException ignored) {
+        if (assets == null) {
+            return compileTimeDefaults();
+        }
+        return loadFromAssets(assets::open);
+    }
+
+    static AndroidLockConfig loadFromAssets(AssetStreamSupplier opener) {
+        if (opener == null) {
+            return compileTimeDefaults();
+        }
+        try (InputStream in = opener.open(ASSET_PROPERTIES_NAME)) {
+            return fromProperties(loadExistingAssetPropertiesStrict(in));
+        } catch (FileNotFoundException missing) {
+            return compileTimeDefaults();
+        } catch (IOException e) {
+            throw new IllegalStateException(
+                    "Failed to read existing " + ASSET_PROPERTIES_NAME + " asset", e);
+        }
+    }
+
+    static Properties loadExistingAssetPropertiesStrict(InputStream in) {
+        if (in == null) {
+            throw new IllegalStateException(
+                    "Existing " + ASSET_PROPERTIES_NAME + " asset stream is null");
+        }
+        byte[] raw = readBoundedAssetBytes(in);
+        if (raw.length == 0) {
+            throw new IllegalStateException(
+                    "Empty " + ASSET_PROPERTIES_NAME + " asset");
+        }
+        boolean hasNonWhitespace = false;
+        for (int i = 0; i < raw.length; i++) {
+            int u = raw[i] & 0xFF;
+            if ((u < 0x20 && u != '\t' && u != '\n' && u != '\r') || u == 0x7F) {
+                throw new IllegalStateException(
+                        "Corrupt binary/control content in " + ASSET_PROPERTIES_NAME + " asset");
+            }
+            if (u != ' ' && u != '\t' && u != '\n' && u != '\r') {
+                hasNonWhitespace = true;
             }
         }
-        return fromProperties(props);
+        if (!hasNonWhitespace) {
+            throw new IllegalStateException(
+                    "Whitespace-only " + ASSET_PROPERTIES_NAME + " asset");
+        }
+        Properties props = new Properties();
+        try {
+            props.load(new ByteArrayInputStream(raw));
+        } catch (IOException | IllegalArgumentException e) {
+            throw new IllegalStateException(
+                    "Corrupt or unparseable " + ASSET_PROPERTIES_NAME + " asset", e);
+        }
+        if (props.isEmpty()) {
+            throw new IllegalStateException(
+                    "No properties found in existing " + ASSET_PROPERTIES_NAME + " asset");
+        }
+        return props;
+    }
+
+    private static byte[] readBoundedAssetBytes(InputStream in) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[1024];
+        int total = 0;
+        try {
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                total += n;
+                if (total > MAX_LOCK_ASSET_BYTES) {
+                    throw new IllegalStateException(
+                            "Oversized " + ASSET_PROPERTIES_NAME + " asset");
+                }
+                out.write(buf, 0, n);
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException(
+                    "Failed to read existing " + ASSET_PROPERTIES_NAME + " asset", e);
+        }
+        return out.toByteArray();
     }
 
     static Properties loadPropertiesSafely(InputStream in) {

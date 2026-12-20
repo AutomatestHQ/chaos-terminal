@@ -448,14 +448,14 @@ public static class HostWinConsoleAttach {
             }
             try {
                 sStream = sClient.GetStream();
+                sStream.ReadTimeout = HANDSHAKE_TIMEOUT_MS;
+                sStream.WriteTimeout = WRITE_TIMEOUT_MS;
             } catch (ObjectDisposedException) {
                 if (sStopping) {
                     return 0;
                 }
                 throw;
             }
-            sStream.ReadTimeout = HANDSHAKE_TIMEOUT_MS;
-            sStream.WriteTimeout = WRITE_TIMEOUT_MS;
 
             byte[] hs = new byte[76];
             byte[] magic = Encoding.ASCII.GetBytes("CHAOSDM1");
@@ -477,8 +477,15 @@ public static class HostWinConsoleAttach {
             if (ackMagic != "CHAOSDOK" || ack[8] != 0x00) {
                 return 78;
             }
-            sClient.ReceiveTimeout = READ_IDLE_TIMEOUT_MS;
-            sStream.ReadTimeout = READ_IDLE_TIMEOUT_MS;
+            try {
+                sClient.ReceiveTimeout = READ_IDLE_TIMEOUT_MS;
+                sStream.ReadTimeout = READ_IDLE_TIMEOUT_MS;
+            } catch (ObjectDisposedException) {
+                if (sStopping) {
+                    return 0;
+                }
+                throw;
+            }
 
             Thread inputThread = new Thread(() => {
                 char[] cbuf = new char[256];
@@ -554,6 +561,10 @@ public static class HostWinConsoleAttach {
                     sStopping = true;
                     break;
                 }
+            }
+        } catch (ObjectDisposedException) {
+            if (!sStopping) {
+                throw;
             }
         } catch (EndOfStreamException) {
         } catch (SocketException) {

@@ -11,6 +11,7 @@ import io.shafthq.chaosterm.core.SessionSummary;
 import io.shafthq.chaosterm.core.TerminalKeyEncoder;
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -258,6 +259,104 @@ public final class CarbonAndroidPolicyAndStoreTest {
         AndroidLockConfig validCfg = AndroidLockConfig.fromProperties(validProps);
         Assert.assertEquals(validCfg.defaultServerHost(), "10.10.10.5");
         Assert.assertEquals(validCfg.defaultServerPort(), 9444);
+    }
+
+    @Test
+    public void testAndroidLockConfigLoadFromAssetsFailsClosedOnCorruptExistingAsset() {
+        // Missing asset in dev/unsealed build preserves compile-time defaults.
+        AndroidLockConfig missingCfg =
+                AndroidLockConfig.loadFromAssets(
+                        name -> {
+                            throw new FileNotFoundException(name);
+                        });
+        Assert.assertEquals(missingCfg.defaultServerHost(), AndroidLockConfig.DEFAULT_CHAOS_HOST);
+        Assert.assertEquals(missingCfg.defaultServerPort(), AndroidLockConfig.DEFAULT_CHAOS_PORT);
+        Assert.assertEquals(
+                missingCfg.lockedProductionBuild(), AndroidLockConfig.LOCKED_PRODUCTION_BUILD);
+
+        // Valid existing asset loads normally.
+        byte[] valid =
+                "DEFAULT_CHAOS_HOST=10.20.30.40\nDEFAULT_CHAOS_PORT=9445\nLOCKED_PRODUCTION_BUILD=true\n"
+                        .getBytes(StandardCharsets.ISO_8859_1);
+        AndroidLockConfig loadedCfg =
+                AndroidLockConfig.loadFromAssets(name -> new ByteArrayInputStream(valid));
+        Assert.assertEquals(loadedCfg.defaultServerHost(), "10.20.30.40");
+        Assert.assertEquals(loadedCfg.defaultServerPort(), 9445);
+        Assert.assertTrue(loadedCfg.lockedProductionBuild());
+
+        // Malformed Unicode escape in an existing asset MUST fail closed.
+        byte[] malformed =
+                "DEFAULT_CHAOS_HOST=evil.example\nBROKEN=\\u12ZZ\n"
+                        .getBytes(StandardCharsets.ISO_8859_1);
+        Assert.assertThrows(
+                IllegalStateException.class,
+                () -> AndroidLockConfig.loadFromAssets(name -> new ByteArrayInputStream(malformed)));
+
+        // Truncated escape in an existing asset MUST fail closed.
+        byte[] truncated = "BROKEN=\\u12".getBytes(StandardCharsets.ISO_8859_1);
+        Assert.assertThrows(
+                IllegalStateException.class,
+                () -> AndroidLockConfig.loadFromAssets(name -> new ByteArrayInputStream(truncated)));
+
+        // Binary NUL content in an existing asset MUST fail closed.
+        byte[] binary = new byte[] {'A', '=', '1', 0, 'B'};
+        Assert.assertThrows(
+                IllegalStateException.class,
+                () -> AndroidLockConfig.loadFromAssets(name -> new ByteArrayInputStream(binary)));
+
+        // Oversized existing asset MUST fail closed.
+        byte[] oversized = new byte[AndroidLockConfig.MAX_LOCK_ASSET_BYTES + 1];
+        java.util.Arrays.fill(oversized, (byte) 'a');
+        Assert.assertThrows(
+                IllegalStateException.class,
+                () -> AndroidLockConfig.loadFromAssets(name -> new ByteArrayInputStream(oversized)));
+
+        // Non-FileNotFoundException IOException on open MUST fail closed.
+        Assert.assertThrows(
+                IllegalStateException.class,
+                () ->
+                        AndroidLockConfig.loadFromAssets(
+                                name -> {
+                                    throw new IOException("corrupt apk entry");
+                                }));
+
+        // Mid-stream IOException MUST fail closed.
+        InputStream failingStream =
+                new InputStream() {
+                    @Override
+                    public int read() throws IOException {
+                        throw new IOException("simulated read failure");
+                    }
+                };
+        Assert.assertThrows(
+                IllegalStateException.class,
+                () -> AndroidLockConfig.loadFromAssets(name -> failingStream));
+
+        // Null stream returned for existing asset MUST fail closed.
+        Assert.assertThrows(
+                IllegalStateException.class,
+                () -> AndroidLockConfig.loadFromAssets(name -> null));
+
+        // 0-byte, whitespace-only, comment-only, and ASCII control-byte assets MUST fail closed.
+        Assert.assertThrows(
+                IllegalStateException.class,
+                () -> AndroidLockConfig.loadFromAssets(name -> new ByteArrayInputStream(new byte[0])));
+        byte[] wsOnly = "   \r\n\t  \n".getBytes(StandardCharsets.ISO_8859_1);
+        Assert.assertThrows(
+                IllegalStateException.class,
+                () -> AndroidLockConfig.loadFromAssets(name -> new ByteArrayInputStream(wsOnly)));
+        byte[] commentsOnly = "# comment only\n".getBytes(StandardCharsets.ISO_8859_1);
+        Assert.assertThrows(
+                IllegalStateException.class,
+                () ->
+                        AndroidLockConfig.loadFromAssets(
+                                name -> new ByteArrayInputStream(commentsOnly)));
+        for (int bad : new int[] {0x01, 0x1B, 0x7F}) {
+            byte[] ctrl = new byte[] {'A', '=', (byte) bad, '1'};
+            Assert.assertThrows(
+                    IllegalStateException.class,
+                    () -> AndroidLockConfig.loadFromAssets(name -> new ByteArrayInputStream(ctrl)));
+        }
     }
 
     @Test

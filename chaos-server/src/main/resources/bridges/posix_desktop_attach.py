@@ -348,7 +348,7 @@ def main():
                             raw_rc = struct.unpack(">i", payload)[0]
                             exit_code = raw_rc & 0xFF
                             return exit_code
-    except TimeoutError:
+    except (TimeoutError, socket.timeout):
         exit_code = 1
     except (EOFError, OSError):
         pass

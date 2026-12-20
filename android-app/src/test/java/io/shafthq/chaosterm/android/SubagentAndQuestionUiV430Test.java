@@ -6,10 +6,14 @@ import io.shafthq.chaosterm.core.TerminalAgentStateDetector.AgentQuestionPrompt;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector.PromptOption;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector.SubagentInfo;
 import io.shafthq.chaosterm.core.TuiClickableItemResolver;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.testng.Assert;
 import org.testng.annotations.Test;
@@ -450,5 +454,302 @@ public final class SubagentAndQuestionUiV430Test {
                         0,
                         false);
         Assert.assertEquals(bashExpand.steps().get(0).wireBytes(), "\u000F");
+    }
+
+    @Test
+    public void agentQuestionBannerPolicyPersistsDismissalAndMemoizesSanitizer() {
+        AtomicInteger sanitizeCalls = new AtomicInteger(0);
+        TerminalUiKit.AgentQuestionBannerPolicy policy =
+                new TerminalUiKit.AgentQuestionBannerPolicy();
+
+        TerminalUiKit.AgentQuestionBannerPolicy.Decision first =
+                policy.bind(
+                        "s1",
+                        true,
+                        false,
+                        true,
+                        "Proceed?\n  Now",
+                        2,
+                        101,
+                        raw -> {
+                            sanitizeCalls.incrementAndGet();
+                            return TerminalWatchController.sanitizeTerminalPreview(raw, 220);
+                        });
+        Assert.assertEquals(
+                first.action(), TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
+        Assert.assertTrue(first.textChanged());
+        Assert.assertTrue(first.themeChanged());
+        Assert.assertEquals(first.displayText(), "❓ Question (2 options): Proceed? Now");
+        Assert.assertEquals(sanitizeCalls.get(), 1);
+
+        // Repeated binds with unchanged tuple must short-circuit in O(1) without calling sanitizer.
+        for (int i = 0; i < 10; i++) {
+            TerminalUiKit.AgentQuestionBannerPolicy.Decision dup =
+                    policy.bind(
+                            "s1",
+                            true,
+                            false,
+                            true,
+                            "Proceed?\n  Now",
+                            2,
+                            101,
+                            raw -> {
+                                sanitizeCalls.incrementAndGet();
+                                return TerminalWatchController.sanitizeTerminalPreview(raw, 220);
+                            });
+            Assert.assertEquals(
+                    dup.action(), TerminalUiKit.AgentQuestionBannerPolicy.Action.NOOP);
+        }
+        Assert.assertEquals(sanitizeCalls.get(), 1);
+
+        // Palette change updates theme without re-running sanitizer or setText.
+        TerminalUiKit.AgentQuestionBannerPolicy.Decision retheme =
+                policy.bind(
+                        "s1",
+                        true,
+                        false,
+                        true,
+                        "Proceed?\n  Now",
+                        2,
+                        202,
+                        raw -> {
+                            sanitizeCalls.incrementAndGet();
+                            return TerminalWatchController.sanitizeTerminalPreview(raw, 220);
+                        });
+        Assert.assertEquals(
+                retheme.action(), TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
+        Assert.assertFalse(retheme.textChanged());
+        Assert.assertTrue(retheme.themeChanged());
+        Assert.assertEquals(sanitizeCalls.get(), 1);
+
+        // Dismiss locks out duplicate NEEDS_INPUT alerts for the same normalized fingerprint.
+        Assert.assertTrue(policy.onUserDismissed());
+        Assert.assertEquals(policy.dismissedFingerprint(), "s1|Proceed? Now|2");
+        Assert.assertFalse(policy.isVisible());
+
+        Assert.assertFalse(
+                policy.onNeedsInputAlert(
+                        "s1",
+                        "Proceed?   Now",
+                        2,
+                        raw -> TerminalWatchController.sanitizeTerminalPreview(raw, 220)));
+        Assert.assertEquals(policy.dismissedFingerprint(), "s1|Proceed? Now|2");
+        TerminalUiKit.AgentQuestionBannerPolicy.Decision stillDismissed =
+                policy.bind(
+                        "s1",
+                        true,
+                        false,
+                        true,
+                        "Proceed?\n  Now",
+                        2,
+                        202,
+                        raw -> {
+                            sanitizeCalls.incrementAndGet();
+                            return TerminalWatchController.sanitizeTerminalPreview(raw, 220);
+                        });
+        Assert.assertEquals(
+                stillDismissed.action(), TerminalUiKit.AgentQuestionBannerPolicy.Action.NOOP);
+        Assert.assertEquals(sanitizeCalls.get(), 1);
+
+        // New prompt fingerprint clears dismissal and shows immediately.
+        Assert.assertTrue(
+                policy.onNeedsInputAlert(
+                        "s1",
+                        "Deploy canary now?",
+                        3,
+                        raw -> TerminalWatchController.sanitizeTerminalPreview(raw, 220)));
+        Assert.assertNull(policy.dismissedFingerprint());
+        TerminalUiKit.AgentQuestionBannerPolicy.Decision nextPrompt =
+                policy.bind(
+                        "s1",
+                        true,
+                        false,
+                        true,
+                        "Deploy canary now?",
+                        3,
+                        202,
+                        raw -> {
+                            sanitizeCalls.incrementAndGet();
+                            return TerminalWatchController.sanitizeTerminalPreview(raw, 220);
+                        });
+        Assert.assertEquals(
+                nextPrompt.action(),
+                TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
+        Assert.assertTrue(nextPrompt.textChanged());
+        Assert.assertEquals(sanitizeCalls.get(), 2);
+
+        // Submitting user input clears dismissal for that session.
+        Assert.assertTrue(policy.onUserDismissed());
+        Assert.assertNotNull(policy.dismissedFingerprint());
+        policy.onUserInputSubmitted("s1");
+        Assert.assertNull(policy.dismissedFingerprint());
+    }
+
+    @Test
+    public void agentQuestionBannerPolicyDebouncesWorkingAndHidesImmediatelyOnInputOrExit() {
+        TerminalUiKit.AgentQuestionBannerPolicy policy =
+                new TerminalUiKit.AgentQuestionBannerPolicy();
+
+        Assert.assertEquals(
+                policy.bind("s1", true, false, true, "Pick option", 2, 1, raw -> raw).action(),
+                TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
+        Assert.assertTrue(policy.isVisible());
+
+        // Transient NEEDS_INPUT -> WORKING schedules ~400ms debounce instead of hiding immediately.
+        Assert.assertEquals(TerminalUiKit.AGENT_QUESTION_HIDE_DEBOUNCE_MS, 400L);
+        TerminalUiKit.AgentQuestionBannerPolicy.Decision debounce =
+                policy.bind("s1", true, true, false, "", 0, 1, raw -> raw);
+        Assert.assertEquals(
+                debounce.action(),
+                TerminalUiKit.AgentQuestionBannerPolicy.Action.SCHEDULE_DEBOUNCED_HIDE);
+        Assert.assertTrue(policy.isPendingDebouncedHide());
+        Assert.assertTrue(policy.isVisible());
+
+        // Repeated WORKING frame leaves pending timer alone.
+        Assert.assertEquals(
+                policy.bind("s1", true, true, false, "", 0, 1, raw -> raw).action(),
+                TerminalUiKit.AgentQuestionBannerPolicy.Action.NOOP);
+        Assert.assertTrue(policy.isPendingDebouncedHide());
+
+        // Re-show before debounce settles cancels pending hide cleanly.
+        TerminalUiKit.AgentQuestionBannerPolicy.Decision reshow =
+                policy.bind("s1", true, false, true, "Pick option", 2, 1, raw -> raw);
+        Assert.assertEquals(
+                reshow.action(), TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
+        Assert.assertTrue(reshow.cancelPendingHide());
+        Assert.assertFalse(policy.isPendingDebouncedHide());
+        Assert.assertTrue(policy.isVisible());
+
+        // Firing debounce timer after WORKING hides banner.
+        Assert.assertEquals(
+                policy.bind("s1", true, true, false, "", 0, 1, raw -> raw).action(),
+                TerminalUiKit.AgentQuestionBannerPolicy.Action.SCHEDULE_DEBOUNCED_HIDE);
+        Assert.assertTrue(policy.onDebouncedHideTimerFired());
+        Assert.assertFalse(policy.isVisible());
+        Assert.assertFalse(policy.isPendingDebouncedHide());
+        Assert.assertFalse(policy.onDebouncedHideTimerFired());
+
+        // Re-show and submit user input: hides immediately with no debounce and suppresses stale frame.
+        Assert.assertEquals(
+                policy.bind("s1", true, false, true, "Pick option", 2, 1, raw -> raw).action(),
+                TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
+        Assert.assertTrue(policy.onUserInputSubmitted("s1"));
+        Assert.assertFalse(policy.isVisible());
+        Assert.assertFalse(policy.isPendingDebouncedHide());
+        Assert.assertEquals(
+                policy.bind("s1", true, false, true, "Pick option", 2, 1, raw -> raw).action(),
+                TerminalUiKit.AgentQuestionBannerPolicy.Action.NOOP);
+        // Server clearing prompt releases suppression so a later identical prompt can show.
+        policy.bind("s1", true, true, false, "", 0, 1, raw -> raw);
+        Assert.assertEquals(
+                policy.bind("s1", true, false, true, "Pick option", 2, 1, raw -> raw).action(),
+                TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
+
+        // Exited session hides immediately without debounce.
+        TerminalUiKit.AgentQuestionBannerPolicy.Decision exitHide =
+                policy.bind("s1", false, false, false, "", 0, 1, raw -> raw);
+        Assert.assertEquals(
+                exitHide.action(), TerminalUiKit.AgentQuestionBannerPolicy.Action.HIDE_IMMEDIATE);
+        Assert.assertFalse(policy.isVisible());
+    }
+
+    @Test
+    public void agentQuestionBannerAlertResolutionPrefersActivePromptAndCollapsesWhitespace() {
+        // Single \r and \t normalize to single spaces just like multiple spaces / newlines.
+        Assert.assertEquals(
+                TerminalUiKit.AgentQuestionBannerPolicy.normalizeQuestion(
+                        "Pick\tone\rnow", raw -> raw),
+                "Pick one now");
+        Assert.assertEquals(
+                TerminalUiKit.AgentQuestionBannerPolicy.normalizeQuestion(
+                        "Pick  one\nnow", raw -> raw),
+                "Pick one now");
+
+        // Alert without questionPrompt prefers active session's structured prompt over preview msg.
+        TerminalUiKit.AgentQuestionBannerPolicy.AlertPrompt fromActive =
+                TerminalUiKit.AgentQuestionBannerPolicy.resolveNeedsInputAlertPrompt(
+                        null, 0, "preview line", "Full active question?", 3, "older preview");
+        Assert.assertEquals(fromActive.rawQuestion(), "Full active question?");
+        Assert.assertEquals(fromActive.optionCount(), 3);
+
+        TerminalUiKit.AgentQuestionBannerPolicy policy =
+                new TerminalUiKit.AgentQuestionBannerPolicy();
+        policy.bind("s1", true, false, true, "Full active question?", 3, 1, raw -> raw);
+        Assert.assertTrue(policy.onUserDismissed());
+        Assert.assertFalse(
+                policy.onNeedsInputAlert(
+                        "s1", fromActive.rawQuestion(), fromActive.optionCount(), raw -> raw));
+        Assert.assertEquals(policy.dismissedFingerprint(), "s1|Full active question?|3");
+
+        // Explicit alert questionPrompt wins over active session prompt.
+        TerminalUiKit.AgentQuestionBannerPolicy.AlertPrompt fromAlert =
+                TerminalUiKit.AgentQuestionBannerPolicy.resolveNeedsInputAlertPrompt(
+                        "New alert question?", 2, "preview", "Full active question?", 3, "old");
+        Assert.assertEquals(fromAlert.rawQuestion(), "New alert question?");
+        Assert.assertEquals(fromAlert.optionCount(), 2);
+        Assert.assertTrue(
+                policy.onNeedsInputAlert(
+                        "s1", fromAlert.rawQuestion(), fromAlert.optionCount(), raw -> raw));
+        Assert.assertNull(policy.dismissedFingerprint());
+
+        // Fallback to alert message when neither side carries a structured prompt.
+        TerminalUiKit.AgentQuestionBannerPolicy.AlertPrompt fromMsg =
+                TerminalUiKit.AgentQuestionBannerPolicy.resolveNeedsInputAlertPrompt(
+                        null, 0, "msg fallback", "", 0, "preview fallback");
+        Assert.assertEquals(fromMsg.rawQuestion(), "msg fallback");
+        Assert.assertEquals(fromMsg.optionCount(), 0);
+    }
+
+    @Test
+    public void androidIssue107And108SourceInvariantsHold() throws Exception {
+        String uiKit = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/TerminalUiKit.java");
+        Assert.assertTrue(
+                uiKit.contains("topViewportOverlay.addView(buildAgentQuestionBanner(pal), questionBannerLp);"));
+        Assert.assertTrue(
+                uiKit.contains("topViewportOverlay.addView(buildSyncSpinnerPill(pal), syncPillLp);"));
+        Assert.assertTrue(uiKit.contains("viewportFrame.addView(topViewportOverlay, topOverlayLp);"));
+        Assert.assertFalse(
+                uiKit.contains("addHudChildWithBottomMargin(topHudHeaderSlot, buildAgentQuestionBanner(pal)"));
+        Assert.assertTrue(uiKit.contains("if (!headerSlotSyncPosted) {"));
+        Assert.assertTrue(uiKit.contains("topHudHeaderSlot.removeCallbacks(syncHeaderSlotVisibilityRunnable);"));
+        Assert.assertTrue(uiKit.contains("agentQuestionBannerView.removeCallbacks(debouncedHideQuestionBannerRunnable);"));
+        Assert.assertTrue(uiKit.contains("sanitized.replaceAll(\"\\\\s+\", \" \").trim();"));
+
+        String main = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
+        Assert.assertTrue(main.contains("resolveNeedsInputAlertPrompt("));
+        Assert.assertTrue(main.contains("chromeViews.onNeedsInputAlert(sid, alertRawQ, alertOptCount);"));
+        Assert.assertTrue(main.contains("chromeViews.onUserInputSubmittedForActiveSession(activeSessionId);"));
+        Assert.assertTrue(main.contains("public void onQuestionAnswerDispatched(String sessionId)"));
+        Assert.assertTrue(main.contains("detachActiveModalFocusListener(null);"));
+        Assert.assertTrue(main.contains("detachActiveModalFocusListener(dialog);"));
+        Assert.assertFalse(main.contains("chromeViews.unDismissAgentQuestionBanner();"));
+        int catchIdx = main.indexOf("} catch (RuntimeException ignored) {\n            detachActiveModalFocusListener(dialog);");
+        Assert.assertTrue(catchIdx >= 0);
+        int nextClose = main.indexOf("    }\n", catchIdx);
+        Assert.assertTrue(
+                main.substring(catchIdx, nextClose).contains("settingsController.clearActiveSettingsRefreshHook();"));
+
+        String copySheet =
+                readAndroidSource(
+                        "src/main/java/io/shafthq/chaosterm/android/TerminalCopySheetController.java");
+        Assert.assertTrue(copySheet.contains("host.onQuestionAnswerDispatched(session.sessionId());"));
+
+        String settings =
+                readAndroidSource(
+                        "src/main/java/io/shafthq/chaosterm/android/WorkspaceSettingsController.java");
+        Assert.assertFalse(
+                settings.contains(
+                        "headerRow.addView(closeBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));"));
+        Assert.assertTrue(
+                settings.contains(
+                        "dp(TerminalUiKit.MIN_TOUCH_TARGET_DP),\n                        dp(TerminalUiKit.MIN_TOUCH_TARGET_DP)));"));
+    }
+
+    private static String readAndroidSource(String relPath) throws Exception {
+        Path direct = Path.of(relPath);
+        Path candidate =
+                Files.exists(direct) ? direct : Path.of("android-app").resolve(relPath);
+        return new String(Files.readAllBytes(candidate), StandardCharsets.UTF_8)
+                .replace("\r\n", "\n");
     }
 }

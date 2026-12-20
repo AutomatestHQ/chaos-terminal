@@ -1130,6 +1130,19 @@ public final class Pdca3ServerVerificationTest {
         }
     }
 
+    @Test
+    public void parsePosixSignalNumberUsesPlatformValuesTest() {
+        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGCONT", false), 18);
+        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGSTOP", false), 19);
+        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGTSTP", false), 20);
+        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("CONT", true), 19);
+        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("STOP", true), 17);
+        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("TSTP", true), 18);
+        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGTERM", false), 15);
+        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGTERM", true), 15);
+        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGWINCH", true), 28);
+    }
+
     private static final java.util.Set<String> TRACKED_TEST_TMUX_SOCKETS =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
@@ -1150,6 +1163,11 @@ public final class Pdca3ServerVerificationTest {
                             .redirectError(ProcessBuilder.Redirect.DISCARD)
                             .start();
                     if (!p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                        p.destroyForcibly();
+                    }
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                    if (p != null) {
                         p.destroyForcibly();
                     }
                 } catch (Exception ignored) {

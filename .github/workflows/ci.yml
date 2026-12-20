@@ -65,13 +65,15 @@ jobs:
             scripts/test_provisioning_parity.py \
             scripts/verify_sealed_release.py \
             scripts/test_verify_sealed_release.py \
-            scripts/test_mvn_retry.py
+            scripts/test_mvn_retry.py \
+            scripts/test_bridge_safety.py
           bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh scripts/install-chaos-autostart.sh scripts/mvn_retry.sh
           python scripts/test_retro_ledger.py
           python scripts/test_ci_governance_gate.py
           python scripts/test_install_autostart.py
           python scripts/test_verify_sealed_release.py
           python scripts/test_mvn_retry.py
+          python scripts/test_bridge_safety.py
           python scripts/ci_governance_gate.py --all
 
       - name: Execute Python + Java PBKDF2 / SPKI / TLSv1.3 mTLS Parity Suite
