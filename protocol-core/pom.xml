@@ -37,11 +37,35 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>${maven.surefire.plugin.version}</version>
-                <configuration>
-                    <!-- Thread-safe protocol-core unit classes only; chaos-server PTY suites stay serial. -->
-                    <parallel>classes</parallel>
-                    <threadCount>4</threadCount>
-                </configuration>
+                <executions>
+                    <execution>
+                        <id>default-test</id>
+                        <goals>
+                            <goal>test</goal>
+                        </goals>
+                        <configuration>
+                            <!-- Thread-safe protocol-core unit classes only; chaos-server PTY suites stay serial. -->
+                            <parallel>classes</parallel>
+                            <threadCount>4</threadCount>
+                            <!-- The 8ms reflow gate is wall-clock sensitive under class-parallel CPU contention. -->
+                            <excludes>
+                                <exclude>**/TerminalUiCoreVerificationTest.java</exclude>
+                            </excludes>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>serial-timing-gate</id>
+                        <goals>
+                            <goal>test</goal>
+                        </goals>
+                        <configuration>
+                            <parallel>none</parallel>
+                            <includes>
+                                <include>**/TerminalUiCoreVerificationTest.java</include>
+                            </includes>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

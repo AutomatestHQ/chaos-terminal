@@ -1,0 +1,82 @@
+package io.shafthq.chaosterm.android;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import io.shafthq.chaosterm.core.AguiInterruptEnvelope;
+
+/**
+ * AG-UI interrupt Approve/Reject sheet. Reuses TerminalUiKit bottom-sheet framing, FLAG_SECURE, and
+ * {@link PhysicalTouchApprovalGuard}.
+ */
+public final class AguiInterruptApprovalSheet {
+
+    public interface DecisionSink {
+        void onDecision(AguiInterruptEnvelope.Interrupt interrupt, String decision);
+    }
+
+    private AguiInterruptApprovalSheet() {}
+
+    public static ThemePalette paletteFor(boolean light) {
+        return light ? ThemePalette.LIGHT : ThemePalette.DARK;
+    }
+
+    public static boolean usesSecureFlag() {
+        return true;
+    }
+
+    public static Dialog show(
+            Activity activity,
+            ThemePalette palette,
+            AguiInterruptEnvelope.Interrupt interrupt,
+            DecisionSink sink) {
+        ThemePalette pal = palette == null ? ThemePalette.DARK : palette;
+        Dialog sheet = new Dialog(activity);
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundColor(pal.bgElevated);
+        card.setPadding(32, 32, 32, 32);
+        TextView title = new TextView(activity);
+        title.setText("Approval required");
+        title.setTextColor(pal.textPrimary);
+        TextView body = new TextView(activity);
+        body.setText(interrupt.runId() + " / " + interrupt.interruptId());
+        body.setTextColor(pal.textMuted);
+        Button approve = new Button(activity);
+        approve.setText("Approve");
+        Button reject = new Button(activity);
+        reject.setText("Reject");
+        PhysicalTouchApprovalGuard.apply(approve);
+        PhysicalTouchApprovalGuard.apply(reject);
+        approve.setOnTouchListener((v, e) -> !PhysicalTouchApprovalGuard.accept(e));
+        reject.setOnTouchListener((v, e) -> !PhysicalTouchApprovalGuard.accept(e));
+        approve.setOnClickListener(
+                v -> {
+                    if (sink != null) {
+                        sink.onDecision(interrupt, AguiInterruptEnvelope.DECISION_APPROVE);
+                    }
+                    sheet.dismiss();
+                });
+        reject.setOnClickListener(
+                v -> {
+                    if (sink != null) {
+                        sink.onDecision(interrupt, AguiInterruptEnvelope.DECISION_REJECT);
+                    }
+                    sheet.dismiss();
+                });
+        card.addView(title);
+        card.addView(body);
+        card.addView(approve);
+        card.addView(reject);
+        sheet.setContentView(TerminalUiKit.wrapBottomSheetCardInScrollView(activity, card));
+        TerminalUiKit.styleBottomSheetWindow(sheet);
+        if (sheet.getWindow() != null) {
+            sheet.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+        sheet.show();
+        return sheet;
+    }
+}
