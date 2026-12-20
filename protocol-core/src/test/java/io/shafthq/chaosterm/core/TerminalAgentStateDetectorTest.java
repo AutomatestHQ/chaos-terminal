@@ -1703,4 +1703,40 @@ public final class TerminalAgentStateDetectorTest {
                 (System.nanoTime() - startNs) < 1_000_000_000L,
                 "ANSI/C1 stripping must stay linear-time on pathological inputs");
     }
+
+    @Test
+    public void grokFullscreenActiveTurnStaysWorkingThenSettlesIdle() {
+        AnsiTerminalBuffer buf = new AnsiTerminalBuffer(80, 28, 64);
+        TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
+        ProcSnapshot grokIdleProc =
+                new ProcSnapshot(700L, 800L, "grok", AgentKind.GROK, "grok", 0, "", false, 0L);
+        String active =
+                "\u001B[?1049h"
+                        + "⠇ Refresh hub CI and engine installer reru... 1.2s    8m25s ↓171k [↓][stop]\r\n"
+                        + "▾ Subagents 1\r\n"
+                        + "⠋ Subagent Owner-gate consultant    Auto 1m21s\r\n"
+                        + "▾ Tasks 1\r\n"
+                        + "⠋ Run Run protocol-core and chaos-server test suites    53s\r\n"
+                        + "▸ Watchers 5\r\n"
+                        + "│ ❯ │\r\n"
+                        + "Ctrl+\\:dashboard | Ctrl+x:stop | Shift+Tab:mode | Ctrl+c:cancel    [unified]\r\n";
+        det.onPtyOutput(active, 1_000L);
+        Assert.assertEquals(det.evaluate(grokIdleProc, 1_000L).currentState(), ActivityState.WORKING);
+        for (long t = 2_000L; t <= 12_000L; t += 1_000L) {
+            StepEvaluation mid = det.evaluate(grokIdleProc, t);
+            Assert.assertEquals(mid.currentState(), ActivityState.WORKING, "Grok turn must stay WORKING at t=" + t);
+            Assert.assertFalse(mid.currentState() == ActivityState.NEEDS_INPUT);
+        }
+
+        det.onPtyOutput(
+                "\u001B[2J\u001B[H│ ❯ │\r\nCtrl+\\:dashboard | Shift+Tab:mode    [unified]\r\n",
+                13_000L);
+        Assert.assertEquals(det.evaluate(grokIdleProc, 13_000L).currentState(), ActivityState.WORKING);
+        StepEvaluation settled = det.evaluate(grokIdleProc, 19_000L);
+        Assert.assertNotEquals(settled.currentState(), ActivityState.WORKING);
+        Assert.assertNotEquals(settled.currentState(), ActivityState.NEEDS_INPUT);
+        Assert.assertTrue(
+                settled.currentState() == ActivityState.TASK_FINISHED
+                        || settled.currentState() == ActivityState.IDLE);
+    }
 }

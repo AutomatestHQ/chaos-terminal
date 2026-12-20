@@ -17,6 +17,10 @@ public final class Wave34ApprovalAndVoiceTest {
         Assert.assertTrue(AguiInterruptApprovalSheet.paletteFor(true).isLight);
         Assert.assertEquals(ReviewConfirmSheet.remainingMs(1_000L, 1_000L), ReviewConfirmSheet.COUNTDOWN_MS);
         Assert.assertEquals(ReviewConfirmSheet.remainingMs(1_000L, 1_000L + ReviewConfirmSheet.COUNTDOWN_MS), 0L);
+        Assert.assertTrue(
+                ViewportMetricsCalculator.computeFixedRowHeightPx(36f, 3f, true)
+                        < ViewportMetricsCalculator.computeFixedRowHeightPx(36f, 3f, false));
+        Assert.assertTrue(ViewportMetricsCalculator.computeRowsForFixedHeight(720, 24f) >= 5);
     }
 
     @Test

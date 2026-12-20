@@ -512,6 +512,7 @@ public final class TerminalSessionAdapter extends BaseAdapter {
     private Runnable postFullRebuildBottomKeepCallback = null;
     private boolean forceWasAtBottomOverride = false;
     private float fontSizeSp = DEFAULT_FONT_SP;
+    private boolean altScreenFixedRows;
     private ThemePalette themePalette = ThemePalette.DARK;
 
     public TerminalSessionAdapter(Context context) {
@@ -885,6 +886,18 @@ public final class TerminalSessionAdapter extends BaseAdapter {
         return fontSizeSp;
     }
 
+    public void setAltScreenFixedRows(boolean fixed) {
+        if (this.altScreenFixedRows == fixed) {
+            return;
+        }
+        this.altScreenFixedRows = fixed;
+        safeNotifyDataSetChanged();
+    }
+
+    public boolean altScreenFixedRows() {
+        return altScreenFixedRows;
+    }
+
     public boolean setFontSizeSp(float requestedSp) {
         if (Float.isNaN(requestedSp) || Float.isInfinite(requestedSp)) {
             return false;
@@ -954,7 +967,7 @@ public final class TerminalSessionAdapter extends BaseAdapter {
             row = new TextView(context);
             float density = context.getResources().getDisplayMetrics().density;
             int hPad = Math.round(ViewportMetricsCalculator.ROW_HORIZ_PAD_DP * density);
-            int vPad = Math.round(1.5f * density);
+            int vPad = altScreenFixedRows ? 0 : Math.round(1.5f * density);
             row.setLayoutParams(
                     new AbsListView.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -980,6 +993,26 @@ public final class TerminalSessionAdapter extends BaseAdapter {
         if (Float.compare(holder.appliedFontPx, exactFontPx) != 0) {
             row.setTextSize(TypedValue.COMPLEX_UNIT_PX, exactFontPx);
             holder.appliedFontPx = exactFontPx;
+        }
+        float density = context.getResources().getDisplayMetrics().density;
+        int hPad = Math.round(ViewportMetricsCalculator.ROW_HORIZ_PAD_DP * density);
+        int vPad = altScreenFixedRows ? 0 : Math.round(1.5f * density);
+        row.setPadding(hPad, vPad, hPad, vPad);
+        row.setSingleLine(altScreenFixedRows);
+        row.setMaxLines(altScreenFixedRows ? 1 : Integer.MAX_VALUE);
+        ViewGroup.LayoutParams lp = row.getLayoutParams();
+        int wantH =
+                altScreenFixedRows
+                        ? Math.round(
+                                ViewportMetricsCalculator.computeFixedRowHeightPx(
+                                        exactFontPx, density, true))
+                        : ViewGroup.LayoutParams.WRAP_CONTENT;
+        if (lp == null) {
+            row.setLayoutParams(
+                    new AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, wantH));
+        } else if (lp.height != wantH) {
+            lp.height = wantH;
+            row.setLayoutParams(lp);
         }
 
         List<StyledLine> snapshot = this.pauseCoordinator.committedLines();

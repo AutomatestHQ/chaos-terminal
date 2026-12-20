@@ -2050,7 +2050,8 @@ final class TerminalUiKit {
 
             float density = activity.getResources().getDisplayMetrics().density;
             topTitleCol = new LinearLayout(activity);
-            topTitleCol.setOrientation(LinearLayout.VERTICAL);
+            topTitleCol.setOrientation(LinearLayout.HORIZONTAL);
+            topTitleCol.setGravity(Gravity.CENTER_VERTICAL);
             topTitleCol.setPadding(d(4), d(1), d(6), d(1));
 
             topSessionTitleView = new TextView(activity);
@@ -2065,11 +2066,10 @@ final class TerminalUiKit {
             topSessionTitleView.setFocusable(true);
             topSessionTitleView.setContentDescription("Active session title. Tap to rename session");
             topSessionTitleView.setOnClickListener(v -> actions.onRenameActiveSession());
-            topTitleCol.addView(
-                    topSessionTitleView,
-                    new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams titleLp =
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            titleLp.gravity = Gravity.CENTER_VERTICAL;
+            topTitleCol.addView(topSessionTitleView, titleLp);
 
             topSubtitleRow = new LinearLayout(activity);
             topSubtitleRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -2080,7 +2080,7 @@ final class TerminalUiKit {
             topSubtitleRow.setFocusable(false);
             LinearLayout.LayoutParams subtitleRowLp =
                     new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT);
             subtitleRowLp.topMargin = d(1);
 

@@ -31,6 +31,8 @@ import io.shafthq.chaosterm.core.AguiInterruptEnvelope;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
 import io.shafthq.chaosterm.core.DeepLinkReviewUriValidator;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
+import io.shafthq.chaosterm.core.TerminalHyperlinkSupport;
+import io.shafthq.chaosterm.core.TerminalKeyEncoder;
 import io.shafthq.chaosterm.core.TerminalScrollController;
 import io.shafthq.chaosterm.core.TuiClickableItemResolver;
 import io.shafthq.chaosterm.core.WsEnvelope;
@@ -63,6 +65,7 @@ public final class MainActivity extends Activity
 
     public static final int COLOR_VOID = 0xFF06080D;
     public static final int COLOR_CARBON = 0xFF10141C;
+    private static final int REQUEST_RECORD_AUDIO = 0x5254;
     public static final int COLOR_ELEVATED = 0xFF161C28;
     public static final int COLOR_BORDER = 0xFF5B6B82;
     public static final int COLOR_MOD_OFF_BORDER = 0xFF64748B;
@@ -1094,6 +1097,13 @@ public final class MainActivity extends Activity
                     }
                     int action = event.getActionMasked();
                     if (action == android.view.MotionEvent.ACTION_DOWN) {
+                        if (checkSelfPermission("android.permission.RECORD_AUDIO")
+                                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            requestPermissions(
+                                    new String[] {"android.permission.RECORD_AUDIO"},
+                                    REQUEST_RECORD_AUDIO);
+                            return true;
+                        }
                         if (voicePttController.press(activeSessionId == null ? "ptt" : activeSessionId)
                                 && wsClient != null
                                 && !voicePttController.emittedFrames().isEmpty()) {
@@ -1843,7 +1853,19 @@ public final class MainActivity extends Activity
             return;
         }
         ReviewConfirmSheet.show(
-                this, currentPalette(), DeepLinkReviewUriValidator.parse(raw), (link, signatureHex) -> {});
+                this,
+                currentPalette(),
+                DeepLinkReviewUriValidator.parse(raw),
+                (link, signedConfirmJson) -> {
+                    if (wsClient == null
+                            || signedConfirmJson == null
+                            || signedConfirmJson.isEmpty()
+                            || link == null
+                            || !signedConfirmJson.contains("\"signature\"")) {
+                        return;
+                    }
+                    wsClient.sendReviewConfirm(signedConfirmJson);
+                });
     }
 
     @Override
@@ -2377,6 +2399,9 @@ public final class MainActivity extends Activity
         if (!matchesSnapshotRow(viewportLines, coords.screenRow1Based(), line)) {
             return false;
         }
+        if (activateTerminalHyperlink(cur, viewportLines, coords)) {
+            return true;
+        }
         TuiClickableItemResolver.PromptSafetyState safety =
                 TuiClickableItemResolver.detectPromptSafetyState(
                         viewportLines, -1, -1, cur.buffer().isInAltScreen());
@@ -2417,6 +2442,9 @@ public final class MainActivity extends Activity
         if (!matchesSnapshotRow(viewportLines, coords.screenRow1Based(), line)) {
             return false;
         }
+        if (activateTerminalHyperlink(cur, viewportLines, coords)) {
+            return true;
+        }
         TuiClickableItemResolver.PromptSafetyState safety =
                 TuiClickableItemResolver.detectPromptSafetyState(
                         viewportLines, -1, -1, cur.buffer().isInAltScreen());
@@ -2436,6 +2464,61 @@ public final class MainActivity extends Activity
         }
         dispatchShortcutPlan(cur.sessionId(), plan);
         return true;
+    }
+
+    @Override
+    public boolean onAltScreenMouseWheel(
+            ViewportMetricsCalculator.TapCoordinates coords, boolean scrollUp) {
+        TerminalSessionModel cur =
+                (wsClient != null && activeSessionId != null)
+                        ? wsClient.getSession(activeSessionId)
+                        : null;
+        if (cur == null
+                || !cur.running()
+                || coords == null
+                || !coords.inLiveViewport()
+                || cur.buffer().mouseTrackingMode() == 0
+                || keyDockController == null) {
+            return false;
+        }
+        String wire =
+                TerminalKeyEncoder.encodeMouseWheel(
+                        coords.col1Based(),
+                        coords.screenRow1Based(),
+                        scrollUp,
+                        cur.buffer().sgrMouseEncoding());
+        if (wire == null || wire.isEmpty()) {
+            return false;
+        }
+        keyDockController.enqueueOrderedSessionInput(cur.sessionId(), wire, 0L, 0L, false);
+        return true;
+    }
+
+    private boolean activateTerminalHyperlink(
+            TerminalSessionModel cur,
+            List<String> viewportLines,
+            ViewportMetricsCalculator.TapCoordinates coords) {
+        if (cur == null || coords == null) {
+            return false;
+        }
+        String uri = cur.buffer().hyperlinkUriAt(coords.screenRow1Based(), coords.col1Based());
+        if (uri == null || uri.isEmpty()) {
+            TerminalHyperlinkSupport.UrlHit hit =
+                    TerminalHyperlinkSupport.findHttpUrlAcrossWrap(
+                            viewportLines, coords.screenRow1Based(), coords.col1Based());
+            uri = hit == null ? "" : hit.uri();
+        }
+        if (!TerminalHyperlinkSupport.isAllowedHttpUri(uri)) {
+            return false;
+        }
+        try {
+            Intent view = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uri));
+            view.addCategory(Intent.CATEGORY_BROWSABLE);
+            startActivity(view);
+            return true;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     static boolean matchesSnapshotRow(

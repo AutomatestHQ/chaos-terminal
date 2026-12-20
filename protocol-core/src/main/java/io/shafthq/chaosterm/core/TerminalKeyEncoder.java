@@ -262,6 +262,23 @@ public final class TerminalKeyEncoder {
         };
     }
 
+    public static String encodeMouseWheel(int col1Based, int row1Based, boolean scrollUp, boolean sgrEncoding) {
+        if (col1Based < 1 || row1Based < 1) {
+            return "";
+        }
+        int button = scrollUp ? 64 : 65;
+        if (sgrEncoding) {
+            return "\033[<" + button + ";" + col1Based + ";" + row1Based + "M";
+        }
+        if (col1Based > 95 || row1Based > 95) {
+            return "";
+        }
+        char cb = (char) (32 + button);
+        char cx = (char) (32 + col1Based);
+        char cy = (char) (32 + row1Based);
+        return "\033[M" + cb + cx + cy;
+    }
+
     public static String sanitizePastePayload(CharSequence text) {
         if (text == null || text.length() == 0) {
             return "";

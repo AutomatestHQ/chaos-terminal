@@ -17,7 +17,7 @@ public final class ReviewConfirmSheet {
     public static final long COUNTDOWN_MS = 300_000L;
 
     public interface ConfirmSink {
-        void onConfirmed(DeepLinkReviewUriValidator.ReviewLink link, String signatureHex);
+        void onConfirmed(DeepLinkReviewUriValidator.ReviewLink link, String signedConfirmJson);
     }
 
     private ReviewConfirmSheet() {}
@@ -50,9 +50,11 @@ public final class ReviewConfirmSheet {
         confirm.setOnTouchListener((v, e) -> !PhysicalTouchApprovalGuard.accept(e));
         confirm.setOnClickListener(
                 v -> {
-                    String sig = "";
+                    String wire = "";
                     try {
-                        sig = PhysicalApprovalCrypto.signResumeHex(
+                        String nonce = link.nonce().isEmpty() ? "reviewnonce" : link.nonce();
+                        long expiresAt = System.currentTimeMillis() + COUNTDOWN_MS;
+                        io.shafthq.chaosterm.core.AguiInterruptEnvelope.Resume unsigned =
                                 new io.shafthq.chaosterm.core.AguiInterruptEnvelope.Resume(
                                         "review",
                                         link.reviewId(),
@@ -60,15 +62,29 @@ public final class ReviewConfirmSheet {
                                         "0000000000000000000000000000000000000000000000000000000000000000",
                                         "approve",
                                         "single",
-                                        link.nonce().isEmpty() ? "reviewnonce" : link.nonce(),
-                                        System.currentTimeMillis() + COUNTDOWN_MS,
+                                        nonce,
+                                        expiresAt,
                                         "ES256",
-                                        ""));
+                                        "");
+                        String sig = PhysicalApprovalCrypto.signResumeHex(unsigned);
+                        wire =
+                                io.shafthq.chaosterm.core.AguiInterruptEnvelope.wireResumeJson(
+                                        new io.shafthq.chaosterm.core.AguiInterruptEnvelope.Resume(
+                                                unsigned.tenantId(),
+                                                unsigned.runId(),
+                                                unsigned.interruptId(),
+                                                unsigned.payloadSha256(),
+                                                unsigned.decision(),
+                                                unsigned.batchLeaseScope(),
+                                                unsigned.nonce(),
+                                                unsigned.expiresAtEpochMs(),
+                                                unsigned.alg(),
+                                                sig));
                     } catch (Exception ignored) {
-                        sig = "";
+                        wire = "";
                     }
                     if (sink != null) {
-                        sink.onConfirmed(link, sig);
+                        sink.onConfirmed(link, wire);
                     }
                     sheet.dismiss();
                 });

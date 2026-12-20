@@ -409,6 +409,7 @@ public final class AnsiTerminalBuffer {
     private boolean bracketedPasteMode = false;    // Bracketed Paste (?2004h/?2004l)
     private int mouseTrackingMode = 0;             // DEC ?1000 / ?1002 / ?1003
     private boolean sgrMouseEncoding = false;      // DEC ?1006h/?1006l
+    private String currentHyperlinkUri = "";
     private boolean focusReportingEnabled = false; // DEC ?1004h/?1004l
     private long printableCodePointsWritten = 0L;
     private int primaryKittyFlags = 0;
@@ -1693,7 +1694,7 @@ public final class AnsiTerminalBuffer {
                         ml.appendCombiningMark(baseCol, cp);
                     }
                 } else if (w == 2) {
-                    ml.setWideCell(col, cp, fg, bg, flg);
+                    ml.setWideCell(col, cp, fg, bg, flg, "");
                     baseCol = col;
                     col += 2;
                     pendingZwj = false;
@@ -1701,7 +1702,7 @@ public final class AnsiTerminalBuffer {
                     emojiCapable = AnsiTerminalTextSupport.isEmojiCapableBase(cp);
                     modifierBase = AnsiTerminalTextSupport.isEmojiModifierBase(cp);
                 } else {
-                    ml.setCell(col, cp, fg, bg, flg);
+                    ml.setCell(col, cp, fg, bg, flg, "");
                     baseCol = col;
                     col += 1;
                     pendingZwj = false;
@@ -1748,6 +1749,7 @@ public final class AnsiTerminalBuffer {
         this.bracketedPasteMode = false;
         this.mouseTrackingMode = 0;
         this.sgrMouseEncoding = false;
+        this.currentHyperlinkUri = "";
         this.focusReportingEnabled = false;
         this.primaryKittyFlags = 0;
         this.altKittyFlags = 0;
@@ -1865,7 +1867,7 @@ public final class AnsiTerminalBuffer {
                     }
                     MutableLine cur = screen.get(cursorRow);
                     touchLine(cur);
-                    cur.writeAsciiRun(cursorCol, chunk, cursor, runLen, effectiveFg(), effectiveBg(), curFlags);
+                    cur.writeAsciiRun(cursorCol, chunk, cursor, runLen, effectiveFg(), effectiveBg(), curFlags, currentHyperlinkUri);
                     int lastWrittenCol = cursorCol + runLen - 1;
                     lastPrintedCodePoint = chunk[cursor + runLen - 1] & 0xFF;
                     printableCodePointsWritten += runLen;
@@ -2668,6 +2670,8 @@ public final class AnsiTerminalBuffer {
         String rest = payload.substring(semi + 1);
         if ("0".equals(code) || "2".equals(code)) {
             this.latestTitle = rest;
+        } else if ("8".equals(code)) {
+            handleOsc8(rest);
         } else if ("9".equals(code)) {
             if ("4".equals(rest) || rest.startsWith("4;")) {
                 String tail = rest.startsWith("4;") ? rest.substring(2) : "";
@@ -2716,6 +2720,29 @@ public final class AnsiTerminalBuffer {
                 }
             }
         }
+    }
+
+    private void handleOsc8(String rest) {
+        if (rest == null) {
+            currentHyperlinkUri = "";
+            return;
+        }
+        int semi = rest.indexOf(';');
+        String uri = semi >= 0 ? rest.substring(semi + 1) : rest;
+        currentHyperlinkUri = TerminalHyperlinkSupport.sanitizeOsc8Uri(uri);
+    }
+
+    public synchronized String hyperlinkUriAt(int screenRow1Based, int col1Based) {
+        int row = screenRow1Based - 1;
+        int col = col1Based - 1;
+        if (row < 0 || row >= screen.size() || col < 0) {
+            return "";
+        }
+        return screen.get(row).hyperlinkAt(col);
+    }
+
+    public synchronized String currentHyperlinkUri() {
+        return currentHyperlinkUri == null ? "" : currentHyperlinkUri;
     }
 
     private void handleKittyOsc99(String rest) {
@@ -3171,6 +3198,7 @@ public final class AnsiTerminalBuffer {
         bracketedPasteMode = false;
         mouseTrackingMode = 0;
         sgrMouseEncoding = false;
+        currentHyperlinkUri = "";
         focusReportingEnabled = false;
         if (inAltScreen) {
             altKittyFlags = 0;
@@ -3620,7 +3648,7 @@ public final class AnsiTerminalBuffer {
             lineFeed();
             MutableLine nextLine = screen.get(cursorRow);
             touchLine(nextLine);
-            nextLine.setWideCell(0, cp, fg, bg, flg);
+            nextLine.setWideCell(0, cp, fg, bg, flg, currentHyperlinkUri);
             if (extra != null) {
                 nextLine.setExtraDirect(0, extra);
             }
@@ -3737,7 +3765,7 @@ public final class AnsiTerminalBuffer {
             int writtenBaseCol = cursorCol;
             MutableLine cur = screen.get(cursorRow);
             touchLine(cur);
-            cur.setWideCell(cursorCol, codePoint, effectiveFg(), effectiveBg(), curFlags);
+            cur.setWideCell(cursorCol, codePoint, effectiveFg(), effectiveBg(), curFlags, currentHyperlinkUri);
             if (cursorCol + 1 >= cols - 1) {
                 cursorCol = cols - 1;
                 if (autoWrapMode) {
@@ -3772,7 +3800,7 @@ public final class AnsiTerminalBuffer {
         int writtenBaseCol = cursorCol;
         MutableLine cur = screen.get(cursorRow);
         touchLine(cur);
-        cur.setCell(cursorCol, codePoint, effectiveFg(), effectiveBg(), curFlags);
+        cur.setCell(cursorCol, codePoint, effectiveFg(), effectiveBg(), curFlags, currentHyperlinkUri);
         if (cursorCol == cols - 1) {
             if (autoWrapMode) {
                 pendingWrap = true;
@@ -3866,6 +3894,7 @@ public final class AnsiTerminalBuffer {
         private int[] fgArgb = new int[80];
         private int[] bgArgb = new int[80];
         private int[] flags = new int[80];
+        private String[] hyperlinks = null;
         private String[] combiningExtras = null;
         private int length = 0;
         private StyledLine cachedStyledLine = null;
@@ -3925,6 +3954,9 @@ public final class AnsiTerminalBuffer {
         private void clear() {
             if (combiningExtras != null && length > 0) {
                 Arrays.fill(combiningExtras, 0, Math.min(length, combiningExtras.length), null);
+            }
+            if (hyperlinks != null && length > 0) {
+                Arrays.fill(hyperlinks, 0, Math.min(length, hyperlinks.length), null);
             }
             length = 0;
             invalidateCache();
@@ -4011,7 +4043,7 @@ public final class AnsiTerminalBuffer {
             }
         }
 
-        private void writeAsciiRun(int startCol, byte[] src, int srcOff, int count, int fg, int bg, int cellFlags) {
+        private void writeAsciiRun(int startCol, byte[] src, int srcOff, int count, int fg, int bg, int cellFlags, String hyperlinkUri) {
             if (startCol < 0 || count <= 0 || startCol + count > 16_384) {
                 return;
             }
@@ -4026,6 +4058,7 @@ public final class AnsiTerminalBuffer {
                 fgArgb[c] = fg;
                 bgArgb[c] = bg;
                 flags[c] = cellFlags;
+                stampHyperlink(c, hyperlinkUri);
             }
             if (combiningExtras != null) {
                 int clearEnd = Math.min(endCol, combiningExtras.length);
@@ -4040,6 +4073,10 @@ public final class AnsiTerminalBuffer {
         }
 
         private void setCell(int col, int cp, int fg, int bg, int cellFlags) {
+            setCell(col, cp, fg, bg, cellFlags, "");
+        }
+
+        private void setCell(int col, int cp, int fg, int bg, int cellFlags, String hyperlinkUri) {
             if (col < 0 || col > 16_384) {
                 return;
             }
@@ -4051,6 +4088,7 @@ public final class AnsiTerminalBuffer {
             bgArgb[col] = bg;
             flags[col] = cellFlags;
             clearExtra(col);
+            stampHyperlink(col, hyperlinkUri);
             if (col + 1 > length) {
                 length = col + 1;
             }
@@ -4058,6 +4096,10 @@ public final class AnsiTerminalBuffer {
         }
 
         private void setWideCell(int col, int cp, int fg, int bg, int cellFlags) {
+            setWideCell(col, cp, fg, bg, cellFlags, "");
+        }
+
+        private void setWideCell(int col, int cp, int fg, int bg, int cellFlags, String hyperlinkUri) {
             if (col < 0 || col > 16_383) {
                 return;
             }
@@ -4070,12 +4112,14 @@ public final class AnsiTerminalBuffer {
             bgArgb[col] = bg;
             flags[col] = cellFlags;
             clearExtra(col);
+            stampHyperlink(col, hyperlinkUri);
 
             codePoints[col + 1] = WIDE_CONT_CELL;
             fgArgb[col + 1] = fg;
             bgArgb[col + 1] = bg;
             flags[col + 1] = cellFlags;
             clearExtra(col + 1);
+            stampHyperlink(col + 1, hyperlinkUri);
             if (col + 2 > length) {
                 length = col + 2;
             }
@@ -4354,6 +4398,33 @@ public final class AnsiTerminalBuffer {
             if (combiningExtras != null) {
                 combiningExtras = Arrays.copyOf(combiningExtras, newCap);
             }
+            if (hyperlinks != null) {
+                hyperlinks = Arrays.copyOf(hyperlinks, newCap);
+            }
+        }
+
+        private void stampHyperlink(int col, String uri) {
+            if (col < 0) {
+                return;
+            }
+            if (uri == null || uri.isEmpty()) {
+                if (hyperlinks != null && col < hyperlinks.length) {
+                    hyperlinks[col] = null;
+                }
+                return;
+            }
+            ensureCapacity(col + 1);
+            if (hyperlinks == null) {
+                hyperlinks = new String[codePoints.length];
+            }
+            hyperlinks[col] = uri;
+        }
+
+        private String hyperlinkAt(int col) {
+            if (hyperlinks == null || col < 0 || col >= hyperlinks.length || hyperlinks[col] == null) {
+                return "";
+            }
+            return hyperlinks[col];
         }
     }
 

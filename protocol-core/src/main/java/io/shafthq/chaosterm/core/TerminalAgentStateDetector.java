@@ -2056,8 +2056,21 @@ public final class TerminalAgentStateDetector {
                     upperBrailleSpinner = true;
                 }
             }
-            if (lineHasBgTasks) {
+            if (lineHasBgTasks
+                    || (!sawFinishedProseBelow
+                            && (GROK_NOUN_FIRST_TRAY_PATTERN.matcher(line).find()
+                                    || GROK_ACTIVE_CHILD_ROW_PATTERN.matcher(line).find()))) {
                 activeBgTasks = true;
+            }
+            if (!sawFinishedProseBelow
+                    && (GROK_TOKEN_ELAPSED_PATTERN.matcher(unquotedLine).find()
+                            || HARD_INTERRUPT_HINT_PATTERN.matcher(unquotedLine).find())) {
+                hard = true;
+                hardInterrupt = true;
+            }
+            if (lineHasBraille && !sawFinishedProseBelow) {
+                hard = true;
+                brailleSpinnerInBottomChrome = true;
             }
 
             boolean lineHasWorkingVerb = !isStaticProseBullet

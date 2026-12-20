@@ -50,6 +50,7 @@ public final class WsEnvelope {
     public static final String TYPE_VOICE_PTT = "VOICE_PTT";
     public static final String TYPE_CC_EMERGENCY_STOP = "CC_EMERGENCY_STOP";
     public static final String TYPE_STOP_ACK = "STOP_ACK";
+    public static final String TYPE_REVIEW_CONFIRM = "REVIEW_CONFIRM";
 
     public static final String ALERT_NEEDS_INPUT = "NEEDS_INPUT";
     public static final String ALERT_TASK_FINISHED = "TASK_FINISHED";

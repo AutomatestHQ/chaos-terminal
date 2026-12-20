@@ -499,7 +499,7 @@ final class TerminalKeyDockController {
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         armedChordSummonImeBtn = new TextView(activity);
-        armedChordSummonImeBtn.setText("⌨ Keys");
+        armedChordSummonImeBtn.setText("Keys");
         armedChordSummonImeBtn.setTextColor(pal.accentCyan);
         armedChordSummonImeBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         armedChordSummonImeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
@@ -585,7 +585,7 @@ final class TerminalKeyDockController {
         chatBubbleContainer.setOrientation(LinearLayout.VERTICAL);
         chatBubbleContainer.setBaselineAligned(false);
         chatBubbleContainer.setGravity(Gravity.CENTER_VERTICAL);
-        chatBubbleContainer.setPadding(dp(6), dp(3), dp(6), dp(3));
+        chatBubbleContainer.setPadding(dp(8), dp(8), dp(8), dp(8));
         chatBubbleBg = TerminalUiKit.roundedSurface(pal.bgElevated, dp(24), dp(1), pal.border);
         chatBubbleContainer.setBackground(chatBubbleBg);
 
@@ -613,7 +613,7 @@ final class TerminalKeyDockController {
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         inputModeToggleChip = new TextView(activity);
-        inputModeToggleChip.setText("⏎ Line");
+        inputModeToggleChip.setText("Line");
         inputModeToggleChip.setTextColor(pal.textPrimary);
         inputModeToggleChip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         inputModeToggleChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
@@ -624,7 +624,7 @@ final class TerminalKeyDockController {
         inputModeToggleChip.setMinWidth(dp(68));
         inputModeToggleChip.setMinimumWidth(dp(68));
         inputModeToggleChip.setPadding(dp(10), 0, dp(10), 0);
-        inputModeToggleBg = TerminalUiKit.roundedSurface(pal.bgCarbon, dp(18), dp(1), pal.border);
+        inputModeToggleBg = TerminalUiKit.roundedSurface(pal.bgCarbon, dp(16), dp(1), pal.border);
         inputModeToggleChip.setBackground(inputModeToggleBg);
         inputModeToggleChip.setContentDescription(
                 "Input mode: Line buffered. Tap to switch to live Raw terminal mode");
@@ -795,7 +795,7 @@ final class TerminalKeyDockController {
         composerInputRow.addView(commandEditText, cmdLp);
 
         linePasteBtn = new TextView(activity);
-        linePasteBtn.setText("📋");
+        linePasteBtn.setText("Paste");
         linePasteBtn.setTextColor(pal.textPrimary);
         linePasteBtn.setTypeface(Typeface.DEFAULT_BOLD);
         linePasteBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
@@ -902,11 +902,11 @@ final class TerminalKeyDockController {
                 rawLiveStatusView,
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        rawKbChip = createCompactRawActionChip("⌨ Keyboard", "Toggle soft keyboard in raw mode");
+        rawKbChip = createCompactRawActionChip("Keyboard", "Toggle soft keyboard in raw mode");
         rawKbChip.setOnClickListener(v -> toggleSoftKeyboard());
         TerminalUiKit.addSpacedBarButton(rawModeControlsRow, rawKbChip);
 
-        rawPasteChip = createCompactRawActionChip("📋 Paste", "Paste clipboard to terminal");
+        rawPasteChip = createCompactRawActionChip("Paste", "Paste clipboard to terminal");
         rawPasteChip.setOnClickListener(
                 v ->
                         host.onPasteToTerminalRequested(
@@ -945,7 +945,7 @@ final class TerminalKeyDockController {
 
         imeToggleBtn =
                 TerminalUiKit.createToolbarKeyButton(
-                        activity, pal, "⌨", dp(48), "Show soft keyboard");
+                        activity, pal, "KB", dp(48), "Show soft keyboard");
         imeToggleBtn.setOnClickListener(v -> toggleSoftKeyboard());
         LinearLayout.LayoutParams imeLp = new LinearLayout.LayoutParams(dp(48), dp(48));
         imeLp.setMarginEnd(dp(4));
@@ -955,6 +955,9 @@ final class TerminalKeyDockController {
         primaryKeyStripScroll = new HorizontalScrollView(activity);
         primaryKeyStripScroll.setHorizontalScrollBarEnabled(false);
         primaryKeyStripScroll.setFillViewport(true);
+        primaryKeyStripScroll.setClipChildren(true);
+        primaryKeyStripScroll.setClipToPadding(true);
+        primaryKeyStripScroll.setPadding(0, 0, dp(8), 0);
         primaryKeyStripRow = new LinearLayout(activity);
         primaryKeyStripRow.setOrientation(LinearLayout.HORIZONTAL);
         primaryKeyStripRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1004,7 +1007,7 @@ final class TerminalKeyDockController {
         fnTrayToggleBtn.setOnClickListener(v -> setFnTrayExpanded(!fnTrayExpanded));
         LinearLayout.LayoutParams fnLp =
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
-        fnLp.setMarginStart(dp(4));
+        fnLp.setMarginStart(dp(8));
         strip.addView(fnTrayToggleBtn, fnLp);
 
         return strip;
@@ -1447,7 +1450,7 @@ final class TerminalKeyDockController {
     void updateImeToggleUi(boolean visible) {
         this.imeVisible = visible;
         if (imeToggleBtn != null) {
-            imeToggleBtn.setText(visible ? "⌄" : "⌨");
+            imeToggleBtn.setText(visible ? "Hide" : "KB");
             imeToggleBtn.setContentDescription(
                     visible ? "Hide soft keyboard" : "Show soft keyboard");
         }
@@ -2447,7 +2450,7 @@ final class TerminalKeyDockController {
             }
             suppressRawWatcher = false;
 
-            inputModeToggleChip.setText("⚡ Raw");
+            inputModeToggleChip.setText("Raw");
             inputModeToggleChip.setTextColor(pal.accentCyan);
             inputModeToggleBg.setColor(pal.rawCyanTint);
             inputModeToggleBg.setStroke(Math.max(2, dp(2)), pal.accentCyan);
@@ -2472,7 +2475,7 @@ final class TerminalKeyDockController {
                     commandEditText.hasFocus() ? Math.max(2, dp(2)) : dp(1),
                     commandEditText.hasFocus() ? pal.accentCyan : pal.border);
         } else {
-            inputModeToggleChip.setText("⏎ Line");
+            inputModeToggleChip.setText("Line");
             inputModeToggleChip.setTextColor(pal.textPrimary);
             inputModeToggleBg.setColor(pal.bgCarbon);
             inputModeToggleBg.setStroke(dp(1), pal.border);

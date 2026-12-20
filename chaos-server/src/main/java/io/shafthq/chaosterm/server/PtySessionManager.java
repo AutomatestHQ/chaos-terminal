@@ -1170,7 +1170,7 @@ public final class PtySessionManager implements AutoCloseable {
 
             @Override
             public void resizeSession(String sessionId, int cols, int rows) throws IOException {
-                PtySessionManager.this.resizeSession(sessionId, cols, rows);
+                PtySessionManager.this.resizeSessionFromDesktopMirror(sessionId, cols, rows);
             }
 
             @Override
@@ -1385,6 +1385,15 @@ public final class PtySessionManager implements AutoCloseable {
         if (session.resize(safeCols, safeRows)) {
             broadcastSessionListChanged();
         }
+    }
+
+    public void resizeSessionFromDesktopMirror(String id, int cols, int rows) throws IOException {
+        ManagedSession session = requireActiveSession(id);
+        int nextRows = rows;
+        if (session.tmuxIgnoreSizeLifted && session.rows > 0 && rows > 0 && rows < session.rows) {
+            nextRows = session.rows;
+        }
+        resizeSession(id, cols, nextRows);
     }
 
     public void releaseMobileSizeConstraint(String sessionId) {
