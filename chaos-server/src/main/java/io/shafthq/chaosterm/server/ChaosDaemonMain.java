@@ -1018,7 +1018,14 @@ public final class ChaosDaemonMain {
     }
 
     private static String[] windowsRouteCommand() {
-        return new String[] {"route", "print", "-4"};
+        String root = System.getenv("SystemRoot");
+        if (root == null || root.isBlank()) {
+            root = System.getenv("WINDIR");
+        }
+        if (root == null || root.isBlank()) {
+            root = "C:\\Windows";
+        }
+        return new String[] {root + "\\System32\\route.exe", "print", "-4"};
     }
 
     private static String commandDefaultRouteIpv4(String[] command) {
@@ -1074,7 +1081,7 @@ public final class ChaosDaemonMain {
 
     private static String macDefaultRouteIpv4() {
         try {
-            Process process = new ProcessBuilder("route", "-n", "get", "default").redirectErrorStream(true).start();
+            Process process = new ProcessBuilder("/sbin/route", "-n", "get", "default").redirectErrorStream(true).start();
             String iface = null;
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
