@@ -2,6 +2,7 @@ package io.shafthq.chaosterm.server;
 
 import io.shafthq.chaosterm.core.EmergencyStopFrames;
 import io.shafthq.chaosterm.core.VoicePttFrames;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -13,10 +14,15 @@ public final class VoiceAndEmergencyStopLaneTest {
     @Test
     public void voiceForwarderRequires0700AndDropsOnOverflow() throws Exception {
         Path dir = Files.createTempDirectory("chaosterm-voice-ipc-");
+        boolean posix = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
         try {
-            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"));
+            if (posix) {
+                Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"));
+            }
             VoiceIpcForwarder forwarder = new VoiceIpcForwarder(dir);
             forwarder.requireSecureDirectory();
+            Path missing = dir.resolve("missing-voice-ipc");
+            Assert.assertThrows(Exception.class, () -> new VoiceIpcForwarder(missing).requireSecureDirectory());
             String frame = VoicePttFrames.encode(
                     new VoicePttFrames.Frame(VoicePttFrames.TYPE_START, "sid", 1L, new byte[0], null));
             for (int i = 0; i < VoiceIpcForwarder.MAX_QUEUE + 3; i++) {
@@ -24,8 +30,10 @@ public final class VoiceAndEmergencyStopLaneTest {
             }
             Assert.assertEquals(forwarder.queuedCount(), VoiceIpcForwarder.MAX_QUEUE);
             Assert.assertTrue(forwarder.droppedCount() >= 3);
-            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwxr-xr-x"));
-            Assert.assertThrows(Exception.class, forwarder::requireSecureDirectory);
+            if (posix) {
+                Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwxr-xr-x"));
+                Assert.assertThrows(Exception.class, forwarder::requireSecureDirectory);
+            }
         } finally {
             Files.walk(dir)
                     .sorted((a, b) -> b.compareTo(a))
@@ -46,7 +54,7 @@ public final class VoiceAndEmergencyStopLaneTest {
         EmergencyStopFrames.Stop stop = new EmergencyStopFrames.Stop("req-stop", "nonce-stop", 0L);
         EmergencyStopFrames.Ack ack = lane.accept(stop, started, System.nanoTime());
         Assert.assertEquals(ack.generationEpoch(), 1L);
-        Assert.assertTrue(ack.latencyMs() <= EmergencyStopFrames.MAX_ACK_LATENCY_MS || ack.latencyMs() >= 0L);
+        Assert.assertTrue(ack.latencyMs() <= EmergencyStopFrames.MAX_ACK_LATENCY_MS);
         Assert.assertEquals(lane.generationEpoch(), 1L);
         // Synthetic PTY flood stand-in: many encode/decode cycles must not block epoch bump.
         for (int i = 0; i < 200; i++) {
