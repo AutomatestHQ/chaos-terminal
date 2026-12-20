@@ -322,7 +322,7 @@ public final class ChaosDaemonCliSecurityTest {
                             + pass
                             + "\n"
                             + "SERVER_KEYSTORE_PATH="
-                            + keystore.toAbsolutePath()
+                            + propertiesFilePath(keystore)
                             + "\n"
                             + "NEXT_SERVER_SPKI_SHA256_HEX="
                             + nextPin
@@ -370,6 +370,11 @@ public final class ChaosDaemonCliSecurityTest {
             Files.deleteIfExists(keystore);
             Files.deleteIfExists(tempDir);
         }
+    }
+
+    /** Escape backslashes so Properties.load keeps Windows path separators. */
+    private static String propertiesFilePath(Path path) {
+        return path.toAbsolutePath().toString().replace("\\", "\\\\");
     }
 
     private static SecurityException expectSecurityException(Runnable action) {
