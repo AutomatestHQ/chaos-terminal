@@ -841,7 +841,7 @@ public final class SubagentAndQuestionUiV430Test {
         TerminalUiKit.SessionListChromeTracker tracker =
                 new TerminalUiKit.SessionListChromeTracker();
         Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
-        tracker.recordRebuilt(sessions, "s1", unread, 10, s1.buffer().outputRevision());
+        recordRebuiltSnapshot(tracker, sessions, "s1", unread, 10, s1.buffer().outputRevision());
 
         // Steady-state frame batch on active session skips rebuild; active seen rev updates once per rev.
         s1.buffer().appendAnsi("hello active\r\n");
@@ -859,14 +859,14 @@ public final class SubagentAndQuestionUiV430Test {
         s2.buffer().appendAnsi("bg line 1\r\n");
         Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
         unread.add("s2");
-        tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
+        recordRebuiltSnapshot(tracker, sessions, "s1", unread, 10, activeRev1);
         s2.buffer().appendAnsi("bg line 2\r\n");
         Assert.assertFalse(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
 
         // Background needsInput / question / working / exit / alerted-while-working trigger rebuild.
         s2.setActivityState(TerminalSessionModel.STATE_NEEDS_INPUT);
         Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
-        tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
+        recordRebuiltSnapshot(tracker, sessions, "s1", unread, 10, activeRev1);
 
         AgentQuestionPrompt qp =
                 new AgentQuestionPrompt(
@@ -875,21 +875,43 @@ public final class SubagentAndQuestionUiV430Test {
                         Collections.emptyList());
         s2.setLatestQuestionPrompt(qp);
         Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
-        tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
+        recordRebuiltSnapshot(tracker, sessions, "s1", unread, 10, activeRev1);
 
         s2.setActivityState(TerminalSessionModel.STATE_WORKING);
         alerted.add("s2");
         Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
         alerted.remove("s2");
-        tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
+        recordRebuiltSnapshot(tracker, sessions, "s1", unread, 10, activeRev1);
         // Working session matching foreground alert HUD chip target forces rebuild so chip dismisses.
         Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, "s2", 10, false));
         Assert.assertFalse(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, "s1", 10, false));
         Assert.assertFalse(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
 
+        // Pre-packed snapshot prevents a volatile mutation between render and commit from poisoning cache.
+        String[] preIds = new String[] {s1.sessionId(), s2.sessionId()};
+        long[] preStates =
+                new long[] {
+                    packSessionState(s1, unread),
+                    packSessionState(s2, unread)
+                };
         s2.markExited(1);
+        tracker.recordRebuilt(preIds, preStates, "s1", 10, activeRev1);
         Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
-        tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
+        recordRebuiltSnapshot(tracker, sessions, "s1", unread, 10, activeRev1);
+        Assert.assertFalse(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
+
+        // Mutating caller-owned snapshot arrays after recordRebuilt must not mutate internal cache.
+        String[] postIds = new String[] {s1.sessionId(), s2.sessionId()};
+        long[] postStates =
+                new long[] {
+                    packSessionState(s1, unread),
+                    packSessionState(s2, unread)
+                };
+        tracker.recordRebuilt(postIds, postStates, "s1", 10, activeRev1);
+        Assert.assertFalse(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
+        postIds[0] = "mutated";
+        postStates[1] = 0L;
+        Assert.assertFalse(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
 
         // Session list membership change triggers rebuild.
         TerminalSessionModel s3 =
@@ -897,11 +919,54 @@ public final class SubagentAndQuestionUiV430Test {
         sessions.add(s3);
         Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
         sessions.remove(s3);
-        tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
+        recordRebuiltSnapshot(tracker, sessions, "s1", unread, 10, activeRev1);
 
         // Explicit invalidate forces rebuild.
         tracker.invalidate();
         Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
+
+        // Null pair records empty snapshot; mismatched lengths fail loudly.
+        tracker.recordRebuilt(null, null, "s1", 10, activeRev1);
+        Assert.assertFalse(
+                tracker.needsRebuild(Collections.emptyList(), "s1", alerted, lastSeen, null, 10, false));
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
+        Assert.assertThrows(
+                IllegalArgumentException.class,
+                () -> tracker.recordRebuilt(new String[] {"s1"}, new long[0], "s1", 10, activeRev1));
+        Assert.assertThrows(
+                IllegalArgumentException.class,
+                () -> tracker.recordRebuilt(null, new long[] {1L}, "s1", 10, activeRev1));
+        Assert.assertThrows(
+                IllegalArgumentException.class,
+                () -> tracker.recordRebuilt(new String[] {"s1"}, null, "s1", 10, activeRev1));
+    }
+
+    private static long packSessionState(TerminalSessionModel s, Set<String> unread) {
+        return TerminalUiKit.SessionListChromeTracker.packState(
+                s.running(),
+                s.isWorking(),
+                s.needsInput(),
+                s.isTaskFinished(),
+                s.latestQuestionPrompt() != null,
+                unread.contains(s.sessionId()),
+                s.exitCode());
+    }
+
+    private static void recordRebuiltSnapshot(
+            TerminalUiKit.SessionListChromeTracker tracker,
+            List<TerminalSessionModel> sessions,
+            String activeSessionId,
+            Set<String> unreadSessionIds,
+            int paletteKey,
+            long activeRevision) {
+        String[] ids = new String[sessions.size()];
+        long[] states = new long[sessions.size()];
+        for (int i = 0; i < sessions.size(); i++) {
+            TerminalSessionModel s = sessions.get(i);
+            ids[i] = s.sessionId();
+            states[i] = packSessionState(s, unreadSessionIds);
+        }
+        tracker.recordRebuilt(ids, states, activeSessionId, paletteKey, activeRevision);
     }
 
     private static String readAndroidSource(String relPath) throws Exception {

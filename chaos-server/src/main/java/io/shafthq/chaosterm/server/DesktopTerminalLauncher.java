@@ -813,10 +813,15 @@ public final class DesktopTerminalLauncher {
         } catch (Exception ignored) {
         }
         proc.destroyForcibly();
+        boolean interrupted = Thread.interrupted();
         try {
             proc.waitFor(500, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
+            interrupted = true;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
