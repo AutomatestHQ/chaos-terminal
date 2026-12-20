@@ -761,6 +761,58 @@ class PosixPtyBridgeSafetyTest(unittest.TestCase):
             "FIFO writer hold must open before dead_pane_watchdog starts",
         )
 
+    @unittest.skipIf(os.name == "nt", "POSIX-only FIFO writer-hold runtime test")
+    def test_fifo_writer_hold_stays_open_when_watchdog_wakes(self):
+        uid = os.getuid()
+        ns = {"tempfile": tempfile, "os": os, "stat": stat}
+        create_dir = _compile_func(TMUX_BRIDGE_PATH, "create_private_fifo_dir", ns)
+        open_fifo = _compile_func(TMUX_BRIDGE_PATH, "open_fifo_verified", ns)
+        dpath = create_dir(uid)
+        rfd = None
+        wfd = None
+        try:
+            fifo = Path(dpath) / "hold.fifo"
+            os.mkfifo(fifo, 0o600)
+            rfd = open_fifo(str(fifo), os.O_RDONLY | os.O_NONBLOCK, uid)
+            wfd = open_fifo(str(fifo), os.O_WRONLY | os.O_NONBLOCK, uid)
+            hold_open_when_watchdog_woke = []
+            watchdog_wake = threading.Event()
+
+            def watchdog():
+                watchdog_wake.wait(0.015)
+                try:
+                    os.fstat(wfd)
+                    hold_open_when_watchdog_woke.append(True)
+                except OSError:
+                    hold_open_when_watchdog_woke.append(False)
+
+            watcher = threading.Thread(target=watchdog)
+            watcher.start()
+            os.write(wfd, b"H")
+            got = b""
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline and got != b"H":
+                try:
+                    chunk = os.read(rfd, 1)
+                except BlockingIOError:
+                    select.select([rfd], [], [], 0.005)
+                    continue
+                if chunk:
+                    got = chunk
+            watcher.join(timeout=1.0)
+            self.assertEqual(got, b"H", "reader must observe the hold writer before close")
+            self.assertEqual(
+                hold_open_when_watchdog_woke,
+                [True],
+                "FIFO writer hold must still be open when the dead-pane watchdog wakes",
+            )
+        finally:
+            if wfd is not None:
+                os.close(wfd)
+            if rfd is not None:
+                os.close(rfd)
+            shutil.rmtree(dpath, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -22,6 +22,8 @@ public final class SingleQrPairingCodecTest {
         Assert.assertEquals(decoded.nextServerSpkiSha256Hex(), NEXT);
         Assert.assertEquals(decoded.clientSpkiSha256Hex(), CLIENT);
         Assert.assertEquals(decoded.slots(), "chaosterm,chaoscontrol");
+        Assert.assertEquals(decoded.host(), "");
+        Assert.assertEquals(decoded.port(), 0);
         Assert.assertTrue(SingleQrPairingCodec.acceptsPinnedServerSpki(decoded, SERVER));
         Assert.assertTrue(SingleQrPairingCodec.acceptsPinnedServerSpki(decoded, NEXT));
         Assert.assertFalse(
@@ -55,5 +57,30 @@ public final class SingleQrPairingCodecTest {
                                         + SERVER
                                         + "&serverSpki="
                                         + NEXT));
+    }
+
+    @Test
+    public void roundTripHostPortAndRejectMalformedEndpoint() {
+        SingleQrPairingCodec.Payload payload =
+                new SingleQrPairingCodec.Payload(SERVER, NEXT, CLIENT, "chaosterm", "127.0.0.1", 9443);
+        String uri = SingleQrPairingCodec.encode(payload);
+        Assert.assertTrue(uri.contains("&host=127.0.0.1"), uri);
+        Assert.assertTrue(uri.contains("&port=9443"), uri);
+        SingleQrPairingCodec.Payload decoded = SingleQrPairingCodec.decode(uri);
+        Assert.assertEquals(decoded.host(), "127.0.0.1");
+        Assert.assertEquals(decoded.port(), 9443);
+        Assert.assertEquals(decoded.nextServerSpkiSha256Hex(), NEXT);
+        Assert.assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        SingleQrPairingCodec.decode(
+                                "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=" + SERVER + "&port=0"));
+        Assert.assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        SingleQrPairingCodec.decode(
+                                "chaosterm://pair/v1?tls=TLSv1.3&serverSpki="
+                                        + SERVER
+                                        + "&host=bad/host"));
     }
 }

@@ -12,10 +12,11 @@ Zero-trust mobile/workstation terminal companion (`io.shafthq.chaosterm.*`, `ver
 ```bash
 java -jar chaos-server/target/chaos-terminal-daemon.jar --status-json
 java -jar chaos-server/target/chaos-terminal-daemon.jar --doctor --offline --json
+java -jar chaos-server/target/chaos-terminal-daemon.jar --pair-uri
 ```
 
-`--status-json` reports version, mTLS listener health, pinned client SPKI count, and tmux readiness with zero cert/token material.
+`--status-json` reports version, mTLS listener health, pinned client SPKI count, and tmux readiness with zero cert/token material. The listener probe uses the effective port after file/env/CLI precedence. `tmuxReady` follows actual tmux availability.
 
 ## Pairing
 
-Single-QR URI: `chaosterm://pair/v1?tls=TLSv1.3&serverSpki=<64hex>[&nextServerSpki=<64hex>]`. Dual-pin rotation keeps the existing Android profile when the current pin matches either slot. TLSv1.3 SPKI pinning and `>=210000` PBKDF2 rounds stay frozen. Never mutate tracked `AndroidManifest.xml`.
+Single-QR URI: `chaosterm://pair/v1?tls=TLSv1.3&serverSpki=<64hex>[&nextServerSpki=<64hex>][&host=<host>][&port=<port>]`. Dual-pin rotation keeps the existing Android profile when the current pin matches either slot. `--pair-uri` emits `nextServerSpki` when a rotation pin exists, plus the effective bind host and listen port. Android scan, paste, and `chaosterm://pair/v1` VIEW intake go through `SingleQrPairingIntake`. TLSv1.3 SPKI pinning and `>=210000` PBKDF2 rounds stay frozen. Tracked `AndroidManifest.xml` keeps `versionCode=27` and declares the pairing VIEW filter; OAuth overlays stay staged at build time.

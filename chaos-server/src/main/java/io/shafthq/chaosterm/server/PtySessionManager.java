@@ -541,6 +541,16 @@ public final class PtySessionManager implements AutoCloseable {
         return tmuxSocketName;
     }
 
+    public static boolean probeTmuxAvailable() {
+        if (isWindowsHost()) {
+            return false;
+        }
+        return BoundedProcessRunner
+                .run(List.of(resolveTmuxBinaryPath(), "-V"), 1_500L, 4_096)
+                .map(BoundedProcessRunner.ProcessResult::isSuccess)
+                .orElse(false);
+    }
+
     public static List<SessionSummary> probeReadOnlyTmuxSessions(String tmuxSocketName) {
         if (isWindowsHost()) {
             return List.of();

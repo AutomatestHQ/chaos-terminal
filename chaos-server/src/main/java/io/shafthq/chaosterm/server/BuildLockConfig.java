@@ -69,6 +69,7 @@ public final class BuildLockConfig {
     private final String allowedGoogleIdentityHash;
     private final String googleOauthClientId;
     private final String pinnedClientSpkiSha256Hex;
+    private final String nextServerSpkiSha256Hex;
     private final String serverKeystoreResource;
     private final char[] serverKeystorePassword;
     private final boolean lockedBuild;
@@ -182,6 +183,42 @@ public final class BuildLockConfig {
             int pbkdf2Iterations,
             String hostNicInterface,
             Path serverKeystorePath) {
+        this(
+                installationSaltHex,
+                hostHardwareLockHash,
+                hostHardwareLockMaskHex,
+                allowedPhoneMacHash,
+                allowedPhoneDeviceHash,
+                allowedGoogleIdentityHash,
+                googleOauthClientId,
+                pinnedClientSpkiSha256Hex,
+                serverKeystoreResource,
+                serverKeystorePassword,
+                lockedBuild,
+                devLoopbackMode,
+                pbkdf2Iterations,
+                hostNicInterface,
+                serverKeystorePath,
+                "");
+    }
+
+    public BuildLockConfig(
+            String installationSaltHex,
+            String hostHardwareLockHash,
+            String hostHardwareLockMaskHex,
+            String allowedPhoneMacHash,
+            String allowedPhoneDeviceHash,
+            String allowedGoogleIdentityHash,
+            String googleOauthClientId,
+            String pinnedClientSpkiSha256Hex,
+            String serverKeystoreResource,
+            char[] serverKeystorePassword,
+            boolean lockedBuild,
+            boolean devLoopbackMode,
+            int pbkdf2Iterations,
+            String hostNicInterface,
+            Path serverKeystorePath,
+            String nextServerSpkiSha256Hex) {
         if (lockedBuild && devLoopbackMode) {
             throw new SecurityException("devLoopbackMode is strictly forbidden when lockedBuild == true");
         }
@@ -200,6 +237,7 @@ public final class BuildLockConfig {
         this.allowedGoogleIdentityHash = requireExactHexBytes("allowedGoogleIdentityHash", allowedGoogleIdentityHash, 32);
         this.googleOauthClientId = requireNonBlank("googleOauthClientId", googleOauthClientId);
         this.pinnedClientSpkiSha256Hex = requireExactHexBytes("pinnedClientSpkiSha256Hex", pinnedClientSpkiSha256Hex, 32);
+        this.nextServerSpkiSha256Hex = optionalExactHexBytes("nextServerSpkiSha256Hex", nextServerSpkiSha256Hex, 32);
         this.serverKeystoreResource = requireNonBlank("serverKeystoreResource", serverKeystoreResource);
         Objects.requireNonNull(serverKeystorePassword, "serverKeystorePassword must not be null");
         if (serverKeystorePassword.length == 0) {
@@ -408,7 +446,8 @@ public final class BuildLockConfig {
                 false,
                 iterations,
                 nicIface,
-                ksPath);
+                ksPath,
+                pickProp(props, "nextServerSpkiSha256Hex", "NEXT_SERVER_SPKI_SHA256_HEX"));
     }
 
     private static String resolveCompiledDefaultKeystoreResource() {
@@ -476,6 +515,10 @@ public final class BuildLockConfig {
 
     public String pinnedClientSpkiSha256Hex() {
         return pinnedClientSpkiSha256Hex;
+    }
+
+    public String nextServerSpkiSha256Hex() {
+        return nextServerSpkiSha256Hex;
     }
 
     public String serverKeystoreResource() {
@@ -546,6 +589,13 @@ public final class BuildLockConfig {
 
     private static String requireExactHexBytes(String fieldName, String hex, int expectedBytes) {
         return requireHexBytes(fieldName, hex, expectedBytes, expectedBytes);
+    }
+
+    private static String optionalExactHexBytes(String fieldName, String hex, int expectedBytes) {
+        if (hex == null || hex.isBlank()) {
+            return "";
+        }
+        return requireExactHexBytes(fieldName, hex, expectedBytes);
     }
 
     private static String requireHexBytes(String fieldName, String hex, int minBytes, int maxBytes) {

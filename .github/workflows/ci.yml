@@ -279,15 +279,14 @@ jobs:
               "HostSudoSupportTest",
               "Pdca3ServerVerificationTest",
           }
-          total = 0
-          seen = set()
+          counts = {name: 0 for name in names}
           for path in glob.glob("chaos-server/target/surefire-reports/TEST-*.xml"):
               root = ET.parse(path).getroot()
               cls = root.attrib.get("name", "").rsplit(".", 1)[-1]
               if cls in names:
-                  seen.add(cls)
-                  total += int(root.attrib.get("tests", "0"))
-          if seen != names or total <= 0:
-              raise SystemExit(f"macOS targeted tests missing or empty: seen={sorted(seen)} total={total}")
-          print(f"macOS targeted Surefire tests executed: {total}")
+                  counts[cls] += int(root.attrib.get("tests", "0"))
+          missing = sorted(name for name, count in counts.items() if count <= 0)
+          if missing:
+              raise SystemExit(f"macOS targeted tests missing or empty: {missing} counts={counts}")
+          print(f"macOS targeted Surefire tests executed: {sum(counts.values())}")
           PY

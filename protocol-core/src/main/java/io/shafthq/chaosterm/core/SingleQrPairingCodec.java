@@ -2,6 +2,8 @@ package io.shafthq.chaosterm.core;
 
 import java.net.URI;
 import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -27,7 +29,17 @@ public final class SingleQrPairingCodec {
             String serverSpkiSha256Hex,
             String nextServerSpkiSha256Hex,
             String clientSpkiSha256Hex,
-            String slots) {}
+            String slots,
+            String host,
+            int port) {
+        public Payload(
+                String serverSpkiSha256Hex,
+                String nextServerSpkiSha256Hex,
+                String clientSpkiSha256Hex,
+                String slots) {
+            this(serverSpkiSha256Hex, nextServerSpkiSha256Hex, clientSpkiSha256Hex, slots, "", 0);
+        }
+    }
 
     public static String encode(Payload payload) {
         Objects.requireNonNull(payload, "payload");
@@ -35,6 +47,8 @@ public final class SingleQrPairingCodec {
         String next = optionalSpki("nextServerSpki", payload.nextServerSpkiSha256Hex());
         String client = optionalSpki("clientSpki", payload.clientSpkiSha256Hex());
         String slots = normalizeSlots(payload.slots());
+        String host = optionalHost(payload.host());
+        int port = optionalPort(payload.port());
         StringBuilder sb = new StringBuilder(192);
         sb.append(SCHEME).append("://").append(HOST).append(PATH);
         sb.append("?tls=").append(TLS_PROTOCOL);
@@ -46,6 +60,12 @@ public final class SingleQrPairingCodec {
             sb.append("&clientSpki=").append(client);
         }
         sb.append("&slots=").append(slots);
+        if (!host.isEmpty()) {
+            sb.append("&host=").append(urlEncode(host));
+        }
+        if (port > 0) {
+            sb.append("&port=").append(port);
+        }
         return sb.toString();
     }
 
@@ -74,7 +94,9 @@ public final class SingleQrPairingCodec {
         String next = optionalSpki("nextServerSpki", query.get("nextServerSpki"));
         String client = optionalSpki("clientSpki", query.get("clientSpki"));
         String slots = normalizeSlots(query.get("slots"));
-        return new Payload(server, next, client, slots);
+        String host = optionalHost(query.get("host"));
+        int port = query.containsKey("port") ? requirePort(query.get("port")) : 0;
+        return new Payload(server, next, client, slots, host, port);
     }
 
     public static boolean acceptsPinnedServerSpki(Payload payload, String currentlyPinnedSpkiHex) {
@@ -146,6 +168,48 @@ public final class SingleQrPairingCodec {
         return hex;
     }
 
+    private static String optionalHost(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return "";
+        }
+        String host = raw.trim();
+        if (host.length() > 253) {
+            throw new IllegalArgumentException("pairing URI host is too long");
+        }
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (c <= 0x20 || c >= 0x7F || c == '/' || c == '?' || c == '#' || c == '@') {
+                throw new IllegalArgumentException("pairing URI host is malformed");
+            }
+        }
+        return host;
+    }
+
+    private static int requirePort(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            throw new IllegalArgumentException("pairing URI port is malformed");
+        }
+        try {
+            int port = Integer.parseInt(raw.trim());
+            if (port < 1 || port > 65535) {
+                throw new IllegalArgumentException("pairing URI port must be in 1..65535");
+            }
+            return port;
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException("pairing URI port is malformed");
+        }
+    }
+
+    private static int optionalPort(int port) {
+        if (port == 0) {
+            return 0;
+        }
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("pairing URI port must be in 1..65535");
+        }
+        return port;
+    }
+
     private static String normalizeSlots(String raw) {
         if (raw == null || raw.trim().isEmpty()) {
             return "chaosterm";
@@ -159,9 +223,13 @@ public final class SingleQrPairingCodec {
 
     private static String urlDecode(String raw) {
         try {
-            return URLDecoder.decode(raw, "UTF-8");
-        } catch (java.io.UnsupportedEncodingException ex) {
+            return URLDecoder.decode(raw, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException ex) {
             throw new IllegalArgumentException("pairing URI query is not UTF-8");
         }
+    }
+
+    private static String urlEncode(String raw) {
+        return URLEncoder.encode(raw, StandardCharsets.UTF_8);
     }
 }

@@ -4,10 +4,10 @@ import io.shafthq.chaosterm.core.SingleQrPairingCodec;
 import java.util.Objects;
 
 /**
- * Android pairing intake for the unified Single-QR mTLS 1.3 + SPKI ceremony. Parses scanned or
- * pasted {@code chaosterm://pair/v1} payloads without mutating the immutable tracked manifest, and
- * preserves zero-relogin upgrade continuity when the currently pinned server SPKI matches either
- * the current or next dual-pin slot.
+ * Android pairing intake for the unified Single-QR mTLS 1.3 + SPKI ceremony. Parses scanned,
+ * pasted, or {@code chaosterm://pair/v1} VIEW payloads and preserves zero-relogin upgrade
+ * continuity when the currently pinned server SPKI matches either the current or next dual-pin
+ * slot.
  */
 public final class SingleQrPairingIntake {
 
@@ -26,5 +26,31 @@ public final class SingleQrPairingIntake {
             String rawUri, AndroidLockConfig currentProfile) {
         Objects.requireNonNull(currentProfile, "currentProfile");
         return preservesExistingPin(rawUri, currentProfile.pinnedServerSpkiSha256Hex());
+    }
+
+    /**
+     * Live pairing UI / VIEW intake. Sealed profiles accept the URI only when the existing pin
+     * matches the current or next slot. The unsealed placeholder pin may take a first-time payload.
+     */
+    public static SingleQrPairingCodec.Payload acceptLivePayload(
+            String rawUri, String currentlyPinnedServerSpkiHex) {
+        SingleQrPairingCodec.Payload payload = parse(rawUri);
+        String pinned =
+                currentlyPinnedServerSpkiHex == null ? "" : currentlyPinnedServerSpkiHex.trim();
+        boolean unsealedPlaceholder =
+                pinned.isEmpty()
+                        || AndroidLockConfig.PINNED_CHAOS_SPKI_SHA256_HEX.equalsIgnoreCase(pinned);
+        if (!unsealedPlaceholder
+                && !SingleQrPairingCodec.acceptsPinnedServerSpki(payload, pinned)) {
+            throw new IllegalArgumentException(
+                    "pairing URI pin does not preserve the sealed server pin");
+        }
+        return payload;
+    }
+
+    public static SingleQrPairingCodec.Payload acceptLivePayload(
+            String rawUri, AndroidLockConfig currentProfile) {
+        Objects.requireNonNull(currentProfile, "currentProfile");
+        return acceptLivePayload(rawUri, currentProfile.pinnedServerSpkiSha256Hex());
     }
 }

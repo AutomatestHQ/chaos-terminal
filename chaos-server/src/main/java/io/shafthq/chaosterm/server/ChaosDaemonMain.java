@@ -853,8 +853,9 @@ public final class ChaosDaemonMain {
                     PtySessionManager.probeReadOnlyTmuxSessions(
                             runtimeConfig != null ? runtimeConfig.tmuxSocket() : null);
             sessionCount = sessions.size();
-            tmuxReady = true;
-            listener = probeLocalMtlsListener(options.port()) ? "up" : "down";
+            tmuxReady = PtySessionManager.probeTmuxAvailable();
+            int effectivePort = runtimeConfig != null ? runtimeConfig.port() : options.port();
+            listener = probeLocalMtlsListener(effectivePort) ? "up" : "down";
             if (config.isUnsealedTemplate()) {
                 status = "CONFIG_ERROR";
                 exit = EX_CONFIG;
@@ -909,14 +910,24 @@ public final class ChaosDaemonMain {
                 err.println("ChaosTerminal pair URI unavailable: unsealed configuration");
                 return EX_CONFIG;
             }
+            RuntimeDaemonConfig.Builder rtBuilder =
+                    RuntimeDaemonConfig.builderWithFileAndEnv(options.explicitDaemonPropsPath(), env);
+            options.runtimeOverrides().applyTo(rtBuilder);
+            RuntimeDaemonConfig runtimeConfig = rtBuilder.build();
             ksPass = config.serverKeystorePasswordChars();
             KeyStore serverKs = loadServerKeyStore(config, ksPass);
             X509Certificate leaf = firstLeafCertificate(serverKs);
             String serverSpki = PinnedMtlsFactory.spkiSha256Hex(leaf);
+            String nextSpki = config.nextServerSpkiSha256Hex();
             String uri =
                     io.shafthq.chaosterm.core.SingleQrPairingCodec.encode(
                             new io.shafthq.chaosterm.core.SingleQrPairingCodec.Payload(
-                                    serverSpki, "", config.pinnedClientSpkiSha256Hex(), "chaosterm"));
+                                    serverSpki,
+                                    nextSpki,
+                                    config.pinnedClientSpkiSha256Hex(),
+                                    "chaosterm",
+                                    runtimeConfig.bindHost(),
+                                    runtimeConfig.port()));
             out.println(uri);
             return EX_OK;
         } catch (Exception e) {
@@ -935,12 +946,15 @@ public final class ChaosDaemonMain {
         Enumeration<String> aliases = ks.aliases();
         while (aliases.hasMoreElements()) {
             String alias = aliases.nextElement();
+            if (!ks.isKeyEntry(alias)) {
+                continue;
+            }
             Certificate cert = ks.getCertificate(alias);
             if (cert instanceof X509Certificate x509) {
                 return x509;
             }
         }
-        throw new GeneralSecurityException("PKCS12 keystore contains no X.509 leaf certificate");
+        throw new GeneralSecurityException("PKCS12 keystore contains no private key entry with X.509 cert");
     }
 
     private static void verifyLeafCertificateConstraint(KeyStore ks) throws GeneralSecurityException {
