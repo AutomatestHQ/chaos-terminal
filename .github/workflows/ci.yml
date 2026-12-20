@@ -269,6 +269,7 @@ jobs:
         run: |
           bash scripts/mvn_retry.sh -B -ntp test -pl chaos-server -am \
             -Dtest=BridgeSafetyRegressionTest,HostSudoSupportTest,Pdca3ServerVerificationTest \
+            -Dsurefire.failIfNoSpecifiedTests=false \
             -DexcludedGroups=linux-n-tty
           python3 - <<'PY'
           import glob
