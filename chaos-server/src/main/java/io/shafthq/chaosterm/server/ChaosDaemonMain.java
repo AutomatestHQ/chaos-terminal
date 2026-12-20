@@ -905,7 +905,8 @@ public final class ChaosDaemonMain {
 
     static String pairingAdvertiseHost(RuntimeDaemonConfig runtimeConfig) {
         if (runtimeConfig.tunnelOnly()) {
-            return "127.0.0.1";
+            throw new IllegalStateException(
+                    "pair URI is unavailable in tunnel-only mode because the direct listener is loopback-only");
         }
         String bind = runtimeConfig.bindHost() == null ? "" : runtimeConfig.bindHost().trim();
         if (!bind.isEmpty() && !io.shafthq.chaosterm.core.SingleQrPairingCodec.isWildcardHost(bind)) {
@@ -920,6 +921,10 @@ public final class ChaosDaemonMain {
     }
 
     private static String firstLanIpv4() {
+        String routed = defaultRouteIpv4();
+        if (routed != null && !routed.isBlank()) {
+            return routed;
+        }
         try {
             Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
             if (interfaces == null) {
@@ -928,7 +933,10 @@ public final class ChaosDaemonMain {
             String fallback = null;
             while (interfaces.hasMoreElements()) {
                 NetworkInterface nif = interfaces.nextElement();
-                if (!nif.isUp() || nif.isLoopback() || nif.isVirtual()) {
+                if (!nif.isUp()
+                        || nif.isLoopback()
+                        || nif.isVirtual()
+                        || HostHardwareGuard.isIgnoredInterfaceName(nif.getName())) {
                     continue;
                 }
                 Enumeration<InetAddress> addresses = nif.getInetAddresses();
@@ -947,6 +955,48 @@ public final class ChaosDaemonMain {
                 }
             }
             return fallback;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String defaultRouteIpv4() {
+        Path route = Path.of("/proc/net/route");
+        if (!Files.isReadable(route)) {
+            return null;
+        }
+        try {
+            String bestIface = null;
+            int bestMetric = Integer.MAX_VALUE;
+            for (String line : Files.readAllLines(route, StandardCharsets.UTF_8)) {
+                String[] parts = line.trim().split("\\s+");
+                if (parts.length < 7 || "Iface".equalsIgnoreCase(parts[0]) || !"00000000".equals(parts[1])) {
+                    continue;
+                }
+                if (HostHardwareGuard.isIgnoredInterfaceName(parts[0])) {
+                    continue;
+                }
+                int metric = Integer.parseInt(parts[6]);
+                if (metric < bestMetric) {
+                    bestMetric = metric;
+                    bestIface = parts[0];
+                }
+            }
+            if (bestIface == null) {
+                return null;
+            }
+            NetworkInterface nif = NetworkInterface.getByName(bestIface);
+            if (nif == null || !nif.isUp()) {
+                return null;
+            }
+            Enumeration<InetAddress> addresses = nif.getInetAddresses();
+            while (addresses.hasMoreElements()) {
+                InetAddress address = addresses.nextElement();
+                if (address instanceof Inet4Address && !address.isLoopbackAddress()) {
+                    return address.getHostAddress();
+                }
+            }
+            return null;
         } catch (Exception ignored) {
             return null;
         }

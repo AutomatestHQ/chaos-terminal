@@ -554,15 +554,19 @@ public final class PhoneDeviceGuard {
     public void saveLanEndpoint(String host, int port) {
         migrateLegacyEndpointIfNeeded();
         SharedPreferences.Editor ed = endpointPrefs.edit();
+        boolean persistPort = true;
         if (host != null && !host.trim().isEmpty()) {
             String trimmed = host.trim();
             if (isWssOrHttpsEndpoint(trimmed)) {
                 saveInternetWssEndpoint(trimmed);
-            } else if (!io.shafthq.chaosterm.core.SingleQrPairingCodec.isWildcardHost(trimmed)) {
+            } else if (io.shafthq.chaosterm.core.SingleQrPairingCodec.isWildcardHost(trimmed)
+                    || io.shafthq.chaosterm.core.SingleQrPairingCodec.isLoopbackHost(trimmed)) {
+                persistPort = false;
+            } else {
                 ed.putString(KEY_LAN_HOST, trimmed);
             }
         }
-        if (port >= 1 && port <= 65535) {
+        if (persistPort && port >= 1 && port <= 65535) {
             ed.putString(KEY_LAN_PORT, Integer.toString(port));
         }
         ed.apply();

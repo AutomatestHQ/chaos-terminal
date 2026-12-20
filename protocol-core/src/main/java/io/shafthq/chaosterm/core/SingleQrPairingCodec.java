@@ -190,11 +190,27 @@ public final class SingleQrPairingCodec {
 
     public static boolean isWildcardHost(String host) {
         String normalized = host.trim().toLowerCase();
+        if (normalized.startsWith("[") && normalized.endsWith("]") && normalized.length() > 2) {
+            normalized = normalized.substring(1, normalized.length() - 1);
+        }
         return normalized.equals("0.0.0.0")
                 || normalized.equals("::")
                 || normalized.equals("::0")
-                || normalized.equals("[::]")
+                || normalized.equals("0:0:0:0:0:0:0:0")
                 || normalized.equals("*");
+    }
+
+    public static boolean isLoopbackHost(String host) {
+        if (host == null || host.trim().isEmpty()) {
+            return false;
+        }
+        String normalized = host.trim().toLowerCase();
+        if (normalized.startsWith("[") && normalized.endsWith("]") && normalized.length() > 2) {
+            normalized = normalized.substring(1, normalized.length() - 1);
+        }
+        return normalized.equals("localhost")
+                || normalized.equals("::1")
+                || normalized.startsWith("127.");
     }
 
     private static int requirePort(String raw) {

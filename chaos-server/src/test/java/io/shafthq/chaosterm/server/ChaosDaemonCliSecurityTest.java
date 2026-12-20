@@ -373,7 +373,7 @@ public final class ChaosDaemonCliSecurityTest {
     }
 
     @Test
-    public void pairUriDefaultBindAdvertisesReachableHost() {
+    public void pairUriDefaultBindAdvertisesReachableHost() throws Exception {
         RuntimeDaemonConfig wildcard =
                 RuntimeDaemonConfig.builderWithFileAndEnv(null, Map.of())
                         .bindHost("0.0.0.0")
@@ -382,6 +382,18 @@ public final class ChaosDaemonCliSecurityTest {
         String advertised = ChaosDaemonMain.pairingAdvertiseHost(wildcard);
         Assert.assertFalse(advertised.isBlank());
         Assert.assertFalse(io.shafthq.chaosterm.core.SingleQrPairingCodec.isWildcardHost(advertised), advertised);
+        Assert.assertFalse(io.shafthq.chaosterm.core.SingleQrPairingCodec.isLoopbackHost(advertised), advertised);
+        java.util.Enumeration<java.net.NetworkInterface> interfaces = java.net.NetworkInterface.getNetworkInterfaces();
+        while (interfaces.hasMoreElements()) {
+            java.net.NetworkInterface nif = interfaces.nextElement();
+            if (!HostHardwareGuard.isIgnoredInterfaceName(nif.getName())) {
+                continue;
+            }
+            java.util.Enumeration<java.net.InetAddress> addresses = nif.getInetAddresses();
+            while (addresses.hasMoreElements()) {
+                Assert.assertNotEquals(advertised, addresses.nextElement().getHostAddress());
+            }
+        }
         RuntimeDaemonConfig loopback =
                 RuntimeDaemonConfig.builderWithFileAndEnv(null, Map.of())
                         .bindHost("127.0.0.1")
@@ -393,7 +405,12 @@ public final class ChaosDaemonCliSecurityTest {
                         .tunnelOnly(true)
                         .bindHost("0.0.0.0")
                         .build();
-        Assert.assertEquals(ChaosDaemonMain.pairingAdvertiseHost(tunnel), "127.0.0.1");
+        try {
+            ChaosDaemonMain.pairingAdvertiseHost(tunnel);
+            Assert.fail("tunnel-only pairing must not advertise a loopback LAN host");
+        } catch (IllegalStateException expected) {
+            Assert.assertTrue(expected.getMessage().contains("tunnel-only"));
+        }
     }
 
     /** Escape backslashes so Properties.load keeps Windows path separators. */
