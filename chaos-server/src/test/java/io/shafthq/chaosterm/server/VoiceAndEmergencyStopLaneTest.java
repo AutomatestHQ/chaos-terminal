@@ -5,7 +5,10 @@ import io.shafthq.chaosterm.core.VoicePttFrames;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.UserPrincipal;
+import java.util.Set;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
@@ -33,6 +36,39 @@ public final class VoiceAndEmergencyStopLaneTest {
             if (posix) {
                 Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwxr-xr-x"));
                 Assert.assertThrows(Exception.class, forwarder::requireSecureDirectory);
+            }
+        } finally {
+            Files.walk(dir)
+                    .sorted((a, b) -> b.compareTo(a))
+                    .forEach(
+                            p -> {
+                                try {
+                                    Files.deleteIfExists(p);
+                                } catch (Exception ignored) {
+                                }
+                            });
+        }
+    }
+
+    @Test
+    public void voiceIpcDirectoryIsPrivateOwnerOnlyAndNotSharedTempFallback() throws Exception {
+        Path dir = VoiceIpcForwarder.createPrivateIpcDirectory();
+        boolean posix = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
+        try {
+            Path normalized = dir.toAbsolutePath().normalize();
+            Path sharedFallback = Path.of(System.getProperty("java.io.tmpdir"), "chaosterm-voice-ipc-fallback")
+                    .toAbsolutePath()
+                    .normalize();
+            Assert.assertNotEquals(normalized, sharedFallback);
+            Assert.assertTrue(normalized.getFileName().toString().startsWith("chaosterm-voice-ipc-"));
+            Assert.assertFalse(normalized.getFileName().toString().equals("chaosterm-voice-ipc-fallback"));
+            UserPrincipal owner = Files.getOwner(dir);
+            Assert.assertTrue(VoiceIpcForwarder.sameUser(owner.getName(), System.getProperty("user.name")));
+            VoiceIpcForwarder forwarder = new VoiceIpcForwarder(dir);
+            forwarder.requireSecureDirectory();
+            if (posix) {
+                Set<PosixFilePermission> perms = Files.getPosixFilePermissions(dir);
+                Assert.assertEquals(perms, PosixFilePermissions.fromString("rwx------"));
             }
         } finally {
             Files.walk(dir)

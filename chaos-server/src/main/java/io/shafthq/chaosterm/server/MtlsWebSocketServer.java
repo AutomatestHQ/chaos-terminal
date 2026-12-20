@@ -19,9 +19,6 @@ import java.net.Socket;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -1035,25 +1032,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         return null;
     }
 
-    private static VoiceIpcForwarder createVoiceIpcForwarder() {
-        try {
-            Path dir = Files.createTempDirectory("chaosterm-voice-ipc-");
-            try {
-                Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"));
-            } catch (UnsupportedOperationException ignored) {
-                // Non-POSIX hosts still get a private temp directory.
-            }
-            VoiceIpcForwarder forwarder = new VoiceIpcForwarder(dir);
-            forwarder.requireSecureDirectory();
-            return forwarder;
-        } catch (Exception ex) {
-            Path fallback = Path.of(System.getProperty("java.io.tmpdir"), "chaosterm-voice-ipc-fallback");
-            try {
-                Files.createDirectories(fallback);
-            } catch (IOException ignored) {
-            }
-            return new VoiceIpcForwarder(fallback);
-        }
+    private static VoiceIpcForwarder createVoiceIpcForwarder() throws IOException {
+        return new VoiceIpcForwarder(VoiceIpcForwarder.createPrivateIpcDirectory());
     }
 
     private final class ClientConnection {
