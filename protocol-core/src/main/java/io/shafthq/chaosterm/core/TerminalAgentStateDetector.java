@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Arrays;
@@ -32,6 +33,8 @@ public final class TerminalAgentStateDetector {
     public static final long AGENT_TURN_END_SETTLE_MS = 6_000L;
     public static final long AGENT_PERSISTENT_PROMPT_THINK_SETTLE_MS = 12_000L;
     public static final long POST_APPROVAL_REDRAW_GRACE_MS = 2_000L;
+    public static final long NEEDS_INPUT_REARM_COOLDOWN_MS = 4_000L;
+    private static final int MAX_PROMPT_COOLDOWN_ENTRIES = 32;
     public static final long USER_INPUT_ECHO_GUARD_MS = 250L;
     public static final long USER_INPUT_RESET_WINDOW_MS = 1_500L;
     public static final long BELL_COALESCE_WINDOW_MS = 2_000L;
@@ -311,6 +314,9 @@ public final class TerminalAgentStateDetector {
     private boolean pausePromptLatched = false;
     private long lastApprovalInputAtMs = -1L;
     private long approvalViewportRevision = -1L;
+    private long unpromptedNeedsInputResumeSinceMs = -1L;
+    private boolean userInputSinceLastNeedsInput = true;
+    private final Map<String, Long> promptRearmCooldownUntilMs = new LinkedHashMap<>();
 
     private boolean approxInEsc = false;
     private boolean approxInCsi = false;
@@ -601,6 +607,12 @@ public final class TerminalAgentStateDetector {
         if (hasSubmittedNewline || hasEscOrActionChord) {
             hasObservedLiveActivitySinceBootstrap = true;
             lastFinishedAlertAtMs = -1L;
+            promptRearmCooldownUntilMs.clear();
+            userInputSinceLastNeedsInput = true;
+            unpromptedNeedsInputResumeSinceMs = -1L;
+            if (state != ActivityState.NEEDS_INPUT && !awaitingPostApprovalRedraw) {
+                resumedWorkingSinceLastPrompt = true;
+            }
         }
         if (hasSubmittedNewline) {
             lastCommandSubmitAtMs = nowMillis;
@@ -610,6 +622,9 @@ public final class TerminalAgentStateDetector {
         }
         if (hasCtrlC) {
             hookInvalidatedBeforeTsMs = Math.max(hookInvalidatedBeforeTsMs, nowMillis);
+            promptRearmCooldownUntilMs.clear();
+            userInputSinceLastNeedsInput = true;
+            unpromptedNeedsInputResumeSinceMs = -1L;
         }
 
         if (state == ActivityState.TASK_FINISHED) {
@@ -839,7 +854,8 @@ public final class TerminalAgentStateDetector {
                 proc.activeToolChildCount() > 0
                         || hookHasActiveSubagents
                         || hookSaysWorking
-                        || w2.activeBackgroundTasks;
+                        || w2.activeBackgroundTasks
+                        || this.lastActiveSubagentCount > 0;
 
         // 3. Immediate OSC 9 / 99 / 777 Notification Queue Drain (gated on zero running tasks/subagents for TASK_FINISHED)
         List<AnsiTerminalBuffer.OscNotification> pendingOscList =
@@ -922,6 +938,7 @@ public final class TerminalAgentStateDetector {
         boolean screenExplicitActive;
         boolean streamingActive;
         boolean shellConfirmedIdleAtPrompt = false;
+        boolean hasActiveSubagentsNow = this.lastActiveSubagentCount > 0;
         if (effectiveAgent != AgentKind.NONE) {
             procExplicitActive = proc.activeToolChildCount() > 0;
             // F2: osc133CommandActive is scoped strictly to plain shells (AgentKind.NONE)
@@ -931,7 +948,8 @@ public final class TerminalAgentStateDetector {
                             || w2.activeBackgroundTasks
                             || w2.brailleSpinner
                             || w3OscProgress
-                            || hookSaysWorking;
+                            || hookSaysWorking
+                            || hasActiveSubagentsNow;
             boolean streamingCandidate = streamingPrintableChars >= 128
                     && lastNonEchoOutputMillis >= 0L
                     && (nowMillis - lastNonEchoOutputMillis) < STREAMING_OUTPUT_ACTIVE_WINDOW_MS;
@@ -958,7 +976,7 @@ public final class TerminalAgentStateDetector {
         // 3b. Deterministic Hook Signal Turn Completion (when activeSubagents == 0 and no live work remains)
         if (hookSaysTurnComplete
                 && activeHook.timestampMs() > lastProcessedHookCompleteTsMs
-                && (proc.activeToolChildCount() > 0 || w2.activeBackgroundTasks || w3OscProgress)) {
+                && (proc.activeToolChildCount() > 0 || w2.activeBackgroundTasks || w3OscProgress || hasActiveSubagentsNow)) {
             // Parent orchestrator emitted a turn-end hook while child tasks or TUI subagents remain active;
             // consume this intermediate hook timestamp so it never fires mid-subagent.
             lastProcessedHookCompleteTsMs = activeHook.timestampMs();
@@ -973,6 +991,7 @@ public final class TerminalAgentStateDetector {
                 && !w2.brailleSpinner
                 && !w2.hardInterruptFooter
                 && !w3OscProgress
+                && !hasActiveSubagentsNow
                 && !streamingActive
                 && (effectiveAgent != AgentKind.NONE || !osc133CommandActive)) {
             lastProcessedHookCompleteTsMs = activeHook.timestampMs();
@@ -1018,7 +1037,6 @@ public final class TerminalAgentStateDetector {
                 && (nowMillis - lastOutputMillis) >= requiredInputQuiescence;
 
         boolean hardForegroundSpinnerBusy = w2.hardWorkingChrome || w2.brailleSpinner;
-        boolean hasActiveSubagentsNow = this.lastActiveSubagentCount > 0;
 
         if (awaitingPostApprovalRedraw) {
             boolean viewportChangedSinceApproval = shadowBuffer.outputRevision() != approvalViewportRevision
@@ -1043,6 +1061,7 @@ public final class TerminalAgentStateDetector {
                         || w2.activeBackgroundTasks
                         || w2.softEscToCancel
                         || hookSaysWorking
+                        || hasActiveSubagentsNow
                         || (effectiveAgent != AgentKind.NONE && proc.activeToolChildCount() > 0);
         if (!shellConfirmedIdleAtPrompt && typingSettled && outputQuiescentForPrompt) {
             PromptMatch promptMatch = getCachedPromptMatch(
@@ -1053,7 +1072,8 @@ public final class TerminalAgentStateDetector {
                 boolean sameAsJustApproved = awaitingPostApprovalRedraw
                         && !matchFp.isEmpty()
                         && matchFp.equals(lastAlertedPromptFingerprint);
-                if (!sameAsJustApproved) {
+                boolean inRearmCooldown = isPromptInRearmCooldown(matchFp, nowMillis);
+                if (!sameAsJustApproved && !inRearmCooldown) {
                     if (this.state == ActivityState.IDLE || this.state == ActivityState.TASK_FINISHED) {
                         startNewTurn(nowMillis);
                     }
@@ -1071,19 +1091,29 @@ public final class TerminalAgentStateDetector {
         }
 
         if (this.state == ActivityState.NEEDS_INPUT) {
-            boolean confirmedResume = proc.activeToolChildCount() > 0
-                    || w2.hardWorkingChrome
+            boolean strongResume = w2.hardWorkingChrome
                     || w3OscProgress
                     || (streamingPrintableChars >= 128
                             && lastNonEchoOutputMillis > lastOutputMillis - 500L
                             && (nowMillis - lastNonEchoOutputMillis) < STREAMING_OUTPUT_ACTIVE_WINDOW_MS);
-            if (!confirmedResume) {
+            boolean childActive = proc.activeToolChildCount() > 0;
+            if (!strongResume && !childActive) {
+                this.unpromptedNeedsInputResumeSinceMs = -1L;
                 return buildStepEvaluation(prevState, effectiveAgent, null);
             }
+            if (!strongResume) {
+                if (this.unpromptedNeedsInputResumeSinceMs < 0L) {
+                    this.unpromptedNeedsInputResumeSinceMs = nowMillis;
+                }
+                if ((nowMillis - this.unpromptedNeedsInputResumeSinceMs) < NEEDS_INPUT_REARM_COOLDOWN_MS) {
+                    return buildStepEvaluation(prevState, effectiveAgent, null);
+                }
+            }
+            this.unpromptedNeedsInputResumeSinceMs = -1L;
             this.state = ActivityState.WORKING;
             this.currentQuestionPrompt = null;
-            this.resumedWorkingSinceLastPrompt = true;
             this.explicitWorkEndedAtMs = -1L;
+            recordUnpromptedNeedsInputExitCooldown(nowMillis);
         }
 
         // 5. Transition into WORKING or maintain WORKING
@@ -1157,7 +1187,8 @@ public final class TerminalAgentStateDetector {
                         || w2.activeBackgroundTasks
                         || w2.brailleSpinner
                         || w3OscProgress
-                        || hookSaysWorking;
+                        || hookSaysWorking
+                        || hasActiveSubagentsNow;
                 if (!hasIdlePrompt || hasActiveIndicators) {
                     this.agentIdlePromptStableSinceMs = -1L;
                     return buildStepEvaluation(prevState, effectiveAgent, null);
@@ -1535,6 +1566,8 @@ public final class TerminalAgentStateDetector {
 
         this.state = ActivityState.NEEDS_INPUT;
         this.currentQuestionPrompt = questionPrompt;
+        this.unpromptedNeedsInputResumeSinceMs = -1L;
+        this.userInputSinceLastNeedsInput = false;
         this.pausePromptLatched = (rawFingerprintText != null
                         && PAUSE_ANY_KEY_PROMPT_PATTERN.matcher(rawFingerprintText).find())
                 || (alertMessage != null
@@ -1561,6 +1594,48 @@ public final class TerminalAgentStateDetector {
                     nowMillis);
         }
         return buildStepEvaluation(prevState, effectiveAgent, alert);
+    }
+
+    private void recordUnpromptedNeedsInputExitCooldown(long nowMillis) {
+        this.userInputSinceLastNeedsInput = false;
+        this.resumedWorkingSinceLastPrompt = false;
+        if (!this.lastAlertedPromptFingerprint.isEmpty()) {
+            pruneExpiredPromptCooldowns(nowMillis);
+            if (this.promptRearmCooldownUntilMs.size() >= MAX_PROMPT_COOLDOWN_ENTRIES) {
+                Iterator<String> it = this.promptRearmCooldownUntilMs.keySet().iterator();
+                if (it.hasNext()) {
+                    it.next();
+                    it.remove();
+                }
+            }
+            this.promptRearmCooldownUntilMs.put(
+                    this.lastAlertedPromptFingerprint,
+                    nowMillis + NEEDS_INPUT_REARM_COOLDOWN_MS);
+        }
+    }
+
+    private boolean isPromptInRearmCooldown(String fingerprint, long nowMillis) {
+        if (this.userInputSinceLastNeedsInput || fingerprint == null || fingerprint.isEmpty()) {
+            return false;
+        }
+        Long untilMs = this.promptRearmCooldownUntilMs.get(fingerprint);
+        if (untilMs == null) {
+            return false;
+        }
+        if (nowMillis >= untilMs) {
+            this.promptRearmCooldownUntilMs.remove(fingerprint);
+            return false;
+        }
+        return true;
+    }
+
+    private void pruneExpiredPromptCooldowns(long nowMillis) {
+        Iterator<Map.Entry<String, Long>> it = this.promptRearmCooldownUntilMs.entrySet().iterator();
+        while (it.hasNext()) {
+            if (nowMillis >= it.next().getValue()) {
+                it.remove();
+            }
+        }
     }
 
     private static String normalizePromptFingerprint(String text) {
@@ -3445,7 +3520,11 @@ public final class TerminalAgentStateDetector {
                 && !tailTrimmed.startsWith("--")
                 && !IDLE_SHORTCUTS_FOOTER_PATTERN.matcher(tailTrimmed).find()
                 && tailUnquoted.endsWith("?");
-        boolean conditionB = hasActiveSubagents && tailIsCleanAgentQuestion;
+        boolean waitingOnSubagentsOrCommandBlock = explicitOptions.size() < 2
+                && hasWaitingOnSubagentsOrShellCommandBlock(inCodeFence, effEnd, block);
+        boolean conditionB = hasActiveSubagents
+                && tailIsCleanAgentQuestion
+                && !waitingOnSubagentsOrCommandBlock;
 
         if (!conditionA && !conditionB) {
             return null;
@@ -3453,7 +3532,7 @@ public final class TerminalAgentStateDetector {
 
         int sliceStart = Math.max(0, block.size() - 16);
         if (decisionHeaderIdx >= 0) {
-            sliceStart = Math.min(sliceStart, Math.max(0, decisionHeaderIdx - 2));
+            sliceStart = decisionHeaderIdx;
         }
         String fullQuestion = sanitizeMultilineAlertMessage(
                 String.join("\n", block.subList(sliceStart, block.size())));
@@ -3476,13 +3555,36 @@ public final class TerminalAgentStateDetector {
         }
 
         AgentQuestionPrompt qp = new AgentQuestionPrompt(fullQuestion, promptKind, finalOptions);
-        boolean highConf = !hardSpinnerBusy;
+        boolean highConf = !hardSpinnerBusy && !hasActiveSubagents;
         return new PromptMatch(
                 sanitizeAlertPreview(fullQuestion),
                 fullQuestion,
                 fullQuestion,
                 highConf,
                 qp);
+    }
+
+    private static boolean hasWaitingOnSubagentsOrShellCommandBlock(
+            boolean[] inCodeFence,
+            int effEnd,
+            List<String> block) {
+        int checkStart = Math.max(0, effEnd - 12);
+        for (int k = effEnd - 1; k >= checkStart; k--) {
+            if (inCodeFence[k]) {
+                return true;
+            }
+        }
+        for (int i = 0; i < block.size(); i++) {
+            String ln = block.get(i);
+            String unquoted = URL_STRIP_PATTERN.matcher(stripInlineCodeAndDoubleQuotes(ln)).replaceAll("");
+            if (WAITING_ON_SUBAGENTS_PROSE_PATTERN.matcher(unquoted).find()) {
+                return true;
+            }
+            if (SHELL_COMMAND_PROSE_LINE_PATTERN.matcher(ln).find()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isBinaryConversationalQuestion(String questionLine) {

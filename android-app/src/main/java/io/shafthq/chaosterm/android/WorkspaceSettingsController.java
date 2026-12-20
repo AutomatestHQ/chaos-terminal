@@ -1352,7 +1352,11 @@ final class WorkspaceSettingsController {
                 TerminalUiKit.createTopBarIconButton(
                         activity, "✕", pal.textMuted, "Close diagnostics");
         closeBtn.setOnClickListener(v -> diagDialog.dismiss());
-        headerRow.addView(closeBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        headerRow.addView(
+                closeBtn,
+                new LinearLayout.LayoutParams(
+                        dp(TerminalUiKit.MIN_TOUCH_TARGET_DP),
+                        dp(TerminalUiKit.MIN_TOUCH_TARGET_DP)));
         card.addView(headerRow);
 
         TextView subTv = new TextView(activity);

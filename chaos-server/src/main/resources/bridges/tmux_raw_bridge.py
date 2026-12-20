@@ -432,18 +432,38 @@ def read_exact(fd, count):
     return bytes(buf)
 
 
-def drain_nonblocking(fd):
+def read_nonblocking(fd):
+    chunks = []
     while True:
         try:
             c = os.read(fd, 65536)
             if not c:
                 break
+            chunks.append(c)
         except BlockingIOError:
             break
         except OSError as e:
             if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
                 break
             raise
+    return b"".join(chunks)
+
+
+def _merge_history_and_fifo(raw_history, pre_fifo):
+    if not pre_fifo:
+        return raw_history
+    if not raw_history:
+        return pre_fifo
+    pre_trimmed = pre_fifo.rstrip(b"\r\n")
+    if pre_trimmed and raw_history.endswith(pre_trimmed):
+        return raw_history + pre_fifo[len(pre_trimmed) :]
+    max_k = min(len(raw_history), len(pre_fifo), 4096)
+    for k in range(max_k, 0, -1):
+        if raw_history.endswith(pre_fifo[:k]):
+            if k >= 2 or k == len(raw_history):
+                return raw_history + pre_fifo[k:]
+            break
+    return raw_history + pre_fifo
 
 
 def query_tmux_window_size():
@@ -496,7 +516,9 @@ subprocess.run(
     capture_output=True,
 )
 raw_history = capture_existing_history()
-drain_nonblocking(fifo_fd)
+pre_fifo = read_nonblocking(fifo_fd)
+if pre_fifo:
+    raw_history = _merge_history_and_fifo(raw_history, pre_fifo)
 fl = fcntl.fcntl(fifo_fd, fcntl.F_GETFL)
 fcntl.fcntl(fifo_fd, fcntl.F_SETFL, fl & ~os.O_NONBLOCK)
 
@@ -947,7 +969,12 @@ def terminate_attach_client():
             try:
                 os.killpg(pid, sig)
             except ProcessLookupError:
-                return
+                try:
+                    os.kill(pid, sig)
+                except ProcessLookupError:
+                    return
+                except Exception:
+                    return
             except Exception:
                 try:
                     os.kill(pid, sig)

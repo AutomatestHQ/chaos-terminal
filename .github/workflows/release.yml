@@ -88,13 +88,15 @@ jobs:
             scripts/test_provisioning_parity.py \
             scripts/verify_sealed_release.py \
             scripts/test_verify_sealed_release.py \
-            scripts/test_mvn_retry.py
+            scripts/test_mvn_retry.py \
+            scripts/test_bridge_safety.py
           bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh scripts/install-chaos-autostart.sh scripts/mvn_retry.sh
           python3 scripts/test_retro_ledger.py
           python3 scripts/test_ci_governance_gate.py
           python3 scripts/test_install_autostart.py
           python3 scripts/test_verify_sealed_release.py
           python3 scripts/test_mvn_retry.py
+          python3 scripts/test_bridge_safety.py
           python3 scripts/ci_governance_gate.py --all
           python3 - << 'EOF'
           import pathlib, sys

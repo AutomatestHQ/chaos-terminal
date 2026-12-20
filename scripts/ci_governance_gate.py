@@ -457,7 +457,7 @@ def check_budget(repo_root: Path) -> list[str]:
             errors.append(f"Budget-tracked file does not exist: {rel_path}")
             return None
         raw_bytes = fpath.read_bytes().replace(b"\r\n", b"\n")
-        lines = raw_bytes.replace(b"\r\n", b"\n").replace(b"\r", b"\n").splitlines()
+        lines = raw_bytes.replace(b"\r", b"\n").splitlines()
         return raw_bytes, lines
 
     def _enforce_line_byte_cap(rel_path: str, lines: list[bytes]) -> None:
@@ -659,7 +659,7 @@ def compute_gfm_anchors(md_text: str) -> set[str]:
         ):
             anchors.add(m_html.group(1).strip().lower())
 
-    for line in cleaned.splitlines():
+    for line in cleaned.split("\n"):
         if "#" not in line:
             continue
         m_hdr = re.match(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", line)
@@ -692,7 +692,7 @@ def _extract_markdown_links(md_text: str) -> list[tuple[int, str]]:
     inline_link_re = re.compile(r"!?\[[^\]]*\]\(\s*(?:<([^>\n]+)>|([^\s)\"']+))(?:\s+[\"'][^\"']*[\"'])?\s*\)")
     ref_def_re = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*<?([^\s>\"']+)>?")
 
-    for lineno, raw_line in enumerate(cleaned.splitlines(), start=1):
+    for lineno, raw_line in enumerate(cleaned.split("\n"), start=1):
         if "[" not in raw_line:
             continue
         line_no_code = re.sub(r"`+[^`]*`+", "", raw_line) if "`" in raw_line else raw_line
@@ -725,7 +725,7 @@ def _strip_html_comments_and_fences(md_text: str) -> str:
 
 def _extract_markdown_section(md_text: str, exact_heading: str) -> str | None:
     target = exact_heading.strip()
-    lines = md_text.splitlines()
+    lines = md_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     start_idx: int | None = None
     for idx, line in enumerate(lines):
         if not _MD_H2_RE.match(line):
@@ -746,7 +746,7 @@ def _extract_markdown_section(md_text: str, exact_heading: str) -> str | None:
 
 
 def _extract_markdown_intro(md_text: str) -> str:
-    lines = md_text.splitlines()
+    lines = md_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     for idx, line in enumerate(lines):
         if _MD_H2_RE.match(line):
             return "\n".join(lines[:idx])
@@ -840,13 +840,19 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
         raw_server_pom = server_pom_path.read_text(encoding="utf-8")
         try:
             sp_root = ET.fromstring(raw_server_pom)
-            impl_versions = [
-                (child.text or "").strip()
-                for parent in sp_root.iter()
-                if _xml_local_name(parent.tag) == "manifestEntries"
-                for child in parent
-                if _xml_local_name(child.tag) == "Implementation-Version"
-            ]
+            impl_versions: list[str] = []
+            stack = [sp_root]
+            while stack:
+                node = stack.pop()
+                local = _xml_local_name(node.tag)
+                if local in ("profile", "pluginManagement"):
+                    continue
+                if local == "manifestEntries":
+                    for child in node:
+                        if _xml_local_name(child.tag) == "Implementation-Version":
+                            impl_versions.append((child.text or "").strip())
+                    continue
+                stack.extend(reversed(list(node)))
             if valid_release:
                 _assert_singleton_value(
                     errors, "chaos-server/pom.xml <Implementation-Version>", impl_versions, expected_ver
@@ -913,7 +919,9 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
                 _assert_singleton_value(errors, "ARCHITECTURE.md versionCode", ar_vcs, expected_vc_str)
 
     pom_path = repo_root / "pom.xml"
-    if pom_path.is_file():
+    if not pom_path.is_file():
+        errors.append("Missing required version-parity file: pom.xml")
+    else:
         try:
             pom_root = ET.fromstring(pom_path.read_text(encoding="utf-8"))
             releases = [

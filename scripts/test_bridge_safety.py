@@ -78,6 +78,7 @@ def _called_names(func_node):
     return names
 
 
+@unittest.skipIf(os.name == "nt", "POSIX-only attach bridge (imports fcntl/termios/tty)")
 class PosixDesktopAttachSafetyTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -210,10 +211,8 @@ class PosixDesktopAttachSafetyTest(unittest.TestCase):
             def fake_realpath_ok(path):
                 return "/private/tmp" if path == "/tmp" else path
 
-            with (
-                mock.patch.object(os, "lstat", side_effect=fake_lstat_ok),
-                mock.patch.object(os.path, "realpath", side_effect=fake_realpath_ok),
-            ):
+            with mock.patch.object(os, "lstat", side_effect=fake_lstat_ok), \
+                mock.patch.object(os.path, "realpath", side_effect=fake_realpath_ok):
                 self.assertTrue(self.mod._is_safe_parent_dir("/tmp/chaosterm-dir"))
 
             def fake_lstat_nonroot(path):
@@ -221,16 +220,12 @@ class PosixDesktopAttachSafetyTest(unittest.TestCase):
                     return types.SimpleNamespace(st_mode=stat.S_IFLNK | 0o700, st_uid=os.geteuid() + 1)
                 return types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=0)
 
-            with (
-                mock.patch.object(os, "lstat", side_effect=fake_lstat_nonroot),
-                mock.patch.object(os.path, "realpath", side_effect=fake_realpath_ok),
-            ):
+            with mock.patch.object(os, "lstat", side_effect=fake_lstat_nonroot), \
+                mock.patch.object(os.path, "realpath", side_effect=fake_realpath_ok):
                 self.assertFalse(self.mod._is_safe_parent_dir("/tmp/chaosterm-dir"))
 
-            with (
-                mock.patch.object(os, "lstat", side_effect=fake_lstat_ok),
-                mock.patch.object(os.path, "realpath", return_value="/other/tmp"),
-            ):
+            with mock.patch.object(os, "lstat", side_effect=fake_lstat_ok), \
+                mock.patch.object(os.path, "realpath", return_value="/other/tmp"):
                 self.assertFalse(self.mod._is_safe_parent_dir("/tmp/chaosterm-dir"))
 
     def test_skips_unlink_if_inode_replaced_after_read(self):
@@ -296,11 +291,9 @@ class PosixDesktopAttachSafetyTest(unittest.TestCase):
             t.start()
             try:
                 t0 = time.monotonic()
-                with (
-                    mock.patch.object(self.mod, "CONNECT_HANDSHAKE_TIMEOUT_S", 0.25),
-                    mock.patch.dict(os.environ, {"CHAOS_DESKTOP_ATTACH_TOKEN_FILE": str(tok)}),
-                    mock.patch.object(sys, "argv", ["posix_desktop_attach.py", str(port)]),
-                ):
+                with mock.patch.object(self.mod, "CONNECT_HANDSHAKE_TIMEOUT_S", 0.25), \
+                    mock.patch.dict(os.environ, {"CHAOS_DESKTOP_ATTACH_TOKEN_FILE": str(tok)}), \
+                    mock.patch.object(sys, "argv", ["posix_desktop_attach.py", str(port)]):
                     rc = self.mod.main()
                 elapsed = time.monotonic() - t0
                 self.assertEqual(rc, 1)
@@ -311,6 +304,23 @@ class PosixDesktopAttachSafetyTest(unittest.TestCase):
                     conn.close()
                 srv.close()
                 t.join(timeout=1.5)
+
+    def test_main_handshake_returns_1_on_py39_socket_timeout(self):
+        class Py39SocketTimeout(OSError):
+            pass
+
+        with tempfile.TemporaryDirectory() as td:
+            tok = Path(td) / "hs39.tok"
+            tok.write_text("2" * 64, encoding="ascii")
+            os.chmod(tok, 0o600)
+
+            fake_sock = mock.MagicMock()
+            fake_sock.connect.side_effect = Py39SocketTimeout("timed out")
+            with mock.patch.object(socket, "socket", return_value=fake_sock), \
+                mock.patch.object(socket, "timeout", Py39SocketTimeout), \
+                mock.patch.dict(os.environ, {"CHAOS_DESKTOP_ATTACH_TOKEN_FILE": str(tok)}), \
+                mock.patch.object(sys, "argv", ["posix_desktop_attach.py", "12345"]):
+                self.assertEqual(self.mod.main(), 1)
 
 
 class TmuxRawBridgeSafetyTest(unittest.TestCase):
@@ -361,6 +371,7 @@ class TmuxRawBridgeSafetyTest(unittest.TestCase):
         }
         self.assertTrue(expected.issubset(vals), f"Missing providers: {expected - vals}")
 
+    @unittest.skipIf(os.name == "nt", "POSIX-only FIFO/uid test")
     def test_private_fifo_dir_and_open_fifo_verified(self):
         uid = os.getuid()
         ns = {"tempfile": tempfile, "os": os, "stat": stat}
@@ -428,6 +439,7 @@ class TmuxRawBridgeSafetyTest(unittest.TestCase):
         fn()
         self.assertEqual(written, [b"hello"])
 
+    @unittest.skipIf(os.name == "nt", "POSIX-only uid/FIFO dir test")
     def test_cleanup_stale_fifos_reaps_only_old_empty_dirs(self):
         uid = os.getuid()
         prefix = f"chaosterm-tmux-{uid}-"
@@ -539,6 +551,7 @@ elif "attach-session" in args:
                     proc.kill()
                     proc.wait(timeout=2.0)
 
+    @unittest.skipIf(os.name == "nt", "POSIX-only live tmux/pipe select/SIGTERM test")
     def test_live_fake_tmux_private_dir_cleanup_sigterm_and_all_provider_bp(self):
         rc, _, log_txt, err = self._run_with_fake_tmux("claude", send_sigterm=True)
         self.assertEqual(rc, 128 + signal.SIGTERM, f"stderr={err} log={log_txt}")
@@ -585,6 +598,7 @@ class PosixPtyBridgeSafetyTest(unittest.TestCase):
         self.assertGreater(guard_idx, 0)
         self.assertLess(guard_idx, fork_idx, "Must check _term_sig[0] != 0 before os.fork()")
 
+    @unittest.skipIf(os.name == "nt", "POSIX-only SIGHUP/killpg test")
     def test_terminate_child_group_falls_back_to_kill_pid_on_esrch(self):
         calls = []
 
@@ -613,6 +627,7 @@ class PosixPtyBridgeSafetyTest(unittest.TestCase):
         self.assertIn(("killpg", 4321, signal.SIGHUP), calls)
         self.assertIn(("kill", 4321, signal.SIGHUP), calls)
 
+    @unittest.skipIf(os.name == "nt", "POSIX-only PTY/signal bridge test")
     def test_sigterm_and_sighup_preserve_128_plus_sig(self):
         for sig in (signal.SIGTERM, signal.SIGHUP):
             proc = subprocess.Popen(
@@ -652,6 +667,7 @@ class PosixPtyBridgeSafetyTest(unittest.TestCase):
                     proc.kill()
                     proc.wait(timeout=2.0)
 
+    @unittest.skipIf(os.name == "nt", "POSIX-only PTY bridge test")
     def test_child_exit_shuts_down_promptly_with_stdin_kept_open(self):
         proc = subprocess.Popen(
             [sys.executable, str(POSIX_PTY_BRIDGE_PATH), "80", "24", tempfile.gettempdir(), "/bin/sh", "-c", "exit 7"],

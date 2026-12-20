@@ -1182,13 +1182,16 @@ public final class TerminalAgentStateDetectorTest {
     public void w1_structuredToUnblockAndConversationalQuestionsAboveBarePromptWithRunningSubagents() {
         ProcSnapshot agyProc = new ProcSnapshot(930L, 930L, "agy", AgentKind.AGY, "agy", 0, "", false, 1_000L);
 
-        // 1. Structured `To Unblock` + `Option A` / `Option B` above `> ` WHILE subagents run below `> `
+        // 1. Issue #108: Structured `To Unblock:` + `Option A` / `Option B` above `> ` WHILE subagents run
+        //    below `> ` stays WORKING (heuristic conversational prose never preempts active subagents),
+        //    then fires NEEDS_INPUT anchored at `To Unblock:` (never prepending unrelated lines) once subagents clear.
         {
             AnsiTerminalBuffer buf = new AnsiTerminalBuffer(110, 36, 256);
             TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
             det.onUserInput("run deployment wave\r".getBytes(StandardCharsets.UTF_8), 1_000L);
             String unblockWithSubagents =
                     "\u001B[2J\u001B[H"
+                            + "https://github.com/AutomatestHQ/chaos-terminal/issues/1012\r\n"
                             + "Staging keystore seal check encountered a mismatched SPKI pin.\r\n"
                             + "To Unblock:\r\n"
                             + "- **Option A**: Rotate staging pin to match current RSA-4096 cert\r\n"
@@ -1203,29 +1206,52 @@ public final class TerminalAgentStateDetectorTest {
                             + "? for shortcuts · 2 subagent(s)";
             det.onPtyOutput(unblockWithSubagents, 2_000L);
 
-            StepEvaluation ev = det.evaluate(agyProc, 2_700L);
+            StepEvaluation evBusy = det.evaluate(agyProc, 2_700L);
+            Assert.assertEquals(evBusy.currentState(), ActivityState.WORKING);
+            Assert.assertNull(evBusy.alert());
+            Assert.assertEquals(evBusy.activeSubagentCount(), 2);
+            Assert.assertEquals(evBusy.hiddenSubagentCount(), 1);
+
+            String unblockNoSubagents =
+                    "\u001B[2J\u001B[H"
+                            + "https://github.com/AutomatestHQ/chaos-terminal/issues/1012\r\n"
+                            + "Staging keystore seal check encountered a mismatched SPKI pin.\r\n"
+                            + "To Unblock:\r\n"
+                            + "- **Option A**: Rotate staging pin to match current RSA-4096 cert\r\n"
+                            + "- **Option B**: Keep existing dual-pin config and abort staging push\r\n"
+                            + "Which option should I execute?\r\n"
+                            + "──────────────────────────────────────────────────────────────────────\r\n"
+                            + "> \r\n"
+                            + "──────────────────────────────────────────────────────────────────────\r\n"
+                            + "? for shortcuts";
+            det.onPtyOutput(unblockNoSubagents, 3_000L);
+
+            StepEvaluation ev = det.evaluate(agyProc, 3_700L);
             Assert.assertEquals(ev.currentState(), ActivityState.NEEDS_INPUT);
             Assert.assertNotNull(ev.alert());
             Assert.assertEquals(ev.alert().alertKind(), AlertKind.NEEDS_INPUT);
-            Assert.assertEquals(ev.activeSubagentCount(), 2);
-            Assert.assertEquals(ev.hiddenSubagentCount(), 1);
+            Assert.assertEquals(ev.activeSubagentCount(), 0);
 
             TerminalAgentStateDetector.AgentQuestionPrompt qp = ev.questionPrompt();
             Assert.assertNotNull(qp);
             Assert.assertEquals(qp.promptKind(), TerminalAgentStateDetector.PROMPT_KIND_CHOICE_LIST);
-            Assert.assertTrue(qp.fullQuestion().contains("To Unblock:"));
+            Assert.assertTrue(qp.fullQuestion().startsWith("To Unblock:"),
+                    "fullQuestion must anchor at decisionHeaderIdx without preceding URL/prose: " + qp.fullQuestion());
+            Assert.assertFalse(qp.fullQuestion().contains("github.com"),
+                    "Unrelated preceding URL must never leak into fullQuestion: " + qp.fullQuestion());
             Assert.assertEquals(qp.options().size(), 2);
             Assert.assertEquals(qp.options().get(0).dispatchMode(), TerminalAgentStateDetector.DISPATCH_LINE_SUBMIT);
             Assert.assertEquals(qp.options().get(0).wireValue(), "A");
             Assert.assertEquals(qp.options().get(1).dispatchMode(), TerminalAgentStateDetector.DISPATCH_LINE_SUBMIT);
             Assert.assertEquals(qp.options().get(1).wireValue(), "B");
 
-            det.onUserInput("A\r".getBytes(StandardCharsets.UTF_8), 3_500L);
+            det.onUserInput("A\r".getBytes(StandardCharsets.UTF_8), 4_500L);
             Assert.assertEquals(det.currentState(), ActivityState.WORKING);
             Assert.assertNull(det.questionPrompt());
         }
 
-        // 2. Binary `?` question above `> ` while subagents actively run below `> ` -> DISPATCH_LINE_SUBMIT Yes/No
+        // 2. Issue #108: Binary conversational `?` prose above `> ` while subagents actively run below `> `
+        //    must stay WORKING (zero false NEEDS_INPUT alert while subagent work is in progress).
         {
             AnsiTerminalBuffer buf = new AnsiTerminalBuffer(100, 30, 256);
             TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
@@ -1241,13 +1267,193 @@ public final class TerminalAgentStateDetectorTest {
                             + "? for shortcuts · 1 subagent(s)",
                     2_000L);
             StepEvaluation ev = det.evaluate(agyProc, 2_700L);
-            Assert.assertEquals(ev.currentState(), ActivityState.NEEDS_INPUT);
-            Assert.assertNotNull(ev.questionPrompt());
-            Assert.assertEquals(ev.questionPrompt().promptKind(), TerminalAgentStateDetector.PROMPT_KIND_YES_NO);
-            Assert.assertEquals(ev.questionPrompt().options().size(), 2);
-            Assert.assertEquals(ev.questionPrompt().options().get(0).dispatchMode(), TerminalAgentStateDetector.DISPATCH_LINE_SUBMIT);
-            Assert.assertEquals(ev.questionPrompt().options().get(0).wireValue(), "Yes");
-            Assert.assertEquals(ev.questionPrompt().options().get(1).wireValue(), "No");
+            Assert.assertEquals(ev.currentState(), ActivityState.WORKING);
+            Assert.assertNull(ev.alert());
+        }
+    }
+
+    @Test
+    public void issue108_imperativeToUnblockWithActiveSolidBulletSubagentNeverFalseFiresNeedsInput() {
+        AnsiTerminalBuffer buf = new AnsiTerminalBuffer(120, 36, 256);
+        TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
+        ProcSnapshot agyProc = new ProcSnapshot(940L, 940L, "agy", AgentKind.AGY, "agy", 0, "", false, 1_000L);
+
+        // Verify DECISION_UNBLOCK_HEADER_PATTERN rejects imperative prose and accepts explicit headings
+        Assert.assertFalse(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher(
+                "To unblock #1012 without bypassing hooks, run this once from a normal terminal:").find());
+        Assert.assertFalse(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher(
+                "Waiting on X; will ask which option once complete.").find());
+        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("Decision Needed:").find());
+        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("## Action Required").find());
+        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("Next Action Needed:").find());
+        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("Unblock Options:").find());
+        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("Please choose one:").find());
+        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("Which option should I run?").find());
+        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("To Unblock:").find());
+        Assert.assertTrue(TerminalAgentPatterns.ACTIVE_BACKGROUND_TASKS_PATTERN.matcher("1 subagent").find());
+
+        // Exact #108 reproduction screen
+        det.onUserInput("continue orchestration\r".getBytes(StandardCharsets.UTF_8), 1_000L);
+        String screen108 =
+                "\u001B[2J\u001B[H"
+                        + "https://github.com/AutomatestHQ/chaos-terminal/issues/1012\r\n"
+                        + "To unblock #1012 without bypassing hooks, run this once from a normal terminal:\r\n"
+                        + "```bash\r\n"
+                        + "python3 scripts/verify_once.py --apply\r\n"
+                        + "```\r\n"
+                        + "Waiting on the final running Delivery Lead: chaos-cut. Should I keep monitoring?\r\n"
+                        + "────────────────────────────────────────────────────────────────────────────\r\n"
+                        + "> \r\n"
+                        + "────────────────────────────────────────────────────────────────────────────\r\n"
+                        + "• Agent(delivery-lead: Delivery Lead - chaos-cut) Reviewing ope... · 11h0m57s\r\n"
+                        + "────────────────────────────────────────────────────────────────────────────\r\n"
+                        + "? for shortcuts · 1 subagent";
+        det.onPtyOutput(screen108, 2_000L);
+
+        for (long t : new long[]{2_700L, 10_000L, 30_000L, 60_000L}) {
+            StepEvaluation ev = det.evaluate(agyProc, t);
+            Assert.assertEquals(ev.currentState(), ActivityState.WORKING,
+                    "#108 repro must remain WORKING at t=" + t);
+            Assert.assertNull(ev.alert(), "#108 repro must emit zero NEEDS_INPUT/TASK_FINISHED alerts at t=" + t);
+            Assert.assertEquals(ev.activeSubagentCount(), 1);
+            Assert.assertNull(ev.questionPrompt());
+        }
+
+        // Same imperative prose + URL even after subagent exits must NOT anchor URL into fullQuestion
+        String afterSubagentExit =
+                "\u001B[2J\u001B[H"
+                        + "https://github.com/AutomatestHQ/chaos-terminal/issues/1012\r\n"
+                        + "To unblock #1012 without bypassing hooks, run this once from a normal terminal:\r\n"
+                        + "python3 scripts/verify_once.py --apply\r\n"
+                        + "────────────────────────────────────────────────────────────────────────────\r\n"
+                        + "> \r\n"
+                        + "────────────────────────────────────────────────────────────────────────────\r\n"
+                        + "? for shortcuts";
+        det.onPtyOutput(afterSubagentExit, 65_000L);
+        StepEvaluation idleEv = det.evaluate(agyProc, 66_000L);
+        Assert.assertNotEquals(idleEv.currentState(), ActivityState.NEEDS_INPUT);
+        Assert.assertNull(idleEv.alert());
+
+        // Genuine explicit Decision Needed heading with preceding URL fires NEEDS_INPUT cleanly WITHOUT the URL
+        String decisionWithUrl =
+                "\u001B[2J\u001B[H"
+                        + "See https://github.com/AutomatestHQ/chaos-terminal/issues/1012 for history.\r\n"
+                        + "Decision Needed:\r\n"
+                        + "- **Option A**: Ship v4.3.1 patch\r\n"
+                        + "- **Option B**: Hold release\r\n"
+                        + "Which option should I execute?\r\n"
+                        + "────────────────────────────────────────────────────────────────────────────\r\n"
+                        + "> \r\n"
+                        + "────────────────────────────────────────────────────────────────────────────\r\n"
+                        + "? for shortcuts";
+        det.onPtyOutput(decisionWithUrl, 70_000L);
+        StepEvaluation decEv = det.evaluate(agyProc, 70_700L);
+        Assert.assertEquals(decEv.currentState(), ActivityState.NEEDS_INPUT);
+        Assert.assertNotNull(decEv.questionPrompt());
+        Assert.assertTrue(decEv.questionPrompt().fullQuestion().startsWith("Decision Needed:"),
+                "Expected fullQuestion anchored at Decision Needed:, got: " + decEv.questionPrompt().fullQuestion());
+        Assert.assertFalse(decEv.questionPrompt().fullQuestion().contains("github.com"));
+    }
+
+    @Test
+    public void issue108_subagentChildBlips60sZeroOscillationCooldownAndUserInputReset() {
+        ProcSnapshot agyIdle = new ProcSnapshot(950L, 950L, "agy", AgentKind.AGY, "agy", 0, "", false, 1_000L);
+        ProcSnapshot agyChild = new ProcSnapshot(950L, 950L, "agy", AgentKind.AGY, "agy", 1, "git", false, 1_000L);
+
+        // 1. 60s of 1 Hz subagent child-process blips over an active explicit TUI menu -> 0 oscillations
+        {
+            AnsiTerminalBuffer buf = new AnsiTerminalBuffer(100, 30, 256);
+            TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
+            det.onPtyOutput(
+                    "\u001B[2J\u001B[H"
+                            + "Do you want to proceed?\r\n"
+                            + "❯ 1. Yes\r\n"
+                            + "  2. No\r\n"
+                            + "• Agent(worker) Running checks... · 5m10s\r\n"
+                            + "? for shortcuts · 1 subagent",
+                    1_000L);
+            StepEvaluation init = det.evaluate(agyIdle, 1_700L);
+            Assert.assertEquals(init.currentState(), ActivityState.NEEDS_INPUT);
+            Assert.assertNotNull(init.alert());
+
+            int oscillations = 0;
+            ActivityState prev = init.currentState();
+            for (int sec = 1; sec <= 60; sec++) {
+                ProcSnapshot snap = (sec % 2 == 1) ? agyChild : agyIdle;
+                StepEvaluation step = det.evaluate(snap, 1_700L + sec * 1_000L);
+                if (step.currentState() != prev) {
+                    oscillations++;
+                    prev = step.currentState();
+                }
+                Assert.assertNull(step.alert(), "Zero duplicate alerts during 1 Hz child blips at sec=" + sec);
+            }
+            Assert.assertEquals(oscillations, 0, "Expected 0 WORKING <-> NEEDS_INPUT oscillations over 60s");
+        }
+
+        // 2. Per-fingerprint >= 4,000ms re-arm cooldown after unprompted exit; distinct prompt & user input bypass
+        {
+            AnsiTerminalBuffer buf = new AnsiTerminalBuffer(100, 30, 256);
+            TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
+            String promptA =
+                    "\u001B[2J\u001B[H"
+                            + "Allow command `ls -la`?\r\n"
+                            + "❯ 1. Yes\r\n"
+                            + "  2. No\r\n";
+            det.onPtyOutput(promptA, 1_000L);
+            StepEvaluation p1 = det.evaluate(agyIdle, 1_700L);
+            Assert.assertEquals(p1.currentState(), ActivityState.NEEDS_INPUT);
+            Assert.assertNotNull(p1.alert());
+
+            // Transient working chrome flips NEEDS_INPUT -> WORKING without user input at t=2_000L
+            det.onPtyOutput("\u001B[2J\u001B[H⠋ Working... (esc to interrupt)\r\n", 1_900L);
+            Assert.assertEquals(det.evaluate(agyIdle, 2_000L).currentState(), ActivityState.WORKING);
+
+            // Same prompt A returns immediately; cooldown [2_000, 6_000) holds WORKING
+            det.onPtyOutput(promptA, 2_100L);
+            Assert.assertEquals(det.evaluate(agyIdle, 3_000L).currentState(), ActivityState.WORKING);
+            Assert.assertEquals(det.evaluate(agyIdle, 5_999L).currentState(), ActivityState.WORKING);
+            // At t=6_000L (>= 4,000ms), cooldown expires
+            StepEvaluation afterCooldown = det.evaluate(agyIdle, 6_000L);
+            Assert.assertEquals(afterCooldown.currentState(), ActivityState.NEEDS_INPUT);
+            Assert.assertNull(afterCooldown.alert(), "Unchanged prompt after unprompted exit must not alert-storm");
+
+            // Exit again unprompted at t=7_000L, verify distinct prompt B still fires immediately
+            det.onPtyOutput("\u001B[2J\u001B[H⠋ Working... (esc to interrupt)\r\n", 6_900L);
+            Assert.assertEquals(det.evaluate(agyIdle, 7_000L).currentState(), ActivityState.WORKING);
+            det.onPtyOutput(
+                    "\u001B[2J\u001B[HAllow command `rm tmp.log`?\r\n❯ 1. Yes\r\n  2. No\r\n",
+                    7_100L);
+            StepEvaluation pB = det.evaluate(agyIdle, 7_800L);
+            Assert.assertEquals(pB.currentState(), ActivityState.NEEDS_INPUT);
+            Assert.assertNotNull(pB.alert(), "Different prompt fingerprint must bypass prompt A cooldown");
+
+            // User input clears cooldown immediately (< 4,000ms)
+            det.onPtyOutput("\u001B[2J\u001B[H⠋ Working... (esc to interrupt)\r\n", 8_000L);
+            Assert.assertEquals(det.evaluate(agyIdle, 8_100L).currentState(), ActivityState.WORKING);
+            det.onUserInput("1\r".getBytes(StandardCharsets.UTF_8), 8_200L);
+            det.onPtyOutput(
+                    "\u001B[2J\u001B[HAllow command `rm tmp.log`?\r\n❯ 1. Yes\r\n  2. No\r\n",
+                    8_300L);
+            StepEvaluation afterUserInput = det.evaluate(agyIdle, 9_000L);
+            Assert.assertEquals(afterUserInput.currentState(), ActivityState.NEEDS_INPUT);
+            Assert.assertNotNull(afterUserInput.alert(), "User input must clear per-fingerprint cooldown");
+        }
+
+        // 3. Genuine prompts still fire (Allow once / Deny, [y/N])
+        {
+            AnsiTerminalBuffer allowBuf = new AnsiTerminalBuffer(100, 28, 128);
+            TerminalAgentStateDetector allowDet = new TerminalAgentStateDetector(allowBuf);
+            allowDet.onPtyOutput("Run build?\r\n❯ Allow once\r\n  Deny\r\n", 1_000L);
+            StepEvaluation allowEv = allowDet.evaluate(agyIdle, 1_700L);
+            Assert.assertEquals(allowEv.currentState(), ActivityState.NEEDS_INPUT);
+            Assert.assertNotNull(allowEv.alert());
+
+            AnsiTerminalBuffer ynBuf = new AnsiTerminalBuffer(100, 28, 128);
+            TerminalAgentStateDetector ynDet = new TerminalAgentStateDetector(ynBuf);
+            ynDet.onPtyOutput("Continue deployment? [y/N] ", 1_000L);
+            StepEvaluation ynEv = ynDet.evaluate(agyIdle, 1_700L);
+            Assert.assertEquals(ynEv.currentState(), ActivityState.NEEDS_INPUT);
+            Assert.assertNotNull(ynEv.alert());
         }
     }
 
