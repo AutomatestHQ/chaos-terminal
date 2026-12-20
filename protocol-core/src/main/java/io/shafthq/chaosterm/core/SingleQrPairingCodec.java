@@ -176,6 +176,9 @@ public final class SingleQrPairingCodec {
         if (host.length() > 253) {
             throw new IllegalArgumentException("pairing URI host is too long");
         }
+        if (isWildcardHost(host)) {
+            throw new IllegalArgumentException("pairing URI host must be a reachable address");
+        }
         for (int i = 0; i < host.length(); i++) {
             char c = host.charAt(i);
             if (c <= 0x20 || c >= 0x7F || c == '/' || c == '?' || c == '#' || c == '@') {
@@ -183,6 +186,15 @@ public final class SingleQrPairingCodec {
             }
         }
         return host;
+    }
+
+    public static boolean isWildcardHost(String host) {
+        String normalized = host.trim().toLowerCase();
+        return normalized.equals("0.0.0.0")
+                || normalized.equals("::")
+                || normalized.equals("::0")
+                || normalized.equals("[::]")
+                || normalized.equals("*");
     }
 
     private static int requirePort(String raw) {

@@ -558,7 +558,7 @@ public final class PhoneDeviceGuard {
             String trimmed = host.trim();
             if (isWssOrHttpsEndpoint(trimmed)) {
                 saveInternetWssEndpoint(trimmed);
-            } else {
+            } else if (!io.shafthq.chaosterm.core.SingleQrPairingCodec.isWildcardHost(trimmed)) {
                 ed.putString(KEY_LAN_HOST, trimmed);
             }
         }

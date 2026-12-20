@@ -10,7 +10,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
+import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -901,6 +903,55 @@ public final class ChaosDaemonMain {
         }
     }
 
+    static String pairingAdvertiseHost(RuntimeDaemonConfig runtimeConfig) {
+        if (runtimeConfig.tunnelOnly()) {
+            return "127.0.0.1";
+        }
+        String bind = runtimeConfig.bindHost() == null ? "" : runtimeConfig.bindHost().trim();
+        if (!bind.isEmpty() && !io.shafthq.chaosterm.core.SingleQrPairingCodec.isWildcardHost(bind)) {
+            return bind;
+        }
+        String lan = firstLanIpv4();
+        if (lan == null || lan.isBlank()) {
+            throw new IllegalStateException(
+                    "pair URI needs a reachable LAN address; bind is a wildcard and no LAN IPv4 was found");
+        }
+        return lan;
+    }
+
+    private static String firstLanIpv4() {
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            if (interfaces == null) {
+                return null;
+            }
+            String fallback = null;
+            while (interfaces.hasMoreElements()) {
+                NetworkInterface nif = interfaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback() || nif.isVirtual()) {
+                    continue;
+                }
+                Enumeration<InetAddress> addresses = nif.getInetAddresses();
+                while (addresses.hasMoreElements()) {
+                    InetAddress address = addresses.nextElement();
+                    if (!(address instanceof Inet4Address) || address.isLoopbackAddress()) {
+                        continue;
+                    }
+                    String host = address.getHostAddress();
+                    if (address.isSiteLocalAddress()) {
+                        return host;
+                    }
+                    if (fallback == null) {
+                        fallback = host;
+                    }
+                }
+            }
+            return fallback;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     private static int runPairUri(
             CliOptions options, Map<String, String> env, PrintStream out, PrintStream err) {
         char[] ksPass = null;
@@ -926,7 +977,7 @@ public final class ChaosDaemonMain {
                                     nextSpki,
                                     config.pinnedClientSpkiSha256Hex(),
                                     "chaosterm",
-                                    runtimeConfig.bindHost(),
+                                    pairingAdvertiseHost(runtimeConfig),
                                     runtimeConfig.port()));
             out.println(uri);
             return EX_OK;

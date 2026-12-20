@@ -82,5 +82,11 @@ public final class SingleQrPairingCodecTest {
                                 "chaosterm://pair/v1?tls=TLSv1.3&serverSpki="
                                         + SERVER
                                         + "&host=bad/host"));
+        Assert.assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        SingleQrPairingCodec.encode(
+                                new SingleQrPairingCodec.Payload(
+                                        SERVER, NEXT, CLIENT, "chaosterm", "0.0.0.0", 9443)));
     }
 }

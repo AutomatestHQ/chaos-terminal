@@ -372,6 +372,30 @@ public final class ChaosDaemonCliSecurityTest {
         }
     }
 
+    @Test
+    public void pairUriDefaultBindAdvertisesReachableHost() {
+        RuntimeDaemonConfig wildcard =
+                RuntimeDaemonConfig.builderWithFileAndEnv(null, Map.of())
+                        .bindHost("0.0.0.0")
+                        .port(9443)
+                        .build();
+        String advertised = ChaosDaemonMain.pairingAdvertiseHost(wildcard);
+        Assert.assertFalse(advertised.isBlank());
+        Assert.assertFalse(io.shafthq.chaosterm.core.SingleQrPairingCodec.isWildcardHost(advertised), advertised);
+        RuntimeDaemonConfig loopback =
+                RuntimeDaemonConfig.builderWithFileAndEnv(null, Map.of())
+                        .bindHost("127.0.0.1")
+                        .port(9443)
+                        .build();
+        Assert.assertEquals(ChaosDaemonMain.pairingAdvertiseHost(loopback), "127.0.0.1");
+        RuntimeDaemonConfig tunnel =
+                RuntimeDaemonConfig.builderWithFileAndEnv(null, Map.of())
+                        .tunnelOnly(true)
+                        .bindHost("0.0.0.0")
+                        .build();
+        Assert.assertEquals(ChaosDaemonMain.pairingAdvertiseHost(tunnel), "127.0.0.1");
+    }
+
     /** Escape backslashes so Properties.load keeps Windows path separators. */
     private static String propertiesFilePath(Path path) {
         return path.toAbsolutePath().toString().replace("\\", "\\\\");
