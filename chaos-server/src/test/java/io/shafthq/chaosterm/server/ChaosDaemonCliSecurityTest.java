@@ -411,6 +411,24 @@ public final class ChaosDaemonCliSecurityTest {
         } catch (IllegalStateException expected) {
             Assert.assertTrue(expected.getMessage().contains("tunnel-only"));
         }
+        RuntimeDaemonConfig mappedWildcard =
+                RuntimeDaemonConfig.builderWithFileAndEnv(null, Map.of())
+                        .bindHost("::ffff:0.0.0.0")
+                        .port(9443)
+                        .build();
+        String mappedAdvertised = ChaosDaemonMain.pairingAdvertiseHost(mappedWildcard);
+        Assert.assertFalse(
+                io.shafthq.chaosterm.core.SingleQrPairingCodec.isWildcardHost(mappedAdvertised),
+                mappedAdvertised);
+        Assert.assertNotEquals("::ffff:0.0.0.0", mappedAdvertised);
+        String windowsRoute =
+                "===========================================================================\n"
+                        + "Active Routes:\n"
+                        + "Network Destination        Netmask          Gateway       Interface  Metric\n"
+                        + "          0.0.0.0          0.0.0.0      192.168.1.1     192.168.1.20     35\n"
+                        + "          0.0.0.0          0.0.0.0         10.0.0.1        10.0.0.8     15\n";
+        Assert.assertEquals("10.0.0.8", ChaosDaemonMain.windowsDefaultRouteIpv4(windowsRoute));
+        Assert.assertNull(ChaosDaemonMain.windowsDefaultRouteIpv4("no default route"));
     }
 
     /** Escape backslashes so Properties.load keeps Windows path separators. */

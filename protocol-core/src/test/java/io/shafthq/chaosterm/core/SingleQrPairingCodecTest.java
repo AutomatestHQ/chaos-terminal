@@ -96,5 +96,17 @@ public final class SingleQrPairingCodecTest {
                                         SERVER, NEXT, CLIENT, "chaosterm", "0:0:0:0:0:0:0:0", 9443)));
         Assert.assertTrue(SingleQrPairingCodec.isLoopbackHost("127.0.0.1"));
         Assert.assertFalse(SingleQrPairingCodec.isLoopbackHost("192.168.100.25"));
+        Assert.assertTrue(SingleQrPairingCodec.isWildcardHost("0000:0000:0000:0000:0000:0000:0000:0000"));
+        Assert.assertTrue(SingleQrPairingCodec.isWildcardHost("::ffff:0.0.0.0"));
+        Assert.assertTrue(SingleQrPairingCodec.isWildcardHost("::ffff:0:0"));
+        Assert.assertTrue(SingleQrPairingCodec.isLoopbackHost("0:0:0:0:0:0:0:1"));
+        Assert.assertTrue(SingleQrPairingCodec.isLoopbackHost("::ffff:127.0.0.1"));
+        Assert.assertTrue(SingleQrPairingCodec.isLoopbackHost("localhost."));
+        Assert.assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        SingleQrPairingCodec.encode(
+                                new SingleQrPairingCodec.Payload(
+                                        SERVER, NEXT, CLIENT, "chaosterm", "::ffff:0.0.0.0", 9443)));
     }
 }

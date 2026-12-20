@@ -909,7 +909,12 @@ public final class ChaosDaemonMain {
                     "pair URI is unavailable in tunnel-only mode because the direct listener is loopback-only");
         }
         String bind = runtimeConfig.bindHost() == null ? "" : runtimeConfig.bindHost().trim();
-        if (!bind.isEmpty() && !io.shafthq.chaosterm.core.SingleQrPairingCodec.isWildcardHost(bind)) {
+        if (!bind.isEmpty() && io.shafthq.chaosterm.core.SingleQrPairingCodec.isLoopbackHost(bind)) {
+            return bind;
+        }
+        if (!bind.isEmpty()
+                && !io.shafthq.chaosterm.core.SingleQrPairingCodec.isWildcardHost(bind)
+                && !bindMatchesIgnoredLocalAddress(bind)) {
             return bind;
         }
         String lan = firstLanIpv4();
@@ -936,7 +941,7 @@ public final class ChaosDaemonMain {
                 if (!nif.isUp()
                         || nif.isLoopback()
                         || nif.isVirtual()
-                        || HostHardwareGuard.isIgnoredInterfaceName(nif.getName())) {
+                        || HostHardwareGuard.isIgnoredInterface(nif)) {
                     continue;
                 }
                 Enumeration<InetAddress> addresses = nif.getInetAddresses();
@@ -946,7 +951,7 @@ public final class ChaosDaemonMain {
                         continue;
                     }
                     String host = address.getHostAddress();
-                    if (address.isSiteLocalAddress()) {
+                    if (address.isSiteLocalAddress() && !address.isLinkLocalAddress()) {
                         return host;
                     }
                     if (fallback == null) {
@@ -960,7 +965,151 @@ public final class ChaosDaemonMain {
         }
     }
 
+    private static boolean bindMatchesIgnoredLocalAddress(String bind) {
+        InetAddress target;
+        try {
+            String normalized = io.shafthq.chaosterm.core.SingleQrPairingCodec.normalizeHost(bind);
+            if (normalized.indexOf(':') < 0 && !normalized.chars().allMatch(c -> (c >= '0' && c <= '9') || c == '.')) {
+                return false;
+            }
+            target = InetAddress.getByName(normalized);
+        } catch (Exception ignored) {
+            return false;
+        }
+        if (target.isLoopbackAddress() || target.isAnyLocalAddress()) {
+            return false;
+        }
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            if (interfaces == null) {
+                return false;
+            }
+            while (interfaces.hasMoreElements()) {
+                NetworkInterface nif = interfaces.nextElement();
+                if (!HostHardwareGuard.isIgnoredInterface(nif)) {
+                    continue;
+                }
+                Enumeration<InetAddress> addresses = nif.getInetAddresses();
+                while (addresses.hasMoreElements()) {
+                    if (target.equals(addresses.nextElement())) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        return false;
+    }
+
     private static String defaultRouteIpv4() {
+        String linux = linuxDefaultRouteIpv4();
+        if (linux != null && !linux.isBlank()) {
+            return linux;
+        }
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        if (os.contains("win")) {
+            return commandDefaultRouteIpv4(windowsRouteCommand());
+        }
+        if (os.contains("mac") || os.contains("darwin")) {
+            return macDefaultRouteIpv4();
+        }
+        return null;
+    }
+
+    private static String[] windowsRouteCommand() {
+        return new String[] {"route", "print", "-4"};
+    }
+
+    private static String commandDefaultRouteIpv4(String[] command) {
+        try {
+            Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            String output;
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    sb.append(line).append('\n');
+                }
+                output = sb.toString();
+            }
+            if (!process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return null;
+            }
+            return windowsDefaultRouteIpv4(output);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    static String windowsDefaultRouteIpv4(String routePrint) {
+        if (routePrint == null || routePrint.isBlank()) {
+            return null;
+        }
+        String best = null;
+        int bestMetric = Integer.MAX_VALUE;
+        for (String line : routePrint.split("\\R")) {
+            String[] parts = line.trim().split("\\s+");
+            if (parts.length < 5 || !"0.0.0.0".equals(parts[0]) || !"0.0.0.0".equals(parts[1])) {
+                continue;
+            }
+            String iface = parts[3];
+            if (!iface.chars().allMatch(c -> (c >= '0' && c <= '9') || c == '.')) {
+                continue;
+            }
+            int metric;
+            try {
+                metric = Integer.parseInt(parts[4]);
+            } catch (NumberFormatException ex) {
+                continue;
+            }
+            if (metric < bestMetric) {
+                bestMetric = metric;
+                best = iface;
+            }
+        }
+        return best;
+    }
+
+    private static String macDefaultRouteIpv4() {
+        try {
+            Process process = new ProcessBuilder("route", "-n", "get", "default").redirectErrorStream(true).start();
+            String iface = null;
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    String trimmed = line.trim();
+                    if (trimmed.startsWith("interface:")) {
+                        iface = trimmed.substring("interface:".length()).trim();
+                    }
+                }
+            }
+            if (!process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return null;
+            }
+            if (iface == null || iface.isBlank() || HostHardwareGuard.isIgnoredInterfaceName(iface)) {
+                return null;
+            }
+            NetworkInterface nif = NetworkInterface.getByName(iface);
+            if (nif == null || !nif.isUp() || HostHardwareGuard.isIgnoredInterface(nif)) {
+                return null;
+            }
+            Enumeration<InetAddress> addresses = nif.getInetAddresses();
+            while (addresses.hasMoreElements()) {
+                InetAddress address = addresses.nextElement();
+                if (address instanceof Inet4Address && !address.isLoopbackAddress() && !address.isLinkLocalAddress()) {
+                    return address.getHostAddress();
+                }
+            }
+            return null;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String linuxDefaultRouteIpv4() {
         Path route = Path.of("/proc/net/route");
         if (!Files.isReadable(route)) {
             return null;

@@ -1,8 +1,10 @@
 package io.shafthq.chaosterm.core;
 
+import java.net.InetAddress;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -189,28 +191,71 @@ public final class SingleQrPairingCodec {
     }
 
     public static boolean isWildcardHost(String host) {
-        String normalized = host.trim().toLowerCase();
-        if (normalized.startsWith("[") && normalized.endsWith("]") && normalized.length() > 2) {
-            normalized = normalized.substring(1, normalized.length() - 1);
+        if (host == null || host.trim().isEmpty()) {
+            return false;
         }
-        return normalized.equals("0.0.0.0")
+        String normalized = normalizeHost(host);
+        if (normalized.equals("0.0.0.0")
                 || normalized.equals("::")
                 || normalized.equals("::0")
                 || normalized.equals("0:0:0:0:0:0:0:0")
-                || normalized.equals("*");
+                || normalized.equals("*")) {
+            return true;
+        }
+        InetAddress address = literalAddress(normalized);
+        return address != null && address.isAnyLocalAddress();
     }
 
     public static boolean isLoopbackHost(String host) {
         if (host == null || host.trim().isEmpty()) {
             return false;
         }
-        String normalized = host.trim().toLowerCase();
+        String normalized = normalizeHost(host);
+        if (normalized.equals("localhost")
+                || normalized.equals("::1")
+                || normalized.startsWith("127.")) {
+            return true;
+        }
+        InetAddress address = literalAddress(normalized);
+        return address != null && address.isLoopbackAddress();
+    }
+
+    public static String normalizeHost(String host) {
+        String normalized = host.trim().toLowerCase(Locale.ROOT);
         if (normalized.startsWith("[") && normalized.endsWith("]") && normalized.length() > 2) {
             normalized = normalized.substring(1, normalized.length() - 1);
         }
-        return normalized.equals("localhost")
-                || normalized.equals("::1")
-                || normalized.startsWith("127.");
+        while (normalized.endsWith(".") && normalized.length() > 1) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        int zone = normalized.indexOf('%');
+        if (zone > 0) {
+            normalized = normalized.substring(0, zone);
+        }
+        return normalized;
+    }
+
+    private static InetAddress literalAddress(String normalized) {
+        boolean ipv4 = true;
+        boolean sawDigit = false;
+        for (int i = 0; i < normalized.length(); i++) {
+            char c = normalized.charAt(i);
+            if (c >= '0' && c <= '9') {
+                sawDigit = true;
+            } else if (c != '.') {
+                ipv4 = false;
+                break;
+            }
+        }
+        boolean ipv6 = normalized.indexOf(':') >= 0;
+        if (!(ipv4 && sawDigit) && !ipv6) {
+            return null;
+        }
+        try {
+            return InetAddress.getByName(normalized);
+        } catch (UnknownHostException ex) {
+            return null;
+        }
     }
 
     private static int requirePort(String raw) {
