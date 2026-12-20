@@ -1645,4 +1645,20 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
             ui.onHostSudoMetadataUpdated();
         }
     }
+
+    @Override
+    public void onAguiInterrupt(String interruptJson) {
+        MtlsWsClient.Listener ui = this.attachedUi;
+        if (ui != null) {
+            ui.onAguiInterrupt(interruptJson);
+        }
+    }
+
+    @Override
+    public void onEmergencyStopAck(String ackJson) {
+        MtlsWsClient.Listener ui = this.attachedUi;
+        if (ui != null) {
+            ui.onEmergencyStopAck(ackJson);
+        }
+    }
 }
