@@ -246,6 +246,17 @@ public final class SensitiveTokenRedactorTest {
         Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\u2028next"), "~\u2028next");
         Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane\u2029next"), "~\u2029next");
         Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\u2029next"), "~\u2029next");
+        // Adv R1 MINOR #2: single-word and branch-1/2 negated classes must stop at NEL/LS/PS
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/alice\u0085next"), "~\u0085next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/alice\u2028next"), "~\u2028next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/alice\u2029next"), "~\u2029next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\alice\u0085next"), "~\u0085next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\alice\u2028next"), "~\u2028next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\alice\u2029next"), "~\u2029next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary\u0085/etc/passwd"), "~\u0085/etc/passwd");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary\u2028\\secrets"), "~\u2028\\secrets");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary\u0085a b\n"), "~\u0085a b");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary\u2029a b\nnext"), "~\u2029a b\nnext");
         Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane watson"), "~");
         Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane watson"), "~");
         Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/alice failed to open"), "~ failed to open");

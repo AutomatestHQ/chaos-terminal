@@ -17,21 +17,23 @@ final class TestWaitHelper {
 
     static boolean awaitCondition(BooleanSupplier condition, long timeoutMs, long pollMs)
             throws InterruptedException {
-        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, timeoutMs));
+        long timeoutNs = TimeUnit.MILLISECONDS.toNanos(Math.max(0L, timeoutMs));
+        long startNs = System.nanoTime();
         long pollNs = TimeUnit.MILLISECONDS.toNanos(Math.max(1L, pollMs));
         while (true) {
             if (condition.getAsBoolean()) {
                 return true;
             }
-            long remainingNs = deadlineNs - System.nanoTime();
+            long elapsedNs = System.nanoTime() - startNs;
+            long remainingNs = timeoutNs - elapsedNs;
             if (remainingNs <= 0L) {
                 return condition.getAsBoolean();
             }
-            if (Thread.currentThread().isInterrupted()) {
+            if (Thread.interrupted()) {
                 throw new InterruptedException("Interrupted while awaiting test condition");
             }
             LockSupport.parkNanos(Math.min(pollNs, remainingNs));
-            if (Thread.currentThread().isInterrupted()) {
+            if (Thread.interrupted()) {
                 throw new InterruptedException("Interrupted while awaiting test condition");
             }
         }
@@ -49,21 +51,23 @@ final class TestWaitHelper {
             long pollMs,
             Supplier<String> failureMessage)
             throws InterruptedException {
-        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, durationMs));
+        long durationNs = TimeUnit.MILLISECONDS.toNanos(Math.max(0L, durationMs));
+        long startNs = System.nanoTime();
         long pollNs = TimeUnit.MILLISECONDS.toNanos(Math.max(1L, pollMs));
         while (true) {
             if (!invariant.getAsBoolean()) {
                 Assert.fail(failureMessage.get());
             }
-            long remainingNs = deadlineNs - System.nanoTime();
+            long elapsedNs = System.nanoTime() - startNs;
+            long remainingNs = durationNs - elapsedNs;
             if (remainingNs <= 0L) {
                 return;
             }
-            if (Thread.currentThread().isInterrupted()) {
+            if (Thread.interrupted()) {
                 throw new InterruptedException("Interrupted while holding test invariant");
             }
             LockSupport.parkNanos(Math.min(pollNs, remainingNs));
-            if (Thread.currentThread().isInterrupted()) {
+            if (Thread.interrupted()) {
                 throw new InterruptedException("Interrupted while holding test invariant");
             }
         }

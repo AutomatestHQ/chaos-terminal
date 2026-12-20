@@ -598,6 +598,7 @@ final class TerminalUiKit {
                 String activeSessionId,
                 Set<String> alertedUnreadSessionIds,
                 Map<String, Long> lastSeenRevisionBySession,
+                String foregroundAlertTargetSessionId,
                 int paletteKey,
                 boolean force) {
             if (force || !valid) {
@@ -621,7 +622,9 @@ final class TerminalUiKit {
                     return true;
                 }
                 boolean working = s.isWorking();
-                if (working && alertedUnreadSessionIds.contains(sid)) {
+                if (working
+                        && (alertedUnreadSessionIds.contains(sid)
+                                || sid.equals(foregroundAlertTargetSessionId))) {
                     return true;
                 }
                 boolean isActive = sid.equals(activeSessionId);

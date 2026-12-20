@@ -840,32 +840,32 @@ public final class SubagentAndQuestionUiV430Test {
 
         TerminalUiKit.SessionListChromeTracker tracker =
                 new TerminalUiKit.SessionListChromeTracker();
-        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
         tracker.recordRebuilt(sessions, "s1", unread, 10, s1.buffer().outputRevision());
 
         // Steady-state frame batch on active session skips rebuild; active seen rev updates once per rev.
         s1.buffer().appendAnsi("hello active\r\n");
         long activeRev1 = s1.buffer().outputRevision();
-        Assert.assertFalse(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        Assert.assertFalse(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
         Assert.assertTrue(tracker.shouldUpdateActiveSeenRevision(activeRev1));
         Assert.assertFalse(tracker.shouldUpdateActiveSeenRevision(activeRev1));
 
         // Palette change, active switch, and force=true trigger rebuild.
-        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 11, false));
-        Assert.assertTrue(tracker.needsRebuild(sessions, "s2", alerted, lastSeen, 10, false));
-        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, true));
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 11, false));
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s2", alerted, lastSeen, null, 10, false));
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, true));
 
         // Background output transitioning unread false -> true triggers rebuild; repeated output while unread skips.
         s2.buffer().appendAnsi("bg line 1\r\n");
-        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
         unread.add("s2");
         tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
         s2.buffer().appendAnsi("bg line 2\r\n");
-        Assert.assertFalse(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        Assert.assertFalse(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
 
         // Background needsInput / question / working / exit / alerted-while-working trigger rebuild.
         s2.setActivityState(TerminalSessionModel.STATE_NEEDS_INPUT);
-        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
         tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
 
         AgentQuestionPrompt qp =
@@ -874,30 +874,34 @@ public final class SubagentAndQuestionUiV430Test {
                         TerminalAgentStateDetector.PROMPT_KIND_TUI_MENU,
                         Collections.emptyList());
         s2.setLatestQuestionPrompt(qp);
-        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
         tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
 
         s2.setActivityState(TerminalSessionModel.STATE_WORKING);
         alerted.add("s2");
-        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
         alerted.remove("s2");
         tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
+        // Working session matching foreground alert HUD chip target forces rebuild so chip dismisses.
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, "s2", 10, false));
+        Assert.assertFalse(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, "s1", 10, false));
+        Assert.assertFalse(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
 
         s2.markExited(1);
-        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
         tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
 
         // Session list membership change triggers rebuild.
         TerminalSessionModel s3 =
                 new TerminalSessionModel("s3", "New", "tmux", "~", "/bin/bash", true, 0, false);
         sessions.add(s3);
-        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
         sessions.remove(s3);
         tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
 
         // Explicit invalidate forces rebuild.
         tracker.invalidate();
-        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
     }
 
     private static String readAndroidSource(String relPath) throws Exception {

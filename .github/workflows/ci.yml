@@ -226,6 +226,7 @@ jobs:
           python3 -m py_compile \
             scripts/test_bridge_safety.py \
             chaos-server/src/main/resources/bridges/posix_desktop_attach.py \
+            chaos-server/src/main/resources/bridges/posix_pty_bridge.py \
             chaos-server/src/main/resources/bridges/tmux_raw_bridge.py
           python3 scripts/test_bridge_safety.py
           if [ -x /usr/bin/python3 ]; then
@@ -236,5 +237,5 @@ jobs:
         run: |
           bash scripts/mvn_retry.sh -B -ntp test -pl chaos-server -am \
             -Dtest=BridgeSafetyRegressionTest,HostSudoSupportTest,Pdca3ServerVerificationTest \
-            -DfailIfNoTests=false \
+            -Dsurefire.failIfNoSpecifiedTests=false \
             -DexcludedGroups=linux-n-tty

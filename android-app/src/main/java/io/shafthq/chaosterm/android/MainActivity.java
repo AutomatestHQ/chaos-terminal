@@ -1188,15 +1188,18 @@ public final class MainActivity extends Activity
                         : null;
         ThemePalette pal = currentPalette();
         int tabBadgePaletteKey = TerminalUiKit.computeTabBadgePaletteKey(pal);
+        String foregroundAlertTargetSid = chromeViews.foregroundAlertTargetSessionId();
         if (sessionListChromeTracker.needsRebuild(
                 sessions,
                 activeSessionId,
                 alertedUnreadSessionIds,
                 lastSeenRevisionBySession,
+                foregroundAlertTargetSid,
                 tabBadgePaletteKey,
                 forceDrawerUpdate)) {
             unreadSessionIds.clear();
             boolean anyUnreadNeedsInput = false;
+            long activeSeenRev = -1L;
             for (int i = 0; i < sessions.size(); i++) {
                 TerminalSessionModel s = sessions.get(i);
                 String sid = s.sessionId();
@@ -1209,6 +1212,7 @@ public final class MainActivity extends Activity
                 }
                 if (sid.equals(activeSessionId)) {
                     lastSeenRevisionBySession.put(sid, rev);
+                    activeSeenRev = rev;
                     alertedUnreadSessionIds.remove(sid);
                 } else {
                     Long seen = lastSeenRevisionBySession.get(sid);
@@ -1237,7 +1241,7 @@ public final class MainActivity extends Activity
                     activeSessionId,
                     unreadSessionIds,
                     tabBadgePaletteKey,
-                    active != null ? active.buffer().outputRevision() : -1L);
+                    activeSeenRev);
         } else if (active != null) {
             long activeRev = active.buffer().outputRevision();
             if (sessionListChromeTracker.shouldUpdateActiveSeenRevision(activeRev)) {
