@@ -822,6 +822,55 @@ final class WorkspaceSettingsController {
                         deviceGuard.loadInternetWssEndpoint());
         TerminalUiKit.addTopMarginView(card, internetWssField, dp(8));
 
+        final EditText pairingUriField =
+                TerminalUiKit.createStyledEditText(
+                        activity, initPal, "Scan or paste chaosterm://pair/v1 URI", "");
+        TerminalUiKit.addTopMarginView(card, pairingUriField, dp(8));
+        final TextView applyPairingBtn = new TextView(activity);
+        applyPairingBtn.setText("Apply pairing URI");
+        applyPairingBtn.setGravity(Gravity.CENTER);
+        applyPairingBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        applyPairingBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        applyPairingBtn.setMinHeight(dp(48));
+        applyPairingBtn.setMinimumHeight(dp(48));
+        applyPairingBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
+        applyPairingBtn.setOnClickListener(
+                v -> {
+                    String raw =
+                            pairingUriField.getText() != null
+                                    ? pairingUriField.getText().toString().trim()
+                                    : "";
+                    try {
+                        io.shafthq.chaosterm.core.SingleQrPairingCodec.Payload payload =
+                                SingleQrPairingIntake.acceptLivePayload(raw, lockConfig);
+                        String host =
+                                payload.host() == null || payload.host().isEmpty()
+                                        ? deviceGuard.loadLanHost()
+                                        : payload.host();
+                        int port = payload.port() > 0 ? payload.port() : deviceGuard.loadLanPort();
+                        if ((payload.host() != null && !payload.host().isEmpty())
+                                || payload.port() > 0) {
+                            deviceGuard.saveLanEndpoint(host, port);
+                            lanHostField.setText(deviceGuard.loadLanHost());
+                            lanPortField.setText(Integer.toString(deviceGuard.loadLanPort()));
+                        }
+                        Toast.makeText(
+                                        activity,
+                                        SingleQrPairingIntake.preservesExistingPin(raw, lockConfig)
+                                                ? "Pairing URI applied; sealed server pin kept"
+                                                : "Pairing URI applied",
+                                        Toast.LENGTH_SHORT)
+                                .show();
+                    } catch (RuntimeException ex) {
+                        Toast.makeText(
+                                        activity,
+                                        "Pairing URI rejected: " + ex.getMessage(),
+                                        Toast.LENGTH_LONG)
+                                .show();
+                    }
+                });
+        TerminalUiKit.addTopMarginView(card, applyPairingBtn, dp(8));
+
         final TextView keepaliveLabelTv = new TextView(activity);
         keepaliveLabelTv.setText("Keepalive & Roaming Profile");
         keepaliveLabelTv.setTypeface(Typeface.DEFAULT_BOLD);

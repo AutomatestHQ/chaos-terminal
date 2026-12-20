@@ -329,6 +329,29 @@ public final class HostHardwareGuard {
         return false;
     }
 
+    /** True for loopback, tunnel, container, and hypervisor adapters, including JDK 17 Windows display names. */
+    public static boolean isIgnoredInterface(java.net.NetworkInterface nif) {
+        if (nif == null) {
+            return true;
+        }
+        if (isIgnoredInterfaceName(nif.getName())) {
+            return true;
+        }
+        String display = nif.getDisplayName();
+        if (display == null || display.isBlank()) {
+            return false;
+        }
+        String lower = display.trim().toLowerCase(Locale.ROOT);
+        return lower.contains("hyper-v")
+                || lower.contains("vethernet")
+                || lower.contains("wsl")
+                || lower.contains("docker")
+                || lower.contains("virtualbox")
+                || lower.contains("vmware")
+                || lower.contains("tailscale")
+                || lower.contains("wireguard");
+    }
+
     private static String safeTrim(String value) {
         return (value == null) ? "" : value.trim();
     }

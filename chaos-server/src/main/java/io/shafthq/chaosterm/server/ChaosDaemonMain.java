@@ -10,7 +10,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
+import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -853,8 +855,9 @@ public final class ChaosDaemonMain {
                     PtySessionManager.probeReadOnlyTmuxSessions(
                             runtimeConfig != null ? runtimeConfig.tmuxSocket() : null);
             sessionCount = sessions.size();
-            tmuxReady = true;
-            listener = probeLocalMtlsListener(options.port()) ? "up" : "down";
+            tmuxReady = PtySessionManager.probeTmuxAvailable();
+            int effectivePort = runtimeConfig != null ? runtimeConfig.port() : options.port();
+            listener = probeLocalMtlsListener(effectivePort) ? "up" : "down";
             if (config.isUnsealedTemplate()) {
                 status = "CONFIG_ERROR";
                 exit = EX_CONFIG;
@@ -900,6 +903,261 @@ public final class ChaosDaemonMain {
         }
     }
 
+    static String pairingAdvertiseHost(RuntimeDaemonConfig runtimeConfig) {
+        if (runtimeConfig.tunnelOnly()) {
+            throw new IllegalStateException(
+                    "pair URI is unavailable in tunnel-only mode because the direct listener is loopback-only");
+        }
+        String bind = runtimeConfig.bindHost() == null ? "" : runtimeConfig.bindHost().trim();
+        if (!bind.isEmpty() && io.shafthq.chaosterm.core.SingleQrPairingCodec.isLoopbackHost(bind)) {
+            return bind;
+        }
+        if (!bind.isEmpty()
+                && !io.shafthq.chaosterm.core.SingleQrPairingCodec.isWildcardHost(bind)
+                && !bindMatchesIgnoredLocalAddress(bind)) {
+            return bind;
+        }
+        String lan = firstLanIpv4();
+        if (lan == null || lan.isBlank()) {
+            throw new IllegalStateException(
+                    "pair URI needs a reachable LAN address; bind is a wildcard and no LAN IPv4 was found");
+        }
+        return lan;
+    }
+
+    private static String firstLanIpv4() {
+        String routed = defaultRouteIpv4();
+        if (routed != null && !routed.isBlank()) {
+            return routed;
+        }
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            if (interfaces == null) {
+                return null;
+            }
+            String fallback = null;
+            while (interfaces.hasMoreElements()) {
+                NetworkInterface nif = interfaces.nextElement();
+                if (!nif.isUp()
+                        || nif.isLoopback()
+                        || nif.isVirtual()
+                        || HostHardwareGuard.isIgnoredInterface(nif)) {
+                    continue;
+                }
+                Enumeration<InetAddress> addresses = nif.getInetAddresses();
+                while (addresses.hasMoreElements()) {
+                    InetAddress address = addresses.nextElement();
+                    if (!(address instanceof Inet4Address) || address.isLoopbackAddress()) {
+                        continue;
+                    }
+                    String host = address.getHostAddress();
+                    if (address.isSiteLocalAddress() && !address.isLinkLocalAddress()) {
+                        return host;
+                    }
+                    if (fallback == null) {
+                        fallback = host;
+                    }
+                }
+            }
+            return fallback;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static boolean bindMatchesIgnoredLocalAddress(String bind) {
+        InetAddress target;
+        try {
+            String normalized = io.shafthq.chaosterm.core.SingleQrPairingCodec.normalizeHost(bind);
+            if (normalized.indexOf(':') < 0 && !normalized.chars().allMatch(c -> (c >= '0' && c <= '9') || c == '.')) {
+                return false;
+            }
+            target = InetAddress.getByName(normalized);
+        } catch (Exception ignored) {
+            return false;
+        }
+        if (target.isLoopbackAddress() || target.isAnyLocalAddress()) {
+            return false;
+        }
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            if (interfaces == null) {
+                return false;
+            }
+            while (interfaces.hasMoreElements()) {
+                NetworkInterface nif = interfaces.nextElement();
+                if (!HostHardwareGuard.isIgnoredInterface(nif)) {
+                    continue;
+                }
+                Enumeration<InetAddress> addresses = nif.getInetAddresses();
+                while (addresses.hasMoreElements()) {
+                    if (target.equals(addresses.nextElement())) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        return false;
+    }
+
+    private static String defaultRouteIpv4() {
+        String linux = linuxDefaultRouteIpv4();
+        if (linux != null && !linux.isBlank()) {
+            return linux;
+        }
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        if (os.contains("win")) {
+            return commandDefaultRouteIpv4(windowsRouteCommand());
+        }
+        if (os.contains("mac") || os.contains("darwin")) {
+            return macDefaultRouteIpv4();
+        }
+        return null;
+    }
+
+    private static String[] windowsRouteCommand() {
+        String root = System.getenv("SystemRoot");
+        if (root == null || root.isBlank()) {
+            root = System.getenv("WINDIR");
+        }
+        if (root == null || root.isBlank()) {
+            root = "C:\\Windows";
+        }
+        return new String[] {root + "\\System32\\route.exe", "print", "-4"};
+    }
+
+    private static String commandDefaultRouteIpv4(String[] command) {
+        try {
+            Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            String output;
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    sb.append(line).append('\n');
+                }
+                output = sb.toString();
+            }
+            if (!process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return null;
+            }
+            return windowsDefaultRouteIpv4(output);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    static String windowsDefaultRouteIpv4(String routePrint) {
+        if (routePrint == null || routePrint.isBlank()) {
+            return null;
+        }
+        String best = null;
+        int bestMetric = Integer.MAX_VALUE;
+        for (String line : routePrint.split("\\R")) {
+            String[] parts = line.trim().split("\\s+");
+            if (parts.length < 5 || !"0.0.0.0".equals(parts[0]) || !"0.0.0.0".equals(parts[1])) {
+                continue;
+            }
+            String iface = parts[3];
+            if (!iface.chars().allMatch(c -> (c >= '0' && c <= '9') || c == '.')) {
+                continue;
+            }
+            int metric;
+            try {
+                metric = Integer.parseInt(parts[4]);
+            } catch (NumberFormatException ex) {
+                continue;
+            }
+            if (metric < bestMetric) {
+                bestMetric = metric;
+                best = iface;
+            }
+        }
+        return best;
+    }
+
+    private static String macDefaultRouteIpv4() {
+        try {
+            Process process = new ProcessBuilder("/sbin/route", "-n", "get", "default").redirectErrorStream(true).start();
+            String iface = null;
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    String trimmed = line.trim();
+                    if (trimmed.startsWith("interface:")) {
+                        iface = trimmed.substring("interface:".length()).trim();
+                    }
+                }
+            }
+            if (!process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return null;
+            }
+            if (iface == null || iface.isBlank() || HostHardwareGuard.isIgnoredInterfaceName(iface)) {
+                return null;
+            }
+            NetworkInterface nif = NetworkInterface.getByName(iface);
+            if (nif == null || !nif.isUp() || HostHardwareGuard.isIgnoredInterface(nif)) {
+                return null;
+            }
+            Enumeration<InetAddress> addresses = nif.getInetAddresses();
+            while (addresses.hasMoreElements()) {
+                InetAddress address = addresses.nextElement();
+                if (address instanceof Inet4Address && !address.isLoopbackAddress() && !address.isLinkLocalAddress()) {
+                    return address.getHostAddress();
+                }
+            }
+            return null;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String linuxDefaultRouteIpv4() {
+        Path route = Path.of("/proc/net/route");
+        if (!Files.isReadable(route)) {
+            return null;
+        }
+        try {
+            String bestIface = null;
+            int bestMetric = Integer.MAX_VALUE;
+            for (String line : Files.readAllLines(route, StandardCharsets.UTF_8)) {
+                String[] parts = line.trim().split("\\s+");
+                if (parts.length < 7 || "Iface".equalsIgnoreCase(parts[0]) || !"00000000".equals(parts[1])) {
+                    continue;
+                }
+                if (HostHardwareGuard.isIgnoredInterfaceName(parts[0])) {
+                    continue;
+                }
+                int metric = Integer.parseInt(parts[6]);
+                if (metric < bestMetric) {
+                    bestMetric = metric;
+                    bestIface = parts[0];
+                }
+            }
+            if (bestIface == null) {
+                return null;
+            }
+            NetworkInterface nif = NetworkInterface.getByName(bestIface);
+            if (nif == null || !nif.isUp()) {
+                return null;
+            }
+            Enumeration<InetAddress> addresses = nif.getInetAddresses();
+            while (addresses.hasMoreElements()) {
+                InetAddress address = addresses.nextElement();
+                if (address instanceof Inet4Address && !address.isLoopbackAddress()) {
+                    return address.getHostAddress();
+                }
+            }
+            return null;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     private static int runPairUri(
             CliOptions options, Map<String, String> env, PrintStream out, PrintStream err) {
         char[] ksPass = null;
@@ -909,14 +1167,24 @@ public final class ChaosDaemonMain {
                 err.println("ChaosTerminal pair URI unavailable: unsealed configuration");
                 return EX_CONFIG;
             }
+            RuntimeDaemonConfig.Builder rtBuilder =
+                    RuntimeDaemonConfig.builderWithFileAndEnv(options.explicitDaemonPropsPath(), env);
+            options.runtimeOverrides().applyTo(rtBuilder);
+            RuntimeDaemonConfig runtimeConfig = rtBuilder.build();
             ksPass = config.serverKeystorePasswordChars();
             KeyStore serverKs = loadServerKeyStore(config, ksPass);
             X509Certificate leaf = firstLeafCertificate(serverKs);
             String serverSpki = PinnedMtlsFactory.spkiSha256Hex(leaf);
+            String nextSpki = config.nextServerSpkiSha256Hex();
             String uri =
                     io.shafthq.chaosterm.core.SingleQrPairingCodec.encode(
                             new io.shafthq.chaosterm.core.SingleQrPairingCodec.Payload(
-                                    serverSpki, "", config.pinnedClientSpkiSha256Hex(), "chaosterm"));
+                                    serverSpki,
+                                    nextSpki,
+                                    config.pinnedClientSpkiSha256Hex(),
+                                    "chaosterm",
+                                    pairingAdvertiseHost(runtimeConfig),
+                                    runtimeConfig.port()));
             out.println(uri);
             return EX_OK;
         } catch (Exception e) {
@@ -935,12 +1203,15 @@ public final class ChaosDaemonMain {
         Enumeration<String> aliases = ks.aliases();
         while (aliases.hasMoreElements()) {
             String alias = aliases.nextElement();
+            if (!ks.isKeyEntry(alias)) {
+                continue;
+            }
             Certificate cert = ks.getCertificate(alias);
             if (cert instanceof X509Certificate x509) {
                 return x509;
             }
         }
-        throw new GeneralSecurityException("PKCS12 keystore contains no X.509 leaf certificate");
+        throw new GeneralSecurityException("PKCS12 keystore contains no private key entry with X.509 cert");
     }
 
     private static void verifyLeafCertificateConstraint(KeyStore ks) throws GeneralSecurityException {

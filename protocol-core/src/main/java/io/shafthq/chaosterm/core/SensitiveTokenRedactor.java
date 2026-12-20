@@ -80,7 +80,7 @@ public final class SensitiveTokenRedactor {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        String s = raw.replace("\r\n", "\n").trim();
+        String s = normalizeNewlines(raw).trim();
         if (s.isEmpty()) {
             return "";
         }
@@ -111,7 +111,7 @@ public final class SensitiveTokenRedactor {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        String s = raw.replace("\r\n", "\n").trim();
+        String s = normalizeNewlines(raw).trim();
         if (s.isEmpty()) {
             return "";
         }
@@ -181,13 +181,14 @@ public final class SensitiveTokenRedactor {
         if (s.indexOf('\\') >= 0) {
             s = WINDOWS_USERS_REDACT_PATTERN.matcher(s).replaceAll("~");
         }
-        if (s.indexOf('\r') >= 0) {
-            s = s.replace('\r', ' ');
-        }
         if (s.length() >= 32) {
             s = LONG_HEX_REDACT_PATTERN.matcher(s).replaceAll(REDACTED_HEX);
         }
         return s;
+    }
+
+    private static String normalizeNewlines(String raw) {
+        return raw.replace("\r\n", "\n").replace('\r', '\n');
     }
 
     private static String clampSurrogateSafe(String s, int maxChars) {

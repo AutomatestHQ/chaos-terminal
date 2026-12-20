@@ -110,6 +110,15 @@ public final class SensitiveTokenRedactorTest {
         String loneCr = "keep\ralice-secret";
         String loneOut = SensitiveTokenRedactor.redact(loneCr);
         Assert.assertFalse(loneOut.contains("\r"), "lone CR must be normalized: " + loneOut);
+
+        String pathLf = "/Users/alice/repo\nBearer live-secret-token";
+        String pathCr = "/Users/alice/repo\rBearer live-secret-token";
+        String pathLfOut = SensitiveTokenRedactor.redact(pathLf);
+        String pathCrOut = SensitiveTokenRedactor.redact(pathCr);
+        Assert.assertEquals(pathCrOut, pathLfOut, "lone CR path/bearer redaction must match LF");
+        Assert.assertFalse(pathCrOut.contains("alice"), pathCrOut);
+        Assert.assertFalse(pathCrOut.contains("live-secret-token"), pathCrOut);
+        Assert.assertTrue(pathCrOut.contains("<redacted-token>"), pathCrOut);
     }
 
     @Test
@@ -251,10 +260,10 @@ public final class SensitiveTokenRedactorTest {
 
         // Adv R1: bare '\r' mid-string Unix/Windows; lowercase EOF intentionally capped at {1,2}+ (3 words)
         // so 4-word "/Users/alice failed to open" preserves trailing prose while 3-word lowercase EOF redacts.
-        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane\rnext"), "~ next");
-        Assert.assertEquals(SensitiveTokenRedactor.redact("mac=/Users/mary jane\rnext"), "mac=~ next");
-        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\rnext"), "~ next");
-        Assert.assertEquals(SensitiveTokenRedactor.redact("win=C:\\Users\\mary jane\rnext"), "win=~ next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane\rnext"), "~\nnext");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("mac=/Users/mary jane\rnext"), "mac=~\nnext");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\rnext"), "~\nnext");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("win=C:\\Users\\mary jane\rnext"), "win=~\nnext");
         // Loop 1 Adv R2 MINOR #1: Unicode/ASCII line-break terminators (\f, \u000B, \u0085, \u2028, \u2029)
         Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane\fnext"), "~\fnext");
         Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\u000Bnext"), "~\u000Bnext");

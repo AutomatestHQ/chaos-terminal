@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Insets;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -152,6 +153,7 @@ public final class MainActivity extends Activity
             };
     private static final String STATE_PENDING_OPEN_QUESTION_SHEET = "pending_open_question_sheet";
     private String pendingDeepLinkSessionId = null;
+    private String pendingPairingUri = null;
     private boolean pendingOpenQuestionSheet = false;
     private static final long MOBILE_SPAWN_RAPID_EXIT_DIAG_WINDOW_MS = 5_000L;
     private final Set<String> alertedUnreadSessionIds = new HashSet<>();
@@ -383,6 +385,10 @@ public final class MainActivity extends Activity
                     pendingOpenQuestionSheet = true;
                 }
             }
+            String initialPairingUri = extractPairingUri(getIntent());
+            if (initialPairingUri != null) {
+                pendingPairingUri = initialPairingUri;
+            }
             for (TerminalSessionModel restored : wsClient.snapshotSessions()) {
                 lastSeenRevisionBySession.put(
                         restored.sessionId(), restored.buffer().outputRevision());
@@ -409,6 +415,7 @@ public final class MainActivity extends Activity
                 watchStartedForCurrentResume = true;
                 watchController.onActivityStarted(true);
                 refreshActiveSessionViewport(true, true);
+                applyPendingPairingUriIfAvailable();
                 applyPendingDeepLinkIfAvailable();
             } else {
                 chromeViews.loadingHandshakeEndpointText.setText(
@@ -461,6 +468,10 @@ public final class MainActivity extends Activity
                 pendingDeepLinkSessionId = deepLinkSid;
                 pendingOpenQuestionSheet = wantQSheet;
             }
+            String pairingUri = extractPairingUri(intent);
+            if (pairingUri != null) {
+                pendingPairingUri = pairingUri;
+            }
             if (watchController != null
                     && watchController.isIntegrityVerifiedAllowed()
                     && authManager != null
@@ -469,6 +480,7 @@ public final class MainActivity extends Activity
                     && currentUiState != UiState.UNAUTHENTICATED) {
                 watchStartedForCurrentResume = true;
                 watchController.onActivityStarted(true);
+                applyPendingPairingUriIfAvailable();
                 applyPendingDeepLinkIfAvailable();
                 return;
             }
@@ -997,10 +1009,12 @@ public final class MainActivity extends Activity
                 wsClient.clearSessions();
             }
             authScreensController.refreshUnauthenticatedEndpointInputs();
+            applyPendingPairingUriIfAvailable();
             transitionToState(UiState.UNAUTHENTICATED);
             return;
         }
 
+        applyPendingPairingUriIfAvailable();
         if (wsClient.isAuthenticated()) {
             refreshActiveSessionViewport(true, true);
             applyPendingDeepLinkIfAvailable();
@@ -2009,6 +2023,35 @@ public final class MainActivity extends Activity
     // -------------------------------------------------------------------------
     // Deep-Link Navigation & Theme Application
     // -------------------------------------------------------------------------
+
+    private static String extractPairingUri(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) {
+            return null;
+        }
+        Uri data = intent.getData();
+        if (data == null) {
+            return null;
+        }
+        String raw = data.toString();
+        if (raw != null && raw.startsWith("chaosterm://pair/v1")) {
+            intent.setData(null);
+            return raw;
+        }
+        return null;
+    }
+
+    private void applyPendingPairingUriIfAvailable() {
+        String raw = pendingPairingUri;
+        if (raw == null || raw.isEmpty() || authScreensController == null) {
+            return;
+        }
+        pendingPairingUri = null;
+        authScreensController.applySingleQrPairingUri(raw);
+        if (deviceGuard != null && wsClient != null && authManager != null
+                && authManager.loadSavedSession() != null) {
+            wsClient.connect();
+        }
+    }
 
     private void applyPendingDeepLinkIfAvailable() {
         final boolean wsAuthed = wsClient != null && wsClient.isAuthenticated();

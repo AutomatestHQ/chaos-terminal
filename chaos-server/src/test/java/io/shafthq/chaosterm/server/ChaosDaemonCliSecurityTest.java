@@ -3,6 +3,9 @@ package io.shafthq.chaosterm.server;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -11,6 +14,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
@@ -218,6 +222,218 @@ public final class ChaosDaemonCliSecurityTest {
                         || exit == ChaosDaemonMain.EX_CONFIG
                         || exit == ChaosDaemonMain.EX_UNAVAILABLE,
                 "unexpected status-json exit " + exit);
+        Assert.assertTrue(json.contains("\"tmuxReady\":true") || json.contains("\"tmuxReady\":false"), json);
+        Assert.assertEquals(
+                json.contains("\"tmuxReady\":true"),
+                PtySessionManager.probeTmuxAvailable(),
+                json);
+    }
+
+    @Test
+    public void statusJsonProbesEffectiveListenPortAfterEnvPrecedence() throws Exception {
+        Path tempDir = Files.createTempDirectory("chaosterm-status-port");
+        try (ServerSocket listener = new ServerSocket()) {
+            listener.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            int effectivePort = listener.getLocalPort();
+            ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+            ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+            int exit;
+            try (PrintStream out = new PrintStream(outBuf, true, StandardCharsets.UTF_8);
+                    PrintStream err = new PrintStream(errBuf, true, StandardCharsets.UTF_8)) {
+                exit =
+                        ChaosDaemonMain.executeCli(
+                                new String[] {"--status-json"},
+                                Map.of(
+                                        "XDG_CONFIG_HOME",
+                                        tempDir.toString(),
+                                        "CHAOSTERM_PORT",
+                                        Integer.toString(effectivePort)),
+                                out,
+                                err);
+            }
+            String json = outBuf.toString(StandardCharsets.UTF_8).trim();
+            Assert.assertTrue(json.contains("\"mtlsListener\":\"up\""), json + " exit=" + exit);
+        } finally {
+            Files.deleteIfExists(tempDir);
+        }
+    }
+
+    @Test
+    public void executeCliPairUriEmitsHostPortAndNextServerSpkiWithoutSecrets() throws Exception {
+        Path tempDir = Files.createTempDirectory("chaosterm-pair-uri");
+        Path keystore = tempDir.resolve("server.p12");
+        Path props = tempDir.resolve("chaosterm-lock.properties");
+        String pass = "pair-uri-test-pass";
+        String nextPin = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        try {
+            Process keytool =
+                    new ProcessBuilder(
+                                    TestBinaryPaths.resolveKeytoolBinaryPath(),
+                                    "-genkeypair",
+                                    "-keystore",
+                                    keystore.toString(),
+                                    "-storetype",
+                                    "PKCS12",
+                                    "-storepass",
+                                    pass,
+                                    "-keypass",
+                                    pass,
+                                    "-alias",
+                                    "chaos-server",
+                                    "-keyalg",
+                                    "EC",
+                                    "-groupname",
+                                    "secp256r1",
+                                    "-sigalg",
+                                    "SHA256withECDSA",
+                                    "-validity",
+                                    "2",
+                                    "-dname",
+                                    "CN=chaos-server, O=ExampleTest")
+                            .redirectErrorStream(true)
+                            .start();
+            Assert.assertTrue(keytool.waitFor(15, TimeUnit.SECONDS), "keytool timed out");
+            Assert.assertEquals(keytool.exitValue(), 0, "keytool failed");
+            String salt = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+            String hash = "11".repeat(32);
+            Files.writeString(
+                    props,
+                    "LOCKED_PRODUCTION_BUILD=true\n"
+                            + "INSTALLATION_SALT_HEX="
+                            + salt
+                            + "\n"
+                            + "CHAOS_HARDWARE_LOCK_HASH="
+                            + hash
+                            + "\n"
+                            + "ALLOWED_PHONE_MAC_HASH="
+                            + hash
+                            + "\n"
+                            + "ALLOWED_PHONE_DEVICE_HASH="
+                            + hash
+                            + "\n"
+                            + "ALLOWED_GOOGLE_IDENTITY_HASH="
+                            + hash
+                            + "\n"
+                            + "GOOGLE_OAUTH_CLIENT_ID=pair-uri-test.apps.googleusercontent.com\n"
+                            + "CLIENT_SPKI_SHA256_HEX="
+                            + hash
+                            + "\n"
+                            + "SERVER_KEYSTORE_PASSWORD="
+                            + pass
+                            + "\n"
+                            + "SERVER_KEYSTORE_PATH="
+                            + propertiesFilePath(keystore)
+                            + "\n"
+                            + "NEXT_SERVER_SPKI_SHA256_HEX="
+                            + nextPin
+                            + "\n",
+                    StandardCharsets.UTF_8);
+            if (Files.getFileAttributeView(props, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
+                    != null) {
+                Files.setPosixFilePermissions(props, PosixFilePermissions.fromString("rw-------"));
+                Files.setPosixFilePermissions(keystore, PosixFilePermissions.fromString("rw-------"));
+            }
+
+            ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+            ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+            int exit;
+            try (PrintStream out = new PrintStream(outBuf, true, StandardCharsets.UTF_8);
+                    PrintStream err = new PrintStream(errBuf, true, StandardCharsets.UTF_8)) {
+                exit =
+                        ChaosDaemonMain.executeCli(
+                                new String[] {
+                                    "--config",
+                                    props.toString(),
+                                    "--pair-uri",
+                                    "--bind",
+                                    "127.0.0.1",
+                                    "--port",
+                                    "19443"
+                                },
+                                Map.of("XDG_CONFIG_HOME", tempDir.toString()),
+                                out,
+                                err);
+            }
+            String stdout = outBuf.toString(StandardCharsets.UTF_8).trim();
+            String stderr = errBuf.toString(StandardCharsets.UTF_8);
+            Assert.assertEquals(exit, ChaosDaemonMain.EX_OK, stderr + " / " + stdout);
+            Assert.assertTrue(stdout.startsWith("chaosterm://pair/v1?"), stdout);
+            Assert.assertTrue(stdout.contains("serverSpki="), stdout);
+            Assert.assertTrue(stdout.contains("nextServerSpki=" + nextPin), stdout);
+            Assert.assertTrue(stdout.contains("host=127.0.0.1"), stdout);
+            Assert.assertTrue(stdout.contains("port=19443"), stdout);
+            Assert.assertFalse(stdout.contains(pass), stdout);
+            Assert.assertFalse(stderr.contains(pass), stderr);
+            Assert.assertFalse(stdout.toLowerCase().contains("password"), stdout);
+        } finally {
+            Files.deleteIfExists(props);
+            Files.deleteIfExists(keystore);
+            Files.deleteIfExists(tempDir);
+        }
+    }
+
+    @Test
+    public void pairUriDefaultBindAdvertisesReachableHost() throws Exception {
+        RuntimeDaemonConfig wildcard =
+                RuntimeDaemonConfig.builderWithFileAndEnv(null, Map.of())
+                        .bindHost("0.0.0.0")
+                        .port(9443)
+                        .build();
+        String advertised = ChaosDaemonMain.pairingAdvertiseHost(wildcard);
+        Assert.assertFalse(advertised.isBlank());
+        Assert.assertFalse(io.shafthq.chaosterm.core.SingleQrPairingCodec.isWildcardHost(advertised), advertised);
+        Assert.assertFalse(io.shafthq.chaosterm.core.SingleQrPairingCodec.isLoopbackHost(advertised), advertised);
+        java.util.Enumeration<java.net.NetworkInterface> interfaces = java.net.NetworkInterface.getNetworkInterfaces();
+        while (interfaces.hasMoreElements()) {
+            java.net.NetworkInterface nif = interfaces.nextElement();
+            if (!HostHardwareGuard.isIgnoredInterfaceName(nif.getName())) {
+                continue;
+            }
+            java.util.Enumeration<java.net.InetAddress> addresses = nif.getInetAddresses();
+            while (addresses.hasMoreElements()) {
+                Assert.assertNotEquals(advertised, addresses.nextElement().getHostAddress());
+            }
+        }
+        RuntimeDaemonConfig loopback =
+                RuntimeDaemonConfig.builderWithFileAndEnv(null, Map.of())
+                        .bindHost("127.0.0.1")
+                        .port(9443)
+                        .build();
+        Assert.assertEquals(ChaosDaemonMain.pairingAdvertiseHost(loopback), "127.0.0.1");
+        RuntimeDaemonConfig tunnel =
+                RuntimeDaemonConfig.builderWithFileAndEnv(null, Map.of())
+                        .tunnelOnly(true)
+                        .bindHost("0.0.0.0")
+                        .build();
+        try {
+            ChaosDaemonMain.pairingAdvertiseHost(tunnel);
+            Assert.fail("tunnel-only pairing must not advertise a loopback LAN host");
+        } catch (IllegalStateException expected) {
+            Assert.assertTrue(expected.getMessage().contains("tunnel-only"));
+        }
+        RuntimeDaemonConfig mappedWildcard =
+                RuntimeDaemonConfig.builderWithFileAndEnv(null, Map.of())
+                        .bindHost("::ffff:0.0.0.0")
+                        .port(9443)
+                        .build();
+        String mappedAdvertised = ChaosDaemonMain.pairingAdvertiseHost(mappedWildcard);
+        Assert.assertFalse(
+                io.shafthq.chaosterm.core.SingleQrPairingCodec.isWildcardHost(mappedAdvertised),
+                mappedAdvertised);
+        Assert.assertNotEquals("::ffff:0.0.0.0", mappedAdvertised);
+        String windowsRoute =
+                "===========================================================================\n"
+                        + "Active Routes:\n"
+                        + "Network Destination        Netmask          Gateway       Interface  Metric\n"
+                        + "          0.0.0.0          0.0.0.0      192.168.1.1     192.168.1.20     35\n"
+                        + "          0.0.0.0          0.0.0.0         10.0.0.1        10.0.0.8     15\n";
+        Assert.assertEquals("10.0.0.8", ChaosDaemonMain.windowsDefaultRouteIpv4(windowsRoute));
+        Assert.assertNull(ChaosDaemonMain.windowsDefaultRouteIpv4("no default route"));
+    }
+
+    /** Escape backslashes so Properties.load keeps Windows path separators. */
+    private static String propertiesFilePath(Path path) {
+        return path.toAbsolutePath().toString().replace("\\", "\\\\");
     }
 
     private static SecurityException expectSecurityException(Runnable action) {

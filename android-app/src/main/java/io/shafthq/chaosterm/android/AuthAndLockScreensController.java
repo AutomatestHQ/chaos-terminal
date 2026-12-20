@@ -68,8 +68,11 @@ final class AuthAndLockScreensController {
     private EditText unauthLanHostInput;
     private EditText unauthLanPortInput;
     private EditText unauthInternetWssInput;
+    private EditText unauthPairingUriInput;
     private TextView unauthSaveEndpointBtn;
     private TextView unauthProvisionBtn;
+    private TextView unauthApplyPairingBtn;
+    private TextView unauthPastePairingBtn;
     private LinearLayout unauthDiagRow;
     private TextView unauthDiagCodeView;
     private TextView unauthCopyHashBtn;
@@ -362,6 +365,42 @@ final class AuthAndLockScreensController {
                         deviceGuard.loadInternetWssEndpoint());
         TerminalUiKit.addTopMarginView(unauthConfigSheet, unauthInternetWssInput, dp(8));
 
+        unauthPairingUriInput =
+                TerminalUiKit.createStyledEditText(
+                        activity, pal, "Scan or paste chaosterm://pair/v1 URI", "");
+        TerminalUiKit.addTopMarginView(unauthConfigSheet, unauthPairingUriInput, dp(8));
+
+        LinearLayout pairingBtnRow = new LinearLayout(activity);
+        pairingBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams pairingLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        pairingLp.topMargin = dp(8);
+        unauthPastePairingBtn =
+                TerminalUiKit.createActionPillButton(
+                        activity, "Paste pairing URI", pal.bgElevated, pal.textPrimary, pal.border);
+        unauthPastePairingBtn.setOnClickListener(
+                v -> {
+                    String clip = TerminalUiKit.readPrimaryClipboardText(activity);
+                    if (clip != null && unauthPairingUriInput != null) {
+                        unauthPairingUriInput.setText(clip.trim());
+                    }
+                    applyPairingUriFromInput();
+                });
+        pairingBtnRow.addView(
+                unauthPastePairingBtn,
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        unauthApplyPairingBtn =
+                TerminalUiKit.createActionPillButton(
+                        activity, "Apply pairing URI", pal.bgElevated, pal.accentCyan, pal.border);
+        unauthApplyPairingBtn.setOnClickListener(v -> applyPairingUriFromInput());
+        LinearLayout.LayoutParams applyLp =
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        applyLp.setMarginStart(dp(8));
+        pairingBtnRow.addView(unauthApplyPairingBtn, applyLp);
+        unauthConfigSheet.addView(pairingBtnRow, pairingLp);
+
         LinearLayout btnRow = new LinearLayout(activity);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams btnRowLp =
@@ -477,6 +516,48 @@ final class AuthAndLockScreensController {
         }
     }
 
+    boolean applySingleQrPairingUri(String rawUri) {
+        try {
+            io.shafthq.chaosterm.core.SingleQrPairingCodec.Payload payload =
+                    SingleQrPairingIntake.acceptLivePayload(rawUri, lockConfig);
+            String host =
+                    payload.host() == null || payload.host().isEmpty()
+                            ? deviceGuard.loadLanHost()
+                            : payload.host();
+            int port = payload.port() > 0 ? payload.port() : deviceGuard.loadLanPort();
+            if ((payload.host() != null && !payload.host().isEmpty()) || payload.port() > 0) {
+                deviceGuard.saveLanEndpoint(host, port);
+            }
+            refreshUnauthenticatedEndpointInputs();
+            if (unauthPairingUriInput != null) {
+                unauthPairingUriInput.setText(rawUri == null ? "" : rawUri.trim());
+            }
+            Toast.makeText(
+                            activity,
+                            SingleQrPairingIntake.preservesExistingPin(rawUri, lockConfig)
+                                    ? "Pairing URI applied; sealed server pin kept"
+                                    : "Pairing URI applied",
+                            Toast.LENGTH_SHORT)
+                    .show();
+            return true;
+        } catch (RuntimeException ex) {
+            Toast.makeText(
+                            activity,
+                            "Pairing URI rejected: " + ex.getMessage(),
+                            Toast.LENGTH_LONG)
+                    .show();
+            return false;
+        }
+    }
+
+    private void applyPairingUriFromInput() {
+        String raw =
+                unauthPairingUriInput != null && unauthPairingUriInput.getText() != null
+                        ? unauthPairingUriInput.getText().toString().trim()
+                        : "";
+        applySingleQrPairingUri(raw);
+    }
+
     void applyTheme(ThemePalette pal) {
         if (pal == null) {
             return;
@@ -554,6 +635,7 @@ final class AuthAndLockScreensController {
         restyleEditText(unauthLanHostInput, pal);
         restyleEditText(unauthLanPortInput, pal);
         restyleEditText(unauthInternetWssInput, pal);
+        restyleEditText(unauthPairingUriInput, pal);
         if (unauthSaveEndpointBtn != null) {
             unauthSaveEndpointBtn.setTextColor(pal.textPrimary);
             unauthSaveEndpointBtn.setBackground(

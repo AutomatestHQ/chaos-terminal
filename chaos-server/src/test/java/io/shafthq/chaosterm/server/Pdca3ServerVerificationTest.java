@@ -1014,7 +1014,11 @@ public final class Pdca3ServerVerificationTest {
                 false);
         SSLContext srvSsl = PinnedMtlsFactory.createServerSslContext(srvKs, pass, cliId.spkiSha256Hex());
 
-        PtySessionManager ptyMgr = new PtySessionManager(enableTmuxDiscovery, tmuxSock != null ? tmuxSock : newIsolatedTestTmuxSocket());
+        String isolatedSock = tmuxSock != null ? tmuxSock : newIsolatedTestTmuxSocket();
+        PtySessionManager ptyMgr =
+                enableTmuxDiscovery
+                        ? new PtySessionManager(true, isolatedSock, "headless")
+                        : new PtySessionManager(false, isolatedSock);
         MtlsWebSocketServer ws = new MtlsWebSocketServer(
                 cfg, srvSsl, 0, InetAddress.getLoopbackAddress(), arpGate, oidc, ptyMgr, srvId);
         ws.start();
