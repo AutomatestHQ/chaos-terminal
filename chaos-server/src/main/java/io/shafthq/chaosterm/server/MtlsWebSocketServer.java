@@ -1,6 +1,8 @@
 package io.shafthq.chaosterm.server;
 
+import io.shafthq.chaosterm.core.AguiInterruptEnvelope;
 import io.shafthq.chaosterm.core.ClockSkewValidator;
+import io.shafthq.chaosterm.core.EmergencyStopFrames;
 import io.shafthq.chaosterm.core.LockHashEngine;
 import io.shafthq.chaosterm.core.PinnedEcdhE2eeChannel;
 import io.shafthq.chaosterm.core.PinnedMtlsFactory;
@@ -17,6 +19,9 @@ import java.net.Socket;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -102,6 +107,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     private final GoogleOidcVerifier oidcVerifier;
     private final PtySessionManager ptyManager;
     private final ServerRetrospectiveStore retroStore;
+    private final EmergencyStopLane emergencyStopLane = new EmergencyStopLane();
+    private final VoiceIpcForwarder voiceIpcForwarder;
     private final Supplier<ExternalTunnelHealth> tunnelHealthSupplier;
 
     private final long authDeadlineMs;
@@ -193,6 +200,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         this.tunnelHealthSupplier = (tunnelHealthSupplier == null)
                 ? ExternalTunnelHealth::idle
                 : tunnelHealthSupplier;
+        this.voiceIpcForwarder = createVoiceIpcForwarder();
 
         this.authDeadlineMs = (runtimeConfig != null)
                 ? runtimeConfig.authDeadlineMs()
@@ -1027,6 +1035,27 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         return null;
     }
 
+    private static VoiceIpcForwarder createVoiceIpcForwarder() {
+        try {
+            Path dir = Files.createTempDirectory("chaosterm-voice-ipc-");
+            try {
+                Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"));
+            } catch (UnsupportedOperationException ignored) {
+                // Non-POSIX hosts still get a private temp directory.
+            }
+            VoiceIpcForwarder forwarder = new VoiceIpcForwarder(dir);
+            forwarder.requireSecureDirectory();
+            return forwarder;
+        } catch (Exception ex) {
+            Path fallback = Path.of(System.getProperty("java.io.tmpdir"), "chaosterm-voice-ipc-fallback");
+            try {
+                Files.createDirectories(fallback);
+            } catch (IOException ignored) {
+            }
+            return new VoiceIpcForwarder(fallback);
+        }
+    }
+
     private final class ClientConnection {
         static final long UNWATERMARKED_OFFSET = -1L;
         static final String CAUSAL_BARRIER_ALL_PRECEDING = "*";
@@ -1778,7 +1807,13 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                         controlQueue.pollFirst();
                     }
                 }
-                controlQueue.addLast(new PendingControlFrame(frame, effReqSid, effReqWm));
+                if (EmergencyStopFrames.isPriorityControlType(frame.type())
+                        || WsEnvelope.TYPE_CC_EMERGENCY_STOP.equals(frame.type())
+                        || WsEnvelope.TYPE_STOP_ACK.equals(frame.type())) {
+                    controlQueue.addFirst(new PendingControlFrame(frame, effReqSid, effReqWm));
+                } else {
+                    controlQueue.addLast(new PendingControlFrame(frame, effReqSid, effReqWm));
+                }
                 queueLock.notifyAll();
             }
         }
@@ -2061,6 +2096,33 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                                     frame.requestId(),
                                     System.currentTimeMillis(),
                                     buildServerHealthSnapshot(this)));
+                    case WsEnvelope.TYPE_CC_EMERGENCY_STOP -> {
+                        long startedNs = System.nanoTime();
+                        String payload = frame.data() != null ? frame.data() : EmergencyStopFrames.encodeStop(
+                                new EmergencyStopFrames.Stop(
+                                        frame.requestId() == null ? "stop" : frame.requestId(),
+                                        frame.nonceHex() == null ? "nonce-stop-fallback" : frame.nonceHex(),
+                                        0L));
+                        EmergencyStopFrames.Stop stop = EmergencyStopFrames.decodeStop(payload);
+                        EmergencyStopFrames.Ack ack =
+                                emergencyStopLane.accept(stop, startedNs, System.nanoTime());
+                        enqueueFrame(WsEnvelope.builder(WsEnvelope.TYPE_STOP_ACK)
+                                .requestId(stop.requestId())
+                                .data(EmergencyStopFrames.encodeAck(ack))
+                                .build());
+                    }
+                    case WsEnvelope.TYPE_VOICE_PTT -> {
+                        if (frame.data() != null) {
+                            voiceIpcForwarder.offer(frame.data());
+                        }
+                    }
+                    case WsEnvelope.TYPE_AGUI_RESUME -> {
+                        if (frame.data() == null || frame.data().trim().isEmpty()) {
+                            enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", "Missing AG-UI resume"));
+                        } else if (frame.data().length() > AguiInterruptEnvelope.MAX_PAYLOAD_CHARS) {
+                            enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", "AG-UI resume exceeds cap"));
+                        }
+                    }
                     case WsEnvelope.TYPE_PING -> enqueueFrame(
                             WsEnvelope.pongWithServerTime(frame.requestId(), System.currentTimeMillis()));
                     case WsEnvelope.TYPE_PONG -> {

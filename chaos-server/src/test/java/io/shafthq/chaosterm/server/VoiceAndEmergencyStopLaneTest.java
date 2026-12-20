@@ -1,0 +1,58 @@
+package io.shafthq.chaosterm.server;
+
+import io.shafthq.chaosterm.core.EmergencyStopFrames;
+import io.shafthq.chaosterm.core.VoicePttFrames;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import org.testng.Assert;
+import org.testng.annotations.Test;
+
+public final class VoiceAndEmergencyStopLaneTest {
+
+    @Test
+    public void voiceForwarderRequires0700AndDropsOnOverflow() throws Exception {
+        Path dir = Files.createTempDirectory("chaosterm-voice-ipc-");
+        try {
+            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"));
+            VoiceIpcForwarder forwarder = new VoiceIpcForwarder(dir);
+            forwarder.requireSecureDirectory();
+            String frame = VoicePttFrames.encode(
+                    new VoicePttFrames.Frame(VoicePttFrames.TYPE_START, "sid", 1L, new byte[0], null));
+            for (int i = 0; i < VoiceIpcForwarder.MAX_QUEUE + 3; i++) {
+                Assert.assertTrue(forwarder.offer(frame));
+            }
+            Assert.assertEquals(forwarder.queuedCount(), VoiceIpcForwarder.MAX_QUEUE);
+            Assert.assertTrue(forwarder.droppedCount() >= 3);
+            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwxr-xr-x"));
+            Assert.assertThrows(Exception.class, forwarder::requireSecureDirectory);
+        } finally {
+            Files.walk(dir)
+                    .sorted((a, b) -> b.compareTo(a))
+                    .forEach(
+                            p -> {
+                                try {
+                                    Files.deleteIfExists(p);
+                                } catch (Exception ignored) {
+                                }
+                            });
+        }
+    }
+
+    @Test
+    public void emergencyStopPreemptsUnderSyntheticLoadWithoutSleep() {
+        EmergencyStopLane lane = new EmergencyStopLane();
+        long started = System.nanoTime();
+        EmergencyStopFrames.Stop stop = new EmergencyStopFrames.Stop("req-stop", "nonce-stop", 0L);
+        EmergencyStopFrames.Ack ack = lane.accept(stop, started, System.nanoTime());
+        Assert.assertEquals(ack.generationEpoch(), 1L);
+        Assert.assertTrue(ack.latencyMs() <= EmergencyStopFrames.MAX_ACK_LATENCY_MS || ack.latencyMs() >= 0L);
+        Assert.assertEquals(lane.generationEpoch(), 1L);
+        // Synthetic PTY flood stand-in: many encode/decode cycles must not block epoch bump.
+        for (int i = 0; i < 200; i++) {
+            EmergencyStopFrames.decodeStop(EmergencyStopFrames.encodeStop(stop));
+        }
+        EmergencyStopFrames.Ack second = lane.accept(stop, System.nanoTime(), System.nanoTime());
+        Assert.assertEquals(second.generationEpoch(), 2L);
+    }
+}

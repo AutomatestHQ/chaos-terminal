@@ -26,7 +26,9 @@ import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import io.shafthq.chaosterm.android.TerminalSessionDiskCache.KeepaliveProfile;
+import io.shafthq.chaosterm.core.AguiInterruptEnvelope;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
+import io.shafthq.chaosterm.core.DeepLinkReviewUriValidator;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import io.shafthq.chaosterm.core.TerminalScrollController;
 import io.shafthq.chaosterm.core.TuiClickableItemResolver;
@@ -110,6 +112,9 @@ public final class MainActivity extends Activity
     private TerminalKeyDockController keyDockController;
     private TerminalCopySheetController copySheetController;
     private WorkspaceSettingsController settingsController;
+    private StatusPillOverlay statusPillOverlay;
+    private EmergencyStopController emergencyStopController;
+    private VoicePttController voicePttController;
 
     private ThemePalette.ThemeMode themeMode = ThemePalette.ThemeMode.SYSTEM;
     private ThemePalette activePalette = ThemePalette.DARK;
@@ -369,6 +374,7 @@ public final class MainActivity extends Activity
 
             boolean initialWantQ =
                     TerminalUiKit.extractAndConsumeOpenQuestionSheetExtra(getIntent());
+            maybeOpenReviewConfirm(getIntent());
             String initialDeepLinkSid =
                     TerminalUiKit.extractAndConsumeDeepLinkSessionId(getIntent(), watchController);
             if (initialDeepLinkSid != null) {
@@ -448,6 +454,7 @@ public final class MainActivity extends Activity
                 return;
             }
             boolean wantQSheet = TerminalUiKit.extractAndConsumeOpenQuestionSheetExtra(intent);
+            maybeOpenReviewConfirm(intent);
             String deepLinkSid =
                     TerminalUiKit.extractAndConsumeDeepLinkSessionId(intent, watchController);
             if (deepLinkSid != null) {
@@ -1046,6 +1053,55 @@ public final class MainActivity extends Activity
         Configuration cfg = getResources().getConfiguration();
         chromeViews.updateResponsiveRailPlacement(cfg, verticalTabDrawer);
         keyDockController.updatePrimaryKeyStripFlexWeights(cfg);
+        statusPillOverlay = new StatusPillOverlay(this, currentPalette());
+        statusPillOverlay.attach(workspaceOverlayRoot);
+        emergencyStopController =
+                new EmergencyStopController(
+                        this,
+                        currentPalette(),
+                        json -> {
+                            if (wsClient != null) {
+                                wsClient.sendEmergencyStop(json);
+                            }
+                        });
+        emergencyStopController.attach(workspaceOverlayRoot);
+        voicePttController =
+                new VoicePttController(
+                        () ->
+                                checkSelfPermission("android.permission.RECORD_AUDIO")
+                                        == android.content.pm.PackageManager.PERMISSION_GRANTED,
+                        SystemClock::uptimeMillis);
+        android.widget.Button ptt = new android.widget.Button(this);
+        ptt.setText("PTT");
+        ptt.setOnTouchListener(
+                (v, event) -> {
+                    if (voicePttController == null) {
+                        return false;
+                    }
+                    int action = event.getActionMasked();
+                    if (action == android.view.MotionEvent.ACTION_DOWN) {
+                        if (voicePttController.press(activeSessionId == null ? "ptt" : activeSessionId)
+                                && wsClient != null
+                                && !voicePttController.emittedFrames().isEmpty()) {
+                            java.util.List<String> frames = voicePttController.emittedFrames();
+                            wsClient.sendVoicePttFrame(frames.get(frames.size() - 1));
+                        }
+                        return true;
+                    }
+                    if (action == android.view.MotionEvent.ACTION_UP
+                            || action == android.view.MotionEvent.ACTION_CANCEL) {
+                        voicePttController.release(activeSessionId == null ? "ptt" : activeSessionId);
+                        return true;
+                    }
+                    return true;
+                });
+        FrameLayout.LayoutParams pttLp =
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pttLp.gravity = android.view.Gravity.BOTTOM | android.view.Gravity.END;
+        pttLp.bottomMargin = 160;
+        pttLp.rightMargin = 24;
+        workspaceOverlayRoot.addView(ptt, pttLp);
     }
 
     private void installWindowInsetsHandling() {
@@ -1712,6 +1768,67 @@ public final class MainActivity extends Activity
         if (sessions.isEmpty() && wsAuthed) {
             persistWorkspaceSnapshotNow();
         }
+    }
+
+    @Override
+    public void onAguiInterrupt(String interruptJson) {
+        if (isFinishing() || isDestroyed() || interruptJson == null || interruptJson.isEmpty()) {
+            return;
+        }
+        try {
+            AguiInterruptEnvelope.Interrupt interrupt =
+                    AguiInterruptEnvelope.parseSseOrNdjson(interruptJson);
+            AguiInterruptApprovalSheet.show(
+                    this,
+                    currentPalette(),
+                    interrupt,
+                    (parsed, decision) -> {
+                        AguiInterruptEnvelope.Resume unsigned =
+                                AguiInterruptEnvelope.unsignedResume(parsed, decision);
+                        String sig = "";
+                        try {
+                            sig = PhysicalApprovalCrypto.signResumeHex(unsigned);
+                        } catch (Exception ignored) {
+                            sig = "";
+                        }
+                        if (wsClient != null) {
+                            wsClient.sendAguiResume(
+                                    AguiInterruptEnvelope.canonicalResumeJson(
+                                            new AguiInterruptEnvelope.Resume(
+                                                    unsigned.tenantId(),
+                                                    unsigned.runId(),
+                                                    unsigned.interruptId(),
+                                                    unsigned.payloadSha256(),
+                                                    unsigned.decision(),
+                                                    unsigned.batchLeaseScope(),
+                                                    unsigned.nonce(),
+                                                    unsigned.expiresAtEpochMs(),
+                                                    "ES256",
+                                                    sig)));
+                        }
+                    });
+        } catch (RuntimeException ignored) {
+            // Fail closed: malformed interrupts never open the sheet.
+        }
+    }
+
+    @Override
+    public void onEmergencyStopAck(String ackJson) {
+        if (statusPillOverlay != null) {
+            statusPillOverlay.show(ackJson == null ? "STOP" : ackJson);
+        }
+    }
+
+    private void maybeOpenReviewConfirm(android.content.Intent intent) {
+        if (intent == null || intent.getData() == null) {
+            return;
+        }
+        String raw = intent.getData().toString();
+        if (!DeepLinkReviewUriValidator.isSafe(raw)) {
+            return;
+        }
+        ReviewConfirmSheet.show(
+                this, currentPalette(), DeepLinkReviewUriValidator.parse(raw), (link, signatureHex) -> {});
     }
 
     @Override

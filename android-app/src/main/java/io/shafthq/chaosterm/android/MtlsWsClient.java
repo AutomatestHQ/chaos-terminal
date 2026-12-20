@@ -120,6 +120,10 @@ public final class MtlsWsClient implements AutoCloseable {
         default void onSessionExited(String sessionId, String title, int exitCode) {}
 
         default void onHostSudoMetadataUpdated() {}
+
+        default void onAguiInterrupt(String interruptJson) {}
+
+        default void onEmergencyStopAck(String ackJson) {}
     }
 
     public record SessionAlertEvent(
@@ -398,6 +402,19 @@ public final class MtlsWsClient implements AutoCloseable {
         synchronized (this) {
             this.localDesiredAllowSudo = allowSudo;
         }
+    }
+
+    public void sendEmergencyStop(String stopJson) {
+        enqueueEnvelopeIfConnected(
+                WsEnvelope.builder(WsEnvelope.TYPE_CC_EMERGENCY_STOP).data(stopJson).build());
+    }
+
+    public void sendVoicePttFrame(String voiceJson) {
+        enqueueEnvelopeIfConnected(WsEnvelope.builder(WsEnvelope.TYPE_VOICE_PTT).data(voiceJson).build());
+    }
+
+    public void sendAguiResume(String resumeJson) {
+        enqueueEnvelopeIfConnected(WsEnvelope.builder(WsEnvelope.TYPE_AGUI_RESUME).data(resumeJson).build());
     }
 
     public void sendSudoPolicyUpdate(boolean allowSudo) {
@@ -2259,6 +2276,24 @@ public final class MtlsWsClient implements AutoCloseable {
                                     ? msg.message()
                                     : "Workstation protocol error";
                     postProtocolError(errMsg);
+                    break;
+                }
+                case WsEnvelope.TYPE_AGUI_INTERRUPT: {
+                    final String interruptJson = msg.data() != null ? msg.data() : "";
+                    if (!interruptJson.isEmpty()
+                            && interruptJson.length() <= io.shafthq.chaosterm.core.AguiInterruptEnvelope.MAX_PAYLOAD_CHARS) {
+                        try {
+                            io.shafthq.chaosterm.core.AguiInterruptEnvelope.parseSseOrNdjson(interruptJson);
+                            mainHandler.post(() -> listener.onAguiInterrupt(interruptJson));
+                        } catch (IllegalArgumentException ignored) {
+                            postProtocolError("Malformed AG-UI interrupt");
+                        }
+                    }
+                    break;
+                }
+                case WsEnvelope.TYPE_STOP_ACK: {
+                    final String ackJson = msg.data() != null ? msg.data() : "";
+                    mainHandler.post(() -> listener.onEmergencyStopAck(ackJson));
                     break;
                 }
                 default:

@@ -44,6 +44,11 @@ public final class WsEnvelope {
     public static final String TYPE_SESSION_REPLAY_COMPLETE = "SESSION_REPLAY_COMPLETE";
     public static final String TYPE_UPDATE_HOST_SETTINGS = "UPDATE_HOST_SETTINGS";
     public static final String TYPE_SET_SUDO_POLICY = "SET_SUDO_POLICY";
+    public static final String TYPE_AGUI_INTERRUPT = "AGUI_INTERRUPT";
+    public static final String TYPE_AGUI_RESUME = "AGUI_RESUME";
+    public static final String TYPE_VOICE_PTT = "VOICE_PTT";
+    public static final String TYPE_CC_EMERGENCY_STOP = "CC_EMERGENCY_STOP";
+    public static final String TYPE_STOP_ACK = "STOP_ACK";
 
     public static final String ALERT_NEEDS_INPUT = "NEEDS_INPUT";
     public static final String ALERT_TASK_FINISHED = "TASK_FINISHED";
