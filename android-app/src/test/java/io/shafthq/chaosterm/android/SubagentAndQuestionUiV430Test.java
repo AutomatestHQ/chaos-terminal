@@ -654,19 +654,73 @@ public final class SubagentAndQuestionUiV430Test {
     }
 
     @Test
+    public void agentQuestionBannerAlertResolutionPrefersActivePromptAndCollapsesWhitespace() {
+        // Single \r and \t normalize to single spaces just like multiple spaces / newlines.
+        Assert.assertEquals(
+                TerminalUiKit.AgentQuestionBannerPolicy.normalizeQuestion(
+                        "Pick\tone\rnow", raw -> raw),
+                "Pick one now");
+        Assert.assertEquals(
+                TerminalUiKit.AgentQuestionBannerPolicy.normalizeQuestion(
+                        "Pick  one\nnow", raw -> raw),
+                "Pick one now");
+
+        // Alert without questionPrompt prefers active session's structured prompt over preview msg.
+        TerminalUiKit.AgentQuestionBannerPolicy.AlertPrompt fromActive =
+                TerminalUiKit.AgentQuestionBannerPolicy.resolveNeedsInputAlertPrompt(
+                        null, 0, "preview line", "Full active question?", 3, "older preview");
+        Assert.assertEquals(fromActive.rawQuestion(), "Full active question?");
+        Assert.assertEquals(fromActive.optionCount(), 3);
+
+        TerminalUiKit.AgentQuestionBannerPolicy policy =
+                new TerminalUiKit.AgentQuestionBannerPolicy();
+        policy.bind("s1", true, false, true, "Full active question?", 3, 1, raw -> raw);
+        Assert.assertTrue(policy.onUserDismissed());
+        Assert.assertFalse(
+                policy.onNeedsInputAlert(
+                        "s1", fromActive.rawQuestion(), fromActive.optionCount(), raw -> raw));
+        Assert.assertEquals(policy.dismissedFingerprint(), "s1|Full active question?|3");
+
+        // Explicit alert questionPrompt wins over active session prompt.
+        TerminalUiKit.AgentQuestionBannerPolicy.AlertPrompt fromAlert =
+                TerminalUiKit.AgentQuestionBannerPolicy.resolveNeedsInputAlertPrompt(
+                        "New alert question?", 2, "preview", "Full active question?", 3, "old");
+        Assert.assertEquals(fromAlert.rawQuestion(), "New alert question?");
+        Assert.assertEquals(fromAlert.optionCount(), 2);
+        Assert.assertTrue(
+                policy.onNeedsInputAlert(
+                        "s1", fromAlert.rawQuestion(), fromAlert.optionCount(), raw -> raw));
+        Assert.assertNull(policy.dismissedFingerprint());
+
+        // Fallback to alert message when neither side carries a structured prompt.
+        TerminalUiKit.AgentQuestionBannerPolicy.AlertPrompt fromMsg =
+                TerminalUiKit.AgentQuestionBannerPolicy.resolveNeedsInputAlertPrompt(
+                        null, 0, "msg fallback", "", 0, "preview fallback");
+        Assert.assertEquals(fromMsg.rawQuestion(), "msg fallback");
+        Assert.assertEquals(fromMsg.optionCount(), 0);
+    }
+
+    @Test
     public void androidIssue107And108SourceInvariantsHold() throws Exception {
         String uiKit = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/TerminalUiKit.java");
         Assert.assertTrue(
-                uiKit.contains("viewportFrame.addView(buildAgentQuestionBanner(pal), questionBannerLp);"));
+                uiKit.contains("topViewportOverlay.addView(buildAgentQuestionBanner(pal), questionBannerLp);"));
+        Assert.assertTrue(
+                uiKit.contains("topViewportOverlay.addView(buildSyncSpinnerPill(pal), syncPillLp);"));
+        Assert.assertTrue(uiKit.contains("viewportFrame.addView(topViewportOverlay, topOverlayLp);"));
         Assert.assertFalse(
                 uiKit.contains("addHudChildWithBottomMargin(topHudHeaderSlot, buildAgentQuestionBanner(pal)"));
         Assert.assertTrue(uiKit.contains("if (!headerSlotSyncPosted) {"));
         Assert.assertTrue(uiKit.contains("topHudHeaderSlot.removeCallbacks(syncHeaderSlotVisibilityRunnable);"));
         Assert.assertTrue(uiKit.contains("agentQuestionBannerView.removeCallbacks(debouncedHideQuestionBannerRunnable);"));
+        Assert.assertTrue(uiKit.contains("sanitized.replaceAll(\"\\\\s+\", \" \").trim();"));
 
         String main = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
+        Assert.assertTrue(main.contains("resolveNeedsInputAlertPrompt("));
         Assert.assertTrue(main.contains("chromeViews.onNeedsInputAlert(sid, alertRawQ, alertOptCount);"));
         Assert.assertTrue(main.contains("chromeViews.onUserInputSubmittedForActiveSession(activeSessionId);"));
+        Assert.assertTrue(main.contains("public void onQuestionAnswerDispatched(String sessionId)"));
+        Assert.assertTrue(main.contains("detachActiveModalFocusListener(null);"));
         Assert.assertTrue(main.contains("detachActiveModalFocusListener(dialog);"));
         Assert.assertFalse(main.contains("chromeViews.unDismissAgentQuestionBanner();"));
         int catchIdx = main.indexOf("} catch (RuntimeException ignored) {\n            detachActiveModalFocusListener(dialog);");
@@ -674,6 +728,11 @@ public final class SubagentAndQuestionUiV430Test {
         int nextClose = main.indexOf("    }\n", catchIdx);
         Assert.assertTrue(
                 main.substring(catchIdx, nextClose).contains("settingsController.clearActiveSettingsRefreshHook();"));
+
+        String copySheet =
+                readAndroidSource(
+                        "src/main/java/io/shafthq/chaosterm/android/TerminalCopySheetController.java");
+        Assert.assertTrue(copySheet.contains("host.onQuestionAnswerDispatched(session.sessionId());"));
 
         String settings =
                 readAndroidSource(
@@ -690,6 +749,7 @@ public final class SubagentAndQuestionUiV430Test {
         Path direct = Path.of(relPath);
         Path candidate =
                 Files.exists(direct) ? direct : Path.of("android-app").resolve(relPath);
-        return new String(Files.readAllBytes(candidate), StandardCharsets.UTF_8);
+        return new String(Files.readAllBytes(candidate), StandardCharsets.UTF_8)
+                .replace("\r\n", "\n");
     }
 }

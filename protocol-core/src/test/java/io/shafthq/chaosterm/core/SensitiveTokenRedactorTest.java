@@ -229,6 +229,17 @@ public final class SensitiveTokenRedactorTest {
         Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\\\Users\\\\mary jane\r\nnext"), "~\nnext");
         Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\r\n"), "~");
 
+        // Adv R1: bare '\r' mid-string Unix/Windows; lowercase EOF intentionally capped at {1,2}+ (3 words)
+        // so 4-word "/Users/alice failed to open" preserves trailing prose while 3-word lowercase EOF redacts.
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane\rnext"), "~ next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("mac=/Users/mary jane\rnext"), "mac=~ next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\rnext"), "~ next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("win=C:\\Users\\mary jane\rnext"), "win=~ next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane watson"), "~");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane watson"), "~");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/alice failed to open"), "~ failed to open");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\alice failed to open"), "~ failed to open");
+
         // #107: Windows lowercase Unicode EOF (NFC & NFD), single-word ':', and lone/trailing apostrophe
         Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\josé garcía"), "~");
         Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\jose\u0301 garci\u0301a"), "~");

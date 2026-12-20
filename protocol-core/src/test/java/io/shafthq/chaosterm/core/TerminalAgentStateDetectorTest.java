@@ -1290,7 +1290,13 @@ public final class TerminalAgentStateDetectorTest {
         Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("Please choose one:").find());
         Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("Which option should I run?").find());
         Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("To Unblock:").find());
+        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("**To Unblock:**").find());
+        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("**Decision Needed:**").find());
+        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("**Action Required:**").find());
+        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("**Next Action Needed:**").find());
         Assert.assertTrue(TerminalAgentPatterns.ACTIVE_BACKGROUND_TASKS_PATTERN.matcher("1 subagent").find());
+        Assert.assertFalse(TerminalAgentPatterns.ACTIVE_BACKGROUND_TASKS_PATTERN.matcher("2 subagents\nwere updated").find());
+        Assert.assertFalse(TerminalAgentPatterns.ACTIVE_BACKGROUND_TASKS_PATTERN.matcher("2 subagents\r\nwere updated").find());
 
         // Exact #108 reproduction screen
         det.onUserInput("continue orchestration\r".getBytes(StandardCharsets.UTF_8), 1_000L);
@@ -1388,6 +1394,30 @@ public final class TerminalAgentStateDetectorTest {
                 Assert.assertNull(step.alert(), "Zero duplicate alerts during 1 Hz child blips at sec=" + sec);
             }
             Assert.assertEquals(oscillations, 0, "Expected 0 WORKING <-> NEEDS_INPUT oscillations over 60s");
+        }
+
+        // 1b. Adv R1: 60s of continuous sustained agyChild over highConfidenceInteractive menu + active subagent -> 0 drops/oscillations
+        {
+            AnsiTerminalBuffer buf = new AnsiTerminalBuffer(100, 30, 256);
+            TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
+            det.onPtyOutput(
+                    "\u001B[2J\u001B[H"
+                            + "Do you want to proceed?\r\n"
+                            + "❯ 1. Yes\r\n"
+                            + "  2. No\r\n"
+                            + "• Agent(worker) Running checks... · 5m10s\r\n"
+                            + "? for shortcuts · 1 subagent",
+                    1_000L);
+            StepEvaluation init = det.evaluate(agyIdle, 1_700L);
+            Assert.assertEquals(init.currentState(), ActivityState.NEEDS_INPUT);
+            Assert.assertNotNull(init.alert());
+
+            for (int sec = 1; sec <= 60; sec++) {
+                StepEvaluation step = det.evaluate(agyChild, 1_700L + sec * 1_000L);
+                Assert.assertEquals(step.currentState(), ActivityState.NEEDS_INPUT,
+                        "Sustained subagent child process must not drop highConfidenceInteractive NEEDS_INPUT at sec=" + sec);
+                Assert.assertNull(step.alert(), "Zero duplicate alerts during sustained child activity at sec=" + sec);
+            }
         }
 
         // 2. Per-fingerprint >= 4,000ms re-arm cooldown after unprompted exit; distinct prompt & user input bypass

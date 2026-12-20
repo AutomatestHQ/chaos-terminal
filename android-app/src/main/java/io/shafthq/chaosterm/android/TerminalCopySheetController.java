@@ -63,6 +63,8 @@ final class TerminalCopySheetController {
 
         default void onTopHudChildVisibilityChanged() {}
 
+        default void onQuestionAnswerDispatched(String sessionId) {}
+
         default void recordMobileSessionSpawnRequest(String title, boolean headed, int cols, int rows) {}
     }
 
@@ -1638,6 +1640,7 @@ final class TerminalCopySheetController {
                             if (dispatched) {
                                 sheet.dismiss();
                                 session.clearQuestionPrompt();
+                                host.onQuestionAnswerDispatched(session.sessionId());
                             } else {
                                 Toast.makeText(
                                                 activity,

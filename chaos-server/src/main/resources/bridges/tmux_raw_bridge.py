@@ -432,21 +432,33 @@ def read_exact(fd, count):
     return bytes(buf)
 
 
-def read_nonblocking(fd):
+MAX_BOOTSTRAP_BYTES = 2 * 1024 * 1024
+
+
+def read_nonblocking(fd, max_bytes=MAX_BOOTSTRAP_BYTES):
+    if max_bytes <= 0:
+        return b"", True
     chunks = []
+    total = 0
+    truncated = False
     while True:
+        rem = max_bytes - total
+        if rem <= 0:
+            truncated = True
+            break
         try:
-            c = os.read(fd, 65536)
+            c = os.read(fd, min(65536, rem))
             if not c:
                 break
             chunks.append(c)
+            total += len(c)
         except BlockingIOError:
             break
         except OSError as e:
             if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
                 break
             raise
-    return b"".join(chunks)
+    return b"".join(chunks), truncated
 
 
 def _merge_history_and_fifo(raw_history, pre_fifo):
@@ -455,12 +467,19 @@ def _merge_history_and_fifo(raw_history, pre_fifo):
     if not raw_history:
         return pre_fifo
     pre_trimmed = pre_fifo.rstrip(b"\r\n")
-    if pre_trimmed and raw_history.endswith(pre_trimmed):
+    if (
+        pre_trimmed
+        and (len(pre_trimmed) >= 2 or len(pre_trimmed) == len(raw_history))
+        and raw_history.endswith(pre_trimmed)
+    ):
         return raw_history + pre_fifo[len(pre_trimmed) :]
-    max_k = min(len(raw_history), len(pre_fifo), 4096)
+    raw_mv = memoryview(raw_history)
+    pre_mv = memoryview(pre_fifo)
+    raw_len = len(raw_mv)
+    max_k = min(raw_len, len(pre_mv), 4096)
     for k in range(max_k, 0, -1):
-        if raw_history.endswith(pre_fifo[:k]):
-            if k >= 2 or k == len(raw_history):
+        if raw_mv[raw_len - k :] == pre_mv[:k]:
+            if (k >= 2 or k == raw_len) and pre_mv[:k].tobytes().strip(b"\r\n"):
                 return raw_history + pre_fifo[k:]
             break
     return raw_history + pre_fifo
@@ -516,9 +535,13 @@ subprocess.run(
     capture_output=True,
 )
 raw_history = capture_existing_history()
-pre_fifo = read_nonblocking(fifo_fd)
+pre_fifo, pre_fifo_truncated = read_nonblocking(fifo_fd)
 if pre_fifo:
-    raw_history = _merge_history_and_fifo(raw_history, pre_fifo)
+    raw_history = (
+        raw_history + pre_fifo
+        if pre_fifo_truncated
+        else _merge_history_and_fifo(raw_history, pre_fifo)
+    )
 fl = fcntl.fcntl(fifo_fd, fcntl.F_GETFL)
 fcntl.fcntl(fifo_fd, fcntl.F_SETFL, fl & ~os.O_NONBLOCK)
 
@@ -670,7 +693,6 @@ if cursor_hidden:
     mode_parts.append(seq_25l)
 mode_prefix = b"".join(mode_parts)
 
-MAX_BOOTSTRAP_BYTES = 2 * 1024 * 1024
 sync_reset = bytes([27, 92, 27]) + b"[0m"
 if len(mode_prefix) + len(raw_history) > MAX_BOOTSTRAP_BYTES:
     budget = max(0, MAX_BOOTSTRAP_BYTES - len(mode_prefix) - len(sync_reset))
@@ -974,12 +996,14 @@ def terminate_attach_client():
                 except ProcessLookupError:
                     return
                 except Exception:
-                    return
+                    pass
             except Exception:
                 try:
                     os.kill(pid, sig)
-                except Exception:
+                except ProcessLookupError:
                     return
+                except Exception:
+                    pass
         deadline = time.monotonic() + wait_s
         while time.monotonic() < deadline:
             with _terminate_lock:

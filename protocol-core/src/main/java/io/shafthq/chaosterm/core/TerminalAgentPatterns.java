@@ -79,7 +79,7 @@ final class TerminalAgentPatterns {
                     + "|\\b[1-9]\\d*\\s+(?:running|active|background|delegated)\\s+(?:sub-?agents?|agents?)\\b" + PAST_TENSE_TASK_COMPLETION_NEG_LOOKAHEAD
                     + "|\\b[1-9]\\d*\\s+(?:sub-?agents?|agents?)\\s+(?:running|active|working|in\\s+progress|pending)\\b"
                     + "|(?:^\\s*[●•\\u2801-\\u28FF✢✳✶✻✽◐◓◑◒]\\s*|[·•|]\\s*)[1-9]\\d*\\s+(?:local\\s+|remote\\s+)?(?:sub-?agents?|agents?|bashes|shells|bg\\s+tasks?)(?=\\s*(?:$|[·•|]|running\\b|active\\b|working\\b))" + PAST_TENSE_TASK_COMPLETION_NEG_LOOKAHEAD
-                    + "|^\\s*[1-9]\\d*\\s+(?:local\\s+|remote\\s+)?(?:sub-?agents?|agents?|bashes|shells|bg\\s+tasks?)(?=\\s*(?:$|[·•|]|running\\b|active\\b|working\\b))" + PAST_TENSE_TASK_COMPLETION_NEG_LOOKAHEAD
+                    + "|^\\s*[1-9]\\d*\\s+(?:local\\s+|remote\\s+)?(?:sub-?agents?|agents?|bashes|shells|bg\\s+tasks?)(?=[ \\t]*(?:$|[·•|]|running\\b|active\\b|working\\b|in\\s+background\\b))(?!\\r?\\n[ \\t]*(?-i:[a-z]))" + PAST_TENSE_TASK_COMPLETION_NEG_LOOKAHEAD
                     + "|\\b(?:active\\s+sub-?agents?|running\\s+sub-?agents?|sub-?agents?|background\\s+tasks?|bg\\s+tasks?)\\s*:\\s*[1-9]\\d*\\b"
                     + "|\\bWAITING_FOR_SUBAGENTS\\b"
                     + "|\\b(?:sub-?agents?|agents?|background\\s+(?:tasks?|shells?|commands?|jobs?|agents?))\\s+(?:running|active|working|in\\s+progress)\\b"
@@ -232,7 +232,7 @@ final class TerminalAgentPatterns {
 
     static final Pattern DECISION_UNBLOCK_HEADER_PATTERN = Pattern.compile(
             "(?i)^\\s*(?:[#\\-*•]+\\s*)?(?:\\*\\*|__)?(?:"
-                    + "(?:To\\s+Unblock|Unblock\\s+Options|Decision\\s+Needed|Action\\s+Required|Next\\s+Action\\s+Needed)(?:\\*\\*|__)?\\s*(?::|$)"
+                    + "(?:To\\s+Unblock|Unblock\\s+Options|Decision\\s+Needed|Action\\s+Required|Next\\s+Action\\s+Needed)(?::(?:\\*\\*|__)?|(?:\\*\\*|__)?\\s*(?::|$))"
                     + "|(?:Please\\s+choose|Which\\s+option)\\b)");
 
     static final Pattern WAITING_ON_SUBAGENTS_PROSE_PATTERN = Pattern.compile(

@@ -132,11 +132,24 @@ public final class AndroidLockConfig {
                     "Existing " + ASSET_PROPERTIES_NAME + " asset stream is null");
         }
         byte[] raw = readBoundedAssetBytes(in);
+        if (raw.length == 0) {
+            throw new IllegalStateException(
+                    "Empty " + ASSET_PROPERTIES_NAME + " asset");
+        }
+        boolean hasNonWhitespace = false;
         for (int i = 0; i < raw.length; i++) {
-            if (raw[i] == 0) {
+            int u = raw[i] & 0xFF;
+            if ((u < 0x20 && u != '\t' && u != '\n' && u != '\r') || u == 0x7F) {
                 throw new IllegalStateException(
-                        "Corrupt binary content in " + ASSET_PROPERTIES_NAME + " asset");
+                        "Corrupt binary/control content in " + ASSET_PROPERTIES_NAME + " asset");
             }
+            if (u != ' ' && u != '\t' && u != '\n' && u != '\r') {
+                hasNonWhitespace = true;
+            }
+        }
+        if (!hasNonWhitespace) {
+            throw new IllegalStateException(
+                    "Whitespace-only " + ASSET_PROPERTIES_NAME + " asset");
         }
         Properties props = new Properties();
         try {
@@ -144,6 +157,10 @@ public final class AndroidLockConfig {
         } catch (IOException | IllegalArgumentException e) {
             throw new IllegalStateException(
                     "Corrupt or unparseable " + ASSET_PROPERTIES_NAME + " asset", e);
+        }
+        if (props.isEmpty()) {
+            throw new IllegalStateException(
+                    "No properties found in existing " + ASSET_PROPERTIES_NAME + " asset");
         }
         return props;
     }

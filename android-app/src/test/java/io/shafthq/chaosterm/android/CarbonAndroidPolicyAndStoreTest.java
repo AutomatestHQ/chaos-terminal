@@ -336,6 +336,27 @@ public final class CarbonAndroidPolicyAndStoreTest {
         Assert.assertThrows(
                 IllegalStateException.class,
                 () -> AndroidLockConfig.loadFromAssets(name -> null));
+
+        // 0-byte, whitespace-only, comment-only, and ASCII control-byte assets MUST fail closed.
+        Assert.assertThrows(
+                IllegalStateException.class,
+                () -> AndroidLockConfig.loadFromAssets(name -> new ByteArrayInputStream(new byte[0])));
+        byte[] wsOnly = "   \r\n\t  \n".getBytes(StandardCharsets.ISO_8859_1);
+        Assert.assertThrows(
+                IllegalStateException.class,
+                () -> AndroidLockConfig.loadFromAssets(name -> new ByteArrayInputStream(wsOnly)));
+        byte[] commentsOnly = "# comment only\n".getBytes(StandardCharsets.ISO_8859_1);
+        Assert.assertThrows(
+                IllegalStateException.class,
+                () ->
+                        AndroidLockConfig.loadFromAssets(
+                                name -> new ByteArrayInputStream(commentsOnly)));
+        for (int bad : new int[] {0x01, 0x1B, 0x7F}) {
+            byte[] ctrl = new byte[] {'A', '=', (byte) bad, '1'};
+            Assert.assertThrows(
+                    IllegalStateException.class,
+                    () -> AndroidLockConfig.loadFromAssets(name -> new ByteArrayInputStream(ctrl)));
+        }
     }
 
     @Test

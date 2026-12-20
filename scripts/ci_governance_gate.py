@@ -457,7 +457,9 @@ def check_budget(repo_root: Path) -> list[str]:
             errors.append(f"Budget-tracked file does not exist: {rel_path}")
             return None
         raw_bytes = fpath.read_bytes().replace(b"\r\n", b"\n")
-        lines = raw_bytes.replace(b"\r", b"\n").splitlines()
+        lines = raw_bytes.replace(b"\r", b"\n").split(b"\n")
+        if lines and lines[-1] == b"":
+            lines.pop()
         return raw_bytes, lines
 
     def _enforce_line_byte_cap(rel_path: str, lines: list[bytes]) -> None:
@@ -750,7 +752,7 @@ def _extract_markdown_intro(md_text: str) -> str:
     for idx, line in enumerate(lines):
         if _MD_H2_RE.match(line):
             return "\n".join(lines[:idx])
-    return md_text
+    return "\n".join(lines)
 
 
 def _assert_singleton_value(

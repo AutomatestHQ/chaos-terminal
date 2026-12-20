@@ -158,14 +158,34 @@ final class TerminalUiKit {
             return pendingDebouncedHide;
         }
 
+        record AlertPrompt(String rawQuestion, int optionCount) {}
+
+        static AlertPrompt resolveNeedsInputAlertPrompt(
+                String alertQuestion,
+                int alertOptCount,
+                String alertMessage,
+                String activeQuestion,
+                int activeOptCount,
+                String activePreview) {
+            if (alertQuestion != null && !alertQuestion.isEmpty()) {
+                return new AlertPrompt(alertQuestion, Math.max(0, alertOptCount));
+            }
+            if (activeQuestion != null && !activeQuestion.isEmpty()) {
+                return new AlertPrompt(activeQuestion, Math.max(0, activeOptCount));
+            }
+            if (alertMessage != null && !alertMessage.isEmpty()) {
+                return new AlertPrompt(alertMessage, 0);
+            }
+            return new AlertPrompt(activePreview == null ? "" : activePreview, 0);
+        }
+
         static String normalizeQuestion(String rawQuestion, Function<String, String> sanitizer) {
             String safeRaw = rawQuestion == null ? "" : rawQuestion;
             String sanitized = sanitizer != null ? sanitizer.apply(safeRaw) : safeRaw;
             if (sanitized == null) {
                 sanitized = "";
             }
-            String cleanOneLine =
-                    sanitized.replace('\n', ' ').replaceAll("\\s{2,}", " ").trim();
+            String cleanOneLine = sanitized.replaceAll("\\s+", " ").trim();
             return cleanOneLine.isEmpty() ? DEFAULT_AGENT_QUESTION_TEXT : cleanOneLine;
         }
 
@@ -1675,17 +1695,20 @@ final class TerminalUiKit {
                     buildLoadingHandshakeCard(pal),
                     new FrameLayout.LayoutParams(wrap, wrap, Gravity.CENTER));
 
-            // ADV2-UX-02 & ADV2-UX-04: Zero-SIGWINCH HUD & compact bottom-end Jump pill
-            FrameLayout.LayoutParams syncPillLp =
-                    new FrameLayout.LayoutParams(wrap, wrap, Gravity.TOP | Gravity.END);
-            syncPillLp.setMargins(d(8), d(8), d(10), 0);
-            viewportFrame.addView(buildSyncSpinnerPill(pal), syncPillLp);
-
-            // ADV1-UX-02A: Zero-SIGWINCH top overlay keeps banner show/hide off PTY resize flow.
-            FrameLayout.LayoutParams questionBannerLp =
+            // ADV1-UX-02A, ADV2-UX-02 & ADV2-UX-04: Zero-SIGWINCH top overlay stacks Sync pill below banner.
+            LinearLayout topViewportOverlay = new LinearLayout(activity);
+            topViewportOverlay.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams questionBannerLp =
+                    new LinearLayout.LayoutParams(match, wrap);
+            questionBannerLp.bottomMargin = d(4);
+            topViewportOverlay.addView(buildAgentQuestionBanner(pal), questionBannerLp);
+            LinearLayout.LayoutParams syncPillLp = new LinearLayout.LayoutParams(wrap, wrap);
+            syncPillLp.gravity = Gravity.END;
+            topViewportOverlay.addView(buildSyncSpinnerPill(pal), syncPillLp);
+            FrameLayout.LayoutParams topOverlayLp =
                     new FrameLayout.LayoutParams(match, wrap, Gravity.TOP);
-            questionBannerLp.setMargins(d(8), d(6), d(8), 0);
-            viewportFrame.addView(buildAgentQuestionBanner(pal), questionBannerLp);
+            topOverlayLp.setMargins(d(8), d(6), d(8), 0);
+            viewportFrame.addView(topViewportOverlay, topOverlayLp);
 
             LinearLayout bottomHudOverlay = new LinearLayout(activity);
             bottomHudOverlay.setOrientation(LinearLayout.VERTICAL);

@@ -1102,6 +1102,14 @@ public final class TerminalAgentStateDetector {
                 return buildStepEvaluation(prevState, effectiveAgent, null);
             }
             if (!strongResume) {
+                if (hasActiveSubagentsNow) {
+                    PromptMatch currentPrompt = getCachedPromptMatch(
+                            nonEmptyLines, effectiveAgent, true, hardForegroundSpinnerBusy);
+                    if (currentPrompt != null && currentPrompt.highConfidenceInteractive) {
+                        this.unpromptedNeedsInputResumeSinceMs = -1L;
+                        return buildStepEvaluation(prevState, effectiveAgent, null);
+                    }
+                }
                 if (this.unpromptedNeedsInputResumeSinceMs < 0L) {
                     this.unpromptedNeedsInputResumeSinceMs = nowMillis;
                 }

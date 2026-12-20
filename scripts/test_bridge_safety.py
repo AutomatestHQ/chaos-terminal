@@ -439,6 +439,65 @@ class TmuxRawBridgeSafetyTest(unittest.TestCase):
         fn()
         self.assertEqual(written, [b"hello"])
 
+    @unittest.skipIf(os.name == "nt", "POSIX-only non-blocking pipe test")
+    def test_read_nonblocking_caps_bytes_and_leaves_excess_in_pipe(self):
+        tree = _parse_ast(TMUX_BRIDGE_PATH)
+        max_assign = _extract_top_level_assign(tree, "MAX_BOOTSTRAP_BYTES")
+        const_ns = {}
+        exec(compile(ast.Module(body=[max_assign], type_ignores=[]), str(TMUX_BRIDGE_PATH), "exec"), {"__builtins__": {}}, const_ns)
+        max_bootstrap = const_ns["MAX_BOOTSTRAP_BYTES"]
+        self.assertIsInstance(max_bootstrap, int)
+        self.assertGreater(max_bootstrap, 0)
+        read_nb = _compile_func(
+            TMUX_BRIDGE_PATH,
+            "read_nonblocking",
+            {"os": os, "errno": errno, "MAX_BOOTSTRAP_BYTES": max_bootstrap},
+        )
+        rfd, wfd = os.pipe()
+        try:
+            os.set_blocking(rfd, False)
+            os.set_blocking(wfd, False)
+            self.assertEqual(read_nb(rfd, max_bytes=4), (b"", False))
+            os.write(wfd, b"abc")
+            self.assertEqual(read_nb(rfd, max_bytes=0), (b"", True))
+            self.assertEqual(read_nb(rfd, max_bytes=10), (b"abc", False))
+            os.write(wfd, b"wxyz")
+            self.assertEqual(read_nb(rfd, max_bytes=4), (b"wxyz", True))
+            self.assertEqual(read_nb(rfd, max_bytes=4), (b"", False))
+            os.write(wfd, b"abcdefghij")
+            self.assertEqual(read_nb(rfd, max_bytes=4), (b"abcd", True))
+            self.assertEqual(read_nb(rfd, max_bytes=64), (b"efghij", False))
+        finally:
+            os.close(rfd)
+            os.close(wfd)
+
+    def test_merge_history_and_fifo_edge_cases(self):
+        merge = _compile_func(TMUX_BRIDGE_PATH, "_merge_history_and_fifo", {})
+        # Empty inputs
+        self.assertEqual(merge(b"", b""), b"")
+        self.assertEqual(merge(b"hist", b""), b"hist")
+        self.assertEqual(merge(b"", b"fifo"), b"fifo")
+        # CRLF tail overlap & blank-line-only overlap preserved
+        self.assertEqual(merge(b"line1\nline2", b"line2\r\n"), b"line1\nline2\r\n")
+        self.assertEqual(merge(b"abc", b"abc\r\n"), b"abc\r\n")
+        self.assertEqual(merge(b"abc", b"\r\n"), b"abc\r\n")
+        self.assertEqual(merge(b"A\r\n", b"\r\nB\r\n"), b"A\r\n\r\nB\r\n")
+        # 1-byte guard: skip accidental 1-byte overlap unless full history is 1 byte
+        self.assertEqual(merge(b"abcd", b"dXYZ"), b"abcddXYZ")
+        self.assertEqual(merge(b"pass", b"s"), b"passs")
+        self.assertEqual(merge(b"d", b"dXYZ"), b"dXYZ")
+        self.assertEqual(merge(b"A", b"A\r\n"), b"A\r\n")
+        # Repeated line & non-matching divergence
+        self.assertEqual(merge(b"dup\ndup\n", b"dup\nNEXT"), b"dup\ndup\nNEXT")
+        self.assertEqual(merge(b"aaa\nbbb\n", b"aaa\nccc\n"), b"aaa\nbbb\naaa\nccc\n")
+        self.assertEqual(merge(b"prefix-1234", b"prefix-5678"), b"prefix-1234prefix-5678")
+        # ANSI divergence vs ANSI overlap
+        self.assertEqual(
+            merge(b"\x1b[31mhi\x1b[0m", b"\x1b[32mhi\x1b[0m"),
+            b"\x1b[31mhi\x1b[0m\x1b[32mhi\x1b[0m",
+        )
+        self.assertEqual(merge(b"prompt \x1b[32mok", b"\x1b[32mok\r\n"), b"prompt \x1b[32mok\r\n")
+
     @unittest.skipIf(os.name == "nt", "POSIX-only uid/FIFO dir test")
     def test_cleanup_stale_fifos_reaps_only_old_empty_dirs(self):
         uid = os.getuid()

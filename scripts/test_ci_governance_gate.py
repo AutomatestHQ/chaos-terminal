@@ -933,12 +933,27 @@ class CiGovernanceGateTests(unittest.TestCase):
         # CR/CRLF normalized identically to _lex_markdown; Unicode separators do not split headings/lines.
         cr_md = "Intro\r`v3.5.0`\r\n## Target Section\r\nLine A [ok](doc.md)\rLine B\r\n## Next\r\nTail\r\n"
         self.assertEqual(cgg._extract_markdown_intro(cr_md), "Intro\n`v3.5.0`")
+        self.assertEqual(cgg._extract_markdown_intro("NoHeading\rLine2\r\n"), "NoHeading\nLine2\n")
         self.assertEqual(
             cgg._extract_markdown_section(cr_md, "## Target Section"),
             "## Target Section\nLine A [ok](doc.md)\nLine B",
         )
         self.assertIn("target-section", cgg.compute_gfm_anchors(cr_md))
         self.assertEqual(cgg._extract_markdown_links(cr_md), [(4, "doc.md")])
+
+        # Budget line counting ignores \x0b/\x0c/\x1c-\x1e and does not overcount a trailing newline.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _seed_valid_synthetic_repo(root)
+            budget_path = root / "docs/governance/always-loaded-budget.json"
+            budget = json.loads(budget_path.read_text(encoding="utf-8"))
+            budget["budgets"]["host_shims_l0"]["files"] = ["CLAUDE.md"]
+            budget["budgets"]["host_shims_l0"]["max_lines_each"] = 2
+            budget_path.write_text(json.dumps(budget, indent=2) + "\n", encoding="utf-8")
+            (root / "CLAUDE.md").write_bytes(b"line1\x0bpart\x0cpart\x1cpart\x1dpart\x1epart\nline2\n")
+            self.assertEqual(cgg.check_budget(root), [])
+            (root / "CLAUDE.md").write_bytes(b"line1\nline2\nline3\n")
+            self.assertTrue(any("line count 3 exceeds max_lines_each 2" in e for e in cgg.check_budget(root)))
 
         for sep in ("\u2028", "\x85", "\f", "\v"):
             with self.subTest(sep=repr(sep)):

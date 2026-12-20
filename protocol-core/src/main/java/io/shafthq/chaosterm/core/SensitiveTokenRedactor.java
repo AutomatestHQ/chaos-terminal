@@ -77,7 +77,7 @@ public final class SensitiveTokenRedactor {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        String s = raw.replace("\r\n", "\n").replace('\r', ' ').trim();
+        String s = raw.replace("\r\n", "\n").trim();
         if (s.isEmpty()) {
             return "";
         }
@@ -108,7 +108,7 @@ public final class SensitiveTokenRedactor {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        String s = raw.replace("\r\n", "\n").replace('\r', ' ').trim();
+        String s = raw.replace("\r\n", "\n").trim();
         if (s.isEmpty()) {
             return "";
         }
@@ -177,6 +177,9 @@ public final class SensitiveTokenRedactor {
         }
         if (s.indexOf('\\') >= 0) {
             s = WINDOWS_USERS_REDACT_PATTERN.matcher(s).replaceAll("~");
+        }
+        if (s.indexOf('\r') >= 0) {
+            s = s.replace('\r', ' ');
         }
         if (s.length() >= 32) {
             s = LONG_HEX_REDACT_PATTERN.matcher(s).replaceAll(REDACTED_HEX);

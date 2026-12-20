@@ -562,6 +562,10 @@ public static class HostWinConsoleAttach {
                     break;
                 }
             }
+        } catch (ObjectDisposedException) {
+            if (!sStopping) {
+                throw;
+            }
         } catch (EndOfStreamException) {
         } catch (SocketException) {
             exitCode = 1;

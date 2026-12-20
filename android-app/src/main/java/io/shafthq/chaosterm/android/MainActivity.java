@@ -803,13 +803,13 @@ public final class MainActivity extends Activity
         if (dialog == null || isFinishing() || isDestroyed()) {
             return;
         }
-        if (activeModalDialog != null
-                && activeModalDialog != dialog
-                && activeModalDialog.isShowing()) {
-            detachActiveModalFocusListener(activeModalDialog);
-            try {
-                activeModalDialog.dismiss();
-            } catch (RuntimeException ignored) {
+        if (activeModalDialog != null && activeModalDialog != dialog) {
+            detachActiveModalFocusListener(null);
+            if (activeModalDialog.isShowing()) {
+                try {
+                    activeModalDialog.dismiss();
+                } catch (RuntimeException ignored) {
+                }
             }
         } else if (activeModalFocusOwner == dialog) {
             detachActiveModalFocusListener(dialog);
@@ -834,7 +834,7 @@ public final class MainActivity extends Activity
                 Window dialogWindow = dialog.getWindow();
                 View decor = dialogWindow != null ? dialogWindow.getDecorView() : null;
                 if (decor != null && decor.getViewTreeObserver().isAlive()) {
-                    detachActiveModalFocusListener(dialog);
+                    detachActiveModalFocusListener(null);
                     ViewTreeObserver.OnWindowFocusChangeListener focusListener =
                             hasFocus -> {
                                 if (hasFocus) {
@@ -1746,24 +1746,22 @@ public final class MainActivity extends Activity
             if ("NEEDS_INPUT".equals(alert.alertKind())) {
                 TerminalSessionModel active = wsClient != null ? wsClient.getSession(sid) : null;
                 TerminalAgentStateDetector.AgentQuestionPrompt alertQp = alert.questionPrompt();
-                String alertRawQ =
-                        (alertQp != null && !alertQp.fullQuestion().isEmpty())
-                                ? alertQp.fullQuestion()
-                                : alert.message();
-                int alertOptCount =
-                        (alertQp != null && alertQp.options() != null)
-                                ? alertQp.options().size()
-                                : 0;
-                if ((alertRawQ == null || alertRawQ.isEmpty()) && active != null) {
-                    TerminalAgentStateDetector.AgentQuestionPrompt activeQp =
-                            active.latestQuestionPrompt();
-                    if (activeQp != null && !activeQp.fullQuestion().isEmpty()) {
-                        alertRawQ = activeQp.fullQuestion();
-                        alertOptCount = activeQp.options() != null ? activeQp.options().size() : 0;
-                    } else {
-                        alertRawQ = active.previewLine();
-                    }
-                }
+                TerminalAgentStateDetector.AgentQuestionPrompt activeQp =
+                        active != null ? active.latestQuestionPrompt() : null;
+                TerminalUiKit.AgentQuestionBannerPolicy.AlertPrompt resolved =
+                        TerminalUiKit.AgentQuestionBannerPolicy.resolveNeedsInputAlertPrompt(
+                                alertQp != null ? alertQp.fullQuestion() : null,
+                                (alertQp != null && alertQp.options() != null)
+                                        ? alertQp.options().size()
+                                        : 0,
+                                alert.message(),
+                                activeQp != null ? activeQp.fullQuestion() : null,
+                                (activeQp != null && activeQp.options() != null)
+                                        ? activeQp.options().size()
+                                        : 0,
+                                active != null ? active.previewLine() : null);
+                String alertRawQ = resolved.rawQuestion();
+                int alertOptCount = resolved.optionCount();
                 allowNeedsInputCue =
                         chromeViews.onNeedsInputAlert(sid, alertRawQ, alertOptCount);
             }
@@ -2090,6 +2088,15 @@ public final class MainActivity extends Activity
             chromeViews.onUserInputSubmittedForActiveSession(activeSessionId);
         }
         viewportController.onUserPromptSubmitted();
+    }
+
+    @Override
+    public void onQuestionAnswerDispatched(String sessionId) {
+        if (chromeViews != null
+                && sessionId != null
+                && sessionId.equals(activeSessionId)) {
+            chromeViews.onUserInputSubmittedForActiveSession(sessionId);
+        }
     }
     @Override public void onUserScrollGestureStarted() { }
     @Override public void onPasteToTerminalRequested(String pasteText) { copySheetController.handlePasteToTerminalRequest(pasteText); }
