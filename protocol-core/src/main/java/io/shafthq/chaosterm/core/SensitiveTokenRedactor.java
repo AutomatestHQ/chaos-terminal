@@ -48,21 +48,21 @@ public final class SensitiveTokenRedactor {
     private static final Pattern HOME_PATH_REDACT_PATTERN =
             Pattern.compile(
                     "/(?:home|Users)/(?:"
-                            + "[^/\\s\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){0,3}+(?=/)"
-                            + "|[^/\\s\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){1,3}+(?=[\"'\\u2019,;:)\\]\\r\\n\\t])"
+                            + "[^/\\s\\u0085\\u2028\\u2029\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){0,3}+(?=/)"
+                            + "|[^/\\s\\u0085\\u2028\\u2029\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){1,3}+(?=[\"'\\u2019,;:)\\]\\r\\n\\t\\x0B\\f\\u0085\\u2028\\u2029])"
                             + "|" + USERNAME_LOWER_WORD + "(?: " + USERNAME_LOWER_WORD + "){1,2}+(?=$)"
                             + "|" + USERNAME_UPPER_WORD + "(?: " + USERNAME_UPPER_WORD + "(?![\\p{L}\\p{M}0-9._\\-:=])){1,3}+"
                             + "|" + USERNAME_CASELESS_WORD + "(?: " + USERNAME_CASELESS_WORD + "(?![\\p{L}\\p{M}0-9._\\-:=])){1,3}+"
-                            + "|[^/\\s\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+)");
+                            + "|[^/\\s\\u0085\\u2028\\u2029\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+)");
     private static final Pattern WINDOWS_USERS_REDACT_PATTERN =
             Pattern.compile(
                     "(?i)(?<![A-Za-z0-9])[A-Z]:(?:\\\\\\\\|\\\\)Users(?:\\\\\\\\|\\\\)(?:"
-                            + "[^\\\\\\s\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){0,3}+(?=\\\\)"
-                            + "|[^\\\\\\s\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){1,3}+(?=[\"'\\u2019,;:)\\]\\r\\n\\t])"
+                            + "[^\\\\\\s\\u0085\\u2028\\u2029\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){0,3}+(?=\\\\)"
+                            + "|[^\\\\\\s\\u0085\\u2028\\u2029\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){1,3}+(?=[\"'\\u2019,;:)\\]\\r\\n\\t\\x0B\\f\\u0085\\u2028\\u2029])"
                             + "|(?-i:" + USERNAME_LOWER_WORD + "(?: " + USERNAME_LOWER_WORD + "){1,2}+)(?=$)"
                             + "|(?-i:" + USERNAME_UPPER_WORD + "(?: " + USERNAME_UPPER_WORD + "(?![\\p{L}\\p{M}0-9._\\-:=])){1,3}+)"
                             + "|(?-i:" + USERNAME_CASELESS_WORD + "(?: " + USERNAME_CASELESS_WORD + "(?![\\p{L}\\p{M}0-9._\\-:=])){1,3}+)"
-                            + "|[^\\\\\\s\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+)");
+                            + "|[^\\\\\\s\\u0085\\u2028\\u2029\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+)");
     private static final Pattern LONG_HEX_REDACT_PATTERN =
             Pattern.compile("(?<![0-9a-fA-F])[0-9a-fA-F]{32,}+(?![0-9a-fA-F])");
 

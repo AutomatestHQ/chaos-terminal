@@ -162,6 +162,19 @@ public final class AndroidLockConfig {
             throw new IllegalStateException(
                     "No properties found in existing " + ASSET_PROPERTIES_NAME + " asset");
         }
+        boolean hasNonBlankKey = false;
+        for (String key : props.stringPropertyNames()) {
+            if (key != null && !key.trim().isEmpty()) {
+                hasNonBlankKey = true;
+                break;
+            }
+        }
+        if (!hasNonBlankKey) {
+            throw new IllegalStateException(
+                    "No non-blank property keys found in existing "
+                            + ASSET_PROPERTIES_NAME
+                            + " asset");
+        }
         return props;
     }
 

@@ -745,15 +745,21 @@ public final class DesktopTerminalLauncher {
                     || (norm.isEmpty() && Files.isDirectory(Path.of("/Applications/iTerm.app")));
             List<Boolean> attempts = useIterm ? List.of(Boolean.TRUE, Boolean.FALSE) : List.of(Boolean.FALSE);
             for (Boolean iterm : attempts) {
+                Process proc = null;
                 try {
                     ProcessBuilder pb = new ProcessBuilder(buildMacOsOsascriptCommand(iterm, launcherSh));
                     pb.directory(Path.of(resolvedCwd).toFile());
                     configureDetachedGuiProcessIo(pb, false);
-                    Process proc = pb.start();
+                    proc = pb.start();
                     if (proc.waitFor(3_000, TimeUnit.MILLISECONDS) && proc.exitValue() == 0) {
                         return;
                     }
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
                 } catch (Exception ignored) {
+                } finally {
+                    terminateTimedOutProcess(proc);
                 }
             }
             try {
@@ -795,6 +801,22 @@ public final class DesktopTerminalLauncher {
                 }
             } catch (Exception ignored) {
             }
+        }
+    }
+
+    private static void terminateTimedOutProcess(Process proc) {
+        if (proc == null || !proc.isAlive()) {
+            return;
+        }
+        try {
+            proc.descendants().forEach(ProcessHandle::destroyForcibly);
+        } catch (Exception ignored) {
+        }
+        proc.destroyForcibly();
+        try {
+            proc.waitFor(500, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
         }
     }
 
