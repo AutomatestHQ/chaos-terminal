@@ -228,9 +228,11 @@ public final class TerminalKeyWireSupportTest {
                 TerminalKeyWireSupport.splitWirePayloadIntoSafeChunks("hello", 32),
                 Collections.singletonList("hello"));
 
-        String mixed = "aéم中😀🚀b漢cdefghijklmnop";
+        // 13 bytes before 🚀 puts the clamped 16-byte UTF-8 boundary mid-surrogate-pair.
+        String mixed = "aéم中😀x🚀b漢cdefghijklmnop";
         List<String> chunks = TerminalKeyWireSupport.splitWirePayloadIntoSafeChunks(mixed, 4);
         // Cap below 16 clamps to 16 UTF-8 bytes.
+        Assert.assertEquals(chunks.get(0), "aéم中😀x");
         StringBuilder joined = new StringBuilder();
         for (String chunk : chunks) {
             int bytes = chunk.getBytes(StandardCharsets.UTF_8).length;

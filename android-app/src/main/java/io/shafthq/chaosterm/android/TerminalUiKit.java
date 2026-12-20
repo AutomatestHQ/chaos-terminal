@@ -671,8 +671,10 @@ final class TerminalUiKit {
                 size = sessionIds.length;
             }
             if (size == 0) {
-                lastSessionIds = new String[0];
-                lastSessionStates = new long[0];
+                if (lastSessionIds.length != 0) {
+                    lastSessionIds = new String[0];
+                    lastSessionStates = new long[0];
+                }
             } else {
                 if (lastSessionIds.length != size) {
                     lastSessionIds = new String[size];

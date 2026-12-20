@@ -901,7 +901,16 @@ public final class SubagentAndQuestionUiV430Test {
         Assert.assertFalse(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
 
         // Mutating caller-owned snapshot arrays after recordRebuilt must not mutate internal cache.
-        preStates[1] = 0L;
+        String[] postIds = new String[] {s1.sessionId(), s2.sessionId()};
+        long[] postStates =
+                new long[] {
+                    packSessionState(s1, unread),
+                    packSessionState(s2, unread)
+                };
+        tracker.recordRebuilt(postIds, postStates, "s1", 10, activeRev1);
+        Assert.assertFalse(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
+        postIds[0] = "mutated";
+        postStates[1] = 0L;
         Assert.assertFalse(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, null, 10, false));
 
         // Session list membership change triggers rebuild.
@@ -927,6 +936,9 @@ public final class SubagentAndQuestionUiV430Test {
         Assert.assertThrows(
                 IllegalArgumentException.class,
                 () -> tracker.recordRebuilt(null, new long[] {1L}, "s1", 10, activeRev1));
+        Assert.assertThrows(
+                IllegalArgumentException.class,
+                () -> tracker.recordRebuilt(new String[] {"s1"}, null, "s1", 10, activeRev1));
     }
 
     private static long packSessionState(TerminalSessionModel s, Set<String> unread) {

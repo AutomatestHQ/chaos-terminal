@@ -257,8 +257,8 @@ public final class MtlsWsClientCodecTest {
         Assert.assertEquals(decodedNull.opcode, MtlsWsClientCodec.OPCODE_TEXT);
         Assert.assertEquals(decodedNull.payload.length, 0);
 
-        // Exercise 7-bit (125), 16-bit (126), and 64-bit (65536) length headers + scratch wrapping.
-        for (int len : new int[] {0, 125, 126, 65_536}) {
+        // Exercise 7-bit (125), 16-bit (126, 65535), and 64-bit (65536) length headers + scratch wrapping.
+        for (int len : new int[] {0, 125, 126, 65_535, 65_536}) {
             byte[] payload = new byte[len];
             for (int i = 0; i < len; i++) {
                 payload[i] = (byte) ((i * 31 + 7) & 0xFF);
@@ -322,7 +322,7 @@ public final class MtlsWsClientCodecTest {
         Assert.assertEquals(fragListener.pings.size(), 1);
         Assert.assertEquals(new String(fragListener.pings.get(0), StandardCharsets.UTF_8), "hb");
         Assert.assertEquals(fragListener.pongCount, 1);
-        Assert.assertTrue(fragListener.inboundActivityCount >= 8);
+        Assert.assertEquals(fragListener.inboundActivityCount, 8);
 
         // Unexpected continuation frame.
         ByteArrayOutputStream orphanCont = new ByteArrayOutputStream();

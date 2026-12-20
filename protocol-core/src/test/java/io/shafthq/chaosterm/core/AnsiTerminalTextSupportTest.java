@@ -120,9 +120,9 @@ public final class AnsiTerminalTextSupportTest {
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(capTarget, capPending, "!", true, false, 4);
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(capTarget, capPending, "123456789", true, false, 4);
         int lenAtCap = capPending.length();
-        Assert.assertTrue(lenAtCap >= 8);
+        Assert.assertEquals(lenAtCap, 10);
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(capTarget, capPending, "zzzz", true, false, 4);
-        Assert.assertEquals(capPending.length(), lenAtCap);
+        Assert.assertEquals(capPending.length(), 10);
     }
 
     @Test
