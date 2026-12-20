@@ -134,7 +134,7 @@ public final class BridgeSafetyRegressionTest {
     @Test
     public void windowsDesktopAttachReadAndConsumeTokenFileRuntime() throws Exception {
         if (!PtySessionManager.isWindowsHost()) {
-            throw new SkipException("Windows-only runtime test for HostWinConsoleAttach.ReadAndConsumeTokenFile");
+            return;
         }
         String pwsh = findPwshBinary();
         if (pwsh == null) {

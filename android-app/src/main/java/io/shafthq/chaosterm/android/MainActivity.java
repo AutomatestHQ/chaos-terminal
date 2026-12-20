@@ -817,17 +817,19 @@ public final class MainActivity extends Activity
         TerminalUiKit.applyWindowPrivacy(dialog.getWindow(), screenPrivacyEnabled);
         try {
             dialog.show();
-            Window dialogWindow = dialog.getWindow();
-            View decor = dialogWindow != null ? dialogWindow.getDecorView() : null;
-            if (decor != null && decor.getViewTreeObserver().isAlive()) {
-                ViewTreeObserver.OnWindowFocusChangeListener focusListener =
-                        hasFocus -> {
-                            if (hasFocus) {
-                                TerminalUiKit.flushOverdueClipboardAutoClear(MainActivity.this);
-                            }
-                        };
-                focusListenerRef[0] = focusListener;
-                decor.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
+            if (activeModalDialog == dialog && dialog.isShowing()) {
+                Window dialogWindow = dialog.getWindow();
+                View decor = dialogWindow != null ? dialogWindow.getDecorView() : null;
+                if (decor != null && decor.getViewTreeObserver().isAlive()) {
+                    ViewTreeObserver.OnWindowFocusChangeListener focusListener =
+                            hasFocus -> {
+                                if (hasFocus) {
+                                    TerminalUiKit.flushOverdueClipboardAutoClear(MainActivity.this);
+                                }
+                            };
+                    focusListenerRef[0] = focusListener;
+                    decor.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
+                }
             }
         } catch (RuntimeException ignored) {
             if (activeModalDialog == dialog) {
@@ -1222,7 +1224,8 @@ public final class MainActivity extends Activity
             lastRenderedSessionId = null;
             lastRenderedRevision = -1L;
             chromeViews.bindNoActiveSessionHeader(
-                    deviceGuard.loadLanHost() + ":" + deviceGuard.loadLanPort());
+                    deviceGuard.loadLanHost() + ":" + deviceGuard.loadLanPort(),
+                    currentPalette());
             terminalAdapter.submitLines(null, null);
             viewportController.syncJumpPillUi();
             viewportController.updateZoomAndFitUi(null);

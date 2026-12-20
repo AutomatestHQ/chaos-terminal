@@ -33,22 +33,30 @@ public final class SensitiveTokenRedactor {
             Pattern.compile("(?i)\\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\\b");
     private static final Pattern IPV4_REDACT_PATTERN =
             Pattern.compile("(?<![0-9])(?:\\d{1,3}\\.){3}\\d{1,3}(?![0-9])");
+    private static final String USERNAME_WORD_CORE = "[\\p{L}\\p{M}0-9._\\-]++";
+    private static final String USERNAME_WORD =
+            USERNAME_WORD_CORE + "(?:'" + USERNAME_WORD_CORE + ")*+";
+    private static final String USERNAME_LOWER_CORE = "[\\p{Ll}\\p{M}0-9._\\-]++";
+    private static final String USERNAME_LOWER_WORD =
+            "[\\p{Ll}][\\p{Ll}\\p{M}0-9._\\-]*+(?:'" + USERNAME_LOWER_CORE + ")*+";
+    private static final String USERNAME_UPPER_WORD =
+            "[\\p{Lu}][\\p{L}\\p{M}0-9._\\-]*+(?:'" + USERNAME_WORD_CORE + ")*+";
     private static final Pattern HOME_PATH_REDACT_PATTERN =
             Pattern.compile(
                     "/(?:home|Users)/(?:"
-                            + "[^/\\s\"':]++(?: [A-Za-z0-9._\\-]++){0,3}+(?=/)"
-                            + "|[^/\\s\"',;:)\\]]++(?: [A-Za-z0-9._\\-]++){1,3}+(?=[\"',;:)\\]\\r\\n\\t])"
-                            + "|[a-z][a-z0-9._\\-]*+(?: [a-z][a-z0-9._\\-]*+){1,2}+(?=$)"
-                            + "|[A-Z][A-Za-z0-9._\\-]*+(?: [A-Z][A-Za-z0-9._\\-]*+(?![A-Za-z0-9._\\-:=])){1,3}+"
-                            + "|[^/\\s\"':]++)");
+                            + "[^/\\s\"',;:)\\]]++(?:'" + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){0,3}+(?=/)"
+                            + "|[^/\\s\"',;:)\\]]++(?:'" + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){1,3}+(?=[\"',;:)\\]\\r\\n\\t])"
+                            + "|" + USERNAME_LOWER_WORD + "(?: " + USERNAME_LOWER_WORD + "){1,2}+(?=$)"
+                            + "|" + USERNAME_UPPER_WORD + "(?: " + USERNAME_UPPER_WORD + "(?![\\p{L}\\p{M}0-9._\\-:=])){1,3}+"
+                            + "|[^/\\s\"',;:)\\]]++(?:'" + USERNAME_WORD_CORE + ")*+)");
     private static final Pattern WINDOWS_USERS_REDACT_PATTERN =
             Pattern.compile(
                     "(?i)(?<![A-Za-z0-9])[A-Z]:(?:\\\\\\\\|\\\\)Users(?:\\\\\\\\|\\\\)(?:"
-                            + "[^\\\\\\s\"']++(?: [A-Za-z0-9._\\-]++){0,3}+(?=\\\\)"
-                            + "|[^\\\\\\s\"',;:)\\]]++(?: [A-Za-z0-9._\\-]++){1,3}+(?=[\"',;:)\\]\\r\\n\\t])"
-                            + "|(?-i:[a-z][a-z0-9._\\-]*+(?: [a-z][a-z0-9._\\-]*+){1,2}+)(?=$)"
-                            + "|(?-i:[A-Z])[A-Za-z0-9._\\-]*+(?: (?-i:[A-Z])[A-Za-z0-9._\\-]*+(?![A-Za-z0-9._\\-:=])){1,3}+"
-                            + "|[^\\\\\\s\"']++)");
+                            + "[^\\\\\\s\"',;:)\\]]++(?:'" + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){0,3}+(?=\\\\)"
+                            + "|[^\\\\\\s\"',;:)\\]]++(?:'" + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){1,3}+(?=[\"',;:)\\]\\r\\n\\t])"
+                            + "|(?-i:" + USERNAME_LOWER_WORD + "(?: " + USERNAME_LOWER_WORD + "){1,2}+)(?=$)"
+                            + "|(?-i:" + USERNAME_UPPER_WORD + "(?: " + USERNAME_UPPER_WORD + "(?![\\p{L}\\p{M}0-9._\\-:=])){1,3}+)"
+                            + "|[^\\\\\\s\"',;:)\\]]++(?:'" + USERNAME_WORD_CORE + ")*+)");
     private static final Pattern LONG_HEX_REDACT_PATTERN =
             Pattern.compile("(?<![0-9a-fA-F])[0-9a-fA-F]{32,}+(?![0-9a-fA-F])");
 
@@ -108,6 +116,9 @@ public final class SensitiveTokenRedactor {
                     lastWs--;
                 }
                 cut = Math.max(0, lastWs);
+            }
+            while (cut > 0 && Character.isWhitespace(s.charAt(cut - 1))) {
+                cut--;
             }
             if (cut > 0 && Character.isHighSurrogate(s.charAt(cut - 1))) {
                 cut--;

@@ -199,6 +199,27 @@ public final class SensitiveTokenRedactorTest {
         Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\alice failed to open"), "~ failed to open");
         Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\alice Permission Denied"), "~ Permission Denied");
         Assert.assertEquals(SensitiveTokenRedactor.redact("Failed to open /Users/John Doe and /Users/alice"), "Failed to open ~ and ~");
+
+        // Non-ASCII Unicode letters/combining marks, apostrophes, and trailing punctuation preservation
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/José García/repo"), "~/repo");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/Jose\u0301 Garci\u0301a/repo"), "~/repo");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/José García"), "~");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/josé garcía"), "~");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\José García\\repo"), "~\\repo");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/Jane O'Connor/repo"), "~/repo");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/Jane O'Connor"), "~");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("'/Users/Jane O'Connor', ok=1"), "'~', ok=1");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/O'Connor, ok=1"), "~, ok=1");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\Jane O'Connor\\repo"), "~\\repo");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\O'Connor, ok=1"), "~, ok=1");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/alice, ok=1"), "~, ok=1");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/alice; ok=1"), "~; ok=1");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("(/Users/alice)"), "(~)");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("[/Users/alice]"), "[~]");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\alice, ok=1"), "~, ok=1");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\alice; ok=1"), "~; ok=1");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("(C:\\Users\\alice)"), "(~)");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("[C:\\Users\\alice]"), "[~]");
     }
 
     @Test
@@ -287,6 +308,22 @@ public final class SensitiveTokenRedactorTest {
             }
             Assert.assertTrue(out.startsWith("<redacted-url> ~"), "Expected redacted truncated home path: " + out);
             Assert.assertTrue(out.endsWith("<truncated>"), "Expected <truncated> marker: " + out);
+            Assert.assertEquals(SensitiveTokenRedactor.redact(out), out);
+        }
+
+        // Trailing whitespace (CRLF or double-space) right after lowercase multi-word usernames at 8192 boundary
+        String[] wsBoundaryProbes = new String[]{
+                "https://" + "a".repeat(cap - 26) + " /Users/mary jane\r\nnext",
+                "https://" + "a".repeat(cap - 26) + " /Users/mary jane  next",
+                "https://" + "a".repeat(cap - 28) + " C:\\Users\\mary jane\r\nnext",
+                "https://" + "a".repeat(cap - 28) + " C:\\Users\\mary jane  next"
+        };
+        for (String probe : wsBoundaryProbes) {
+            Assert.assertTrue(Character.isWhitespace(probe.replace('\r', ' ').charAt(cap)), "Expected whitespace at cap");
+            String out = SensitiveTokenRedactor.redactBounded(probe, cap, cap + 128);
+            Assert.assertFalse(out.contains("mary"), "Whitespace boundary leaked mary: " + out);
+            Assert.assertFalse(out.contains("jane"), "Whitespace boundary leaked jane: " + out);
+            Assert.assertEquals(out, "<redacted-url> ~ <truncated>");
             Assert.assertEquals(SensitiveTokenRedactor.redact(out), out);
         }
 

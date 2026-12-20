@@ -1143,12 +1143,19 @@ public final class Pdca3ServerVerificationTest {
     public void cleanupIsolatedTestTmuxSocketsAfterMethod() {
         for (String sock : TRACKED_TEST_TMUX_SOCKETS) {
             if (sock != null && !sock.isBlank()) {
+                Process p = null;
                 try {
-                    new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server")
-                            .redirectErrorStream(true)
-                            .start()
-                            .waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+                    p = new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server")
+                            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                            .redirectError(ProcessBuilder.Redirect.DISCARD)
+                            .start();
+                    if (!p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                        p.destroyForcibly();
+                    }
                 } catch (Exception ignored) {
+                    if (p != null) {
+                        p.destroyForcibly();
+                    }
                 }
             }
         }

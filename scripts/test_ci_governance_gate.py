@@ -805,6 +805,24 @@ class CiGovernanceGateTests(unittest.TestCase):
             errs = cgg._check_canonical_facts_parity(root)
             self.assertTrue(any("AGENTS.md release_version" in e and "3.4.9" in e for e in errs), errs)
 
+        for abrupt_comment in ("<!-->", "<!--->"):
+            with self.subTest(case="abrupt_empty_html_comment", comment=abrupt_comment):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    _seed_valid_synthetic_repo(root)
+                    agents_path = root / "AGENTS.md"
+                    agents_txt = agents_path.read_text(encoding="utf-8")
+                    agents_path.write_text(
+                        agents_txt.replace(
+                            "`v3.5.0`",
+                            f"`v3.5.0` {abrupt_comment} `v3.4.9` -->",
+                            1,
+                        ),
+                        encoding="utf-8",
+                    )
+                    errs = cgg._check_canonical_facts_parity(root)
+                    self.assertTrue(any("conflicting duplicate" in e for e in errs), errs)
+
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             _seed_valid_synthetic_repo(root)

@@ -188,7 +188,14 @@ public final class TouchTargetA11yPolicyTest {
         Assert.assertTrue(
                 uiKit.contains("topSubtitleRow.setFocusable(interactive);"));
         Assert.assertTrue(
-                uiKit.contains("lastRenderedCwdMeta = null;\n            topSessionCwdView.setImportantForAccessibility("));
+                uiKit.contains(
+                        "lastRenderedTitle = null;\n            topSessionTitleView.setText(\"ChaosTerminal\");"));
+        Assert.assertTrue(
+                uiKit.contains(
+                        "lastRenderedCwdMeta = null;\n            topSessionCwdView.setImportantForAccessibility("));
+        Assert.assertTrue(
+                uiKit.contains(
+                        "topSessionCwdView.setTextColor((pal != null ? pal : ThemePalette.DARK).textMuted);"));
         Assert.assertTrue(
                 uiKit.contains("topSessionCwdView.setVisibility(\n                    (fallbackHostPort == null || fallbackHostPort.isEmpty())"));
         Assert.assertTrue(
@@ -492,6 +499,8 @@ public final class TouchTargetA11yPolicyTest {
                 mainSrc.contains(
                         "dialog.setOnShowListener(\n                d -> TerminalUiKit.flushOverdueClipboardAutoClear(MainActivity.this));"));
         Assert.assertTrue(
+                mainSrc.contains("if (activeModalDialog == dialog && dialog.isShowing())"));
+        Assert.assertTrue(
                 mainSrc.contains(
                         "decor.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);"));
         Assert.assertTrue(
@@ -504,6 +513,7 @@ public final class TouchTargetA11yPolicyTest {
         Assert.assertTrue(settingsSrc.contains("Screen privacy (FLAG_SECURE)"));
         Assert.assertTrue(settingsSrc.contains("Auto-clear sensitive clipboard"));
         Assert.assertTrue(settingsSrc.contains("TerminalUiKit.copySensitiveToClipboard("));
+        Assert.assertFalse(settingsSrc.contains("diagDialog.setOnDismissListener("));
 
         // #77 normal terminal copy paths remain non-sensitive
         String copySheetSrc =

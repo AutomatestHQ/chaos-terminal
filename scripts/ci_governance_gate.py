@@ -568,7 +568,7 @@ def _lex_markdown(md_text: str, *, strip_comments: bool) -> str:
     fence_len = 0
     in_comment = False
 
-    for line in md_text.splitlines():
+    for line in md_text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         if not in_comment:
             m_fence = _MD_FENCE_RE.match(line)
             if m_fence:
@@ -626,6 +626,12 @@ def _lex_markdown(md_text: str, *, strip_comments: bool) -> str:
                     i = end_span
                 continue
             if ch == "<" and line.startswith("<!--", i):
+                if line.startswith("<!-->", i):
+                    i += 5
+                    continue
+                if line.startswith("<!--->", i):
+                    i += 6
+                    continue
                 in_comment = True
                 i += 4
                 continue

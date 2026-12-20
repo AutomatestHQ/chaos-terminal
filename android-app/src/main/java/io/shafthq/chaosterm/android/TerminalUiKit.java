@@ -2048,12 +2048,13 @@ final class TerminalUiKit {
             }
         }
 
-        void bindNoActiveSessionHeader(String fallbackHostPort) {
+        void bindNoActiveSessionHeader(String fallbackHostPort, ThemePalette pal) {
             if (agentQuestionBannerView != null
                     && agentQuestionBannerView.getVisibility() != View.GONE) {
                 agentQuestionBannerView.setVisibility(View.GONE);
                 syncHeaderSlotVisibility();
             }
+            lastRenderedTitle = null;
             topSessionTitleView.setText("ChaosTerminal");
             if (topSubtitleRow != null) {
                 lastTopSubtitleInteractive = false;
@@ -2068,6 +2069,7 @@ final class TerminalUiKit {
             }
             lastRenderedCwdMeta = null;
             topSessionCwdView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            topSessionCwdView.setTextColor((pal != null ? pal : ThemePalette.DARK).textMuted);
             topSessionCwdView.setText(fallbackHostPort);
             topSessionCwdView.setVisibility(
                     (fallbackHostPort == null || fallbackHostPort.isEmpty())

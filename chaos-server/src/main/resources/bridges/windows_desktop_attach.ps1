@@ -446,7 +446,14 @@ public static class HostWinConsoleAttach {
             } finally {
                 wh.Close();
             }
-            sStream = sClient.GetStream();
+            try {
+                sStream = sClient.GetStream();
+            } catch (ObjectDisposedException) {
+                if (sStopping) {
+                    return 0;
+                }
+                throw;
+            }
             sStream.ReadTimeout = HANDSHAKE_TIMEOUT_MS;
             sStream.WriteTimeout = WRITE_TIMEOUT_MS;
 
