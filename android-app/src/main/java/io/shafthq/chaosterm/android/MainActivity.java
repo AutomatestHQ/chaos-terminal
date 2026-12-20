@@ -1200,16 +1200,26 @@ public final class MainActivity extends Activity
             unreadSessionIds.clear();
             boolean anyUnreadNeedsInput = false;
             long activeSeenRev = -1L;
-            for (int i = 0; i < sessions.size(); i++) {
+            int sessionCount = sessions.size();
+            String[] rebuiltSessionIds = new String[sessionCount];
+            long[] rebuiltStates = new long[sessionCount];
+            for (int i = 0; i < sessionCount; i++) {
                 TerminalSessionModel s = sessions.get(i);
                 String sid = s.sessionId();
                 long rev = s.buffer().outputRevision();
-                if (s.isWorking()) {
+                boolean running = s.running();
+                boolean working = s.isWorking();
+                boolean needsInput = s.needsInput();
+                boolean taskFinished = s.isTaskFinished();
+                boolean hasQuestion = s.latestQuestionPrompt() != null;
+                int exitCode = s.exitCode();
+                if (working) {
                     alertedUnreadSessionIds.remove(sid);
                     if (sid.equals(chromeViews.foregroundAlertTargetSessionId())) {
                         chromeViews.dismissForegroundAlertHudChip();
                     }
                 }
+                boolean unread = false;
                 if (sid.equals(activeSessionId)) {
                     lastSeenRevisionBySession.put(sid, rev);
                     activeSeenRev = rev;
@@ -1219,12 +1229,23 @@ public final class MainActivity extends Activity
                     if (seen == null) {
                         lastSeenRevisionBySession.put(sid, rev);
                     } else if (rev > seen || alertedUnreadSessionIds.contains(sid)) {
+                        unread = true;
                         unreadSessionIds.add(sid);
-                        if (s.needsInput()) {
+                        if (needsInput) {
                             anyUnreadNeedsInput = true;
                         }
                     }
                 }
+                rebuiltSessionIds[i] = sid;
+                rebuiltStates[i] =
+                        TerminalUiKit.SessionListChromeTracker.packState(
+                                running,
+                                working,
+                                needsInput,
+                                taskFinished,
+                                hasQuestion,
+                                unread,
+                                exitCode);
             }
             int liveRunningTabCount =
                     wsClient != null
@@ -1237,9 +1258,9 @@ public final class MainActivity extends Activity
                     anyUnreadNeedsInput,
                     pal);
             sessionListChromeTracker.recordRebuilt(
-                    sessions,
+                    rebuiltSessionIds,
+                    rebuiltStates,
                     activeSessionId,
-                    unreadSessionIds,
                     tabBadgePaletteKey,
                     activeSeenRev);
         } else if (active != null) {

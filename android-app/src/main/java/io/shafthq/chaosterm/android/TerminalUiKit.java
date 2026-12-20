@@ -654,34 +654,32 @@ final class TerminalUiKit {
         }
 
         void recordRebuilt(
-                List<TerminalSessionModel> sessions,
+                String[] sessionIds,
+                long[] packedStates,
                 String activeSessionId,
-                Set<String> unreadSessionIds,
                 int paletteKey,
                 long activeRevision) {
-            int size = sessions == null ? 0 : sessions.size();
-            if (lastSessionIds.length != size) {
-                lastSessionIds = new String[size];
-                lastSessionStates = new long[size];
+            int size;
+            if (sessionIds == null && packedStates == null) {
+                size = 0;
+            } else if (sessionIds == null
+                    || packedStates == null
+                    || sessionIds.length != packedStates.length) {
+                throw new IllegalArgumentException(
+                        "sessionIds and packedStates must both be null or have equal length");
+            } else {
+                size = sessionIds.length;
             }
-            for (int i = 0; i < size; i++) {
-                TerminalSessionModel s = sessions.get(i);
-                if (s == null) {
-                    lastSessionIds[i] = null;
-                    lastSessionStates[i] = 0L;
-                    continue;
+            if (size == 0) {
+                lastSessionIds = new String[0];
+                lastSessionStates = new long[0];
+            } else {
+                if (lastSessionIds.length != size) {
+                    lastSessionIds = new String[size];
+                    lastSessionStates = new long[size];
                 }
-                String sid = s.sessionId();
-                lastSessionIds[i] = sid;
-                lastSessionStates[i] =
-                        packState(
-                                s.running(),
-                                s.isWorking(),
-                                s.needsInput(),
-                                s.isTaskFinished(),
-                                s.latestQuestionPrompt() != null,
-                                unreadSessionIds.contains(sid),
-                                s.exitCode());
+                System.arraycopy(sessionIds, 0, lastSessionIds, 0, size);
+                System.arraycopy(packedStates, 0, lastSessionStates, 0, size);
             }
             this.lastSize = size;
             this.lastActiveSessionId = activeSessionId;

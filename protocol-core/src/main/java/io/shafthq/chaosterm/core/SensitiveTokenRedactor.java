@@ -45,11 +45,14 @@ public final class SensitiveTokenRedactor {
     private static final String USERNAME_CASELESS_CORE = "[\\p{Lo}\\p{M}0-9._\\-]++";
     private static final String USERNAME_CASELESS_WORD =
             "[\\p{Lo}][\\p{Lo}\\p{M}0-9._\\-]*+(?:" + APOSTROPHE + USERNAME_CASELESS_CORE + ")*+";
+    // Non-ASCII Unicode \p{Z} separators (excludes U+0020 ASCII space used between multi-word names;
+    // U+2028/U+2029 are already listed in the line-break lookahead class).
+    private static final String NON_ASCII_Z = "\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000";
     private static final Pattern HOME_PATH_REDACT_PATTERN =
             Pattern.compile(
                     "/(?:home|Users)/(?:"
                             + "[^/\\s\\u0085\\u2028\\u2029\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){0,3}+(?=/)"
-                            + "|[^/\\s\\u0085\\u2028\\u2029\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){1,3}+(?=[\"'\\u2019,;:)\\]\\r\\n\\t\\x0B\\f\\u0085\\u2028\\u2029])"
+                            + "|[^/\\s\\u0085\\u2028\\u2029\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){1,3}+(?=[\"'\\u2019,;:)\\]\\r\\n\\t\\x0B\\f\\u0085\\u2028\\u2029" + NON_ASCII_Z + "])"
                             + "|" + USERNAME_LOWER_WORD + "(?: " + USERNAME_LOWER_WORD + "){1,2}+(?=$)"
                             + "|" + USERNAME_UPPER_WORD + "(?: " + USERNAME_UPPER_WORD + "(?![\\p{L}\\p{M}0-9._\\-:=])){1,3}+"
                             + "|" + USERNAME_CASELESS_WORD + "(?: " + USERNAME_CASELESS_WORD + "(?![\\p{L}\\p{M}0-9._\\-:=])){1,3}+"
@@ -58,7 +61,7 @@ public final class SensitiveTokenRedactor {
             Pattern.compile(
                     "(?i)(?<![A-Za-z0-9])[A-Z]:(?:\\\\\\\\|\\\\)Users(?:\\\\\\\\|\\\\)(?:"
                             + "[^\\\\\\s\\u0085\\u2028\\u2029\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){0,3}+(?=\\\\)"
-                            + "|[^\\\\\\s\\u0085\\u2028\\u2029\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){1,3}+(?=[\"'\\u2019,;:)\\]\\r\\n\\t\\x0B\\f\\u0085\\u2028\\u2029])"
+                            + "|[^\\\\\\s\\u0085\\u2028\\u2029\"'\\u2019,;:)\\]]++(?:" + APOSTROPHE + USERNAME_WORD_CORE + ")*+(?: " + USERNAME_WORD + "){1,3}+(?=[\"'\\u2019,;:)\\]\\r\\n\\t\\x0B\\f\\u0085\\u2028\\u2029" + NON_ASCII_Z + "])"
                             + "|(?-i:" + USERNAME_LOWER_WORD + "(?: " + USERNAME_LOWER_WORD + "){1,2}+)(?=$)"
                             + "|(?-i:" + USERNAME_UPPER_WORD + "(?: " + USERNAME_UPPER_WORD + "(?![\\p{L}\\p{M}0-9._\\-:=])){1,3}+)"
                             + "|(?-i:" + USERNAME_CASELESS_WORD + "(?: " + USERNAME_CASELESS_WORD + "(?![\\p{L}\\p{M}0-9._\\-:=])){1,3}+)"

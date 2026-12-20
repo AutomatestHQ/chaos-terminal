@@ -246,6 +246,12 @@ public final class SensitiveTokenRedactorTest {
         Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\u2028next"), "~\u2028next");
         Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane\u2029next"), "~\u2029next");
         Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\u2029next"), "~\u2029next");
+        // Loop 2 Adv R2 MINOR #3: non-ASCII \p{Z} separators (NBSP, NNBSP, ideographic space)
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane\u00A0next"), "~\u00A0next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\u00A0next"), "~\u00A0next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\\\Users\\\\mary jane\u00A0next"), "~\u00A0next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane\u202Fnext"), "~\u202Fnext");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\u3000next"), "~\u3000next");
         // Adv R1 MINOR #2: single-word and branch-1/2 negated classes must stop at NEL/LS/PS
         Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/alice\u0085next"), "~\u0085next");
         Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/alice\u2028next"), "~\u2028next");
