@@ -605,8 +605,8 @@ final class WorkspaceSettingsController {
 
         LinearLayout defaultInputRow = new LinearLayout(activity);
         defaultInputRow.setOrientation(LinearLayout.HORIZONTAL);
-        final TextView defaultLineSegBtn = buildSettingsSegmentButton("⏎ Line");
-        final TextView defaultRawSegBtn = buildSettingsSegmentButton("⚡ Raw");
+        final TextView defaultLineSegBtn = buildSettingsSegmentButton("Line");
+        final TextView defaultRawSegBtn = buildSettingsSegmentButton("Raw");
         defaultInputRow.addView(
                 defaultLineSegBtn,
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));

@@ -48,10 +48,11 @@ final class TerminalAgentPatterns {
             "(?:\\.\\.\\.|…|\\([0-9]+\\s*[sm]\\))");
 
     static final Pattern HARD_INTERRUPT_HINT_PATTERN = Pattern.compile(
-            "(?i)(\\besc\\s+to\\s+(?:interrupt|stop|abort)\\b|\\bctrl[+\\-]c\\s+to\\s+(?:interrupt|stop|abort)\\b)");
+            "(?i)(\\besc\\s+to\\s+(?:interrupt|stop|abort)\\b|\\bctrl[+\\-]c\\s+to\\s+(?:interrupt|stop|abort)\\b|"
+                    + "\\bctrl\\+c:cancel\\b|\\[(?:↓)?stop\\]|\\bctrl\\+x:stop\\b)");
 
     static final Pattern SOFT_CANCEL_HINT_PATTERN = Pattern.compile(
-            "(?i)\\b(?:esc|ctrl[+\\-]c)\\s+to\\s+cancel\\b");
+            "(?i)(?:\\b(?:esc|ctrl[+\\-]c)\\s+to\\s+cancel\\b|\\bctrl\\+c:cancel\\b)");
 
     static final String PAST_TENSE_TASK_COMPLETION_NEG_LOOKAHEAD =
             "(?!\\s+(?:completed|finished|done|passed|failed|succeeded|leaked|stopped|cancelled|canceled|exited|closed|resolved|were|had|have)\\b)";
@@ -192,6 +193,15 @@ final class TerminalAgentPatterns {
     static final Pattern SUBAGENT_HEADER_LINE_PATTERN = Pattern.compile(
             "^\\s*[\\u2801-\\u28FF✢✳✶✻✽◐◓◑◒●•◦◉▶▸⚡⏳]\\s*(?:Sub-?agent|Agent|Task)\\s*\\(([^)\\n]{1,160})\\)(.*)$",
             Pattern.CASE_INSENSITIVE);
+
+    static final Pattern GROK_NOUN_FIRST_TRAY_PATTERN = Pattern.compile(
+            "(?i)^\\s*[▾▸▼▶]?\\s*(Subagents|Tasks|Watchers)\\s+(\\d{1,3})\\b");
+
+    static final Pattern GROK_ACTIVE_CHILD_ROW_PATTERN = Pattern.compile(
+            "^\\s*[\\u2801-\\u28FF•◦●]\\s*(?:Subagent|Run|Task)\\b.*");
+
+    static final Pattern GROK_TOKEN_ELAPSED_PATTERN = Pattern.compile(
+            "\\b\\d+(?:m\\d+s|\\.\\ds|s)\\s+[↓⇣]\\d+(?:\\.\\d+)?[kKmM]\\b");
 
     static final Pattern SUBAGENT_LIFECYCLE_LINE_PATTERN = Pattern.compile(
             "^\\s*(?:[●•◦◉▶▸\\-*]\\s*)?([A-Za-z0-9][A-Za-z0-9 _\\-./:]{0,80}?)\\s+\\(([A-Za-z0-9_\\-]{6,64})\\)\\s+has\\s+been\\s+(launched|finished|completed)\\b",

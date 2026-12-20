@@ -296,6 +296,14 @@ public final class TuiClickableItemResolver {
             int mouseTrackingMode,
             boolean sgrMouseEncoding) {
         String line = lineAt(screenLines, screenRow1Based);
+        if (mouseTrackingMode != 0 && screenRow1Based >= 1) {
+            return buildMouseClickPlan(Math.max(1, col1Based), screenRow1Based, sgrMouseEncoding);
+        }
+        TuiShortcutPlan grok = resolveGrokChromeFallback(
+                screenLines, screenRow1Based, col1Based, safetyState);
+        if (!grok.isEmpty()) {
+            return grok;
+        }
         if (line == null || TerminalAgentStateDetector.extractHiddenMoreCount(line) <= 0) {
             return TuiShortcutPlan.EMPTY;
         }
@@ -324,14 +332,22 @@ public final class TuiClickableItemResolver {
             int mouseTrackingMode,
             boolean sgrMouseEncoding) {
         String line = lineAt(screenLines, screenRow1Based);
+        int safeCol = Math.max(1, col1Based);
+        if (mouseTrackingMode != 0 && screenRow1Based >= 1) {
+            return buildMouseClickPlan(safeCol, screenRow1Based, sgrMouseEncoding);
+        }
         if (TerminalAgentStateDetector.isBlankString(line)) {
             return TuiShortcutPlan.EMPTY;
         }
         int rowIdx = screenRow1Based - 1;
-        int safeCol = Math.max(1, col1Based);
         AgentKind provider = resolveEffectiveProvider(agentKind, screenLines);
         PromptSafetyState safeState = safetyState == null ? PromptSafetyState.BUSY_TURN : safetyState;
         boolean inBottomSix = rowIdx >= Math.max(0, screenLines.size() - 6);
+        TuiShortcutPlan grok = resolveGrokChromeFallback(
+                screenLines, screenRow1Based, safeCol, safeState);
+        if (!grok.isEmpty()) {
+            return grok;
+        }
 
         // Stage 1 (primary): explicit inline shortcut hints strictly inside tapped zone(s)
         TuiShortcutPlan stage1Hit =
@@ -1229,6 +1245,71 @@ public final class TuiClickableItemResolver {
                     false,
                     "Shift+Tab");
         };
+    }
+
+    static TuiShortcutPlan resolveGrokChromeFallback(
+            List<String> screenLines,
+            int screenRow1Based,
+            int col1Based,
+            PromptSafetyState safetyState) {
+        String line = lineAt(screenLines, screenRow1Based);
+        if (line == null || line.isEmpty()) {
+            return TuiShortcutPlan.EMPTY;
+        }
+        PromptSafetyState safeState = safetyState == null ? PromptSafetyState.BUSY_TURN : safetyState;
+        if (tapHitsToken(line, col1Based, "[dashboard]")
+                || tapHitsToken(line, col1Based, "ctrl+\\:dashboard")
+                || tapHitsToken(line, col1Based, "ctrl+\\ :dashboard")) {
+            return singleStep("grok_dashboard", "\u001c", false, "Dashboard");
+        }
+        if (tapHitsToken(line, col1Based, "[stop]") || tapHitsToken(line, col1Based, "ctrl+x:stop")) {
+            String wire = safeState == PromptSafetyState.BUSY_TURN ? "\u0003" : "\u0018";
+            return singleStep("grok_stop", wire, true, "Stop");
+        }
+        if (tapHitsToken(line, col1Based, "ctrl+x:shortcuts")
+                || tapHitsToken(line, col1Based, "ctrl+.:shortcuts")) {
+            return singleStep("grok_shortcuts", "\u0018", false, "Shortcuts");
+        }
+        if (tapHitsToken(line, col1Based, "[unified]")) {
+            if (safeState != PromptSafetyState.IDLE_EMPTY_PROMPT) {
+                return TuiShortcutPlan.EMPTY;
+            }
+            return singleStep("grok_unified", "/plugins\r", false, "Unified");
+        }
+        if (tapHitsToken(line, col1Based, "[↓]") || tapHitsToken(line, col1Based, "[down]")) {
+            return multiStep(
+                    "grok_scroll_bottom",
+                    "Scroll bottom",
+                    new WireStep("\t", 0L, false),
+                    new WireStep("G", GAP_DOUBLE_CHORD_MS, false));
+        }
+        String lower = line.toLowerCase(Locale.ROOT);
+        if (lower.contains("subagents") || lower.contains("watchers") || (lower.contains("show ") && lower.contains(" more"))) {
+            return singleStep("grok_tray", "\u0007", false, "Tray");
+        }
+        return TuiShortcutPlan.EMPTY;
+    }
+
+    private static boolean tapHitsToken(String line, int col1Based, String token) {
+        if (line == null || token == null || token.isEmpty() || col1Based < 1) {
+            return false;
+        }
+        String lower = line.toLowerCase(Locale.ROOT);
+        String needle = token.toLowerCase(Locale.ROOT);
+        int from = 0;
+        while (from < lower.length()) {
+            int idx = lower.indexOf(needle, from);
+            if (idx < 0) {
+                return false;
+            }
+            int start1 = idx + 1;
+            int end1 = idx + needle.length();
+            if (col1Based >= start1 && col1Based <= end1) {
+                return true;
+            }
+            from = idx + 1;
+        }
+        return false;
     }
 
     private static TuiShortcutPlan buildMouseClickPlan(

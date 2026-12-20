@@ -107,6 +107,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     private final EmergencyStopLane emergencyStopLane = new EmergencyStopLane();
     private final VoiceIpcForwarder voiceIpcForwarder;
     private final AguiResumeGate aguiResumeGate = new AguiResumeGate();
+    private final AguiIpcStore aguiIpcStore;
     private final Supplier<ExternalTunnelHealth> tunnelHealthSupplier;
 
     private final long authDeadlineMs;
@@ -199,6 +200,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                 ? ExternalTunnelHealth::idle
                 : tunnelHealthSupplier;
         this.voiceIpcForwarder = createVoiceIpcForwarder();
+        this.aguiIpcStore = createAguiIpcStore();
 
         this.authDeadlineMs = (runtimeConfig != null)
                 ? runtimeConfig.authDeadlineMs()
@@ -225,6 +227,11 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         });
         this.heartbeatScheduler.scheduleWithFixedDelay(
                 this::sweepClientHeartbeatsSafe,
+                250L,
+                250L,
+                TimeUnit.MILLISECONDS);
+        this.heartbeatScheduler.scheduleWithFixedDelay(
+                this::pollAguiInboxSafe,
                 250L,
                 250L,
                 TimeUnit.MILLISECONDS);
@@ -319,6 +326,25 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         this.relayAcceptThread.setDaemon(true);
         this.relayAcceptThread.start();
         return loopbackRelaySocket.getLocalPort();
+    }
+
+    private void pollAguiInboxSafe() {
+        if (closed.get() || aguiIpcStore == null) {
+            return;
+        }
+        try {
+            for (String interruptJson : aguiIpcStore.drainInbox()) {
+                String remembered = aguiResumeGate.rememberInterrupt(interruptJson);
+                WsEnvelope interruptFrame = WsEnvelope.builder(WsEnvelope.TYPE_AGUI_INTERRUPT)
+                        .data(remembered)
+                        .build();
+                for (ClientConnection peer : authenticatedClients) {
+                    peer.enqueueFrame(interruptFrame);
+                }
+            }
+        } catch (Exception ignored) {
+            // Fail closed: a bad inbox file never takes down the daemon.
+        }
     }
 
     private void sweepClientHeartbeatsSafe() {
@@ -1037,6 +1063,10 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         return new VoiceIpcForwarder(VoiceIpcForwarder.createPrivateIpcDirectory());
     }
 
+    private static AguiIpcStore createAguiIpcStore() throws IOException {
+        return AguiIpcStore.createPrivateStore();
+    }
+
     private final class ClientConnection {
         static final long UNWATERMARKED_OFFSET = -1L;
         static final String CAUSAL_BARRIER_ALL_PRECEDING = "*";
@@ -1139,6 +1169,21 @@ public final class MtlsWebSocketServer implements AutoCloseable {
 
         void markAuthenticated() {
             authenticated.set(true);
+        }
+
+        String clientIdentity() {
+            if (socket instanceof javax.net.ssl.SSLSocket ssl) {
+                try {
+                    java.security.cert.Certificate[] peers = ssl.getSession().getPeerCertificates();
+                    if (peers != null && peers.length > 0 && peers[0] instanceof X509Certificate leaf) {
+                        return java.util.HexFormat.of().formatHex(
+                                MessageDigest.getInstance("SHA-256").digest(leaf.getEncoded()));
+                    }
+                } catch (Exception ignored) {
+                    // Fall through to the connection identity.
+                }
+            }
+            return Integer.toHexString(System.identityHashCode(this));
         }
 
         void startWriterThread() {
@@ -2093,18 +2138,18 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                                         frame.nonceHex() == null ? "nonce-stop-fallback" : frame.nonceHex(),
                                         0L));
                         EmergencyStopFrames.Stop stop = EmergencyStopFrames.decodeStop(payload);
-                        for (SessionSummary session : ptyManager.listSessions()) {
-                            if (session != null && session.sessionId() != null) {
-                                ptyManager.stopSession(session.sessionId(), true);
-                            }
-                        }
-                        voiceIpcForwarder.clear();
                         EmergencyStopFrames.Ack ack =
                                 emergencyStopLane.accept(stop, startedNs, System.nanoTime());
                         enqueueFrame(WsEnvelope.builder(WsEnvelope.TYPE_STOP_ACK)
                                 .requestId(stop.requestId())
                                 .data(EmergencyStopFrames.encodeAck(ack))
                                 .build());
+                        voiceIpcForwarder.clear();
+                        for (SessionSummary session : ptyManager.listSessions()) {
+                            if (session != null && session.sessionId() != null) {
+                                ptyManager.stopSession(session.sessionId(), true);
+                            }
+                        }
                     }
                     case WsEnvelope.TYPE_VOICE_PTT -> {
                         if (frame.data() != null) {
@@ -2113,25 +2158,16 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                     }
                     case WsEnvelope.TYPE_AGUI_APPROVAL_KEY -> {
                         try {
-                            aguiResumeGate.pinApprovalKey(frame.data());
+                            aguiResumeGate.pinApprovalKey(frame.data(), clientIdentity());
                         } catch (IllegalArgumentException ex) {
                             enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", ex.getMessage()));
                         }
                     }
-                    case WsEnvelope.TYPE_AGUI_INTERRUPT -> {
-                        try {
-                            String interruptJson = aguiResumeGate.rememberInterrupt(frame.data());
-                            WsEnvelope interruptFrame = WsEnvelope.builder(WsEnvelope.TYPE_AGUI_INTERRUPT)
-                                    .requestId(frame.requestId())
-                                    .data(interruptJson)
-                                    .build();
-                            for (ClientConnection peer : authenticatedClients) {
-                                peer.enqueueFrame(interruptFrame);
-                            }
-                        } catch (IllegalArgumentException ex) {
-                            enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", ex.getMessage()));
-                        }
-                    }
+                    case WsEnvelope.TYPE_AGUI_INTERRUPT -> enqueueFrame(
+                            WsEnvelope.error(
+                                    frame.requestId(),
+                                    "FORBIDDEN",
+                                    "AG-UI interrupts are accepted only from the daemon inbox"));
                     case WsEnvelope.TYPE_AGUI_RESUME -> {
                         if (frame.data() == null || frame.data().trim().isEmpty()) {
                             enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", "Missing AG-UI resume"));
@@ -2139,9 +2175,48 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                             enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", "AG-UI resume exceeds cap"));
                         } else {
                             try {
-                                aguiResumeGate.acceptResume(frame.data(), System.currentTimeMillis());
+                                String owner = aguiResumeGate.pinnedClientId();
+                                if (!owner.isEmpty()
+                                        && !"unbound".equals(owner)
+                                        && !owner.equals(clientIdentity())) {
+                                    throw new IllegalArgumentException("AG-UI resume client mismatch");
+                                }
+                                AguiInterruptEnvelope.Resume resume =
+                                        aguiResumeGate.acceptResume(frame.data(), System.currentTimeMillis());
+                                String wire = AguiInterruptEnvelope.wireResumeJson(resume);
+                                if (aguiIpcStore != null) {
+                                    aguiIpcStore.writeResume(wire);
+                                }
+                                enqueueFrame(WsEnvelope.builder(WsEnvelope.TYPE_AGUI_RESUME)
+                                        .requestId(frame.requestId())
+                                        .data(wire)
+                                        .build());
                             } catch (IllegalArgumentException ex) {
                                 enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", ex.getMessage()));
+                            } catch (IOException ex) {
+                                enqueueFrame(WsEnvelope.error(frame.requestId(), "IO_ERROR", "AG-UI resume outbox failed"));
+                            }
+                        }
+                    }
+                    case WsEnvelope.TYPE_REVIEW_CONFIRM -> {
+                        if (frame.data() == null || frame.data().trim().isEmpty()) {
+                            enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", "Missing review confirm"));
+                        } else {
+                            try {
+                                String wire =
+                                        aguiResumeGate.acceptReviewConfirm(
+                                                frame.data(), clientIdentity(), System.currentTimeMillis());
+                                if (aguiIpcStore != null) {
+                                    aguiIpcStore.writeReviewConfirm(wire);
+                                }
+                                enqueueFrame(WsEnvelope.builder(WsEnvelope.TYPE_REVIEW_CONFIRM)
+                                        .requestId(frame.requestId())
+                                        .data(wire)
+                                        .build());
+                            } catch (IllegalArgumentException ex) {
+                                enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", ex.getMessage()));
+                            } catch (IOException ex) {
+                                enqueueFrame(WsEnvelope.error(frame.requestId(), "IO_ERROR", "review confirm outbox failed"));
                             }
                         }
                     }

@@ -68,6 +68,11 @@ final class ViewportScrollAndZoomController {
             return false;
         }
 
+        default boolean onAltScreenMouseWheel(
+                ViewportMetricsCalculator.TapCoordinates coords, boolean scrollUp) {
+            return false;
+        }
+
         void refreshActiveSessionViewport(boolean forceDrawerUpdate, boolean forceViewportUpdate);
 
         void persistWorkspacePrefsAsync();
@@ -727,6 +732,9 @@ final class ViewportScrollAndZoomController {
                                 && activeListTouchDown
                                 && !pinchScalingInProgress
                                 && pointerCount == 1) {
+                            if (dispatchAltScreenWheelIfNeeded(ev)) {
+                                return true;
+                            }
                             int slop = ViewConfiguration.get(activity).getScaledTouchSlop();
                             if ((ev.getY() - touchDownY) > slop && this.canScrollVertically(-1)) {
                                 TerminalScrollController ctrl = activeScrollController();
@@ -1438,10 +1446,13 @@ final class ViewportScrollAndZoomController {
                 (viewportFrame != null && viewportFrame.getWidth() > 0)
                         ? viewportFrame.getWidth()
                         : terminalListView.getWidth();
+        int listHeight = terminalListView.getHeight();
         int rawFrameHeight =
-                (viewportFrame != null && viewportFrame.getHeight() > 0)
-                        ? viewportFrame.getHeight()
-                        : terminalListView.getHeight();
+                listHeight > 0
+                        ? listHeight
+                        : ((viewportFrame != null && viewportFrame.getHeight() > 0)
+                                ? viewportFrame.getHeight()
+                                : 0);
         int effectiveFrameHeight =
                 resolvePtyMeasurementFrameHeightPx(
                         rawFrameHeight,
@@ -1457,7 +1468,21 @@ final class ViewportScrollAndZoomController {
         int usableWidth =
                 ViewportMetricsCalculator.computeUsableRowWidthPx(
                         frameWidth, listHorizPad, density);
-        int usableHeight = effectiveFrameHeight - dp(18);
+        boolean altScreen = isActiveInAltScreen();
+        if (terminalAdapter != null) {
+            terminalAdapter.setAltScreenFixedRows(altScreen);
+        }
+        boolean imeOpen = imeCurrentlyVisible || currentExtraImeBottomPx > 0;
+        int heightSource =
+                (!imeOpen && listHeight > 0)
+                        ? listHeight
+                        : (effectiveFrameHeight > 0 ? effectiveFrameHeight : listHeight);
+        int usableHeight =
+                Math.max(
+                        0,
+                        heightSource
+                                - terminalListView.getPaddingTop()
+                                - terminalListView.getPaddingBottom());
         if (usableWidth <= 0 || usableHeight <= 0) {
             viewportMeasured = false;
             return false;
@@ -1466,7 +1491,9 @@ final class ViewportScrollAndZoomController {
         viewportMeasured = true;
         usableViewportWidthPx = usableWidth;
         basePhoneCols = ViewportMetricsCalculator.computeColsForFontSp(usableWidth, baseFontSp, dm);
-        basePhoneRows = ViewportMetricsCalculator.computeRowsForFontSp(usableHeight, baseFontSp, dm);
+        float exactPx = ViewportMetricsCalculator.resolveExactFontPx(baseFontSp, dm);
+        float rowH = ViewportMetricsCalculator.computeFixedRowHeightPx(exactPx, density, altScreen);
+        basePhoneRows = ViewportMetricsCalculator.computeRowsForFixedHeight(usableHeight, rowH);
         if (wsClient != null) {
             wsClient.updateViewportDimensions(basePhoneCols, basePhoneRows);
         }
@@ -1828,6 +1855,31 @@ final class ViewportScrollAndZoomController {
                 terminalListView.getPaddingLeft(),
                 cellAdvancePx,
                 dm != null ? dm.density : 1.0f);
+    }
+
+    private boolean dispatchAltScreenWheelIfNeeded(MotionEvent ev) {
+        String activeSessionId = host.activeSessionId();
+        TerminalSessionModel active =
+                (wsClient != null && activeSessionId != null)
+                        ? wsClient.getSession(activeSessionId)
+                        : null;
+        if (active == null
+                || !active.buffer().isInAltScreen()
+                || active.buffer().mouseTrackingMode() == 0) {
+            return false;
+        }
+        float dy = ev.getY() - touchDownY;
+        int slop = ViewConfiguration.get(activity).getScaledTouchSlop();
+        if (Math.abs(dy) < slop) {
+            return true;
+        }
+        ViewportMetricsCalculator.TapCoordinates coords = resolveTapCoordinates(ev);
+        boolean scrollUp = dy > 0;
+        if (host.onAltScreenMouseWheel(coords, scrollUp)) {
+            touchDownY = ev.getY();
+            return true;
+        }
+        return false;
     }
 
     boolean isActiveInAltScreen() {

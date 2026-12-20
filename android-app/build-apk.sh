@@ -588,6 +588,54 @@ if oauth_client_id.endswith(suffix):
             overlay = anchor + f'\n                <data android:path="/oauth2redirect" android:scheme="{rev_scheme}" />'
             xml = xml.replace(anchor, overlay, 1)
 
+if 'android.permission.RECORD_AUDIO' not in xml:
+    perm_anchor = '<uses-permission android:name="android.permission.INTERNET" />'
+    if perm_anchor not in xml:
+        raise SystemExit("ERROR: Expected INTERNET permission anchor missing from AndroidManifest.xml")
+    xml = xml.replace(
+        perm_anchor,
+        perm_anchor + '\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />',
+        1,
+    )
+if 'android:scheme="http"' not in xml:
+    https_query = '''        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>'''
+    if https_query not in xml:
+        raise SystemExit("ERROR: Expected https query anchor missing from AndroidManifest.xml")
+    xml = xml.replace(
+        https_query,
+        https_query
+        + '''
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="http" />
+        </intent>''',
+        1,
+    )
+if 'android:host="review"' not in xml:
+    activity_anchor = '''            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>'''
+    if activity_anchor not in xml:
+        raise SystemExit("ERROR: Expected MainActivity launcher filter missing from AndroidManifest.xml")
+    xml = xml.replace(
+        activity_anchor,
+        activity_anchor
+        + '''
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="chaosterm" android:host="review" />
+            </intent-filter>''',
+        1,
+    )
+
 old_umask = os.umask(0o077) if os.name != "nt" else None
 try:
     fd = os.open(str(dst_manifest), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

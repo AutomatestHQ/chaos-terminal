@@ -88,10 +88,17 @@ public final class ViewportTapAndCoordinateHitTest {
                 TuiClickableItemResolver.resolveSingleTapDirectTarget(
                                 lines, 2, 5, AgentKind.AGY, PromptSafetyState.BUSY_TURN, false, 0, 0, false)
                         .isEmpty());
-        Assert.assertTrue(
+        Assert.assertFalse(
                 TuiClickableItemResolver.resolveSingleTapDirectTarget(
                                 lines, 3, 5, AgentKind.AGY, PromptSafetyState.IDLE_EMPTY_PROMPT, false, 0, 1000, true)
                         .isEmpty());
+        Assert.assertEquals(
+                TuiClickableItemResolver.resolveSingleTapDirectTarget(
+                                lines, 3, 5, AgentKind.AGY, PromptSafetyState.IDLE_EMPTY_PROMPT, false, 0, 1000, true)
+                        .steps()
+                        .get(0)
+                        .wireBytes(),
+                "\033[<0;5;3M");
         Assert.assertFalse(
                 TuiClickableItemResolver.resolveDoubleTap(
                                 lines, 3, 5, AgentKind.AGY, PromptSafetyState.IDLE_EMPTY_PROMPT, false, 0, 1000, true)

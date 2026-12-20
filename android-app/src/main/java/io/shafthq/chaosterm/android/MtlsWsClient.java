@@ -417,6 +417,11 @@ public final class MtlsWsClient implements AutoCloseable {
         enqueueEnvelopeIfConnected(WsEnvelope.builder(WsEnvelope.TYPE_AGUI_RESUME).data(resumeJson).build());
     }
 
+    public void sendReviewConfirm(String reviewJson) {
+        enqueueEnvelopeIfConnected(
+                WsEnvelope.builder(WsEnvelope.TYPE_REVIEW_CONFIRM).data(reviewJson).build());
+    }
+
     private void sendAguiApprovalKey(ActiveTransport transport) throws IOException {
         try {
             String spki = Base64.encodeToString(PhysicalApprovalCrypto.publicSpki(), Base64.NO_WRAP);

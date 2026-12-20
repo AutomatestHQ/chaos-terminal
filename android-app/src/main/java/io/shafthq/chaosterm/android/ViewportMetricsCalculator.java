@@ -68,6 +68,7 @@ public final class ViewportMetricsCalculator {
             "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM";
     private static final String SAMPLE_64I =
             "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii";
+    private static final String SAMPLE_TUI_GLYPHS = "─━│╭╰⠋⣿•▾▸◈↓MW";
     private static final Object PAINT_LOCK = new Object();
     private static TextPaint cachedNormalPaint;
     private static TextPaint cachedFakeBoldPaint;
@@ -187,6 +188,25 @@ public final class ViewportMetricsCalculator {
         }
         int vPadPx = Math.round(1.5f * safeDensity);
         float rowHeightPx = (float) Math.ceil(glyphHeightPx) + (2 * vPadPx);
+        return rowsFromHeight(usableHeightPx, rowHeightPx);
+    }
+
+    public static float computeFixedRowHeightPx(float exactFontPx, float density, boolean altScreen) {
+        float safeDensity = sanitizeDensity(density, 1.0f);
+        float safePx = sanitizeDensity(exactFontPx, DEFAULT_BASE_FONT_SP * safeDensity);
+        float glyphHeightPx = measureFontHeightWithTextPaint(safePx);
+        if (glyphHeightPx <= 0f || Float.isNaN(glyphHeightPx) || Float.isInfinite(glyphHeightPx)) {
+            glyphHeightPx = 1.18f * safePx;
+        }
+        int vPadPx = altScreen ? 0 : Math.round(1.5f * safeDensity);
+        return (float) Math.ceil(glyphHeightPx) + (2 * vPadPx);
+    }
+
+    public static int computeRowsForFixedHeight(int usableHeightPx, float rowHeightPx) {
+        return rowsFromHeight(usableHeightPx, rowHeightPx);
+    }
+
+    private static int rowsFromHeight(int usableHeightPx, float rowHeightPx) {
         if (rowHeightPx <= 0f) {
             return 24;
         }
@@ -286,10 +306,12 @@ public final class ViewportMetricsCalculator {
                 cachedNormalPaint.setTextSize(pxSize);
                 float normalM = cachedNormalPaint.measureText(SAMPLE_64M) / 64.0f;
                 float normalI = cachedNormalPaint.measureText(SAMPLE_64I) / 64.0f;
+                float tuiAdv = cachedNormalPaint.measureText(SAMPLE_TUI_GLYPHS) / SAMPLE_TUI_GLYPHS.length();
                 float baseAdv =
                         (Math.abs(normalM - normalI) <= 0.35f)
                                 ? normalM
                                 : ((normalM + normalI) * 0.5f);
+                baseAdv = Math.max(baseAdv, tuiAdv);
 
                 cachedFakeBoldPaint.setTextSize(pxSize);
                 float fbM = cachedFakeBoldPaint.measureText(SAMPLE_64M) / 64.0f;
