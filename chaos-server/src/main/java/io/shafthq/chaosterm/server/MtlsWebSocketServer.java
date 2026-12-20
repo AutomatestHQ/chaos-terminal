@@ -8,12 +8,9 @@ import io.shafthq.chaosterm.core.SessionSummary;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import io.shafthq.chaosterm.core.WsEnvelope;
 import io.shafthq.chaosterm.core.WsEnvelopeCodec;
-import java.io.ByteArrayOutputStream;
-import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.Serial;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -32,9 +29,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
@@ -75,17 +70,17 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     public static final int DEFAULT_MAX_CONCURRENT_HANDSHAKES = 64;
     public static final long DEFAULT_PONG_TIMEOUT_MS = 15_000L;
 
-    private static final int WS_OP_CONTINUATION = 0x0;
-    private static final int WS_OP_TEXT = 0x1;
-    private static final int WS_OP_BINARY = 0x2;
-    private static final int WS_OP_CLOSE = 0x8;
-    private static final int WS_OP_PING = 0x9;
-    private static final int WS_OP_PONG = 0xA;
+    private static final int WS_OP_CONTINUATION = MtlsWebSocketWireCodec.WS_OP_CONTINUATION;
+    private static final int WS_OP_TEXT = MtlsWebSocketWireCodec.WS_OP_TEXT;
+    private static final int WS_OP_BINARY = MtlsWebSocketWireCodec.WS_OP_BINARY;
+    private static final int WS_OP_CLOSE = MtlsWebSocketWireCodec.WS_OP_CLOSE;
+    private static final int WS_OP_PING = MtlsWebSocketWireCodec.WS_OP_PING;
+    private static final int WS_OP_PONG = MtlsWebSocketWireCodec.WS_OP_PONG;
 
-    private static final int WS_CLOSE_NORMAL = 1000;
-    private static final int WS_CLOSE_PROTOCOL_ERROR = 1002;
-    private static final int WS_CLOSE_POLICY_VIOLATION = 1008;
-    private static final int WS_CLOSE_MESSAGE_TOO_BIG = 1009;
+    private static final int WS_CLOSE_NORMAL = MtlsWebSocketWireCodec.WS_CLOSE_NORMAL;
+    private static final int WS_CLOSE_PROTOCOL_ERROR = MtlsWebSocketWireCodec.WS_CLOSE_PROTOCOL_ERROR;
+    private static final int WS_CLOSE_POLICY_VIOLATION = MtlsWebSocketWireCodec.WS_CLOSE_POLICY_VIOLATION;
+    private static final int WS_CLOSE_MESSAGE_TOO_BIG = MtlsWebSocketWireCodec.WS_CLOSE_MESSAGE_TOO_BIG;
 
     private static final long NONCE_REPLAY_WINDOW_MS = 120_000L;
     private static final long AUTH_TIMESTAMP_SKEW_WINDOW_MS = 60_000L;
@@ -551,7 +546,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             if (clientConn != null && !clientConn.isAuthenticated()) {
                 clientConn.trySendPolicyTimeoutClose();
             }
-        } catch (WebSocketProtocolException e) {
+        } catch (MtlsWebSocketWireCodec.WireProtocolException e) {
             if (clientConn != null) {
                 clientConn.sendCloseSafe(e.closeCode, e.getMessage());
             }
@@ -851,23 +846,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     }
 
     private static boolean isValidHexAtLeast(String raw, int minChars) {
-        if (raw == null) {
-            return false;
-        }
-        String s = raw.trim();
-        if (s.length() < minChars || (s.length() & 1) != 0) {
-            return false;
-        }
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            boolean hex = (c >= '0' && c <= '9')
-                    || (c >= 'a' && c <= 'f')
-                    || (c >= 'A' && c <= 'F');
-            if (!hex) {
-                return false;
-            }
-        }
-        return true;
+        return MtlsWebSocketWireCodec.isValidHexAtLeast(raw, minChars);
     }
 
     private WsEnvelope attachHostSudoMetadata(WsEnvelope frame) {
@@ -927,65 +906,16 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     }
 
     private static void applyRemainingDeadlineTimeout(Socket sock, long deadlineNanos) throws IOException {
-        long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
-        if (remainingMs <= 0) {
-            throw new SocketTimeoutException("AUTH_HELLO deadline elapsed");
-        }
-        sock.setSoTimeout((int) Math.min(Integer.MAX_VALUE, Math.max(1L, remainingMs)));
+        MtlsWebSocketWireCodec.applyRemainingDeadlineTimeout(sock, deadlineNanos);
     }
 
     static void performHttpWebSocketUpgrade(InputStream in, OutputStream out) throws IOException {
-        byte[] rawHeaderBytes = readHttpHeadersBounded(in, MAX_HTTP_HEADER_BYTES, MAX_HTTP_HEADER_LINE_BYTES);
-        String headerBlock = new String(rawHeaderBytes, StandardCharsets.US_ASCII);
-        String[] lines = headerBlock.split("\r\n");
-        if (lines.length == 0) {
-            throw new IOException("Empty HTTP Upgrade request");
-        }
-        String[] reqParts = lines[0].split(" ");
-        if (reqParts.length < 3 || !"GET".equals(reqParts[0]) || !reqParts[2].startsWith("HTTP/1.1")) {
-            writeHttpBadRequest(out, "400 Bad Request");
-            throw new IOException("Invalid WebSocket HTTP Upgrade request line: " + lines[0]);
-        }
-
-        Map<String, String> headers = new LinkedHashMap<>();
-        for (int i = 1; i < lines.length; i++) {
-            String line = lines[i];
-            if (line.isEmpty()) {
-                continue;
-            }
-            int colon = line.indexOf(':');
-            if (colon <= 0) {
-                continue;
-            }
-            String name = line.substring(0, colon).trim().toLowerCase(Locale.ROOT);
-            String value = line.substring(colon + 1).trim();
-            headers.merge(name, value, (a, b) -> a + ", " + b);
-        }
-
-        String upgrade = headers.getOrDefault("upgrade", "");
-        String connection = headers.getOrDefault("connection", "");
-        String wsVersion = headers.getOrDefault("sec-websocket-version", "");
-        String wsKey = headers.get("sec-websocket-key");
-
-        boolean validUpgrade = "websocket".equalsIgnoreCase(upgrade.trim());
-        boolean validConnection = Arrays.stream(connection.split(","))
-                .map(String::trim)
-                .anyMatch(tok -> "upgrade".equalsIgnoreCase(tok));
-        boolean validVersion = "13".equals(wsVersion.trim());
-        boolean validKey = isValidSecWebSocketKey(wsKey);
-
-        if (!validUpgrade || !validConnection || !validVersion || !validKey) {
-            writeHttpBadRequest(out, "400 Bad Request");
-            throw new IOException("Malformed RFC 6455 Upgrade headers");
-        }
-
-        String acceptKey = computeSecWebSocketAccept(wsKey.trim());
-        String response = "HTTP/1.1 101 Switching Protocols\r\n"
-                + "Upgrade: websocket\r\n"
-                + "Connection: Upgrade\r\n"
-                + "Sec-WebSocket-Accept: " + acceptKey + "\r\n\r\n";
-        out.write(response.getBytes(StandardCharsets.US_ASCII));
-        out.flush();
+        MtlsWebSocketWireCodec.performHttpWebSocketUpgrade(
+                in,
+                out,
+                MAX_HTTP_HEADER_BYTES,
+                MAX_HTTP_HEADER_LINE_BYTES,
+                MtlsWebSocketServer::computeSecWebSocketAccept);
     }
 
     public static String computeSecWebSocketAccept(String secWebSocketKey) {
@@ -1000,54 +930,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         }
     }
 
-    private static boolean isValidSecWebSocketKey(String wsKey) {
-        if (wsKey == null || wsKey.isBlank()) {
-            return false;
-        }
-        try {
-            byte[] decoded = Base64.getDecoder().decode(wsKey.trim());
-            return decoded.length == 16;
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
-    }
-
-    private static void writeHttpBadRequest(OutputStream out, String status) throws IOException {
-        String resp = "HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
-        out.write(resp.getBytes(StandardCharsets.US_ASCII));
-        out.flush();
-    }
-
     static byte[] readHttpHeadersBounded(InputStream in, int maxTotalBytes, int maxLineBytes) throws IOException {
-        ByteArrayOutputStream buf = new ByteArrayOutputStream(512);
-        int state = 0; // matches \r\n\r\n
-        int currentLineLen = 0;
-        while (buf.size() < maxTotalBytes) {
-            int b = in.read();
-            if (b == -1) {
-                throw new EOFException("EOF while reading HTTP Upgrade headers");
-            }
-            buf.write(b);
-            if (b == '\n') {
-                currentLineLen = 0;
-            } else if (b != '\r') {
-                currentLineLen++;
-                if (currentLineLen > maxLineBytes) {
-                    throw new IOException("HTTP Upgrade header line exceeded " + maxLineBytes + " bytes");
-                }
-            }
-            state = switch (state) {
-                case 0 -> (b == '\r') ? 1 : 0;
-                case 1 -> (b == '\n') ? 2 : ((b == '\r') ? 1 : 0);
-                case 2 -> (b == '\r') ? 3 : 0;
-                case 3 -> (b == '\n') ? 4 : ((b == '\r') ? 1 : 0);
-                default -> 0;
-            };
-            if (state == 4) {
-                return buf.toByteArray();
-            }
-        }
-        throw new IOException("HTTP Upgrade headers exceeded " + maxTotalBytes + " bytes");
+        return MtlsWebSocketWireCodec.readHttpHeadersBounded(in, maxTotalBytes, maxLineBytes);
     }
 
     private void broadcastToAuthenticated(WsEnvelope frame) {
@@ -1096,21 +980,6 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             } catch (IOException ignored) {
             }
         }
-    }
-
-    private static final class WebSocketProtocolException extends IOException {
-        @Serial
-        private static final long serialVersionUID = 1L;
-
-        final int closeCode;
-
-        WebSocketProtocolException(int closeCode, String message) {
-            super(message);
-            this.closeCode = closeCode;
-        }
-    }
-
-    private record RawWsFrame(boolean fin, int opcode, byte[] payload) {
     }
 
     private record PendingControlFrame(
@@ -1224,50 +1093,34 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         }
 
         String readNextRawTextFrame(long deadlineNanos) throws IOException {
-            ByteArrayOutputStream fragmentedBuffer = null;
-            int fragmentedOpcode = -1;
-            while (true) {
-                if (deadlineNanos > 0L) applyRemainingDeadlineTimeout(socket, deadlineNanos);
-                RawWsFrame raw = readSingleRfc6455Frame();
-                if (raw == null) return null;
-                switch (raw.opcode) {
-                    case WS_OP_PING -> writeRawServerFrame(WS_OP_PONG, raw.payload);
-                    case WS_OP_PONG -> {
-                        // Heartbeat acknowledged.
-                    }
-                    case WS_OP_CLOSE -> {
-                        return null;
-                    }
-                    case WS_OP_TEXT, WS_OP_BINARY -> {
-                        if (fragmentedBuffer != null) {
-                            throw new WebSocketProtocolException(
-                                    WS_CLOSE_PROTOCOL_ERROR, "New data frame started before FIN");
+            byte[] payload = MtlsWebSocketWireCodec.readNextPayload(
+                    in,
+                    socket,
+                    deadlineNanos,
+                    MAX_FRAME_PAYLOAD_BYTES,
+                    new MtlsWebSocketWireCodec.FrameCallbacks() {
+                        @Override
+                        public void onFrameActivity() {
+                            lastInboundFrameAtNanos = System.nanoTime();
+                            awaitingPongDeadlineNanos = 0L;
                         }
-                        if (raw.fin) {
-                            return new String(raw.payload, StandardCharsets.UTF_8);
+
+                        @Override
+                        public void onPing(byte[] pingPayload) throws IOException {
+                            writeRawServerFrame(WS_OP_PONG, pingPayload);
                         }
-                        fragmentedOpcode = raw.opcode;
-                        fragmentedBuffer = new ByteArrayOutputStream(Math.max(256, raw.payload.length));
-                        fragmentedBuffer.write(raw.payload);
-                    }
-                    case WS_OP_CONTINUATION -> {
-                        if (fragmentedBuffer == null || fragmentedOpcode == -1) {
-                            throw new WebSocketProtocolException(
-                                    WS_CLOSE_PROTOCOL_ERROR, "Unexpected continuation frame");
+
+                        @Override
+                        public void onPong() {
+                            // Heartbeat acknowledged.
                         }
-                        if (fragmentedBuffer.size() + raw.payload.length > MAX_FRAME_PAYLOAD_BYTES) {
-                            throw new WebSocketProtocolException(
-                                    WS_CLOSE_MESSAGE_TOO_BIG, "Fragmented message exceeds 1 MiB cap");
+
+                        @Override
+                        public void onClose(byte[] closePayload) {
+                            // Pre-auth E2EE handshake closes without echoing close code.
                         }
-                        fragmentedBuffer.write(raw.payload);
-                        if (raw.fin) {
-                            return fragmentedBuffer.toString(StandardCharsets.UTF_8);
-                        }
-                    }
-                    default -> throw new WebSocketProtocolException(
-                            WS_CLOSE_PROTOCOL_ERROR, "Unsupported WebSocket opcode: " + raw.opcode);
-                }
-            }
+                    });
+            return (payload == null) ? null : new String(payload, StandardCharsets.UTF_8);
         }
 
         boolean isAuthenticated() {
@@ -2294,66 +2147,38 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         }
 
         WsEnvelope readNextDataWsEnvelope(long optionalDeadlineNanos) throws IOException {
-            ByteArrayOutputStream fragmentedBuffer = null;
-            int fragmentedOpcode = -1;
+            byte[] payload = MtlsWebSocketWireCodec.readNextPayload(
+                    in,
+                    socket,
+                    optionalDeadlineNanos,
+                    MAX_FRAME_PAYLOAD_BYTES,
+                    new MtlsWebSocketWireCodec.FrameCallbacks() {
+                        @Override
+                        public void onFrameActivity() {
+                            lastInboundFrameAtNanos = System.nanoTime();
+                            awaitingPongDeadlineNanos = 0L;
+                        }
 
-            while (true) {
-                if (optionalDeadlineNanos > 0L) {
-                    applyRemainingDeadlineTimeout(socket, optionalDeadlineNanos);
-                }
-                RawWsFrame raw = readSingleRfc6455Frame();
-                if (raw == null) {
-                    return null;
-                }
-                switch (raw.opcode) {
-                    case WS_OP_PING -> writeRawServerFrame(WS_OP_PONG, raw.payload);
-                    case WS_OP_PONG -> {
-                        // Proactive server PING acknowledged; timestamp already updated in readSingleRfc6455Frame.
-                    }
-                    case WS_OP_CLOSE -> {
-                        int echoCode = WS_CLOSE_NORMAL;
-                        if (raw.payload.length >= 2) {
-                            echoCode = ((raw.payload[0] & 0xFF) << 8) | (raw.payload[1] & 0xFF);
+                        @Override
+                        public void onPing(byte[] pingPayload) throws IOException {
+                            writeRawServerFrame(WS_OP_PONG, pingPayload);
                         }
-                        sendCloseSafe(echoCode, "");
-                        return null;
-                    }
-                    case WS_OP_TEXT, WS_OP_BINARY -> {
-                        if (fragmentedBuffer != null) {
-                            throw new WebSocketProtocolException(
-                                    WS_CLOSE_PROTOCOL_ERROR, "New data frame started before FIN");
+
+                        @Override
+                        public void onPong() {
+                            // Proactive server PING acknowledged; timestamp already updated in onFrameActivity.
                         }
-                        if (raw.fin) {
-                            return decodePayloadToWsEnvelope(raw.payload);
+
+                        @Override
+                        public void onClose(byte[] closePayload) {
+                            sendCloseSafe(MtlsWebSocketWireCodec.parseCloseCode(closePayload), "");
                         }
-                        fragmentedOpcode = raw.opcode;
-                        fragmentedBuffer = new ByteArrayOutputStream(Math.max(256, raw.payload.length));
-                        fragmentedBuffer.write(raw.payload);
-                    }
-                    case WS_OP_CONTINUATION -> {
-                        if (fragmentedBuffer == null || fragmentedOpcode == -1) {
-                            throw new WebSocketProtocolException(
-                                    WS_CLOSE_PROTOCOL_ERROR, "Unexpected continuation frame");
-                        }
-                        if (fragmentedBuffer.size() + raw.payload.length > MAX_FRAME_PAYLOAD_BYTES) {
-                            throw new WebSocketProtocolException(
-                                    WS_CLOSE_MESSAGE_TOO_BIG, "Fragmented message exceeds 1 MiB cap");
-                        }
-                        fragmentedBuffer.write(raw.payload);
-                        if (raw.fin) {
-                            byte[] fullPayload = fragmentedBuffer.toByteArray();
-                            fragmentedBuffer = null;
-                            fragmentedOpcode = -1;
-                            return decodePayloadToWsEnvelope(fullPayload);
-                        }
-                    }
-                    default -> throw new WebSocketProtocolException(
-                            WS_CLOSE_PROTOCOL_ERROR, "Unsupported WebSocket opcode: " + raw.opcode);
-                }
-            }
+                    });
+            return (payload == null) ? null : decodePayloadToWsEnvelope(payload);
         }
 
-        private WsEnvelope decodePayloadToWsEnvelope(byte[] utf8Bytes) throws WebSocketProtocolException {
+        private WsEnvelope decodePayloadToWsEnvelope(byte[] utf8Bytes)
+                throws MtlsWebSocketWireCodec.WireProtocolException {
             try {
                 String json = new String(utf8Bytes, StandardCharsets.UTF_8);
                 PinnedEcdhE2eeChannel ch = this.e2eeChannel;
@@ -2362,96 +2187,12 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                 }
                 return WsEnvelopeCodec.decode(json);
             } catch (GeneralSecurityException e) {
-                throw new WebSocketProtocolException(
+                throw new MtlsWebSocketWireCodec.WireProtocolException(
                         WS_CLOSE_POLICY_VIOLATION, "E2EE decryption/authentication failed: " + e.getMessage());
             } catch (RuntimeException | StackOverflowError e) {
-                throw new WebSocketProtocolException(
+                throw new MtlsWebSocketWireCodec.WireProtocolException(
                         WS_CLOSE_PROTOCOL_ERROR, "Invalid WsEnvelope JSON: " + e.getMessage());
             }
-        }
-
-        private RawWsFrame readSingleRfc6455Frame() throws IOException {
-            int b0 = in.read();
-            if (b0 == -1) {
-                return null;
-            }
-            int b1 = readRequiredByte();
-
-            boolean fin = (b0 & 0x80) != 0;
-            int rsv = (b0 & 0x70);
-            if (rsv != 0) {
-                throw new WebSocketProtocolException(WS_CLOSE_PROTOCOL_ERROR, "Non-zero RSV bits rejected");
-            }
-            int opcode = (b0 & 0x0F);
-            boolean masked = (b1 & 0x80) != 0;
-            if (!masked) {
-                throw new WebSocketProtocolException(
-                        WS_CLOSE_PROTOCOL_ERROR, "RFC 6455 client frames must be masked");
-            }
-
-            boolean isControl = (opcode & 0x08) != 0;
-            int lenIndicator = (b1 & 0x7F);
-            if (isControl && (!fin || lenIndicator > 125)) {
-                throw new WebSocketProtocolException(
-                        WS_CLOSE_PROTOCOL_ERROR, "Invalid control frame fragmentation or size");
-            }
-
-            long payloadLength;
-            if (lenIndicator <= 125) {
-                payloadLength = lenIndicator;
-            } else if (lenIndicator == 126) {
-                int hi = readRequiredByte();
-                int lo = readRequiredByte();
-                payloadLength = ((hi << 8) | lo) & 0xFFFFL;
-            } else {
-                byte[] len8 = readExactBytes(8);
-                if ((len8[0] & 0x80) != 0) {
-                    throw new WebSocketProtocolException(
-                            WS_CLOSE_PROTOCOL_ERROR, "Negative 64-bit WebSocket payload length");
-                }
-                payloadLength = 0L;
-                for (int i = 0; i < 8; i++) {
-                    payloadLength = (payloadLength << 8) | (len8[i] & 0xFFL);
-                }
-            }
-
-            if (payloadLength > MAX_FRAME_PAYLOAD_BYTES) {
-                throw new WebSocketProtocolException(
-                        WS_CLOSE_MESSAGE_TOO_BIG, "Frame payload exceeds 1 MiB limit: " + payloadLength);
-            }
-
-            byte[] maskKey = readExactBytes(4);
-            byte[] payload = readExactBytes((int) payloadLength);
-            for (int i = 0; i < payload.length; i++) {
-                payload[i] ^= maskKey[i & 0x03];
-            }
-            this.lastInboundFrameAtNanos = System.nanoTime();
-            this.awaitingPongDeadlineNanos = 0L;
-            return new RawWsFrame(fin, opcode, payload);
-        }
-
-        private int readRequiredByte() throws IOException {
-            int b = in.read();
-            if (b == -1) {
-                throw new EOFException("Unexpected EOF inside WebSocket frame");
-            }
-            return b;
-        }
-
-        private byte[] readExactBytes(int len) throws IOException {
-            if (len == 0) {
-                return new byte[0];
-            }
-            byte[] buf = new byte[len];
-            int off = 0;
-            while (off < len) {
-                int n = in.read(buf, off, len - off);
-                if (n == -1) {
-                    throw new EOFException("Unexpected EOF reading WebSocket frame payload");
-                }
-                off += n;
-            }
-            return buf;
         }
 
         void writeFrameDirect(WsEnvelope frame) throws IOException {
@@ -2471,17 +2212,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         }
 
         void sendCloseDirect(int statusCode, String reason) throws IOException {
-            byte[] reasonBytes = (reason == null)
-                    ? new byte[0]
-                    : reason.getBytes(StandardCharsets.UTF_8);
-            int cappedReasonLen = Math.min(reasonBytes.length, 123);
-            byte[] payload = new byte[2 + cappedReasonLen];
-            payload[0] = (byte) ((statusCode >>> 8) & 0xFF);
-            payload[1] = (byte) (statusCode & 0xFF);
-            if (cappedReasonLen > 0) {
-                System.arraycopy(reasonBytes, 0, payload, 2, cappedReasonLen);
-            }
-            writeRawServerFrame(WS_OP_CLOSE, payload);
+            writeRawServerFrame(WS_OP_CLOSE, MtlsWebSocketWireCodec.buildClosePayload(statusCode, reason));
         }
 
         void sendCloseSafe(int statusCode, String reason) {
@@ -2502,26 +2233,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         }
 
         private void writeRawServerFrame(int opcode, byte[] payload) throws IOException {
-            int len = payload.length;
             synchronized (writeMonitor) {
-                out.write(0x80 | (opcode & 0x0F)); // FIN=1, unmasked server-to-client frame
-                if (len <= 125) {
-                    out.write(len);
-                } else if (len <= 0xFFFF) {
-                    out.write(126);
-                    out.write((len >>> 8) & 0xFF);
-                    out.write(len & 0xFF);
-                } else {
-                    out.write(127);
-                    long l = len;
-                    for (int shift = 56; shift >= 0; shift -= 8) {
-                        out.write((int) ((l >>> shift) & 0xFF));
-                    }
-                }
-                if (len > 0) {
-                    out.write(payload);
-                }
-                out.flush();
+                MtlsWebSocketWireCodec.writeRawServerFrame(out, opcode, payload);
             }
         }
     }

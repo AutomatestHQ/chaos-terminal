@@ -182,19 +182,27 @@ ANDROID_API29_FORBIDDEN_STDLIB_RE = re.compile(
     r"|\.repeat\s*\(|\.lines\s*\("
 )
 _JAVA_COMMENT_OR_STRING_RE = re.compile(
-    r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*'
+    r'"""(?:\\[\s\S]|"(?!"")|[^\\"])*"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*'
 )
+_MD_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_MD_H2_RE = re.compile(r"^ {0,3}##\s+")
 _WORD_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 _HYPHEN_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+")
 _CAMEL_SUBTOKEN_RE = re.compile(r"[A-Z]?[a-z]+[0-9]*|[A-Z]+(?=[A-Z][a-z]|[^A-Za-z0-9]|$)|[0-9]+[A-Za-z]+")
 
 
+def _xml_local_name(tag: str) -> str:
+    return tag.split("}", 1)[-1]
+
+
 def _strip_java_comments_preserving_lines(source: str) -> str:
-    """Strip /* ... */ and // ... comments while preserving line count and string literals."""
+    """Strip /* ... */ and // ... comments and blank text blocks while preserving line count and string literals."""
     def _repl(match: re.Match[str]) -> str:
         tok = match.group(0)
         if tok.startswith(("/*", "//")):
             return "\n" * tok.count("\n")
+        if tok.startswith('"""'):
+            return '""' + ("\n" * tok.count("\n"))
         return tok
 
     return _JAVA_COMMENT_OR_STRING_RE.sub(_repl, source)
@@ -553,28 +561,82 @@ def _path_exists_case_exact(repo_root: Path, target: Path) -> bool:
     return cur.exists()
 
 
-def _strip_fenced_code_blocks(md_text: str) -> str:
+def _lex_markdown(md_text: str, *, strip_comments: bool) -> str:
+    """Single-pass Markdown lexer stripping fenced code blocks and optionally HTML comments."""
     out_lines: list[str] = []
-    fence_marker: str | None = None
+    fence_char: str | None = None
+    fence_len = 0
+    in_comment = False
+
     for line in md_text.splitlines():
-        stripped = line.lstrip()
-        if stripped.startswith(("```", "~~~")):
-            m_fence = re.match(r"^(`{3,}|~{3,})", stripped)
+        if not in_comment:
+            m_fence = _MD_FENCE_RE.match(line)
             if m_fence:
-                tok = m_fence.group(1)
-                if fence_marker is None:
-                    fence_marker = tok[0] * len(tok)
+                tok, rest = m_fence.group(1), m_fence.group(2)
+                if fence_char is None:
+                    if tok[0] == "~" or "`" not in rest:
+                        fence_char = tok[0]
+                        fence_len = len(tok)
+                        out_lines.append("")
+                        continue
+                elif tok[0] == fence_char and len(tok) >= fence_len and not rest.strip(" \t"):
+                    fence_char = None
+                    fence_len = 0
                     out_lines.append("")
                     continue
-                if stripped.startswith(fence_marker[0] * len(fence_marker)):
-                    fence_marker = None
-                    out_lines.append("")
-                    continue
-        if fence_marker is not None:
+        if fence_char is not None:
             out_lines.append("")
-        else:
+            continue
+        if not strip_comments:
             out_lines.append(line)
+            continue
+
+        buf: list[str] = []
+        i = 0
+        n = len(line)
+        while i < n:
+            if in_comment:
+                end = line.find("-->", i)
+                if end == -1:
+                    break
+                in_comment = False
+                i = end + 3
+                continue
+            ch = line[i]
+            if ch == "`":
+                j = i
+                while j < n and line[j] == "`":
+                    j += 1
+                tick_run = line[i:j]
+                close = line.find(tick_run, j)
+                while close != -1:
+                    after = close + len(tick_run)
+                    if after < n and line[after] == "`":
+                        while after < n and line[after] == "`":
+                            after += 1
+                        close = line.find(tick_run, after)
+                        continue
+                    break
+                if close == -1:
+                    buf.append(tick_run)
+                    i = j
+                else:
+                    end_span = close + len(tick_run)
+                    buf.append(line[i:end_span])
+                    i = end_span
+                continue
+            if ch == "<" and line.startswith("<!--", i):
+                in_comment = True
+                i += 4
+                continue
+            buf.append(ch)
+            i += 1
+        out_lines.append("".join(buf))
     return "\n".join(out_lines)
+
+
+def _strip_fenced_code_blocks(md_text: str) -> str:
+    return _lex_markdown(md_text, strip_comments=False)
 
 
 def compute_gfm_anchors(md_text: str) -> set[str]:
@@ -652,22 +714,26 @@ def _parse_java_int_constant(java_text: str, const_names: tuple[str, ...]) -> in
 
 
 def _strip_html_comments_and_fences(md_text: str) -> str:
-    no_fences = _strip_fenced_code_blocks(md_text)
-    return re.sub(r"<!--.*?-->", "", no_fences, flags=re.DOTALL)
+    return _lex_markdown(md_text, strip_comments=True)
 
 
-def _extract_markdown_section(md_text: str, heading_prefix: str) -> str | None:
+def _extract_markdown_section(md_text: str, exact_heading: str) -> str | None:
+    target = exact_heading.strip()
     lines = md_text.splitlines()
     start_idx: int | None = None
     for idx, line in enumerate(lines):
-        if line.strip().startswith(heading_prefix):
+        if not _MD_H2_RE.match(line):
+            continue
+        normalized = re.sub(r"\s+#+\s*$", "", line.strip())
+        if normalized == target:
+            if start_idx is not None:
+                raise ValueError(f"duplicate heading {target!r}")
             start_idx = idx
-            break
     if start_idx is None:
         return None
     end_idx = len(lines)
     for idx in range(start_idx + 1, len(lines)):
-        if re.match(r"^##\s+", lines[idx]):
+        if _MD_H2_RE.match(lines[idx]):
             end_idx = idx
             break
     return "\n".join(lines[start_idx:end_idx])
@@ -676,7 +742,7 @@ def _extract_markdown_section(md_text: str, heading_prefix: str) -> str | None:
 def _extract_markdown_intro(md_text: str) -> str:
     lines = md_text.splitlines()
     for idx, line in enumerate(lines):
-        if re.match(r"^##\s+", line):
+        if _MD_H2_RE.match(line):
             return "\n".join(lines[:idx])
     return md_text
 
@@ -714,13 +780,17 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
 
     release_version = facts.get("release_version")
     version_code = facts.get("android_version_code")
-    valid_release = isinstance(release_version, str) and bool(release_version.strip())
+    valid_release = (
+        isinstance(release_version, str)
+        and bool(release_version)
+        and release_version == release_version.strip()
+    )
     valid_vc = isinstance(version_code, int) and not isinstance(version_code, bool) and version_code > 0
     if not valid_release:
-        errors.append("canonical-facts.json missing non-empty string `release_version`")
+        errors.append("canonical-facts.json `release_version` must be a non-empty string without surrounding whitespace")
     if not valid_vc:
         errors.append("canonical-facts.json missing positive integer `android_version_code`")
-    expected_ver = release_version.strip() if valid_release else ""
+    expected_ver = release_version if valid_release else ""
     expected_vc_str = str(version_code) if valid_vc else ""
 
     manifest_path = repo_root / "android-app" / "src" / "main" / "AndroidManifest.xml"
@@ -728,9 +798,8 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
         errors.append("Missing required version-parity file: android-app/src/main/AndroidManifest.xml")
     else:
         raw_manifest = manifest_path.read_text(encoding="utf-8")
-        cleaned_manifest = re.sub(r"<!--.*?-->", "", raw_manifest, flags=re.DOTALL)
         try:
-            m_root = ET.fromstring(cleaned_manifest)
+            m_root = ET.fromstring(raw_manifest)
             ans = "{http://schemas.android.com/apk/res/android}"
             if m_root.attrib.get("package") != facts.get("android_package"):
                 errors.append("canonical-facts.json `android_package` does not match AndroidManifest.xml")
@@ -742,13 +811,19 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
                 errors.append(
                     f"AndroidManifest.xml versionCode ({m_root.attrib.get(f'{ans}versionCode')!r}) != canonical-facts android_version_code ({expected_vc_str!r})"
                 )
-            uses_sdk = m_root.find("uses-sdk")
-            min_sdk = uses_sdk.attrib.get(f"{ans}minSdkVersion") if uses_sdk is not None else None
-            target_sdk = uses_sdk.attrib.get(f"{ans}targetSdkVersion") if uses_sdk is not None else None
-            if min_sdk != str(facts.get("android_min_sdk")):
-                errors.append("canonical-facts.json `android_min_sdk` does not match AndroidManifest.xml minSdkVersion")
-            if target_sdk != str(facts.get("android_target_sdk")):
-                errors.append("canonical-facts.json `android_target_sdk` does not match AndroidManifest.xml targetSdkVersion")
+            uses_sdks = m_root.findall("uses-sdk")
+            if len(uses_sdks) != 1:
+                errors.append(
+                    f"AndroidManifest.xml must declare exactly one <uses-sdk> element (found {len(uses_sdks)})"
+                )
+            else:
+                uses_sdk = uses_sdks[0]
+                min_sdk = uses_sdk.attrib.get(f"{ans}minSdkVersion")
+                target_sdk = uses_sdk.attrib.get(f"{ans}targetSdkVersion")
+                if min_sdk != str(facts.get("android_min_sdk")):
+                    errors.append("canonical-facts.json `android_min_sdk` does not match AndroidManifest.xml minSdkVersion")
+                if target_sdk != str(facts.get("android_target_sdk")):
+                    errors.append("canonical-facts.json `android_target_sdk` does not match AndroidManifest.xml targetSdkVersion")
         except ET.ParseError as exc:
             errors.append(f"AndroidManifest.xml invalid XML: {exc}")
 
@@ -760,9 +835,11 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
         try:
             sp_root = ET.fromstring(raw_server_pom)
             impl_versions = [
-                (elem.text or "").strip()
-                for elem in sp_root.iter()
-                if elem.tag.split("}")[-1] == "Implementation-Version"
+                (child.text or "").strip()
+                for parent in sp_root.iter()
+                if _xml_local_name(parent.tag) == "manifestEntries"
+                for child in parent
+                if _xml_local_name(child.tag) == "Implementation-Version"
             ]
             if valid_release:
                 _assert_singleton_value(
@@ -780,7 +857,7 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
         )
     else:
         rs_txt = _strip_java_comments_preserving_lines(retro_store_path.read_text(encoding="utf-8"))
-        fb_matches = re.findall(r'\bstatic\s+final\s+String\s+FALLBACK_APP_VERSION_NAME\s*=\s*"([^"]+)"', rs_txt)
+        fb_matches = re.findall(r'\bstatic\s+final\s+String\s+FALLBACK_APP_VERSION_NAME\s*=\s*"([^"]+)"\s*;', rs_txt)
         if valid_release:
             _assert_singleton_value(
                 errors, "DiagnosticRetrospectiveStore.FALLBACK_APP_VERSION_NAME", fb_matches, expected_ver
@@ -791,10 +868,15 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
         errors.append("Missing required version-parity file: AGENTS.md")
     else:
         agents_clean = _strip_html_comments_and_fences(agents_path.read_text(encoding="utf-8"))
-        agents_id = _extract_markdown_section(agents_clean, "## Identity & Naming Bridge")
-        if agents_id is None:
-            errors.append("AGENTS.md missing `## Identity & Naming Bridge` section for version parity")
+        try:
+            agents_id = _extract_markdown_section(agents_clean, "## Identity & Naming Bridge")
+        except ValueError as exc:
+            errors.append(f"AGENTS.md {exc}")
+            agents_id = None
         else:
+            if agents_id is None:
+                errors.append("AGENTS.md missing `## Identity & Naming Bridge` section for version parity")
+        if agents_id is not None:
             if valid_release:
                 ag_vers = re.findall(r"`v(\d+\.\d+\.\d+[^`]*)`", agents_id)
                 _assert_singleton_value(errors, "AGENTS.md release_version", ag_vers, expected_ver)
@@ -812,18 +894,37 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
             ar_vers = re.findall(r"\brelease\s+`([^`]+)`", arch_intro)
             _assert_singleton_value(errors, "ARCHITECTURE.md release_version", ar_vers, expected_ver)
         if valid_vc:
-            arch_id = _extract_markdown_section(arch_clean, "## 1. Identity & Backward-Compatibility Naming Bridge")
-            if arch_id is None:
-                errors.append("ARCHITECTURE.md missing `## 1. Identity & Backward-Compatibility Naming Bridge` section")
+            try:
+                arch_id = _extract_markdown_section(arch_clean, "## 1. Identity & Backward-Compatibility Naming Bridge")
+            except ValueError as exc:
+                errors.append(f"ARCHITECTURE.md {exc}")
+                arch_id = None
             else:
+                if arch_id is None:
+                    errors.append("ARCHITECTURE.md missing `## 1. Identity & Backward-Compatibility Naming Bridge` section")
+            if arch_id is not None:
                 ar_vcs = re.findall(r"`versionCode=(\d+)`", arch_id)
                 _assert_singleton_value(errors, "ARCHITECTURE.md versionCode", ar_vcs, expected_vc_str)
 
     pom_path = repo_root / "pom.xml"
     if pom_path.is_file():
-        pom_xml = pom_path.read_text(encoding="utf-8")
-        if f"<maven.compiler.release>{facts.get('java_release')}</maven.compiler.release>" not in pom_xml:
-            errors.append("canonical-facts.json `java_release` does not match root pom.xml <maven.compiler.release>")
+        try:
+            pom_root = ET.fromstring(pom_path.read_text(encoding="utf-8"))
+            releases = [
+                (child.text or "").strip()
+                for props in pom_root
+                if _xml_local_name(props.tag) == "properties"
+                for child in props
+                if _xml_local_name(child.tag) == "maven.compiler.release"
+            ]
+            _assert_singleton_value(
+                errors,
+                "root pom.xml <maven.compiler.release>",
+                releases,
+                str(facts.get("java_release")),
+            )
+        except ET.ParseError as exc:
+            errors.append(f"pom.xml invalid XML: {exc}")
 
     lock_engine = repo_root / "protocol-core/src/main/java/io/shafthq/chaosterm/core/LockHashEngine.java"
     if lock_engine.is_file():
@@ -902,7 +1003,7 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
         )
     else:
         dm_txt = _strip_java_comments_preserving_lines(daemon_main.read_text(encoding="utf-8"))
-        dm_matches = re.findall(r'\bstatic\s+final\s+String\s+VERSION\s*=\s*"([^"]+)"', dm_txt)
+        dm_matches = re.findall(r'\bstatic\s+final\s+String\s+VERSION\s*=\s*"([^"]+)"\s*;', dm_txt)
         if valid_release:
             _assert_singleton_value(errors, "ChaosDaemonMain.VERSION", dm_matches, expected_ver)
 

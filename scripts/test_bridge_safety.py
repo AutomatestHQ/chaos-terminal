@@ -164,6 +164,75 @@ class PosixDesktopAttachSafetyTest(unittest.TestCase):
             with mock.patch.object(sys, "argv", ["posix_desktop_attach.py", bad_port]):
                 self.assertEqual(self.mod.main(), 2, f"port={bad_port}")
 
+    def test_rejects_unsafe_parent_and_ancestor_dirs_without_unlinking(self):
+        with tempfile.TemporaryDirectory() as td:
+            real_parent = Path(td) / "real_parent"
+            real_parent.mkdir(mode=0o700)
+            tok = real_parent / "t.tok"
+            tok.write_text("p" * 64, encoding="ascii")
+            os.chmod(tok, 0o600)
+
+            sym_parent = Path(td) / "sym_parent"
+            os.symlink(real_parent, sym_parent)
+            self.assertIsNone(self.mod.read_and_consume_token_file(str(sym_parent / "t.tok")))
+            self.assertTrue(tok.exists())
+
+            sub = real_parent / "sub"
+            sub.mkdir(mode=0o700)
+            sub_tok = sub / "s.tok"
+            sub_tok.write_text("q" * 64, encoding="ascii")
+            os.chmod(sub_tok, 0o600)
+            self.assertIsNone(self.mod.read_and_consume_token_file(str(sym_parent / "sub" / "s.tok")))
+            self.assertTrue(sub_tok.exists())
+
+            real_lstat = os.lstat
+            euid = os.geteuid()
+            for bad_uid, bad_mode in ((euid + 1, 0o700), (euid, 0o770), (0, 0o777)):
+                def bad_parent_lstat(path, _uid=bad_uid, _mode=bad_mode):
+                    st = real_lstat(path)
+                    if os.path.abspath(path) == os.path.abspath(str(real_parent)):
+                        return types.SimpleNamespace(st_mode=stat.S_IFDIR | _mode, st_uid=_uid)
+                    return st
+
+                with mock.patch.object(os, "lstat", side_effect=bad_parent_lstat):
+                    self.assertIsNone(self.mod.read_and_consume_token_file(str(tok)))
+                self.assertTrue(tok.exists())
+
+    def test_macos_root_symlink_ancestors_allow_only_root_expected_targets(self):
+        with mock.patch.object(sys, "platform", "darwin"):
+            def fake_lstat_ok(path):
+                if path in ("/tmp", "/var"):
+                    return types.SimpleNamespace(st_mode=stat.S_IFLNK | 0o700, st_uid=0)
+                if path == "/private/tmp":
+                    return types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o1777, st_uid=0)
+                return types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=0)
+
+            def fake_realpath_ok(path):
+                return "/private/tmp" if path == "/tmp" else path
+
+            with (
+                mock.patch.object(os, "lstat", side_effect=fake_lstat_ok),
+                mock.patch.object(os.path, "realpath", side_effect=fake_realpath_ok),
+            ):
+                self.assertTrue(self.mod._is_safe_parent_dir("/tmp/chaosterm-dir"))
+
+            def fake_lstat_nonroot(path):
+                if path == "/tmp":
+                    return types.SimpleNamespace(st_mode=stat.S_IFLNK | 0o700, st_uid=os.geteuid() + 1)
+                return types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=0)
+
+            with (
+                mock.patch.object(os, "lstat", side_effect=fake_lstat_nonroot),
+                mock.patch.object(os.path, "realpath", side_effect=fake_realpath_ok),
+            ):
+                self.assertFalse(self.mod._is_safe_parent_dir("/tmp/chaosterm-dir"))
+
+            with (
+                mock.patch.object(os, "lstat", side_effect=fake_lstat_ok),
+                mock.patch.object(os.path, "realpath", return_value="/other/tmp"),
+            ):
+                self.assertFalse(self.mod._is_safe_parent_dir("/tmp/chaosterm-dir"))
+
     def test_skips_unlink_if_inode_replaced_after_read(self):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "race.tok"
@@ -359,7 +428,31 @@ class TmuxRawBridgeSafetyTest(unittest.TestCase):
         fn()
         self.assertEqual(written, [b"hello"])
 
-    def _run_with_fake_tmux(self, pane_cmd, send_sigterm=False):
+    def test_cleanup_stale_fifos_reaps_only_old_empty_dirs(self):
+        uid = os.getuid()
+        prefix = f"chaosterm-tmux-{uid}-"
+        with tempfile.TemporaryDirectory() as td:
+            old_empty = Path(td) / f"{prefix}oldempty"
+            old_empty.mkdir(mode=0o700)
+            old_ts = time.time() - 120.0
+            os.utime(old_empty, (old_ts, old_ts))
+
+            fresh_empty = Path(td) / f"{prefix}freshempty"
+            fresh_empty.mkdir(mode=0o700)
+
+            unrelated = Path(td) / "unrelated-old"
+            unrelated.mkdir(mode=0o700)
+            os.utime(unrelated, (old_ts, old_ts))
+
+            ns = {"_TMP_DIR": td, "uid": uid, "fifo_prefix": prefix, "os": os, "stat": stat, "time": time}
+            cleanup = _compile_func(TMUX_BRIDGE_PATH, "_cleanup_stale_fifos", ns)
+            cleanup()
+
+            self.assertFalse(old_empty.exists(), "Empty FIFO dir older than 60s must be reaped")
+            self.assertTrue(fresh_empty.exists(), "Fresh empty FIFO dir must be kept")
+            self.assertTrue(unrelated.exists(), "Unrelated dir must not be touched")
+
+    def _run_with_fake_tmux(self, pane_cmd, send_sigterm=False, sigterm_before_pipe_pane=False):
         with tempfile.TemporaryDirectory() as td:
             tmp_sub = Path(td) / "tmp"
             tmp_sub.mkdir(mode=0o700)
@@ -367,11 +460,13 @@ class TmuxRawBridgeSafetyTest(unittest.TestCase):
             fake_tmux = Path(td) / "fake_tmux.py"
             fake_tmux.write_text(
                 f"""#!/usr/bin/env python3
-import signal, sys
+import os, signal, sys
 args = sys.argv[1:]
 with open({str(log_file)!r}, "a", encoding="utf-8") as lf:
     lf.write(" ".join(args) + "\\n")
 if "list-panes" in args:
+    if {str(sigterm_before_pipe_pane)!r} == "True":
+        os.kill(os.getppid(), signal.SIGTERM)
     print(f"%1\\t1\\t1\\t0\\t\\t0\\t0\\t1\\t{pane_cmd}")
 elif "show-options" in args:
     print("off")
@@ -425,7 +520,7 @@ elif "attach-session" in args:
                     self.assertEqual(stat.S_IMODE(os.lstat(dirs[0]).st_mode), 0o700)
                     proc.send_signal(signal.SIGTERM)
                 out, err = proc.communicate(timeout=5.0)
-                if not send_sigterm:
+                if not send_sigterm and not sigterm_before_pipe_pane:
                     hdr = out[:12]
                     self.assertEqual(hdr[:7], b"\x00CHAOST")
                     plen = struct.unpack(">I", hdr[8:12])[0]
@@ -449,6 +544,10 @@ elif "attach-session" in args:
         self.assertEqual(rc, 128 + signal.SIGTERM, f"stderr={err} log={log_txt}")
         self.assertIn("pipe-pane -t %1", log_txt)
 
+        rc, _, log_txt, err = self._run_with_fake_tmux("claude", sigterm_before_pipe_pane=True)
+        self.assertEqual(rc, 128 + signal.SIGTERM, f"stderr={err} log={log_txt}")
+        self.assertNotIn("pipe-pane", log_txt)
+
         for provider in (
             "agy",
             "antigravity",
@@ -465,9 +564,10 @@ elif "attach-session" in args:
             self.assertEqual(rc, 0, f"provider={provider} stderr={err}")
             self.assertIn(b"\x1b[?2004h", payload, f"Missing bracketed paste for {provider}")
 
-        rc, payload, _, err = self._run_with_fake_tmux("copilot-language-server", send_sigterm=False)
-        self.assertEqual(rc, 0, f"stderr={err}")
-        self.assertNotIn(b"\x1b[?2004h", payload, "copilot-language-server must not trigger default BP")
+        for excluded in ("copilot-language-server", "copilot-languag"):
+            rc, payload, _, err = self._run_with_fake_tmux(excluded, send_sigterm=False)
+            self.assertEqual(rc, 0, f"excluded={excluded} stderr={err}")
+            self.assertNotIn(b"\x1b[?2004h", payload, f"{excluded} must not trigger default BP")
 
 
 class PosixPtyBridgeSafetyTest(unittest.TestCase):
@@ -478,6 +578,40 @@ class PosixPtyBridgeSafetyTest(unittest.TestCase):
         forbidden = {"terminate_child_group", "waitpid", "os.waitpid", "sleep", "time.sleep", "set", "stop_event.set"}
         self.assertFalse(called & forbidden, f"Unsafe calls in _handle_bridge_term: {called & forbidden}")
         self.assertIn("os.write", called)
+
+        src = POSIX_PTY_BRIDGE_PATH.read_text(encoding="utf-8")
+        guard_idx = src.find("if _term_sig[0] != 0:")
+        fork_idx = src.find("pid = os.fork()")
+        self.assertGreater(guard_idx, 0)
+        self.assertLess(guard_idx, fork_idx, "Must check _term_sig[0] != 0 before os.fork()")
+
+    def test_terminate_child_group_falls_back_to_kill_pid_on_esrch(self):
+        calls = []
+
+        def fake_killpg(pgid, sig):
+            calls.append(("killpg", pgid, sig))
+            raise ProcessLookupError(errno.ESRCH, "no pg")
+
+        def fake_kill(target_pid, sig):
+            calls.append(("kill", target_pid, sig))
+
+        clock = [100.0]
+
+        def fake_sleep(seconds):
+            clock[0] += seconds
+
+        ns = {
+            "signal": signal,
+            "reap_lock": threading.Lock(),
+            "_try_reap_locked": lambda: False,
+            "os": types.SimpleNamespace(killpg=fake_killpg, kill=fake_kill),
+            "pid": 4321,
+            "time": types.SimpleNamespace(monotonic=lambda: clock[0], sleep=fake_sleep),
+        }
+        fn = _compile_func(POSIX_PTY_BRIDGE_PATH, "terminate_child_group", ns)
+        fn()
+        self.assertIn(("killpg", 4321, signal.SIGHUP), calls)
+        self.assertIn(("kill", 4321, signal.SIGHUP), calls)
 
     def test_sigterm_and_sighup_preserve_128_plus_sig(self):
         for sig in (signal.SIGTERM, signal.SIGHUP):

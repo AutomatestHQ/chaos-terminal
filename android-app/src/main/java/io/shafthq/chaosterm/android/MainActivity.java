@@ -17,6 +17,8 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.view.Window;
 import android.view.WindowInsets;
 import android.widget.FrameLayout;
 import android.widget.ListView;
@@ -792,8 +794,19 @@ public final class MainActivity extends Activity
             }
         }
         activeModalDialog = dialog;
+        final ViewTreeObserver.OnWindowFocusChangeListener[] focusListenerRef =
+                new ViewTreeObserver.OnWindowFocusChangeListener[1];
+        dialog.setOnShowListener(
+                d -> TerminalUiKit.flushOverdueClipboardAutoClear(MainActivity.this));
         dialog.setOnDismissListener(
                 d -> {
+                    ViewTreeObserver.OnWindowFocusChangeListener listener = focusListenerRef[0];
+                    Window w = dialog.getWindow();
+                    View decor = (listener != null && w != null) ? w.getDecorView() : null;
+                    if (decor != null && decor.getViewTreeObserver().isAlive()) {
+                        decor.getViewTreeObserver().removeOnWindowFocusChangeListener(listener);
+                    }
+                    focusListenerRef[0] = null;
                     if (activeModalDialog == dialog) {
                         activeModalDialog = null;
                         if (settingsController != null) {
@@ -804,6 +817,18 @@ public final class MainActivity extends Activity
         TerminalUiKit.applyWindowPrivacy(dialog.getWindow(), screenPrivacyEnabled);
         try {
             dialog.show();
+            Window dialogWindow = dialog.getWindow();
+            View decor = dialogWindow != null ? dialogWindow.getDecorView() : null;
+            if (decor != null && decor.getViewTreeObserver().isAlive()) {
+                ViewTreeObserver.OnWindowFocusChangeListener focusListener =
+                        hasFocus -> {
+                            if (hasFocus) {
+                                TerminalUiKit.flushOverdueClipboardAutoClear(MainActivity.this);
+                            }
+                        };
+                focusListenerRef[0] = focusListener;
+                decor.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
+            }
         } catch (RuntimeException ignored) {
             if (activeModalDialog == dialog) {
                 activeModalDialog = null;

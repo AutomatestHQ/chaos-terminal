@@ -5,10 +5,12 @@ import io.shafthq.chaosterm.core.StrictJson;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector.HookSignal;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileSystemException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Comparator;
@@ -40,10 +42,21 @@ public final class ServerEdgeBoundaryTest {
                 case "flood" -> System.out.print("X".repeat(2_048));
                 case "wait" -> {
                     Path sentinel = Path.of(args[1]);
+                    Path tmpSentinel = sentinel.resolveSibling(
+                            sentinel.getFileName() + ".tmp." + ProcessHandle.current().pid());
                     Files.writeString(
-                            sentinel,
+                            tmpSentinel,
                             Long.toString(ProcessHandle.current().pid()),
                             StandardCharsets.UTF_8);
+                    try {
+                        Files.move(
+                                tmpSentinel,
+                                sentinel,
+                                StandardCopyOption.ATOMIC_MOVE,
+                                StandardCopyOption.REPLACE_EXISTING);
+                    } catch (AtomicMoveNotSupportedException e) {
+                        Files.move(tmpSentinel, sentinel, StandardCopyOption.REPLACE_EXISTING);
+                    }
                     new CountDownLatch(1).await(30L, TimeUnit.SECONDS);
                 }
                 default -> System.exit(2);
@@ -202,13 +215,28 @@ public final class ServerEdgeBoundaryTest {
                             },
                             "bounded-runner-interrupt-test");
             runnerThread.start();
+            AtomicReference<Long> childPidRef = new AtomicReference<>();
             TestWaitHelper.awaitConditionOrFail(
-                    () -> Files.exists(sentinel),
+                    () -> {
+                        if (!Files.isRegularFile(sentinel)) {
+                            return false;
+                        }
+                        try {
+                            String raw = Files.readString(sentinel, StandardCharsets.UTF_8).trim();
+                            if (raw.isEmpty()) {
+                                return false;
+                            }
+                            childPidRef.set(Long.parseLong(raw));
+                            return true;
+                        } catch (IOException | NumberFormatException e) {
+                            return false;
+                        }
+                    },
                     10_000L,
                     15L,
                     "Child JVM helper did not create startup sentinel");
 
-            long childPid = Long.parseLong(Files.readString(sentinel, StandardCharsets.UTF_8).trim());
+            long childPid = childPidRef.get();
             long startNs = System.nanoTime();
             runnerThread.interrupt();
             runnerThread.join(10_000L);

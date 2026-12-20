@@ -646,23 +646,30 @@ public final class QuietWatchModeIntegrationTest {
             Process pre = new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "new-session", "-d", "-s", "hist-yn",
                     "-x", "80", "-y", "24", "/bin/bash", "--norc", "--noprofile", "-c",
                     "printf 'Historical log\\nContinue installation? [Y/n] '; exec sleep 25")
-                    .redirectErrorStream(true).start();
-            if (pre.waitFor(3, TimeUnit.SECONDS) && pre.exitValue() == 0) {
+                    .redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .start();
+            boolean preDone = pre.waitFor(3, TimeUnit.SECONDS);
+            if (!preDone) {
+                pre.destroyForcibly();
+            }
+            if (preDone && pre.exitValue() == 0) {
                 TestWaitHelper.awaitConditionOrFail(
                         () -> {
-                            try {
-                                Process cap = new ProcessBuilder(
-                                        PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "capture-pane", "-p", "-t", "hist-yn")
-                                        .redirectErrorStream(true).start();
-                                String paneText = new String(cap.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-                                cap.waitFor(2, TimeUnit.SECONDS);
-                                return paneText.contains("Continue installation? [Y/n]");
-                            } catch (InterruptedException ie) {
-                                Thread.currentThread().interrupt();
-                                return false;
-                            } catch (Exception e) {
-                                return false;
-                            }
+                            Optional<BoundedProcessRunner.ProcessResult> res = BoundedProcessRunner.run(
+                                    List.of(
+                                            PtySessionManager.resolveTmuxBinaryPath(),
+                                            "-L",
+                                            sock,
+                                            "capture-pane",
+                                            "-p",
+                                            "-t",
+                                            "hist-yn"),
+                                    2_000L,
+                                    64 * 1024);
+                            return res.isPresent()
+                                    && res.get().isSuccess()
+                                    && res.get().stdout().contains("Continue installation? [Y/n]");
                         },
                         5_000L,
                         25L,
@@ -681,8 +688,16 @@ public final class QuietWatchModeIntegrationTest {
                     Assert.assertTrue(tmuxAlerts.isEmpty(),
                             "Pre-existing idle tmux scrollback must not fire startup alert: " + tmuxAlerts);
 
-                    new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "resize-window", "-t", "hist-yn", "-x", "110", "-y", "18")
-                            .redirectErrorStream(true).start().waitFor(2, TimeUnit.SECONDS);
+                    Process resizeProc = new ProcessBuilder(
+                            PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "resize-window", "-t", "hist-yn", "-x", "110", "-y", "18")
+                            .redirectErrorStream(true)
+                            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                            .start();
+                    if (!resizeProc.waitFor(2, TimeUnit.SECONDS)) {
+                        resizeProc.destroyForcibly();
+                        Assert.fail("tmux resize-window timed out");
+                    }
+                    Assert.assertEquals(resizeProc.exitValue(), 0, "tmux resize-window must succeed");
                     java.util.concurrent.atomic.AtomicReference<List<SessionSummary>> afterResizeRef =
                             new java.util.concurrent.atomic.AtomicReference<>(tmuxPty.listSessions(true));
                     TestWaitHelper.awaitConditionOrFail(
@@ -722,7 +737,18 @@ public final class QuietWatchModeIntegrationTest {
                 }
             }
         } finally {
-            new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server").redirectErrorStream(true).start().waitFor(2, TimeUnit.SECONDS);
+            try {
+                Process killProc = new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server")
+                        .redirectErrorStream(true)
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .start();
+                if (!killProc.waitFor(2, TimeUnit.SECONDS)) {
+                    killProc.destroyForcibly();
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            } catch (IOException ignored) {
+            }
         }
     }
 
@@ -847,8 +873,13 @@ public final class QuietWatchModeIntegrationTest {
                 "-validity", "7",
                 "-dname", dname)
                 .redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .start();
-        Assert.assertTrue(proc.waitFor(10, TimeUnit.SECONDS) && proc.exitValue() == 0);
+        if (!proc.waitFor(10, TimeUnit.SECONDS)) {
+            proc.destroyForcibly();
+            Assert.fail("keytool timed out generating " + ksPath);
+        }
+        Assert.assertEquals(proc.exitValue(), 0, "keytool failed generating " + ksPath);
     }
 
     private static KeyStore loadPkcs12(Path path, char[] password) throws Exception {
@@ -1068,10 +1099,15 @@ public final class QuietWatchModeIntegrationTest {
         for (String sock : TRACKED_TEST_TMUX_SOCKETS) {
             if (sock != null && !sock.isBlank()) {
                 try {
-                    new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server")
+                    Process killProc = new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server")
                             .redirectErrorStream(true)
-                            .start()
-                            .waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+                            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                            .start();
+                    if (!killProc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                        killProc.destroyForcibly();
+                    }
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
                 } catch (Exception ignored) {
                 }
             }

@@ -155,7 +155,7 @@ public final class SensitiveTokenRedactorTest {
         String multilineUnclosed = "client_secret=\"line1\nstill_secret_tail";
         Assert.assertEquals(SensitiveTokenRedactor.redact(multilineUnclosed), "client_secret=\"<redacted-secret>");
 
-        // Spaces in Windows & macOS user directory names
+        // Spaces in Windows & macOS user directory names (with and without trailing delimiter)
         String spacedPaths = "win1=C:\\Users\\First Last\\secrets win2=\"C:\\\\Users\\\\John Doe\\\\key.p12\" mac=/Users/John Doe/repo";
         String outPaths = SensitiveTokenRedactor.redact(spacedPaths);
         for (String leak : new String[]{"First", "Last", "John", "Doe"}) {
@@ -163,6 +163,42 @@ public final class SensitiveTokenRedactorTest {
         }
         Assert.assertEquals(outPaths, "win1=~\\secrets win2=\"~\\\\key.p12\" mac=~/repo");
         Assert.assertEquals(SensitiveTokenRedactor.redact(outPaths), outPaths);
+
+        String[] undelimitedSpaced = new String[]{
+                "/Users/John Doe",
+                "/Users/Mary Jane Watson",
+                "/Users/mary jane watson",
+                "C:\\Users\\John Doe",
+                "C:\\Users\\Mary Jane Watson",
+                "C:\\\\Users\\\\Mary Jane Watson"
+        };
+        for (String path : undelimitedSpaced) {
+            Assert.assertEquals(SensitiveTokenRedactor.redact(path), "~", "Undelimited path leaked: " + path);
+        }
+        Assert.assertEquals(SensitiveTokenRedactor.redact("mac=\"/Users/John Doe\", ok=1"), "mac=\"~\", ok=1");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("mac=/Users/Mary Jane Watson: denied"), "mac=~: denied");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("mac=/Users/Mary Jane Watson\nnext"), "mac=~\nnext");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("win=\"C:\\Users\\Mary Jane Watson\", ok=1"), "win=\"~\", ok=1");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("win=C:\\Users\\John Doe: denied"), "win=~: denied");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("mac=/Users/John Doe failed to open"), "mac=~ failed to open");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("mac=/Users/John Doe win=C:\\Users\\Mary Jane Watson"), "mac=~ win=~");
+        // Colon is a path-end delimiter (see lines 179/182), so fail-closed redaction consumes up to ':'
+        Assert.assertEquals(SensitiveTokenRedactor.redact("win=C:\\Users\\John Doe Error: denied"), "win=~: denied");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("mac=/Users/Alice Next=1"), "mac=~ Next=1");
+
+        // Negative cases: prose after delimited paths and lowercase single-word paths must remain intact
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/alice/repo failed to open"), "~/repo failed to open");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/John Doe/repo Next Step"), "~/repo Next Step");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\alice\\repo failed to open"), "~\\repo failed to open");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\John Doe\\repo Next Step"), "~\\repo Next Step");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\\\Users\\\\alice\\\\repo Next Step"), "~\\\\repo Next Step");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/" + "home/" + "carol/work is healthy"), "~/work is healthy");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/alice failed to open"), "~ failed to open");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/alice Permission Denied"), "~ Permission Denied");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/Alice Error: denied"), "~: denied");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\alice failed to open"), "~ failed to open");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\alice Permission Denied"), "~ Permission Denied");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("Failed to open /Users/John Doe and /Users/alice"), "Failed to open ~ and ~");
     }
 
     @Test
@@ -239,6 +275,21 @@ public final class SensitiveTokenRedactorTest {
         Assert.assertFalse(unclosedOut.contains("part1"), "Unclosed secret prefix leaked: " + unclosedOut);
         Assert.assertFalse(unclosedOut.contains("part2"), "Unclosed secret suffix leaked: " + unclosedOut);
 
+        // Multi-word usernames truncated mid-username at the 8192 whitespace boundary must not leak trailing words
+        String[] truncSpaced = new String[]{
+                "https://" + "a".repeat(cap - 25) + " /Users/Mary Jane Watson/secrets",
+                "https://" + "a".repeat(cap - 27) + " C:\\Users\\Mary Jane Watson\\secrets"
+        };
+        for (String input : truncSpaced) {
+            String out = SensitiveTokenRedactor.redactBounded(input, cap, cap + 128);
+            for (String leak : new String[]{"Mary", "Jane", "Watson"}) {
+                Assert.assertFalse(out.contains(leak), "Truncated spaced username leaked " + leak + ": " + out);
+            }
+            Assert.assertTrue(out.startsWith("<redacted-url> ~"), "Expected redacted truncated home path: " + out);
+            Assert.assertTrue(out.endsWith("<truncated>"), "Expected <truncated> marker: " + out);
+            Assert.assertEquals(SensitiveTokenRedactor.redact(out), out);
+        }
+
         // No whitespace before 8192 yields <truncated>
         String solid = "a".repeat(cap + 50);
         Assert.assertEquals(SensitiveTokenRedactor.redactBounded(solid), "<truncated>");
@@ -263,7 +314,9 @@ public final class SensitiveTokenRedactorTest {
                 "client_secret=\"" + "a".repeat(10_000),
                 "Authorization: " + "Bearer ".repeat(2_000),
                 "/Users/" + "a ".repeat(5_000),
+                "/Users/" + "A ".repeat(5_000),
                 "C:\\Users\\" + "a ".repeat(5_000),
+                "C:\\Users\\" + "A ".repeat(5_000),
                 "https://" + "a".repeat(10_000)
         };
         for (String probe : probes) {

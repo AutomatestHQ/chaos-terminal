@@ -1,5 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
+    [ValidateRange(1, 65535)]
     [int]$Port,
     [string]$Title = "ChaosTerminal"
 )
@@ -103,6 +104,7 @@ public static class HostWinConsoleAttach {
     private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
     private const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
     private const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
+    private const uint FILE_TYPE_DISK = 0x0001;
     private const int FileDispositionInfo = 4;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -203,6 +205,9 @@ public static class HostWinConsoleAttach {
         IntPtr hTemplateFile);
 
     [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint GetFileType(IntPtr hFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetFileInformationByHandle(IntPtr hFile, out BY_HANDLE_FILE_INFORMATION lpFileInformation);
 
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -225,7 +230,12 @@ public static class HostWinConsoleAttach {
         string fullPath = Path.GetFullPath(tokFile);
         string dir = Path.GetDirectoryName(fullPath);
         while (!string.IsNullOrEmpty(dir)) {
-            FileAttributes dirAttrs = File.GetAttributes(dir);
+            FileAttributes dirAttrs;
+            try {
+                dirAttrs = File.GetAttributes(dir);
+            } catch {
+                return null;
+            }
             if ((dirAttrs & FileAttributes.ReparsePoint) != 0) {
                 return null;
             }
@@ -247,12 +257,20 @@ public static class HostWinConsoleAttach {
             return null;
         }
         using (SafeFileHandle sfh = new SafeFileHandle(rawHandle, true)) {
+            uint fileType = GetFileType(sfh.DangerousGetHandle());
+            GC.KeepAlive(sfh);
+            if (fileType != FILE_TYPE_DISK) {
+                return null;
+            }
             BY_HANDLE_FILE_INFORMATION info;
-            if (!GetFileInformationByHandle(sfh.DangerousGetHandle(), out info)) {
+            bool gotInfo = GetFileInformationByHandle(sfh.DangerousGetHandle(), out info);
+            GC.KeepAlive(sfh);
+            if (!gotInfo) {
                 return null;
             }
             if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-                    || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                    || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0
+                    || info.nNumberOfLinks != 1) {
                 return null;
             }
             if (info.nFileSizeHigh != 0 || info.nFileSizeLow > MAX_TOKEN_FILE_BYTES) {
@@ -273,11 +291,15 @@ public static class HostWinConsoleAttach {
                 }
                 FILE_DISPOSITION_INFO disp = new FILE_DISPOSITION_INFO();
                 disp.DeleteFile = true;
-                SetFileInformationByHandle(
+                bool markedDelete = SetFileInformationByHandle(
                     sfh.DangerousGetHandle(),
                     FileDispositionInfo,
                     ref disp,
                     (uint)Marshal.SizeOf(typeof(FILE_DISPOSITION_INFO)));
+                GC.KeepAlive(sfh);
+                if (!markedDelete) {
+                    return null;
+                }
             }
             return Encoding.ASCII.GetString(buf, 0, total).Trim();
         }
@@ -413,7 +435,14 @@ public static class HostWinConsoleAttach {
                     try { sClient.Close(); } catch { }
                     return 1;
                 }
-                sClient.EndConnect(ar);
+                try {
+                    sClient.EndConnect(ar);
+                } catch (ObjectDisposedException) {
+                    if (sStopping) {
+                        return 0;
+                    }
+                    throw;
+                }
             } finally {
                 wh.Close();
             }
