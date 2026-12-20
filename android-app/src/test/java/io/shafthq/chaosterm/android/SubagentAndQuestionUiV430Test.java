@@ -11,7 +11,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -713,7 +717,10 @@ public final class SubagentAndQuestionUiV430Test {
         Assert.assertTrue(uiKit.contains("if (!headerSlotSyncPosted) {"));
         Assert.assertTrue(uiKit.contains("topHudHeaderSlot.removeCallbacks(syncHeaderSlotVisibilityRunnable);"));
         Assert.assertTrue(uiKit.contains("agentQuestionBannerView.removeCallbacks(debouncedHideQuestionBannerRunnable);"));
-        Assert.assertTrue(uiKit.contains("sanitized.replaceAll(\"\\\\s+\", \" \").trim();"));
+        Assert.assertTrue(
+                uiKit.contains(
+                        "sanitized.replaceAll(\"[\\\\s\\\\p{Z}\\\\u0085]+\", \" \").trim();"));
+        Assert.assertFalse(uiKit.contains("(?U)"));
 
         String main = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
         Assert.assertTrue(main.contains("resolveNeedsInputAlertPrompt("));
@@ -743,6 +750,154 @@ public final class SubagentAndQuestionUiV430Test {
         Assert.assertTrue(
                 settings.contains(
                         "dp(TerminalUiKit.MIN_TOUCH_TARGET_DP),\n                        dp(TerminalUiKit.MIN_TOUCH_TARGET_DP)));"));
+    }
+
+    @Test
+    public void agentQuestionBannerPolicyCollapsesUnicodeNbspAndSuppressesDuplicatePostSubmitAlerts() {
+        Assert.assertEquals(
+                TerminalUiKit.AgentQuestionBannerPolicy.normalizeQuestion(
+                        "\u00A0Pick\u00A0\u00A0one\u202F\u202Fnow\u0085please\u00A0",
+                        raw -> raw),
+                "Pick one now please");
+        String fpAscii =
+                TerminalUiKit.AgentQuestionBannerPolicy.buildFingerprint(
+                        "s1",
+                        TerminalUiKit.AgentQuestionBannerPolicy.normalizeQuestion(
+                                "Pick one now", raw -> raw),
+                        2);
+        String fpNbsp =
+                TerminalUiKit.AgentQuestionBannerPolicy.buildFingerprint(
+                        "s1",
+                        TerminalUiKit.AgentQuestionBannerPolicy.normalizeQuestion(
+                                "Pick\u00A0\u00A0one\u00A0now", raw -> raw),
+                        2);
+        Assert.assertEquals(fpNbsp, fpAscii);
+
+        AtomicLong nowMs = new AtomicLong(1_000L);
+        TerminalUiKit.AgentQuestionBannerPolicy policy =
+                new TerminalUiKit.AgentQuestionBannerPolicy(nowMs::get);
+        Assert.assertEquals(
+                TerminalUiKit.AgentQuestionBannerPolicy.POST_SUBMIT_ALERT_SUPPRESSION_MS, 1_500L);
+        Assert.assertEquals(
+                policy.bind("s1", true, false, true, "Pick one now", 2, 1, raw -> raw).action(),
+                TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
+
+        // Submitting user answer starts 1.5s suppression window for the just-answered fingerprint.
+        Assert.assertTrue(policy.onUserInputSubmitted("s1", nowMs.get()));
+        Assert.assertFalse(policy.isVisible());
+
+        // Same fingerprint (including NBSP variant) inside window is suppressed without flashing.
+        nowMs.set(2_499L);
+        Assert.assertFalse(policy.onNeedsInputAlert("s1", "Pick\u00A0\u00A0one now", 2, raw -> raw));
+        Assert.assertEquals(
+                policy.bind("s1", true, false, true, "Pick one now", 2, 1, raw -> raw).action(),
+                TerminalUiKit.AgentQuestionBannerPolicy.Action.NOOP);
+
+        // Distinct prompt within the window alerts immediately and clears suppression.
+        nowMs.set(1_200L);
+        Assert.assertTrue(policy.onNeedsInputAlert("s1", "Different prompt?", 2, raw -> raw));
+        Assert.assertEquals(
+                policy.bind("s1", true, false, true, "Different prompt?", 2, 1, raw -> raw).action(),
+                TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
+
+        // Re-submit and advance to exact boundary (1_500ms): genuine re-ask alerts immediately.
+        Assert.assertTrue(policy.onUserInputSubmitted("s1", 5_000L));
+        Assert.assertFalse(
+                policy.onNeedsInputAlert("s1", "Different prompt?", 2, raw -> raw, 6_499L));
+        Assert.assertTrue(
+                policy.onNeedsInputAlert("s1", "Different prompt?", 2, raw -> raw, 6_500L));
+        Assert.assertEquals(
+                policy.bind("s1", true, false, true, "Different prompt?", 2, 1, raw -> raw).action(),
+                TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
+
+        // Non-monotonic negative delta does not wedge alerts indefinitely.
+        Assert.assertTrue(policy.onUserInputSubmitted("s1", 5_000L));
+        Assert.assertTrue(
+                policy.onNeedsInputAlert("s1", "Different prompt?", 2, raw -> raw, 4_999L));
+        Assert.assertEquals(
+                policy.bind("s1", true, false, true, "Different prompt?", 2, 1, raw -> raw).action(),
+                TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
+
+        // Reset clears suppression window cleanly.
+        Assert.assertTrue(policy.onUserInputSubmitted("s1", 9_000L));
+        policy.reset();
+        Assert.assertTrue(
+                policy.onNeedsInputAlert("s1", "Different prompt?", 2, raw -> raw, 9_100L));
+    }
+
+    @Test
+    public void sessionListChromeTrackerSkipsUnchangedFrameBatchesAndDetectsStateChanges() {
+        TerminalSessionModel s1 =
+                new TerminalSessionModel("s1", "Active", "tmux", "~", "/bin/bash", true, 0, false);
+        TerminalSessionModel s2 =
+                new TerminalSessionModel("s2", "Bg", "tmux", "~", "/bin/bash", true, 0, false);
+        List<TerminalSessionModel> sessions = new ArrayList<>(List.of(s1, s2));
+        Set<String> alerted = new HashSet<>();
+        Set<String> unread = new HashSet<>();
+        Map<String, Long> lastSeen = new HashMap<>();
+        lastSeen.put("s1", s1.buffer().outputRevision());
+        lastSeen.put("s2", s2.buffer().outputRevision());
+
+        TerminalUiKit.SessionListChromeTracker tracker =
+                new TerminalUiKit.SessionListChromeTracker();
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        tracker.recordRebuilt(sessions, "s1", unread, 10, s1.buffer().outputRevision());
+
+        // Steady-state frame batch on active session skips rebuild; active seen rev updates once per rev.
+        s1.buffer().appendAnsi("hello active\r\n");
+        long activeRev1 = s1.buffer().outputRevision();
+        Assert.assertFalse(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        Assert.assertTrue(tracker.shouldUpdateActiveSeenRevision(activeRev1));
+        Assert.assertFalse(tracker.shouldUpdateActiveSeenRevision(activeRev1));
+
+        // Palette change, active switch, and force=true trigger rebuild.
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 11, false));
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s2", alerted, lastSeen, 10, false));
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, true));
+
+        // Background output transitioning unread false -> true triggers rebuild; repeated output while unread skips.
+        s2.buffer().appendAnsi("bg line 1\r\n");
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        unread.add("s2");
+        tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
+        s2.buffer().appendAnsi("bg line 2\r\n");
+        Assert.assertFalse(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+
+        // Background needsInput / question / working / exit / alerted-while-working trigger rebuild.
+        s2.setActivityState(TerminalSessionModel.STATE_NEEDS_INPUT);
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
+
+        AgentQuestionPrompt qp =
+                new AgentQuestionPrompt(
+                        "Continue?",
+                        TerminalAgentStateDetector.PROMPT_KIND_TUI_MENU,
+                        Collections.emptyList());
+        s2.setLatestQuestionPrompt(qp);
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
+
+        s2.setActivityState(TerminalSessionModel.STATE_WORKING);
+        alerted.add("s2");
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        alerted.remove("s2");
+        tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
+
+        s2.markExited(1);
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
+
+        // Session list membership change triggers rebuild.
+        TerminalSessionModel s3 =
+                new TerminalSessionModel("s3", "New", "tmux", "~", "/bin/bash", true, 0, false);
+        sessions.add(s3);
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
+        sessions.remove(s3);
+        tracker.recordRebuilt(sessions, "s1", unread, 10, activeRev1);
+
+        // Explicit invalidate forces rebuild.
+        tracker.invalidate();
+        Assert.assertTrue(tracker.needsRebuild(sessions, "s1", alerted, lastSeen, 10, false));
     }
 
     private static String readAndroidSource(String relPath) throws Exception {

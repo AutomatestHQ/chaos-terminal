@@ -682,8 +682,16 @@ public final class QuietWatchModeIntegrationTest {
 
                     List<SessionSummary> disc = tmuxPty.listSessions(true);
                     Assert.assertEquals(disc.size(), 1);
-                    // allow-sleep: measured negative non-occurrence window verifying idle tmux scrollback emits no startup alert
-                    Thread.sleep(800L);
+                    // Measured negative non-occurrence window verifying idle tmux scrollback emits no startup alert.
+                    TestWaitHelper.holdWhile(
+                            () -> {
+                                tmuxPty.evaluateAllSessionsDetectorsSafe();
+                                return tmuxAlerts.isEmpty();
+                            },
+                            800L,
+                            50L,
+                            () -> "Pre-existing idle tmux scrollback must not fire startup alert: "
+                                    + tmuxAlerts);
                     tmuxPty.evaluateAllSessionsDetectorsSafe();
                     Assert.assertTrue(tmuxAlerts.isEmpty(),
                             "Pre-existing idle tmux scrollback must not fire startup alert: " + tmuxAlerts);
@@ -788,22 +796,36 @@ public final class QuietWatchModeIntegrationTest {
                         5_000L,
                         25L,
                         "Muted prompt script did not emit prompt text");
-                // allow-sleep: measured negative non-occurrence window (> NEEDS_INPUT_QUIESCENCE_MS) verifying muted session leaks no alert
-                Thread.sleep(650L);
-                ptyManager.evaluateAllSessionsDetectorsSafe();
-
-                // Barrier PING/PONG to drain any queued server frames and assert ZERO SESSION_ALERT leaked
-                client.send(WsEnvelope.ping("mute-barrier"));
+                // Measured negative non-occurrence window (> NEEDS_INPUT_QUIESCENCE_MS) verifying muted session leaks no alert.
                 List<WsEnvelope> leakedAlerts = new ArrayList<>();
-                WsEnvelope pong = client.awaitMatchingCollecting(
-                        f -> WsEnvelope.TYPE_PONG.equals(f.type()) && "mute-barrier".equals(f.requestId()),
-                        f -> {
-                            if (WsEnvelope.TYPE_SESSION_ALERT.equals(f.type()) && sid.equals(f.sessionId())) {
-                                leakedAlerts.add(f);
+                java.util.concurrent.atomic.AtomicInteger probeSeq =
+                        new java.util.concurrent.atomic.AtomicInteger();
+                TestWaitHelper.holdWhile(
+                        () -> {
+                            ptyManager.evaluateAllSessionsDetectorsSafe();
+                            String probeId = "mute-probe-" + probeSeq.incrementAndGet();
+                            try {
+                                client.send(WsEnvelope.ping(probeId));
+                                WsEnvelope pong = client.awaitMatchingCollecting(
+                                        f -> WsEnvelope.TYPE_PONG.equals(f.type())
+                                                && probeId.equals(f.requestId()),
+                                        f -> {
+                                            if (WsEnvelope.TYPE_SESSION_ALERT.equals(f.type())
+                                                    && sid.equals(f.sessionId())) {
+                                                leakedAlerts.add(f);
+                                            }
+                                        },
+                                        4_000L);
+                                Assert.assertNotNull(pong);
+                            } catch (IOException ioe) {
+                                throw new java.io.UncheckedIOException(ioe);
                             }
+                            return leakedAlerts.isEmpty();
                         },
-                        4_000L);
-                Assert.assertNotNull(pong);
+                        650L,
+                        50L,
+                        () -> "Omitting watchedSessionIds in WATCH_MODE_SET must preserve client mute, got: "
+                                + leakedAlerts);
                 Assert.assertTrue(leakedAlerts.isEmpty(),
                         "Omitting watchedSessionIds in WATCH_MODE_SET must preserve client mute, got: " + leakedAlerts);
             } finally {

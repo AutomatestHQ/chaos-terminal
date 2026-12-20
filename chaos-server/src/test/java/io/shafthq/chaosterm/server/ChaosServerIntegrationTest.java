@@ -360,7 +360,21 @@ public final class ChaosServerIntegrationTest {
         runCheckedCommand(List.of(
                 "tmux", "-L", isolatedTmuxSocket, "new-session", "-d", "-s", tmuxSessionName));
 
-        try (PtySessionManager manager = new PtySessionManager(true, isolatedTmuxSocket)) {
+        try (PtySessionManager manager = new PtySessionManager(
+                true,
+                isolatedTmuxSocket,
+                PtySessionManager.TMUX_POLL_INTERVAL_MS,
+                RuntimeDaemonConfig.DEFAULT_MAX_SESSIONS,
+                PtySessionManager.SCROLLBACK_BUFFER_BYTES,
+                PtySessionManager.INITIAL_TAIL_REPLAY_BYTES,
+                PtySessionManager.MAX_RECENT_EXITED_SESSIONS,
+                PtySessionManager.RECENT_EXITED_SCROLLBACK_TTL_MS,
+                null,
+                null,
+                "headless",
+                ServerRetrospectiveStore.inMemory(),
+                new LinuxProcTreeInspector(),
+                HookSignalReader.fromEnvironment())) {
             // 3A. Verify pre-existing tmux session is auto-discovered and attached via real PTY
             List<SessionSummary> discovered = manager.listSessions();
             boolean foundTmux = discovered.stream()
@@ -1149,8 +1163,13 @@ public final class ChaosServerIntegrationTest {
         Process proc = pb.start();
         byte[] out;
         try (InputStream in = proc.getInputStream()) {
-            assertTrue(proc.waitFor(10, TimeUnit.SECONDS), "Command timed out: " + argv);
+            if (!proc.waitFor(10, TimeUnit.SECONDS)) {
+                terminateTestProcessTree(proc);
+                throw new AssertionError("Command timed out: " + argv);
+            }
             out = in.readAllBytes();
+        } finally {
+            terminateTestProcessTree(proc);
         }
         if (proc.exitValue() != 0) {
             throw new IllegalStateException("Command failed (" + proc.exitValue() + "): "
@@ -1499,9 +1518,16 @@ public final class ChaosServerIntegrationTest {
         hookPb.environment().remove("SSH_CONNECTION");
         hookPb.redirectErrorStream(true);
         Process hookProc = hookPb.start();
-        String hookOut = new String(hookProc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(hookProc.waitFor(5, TimeUnit.SECONDS) && hookProc.exitValue() == 0,
-                "TC-ADV2-03a: desktop-terminal-hook.sh must survive non-zero tmux exit without killing interactive bash");
+        String hookOut;
+        try {
+            hookOut = new String(hookProc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(hookProc.waitFor(5, TimeUnit.SECONDS) && hookProc.exitValue() == 0,
+                    "TC-ADV2-03a: desktop-terminal-hook.sh must survive non-zero tmux exit without killing interactive bash");
+        } finally {
+            terminateTestProcessTree(hookProc);
+            Files.deleteIfExists(fakeTmux);
+            Files.deleteIfExists(fakeBin);
+        }
         assertTrue(hookOut.contains("HOOK_SURVIVED_OK"),
                 "TC-ADV2-03a: interactive bash continued cleanly after failed tmux startup: " + hookOut);
 
@@ -1535,97 +1561,116 @@ public final class ChaosServerIntegrationTest {
 
         Process extGuiClient1 = new ProcessBuilder(resolveSystemBinary("python3"), "-u", "-c", attachPy, c3Sock, "chaos-desk-213412-5501")
                 .redirectErrorStream(true).start();
-        Process extGuiClient2 = new ProcessBuilder(resolveSystemBinary("python3"), "-u", "-c", attachPy, c3Sock, "chaos-desk-213455-5602")
-                .redirectErrorStream(true).start();
-
-        // Wait deterministically until both simulated desktop clients have registered with tmux
-        // before starting PtySessionManager so the external_gui_watchdog never races startup on slower CI runners.
-        long attachDeadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(8_000);
-        boolean bothAttached = false;
-        while (System.nanoTime() < attachDeadlineNs) {
-            boolean c1 = hasTmuxAttachedClient(c3Sock, "chaos-desk-213412-5501");
-            boolean c2 = hasTmuxAttachedClient(c3Sock, "chaos-desk-213455-5602");
-            if (c1 && c2) {
-                bothAttached = true;
-                break;
-            }
-            pollPauseMs(25);
-        }
-        assertTrue(bothAttached, "Both simulated desktop tmux clients must attach before discovery starts");
-
-        try (PtySessionManager mgr = new PtySessionManager(true, c3Sock)) {
-            SessionSummary headless = mgr.startSession("bg-worker", "/tmp", 90, 28, "/bin/sh", "tmux", Boolean.FALSE);
-            List<SessionSummary> initial = mgr.listSessions(true);
-            assertTrue(initial.stream().anyMatch(s -> s.title().startsWith("my session · ")),
-                    "TC-ADV2-05: space-named tmux session must be discovered: " + initial);
-
-            List<SessionSummary> deskTabs = initial.stream()
-                    .filter(s -> "desk".equals(s.backend()))
-                    .toList();
-            assertTrue(deskTabs.size() == 2, "Expected 2 discovered desk tabs, got: " + deskTabs);
-            assertTrue(!deskTabs.get(0).title().substring(0, 8).equals(deskTabs.get(1).title().substring(0, 8)),
-                    "TC-ADV2-05: desk tab titles must be distinct in their first 8 chars: " + deskTabs);
-
-            Process mouseQuery = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", c3Sock, "show-options", "-v", "-t", "chaos-desk-213412-5501", "mouse")
+        Process extGuiClient2 = null;
+        try {
+            extGuiClient2 = new ProcessBuilder(resolveSystemBinary("python3"), "-u", "-c", attachPy, c3Sock, "chaos-desk-213455-5602")
                     .redirectErrorStream(true).start();
-            String mouseVal = new String(mouseQuery.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
-            mouseQuery.waitFor(2, TimeUnit.SECONDS);
-            assertTrue(!"on".equalsIgnoreCase(mouseVal),
-                    "TC-ADV2-03c: daemon must NOT force `mouse on` onto desktop chaos-desk-* sessions, got: " + mouseVal);
 
-            mgr.resizeSession(headless.sessionId(), 90, 18);
-            assertTrue(awaitCondition(2000, 25, () -> mgr.listSessions(true).stream()
-                    .anyMatch(s -> s.sessionId().equals(headless.sessionId()) && s.rows() == 18)),
-                    "Headless session resize to 18 rows must settle");
-
-            runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", c3Sock, "send-keys", "-t", "chaos-desk-213455-5602", "cd /tmp", "Enter"));
-            long cwdDeadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(10_000);
-            long retryAtNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(3_000);
-            boolean retriedCwd = false;
-            boolean sawTmpCwd = false;
-            while (System.nanoTime() < cwdDeadlineNs) {
-                pollPauseMs(50);
-                for (SessionSummary s : mgr.listSessions(true)) {
-                    if ("desk".equals(s.backend()) && ("/tmp".equals(s.cwd()) || "/private/tmp".equals(s.cwd()))) {
-                        sawTmpCwd = true;
-                        break;
-                    }
-                }
-                if (sawTmpCwd) break;
-                if (!retriedCwd && System.nanoTime() >= retryAtNs) {
-                    retriedCwd = true;
-                    runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", c3Sock, "send-keys", "-t", "chaos-desk-213455-5602", "cd /tmp", "Enter"));
-                }
-            }
-            assertTrue(sawTmpCwd, "TC-ADV2-05: ManagedSession cwd must dynamically track #{pane_current_path} (/tmp)");
-
-            SessionSummary desk1 = deskTabs.stream()
-                    .filter(s -> s.sessionId().contains("5501") || deskTabs.indexOf(s) == 0)
-                    .findFirst().orElse(deskTabs.get(0));
-            // Close simulated gnome-terminal #1 (EOF on stdin closes PTY master & sends SIGHUP)
-            extGuiClient1.getOutputStream().close();
-            assertTrue(extGuiClient1.waitFor(5, TimeUnit.SECONDS), "Simulated gnome-terminal #1 closed cleanly");
-
-            long reapDeadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2000);
-            boolean reaped = false;
-            while (System.nanoTime() < reapDeadlineNs) {
-                Process hasProc = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", c3Sock, "has-session", "-t", "chaos-desk-213412-5501")
-                        .redirectErrorStream(true).start();
-                hasProc.waitFor(1, TimeUnit.SECONDS);
-                boolean inList = mgr.listSessions().stream().anyMatch(s -> s.sessionId().equals(desk1.sessionId()));
-                if (hasProc.exitValue() != 0 && !inList) {
-                    reaped = true;
+            // Wait deterministically until both simulated desktop clients have registered with tmux
+            // before starting PtySessionManager so the external_gui_watchdog never races startup on slower CI runners.
+            long attachDeadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(8_000);
+            boolean bothAttached = false;
+            while (System.nanoTime() < attachDeadlineNs) {
+                boolean c1 = hasTmuxAttachedClient(c3Sock, "chaos-desk-213412-5501");
+                boolean c2 = hasTmuxAttachedClient(c3Sock, "chaos-desk-213455-5602");
+                if (c1 && c2) {
+                    bothAttached = true;
                     break;
                 }
                 pollPauseMs(25);
             }
-            assertTrue(reaped, "TC-ADV2-02: chaos-desk-213412-5501 must be reaped immediately when external desktop client closes");
-            assertTrue(mgr.listSessions().stream().anyMatch(s -> s.sessionId().equals(headless.sessionId())),
-                    "TC-ADV2-02: headless session without external client must remain alive");
+            assertTrue(bothAttached, "Both simulated desktop tmux clients must attach before discovery starts");
+
+            try (PtySessionManager mgr = new PtySessionManager(true, c3Sock)) {
+                SessionSummary headless = mgr.startSession("bg-worker", "/tmp", 90, 28, "/bin/sh", "tmux", Boolean.FALSE);
+                List<SessionSummary> initial = mgr.listSessions(true);
+                assertTrue(initial.stream().anyMatch(s -> s.title().startsWith("my session · ")),
+                        "TC-ADV2-05: space-named tmux session must be discovered: " + initial);
+
+                List<SessionSummary> deskTabs = initial.stream()
+                        .filter(s -> "desk".equals(s.backend()))
+                        .toList();
+                assertTrue(deskTabs.size() == 2, "Expected 2 discovered desk tabs, got: " + deskTabs);
+                assertTrue(!deskTabs.get(0).title().substring(0, 8).equals(deskTabs.get(1).title().substring(0, 8)),
+                        "TC-ADV2-05: desk tab titles must be distinct in their first 8 chars: " + deskTabs);
+
+                Process mouseQuery = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", c3Sock, "show-options", "-v", "-t", "chaos-desk-213412-5501", "mouse")
+                        .redirectErrorStream(true).start();
+                String mouseVal = new String(mouseQuery.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+                mouseQuery.waitFor(2, TimeUnit.SECONDS);
+                assertTrue(!"on".equalsIgnoreCase(mouseVal),
+                        "TC-ADV2-03c: daemon must NOT force `mouse on` onto desktop chaos-desk-* sessions, got: " + mouseVal);
+
+                mgr.resizeSession(headless.sessionId(), 90, 18);
+                assertTrue(awaitCondition(2000, 25, () -> mgr.listSessions(true).stream()
+                        .anyMatch(s -> s.sessionId().equals(headless.sessionId()) && s.rows() == 18)),
+                        "Headless session resize to 18 rows must settle");
+
+                runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", c3Sock, "send-keys", "-t", "chaos-desk-213455-5602", "cd /tmp", "Enter"));
+                long cwdDeadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(10_000);
+                long retryAtNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(3_000);
+                boolean retriedCwd = false;
+                boolean sawTmpCwd = false;
+                while (System.nanoTime() < cwdDeadlineNs) {
+                    pollPauseMs(50);
+                    for (SessionSummary s : mgr.listSessions(true)) {
+                        if ("desk".equals(s.backend()) && ("/tmp".equals(s.cwd()) || "/private/tmp".equals(s.cwd()))) {
+                            sawTmpCwd = true;
+                            break;
+                        }
+                    }
+                    if (sawTmpCwd) break;
+                    if (!retriedCwd && System.nanoTime() >= retryAtNs) {
+                        retriedCwd = true;
+                        runCheckedCommand(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", c3Sock, "send-keys", "-t", "chaos-desk-213455-5602", "cd /tmp", "Enter"));
+                    }
+                }
+                assertTrue(sawTmpCwd, "TC-ADV2-05: ManagedSession cwd must dynamically track #{pane_current_path} (/tmp)");
+
+                SessionSummary desk1 = deskTabs.stream()
+                        .filter(s -> s.sessionId().contains("5501") || deskTabs.indexOf(s) == 0)
+                        .findFirst().orElse(deskTabs.get(0));
+                // Close simulated gnome-terminal #1 (EOF on stdin closes PTY master & sends SIGHUP)
+                extGuiClient1.getOutputStream().close();
+                assertTrue(extGuiClient1.waitFor(5, TimeUnit.SECONDS), "Simulated gnome-terminal #1 closed cleanly");
+
+                long reapDeadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2000);
+                boolean reaped = false;
+                while (System.nanoTime() < reapDeadlineNs) {
+                    Process hasProc = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", c3Sock, "has-session", "-t", "chaos-desk-213412-5501")
+                            .redirectErrorStream(true).start();
+                    hasProc.waitFor(1, TimeUnit.SECONDS);
+                    boolean inList = mgr.listSessions().stream().anyMatch(s -> s.sessionId().equals(desk1.sessionId()));
+                    if (hasProc.exitValue() != 0 && !inList) {
+                        reaped = true;
+                        break;
+                    }
+                    pollPauseMs(25);
+                }
+                assertTrue(reaped, "TC-ADV2-02: chaos-desk-213412-5501 must be reaped immediately when external desktop client closes");
+                assertTrue(mgr.listSessions().stream().anyMatch(s -> s.sessionId().equals(headless.sessionId())),
+                        "TC-ADV2-02: headless session without external client must remain alive");
+            }
         } finally {
-            if (extGuiClient1.isAlive()) extGuiClient1.destroyForcibly();
-            if (extGuiClient2.isAlive()) extGuiClient2.destroyForcibly();
+            terminateTestProcessTree(extGuiClient1);
+            terminateTestProcessTree(extGuiClient2);
             new ProcessBuilder(resolveSystemBinary("tmux"), "-L", c3Sock, "kill-server").start().waitFor(2, TimeUnit.SECONDS);
+        }
+    }
+
+    private static void terminateTestProcessTree(Process proc) {
+        if (proc == null || !proc.isAlive()) {
+            return;
+        }
+        try {
+            proc.descendants().forEach(ProcessHandle::destroyForcibly);
+        } catch (Exception ignored) {
+        }
+        proc.destroyForcibly();
+        try {
+            proc.waitFor(1, TimeUnit.SECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
         }
     }
 

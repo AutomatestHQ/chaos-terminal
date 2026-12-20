@@ -265,9 +265,19 @@ public class NewTerminalSystemdSpawnRegressionTest {
                                 + "): "
                                 + transientGuiRes.get().stdout());
 
-                // allow-sleep: measured negative non-occurrence window (> 4 watchdog ticks after transient client exit)
+                // Measured negative non-occurrence window (> 4 watchdog ticks after transient client exit):
                 // verify the mobile-spawned headed session stays alive without being falsely reaped.
-                Thread.sleep(1_200L);
+                TestWaitHelper.holdWhile(
+                        () -> mgr.listSessions(false).size() == 2
+                                && mgr.retainedExitedSessionsCount() == 0,
+                        1_200L,
+                        50L,
+                        () -> "Transient failing GUI client must NOT kill mobile-spawned headed session; active="
+                                + mgr.listSessions(true)
+                                + ", retained="
+                                + mgr.retainedExitedSessionsCount()
+                                + ", events="
+                                + retro.recentEventSummaries(10));
                 List<SessionSummary> activeNow = mgr.listSessions(true);
                 Assert.assertEquals(
                         activeNow.size(),

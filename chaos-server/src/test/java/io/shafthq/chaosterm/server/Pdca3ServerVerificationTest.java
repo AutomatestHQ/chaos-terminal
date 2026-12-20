@@ -390,9 +390,21 @@ public final class Pdca3ServerVerificationTest {
             Arrays.fill(hugePaste, (byte) 'Z');
             mgr.sendInput(sAbort.sessionId(), hugePaste);
             // Immediately send Ctrl+C (\x03) + echo marker
+            int lenBeforeCtrlC;
+            synchronized (abortOut) {
+                lenBeforeCtrlC = abortOut.toString(StandardCharsets.UTF_8).length();
+            }
             mgr.sendInput(sAbort.sessionId(), new byte[]{0x03});
-            // allow-sleep: short spacing after Ctrl+C so bridge drains abort ahead of recovery command
-            Thread.sleep(80L);
+            // Await PTY Ctrl+C echo (bounded fallback if ECHOCTL is disabled) so bridge drains abort ahead of recovery.
+            TestWaitHelper.awaitCondition(
+                    () -> {
+                        synchronized (abortOut) {
+                            String cur = abortOut.toString(StandardCharsets.UTF_8);
+                            return cur.indexOf("^C", Math.min(lenBeforeCtrlC, cur.length())) >= 0;
+                        }
+                    },
+                    250L,
+                    10L);
             mgr.sendInput(sAbort.sessionId(), "echo AFTER_CTRL_C_ABORT_OK\n".getBytes(StandardCharsets.UTF_8));
 
             boolean sawRecovery = TestWaitHelper.awaitCondition(

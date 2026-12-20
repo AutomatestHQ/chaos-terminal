@@ -351,6 +351,12 @@ public final class CarbonAndroidPolicyAndStoreTest {
                 () ->
                         AndroidLockConfig.loadFromAssets(
                                 name -> new ByteArrayInputStream(commentsOnly)));
+        for (String degenerate : new String[] {"=", "   =   \n", ":\n", "=value\n"}) {
+            byte[] raw = degenerate.getBytes(StandardCharsets.ISO_8859_1);
+            Assert.assertThrows(
+                    IllegalStateException.class,
+                    () -> AndroidLockConfig.loadFromAssets(name -> new ByteArrayInputStream(raw)));
+        }
         for (int bad : new int[] {0x01, 0x1B, 0x7F}) {
             byte[] ctrl = new byte[] {'A', '=', (byte) bad, '1'};
             Assert.assertThrows(

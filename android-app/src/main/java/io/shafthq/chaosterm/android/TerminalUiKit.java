@@ -54,7 +54,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 
 /**
  * Shared pure-Java UI view builders, workspace chrome views (top bar, status banners, HUD chips,
@@ -124,13 +126,33 @@ final class TerminalUiKit {
                     new Decision(Action.NOOP, false, false, false, null, null);
         }
 
+        static final long POST_SUBMIT_ALERT_SUPPRESSION_MS = 1_500L;
+
+        private final LongSupplier monotonicClockMs;
         private String dismissedFingerprint = null;
         private String submittedSuppressionFingerprint = null;
+        private long submittedSuppressionAtMs = 0L;
+        private boolean hasSubmittedSuppressionWindow = false;
         private String currentFingerprint = null;
         private String currentDisplayText = null;
         private boolean visible = false;
         private boolean pendingDebouncedHide = false;
         private int lastBoundThemeKey = Integer.MIN_VALUE;
+
+        AgentQuestionBannerPolicy() {
+            this(AgentQuestionBannerPolicy::defaultMonotonicNowMs);
+        }
+
+        AgentQuestionBannerPolicy(LongSupplier monotonicClockMs) {
+            this.monotonicClockMs =
+                    monotonicClockMs != null
+                            ? monotonicClockMs
+                            : AgentQuestionBannerPolicy::defaultMonotonicNowMs;
+        }
+
+        private static long defaultMonotonicNowMs() {
+            return System.nanoTime() / 1_000_000L;
+        }
 
         // O(1) memoization tuple checked before invoking sanitizer / regex.
         private boolean memoValid = false;
@@ -185,7 +207,9 @@ final class TerminalUiKit {
             if (sanitized == null) {
                 sanitized = "";
             }
-            String cleanOneLine = sanitized.replaceAll("\\s+", " ").trim();
+            // Android API 29 ICU regex rejects UNICODE_CHARACTER_CLASS inline flag with PatternSyntaxException;
+            // explicit [\s\p{Z}\u0085]+ matches ASCII + Unicode separators (incl. NBSP \u00A0) + NEL everywhere.
+            String cleanOneLine = sanitized.replaceAll("[\\s\\p{Z}\\u0085]+", " ").trim();
             return cleanOneLine.isEmpty() ? DEFAULT_AGENT_QUESTION_TEXT : cleanOneLine;
         }
 
@@ -215,6 +239,8 @@ final class TerminalUiKit {
         void reset() {
             dismissedFingerprint = null;
             submittedSuppressionFingerprint = null;
+            submittedSuppressionAtMs = 0L;
+            hasSubmittedSuppressionWindow = false;
             currentFingerprint = null;
             currentDisplayText = null;
             visible = false;
@@ -228,6 +254,16 @@ final class TerminalUiKit {
                 String rawQuestion,
                 int optCount,
                 Function<String, String> sanitizer) {
+            return onNeedsInputAlert(
+                    sessionId, rawQuestion, optCount, sanitizer, monotonicClockMs.getAsLong());
+        }
+
+        boolean onNeedsInputAlert(
+                String sessionId,
+                String rawQuestion,
+                int optCount,
+                Function<String, String> sanitizer,
+                long nowMs) {
             if (sessionId == null || sessionId.isEmpty()) {
                 return false;
             }
@@ -236,8 +272,18 @@ final class TerminalUiKit {
             if (dismissedFingerprint != null && incomingFp.equals(dismissedFingerprint)) {
                 return false;
             }
+            if (hasSubmittedSuppressionWindow
+                    && submittedSuppressionFingerprint != null
+                    && incomingFp.equals(submittedSuppressionFingerprint)) {
+                long elapsedMs = nowMs - submittedSuppressionAtMs;
+                if (elapsedMs >= 0L && elapsedMs < POST_SUBMIT_ALERT_SUPPRESSION_MS) {
+                    return false;
+                }
+            }
             dismissedFingerprint = null;
             submittedSuppressionFingerprint = null;
+            submittedSuppressionAtMs = 0L;
+            hasSubmittedSuppressionWindow = false;
             invalidateMemo();
             return true;
         }
@@ -245,6 +291,8 @@ final class TerminalUiKit {
         boolean onUserDismissed() {
             dismissedFingerprint = currentFingerprint;
             submittedSuppressionFingerprint = null;
+            submittedSuppressionAtMs = 0L;
+            hasSubmittedSuppressionWindow = false;
             boolean hadPending = pendingDebouncedHide;
             pendingDebouncedHide = false;
             boolean wasVisible = visible;
@@ -259,6 +307,10 @@ final class TerminalUiKit {
         }
 
         boolean onUserInputSubmitted(String sessionId) {
+            return onUserInputSubmitted(sessionId, monotonicClockMs.getAsLong());
+        }
+
+        boolean onUserInputSubmitted(String sessionId, long nowMs) {
             if (sessionId != null && !sessionId.isEmpty()) {
                 String prefix = sessionId + "|";
                 if (dismissedFingerprint != null && dismissedFingerprint.startsWith(prefix)) {
@@ -266,12 +318,18 @@ final class TerminalUiKit {
                 }
                 if (currentFingerprint != null && currentFingerprint.startsWith(prefix)) {
                     submittedSuppressionFingerprint = currentFingerprint;
+                    submittedSuppressionAtMs = nowMs;
+                    hasSubmittedSuppressionWindow = true;
                 } else {
                     submittedSuppressionFingerprint = null;
+                    submittedSuppressionAtMs = 0L;
+                    hasSubmittedSuppressionWindow = false;
                 }
             } else {
                 dismissedFingerprint = null;
                 submittedSuppressionFingerprint = null;
+                submittedSuppressionAtMs = 0L;
+                hasSubmittedSuppressionWindow = false;
             }
             boolean hadPending = pendingDebouncedHide;
             pendingDebouncedHide = false;
@@ -343,6 +401,8 @@ final class TerminalUiKit {
                     }
                 }
                 submittedSuppressionFingerprint = null;
+                submittedSuppressionAtMs = 0L;
+                hasSubmittedSuppressionWindow = false;
                 saveMemo(
                         sessionId,
                         safeRaw,
@@ -374,6 +434,8 @@ final class TerminalUiKit {
             if (submittedSuppressionFingerprint != null
                     && !fingerprint.equals(submittedSuppressionFingerprint)) {
                 submittedSuppressionFingerprint = null;
+                submittedSuppressionAtMs = 0L;
+                hasSubmittedSuppressionWindow = false;
             }
 
             if (fingerprint.equals(dismissedFingerprint)
@@ -462,6 +524,176 @@ final class TerminalUiKit {
         hash = 31 * hash + pal.amber;
         hash = 31 * hash + pal.textPrimary;
         return hash == 0 ? 1 : hash;
+    }
+
+    static int computeTabBadgePaletteKey(ThemePalette pal) {
+        if (pal == null) {
+            return 0;
+        }
+        int hash = pal.isLight ? 17 : 31;
+        hash = 31 * hash + pal.amber;
+        hash = 31 * hash + pal.accentCyan;
+        hash = 31 * hash + pal.bgCarbon;
+        hash = 31 * hash + pal.accentBlue;
+        hash = 31 * hash + pal.textPrimary;
+        return hash == 0 ? 1 : hash;
+    }
+
+    /**
+     * Tracks session-list membership, per-session unread/lifecycle/question flags, and tab badge
+     * palette so steady-state PTY frame batches on the active session skip clearing/rebuilding
+     * {@code unreadSessionIds}, recounting live sessions, and re-binding tab badge chrome.
+     */
+    static final class SessionListChromeTracker {
+        private static final long FLAG_RUNNING = 1L;
+        private static final long FLAG_WORKING = 1L << 1;
+        private static final long FLAG_NEEDS_INPUT = 1L << 2;
+        private static final long FLAG_TASK_FINISHED = 1L << 3;
+        private static final long FLAG_HAS_QUESTION = 1L << 4;
+        private static final long FLAG_UNREAD = 1L << 5;
+
+        private boolean valid = false;
+        private String lastActiveSessionId = null;
+        private int lastPaletteKey = Integer.MIN_VALUE;
+        private int lastSize = 0;
+        private String[] lastSessionIds = new String[0];
+        private long[] lastSessionStates = new long[0];
+        private long lastActiveRevision = -1L;
+
+        void invalidate() {
+            valid = false;
+            lastActiveRevision = -1L;
+        }
+
+        void reset() {
+            valid = false;
+            lastActiveSessionId = null;
+            lastPaletteKey = Integer.MIN_VALUE;
+            lastSize = 0;
+            lastSessionIds = new String[0];
+            lastSessionStates = new long[0];
+            lastActiveRevision = -1L;
+        }
+
+        static long packState(
+                boolean running,
+                boolean working,
+                boolean needsInput,
+                boolean taskFinished,
+                boolean hasQuestion,
+                boolean unread,
+                int exitCode) {
+            long flags = 0L;
+            if (running) flags |= FLAG_RUNNING;
+            if (working) flags |= FLAG_WORKING;
+            if (needsInput) flags |= FLAG_NEEDS_INPUT;
+            if (taskFinished) flags |= FLAG_TASK_FINISHED;
+            if (hasQuestion) flags |= FLAG_HAS_QUESTION;
+            if (unread) flags |= FLAG_UNREAD;
+            return flags | ((long) exitCode << 32);
+        }
+
+        boolean needsRebuild(
+                List<TerminalSessionModel> sessions,
+                String activeSessionId,
+                Set<String> alertedUnreadSessionIds,
+                Map<String, Long> lastSeenRevisionBySession,
+                int paletteKey,
+                boolean force) {
+            if (force || !valid) {
+                return true;
+            }
+            if (paletteKey != lastPaletteKey
+                    || !Objects.equals(activeSessionId, lastActiveSessionId)) {
+                return true;
+            }
+            int size = sessions == null ? 0 : sessions.size();
+            if (size != lastSize) {
+                return true;
+            }
+            for (int i = 0; i < size; i++) {
+                TerminalSessionModel s = sessions.get(i);
+                if (s == null) {
+                    return true;
+                }
+                String sid = s.sessionId();
+                if (!Objects.equals(sid, lastSessionIds[i])) {
+                    return true;
+                }
+                boolean working = s.isWorking();
+                if (working && alertedUnreadSessionIds.contains(sid)) {
+                    return true;
+                }
+                boolean isActive = sid.equals(activeSessionId);
+                boolean unread = false;
+                if (!isActive) {
+                    Long seen = lastSeenRevisionBySession.get(sid);
+                    if (seen == null) {
+                        return true;
+                    }
+                    long rev = s.buffer().outputRevision();
+                    unread = rev > seen || alertedUnreadSessionIds.contains(sid);
+                }
+                long packed =
+                        packState(
+                                s.running(),
+                                working,
+                                s.needsInput(),
+                                s.isTaskFinished(),
+                                s.latestQuestionPrompt() != null,
+                                unread,
+                                s.exitCode());
+                if (packed != lastSessionStates[i]) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void recordRebuilt(
+                List<TerminalSessionModel> sessions,
+                String activeSessionId,
+                Set<String> unreadSessionIds,
+                int paletteKey,
+                long activeRevision) {
+            int size = sessions == null ? 0 : sessions.size();
+            if (lastSessionIds.length != size) {
+                lastSessionIds = new String[size];
+                lastSessionStates = new long[size];
+            }
+            for (int i = 0; i < size; i++) {
+                TerminalSessionModel s = sessions.get(i);
+                if (s == null) {
+                    lastSessionIds[i] = null;
+                    lastSessionStates[i] = 0L;
+                    continue;
+                }
+                String sid = s.sessionId();
+                lastSessionIds[i] = sid;
+                lastSessionStates[i] =
+                        packState(
+                                s.running(),
+                                s.isWorking(),
+                                s.needsInput(),
+                                s.isTaskFinished(),
+                                s.latestQuestionPrompt() != null,
+                                unreadSessionIds.contains(sid),
+                                s.exitCode());
+            }
+            this.lastSize = size;
+            this.lastActiveSessionId = activeSessionId;
+            this.lastPaletteKey = paletteKey;
+            this.lastActiveRevision = activeRevision;
+            this.valid = true;
+        }
+
+        boolean shouldUpdateActiveSeenRevision(long activeRevision) {
+            if (activeRevision == lastActiveRevision) {
+                return false;
+            }
+            lastActiveRevision = activeRevision;
+            return true;
+        }
     }
 
     private TerminalUiKit() {}
@@ -1456,7 +1688,7 @@ final class TerminalUiKit {
         TextView agentQuestionAnswerBtn;
         TextView agentQuestionDismissBtn;
         private final AgentQuestionBannerPolicy agentQuestionBannerPolicy =
-                new AgentQuestionBannerPolicy();
+                new AgentQuestionBannerPolicy(SystemClock::uptimeMillis);
         private final Runnable debouncedHideQuestionBannerRunnable =
                 () -> {
                     if (agentQuestionBannerPolicy.onDebouncedHideTimerFired()) {

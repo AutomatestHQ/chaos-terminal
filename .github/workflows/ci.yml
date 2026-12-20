@@ -187,3 +187,54 @@ jobs:
           path: android-app/build/standalone/chaosterm-android-release-signed.apk
           if-no-files-found: error
           retention-days: 7
+
+  macos-pr-parity:
+    # Owner Directive #4: advisory non-blocking macOS PR parity check so queue delays never block merges.
+    name: Advisory macOS PR Parity Check (non-blocking)
+    if: github.event_name == 'pull_request'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Set up Temurin JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: "temurin"
+          java-version: "17"
+          cache: "maven"
+
+      - name: Ensure tmux Runtime Is Available on macOS
+        run: |
+          command -v tmux >/dev/null 2>&1 || brew install tmux
+          tmux -V
+
+      - name: Compile and Verify Bridge Safety on Setup Python and System Python 3.9
+        run: |
+          python3 -m py_compile \
+            scripts/test_bridge_safety.py \
+            chaos-server/src/main/resources/bridges/posix_desktop_attach.py \
+            chaos-server/src/main/resources/bridges/tmux_raw_bridge.py
+          python3 scripts/test_bridge_safety.py
+          if [ -x /usr/bin/python3 ]; then
+            /usr/bin/python3 scripts/test_bridge_safety.py
+          fi
+
+      - name: Run Targeted macOS Server Regression Tests
+        run: |
+          bash scripts/mvn_retry.sh -B -ntp test -pl chaos-server -am \
+            -Dtest=BridgeSafetyRegressionTest,HostSudoSupportTest,Pdca3ServerVerificationTest \
+            -DfailIfNoTests=false \
+            -DexcludedGroups=linux-n-tty

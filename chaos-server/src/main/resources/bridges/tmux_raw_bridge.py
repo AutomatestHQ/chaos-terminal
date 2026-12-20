@@ -1037,7 +1037,7 @@ def send_pane_signal(sig_num):
     if sig_num == 3:
         enqueue_pty_input(bytes([28]), clear_before=True)
         return
-    if sig_num == 20:
+    if sig_num == getattr(signal, "SIGTSTP", 20):
         enqueue_pty_input(bytes([26]), clear_before=False)
         return
     if sig_num in (9, 15):

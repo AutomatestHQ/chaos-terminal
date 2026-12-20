@@ -152,6 +152,8 @@ public final class MainActivity extends Activity
     private final Set<String> alertedUnreadSessionIds = new HashSet<>();
     private final Map<String, Long> lastSeenRevisionBySession = new HashMap<>();
     private final Set<String> unreadSessionIds = new HashSet<>();
+    private final TerminalUiKit.SessionListChromeTracker sessionListChromeTracker =
+            new TerminalUiKit.SessionListChromeTracker();
     private final Map<String, Long> recentMobileSpawnUptimeById = new HashMap<>();
     private final Map<String, String> recentMobileSpawnTitleById = new HashMap<>();
 
@@ -1012,6 +1014,7 @@ public final class MainActivity extends Activity
         alertedUnreadSessionIds.clear();
         unreadSessionIds.clear();
         lastSeenRevisionBySession.clear();
+        sessionListChromeTracker.reset();
         chromeViews.dismissForegroundAlertHudChip();
         chromeViews.resetAgentQuestionBannerState();
         keyDockController.dismissCommandEchoChipImmediate();
@@ -1179,42 +1182,68 @@ public final class MainActivity extends Activity
             }
         }
 
-        unreadSessionIds.clear();
-        boolean anyUnreadNeedsInput = false;
-        for (int i = 0; i < sessions.size(); i++) {
-            TerminalSessionModel s = sessions.get(i);
-            String sid = s.sessionId();
-            long rev = s.buffer().outputRevision();
-            if (s.isWorking()) {
-                alertedUnreadSessionIds.remove(sid);
-                if (sid.equals(chromeViews.foregroundAlertTargetSessionId())) {
-                    chromeViews.dismissForegroundAlertHudChip();
+        TerminalSessionModel active =
+                (activeSessionId != null && wsClient != null)
+                        ? wsClient.getSession(activeSessionId)
+                        : null;
+        ThemePalette pal = currentPalette();
+        int tabBadgePaletteKey = TerminalUiKit.computeTabBadgePaletteKey(pal);
+        if (sessionListChromeTracker.needsRebuild(
+                sessions,
+                activeSessionId,
+                alertedUnreadSessionIds,
+                lastSeenRevisionBySession,
+                tabBadgePaletteKey,
+                forceDrawerUpdate)) {
+            unreadSessionIds.clear();
+            boolean anyUnreadNeedsInput = false;
+            for (int i = 0; i < sessions.size(); i++) {
+                TerminalSessionModel s = sessions.get(i);
+                String sid = s.sessionId();
+                long rev = s.buffer().outputRevision();
+                if (s.isWorking()) {
+                    alertedUnreadSessionIds.remove(sid);
+                    if (sid.equals(chromeViews.foregroundAlertTargetSessionId())) {
+                        chromeViews.dismissForegroundAlertHudChip();
+                    }
                 }
-            }
-            if (sid.equals(activeSessionId)) {
-                lastSeenRevisionBySession.put(sid, rev);
-                alertedUnreadSessionIds.remove(sid);
-            } else {
-                Long seen = lastSeenRevisionBySession.get(sid);
-                if (seen == null) {
+                if (sid.equals(activeSessionId)) {
                     lastSeenRevisionBySession.put(sid, rev);
-                } else if (rev > seen || alertedUnreadSessionIds.contains(sid)) {
-                    unreadSessionIds.add(sid);
-                    if (s.needsInput()) {
-                        anyUnreadNeedsInput = true;
+                    alertedUnreadSessionIds.remove(sid);
+                } else {
+                    Long seen = lastSeenRevisionBySession.get(sid);
+                    if (seen == null) {
+                        lastSeenRevisionBySession.put(sid, rev);
+                    } else if (rev > seen || alertedUnreadSessionIds.contains(sid)) {
+                        unreadSessionIds.add(sid);
+                        if (s.needsInput()) {
+                            anyUnreadNeedsInput = true;
+                        }
                     }
                 }
             }
+            int liveRunningTabCount =
+                    wsClient != null
+                            ? wsClient.countLiveRunningSessions()
+                            : MtlsWsClient.countLiveRunningSessions(
+                                    sessions, Collections.emptySet());
+            chromeViews.updateTabCounterAndBadge(
+                    liveRunningTabCount,
+                    !unreadSessionIds.isEmpty(),
+                    anyUnreadNeedsInput,
+                    pal);
+            sessionListChromeTracker.recordRebuilt(
+                    sessions,
+                    activeSessionId,
+                    unreadSessionIds,
+                    tabBadgePaletteKey,
+                    active != null ? active.buffer().outputRevision() : -1L);
+        } else if (active != null) {
+            long activeRev = active.buffer().outputRevision();
+            if (sessionListChromeTracker.shouldUpdateActiveSeenRevision(activeRev)) {
+                lastSeenRevisionBySession.put(activeSessionId, activeRev);
+            }
         }
-        int liveRunningTabCount =
-                wsClient != null
-                        ? wsClient.countLiveRunningSessions()
-                        : MtlsWsClient.countLiveRunningSessions(sessions, Collections.emptySet());
-        chromeViews.updateTabCounterAndBadge(
-                liveRunningTabCount,
-                !unreadSessionIds.isEmpty(),
-                anyUnreadNeedsInput,
-                currentPalette());
 
         if (verticalTabDrawer.isPinnedMode() || verticalTabDrawer.isDrawerOpen()) {
             long nowMs = SystemClock.uptimeMillis();
@@ -1236,7 +1265,6 @@ public final class MainActivity extends Activity
             keyDockController.rebindActiveSession(activeSessionId);
         }
 
-        TerminalSessionModel active = wsClient.getSession(activeSessionId);
         if (active == null) {
             wasHoldingFrozenViewport = false;
             chromeViews.setSyncSpinnerVisible(false);
@@ -1245,7 +1273,7 @@ public final class MainActivity extends Activity
             lastRenderedRevision = -1L;
             chromeViews.bindNoActiveSessionHeader(
                     deviceGuard.loadLanHost() + ":" + deviceGuard.loadLanPort(),
-                    currentPalette());
+                    pal);
             terminalAdapter.submitLines(null, null);
             viewportController.syncJumpPillUi();
             viewportController.updateZoomAndFitUi(null);
@@ -1275,8 +1303,7 @@ public final class MainActivity extends Activity
 
         String conciseTitle =
                 SessionNameStore.resolveDisplayName(this, active.sessionId(), active.displayTitle());
-        chromeViews.bindActiveSessionHeader(
-                active, conciseTitle, wsAuthed, currentPalette());
+        chromeViews.bindActiveSessionHeader(active, conciseTitle, wsAuthed, pal);
 
         active.pollAndReleaseRedrawFreezeIfReady();
         scheduleNextFreezeExpiryCheckIfNeeded(active);
@@ -1433,6 +1460,7 @@ public final class MainActivity extends Activity
         }
         if (sessionId != null) {
             alertedUnreadSessionIds.remove(sessionId);
+            sessionListChromeTracker.invalidate();
         }
         if (sessionId == null || sessionId.equals(activeSessionId)) {
             return;
@@ -1651,6 +1679,7 @@ public final class MainActivity extends Activity
             }
         }
         viewportController.recalculateViewportAndArbitrate(mobileSpawned, mobileSpawned);
+        sessionListChromeTracker.invalidate();
         refreshActiveSessionViewport(true, mobileSpawned);
         applyPendingDeepLinkIfAvailable();
         settingsController.maybePromptPostNotificationsOnceOnFirstWorking(
@@ -1665,6 +1694,7 @@ public final class MainActivity extends Activity
         if (isFinishing() || isDestroyed() || sessionId == null || sessionId.isEmpty()) {
             return;
         }
+        sessionListChromeTracker.invalidate();
         String label = (title != null && !title.isEmpty()) ? title : sessionId;
         DiagnosticRetrospectiveStore.recordEvent(
                 this,
@@ -1722,6 +1752,7 @@ public final class MainActivity extends Activity
             SessionNameStore.clearCustomName(this, sessionId);
         }
         chromeViews.invalidateCachedTitle();
+        sessionListChromeTracker.invalidate();
         refreshActiveSessionViewport(true, false);
     }
 
@@ -1778,6 +1809,7 @@ public final class MainActivity extends Activity
             return;
         }
         alertedUnreadSessionIds.add(sid);
+        sessionListChromeTracker.invalidate();
         refreshActiveSessionViewport(true, false);
         chromeViews.showForegroundAlertHudChip(alert, currentPalette());
     }
@@ -1877,6 +1909,7 @@ public final class MainActivity extends Activity
         }
         alertedUnreadSessionIds.remove(sessionId);
         unreadSessionIds.remove(sessionId);
+        sessionListChromeTracker.invalidate();
         if (sessionId.equals(chromeViews.foregroundAlertTargetSessionId())) {
             chromeViews.dismissForegroundAlertHudChip();
         }
@@ -1921,6 +1954,7 @@ public final class MainActivity extends Activity
         if (!enabled) {
             chromeViews.dismissForegroundAlertHudChip();
             alertedUnreadSessionIds.clear();
+            sessionListChromeTracker.invalidate();
         }
         settingsController.notifyWatchRefresh();
         if (showToast) {
@@ -1956,6 +1990,7 @@ public final class MainActivity extends Activity
                         ? wsClient.getSession(activeSessionId)
                         : null;
         chromeViews.applyTheme(pal, curActive, wsClient != null && wsClient.isAuthenticated());
+        sessionListChromeTracker.invalidate();
         if (terminalAdapter != null) {
             terminalAdapter.setThemePalette(pal);
         }
@@ -2100,7 +2135,7 @@ public final class MainActivity extends Activity
     }
     @Override public void onUserScrollGestureStarted() { }
     @Override public void onPasteToTerminalRequested(String pasteText) { copySheetController.handlePasteToTerminalRequest(pasteText); }
-    @Override public void onSessionTitleChanged() { chromeViews.invalidateCachedTitle(); refreshActiveSessionViewport(true, true); }
+    @Override public void onSessionTitleChanged() { chromeViews.invalidateCachedTitle(); sessionListChromeTracker.invalidate(); refreshActiveSessionViewport(true, true); }
     @Override public void onTopHudChildVisibilityChanged() { if (chromeViews != null) chromeViews.syncHeaderSlotVisibility(); }
     @Override public void onRetryIntegrityAndReconnect() { transitionToState(UiState.LOADING); evaluateIntegrityAndBoot(getIntent()); }
     @Override public void onSaveEndpointsAndReconnect() { transitionToState(UiState.LOADING); wsClient.reconnectNow(); }

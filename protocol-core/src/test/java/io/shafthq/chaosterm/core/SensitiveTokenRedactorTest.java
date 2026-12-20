@@ -235,6 +235,17 @@ public final class SensitiveTokenRedactorTest {
         Assert.assertEquals(SensitiveTokenRedactor.redact("mac=/Users/mary jane\rnext"), "mac=~ next");
         Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\rnext"), "~ next");
         Assert.assertEquals(SensitiveTokenRedactor.redact("win=C:\\Users\\mary jane\rnext"), "win=~ next");
+        // Loop 1 Adv R2 MINOR #1: Unicode/ASCII line-break terminators (\f, \u000B, \u0085, \u2028, \u2029)
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane\fnext"), "~\fnext");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\u000Bnext"), "~\u000Bnext");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane\u000Bnext"), "~\u000Bnext");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\fnext"), "~\fnext");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane\u0085next"), "~\u0085next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\u0085next"), "~\u0085next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane\u2028next"), "~\u2028next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\u2028next"), "~\u2028next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane\u2029next"), "~\u2029next");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane\u2029next"), "~\u2029next");
         Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/mary jane watson"), "~");
         Assert.assertEquals(SensitiveTokenRedactor.redact("C:\\Users\\mary jane watson"), "~");
         Assert.assertEquals(SensitiveTokenRedactor.redact("/Users/alice failed to open"), "~ failed to open");

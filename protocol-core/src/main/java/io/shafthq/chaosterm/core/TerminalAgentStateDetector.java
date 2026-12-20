@@ -1,6 +1,8 @@
 package io.shafthq.chaosterm.core;
 
+import static io.shafthq.chaosterm.core.TerminalAgentLineClassifier.*;
 import static io.shafthq.chaosterm.core.TerminalAgentPatterns.*;
+import static io.shafthq.chaosterm.core.TerminalAgentTextSanitizer.*;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
@@ -14,7 +16,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Zero-config terminal session & AI CLI agent ({@code agy}, {@code claude}, {@code gemini},
@@ -273,23 +274,7 @@ public final class TerminalAgentStateDetector {
     }
 
     public static int extractHiddenMoreCount(String line) {
-        if (line == null || line.isEmpty()) {
-            return -1;
-        }
-        Matcher m = HIDDEN_SUBAGENTS_MORE_PATTERN.matcher(line);
-        if (!m.find()) {
-            return -1;
-        }
-        String digits = m.group(1) != null ? m.group(1) : m.group(2);
-        if (digits == null) {
-            return -1;
-        }
-        try {
-            int parsed = Integer.parseInt(digits);
-            return parsed > 0 ? parsed : -1;
-        } catch (NumberFormatException ignored) {
-            return -1;
-        }
+        return TerminalAgentLineClassifier.extractHiddenMoreCount(line);
     }
 
     public static final int MAX_PROMPT_OPTIONS = 12;
@@ -1340,175 +1325,31 @@ public final class TerminalAgentStateDetector {
     }
 
     public static boolean isSafeRawKeySequence(String wireValue) {
-        return wireValue != null
-                && !wireValue.isEmpty()
-                && wireValue.length() <= 64
-                && SAFE_RAW_KEY_SEQUENCE_PATTERN.matcher(wireValue).matches();
+        return TerminalAgentTextSanitizer.isSafeRawKeySequence(wireValue);
     }
 
     public static String truncateCodePointSafe(String text, int maxChars, boolean withEllipsis) {
-        if (text == null || maxChars <= 0) {
-            return "";
-        }
-        if (text.length() <= maxChars) {
-            return text;
-        }
-        int limit = (withEllipsis && maxChars > 1) ? (maxChars - 1) : maxChars;
-        int end = limit;
-        if (end > 0
-                && end < text.length()
-                && Character.isHighSurrogate(text.charAt(end - 1))
-                && Character.isLowSurrogate(text.charAt(end))) {
-            end--;
-        }
-        String head = text.substring(0, Math.max(0, end));
-        return (withEllipsis && maxChars > 1) ? (head + "…") : head;
+        return TerminalAgentTextSanitizer.truncateCodePointSafe(text, maxChars, withEllipsis);
     }
 
     public static String stripControlsPreservingText(String rawText, int maxChars) {
-        if (rawText == null || rawText.isEmpty() || maxChars <= 0) {
-            return "";
-        }
-        String stripped = stripAnsiSequences(rawText);
-        StringBuilder sb = new StringBuilder(Math.min(stripped.length(), maxChars));
-        for (int i = 0; i < stripped.length(); ) {
-            int cp = stripped.codePointAt(i);
-            i += Character.charCount(cp);
-            if (cp == '\n' || cp == '\t') {
-                sb.appendCodePoint(cp);
-            } else if (cp == '\r') {
-                continue;
-            } else if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F)) {
-                continue;
-            } else {
-                sb.appendCodePoint(cp);
-            }
-        }
-        return truncateCodePointSafe(sb.toString(), maxChars, true);
+        return TerminalAgentTextSanitizer.stripControlsPreservingText(rawText, maxChars);
     }
 
     public static String sanitizeAndRedact(String rawText, int maxChars) {
-        if (rawText == null || rawText.isEmpty() || maxChars <= 0) {
-            return "";
-        }
-        String clean = stripControlsPreservingText(rawText, Integer.MAX_VALUE);
-        if (SECRET_PROMPT_REDACT_PATTERN.matcher(clean).find()
-                || SECRET_PROMPT_REDACT_PATTERN.matcher(
-                        BOX_DRAWING_STRIP.matcher(clean).replaceAll(" ")).find()) {
-            return truncateCodePointSafe(REDACTED_AUTH_PROMPT_MSG, maxChars, true);
-        }
-        return truncateCodePointSafe(clean, maxChars, true);
+        return TerminalAgentTextSanitizer.sanitizeAndRedact(rawText, maxChars);
     }
 
     public static String redactSecretsIfPresent(String rawText) {
-        if (rawText == null || rawText.isEmpty()) {
-            return rawText;
-        }
-        return sanitizeAndRedact(rawText, Integer.MAX_VALUE);
+        return TerminalAgentTextSanitizer.redactSecretsIfPresent(rawText);
     }
 
     public static String sanitizeMultilineAlertMessage(String rawText) {
-        if (rawText == null || rawText.isEmpty()) {
-            return "";
-        }
-        String s = stripAnsiSequences(rawText);
-        if (SECRET_PROMPT_REDACT_PATTERN.matcher(s).find()) {
-            return "Authentication prompt waiting for input";
-        }
-        String[] rawLines = s.split("\\r?\\n");
-        StringBuilder out = new StringBuilder(Math.min(s.length(), MAX_FULL_QUESTION_CHARS));
-        for (String rawLine : rawLines) {
-            String line = BOX_DRAWING_STRIP.matcher(rawLine).replaceAll(" ");
-            line = INLINE_TUI_CHROME_STRIP.matcher(line).replaceAll(" ");
-            StringBuilder lb = new StringBuilder(line.length());
-            boolean prevSpace = false;
-            for (int i = 0; i < line.length(); ) {
-                int cp = line.codePointAt(i);
-                i += Character.charCount(cp);
-                if (cp == '\t' || cp == ' ') {
-                    if (!prevSpace && lb.length() > 0) {
-                        lb.append(' ');
-                        prevSpace = true;
-                    }
-                    continue;
-                }
-                if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F)) {
-                    continue;
-                }
-                lb.appendCodePoint(cp);
-                prevSpace = false;
-            }
-            String cleaned = lb.toString().trim();
-            while (!cleaned.isEmpty() && (cleaned.charAt(0) == '·' || cleaned.charAt(0) == '|')) {
-                cleaned = cleaned.substring(1).trim();
-            }
-            while (!cleaned.isEmpty()
-                    && (cleaned.charAt(cleaned.length() - 1) == '·' || cleaned.charAt(cleaned.length() - 1) == '|')) {
-                cleaned = cleaned.substring(0, cleaned.length() - 1).trim();
-            }
-            if (!cleaned.isEmpty()) {
-                if (out.length() > 0) {
-                    out.append('\n');
-                }
-                out.append(cleaned);
-            }
-        }
-        String joined = out.toString().trim();
-        if (joined.isEmpty()) {
-            return "";
-        }
-        if (SECRET_PROMPT_REDACT_PATTERN.matcher(joined).find()) {
-            return "Authentication prompt waiting for input";
-        }
-        if (joined.length() > MAX_FULL_QUESTION_CHARS) {
-            return truncateCodePointSafe(joined, MAX_FULL_QUESTION_CHARS, true);
-        }
-        return joined;
+        return TerminalAgentTextSanitizer.sanitizeMultilineAlertMessage(rawText);
     }
 
     public static String sanitizeAlertPreview(String rawLine) {
-        if (rawLine == null || rawLine.isEmpty()) {
-            return "";
-        }
-        String s = stripAnsiSequences(rawLine);
-        s = BOX_DRAWING_STRIP.matcher(s).replaceAll(" ");
-        s = INLINE_TUI_CHROME_STRIP.matcher(s).replaceAll(" ");
-
-        StringBuilder sb = new StringBuilder(s.length());
-        boolean prevSpace = false;
-        for (int i = 0; i < s.length(); ) {
-            int cp = s.codePointAt(i);
-            i += Character.charCount(cp);
-            if (cp == '\r' || cp == '\n' || cp == '\t' || cp == ' ') {
-                if (!prevSpace && sb.length() > 0) {
-                    sb.append(' ');
-                    prevSpace = true;
-                }
-                continue;
-            }
-            if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F)) {
-                continue;
-            }
-            sb.appendCodePoint(cp);
-            prevSpace = false;
-        }
-        String cleaned = sb.toString().trim();
-        while (!cleaned.isEmpty() && (cleaned.charAt(0) == '·' || cleaned.charAt(0) == '|')) {
-            cleaned = cleaned.substring(1).trim();
-        }
-        while (!cleaned.isEmpty() && (cleaned.charAt(cleaned.length() - 1) == '·' || cleaned.charAt(cleaned.length() - 1) == '|')) {
-            cleaned = cleaned.substring(0, cleaned.length() - 1).trim();
-        }
-        if (cleaned.isEmpty()) {
-            return "";
-        }
-        if (SECRET_PROMPT_REDACT_PATTERN.matcher(cleaned).find()) {
-            return "Authentication prompt waiting for input";
-        }
-        if (cleaned.length() > MAX_ALERT_PREVIEW_CHARS) {
-            return truncateCodePointSafe(cleaned, MAX_ALERT_PREVIEW_CHARS, true);
-        }
-        return cleaned;
+        return TerminalAgentTextSanitizer.sanitizeAlertPreview(rawLine);
     }
 
     private void startNewTurn(long startAtMs) {
@@ -1646,33 +1487,6 @@ public final class TerminalAgentStateDetector {
         }
     }
 
-    private static String normalizePromptFingerprint(String text) {
-        if (text == null || text.isEmpty()) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder(text.length());
-        boolean prevWs = false;
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c == '❯' || c == '›') {
-                continue;
-            }
-            if (Character.isWhitespace(c)) {
-                if (!prevWs && sb.length() > 0) {
-                    sb.append(' ');
-                    prevWs = true;
-                }
-            } else if (Character.isDigit(c)) {
-                sb.append('#');
-                prevWs = false;
-            } else {
-                sb.append(Character.toLowerCase(c));
-                prevWs = false;
-            }
-        }
-        return sb.toString().trim();
-    }
-
     private void handleStandaloneBells(long bellDelta, long nowMillis) {
         if (lastUserInputMillis >= 0L && (nowMillis - lastUserInputMillis) <= USER_INPUT_ECHO_GUARD_MS) {
             return;
@@ -1717,16 +1531,6 @@ public final class TerminalAgentStateDetector {
         return snap;
     }
 
-    private static List<String> collectNonEmptyLines(List<String> lines) {
-        List<String> out = new ArrayList<>(lines.size());
-        for (String ln : lines) {
-            if (ln != null && !ln.trim().isEmpty()) {
-                out.add(ln);
-            }
-        }
-        return out;
-    }
-
     private String getCachedSubstantiveViewportFingerprint(List<String> nonEmptyLines) {
         long rev = shadowBuffer.outputRevision();
         if (rev == cachedSubstantiveFpRevision) {
@@ -1738,128 +1542,12 @@ public final class TerminalAgentStateDetector {
         return fp;
     }
 
-    private static boolean isActiveSubagentOrTaskTrayLine(String rawLine, boolean isBelowIdlePrompt) {
-        if (rawLine == null || rawLine.isEmpty()) {
-            return false;
-        }
-        if (HIDDEN_SUBAGENTS_MORE_PATTERN.matcher(rawLine).find()) {
-            return true;
-        }
-        if (COMPLETED_TOOL_CALL_LOG_HINT_PATTERN.matcher(rawLine).find()) {
-            return false;
-        }
-        String unquoted = stripInlineCodeAndDoubleQuotes(rawLine);
-        String trimmed = unquoted.trim();
-        if (trimmed.isEmpty()) {
-            return false;
-        }
-        if (ACTIVE_BACKGROUND_TASKS_PATTERN.matcher(unquoted).find()) {
-            return true;
-        }
-        boolean hasSubagentOrTaskCallout = SUBAGENT_OR_TASK_CALLOUT_TOKEN_PATTERN.matcher(rawLine).find();
-        boolean hasLiveElapsedTimer = LIVE_TRAY_ELAPSED_TIMER_PATTERN.matcher(rawLine).find();
-        if (hasSubagentOrTaskCallout) {
-            if (isBelowIdlePrompt || hasLiveElapsedTimer) {
-                return true;
-            }
-            String low = trimmed.toLowerCase(Locale.ROOT);
-            if (low.contains("...")
-                    || low.contains("…")
-                    || low.contains("running")
-                    || low.contains("working")
-                    || low.contains("thinking")
-                    || low.contains("executing")
-                    || low.contains("in progress")) {
-                return true;
-            }
-        }
-        if (isBelowIdlePrompt && !TUI_PASSIVE_FOOTER_LINE.matcher(trimmed).find()) {
-            if (hasLiveElapsedTimer && TRAY_STATUS_LED_PREFIX_PATTERN.matcher(rawLine).find()) {
-                return true;
-            }
-            if (TRAY_STATUS_LED_PREFIX_PATTERN.matcher(rawLine).find()
-                    && (WORKING_VERB_PATTERN.matcher(unquoted).find()
-                            || AGENT_ACTIVE_TURN_STATUS_PATTERN.matcher(unquoted).find())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static int findBottomIdlePromptIndex(List<String> nonEmptyLines) {
-        if (nonEmptyLines == null || nonEmptyLines.isEmpty()) {
-            return -1;
-        }
-        int n = nonEmptyLines.size();
-        int minIdx = Math.max(0, n - 20);
-        for (int i = n - 1; i >= minIdx; i--) {
-            String line = nonEmptyLines.get(i);
-            String trimmed = line.trim();
-            if (BARE_IDLE_PROMPT_LINE.matcher(line).matches()
-                    || BOXED_IDLE_PROMPT_LINE.matcher(trimmed).matches()
-                    || IDLE_AGENT_PLACEHOLDER_LINE.matcher(trimmed).matches()) {
-                return i;
-            }
-            if (TUI_DIVIDER_OR_BOX_BORDER_LINE.matcher(trimmed).matches()
-                    || BOXED_PROMPT_TOP_BORDER_LINE.matcher(trimmed).matches()
-                    || TUI_PASSIVE_FOOTER_LINE.matcher(trimmed).find()
-                    || ONLY_CANCEL_HINTS_LINE.matcher(trimmed).matches()
-                    || INTERACTIVE_NAV_HINT_LINE.matcher(trimmed).find()
-                    || TUI_SUB_ITEM_TREE_LINE.matcher(line).find()
-                    || isActiveSubagentOrTaskTrayLine(line, true)) {
-                continue;
-            }
-            return -1;
-        }
-        return -1;
-    }
-
-    private static String computeSubstantiveViewportFingerprint(List<String> nonEmptyLines) {
-        if (nonEmptyLines == null || nonEmptyLines.isEmpty()) {
-            return "";
-        }
-        int bottomPromptIdx = findBottomIdlePromptIndex(nonEmptyLines);
-        StringBuilder sb = new StringBuilder(256);
-        for (int i = 0; i < nonEmptyLines.size(); i++) {
-            String line = nonEmptyLines.get(i);
-            String trimmed = line.trim();
-            boolean belowPrompt = bottomPromptIdx >= 0 && i > bottomPromptIdx;
-            if (trimmed.isEmpty()
-                    || BARE_IDLE_PROMPT_LINE.matcher(line).matches()
-                    || BOXED_IDLE_PROMPT_LINE.matcher(trimmed).matches()
-                    || isPassiveTuiFooterOrChromeLine(line)
-                    || isActiveSubagentOrTaskTrayLine(line, belowPrompt)) {
-                continue;
-            }
-            sb.append(normalizePromptFingerprint(trimmed)).append('\n');
-        }
-        return sb.toString();
-    }
-
     private record W2Scan(
             boolean hardWorkingChrome,
             boolean hardInterruptFooter,
             boolean softEscToCancel,
             boolean activeBackgroundTasks,
             boolean brailleSpinner) {}
-
-    private static boolean hasPositiveIdleAgentPrompt(List<String> nonEmptyLines) {
-        if (nonEmptyLines == null || nonEmptyLines.isEmpty()) {
-            return false;
-        }
-        int start = Math.max(0, nonEmptyLines.size() - 6);
-        for (int i = nonEmptyLines.size() - 1; i >= start; i--) {
-            String line = nonEmptyLines.get(i);
-            String trimmed = line.trim();
-            if (BARE_IDLE_PROMPT_LINE.matcher(line).matches()
-                    || BOXED_IDLE_PROMPT_LINE.matcher(trimmed).matches()
-                    || IDLE_AGENT_PLACEHOLDER_LINE.matcher(trimmed).matches()
-                    || IDLE_SHORTCUTS_FOOTER_PATTERN.matcher(trimmed).find()) {
-                return true;
-            }
-        }
-        return false;
-    }
 
     private record W2ViewportRaw(
             boolean hard,
@@ -2045,64 +1733,7 @@ public final class TerminalAgentStateDetector {
     }
 
     public static String stripSelfPrefix(String rawName) {
-        if (rawName == null) {
-            return "";
-        }
-        String trimmed = rawName.trim();
-        String withoutSelf = SELF_PREFIX_STRIP_PATTERN.matcher(trimmed).replaceFirst("").trim();
-        Matcher rm = ROLE_SLUG_PREFIX_EXTRACT_PATTERN.matcher(withoutSelf);
-        if (rm.matches()) {
-            String roleSlug = rm.group(1).trim();
-            String display = rm.group(2).trim();
-            if (!display.isEmpty()) {
-                String normSlug = roleSlug.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "");
-                String normDisp = display.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "");
-                if (normDisp.startsWith(normSlug) || normDisp.contains(normSlug)) {
-                    return display;
-                }
-                return display + " (" + roleSlug + ")";
-            }
-        }
-        return withoutSelf;
-    }
-
-    private static String peekWrappedSubagentContinuation(
-            List<String> nonEmptyLines, int nextIdx, boolean belowPrompt) {
-        if (nextIdx < 0 || nextIdx >= nonEmptyLines.size()) {
-            return "";
-        }
-        String nextLine = nonEmptyLines.get(nextIdx);
-        if (!isWrappedSubagentContinuationLine(nextLine)) {
-            return "";
-        }
-        if (LIVE_TRAY_ELAPSED_TIMER_PATTERN.matcher(" · " + nextLine.trim()).find()
-                || LIVE_TRAY_ELAPSED_TIMER_PATTERN.matcher(nextLine).find()
-                || belowPrompt) {
-            return nextLine.trim();
-        }
-        return "";
-    }
-
-    private static boolean isWrappedSubagentContinuationLine(String line) {
-        if (line == null) {
-            return false;
-        }
-        String trimmed = line.trim();
-        if (trimmed.isEmpty()) {
-            return false;
-        }
-        if (SUBAGENT_HEADER_LINE_PATTERN.matcher(line).matches()
-                || HIDDEN_SUBAGENTS_MORE_PATTERN.matcher(line).find()
-                || BARE_IDLE_PROMPT_LINE.matcher(line).matches()
-                || BOXED_IDLE_PROMPT_LINE.matcher(trimmed).matches()
-                || TUI_DIVIDER_OR_BOX_BORDER_LINE.matcher(trimmed).matches()
-                || ONLY_CANCEL_HINTS_LINE.matcher(trimmed).matches()
-                || SOFT_CANCEL_HINT_PATTERN.matcher(trimmed).find()
-                || HARD_INTERRUPT_HINT_PATTERN.matcher(trimmed).find()
-                || FOOTER_SUBAGENT_COUNT_EXTRACT.matcher(trimmed).find()) {
-            return false;
-        }
-        return true;
+        return TerminalAgentLineClassifier.stripSelfPrefix(rawName);
     }
 
     public static ClientSubagentSnapshot scanClientBufferSubagents(
@@ -2315,58 +1946,6 @@ public final class TerminalAgentStateDetector {
                         Math.max(hiddenCount, Math.max(0, effectiveActiveCount - activeListedSoFar)));
         return new ClientSubagentSnapshot(
                 effectiveActiveCount, effectiveHidden, new ArrayList<>(merged.values()));
-    }
-
-    private static SubagentInfo parseActiveTraySubagent(String cleanName, String rawRest) {
-        String rest = rawRest == null ? "" : rawRest;
-        boolean hadLeadingDot = LEADING_DOT_SEP_PATTERN.matcher(rest).find();
-        String elapsed = "";
-        String body = rest.trim();
-
-        Matcher tm = TRAILING_ELAPSED_TIMER_EXTRACT.matcher(body);
-        if (tm.matches()) {
-            body = tm.group(1).trim();
-            elapsed = tm.group(2).replaceAll("\\s+", "");
-        }
-        body = LEADING_DOT_SEP_PATTERN.matcher(body).replaceFirst("").trim();
-        while (body.endsWith("·") || body.endsWith("|") || body.endsWith("•")) {
-            body = body.substring(0, body.length() - 1).trim();
-        }
-
-        String model = "";
-        String status = "";
-        if (!body.isEmpty()) {
-            int dotSepIdx = findSeparatorIndex(body);
-            if (dotSepIdx >= 0 && hadLeadingDot) {
-                model = body.substring(0, dotSepIdx).trim();
-                status = LEADING_DOT_SEP_PATTERN.matcher(body.substring(dotSepIdx)).replaceFirst("").trim();
-            } else if (hadLeadingDot) {
-                String[] twoSpaceParts = body.split("\\s{2,}", 2);
-                if (twoSpaceParts.length == 2) {
-                    model = twoSpaceParts[0].trim();
-                    status = twoSpaceParts[1].trim();
-                } else if (KNOWN_MODEL_NAME_PREFIX.matcher(body).find()
-                        && !body.endsWith("...")
-                        && !body.endsWith("…")) {
-                    model = body;
-                } else {
-                    status = body;
-                }
-            } else {
-                status = body;
-            }
-        }
-        return new SubagentInfo(cleanName, model, status, elapsed, true);
-    }
-
-    private static int findSeparatorIndex(String s) {
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '·' || c == '|') {
-                return i;
-            }
-        }
-        return -1;
     }
 
     private PromptMatch getCachedPromptMatch(
@@ -2594,72 +2173,27 @@ public final class TerminalAgentStateDetector {
 
     public static AgentKind inferAgentKindFromViewport(
             List<String> nonEmptyLines, String latestTitle) {
-        if (latestTitle != null && !latestTitle.isEmpty()) {
-            if (AGY_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.AGY;
-            if (CLAUDE_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.CLAUDE;
-            if (CODEX_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.CODEX;
-            if (GROK_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.GROK;
-            if (COPILOT_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.COPILOT;
-            if (OPENCODE_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.OPENCODE;
-            if (CURSOR_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.CURSOR;
-            if (GEMINI_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.GEMINI;
-        }
-        if (nonEmptyLines != null && !nonEmptyLines.isEmpty()) {
-            int start = Math.max(0, nonEmptyLines.size() - 12);
-            for (int i = nonEmptyLines.size() - 1; i >= start; i--) {
-                String line = nonEmptyLines.get(i);
-                if (line == null || line.isEmpty()) continue;
-                if (AGY_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.AGY;
-                if (CLAUDE_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.CLAUDE;
-                if (GROK_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.GROK;
-                if (COPILOT_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.COPILOT;
-                if (OPENCODE_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.OPENCODE;
-                if (CURSOR_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.CURSOR;
-                if (CODEX_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.CODEX;
-                if (GEMINI_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.GEMINI;
-            }
-            for (int i = nonEmptyLines.size() - 1; i >= Math.max(0, nonEmptyLines.size() - 10); i--) {
-                String line = nonEmptyLines.get(i);
-                if (line != null && !line.isEmpty() && REMOTE_AGENT_CHROME_PATTERN.matcher(line).find()) {
-                    return AgentKind.OTHER_AGENT;
-                }
-            }
-        }
-        if (latestTitle != null && !latestTitle.isEmpty()
-                && REMOTE_AGENT_CHROME_PATTERN.matcher(latestTitle).find()) {
-            return AgentKind.OTHER_AGENT;
-        }
-        return AgentKind.NONE;
+        return TerminalAgentLineClassifier.inferAgentKindFromViewport(nonEmptyLines, latestTitle);
     }
 
     static boolean isSubagentHeaderLine(String line) {
-        return line != null && SUBAGENT_HEADER_LINE_PATTERN.matcher(line).matches();
+        return TerminalAgentLineClassifier.isSubagentHeaderLine(line);
     }
 
     static boolean isCompletedToolHintLine(String line) {
-        return line != null && COMPLETED_TOOL_CALL_LOG_HINT_PATTERN.matcher(line).find();
+        return TerminalAgentLineClassifier.isCompletedToolHintLine(line);
     }
 
     static boolean isWrappedSubagentContinuationPublic(String line) {
-        return isWrappedSubagentContinuationLine(line);
+        return TerminalAgentLineClassifier.isWrappedSubagentContinuationLine(line);
     }
 
     static boolean isIdlePromptLineForTray(String line) {
-        if (line == null) {
-            return false;
-        }
-        String trimmed = line.trim();
-        return BARE_IDLE_PROMPT_LINE.matcher(line).matches()
-                || BOXED_IDLE_PROMPT_LINE.matcher(trimmed).matches()
-                || IDLE_AGENT_PLACEHOLDER_LINE.matcher(trimmed).matches();
+        return TerminalAgentLineClassifier.isIdlePromptLineForTray(line);
     }
 
     static boolean isRawIdleShellPromptLine(String line) {
-        if (line == null) return false;
-        String t = line.trim();
-        if (t.isEmpty()) return false;
-        return t.endsWith("$") || t.endsWith("#") || t.endsWith("%")
-                || Pattern.matches("^\\S+@\\S+.*[$#%❯›]\\s*$", t);
+        return TerminalAgentLineClassifier.isRawIdleShellPromptLine(line);
     }
 
     private record PromptMatch(
@@ -2713,31 +2247,6 @@ public final class TerminalAgentStateDetector {
                 || "completed".equals(state)
                 || "idle".equals(state)
                 || "subagent_stop".equals(state);
-    }
-
-    private static String stripInlineCodeAndDoubleQuotes(String line) {
-        if (line == null || line.isEmpty()) {
-            return "";
-        }
-        if (line.indexOf('`') < 0 && line.indexOf('"') < 0 && line.indexOf('\'') < 0) {
-            return line;
-        }
-        return INLINE_CODE_OR_DOUBLE_QUOTED_SPAN.matcher(line).replaceAll(" ");
-    }
-
-    private static boolean isPassiveTuiFooterOrChromeLine(String line) {
-        String trimmed = line == null ? "" : line.trim();
-        if (trimmed.isEmpty()) {
-            return true;
-        }
-        if (TUI_DIVIDER_OR_BOX_BORDER_LINE.matcher(trimmed).matches()
-                || ONLY_CANCEL_HINTS_LINE.matcher(trimmed).matches()
-                || INTERACTIVE_NAV_HINT_LINE.matcher(trimmed).find()) {
-            return true;
-        }
-        return TUI_PASSIVE_FOOTER_LINE.matcher(trimmed).find()
-                && !NI1_APPROVAL_QUESTION.matcher(trimmed).find()
-                && !NI1_KEY_CHORD.matcher(trimmed).find();
     }
 
     private static boolean isQuestionWalkBoundaryLine(String line, boolean inFence) {
@@ -3675,17 +3184,7 @@ public final class TerminalAgentStateDetector {
     }
 
     static boolean isBlankString(String s) {
-        if (s == null || s.isEmpty()) {
-            return true;
-        }
-        for (int i = 0; i < s.length(); ) {
-            int cp = s.codePointAt(i);
-            if (!Character.isWhitespace(cp)) {
-                return false;
-            }
-            i += Character.charCount(cp);
-        }
-        return true;
+        return TerminalAgentTextSanitizer.isBlankString(s);
     }
 
     private boolean isActivePausePromptLatched() {
@@ -3703,49 +3202,6 @@ public final class TerminalAgentStateDetector {
             }
         }
         return false;
-    }
-
-    private static boolean isKittyEscapeCsiU(byte[] b) {
-        return matchesKittyCsiUCode(b, 0, "27");
-    }
-
-    private static boolean isKittyEnterCsiU(byte[] b, int offset) {
-        return matchesKittyCsiUCode(b, offset, "13");
-    }
-
-    private static boolean matchesKittyCsiUCode(byte[] b, int offset, String codeDigits) {
-        int codeLen = codeDigits.length();
-        // Minimum: ESC [ <codeDigits> u
-        if (b == null || b.length - offset < codeLen + 3) {
-            return false;
-        }
-        if ((b[offset] & 0xFF) != 0x1B || (b[offset + 1] & 0xFF) != '[') {
-            return false;
-        }
-        for (int i = 0; i < codeLen; i++) {
-            if ((b[offset + 2 + i] & 0xFF) != codeDigits.charAt(i)) {
-                return false;
-            }
-        }
-        int idx = offset + 2 + codeLen;
-        if (idx == b.length - 1 && (b[idx] & 0xFF) == 'u') {
-            return true;
-        }
-        if ((b[idx] & 0xFF) != ';' && (b[idx] & 0xFF) != ':') {
-            return false;
-        }
-        idx++;
-        if (idx >= b.length - 1 || (b[b.length - 1] & 0xFF) != 'u') {
-            return false;
-        }
-        for (int i = idx; i < b.length - 1; i++) {
-            int c = b[i] & 0xFF;
-            boolean ok = (c >= '0' && c <= '9') || c == ';' || c == ':';
-            if (!ok) {
-                return false;
-            }
-        }
-        return true;
     }
 
     private void resetApproxEscapeCounterState() {
@@ -3826,16 +3282,5 @@ public final class TerminalAgentStateDetector {
             }
         }
         return count;
-    }
-
-    private static String repeatAsciiSeq(String token, int count) {
-        if (token == null || token.isEmpty() || count <= 0) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder(token.length() * count);
-        for (int i = 0; i < count; i++) {
-            sb.append(token);
-        }
-        return sb.toString();
     }
 }
