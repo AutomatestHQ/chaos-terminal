@@ -83,21 +83,25 @@ public final class PageChunk {
         return oversized;
     }
 
-    public void recordDirectLine(AnsiTerminalBuffer.StyledLine line) {
+    public int recordDirectLine(AnsiTerminalBuffer.StyledLine line) {
+        int bytes = estimateLineBytes(line);
         if (used < LINES_PER_PAGE) {
             used++;
         }
-        estimatedBytes += estimateLineBytes(line);
+        estimatedBytes += bytes;
         if (estimatedBytes > OVERSIZED_PAGE_BYTES) {
             oversized = true;
         }
+        return bytes;
     }
 
-    public void dropDirectLine(AnsiTerminalBuffer.StyledLine line) {
+    public int dropDirectLine(AnsiTerminalBuffer.StyledLine line) {
+        int bytes = estimateLineBytes(line);
         if (used > 0) {
             used--;
         }
-        estimatedBytes = Math.max(0, estimatedBytes - estimateLineBytes(line));
+        estimatedBytes = Math.max(0, estimatedBytes - bytes);
+        return bytes;
     }
 
     public boolean add(AnsiTerminalBuffer.StyledLine line) {
@@ -141,8 +145,6 @@ public final class PageChunk {
         if (line == null) {
             return 0;
         }
-        String text = line.plainText();
-        int chars = text == null ? 0 : text.length();
-        return 64 + (chars * 2);
+        return line.estimatedScrollbackBytes();
     }
 }

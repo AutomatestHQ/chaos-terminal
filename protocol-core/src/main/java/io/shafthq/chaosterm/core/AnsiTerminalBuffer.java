@@ -168,6 +168,7 @@ public final class AnsiTerminalBuffer {
         public static final long EMPTY_CONTENT_HASH64 = FNV1A_64_OFFSET_BASIS;
 
         private final int cursorCol;
+        private final int estimatedScrollbackBytes;
         private int cachedHashCode;
         private long cachedContentHash64;
         private boolean contentHashComputed;
@@ -209,6 +210,7 @@ public final class AnsiTerminalBuffer {
             this.timestamp = timestamp == null ? "" : timestamp;
             this.softWrapped = softWrapped;
             this.cursorCol = cursorCol;
+            this.estimatedScrollbackBytes = estimateScrollbackBytes(this.spans);
         }
 
         private StyledLine(long lineId, List<StyledSpan> immutableSpans, boolean softWrapped, int cursorCol) {
@@ -218,6 +220,22 @@ public final class AnsiTerminalBuffer {
             this.timestamp = "";
             this.softWrapped = softWrapped;
             this.cursorCol = cursorCol;
+            this.estimatedScrollbackBytes = estimateScrollbackBytes(this.spans);
+        }
+
+        public int estimatedScrollbackBytes() {
+            return estimatedScrollbackBytes;
+        }
+
+        private static int estimateScrollbackBytes(List<StyledSpan> spans) {
+            int chars = 0;
+            for (int i = 0; i < spans.size(); i++) {
+                String text = spans.get(i).text();
+                if (text != null) {
+                    chars += text.length();
+                }
+            }
+            return 64 + (chars * 2);
         }
 
         public StyledLine withCursorCol(int activeCursorCol) {
@@ -4749,9 +4767,8 @@ public final class AnsiTerminalBuffer {
                 }
             }
             tailChunk.pageLines()[tailEnd++] = line;
-            tailChunk.recordDirectLine(line);
             size++;
-            estimatedBytes += PageChunk.estimateLineBytes(line);
+            estimatedBytes += tailChunk.recordDirectLine(line);
         }
 
         StyledLine pollFirst() {
@@ -4765,8 +4782,7 @@ public final class AnsiTerminalBuffer {
                 StyledLine[] headBlock = headChunk.pageLines();
                 StyledLine removed = headBlock[fullHeadOffset];
                 fullHeadOffset++;
-                headChunk.dropDirectLine(removed);
-                estimatedBytes = Math.max(0, estimatedBytes - PageChunk.estimateLineBytes(removed));
+                estimatedBytes = Math.max(0, estimatedBytes - headChunk.dropDirectLine(removed));
                 if (fullHeadOffset == BLOCK_SIZE) {
                     fullBlocks.pollFirst();
                     PageChunk.release(headChunk);
@@ -4777,8 +4793,7 @@ public final class AnsiTerminalBuffer {
             StyledLine[] tailBlock = tailChunk.pageLines();
             StyledLine removed = tailBlock[tailStart];
             tailStart++;
-            tailChunk.dropDirectLine(removed);
-            estimatedBytes = Math.max(0, estimatedBytes - PageChunk.estimateLineBytes(removed));
+            estimatedBytes = Math.max(0, estimatedBytes - tailChunk.dropDirectLine(removed));
             if (tailStart == tailEnd) {
                 tailStart = 0;
                 tailEnd = 0;
