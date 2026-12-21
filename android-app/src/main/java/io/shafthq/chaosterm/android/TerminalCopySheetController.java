@@ -639,8 +639,7 @@ final class TerminalCopySheetController {
             return;
         }
         boolean multiLineOrLargeOrRisky =
-                clipText.indexOf('\n') >= 0
-                        || clipText.indexOf('\r') >= 0
+                PasteSanitizer.requiresPasteConfirmation(clipText)
                         || clipText.length() > TerminalUiKit.LARGE_PASTE_CHAR_THRESHOLD
                         || containsRiskyPastePattern(clipText);
         if (!multiLineOrLargeOrRisky) {
