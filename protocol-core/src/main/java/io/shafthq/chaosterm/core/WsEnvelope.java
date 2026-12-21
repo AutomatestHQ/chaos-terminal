@@ -54,6 +54,7 @@ public final class WsEnvelope {
     public static final String TYPE_REVIEW_CONFIRM = "REVIEW_CONFIRM";
     public static final String TYPE_INTERRUPT_RESOLVED = "INTERRUPT_RESOLVED";
     public static final String TYPE_STREAMING_LEASE = "STREAMING_LEASE";
+    public static final String TYPE_COMPANION_HUD = "COMPANION_HUD";
 
     public static final String ALERT_NEEDS_INPUT = "NEEDS_INPUT";
     public static final String ALERT_TASK_FINISHED = "TASK_FINISHED";
@@ -1346,6 +1347,14 @@ public final class WsEnvelope {
                 .data(Long.toString(Math.max(0L, remainingTtlMs)))
                 .message(denialLayer == null ? "" : denialLayer)
                 .build();
+    }
+
+    public static WsEnvelope companionHud(String statusJson) {
+        String data = statusJson == null ? "" : statusJson;
+        if (data.length() > CompanionHudAlerts.MAX_JSON_CHARS) {
+            data = data.substring(0, CompanionHudAlerts.MAX_JSON_CHARS);
+        }
+        return builder(TYPE_COMPANION_HUD).data(data).build();
     }
 
     public static WsEnvelope sessionWatchState(String sessionId, boolean watched, long updatedAtMs) {

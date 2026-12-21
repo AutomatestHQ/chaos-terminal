@@ -169,6 +169,15 @@ public final class MtlsWsClientCodecTest {
                 () ->
                         MtlsWsClientCodec.readUpgradeAcceptHeader(
                                 asciiStream("HTTP/1.1 403 Forbidden\r\n\r\n")));
+        try {
+            MtlsWsClientCodec.readUpgradeAcceptHeader(
+                    asciiStream("HTTP/1.1 202 Accepted\r\n\r\n"));
+            Assert.fail("HTTP 202 keep-alive must not complete a WebSocket upgrade");
+        } catch (IOException expected) {
+            Assert.assertTrue(
+                    expected.getMessage() != null && expected.getMessage().contains("202"),
+                    expected.getMessage());
+        }
         Assert.assertThrows(
                 IOException.class,
                 () -> MtlsWsClientCodec.readUpgradeAcceptHeader(new ByteArrayInputStream(new byte[0])));

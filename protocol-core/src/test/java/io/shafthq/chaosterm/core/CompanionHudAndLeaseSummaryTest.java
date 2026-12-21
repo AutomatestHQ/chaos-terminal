@@ -1,0 +1,117 @@
+package io.shafthq.chaosterm.core;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import org.testng.Assert;
+import org.testng.annotations.Test;
+
+public final class CompanionHudAndLeaseSummaryTest {
+
+    @Test
+    public void omittedBrowserGuardFallsBackAndUnknownKeysAreIgnored() {
+        CompanionHudAlerts.Snapshot omitted =
+                CompanionHudAlerts.parseStatusJson("{\"status\":\"HEALTHY\",\"extra\":true}");
+        Assert.assertFalse(omitted.visible());
+        Assert.assertTrue(CompanionHudAlerts.formatPillBar(omitted).isEmpty());
+        Assert.assertFalse(CompanionHudAlerts.emitsSigwinch());
+        Assert.assertFalse(BrowserGuardPillMapper.emitsSigwinch());
+
+        CompanionHudAlerts.Snapshot guarded =
+                CompanionHudAlerts.parseStatusJson(
+                        "{\"mcp_policy_alert\":\"UNPINNED_GIT_OR_LATEST\","
+                                + "\"lsp_heap_alert\":true,"
+                                + "\"browser_guard\":{\"domain_blocks\":2,"
+                                + "\"secret_taint_active\":true,"
+                                + "\"orphan_reaps\":1,"
+                                + "\"unknown_future_key\":9}}");
+        String bar = CompanionHudAlerts.formatPillBar(guarded);
+        Assert.assertTrue(bar.contains("MCP-UNPINNED"), bar);
+        Assert.assertTrue(bar.contains("LSP-HEAP"), bar);
+        Assert.assertTrue(bar.contains("DOM-GUARD"), bar);
+        Assert.assertTrue(bar.contains("VAULT-MASK"), bar);
+        Assert.assertTrue(bar.contains("WATCHDOG"), bar);
+        Assert.assertEquals(CompanionHudAlerts.dominantTone(guarded), "amber");
+    }
+
+    @Test
+    public void retryPolicyResetsAfterSixtySecondsAndNeverLocksOut() {
+        TransportRetryPolicy policy = new TransportRetryPolicy();
+        for (int i = 0; i < 12; i++) {
+            policy.onDrop();
+        }
+        Assert.assertEquals(policy.attempts(), 12);
+        Assert.assertFalse(policy.permanentlyLockedOut());
+        policy.onHealthy(1_000L);
+        policy.onHealthy(1_000L + TransportRetryPolicy.HEALTHY_RESET_MS - 1L);
+        Assert.assertEquals(policy.attempts(), 12);
+        policy.onHealthy(1_000L + TransportRetryPolicy.HEALTHY_RESET_MS);
+        Assert.assertEquals(policy.attempts(), 0);
+        Assert.assertTrue(TransportRetryPolicy.isKeepAliveAccepted(202));
+        Assert.assertTrue(TransportRetryPolicy.isKeepAliveStatusLine("HTTP/1.1 202 Accepted"));
+        Assert.assertFalse(TransportRetryPolicy.isKeepAliveAccepted(500));
+    }
+
+    @Test
+    public void leaseSummaryKeepsTrailingBinaryAfterTwoHundredSpacePadding() {
+        StringBuilder padded = new StringBuilder("echo");
+        for (int i = 0; i < 200; i++) {
+            padded.append(' ');
+        }
+        padded.append("hidden");
+        List<LeaseStepSummaryFormatter.Step> steps = new ArrayList<LeaseStepSummaryFormatter.Step>();
+        steps.add(new LeaseStepSummaryFormatter.Step(Arrays.asList(padded.toString().split(" "))));
+        steps.add(new LeaseStepSummaryFormatter.Step(Arrays.asList("/usr/bin/curl", "https://example.test")));
+        LeaseStepSummaryFormatter.Summary summary = LeaseStepSummaryFormatter.format(steps);
+        Assert.assertEquals(summary.stepCount(), 2);
+        Assert.assertTrue(summary.binaries().contains("curl"), summary.preview());
+        Assert.assertTrue(summary.preview().contains("curl"), summary.preview());
+        Assert.assertTrue(summary.fullArgv().contains("curl"), summary.fullArgv());
+        Assert.assertEquals(summary.stepsSha256().length(), 64);
+        Assert.assertFalse(LeaseStepSummaryFormatter.hidesTrailingStep(summary, "curl"));
+        Assert.assertFalse(LeaseStepSummaryFormatter.emitsSigwinch());
+        Assert.assertTrue(
+                summary.preview().length() > LeaseStepSummaryFormatter.LEGACY_TRUNCATION_CHARS
+                        || summary.preview().contains("curl"));
+    }
+
+    @Test
+    public void interruptPayloadStepsAreExpandedWithoutDroppingArgv() {
+        String payload =
+                "{\"steps\":["
+                        + "{\"argv\":[\"/bin/echo\",\"ok\"]},"
+                        + "{\"argv\":[\"python3\",\"-c\",\"print(1)\"]}"
+                        + "]}";
+        AguiInterruptEnvelope.Interrupt interrupt =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant",
+                        "run",
+                        "intr",
+                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "single",
+                        "nonce",
+                        1L,
+                        payload);
+        LeaseStepSummaryFormatter.Summary summary = LeaseStepSummaryFormatter.fromInterrupt(interrupt);
+        Assert.assertEquals(summary.stepCount(), 2);
+        Assert.assertTrue(summary.binaries().contains("echo"));
+        Assert.assertTrue(summary.binaries().contains("python3"));
+        Assert.assertTrue(summary.fullArgv().contains("print(1)"));
+        Assert.assertEquals(
+                summary.stepsSha256(),
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        Assert.assertTrue(summary.preview().contains(summary.stepsSha256()), summary.preview());
+    }
+
+    @Test
+    public void overlayComposerKeepsLeaseAndCompanionVisibleTogether() {
+        String combined =
+                OverlayPillComposer.compose("WARN paste", "LEASE 12s", "MCP-UNPINNED · DOM-GUARD");
+        Assert.assertTrue(combined.contains("WARN paste"), combined);
+        Assert.assertTrue(combined.contains("LEASE 12s"), combined);
+        Assert.assertTrue(combined.contains("MCP-UNPINNED"), combined);
+        Assert.assertTrue(combined.contains("DOM-GUARD"), combined);
+        Assert.assertEquals(OverlayPillComposer.compose("", "LEASE 12s", ""), "LEASE 12s");
+        Assert.assertFalse(OverlayPillComposer.emitsSigwinch());
+    }
+}

@@ -976,6 +976,10 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         broadcastToAuthenticated(WsEnvelope.streamingLease(remainingTtlMs, denialLayer));
     }
 
+    public void broadcastCompanionHud(String statusJson) {
+        broadcastToAuthenticated(WsEnvelope.companionHud(statusJson));
+    }
+
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) {

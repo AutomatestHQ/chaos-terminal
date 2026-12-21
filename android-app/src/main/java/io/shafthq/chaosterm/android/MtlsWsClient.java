@@ -4,8 +4,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Base64;
+import io.shafthq.chaosterm.core.CompanionHudAlerts;
 import io.shafthq.chaosterm.core.EncryptedRendezvousBeacon;
 import io.shafthq.chaosterm.core.LockHashEngine;
+import io.shafthq.chaosterm.core.TransportRetryPolicy;
 import io.shafthq.chaosterm.core.PinnedEcdhE2eeChannel;
 import io.shafthq.chaosterm.core.PinnedMtlsFactory;
 import io.shafthq.chaosterm.core.SessionSummary;
@@ -127,6 +129,8 @@ public final class MtlsWsClient implements AutoCloseable {
 
         default void onStreamingLease(long remainingTtlMs, String denialLayer) {}
 
+        default void onCompanionHud(CompanionHudAlerts.Snapshot snapshot) {}
+
         default void onEmergencyStopAck(String ackJson) {}
     }
 
@@ -235,6 +239,8 @@ public final class MtlsWsClient implements AutoCloseable {
     private volatile Socket activeSocket;
     private volatile long lastInboundFrameNanos = System.nanoTime();
     private volatile int reconnectAttempt = 0;
+    private final TransportRetryPolicy transportRetry = new TransportRetryPolicy();
+    private volatile long healthySinceWallMs = -1L;
     private final Object beaconPollLock = new Object();
     private volatile long lastBeaconPollAtNanos = 0L;
     private volatile String lastDiscoveredBeaconWss = null;
@@ -518,6 +524,8 @@ public final class MtlsWsClient implements AutoCloseable {
     public synchronized void reconnectNow() {
         desiredConnected.set(true);
         reconnectAttempt = 0;
+        transportRetry.reset();
+        healthySinceWallMs = -1L;
         cancelScheduledReconnect();
         startConnectionAttempt();
     }
@@ -1653,6 +1661,9 @@ public final class MtlsWsClient implements AutoCloseable {
                 authenticated.set(true);
                 sendAguiApprovalKey(establishedTransport);
                 reconnectAttempt = 0;
+                transportRetry.reset();
+                healthySinceWallMs = System.currentTimeMillis();
+                transportRetry.onHealthy(healthySinceWallMs);
                 autoAlertsMuted = this.alertsMuted;
                 autoSendQuietWatch = this.quietWatchMode && !autoAlertsMuted;
                 autoWatchedIds =
@@ -2355,6 +2366,12 @@ public final class MtlsWsClient implements AutoCloseable {
                     mainHandler.post(() -> listener.onStreamingLease(remainingTtlMs, denialLayer));
                     break;
                 }
+                case WsEnvelope.TYPE_COMPANION_HUD: {
+                    final CompanionHudAlerts.Snapshot snapshot =
+                            CompanionHudAlerts.parseStatusJson(msg.data() != null ? msg.data() : "");
+                    mainHandler.post(() -> listener.onCompanionHud(snapshot));
+                    break;
+                }
                 default:
                     break;
             }
@@ -2726,7 +2743,8 @@ public final class MtlsWsClient implements AutoCloseable {
         if (!desiredConnected.get()) {
             return;
         }
-        reconnectAttempt++;
+        transportRetry.onDrop();
+        reconnectAttempt = Math.max(1, transportRetry.attempts());
         int shift = Math.min(reconnectAttempt - 1, 3);
         long baseDelayMs = Math.min(8_000L, 1_000L * (1L << shift));
         long jitterMs = secureRandom.nextInt(400);
@@ -2983,6 +3001,12 @@ public final class MtlsWsClient implements AutoCloseable {
                     @Override
                     public void onInboundActivity() {
                         lastInboundFrameNanos = System.nanoTime();
+                        if (healthySinceWallMs > 0L) {
+                            transportRetry.onHealthy(System.currentTimeMillis());
+                            if (transportRetry.attempts() == 0) {
+                                reconnectAttempt = 0;
+                            }
+                        }
                     }
 
                     @Override

@@ -7,6 +7,7 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import io.shafthq.chaosterm.core.AguiInterruptEnvelope;
+import io.shafthq.chaosterm.core.LeaseStepSummaryFormatter;
 
 /**
  * AG-UI interrupt Approve/Reject sheet. Reuses TerminalUiKit bottom-sheet framing, FLAG_SECURE, and
@@ -52,9 +53,27 @@ public final class AguiInterruptApprovalSheet {
         TextView title = new TextView(activity);
         title.setText("Approval required");
         title.setTextColor(pal.textPrimary);
+        final LeaseStepSummaryFormatter.Summary summary =
+                LeaseStepSummaryFormatter.fromInterrupt(interrupt);
         TextView body = new TextView(activity);
-        body.setText(interrupt.runId() + " / " + interrupt.interruptId());
+        body.setText(
+                interrupt.runId()
+                        + " / "
+                        + interrupt.interruptId()
+                        + "\n"
+                        + summary.preview());
         body.setTextColor(pal.textMuted);
+        final TextView fullArgv = new TextView(activity);
+        fullArgv.setText(summary.fullArgv());
+        fullArgv.setTextColor(pal.textPrimary);
+        fullArgv.setVisibility(TextView.GONE);
+        Button expand = new Button(activity);
+        expand.setText("Show full argv");
+        expand.setOnClickListener(
+                v -> fullArgv.setVisibility(
+                        fullArgv.getVisibility() == TextView.VISIBLE
+                                ? TextView.GONE
+                                : TextView.VISIBLE));
         Button approve = new Button(activity);
         approve.setText("Approve");
         Button reject = new Button(activity);
@@ -79,6 +98,8 @@ public final class AguiInterruptApprovalSheet {
                 });
         card.addView(title);
         card.addView(body);
+        card.addView(expand);
+        card.addView(fullArgv);
         card.addView(approve);
         card.addView(reject);
         sheet.setContentView(TerminalUiKit.wrapBottomSheetCardInScrollView(activity, card));

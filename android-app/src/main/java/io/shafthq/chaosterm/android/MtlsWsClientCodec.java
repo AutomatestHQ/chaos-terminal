@@ -1,5 +1,6 @@
 package io.shafthq.chaosterm.android;
 
+import io.shafthq.chaosterm.core.TransportRetryPolicy;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -140,6 +141,10 @@ final class MtlsWsClientCodec {
 
     static String readUpgradeAcceptHeader(InputStream in) throws IOException {
         String statusLine = readHttpHeaderLine(in);
+        if (TransportRetryPolicy.isKeepAliveStatusLine(statusLine)) {
+            drainHttpHeaders(in, statusLine);
+            throw new IOException("Keep-alive accepted 202");
+        }
         if (statusLine == null || !statusLine.startsWith("HTTP/1.1 101")) {
             throw new IOException("WebSocket upgrade rejected: " + statusLine);
         }
@@ -162,6 +167,17 @@ final class MtlsWsClientCodec {
             }
         }
         return acceptHeader;
+    }
+
+    private static void drainHttpHeaders(InputStream in, String statusLine) throws IOException {
+        String line;
+        int totalHeaderBytes = statusLine == null ? 0 : statusLine.length();
+        while ((line = readHttpHeaderLine(in)) != null && !line.isEmpty()) {
+            totalHeaderBytes += line.length();
+            if (totalHeaderBytes > MAX_HTTP_HEADER_BYTES) {
+                throw new IOException("HTTP upgrade headers exceed 32 KiB safety cap");
+            }
+        }
     }
 
     /**
