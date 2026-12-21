@@ -394,6 +394,7 @@ public final class AnsiTerminalBuffer {
     private int osc133CommandStartRow = -1;
     private boolean osc133PromptActive = false;
     private int osc133PromptStartRow = -1;
+    private int osc133PromptStartCol = 0;
     private boolean osc133ChildModesSaved = false;
     private int osc133SavedKittyFlags = 0;
     private int osc133SavedKittyDepth = 0;
@@ -2923,6 +2924,7 @@ public final class AnsiTerminalBuffer {
             osc133PromptActive = true;
             if (mark == 'A' || osc133PromptStartRow < 0) {
                 osc133PromptStartRow = cursorRow;
+                osc133PromptStartCol = cursorCol;
             }
         } else if (mark == 'C') {
             osc133PromptActive = false;
@@ -2944,23 +2946,33 @@ public final class AnsiTerminalBuffer {
             return;
         }
         int start = osc133PromptStartRow;
+        int startCol = osc133PromptStartCol;
         if (start < 0) {
             start = cursorRow;
+            startCol = cursorCol;
         }
         start = clampRange(start, 0, screen.size() - 1);
-        while (start > 0 && screen.get(start - 1).softWrapped) {
-            start--;
+        startCol = clampRange(startCol, 0, Math.max(0, cols - 1));
+        if (startCol == 0) {
+            while (start > 0 && screen.get(start - 1).softWrapped) {
+                start--;
+            }
         }
         int end = clampRange(cursorRow, start, screen.size() - 1);
         for (int r = start; r <= end; r++) {
             MutableLine line = screen.get(r);
-            line.clear();
+            if (r == start && startCol > 0) {
+                line.eraseFromCursorToEnd(startCol);
+            } else {
+                line.clear();
+            }
             line.setSoftWrapped(false);
         }
         cursorRow = start;
-        cursorCol = 0;
+        cursorCol = startCol;
         pendingWrap = false;
         osc133PromptStartRow = start;
+        osc133PromptStartCol = startCol;
         bumpRevision();
     }
 
@@ -2995,6 +3007,7 @@ public final class AnsiTerminalBuffer {
     private void resetOsc133PromptAndChildModes() {
         osc133PromptActive = false;
         osc133PromptStartRow = -1;
+        osc133PromptStartCol = 0;
         osc133ChildModesSaved = false;
         osc133SavedKittyFlags = 0;
         osc133SavedKittyDepth = 0;

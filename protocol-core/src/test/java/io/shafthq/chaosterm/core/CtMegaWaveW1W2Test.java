@@ -74,6 +74,16 @@ public final class CtMegaWaveW1W2Test {
         Assert.assertTrue(after.contains("keep-history"), after);
         Assert.assertFalse(after.contains("PROMPT-"), after);
 
+        AnsiTerminalBuffer midline = new AnsiTerminalBuffer(40, 8, 32);
+        midline.appendAnsi("partial-output");
+        midline.appendAnsi("\u001b]133;A\u0007");
+        midline.appendAnsi("PROMPT>");
+        midline.resize(20, 8);
+        String kept = midline.snapshotPlainText();
+        Assert.assertTrue(kept.contains("partial-output"), kept);
+        Assert.assertFalse(kept.contains("PROMPT>"), kept);
+        Assert.assertEquals(midline.cursorCol(), "partial-output".length());
+
         AnsiTerminalBuffer modes = new AnsiTerminalBuffer(40, 8, 32);
         modes.appendAnsi("\u001b[>5u\u001b[?1000h\u001b[?1006h");
         Assert.assertEquals(modes.kittyKeyboardFlags(), 5);
