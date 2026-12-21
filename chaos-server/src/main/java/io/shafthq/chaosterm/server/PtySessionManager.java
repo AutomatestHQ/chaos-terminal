@@ -1151,7 +1151,13 @@ public final class PtySessionManager implements AutoCloseable {
                     return false;
                 }
                 int cap = maxReplayBytes > 0 ? maxReplayBytes : initialTailReplayBytes;
-                return session.subscribeAndReplayOutcome(new MirrorOutputAdapter(chunkConsumer), cap).subscribed();
+                boolean subscribed =
+                        session.subscribeAndReplayOutcome(new MirrorOutputAdapter(chunkConsumer), cap)
+                                .subscribed();
+                if (subscribed) {
+                    session.noteDesktopViewer(true);
+                }
+                return subscribed;
             }
 
             @Override
@@ -1162,6 +1168,7 @@ public final class PtySessionManager implements AutoCloseable {
                 ManagedSession session = sessionsById.get(sessionId);
                 if (session != null) {
                     session.unsubscribe(new MirrorOutputAdapter(chunkConsumer));
+                    session.noteDesktopViewer(false);
                 }
             }
 
@@ -1387,6 +1394,17 @@ public final class PtySessionManager implements AutoCloseable {
         if (session.resize(safeCols, safeRows)) {
             broadcastSessionListChanged();
         }
+    }
+
+    public void resizeSessionFromClient(String id, int cols, int rows) throws IOException {
+        ManagedSession session = requireActiveSession(id);
+        if (session.desktopViewerPresent()
+                && session.cols > 0
+                && cols > 0
+                && (cols < session.cols || (session.rows > 0 && rows > 0 && rows < session.rows))) {
+            return;
+        }
+        resizeSession(id, cols, rows);
     }
 
     public void resizeSessionFromDesktopMirror(String id, int cols, int rows) throws IOException {
@@ -2971,6 +2989,8 @@ public final class PtySessionManager implements AutoCloseable {
                 TerminalAgentStateDetector.ProcSnapshot.empty(0L);
         private volatile boolean summaryDirty = false;
         private volatile boolean tmuxIgnoreSizeLifted = false;
+        private final java.util.concurrent.atomic.AtomicInteger desktopViewerCount =
+                new java.util.concurrent.atomic.AtomicInteger();
         private volatile boolean stopRequested = false;
         private volatile long lastTmuxPanePrepMillis = 0L;
         private volatile boolean bridgeStdinFallbackActive = false;
@@ -3262,6 +3282,18 @@ public final class PtySessionManager implements AutoCloseable {
                 }
             }
             return changed;
+        }
+
+        void noteDesktopViewer(boolean present) {
+            if (present) {
+                desktopViewerCount.incrementAndGet();
+            } else {
+                desktopViewerCount.updateAndGet(v -> v > 0 ? v - 1 : 0);
+            }
+        }
+
+        boolean desktopViewerPresent() {
+            return desktopViewerCount.get() > 0;
         }
 
         boolean releaseMobileSizeConstraint() {

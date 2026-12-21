@@ -70,6 +70,11 @@ public final class AgentQuestionBannerStabilizer {
         pendingFingerprint = "";
     }
 
+    public synchronized void clearTombstone() {
+        tombstoneFingerprint = "";
+        tombstoneUntilMs = 0L;
+    }
+
     public synchronized boolean visible() {
         return visible;
     }

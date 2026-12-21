@@ -21,6 +21,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import io.shafthq.chaosterm.core.SessionSummary;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -1070,6 +1071,30 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 (customSessionNames != null) ? customSessionNames.get(session.sessionId()) : null;
         boolean hasCustom = customName != null && !customName.isEmpty();
         String title = hasCustom ? customName : defaultTitle;
+        if (!selected) {
+            SessionSummary stacked =
+                    new SessionSummary(
+                            session.sessionId(),
+                            title,
+                            session.cwd(),
+                            80,
+                            24,
+                            "pty",
+                            session.running(),
+                            session.exitCode(),
+                            session.previewLine(),
+                            0L,
+                            session.activityState(),
+                            "",
+                            0L,
+                            0L,
+                            false,
+                            session.cachedActiveSubagentCount(),
+                            0,
+                            java.util.Collections.emptyList(),
+                            null);
+            title = stacked.stackedHeader();
+        }
         String actState = session.activityState();
         boolean running = session.running();
         boolean needsInput = session.needsInput();

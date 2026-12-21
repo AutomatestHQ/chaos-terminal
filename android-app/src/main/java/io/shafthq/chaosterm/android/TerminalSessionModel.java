@@ -154,6 +154,7 @@ public final class TerminalSessionModel {
         this.desktopBaselineRows = safeRows;
         this.buffer =
                 new AnsiTerminalBuffer(safeCols, safeRows, configuredScrollbackLines);
+        this.buffer.setMaxScrollbackBytes(io.shafthq.chaosterm.core.PageChunk.MOBILE_MAX_SCROLLBACK_BYTES);
     }
 
     public String sessionId() {

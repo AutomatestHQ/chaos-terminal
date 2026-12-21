@@ -28,6 +28,16 @@ public final class AguiInterruptApprovalSheet {
         return true;
     }
 
+    private static Dialog openSheet;
+
+    public static void dismissOpen() {
+        Dialog sheet = openSheet;
+        openSheet = null;
+        if (sheet != null && sheet.isShowing()) {
+            sheet.dismiss();
+        }
+    }
+
     public static Dialog show(
             Activity activity,
             ThemePalette palette,
@@ -76,6 +86,12 @@ public final class AguiInterruptApprovalSheet {
         if (sheet.getWindow() != null) {
             sheet.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         }
+        openSheet = sheet;
+        sheet.setOnDismissListener(d -> {
+            if (openSheet == sheet) {
+                openSheet = null;
+            }
+        });
         sheet.show();
         return sheet;
     }

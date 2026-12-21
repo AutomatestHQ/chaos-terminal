@@ -1437,6 +1437,8 @@ public final class ChaosDaemonMain {
                     ptyManager.listSessions(false),
                     ptyManager.hostSudoSnapshot());
             retroStore.recordInfo("DAEMON", "LISTENER_ACTIVE", "mTLS port=" + wsServer.boundPort());
+            maybeHopControlRelay(serverIdentity, out, err);
+            maybeStartStreamingLeaseHud(wsServer, stopping);
 
             final MtlsWebSocketServer serverRef = wsServer;
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -1931,6 +1933,68 @@ public final class ChaosDaemonMain {
                 : ServerRetrospectiveStore.redactSensitiveTokens(lastErr.getClass().getSimpleName() + ": " + lastErr.getMessage());
         err.println("[chaos-terminal] WARNING: Encrypted rendezvous beacon publish failed after retries (" + safeReason + ")");
         retroStore.recordWarn("BEACON", "BEACON_PUBLISH_FAILED", safeReason);
+    }
+
+    private static void maybeHopControlRelay(
+            PinnedEcdhE2eeChannel.IdentityMaterial serverIdentity,
+            PrintStream out,
+            PrintStream err) {
+        String relayUrl = System.getenv("CHAOSTERM_CONTROL_RELAY_URL");
+        if (relayUrl == null || relayUrl.trim().isEmpty()) {
+            return;
+        }
+        String token = System.getenv("CHAOSTERM_CONTROL_RELAY_TOKEN");
+        try {
+            io.shafthq.chaosterm.core.RelayDpopHttp.Response response =
+                    ServerControlRelayHop.hop(
+                            "POST",
+                            relayUrl.trim(),
+                            token,
+                            "{}".getBytes(StandardCharsets.UTF_8),
+                            serverIdentity);
+            out.println("[chaos-terminal] Control relay DPoP hop status=" + response.status());
+        } catch (Exception e) {
+            err.println("[chaos-terminal] WARNING: Control relay DPoP hop failed ("
+                    + e.getClass().getSimpleName() + ")");
+        }
+    }
+
+    private static void maybeStartStreamingLeaseHud(
+            MtlsWebSocketServer wsServer, AtomicBoolean stopping) {
+        String denial = System.getenv("CHAOSTERM_STREAMING_LEASE_DENIAL");
+        String ttlRaw = System.getenv("CHAOSTERM_STREAMING_LEASE_TTL_MS");
+        if ((denial == null || denial.trim().isEmpty()) && (ttlRaw == null || ttlRaw.trim().isEmpty())) {
+            return;
+        }
+        long ttlMs = 0L;
+        if (ttlRaw != null && !ttlRaw.trim().isEmpty()) {
+            try {
+                ttlMs = Long.parseLong(ttlRaw.trim());
+            } catch (NumberFormatException ignored) {
+                ttlMs = 0L;
+            }
+        }
+        final long startedAt = System.currentTimeMillis();
+        final long initialTtl = Math.max(0L, ttlMs);
+        final String denialLayer = denial == null ? "" : denial.trim();
+        Thread hud = new Thread(() -> {
+            while (!stopping.get()) {
+                long remaining = initialTtl <= 0L
+                        ? 0L
+                        : Math.max(0L, initialTtl - (System.currentTimeMillis() - startedAt));
+                wsServer.broadcastStreamingLease(remaining, denialLayer);
+                if (denialLayer.isEmpty() && remaining <= 0L) {
+                    return;
+                }
+                try {
+                    Thread.sleep(1_000L);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }, "chaosterm-streaming-lease-hud");
+        hud.setDaemon(true);
+        hud.start();
     }
 
     public static KeyStore loadServerKeyStore(BuildLockConfig config, char[] password)

@@ -972,6 +972,10 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         }
     }
 
+    public void broadcastStreamingLease(long remainingTtlMs, String denialLayer) {
+        broadcastToAuthenticated(WsEnvelope.streamingLease(remainingTtlMs, denialLayer));
+    }
+
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) {
@@ -2084,7 +2088,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                         int cols = (frame.cols() != null) ? frame.cols() : 80;
                         int rows = (frame.rows() != null) ? frame.rows() : 24;
                         switchActiveMobileSizedSession(frame.sessionId());
-                        ptyManager.resizeSession(frame.sessionId(), cols, rows);
+                        ptyManager.resizeSessionFromClient(frame.sessionId(), cols, rows);
                     }
                     case WsEnvelope.TYPE_SESSION_SIGNAL -> {
                         if (frame.sessionId() == null || frame.sessionId().isBlank()) {
@@ -2207,6 +2211,9 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                                         .requestId(frame.requestId())
                                         .data(wire)
                                         .build());
+                                broadcastToAuthenticated(
+                                        WsEnvelope.interruptResolved(
+                                                resume.interruptId(), resume.decision()));
                             } catch (IllegalArgumentException ex) {
                                 enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", ex.getMessage()));
                             } catch (IOException ex) {

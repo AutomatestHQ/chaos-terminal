@@ -42,6 +42,7 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import io.shafthq.chaosterm.core.AgentQuestionBannerStabilizer;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -103,7 +104,10 @@ final class TerminalUiKit {
     private static final long FOREGROUND_ALERT_HUD_AUTO_HIDE_MS = 8_000L;
     private static final long FOREGROUND_QUESTION_HUD_AUTO_HIDE_MS = 16_000L;
     static final long PARTIAL_REPLAY_AUTO_DISMISS_MS = 6_000L;
-    static final long AGENT_QUESTION_HIDE_DEBOUNCE_MS = 400L;
+    static final long AGENT_QUESTION_HIDE_DEBOUNCE_MS =
+            AgentQuestionBannerStabilizer.VANISH_HYSTERESIS_MS;
+    static final long AGENT_QUESTION_APPEAR_DEBOUNCE_MS =
+            AgentQuestionBannerStabilizer.APPEAR_DEBOUNCE_MS;
     private static final String DEFAULT_AGENT_QUESTION_TEXT =
             "Agent is asking a question and waiting for your choice.";
 
@@ -112,7 +116,8 @@ final class TerminalUiKit {
             NOOP,
             SHOW_OR_UPDATE,
             HIDE_IMMEDIATE,
-            SCHEDULE_DEBOUNCED_HIDE
+            SCHEDULE_DEBOUNCED_HIDE,
+            SCHEDULE_DEBOUNCED_SHOW
         }
 
         record Decision(
@@ -137,7 +142,10 @@ final class TerminalUiKit {
         private String currentDisplayText = null;
         private boolean visible = false;
         private boolean pendingDebouncedHide = false;
+        private boolean pendingAppear = false;
         private int lastBoundThemeKey = Integer.MIN_VALUE;
+        private AgentQuestionBannerStabilizer stabilizer = new AgentQuestionBannerStabilizer();
+        private String lastPromptText = "";
 
         AgentQuestionBannerPolicy() {
             this(AgentQuestionBannerPolicy::defaultMonotonicNowMs);
@@ -245,7 +253,10 @@ final class TerminalUiKit {
             currentDisplayText = null;
             visible = false;
             pendingDebouncedHide = false;
+            pendingAppear = false;
             lastBoundThemeKey = Integer.MIN_VALUE;
+            stabilizer = new AgentQuestionBannerStabilizer();
+            lastPromptText = "";
             invalidateMemo();
         }
 
@@ -289,12 +300,15 @@ final class TerminalUiKit {
         }
 
         boolean onUserDismissed() {
-            dismissedFingerprint = currentFingerprint;
+            dismissedFingerprint =
+                    currentFingerprint != null ? currentFingerprint : memoCachedFingerprint;
             submittedSuppressionFingerprint = null;
             submittedSuppressionAtMs = 0L;
             hasSubmittedSuppressionWindow = false;
-            boolean hadPending = pendingDebouncedHide;
+            boolean hadPending = pendingDebouncedHide || pendingAppear;
             pendingDebouncedHide = false;
+            pendingAppear = false;
+            stabilizer.dismiss(lastPromptText, monotonicClockMs.getAsLong());
             boolean wasVisible = visible;
             visible = false;
             if (memoValid && Objects.equals(memoCachedFingerprint, dismissedFingerprint)) {
@@ -331,8 +345,10 @@ final class TerminalUiKit {
                 submittedSuppressionAtMs = 0L;
                 hasSubmittedSuppressionWindow = false;
             }
-            boolean hadPending = pendingDebouncedHide;
+            boolean hadPending = pendingDebouncedHide || pendingAppear;
             pendingDebouncedHide = false;
+            pendingAppear = false;
+            stabilizer.dismiss(lastPromptText, nowMs);
             boolean wasVisible = visible;
             visible = false;
             invalidateMemo();
@@ -373,7 +389,8 @@ final class TerminalUiKit {
                     && sessionWorking == memoSessionWorking
                     && Objects.equals(dismissedFingerprint, memoDismissedFingerprint)
                     && Objects.equals(
-                            submittedSuppressionFingerprint, memoSubmittedSuppression)) {
+                            submittedSuppressionFingerprint, memoSubmittedSuppression)
+                    && !pendingAppear) {
                 return Decision.NOOP;
             }
 
@@ -381,8 +398,19 @@ final class TerminalUiKit {
                 boolean sameSession = memoValid && Objects.equals(sessionId, memoSessionId);
                 boolean cancelHide = false;
                 Action action = Action.NOOP;
+                pendingAppear = false;
                 if (visible) {
-                    if (sameSession && sessionRunning && sessionWorking) {
+                    if (!sessionRunning) {
+                        cancelHide = pendingDebouncedHide;
+                        pendingDebouncedHide = false;
+                        visible = false;
+                        action = Action.HIDE_IMMEDIATE;
+                    } else if (sameSession && sessionWorking) {
+                        if (!pendingDebouncedHide) {
+                            pendingDebouncedHide = true;
+                            action = Action.SCHEDULE_DEBOUNCED_HIDE;
+                        }
+                    } else if (stabilizer.onAbsent(monotonicClockMs.getAsLong())) {
                         if (!pendingDebouncedHide) {
                             pendingDebouncedHide = true;
                             action = Action.SCHEDULE_DEBOUNCED_HIDE;
@@ -463,6 +491,33 @@ final class TerminalUiKit {
 
             boolean cancelHide = pendingDebouncedHide;
             pendingDebouncedHide = false;
+            lastPromptText = cleanOneLine;
+            // Policy dismissal and the 1.5s post-submit window are the authority for
+            // re-showing. Once those allow the prompt, lift the stabilizer tombstone
+            // so a genuine re-ask is not held for the longer redraw-grace window.
+            stabilizer.clearTombstone();
+            boolean stabilizerVisible = stabilizer.onPrompt(cleanOneLine, monotonicClockMs.getAsLong());
+            if (!stabilizerVisible) {
+                pendingAppear = true;
+                saveMemo(
+                        sessionId,
+                        safeRaw,
+                        safeOpts,
+                        true,
+                        paletteKey,
+                        sessionRunning,
+                        sessionWorking,
+                        fingerprint,
+                        cleanOneLine);
+                return new Decision(
+                        Action.SCHEDULE_DEBOUNCED_SHOW,
+                        cancelHide,
+                        false,
+                        false,
+                        null,
+                        fingerprint);
+            }
+            pendingAppear = false;
             boolean textChanged = !Objects.equals(fingerprint, currentFingerprint);
             boolean themeChanged = (paletteKey != lastBoundThemeKey);
             String displayText =
@@ -1698,6 +1753,10 @@ final class TerminalUiKit {
                         applyAgentQuestionBannerVisibility(View.GONE);
                     }
                 };
+        private TerminalSessionModel lastBannerActive;
+        private ThemePalette lastBannerPalette;
+        private final Runnable debouncedShowQuestionBannerRunnable =
+                () -> bindAgentQuestionBanner(lastBannerActive, lastBannerPalette);
         private boolean headerSlotSyncPosted = false;
         private final Runnable syncHeaderSlotVisibilityRunnable =
                 () -> {
@@ -2371,6 +2430,7 @@ final class TerminalUiKit {
         private void cancelPendingQuestionBannerHide() {
             if (agentQuestionBannerView != null) {
                 agentQuestionBannerView.removeCallbacks(debouncedHideQuestionBannerRunnable);
+                agentQuestionBannerView.removeCallbacks(debouncedShowQuestionBannerRunnable);
             }
         }
 
@@ -2399,6 +2459,8 @@ final class TerminalUiKit {
             if (agentQuestionBannerView == null || agentQuestionBannerText == null) {
                 return;
             }
+            lastBannerActive = active;
+            lastBannerPalette = pal;
             TerminalAgentStateDetector.AgentQuestionPrompt qp =
                     active != null ? active.latestQuestionPrompt() : null;
             boolean shouldOfferBanner =
@@ -2444,6 +2506,14 @@ final class TerminalUiKit {
                             applyAgentQuestionBannerVisibility(View.GONE);
                         }
                     }
+                    return;
+                case SCHEDULE_DEBOUNCED_SHOW:
+                    if (decision.cancelPendingHide()) {
+                        cancelPendingQuestionBannerHide();
+                    }
+                    agentQuestionBannerView.removeCallbacks(debouncedShowQuestionBannerRunnable);
+                    agentQuestionBannerView.postDelayed(
+                            debouncedShowQuestionBannerRunnable, AGENT_QUESTION_APPEAR_DEBOUNCE_MS);
                     return;
                 case SHOW_OR_UPDATE:
                     if (decision.textChanged() && decision.displayText() != null) {

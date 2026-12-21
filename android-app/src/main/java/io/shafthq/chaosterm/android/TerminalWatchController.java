@@ -1655,6 +1655,22 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
     }
 
     @Override
+    public void onInterruptResolved(String interruptId, String decision) {
+        MtlsWsClient.Listener ui = this.attachedUi;
+        if (ui != null) {
+            ui.onInterruptResolved(interruptId, decision);
+        }
+    }
+
+    @Override
+    public void onStreamingLease(long remainingTtlMs, String denialLayer) {
+        MtlsWsClient.Listener ui = this.attachedUi;
+        if (ui != null) {
+            ui.onStreamingLease(remainingTtlMs, denialLayer);
+        }
+    }
+
+    @Override
     public void onEmergencyStopAck(String ackJson) {
         MtlsWsClient.Listener ui = this.attachedUi;
         if (ui != null) {
