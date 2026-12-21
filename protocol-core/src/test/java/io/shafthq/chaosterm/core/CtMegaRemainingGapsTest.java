@@ -174,6 +174,101 @@ public final class CtMegaRemainingGapsTest {
     }
 
     @Test
+    public void logicalLineCapWideReflowCookedOscAndSingleRowPin() throws Exception {
+        AnsiTerminalBuffer capped = new AnsiTerminalBuffer(40, 8, 2_000);
+        StringBuilder flood = new StringBuilder();
+        for (int i = 0; i < 20_000; i++) {
+            flood.append('A');
+        }
+        capped.appendAnsi(flood.toString());
+        String joined = capped.snapshotPlainText().replace("\n", "");
+        Assert.assertEquals(
+                joined.length(),
+                AnsiTerminalBuffer.MAX_LOGICAL_LINE_CHARS,
+                "wrapped logical line must stop at the 16 KiB cap");
+        capped.appendAnsi("\nAFTER-CAP");
+        Assert.assertTrue(
+                capped.snapshotPlainText().contains("AFTER-CAP"),
+                "a hard newline must reopen the logical-line budget");
+        AnsiTerminalBuffer spilled = new AnsiTerminalBuffer(40, 8, 256);
+        spilled.appendAnsi(flood.toString());
+        Assert.assertEquals(
+                spilled.printableCodePointsWritten(),
+                AnsiTerminalBuffer.MAX_LOGICAL_LINE_CHARS,
+                "history eviction must not reopen the 16 KiB logical-line cap");
+        spilled.appendAnsi("MORE");
+        Assert.assertEquals(
+                spilled.printableCodePointsWritten(),
+                AnsiTerminalBuffer.MAX_LOGICAL_LINE_CHARS,
+                "writes after eviction must stay capped");
+        AnsiTerminalBuffer tiny = new AnsiTerminalBuffer(40, 1, 1);
+        tiny.appendAnsi(flood.toString());
+        Assert.assertEquals(
+                tiny.printableCodePointsWritten(),
+                AnsiTerminalBuffer.MAX_LOGICAL_LINE_CHARS,
+                "rows=1 maxLines=1 must still enforce the 16 KiB cap");
+        AnsiTerminalBuffer rewritten = new AnsiTerminalBuffer(40, 8, 64);
+        StringBuilder redraw = new StringBuilder();
+        for (int i = 0; i < 200; i++) {
+            redraw.append("PROGRESS-").append(i).append('\r');
+        }
+        redraw.append("PROGRESS-DONE");
+        rewritten.appendAnsi(redraw.toString());
+        Assert.assertTrue(
+                rewritten.snapshotPlainText().contains("PROGRESS-DONE"),
+                "CR rewrites must not consume the 16 KiB logical-line budget");
+
+        AnsiTerminalBuffer wide = new AnsiTerminalBuffer(240, 8, 64);
+        Assert.assertEquals(wide.cols(), AnsiTerminalBuffer.MAX_TERMINAL_COLS);
+        StringBuilder wideLine = new StringBuilder();
+        for (int i = 0; i < 200; i++) {
+            wideLine.append('W');
+        }
+        wide.appendAnsi(wideLine.toString());
+        String[] before = wide.snapshotPlainText().split("\n", -1);
+        Assert.assertEquals(before.length, 1);
+        Assert.assertEquals(before[0].length(), 200);
+        wide.resize(40, 8);
+        Assert.assertEquals(wide.cols(), 40);
+        String[] after = wide.snapshotPlainText().split("\n", -1);
+        int nonempty = 0;
+        StringBuilder recon = new StringBuilder();
+        for (int i = 0; i < after.length; i++) {
+            if (!after[i].isEmpty()) {
+                nonempty++;
+                recon.append(after[i]);
+            }
+        }
+        Assert.assertEquals(nonempty, 5, "200 cols must reflow onto five 40-col rows");
+        Assert.assertEquals(recon.toString(), wideLine.toString());
+        Assert.assertEquals(AnsiTerminalBuffer.clampCols(65_535), AnsiTerminalBuffer.MAX_TERMINAL_COLS);
+
+        AnsiTerminalBuffer cooked = new AnsiTerminalBuffer(40, 8, 32);
+        Assert.assertTrue(cooked.cookedMode());
+        cooked.appendAnsi("\u001b]10;?\u0007\u001b]11;?\u0007");
+        Assert.assertTrue(cooked.drainHostReplies().isEmpty());
+        AnsiTerminalBuffer raw = new AnsiTerminalBuffer(40, 8, 32);
+        raw.setCookedMode(false);
+        raw.appendAnsi("\u001b]10;?\u0007\u001b]11;?\u0007");
+        List<String> rawReplies = raw.drainHostReplies();
+        Assert.assertEquals(rawReplies.size(), 2, rawReplies.toString());
+        Assert.assertTrue(rawReplies.get(0).startsWith("\u001b]10;rgb:"), rawReplies.get(0));
+        Assert.assertTrue(rawReplies.get(1).startsWith("\u001b]11;rgb:"), rawReplies.get(1));
+
+        AnsiTerminalBuffer oneRow = new AnsiTerminalBuffer(40, 1, 1);
+        Assert.assertEquals(oneRow.rows(), 1);
+        StringBuilder hist = new StringBuilder();
+        for (int i = 0; i < 8; i++) {
+            hist.append("ROWPIN-").append(i).append('\n');
+        }
+        oneRow.appendAnsi(hist.toString());
+        Assert.assertTrue(oneRow.snapshotPlainText().contains("ROWPIN-7"), oneRow.snapshotPlainText());
+        Assert.assertTrue(
+                historySize(oneRow) > 1,
+                "rows=1 cursor-page pin must keep history above maxLines");
+    }
+
+    @Test
     public void pageChunkDropsOversizedPagesInsteadOfRecycling() {
         PageChunk chunk = PageChunk.acquire();
         String huge = "x".repeat(300_000);

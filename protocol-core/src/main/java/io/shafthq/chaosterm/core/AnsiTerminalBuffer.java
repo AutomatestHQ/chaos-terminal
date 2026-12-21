@@ -443,6 +443,7 @@ public final class AnsiTerminalBuffer {
     private String currentHyperlinkUri = "";
     private boolean focusReportingEnabled = false; // DEC ?1004h/?1004l
     private long printableCodePointsWritten = 0L;
+    private int logicalLineChars = 0;
     private int primaryKittyFlags = 0;
     private int altKittyFlags = 0;
     private final int[] primaryKittyStack = new int[8];
@@ -592,6 +593,7 @@ public final class AnsiTerminalBuffer {
         this.lastCommandExitCode = -1;
         this.committedPrimaryLinesCounter = 0L;
         this.printableCodePointsWritten = 0L;
+        this.logicalLineChars = 0;
         this.geometryGeneration++;
         this.pendingColdGeneration = -1L;
         this.evictedSinceHotResize = 0L;
@@ -1828,6 +1830,7 @@ public final class AnsiTerminalBuffer {
         cursorRow = 0;
         cursorCol = 0;
         pendingWrap = false;
+        logicalLineChars = 0;
         scrollTop = 0;
         scrollBottom = rows - 1;
         lastPrintedCodePoint = 0;
@@ -1878,6 +1881,7 @@ public final class AnsiTerminalBuffer {
                     lastPrintedCodePoint = 0;
                     pendingWrap = false;
                     screen.get(cursorRow).setSoftWrapped(false);
+                    logicalLineChars = 0;
                     if (lineFeedNewLineMode) {
                         cursorCol = 0;
                     }
@@ -1906,6 +1910,27 @@ public final class AnsiTerminalBuffer {
                             break;
                         }
                         runLen++;
+                    }
+                    int logicalWidth = currentLogicalLineWidth();
+                    int rowLen = screen.get(cursorRow).length();
+                    int originalRun = runLen;
+                    int overwrite = 0;
+                    if (!pendingWrap && cursorCol < rowLen) {
+                        overwrite = Math.min(runLen, rowLen - cursorCol);
+                    }
+                    int extend = runLen - overwrite;
+                    int room = MAX_LOGICAL_LINE_CHARS - logicalWidth;
+                    if (extend > room) {
+                        runLen = overwrite + Math.max(0, room);
+                    }
+                    if (runLen <= 0) {
+                        cursor += originalRun;
+                        remaining -= originalRun;
+                        continue;
+                    }
+                    int writtenExtend = Math.max(0, runLen - overwrite);
+                    if (writtenExtend > 0) {
+                        logicalLineChars += writtenExtend;
                     }
                     MutableLine cur = screen.get(cursorRow);
                     touchLine(cur);
@@ -2466,6 +2491,7 @@ public final class AnsiTerminalBuffer {
                 lastPrintedCodePoint = 0;
                 pendingWrap = false;
                 screen.get(cursorRow).setSoftWrapped(false);
+                logicalLineChars = 0;
                 if (lineFeedNewLineMode) {
                     cursorCol = 0;
                 }
@@ -2516,6 +2542,7 @@ public final class AnsiTerminalBuffer {
         clearClusterState();
         pendingWrap = false;
         screen.get(cursorRow).setSoftWrapped(false);
+        logicalLineChars = 0;
         touchCurrentLine();
         screen.get(cursorRow).explicitLineFeed = true;
         if (!inAltScreen) {
@@ -2599,6 +2626,7 @@ public final class AnsiTerminalBuffer {
                 clearClusterState();
                 pendingWrap = false;
                 screen.get(cursorRow).setSoftWrapped(false);
+                logicalLineChars = 0;
                 cursorCol = 0;
                 lineFeed();
                 state = ParserState.GROUND;
@@ -2810,6 +2838,11 @@ public final class AnsiTerminalBuffer {
             // Zellij#5138: never emit OSC 10/11 color replies into cooked-mode stdin
             if (cookedMode) {
                 return;
+            }
+            String query = rest.trim();
+            if (query.isEmpty() || "?".equals(query)) {
+                int argb = "10".equals(code) ? curFgArgb : curBgArgb;
+                pendingHostReplies.addLast(formatOscColorReply(code, argb));
             }
             return;
         } else if ("52".equals(code)) {
@@ -3093,6 +3126,7 @@ public final class AnsiTerminalBuffer {
                 int delta = Math.max(1, parseSingleParam(params, 1));
                 int minRow = (cursorRow >= scrollTop) ? scrollTop : 0;
                 cursorRow = Math.max(minRow, cursorRow - delta);
+                resyncLogicalLineCharsAfterCursorMove();
             }
             case 'B' -> {
                 clearClusterState();
@@ -3100,6 +3134,7 @@ public final class AnsiTerminalBuffer {
                 int delta = Math.max(1, parseSingleParam(params, 1));
                 int maxRow = (cursorRow <= scrollBottom) ? scrollBottom : (rows - 1);
                 cursorRow = Math.min(maxRow, cursorRow + delta);
+                resyncLogicalLineCharsAfterCursorMove();
             }
             case 'C' -> {
                 clearClusterState();
@@ -3120,6 +3155,7 @@ public final class AnsiTerminalBuffer {
                 int delta = Math.max(1, parseSingleParam(params, 1));
                 cursorRow = Math.min(rows - 1, cursorRow + delta);
                 cursorCol = 0;
+                resyncLogicalLineCharsAfterCursorMove();
             }
             case 'F' -> {
                 clearClusterState();
@@ -3127,6 +3163,7 @@ public final class AnsiTerminalBuffer {
                 int delta = Math.max(1, parseSingleParam(params, 1));
                 cursorRow = Math.max(0, cursorRow - delta);
                 cursorCol = 0;
+                resyncLogicalLineCharsAfterCursorMove();
             }
             case 'G', '`' -> {
                 clearClusterState();
@@ -3143,6 +3180,7 @@ public final class AnsiTerminalBuffer {
                 } else {
                     cursorRow = clampRange(row1Based - 1, 0, rows - 1);
                 }
+                resyncLogicalLineCharsAfterCursorMove();
             }
             case 'I' -> { // CHT: Cursor Forward Tabulation
                 clearClusterState();
@@ -3255,6 +3293,7 @@ public final class AnsiTerminalBuffer {
             cursorRow = clampRange(row1 - 1, 0, rows - 1);
         }
         cursorCol = clampRange(col1 - 1, 0, cols - 1);
+        resyncLogicalLineCharsAfterCursorMove();
     }
 
     private void handleSetScrollRegion(String params) {
@@ -3877,6 +3916,18 @@ public final class AnsiTerminalBuffer {
     }
 
     private void writePrintableCodePoint(int codePoint) {
+        int logicalWidth = currentLogicalLineWidth();
+        boolean extending =
+                pendingWrap
+                        || (cursorRow >= 0
+                                && cursorRow < screen.size()
+                                && cursorCol >= screen.get(cursorRow).length());
+        if (logicalWidth >= MAX_LOGICAL_LINE_CHARS && extending) {
+            return;
+        }
+        if (extending && logicalWidth + 1 > MAX_LOGICAL_LINE_CHARS) {
+            return;
+        }
         if (cursorRow >= 0 && cursorRow < screen.size()
                 && screen.get(cursorRow).length() >= MAX_LOGICAL_LINE_CHARS) {
             pendingWrap = autoWrapMode;
@@ -3958,6 +4009,9 @@ public final class AnsiTerminalBuffer {
 
         lastPrintedCodePoint = codePoint;
         printableCodePointsWritten++;
+        if (extending) {
+            logicalLineChars += width;
+        }
 
         if (width == 2 && cols >= 2) {
             if (pendingWrap) {
@@ -4099,6 +4153,109 @@ public final class AnsiTerminalBuffer {
                 evictedSinceHotResize++;
             }
         }
+    }
+
+    private int currentLogicalLineWidth() {
+        return Math.max(walkLogicalLineWidth(), logicalLineChars);
+    }
+
+    private void resyncLogicalLineCharsAfterCursorMove() {
+        if (!logicalLinePrefixEvicted()) {
+            logicalLineChars = walkLogicalLineWidth();
+        }
+    }
+
+    private boolean logicalLinePrefixEvicted() {
+        historyLines.expandIfCompressed();
+        if (historyLines.size() < maxLines || historyLines.size() == 0) {
+            return false;
+        }
+        int startRow = cursorRow;
+        if (startRow < 0) {
+            startRow = 0;
+        }
+        if (startRow >= screen.size()) {
+            startRow = screen.size() - 1;
+        }
+        while (startRow > 0 && screen.get(startRow - 1).softWrapped) {
+            startRow--;
+        }
+        if (startRow != 0) {
+            return false;
+        }
+        int last = historyLines.size() - 1;
+        if (!historyLines.get(last).softWrapped()) {
+            return false;
+        }
+        int hist = last;
+        while (hist > 0 && historyLines.get(hist - 1).softWrapped()) {
+            hist--;
+        }
+        return hist == 0;
+    }
+
+    private int walkLogicalLineWidth() {
+        historyLines.expandIfCompressed();
+        int width = 0;
+        int startRow = cursorRow;
+        if (startRow < 0) {
+            startRow = 0;
+        }
+        if (startRow >= screen.size()) {
+            startRow = screen.size() - 1;
+        }
+        while (startRow > 0 && screen.get(startRow - 1).softWrapped) {
+            startRow--;
+        }
+        if (startRow == 0 && historyLines.size() > 0) {
+            int last = historyLines.size() - 1;
+            if (historyLines.get(last).softWrapped()) {
+                int hist = last;
+                while (hist >= 0) {
+                    width += historyLines.get(hist).plainText().length();
+                    if (hist == 0 || !historyLines.get(hist - 1).softWrapped()) {
+                        break;
+                    }
+                    hist--;
+                }
+            }
+        }
+        for (int row = startRow; row < screen.size(); row++) {
+            width += screen.get(row).length();
+            if (!screen.get(row).softWrapped) {
+                break;
+            }
+        }
+        return width;
+    }
+
+    private static String formatOscColorReply(String code, int argb) {
+        int r = (argb >> 16) & 0xFF;
+        int g = (argb >> 8) & 0xFF;
+        int b = argb & 0xFF;
+        return "\u001b]"
+                + code
+                + ";rgb:"
+                + hex4(r)
+                + "/"
+                + hex4(g)
+                + "/"
+                + hex4(b)
+                + "\u0007";
+    }
+
+    private static String hex4(int channel8) {
+        int wide = (channel8 & 0xFF) * 257;
+        String hex = Integer.toHexString(wide);
+        if (hex.length() >= 4) {
+            return hex;
+        }
+        StringBuilder padded = new StringBuilder(4);
+        for (int i = hex.length(); i < 4; i++) {
+            padded.append('0');
+        }
+        padded.append(hex);
+        return padded.toString();
     }
 
     private static int parseSingleParam(String params, int defaultValue) {
@@ -4799,6 +4956,34 @@ public final class AnsiTerminalBuffer {
                 tailEnd = 0;
             }
             return removed;
+        }
+
+        StyledLine get(int index) {
+            expandIfCompressed();
+            if (index < 0 || index >= size) {
+                throw new IndexOutOfBoundsException("history index " + index);
+            }
+            if (!fullBlocks.isEmpty()) {
+                int remaining = index;
+                int firstCount = BLOCK_SIZE - fullHeadOffset;
+                if (remaining < firstCount) {
+                    return fullBlocks.peekFirst().pageLines()[fullHeadOffset + remaining];
+                }
+                remaining -= firstCount;
+                boolean skipFirst = true;
+                for (PageChunk chunk : fullBlocks) {
+                    if (skipFirst) {
+                        skipFirst = false;
+                        continue;
+                    }
+                    if (remaining < BLOCK_SIZE) {
+                        return chunk.pageLines()[remaining];
+                    }
+                    remaining -= BLOCK_SIZE;
+                }
+                return tailChunk.pageLines()[remaining];
+            }
+            return tailChunk.pageLines()[tailStart + index];
         }
 
         StyledLine[] toArray() {

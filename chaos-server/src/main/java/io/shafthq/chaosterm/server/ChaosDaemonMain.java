@@ -1961,30 +1961,27 @@ public final class ChaosDaemonMain {
 
     private static void maybeStartStreamingLeaseHud(
             MtlsWebSocketServer wsServer, AtomicBoolean stopping) {
-        String denial = System.getenv("CHAOSTERM_STREAMING_LEASE_DENIAL");
-        String ttlRaw = System.getenv("CHAOSTERM_STREAMING_LEASE_TTL_MS");
-        if ((denial == null || denial.trim().isEmpty()) && (ttlRaw == null || ttlRaw.trim().isEmpty())) {
-            return;
-        }
-        long ttlMs = 0L;
-        if (ttlRaw != null && !ttlRaw.trim().isEmpty()) {
-            try {
-                ttlMs = Long.parseLong(ttlRaw.trim());
-            } catch (NumberFormatException ignored) {
-                ttlMs = 0L;
-            }
-        }
+        final Map<String, String> env = System.getenv();
         final long startedAt = System.currentTimeMillis();
-        final long initialTtl = Math.max(0L, ttlMs);
-        final String denialLayer = denial == null ? "" : denial.trim();
+        StreamingLeaseLiveSource.Snapshot initial = StreamingLeaseLiveSource.read(env, startedAt);
+        final boolean envCountdown =
+                nonEmptyEnv(env, StreamingLeaseLiveSource.ENV_TTL_MS)
+                        || nonEmptyEnv(env, StreamingLeaseLiveSource.ENV_DENIAL);
+        final long initialTtl = initial.remainingTtlMs();
         Thread hud = new Thread(() -> {
+            boolean publishedVisible = false;
             while (!stopping.get()) {
-                long remaining = initialTtl <= 0L
-                        ? 0L
-                        : Math.max(0L, initialTtl - (System.currentTimeMillis() - startedAt));
-                wsServer.broadcastStreamingLease(remaining, denialLayer);
-                if (denialLayer.isEmpty() && remaining <= 0L) {
-                    return;
+                long now = System.currentTimeMillis();
+                StreamingLeaseLiveSource.Snapshot snap = StreamingLeaseLiveSource.read(env, now);
+                long remaining = snap.remainingTtlMs();
+                String denialLayer = snap.denialLayer();
+                if (envCountdown && initialTtl > 0L && denialLayer.isEmpty()) {
+                    remaining = Math.max(0L, initialTtl - (now - startedAt));
+                }
+                boolean visible = remaining > 0L || !denialLayer.isEmpty();
+                if (visible || publishedVisible) {
+                    wsServer.broadcastStreamingLease(remaining, denialLayer);
+                    publishedVisible = visible;
                 }
                 try {
                     Thread.sleep(1_000L);
@@ -1995,6 +1992,14 @@ public final class ChaosDaemonMain {
         }, "chaosterm-streaming-lease-hud");
         hud.setDaemon(true);
         hud.start();
+    }
+
+    private static boolean nonEmptyEnv(Map<String, String> env, String key) {
+        if (env == null || key == null) {
+            return false;
+        }
+        String raw = env.get(key);
+        return raw != null && !raw.trim().isEmpty();
     }
 
     public static KeyStore loadServerKeyStore(BuildLockConfig config, char[] password)
