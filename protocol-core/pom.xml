@@ -47,9 +47,10 @@
                             <!-- Thread-safe protocol-core unit classes only; chaos-server PTY suites stay serial. -->
                             <parallel>classes</parallel>
                             <threadCount>4</threadCount>
-                            <!-- The 8ms reflow gate is wall-clock sensitive under class-parallel CPU contention. -->
+                            <!-- Wall-clock gates are sensitive under class-parallel CPU contention. -->
                             <excludes>
                                 <exclude>**/TerminalUiCoreVerificationTest.java</exclude>
+                                <exclude>**/DetectorLatencyBudgetTest.java</exclude>
                             </excludes>
                         </configuration>
                     </execution>
@@ -62,6 +63,7 @@
                             <parallel>none</parallel>
                             <includes>
                                 <include>**/TerminalUiCoreVerificationTest.java</include>
+                                <include>**/DetectorLatencyBudgetTest.java</include>
                             </includes>
                         </configuration>
                     </execution>
