@@ -3922,10 +3922,11 @@ public final class AnsiTerminalBuffer {
                         || (cursorRow >= 0
                                 && cursorRow < screen.size()
                                 && cursorCol >= screen.get(cursorRow).length());
+        int addChars = Character.charCount(codePoint);
         if (logicalWidth >= MAX_LOGICAL_LINE_CHARS && extending) {
             return;
         }
-        if (extending && logicalWidth + 1 > MAX_LOGICAL_LINE_CHARS) {
+        if (extending && logicalWidth + addChars > MAX_LOGICAL_LINE_CHARS) {
             return;
         }
         if (cursorRow >= 0 && cursorRow < screen.size()
