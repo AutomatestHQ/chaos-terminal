@@ -207,6 +207,17 @@ public final class CtMegaRemainingGapsTest {
                 tiny.printableCodePointsWritten(),
                 AnsiTerminalBuffer.MAX_LOGICAL_LINE_CHARS,
                 "rows=1 maxLines=1 must still enforce the 16 KiB cap");
+        AnsiTerminalBuffer wideChar = new AnsiTerminalBuffer(40, 8, 2_000);
+        StringBuilder nearCap = new StringBuilder();
+        for (int i = 0; i < AnsiTerminalBuffer.MAX_LOGICAL_LINE_CHARS - 1; i++) {
+            nearCap.append('A');
+        }
+        nearCap.append('\uD83D').append('\uDE00');
+        wideChar.appendAnsi(nearCap.toString());
+        Assert.assertTrue(
+                wideChar.snapshotPlainText().replace("\n", "").length()
+                        <= AnsiTerminalBuffer.MAX_LOGICAL_LINE_CHARS,
+                "a width-2 code point must not push the logical line past 16 KiB");
         AnsiTerminalBuffer rewritten = new AnsiTerminalBuffer(40, 8, 64);
         StringBuilder redraw = new StringBuilder();
         for (int i = 0; i < 200; i++) {
