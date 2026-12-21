@@ -40,6 +40,65 @@ public final class CtMegaRemainingGapsTest {
         }
         capped.appendAnsi(flood.toString());
         Assert.assertTrue(capped.snapshotLines(false).size() <= 2_000 + 6);
+        int cappedBytes = 0;
+        List<AnsiTerminalBuffer.StyledLine> cappedSnap = capped.snapshotLines(false);
+        for (int i = 0; i < cappedSnap.size(); i++) {
+            cappedBytes += PageChunk.estimateLineBytes(cappedSnap.get(i));
+        }
+        Assert.assertTrue(cappedBytes <= 64 * 1024 + (6 * 256), "byte cap must evict history");
+    }
+
+    @Test
+    public void historyKeepsMaxLinesAfterOverflow() throws Exception {
+        AnsiTerminalBuffer buf = new AnsiTerminalBuffer(20, 4, 5);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 20; i++) {
+            sb.append("HIST-").append(i).append('\n');
+        }
+        buf.appendAnsi(sb.toString());
+        Assert.assertEquals(historySize(buf), 5, "history must keep maxLines after overflow");
+    }
+
+    @Test
+    public void historyOversizedPagesAreNotReturnedToThePool() {
+        java.util.ArrayList<PageChunk> held = new java.util.ArrayList<PageChunk>();
+        while (PageChunk.pooledCount() > 0) {
+            held.add(PageChunk.acquire());
+        }
+        try {
+            AnsiTerminalBuffer buf = new AnsiTerminalBuffer(80, 8, 2_000);
+            StringBuilder cell = new StringBuilder();
+            cell.append('y');
+            for (int m = 0; m < 32; m++) {
+                cell.append('\u0301');
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 700; i++) {
+                for (int c = 0; c < 80; c++) {
+                    sb.append(cell);
+                }
+                sb.append('\n');
+            }
+            buf.appendAnsi(sb.toString());
+            buf.clear();
+            Assert.assertEquals(
+                    PageChunk.pooledCount(),
+                    0,
+                    "oversized history pages must not return to the pool");
+        } finally {
+            for (int i = 0; i < held.size(); i++) {
+                PageChunk.release(held.get(i));
+            }
+        }
+    }
+
+    private static int historySize(AnsiTerminalBuffer buf) throws Exception {
+        java.lang.reflect.Field field = AnsiTerminalBuffer.class.getDeclaredField("historyLines");
+        field.setAccessible(true);
+        Object ring = field.get(buf);
+        java.lang.reflect.Method size = ring.getClass().getDeclaredMethod("size");
+        size.setAccessible(true);
+        return ((Integer) size.invoke(ring)).intValue();
     }
 
     @Test

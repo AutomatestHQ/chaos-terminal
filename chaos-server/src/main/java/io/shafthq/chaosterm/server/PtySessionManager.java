@@ -1166,8 +1166,8 @@ public final class PtySessionManager implements AutoCloseable {
                     return;
                 }
                 ManagedSession session = sessionsById.get(sessionId);
-                if (session != null) {
-                    session.unsubscribe(new MirrorOutputAdapter(chunkConsumer));
+                if (session != null
+                        && session.unsubscribe(new MirrorOutputAdapter(chunkConsumer))) {
                     session.noteDesktopViewer(false);
                 }
             }
@@ -3814,9 +3814,9 @@ public final class PtySessionManager implements AutoCloseable {
             }
         }
 
-        void unsubscribe(SessionOutputListener listener) {
+        boolean unsubscribe(SessionOutputListener listener) {
             synchronized (outputLock) {
-                subscribers.remove(listener);
+                return subscribers.remove(listener);
             }
         }
 

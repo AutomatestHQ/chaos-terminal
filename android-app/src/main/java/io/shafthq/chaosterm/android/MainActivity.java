@@ -141,6 +141,7 @@ public final class MainActivity extends Activity
     private boolean activityStarted = false;
     private boolean watchStartedForCurrentResume = false;
     private boolean securityWarningPillVisible = false;
+    private boolean leasePillVisible = false;
     private boolean pendingUiRefreshOnResume = false;
     private int lastInsetLeft = -1, lastInsetTop = -1, lastInsetRight = -1, lastInsetBottom = -1;
     private int lastLegacyNonImeBottomInsetPx = 0;
@@ -697,6 +698,7 @@ public final class MainActivity extends Activity
         if (warning.kind() != TerminalSecurityWarningDetector.WarningKind.NONE) {
             statusPillOverlay.show(warning.detail());
             securityWarningPillVisible = true;
+            leasePillVisible = false;
         } else {
             hideSecurityWarningPillIfShown();
         }
@@ -1936,9 +1938,14 @@ public final class MainActivity extends Activity
         }
         String label = StreamingLeaseHud.format(remainingTtlMs, denialLayer);
         if (label.isEmpty()) {
+            if (leasePillVisible) {
+                statusPillOverlay.hide();
+                leasePillVisible = false;
+            }
             return;
         }
         securityWarningPillVisible = false;
+        leasePillVisible = true;
         statusPillOverlay.show(label);
     }
 
@@ -1946,6 +1953,7 @@ public final class MainActivity extends Activity
     public void onEmergencyStopAck(String ackJson) {
         if (statusPillOverlay != null) {
             securityWarningPillVisible = false;
+            leasePillVisible = false;
             statusPillOverlay.show(ackJson == null ? "STOP" : ackJson);
         }
     }

@@ -39,17 +39,27 @@ public final class PageChunk {
         if (chunk == null) {
             return;
         }
+        // Prefer counters maintained by HistoryBlockRing. Scan only when a direct
+        // pageLines() write left used/estimatedBytes at 0, so the 8ms reflow gate
+        // does not rebuild every line's plain text on recycle.
+        boolean drop =
+                chunk.oversized || chunk.estimatedBytes > OVERSIZED_PAGE_BYTES;
+        if (!drop && chunk.used == 0 && chunk.estimatedBytes == 0) {
+            int liveBytes = 0;
+            AnsiTerminalBuffer.StyledLine[] attached = chunk.lines;
+            if (attached != null) {
+                for (int i = 0; i < attached.length; i++) {
+                    liveBytes += estimateLineBytes(attached[i]);
+                }
+            }
+            drop = liveBytes > OVERSIZED_PAGE_BYTES;
+        }
         // Detach the line array so zero-copy snapshots keep the frozen page after recycle.
         chunk.detachLines();
-        if (chunk.oversized || chunk.estimatedBytes > OVERSIZED_PAGE_BYTES) {
-            chunk.resetCounters();
-            return;
-        }
-        if (POOL.size() >= MAX_POOLED_PAGES) {
-            chunk.resetCounters();
-            return;
-        }
         chunk.resetCounters();
+        if (drop || POOL.size() >= MAX_POOLED_PAGES) {
+            return;
+        }
         POOL.addLast(chunk);
     }
 
@@ -71,6 +81,23 @@ public final class PageChunk {
 
     public boolean oversized() {
         return oversized;
+    }
+
+    public void recordDirectLine(AnsiTerminalBuffer.StyledLine line) {
+        if (used < LINES_PER_PAGE) {
+            used++;
+        }
+        estimatedBytes += estimateLineBytes(line);
+        if (estimatedBytes > OVERSIZED_PAGE_BYTES) {
+            oversized = true;
+        }
+    }
+
+    public void dropDirectLine(AnsiTerminalBuffer.StyledLine line) {
+        if (used > 0) {
+            used--;
+        }
+        estimatedBytes = Math.max(0, estimatedBytes - estimateLineBytes(line));
     }
 
     public boolean add(AnsiTerminalBuffer.StyledLine line) {

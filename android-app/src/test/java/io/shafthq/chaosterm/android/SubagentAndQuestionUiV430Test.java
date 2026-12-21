@@ -736,6 +736,8 @@ public final class SubagentAndQuestionUiV430Test {
         String main = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
         Assert.assertTrue(main.contains("activeSessionId.equals(session.sessionId())"));
         Assert.assertTrue(main.contains("hideSecurityWarningPillIfShown()"));
+        Assert.assertTrue(main.contains("leasePillVisible"));
+        Assert.assertTrue(main.contains("statusPillOverlay.hide()"));
         Assert.assertTrue(main.contains("resolveNeedsInputAlertPrompt("));
         Assert.assertTrue(main.contains("chromeViews.onNeedsInputAlert(sid, alertRawQ, alertOptCount);"));
         Assert.assertTrue(main.contains("chromeViews.onUserInputSubmittedForActiveSession(activeSessionId);"));

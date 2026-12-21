@@ -4074,7 +4074,7 @@ public final class AnsiTerminalBuffer {
     private void evictHistoryToCaps() {
         int pinFloor = (rows < 2) ? PageChunk.LINES_PER_PAGE : 0;
         while (historyLines.size() > pinFloor
-                && (historyLines.size() >= maxLines
+                && (historyLines.size() > maxLines
                         || historyLines.estimatedBytes() > maxScrollbackBytes)) {
             historyLines.pollFirst();
             if (pendingColdGeneration >= 0L) {
@@ -4707,6 +4707,7 @@ public final class AnsiTerminalBuffer {
                 int n = Math.min(BLOCK_SIZE - off, page.size());
                 for (int i = 0; i < n; i++) {
                     dest[off + i] = page.get(i);
+                    chunk.recordDirectLine(page.get(i));
                 }
                 fullBlocks.addLast(chunk);
             }
@@ -4748,6 +4749,7 @@ public final class AnsiTerminalBuffer {
                 }
             }
             tailChunk.pageLines()[tailEnd++] = line;
+            tailChunk.recordDirectLine(line);
             size++;
             estimatedBytes += PageChunk.estimateLineBytes(line);
         }
@@ -4763,6 +4765,7 @@ public final class AnsiTerminalBuffer {
                 StyledLine[] headBlock = headChunk.pageLines();
                 StyledLine removed = headBlock[fullHeadOffset];
                 fullHeadOffset++;
+                headChunk.dropDirectLine(removed);
                 estimatedBytes = Math.max(0, estimatedBytes - PageChunk.estimateLineBytes(removed));
                 if (fullHeadOffset == BLOCK_SIZE) {
                     fullBlocks.pollFirst();
@@ -4774,6 +4777,7 @@ public final class AnsiTerminalBuffer {
             StyledLine[] tailBlock = tailChunk.pageLines();
             StyledLine removed = tailBlock[tailStart];
             tailStart++;
+            tailChunk.dropDirectLine(removed);
             estimatedBytes = Math.max(0, estimatedBytes - PageChunk.estimateLineBytes(removed));
             if (tailStart == tailEnd) {
                 tailStart = 0;
