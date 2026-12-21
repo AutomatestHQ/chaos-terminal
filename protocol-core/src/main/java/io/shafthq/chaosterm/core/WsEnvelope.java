@@ -52,6 +52,8 @@ public final class WsEnvelope {
     public static final String TYPE_CC_EMERGENCY_STOP = "CC_EMERGENCY_STOP";
     public static final String TYPE_STOP_ACK = "STOP_ACK";
     public static final String TYPE_REVIEW_CONFIRM = "REVIEW_CONFIRM";
+    public static final String TYPE_INTERRUPT_RESOLVED = "INTERRUPT_RESOLVED";
+    public static final String TYPE_STREAMING_LEASE = "STREAMING_LEASE";
 
     public static final String ALERT_NEEDS_INPUT = "NEEDS_INPUT";
     public static final String ALERT_TASK_FINISHED = "TASK_FINISHED";
@@ -1330,6 +1332,20 @@ public final class WsEnvelope {
                 null, null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null, null, null, null, null, Collections.emptyList(), null, null,
                 Boolean.valueOf(quiet), watchedSessionIds, null, null, null, null);
+    }
+
+    public static WsEnvelope interruptResolved(String interruptId, String decision) {
+        return builder(TYPE_INTERRUPT_RESOLVED)
+                .data(interruptId == null ? "" : interruptId)
+                .message(decision == null ? "" : decision)
+                .build();
+    }
+
+    public static WsEnvelope streamingLease(long remainingTtlMs, String denialLayer) {
+        return builder(TYPE_STREAMING_LEASE)
+                .data(Long.toString(Math.max(0L, remainingTtlMs)))
+                .message(denialLayer == null ? "" : denialLayer)
+                .build();
     }
 
     public static WsEnvelope sessionWatchState(String sessionId, boolean watched, long updatedAtMs) {

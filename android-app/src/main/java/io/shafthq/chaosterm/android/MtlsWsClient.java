@@ -123,6 +123,10 @@ public final class MtlsWsClient implements AutoCloseable {
 
         default void onAguiInterrupt(String interruptJson) {}
 
+        default void onInterruptResolved(String interruptId, String decision) {}
+
+        default void onStreamingLease(long remainingTtlMs, String denialLayer) {}
+
         default void onEmergencyStopAck(String ackJson) {}
     }
 
@@ -2331,6 +2335,24 @@ public final class MtlsWsClient implements AutoCloseable {
                 case WsEnvelope.TYPE_STOP_ACK: {
                     final String ackJson = msg.data() != null ? msg.data() : "";
                     mainHandler.post(() -> listener.onEmergencyStopAck(ackJson));
+                    break;
+                }
+                case WsEnvelope.TYPE_INTERRUPT_RESOLVED: {
+                    final String interruptId = msg.data() != null ? msg.data() : "";
+                    final String decision = msg.message() != null ? msg.message() : "";
+                    mainHandler.post(() -> listener.onInterruptResolved(interruptId, decision));
+                    break;
+                }
+                case WsEnvelope.TYPE_STREAMING_LEASE: {
+                    long ttl = 0L;
+                    try {
+                        ttl = Long.parseLong(msg.data() == null ? "0" : msg.data().trim());
+                    } catch (NumberFormatException ignored) {
+                        ttl = 0L;
+                    }
+                    final long remainingTtlMs = ttl;
+                    final String denialLayer = msg.message() != null ? msg.message() : "";
+                    mainHandler.post(() -> listener.onStreamingLease(remainingTtlMs, denialLayer));
                     break;
                 }
                 default:

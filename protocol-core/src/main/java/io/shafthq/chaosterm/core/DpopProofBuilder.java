@@ -51,14 +51,22 @@ public final class DpopProofBuilder {
     }
 
     public String signingInput(String htm, String htu, long iatEpochSec, String jti, String ath) {
+        return signingInput(htm, htu, iatEpochSec, jti, ath, null);
+    }
+
+    public String signingInput(
+            String htm, String htu, long iatEpochSec, String jti, String ath, String nonce) {
         String headerJson = "{\"typ\":\"" + TYP + "\",\"alg\":\"ES256\"}";
-        StringBuilder payload = new StringBuilder(160);
+        StringBuilder payload = new StringBuilder(192);
         payload.append("{\"htm\":\"").append(escape(htm)).append("\",");
         payload.append("\"htu\":\"").append(escape(htu)).append("\",");
         payload.append("\"iat\":").append(iatEpochSec).append(',');
         payload.append("\"jti\":\"").append(escape(jti)).append('"');
         if (ath != null && !ath.trim().isEmpty()) {
             payload.append(",\"ath\":\"").append(escape(ath)).append('"');
+        }
+        if (nonce != null && !nonce.trim().isEmpty()) {
+            payload.append(",\"nonce\":\"").append(escape(nonce.trim())).append('"');
         }
         payload.append('}');
         return b64(headerJson) + "." + b64(payload.toString());

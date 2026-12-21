@@ -463,11 +463,14 @@ public final class SubagentAndQuestionUiV430Test {
     @Test
     public void agentQuestionBannerPolicyPersistsDismissalAndMemoizesSanitizer() {
         AtomicInteger sanitizeCalls = new AtomicInteger(0);
+        AtomicLong bannerClock = new AtomicLong(10_000L);
         TerminalUiKit.AgentQuestionBannerPolicy policy =
-                new TerminalUiKit.AgentQuestionBannerPolicy();
+                new TerminalUiKit.AgentQuestionBannerPolicy(bannerClock::get);
 
         TerminalUiKit.AgentQuestionBannerPolicy.Decision first =
-                policy.bind(
+                bindAfterAppear(
+                        policy,
+                        bannerClock,
                         "s1",
                         true,
                         false,
@@ -564,7 +567,9 @@ public final class SubagentAndQuestionUiV430Test {
                         raw -> TerminalWatchController.sanitizeTerminalPreview(raw, 220)));
         Assert.assertNull(policy.dismissedFingerprint());
         TerminalUiKit.AgentQuestionBannerPolicy.Decision nextPrompt =
-                policy.bind(
+                bindAfterAppear(
+                        policy,
+                        bannerClock,
                         "s1",
                         true,
                         false,
@@ -591,16 +596,18 @@ public final class SubagentAndQuestionUiV430Test {
 
     @Test
     public void agentQuestionBannerPolicyDebouncesWorkingAndHidesImmediatelyOnInputOrExit() {
+        AtomicLong bannerClock = new AtomicLong(20_000L);
         TerminalUiKit.AgentQuestionBannerPolicy policy =
-                new TerminalUiKit.AgentQuestionBannerPolicy();
+                new TerminalUiKit.AgentQuestionBannerPolicy(bannerClock::get);
 
         Assert.assertEquals(
-                policy.bind("s1", true, false, true, "Pick option", 2, 1, raw -> raw).action(),
+                bindAfterAppear(policy, bannerClock, "s1", true, false, true, "Pick option", 2, 1, raw -> raw)
+                        .action(),
                 TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
         Assert.assertTrue(policy.isVisible());
 
-        // Transient NEEDS_INPUT -> WORKING schedules ~400ms debounce instead of hiding immediately.
-        Assert.assertEquals(TerminalUiKit.AGENT_QUESTION_HIDE_DEBOUNCE_MS, 400L);
+        // Transient NEEDS_INPUT -> WORKING schedules vanish hysteresis instead of hiding immediately.
+        Assert.assertEquals(TerminalUiKit.AGENT_QUESTION_HIDE_DEBOUNCE_MS, 1_200L);
         TerminalUiKit.AgentQuestionBannerPolicy.Decision debounce =
                 policy.bind("s1", true, true, false, "", 0, 1, raw -> raw);
         Assert.assertEquals(
@@ -617,7 +624,7 @@ public final class SubagentAndQuestionUiV430Test {
 
         // Re-show before debounce settles cancels pending hide cleanly.
         TerminalUiKit.AgentQuestionBannerPolicy.Decision reshow =
-                policy.bind("s1", true, false, true, "Pick option", 2, 1, raw -> raw);
+                bindAfterAppear(policy, bannerClock, "s1", true, false, true, "Pick option", 2, 1, raw -> raw);
         Assert.assertEquals(
                 reshow.action(), TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
         Assert.assertTrue(reshow.cancelPendingHide());
@@ -635,7 +642,8 @@ public final class SubagentAndQuestionUiV430Test {
 
         // Re-show and submit user input: hides immediately with no debounce and suppresses stale frame.
         Assert.assertEquals(
-                policy.bind("s1", true, false, true, "Pick option", 2, 1, raw -> raw).action(),
+                bindAfterAppear(policy, bannerClock, "s1", true, false, true, "Pick option", 2, 1, raw -> raw)
+                        .action(),
                 TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
         Assert.assertTrue(policy.onUserInputSubmitted("s1"));
         Assert.assertFalse(policy.isVisible());
@@ -646,7 +654,8 @@ public final class SubagentAndQuestionUiV430Test {
         // Server clearing prompt releases suppression so a later identical prompt can show.
         policy.bind("s1", true, true, false, "", 0, 1, raw -> raw);
         Assert.assertEquals(
-                policy.bind("s1", true, false, true, "Pick option", 2, 1, raw -> raw).action(),
+                bindAfterAppear(policy, bannerClock, "s1", true, false, true, "Pick option", 2, 1, raw -> raw)
+                        .action(),
                 TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
 
         // Exited session hides immediately without debounce.
@@ -676,9 +685,11 @@ public final class SubagentAndQuestionUiV430Test {
         Assert.assertEquals(fromActive.rawQuestion(), "Full active question?");
         Assert.assertEquals(fromActive.optionCount(), 3);
 
+        AtomicLong alertClock = new AtomicLong(30_000L);
         TerminalUiKit.AgentQuestionBannerPolicy policy =
-                new TerminalUiKit.AgentQuestionBannerPolicy();
-        policy.bind("s1", true, false, true, "Full active question?", 3, 1, raw -> raw);
+                new TerminalUiKit.AgentQuestionBannerPolicy(alertClock::get);
+        bindAfterAppear(
+                policy, alertClock, "s1", true, false, true, "Full active question?", 3, 1, raw -> raw);
         Assert.assertTrue(policy.onUserDismissed());
         Assert.assertFalse(
                 policy.onNeedsInputAlert(
@@ -725,6 +736,8 @@ public final class SubagentAndQuestionUiV430Test {
         String main = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
         Assert.assertTrue(main.contains("activeSessionId.equals(session.sessionId())"));
         Assert.assertTrue(main.contains("hideSecurityWarningPillIfShown()"));
+        Assert.assertTrue(main.contains("leasePillVisible"));
+        Assert.assertTrue(main.contains("statusPillOverlay.hide()"));
         Assert.assertTrue(main.contains("resolveNeedsInputAlertPrompt("));
         Assert.assertTrue(main.contains("chromeViews.onNeedsInputAlert(sid, alertRawQ, alertOptCount);"));
         Assert.assertTrue(main.contains("chromeViews.onUserInputSubmittedForActiveSession(activeSessionId);"));
@@ -781,7 +794,8 @@ public final class SubagentAndQuestionUiV430Test {
         Assert.assertEquals(
                 TerminalUiKit.AgentQuestionBannerPolicy.POST_SUBMIT_ALERT_SUPPRESSION_MS, 1_500L);
         Assert.assertEquals(
-                policy.bind("s1", true, false, true, "Pick one now", 2, 1, raw -> raw).action(),
+                bindAfterAppear(policy, nowMs, "s1", true, false, true, "Pick one now", 2, 1, raw -> raw)
+                        .action(),
                 TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
 
         // Submitting user answer starts 1.5s suppression window for the just-answered fingerprint.
@@ -799,7 +813,8 @@ public final class SubagentAndQuestionUiV430Test {
         nowMs.set(1_200L);
         Assert.assertTrue(policy.onNeedsInputAlert("s1", "Different prompt?", 2, raw -> raw));
         Assert.assertEquals(
-                policy.bind("s1", true, false, true, "Different prompt?", 2, 1, raw -> raw).action(),
+                bindAfterAppear(policy, nowMs, "s1", true, false, true, "Different prompt?", 2, 1, raw -> raw)
+                        .action(),
                 TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
 
         // Re-submit and advance to exact boundary (1_500ms): genuine re-ask alerts immediately.
@@ -808,16 +823,20 @@ public final class SubagentAndQuestionUiV430Test {
                 policy.onNeedsInputAlert("s1", "Different prompt?", 2, raw -> raw, 6_499L));
         Assert.assertTrue(
                 policy.onNeedsInputAlert("s1", "Different prompt?", 2, raw -> raw, 6_500L));
+        nowMs.set(6_500L);
         Assert.assertEquals(
-                policy.bind("s1", true, false, true, "Different prompt?", 2, 1, raw -> raw).action(),
+                bindAfterAppear(policy, nowMs, "s1", true, false, true, "Different prompt?", 2, 1, raw -> raw)
+                        .action(),
                 TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
 
         // Non-monotonic negative delta does not wedge alerts indefinitely.
         Assert.assertTrue(policy.onUserInputSubmitted("s1", 5_000L));
         Assert.assertTrue(
                 policy.onNeedsInputAlert("s1", "Different prompt?", 2, raw -> raw, 4_999L));
+        nowMs.set(4_999L);
         Assert.assertEquals(
-                policy.bind("s1", true, false, true, "Different prompt?", 2, 1, raw -> raw).action(),
+                bindAfterAppear(policy, nowMs, "s1", true, false, true, "Different prompt?", 2, 1, raw -> raw)
+                        .action(),
                 TerminalUiKit.AgentQuestionBannerPolicy.Action.SHOW_OR_UPDATE);
 
         // Reset clears suppression window cleanly.
@@ -969,6 +988,28 @@ public final class SubagentAndQuestionUiV430Test {
             states[i] = packSessionState(s, unreadSessionIds);
         }
         tracker.recordRebuilt(ids, states, activeSessionId, paletteKey, activeRevision);
+    }
+
+    private static TerminalUiKit.AgentQuestionBannerPolicy.Decision bindAfterAppear(
+            TerminalUiKit.AgentQuestionBannerPolicy policy,
+            AtomicLong clock,
+            String sessionId,
+            boolean running,
+            boolean working,
+            boolean offer,
+            String question,
+            int optCount,
+            int paletteKey,
+            java.util.function.Function<String, String> sanitizer) {
+        TerminalUiKit.AgentQuestionBannerPolicy.Decision first =
+                policy.bind(sessionId, running, working, offer, question, optCount, paletteKey, sanitizer);
+        if (first.action()
+                == TerminalUiKit.AgentQuestionBannerPolicy.Action.SCHEDULE_DEBOUNCED_SHOW) {
+            clock.addAndGet(TerminalUiKit.AGENT_QUESTION_APPEAR_DEBOUNCE_MS);
+            return policy.bind(
+                    sessionId, running, working, offer, question, optCount, paletteKey, sanitizer);
+        }
+        return first;
     }
 
     private static String readAndroidSource(String relPath) throws Exception {

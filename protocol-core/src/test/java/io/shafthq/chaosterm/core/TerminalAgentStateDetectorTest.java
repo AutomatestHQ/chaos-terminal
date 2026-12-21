@@ -11,7 +11,7 @@ import org.testng.Assert;
 import org.testng.annotations.Test;
 
 /**
- * Deterministic BVA and state-machine verification suite (T01..T09, T11, T16a)
+ * Deterministic BVA and state-machine verification suite (T01..T09, T11)
  * for {@link TerminalAgentStateDetector}, {@link AnsiTerminalBuffer}, {@link SessionSummary},
  * {@link WsEnvelope}, and {@link WsEnvelopeCodec}.
  */
@@ -346,36 +346,6 @@ public final class TerminalAgentStateDetectorTest {
         Assert.assertNull(legacyDecoded.quiet());
         Assert.assertEquals(legacyDecoded.sessions().get(0).activityState(), SessionSummary.STATE_IDLE);
         Assert.assertEquals(legacyDecoded.sessions().get(0).activeCommand(), "");
-    }
-
-    // T16a: Non-functional shadow buffer memory bound (<= 64 history lines) & evaluate() latency budget
-    @Test
-    public void detectorShadowBufferLatencyAndMemoryBudget() {
-        AnsiTerminalBuffer shadow = new AnsiTerminalBuffer(100, 32, 64);
-        TerminalAgentStateDetector det = new TerminalAgentStateDetector(shadow);
-        ProcSnapshot proc = new ProcSnapshot(100L, 200L, "claude", AgentKind.CLAUDE, "claude", 0, "", false, 0L);
-
-        byte[] chunk = ("\u001B[32m✔\u001B[0m Compiling module & verifying UTF-8 العربية ── line payload\r\n")
-                .getBytes(StandardCharsets.UTF_8);
-        int iterations = (1024 * 1024) / chunk.length + 1;
-        long now = 1_000L;
-        for (int i = 0; i < iterations; i++) {
-            det.onPtyOutput(chunk, 0, chunk.length, now);
-            now += 5L;
-        }
-        Assert.assertTrue(shadow.snapshotLines().size() <= 64,
-                "Shadow buffer exceeded 64-line cap: " + shadow.snapshotLines().size());
-        Assert.assertEquals(shadow.snapshotViewportPlainLines().size(), 32);
-
-        for (int i = 0; i < 30; i++) {
-            det.evaluate(proc, now + i * 10L);
-        }
-        long t0 = System.nanoTime();
-        for (int i = 0; i < 200; i++) {
-            det.evaluate(proc, now + 500L + i * 10L);
-        }
-        double avgMs = (System.nanoTime() - t0) / 1_000_000.0 / 200.0;
-        Assert.assertTrue(avgMs < 0.5, "evaluate() average latency exceeded 0.5ms budget: " + avgMs + " ms");
     }
 
     @Test

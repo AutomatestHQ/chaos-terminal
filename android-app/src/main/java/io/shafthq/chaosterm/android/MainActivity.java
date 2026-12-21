@@ -38,6 +38,7 @@ import io.shafthq.chaosterm.core.TerminalSecurityWarningDetector;
 import io.shafthq.chaosterm.core.TerminalKeyEncoder;
 import io.shafthq.chaosterm.core.TerminalScrollController;
 import io.shafthq.chaosterm.core.TuiClickableItemResolver;
+import io.shafthq.chaosterm.core.StreamingLeaseHud;
 import io.shafthq.chaosterm.core.WsEnvelope;
 import java.util.Collections;
 import java.util.HashMap;
@@ -140,6 +141,7 @@ public final class MainActivity extends Activity
     private boolean activityStarted = false;
     private boolean watchStartedForCurrentResume = false;
     private boolean securityWarningPillVisible = false;
+    private boolean leasePillVisible = false;
     private boolean pendingUiRefreshOnResume = false;
     private int lastInsetLeft = -1, lastInsetTop = -1, lastInsetRight = -1, lastInsetBottom = -1;
     private int lastLegacyNonImeBottomInsetPx = 0;
@@ -696,6 +698,7 @@ public final class MainActivity extends Activity
         if (warning.kind() != TerminalSecurityWarningDetector.WarningKind.NONE) {
             statusPillOverlay.show(warning.detail());
             securityWarningPillVisible = true;
+            leasePillVisible = false;
         } else {
             hideSecurityWarningPillIfShown();
         }
@@ -1657,7 +1660,16 @@ public final class MainActivity extends Activity
         String previousSessionId = activeSessionId;
         activeSessionId = sessionId;
         chromeViews.resetPartialBannerDismissed();
+        if (previousSessionId != null && wsClient != null) {
+            TerminalSessionModel previous = wsClient.getSession(previousSessionId);
+            if (previous != null) {
+                previous.buffer().compressInactiveScrollback();
+            }
+        }
         TerminalSessionModel selected = wsClient.getSession(sessionId);
+        if (selected != null) {
+            selected.buffer().expandScrollback();
+        }
         boolean requestedAttachNow = false;
         if (selected != null) {
             lastSeenRevisionBySession.put(sessionId, selected.buffer().outputRevision());
@@ -1915,9 +1927,33 @@ public final class MainActivity extends Activity
     }
 
     @Override
+    public void onInterruptResolved(String interruptId, String decision) {
+        AguiInterruptApprovalSheet.dismissOpen();
+    }
+
+    @Override
+    public void onStreamingLease(long remainingTtlMs, String denialLayer) {
+        if (statusPillOverlay == null) {
+            return;
+        }
+        String label = StreamingLeaseHud.format(remainingTtlMs, denialLayer);
+        if (label.isEmpty()) {
+            if (leasePillVisible) {
+                statusPillOverlay.hide();
+                leasePillVisible = false;
+            }
+            return;
+        }
+        securityWarningPillVisible = false;
+        leasePillVisible = true;
+        statusPillOverlay.show(label);
+    }
+
+    @Override
     public void onEmergencyStopAck(String ackJson) {
         if (statusPillOverlay != null) {
             securityWarningPillVisible = false;
+            leasePillVisible = false;
             statusPillOverlay.show(ackJson == null ? "STOP" : ackJson);
         }
     }

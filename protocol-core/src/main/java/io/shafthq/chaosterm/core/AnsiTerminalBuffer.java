@@ -168,6 +168,7 @@ public final class AnsiTerminalBuffer {
         public static final long EMPTY_CONTENT_HASH64 = FNV1A_64_OFFSET_BASIS;
 
         private final int cursorCol;
+        private final int estimatedScrollbackBytes;
         private int cachedHashCode;
         private long cachedContentHash64;
         private boolean contentHashComputed;
@@ -209,6 +210,7 @@ public final class AnsiTerminalBuffer {
             this.timestamp = timestamp == null ? "" : timestamp;
             this.softWrapped = softWrapped;
             this.cursorCol = cursorCol;
+            this.estimatedScrollbackBytes = estimateScrollbackBytes(this.spans);
         }
 
         private StyledLine(long lineId, List<StyledSpan> immutableSpans, boolean softWrapped, int cursorCol) {
@@ -218,6 +220,22 @@ public final class AnsiTerminalBuffer {
             this.timestamp = "";
             this.softWrapped = softWrapped;
             this.cursorCol = cursorCol;
+            this.estimatedScrollbackBytes = estimateScrollbackBytes(this.spans);
+        }
+
+        public int estimatedScrollbackBytes() {
+            return estimatedScrollbackBytes;
+        }
+
+        private static int estimateScrollbackBytes(List<StyledSpan> spans) {
+            int chars = 0;
+            for (int i = 0; i < spans.size(); i++) {
+                String text = spans.get(i).text();
+                if (text != null) {
+                    chars += text.length();
+                }
+            }
+            return 64 + (chars * 2);
         }
 
         public StyledLine withCursorCol(int activeCursorCol) {
@@ -348,6 +366,7 @@ public final class AnsiTerminalBuffer {
     }
 
     private final int maxLines;
+    private int maxScrollbackBytes = PageChunk.SERVER_MAX_SCROLLBACK_BYTES;
     private final HistoryBlockRing historyLines;
 
     // Streaming UTF-8 decoder state across arbitrary chunk boundaries
@@ -1998,6 +2017,27 @@ public final class AnsiTerminalBuffer {
 
     public synchronized void setNanoClock(LongSupplier customNanoClock) {
         this.nanoClock = (customNanoClock != null) ? customNanoClock : System::nanoTime;
+    }
+
+    public synchronized void setMaxScrollbackBytes(int bytes) {
+        this.maxScrollbackBytes = Math.max(64 * 1024, bytes);
+        evictHistoryToCaps();
+    }
+
+    public synchronized int maxScrollbackBytes() {
+        return maxScrollbackBytes;
+    }
+
+    public synchronized void compressInactiveScrollback() {
+        historyLines.compressInactive();
+    }
+
+    public synchronized void expandScrollback() {
+        historyLines.expandIfCompressed();
+    }
+
+    public synchronized boolean scrollbackCompressed() {
+        return historyLines.compressed();
     }
 
     private long currentNanos() {
@@ -4043,13 +4083,22 @@ public final class AnsiTerminalBuffer {
     }
 
     private void pushHistoryLine(StyledLine line) {
-        while (historyLines.size() >= maxLines) {
+        historyLines.expandIfCompressed();
+        evictHistoryToCaps();
+        historyLines.addLast(line);
+        evictHistoryToCaps();
+    }
+
+    private void evictHistoryToCaps() {
+        int pinFloor = (rows < 2) ? PageChunk.LINES_PER_PAGE : 0;
+        while (historyLines.size() > pinFloor
+                && (historyLines.size() > maxLines
+                        || historyLines.estimatedBytes() > maxScrollbackBytes)) {
             historyLines.pollFirst();
             if (pendingColdGeneration >= 0L) {
                 evictedSinceHotResize++;
             }
         }
-        historyLines.addLast(line);
     }
 
     private static int parseSingleParam(String params, int defaultValue) {
@@ -4618,27 +4667,91 @@ public final class AnsiTerminalBuffer {
         private static final int BLOCK_MASK = BLOCK_SIZE - 1;   // 0xFF
         private static final StyledLine[][] EMPTY_BLOCKS = new StyledLine[0][];
 
-        private final ArrayDeque<StyledLine[]> fullBlocks = new ArrayDeque<>(64);
-        private StyledLine[] tailBlock = new StyledLine[BLOCK_SIZE];
+        private final ArrayDeque<PageChunk> fullBlocks = new ArrayDeque<>(64);
+        private final ArrayList<byte[]> compressedPages = new ArrayList<>();
+        private PageChunk tailChunk = PageChunk.acquire();
         private int fullHeadOffset = 0;
         private int tailStart = 0;
         private int tailEnd = 0;
         private int size = 0;
+        private int estimatedBytes = 0;
+        private boolean compressed = false;
+        private int compressedHeadOffset = 0;
 
         int size() {
             return size;
         }
 
-        void clear() {
+        int estimatedBytes() {
+            return estimatedBytes;
+        }
+
+        boolean compressed() {
+            return compressed;
+        }
+
+        void compressInactive() {
+            if (compressed || fullBlocks.isEmpty()) {
+                return;
+            }
+            compressedPages.clear();
+            compressedHeadOffset = fullHeadOffset;
+            boolean first = true;
+            for (PageChunk chunk : fullBlocks) {
+                StyledLine[] lines = chunk.pageLines();
+                int off = first ? fullHeadOffset : 0;
+                first = false;
+                ArrayList<StyledLine> page = new ArrayList<>(BLOCK_SIZE - off);
+                for (int i = off; i < BLOCK_SIZE; i++) {
+                    page.add(lines[i]);
+                }
+                compressedPages.add(ScrollbackPageCodec.deflate(page));
+                PageChunk.release(chunk);
+            }
             fullBlocks.clear();
-            tailBlock = new StyledLine[BLOCK_SIZE];
+            fullHeadOffset = 0;
+            compressed = true;
+        }
+
+        void expandIfCompressed() {
+            if (!compressed) {
+                return;
+            }
+            for (int p = 0; p < compressedPages.size(); p++) {
+                List<StyledLine> page = ScrollbackPageCodec.inflate(compressedPages.get(p));
+                PageChunk chunk = PageChunk.acquire();
+                StyledLine[] dest = chunk.pageLines();
+                int off = (p == 0) ? compressedHeadOffset : 0;
+                int n = Math.min(BLOCK_SIZE - off, page.size());
+                for (int i = 0; i < n; i++) {
+                    dest[off + i] = page.get(i);
+                    chunk.recordDirectLine(page.get(i));
+                }
+                fullBlocks.addLast(chunk);
+            }
+            compressedPages.clear();
+            compressed = false;
+            fullHeadOffset = compressedHeadOffset;
+            compressedHeadOffset = 0;
+        }
+
+        void clear() {
+            expandIfCompressed();
+            for (PageChunk chunk : fullBlocks) {
+                PageChunk.release(chunk);
+            }
+            fullBlocks.clear();
+            PageChunk.release(tailChunk);
+            tailChunk = PageChunk.acquire();
             fullHeadOffset = 0;
             tailStart = 0;
             tailEnd = 0;
             size = 0;
+            estimatedBytes = 0;
         }
 
         void addLast(StyledLine line) {
+            expandIfCompressed();
             if (tailEnd == BLOCK_SIZE) {
                 if (tailStart == BLOCK_SIZE) {
                     tailStart = 0;
@@ -4647,31 +4760,40 @@ public final class AnsiTerminalBuffer {
                     if (fullBlocks.isEmpty()) {
                         fullHeadOffset = tailStart;
                     }
-                    fullBlocks.addLast(tailBlock);
-                    tailBlock = new StyledLine[BLOCK_SIZE];
+                    fullBlocks.addLast(tailChunk);
+                    tailChunk = PageChunk.acquire();
                     tailStart = 0;
                     tailEnd = 0;
                 }
             }
-            tailBlock[tailEnd++] = line;
+            tailChunk.pageLines()[tailEnd++] = line;
             size++;
+            estimatedBytes += tailChunk.recordDirectLine(line);
         }
 
         StyledLine pollFirst() {
+            expandIfCompressed();
             if (size == 0) {
                 return null;
             }
             size--;
             if (!fullBlocks.isEmpty()) {
-                StyledLine[] headBlock = fullBlocks.peekFirst();
-                StyledLine removed = headBlock[fullHeadOffset++];
+                PageChunk headChunk = fullBlocks.peekFirst();
+                StyledLine[] headBlock = headChunk.pageLines();
+                StyledLine removed = headBlock[fullHeadOffset];
+                fullHeadOffset++;
+                estimatedBytes = Math.max(0, estimatedBytes - headChunk.dropDirectLine(removed));
                 if (fullHeadOffset == BLOCK_SIZE) {
                     fullBlocks.pollFirst();
+                    PageChunk.release(headChunk);
                     fullHeadOffset = 0;
                 }
                 return removed;
             }
-            StyledLine removed = tailBlock[tailStart++];
+            StyledLine[] tailBlock = tailChunk.pageLines();
+            StyledLine removed = tailBlock[tailStart];
+            tailStart++;
+            estimatedBytes = Math.max(0, estimatedBytes - tailChunk.dropDirectLine(removed));
             if (tailStart == tailEnd) {
                 tailStart = 0;
                 tailEnd = 0;
@@ -4680,6 +4802,7 @@ public final class AnsiTerminalBuffer {
         }
 
         StyledLine[] toArray() {
+            expandIfCompressed();
             if (size == 0) {
                 return new StyledLine[0];
             }
@@ -4687,7 +4810,8 @@ public final class AnsiTerminalBuffer {
             int pos = 0;
             if (!fullBlocks.isEmpty()) {
                 boolean first = true;
-                for (StyledLine[] blk : fullBlocks) {
+                for (PageChunk chunk : fullBlocks) {
+                    StyledLine[] blk = chunk.pageLines();
                     int off = first ? fullHeadOffset : 0;
                     first = false;
                     int count = BLOCK_SIZE - off;
@@ -4695,15 +4819,17 @@ public final class AnsiTerminalBuffer {
                     pos += count;
                 }
                 if (tailEnd > 0) {
-                    System.arraycopy(tailBlock, 0, out, pos, tailEnd);
+                    System.arraycopy(tailChunk.pageLines(), 0, out, pos, tailEnd);
                 }
             } else {
-                System.arraycopy(tailBlock, tailStart, out, 0, tailEnd - tailStart);
+                System.arraycopy(tailChunk.pageLines(), tailStart, out, 0, tailEnd - tailStart);
             }
             return out;
         }
 
         String findLastNonEmptyTrimmed() {
+            expandIfCompressed();
+            StyledLine[] tailBlock = tailChunk.pageLines();
             for (int i = tailEnd - 1; i >= tailStart; i--) {
                 String t = tailBlock[i].plainText().trim();
                 if (!t.isEmpty()) {
@@ -4711,10 +4837,12 @@ public final class AnsiTerminalBuffer {
                 }
             }
             if (!fullBlocks.isEmpty()) {
-                Iterator<StyledLine[]> desc = fullBlocks.descendingIterator();
+                Iterator<PageChunk> desc = fullBlocks.descendingIterator();
+                PageChunk first = fullBlocks.peekFirst();
                 while (desc.hasNext()) {
-                    StyledLine[] blk = desc.next();
-                    int minIdx = (blk == fullBlocks.peekFirst()) ? fullHeadOffset : 0;
+                    PageChunk chunk = desc.next();
+                    StyledLine[] blk = chunk.pageLines();
+                    int minIdx = (chunk == first) ? fullHeadOffset : 0;
                     for (int i = BLOCK_SIZE - 1; i >= minIdx; i--) {
                         String t = blk[i].plainText().trim();
                         if (!t.isEmpty()) {
@@ -4735,6 +4863,8 @@ public final class AnsiTerminalBuffer {
                 int clampedCurRow,
                 int activeCurCol
         ) {
+            expandIfCompressed();
+            StyledLine[] tailBlock = tailChunk.pageLines();
             int histCount = inAltScreen ? 0 : size;
             int screenCount = lastScreenRow + 1;
             int keptTotal = (histCount + screenCount) - skipTotal;
@@ -4803,9 +4933,9 @@ public final class AnsiTerminalBuffer {
                     snapFrozenBlocks = new StyledLine[keptBlocksCount][];
                     int bIdx = 0;
                     int seen = 0;
-                    for (StyledLine[] blk : fullBlocks) {
+                    for (PageChunk chunk : fullBlocks) {
                         if (seen++ >= dropBlocks) {
-                            snapFrozenBlocks[bIdx++] = blk;
+                            snapFrozenBlocks[bIdx++] = chunk.pageLines();
                         }
                     }
                     tailAndScreen = new StyledLine[tailEnd + screenCount];
@@ -4835,9 +4965,19 @@ public final class AnsiTerminalBuffer {
 
         @Override
         public Iterator<StyledLine> iterator() {
-            final StyledLine[][] blocks = fullBlocks.isEmpty() ? EMPTY_BLOCKS : fullBlocks.toArray(new StyledLine[0][]);
+            expandIfCompressed();
+            final StyledLine[][] blocks;
+            if (fullBlocks.isEmpty()) {
+                blocks = EMPTY_BLOCKS;
+            } else {
+                blocks = new StyledLine[fullBlocks.size()][];
+                int i = 0;
+                for (PageChunk chunk : fullBlocks) {
+                    blocks[i++] = chunk.pageLines();
+                }
+            }
             final int initHeadOff = fullHeadOffset;
-            final StyledLine[] capturedTail = tailBlock;
+            final StyledLine[] capturedTail = tailChunk.pageLines();
             final int tStart = fullBlocks.isEmpty() ? tailStart : 0;
             final int tEnd = tailEnd;
             return new Iterator<>() {
