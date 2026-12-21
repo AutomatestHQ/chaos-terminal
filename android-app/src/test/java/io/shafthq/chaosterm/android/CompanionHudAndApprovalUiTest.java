@@ -1,0 +1,55 @@
+package io.shafthq.chaosterm.android;
+
+import io.shafthq.chaosterm.core.CompanionHudAlerts;
+import io.shafthq.chaosterm.core.LeaseStepSummaryFormatter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.testng.Assert;
+import org.testng.annotations.Test;
+
+public final class CompanionHudAndApprovalUiTest {
+
+    @Test
+    public void versionCodeStaysFrozenAtTwentySeven() throws Exception {
+        String manifest = readAndroidSource("src/main/AndroidManifest.xml");
+        Assert.assertTrue(manifest.contains("android:versionCode=\"27\""), manifest);
+        Assert.assertFalse(CompanionHudAlerts.emitsSigwinch());
+        Assert.assertFalse(LeaseStepSummaryFormatter.emitsSigwinch());
+    }
+
+    @Test
+    public void liveHudAndApprovalSheetCallTheHelpers() throws Exception {
+        String main = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
+        Assert.assertTrue(main.contains("onCompanionHud"));
+        Assert.assertTrue(main.contains("CompanionHudAlerts.formatPillBar"));
+        Assert.assertTrue(main.contains("statusPillOverlay.show"));
+        String sheet =
+                readAndroidSource("src/main/java/io/shafthq/chaosterm/android/AguiInterruptApprovalSheet.java");
+        Assert.assertTrue(sheet.contains("LeaseStepSummaryFormatter.fromInterrupt"));
+        Assert.assertTrue(sheet.contains("Show full argv"));
+        Assert.assertFalse(sheet.contains("MAX_COMMAND_ECHO_SUMMARY_CHARS"));
+        String client = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MtlsWsClient.java");
+        Assert.assertTrue(client.contains("TYPE_COMPANION_HUD"));
+        Assert.assertTrue(client.contains("CompanionHudAlerts.parseStatusJson"));
+        Assert.assertTrue(client.contains("transportRetry.onHealthy"));
+        String overlay =
+                readAndroidSource("src/main/java/io/shafthq/chaosterm/android/StatusPillOverlay.java");
+        Assert.assertTrue(overlay.contains("emitsSigwinch()"));
+        Assert.assertTrue(overlay.contains("return false;"));
+    }
+
+    private static String readAndroidSource(String relative) throws Exception {
+        Path cwd = Path.of("").toAbsolutePath();
+        Path direct = cwd.resolve(relative);
+        if (Files.isRegularFile(direct)) {
+            return Files.readString(direct, StandardCharsets.UTF_8);
+        }
+        Path nested = cwd.resolve("android-app").resolve(relative);
+        if (Files.isRegularFile(nested)) {
+            return Files.readString(nested, StandardCharsets.UTF_8);
+        }
+        Path fromRepo = cwd.getParent() == null ? nested : cwd.getParent().resolve("android-app").resolve(relative);
+        return Files.readString(fromRepo, StandardCharsets.UTF_8);
+    }
+}

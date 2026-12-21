@@ -44,7 +44,17 @@ public final class StatusPillOverlay {
     }
 
     public void show(String rawLabel) {
+        show(rawLabel, 0, 0);
+    }
+
+    public void show(String rawLabel, int textColor, int backgroundColor) {
         pill.setText(formatLabel(rawLabel));
+        if (textColor != 0) {
+            pill.setTextColor(textColor);
+        }
+        if (backgroundColor != 0) {
+            pill.setBackgroundColor(backgroundColor);
+        }
         pill.setVisibility(TextView.VISIBLE);
     }
 

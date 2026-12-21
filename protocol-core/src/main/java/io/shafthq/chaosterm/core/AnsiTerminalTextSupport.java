@@ -170,13 +170,35 @@ final class AnsiTerminalTextSupport {
 
     /** Unwraps tmux DCS-wrapped OSC 52 (`ESC P tmux; ESC ESC ] 52 ; ...`) or returns null. */
     static String unwrapTmuxDcsOsc52(String dcsPayload) {
-        if (dcsPayload == null || dcsPayload.isEmpty()) {
+        return unwrapTmuxDcsOsc(dcsPayload, "52");
+    }
+
+    /**
+     * Unwraps tmux DCS-wrapped OSC 52 / 133 / 633 so split BEL/ST shell marks still dispatch
+     * after passthrough. Returns the OSC payload without the leading ESC, or null.
+     */
+    static String unwrapTmuxDcsOsc(String dcsPayload) {
+        String osc52 = unwrapTmuxDcsOsc(dcsPayload, "52");
+        if (osc52 != null) {
+            return osc52;
+        }
+        String osc133 = unwrapTmuxDcsOsc(dcsPayload, "133");
+        if (osc133 != null) {
+            return osc133;
+        }
+        return unwrapTmuxDcsOsc(dcsPayload, "633");
+    }
+
+    static String unwrapTmuxDcsOsc(String dcsPayload, String oscCode) {
+        if (dcsPayload == null || dcsPayload.isEmpty() || oscCode == null || oscCode.isEmpty()) {
             return null;
         }
         String collapsed = collapseDoubledEsc(dcsPayload);
-        int osc = collapsed.indexOf("\u001b]52;");
+        String marker = "\u001b]" + oscCode + ";";
+        int osc = collapsed.indexOf(marker);
         if (osc < 0) {
-            osc = collapsed.indexOf("]52;");
+            String bare = "]" + oscCode + ";";
+            osc = collapsed.indexOf(bare);
             if (osc < 0) {
                 return null;
             }

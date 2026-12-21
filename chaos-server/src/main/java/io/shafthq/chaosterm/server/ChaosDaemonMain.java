@@ -1,10 +1,12 @@
 package io.shafthq.chaosterm.server;
 
+import io.shafthq.chaosterm.core.CompanionHudAlerts;
 import io.shafthq.chaosterm.core.EncryptedRendezvousBeacon;
 import io.shafthq.chaosterm.core.PinnedEcdhE2eeChannel;
 import io.shafthq.chaosterm.core.PinnedMtlsFactory;
 import io.shafthq.chaosterm.core.SessionSummary;
 import io.shafthq.chaosterm.core.StrictJson;
+import io.shafthq.chaosterm.core.TransportRetryPolicy;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -872,7 +874,10 @@ public final class ChaosDaemonMain {
             status = "CONFIG_ERROR";
             exit = EX_CONFIG;
         }
+        CompanionHudAlerts.Snapshot hud = CompanionHudLiveSource.read(env);
         long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs);
+        String mcpJson =
+                hud.mcpPolicyAlert() == null ? "null" : "\"" + hud.mcpPolicyAlert() + "\"";
         String json =
                 "{\"status\":\""
                         + status
@@ -886,7 +891,17 @@ public final class ChaosDaemonMain {
                         + tmuxReady
                         + ",\"sessionCount\":"
                         + sessionCount
-                        + ",\"elapsedMs\":"
+                        + ",\"mcp_policy_alert\":"
+                        + mcpJson
+                        + ",\"lsp_heap_alert\":"
+                        + hud.lspHeapAlert()
+                        + ",\"browser_guard\":{\"domain_blocks\":"
+                        + hud.browserGuard().domainBlocks()
+                        + ",\"secret_taint_active\":"
+                        + hud.browserGuard().secretTaintActive()
+                        + ",\"orphan_reaps\":"
+                        + hud.browserGuard().orphanReaps()
+                        + "},\"elapsedMs\":"
                         + elapsedMs
                         + "}";
         String redacted = io.shafthq.chaosterm.core.SensitiveTokenRedactor.redact(json);
@@ -1439,6 +1454,7 @@ public final class ChaosDaemonMain {
             retroStore.recordInfo("DAEMON", "LISTENER_ACTIVE", "mTLS port=" + wsServer.boundPort());
             maybeHopControlRelay(serverIdentity, out, err);
             maybeStartStreamingLeaseHud(wsServer, stopping);
+            maybeStartCompanionHud(wsServer, stopping);
 
             final MtlsWebSocketServer serverRef = wsServer;
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -1952,6 +1968,13 @@ public final class ChaosDaemonMain {
                             token,
                             "{}".getBytes(StandardCharsets.UTF_8),
                             serverIdentity);
+            TransportRetryPolicy hopRetry = new TransportRetryPolicy();
+            if (TransportRetryPolicy.isKeepAliveAccepted(response.status())
+                    || (response.status() >= 200 && response.status() < 300)) {
+                hopRetry.onHealthy(System.currentTimeMillis());
+            } else {
+                hopRetry.onDrop();
+            }
             out.println("[chaos-terminal] Control relay DPoP hop status=" + response.status());
         } catch (Exception e) {
             err.println("[chaos-terminal] WARNING: Control relay DPoP hop failed ("
@@ -1990,6 +2013,32 @@ public final class ChaosDaemonMain {
                 }
             }
         }, "chaosterm-streaming-lease-hud");
+        hud.setDaemon(true);
+        hud.start();
+    }
+
+    private static void maybeStartCompanionHud(
+            MtlsWebSocketServer wsServer, AtomicBoolean stopping) {
+        final Map<String, String> env = System.getenv();
+        Thread hud = new Thread(() -> {
+            TransportRetryPolicy retry = new TransportRetryPolicy();
+            boolean publishedVisible = false;
+            while (!stopping.get()) {
+                long now = System.currentTimeMillis();
+                CompanionHudLiveSource.pingKeepAlive(env, retry, now);
+                CompanionHudAlerts.Snapshot snap = CompanionHudLiveSource.read(env);
+                boolean visible = snap.visible();
+                if (visible || publishedVisible) {
+                    wsServer.broadcastCompanionHud(CompanionHudAlerts.toJson(snap));
+                    publishedVisible = visible;
+                }
+                try {
+                    Thread.sleep(1_000L);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }, "chaosterm-companion-hud");
         hud.setDaemon(true);
         hud.start();
     }

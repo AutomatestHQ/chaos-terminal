@@ -2695,7 +2695,7 @@ public final class AnsiTerminalBuffer {
 
     private void finishStringIgnore() {
         if (dcsCapture) {
-            String unwrapped = AnsiTerminalTextSupport.unwrapTmuxDcsOsc52(stringIgnoreBuf.toString());
+            String unwrapped = AnsiTerminalTextSupport.unwrapTmuxDcsOsc(stringIgnoreBuf.toString());
             if (unwrapped != null) {
                 handleOsc(unwrapped);
             }
@@ -2874,35 +2874,44 @@ public final class AnsiTerminalBuffer {
                     enqueueOscNotification(new OscNotification(777, nTitle, nBody, ++oscSequenceCounter), false);
                 }
             }
-        } else if ("133".equals(code)) {
-            String trimmed = rest.trim();
-            if (!trimmed.isEmpty()) {
-                char mark = Character.toUpperCase(trimmed.charAt(0));
-                if (mark == 'A' || mark == 'B' || mark == 'C' || mark == 'D') {
-                    int exitCode = -1;
-                    if (mark == 'D') {
-                        int semi2 = trimmed.indexOf(';');
-                        if (semi2 >= 0) {
-                            String tail = trimmed.substring(semi2 + 1).trim();
-                            int semi3 = tail.indexOf(';');
-                            String codeStr = (semi3 >= 0 ? tail.substring(0, semi3) : tail).trim();
-                            if (!codeStr.isEmpty()) {
-                                exitCode = parseSingleParam(codeStr, -1);
-                            }
-                        }
-                    }
-                    long seq = ++oscSequenceCounter;
-                    this.latestOscShellMark = new OscShellMark(mark, exitCode, seq);
-                    if (mark == 'C') {
-                        osc133CommandStartSeq = seq;
-                        osc133CommandStartRow = cursorRow;
-                    } else if (mark == 'D' && osc133CommandStartSeq > 0L) {
-                        lastCommandOutput = snapshotCommandOutput(osc133CommandStartRow, cursorRow);
-                        lastCommandExitCode = exitCode;
-                        osc133CommandStartSeq = 0L;
-                    }
+        } else if ("133".equals(code) || "633".equals(code)) {
+            handleOscShellMark(rest);
+        }
+    }
+
+    private void handleOscShellMark(String rest) {
+        if (rest == null) {
+            return;
+        }
+        String trimmed = rest.trim();
+        if (trimmed.isEmpty()) {
+            return;
+        }
+        char mark = Character.toUpperCase(trimmed.charAt(0));
+        if (mark != 'A' && mark != 'B' && mark != 'C' && mark != 'D') {
+            return;
+        }
+        int exitCode = -1;
+        if (mark == 'D') {
+            int semi2 = trimmed.indexOf(';');
+            if (semi2 >= 0) {
+                String tail = trimmed.substring(semi2 + 1).trim();
+                int semi3 = tail.indexOf(';');
+                String codeStr = (semi3 >= 0 ? tail.substring(0, semi3) : tail).trim();
+                if (!codeStr.isEmpty()) {
+                    exitCode = parseSingleParam(codeStr, -1);
                 }
             }
+        }
+        long seq = ++oscSequenceCounter;
+        this.latestOscShellMark = new OscShellMark(mark, exitCode, seq);
+        if (mark == 'C') {
+            osc133CommandStartSeq = seq;
+            osc133CommandStartRow = cursorRow;
+        } else if (mark == 'D' && osc133CommandStartSeq > 0L) {
+            lastCommandOutput = snapshotCommandOutput(osc133CommandStartRow, cursorRow);
+            lastCommandExitCode = exitCode;
+            osc133CommandStartSeq = 0L;
         }
     }
 

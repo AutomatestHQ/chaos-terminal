@@ -223,6 +223,9 @@ public final class ChaosDaemonCliSecurityTest {
                         || exit == ChaosDaemonMain.EX_UNAVAILABLE,
                 "unexpected status-json exit " + exit);
         Assert.assertTrue(json.contains("\"tmuxReady\":true") || json.contains("\"tmuxReady\":false"), json);
+        Assert.assertTrue(json.contains("\"mcp_policy_alert\":"), json);
+        Assert.assertTrue(json.contains("\"lsp_heap_alert\":"), json);
+        Assert.assertTrue(json.contains("\"browser_guard\":"), json);
         Assert.assertEquals(
                 json.contains("\"tmuxReady\":true"),
                 PtySessionManager.probeTmuxAvailable(),

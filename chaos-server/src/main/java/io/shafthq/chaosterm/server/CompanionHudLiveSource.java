@@ -1,0 +1,349 @@
+package io.shafthq.chaosterm.server;
+
+import io.shafthq.chaosterm.core.BrowserGuardPillMapper;
+import io.shafthq.chaosterm.core.CompanionHudAlerts;
+import io.shafthq.chaosterm.core.StrictJson;
+import io.shafthq.chaosterm.core.TransportRetryPolicy;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.OpenOption;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Bounded companion HUD probe for {@code --status-json} and the live overlay broadcast.
+ * Emits no paths, cmdlines, or secrets. Optional operator overrides win over local {@code /proc} scans.
+ */
+public final class CompanionHudLiveSource {
+
+    public static final String ENV_MCP_ALERT = "CHAOSTERM_MCP_POLICY_ALERT";
+    public static final String ENV_LSP_HEAP = "CHAOSTERM_LSP_HEAP_ALERT";
+    public static final String ENV_BROWSER_GUARD = "CHAOSTERM_BROWSER_GUARD_JSON";
+    public static final String ENV_STATUS_FILE = "CHAOSTERM_COMPANION_STATUS_FILE";
+    public static final String ENV_KEEPALIVE_URL = "CHAOSTERM_MCP_KEEPALIVE_URL";
+    public static final long LSP_HEAP_ALERT_BYTES = 1_536L * 1024L * 1024L;
+    public static final int MAX_PROC_SCAN = 1_024;
+    public static final long MAX_STATUS_FILE_BYTES = 4_096L;
+    public static final int KEEPALIVE_TIMEOUT_MS = 200;
+
+    private static final Set<OpenOption> OPEN_READ_NOFOLLOW =
+            Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+
+    private CompanionHudLiveSource() {}
+
+    public static CompanionHudAlerts.Snapshot read(Map<String, String> env) {
+        Map<String, String> safeEnv = env == null ? Map.of() : env;
+        CompanionHudAlerts.Snapshot fileSnap = readStatusFile(safeEnv);
+        String mcp = CompanionHudAlerts.normalizeMcpAlert(trimToEmpty(safeEnv.get(ENV_MCP_ALERT)));
+        Boolean lspOverride = parseBoolOverride(safeEnv.get(ENV_LSP_HEAP));
+        BrowserGuardPillMapper.GuardSnapshot guard = parseGuardOverride(safeEnv.get(ENV_BROWSER_GUARD));
+        if (fileSnap != null) {
+            if (mcp == null) {
+                mcp = fileSnap.mcpPolicyAlert();
+            }
+            if (lspOverride == null) {
+                lspOverride = Boolean.valueOf(fileSnap.lspHeapAlert());
+            }
+            if (guard == null) {
+                guard = fileSnap.browserGuard();
+            }
+        }
+        if (mcp == null) {
+            mcp = scanMcpPolicyAlert();
+        }
+        boolean lsp = lspOverride != null ? lspOverride.booleanValue() : scanLspHeapAlert();
+        if (guard == null) {
+            guard = BrowserGuardPillMapper.GuardSnapshot.empty();
+        }
+        return new CompanionHudAlerts.Snapshot(mcp, lsp, guard);
+    }
+
+    public static boolean pingKeepAlive(Map<String, String> env, TransportRetryPolicy policy, long nowMs) {
+        String url = env == null ? "" : trimToEmpty(env.get(ENV_KEEPALIVE_URL));
+        if (url.isEmpty()) {
+            if (policy != null) {
+                policy.onHealthy(nowMs);
+            }
+            return true;
+        }
+        HttpURLConnection conn = null;
+        try {
+            URI uri = URI.create(url);
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+            if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                if (policy != null) {
+                    policy.onDrop();
+                }
+                return false;
+            }
+            conn = (HttpURLConnection) uri.toURL().openConnection();
+            conn.setConnectTimeout(KEEPALIVE_TIMEOUT_MS);
+            conn.setReadTimeout(KEEPALIVE_TIMEOUT_MS);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestMethod("GET");
+            int status = conn.getResponseCode();
+            boolean ok = TransportRetryPolicy.isKeepAliveAccepted(status);
+            if (policy != null) {
+                if (ok) {
+                    policy.onHealthy(nowMs);
+                } else {
+                    policy.onDrop();
+                }
+            }
+            return ok;
+        } catch (Exception ignored) {
+            if (policy != null) {
+                policy.onDrop();
+            }
+            return false;
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    static String scanMcpPolicyAlert() {
+        Path proc = Path.of("/proc");
+        if (!Files.isDirectory(proc)) {
+            return null;
+        }
+        boolean unpinned = false;
+        int scanned = 0;
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(proc)) {
+            for (Path pidDir : stream) {
+                if (scanned >= MAX_PROC_SCAN) {
+                    break;
+                }
+                String name = pidDir.getFileName().toString();
+                if (!isPidName(name)) {
+                    continue;
+                }
+                scanned++;
+                String cmdline = readCmdline(pidDir.resolve("cmdline"));
+                if (cmdline.isEmpty()) {
+                    continue;
+                }
+                String lower = cmdline.toLowerCase(Locale.ROOT);
+                if (looksCopyleft(lower)) {
+                    return CompanionHudAlerts.ALERT_COPYLEFT;
+                }
+                if (looksUnpinned(lower)) {
+                    unpinned = true;
+                }
+            }
+        } catch (IOException ignored) {
+            return unpinned ? CompanionHudAlerts.ALERT_UNPINNED : null;
+        }
+        return unpinned ? CompanionHudAlerts.ALERT_UNPINNED : null;
+    }
+
+    static boolean scanLspHeapAlert() {
+        Path proc = Path.of("/proc");
+        if (!Files.isDirectory(proc)) {
+            return false;
+        }
+        long rssBytes = 0L;
+        int scanned = 0;
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(proc)) {
+            for (Path pidDir : stream) {
+                if (scanned >= MAX_PROC_SCAN) {
+                    break;
+                }
+                String name = pidDir.getFileName().toString();
+                if (!isPidName(name)) {
+                    continue;
+                }
+                scanned++;
+                String cmdline = readCmdline(pidDir.resolve("cmdline")).toLowerCase(Locale.ROOT);
+                if (!looksLanguageServer(cmdline)) {
+                    continue;
+                }
+                rssBytes += readVmRssBytes(pidDir.resolve("status"));
+                if (rssBytes > LSP_HEAP_ALERT_BYTES) {
+                    return true;
+                }
+            }
+        } catch (IOException ignored) {
+            return false;
+        }
+        return rssBytes > LSP_HEAP_ALERT_BYTES;
+    }
+
+    private static CompanionHudAlerts.Snapshot readStatusFile(Map<String, String> env) {
+        String rawPath = trimToEmpty(env.get(ENV_STATUS_FILE));
+        if (rawPath.isEmpty()) {
+            return null;
+        }
+        Path path = Path.of(rawPath);
+        try {
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                return null;
+            }
+            long size = Files.size(path);
+            if (size <= 0L || size > MAX_STATUS_FILE_BYTES) {
+                return null;
+            }
+            byte[] raw;
+            try (InputStream in = Files.newInputStream(path, OPEN_READ_NOFOLLOW.toArray(new OpenOption[0]))) {
+                raw = in.readNBytes((int) MAX_STATUS_FILE_BYTES);
+            }
+            String json = new String(raw, StandardCharsets.UTF_8).trim();
+            return CompanionHudAlerts.parseStatusJson(json);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static BrowserGuardPillMapper.GuardSnapshot parseGuardOverride(String raw) {
+        String trimmed = trimToEmpty(raw);
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        try {
+            Object parsed = StrictJson.parse(trimmed, 1_024, 4);
+            return BrowserGuardPillMapper.parse(parsed);
+        } catch (RuntimeException ignored) {
+            return BrowserGuardPillMapper.GuardSnapshot.empty();
+        }
+    }
+
+    private static Boolean parseBoolOverride(String raw) {
+        String trimmed = trimToEmpty(raw);
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if ("true".equalsIgnoreCase(trimmed) || "1".equals(trimmed)) {
+            return Boolean.TRUE;
+        }
+        if ("false".equalsIgnoreCase(trimmed) || "0".equals(trimmed)) {
+            return Boolean.FALSE;
+        }
+        return null;
+    }
+
+    private static boolean looksCopyleft(String cmdline) {
+        return cmdline.contains("serena-agent")
+                || cmdline.contains("oraios/serena")
+                || cmdline.contains("gpl-3.0")
+                || cmdline.contains("agpl-3.0");
+    }
+
+    private static boolean looksUnpinned(String cmdline) {
+        if (cmdline.contains("@latest")) {
+            return true;
+        }
+        if (cmdline.contains("git+https://") && !cmdline.contains("@sha256:") && !hasGitCommitPin(cmdline)) {
+            return true;
+        }
+        return (cmdline.contains("uvx ") || cmdline.contains("npx ") || cmdline.startsWith("uvx") || cmdline.startsWith("npx"))
+                && cmdline.contains("@latest");
+    }
+
+    private static boolean hasGitCommitPin(String cmdline) {
+        int at = cmdline.lastIndexOf('@');
+        if (at < 0 || at + 8 >= cmdline.length()) {
+            return false;
+        }
+        int hex = 0;
+        for (int i = at + 1; i < cmdline.length(); i++) {
+            char c = cmdline.charAt(i);
+            if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+                hex++;
+            } else {
+                break;
+            }
+        }
+        return hex >= 7;
+    }
+
+    private static boolean looksLanguageServer(String cmdline) {
+        return cmdline.contains("jdtls")
+                || cmdline.contains("eclipse.jdt")
+                || cmdline.contains("pylsp")
+                || cmdline.contains("pyright")
+                || cmdline.contains("rust-analyzer")
+                || cmdline.contains("gopls")
+                || cmdline.contains("clangd")
+                || cmdline.contains("typescript-language-server")
+                || cmdline.contains("lua-language-server")
+                || cmdline.contains("kotlin-language-server");
+    }
+
+    private static String readCmdline(Path path) {
+        try {
+            if (!Files.isReadable(path)) {
+                return "";
+            }
+            byte[] raw = Files.readAllBytes(path);
+            if (raw.length == 0) {
+                return "";
+            }
+            int cap = Math.min(raw.length, 2_048);
+            StringBuilder sb = new StringBuilder(cap);
+            for (int i = 0; i < cap; i++) {
+                byte b = raw[i];
+                sb.append(b == 0 ? ' ' : (char) (b & 0xff));
+            }
+            return sb.toString();
+        } catch (IOException ignored) {
+            return "";
+        }
+    }
+
+    private static long readVmRssBytes(Path statusPath) {
+        try {
+            if (!Files.isReadable(statusPath)) {
+                return 0L;
+            }
+            byte[] raw = Files.readAllBytes(statusPath);
+            String text = new String(raw, StandardCharsets.US_ASCII);
+            int idx = text.indexOf("VmRSS:");
+            if (idx < 0) {
+                return 0L;
+            }
+            int i = idx + 6;
+            while (i < text.length() && (text.charAt(i) == ' ' || text.charAt(i) == '\t')) {
+                i++;
+            }
+            long kb = 0L;
+            while (i < text.length()) {
+                char c = text.charAt(i);
+                if (c < '0' || c > '9') {
+                    break;
+                }
+                kb = kb * 10L + (c - '0');
+                i++;
+            }
+            return kb * 1024L;
+        } catch (IOException ignored) {
+            return 0L;
+        }
+    }
+
+    private static boolean isPidName(String name) {
+        if (name == null || name.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String trimToEmpty(String raw) {
+        return raw == null ? "" : raw.trim();
+    }
+}

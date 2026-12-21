@@ -38,6 +38,8 @@ import io.shafthq.chaosterm.core.TerminalSecurityWarningDetector;
 import io.shafthq.chaosterm.core.TerminalKeyEncoder;
 import io.shafthq.chaosterm.core.TerminalScrollController;
 import io.shafthq.chaosterm.core.TuiClickableItemResolver;
+import io.shafthq.chaosterm.core.BrowserGuardPillMapper;
+import io.shafthq.chaosterm.core.CompanionHudAlerts;
 import io.shafthq.chaosterm.core.StreamingLeaseHud;
 import io.shafthq.chaosterm.core.WsEnvelope;
 import java.util.Collections;
@@ -142,6 +144,7 @@ public final class MainActivity extends Activity
     private boolean watchStartedForCurrentResume = false;
     private boolean securityWarningPillVisible = false;
     private boolean leasePillVisible = false;
+    private boolean companionPillVisible = false;
     private boolean pendingUiRefreshOnResume = false;
     private int lastInsetLeft = -1, lastInsetTop = -1, lastInsetRight = -1, lastInsetBottom = -1;
     private int lastLegacyNonImeBottomInsetPx = 0;
@@ -1950,10 +1953,44 @@ public final class MainActivity extends Activity
     }
 
     @Override
+    public void onCompanionHud(CompanionHudAlerts.Snapshot snapshot) {
+        if (statusPillOverlay == null) {
+            return;
+        }
+        String label = CompanionHudAlerts.formatPillBar(snapshot);
+        if (label.isEmpty()) {
+            if (companionPillVisible) {
+                statusPillOverlay.hide();
+                companionPillVisible = false;
+            }
+            return;
+        }
+        ThemePalette pal = currentPalette();
+        String tone = CompanionHudAlerts.dominantTone(snapshot);
+        int fg = pal.textPrimary;
+        int bg = pal.bgElevated;
+        if ("red".equals(tone)) {
+            fg = pal.red;
+            bg = pal.redTint;
+        } else if (BrowserGuardPillMapper.TONE_BLUE.equals(tone)) {
+            fg = pal.accentBlue;
+            bg = pal.deepIonTint;
+        } else {
+            fg = pal.amber;
+            bg = pal.amberTint;
+        }
+        securityWarningPillVisible = false;
+        leasePillVisible = false;
+        companionPillVisible = true;
+        statusPillOverlay.show(label, fg, bg);
+    }
+
+    @Override
     public void onEmergencyStopAck(String ackJson) {
         if (statusPillOverlay != null) {
             securityWarningPillVisible = false;
             leasePillVisible = false;
+            companionPillVisible = false;
             statusPillOverlay.show(ackJson == null ? "STOP" : ackJson);
         }
     }
