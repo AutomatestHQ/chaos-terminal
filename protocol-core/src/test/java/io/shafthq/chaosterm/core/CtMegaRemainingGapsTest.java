@@ -174,6 +174,47 @@ public final class CtMegaRemainingGapsTest {
     }
 
     @Test
+    public void logicalLineCapWideReflowCookedOscAndSingleRowPin() {
+        AnsiTerminalBuffer capped = new AnsiTerminalBuffer(40, 8, 32);
+        StringBuilder flood = new StringBuilder();
+        for (int i = 0; i < 20_000; i++) {
+            flood.append('A');
+        }
+        capped.appendAnsi(flood.toString());
+        String[] lines = capped.snapshotPlainText().split("\n", -1);
+        int longest = 0;
+        for (int i = 0; i < lines.length; i++) {
+            longest = Math.max(longest, lines[i].length());
+        }
+        Assert.assertTrue(
+                longest <= AnsiTerminalBuffer.MAX_LOGICAL_LINE_CHARS,
+                "logical line must stay at the 16 KiB cap, got " + longest);
+
+        AnsiTerminalBuffer wide = new AnsiTerminalBuffer(240, 8, 64);
+        Assert.assertEquals(wide.cols(), AnsiTerminalBuffer.MAX_TERMINAL_COLS);
+        wide.appendAnsi("WIDE-REFLOW-LINE");
+        wide.resize(40, 8);
+        Assert.assertEquals(wide.cols(), 40);
+        Assert.assertTrue(wide.snapshotPlainText().contains("WIDE-REFLOW-LINE"), wide.snapshotPlainText());
+        Assert.assertEquals(AnsiTerminalBuffer.clampCols(65_535), AnsiTerminalBuffer.MAX_TERMINAL_COLS);
+
+        AnsiTerminalBuffer cooked = new AnsiTerminalBuffer(40, 8, 32);
+        Assert.assertTrue(cooked.cookedMode());
+        cooked.appendAnsi("\u001b]10;?\u0007\u001b]11;?\u0007");
+        Assert.assertTrue(cooked.drainHostReplies().isEmpty());
+
+        AnsiTerminalBuffer oneRow = new AnsiTerminalBuffer(40, 1, 1);
+        Assert.assertEquals(oneRow.rows(), 1);
+        StringBuilder hist = new StringBuilder();
+        for (int i = 0; i < 8; i++) {
+            hist.append("ROWPIN-").append(i).append('\n');
+        }
+        oneRow.appendAnsi(hist.toString());
+        Assert.assertTrue(oneRow.snapshotPlainText().contains("ROWPIN-7"), oneRow.snapshotPlainText());
+        Assert.assertTrue(oneRow.rows() < 2);
+    }
+
+    @Test
     public void pageChunkDropsOversizedPagesInsteadOfRecycling() {
         PageChunk chunk = PageChunk.acquire();
         String huge = "x".repeat(300_000);
