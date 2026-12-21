@@ -2,6 +2,9 @@ package io.shafthq.chaosterm.server;
 
 import io.shafthq.chaosterm.core.CompanionHudAlerts;
 import io.shafthq.chaosterm.core.TransportRetryPolicy;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 import org.testng.Assert;
 import org.testng.annotations.Test;
@@ -35,5 +38,53 @@ public final class CompanionHudLiveSourceTest {
         policy.onDrop();
         Assert.assertTrue(CompanionHudLiveSource.pingKeepAlive(Map.of(), policy, 5_000L));
         Assert.assertFalse(policy.permanentlyLockedOut());
+    }
+
+    @Test
+    public void keepAliveRejectsNonLoopbackTargetsWithoutFetching() {
+        TransportRetryPolicy policy = new TransportRetryPolicy();
+        Assert.assertFalse(
+                CompanionHudLiveSource.pingKeepAlive(
+                        Map.of(CompanionHudLiveSource.ENV_KEEPALIVE_URL, "http://example.test/mcp"),
+                        policy,
+                        5_000L));
+        Assert.assertFalse(
+                CompanionHudLiveSource.isLoopbackKeepAliveTarget(
+                        java.net.URI.create("https://169.254.169.254/latest")));
+        Assert.assertTrue(
+                CompanionHudLiveSource.isLoopbackKeepAliveTarget(
+                        java.net.URI.create("http://127.0.0.1:9/health")));
+        Assert.assertEquals(policy.attempts(), 1);
+    }
+
+    @Test
+    public void statusFileOutsideRootIsIgnored() throws Exception {
+        Path root = Files.createTempDirectory("chaosterm-hud-root");
+        Path outside = Files.createTempFile("chaosterm-hud-outside", ".json");
+        Files.writeString(
+                outside,
+                "{\"mcp_policy_alert\":\"COPYLEFT_BLOCKED\",\"lsp_heap_alert\":true}",
+                StandardCharsets.UTF_8);
+        CompanionHudAlerts.Snapshot snap =
+                CompanionHudLiveSource.read(
+                        Map.of(
+                                CompanionHudLiveSource.ENV_STATUS_ROOT,
+                                root.toAbsolutePath().toString(),
+                                CompanionHudLiveSource.ENV_STATUS_FILE,
+                                outside.toAbsolutePath().toString()));
+        Assert.assertNull(snap.mcpPolicyAlert());
+        Path inside = root.resolve("companion-status.json");
+        Files.writeString(
+                inside,
+                "{\"mcp_policy_alert\":\"COPYLEFT_BLOCKED\",\"lsp_heap_alert\":false}",
+                StandardCharsets.UTF_8);
+        CompanionHudAlerts.Snapshot allowed =
+                CompanionHudLiveSource.read(
+                        Map.of(
+                                CompanionHudLiveSource.ENV_STATUS_ROOT,
+                                root.toAbsolutePath().toString(),
+                                CompanionHudLiveSource.ENV_STATUS_FILE,
+                                inside.toAbsolutePath().toString()));
+        Assert.assertEquals(allowed.mcpPolicyAlert(), CompanionHudAlerts.ALERT_COPYLEFT);
     }
 }

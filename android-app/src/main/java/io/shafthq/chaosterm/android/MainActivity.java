@@ -40,6 +40,7 @@ import io.shafthq.chaosterm.core.TerminalScrollController;
 import io.shafthq.chaosterm.core.TuiClickableItemResolver;
 import io.shafthq.chaosterm.core.BrowserGuardPillMapper;
 import io.shafthq.chaosterm.core.CompanionHudAlerts;
+import io.shafthq.chaosterm.core.OverlayPillComposer;
 import io.shafthq.chaosterm.core.StreamingLeaseHud;
 import io.shafthq.chaosterm.core.WsEnvelope;
 import java.util.Collections;
@@ -145,6 +146,10 @@ public final class MainActivity extends Activity
     private boolean securityWarningPillVisible = false;
     private boolean leasePillVisible = false;
     private boolean companionPillVisible = false;
+    private String lastSecurityPillLabel = "";
+    private String lastLeasePillLabel = "";
+    private String lastCompanionPillLabel = "";
+    private String lastCompanionTone = "";
     private boolean pendingUiRefreshOnResume = false;
     private int lastInsetLeft = -1, lastInsetTop = -1, lastInsetRight = -1, lastInsetBottom = -1;
     private int lastLegacyNonImeBottomInsetPx = 0;
@@ -699,9 +704,9 @@ public final class MainActivity extends Activity
         TerminalSecurityWarningDetector.Warning warning =
                 TerminalSecurityWarningDetector.scan(active.buffer().snapshotPlainText());
         if (warning.kind() != TerminalSecurityWarningDetector.WarningKind.NONE) {
-            statusPillOverlay.show(warning.detail());
+            lastSecurityPillLabel = warning.detail() == null ? "" : warning.detail();
             securityWarningPillVisible = true;
-            leasePillVisible = false;
+            refreshHudOverlay();
         } else {
             hideSecurityWarningPillIfShown();
         }
@@ -709,9 +714,41 @@ public final class MainActivity extends Activity
 
     private void hideSecurityWarningPillIfShown() {
         if (securityWarningPillVisible && statusPillOverlay != null) {
-            statusPillOverlay.hide();
+            lastSecurityPillLabel = "";
             securityWarningPillVisible = false;
+            refreshHudOverlay();
         }
+    }
+
+    private void refreshHudOverlay() {
+        if (statusPillOverlay == null) {
+            return;
+        }
+        String combined =
+                OverlayPillComposer.compose(
+                        lastSecurityPillLabel, lastLeasePillLabel, lastCompanionPillLabel);
+        if (combined.isEmpty()) {
+            statusPillOverlay.hide();
+            return;
+        }
+        if (lastCompanionPillLabel.isEmpty() || !lastSecurityPillLabel.isEmpty()) {
+            statusPillOverlay.show(combined);
+            return;
+        }
+        ThemePalette pal = currentPalette();
+        int fg = pal.textPrimary;
+        int bg = pal.bgElevated;
+        if ("red".equals(lastCompanionTone)) {
+            fg = pal.red;
+            bg = pal.redTint;
+        } else if (BrowserGuardPillMapper.TONE_BLUE.equals(lastCompanionTone)) {
+            fg = pal.accentBlue;
+            bg = pal.deepIonTint;
+        } else {
+            fg = pal.amber;
+            bg = pal.amberTint;
+        }
+        statusPillOverlay.show(combined, fg, bg);
     }
 
     @Override
@@ -1941,15 +1978,14 @@ public final class MainActivity extends Activity
         }
         String label = StreamingLeaseHud.format(remainingTtlMs, denialLayer);
         if (label.isEmpty()) {
-            if (leasePillVisible) {
-                statusPillOverlay.hide();
-                leasePillVisible = false;
-            }
+            lastLeasePillLabel = "";
+            leasePillVisible = false;
+            refreshHudOverlay();
             return;
         }
-        securityWarningPillVisible = false;
+        lastLeasePillLabel = label;
         leasePillVisible = true;
-        statusPillOverlay.show(label);
+        refreshHudOverlay();
     }
 
     @Override
@@ -1959,30 +1995,16 @@ public final class MainActivity extends Activity
         }
         String label = CompanionHudAlerts.formatPillBar(snapshot);
         if (label.isEmpty()) {
-            if (companionPillVisible) {
-                statusPillOverlay.hide();
-                companionPillVisible = false;
-            }
+            lastCompanionPillLabel = "";
+            lastCompanionTone = "";
+            companionPillVisible = false;
+            refreshHudOverlay();
             return;
         }
-        ThemePalette pal = currentPalette();
-        String tone = CompanionHudAlerts.dominantTone(snapshot);
-        int fg = pal.textPrimary;
-        int bg = pal.bgElevated;
-        if ("red".equals(tone)) {
-            fg = pal.red;
-            bg = pal.redTint;
-        } else if (BrowserGuardPillMapper.TONE_BLUE.equals(tone)) {
-            fg = pal.accentBlue;
-            bg = pal.deepIonTint;
-        } else {
-            fg = pal.amber;
-            bg = pal.amberTint;
-        }
-        securityWarningPillVisible = false;
-        leasePillVisible = false;
+        lastCompanionPillLabel = label;
+        lastCompanionTone = CompanionHudAlerts.dominantTone(snapshot);
         companionPillVisible = true;
-        statusPillOverlay.show(label, fg, bg);
+        refreshHudOverlay();
     }
 
     @Override
@@ -1991,6 +2013,10 @@ public final class MainActivity extends Activity
             securityWarningPillVisible = false;
             leasePillVisible = false;
             companionPillVisible = false;
+            lastSecurityPillLabel = "";
+            lastLeasePillLabel = "";
+            lastCompanionPillLabel = "";
+            lastCompanionTone = "";
             statusPillOverlay.show(ackJson == null ? "STOP" : ackJson);
         }
     }

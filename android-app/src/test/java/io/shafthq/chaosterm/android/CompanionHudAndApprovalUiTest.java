@@ -23,7 +23,9 @@ public final class CompanionHudAndApprovalUiTest {
         String main = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
         Assert.assertTrue(main.contains("onCompanionHud"));
         Assert.assertTrue(main.contains("CompanionHudAlerts.formatPillBar"));
+        Assert.assertTrue(main.contains("OverlayPillComposer.compose"));
         Assert.assertTrue(main.contains("statusPillOverlay.show"));
+        Assert.assertFalse(main.contains("leasePillVisible = false;\n        companionPillVisible = true"));
         String sheet =
                 readAndroidSource("src/main/java/io/shafthq/chaosterm/android/AguiInterruptApprovalSheet.java");
         Assert.assertTrue(sheet.contains("LeaseStepSummaryFormatter.fromInterrupt"));

@@ -97,5 +97,21 @@ public final class CompanionHudAndLeaseSummaryTest {
         Assert.assertTrue(summary.binaries().contains("echo"));
         Assert.assertTrue(summary.binaries().contains("python3"));
         Assert.assertTrue(summary.fullArgv().contains("print(1)"));
+        Assert.assertEquals(
+                summary.stepsSha256(),
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        Assert.assertTrue(summary.preview().contains(summary.stepsSha256()), summary.preview());
+    }
+
+    @Test
+    public void overlayComposerKeepsLeaseAndCompanionVisibleTogether() {
+        String combined =
+                OverlayPillComposer.compose("WARN paste", "LEASE 12s", "MCP-UNPINNED · DOM-GUARD");
+        Assert.assertTrue(combined.contains("WARN paste"), combined);
+        Assert.assertTrue(combined.contains("LEASE 12s"), combined);
+        Assert.assertTrue(combined.contains("MCP-UNPINNED"), combined);
+        Assert.assertTrue(combined.contains("DOM-GUARD"), combined);
+        Assert.assertEquals(OverlayPillComposer.compose("", "LEASE 12s", ""), "LEASE 12s");
+        Assert.assertFalse(OverlayPillComposer.emitsSigwinch());
     }
 }

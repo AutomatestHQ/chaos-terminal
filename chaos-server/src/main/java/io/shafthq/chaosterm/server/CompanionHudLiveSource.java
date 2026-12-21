@@ -29,6 +29,7 @@ public final class CompanionHudLiveSource {
     public static final String ENV_LSP_HEAP = "CHAOSTERM_LSP_HEAP_ALERT";
     public static final String ENV_BROWSER_GUARD = "CHAOSTERM_BROWSER_GUARD_JSON";
     public static final String ENV_STATUS_FILE = "CHAOSTERM_COMPANION_STATUS_FILE";
+    public static final String ENV_STATUS_ROOT = "CHAOSTERM_COMPANION_STATUS_ROOT";
     public static final String ENV_KEEPALIVE_URL = "CHAOSTERM_MCP_KEEPALIVE_URL";
     public static final long LSP_HEAP_ALERT_BYTES = 1_536L * 1024L * 1024L;
     public static final int MAX_PROC_SCAN = 1_024;
@@ -80,6 +81,12 @@ public final class CompanionHudLiveSource {
             URI uri = URI.create(url);
             String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
             if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                if (policy != null) {
+                    policy.onDrop();
+                }
+                return false;
+            }
+            if (!isLoopbackKeepAliveTarget(uri)) {
                 if (policy != null) {
                     policy.onDrop();
                 }
@@ -184,9 +191,12 @@ public final class CompanionHudLiveSource {
         if (rawPath.isEmpty()) {
             return null;
         }
-        Path path = Path.of(rawPath);
+        Path path = resolveStatusFile(safePath(rawPath), env);
+        if (path == null) {
+            return null;
+        }
         try {
-            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
                 return null;
             }
             long size = Files.size(path);
@@ -341,6 +351,54 @@ public final class CompanionHudLiveSource {
             }
         }
         return true;
+    }
+
+    static boolean isLoopbackKeepAliveTarget(URI uri) {
+        if (uri == null || uri.getUserInfo() != null) {
+            return false;
+        }
+        String host = uri.getHost();
+        if (host == null || host.isEmpty()) {
+            return false;
+        }
+        String lower = host.toLowerCase(Locale.ROOT);
+        return "localhost".equals(lower)
+                || "127.0.0.1".equals(lower)
+                || "::1".equals(lower)
+                || "[::1]".equals(lower);
+    }
+
+    static Path resolveStatusFile(Path requested, Map<String, String> env) {
+        if (requested == null) {
+            return null;
+        }
+        try {
+            Path root = statusRoot(env);
+            Path resolved =
+                    requested.isAbsolute()
+                            ? requested.toAbsolutePath().normalize()
+                            : root.resolve(requested).toAbsolutePath().normalize();
+            if (!resolved.startsWith(root)) {
+                return null;
+            }
+            return resolved;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static Path statusRoot(Map<String, String> env) {
+        String raw = env == null ? "" : trimToEmpty(env.get(ENV_STATUS_ROOT));
+        Path root = raw.isEmpty() ? Path.of("").toAbsolutePath() : Path.of(raw).toAbsolutePath();
+        return root.normalize();
+    }
+
+    private static Path safePath(String rawPath) {
+        try {
+            return Path.of(rawPath);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     private static String trimToEmpty(String raw) {

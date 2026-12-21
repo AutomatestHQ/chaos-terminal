@@ -50,8 +50,10 @@ public final class LeaseStepSummaryFormatter {
             return format(Collections.<Step>emptyList(), "");
         }
         List<Step> steps = parseSteps(interrupt.canonicalPayload());
-        String fallbackSha = interrupt.payloadSha256() == null ? "" : interrupt.payloadSha256();
-        return format(steps, fallbackSha);
+        String signed = interrupt.payloadSha256() == null ? "" : interrupt.payloadSha256();
+        String declaredSteps = declaredStepsSha256(interrupt.canonicalPayload());
+        String digest = declaredSteps.isEmpty() ? signed : declaredSteps;
+        return format(steps, digest);
     }
 
     public static Summary format(List<Step> steps) {
@@ -89,9 +91,11 @@ public final class LeaseStepSummaryFormatter {
                 binaries.add(base);
             }
         }
-        String sha = sha256Hex(canonical.toString());
-        if (sha.isEmpty() && fallbackSha256 != null) {
+        String sha = "";
+        if (fallbackSha256 != null && fallbackSha256.trim().length() == 64) {
             sha = fallbackSha256.trim().toLowerCase(Locale.ROOT);
+        } else {
+            sha = sha256Hex(canonical.toString());
         }
         StringBuilder preview = new StringBuilder();
         preview.append(count).append(count == 1 ? " step" : " steps");
@@ -121,6 +125,34 @@ public final class LeaseStepSummaryFormatter {
 
     public static boolean emitsSigwinch() {
         return false;
+    }
+
+    static String declaredStepsSha256(String canonicalPayload) {
+        if (canonicalPayload == null) {
+            return "";
+        }
+        String trimmed = canonicalPayload.trim();
+        if (trimmed.isEmpty() || trimmed.charAt(0) != '{') {
+            return "";
+        }
+        try {
+            Map<String, Object> map =
+                    StrictJson.parseObjectRejectingDuplicateKeys(
+                            trimmed,
+                            AguiInterruptEnvelope.MAX_PAYLOAD_CHARS,
+                            StrictJson.DEFAULT_MAX_DEPTH);
+            Object raw = map.get("steps_sha256");
+            if (raw == null) {
+                raw = map.get("stepsSha256");
+            }
+            if (!(raw instanceof String)) {
+                return "";
+            }
+            String hex = ((String) raw).trim().toLowerCase(Locale.ROOT);
+            return hex.length() == 64 ? hex : "";
+        } catch (RuntimeException ignored) {
+            return "";
+        }
     }
 
     static List<Step> parseSteps(String canonicalPayload) {
