@@ -1403,6 +1403,7 @@ public final class PtySessionManager implements AutoCloseable {
     }
 
     public void writeSessionWatchState(String sessionId, boolean watched, long updatedAtMs) throws IOException {
+        requireActiveSession(sessionId);
         watchStateWriter.write(sessionId, watched, updatedAtMs);
     }
 

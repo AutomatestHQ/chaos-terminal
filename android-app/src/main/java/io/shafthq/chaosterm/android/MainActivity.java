@@ -139,6 +139,7 @@ public final class MainActivity extends Activity
 
     private boolean activityStarted = false;
     private boolean watchStartedForCurrentResume = false;
+    private boolean securityWarningPillVisible = false;
     private boolean pendingUiRefreshOnResume = false;
     private int lastInsetLeft = -1, lastInsetTop = -1, lastInsetRight = -1, lastInsetBottom = -1;
     private int lastLegacyNonImeBottomInsetPx = 0;
@@ -670,6 +671,9 @@ public final class MainActivity extends Activity
                 continue;
             }
             List<Osc52ClipboardArbiter.ClipboardWrite> writes = session.buffer().drainOsc52Writes();
+            if (activeSessionId == null || !activeSessionId.equals(session.sessionId())) {
+                continue;
+            }
             for (int w = 0; w < writes.size(); w++) {
                 Osc52ClipboardArbiter.ClipboardWrite write = writes.get(w);
                 if (write != null && write.text() != null && !write.text().isEmpty()) {
@@ -680,13 +684,27 @@ public final class MainActivity extends Activity
     }
 
     private void updateSecurityWarningPill(TerminalSessionModel active) {
-        if (statusPillOverlay == null || active == null) {
+        if (statusPillOverlay == null) {
+            return;
+        }
+        if (active == null) {
+            hideSecurityWarningPillIfShown();
             return;
         }
         TerminalSecurityWarningDetector.Warning warning =
                 TerminalSecurityWarningDetector.scan(active.buffer().snapshotPlainText());
         if (warning.kind() != TerminalSecurityWarningDetector.WarningKind.NONE) {
             statusPillOverlay.show(warning.detail());
+            securityWarningPillVisible = true;
+        } else {
+            hideSecurityWarningPillIfShown();
+        }
+    }
+
+    private void hideSecurityWarningPillIfShown() {
+        if (securityWarningPillVisible && statusPillOverlay != null) {
+            statusPillOverlay.hide();
+            securityWarningPillVisible = false;
         }
     }
 
@@ -1899,6 +1917,7 @@ public final class MainActivity extends Activity
     @Override
     public void onEmergencyStopAck(String ackJson) {
         if (statusPillOverlay != null) {
+            securityWarningPillVisible = false;
             statusPillOverlay.show(ackJson == null ? "STOP" : ackJson);
         }
     }
