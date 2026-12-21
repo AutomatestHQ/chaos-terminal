@@ -1,6 +1,7 @@
 package io.shafthq.chaosterm.android;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -31,7 +32,9 @@ import io.shafthq.chaosterm.core.AguiInterruptEnvelope;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
 import io.shafthq.chaosterm.core.DeepLinkReviewUriValidator;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
+import io.shafthq.chaosterm.core.Osc52ClipboardArbiter;
 import io.shafthq.chaosterm.core.TerminalHyperlinkSupport;
+import io.shafthq.chaosterm.core.TerminalSecurityWarningDetector;
 import io.shafthq.chaosterm.core.TerminalKeyEncoder;
 import io.shafthq.chaosterm.core.TerminalScrollController;
 import io.shafthq.chaosterm.core.TuiClickableItemResolver;
@@ -136,6 +139,7 @@ public final class MainActivity extends Activity
 
     private boolean activityStarted = false;
     private boolean watchStartedForCurrentResume = false;
+    private boolean securityWarningPillVisible = false;
     private boolean pendingUiRefreshOnResume = false;
     private int lastInsetLeft = -1, lastInsetTop = -1, lastInsetRight = -1, lastInsetBottom = -1;
     private int lastLegacyNonImeBottomInsetPx = 0;
@@ -595,6 +599,9 @@ public final class MainActivity extends Activity
                 pendingUiRefreshOnResume = false;
                 refreshActiveSessionViewport(true, false);
             }
+            sendActiveSessionWatchState(true);
+            mainHandler.removeCallbacks(watchStateHeartbeatRunnable);
+            mainHandler.postDelayed(watchStateHeartbeatRunnable, 60_000L);
         } catch (Throwable t) {
             DiagnosticRetrospectiveStore.getInstance(this)
                     .recordThrowable(
@@ -633,7 +640,72 @@ public final class MainActivity extends Activity
     @Override
     protected void onPause() {
         persistWorkspaceSnapshotAsync();
+        mainHandler.removeCallbacks(watchStateHeartbeatRunnable);
+        sendActiveSessionWatchState(false);
         super.onPause();
+    }
+
+    private final Runnable watchStateHeartbeatRunnable =
+            new Runnable() {
+                @Override
+                public void run() {
+                    sendActiveSessionWatchState(true);
+                    mainHandler.postDelayed(this, 60_000L);
+                }
+            };
+
+    private void sendActiveSessionWatchState(boolean watched) {
+        if (wsClient == null || activeSessionId == null || activeSessionId.trim().isEmpty()) {
+            return;
+        }
+        wsClient.sendSessionWatchState(activeSessionId, watched);
+    }
+
+    private void drainOsc52ClipboardWrites(List<TerminalSessionModel> sessions) {
+        if (sessions == null) {
+            return;
+        }
+        for (int i = 0; i < sessions.size(); i++) {
+            TerminalSessionModel session = sessions.get(i);
+            if (session == null || session.isReplayInProgress()) {
+                continue;
+            }
+            List<Osc52ClipboardArbiter.ClipboardWrite> writes = session.buffer().drainOsc52Writes();
+            if (activeSessionId == null || !activeSessionId.equals(session.sessionId())) {
+                continue;
+            }
+            for (int w = 0; w < writes.size(); w++) {
+                Osc52ClipboardArbiter.ClipboardWrite write = writes.get(w);
+                if (write != null && write.text() != null && !write.text().isEmpty()) {
+                    TerminalUiKit.copyToClipboard(this, "ChaosTerminal OSC 52", write.text());
+                }
+            }
+        }
+    }
+
+    private void updateSecurityWarningPill(TerminalSessionModel active) {
+        if (statusPillOverlay == null) {
+            return;
+        }
+        if (active == null) {
+            hideSecurityWarningPillIfShown();
+            return;
+        }
+        TerminalSecurityWarningDetector.Warning warning =
+                TerminalSecurityWarningDetector.scan(active.buffer().snapshotPlainText());
+        if (warning.kind() != TerminalSecurityWarningDetector.WarningKind.NONE) {
+            statusPillOverlay.show(warning.detail());
+            securityWarningPillVisible = true;
+        } else {
+            hideSecurityWarningPillIfShown();
+        }
+    }
+
+    private void hideSecurityWarningPillIfShown() {
+        if (securityWarningPillVisible && statusPillOverlay != null) {
+            statusPillOverlay.hide();
+            securityWarningPillVisible = false;
+        }
     }
 
     @Override
@@ -1266,6 +1338,8 @@ public final class MainActivity extends Activity
                 (activeSessionId != null && wsClient != null)
                         ? wsClient.getSession(activeSessionId)
                         : null;
+        drainOsc52ClipboardWrites(sessions);
+        updateSecurityWarningPill(active);
         ThemePalette pal = currentPalette();
         int tabBadgePaletteKey = TerminalUiKit.computeTabBadgePaletteKey(pal);
         String foregroundAlertTargetSid = chromeViews.foregroundAlertTargetSessionId();
@@ -1412,6 +1486,9 @@ public final class MainActivity extends Activity
 
         active.pollAndReleaseRedrawFreezeIfReady();
         scheduleNextFreezeExpiryCheckIfNeeded(active);
+        if (keyDockController != null) {
+            keyDockController.refreshSelectTextChip();
+        }
 
         TerminalScrollController scrollCtrl = active.scrollController();
         scrollCtrl.setGlobalAutoFollow(globalAutoFollowEnabled);
@@ -1840,6 +1917,7 @@ public final class MainActivity extends Activity
     @Override
     public void onEmergencyStopAck(String ackJson) {
         if (statusPillOverlay != null) {
+            securityWarningPillVisible = false;
             statusPillOverlay.show(ackJson == null ? "STOP" : ackJson);
         }
     }
@@ -2343,6 +2421,22 @@ public final class MainActivity extends Activity
     }
     @Override public void onUserScrollGestureStarted() { }
     @Override public void onPasteToTerminalRequested(String pasteText) { copySheetController.handlePasteToTerminalRequest(pasteText); }
+    @Override
+    public boolean mouseCaptureActive() {
+        TerminalSessionModel cur =
+                (wsClient != null && activeSessionId != null) ? wsClient.getSession(activeSessionId) : null;
+        return cur != null && cur.buffer().mouseTrackingMode() != 0;
+    }
+    @Override
+    public boolean selectTextBypassEnabled() {
+        return viewportController != null && viewportController.selectTextBypass();
+    }
+    @Override
+    public void setSelectTextBypassEnabled(boolean enabled) {
+        if (viewportController != null) {
+            viewportController.setSelectTextBypass(enabled);
+        }
+    }
     @Override public void onSessionTitleChanged() { chromeViews.invalidateCachedTitle(); sessionListChromeTracker.invalidate(); refreshActiveSessionViewport(true, true); }
     @Override public void onTopHudChildVisibilityChanged() { if (chromeViews != null) chromeViews.syncHeaderSlotVisibility(); }
     @Override public void onRetryIntegrityAndReconnect() { transitionToState(UiState.LOADING); evaluateIntegrityAndBoot(getIntent()); }
@@ -2508,17 +2602,33 @@ public final class MainActivity extends Activity
                             viewportLines, coords.screenRow1Based(), coords.col1Based());
             uri = hit == null ? "" : hit.uri();
         }
-        if (!TerminalHyperlinkSupport.isAllowedHttpUri(uri)) {
+        TerminalHyperlinkSupport.LinkPreview preview =
+                TerminalHyperlinkSupport.previewForConfirmation(uri);
+        if (!preview.openable()) {
             return false;
         }
-        try {
-            Intent view = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uri));
-            view.addCategory(Intent.CATEGORY_BROWSABLE);
-            startActivity(view);
-            return true;
-        } catch (RuntimeException ignored) {
-            return false;
+        final String openUri = uri;
+        String message = preview.displayUri();
+        if (TerminalHyperlinkSupport.isLikelyMedia(uri)) {
+            message = "Media link. Open only if you trust this host.\n" + message;
         }
+        new AlertDialog.Builder(this)
+                .setTitle(preview.host().isEmpty() ? "Open link" : preview.host())
+                .setMessage(message)
+                .setPositiveButton(
+                        "Open",
+                        (dialog, which) -> {
+                            try {
+                                Intent view = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(openUri));
+                                view.addCategory(Intent.CATEGORY_BROWSABLE);
+                                startActivity(view);
+                            } catch (RuntimeException ignored) {
+                                // Fail closed: a missing browser never crashes the terminal.
+                            }
+                        })
+                .setNegativeButton("Cancel", null)
+                .show();
+        return true;
     }
 
     static boolean matchesSnapshotRow(

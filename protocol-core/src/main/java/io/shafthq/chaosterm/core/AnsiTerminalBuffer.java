@@ -73,7 +73,8 @@ public final class AnsiTerminalBuffer {
     private static final int MAX_OSC_CHARS = 4_096;
     private static final int MAX_STRING_IGNORE_CHARS = 65_536;
     private static final int MAX_REP_COUNT = 4_096;
-    public static final long SYNC_OUTPUT_TIMEOUT_NANOS = 600_000_000L;
+    public static final long SYNC_OUTPUT_TIMEOUT_NANOS = 1_000_000_000L;
+    static final int MAX_LOGICAL_LINE_CHARS = 16_384;
     public static final long SHADOW_ERASE_FAST_QUIET_NANOS = 20_000_000L;
     public static final long SHADOW_ERASE_QUIET_NANOS = 80_000_000L;
     public static final long SHADOW_ERASE_MAX_HOLD_NANOS = 800_000_000L;
@@ -362,7 +363,18 @@ public final class AnsiTerminalBuffer {
     private final StringBuilder oscBuf = new StringBuilder(64);
     private boolean oscSawEsc = false;
     private int stringIgnoreLen = 0;
+    private final StringBuilder stringIgnoreBuf = new StringBuilder(64);
+    private boolean dcsCapture = false;
     private String latestTitle = "";
+    private String latestCwd = "";
+    private boolean graphemeClusteringMode = true;
+    private boolean cookedMode = true;
+    private final Osc52ClipboardArbiter osc52Arbiter = new Osc52ClipboardArbiter(System::nanoTime);
+    private final ArrayDeque<String> pendingHostReplies = new ArrayDeque<>();
+    private long osc133CommandStartSeq = 0L;
+    private int osc133CommandStartRow = -1;
+    private String lastCommandOutput = "";
+    private int lastCommandExitCode = -1;
     public static final int MAX_RECENT_OSC_NOTIFICATIONS = 16;
 
     private long standaloneBellCount = 0L;
@@ -536,6 +548,8 @@ public final class AnsiTerminalBuffer {
         this.oscBuf.setLength(0);
         this.oscSawEsc = false;
         this.stringIgnoreLen = 0;
+        this.stringIgnoreBuf.setLength(0);
+        this.dcsCapture = false;
         this.utf8Decoder.reset();
         this.utf8InBuf.clear();
         this.utf8OutBuf.clear();
@@ -550,6 +564,13 @@ public final class AnsiTerminalBuffer {
         this.osc99Drafts.clear();
         this.latestOscProgressState = null;
         this.latestOscShellMark = null;
+        this.latestCwd = "";
+        this.osc52Arbiter.reset();
+        this.pendingHostReplies.clear();
+        this.osc133CommandStartSeq = 0L;
+        this.osc133CommandStartRow = -1;
+        this.lastCommandOutput = "";
+        this.lastCommandExitCode = -1;
         this.committedPrimaryLinesCounter = 0L;
         this.printableCodePointsWritten = 0L;
         this.geometryGeneration++;
@@ -1766,6 +1787,8 @@ public final class AnsiTerminalBuffer {
         oscBuf.setLength(0);
         oscSawEsc = false;
         stringIgnoreLen = 0;
+        stringIgnoreBuf.setLength(0);
+        dcsCapture = false;
         utf8Decoder.reset();
         utf8InBuf.clear();
         hasPendingHighSurrogate = false;
@@ -2224,6 +2247,43 @@ public final class AnsiTerminalBuffer {
         return latestTitle;
     }
 
+    public synchronized String latestCwd() {
+        return latestCwd == null ? "" : latestCwd;
+    }
+
+    public synchronized boolean graphemeClusteringMode() {
+        return graphemeClusteringMode;
+    }
+
+    public synchronized void setCookedMode(boolean cooked) {
+        this.cookedMode = cooked;
+    }
+
+    public synchronized boolean cookedMode() {
+        return cookedMode;
+    }
+
+    public synchronized List<Osc52ClipboardArbiter.ClipboardWrite> drainOsc52Writes() {
+        return osc52Arbiter.drain();
+    }
+
+    public synchronized List<String> drainHostReplies() {
+        if (pendingHostReplies.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<String> out = new ArrayList<>(pendingHostReplies);
+        pendingHostReplies.clear();
+        return Collections.unmodifiableList(out);
+    }
+
+    public synchronized String lastCommandOutput() {
+        return lastCommandOutput == null ? "" : lastCommandOutput;
+    }
+
+    public synchronized int lastCommandExitCode() {
+        return lastCommandExitCode;
+    }
+
     public synchronized long standaloneBellCount() {
         return standaloneBellCount;
     }
@@ -2478,6 +2538,8 @@ public final class AnsiTerminalBuffer {
             case 'P', '_', '^', 'X', 'k' -> {
                 // DCS (ESC P), APC (ESC _), PM (ESC ^), SOS (ESC X), tmux title (ESC k): consume until BEL or ST
                 stringIgnoreLen = 0;
+                stringIgnoreBuf.setLength(0);
+                dcsCapture = (cp == 'P');
                 state = ParserState.STRING_IGNORE;
             }
             case '(', ')', '*', '+' -> state = ParserState.ESC_CHARSET;
@@ -2521,6 +2583,9 @@ public final class AnsiTerminalBuffer {
                 oscBuf.setLength(0);
                 oscSawEsc = false;
                 stringIgnoreLen = 0;
+                stringIgnoreBuf.setLength(0);
+                dcsCapture = false;
+                // Ghostty#13474: DECSET 2027 grapheme clustering survives RIS (do not reset)
                 state = ParserState.GROUND;
             }
             default -> state = ParserState.GROUND;
@@ -2529,25 +2594,48 @@ public final class AnsiTerminalBuffer {
 
     private void processStringIgnore(int cp) {
         if (cp == 0x07 || cp == 0x9C || cp == 0x18 || cp == 0x1A) {
-            stringIgnoreLen = 0;
-            state = ParserState.GROUND;
+            finishStringIgnore();
         } else if (cp == 0x1B) {
             state = ParserState.STRING_IGNORE_ESC;
         } else if (++stringIgnoreLen >= MAX_STRING_IGNORE_CHARS) {
+            stringIgnoreBuf.setLength(0);
+            dcsCapture = false;
             stringIgnoreLen = 0;
             state = ParserState.GROUND;
+        } else if (dcsCapture && stringIgnoreBuf.length() < AnsiTerminalTextSupport.MAX_OSC52_OSC_CHARS) {
+            stringIgnoreBuf.appendCodePoint(cp);
         }
     }
 
     private void processStringIgnoreEsc(int cp) {
         if (cp == '\\') {
-            stringIgnoreLen = 0;
-            state = ParserState.GROUND;
+            finishStringIgnore();
         } else {
+            if (dcsCapture && stringIgnoreBuf.length() < AnsiTerminalTextSupport.MAX_OSC52_OSC_CHARS) {
+                stringIgnoreBuf.append('\u001b');
+                stringIgnoreBuf.appendCodePoint(cp);
+                state = ParserState.STRING_IGNORE;
+                return;
+            }
             stringIgnoreLen = 0;
+            stringIgnoreBuf.setLength(0);
+            dcsCapture = false;
             state = ParserState.ESC;
             processEsc(cp);
         }
+    }
+
+    private void finishStringIgnore() {
+        if (dcsCapture) {
+            String unwrapped = AnsiTerminalTextSupport.unwrapTmuxDcsOsc52(stringIgnoreBuf.toString());
+            if (unwrapped != null) {
+                handleOsc(unwrapped);
+            }
+        }
+        stringIgnoreBuf.setLength(0);
+        dcsCapture = false;
+        stringIgnoreLen = 0;
+        state = ParserState.GROUND;
     }
 
     private SavedCursorState currentDecscSlot() {
@@ -2638,7 +2726,8 @@ public final class AnsiTerminalBuffer {
             state = ParserState.OSC_ESC;
         } else {
             int cpChars = Character.charCount(cp);
-            if (oscBuf.length() + cpChars >= MAX_OSC_CHARS) {
+            int cap = oscCaptureCap();
+            if (oscBuf.length() + cpChars >= cap) {
                 oscBuf.setLength(0);
                 oscSawEsc = false;
                 state = ParserState.GROUND;
@@ -2669,9 +2758,22 @@ public final class AnsiTerminalBuffer {
         String code = payload.substring(0, semi).trim();
         String rest = payload.substring(semi + 1);
         if ("0".equals(code) || "2".equals(code)) {
-            this.latestTitle = rest;
+            this.latestTitle = AnsiTerminalTextSupport.sanitizeOscText(rest, 256);
+        } else if ("7".equals(code)) {
+            String path = AnsiTerminalTextSupport.decodeOsc7FileUri(rest);
+            if (path != null) {
+                this.latestCwd = path;
+            }
         } else if ("8".equals(code)) {
             handleOsc8(rest);
+        } else if ("10".equals(code) || "11".equals(code)) {
+            // Zellij#5138: never emit OSC 10/11 color replies into cooked-mode stdin
+            if (cookedMode) {
+                return;
+            }
+            return;
+        } else if ("52".equals(code)) {
+            handleOsc52(rest);
         } else if ("9".equals(code)) {
             if ("4".equals(rest) || rest.startsWith("4;")) {
                 String tail = rest.startsWith("4;") ? rest.substring(2) : "";
@@ -2716,10 +2818,61 @@ public final class AnsiTerminalBuffer {
                             }
                         }
                     }
-                    this.latestOscShellMark = new OscShellMark(mark, exitCode, ++oscSequenceCounter);
+                    long seq = ++oscSequenceCounter;
+                    this.latestOscShellMark = new OscShellMark(mark, exitCode, seq);
+                    if (mark == 'C') {
+                        osc133CommandStartSeq = seq;
+                        osc133CommandStartRow = cursorRow;
+                    } else if (mark == 'D' && osc133CommandStartSeq > 0L) {
+                        lastCommandOutput = snapshotCommandOutput(osc133CommandStartRow, cursorRow);
+                        lastCommandExitCode = exitCode;
+                        osc133CommandStartSeq = 0L;
+                    }
                 }
             }
         }
+    }
+
+    private int oscCaptureCap() {
+        if (oscBuf.length() >= 3 && oscBuf.charAt(0) == '5' && oscBuf.charAt(1) == '2' && oscBuf.charAt(2) == ';') {
+            return AnsiTerminalTextSupport.MAX_OSC52_OSC_CHARS;
+        }
+        return MAX_OSC_CHARS;
+    }
+
+    private void handleOsc52(String rest) {
+        if (rest == null) {
+            return;
+        }
+        int semi = rest.indexOf(';');
+        String selection = semi >= 0 ? rest.substring(0, semi) : rest;
+        String payload = semi >= 0 ? rest.substring(semi + 1) : "";
+        if ("?".equals(payload.trim())) {
+            // Zellij#2647: OSC 52 clipboard reads are denied by default
+            return;
+        }
+        String decoded = AnsiTerminalTextSupport.decodeOsc52Base64(payload.trim());
+        if (decoded == null) {
+            return;
+        }
+        String clean = AnsiTerminalTextSupport.sanitizeOscText(decoded, AnsiTerminalTextSupport.MAX_OSC52_DECODED_BYTES);
+        osc52Arbiter.offer(selection, clean);
+    }
+
+    private String snapshotCommandOutput(int startRow, int endRow) {
+        StringBuilder sb = new StringBuilder();
+        int from = Math.max(0, startRow);
+        int to = Math.min(screen.size() - 1, Math.max(from, endRow));
+        for (int r = from; r <= to; r++) {
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            sb.append(screen.get(r).extractRightTrimmedPlainText());
+            if (sb.length() > MAX_LOGICAL_LINE_CHARS * 8) {
+                break;
+            }
+        }
+        return sb.toString();
     }
 
     private void handleOsc8(String rest) {
@@ -2871,6 +3024,8 @@ public final class AnsiTerminalBuffer {
             String inter = raw.substring(interStart);
             if (privateMarker == 0 && "!".equals(inter) && params.isEmpty() && finalByte == 'p') {
                 handleSoftTerminalReset();
+            } else if (privateMarker == '?' && "$".equals(inter) && finalByte == 'p') {
+                handleDecrqm(params);
             }
             return;
         }
@@ -3160,6 +3315,7 @@ public final class AnsiTerminalBuffer {
                 case 1004 -> focusReportingEnabled = enable;
                 case 1006 -> sgrMouseEncoding = enable;
                 case 2004 -> bracketedPasteMode = enable;
+                case 2027 -> graphemeClusteringMode = enable;
                 case 2026 -> {
                     if (enable) {
                         if (!syncOutputActive) {
@@ -3170,6 +3326,7 @@ public final class AnsiTerminalBuffer {
                             cachedSyncSnapshotWithCursor = holdingShadow
                                     ? shadowPreEraseSnapshot
                                     : Collections.unmodifiableList(new ArrayList<>(buildLiveSnapshot(true)));
+                            // Non-extendable 1s safety valve: record start once, never refresh on later bytes
                             syncStartNanos = nowSync;
                         }
                     } else {
@@ -3189,6 +3346,19 @@ public final class AnsiTerminalBuffer {
                 }
             }
         }
+    }
+
+    private void handleDecrqm(String params) {
+        int mode = parseSingleParam(params, -1);
+        int status;
+        if (mode == 2026) {
+            status = syncOutputActive ? 1 : 2;
+        } else if (mode == 2027) {
+            status = graphemeClusteringMode ? 1 : 2;
+        } else {
+            return;
+        }
+        pendingHostReplies.addLast("\u001b[?" + mode + ";" + status + "$y");
     }
 
     private void handleSoftTerminalReset() {
@@ -3667,8 +3837,18 @@ public final class AnsiTerminalBuffer {
     }
 
     private void writePrintableCodePoint(int codePoint) {
+        if (cursorRow >= 0 && cursorRow < screen.size()
+                && screen.get(cursorRow).length() >= MAX_LOGICAL_LINE_CHARS) {
+            pendingWrap = autoWrapMode;
+            if (autoWrapMode) {
+                cursorCol = 0;
+                lineFeed();
+            } else {
+                return;
+            }
+        }
         // Grapheme cluster continuations: ZWJ, post-ZWJ emoji, Regional Indicator pair, Skin-Tone, VS16
-        if (hasActivePrecedingCluster()) {
+        if (graphemeClusteringMode && hasActivePrecedingCluster()) {
             MutableLine activeLine = screen.get(cursorRow);
             int baseCol = clusterBaseCol;
             if (codePoint == 0x200D) {

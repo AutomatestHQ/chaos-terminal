@@ -31,6 +31,7 @@ import android.widget.Toast;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import io.shafthq.chaosterm.core.TerminalCopyFormatter;
+import io.shafthq.chaosterm.core.PasteSanitizer;
 import io.shafthq.chaosterm.core.TerminalKeyEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -471,6 +472,31 @@ final class TerminalCopySheetController {
                     sheet.dismiss();
                 });
 
+        addContextSheetActionRow(
+                card,
+                pal,
+                "Copy Last Command Output",
+                "OSC 133 C to D slice of the last finished command",
+                () -> {
+                    TerminalSessionModel cur =
+                            wsClient != null ? wsClient.getSession(host.activeSessionId()) : null;
+                    String output =
+                            cur != null
+                                    ? TerminalCopyFormatter.copyLastCommandOutput(cur.buffer())
+                                    : "";
+                    if (output == null || output.trim().isEmpty()) {
+                        Toast.makeText(
+                                        activity,
+                                        "No finished command output yet",
+                                        Toast.LENGTH_SHORT)
+                                .show();
+                    } else {
+                        TerminalUiKit.copyToClipboard(
+                                activity, "ChaosTerminal Last Command", output);
+                    }
+                    sheet.dismiss();
+                });
+
         TerminalSessionModel active =
                 wsClient != null ? wsClient.getSession(host.activeSessionId()) : null;
         int totalLines = terminalAdapter != null ? terminalAdapter.getCount() : 0;
@@ -573,8 +599,10 @@ final class TerminalCopySheetController {
         }
         if (keyDockController.isRawInputMode()) {
             keyDockController.dispatchRawWireToPty(
-                    TerminalKeyEncoder.encodePaste(
-                            token, keyDockController.activeBracketedPaste()));
+                    PasteSanitizer.encodePasteForAgent(
+                            token,
+                            keyDockController.activeBracketedPaste(),
+                            TerminalAgentStateDetector.AgentKind.NONE));
         } else {
             keyDockController.insertTextIntoLineComposer(token);
             keyDockController.focusAndShowSoftKeyboard();
@@ -622,7 +650,12 @@ final class TerminalCopySheetController {
                     TerminalKeyDockController.shouldUseBracketedPasteForSession(
                             active, clipText.indexOf('\t') >= 0);
             keyDockController.dispatchRawWireToPty(
-                    TerminalKeyEncoder.encodePaste(clipText, bp));
+                    PasteSanitizer.encodePasteForAgent(
+                            clipText,
+                            bp,
+                            active == null
+                                    ? TerminalAgentStateDetector.AgentKind.NONE
+                                    : active.resolvedAgentKind()));
             return;
         }
         showPastePreviewSheet(clipText);
@@ -763,7 +796,12 @@ final class TerminalCopySheetController {
                                 TerminalKeyDockController.shouldUseBracketedPasteForSession(
                                         cur, true);
                         keyDockController.dispatchRawWireToPty(
-                                TerminalKeyEncoder.encodePaste(normalizedClip, useBp));
+                                PasteSanitizer.encodePasteForAgent(
+                                        normalizedClip,
+                                        useBp,
+                                        cur == null
+                                                ? TerminalAgentStateDetector.AgentKind.NONE
+                                                : cur.resolvedAgentKind()));
                     });
             TerminalUiKit.addTopMarginView(card, rawPasteNoEnterBtn, dp(8));
         } else {
@@ -805,7 +843,12 @@ final class TerminalCopySheetController {
                                 TerminalKeyDockController.shouldUseBracketedPasteForSession(
                                         cur, true);
                         keyDockController.dispatchRawWireToPty(
-                                TerminalKeyEncoder.encodePaste(normalizedClip, useBp));
+                                PasteSanitizer.encodePasteForAgent(
+                                        normalizedClip,
+                                        useBp,
+                                        cur == null
+                                                ? TerminalAgentStateDetector.AgentKind.NONE
+                                                : cur.resolvedAgentKind()));
                     });
             TerminalUiKit.addTopMarginView(card, pasteOnlyBtn, dp(8));
 

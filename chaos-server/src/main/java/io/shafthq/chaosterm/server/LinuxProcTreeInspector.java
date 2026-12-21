@@ -95,6 +95,8 @@ public final class LinuxProcTreeInspector {
             "(?i)(?:@github/copilot(?:-cli)?|(?:^|[/\\\\])(copilot|gh-copilot)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$))");
     private static final Pattern OPENCODE_PATH_SEGMENT = Pattern.compile(
             "(?i)(?:^|[/\\\\])(opencode|opencode-ai)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$)");
+    private static final Pattern CRUSH_PATH_SEGMENT = Pattern.compile(
+            "(?i)(?:^|[/\\\\])(crush)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$)");
     private static final Pattern CURSOR_PATH_SEGMENT = Pattern.compile(
             "(?i)(?:(?:^|[/\\\\])(cursor-agent)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$)|[/\\\\]\\.cursor[/\\\\](?:bin[/\\\\])?agent(?:$|[/\\\\]))");
 
@@ -514,6 +516,9 @@ public final class LinuxProcTreeInspector {
                 if (isExactOrDelimitedComm(commLow, "opencode") || isExactOrDelimitedComm(commLow, "opencode-ai")) {
                     return new ClassifiedCommand(AgentKind.OPENCODE, "opencode", false, false);
                 }
+                if (isExactOrDelimitedComm(commLow, "crush")) {
+                    return new ClassifiedCommand(AgentKind.CRUSH, "crush", false, false);
+                }
                 if ((isExactOrDelimitedComm(commLow, "copilot") || isExactOrDelimitedComm(commLow, "gh-copilot"))
                         && !commLow.contains("language-server")
                         && !commLow.startsWith("copilot-languag")) {
@@ -572,6 +577,10 @@ public final class LinuxProcTreeInspector {
         if ("opencode".equals(cleanBase) || "opencode-ai".equals(cleanBase)
                 || (fullToken != null && OPENCODE_PATH_SEGMENT.matcher(fullToken).find())) {
             return new AgentMatch(AgentKind.OPENCODE, "opencode");
+        }
+        if ("crush".equals(cleanBase)
+                || (fullToken != null && CRUSH_PATH_SEGMENT.matcher(fullToken).find())) {
+            return new AgentMatch(AgentKind.CRUSH, "crush");
         }
         if ("cursor-agent".equals(cleanBase)
                 || (fullToken != null && CURSOR_PATH_SEGMENT.matcher(fullToken).find())) {

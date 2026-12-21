@@ -245,6 +245,7 @@ public final class PtySessionManager implements AutoCloseable {
             new CopyOnWriteArrayList<>();
     private final LinuxProcTreeInspector procInspector;
     private final HookSignalReader hookSignalReader;
+    private final WatchStateWriter watchStateWriter;
     private final AtomicLong alertSequenceGenerator = new AtomicLong(0L);
     private final Object discoveryLock = new Object();
     private final Object spawnLock = new Object();
@@ -484,6 +485,7 @@ public final class PtySessionManager implements AutoCloseable {
         }
         this.procInspector = Objects.requireNonNull(procInspector, "procInspector must not be null");
         this.hookSignalReader = Objects.requireNonNull(hookSignalReader, "hookSignalReader must not be null");
+        this.watchStateWriter = new WatchStateWriter(this.hookSignalReader.signalsDirectory());
         this.mirrorSessionHost = createMirrorSessionHost();
         this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "chaosterm-tmux-poller");
@@ -889,7 +891,7 @@ public final class PtySessionManager implements AutoCloseable {
                             "-x", Integer.toString(safeCols),
                             "-y", Integer.toString(safeRows),
                             "cat");
-                    Map<String, String> createEnv = buildManagedPosixLaunchEnv(commandArgv.get(0));
+                    Map<String, String> createEnv = buildManagedPosixLaunchEnv(commandArgv.get(0), safeCols);
                     Optional<BoundedProcessRunner.ProcessResult> createRes =
                             BoundedProcessRunner.run(createCmd, Path.of(resolvedCwd), createEnv, 3_000L, 32_768);
                     boolean createdOk = createRes.isPresent() && createRes.get().isSuccess();
@@ -1394,6 +1396,15 @@ public final class PtySessionManager implements AutoCloseable {
             nextRows = session.rows;
         }
         resizeSession(id, cols, nextRows);
+    }
+
+    public Path signalsDirectory() {
+        return hookSignalReader.signalsDirectory();
+    }
+
+    public void writeSessionWatchState(String sessionId, boolean watched, long updatedAtMs) throws IOException {
+        requireActiveSession(sessionId);
+        watchStateWriter.write(sessionId, watched, updatedAtMs);
     }
 
     public void releaseMobileSizeConstraint(String sessionId) {
@@ -2027,7 +2038,8 @@ public final class PtySessionManager implements AutoCloseable {
                     sessionId,
                     tmuxSessionName == null ? targetShellForEnv : "",
                     windowsFallbackMode && !usesFramedBridge,
-                    windowsFallbackMode && usesFramedBridge);
+                    windowsFallbackMode && usesFramedBridge,
+                    cols);
         } catch (IOException primaryErr) {
             if (windowsFallbackMode && usesFramedBridge) {
                 retroStore.recordWarn(
@@ -2036,7 +2048,7 @@ public final class PtySessionManager implements AutoCloseable {
                         "PowerShell ConPTY spawn failed; falling back to raw process pipes");
                 launchArgv = new ArrayList<>(targetCommandArgv);
                 usesFramedBridge = false;
-                process = startConfiguredProcess(launchArgv, resolvedCwd, sessionId, "", true, false);
+                process = startConfiguredProcess(launchArgv, resolvedCwd, sessionId, "", true, false, cols);
             } else {
                 throw primaryErr;
             }
@@ -2063,7 +2075,8 @@ public final class PtySessionManager implements AutoCloseable {
             String sessionId,
             String targetShellForEnv,
             boolean mergeStderr,
-            boolean discardBridgeStderr) throws IOException {
+            boolean discardBridgeStderr,
+            int cols) throws IOException {
         ProcessBuilder pb = new ProcessBuilder(launchArgv);
         pb.directory(Path.of(resolvedCwd).toFile());
         Map<String, String> env = pb.environment();
@@ -2071,6 +2084,7 @@ public final class PtySessionManager implements AutoCloseable {
         env.put("COLORTERM", "truecolor");
         env.put("CHAOSTERM_MANAGED_PTY", "1");
         env.put("CHAOS_TERM_SESSION_ID", sessionId);
+        env.put("CHAOS_TERM_VIEWPORT_CLASS", cols < 100 ? "narrow" : "wide");
         env.put(HookSignalReader.ENV_SIGNALS_DIR, hookSignalReader.signalsDirectory().toString());
         if (windowsFallbackMode) {
             PtyHostSupport.refreshWindowsRegistryPathInto(env);
@@ -2603,10 +2617,15 @@ public final class PtySessionManager implements AutoCloseable {
     }
 
     private Map<String, String> buildManagedPosixLaunchEnv(String targetShell) {
+        return buildManagedPosixLaunchEnv(targetShell, 120);
+    }
+
+    private Map<String, String> buildManagedPosixLaunchEnv(String targetShell, int cols) {
         Map<String, String> env = new LinkedHashMap<>();
         env.put("TERM", "xterm-256color");
         env.put("COLORTERM", "truecolor");
         env.put("CHAOSTERM_MANAGED_PTY", "1");
+        env.put("CHAOS_TERM_VIEWPORT_CLASS", cols < 100 ? "narrow" : "wide");
         String homeDir = resolveUserHomeDirectory();
         if (!homeDir.isBlank()) {
             env.put("HOME", homeDir);

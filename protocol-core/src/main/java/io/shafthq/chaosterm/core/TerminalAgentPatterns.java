@@ -91,7 +91,7 @@ final class TerminalAgentPatterns {
     static final Pattern REMOTE_AGENT_CHROME_PATTERN = Pattern.compile(
             "(?i)(\\bClaude\\s+Code\\b|\\bOpenAI\\s+Codex\\b|\\bCodex\\s+CLI\\b|\\bAntigravity\\b|"
                     + "\\bGemini\\s+CLI\\b|\\bGrok\\s+(?:CLI|Build)\\b|\\bGitHub\\s+Copilot\\b|"
-                    + "\\bOpenCode\\b|\\bCursor\\s+Agent\\b|\\bOrchestrator\\s*[·•|]\\s*Gemini\\b|"
+                    + "\\bOpenCode\\b|\\bCrush\\b|\\bCursor\\s+Agent\\b|\\bOrchestrator\\s*[·•|]\\s*Gemini\\b|"
                     + "\\b(?:esc|ctrl\\s*[+\\-]\\s*c)\\s+to\\s+(?:interrupt|cancel)\\b|"
                     + "\\?\\s+for\\s+shortcuts\\b|(?:^|\\s)/(?:model|tasks)\\b|"
                     + "\\b[0-9]{1,3}%\\s+context\\s+left\\b|"
@@ -123,9 +123,23 @@ final class TerminalAgentPatterns {
     static final Pattern COPILOT_TITLE_PATTERN = Pattern.compile(
             "(?i)(?:^\\s*(?:gh-)?copilot\\s*$|\\bgithub\\s+copilot\\b)");
     static final Pattern OPENCODE_VIEWPORT_CHROME_PATTERN = Pattern.compile(
-            "(?i)(?:\\bOpenCode\\b|\\bopencode-ai\\b|\\bBuild\\s*[·•|]\\s*Plan\\b)");
+            "(?i)(?:\\bOpenCode\\b|\\bopencode-ai\\b|@opencode\\b|\\bBuild\\s*[·•|]\\s*Plan\\b|"
+                    + "\\[(?:build|plan)\\]|\\bctrl\\+x\\b|\\bCompacting(?:\\s+session)?\\b|"
+                    + "\\bAllow once\\b|\\bAlways allow\\b)");
     static final Pattern OPENCODE_TITLE_PATTERN = Pattern.compile(
             "(?i)(?:^\\s*opencode(?:-ai)?\\s*$|\\bopencode\\b)");
+    static final Pattern CRUSH_VIEWPORT_CHROME_PATTERN = Pattern.compile(
+            "(?i)(?:\\bCrush\\b|\\bAllow for session\\b|\\bCompacting\\b)");
+    static final Pattern CRUSH_TITLE_PATTERN = Pattern.compile(
+            "(?i)(?:^\\s*crush\\s*$|\\bcrush\\b)");
+    static final Pattern GEMINI_MODE_BADGE_PATTERN = Pattern.compile(
+            "(?i)\\[(?:plan|default|autoEdit|yolo)\\]");
+    static final Pattern GEMINI_SANDBOX_EXPANSION_PATTERN = Pattern.compile(
+            "(?i)sandbox\\s+expansion");
+    static final Pattern CODEX_OSC_APPROVAL_PATTERN = Pattern.compile(
+            "(?i)(?:approval-requested|plan-mode-prompt)");
+    static final Pattern CODEX_OSC_TURN_COMPLETE_PATTERN = Pattern.compile(
+            "(?i)agent-turn-complete");
     static final Pattern CURSOR_VIEWPORT_CHROME_PATTERN = Pattern.compile(
             "(?i)(?:\\bCursor\\s+Agent\\b|\\bcursor-agent\\b)");
     static final Pattern CURSOR_TITLE_PATTERN = Pattern.compile(

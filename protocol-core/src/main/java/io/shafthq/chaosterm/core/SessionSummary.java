@@ -215,6 +215,22 @@ public final class SessionSummary {
     public TerminalAgentStateDetector.AgentQuestionPrompt questionPrompt() { return questionPrompt; }
     public String agentKind() { return agentKind; }
 
+    /** One-line stacked-pane header: title, exit badge, and NEEDS_INPUT when waiting. */
+    public String stackedHeader() {
+        String name = (title == null || title.trim().isEmpty()) ? sessionId : title.trim();
+        String badge;
+        if (STATE_NEEDS_INPUT.equals(activityState)) {
+            badge = "NEEDS_INPUT";
+        } else if (!alive && exitCode != 0) {
+            badge = "EXIT " + exitCode;
+        } else if (STATE_WORKING.equals(activityState)) {
+            badge = "WORKING";
+        } else {
+            badge = activityState == null ? STATE_IDLE : activityState;
+        }
+        return name + " · " + badge;
+    }
+
     public WireFrame.SessionSummary toWireSessionSummary() {
         return new WireFrame.SessionSummary(
                 sessionId, title, cwd, backend, alive, exitCode, lastLine, createdEpochMillis);

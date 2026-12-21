@@ -796,6 +796,14 @@ public final class MtlsWsClient implements AutoCloseable {
                 WsEnvelope.serverHealthRequest("health-" + requestSeq.incrementAndGet()));
     }
 
+    public void sendSessionWatchState(String sessionId, boolean watched) {
+        if (sessionId == null || sessionId.trim().isEmpty()) {
+            return;
+        }
+        enqueueEnvelopeIfConnected(
+                WsEnvelope.sessionWatchState(sessionId.trim(), watched, System.currentTimeMillis()));
+    }
+
     public void sendSessionRename(String sessionId, String customTitle) {
         if (sessionId == null || sessionId.trim().isEmpty()) {
             return;
@@ -1467,7 +1475,7 @@ public final class MtlsWsClient implements AutoCloseable {
             }
 
             KeyStore clientKs = null;
-            char[] password = deviceGuard.loadClientPkcs12Password();
+            char[] pkcs12Chars = deviceGuard.loadClientPkcs12Password();
             try (InputStream p12In = deviceGuard.openClientPkcs12Stream()) {
                 if (config.lockedProductionBuild() && p12In == null) {
                     abortWithSecurityAlert(
@@ -1476,7 +1484,7 @@ public final class MtlsWsClient implements AutoCloseable {
                 }
                 if (p12In != null) {
                     clientKs = KeyStore.getInstance("PKCS12");
-                    clientKs.load(p12In, password);
+                    clientKs.load(p12In, pkcs12Chars);
                 }
             }
 
@@ -1489,10 +1497,12 @@ public final class MtlsWsClient implements AutoCloseable {
                     SSLContext sslContext =
                             (clientKs != null)
                                     ? PinnedMtlsFactory.createPinnedSslContext(
-                                            clientKs, password, config.pinnedServerSpkiSha256Hex())
+                                            clientKs,
+                                            pkcs12Chars,
+                                            config.pinnedServerSpkiSha256Hex())
                                     : PinnedMtlsFactory.createPinnedSslContext(
                                             (InputStream) null,
-                                            password,
+                                            pkcs12Chars,
                                             config.pinnedServerSpkiSha256Hex());
                     int lanTimeout = canFallbackToWss ? 2_500 : CONNECT_TIMEOUT_MS;
                     socket =
@@ -1536,7 +1546,7 @@ public final class MtlsWsClient implements AutoCloseable {
                     return;
                 }
                 PinnedEcdhE2eeChannel.IdentityMaterial clientId =
-                        PinnedEcdhE2eeChannel.IdentityMaterial.fromKeyStore(clientKs, password);
+                        PinnedEcdhE2eeChannel.IdentityMaterial.fromKeyStore(clientKs, pkcs12Chars);
                 String hkdfContext =
                         config.installationSaltHex() + "|" + config.expectedHostMacProofHash();
                 try {
@@ -2045,6 +2055,12 @@ public final class MtlsWsClient implements AutoCloseable {
                                 allowResize,
                                 msg.startOffset(),
                                 msg.endOffset());
+                        if (!isReplay) {
+                            java.util.List<String> hostReplies = session.buffer().drainHostReplies();
+                            for (int i = 0; i < hostReplies.size(); i++) {
+                                sendInput(sessionId, hostReplies.get(i));
+                            }
+                        }
                         if (session.isHoldingRedrawFreeze()) {
                             scheduleRedrawFreezeSettleCheck();
                         }

@@ -1382,6 +1382,21 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             });
         }
 
+        private void handleSessionWatchState(WsEnvelope frame) {
+            String sessionId = frame.sessionId();
+            if (sessionId == null || sessionId.trim().isEmpty()) {
+                enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", "Missing sessionId"));
+                return;
+            }
+            boolean watched = "true".equalsIgnoreCase(frame.data() == null ? "" : frame.data().trim());
+            long updatedAtMs = frame.timestampMs() == null ? System.currentTimeMillis() : frame.timestampMs().longValue();
+            try {
+                ptyManager.writeSessionWatchState(sessionId, watched, updatedAtMs);
+            } catch (Exception ex) {
+                enqueueFrame(WsEnvelope.error(frame.requestId(), "WATCH_STATE", "Unable to persist watch state"));
+            }
+        }
+
         private void handleWatchModeSet(WsEnvelope frame) {
             boolean targetQuiet = frame.isQuiet();
             boolean updateWatched = frame.hasExplicitWatchedSessionIds();
@@ -2100,6 +2115,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                         }
                     }
                     case WsEnvelope.TYPE_WATCH_MODE_SET -> handleWatchModeSet(frame);
+                    case WsEnvelope.TYPE_SESSION_WATCH_STATE -> handleSessionWatchState(frame);
                     case WsEnvelope.TYPE_UPDATE_HOST_SETTINGS, WsEnvelope.TYPE_SET_SUDO_POLICY -> {
                         if (frame.allowSudo() == null) {
                             enqueueFrame(WsEnvelope.error(

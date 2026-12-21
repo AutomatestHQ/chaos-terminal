@@ -41,6 +41,16 @@ import java.util.Objects;
  */
 final class ViewportScrollAndZoomController {
 
+    private volatile boolean selectTextBypass = false;
+
+    void setSelectTextBypass(boolean enabled) {
+        this.selectTextBypass = enabled;
+    }
+
+    boolean selectTextBypass() {
+        return selectTextBypass;
+    }
+
     interface HostCallbacks {
         ThemePalette currentPalette();
 
@@ -1863,7 +1873,8 @@ final class ViewportScrollAndZoomController {
                 (wsClient != null && activeSessionId != null)
                         ? wsClient.getSession(activeSessionId)
                         : null;
-        if (active == null
+        if (selectTextBypass
+                || active == null
                 || !active.buffer().isInAltScreen()
                 || active.buffer().mouseTrackingMode() == 0) {
             return false;

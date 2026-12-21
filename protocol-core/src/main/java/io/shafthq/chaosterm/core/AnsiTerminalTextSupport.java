@@ -1,5 +1,9 @@
 package io.shafthq.chaosterm.core;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
@@ -10,6 +14,186 @@ import java.util.Base64;
 final class AnsiTerminalTextSupport {
 
     private AnsiTerminalTextSupport() {}
+
+    /** Decoded OSC 52 clipboard payload cap (1 MiB). */
+    static final int MAX_OSC52_DECODED_BYTES = 1 << 20;
+    /** Base64 length that decodes to at most {@link #MAX_OSC52_DECODED_BYTES}. */
+    static final int MAX_OSC52_BASE64_CHARS = ((MAX_OSC52_DECODED_BYTES + 2) / 3) * 4;
+    static final int MAX_OSC7_PATH_CHARS = 4_096;
+    static final int MAX_OSC52_OSC_CHARS = MAX_OSC52_BASE64_CHARS + 16;
+
+    static boolean isUnsafeOscTextCodePoint(int cp) {
+        if (cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp <= 0x9F)) {
+            return true;
+        }
+        return (cp >= 0x202A && cp <= 0x202E)
+                || (cp >= 0x2066 && cp <= 0x2069)
+                || cp == 0x200E || cp == 0x200F || cp == 0x061C
+                || cp == 0x200B || cp == 0x2060 || cp == 0xFEFF || cp == 0x180E
+                || (cp >= 0x2061 && cp <= 0x2064);
+    }
+
+    static String sanitizeOscText(String raw, int maxChars) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = null;
+        int n = raw.length();
+        for (int i = 0; i < n; ) {
+            int cp = raw.codePointAt(i);
+            int cc = Character.charCount(cp);
+            if (isUnsafeOscTextCodePoint(cp)) {
+                if (sb == null) {
+                    sb = new StringBuilder(n);
+                    sb.append(raw, 0, i);
+                }
+            } else if (sb != null) {
+                sb.appendCodePoint(cp);
+            }
+            i += cc;
+        }
+        String out = sb == null ? raw : sb.toString();
+        if (out.length() > maxChars) {
+            int end = maxChars;
+            if (end > 0 && Character.isHighSurrogate(out.charAt(end - 1))) {
+                end--;
+            }
+            out = out.substring(0, end);
+        }
+        return out;
+    }
+
+    static String decodeOsc7FileUri(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String uri = raw.trim();
+        if (uri.length() < 8 || !uri.regionMatches(true, 0, "file://", 0, 7)) {
+            return null;
+        }
+        int slash = uri.indexOf('/', 7);
+        if (slash < 0) {
+            return null;
+        }
+        String encodedPath = uri.substring(slash);
+        int cut = encodedPath.indexOf('?');
+        int hash = encodedPath.indexOf('#');
+        if (hash >= 0 && (cut < 0 || hash < cut)) {
+            cut = hash;
+        }
+        if (cut >= 0) {
+            encodedPath = encodedPath.substring(0, cut);
+        }
+        if (encodedPath.length() > MAX_OSC7_PATH_CHARS * 3) {
+            return null;
+        }
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream(encodedPath.length());
+        int n = encodedPath.length();
+        for (int i = 0; i < n; i++) {
+            char c = encodedPath.charAt(i);
+            if (c == '%') {
+                if (i + 2 >= n) {
+                    return null;
+                }
+                int hi = Character.digit(encodedPath.charAt(i + 1), 16);
+                int lo = Character.digit(encodedPath.charAt(i + 2), 16);
+                if (hi < 0 || lo < 0) {
+                    return null;
+                }
+                bytes.write((hi << 4) | lo);
+                i += 2;
+            } else if (c < 0x80) {
+                bytes.write(c);
+            } else {
+                byte[] enc = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
+                if (Character.isHighSurrogate(c) && i + 1 < n) {
+                    enc = encodedPath.substring(i, i + 2).getBytes(StandardCharsets.UTF_8);
+                    i++;
+                }
+                bytes.write(enc, 0, enc.length);
+            }
+        }
+        String decoded = strictUtf8(bytes.toByteArray());
+        if (decoded == null) {
+            return null;
+        }
+        String path = sanitizeOscText(decoded, Integer.MAX_VALUE);
+        if (path.isEmpty() || path.charAt(0) != '/' || path.length() > MAX_OSC7_PATH_CHARS) {
+            return null;
+        }
+        return path;
+    }
+
+    static String decodeOsc52Base64(String b64) {
+        if (b64 == null || b64.length() > MAX_OSC52_BASE64_CHARS + 2) {
+            return null;
+        }
+        byte[] raw;
+        try {
+            raw = Base64.getDecoder().decode(b64);
+        } catch (IllegalArgumentException malformed) {
+            return null;
+        }
+        if (raw.length > MAX_OSC52_DECODED_BYTES) {
+            return null;
+        }
+        return strictUtf8(raw);
+    }
+
+    static String strictUtf8(byte[] raw) {
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(raw))
+                    .toString();
+        } catch (CharacterCodingException invalid) {
+            return null;
+        }
+    }
+
+    static String collapseDoubledEsc(String s) {
+        if (s == null || s.indexOf("\u001b\u001b") < 0) {
+            return s;
+        }
+        StringBuilder sb = new StringBuilder(s.length());
+        int n = s.length();
+        for (int i = 0; i < n; i++) {
+            char c = s.charAt(i);
+            sb.append(c);
+            if (c == 0x1B && i + 1 < n && s.charAt(i + 1) == 0x1B) {
+                i++;
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Unwraps tmux DCS-wrapped OSC 52 (`ESC P tmux; ESC ESC ] 52 ; ...`) or returns null. */
+    static String unwrapTmuxDcsOsc52(String dcsPayload) {
+        if (dcsPayload == null || dcsPayload.isEmpty()) {
+            return null;
+        }
+        String collapsed = collapseDoubledEsc(dcsPayload);
+        int osc = collapsed.indexOf("\u001b]52;");
+        if (osc < 0) {
+            osc = collapsed.indexOf("]52;");
+            if (osc < 0) {
+                return null;
+            }
+            return collapsed.substring(osc + 1);
+        }
+        String rest = collapsed.substring(osc + 2);
+        int bel = rest.indexOf('\u0007');
+        int st = rest.indexOf("\u001b\\");
+        int end = rest.length();
+        if (bel >= 0) {
+            end = Math.min(end, bel);
+        }
+        if (st >= 0) {
+            end = Math.min(end, st);
+        }
+        return rest.substring(0, end);
+    }
 
     static boolean isPurePrintableAscii(String s) {
         int n = s.length();

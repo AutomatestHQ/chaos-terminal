@@ -290,6 +290,7 @@ final class TerminalAgentLineClassifier {
             if (GROK_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.GROK;
             if (COPILOT_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.COPILOT;
             if (OPENCODE_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.OPENCODE;
+            if (CRUSH_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.CRUSH;
             if (CURSOR_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.CURSOR;
             if (GEMINI_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.GEMINI;
         }
@@ -303,6 +304,7 @@ final class TerminalAgentLineClassifier {
                 if (GROK_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.GROK;
                 if (COPILOT_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.COPILOT;
                 if (OPENCODE_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.OPENCODE;
+                if (CRUSH_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.CRUSH;
                 if (CURSOR_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.CURSOR;
                 if (CODEX_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.CODEX;
                 if (GEMINI_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.GEMINI;

@@ -23,6 +23,47 @@ public final class AguiInterruptEnvelope {
     public static final String DECISION_REJECT = "reject";
     public static final String EVENT_RUN_FINISHED = "RUN_FINISHED";
 
+    /** Reach-scoped approval labels shown on the zero-SIGWINCH overlay card. */
+    public enum ApprovalReach {
+        THIS_ACTION("this_action", "Allow once"),
+        THIS_CONVERSATION("this_conversation", "Allow for this session"),
+        HANDLED("handled", "I did it myself"),
+        NONE("none", "Deny");
+
+        private final String wireName;
+        private final String label;
+
+        ApprovalReach(String wireName, String label) {
+            this.wireName = wireName;
+            this.label = label;
+        }
+
+        public String wireName() {
+            return wireName;
+        }
+
+        public String label() {
+            return label;
+        }
+
+        public static ApprovalReach fromWireName(String raw) {
+            if (raw == null) {
+                return NONE;
+            }
+            String norm = raw.trim().toLowerCase(Locale.ROOT);
+            if ("this_action".equals(norm) || "allow_once".equals(norm) || "approve".equals(norm)) {
+                return THIS_ACTION;
+            }
+            if ("this_conversation".equals(norm) || "allow_session".equals(norm)) {
+                return THIS_CONVERSATION;
+            }
+            if ("handled".equals(norm) || "i_did_it".equals(norm)) {
+                return HANDLED;
+            }
+            return NONE;
+        }
+    }
+
     public record Interrupt(
             String tenantId,
             String runId,

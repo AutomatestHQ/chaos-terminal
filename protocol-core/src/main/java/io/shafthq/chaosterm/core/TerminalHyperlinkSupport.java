@@ -15,6 +15,180 @@ public final class TerminalHyperlinkSupport {
 
     public record UrlHit(int startCol0, int endCol0, String uri) {}
 
+    /** Outcome of the OSC 8 safe-open policy. Only {@link #ALLOW} may be handed to a browser. */
+    public enum OpenDecision {
+        ALLOW,
+        BLOCK_EMPTY,
+        BLOCK_RELATIVE,
+        BLOCK_SCHEME,
+        BLOCK_INVALID,
+        BLOCK_DECEPTIVE_CHARS
+    }
+
+    /**
+     * Confirmation-sheet preview. {@code host} is the lower-case ASCII (punycode) host shown
+     * prominently; {@code displayUri} has BiDi controls and zero-width characters removed.
+     */
+    public record LinkPreview(
+            String host, String displayUri, boolean hiddenCharsRemoved, boolean hasUserInfo, OpenDecision decision) {
+        public boolean openable() {
+            return decision == OpenDecision.ALLOW;
+        }
+    }
+
+    private static final String[] MEDIA_EXTENSIONS = {
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif", ".heic", ".ico",
+        ".mp4", ".webm", ".mov", ".mkv", ".m4v", ".avi", ".mp3", ".wav", ".ogg", ".oga",
+        ".m4a", ".flac", ".aac", ".opus"
+    };
+
+    /** True for BiDi embedding/override/isolate/mark controls and zero-width/invisible format chars. */
+    public static boolean isHiddenOrBidiChar(char c) {
+        return (c >= 0x202A && c <= 0x202E)
+                || (c >= 0x2066 && c <= 0x2069)
+                || c == 0x200E || c == 0x200F || c == 0x061C
+                || (c >= 0x200B && c <= 0x200D)
+                || c == 0x2060 || c == 0xFEFF || c == 0x180E || c == 0x00AD;
+    }
+
+    public static String stripHiddenAndBidiChars(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = null;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (isHiddenOrBidiChar(c)) {
+                if (sb == null) {
+                    sb = new StringBuilder(raw.length());
+                    sb.append(raw, 0, i);
+                }
+            } else if (sb != null) {
+                sb.append(c);
+            }
+        }
+        return sb == null ? raw : sb.toString();
+    }
+
+    /**
+     * OSC 8 safe-open policy: only absolute {@code http}/{@code https} URIs with a host are
+     * openable. {@code file:}, {@code javascript:}, {@code data:}, custom/intent schemes, relative
+     * paths and executables are blocked; URIs carrying hidden/BiDi characters are blocked.
+     */
+    public static OpenDecision classifyForOpen(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return OpenDecision.BLOCK_EMPTY;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.length() > MAX_URI_CHARS) {
+            return OpenDecision.BLOCK_INVALID;
+        }
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (isHiddenOrBidiChar(c)) {
+                return OpenDecision.BLOCK_DECEPTIVE_CHARS;
+            }
+            if (c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F)) {
+                return OpenDecision.BLOCK_INVALID;
+            }
+        }
+        int colon = trimmed.indexOf(':');
+        int slash = trimmed.indexOf('/');
+        if (colon <= 0 || (slash >= 0 && slash < colon)) {
+            return OpenDecision.BLOCK_RELATIVE;
+        }
+        String scheme = trimmed.substring(0, colon).toLowerCase(Locale.ROOT);
+        if (!"http".equals(scheme) && !"https".equals(scheme)) {
+            return OpenDecision.BLOCK_SCHEME;
+        }
+        return isAllowedHttpUri(trimmed) ? OpenDecision.ALLOW : OpenDecision.BLOCK_INVALID;
+    }
+
+    public static boolean isSafeToOpen(String raw) {
+        return classifyForOpen(raw) == OpenDecision.ALLOW;
+    }
+
+    /**
+     * Builds the confirmation preview: hidden/BiDi characters stripped, host extracted from the
+     * authority (userinfo and port removed), converted to ASCII/punycode and lower-cased.
+     */
+    public static LinkPreview previewForConfirmation(String raw) {
+        OpenDecision decision = classifyForOpen(raw);
+        String cleaned = stripHiddenAndBidiChars(raw == null ? "" : raw.trim());
+        boolean hidden = raw != null && cleaned.length() != raw.trim().length();
+        StringBuilder display = new StringBuilder(Math.min(cleaned.length(), MAX_URI_CHARS));
+        for (int i = 0; i < cleaned.length() && display.length() < MAX_URI_CHARS; i++) {
+            char c = cleaned.charAt(i);
+            display.append((c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F)) ? '\uFFFD' : c);
+        }
+        String host = "";
+        boolean userInfo = false;
+        int schemeSep = cleaned.indexOf("://");
+        if (schemeSep > 0) {
+            int start = schemeSep + 3;
+            int end = start;
+            while (end < cleaned.length() && "/?#\\".indexOf(cleaned.charAt(end)) < 0) {
+                end++;
+            }
+            String authority = cleaned.substring(start, end);
+            int at = authority.lastIndexOf('@');
+            if (at >= 0) {
+                userInfo = true;
+                authority = authority.substring(at + 1);
+            }
+            if (authority.startsWith("[")) {
+                int close = authority.indexOf(']');
+                host = close > 0 ? authority.substring(0, close + 1) : "";
+            } else {
+                int portSep = authority.lastIndexOf(':');
+                host = portSep >= 0 ? authority.substring(0, portSep) : authority;
+                try {
+                    host = java.net.IDN.toASCII(host, java.net.IDN.ALLOW_UNASSIGNED);
+                } catch (IllegalArgumentException ex) {
+                    host = "";
+                    decision = decision == OpenDecision.ALLOW ? OpenDecision.BLOCK_INVALID : decision;
+                }
+            }
+            host = host.toLowerCase(Locale.ROOT);
+        }
+        return new LinkPreview(host, display.toString(), hidden, userInfo, decision);
+    }
+
+    /**
+     * Media shield: remote links are never prefetched or auto-opened (no tracking-pixel / IP leak).
+     * Fail-closed: every link, openable or not, needs an explicit user tap plus confirmation.
+     */
+    public static boolean requiresExplicitTap(String raw) {
+        return true;
+    }
+
+    /** Never prefetch link targets (media shield); kept as an explicit API so callers cannot guess. */
+    public static boolean mayPrefetch(String raw) {
+        return false;
+    }
+
+    /** True when an openable http(s) URI path ends in a common image/audio/video extension. */
+    public static boolean isLikelyMedia(String raw) {
+        if (!isSafeToOpen(raw)) {
+            return false;
+        }
+        try {
+            String path = URI.create(raw.trim()).getPath();
+            if (path == null || path.isEmpty()) {
+                return false;
+            }
+            String lower = path.toLowerCase(Locale.ROOT);
+            for (String ext : MEDIA_EXTENSIONS) {
+                if (lower.endsWith(ext)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
+    }
+
     public static String sanitizeOsc8Uri(String raw) {
         if (raw == null) {
             return "";

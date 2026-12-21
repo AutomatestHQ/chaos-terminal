@@ -30,6 +30,11 @@ public final class ModifierStateMachine {
             return 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0);
         }
 
+        /** Kitty lock-key mask: CapsLock/NumLock never contribute to the modifier parameter. */
+        public int kittyModParam() {
+            return xtermModParam();
+        }
+
         public Chord mergeWithHardware(boolean hwCtrl, boolean hwAlt, boolean hwShift) {
             return new Chord(ctrl || hwCtrl, alt || hwAlt, shift || hwShift);
         }
