@@ -190,6 +190,23 @@ public final class CtMegaRemainingGapsTest {
         Assert.assertTrue(
                 capped.snapshotPlainText().contains("AFTER-CAP"),
                 "a hard newline must reopen the logical-line budget");
+        AnsiTerminalBuffer spilled = new AnsiTerminalBuffer(40, 8, 256);
+        spilled.appendAnsi(flood.toString());
+        Assert.assertEquals(
+                spilled.printableCodePointsWritten(),
+                AnsiTerminalBuffer.MAX_LOGICAL_LINE_CHARS,
+                "history eviction must not reopen the 16 KiB logical-line cap");
+        spilled.appendAnsi("MORE");
+        Assert.assertEquals(
+                spilled.printableCodePointsWritten(),
+                AnsiTerminalBuffer.MAX_LOGICAL_LINE_CHARS,
+                "writes after eviction must stay capped");
+        AnsiTerminalBuffer tiny = new AnsiTerminalBuffer(40, 1, 1);
+        tiny.appendAnsi(flood.toString());
+        Assert.assertEquals(
+                tiny.printableCodePointsWritten(),
+                AnsiTerminalBuffer.MAX_LOGICAL_LINE_CHARS,
+                "rows=1 maxLines=1 must still enforce the 16 KiB cap");
         AnsiTerminalBuffer rewritten = new AnsiTerminalBuffer(40, 8, 64);
         StringBuilder redraw = new StringBuilder();
         for (int i = 0; i < 200; i++) {
