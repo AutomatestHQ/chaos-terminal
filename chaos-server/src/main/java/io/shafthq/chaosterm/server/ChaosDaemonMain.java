@@ -1965,8 +1965,8 @@ public final class ChaosDaemonMain {
         final long startedAt = System.currentTimeMillis();
         StreamingLeaseLiveSource.Snapshot initial = StreamingLeaseLiveSource.read(env, startedAt);
         final boolean envCountdown =
-                env.containsKey(StreamingLeaseLiveSource.ENV_TTL_MS)
-                        || env.containsKey(StreamingLeaseLiveSource.ENV_DENIAL);
+                nonEmptyEnv(env, StreamingLeaseLiveSource.ENV_TTL_MS)
+                        || nonEmptyEnv(env, StreamingLeaseLiveSource.ENV_DENIAL);
         final long initialTtl = initial.remainingTtlMs();
         Thread hud = new Thread(() -> {
             boolean publishedVisible = false;
@@ -1992,6 +1992,14 @@ public final class ChaosDaemonMain {
         }, "chaosterm-streaming-lease-hud");
         hud.setDaemon(true);
         hud.start();
+    }
+
+    private static boolean nonEmptyEnv(Map<String, String> env, String key) {
+        if (env == null || key == null) {
+            return false;
+        }
+        String raw = env.get(key);
+        return raw != null && !raw.trim().isEmpty();
     }
 
     public static KeyStore loadServerKeyStore(BuildLockConfig config, char[] password)

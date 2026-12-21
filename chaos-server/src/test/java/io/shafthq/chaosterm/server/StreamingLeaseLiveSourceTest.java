@@ -17,7 +17,7 @@ public final class StreamingLeaseLiveSourceTest {
         Files.writeString(status, "{\"remainingTtlMs\":9000,\"denialLayer\":\"LEASE_POLICY\"}", StandardCharsets.UTF_8);
         Files.writeString(
                 audit,
-                "{\"decision\":\"DENY\",\"denial_layer\":\"PERIMETER_TRANSPORT\"}\n",
+                "{\"decision\":\"DENY\",\"denial_layer\":\"PERIMETER_TRANSPORT\",\"ts_ms\":900}\n",
                 StandardCharsets.UTF_8);
         StreamingLeaseLiveSource.Snapshot snap =
                 StreamingLeaseLiveSource.read(
@@ -43,8 +43,8 @@ public final class StreamingLeaseLiveSourceTest {
                 StandardCharsets.UTF_8);
         Files.writeString(
                 audit,
-                "{\"decision\":\"ALLOW\",\"denial_layer\":\"LEASE_POLICY\",\"jti\":\"secret-jti\"}\n"
-                        + "{\"event\":\"access\",\"denial_layer\":\"PERIMETER_TRANSPORT\","
+                "{\"decision\":\"ALLOW\",\"denial_layer\":\"LEASE_POLICY\",\"jti\":\"secret-jti\",\"ts_ms\":1500}\n"
+                        + "{\"event\":\"access\",\"denial_layer\":\"PERIMETER_TRANSPORT\",\"ts_ms\":1800,"
                         + "\"data\":{\"decision\":\"DENY\",\"denial_layer\":\"PERIMETER_TRANSPORT\","
                         + "\"path\":\"/rpc\",\"jti\":\"secret-jti\"}}\n",
                 StandardCharsets.UTF_8);
@@ -80,6 +80,9 @@ public final class StreamingLeaseLiveSourceTest {
         try {
             Files.createSymbolicLink(link, real);
         } catch (java.io.IOException | UnsupportedOperationException ignored) {
+            if (!System.getProperty("os.name", "").toLowerCase().contains("win")) {
+                Assert.fail("symlink create must succeed on this host");
+            }
             return;
         }
         StreamingLeaseLiveSource.Snapshot symlink =
@@ -90,5 +93,36 @@ public final class StreamingLeaseLiveSourceTest {
                         1L);
         Assert.assertEquals(symlink.remainingTtlMs(), 0L);
         Assert.assertFalse(symlink.visible());
+    }
+
+    @Test
+    public void staleOrOversizedSourcesFailClosed() throws Exception {
+        Path dir = Files.createTempDirectory("chaosterm-lease-stale");
+        Path status = dir.resolve("lease-status.json");
+        Path audit = dir.resolve("access.jsonl");
+        Files.writeString(status, "x".repeat(5_000), StandardCharsets.UTF_8);
+        Files.writeString(
+                audit,
+                "{\"decision\":\"DENY\",\"denial_layer\":\"PERIMETER_TRANSPORT\",\"ts_ms\":1000}\n",
+                StandardCharsets.UTF_8);
+        StreamingLeaseLiveSource.Snapshot stale =
+                StreamingLeaseLiveSource.read(
+                        Map.of(
+                                StreamingLeaseLiveSource.ENV_STATUS_FILE, status.toString(),
+                                StreamingLeaseLiveSource.ENV_AUDIT_PATH, audit.toString()),
+                        20_000L);
+        Assert.assertEquals(stale.remainingTtlMs(), 0L);
+        Assert.assertEquals(stale.denialLayer(), "");
+        Assert.assertFalse(stale.visible());
+
+        Files.writeString(
+                audit,
+                "{\"decision\":\"DENY\",\"denial_layer\":\"LEASE_POLICY\"}\n",
+                StandardCharsets.UTF_8);
+        StreamingLeaseLiveSource.Snapshot missingTs =
+                StreamingLeaseLiveSource.read(
+                        Map.of(StreamingLeaseLiveSource.ENV_AUDIT_PATH, audit.toString()), 2_000L);
+        Assert.assertEquals(missingTs.denialLayer(), "");
+        Assert.assertFalse(missingTs.visible());
     }
 }

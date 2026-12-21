@@ -28,6 +28,7 @@ public final class StreamingLeaseLiveSource {
     public static final String ENV_AUDIT_PATH = "CHAOS_RELAY_AUDIT_PATH";
     public static final long MAX_STATUS_FILE_BYTES = 4_096L;
     public static final long MAX_AUDIT_TAIL_BYTES = 65_536L;
+    public static final long AUDIT_DENIAL_MAX_AGE_MS = 15_000L;
 
     private static final Set<OpenOption> OPEN_READ_NOFOLLOW =
             Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
@@ -52,7 +53,7 @@ public final class StreamingLeaseLiveSource {
             return override;
         }
         Snapshot status = readStatusFile(safeEnv, nowMs);
-        String auditLayer = readLatestAuditDenial(safeEnv);
+        String auditLayer = readLatestAuditDenial(safeEnv, nowMs);
         if (status != null) {
             String layer = !status.denialLayer().isEmpty() ? status.denialLayer() : auditLayer;
             return new Snapshot(status.remainingTtlMs(), layer);
@@ -108,7 +109,7 @@ public final class StreamingLeaseLiveSource {
         }
     }
 
-    private static String readLatestAuditDenial(Map<String, String> env) {
+    private static String readLatestAuditDenial(Map<String, String> env, long nowMs) {
         String rawPath = trimToEmpty(env.get(ENV_AUDIT_PATH));
         Path path = rawPath.isEmpty() ? defaultAuditPath() : Path.of(rawPath);
         String tail = readBoundedTail(path, MAX_AUDIT_TAIL_BYTES);
@@ -138,6 +139,16 @@ public final class StreamingLeaseLiveSource {
                     return "";
                 }
                 if (!"DENY".equals(decisionText)) {
+                    return "";
+                }
+                long tsMs = longField(obj, "ts_ms", -1L);
+                if (tsMs < 0L && data instanceof Map<?, ?> nestedTs) {
+                    Object nestedTsRaw = nestedTs.get("ts_ms");
+                    if (nestedTsRaw instanceof Number n) {
+                        tsMs = n.longValue();
+                    }
+                }
+                if (tsMs < 0L || nowMs - tsMs > AUDIT_DENIAL_MAX_AGE_MS) {
                     return "";
                 }
                 return layer instanceof String s ? StreamingLeaseHud.normalizeLayer(s) : "";

@@ -1907,6 +1907,23 @@ public final class AnsiTerminalBuffer {
                         }
                         runLen++;
                     }
+                    int logicalWidth = currentLogicalLineWidth();
+                    int rowLen = screen.get(cursorRow).length();
+                    int originalRun = runLen;
+                    int overwrite = 0;
+                    if (!pendingWrap && cursorCol < rowLen) {
+                        overwrite = Math.min(runLen, rowLen - cursorCol);
+                    }
+                    int extend = runLen - overwrite;
+                    int room = MAX_LOGICAL_LINE_CHARS - logicalWidth;
+                    if (extend > room) {
+                        runLen = overwrite + Math.max(0, room);
+                    }
+                    if (runLen <= 0) {
+                        cursor += originalRun;
+                        remaining -= originalRun;
+                        continue;
+                    }
                     MutableLine cur = screen.get(cursorRow);
                     touchLine(cur);
                     cur.writeAsciiRun(cursorCol, chunk, cursor, runLen, effectiveFg(), effectiveBg(), curFlags, currentHyperlinkUri);
@@ -2810,6 +2827,11 @@ public final class AnsiTerminalBuffer {
             // Zellij#5138: never emit OSC 10/11 color replies into cooked-mode stdin
             if (cookedMode) {
                 return;
+            }
+            String query = rest.trim();
+            if (query.isEmpty() || "?".equals(query)) {
+                int argb = "10".equals(code) ? curFgArgb : curBgArgb;
+                pendingHostReplies.addLast(formatOscColorReply(code, argb));
             }
             return;
         } else if ("52".equals(code)) {
@@ -3877,6 +3899,18 @@ public final class AnsiTerminalBuffer {
     }
 
     private void writePrintableCodePoint(int codePoint) {
+        int logicalWidth = currentLogicalLineWidth();
+        boolean extending =
+                pendingWrap
+                        || (cursorRow >= 0
+                                && cursorRow < screen.size()
+                                && cursorCol >= screen.get(cursorRow).length());
+        if (logicalWidth >= MAX_LOGICAL_LINE_CHARS && extending) {
+            return;
+        }
+        if (extending && logicalWidth + 1 > MAX_LOGICAL_LINE_CHARS) {
+            return;
+        }
         if (cursorRow >= 0 && cursorRow < screen.size()
                 && screen.get(cursorRow).length() >= MAX_LOGICAL_LINE_CHARS) {
             pendingWrap = autoWrapMode;
@@ -4099,6 +4133,70 @@ public final class AnsiTerminalBuffer {
                 evictedSinceHotResize++;
             }
         }
+    }
+
+    private int currentLogicalLineWidth() {
+        historyLines.expandIfCompressed();
+        int width = 0;
+        int startRow = cursorRow;
+        if (startRow < 0) {
+            startRow = 0;
+        }
+        if (startRow >= screen.size()) {
+            startRow = screen.size() - 1;
+        }
+        while (startRow > 0 && screen.get(startRow - 1).softWrapped) {
+            startRow--;
+        }
+        if (startRow == 0 && historyLines.size() > 0) {
+            int last = historyLines.size() - 1;
+            if (historyLines.get(last).softWrapped()) {
+                int hist = last;
+                while (hist >= 0) {
+                    width += historyLines.get(hist).plainText().length();
+                    if (hist == 0 || !historyLines.get(hist - 1).softWrapped()) {
+                        break;
+                    }
+                    hist--;
+                }
+            }
+        }
+        for (int row = startRow; row < screen.size(); row++) {
+            width += screen.get(row).length();
+            if (!screen.get(row).softWrapped) {
+                break;
+            }
+        }
+        return width;
+    }
+
+    private static String formatOscColorReply(String code, int argb) {
+        int r = (argb >> 16) & 0xFF;
+        int g = (argb >> 8) & 0xFF;
+        int b = argb & 0xFF;
+        return "\u001b]"
+                + code
+                + ";rgb:"
+                + hex4(r)
+                + "/"
+                + hex4(g)
+                + "/"
+                + hex4(b)
+                + "\u0007";
+    }
+
+    private static String hex4(int channel8) {
+        int wide = (channel8 & 0xFF) * 257;
+        String hex = Integer.toHexString(wide);
+        if (hex.length() >= 4) {
+            return hex;
+        }
+        StringBuilder padded = new StringBuilder(4);
+        for (int i = hex.length(); i < 4; i++) {
+            padded.append('0');
+        }
+        padded.append(hex);
+        return padded.toString();
     }
 
     private static int parseSingleParam(String params, int defaultValue) {
@@ -4799,6 +4897,34 @@ public final class AnsiTerminalBuffer {
                 tailEnd = 0;
             }
             return removed;
+        }
+
+        StyledLine get(int index) {
+            expandIfCompressed();
+            if (index < 0 || index >= size) {
+                throw new IndexOutOfBoundsException("history index " + index);
+            }
+            if (!fullBlocks.isEmpty()) {
+                int remaining = index;
+                int firstCount = BLOCK_SIZE - fullHeadOffset;
+                if (remaining < firstCount) {
+                    return fullBlocks.peekFirst().pageLines()[fullHeadOffset + remaining];
+                }
+                remaining -= firstCount;
+                boolean skipFirst = true;
+                for (PageChunk chunk : fullBlocks) {
+                    if (skipFirst) {
+                        skipFirst = false;
+                        continue;
+                    }
+                    if (remaining < BLOCK_SIZE) {
+                        return chunk.pageLines()[remaining];
+                    }
+                    remaining -= BLOCK_SIZE;
+                }
+                return tailChunk.pageLines()[remaining];
+            }
+            return tailChunk.pageLines()[tailStart + index];
         }
 
         StyledLine[] toArray() {
