@@ -54,6 +54,26 @@ public final class PasteSanitizer {
         return token.contains("..") || token.contains("/.") || token.startsWith(".env");
     }
 
+    /**
+     * GHSA-4hwh-wx3w-3fqg: CR, LF, and other C0 controls all require the same paste confirmation.
+     * Tab stays a normal paste character.
+     */
+    public static boolean requiresPasteConfirmation(CharSequence text) {
+        if (text == null || text.length() == 0) {
+            return false;
+        }
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\n' || c == '\r') {
+                return true;
+            }
+            if (c < 0x20 && c != '\t') {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static String sanitizeForAgent(String raw, TerminalAgentStateDetector.AgentKind kind) {
         String base = TerminalKeyEncoder.sanitizePastePayload(raw);
         if (isAtImportAgent(kind)) {

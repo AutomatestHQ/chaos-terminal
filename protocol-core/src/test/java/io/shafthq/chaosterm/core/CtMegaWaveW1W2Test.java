@@ -60,6 +60,36 @@ public final class CtMegaWaveW1W2Test {
     }
 
     @Test
+    public void osc133ClearsPromptBeforeReflowAndPopsChildModesOnCommandEnd() {
+        AnsiTerminalBuffer prompt = new AnsiTerminalBuffer(40, 8, 32);
+        prompt.appendAnsi("keep-history\r\n");
+        prompt.appendAnsi("\u001b]133;A\u0007");
+        StringBuilder wrapped = new StringBuilder("PROMPT-");
+        for (int i = 0; i < 50; i++) {
+            wrapped.append('P');
+        }
+        prompt.appendAnsi(wrapped.toString());
+        prompt.resize(20, 8);
+        String after = prompt.snapshotPlainText();
+        Assert.assertTrue(after.contains("keep-history"), after);
+        Assert.assertFalse(after.contains("PROMPT-"), after);
+
+        AnsiTerminalBuffer modes = new AnsiTerminalBuffer(40, 8, 32);
+        modes.appendAnsi("\u001b[>5u\u001b[?1000h\u001b[?1006h");
+        Assert.assertEquals(modes.kittyKeyboardFlags(), 5);
+        Assert.assertEquals(modes.mouseTrackingMode(), 1000);
+        modes.appendAnsi("\u001b]133;C\u0007");
+        modes.appendAnsi("\u001b[>1u\u001b[?1002h");
+        Assert.assertEquals(modes.kittyKeyboardFlags(), 1);
+        Assert.assertEquals(modes.mouseTrackingMode(), 1002);
+        modes.appendAnsi("child-out\r\n");
+        modes.appendAnsi("\u001b]133;D;0\u0007");
+        Assert.assertEquals(modes.kittyKeyboardFlags(), 5);
+        Assert.assertEquals(modes.mouseTrackingMode(), 1000);
+        Assert.assertTrue(modes.lastCommandOutput().contains("child-out"), modes.lastCommandOutput());
+    }
+
+    @Test
     public void osc52ReadIsDeniedAndTmuxDcsWriteIsAccepted() {
         AnsiTerminalBuffer buf = new AnsiTerminalBuffer(40, 8, 32);
         buf.appendAnsi("\u001b]52;c;?\u0007");
@@ -98,6 +128,11 @@ public final class CtMegaWaveW1W2Test {
     public void unbracketedPasteConvertsCrAndSanitizerKeepsJavaAnnotations() {
         Assert.assertEquals(TerminalKeyEncoder.encodePaste("a\rb", false), "a\nb");
         Assert.assertEquals(TerminalKeyEncoder.encodePaste("a\r\nb", false), "a\nb");
+        Assert.assertTrue(PasteSanitizer.requiresPasteConfirmation("a\rb"));
+        Assert.assertTrue(PasteSanitizer.requiresPasteConfirmation("a\u0003b"));
+        Assert.assertTrue(PasteSanitizer.requiresPasteConfirmation("a\u001bb"));
+        Assert.assertFalse(PasteSanitizer.requiresPasteConfirmation("plain paste"));
+        Assert.assertFalse(PasteSanitizer.requiresPasteConfirmation("tab\tok"));
         Assert.assertEquals(
                 PasteSanitizer.neutralizeAtPathTokens("see @Test and @/etc/passwd"),
                 "see @Test and @ /etc/passwd");

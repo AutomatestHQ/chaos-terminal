@@ -392,6 +392,14 @@ public final class AnsiTerminalBuffer {
     private final ArrayDeque<String> pendingHostReplies = new ArrayDeque<>();
     private long osc133CommandStartSeq = 0L;
     private int osc133CommandStartRow = -1;
+    private boolean osc133PromptActive = false;
+    private int osc133PromptStartRow = -1;
+    private boolean osc133ChildModesSaved = false;
+    private int osc133SavedKittyFlags = 0;
+    private int osc133SavedKittyDepth = 0;
+    private final int[] osc133SavedKittyStack = new int[8];
+    private int osc133SavedMouseTrackingMode = 0;
+    private boolean osc133SavedSgrMouseEncoding = false;
     private String lastCommandOutput = "";
     private int lastCommandExitCode = -1;
     public static final int MAX_RECENT_OSC_NOTIFICATIONS = 16;
@@ -589,6 +597,7 @@ public final class AnsiTerminalBuffer {
         this.pendingHostReplies.clear();
         this.osc133CommandStartSeq = 0L;
         this.osc133CommandStartRow = -1;
+        resetOsc133PromptAndChildModes();
         this.lastCommandOutput = "";
         this.lastCommandExitCode = -1;
         this.committedPrimaryLinesCounter = 0L;
@@ -629,6 +638,7 @@ public final class AnsiTerminalBuffer {
         this.pendingColdGeneration = -1L;
         this.evictedSinceHotResize = 0L;
         clearClusterState();
+        clearActivePromptBeforeReflow();
 
         boolean fullRegion = (scrollTop == 0 && scrollBottom == this.rows - 1);
 
@@ -733,6 +743,7 @@ public final class AnsiTerminalBuffer {
         }
 
         clearClusterState();
+        clearActivePromptBeforeReflow();
         int oldCols = this.cols;
         int clampedCurScreenRow = clampRange(this.cursorRow, 0, Math.max(0, screen.size() - 1));
         int cursorLogicalColInRow = this.pendingWrap
@@ -1839,6 +1850,9 @@ public final class AnsiTerminalBuffer {
         cachedSyncSnapshotWithCursor = null;
         cachedSyncSnapshotNoCursor = null;
         clearShadowEraseFreezeLocked();
+        resetOsc133PromptAndChildModes();
+        this.osc133CommandStartSeq = 0L;
+        this.osc133CommandStartRow = -1;
         bumpRevision();
     }
 
@@ -2905,14 +2919,88 @@ public final class AnsiTerminalBuffer {
         }
         long seq = ++oscSequenceCounter;
         this.latestOscShellMark = new OscShellMark(mark, exitCode, seq);
-        if (mark == 'C') {
+        if (mark == 'A' || mark == 'B') {
+            osc133PromptActive = true;
+            if (mark == 'A' || osc133PromptStartRow < 0) {
+                osc133PromptStartRow = cursorRow;
+            }
+        } else if (mark == 'C') {
+            osc133PromptActive = false;
             osc133CommandStartSeq = seq;
             osc133CommandStartRow = cursorRow;
+            saveChildModesForCommand();
         } else if (mark == 'D' && osc133CommandStartSeq > 0L) {
             lastCommandOutput = snapshotCommandOutput(osc133CommandStartRow, cursorRow);
             lastCommandExitCode = exitCode;
             osc133CommandStartSeq = 0L;
+            osc133PromptActive = false;
+            restoreChildModesAfterCommand();
         }
+    }
+
+    /** Ghostty#13629: drop the live OSC 133 prompt before soft-wrap reflow so it cannot duplicate. */
+    private void clearActivePromptBeforeReflow() {
+        if (!osc133PromptActive || inAltScreen || screen.isEmpty()) {
+            return;
+        }
+        int start = osc133PromptStartRow;
+        if (start < 0) {
+            start = cursorRow;
+        }
+        start = clampRange(start, 0, screen.size() - 1);
+        while (start > 0 && screen.get(start - 1).softWrapped) {
+            start--;
+        }
+        int end = clampRange(cursorRow, start, screen.size() - 1);
+        for (int r = start; r <= end; r++) {
+            MutableLine line = screen.get(r);
+            line.clear();
+            line.setSoftWrapped(false);
+        }
+        cursorRow = start;
+        cursorCol = 0;
+        pendingWrap = false;
+        osc133PromptStartRow = start;
+        bumpRevision();
+    }
+
+    private void saveChildModesForCommand() {
+        osc133ChildModesSaved = true;
+        osc133SavedKittyFlags = kittyKeyboardFlags();
+        int[] stack = inAltScreen ? altKittyStack : primaryKittyStack;
+        osc133SavedKittyDepth = inAltScreen ? altKittyDepth : primaryKittyDepth;
+        System.arraycopy(stack, 0, osc133SavedKittyStack, 0, stack.length);
+        osc133SavedMouseTrackingMode = mouseTrackingMode;
+        osc133SavedSgrMouseEncoding = sgrMouseEncoding;
+    }
+
+    private void restoreChildModesAfterCommand() {
+        if (!osc133ChildModesSaved) {
+            return;
+        }
+        if (inAltScreen) {
+            altKittyFlags = osc133SavedKittyFlags;
+            altKittyDepth = osc133SavedKittyDepth;
+            System.arraycopy(osc133SavedKittyStack, 0, altKittyStack, 0, altKittyStack.length);
+        } else {
+            primaryKittyFlags = osc133SavedKittyFlags;
+            primaryKittyDepth = osc133SavedKittyDepth;
+            System.arraycopy(osc133SavedKittyStack, 0, primaryKittyStack, 0, primaryKittyStack.length);
+        }
+        mouseTrackingMode = osc133SavedMouseTrackingMode;
+        sgrMouseEncoding = osc133SavedSgrMouseEncoding;
+        osc133ChildModesSaved = false;
+    }
+
+    private void resetOsc133PromptAndChildModes() {
+        osc133PromptActive = false;
+        osc133PromptStartRow = -1;
+        osc133ChildModesSaved = false;
+        osc133SavedKittyFlags = 0;
+        osc133SavedKittyDepth = 0;
+        Arrays.fill(osc133SavedKittyStack, 0);
+        osc133SavedMouseTrackingMode = 0;
+        osc133SavedSgrMouseEncoding = false;
     }
 
     private int oscCaptureCap() {
