@@ -30,6 +30,7 @@ public final class WsEnvelope {
     public static final String TYPE_SESSION_DETACH = "SESSION_DETACH";
     public static final String TYPE_SESSION_EXITED = "SESSION_EXITED";
     public static final String TYPE_WATCH_MODE_SET = "WATCH_MODE_SET";
+    public static final String TYPE_SESSION_WATCH_STATE = "SESSION_WATCH_STATE";
     public static final String TYPE_SESSION_ALERT = "SESSION_ALERT";
     public static final String TYPE_PING = "PING";
     public static final String TYPE_PONG = "PONG";
@@ -1329,6 +1330,14 @@ public final class WsEnvelope {
                 null, null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null, null, null, null, null, Collections.emptyList(), null, null,
                 Boolean.valueOf(quiet), watchedSessionIds, null, null, null, null);
+    }
+
+    public static WsEnvelope sessionWatchState(String sessionId, boolean watched, long updatedAtMs) {
+        return builder(TYPE_SESSION_WATCH_STATE)
+                .sessionId(sessionId)
+                .data(watched ? "true" : "false")
+                .timestampMs(updatedAtMs)
+                .build();
     }
 
     public static WsEnvelope sessionActivityState(

@@ -307,9 +307,30 @@ public final class TerminalKeyEncoder {
         }
         String sanitized = sanitizePastePayload(text);
         if (!bracketedPasteActive) {
-            return sanitized;
+            return neutralizeUnbracketedPasteControls(sanitized);
         }
         return "\033[200~" + sanitized + "\033[201~";
+    }
+
+    /** CVE-2026-26982: unbracketed paste treats CR like LF so a pasted CR cannot submit a command. */
+    static String neutralizeUnbracketedPasteControls(String sanitized) {
+        if (sanitized == null || sanitized.isEmpty() || sanitized.indexOf('\r') < 0) {
+            return sanitized == null ? "" : sanitized;
+        }
+        StringBuilder sb = new StringBuilder(sanitized.length());
+        int n = sanitized.length();
+        for (int i = 0; i < n; i++) {
+            char c = sanitized.charAt(i);
+            if (c == '\r') {
+                if (i + 1 < n && sanitized.charAt(i + 1) == '\n') {
+                    i++;
+                }
+                sb.append('\n');
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     /**

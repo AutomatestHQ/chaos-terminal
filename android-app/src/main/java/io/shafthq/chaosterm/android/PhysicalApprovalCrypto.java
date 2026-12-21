@@ -5,6 +5,8 @@ import android.security.keystore.KeyInfo;
 import android.security.keystore.KeyProperties;
 import io.shafthq.chaosterm.core.AguiInterruptEnvelope;
 import io.shafthq.chaosterm.core.AguiSignatureVerifier;
+import io.shafthq.chaosterm.core.DpopProofBuilder;
+import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
@@ -81,5 +83,21 @@ public final class PhysicalApprovalCrypto {
     public static String signResumeHex(AguiInterruptEnvelope.Resume unsigned) throws Exception {
         byte[] sig = signEs256P1363(AguiInterruptEnvelope.signingBytes(unsigned));
         return AguiSignatureVerifier.bytesToHex(sig);
+    }
+
+    /** RFC 9449 DPoP proof for optional relay HTTP hops. {@code jti} is CSPRNG, never an auth-code hash. */
+    public static String buildRelayDpopProof(String htm, String htu, String accessToken) throws Exception {
+        DpopProofBuilder builder = new DpopProofBuilder();
+        String jti = builder.newJti();
+        String ath = DpopProofBuilder.accessTokenHash(accessToken);
+        String signingInput =
+                builder.signingInput(
+                        DpopProofBuilder.normalizeHtm(htm),
+                        htu,
+                        System.currentTimeMillis() / 1000L,
+                        jti,
+                        ath);
+        byte[] sig = signEs256P1363(signingInput.getBytes(StandardCharsets.US_ASCII));
+        return DpopProofBuilder.compact(signingInput, sig);
     }
 }

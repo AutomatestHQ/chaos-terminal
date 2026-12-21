@@ -39,6 +39,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import io.shafthq.chaosterm.core.ModifierStateMachine;
+import io.shafthq.chaosterm.core.PasteSanitizer;
 import io.shafthq.chaosterm.core.TerminalKeyEncoder;
 import io.shafthq.chaosterm.core.TerminalKeyEncoder.SpecialKey;
 import java.nio.charset.StandardCharsets;
@@ -68,6 +69,16 @@ final class TerminalKeyDockController {
         void onQuickNewTerminal();
 
         void onPasteToTerminalRequested(String pasteText);
+
+        default boolean mouseCaptureActive() {
+            return false;
+        }
+
+        default boolean selectTextBypassEnabled() {
+            return false;
+        }
+
+        default void setSelectTextBypassEnabled(boolean enabled) {}
     }
 
     static final int MAX_COMMAND_HISTORY =
@@ -327,6 +338,8 @@ final class TerminalKeyDockController {
     private GradientDrawable altModBg;
     private TextView shiftModBtn;
     private GradientDrawable shiftModBg;
+    private TextView selectTextChipBtn;
+    private GradientDrawable selectTextChipBg;
 
     private LinearLayout chatBubbleContainer;
     private LinearLayout composerActionHeaderRow;
@@ -983,6 +996,20 @@ final class TerminalKeyDockController {
                         "Shift", dp(58), ModifierStateMachine.Modifier.SHIFT, shiftModBg);
         TerminalUiKit.addSpacedBarButton(primaryKeyStripRow, shiftModBtn);
 
+        selectTextChipBg = TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.modOffBorder);
+        selectTextChipBtn =
+                TerminalUiKit.createToolbarKeyButton(
+                        activity, pal, "Select", dp(64), "Select text instead of sending mouse events");
+        selectTextChipBtn.setBackground(selectTextChipBg);
+        selectTextChipBtn.setVisibility(View.GONE);
+        selectTextChipBtn.setOnClickListener(
+                v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    host.setSelectTextBypassEnabled(!host.selectTextBypassEnabled());
+                    refreshSelectTextChip();
+                });
+        TerminalUiKit.addSpacedBarButton(primaryKeyStripRow, selectTextChipBtn);
+
         addSpecialKeyChip(primaryKeyStripRow, "←", dp(48), "Left arrow", SpecialKey.LEFT, true);
         addSpecialKeyChip(primaryKeyStripRow, "↓", dp(48), "Down arrow", SpecialKey.DOWN, true);
         addSpecialKeyChip(primaryKeyStripRow, "↑", dp(48), "Up arrow", SpecialKey.UP, true);
@@ -1425,6 +1452,30 @@ final class TerminalKeyDockController {
         }
         activeRepeatRunnable = null;
         activeRepeatView = null;
+    }
+
+    void refreshSelectTextChip() {
+        if (selectTextChipBtn == null || selectTextChipBg == null) {
+            return;
+        }
+        boolean mouseOn = host.mouseCaptureActive();
+        boolean bypass = host.selectTextBypassEnabled();
+        selectTextChipBtn.setVisibility(mouseOn ? View.VISIBLE : View.GONE);
+        if (!mouseOn && bypass) {
+            host.setSelectTextBypassEnabled(false);
+            bypass = false;
+        }
+        ThemePalette pal = host.currentPalette();
+        selectTextChipBtn.setText(bypass ? "Select on" : "Select");
+        selectTextChipBtn.setTextColor(bypass ? pal.accentCyan : pal.textPrimary);
+        selectTextChipBg.setColor(bypass ? pal.deepIonTint : pal.bgElevated);
+        selectTextChipBg.setStroke(
+                bypass ? Math.max(2, dp(2)) : dp(1),
+                bypass ? pal.accentCyan : pal.modOffBorder);
+        selectTextChipBtn.setContentDescription(
+                bypass
+                        ? "Select text is on; touch drag copies instead of sending mouse events"
+                        : "Select text instead of sending mouse events");
     }
 
     void setFnTrayExpanded(boolean expanded) {
@@ -2336,7 +2387,13 @@ final class TerminalKeyDockController {
         final TerminalSessionModel activeSession =
                 wsClient != null ? wsClient.getSession(sid) : null;
         final boolean useBp = shouldUseBracketedPasteForSession(activeSession, true);
-        final String wirePayload = TerminalKeyEncoder.encodePaste(cleanText, useBp);
+        final String wirePayload =
+                PasteSanitizer.encodePasteForAgent(
+                        cleanText,
+                        useBp,
+                        activeSession == null
+                                ? io.shafthq.chaosterm.core.TerminalAgentStateDetector.AgentKind.NONE
+                                : activeSession.resolvedAgentKind());
         enqueueChunkedWirePayloadAndSubmitCr(sid, wirePayload, "\r", sentWireResize);
     }
 
@@ -2760,6 +2817,7 @@ final class TerminalKeyDockController {
         if (armedChordClearBtn != null) {
             armedChordClearBtn.setTextColor(pal.textPrimary);
         }
+        refreshSelectTextChip();
         if (lastCommandEchoChip != null) {
             lastCommandEchoChip.setTextColor(pal.textPrimary);
             lastCommandEchoChip.setBackground(
@@ -2802,7 +2860,8 @@ final class TerminalKeyDockController {
                     || child == altModBtn
                     || child == shiftModBtn
                     || child == fnTrayToggleBtn
-                    || child == backspaceIconKeyBtn) {
+                    || child == backspaceIconKeyBtn
+                    || child == selectTextChipBtn) {
                 continue;
             }
             if (child instanceof TextView tv) {

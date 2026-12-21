@@ -76,6 +76,7 @@ public final class TerminalAgentStateDetector {
         GROK("grok"),
         COPILOT("copilot"),
         OPENCODE("opencode"),
+        CRUSH("crush"),
         CURSOR("cursor"),
         OTHER_AGENT("other");
 
@@ -114,6 +115,7 @@ public final class TerminalAgentStateDetector {
                 case "grok", "grok-cli", "grok-build" -> GROK;
                 case "copilot", "gh-copilot", "github-copilot" -> COPILOT;
                 case "opencode", "opencode-ai" -> OPENCODE;
+                case "crush" -> CRUSH;
                 case "cursor", "cursor-agent" -> CURSOR;
                 case "other", "other_agent" -> OTHER_AGENT;
                 default -> NONE;
@@ -3172,6 +3174,7 @@ public final class TerminalAgentStateDetector {
         if (effectiveAgent == AgentKind.GROK) return "grok";
         if (effectiveAgent == AgentKind.COPILOT) return "copilot";
         if (effectiveAgent == AgentKind.OPENCODE) return "opencode";
+        if (effectiveAgent == AgentKind.CRUSH) return "crush";
         if (effectiveAgent == AgentKind.CURSOR) return "cursor";
         if (effectiveAgent == AgentKind.OTHER_AGENT) {
             if (latestTitle != null) {

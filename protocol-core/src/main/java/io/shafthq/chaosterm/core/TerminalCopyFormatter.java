@@ -70,6 +70,14 @@ public final class TerminalCopyFormatter {
             boolean softWrapped,
             boolean commandBubble) {}
 
+    /** 1-tap copy of the last paired OSC 133 C→D command output. */
+    public static String copyLastCommandOutput(AnsiTerminalBuffer buffer) {
+        if (buffer == null) {
+            return "";
+        }
+        return format(buffer.lastCommandOutput(), Mode.PRESERVE_LINE_BREAKS);
+    }
+
     /**
      * Formats raw multiline terminal text according to {@code mode}.
      */
