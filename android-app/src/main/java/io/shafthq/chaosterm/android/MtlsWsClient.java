@@ -66,6 +66,14 @@ import javax.net.ssl.SSLSocketFactory;
  */
 public final class MtlsWsClient implements AutoCloseable {
 
+    static {
+        try {
+            java.security.Security.setProperty("networkaddress.cache.negative.ttl", "0");
+        } catch (Throwable ignored) {
+            // Prevent caching transient NXDOMAIN on newly minted Quick Tunnel subdomains.
+        }
+    }
+
     private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     private static final String WS_PATH = MtlsWsClientCodec.WS_PATH;
     private static final int CONNECT_TIMEOUT_MS = 10_000;
@@ -1614,20 +1622,33 @@ public final class MtlsWsClient implements AutoCloseable {
                     if (!isCurrentGeneration(gen)) {
                         return;
                     }
-                    if (freshTarget == null
-                            || freshTarget.host.equalsIgnoreCase(effectiveHost)) {
+                    if (freshTarget == null) {
                         throw staleTunnelEx;
                     }
-                    effectiveHost = freshTarget.host;
-                    effectivePort = freshTarget.port;
-                    wsPath = freshTarget.path;
-                    final String refreshedDisplay = effectiveHost + " [Auto-Discovered E2EE]";
-                    final int refreshedDispPort = effectivePort;
-                    if (isCurrentGeneration(gen)) {
-                        mainHandler.post(
-                                () ->
-                                        listener.onHandshaking(
-                                                refreshedDisplay, refreshedDispPort));
+                    if (freshTarget.host.equalsIgnoreCase(effectiveHost)) {
+                        // Zero-drop in-place daemon upgrade: cloudflared kept the same Quick Tunnel
+                        // URL alive while 127.0.0.1:9444 swaps JVMs (~0.7s). Settle briefly and retry.
+                        try {
+                            Thread.sleep(900L);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            throw staleTunnelEx;
+                        }
+                        if (!isCurrentGeneration(gen)) {
+                            return;
+                        }
+                    } else {
+                        effectiveHost = freshTarget.host;
+                        effectivePort = freshTarget.port;
+                        wsPath = freshTarget.path;
+                        final String refreshedDisplay = effectiveHost + " [Auto-Discovered E2EE]";
+                        final int refreshedDispPort = effectivePort;
+                        if (isCurrentGeneration(gen)) {
+                            mainHandler.post(
+                                    () ->
+                                            listener.onHandshaking(
+                                                    refreshedDisplay, refreshedDispPort));
+                        }
                     }
 
                     socket = openSniTlsSocket(effectiveHost, effectivePort, CONNECT_TIMEOUT_MS);
