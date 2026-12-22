@@ -1019,6 +1019,73 @@ def build_windows_schtasks_create_argv(
     ]
 
 
+def stop_persisted_cloudflared_tunnel(home_dir: Path | None = None) -> bool:
+    """
+    Terminate a detached `cloudflared` sidecar persisted by `ChaosDaemonMain` in
+    `cloudflared-tunnel.json` ONLY during explicit `uninstall` (never during `install`,
+    so in-place daemon upgrades preserve the live Quick Tunnel URL with zero rotation).
+    """
+    home = (home_dir or Path.home()).expanduser().resolve()
+    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip() if home_dir is None else ""
+    state_dir = (
+        Path(xdg_state).expanduser().resolve() / "chaos-terminal"
+        if xdg_state
+        else (home / ".local" / "state" / "chaos-terminal")
+    )
+    state_file = state_dir / "cloudflared-tunnel.json"
+    log_file = state_dir / "cloudflared-tunnel.log"
+    stopped = False
+    try:
+        if state_file.is_file() and not state_file.is_symlink():
+            data = json.loads(state_file.read_text(encoding="utf-8"))
+            pid = int(data.get("pid", -1))
+            if pid > 1:
+                is_cf = False
+                proc_cmdline = Path(f"/proc/{pid}/cmdline")
+                if proc_cmdline.is_file():
+                    raw_cmd = proc_cmdline.read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore")
+                    is_cf = "cloudflared" in raw_cmd.lower()
+                elif os.name != "nt" and shutil.which("ps"):
+                    ps_res = subprocess.run(
+                        ["ps", "-p", str(pid), "-o", "comm="],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    is_cf = ps_res.returncode == 0 and "cloudflared" in ps_res.stdout.lower()
+                elif os.name == "nt" and shutil.which("tasklist"):
+                    tl_res = subprocess.run(
+                        ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    is_cf = tl_res.returncode == 0 and "cloudflared" in tl_res.stdout.lower()
+                if is_cf:
+                    if os.name == "nt" and shutil.which("taskkill"):
+                        subprocess.run(
+                            ["taskkill", "/PID", str(pid), "/T", "/F"],
+                            capture_output=True,
+                            check=False,
+                        )
+                    else:
+                        import signal as _sig
+
+                        os.kill(pid, _sig.SIGTERM)
+                    stopped = True
+    except (OSError, ValueError, TypeError):
+        pass
+    finally:
+        try:
+            if not state_file.is_symlink():
+                state_file.unlink(missing_ok=True)
+            if not log_file.is_symlink():
+                log_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return stopped
+
+
 def resolve_service_path(target_os: str, home_dir: Path | None = None) -> Path:
     home = (home_dir or Path.home()).expanduser().resolve()
     if target_os == "linux":
@@ -1425,6 +1492,8 @@ def main(argv: list[str] | None = None) -> int:
                         )
                     retire_legacy_windows_autostart(service_path.parent, activate=not args.no_activate)
                     service_path.unlink(missing_ok=True)
+                if not args.no_activate:
+                    stop_persisted_cloudflared_tunnel(home_dir=args.home_dir)
                 print(f"[install-autostart] Removed autostart configuration for {target_os}.")
                 return 0
 

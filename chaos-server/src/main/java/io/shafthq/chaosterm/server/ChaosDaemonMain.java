@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
+import java.io.RandomAccessFile;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
@@ -72,6 +73,19 @@ public final class ChaosDaemonMain {
     public static final int EX_CONFIG = 78;
 
     private static final String LEGACY_CLASSPATH_KEYSTORE = "/chaosterm-server.p12";
+    static final String PERSISTED_TUNNEL_STATE_FILE = "cloudflared-tunnel.json";
+    static final String PERSISTED_TUNNEL_LOG_FILE = "cloudflared-tunnel.log";
+
+    record PersistedTunnelState(
+            long pid,
+            int relayPort,
+            int metricsPort,
+            boolean hasToken,
+            String wssUrl) {}
+
+    record AdoptedCloudflaredTunnel(
+            ProcessHandle handle,
+            PersistedTunnelState state) {}
     static final Pattern TRYCLOUDFLARE_URL_PATTERN =
             Pattern.compile(
                     "https://(?!api\\.)[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)+\\.trycloudflare\\.com",
@@ -1410,7 +1424,7 @@ public final class ChaosDaemonMain {
         int effectiveDirectPort = runtimeConfig.tunnelOnly() ? 0 : runtimeConfig.port();
 
         AtomicBoolean stopping = new AtomicBoolean(false);
-        AtomicReference<Process> activeTunnelProc = new AtomicReference<>();
+        AtomicReference<ProcessHandle> activeTunnelProc = new AtomicReference<>();
         AtomicReference<String> latestWssUrl = new AtomicReference<>("");
         AtomicLong lastBeaconPublishAtMs = new AtomicLong(0L);
         AtomicReference<String> lastBeaconStatus = new AtomicReference<>(
@@ -1436,7 +1450,7 @@ public final class ChaosDaemonMain {
                     runtimeConfig,
                     retroStore,
                     () -> {
-                        Process p = activeTunnelProc.get();
+                        ProcessHandle p = activeTunnelProc.get();
                         return new MtlsWebSocketServer.ExternalTunnelHealth(
                                 p != null && p.isAlive(),
                                 lastBeaconPublishAtMs.get(),
@@ -1497,8 +1511,8 @@ public final class ChaosDaemonMain {
             final MtlsWebSocketServer serverRef = wsServer;
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 stopping.set(true);
-                Process p = activeTunnelProc.getAndSet(null);
-                if (p != null) p.destroy();
+                // Keep detached cloudflared alive across in-place daemon restarts (KillMode=process)
+                // so the new daemon adopts the live Quick Tunnel without rotating its wss:// URL.
                 LiveCompanionSessionBridge live = liveBridge.getAndSet(null);
                 if (live != null) {
                     live.complete();
@@ -1510,10 +1524,6 @@ public final class ChaosDaemonMain {
             wsServer.awaitTermination();
         } finally {
             stopping.set(true);
-            Process p = activeTunnelProc.getAndSet(null);
-            if (p != null) {
-                p.destroyForcibly();
-            }
             if (wsServer != null) {
                 wsServer.close();
             }
@@ -1722,7 +1732,7 @@ public final class ChaosDaemonMain {
             PinnedEcdhE2eeChannel.IdentityMaterial serverIdentity,
             ServerRetrospectiveStore retroStore,
             AtomicBoolean stopping,
-            AtomicReference<Process> activeTunnelProc,
+            AtomicReference<ProcessHandle> activeTunnelProc,
             AtomicReference<String> latestWssUrl,
             AtomicLong lastBeaconPublishAtMs,
             AtomicReference<String> lastBeaconStatus,
@@ -1777,85 +1787,193 @@ public final class ChaosDaemonMain {
                     .build();
 
             while (!stopping.get()) {
-                int metricsPort = allocateLocalEphemeralPort();
-                List<String> cmd = buildCloudflaredCommand(resolveCloudflaredBinaryPath(System.getenv()), relayPort, metricsPort, hasToken);
                 Thread watchdog = null;
                 try {
-                    ProcessBuilder pb = new ProcessBuilder(cmd);
-                    if (hasToken) {
-                        // RETRO-CARBON-12 / CWE-214: Pass Cloudflare tunnel token strictly via environment!
-                        pb.environment().put("TUNNEL_TOKEN", token);
-                    }
-                    pb.redirectErrorStream(true);
-                    Process proc = pb.start();
-                    activeTunnelProc.set(proc);
-                    retroStore.recordInfo("TUNNEL", "CLOUDFLARED_STARTED", "Loopback E2EE tunnel process launched");
-                    writeRuntimeStatusFileQuietly(
-                            runtimeConfig.stateDir(),
-                            startedAtMs,
-                            directBind,
-                            directPort,
-                            relayPort,
-                            runtimeConfig,
-                            true,
-                            lastBeaconPublishAtMs.get(),
-                            lastBeaconStatus.get());
-
-                    if (metricsPort > 0) {
-                        URI readyUri = URI.create("http://127.0.0.1:" + metricsPort + "/ready");
+                    Optional<AdoptedCloudflaredTunnel> adopted =
+                            tryAdoptPersistedCloudflaredTunnel(
+                                    runtimeConfig.stateDir(),
+                                    relayPort,
+                                    hasToken,
+                                    readyClient,
+                                    c -> c.toLowerCase(Locale.ROOT).contains("cloudflared"));
+                    if (adopted.isPresent()) {
+                        ProcessHandle handle = adopted.get().handle();
+                        PersistedTunnelState st = adopted.get().state();
+                        activeTunnelProc.set(handle);
+                        retroStore.recordInfo(
+                                "TUNNEL",
+                                "CLOUDFLARED_ADOPTED",
+                                "Adopted live cloudflared tunnel pid=" + handle.pid());
+                        String wssUrl = st.wssUrl();
+                        if (wssUrl != null && !wssUrl.isEmpty()) {
+                            latestWssUrl.set(wssUrl);
+                            out.println("========================================================================");
+                            out.println("  INTERNET ENDPOINT PRESERVED ACROSS RESTART (Zero-Drop E2EE):");
+                            out.println("  Endpoint -> " + wssUrl + " (adopted pid=" + handle.pid() + ")");
+                            out.println("========================================================================");
+                            if (runtimeConfig.beaconEnabled()) {
+                                Thread pub = new Thread(() -> {
+                                    publishEncryptedBeaconWithRetries(
+                                            wssUrl,
+                                            runtimeConfig,
+                                            config,
+                                            serverIdentity,
+                                            retroStore,
+                                            stopping,
+                                            lastBeaconPublishAtMs,
+                                            lastBeaconStatus,
+                                            out,
+                                            err);
+                                    writeRuntimeStatusFileQuietly(
+                                            runtimeConfig.stateDir(),
+                                            startedAtMs,
+                                            directBind,
+                                            directPort,
+                                            relayPort,
+                                            runtimeConfig,
+                                            handle.isAlive(),
+                                            lastBeaconPublishAtMs.get(),
+                                            lastBeaconStatus.get());
+                                }, "chaosterm-beacon-publish");
+                                pub.setDaemon(true);
+                                pub.start();
+                            }
+                        }
+                        writeRuntimeStatusFileQuietly(
+                                runtimeConfig.stateDir(),
+                                startedAtMs,
+                                directBind,
+                                directPort,
+                                relayPort,
+                                runtimeConfig,
+                                true,
+                                lastBeaconPublishAtMs.get(),
+                                lastBeaconStatus.get());
+                        URI readyUri = URI.create("http://127.0.0.1:" + st.metricsPort() + "/ready");
                         watchdog = new Thread(() -> monitorCloudflaredReadiness(
-                                proc, readyClient, readyUri, stopping, retroStore),
+                                handle, readyClient, readyUri, stopping, retroStore),
                                 "chaosterm-cloudflared-watchdog");
                         watchdog.setDaemon(true);
                         watchdog.start();
-                    }
 
-                    try (BufferedReader br = new BufferedReader(
-                            new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
-                        String line;
-                        while (!stopping.get() && (line = br.readLine()) != null) {
-                            Optional<String> extracted = extractQuickTunnelWssUrl(line);
-                            if (extracted.isPresent()) {
-                                String wssUrl = extracted.get();
-                                String prevUrl = latestWssUrl.getAndSet(wssUrl);
-                                if (wssUrl.equalsIgnoreCase(prevUrl)) {
-                                    continue;
-                                }
-                                out.println("========================================================================");
-                                out.println("  INTERNET ENDPOINT READY (Zero-Trust End-to-End AES-256-GCM):");
-                                out.println("  Endpoint -> " + wssUrl);
-                                out.println("========================================================================");
-                                if (runtimeConfig.beaconEnabled()) {
-                                    Thread pub = new Thread(() -> {
-                                        publishEncryptedBeaconWithRetries(
-                                                wssUrl,
-                                                runtimeConfig,
-                                                config,
-                                                serverIdentity,
-                                                retroStore,
-                                                stopping,
-                                                lastBeaconPublishAtMs,
-                                                lastBeaconStatus,
-                                                out,
-                                                err);
-                                        writeRuntimeStatusFileQuietly(
+                        while (!stopping.get() && handle.isAlive()) {
+                            Thread.sleep(1_000L);
+                        }
+                    } else {
+                        int metricsPort = allocateLocalEphemeralPort();
+                        List<String> cmd = buildCloudflaredCommand(
+                                resolveCloudflaredBinaryPath(System.getenv()),
+                                relayPort,
+                                metricsPort,
+                                hasToken);
+                        Path tunnelLog = prepareOwnerOnlyTunnelLogFile(runtimeConfig.stateDir());
+                        ProcessBuilder pb = new ProcessBuilder(cmd);
+                        if (hasToken) {
+                            // RETRO-CARBON-12 / CWE-214: Pass Cloudflare tunnel token strictly via environment!
+                            pb.environment().put("TUNNEL_TOKEN", token);
+                        }
+                        pb.redirectInput(ProcessBuilder.Redirect.DISCARD);
+                        pb.redirectErrorStream(true);
+                        pb.redirectOutput(ProcessBuilder.Redirect.to(tunnelLog.toFile()));
+                        Process proc = pb.start();
+                        ProcessHandle handle = proc.toHandle();
+                        activeTunnelProc.set(handle);
+                        writePersistedTunnelStateQuietly(
+                                runtimeConfig.stateDir(),
+                                new PersistedTunnelState(handle.pid(), relayPort, metricsPort, hasToken, ""));
+                        retroStore.recordInfo(
+                                "TUNNEL",
+                                "CLOUDFLARED_STARTED",
+                                "Loopback E2EE tunnel process launched");
+                        writeRuntimeStatusFileQuietly(
+                                runtimeConfig.stateDir(),
+                                startedAtMs,
+                                directBind,
+                                directPort,
+                                relayPort,
+                                runtimeConfig,
+                                true,
+                                lastBeaconPublishAtMs.get(),
+                                lastBeaconStatus.get());
+
+                        URI readyUri = (metricsPort > 0)
+                                ? URI.create("http://127.0.0.1:" + metricsPort + "/ready")
+                                : null;
+                        if (readyUri != null) {
+                            watchdog = new Thread(() -> monitorCloudflaredReadiness(
+                                    handle, readyClient, readyUri, stopping, retroStore),
+                                    "chaosterm-cloudflared-watchdog");
+                            watchdog.setDaemon(true);
+                            watchdog.start();
+                        }
+
+                        long logOffset = 0L;
+                        StringBuilder partialLine = new StringBuilder();
+                        while (!stopping.get() && handle.isAlive()) {
+                            logOffset = drainNewTunnelLogLines(
+                                    tunnelLog,
+                                    logOffset,
+                                    partialLine,
+                                    line -> {
+                                        Optional<String> extracted = extractQuickTunnelWssUrl(line);
+                                        if (extracted.isEmpty()) {
+                                            return;
+                                        }
+                                        String wssUrl = extracted.get();
+                                        String prevUrl = latestWssUrl.getAndSet(wssUrl);
+                                        if (wssUrl.equalsIgnoreCase(prevUrl)) {
+                                            return;
+                                        }
+                                        writePersistedTunnelStateQuietly(
                                                 runtimeConfig.stateDir(),
-                                                startedAtMs,
-                                                directBind,
-                                                directPort,
-                                                relayPort,
-                                                runtimeConfig,
-                                                proc.isAlive(),
-                                                lastBeaconPublishAtMs.get(),
-                                                lastBeaconStatus.get());
-                                    }, "chaosterm-beacon-publish");
-                                    pub.setDaemon(true);
-                                    pub.start();
-                                }
-                            }
+                                                new PersistedTunnelState(
+                                                        handle.pid(),
+                                                        relayPort,
+                                                        metricsPort,
+                                                        hasToken,
+                                                        wssUrl));
+                                        out.println("========================================================================");
+                                        out.println("  INTERNET ENDPOINT READY (Zero-Trust End-to-End AES-256-GCM):");
+                                        out.println("  Endpoint -> " + wssUrl);
+                                        out.println("========================================================================");
+                                        if (runtimeConfig.beaconEnabled()) {
+                                            Thread pub = new Thread(() -> {
+                                                awaitQuickTunnelEdgeAndDnsReady(
+                                                        readyClient,
+                                                        readyUri,
+                                                        wssUrl,
+                                                        handle,
+                                                        stopping,
+                                                        10_000L);
+                                                publishEncryptedBeaconWithRetries(
+                                                        wssUrl,
+                                                        runtimeConfig,
+                                                        config,
+                                                        serverIdentity,
+                                                        retroStore,
+                                                        stopping,
+                                                        lastBeaconPublishAtMs,
+                                                        lastBeaconStatus,
+                                                        out,
+                                                        err);
+                                                writeRuntimeStatusFileQuietly(
+                                                        runtimeConfig.stateDir(),
+                                                        startedAtMs,
+                                                        directBind,
+                                                        directPort,
+                                                        relayPort,
+                                                        runtimeConfig,
+                                                        handle.isAlive(),
+                                                        lastBeaconPublishAtMs.get(),
+                                                        lastBeaconStatus.get());
+                                            }, "chaosterm-beacon-publish");
+                                            pub.setDaemon(true);
+                                            pub.start();
+                                        }
+                                    });
+                            Thread.sleep(150L);
                         }
                     }
-                    proc.waitFor();
                 } catch (IOException e) {
                     String safeMsg = ServerRetrospectiveStore.redactSensitiveTokens(e.getMessage());
                     err.println("[chaos-terminal] cloudflared launch failed (" + safeMsg + "); retrying in 5s...");
@@ -1866,16 +1984,20 @@ public final class ChaosDaemonMain {
                     if (watchdog != null) {
                         watchdog.interrupt();
                     }
-                    writeRuntimeStatusFileQuietly(
-                            runtimeConfig.stateDir(),
-                            startedAtMs,
-                            directBind,
-                            directPort,
-                            relayPort,
-                            runtimeConfig,
-                            false,
-                            lastBeaconPublishAtMs.get(),
-                            lastBeaconStatus.get());
+                    ProcessHandle cur = activeTunnelProc.get();
+                    boolean stillAlive = cur != null && cur.isAlive();
+                    if (!stopping.get() || !stillAlive) {
+                        writeRuntimeStatusFileQuietly(
+                                runtimeConfig.stateDir(),
+                                startedAtMs,
+                                directBind,
+                                directPort,
+                                relayPort,
+                                runtimeConfig,
+                                stillAlive,
+                                lastBeaconPublishAtMs.get(),
+                                lastBeaconStatus.get());
+                    }
                 }
                 if (!stopping.get()) {
                     try {
@@ -1890,8 +2012,209 @@ public final class ChaosDaemonMain {
         supervisor.start();
     }
 
+    private static Path prepareOwnerOnlyTunnelLogFile(Path stateDir) throws IOException {
+        Path target = (stateDir != null)
+                ? stateDir.resolve(PERSISTED_TUNNEL_LOG_FILE)
+                : Files.createTempFile("chaosterm-cloudflared-", ".log");
+        ServerRetrospectiveStore.writeAtomicOwnerOnlyText(target, "");
+        return target;
+    }
+
+    static long drainNewTunnelLogLines(
+            Path logFile,
+            long offset,
+            StringBuilder partialLine,
+            java.util.function.Consumer<String> lineConsumer) {
+        if (logFile == null || !Files.isRegularFile(logFile, LinkOption.NOFOLLOW_LINKS)) {
+            return offset;
+        }
+        try (RandomAccessFile raf = new RandomAccessFile(logFile.toFile(), "r")) {
+            long len = raf.length();
+            if (len <= offset) {
+                return len < offset ? 0L : offset;
+            }
+            long toRead = Math.min(len - offset, 64 * 1024L);
+            byte[] buf = new byte[(int) toRead];
+            raf.seek(offset);
+            int read = raf.read(buf);
+            if (read <= 0) {
+                return offset;
+            }
+            partialLine.append(new String(buf, 0, read, StandardCharsets.UTF_8));
+            int nl;
+            while ((nl = partialLine.indexOf("\n")) >= 0) {
+                String line = partialLine.substring(0, nl);
+                if (line.endsWith("\r")) {
+                    line = line.substring(0, line.length() - 1);
+                }
+                partialLine.delete(0, nl + 1);
+                lineConsumer.accept(line);
+            }
+            return offset + read;
+        } catch (IOException ignored) {
+            return offset;
+        }
+    }
+
+    static void writePersistedTunnelStateQuietly(Path stateDir, PersistedTunnelState st) {
+        if (stateDir == null || st == null) {
+            return;
+        }
+        try {
+            StringBuilder sb = new StringBuilder(192);
+            sb.append("{\"pid\":").append(st.pid());
+            sb.append(",\"relayPort\":").append(st.relayPort());
+            sb.append(",\"metricsPort\":").append(st.metricsPort());
+            sb.append(",\"hasToken\":").append(st.hasToken());
+            sb.append(",\"wssUrl\":");
+            StrictJson.appendEscapedString(sb, st.wssUrl() == null ? "" : st.wssUrl());
+            sb.append("}\n");
+            ServerRetrospectiveStore.writeAtomicOwnerOnlyText(
+                    stateDir.resolve(PERSISTED_TUNNEL_STATE_FILE), sb.toString());
+        } catch (Exception ignored) {
+        }
+    }
+
+    static Optional<PersistedTunnelState> readPersistedTunnelStateQuietly(Path stateDir) {
+        if (stateDir == null) {
+            return Optional.empty();
+        }
+        Path file = stateDir.resolve(PERSISTED_TUNNEL_STATE_FILE);
+        try {
+            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                return Optional.empty();
+            }
+            byte[] raw = Files.readAllBytes(file);
+            if (raw.length == 0 || raw.length > 8192) {
+                return Optional.empty();
+            }
+            Map<String, Object> obj =
+                    StrictJson.parseObject(new String(raw, StandardCharsets.UTF_8), 8192, 8);
+            long pid = (obj.get("pid") instanceof Number n) ? n.longValue() : -1L;
+            int relayPort = (obj.get("relayPort") instanceof Number n) ? n.intValue() : -1;
+            int metricsPort = (obj.get("metricsPort") instanceof Number n) ? n.intValue() : -1;
+            boolean hasToken = Boolean.TRUE.equals(obj.get("hasToken"));
+            String wssUrl = (obj.get("wssUrl") instanceof String s) ? s.trim() : "";
+            if (pid <= 0L || relayPort <= 0 || metricsPort <= 0) {
+                return Optional.empty();
+            }
+            return Optional.of(
+                    new PersistedTunnelState(pid, relayPort, metricsPort, hasToken, wssUrl));
+        } catch (Exception ignored) {
+            return Optional.empty();
+        }
+    }
+
+    static boolean checkCloudflaredReadyOnce(HttpClient readyClient, URI readyUri) {
+        if (readyClient == null || readyUri == null) {
+            return false;
+        }
+        try {
+            HttpRequest req = HttpRequest.newBuilder(readyUri)
+                    .timeout(Duration.ofSeconds(2))
+                    .header("User-Agent", GoogleOidcVerifier.USER_AGENT)
+                    .GET()
+                    .build();
+            HttpResponse<Void> resp =
+                    readyClient.send(req, HttpResponse.BodyHandlers.discarding());
+            return resp.statusCode() == 200;
+        } catch (IOException e) {
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    static boolean isAdoptableTunnelProcess(
+            ProcessHandle handle, java.util.function.Predicate<String> commandCheck) {
+        if (handle == null || !handle.isAlive()) {
+            return false;
+        }
+        Optional<String> cmdOpt = handle.info().command();
+        if (cmdOpt.isPresent() && !cmdOpt.get().isBlank() && commandCheck != null) {
+            return commandCheck.test(cmdOpt.get());
+        }
+        return true;
+    }
+
+    static Optional<AdoptedCloudflaredTunnel> tryAdoptPersistedCloudflaredTunnel(
+            Path stateDir,
+            int expectedRelayPort,
+            boolean expectedHasToken,
+            HttpClient readyClient,
+            java.util.function.Predicate<String> commandCheck) {
+        Optional<PersistedTunnelState> stOpt = readPersistedTunnelStateQuietly(stateDir);
+        if (stOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        PersistedTunnelState st = stOpt.get();
+        if (st.relayPort() != expectedRelayPort || st.hasToken() != expectedHasToken) {
+            return Optional.empty();
+        }
+        if (!expectedHasToken
+                && !EncryptedRendezvousBeacon.isValidTunnelWssEndpoint(st.wssUrl())) {
+            return Optional.empty();
+        }
+        Optional<ProcessHandle> handleOpt;
+        try {
+            handleOpt = ProcessHandle.of(st.pid());
+        } catch (Exception ignored) {
+            return Optional.empty();
+        }
+        if (handleOpt.isEmpty() || !isAdoptableTunnelProcess(handleOpt.get(), commandCheck)) {
+            return Optional.empty();
+        }
+        URI readyUri = URI.create("http://127.0.0.1:" + st.metricsPort() + "/ready");
+        if (!checkCloudflaredReadyOnce(readyClient, readyUri)) {
+            return Optional.empty();
+        }
+        return Optional.of(new AdoptedCloudflaredTunnel(handleOpt.get(), st));
+    }
+
+    static boolean awaitQuickTunnelEdgeAndDnsReady(
+            HttpClient readyClient,
+            URI readyUri,
+            String wssUrl,
+            ProcessHandle handle,
+            AtomicBoolean stopping,
+            long maxWaitMs) {
+        long deadlineNanos =
+                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, maxWaitMs));
+        String host = null;
+        try {
+            host = (wssUrl != null && !wssUrl.isEmpty()) ? URI.create(wssUrl).getHost() : null;
+        } catch (IllegalArgumentException ignored) {
+        }
+        while (!stopping.get() && (handle == null || handle.isAlive())) {
+            boolean edgeOk = (readyUri == null) || checkCloudflaredReadyOnce(readyClient, readyUri);
+            boolean dnsOk = (host == null || host.isBlank());
+            if (!dnsOk) {
+                try {
+                    InetAddress[] addrs = InetAddress.getAllByName(host);
+                    dnsOk = addrs != null && addrs.length > 0;
+                } catch (IOException ignored) {
+                    dnsOk = false;
+                }
+            }
+            if (edgeOk && dnsOk) {
+                return true;
+            }
+            if (System.nanoTime() >= deadlineNanos) {
+                return false;
+            }
+            try {
+                Thread.sleep(250L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return false;
+    }
+
     private static void monitorCloudflaredReadiness(
-            Process proc,
+            ProcessHandle proc,
             HttpClient readyClient,
             URI readyUri,
             AtomicBoolean stopping,

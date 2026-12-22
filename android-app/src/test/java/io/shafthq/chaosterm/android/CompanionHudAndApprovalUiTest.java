@@ -139,6 +139,11 @@ public final class CompanionHudAndApprovalUiTest {
         Assert.assertFalse(dock.contains("imeToggleBtn.setText("));
         Assert.assertFalse(dock.contains("linePasteBtn.setText("));
         Assert.assertFalse(dock.contains("inputModeToggleChip.setText("));
+
+        String client =
+                readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MtlsWsClient.java");
+        Assert.assertTrue(client.contains("networkaddress.cache.negative.ttl"));
+        Assert.assertTrue(client.contains("freshTarget.host.equalsIgnoreCase(effectiveHost)"));
     }
 
     private static String readAndroidSource(String relative) throws Exception {
