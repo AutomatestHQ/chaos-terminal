@@ -44,7 +44,7 @@ public final class LiveEphemeralTokenSource {
         if (env == null) {
             return false;
         }
-        String raw = trimToEmpty(env.get(ENV_ZDR)).toLowerCase();
+        String raw = trimToEmpty(env.get(ENV_ZDR)).toLowerCase(java.util.Locale.ROOT);
         return "1".equals(raw) || "true".equals(raw) || "yes".equals(raw);
     }
 

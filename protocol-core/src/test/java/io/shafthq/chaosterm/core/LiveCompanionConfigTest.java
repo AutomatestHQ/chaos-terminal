@@ -22,6 +22,12 @@ public final class LiveCompanionConfigTest {
         Assert.assertTrue(LiveCompanionConfig.frameExceedsCap(LiveCompanionConfig.MAX_FRAME_BYTES + 1));
         Assert.assertFalse(LiveCompanionConfig.mayPersistResumption(true));
         Assert.assertTrue(LiveCompanionConfig.mayPersistResumption(false));
+        String resume = LiveCompanionConfig.setupJson("BidiGenerateContent", "", "minimal", true, true, "");
+        Assert.assertTrue(resume.contains("\"sessionResumption\":{}"), resume);
+        String resumed =
+                LiveCompanionConfig.setupJson("BidiGenerateContent", "", "minimal", true, true, "tok-1");
+        Assert.assertTrue(resumed.contains("\"handle\":\"tok-1\""), resumed);
+        Assert.assertFalse(live.contains("sessionResumption"), live);
     }
 
     @Test
@@ -39,5 +45,12 @@ public final class LiveCompanionConfigTest {
         Assert.assertEquals(LiveCompanionConfig.scrubError("boom", null), "internal");
         Assert.assertTrue(LiveCompanionConfig.isInterruptedEvent("{\"output.interrupted\":true}"));
         Assert.assertEquals(LiveCompanionConfig.keepaliveZeroPcm().length, LiveCompanionConfig.KEEPALIVE_PCM_BYTES);
+        String audio = LiveCompanionConfig.realtimeAudioJson(new byte[] {1, 2, 3});
+        Assert.assertTrue(audio.contains("\"realtimeInput\""), audio);
+        Assert.assertTrue(audio.contains("\"mimeType\":\"audio/pcm;rate=16000\""), audio);
+        Assert.assertTrue(audio.contains("\"data\":\"AQID\""), audio);
+        String video = LiveCompanionConfig.realtimeVideoJson(new byte[] {1, 2, 3});
+        Assert.assertTrue(video.contains("\"mimeType\":\"image/jpeg\""), video);
+        Assert.assertTrue(LiveCompanionConfig.isRequiresReconnection("{\"goAway\":{\"timeLeft\":\"10s\"}}"));
     }
 }

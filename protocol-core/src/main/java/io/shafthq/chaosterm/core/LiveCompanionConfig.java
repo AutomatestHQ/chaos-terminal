@@ -15,6 +15,8 @@ public final class LiveCompanionConfig {
     public static final String SURFACE_BIDI_GENERATE_CONTENT = "BidiGenerateContent";
     public static final String DEFAULT_MODEL = "models/gemini-2.0-flash-live-001";
     public static final String DEFAULT_THINKING_LEVEL = "minimal";
+    public static final String AUDIO_PCM_MIME = "audio/pcm;rate=16000";
+    public static final String VIDEO_JPEG_MIME = "image/jpeg";
 
     private LiveCompanionConfig() {}
 
@@ -77,13 +79,23 @@ public final class LiveCompanionConfig {
 
     public static String setupJson(
             String surface, String model, String thinkingLevel, boolean thinkingEnabled) {
+        return setupJson(surface, model, thinkingLevel, thinkingEnabled, false, "");
+    }
+
+    public static String setupJson(
+            String surface,
+            String model,
+            String thinkingLevel,
+            boolean thinkingEnabled,
+            boolean enableResumption,
+            String resumptionHandle) {
         String surf = normalizeSurface(surface);
         String modelName = trimToEmpty(model);
         if (modelName.isEmpty()) {
             modelName = DEFAULT_MODEL;
         }
         String level = thinkingLevel(surf, thinkingLevel);
-        StringBuilder sb = new StringBuilder(256);
+        StringBuilder sb = new StringBuilder(320);
         sb.append("{\"setup\":{\"model\":");
         StrictJson.appendEscapedString(sb, modelName);
         sb.append(",\"generationConfig\":{\"thinkingConfig\":{\"thinking_level\":");
@@ -97,7 +109,37 @@ public final class LiveCompanionConfig {
         if (thinkingEnabled) {
             sb.append(",\"tools\":[{\"functionDeclarations\":[{\"name\":\"terminal_tool\",\"behavior\":\"NON_BLOCKING\"}]}]");
         }
+        if (enableResumption) {
+            sb.append(",\"sessionResumption\":{");
+            String handle = trimToEmpty(resumptionHandle);
+            if (!handle.isEmpty()) {
+                sb.append("\"handle\":");
+                StrictJson.appendEscapedString(sb, handle);
+            }
+            sb.append('}');
+        }
         sb.append("}}");
+        return sb.toString();
+    }
+
+    public static String realtimeAudioJson(byte[] pcm) {
+        return realtimeBlobJson("audio", pcm, AUDIO_PCM_MIME);
+    }
+
+    public static String realtimeVideoJson(byte[] jpeg) {
+        return realtimeBlobJson("video", jpeg, VIDEO_JPEG_MIME);
+    }
+
+    private static String realtimeBlobJson(String field, byte[] payload, String mimeType) {
+        byte[] raw = payload == null ? new byte[0] : payload;
+        StringBuilder sb = new StringBuilder(64 + ((raw.length + 2) / 3) * 4);
+        sb.append("{\"realtimeInput\":{\"");
+        sb.append(field);
+        sb.append("\":{\"data\":");
+        StrictJson.appendEscapedString(sb, java.util.Base64.getEncoder().encodeToString(raw));
+        sb.append(",\"mimeType\":");
+        StrictJson.appendEscapedString(sb, mimeType);
+        sb.append("}}}");
         return sb.toString();
     }
 
@@ -142,7 +184,7 @@ public final class LiveCompanionConfig {
     }
 
     public static boolean isRequiresReconnection(String json) {
-        return json != null && json.contains("requires_reconnection");
+        return json != null && (json.contains("requires_reconnection") || json.contains("goAway"));
     }
 
     public static boolean isToolCallCancellation(String json) {

@@ -13,6 +13,7 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -56,8 +57,11 @@ public final class LiveCompanionSessionBridge implements AutoCloseable {
     private final AtomicReference<String> lastSendError = new AtomicReference<>("");
     private final AtomicReference<String> lastScrubbedError = new AtomicReference<>("");
     private volatile String ephemeralToken = "";
+    private volatile String wsUrl = DEFAULT_WS_URL;
     private volatile long lastKeepaliveMs;
     private volatile boolean connected;
+    private final AtomicInteger socketGen = new AtomicInteger();
+    private final AtomicBoolean reconnecting = new AtomicBoolean(false);
 
     public LiveCompanionSessionBridge(
             Transport transport,
@@ -99,33 +103,19 @@ public final class LiveCompanionSessionBridge implements AutoCloseable {
             throw new IllegalArgumentException("ephemeral token required");
         }
         this.ephemeralToken = accepted;
-        transport.connect(
-                url == null || url.trim().isEmpty() ? DEFAULT_WS_URL : url.trim(),
-                accepted,
-                new Listener() {
-                    @Override
-                    public void onText(String json) {
-                        handleText(json);
-                    }
-
-                    @Override
-                    public void onBinary(byte[] pcm) {
-                        enqueuePlayback(pcm);
-                    }
-
-                    @Override
-                    public void onClose() {
-                        complete();
-                    }
-                });
+        this.wsUrl = url == null || url.trim().isEmpty() ? DEFAULT_WS_URL : url.trim();
+        openSocket();
         sendSetup();
         connected = true;
         mediaActive.set(true);
     }
 
     public void sendSetup() {
+        boolean enableResumption = LiveCompanionConfig.mayPersistResumption(zdrMode);
+        String handle = enableResumption ? resumptionHandle.get() : "";
         String json =
-                LiveCompanionConfig.setupJson(surface, model, thinkingLevel, true);
+                LiveCompanionConfig.setupJson(
+                        surface, model, thinkingLevel, true, enableResumption, handle);
         captureSend(transport.sendText(json));
     }
 
@@ -133,7 +123,7 @@ public final class LiveCompanionSessionBridge implements AutoCloseable {
         if (jpeg == null || LiveCompanionConfig.frameExceedsCap(jpeg.length)) {
             return false;
         }
-        captureSend(transport.sendBinary(jpeg));
+        captureSend(transport.sendText(LiveCompanionConfig.realtimeVideoJson(jpeg)));
         return true;
     }
 
@@ -142,9 +132,11 @@ public final class LiveCompanionSessionBridge implements AutoCloseable {
         if (cleaned.length == 0) {
             return;
         }
-        playbackRing.addLast(cleaned);
-        modelSpeaking.set(true);
-        trimRing();
+        synchronized (playbackRing) {
+            playbackRing.addLast(cleaned);
+            modelSpeaking.set(true);
+            trimRing();
+        }
     }
 
     public void handleText(String json) {
@@ -152,7 +144,9 @@ public final class LiveCompanionSessionBridge implements AutoCloseable {
             return;
         }
         if (LiveCompanionConfig.isInterruptedEvent(json)) {
-            playbackRing.clear();
+            synchronized (playbackRing) {
+                playbackRing.clear();
+            }
             modelSpeaking.set(false);
             return;
         }
@@ -189,7 +183,9 @@ public final class LiveCompanionSessionBridge implements AutoCloseable {
             return;
         }
         lastKeepaliveMs = nowMs;
-        captureSend(transport.sendBinary(LiveCompanionConfig.keepaliveZeroPcm()));
+        captureSend(
+                transport.sendText(
+                        LiveCompanionConfig.realtimeAudioJson(LiveCompanionConfig.keepaliveZeroPcm())));
     }
 
     public void onClientDisconnect() {
@@ -201,7 +197,9 @@ public final class LiveCompanionSessionBridge implements AutoCloseable {
             modifiers.clearAll();
             return;
         }
-        playbackRing.clear();
+        synchronized (playbackRing) {
+            playbackRing.clear();
+        }
         mediaActive.set(false);
         modelSpeaking.set(false);
         modifiers.clearAll();
@@ -226,7 +224,9 @@ public final class LiveCompanionSessionBridge implements AutoCloseable {
     }
 
     public int playbackDepth() {
-        return playbackRing.size();
+        synchronized (playbackRing) {
+            return playbackRing.size();
+        }
     }
 
     public String resumptionHandle() {
@@ -255,20 +255,58 @@ public final class LiveCompanionSessionBridge implements AutoCloseable {
     }
 
     private void reconnect() {
-        if (completed.get()) {
+        if (completed.get() || !reconnecting.compareAndSet(false, true)) {
             return;
         }
-        if (zdrMode) {
-            resumptionHandle.set("");
+        try {
+            if (zdrMode) {
+                resumptionHandle.set("");
+            }
+            connected = false;
+            try {
+                transport.close();
+            } catch (RuntimeException ignored) {
+                // fail closed into a fresh socket
+            }
+            if (completed.get()) {
+                return;
+            }
+            openSocket();
+            sendSetup();
+            connected = true;
+        } finally {
+            reconnecting.set(false);
         }
-        sendSetup();
-        if (!zdrMode && !resumptionHandle.get().isEmpty()) {
-            StringBuilder sb = new StringBuilder(64);
-            sb.append("{\"sessionResumption\":{\"handle\":");
-            io.shafthq.chaosterm.core.StrictJson.appendEscapedString(sb, resumptionHandle.get());
-            sb.append("}}");
-            captureSend(transport.sendText(sb.toString()));
-        }
+    }
+
+    private void openSocket() {
+        final int gen = socketGen.incrementAndGet();
+        transport.connect(
+                wsUrl,
+                ephemeralToken,
+                new Listener() {
+                    @Override
+                    public void onText(String json) {
+                        if (gen == socketGen.get()) {
+                            handleText(json);
+                        }
+                    }
+
+                    @Override
+                    public void onBinary(byte[] pcm) {
+                        if (gen == socketGen.get()) {
+                            enqueuePlayback(pcm);
+                        }
+                    }
+
+                    @Override
+                    public void onClose() {
+                        if (gen != socketGen.get() || reconnecting.get() || completed.get()) {
+                            return;
+                        }
+                        complete();
+                    }
+                });
     }
 
     private void trimRing() {
@@ -317,18 +355,30 @@ public final class LiveCompanionSessionBridge implements AutoCloseable {
     }
 
     private static String extractResumptionHandle(String json) {
+        String fromNew = quotedField(json, "newHandle");
+        if (!fromNew.isEmpty()) {
+            return fromNew;
+        }
         int idx = json.indexOf("sessionResumption");
         if (idx < 0) {
-            idx = json.indexOf("resumption");
+            idx = json.indexOf("SessionResumption");
         }
         if (idx < 0) {
             return "";
         }
-        int handle = json.indexOf("handle", idx);
-        if (handle < 0) {
+        return quotedField(json.substring(idx), "handle");
+    }
+
+    private static String quotedField(String json, String field) {
+        if (json == null || field == null) {
             return "";
         }
-        int firstQuote = json.indexOf('"', json.indexOf(':', handle) + 1);
+        int idx = json.indexOf("\"" + field + "\"");
+        if (idx < 0) {
+            return "";
+        }
+        int colon = json.indexOf(':', idx);
+        int firstQuote = colon < 0 ? -1 : json.indexOf('"', colon + 1);
         int secondQuote = firstQuote < 0 ? -1 : json.indexOf('"', firstQuote + 1);
         if (firstQuote < 0 || secondQuote < 0) {
             return "";
