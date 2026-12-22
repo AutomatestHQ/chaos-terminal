@@ -288,6 +288,9 @@ public final class MobileOverlayInspectors {
         }
         if (snap.otel().visible()) {
             appendPill(sb, "OTEL:" + snap.otel().llmCalls() + "/" + snap.otel().toolCalls());
+            if (snap.otel().costMilliUsd() > 0) {
+                appendPill(sb, "COST:" + formatUsdMilli(snap.otel().costMilliUsd()));
+            }
             if (snap.otel().loopWarning()) {
                 appendPill(sb, "LOOP");
             }
@@ -311,30 +314,82 @@ public final class MobileOverlayInspectors {
     }
 
     /**
-     * Full SIGWINCH-free inspector body. Empty when {@code diff_state} is omitted.
+     * Full SIGWINCH-free inspector body. Empty when every overlay field is omitted.
      * Preview and recovery stay at the already-capped 2000-char limit.
      */
     public static String formatInspectorSheet(Snapshot snapshot) {
         Snapshot snap = snapshot == null ? Snapshot.empty() : snapshot;
-        if (!snap.diffState().visible()) {
+        if (!snap.visible()) {
             return "";
         }
         StringBuilder sb = new StringBuilder();
-        sb.append("DIFF:+")
-                .append(snap.diffState().added())
-                .append("/~")
-                .append(snap.diffState().changed())
-                .append("/-")
-                .append(snap.diffState().removed());
-        String preview = snap.diffState().preview();
-        if (!preview.isEmpty()) {
-            sb.append('\n').append(preview);
+        if (snap.diffState().visible()) {
+            sb.append("DIFF:+")
+                    .append(snap.diffState().added())
+                    .append("/~")
+                    .append(snap.diffState().changed())
+                    .append("/-")
+                    .append(snap.diffState().removed());
+            String preview = snap.diffState().preview();
+            if (!preview.isEmpty()) {
+                sb.append('\n').append(preview);
+            }
+            String recovery = snap.diffState().recoveryNote();
+            if (!recovery.isEmpty()) {
+                sb.append('\n').append(recovery);
+            }
         }
-        String recovery = snap.diffState().recoveryNote();
-        if (!recovery.isEmpty()) {
-            sb.append('\n').append(recovery);
+        if (snap.memfs().visible()) {
+            appendSheetLine(
+                    sb,
+                    "MEMFS:"
+                            + snap.memfs().usedChars()
+                            + "/"
+                            + snap.memfs().maxChars()
+                            + " "
+                            + snap.memfs().pct()
+                            + "%");
+            if (snap.memfs().stale()) {
+                appendSheetLine(sb, "STALE");
+            }
+            if (snap.memfs().recompileNeeded()) {
+                appendSheetLine(sb, "RECOMPILE");
+            }
+        }
+        if (snap.otel().visible()) {
+            appendSheetLine(
+                    sb, "OTEL:" + snap.otel().llmCalls() + "/" + snap.otel().toolCalls());
+            if (snap.otel().costMilliUsd() > 0) {
+                appendSheetLine(sb, "COST:" + formatUsdMilli(snap.otel().costMilliUsd()));
+            }
+            if (snap.otel().loopWarning()) {
+                appendSheetLine(sb, "LOOP");
+            }
+        }
+        if (snap.subordinate().visible()) {
+            if (snap.subordinate().canCancelChild()) {
+                appendSheetLine(sb, "CHILD:" + snap.subordinate().childId());
+            }
+            if (snap.subordinate().canRestoreShadow()) {
+                appendSheetLine(sb, "SHADOW:" + snap.subordinate().snapshotId());
+            }
         }
         return sb.toString();
+    }
+
+    /**
+     * Overlay actions stay local until a live handler is published.
+     * Never invent a payload and never send a new mTLS RPC from this client path.
+     */
+    public static boolean overlayActionsDispatch() {
+        return false;
+    }
+
+    public static String failClosedActionNote(String op) {
+        if (op == null || op.trim().isEmpty()) {
+            return "";
+        }
+        return "Live handler is not published. " + op.trim() + " stays local.";
     }
 
     public static String childCancelRequest(Snapshot snapshot) {
@@ -389,6 +444,29 @@ public final class MobileOverlayInspectors {
 
     public static boolean opensRemoteTunnel() {
         return false;
+    }
+
+    static String formatUsdMilli(int costMilliUsd) {
+        int milli = Math.max(0, costMilliUsd);
+        int dollars = milli / 1000;
+        int rem = milli % 1000;
+        StringBuilder sb = new StringBuilder(8);
+        sb.append('$').append(dollars).append('.');
+        if (rem < 100) {
+            sb.append('0');
+        }
+        if (rem < 10) {
+            sb.append('0');
+        }
+        sb.append(rem);
+        return sb.toString();
+    }
+
+    private static void appendSheetLine(StringBuilder sb, String line) {
+        if (sb.length() > 0) {
+            sb.append('\n');
+        }
+        sb.append(line);
     }
 
     static String compactText(String raw) {

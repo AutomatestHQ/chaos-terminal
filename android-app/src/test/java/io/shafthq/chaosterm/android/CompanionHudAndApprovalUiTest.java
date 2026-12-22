@@ -53,8 +53,18 @@ public final class CompanionHudAndApprovalUiTest {
         Assert.assertTrue(inspectorSheet.contains("wrapBottomSheetCardInScrollView"));
         Assert.assertTrue(inspectorSheet.contains("styleBottomSheetWindow"));
         Assert.assertTrue(inspectorSheet.contains("emitsSigwinch()"));
+        Assert.assertTrue(inspectorSheet.contains("overlayActionsDispatch"));
+        Assert.assertTrue(inspectorSheet.contains("failClosedActionNote"));
+        Assert.assertTrue(inspectorSheet.contains("CHILD-STOP"));
+        Assert.assertTrue(inspectorSheet.contains("SHADOW-RESTORE"));
+        Assert.assertTrue(inspectorSheet.contains("RECOMPILE"));
+        Assert.assertTrue(inspectorSheet.contains("LOOP-HALT"));
+        Assert.assertFalse(inspectorSheet.contains("sheet.show()"));
         Assert.assertFalse(OverlayInspectorSheet.emitsSigwinch());
         Assert.assertEquals(MobileOverlayInspectors.formatInspectorSheet(null), "");
+        Assert.assertFalse(MobileOverlayInspectors.overlayActionsDispatch());
+        Assert.assertFalse(main.contains("subordinate.cancel"));
+        Assert.assertFalse(main.contains("workspace.shadow_restore"));
     }
 
     private static String readAndroidSource(String relative) throws Exception {

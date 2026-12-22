@@ -39,6 +39,21 @@ public final class MobileOverlayInspectorsTest {
         Assert.assertTrue(bar.contains("retry child task") || bar.contains("xxx"), bar);
         Assert.assertEquals(
                 MobileOverlayInspectors.inspectPreview(snap).length(), MobileOverlayInspectors.MAX_PREVIEW_CHARS);
+        StringBuilder recovery = new StringBuilder();
+        for (int i = 0; i < 2_050; i++) {
+            recovery.append('r');
+        }
+        MobileOverlayInspectors.Snapshot recoverySnap =
+                MobileOverlayInspectors.parseStatusJson(
+                        "{\"diff_state\":{\"added\":1,\"changed\":0,\"removed\":0,\"preview\":\"ok\","
+                                + "\"recovery_note\":\""
+                                + recovery
+                                + "\"}}");
+        Assert.assertEquals(
+                recoverySnap.diffState().recoveryNote().length(), MobileOverlayInspectors.MAX_PREVIEW_CHARS);
+        String recoverySheet = MobileOverlayInspectors.formatInspectorSheet(recoverySnap);
+        Assert.assertTrue(recoverySheet.contains(recoverySnap.diffState().recoveryNote()), recoverySheet);
+        Assert.assertFalse(recoverySheet.contains(recovery.substring(0, 2_001)), recoverySheet);
         Assert.assertFalse(MobileOverlayInspectors.emitsSigwinch());
     }
 
@@ -68,6 +83,29 @@ public final class MobileOverlayInspectorsTest {
         Assert.assertTrue(bar.contains("DIFF:+2/~1/-3"), bar);
         Assert.assertFalse(bar.contains(preview.substring(0, 81)), bar);
         Assert.assertFalse(MobileOverlayInspectors.emitsSigwinch());
+
+        MobileOverlayInspectors.Snapshot memfsOnly =
+                MobileOverlayInspectors.parseStatusJson(
+                        "{\"memfs\":{\"used_chars\":1800,\"max_chars\":2000,\"stale\":true,\"recompile_needed\":true},"
+                                + "\"otel\":{\"llm_calls\":4,\"tool_calls\":9,\"cost_usd\":0.125,\"loop_warning\":true}}");
+        String memfsSheet = MobileOverlayInspectors.formatInspectorSheet(memfsOnly);
+        Assert.assertTrue(memfsSheet.contains("MEMFS:1800/2000 90%"), memfsSheet);
+        Assert.assertTrue(memfsSheet.contains("RECOMPILE"), memfsSheet);
+        Assert.assertTrue(memfsSheet.contains("OTEL:4/9"), memfsSheet);
+        Assert.assertTrue(memfsSheet.contains("COST:$0.125"), memfsSheet);
+        Assert.assertTrue(memfsSheet.contains("LOOP"), memfsSheet);
+        Assert.assertFalse(MobileOverlayInspectors.overlayActionsDispatch());
+        Assert.assertEquals(
+                MobileOverlayInspectors.failClosedActionNote(MobileOverlayInspectors.OP_MEMFS_RECOMPILE),
+                "Live handler is not published. memfs.recompile stays local.");
+
+        MobileOverlayInspectors.Snapshot childOnly =
+                MobileOverlayInspectors.parseStatusJson(
+                        "{\"subordinate\":{\"child_id\":\"child-7\",\"parent_session_id\":\"parent-1\","
+                                + "\"snapshot_id\":\"snap-9\",\"action_capability\":true}}");
+        String childSheet = MobileOverlayInspectors.formatInspectorSheet(childOnly);
+        Assert.assertTrue(childSheet.contains("CHILD:child-7"), childSheet);
+        Assert.assertTrue(childSheet.contains("SHADOW:snap-9"), childSheet);
     }
 
     @Test
@@ -111,6 +149,7 @@ public final class MobileOverlayInspectorsTest {
         Assert.assertTrue(bar.contains("MEMFS:1800/2000"), bar);
         Assert.assertTrue(bar.contains("RECOMPILE"), bar);
         Assert.assertTrue(bar.contains("OTEL:4/9"), bar);
+        Assert.assertTrue(bar.contains("COST:$0.125"), bar);
         Assert.assertTrue(bar.contains("LOOP"), bar);
         String recompile = MobileOverlayInspectors.memfsRecompileRequest(snap);
         Assert.assertTrue(recompile.contains("\"cloud_key_upload\":false"), recompile);

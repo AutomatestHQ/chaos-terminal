@@ -2018,6 +2018,9 @@ public final class MainActivity extends Activity
         rebuildCompanionOverlayLabel();
         if (MobileOverlayInspectors.formatInspectorSheet(lastOverlaySnapshot).isEmpty()) {
             dismissOverlayInspectorIfShown();
+        } else if (overlayInspectorDialog != null && overlayInspectorDialog.isShowing()) {
+            dismissOverlayInspectorIfShown();
+            maybeOpenOverlayInspector();
         }
     }
 
