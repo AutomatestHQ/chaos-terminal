@@ -68,6 +68,17 @@ public final class CompanionHudAndLeaseSummaryTest {
         String fallbackBar = CompanionHudAlerts.formatPillBar(fallback);
         Assert.assertTrue(fallbackBar.contains("SBX-BLK:4"), fallbackBar);
         Assert.assertTrue(fallbackBar.contains("CLS:0.00/0.9s"), fallbackBar);
+
+        CompanionHudAlerts.Snapshot unsampled =
+                CompanionHudAlerts.parseStatusJson(
+                        "{\"cwv_last\":{\"cls_milli\":0,\"lcp_ms\":0,\"passed\":false,\"sampled\":false},"
+                                + "\"cwv_gate\":{\"cls_ok\":false,\"lcp_ms\":0},"
+                                + "\"isolation_tier\":\"kernel_sandbox\"}");
+        Assert.assertFalse(unsampled.cwvLast().sampled());
+        String unsampledBar = CompanionHudAlerts.formatPillBar(unsampled);
+        Assert.assertFalse(unsampledBar.contains("CLS:"), unsampledBar);
+        Assert.assertTrue(unsampledBar.contains("TIER:KERNEL_SANDBOX"), unsampledBar);
+        Assert.assertEquals(CompanionHudAlerts.dominantTone(unsampled), "blue");
     }
 
     @Test

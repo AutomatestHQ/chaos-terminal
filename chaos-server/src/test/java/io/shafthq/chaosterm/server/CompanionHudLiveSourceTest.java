@@ -118,6 +118,56 @@ public final class CompanionHudLiveSourceTest {
         Assert.assertEquals(blocked.kernelSandbox().violations(), 0);
         Assert.assertFalse(blocked.stuckDetector().visible());
         Assert.assertTrue(blocked.isolationTier().isEmpty());
+
+        Files.writeString(
+                status,
+                "{\"cwv_last\":{\"cls_milli\":0,\"lcp_ms\":0,\"passed\":false,\"sampled\":false},"
+                        + "\"cwv_gate\":{\"cls_ok\":false,\"lcp_ms\":0},"
+                        + "\"isolation_tier\":\"kernel_sandbox\"}",
+                StandardCharsets.UTF_8);
+        CompanionHudAlerts.Snapshot unsampled =
+                CompanionHudLiveSource.read(
+                        isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, status.toAbsolutePath().toString()));
+        Assert.assertFalse(unsampled.cwvLast().sampled());
+        String unsampledBar = CompanionHudAlerts.formatPillBar(unsampled);
+        Assert.assertFalse(unsampledBar.contains("CLS:"), unsampledBar);
+        Assert.assertTrue(unsampledBar.contains("TIER:KERNEL_SANDBOX"), unsampledBar);
+    }
+
+    @Test
+    public void malformedOrEmptyControlHudLeavesCompanionFields() throws Exception {
+        Path root = Files.createTempDirectory("chaosterm-hud-keep");
+        Path companion = root.resolve("companion-status.json");
+        Files.writeString(
+                companion,
+                "{\"mcp_policy_alert\":\"COPYLEFT_BLOCKED\",\"kernel_sandbox\":{\"active\":true,\"violations\":4,\"userns_ready\":true}}",
+                StandardCharsets.UTF_8);
+        Path control = root.resolve("terminal-hud.json");
+        Files.writeString(control, "{not-json", StandardCharsets.UTF_8);
+        CompanionHudAlerts.Snapshot malformed =
+                CompanionHudLiveSource.read(
+                        isolated(
+                                CompanionHudLiveSource.ENV_STATUS_ROOT,
+                                root.toAbsolutePath().toString(),
+                                CompanionHudLiveSource.ENV_STATUS_FILE,
+                                companion.toAbsolutePath().toString(),
+                                CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE,
+                                control.toAbsolutePath().toString()));
+        Assert.assertEquals(malformed.mcpPolicyAlert(), CompanionHudAlerts.ALERT_COPYLEFT);
+        Assert.assertEquals(malformed.kernelSandbox().violations(), 4);
+
+        Files.writeString(control, "{}", StandardCharsets.UTF_8);
+        CompanionHudAlerts.Snapshot empty =
+                CompanionHudLiveSource.read(
+                        isolated(
+                                CompanionHudLiveSource.ENV_STATUS_ROOT,
+                                root.toAbsolutePath().toString(),
+                                CompanionHudLiveSource.ENV_STATUS_FILE,
+                                companion.toAbsolutePath().toString(),
+                                CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE,
+                                control.toAbsolutePath().toString()));
+        Assert.assertEquals(empty.mcpPolicyAlert(), CompanionHudAlerts.ALERT_COPYLEFT);
+        Assert.assertEquals(empty.kernelSandbox().violations(), 4);
     }
 
     private static Map<String, String> isolated(String... kv) {

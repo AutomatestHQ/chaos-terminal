@@ -264,7 +264,9 @@ public final class ChaosDaemonCliSecurityTest {
                                         "XDG_CONFIG_HOME",
                                         tempDir.toString(),
                                         "CHAOSTERM_PORT",
-                                        Integer.toString(effectivePort)),
+                                        Integer.toString(effectivePort),
+                                        CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE,
+                                        "/no/such/chaosterm-control-hud.json"),
                                 out,
                                 err);
             }

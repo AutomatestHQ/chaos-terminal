@@ -74,7 +74,7 @@ public final class CompanionHudLiveSource {
             tier = fileSnap.isolationTier();
         }
         CompanionHudAlerts.Snapshot controlSnap = readControlHudFile(safeEnv);
-        if (controlSnap != null) {
+        if (controlSnap != null && hasControlHudFields(controlSnap)) {
             kernel = controlSnap.kernelSandbox();
             cwv = controlSnap.cwvLast();
             bridge = controlSnap.mobileBridge();
@@ -235,6 +235,16 @@ public final class CompanionHudLiveSource {
 
     private static CompanionHudAlerts.Snapshot readControlHudFile(Map<String, String> env) {
         return readBoundedHudJson(controlHudPath(env));
+    }
+
+    private static boolean hasControlHudFields(CompanionHudAlerts.Snapshot snap) {
+        return snap.kernelSandbox().visible()
+                || snap.cwvLast().sampled()
+                || snap.mobileBridge().visible()
+                || snap.durableQueue().visible()
+                || snap.usageBudget().visible()
+                || snap.stuckDetector().visible()
+                || !snap.isolationTier().isEmpty();
     }
 
     private static CompanionHudAlerts.Snapshot readBoundedHudJson(Path path) {

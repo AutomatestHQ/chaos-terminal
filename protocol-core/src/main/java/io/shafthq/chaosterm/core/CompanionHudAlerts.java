@@ -151,7 +151,7 @@ public final class CompanionHudAlerts {
             kernel = parseSandboxViolations(map.get("sandbox_violations"));
         }
         CwvLast cwv = parseCwv(map.get("cwv_last"));
-        if (!cwv.sampled()) {
+        if (map.get("cwv_last") == null && !cwv.sampled()) {
             cwv = parseCwvGate(map.get("cwv_gate"), cwv);
         }
         MobileBridge bridge = parseBridge(map.get("mobile_bridge"));
@@ -371,6 +371,9 @@ public final class CompanionHudAlerts {
         }
         int lcp = intField(m, "lcp_ms", "lcpMs");
         boolean clsOk = boolField(m, "cls_ok", "clsOk");
+        if (lcp <= 0 && !clsOk) {
+            return fallback == null ? CwvLast.empty() : fallback;
+        }
         return new CwvLast(clsOk ? 0 : 101, lcp, clsOk && lcp <= 2500, true);
     }
 
