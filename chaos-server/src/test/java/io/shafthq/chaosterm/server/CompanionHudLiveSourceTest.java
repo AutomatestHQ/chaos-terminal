@@ -242,6 +242,45 @@ public final class CompanionHudLiveSourceTest {
         Assert.assertNull(CompanionHudLiveSource.controlHudPath(Map.of()));
     }
 
+    @Test
+    public void wave6CacheEpochPassesThroughRejectsSymlinksAndDuplicateKeys() throws Exception {
+        Path dir = Files.createTempDirectory("chaosterm-wave6-hud");
+        Path status = dir.resolve("terminal-hud.json");
+        Files.writeString(
+                status,
+                "{\"cache_hit_pct\":64,\"token_budget_mode\":\"ultra-lean\","
+                        + "\"compaction_epoch\":\"CE-EPOCH-0123abcd\",\"pending_sweep_bytes\":512,"
+                        + "\"compaction_reset_unverified\":false}",
+                StandardCharsets.UTF_8);
+        MobileOverlayInspectors.Snapshot snap =
+                CompanionHudLiveSource.readOverlay(
+                        isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, status.toAbsolutePath().toString()));
+        Assert.assertTrue(snap.cacheEpoch().visible());
+        Assert.assertTrue(snap.cacheEpoch().isAlert());
+        Assert.assertEquals(snap.cacheEpoch().compactionEpoch(), "CE-EPOCH-0123abcd");
+        Assert.assertEquals(snap.cacheEpoch().tokenBudgetMode(), "ultra-lean");
+        Assert.assertEquals(snap.cacheEpoch().pendingSweepBytes(), 512L);
+        Assert.assertFalse(snap.cacheEpoch().compactionResetUnverified());
+
+        // O_NOFOLLOW blocks symlink
+        Path link = dir.resolve("wave6-link.json");
+        Files.createSymbolicLink(link, status);
+        MobileOverlayInspectors.Snapshot blocked =
+                CompanionHudLiveSource.readOverlay(
+                        isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, link.toAbsolutePath().toString()));
+        Assert.assertFalse(blocked.cacheEpoch().visible());
+
+        // Duplicate JSON keys rejected fail-closed
+        Files.writeString(
+                status,
+                "{\"cache_hit_pct\":64,\"cache_hit_pct\":95}",
+                StandardCharsets.UTF_8);
+        MobileOverlayInspectors.Snapshot dup =
+                CompanionHudLiveSource.readOverlay(
+                        isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, status.toAbsolutePath().toString()));
+        Assert.assertFalse(dup.visible());
+    }
+
     private static Map<String, String> isolated(String... kv) {
         Map<String, String> env = new HashMap<String, String>();
         env.put(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, "/no/such/chaosterm-control-hud.json");

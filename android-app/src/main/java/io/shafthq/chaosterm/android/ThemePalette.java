@@ -104,7 +104,7 @@ public final class ThemePalette {
                     0xFF0369A1, // accentCyan (Sky-700 high contrast on light)
                     0xFF15803D, // emerald (Green-700)
                     0xFFB45309, // amber (Amber-700)
-                    0xFFDC2626, // red (Red-600)
+                    0xFFB91C1C, // red (Red-700, WCAG AA >= 4.5:1 on redTint)
                     0xFFF8FAFC, // terminalBg
                     0xFF0F172A, // terminalFg
                     0xFF0284C7, // cursorBg (Sky-600)
