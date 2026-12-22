@@ -130,7 +130,10 @@ public final class ChaosDaemonTunnelAdoptionTest {
     public void detachedTunnelIoUsesReadableNullDeviceAndCapturesOutput() throws Exception {
         Path tmp = Files.createTempDirectory("chaosterm-cf-io-");
         Path log = ChaosDaemonMain.prepareOwnerOnlyTunnelLogFile(tmp);
-        ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", "cat; echo tunnel-ok");
+        boolean isWin = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+        ProcessBuilder pb = isWin
+                ? new ProcessBuilder("cmd.exe", "/c", "echo tunnel-ok")
+                : new ProcessBuilder("/bin/sh", "-c", "cat; echo tunnel-ok");
         ChaosDaemonMain.configureDetachedTunnelIo(pb, log);
         Process proc = pb.start();
         org.testng.Assert.assertEquals(proc.waitFor(), 0);
