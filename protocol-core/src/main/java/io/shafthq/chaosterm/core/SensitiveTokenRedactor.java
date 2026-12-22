@@ -344,7 +344,7 @@ public final class SensitiveTokenRedactor {
 
     /**
      * Strict O(N) linear-time secret key-value redactor for {@code TUNNEL_TOKEN},
-     * {@code client_secret}, {@code refresh_token}, {@code id_token}, and
+     * {@code client_secret}, {@code refresh_token}, {@code id_token}, {@code password}, and
      * {@code CHAOSTERM_*PASSWORD} assignments (plain/JSON-escaped quotes, multiline quoted values,
      * or unquoted values, with {@code =} or {@code :}).
      */
@@ -963,6 +963,9 @@ public final class SensitiveTokenRedactor {
             return true;
         }
         if (keyLen == 8 && s.regionMatches(true, start, "id_token", 0, 8)) {
+            return true;
+        }
+        if (keyLen == 8 && s.regionMatches(true, start, "password", 0, 8)) {
             return true;
         }
         return keyLen >= 18

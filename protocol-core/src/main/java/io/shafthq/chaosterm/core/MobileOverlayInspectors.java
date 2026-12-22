@@ -403,11 +403,53 @@ public final class MobileOverlayInspectors {
         if (resultJson == null || resultJson.trim().isEmpty()) {
             return "Live handler refused. overlay op stays local.";
         }
-        String redacted = capPreview(resultJson.trim());
-        if (redacted.length() > 240) {
-            return redacted.substring(0, 240);
+        String trimmed = resultJson.trim();
+        if (trimmed.contains("\"ok\":true") || trimmed.contains("\"ok\": true")) {
+            return "Live handler accepted the overlay op.";
         }
-        return redacted;
+        String code = overlayErrorCode(trimmed);
+        if (!code.isEmpty()) {
+            return "Live handler refused. " + code;
+        }
+        return "Live handler refused. overlay op stays local.";
+    }
+
+    private static String overlayErrorCode(String resultJson) {
+        String key = "\"error_code\"";
+        int hit = resultJson.indexOf(key);
+        if (hit < 0) {
+            return "";
+        }
+        int colon = resultJson.indexOf(':', hit + key.length());
+        if (colon < 0) {
+            return "";
+        }
+        int i = colon + 1;
+        while (i < resultJson.length() && (resultJson.charAt(i) == ' ' || resultJson.charAt(i) == '\t')) {
+            i++;
+        }
+        if (i >= resultJson.length() || resultJson.charAt(i) != '"') {
+            return "";
+        }
+        int start = i + 1;
+        int end = start;
+        while (end < resultJson.length() && resultJson.charAt(end) != '"') {
+            char c = resultJson.charAt(end);
+            boolean ok =
+                    (c >= 'A' && c <= 'Z')
+                            || (c >= 'a' && c <= 'z')
+                            || (c >= '0' && c <= '9')
+                            || c == '_'
+                            || c == '-';
+            if (!ok) {
+                return "";
+            }
+            end++;
+        }
+        if (end >= resultJson.length() || end == start || end - start > 64) {
+            return "";
+        }
+        return resultJson.substring(start, end);
     }
 
     /**
@@ -563,7 +605,7 @@ public final class MobileOverlayInspectors {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        return redactPasswordAssignments(redactMediaUserPaths(raw));
+        return redactMediaUserPaths(raw);
     }
 
     private static String redactMediaUserPaths(String raw) {
@@ -596,67 +638,6 @@ public final class MobileOverlayInspectors {
         }
         out.append(raw, copied, raw.length());
         return out.toString();
-    }
-
-    private static String redactPasswordAssignments(String raw) {
-        StringBuilder out = null;
-        int copied = 0;
-        int i = 0;
-        while (i < raw.length()) {
-            int hit = indexOfIgnoreCase(raw, "password", i);
-            if (hit < 0) {
-                break;
-            }
-            boolean startOk = hit == 0 || !isIdentChar(raw.charAt(hit - 1));
-            int keyEnd = hit + 8;
-            boolean endOk = keyEnd >= raw.length() || !isIdentChar(raw.charAt(keyEnd));
-            int pos = keyEnd;
-            while (pos < raw.length() && (raw.charAt(pos) == ' ' || raw.charAt(pos) == '\t')) {
-                pos++;
-            }
-            if (startOk && endOk && pos < raw.length() && (raw.charAt(pos) == '=' || raw.charAt(pos) == ':')) {
-                pos++;
-                while (pos < raw.length() && (raw.charAt(pos) == ' ' || raw.charAt(pos) == '\t')) {
-                    pos++;
-                }
-                int valEnd = pos;
-                while (valEnd < raw.length() && raw.charAt(valEnd) > ' ' && raw.charAt(valEnd) != '"' && raw.charAt(valEnd) != '\'') {
-                    valEnd++;
-                }
-                if (valEnd > pos) {
-                    if (out == null) {
-                        out = new StringBuilder(raw.length());
-                    }
-                    out.append(raw, copied, pos).append("<redacted-secret>");
-                    copied = valEnd;
-                    i = valEnd;
-                    continue;
-                }
-            }
-            i = hit + 1;
-        }
-        if (out == null) {
-            return raw;
-        }
-        out.append(raw, copied, raw.length());
-        return out.toString();
-    }
-
-    private static int indexOfIgnoreCase(String raw, String needle, int from) {
-        int last = raw.length() - needle.length();
-        for (int i = Math.max(0, from); i <= last; i++) {
-            if (raw.regionMatches(true, i, needle, 0, needle.length())) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private static boolean isIdentChar(char c) {
-        return (c >= 'a' && c <= 'z')
-                || (c >= 'A' && c <= 'Z')
-                || (c >= '0' && c <= '9')
-                || c == '_';
     }
 
     static String sanitizeId(String raw) {

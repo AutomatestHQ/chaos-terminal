@@ -118,9 +118,17 @@ public final class MobileOverlayInspectorsTest {
         Assert.assertFalse(secretHud.contains("/media/alice/"), secretHud);
         Assert.assertFalse(secretHud.contains("/home/alice/"), secretHud);
         Assert.assertTrue(secretHud.contains("<redacted-secret>"), secretHud);
+        Assert.assertEquals(SensitiveTokenRedactor.redact("password=hunter2"), "password=<redacted-secret>");
+        Assert.assertEquals(SensitiveTokenRedactor.redact("password: hunter2"), "password: <redacted-secret>");
         Assert.assertEquals(
                 MobileOverlayInspectors.overlayOpResultNote("{\"ok\":false,\"error_code\":\"HANDLER_TIMEOUT\"}"),
-                "{\"ok\":false,\"error_code\":\"HANDLER_TIMEOUT\"}");
+                "Live handler refused. HANDLER_TIMEOUT");
+        Assert.assertEquals(
+                MobileOverlayInspectors.overlayOpResultNote("{\"ok\":true}"),
+                "Live handler accepted the overlay op.");
+        Assert.assertFalse(
+                MobileOverlayInspectors.overlayOpResultNote("{\"ok\":false,\"error_code\":\"password=hunter2\"}")
+                        .contains("hunter2"));
 
         MobileOverlayInspectors.Snapshot childOnly =
                 MobileOverlayInspectors.parseStatusJson(

@@ -56,12 +56,12 @@ public final class OverlayInspectorSheet {
         TextView preview = new TextView(activity);
         preview.setText(body);
         preview.setTextColor(pal.textMuted);
-        preview.setTextIsSelectable(true);
+        preview.setTextIsSelectable(false);
         LinearLayout chipHost = new LinearLayout(activity);
         chipHost.setOrientation(LinearLayout.VERTICAL);
         TextView actionNote = new TextView(activity);
         actionNote.setTextColor(pal.textMuted);
-        actionNote.setTextIsSelectable(true);
+        actionNote.setTextIsSelectable(false);
         card.addView(title);
         card.addView(preview);
         card.addView(chipHost);
