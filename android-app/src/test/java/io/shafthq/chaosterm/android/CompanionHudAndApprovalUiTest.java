@@ -2,6 +2,7 @@ package io.shafthq.chaosterm.android;
 
 import io.shafthq.chaosterm.core.CompanionHudAlerts;
 import io.shafthq.chaosterm.core.LeaseStepSummaryFormatter;
+import io.shafthq.chaosterm.core.MobileOverlayInspectors;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,7 +23,9 @@ public final class CompanionHudAndApprovalUiTest {
     public void liveHudAndApprovalSheetCallTheHelpers() throws Exception {
         String main = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
         Assert.assertTrue(main.contains("onCompanionHud"));
+        Assert.assertTrue(main.contains("onMobileOverlay"));
         Assert.assertTrue(main.contains("CompanionHudAlerts.formatPillBar"));
+        Assert.assertTrue(main.contains("MobileOverlayInspectors.formatPillBar"));
         Assert.assertTrue(main.contains("OverlayPillComposer.compose"));
         Assert.assertTrue(main.contains("statusPillOverlay.show"));
         Assert.assertFalse(main.contains("leasePillVisible = false;\n        companionPillVisible = true"));
@@ -34,6 +37,8 @@ public final class CompanionHudAndApprovalUiTest {
         String client = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MtlsWsClient.java");
         Assert.assertTrue(client.contains("TYPE_COMPANION_HUD"));
         Assert.assertTrue(client.contains("CompanionHudAlerts.parseStatusJson"));
+        Assert.assertTrue(client.contains("MobileOverlayInspectors.parseStatusJson"));
+        Assert.assertFalse(MobileOverlayInspectors.emitsSigwinch());
         Assert.assertTrue(client.contains("transportRetry.onHealthy"));
         String overlay =
                 readAndroidSource("src/main/java/io/shafthq/chaosterm/android/StatusPillOverlay.java");
