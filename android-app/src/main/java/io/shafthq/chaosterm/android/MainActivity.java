@@ -1209,44 +1209,6 @@ public final class MainActivity extends Activity
                                 checkSelfPermission("android.permission.RECORD_AUDIO")
                                         == android.content.pm.PackageManager.PERMISSION_GRANTED,
                         SystemClock::uptimeMillis);
-        android.widget.Button ptt = new android.widget.Button(this);
-        ptt.setText("PTT");
-        ptt.setOnTouchListener(
-                (v, event) -> {
-                    if (voicePttController == null) {
-                        return false;
-                    }
-                    int action = event.getActionMasked();
-                    if (action == android.view.MotionEvent.ACTION_DOWN) {
-                        if (checkSelfPermission("android.permission.RECORD_AUDIO")
-                                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                            requestPermissions(
-                                    new String[] {"android.permission.RECORD_AUDIO"},
-                                    REQUEST_RECORD_AUDIO);
-                            return true;
-                        }
-                        if (voicePttController.press(activeSessionId == null ? "ptt" : activeSessionId)
-                                && wsClient != null
-                                && !voicePttController.emittedFrames().isEmpty()) {
-                            java.util.List<String> frames = voicePttController.emittedFrames();
-                            wsClient.sendVoicePttFrame(frames.get(frames.size() - 1));
-                        }
-                        return true;
-                    }
-                    if (action == android.view.MotionEvent.ACTION_UP
-                            || action == android.view.MotionEvent.ACTION_CANCEL) {
-                        voicePttController.release(activeSessionId == null ? "ptt" : activeSessionId);
-                        return true;
-                    }
-                    return true;
-                });
-        FrameLayout.LayoutParams pttLp =
-                new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pttLp.gravity = android.view.Gravity.BOTTOM | android.view.Gravity.END;
-        pttLp.bottomMargin = 160;
-        pttLp.rightMargin = 24;
-        workspaceOverlayRoot.addView(ptt, pttLp);
     }
 
     private void installWindowInsetsHandling() {
@@ -1986,11 +1948,37 @@ public final class MainActivity extends Activity
         if (label.isEmpty()) {
             lastLeasePillLabel = "";
             leasePillVisible = false;
+            if (emergencyStopController != null) {
+                emergencyStopController.hide();
+            }
             refreshHudOverlay();
             return;
         }
         lastLeasePillLabel = label;
         leasePillVisible = true;
+        if (emergencyStopController != null) {
+            if (remainingTtlMs > 0L) {
+                emergencyStopController.show();
+            } else {
+                emergencyStopController.hide();
+            }
+        }
+        refreshHudOverlay();
+    }
+
+    private void clearTransientRemoteHudOverlays() {
+        leasePillVisible = false;
+        companionPillVisible = false;
+        lastLeasePillLabel = "";
+        lastCompanionPillLabel = "";
+        lastCompanionHudLabel = "";
+        lastOverlayPillLabel = "";
+        lastOverlaySnapshot = MobileOverlayInspectors.Snapshot.empty();
+        lastCompanionTone = "";
+        dismissOverlayInspectorIfShown();
+        if (emergencyStopController != null) {
+            emergencyStopController.hide();
+        }
         refreshHudOverlay();
     }
 
@@ -2074,16 +2062,8 @@ public final class MainActivity extends Activity
     public void onEmergencyStopAck(String ackJson) {
         if (statusPillOverlay != null) {
             securityWarningPillVisible = false;
-            leasePillVisible = false;
-            companionPillVisible = false;
             lastSecurityPillLabel = "";
-            lastLeasePillLabel = "";
-            lastCompanionPillLabel = "";
-            lastCompanionHudLabel = "";
-            lastOverlayPillLabel = "";
-            lastOverlaySnapshot = MobileOverlayInspectors.Snapshot.empty();
-            dismissOverlayInspectorIfShown();
-            lastCompanionTone = "";
+            clearTransientRemoteHudOverlays();
             statusPillOverlay.show(ackJson == null ? "STOP" : ackJson);
         }
     }
@@ -2254,6 +2234,7 @@ public final class MainActivity extends Activity
         if (isFinishing() || isDestroyed()) {
             return;
         }
+        clearTransientRemoteHudOverlays();
         if (attempt == 1) {
             DiagnosticRetrospectiveStore.recordEvent(this, "ws_offline", reason);
         }
@@ -2272,6 +2253,7 @@ public final class MainActivity extends Activity
 
     @Override
     public void onProtocolError(String diagnosticMessage) {
+        clearTransientRemoteHudOverlays();
         DiagnosticRetrospectiveStore.recordEvent(this, "protocol_error", diagnosticMessage);
         chromeViews.errorBannerText.setText("⚠ " + diagnosticMessage);
         transitionToState(UiState.ERROR);
@@ -2279,6 +2261,7 @@ public final class MainActivity extends Activity
 
     @Override
     public void onSecurityAlert(String fatalSecurityMessage) {
+        clearTransientRemoteHudOverlays();
         DiagnosticRetrospectiveStore.recordEvent(this, "security_alert", fatalSecurityMessage);
         resetWorkspaceForLockedOrSignedOutState();
         authScreensController.bindPermissionDeniedFailure(
@@ -2449,6 +2432,13 @@ public final class MainActivity extends Activity
         if (verticalTabDrawer != null) {
             verticalTabDrawer.applyTheme(pal);
         }
+        if (statusPillOverlay != null) {
+            statusPillOverlay.applyPalette(pal);
+            refreshHudOverlay();
+        }
+        if (emergencyStopController != null) {
+            emergencyStopController.applyPalette(pal);
+        }
         authScreensController.applyTheme(pal);
         viewportController.applyTheme(pal);
         keyDockController.applyTheme(pal);
@@ -2587,6 +2577,43 @@ public final class MainActivity extends Activity
     }
     @Override public void onUserScrollGestureStarted() { }
     @Override public void onPasteToTerminalRequested(String pasteText) { copySheetController.handlePasteToTerminalRequest(pasteText); }
+
+    @Override
+    public boolean onVoicePttTouch(android.view.MotionEvent event) {
+        if (voicePttController == null || event == null) {
+            return false;
+        }
+        int action = event.getActionMasked();
+        if (action == android.view.MotionEvent.ACTION_DOWN) {
+            if (checkSelfPermission("android.permission.RECORD_AUDIO")
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(
+                        new String[] {"android.permission.RECORD_AUDIO"},
+                        REQUEST_RECORD_AUDIO);
+                return true;
+            }
+            if (voicePttController.press(activeSessionId == null ? "ptt" : activeSessionId)
+                    && wsClient != null
+                    && !voicePttController.emittedFrames().isEmpty()) {
+                java.util.List<String> frames = voicePttController.emittedFrames();
+                wsClient.sendVoicePttFrame(frames.get(frames.size() - 1));
+            }
+            return true;
+        }
+        if (action == android.view.MotionEvent.ACTION_UP
+                || action == android.view.MotionEvent.ACTION_CANCEL) {
+            voicePttController.release(activeSessionId == null ? "ptt" : activeSessionId);
+            return true;
+        }
+        return true;
+    }
+
+    @Override
+    public void onEmergencyStopRequested() {
+        if (emergencyStopController != null) {
+            emergencyStopController.fire();
+        }
+    }
     @Override
     public boolean mouseCaptureActive() {
         TerminalSessionModel cur =
@@ -2610,6 +2637,7 @@ public final class MainActivity extends Activity
 
     @Override
     public void onSignOutRequested() {
+        clearTransientRemoteHudOverlays();
         authManager.signOut();
         resetWorkspaceForLockedOrSignedOutState();
         if (watchController != null) {

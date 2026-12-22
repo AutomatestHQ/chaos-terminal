@@ -36,6 +36,7 @@ public final class CompanionHudLiveSource {
     public static final long LSP_HEAP_ALERT_BYTES = 1_536L * 1024L * 1024L;
     public static final int MAX_PROC_SCAN = 1_024;
     public static final long MAX_STATUS_FILE_BYTES = 4_096L;
+    public static final long DEFAULT_CONTROL_HUD_MAX_AGE_MS = 120_000L;
     public static final int KEEPALIVE_TIMEOUT_MS = 200;
 
     private static final Set<OpenOption> OPEN_READ_NOFOLLOW =
@@ -101,7 +102,7 @@ public final class CompanionHudLiveSource {
         if (companionJson != null) {
             overlay = MobileOverlayInspectors.parseStatusJson(companionJson);
         }
-        String controlJson = readBoundedRawJson(controlHudPath(safeEnv));
+        String controlJson = readControlHudRawJson(safeEnv, System.currentTimeMillis());
         if (controlJson != null) {
             MobileOverlayInspectors.Snapshot controlOverlay =
                     MobileOverlayInspectors.parseStatusJson(controlJson);
@@ -114,7 +115,7 @@ public final class CompanionHudLiveSource {
 
     public static String readPublishedOverlayJson(Map<String, String> env) {
         Map<String, String> safeEnv = env == null ? Map.of() : env;
-        String controlJson = readBoundedRawJson(controlHudPath(safeEnv));
+        String controlJson = readControlHudRawJson(safeEnv, System.currentTimeMillis());
         if (controlJson != null) {
             return controlJson;
         }
@@ -254,19 +255,44 @@ public final class CompanionHudLiveSource {
 
     static Path controlHudPath(Map<String, String> env) {
         Map<String, String> safeEnv = env == null ? Map.of() : env;
-        if (safeEnv.containsKey(ENV_CONTROL_STATUS_FILE)) {
-            String raw = trimToEmpty(safeEnv.get(ENV_CONTROL_STATUS_FILE));
-            return raw.isEmpty() ? null : safePath(raw);
-        }
-        String home = System.getProperty("user.home");
-        if (home == null || home.trim().isEmpty()) {
+        if (!safeEnv.containsKey(ENV_CONTROL_STATUS_FILE)) {
             return null;
         }
-        return Path.of(home, ".chaos-control", "terminal-hud.json");
+        String raw = trimToEmpty(safeEnv.get(ENV_CONTROL_STATUS_FILE));
+        return raw.isEmpty() ? null : safePath(raw);
+    }
+
+    static boolean isFreshControlHudFile(Path path, boolean explicitEnvOverride, long nowMs) {
+        if (path == null) {
+            return false;
+        }
+        if (explicitEnvOverride) {
+            return true;
+        }
+        try {
+            if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                return false;
+            }
+            long mtimeMs = Files.getLastModifiedTime(path, LinkOption.NOFOLLOW_LINKS).toMillis();
+            return (nowMs - mtimeMs) <= DEFAULT_CONTROL_HUD_MAX_AGE_MS;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    static String readControlHudRawJson(Map<String, String> env, long nowMs) {
+        Map<String, String> safeEnv = env == null ? Map.of() : env;
+        boolean explicit = safeEnv.containsKey(ENV_CONTROL_STATUS_FILE);
+        Path path = controlHudPath(safeEnv);
+        if (!isFreshControlHudFile(path, explicit, nowMs)) {
+            return null;
+        }
+        return readBoundedRawJson(path);
     }
 
     private static CompanionHudAlerts.Snapshot readControlHudFile(Map<String, String> env) {
-        return readBoundedHudJson(controlHudPath(env));
+        String json = readControlHudRawJson(env, System.currentTimeMillis());
+        return parseBoundedHudJsonString(json);
     }
 
     private static boolean hasControlHudFields(CompanionHudAlerts.Snapshot snap) {
@@ -280,7 +306,10 @@ public final class CompanionHudLiveSource {
     }
 
     private static CompanionHudAlerts.Snapshot readBoundedHudJson(Path path) {
-        String json = readBoundedRawJson(path);
+        return parseBoundedHudJsonString(readBoundedRawJson(path));
+    }
+
+    private static CompanionHudAlerts.Snapshot parseBoundedHudJsonString(String json) {
         if (json == null) {
             return null;
         }

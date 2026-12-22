@@ -220,6 +220,28 @@ public final class CompanionHudLiveSourceTest {
         Assert.assertFalse(MobileOverlayInspectors.parseStatusJson(echoed).diffState().visible());
     }
 
+    @Test
+    public void staleImplicitControlHudFileIsIgnoredWhileFreshOrExplicitRemainsActive() throws Exception {
+        Path dir = Files.createTempDirectory("chaosterm-stale-hud");
+        Path status = dir.resolve("terminal-hud.json");
+        Files.writeString(
+                status,
+                "{\"stuck_detector\":{\"alert\":true,\"pattern\":\"ui.type\"},\"usage_budget\":{\"pct\":100}}",
+                StandardCharsets.UTF_8);
+        long nowMs = 2_000_000_000_000L;
+        Files.setLastModifiedTime(
+                status,
+                java.nio.file.attribute.FileTime.fromMillis(
+                        nowMs - CompanionHudLiveSource.DEFAULT_CONTROL_HUD_MAX_AGE_MS - 5_000L));
+        Assert.assertFalse(CompanionHudLiveSource.isFreshControlHudFile(status, false, nowMs));
+        Assert.assertTrue(CompanionHudLiveSource.isFreshControlHudFile(status, true, nowMs));
+        Files.setLastModifiedTime(
+                status,
+                java.nio.file.attribute.FileTime.fromMillis(nowMs - 5_000L));
+        Assert.assertTrue(CompanionHudLiveSource.isFreshControlHudFile(status, false, nowMs));
+        Assert.assertNull(CompanionHudLiveSource.controlHudPath(Map.of()));
+    }
+
     private static Map<String, String> isolated(String... kv) {
         Map<String, String> env = new HashMap<String, String>();
         env.put(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, "/no/such/chaosterm-control-hud.json");

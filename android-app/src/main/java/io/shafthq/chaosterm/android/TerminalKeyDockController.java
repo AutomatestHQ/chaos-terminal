@@ -79,6 +79,12 @@ final class TerminalKeyDockController {
         }
 
         default void setSelectTextBypassEnabled(boolean enabled) {}
+
+        default boolean onVoicePttTouch(MotionEvent event) {
+            return false;
+        }
+
+        default void onEmergencyStopRequested() {}
     }
 
     static final int MAX_COMMAND_HISTORY =
@@ -598,7 +604,7 @@ final class TerminalKeyDockController {
         chatBubbleContainer.setOrientation(LinearLayout.VERTICAL);
         chatBubbleContainer.setBaselineAligned(false);
         chatBubbleContainer.setGravity(Gravity.CENTER_VERTICAL);
-        chatBubbleContainer.setPadding(dp(8), dp(8), dp(8), dp(8));
+        chatBubbleContainer.setPadding(dp(8), dp(4), dp(8), dp(4));
         chatBubbleBg = TerminalUiKit.roundedSurface(pal.bgElevated, dp(24), dp(1), pal.border);
         chatBubbleContainer.setBackground(chatBubbleBg);
 
@@ -636,9 +642,11 @@ final class TerminalKeyDockController {
         inputModeToggleChip.setMinimumHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
         inputModeToggleChip.setMinWidth(dp(68));
         inputModeToggleChip.setMinimumWidth(dp(68));
-        inputModeToggleChip.setPadding(dp(10), 0, dp(10), 0);
+        int modePillVInset = dp(8);
         inputModeToggleBg = TerminalUiKit.roundedSurface(pal.bgCarbon, dp(16), dp(1), pal.border);
-        inputModeToggleChip.setBackground(inputModeToggleBg);
+        inputModeToggleChip.setBackground(
+                new InsetDrawable(inputModeToggleBg, 0, modePillVInset, 0, modePillVInset));
+        inputModeToggleChip.setPadding(dp(10), modePillVInset, dp(10), modePillVInset);
         inputModeToggleChip.setContentDescription(
                 "Input mode: Line buffered. Tap to switch to live Raw terminal mode");
         inputModeToggleChip.setOnClickListener(v -> toggleRawInputMode());
@@ -717,7 +725,7 @@ final class TerminalKeyDockController {
         commandEditText.setFocusable(true);
         commandEditText.setFocusableInTouchMode(true);
         commandEditText.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        commandEditText.setPadding(dp(8), dp(10), dp(6), dp(10));
+        commandEditText.setPadding(dp(8), dp(8), dp(6), dp(8));
         commandEditText.setOnTouchListener(
                 (v, event) -> {
                     if (!rawInputMode
@@ -1172,8 +1180,43 @@ final class TerminalKeyDockController {
             addSpecialKeyChip(row, label, dp(48), label + " function key", fKeys[i], false);
         }
 
+        addTrayVerticalDivider(row);
+        addCompanionActionChips(row);
+
         scroll.addView(row);
         return scroll;
+    }
+
+    private void addCompanionActionChips(LinearLayout row) {
+        ThemePalette pal = host.currentPalette();
+        TextView pttChip =
+                TerminalUiKit.createToolbarKeyButton(
+                        activity,
+                        pal,
+                        "PTT",
+                        dp(56),
+                        "Hold for voice push-to-talk");
+        pttChip.setOnTouchListener((v, event) -> host.onVoicePttTouch(event));
+        TerminalUiKit.addSpacedBarButton(row, pttChip);
+
+        TextView stopChip =
+                TerminalUiKit.createToolbarKeyButton(
+                        activity,
+                        pal,
+                        "STOP",
+                        dp(60),
+                        "Out-of-band emergency stop");
+        stopChip.setTextColor(pal.red);
+        PhysicalTouchApprovalGuard.apply(stopChip);
+        stopChip.setOnTouchListener(
+                (v, event) -> {
+                    if (!PhysicalTouchApprovalGuard.accept(event)) {
+                        return true;
+                    }
+                    return false;
+                });
+        stopChip.setOnClickListener(v -> host.onEmergencyStopRequested());
+        TerminalUiKit.addSpacedBarButton(row, stopChip);
     }
 
     private void addTrayVerticalDivider(LinearLayout row) {
@@ -2553,7 +2596,7 @@ final class TerminalKeyDockController {
             commandEditText.setMaxLines(LINE_COMPOSER_MAX_LINES);
             commandEditText.setMinHeight(dp(48));
             commandEditText.setMinimumHeight(dp(48));
-            commandEditText.setPadding(dp(8), dp(10), dp(6), dp(10));
+            commandEditText.setPadding(dp(8), dp(8), dp(6), dp(8));
             LinearLayout.LayoutParams lineCmdLp =
                     new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             lineCmdLp.gravity = Gravity.BOTTOM;
