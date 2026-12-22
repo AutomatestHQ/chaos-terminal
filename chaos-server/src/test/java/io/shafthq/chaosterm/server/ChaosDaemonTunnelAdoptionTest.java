@@ -125,4 +125,18 @@ public final class ChaosDaemonTunnelAdoptionTest {
                 ChaosDaemonMain.extractQuickTunnelWssUrl(lines.get(1)).orElse(""),
                 "wss://shark-connect-facing-harry.trycloudflare.com");
     }
+
+    @Test
+    public void detachedTunnelIoUsesReadableNullDeviceAndCapturesOutput() throws Exception {
+        Path tmp = Files.createTempDirectory("chaosterm-cf-io-");
+        Path log = ChaosDaemonMain.prepareOwnerOnlyTunnelLogFile(tmp);
+        boolean isWin = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+        ProcessBuilder pb = isWin
+                ? new ProcessBuilder("cmd.exe", "/c", "echo tunnel-ok")
+                : new ProcessBuilder("/bin/sh", "-c", "cat; echo tunnel-ok");
+        ChaosDaemonMain.configureDetachedTunnelIo(pb, log);
+        Process proc = pb.start();
+        org.testng.Assert.assertEquals(proc.waitFor(), 0);
+        org.testng.Assert.assertTrue(Files.readString(log, StandardCharsets.UTF_8).contains("tunnel-ok"));
+    }
 }
