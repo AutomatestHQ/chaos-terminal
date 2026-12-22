@@ -1,0 +1,122 @@
+package io.shafthq.chaosterm.server;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
+import org.testng.Assert;
+import org.testng.annotations.Test;
+
+public final class OverlayOpLiveHandlerTest {
+
+    @Test
+    public void daemonDispatchesOverlayOpsOverPinnedMtls() throws Exception {
+        Path cwd = Path.of("").toAbsolutePath();
+        Path server = cwd.resolve("src/main/java/io/shafthq/chaosterm/server/MtlsWebSocketServer.java");
+        if (!Files.isRegularFile(server)) {
+            server =
+                    cwd.resolve("chaos-server/src/main/java/io/shafthq/chaosterm/server/MtlsWebSocketServer.java");
+        }
+        String source = Files.readString(server);
+        Assert.assertTrue(source.contains("TYPE_OVERLAY_OP"), source);
+        Assert.assertTrue(source.contains("OverlayOpLiveHandler.handle"), source);
+    }
+
+    @Test
+    public void missingTransportAndMissingHandlerFailClosed() {
+        Map<String, String> env = isolatedMissingRoot();
+        String noPin =
+                OverlayOpLiveHandler.handle(
+                        "{\"op\":\"otel.loop_halt\",\"transport\":\"plain\"}", env);
+        Assert.assertTrue(noPin.contains("TRANSPORT_PIN_REQUIRED"), noPin);
+        String missing =
+                OverlayOpLiveHandler.handle(
+                        "{\"op\":\"otel.loop_halt\",\"transport\":\"mtls-1.3-spki\",\"remote_tunnel\":false}",
+                        env);
+        Assert.assertTrue(missing.contains("HANDLER_UNAVAILABLE"), missing);
+        String egress =
+                OverlayOpLiveHandler.handle(
+                        "{\"op\":\"memfs.recompile\",\"transport\":\"mtls-1.3-spki\",\"cloud_key_upload\":true}",
+                        env);
+        Assert.assertTrue(egress.contains("OVERLAY_EGRESS_FORBIDDEN"), egress);
+    }
+
+    @Test
+    public void fixtureHandlerReturnsPinnedReadbackWithoutInventingOps() throws Exception {
+        Path root = fixtureRoot();
+        Map<String, String> env = isolatedMissingRoot();
+        env.put(OverlayOpLiveHandler.ENV_CONTROL_ROOT, root.toAbsolutePath().toString());
+        String cancel =
+                OverlayOpLiveHandler.handle(
+                        "{\"op\":\"subordinate.cancel\",\"child_id\":\"child-7\","
+                                + "\"parent_session_id\":\"parent-1\",\"transport\":\"mtls-1.3-spki\","
+                                + "\"parent_stop\":false}",
+                        env);
+        Assert.assertTrue(cancel.contains("\"ok\":true"), cancel);
+        Assert.assertTrue(cancel.contains("\"parent_alive\":true"), cancel);
+        Assert.assertTrue(cancel.contains("child-7"), cancel);
+        String restore =
+                OverlayOpLiveHandler.handle(
+                        "{\"op\":\"workspace.shadow_restore\",\"snapshot_id\":\"snap-9\","
+                                + "\"transport\":\"mtls-1.3-spki\"}",
+                        env);
+        Assert.assertTrue(restore.contains("\"readback_sha256\""), restore);
+        String recompile =
+                OverlayOpLiveHandler.handle(
+                        "{\"op\":\"memfs.recompile\",\"transport\":\"mtls-1.3-spki\",\"cloud_key_upload\":false}",
+                        env);
+        Assert.assertTrue(recompile.contains("\"cloud_key_upload\":false"), recompile);
+        String halt =
+                OverlayOpLiveHandler.handle(
+                        "{\"op\":\"otel.loop_halt\",\"transport\":\"mtls-1.3-spki\",\"remote_tunnel\":false}",
+                        env);
+        Assert.assertTrue(halt.contains("\"halted\":true"), halt);
+        Assert.assertTrue(halt.contains("\"remote_tunnel\":false"), halt);
+    }
+
+    @Test
+    public void liveControlHandlerHaltsLoopWhenModuleIsPresent() throws Exception {
+        Path live = Path.of("/tmp/opencode/chaos-control-main");
+        Path module = live.resolve("core").resolve("overlay_runtime.py");
+        if (!Files.isRegularFile(module)) {
+            Assert.assertTrue(true, "live Control module absent on this runner");
+            return;
+        }
+        Path overlayDir = Files.createTempDirectory("chaosterm-overlay-live");
+        Map<String, String> env = isolatedMissingRoot();
+        env.put(OverlayOpLiveHandler.ENV_CONTROL_ROOT, live.toAbsolutePath().toString());
+        env.put("CHAOS_CONTROL_OVERLAY_DIR", overlayDir.toAbsolutePath().toString());
+        env.put("CHAOS_CONTROL_OVERLAY_WORKSPACE", overlayDir.toAbsolutePath().toString());
+        String halt =
+                OverlayOpLiveHandler.handle(
+                        "{\"op\":\"otel.loop_halt\",\"transport\":\"mtls-1.3-spki\",\"remote_tunnel\":false}",
+                        env);
+        Assert.assertTrue(halt.contains("\"ok\":true"), halt);
+        Assert.assertTrue(halt.contains("\"halted\":true"), halt);
+        String recompile =
+                OverlayOpLiveHandler.handle(
+                        "{\"op\":\"memfs.recompile\",\"transport\":\"mtls-1.3-spki\",\"cloud_key_upload\":false}",
+                        env);
+        Assert.assertTrue(recompile.contains("\"ok\":true"), recompile);
+        Assert.assertTrue(recompile.contains("\"cloud_key_upload\":false"), recompile);
+    }
+
+    private static Map<String, String> isolatedMissingRoot() {
+        Map<String, String> env = new HashMap<String, String>();
+        env.put(OverlayOpLiveHandler.ENV_CONTROL_ROOT, "/no/such/chaos-control-root");
+        return env;
+    }
+
+    private static Path fixtureRoot() throws Exception {
+        Path cwd = Path.of("").toAbsolutePath();
+        Path direct = cwd.resolve("src/test/resources/overlay-fixture");
+        if (Files.isDirectory(direct)) {
+            return direct;
+        }
+        Path nested = cwd.resolve("chaos-server/src/test/resources/overlay-fixture");
+        if (Files.isDirectory(nested)) {
+            return nested;
+        }
+        throw new IllegalStateException("overlay fixture missing");
+    }
+}

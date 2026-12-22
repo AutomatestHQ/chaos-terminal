@@ -94,10 +94,20 @@ public final class MobileOverlayInspectorsTest {
         Assert.assertTrue(memfsSheet.contains("OTEL:4/9"), memfsSheet);
         Assert.assertTrue(memfsSheet.contains("COST:$0.125"), memfsSheet);
         Assert.assertTrue(memfsSheet.contains("LOOP"), memfsSheet);
-        Assert.assertFalse(MobileOverlayInspectors.overlayActionsDispatch());
+        Assert.assertTrue(MobileOverlayInspectors.overlayActionsDispatch());
         Assert.assertEquals(
                 MobileOverlayInspectors.failClosedActionNote(MobileOverlayInspectors.OP_MEMFS_RECOMPILE),
-                "Live handler is not published. memfs.recompile stays local.");
+                "Live handler refused. memfs.recompile stays local.");
+        Assert.assertEquals(
+                MobileOverlayInspectors.overlayOpSentNote(MobileOverlayInspectors.OP_MEMFS_RECOMPILE),
+                "Sent memfs.recompile over pinned mTLS.");
+        String liveHud =
+                MobileOverlayInspectors.includePublishedDiffState(
+                        "{\"status\":\"HEALTHY\"}",
+                        "{\"diff_state\":{\"added\":0,\"changed\":0,\"removed\":0,\"preview\":\"\",\"recovery_note\":\"\"}}");
+        Assert.assertTrue(liveHud.contains("\"diff_state\""), liveHud);
+        Assert.assertFalse(
+                MobileOverlayInspectors.parseStatusJson(liveHud).diffState().visible());
 
         MobileOverlayInspectors.Snapshot childOnly =
                 MobileOverlayInspectors.parseStatusJson(

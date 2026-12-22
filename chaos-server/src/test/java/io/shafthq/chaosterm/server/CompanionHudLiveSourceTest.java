@@ -205,6 +205,19 @@ public final class CompanionHudLiveSourceTest {
                 CompanionHudLiveSource.readOverlay(
                         isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, link.toAbsolutePath().toString()));
         Assert.assertFalse(blocked.visible());
+
+        Files.writeString(
+                status,
+                "{\"diff_state\":{\"added\":0,\"changed\":0,\"removed\":0,\"preview\":\"\",\"recovery_note\":\"\"},"
+                        + "\"memfs\":{\"used_chars\":0,\"max_chars\":8000,\"stale\":false,\"recompile_needed\":false}}",
+                StandardCharsets.UTF_8);
+        String published =
+                CompanionHudLiveSource.readPublishedOverlayJson(
+                        isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, status.toAbsolutePath().toString()));
+        String echoed =
+                MobileOverlayInspectors.includePublishedDiffState("{\"status\":\"HEALTHY\"}", published);
+        Assert.assertTrue(echoed.contains("\"diff_state\""), echoed);
+        Assert.assertFalse(MobileOverlayInspectors.parseStatusJson(echoed).diffState().visible());
     }
 
     private static Map<String, String> isolated(String... kv) {

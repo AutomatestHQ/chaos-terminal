@@ -134,6 +134,8 @@ public final class MtlsWsClient implements AutoCloseable {
 
         default void onMobileOverlay(MobileOverlayInspectors.Snapshot snapshot) {}
 
+        default void onOverlayOpResult(String resultJson) {}
+
         default void onEmergencyStopAck(String ackJson) {}
     }
 
@@ -420,6 +422,10 @@ public final class MtlsWsClient implements AutoCloseable {
     public void sendEmergencyStop(String stopJson) {
         enqueueEnvelopeIfConnected(
                 WsEnvelope.builder(WsEnvelope.TYPE_CC_EMERGENCY_STOP).data(stopJson).build());
+    }
+
+    public void sendOverlayOp(String requestJson) {
+        enqueueEnvelopeIfConnected(WsEnvelope.overlayOp(null, requestJson));
     }
 
     public void sendVoicePttFrame(String voiceJson) {
@@ -2367,6 +2373,11 @@ public final class MtlsWsClient implements AutoCloseable {
                     final long remainingTtlMs = ttl;
                     final String denialLayer = msg.message() != null ? msg.message() : "";
                     mainHandler.post(() -> listener.onStreamingLease(remainingTtlMs, denialLayer));
+                    break;
+                }
+                case WsEnvelope.TYPE_OVERLAY_OP: {
+                    final String resultJson = msg.data() != null ? msg.data() : "";
+                    mainHandler.post(() -> listener.onOverlayOpResult(resultJson));
                     break;
                 }
                 case WsEnvelope.TYPE_COMPANION_HUD: {

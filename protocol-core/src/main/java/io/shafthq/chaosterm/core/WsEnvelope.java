@@ -55,6 +55,7 @@ public final class WsEnvelope {
     public static final String TYPE_INTERRUPT_RESOLVED = "INTERRUPT_RESOLVED";
     public static final String TYPE_STREAMING_LEASE = "STREAMING_LEASE";
     public static final String TYPE_COMPANION_HUD = "COMPANION_HUD";
+    public static final String TYPE_OVERLAY_OP = "OVERLAY_OP";
 
     public static final String ALERT_NEEDS_INPUT = "NEEDS_INPUT";
     public static final String ALERT_TASK_FINISHED = "TASK_FINISHED";
@@ -1355,6 +1356,14 @@ public final class WsEnvelope {
             data = data.substring(0, CompanionHudAlerts.MAX_JSON_CHARS);
         }
         return builder(TYPE_COMPANION_HUD).data(data).build();
+    }
+
+    public static WsEnvelope overlayOp(String requestId, String payloadJson) {
+        String data = payloadJson == null ? "" : payloadJson;
+        if (data.length() > MobileOverlayInspectors.MAX_JSON_CHARS) {
+            data = data.substring(0, MobileOverlayInspectors.MAX_JSON_CHARS);
+        }
+        return builder(TYPE_OVERLAY_OP).requestId(requestId).data(data).build();
     }
 
     public static WsEnvelope sessionWatchState(String sessionId, boolean watched, long updatedAtMs) {

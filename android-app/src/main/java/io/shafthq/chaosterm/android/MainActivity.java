@@ -2028,7 +2028,16 @@ public final class MainActivity extends Activity
         if (MobileOverlayInspectors.formatInspectorSheet(lastOverlaySnapshot).isEmpty()) {
             return;
         }
-        Dialog sheet = OverlayInspectorSheet.show(this, currentPalette(), lastOverlaySnapshot);
+        Dialog sheet =
+                OverlayInspectorSheet.show(
+                        this,
+                        currentPalette(),
+                        lastOverlaySnapshot,
+                        requestJson -> {
+                            if (wsClient != null) {
+                                wsClient.sendOverlayOp(requestJson);
+                            }
+                        });
         if (sheet != null) {
             overlayInspectorDialog = sheet;
             showTrackedDialog(sheet);

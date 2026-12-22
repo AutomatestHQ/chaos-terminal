@@ -2247,6 +2247,12 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                             }
                         }
                     }
+                    case WsEnvelope.TYPE_OVERLAY_OP -> {
+                        String result =
+                                OverlayOpLiveHandler.handle(
+                                        frame.data(), System.getenv());
+                        enqueueFrame(WsEnvelope.overlayOp(frame.requestId(), result));
+                    }
                     case WsEnvelope.TYPE_PING -> enqueueFrame(
                             WsEnvelope.pongWithServerTime(frame.requestId(), System.currentTimeMillis()));
                     case WsEnvelope.TYPE_PONG -> {

@@ -378,18 +378,76 @@ public final class MobileOverlayInspectors {
     }
 
     /**
-     * Overlay actions stay local until a live handler is published.
-     * Never invent a payload and never send a new mTLS RPC from this client path.
+     * Overlay actions dispatch over pinned mTLS when the daemon has a live handler.
+     * The daemon still fail-closes when Control cannot run the op.
      */
     public static boolean overlayActionsDispatch() {
-        return false;
+        return true;
     }
 
     public static String failClosedActionNote(String op) {
         if (op == null || op.trim().isEmpty()) {
             return "";
         }
-        return "Live handler is not published. " + op.trim() + " stays local.";
+        return "Live handler refused. " + op.trim() + " stays local.";
+    }
+
+    public static String overlayOpSentNote(String op) {
+        if (op == null || op.trim().isEmpty()) {
+            return "";
+        }
+        return "Sent " + op.trim() + " over pinned mTLS.";
+    }
+
+    /**
+     * Keep a publisher-written empty {@code diff_state} on status JSON.
+     * UI pills still hide a zero-count empty preview.
+     */
+    public static String includePublishedDiffState(String hudJson, String publishedJson) {
+        String hud = hudJson == null ? "" : hudJson.trim();
+        if (hud.isEmpty() || hud.charAt(0) != '{' || hud.charAt(hud.length() - 1) != '}') {
+            return hud;
+        }
+        if (hud.contains("\"diff_state\"")) {
+            return hud;
+        }
+        if (publishedJson == null || publishedJson.trim().isEmpty()) {
+            return hud;
+        }
+        Snapshot published = parseStatusJson(publishedJson);
+        Map<String, Object> map;
+        try {
+            map =
+                    StrictJson.parseObjectRejectingDuplicateKeys(
+                            publishedJson.trim(), MAX_JSON_CHARS, StrictJson.DEFAULT_MAX_DEPTH);
+        } catch (RuntimeException ignored) {
+            return hud;
+        }
+        if (map == null || !map.containsKey("diff_state")) {
+            return hud;
+        }
+        StringBuilder extra = new StringBuilder(96);
+        extra.append("\"diff_state\":{\"added\":")
+                .append(published.diffState().added())
+                .append(",\"changed\":")
+                .append(published.diffState().changed())
+                .append(",\"removed\":")
+                .append(published.diffState().removed())
+                .append(",\"preview\":");
+        appendJsonString(extra, published.diffState().preview());
+        extra.append(",\"recovery_note\":");
+        appendJsonString(extra, published.diffState().recoveryNote());
+        extra.append('}');
+        String merged;
+        if (hud.length() == 2) {
+            merged = "{" + extra + "}";
+        } else {
+            merged = hud.substring(0, hud.length() - 1) + "," + extra + "}";
+        }
+        if (merged.length() > MAX_JSON_CHARS) {
+            return hud;
+        }
+        return merged;
     }
 
     public static String childCancelRequest(Snapshot snapshot) {

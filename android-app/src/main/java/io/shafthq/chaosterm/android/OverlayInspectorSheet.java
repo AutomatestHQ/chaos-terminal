@@ -9,16 +9,28 @@ import android.widget.TextView;
 import io.shafthq.chaosterm.core.MobileOverlayInspectors;
 
 /**
- * SIGWINCH-free bottom sheet for overlay inspectors and fail-closed action chips.
+ * SIGWINCH-free bottom sheet for overlay inspectors and action chips.
  * Hidden when every overlay field is omitted. Never resizes the PTY grid.
- * Action chips stay local until a live handler is published.
+ * Chips dispatch over pinned mTLS when a sender is present, otherwise stay local.
  */
 public final class OverlayInspectorSheet {
+
+    public interface OverlayOpSender {
+        void sendOverlayOp(String requestJson);
+    }
 
     private OverlayInspectorSheet() {}
 
     public static Dialog show(
             Activity activity, ThemePalette palette, MobileOverlayInspectors.Snapshot snapshot) {
+        return show(activity, palette, snapshot, null);
+    }
+
+    public static Dialog show(
+            Activity activity,
+            ThemePalette palette,
+            MobileOverlayInspectors.Snapshot snapshot,
+            OverlayOpSender sender) {
         String body = MobileOverlayInspectors.formatInspectorSheet(snapshot);
         if (activity == null || body.isEmpty()) {
             return null;
@@ -41,20 +53,20 @@ public final class OverlayInspectorSheet {
         actionNote.setTextIsSelectable(true);
         card.addView(title);
         card.addView(preview);
-        addFailClosedAction(
-                activity, card, pal, actionNote, "CHILD-STOP",
+        addAction(
+                activity, card, pal, actionNote, sender, "CHILD-STOP",
                 MobileOverlayInspectors.childCancelRequest(snapshot),
                 MobileOverlayInspectors.OP_CHILD_CANCEL);
-        addFailClosedAction(
-                activity, card, pal, actionNote, "SHADOW-RESTORE",
+        addAction(
+                activity, card, pal, actionNote, sender, "SHADOW-RESTORE",
                 MobileOverlayInspectors.shadowRestoreRequest(snapshot),
                 MobileOverlayInspectors.OP_SHADOW_RESTORE);
-        addFailClosedAction(
-                activity, card, pal, actionNote, "RECOMPILE",
+        addAction(
+                activity, card, pal, actionNote, sender, "RECOMPILE",
                 MobileOverlayInspectors.memfsRecompileRequest(snapshot),
                 MobileOverlayInspectors.OP_MEMFS_RECOMPILE);
-        addFailClosedAction(
-                activity, card, pal, actionNote, "LOOP-HALT",
+        addAction(
+                activity, card, pal, actionNote, sender, "LOOP-HALT",
                 MobileOverlayInspectors.loopHaltRequest(snapshot),
                 MobileOverlayInspectors.OP_LOOP_HALT);
         card.addView(actionNote);
@@ -74,11 +86,12 @@ public final class OverlayInspectorSheet {
         return false;
     }
 
-    private static void addFailClosedAction(
+    private static void addAction(
             Activity activity,
             LinearLayout card,
             ThemePalette pal,
             TextView actionNote,
+            OverlayOpSender sender,
             String label,
             String request,
             String op) {
@@ -90,8 +103,9 @@ public final class OverlayInspectorSheet {
         chip.setTextColor(pal.textPrimary);
         chip.setOnClickListener(
                 v -> {
-                    if (MobileOverlayInspectors.overlayActionsDispatch()) {
-                        actionNote.setText("");
+                    if (MobileOverlayInspectors.overlayActionsDispatch() && sender != null) {
+                        sender.sendOverlayOp(request);
+                        actionNote.setText(MobileOverlayInspectors.overlayOpSentNote(op));
                         return;
                     }
                     actionNote.setText(MobileOverlayInspectors.failClosedActionNote(op));

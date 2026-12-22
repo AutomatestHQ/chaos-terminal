@@ -937,6 +937,9 @@ public final class ChaosDaemonMain {
                         + elapsedMs
                         + "}";
         json = MobileOverlayInspectors.mergeHudJson(json, CompanionHudLiveSource.readOverlay(env));
+        json =
+                MobileOverlayInspectors.includePublishedDiffState(
+                        json, CompanionHudLiveSource.readPublishedOverlayJson(env));
         String redacted = io.shafthq.chaosterm.core.SensitiveTokenRedactor.redact(json);
         out.println(redacted.equals(json) ? json : redacted);
         return exit;
@@ -2073,8 +2076,12 @@ public final class ChaosDaemonMain {
                 MobileOverlayInspectors.Snapshot overlay = CompanionHudLiveSource.readOverlay(env);
                 boolean visible = snap.visible() || overlay.visible();
                 if (visible || publishedVisible) {
-                    wsServer.broadcastCompanionHud(
-                            MobileOverlayInspectors.mergeHudJson(CompanionHudAlerts.toJson(snap), overlay));
+                    String hudJson =
+                            MobileOverlayInspectors.mergeHudJson(CompanionHudAlerts.toJson(snap), overlay);
+                    hudJson =
+                            MobileOverlayInspectors.includePublishedDiffState(
+                                    hudJson, CompanionHudLiveSource.readPublishedOverlayJson(env));
+                    wsServer.broadcastCompanionHud(hudJson);
                     publishedVisible = visible;
                 }
                 try {

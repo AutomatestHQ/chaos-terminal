@@ -55,6 +55,8 @@ public final class CompanionHudAndApprovalUiTest {
         Assert.assertTrue(inspectorSheet.contains("emitsSigwinch()"));
         Assert.assertTrue(inspectorSheet.contains("overlayActionsDispatch"));
         Assert.assertTrue(inspectorSheet.contains("failClosedActionNote"));
+        Assert.assertTrue(inspectorSheet.contains("overlayOpSentNote"));
+        Assert.assertTrue(inspectorSheet.contains("sendOverlayOp"));
         Assert.assertTrue(inspectorSheet.contains("CHILD-STOP"));
         Assert.assertTrue(inspectorSheet.contains("SHADOW-RESTORE"));
         Assert.assertTrue(inspectorSheet.contains("RECOMPILE"));
@@ -62,9 +64,12 @@ public final class CompanionHudAndApprovalUiTest {
         Assert.assertFalse(inspectorSheet.contains("sheet.show()"));
         Assert.assertFalse(OverlayInspectorSheet.emitsSigwinch());
         Assert.assertEquals(MobileOverlayInspectors.formatInspectorSheet(null), "");
-        Assert.assertFalse(MobileOverlayInspectors.overlayActionsDispatch());
+        Assert.assertTrue(MobileOverlayInspectors.overlayActionsDispatch());
+        Assert.assertTrue(main.contains("sendOverlayOp"));
         Assert.assertFalse(main.contains("subordinate.cancel"));
         Assert.assertFalse(main.contains("workspace.shadow_restore"));
+        Assert.assertTrue(client.contains("TYPE_OVERLAY_OP"));
+        Assert.assertTrue(client.contains("sendOverlayOp"));
     }
 
     private static String readAndroidSource(String relative) throws Exception {
