@@ -121,6 +121,26 @@ public final class CompanionHudAndApprovalUiTest {
         Assert.assertTrue(client.contains("tryDiscoverLatestWssBeacon(ephemeralReconnect);"));
     }
 
+    @Test
+    public void keyDockUsesCrispVectorIconsForKeyboardClipboardAndModeSwitcher() throws Exception {
+        String icons =
+                readAndroidSource(
+                        "src/main/java/io/shafthq/chaosterm/android/TerminalVectorIcons.java");
+        Assert.assertTrue(icons.contains("createKeyboardDrawable("));
+        Assert.assertTrue(icons.contains("createClipboardPasteDrawable("));
+        Assert.assertTrue(icons.contains("createComposerModeDrawable("));
+
+        String dock =
+                readAndroidSource(
+                        "src/main/java/io/shafthq/chaosterm/android/TerminalKeyDockController.java");
+        Assert.assertTrue(dock.contains("TerminalVectorIcons.createKeyboardDrawable("));
+        Assert.assertTrue(dock.contains("TerminalVectorIcons.createClipboardPasteDrawable("));
+        Assert.assertTrue(dock.contains("TerminalVectorIcons.createComposerModeDrawable("));
+        Assert.assertFalse(dock.contains("imeToggleBtn.setText("));
+        Assert.assertFalse(dock.contains("linePasteBtn.setText("));
+        Assert.assertFalse(dock.contains("inputModeToggleChip.setText("));
+    }
+
     private static String readAndroidSource(String relative) throws Exception {
         Path cwd = Path.of("").toAbsolutePath();
         Path direct = cwd.resolve(relative);

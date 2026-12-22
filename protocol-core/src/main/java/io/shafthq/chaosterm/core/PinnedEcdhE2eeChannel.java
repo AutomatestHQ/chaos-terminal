@@ -70,6 +70,7 @@ public final class PinnedEcdhE2eeChannel {
     private final SecretKeySpec recvKeySpec;
     private final byte[] sendIvPrefix; // 4-byte directional salt prefix + 8-byte monotonic counter = 12-byte GCM IV
     private final byte[] recvIvPrefix;
+    private final String peerSpkiSha256Hex;
     private long nextSendSeq = 1L;
     private long lastRecvSeq = 0L;
 
@@ -77,7 +78,8 @@ public final class PinnedEcdhE2eeChannel {
             byte[] sendKey,
             byte[] recvKey,
             byte[] sendIvPrefix,
-            byte[] recvIvPrefix
+            byte[] recvIvPrefix,
+            String peerSpkiSha256Hex
     ) {
         this.sendKey = sendKey.clone();
         this.recvKey = recvKey.clone();
@@ -85,6 +87,15 @@ public final class PinnedEcdhE2eeChannel {
         this.recvKeySpec = new SecretKeySpec(this.recvKey, "AES");
         this.sendIvPrefix = sendIvPrefix.clone();
         this.recvIvPrefix = recvIvPrefix.clone();
+        this.peerSpkiSha256Hex = (peerSpkiSha256Hex != null) ? peerSpkiSha256Hex : "";
+    }
+
+    /**
+     * Cryptographically verified static leaf SPKI SHA-256 hex (lowercase 64-hex) of the remote peer
+     * authenticated during the mutual E2EE handshake.
+     */
+    public String peerSpkiSha256Hex() {
+        return peerSpkiSha256Hex;
     }
 
     public static final class IdentityMaterial {
@@ -578,9 +589,11 @@ public final class PinnedEcdhE2eeChannel {
             byte[] s2cIv = Arrays.copyOfRange(ivMaterial, 4, 8);
             try {
                 if (isClient) {
-                    return new PinnedEcdhE2eeChannel(c2sKey, s2cKey, c2sIv, s2cIv);
+                    return new PinnedEcdhE2eeChannel(
+                            c2sKey, s2cKey, c2sIv, s2cIv, normalizedServerSpki);
                 }
-                return new PinnedEcdhE2eeChannel(s2cKey, c2sKey, s2cIv, c2sIv);
+                return new PinnedEcdhE2eeChannel(
+                        s2cKey, c2sKey, s2cIv, c2sIv, normalizedClientSpki);
             } finally {
                 Arrays.fill(c2sKey, (byte) 0);
                 Arrays.fill(s2cKey, (byte) 0);

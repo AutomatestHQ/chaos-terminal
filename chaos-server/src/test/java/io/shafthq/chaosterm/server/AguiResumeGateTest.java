@@ -2,6 +2,9 @@ package io.shafthq.chaosterm.server;
 
 import io.shafthq.chaosterm.core.AguiInterruptEnvelope;
 import io.shafthq.chaosterm.core.AguiSignatureVerifier;
+import io.shafthq.chaosterm.core.ClockSkewValidator;
+import io.shafthq.chaosterm.core.LockHashEngine;
+import io.shafthq.chaosterm.core.PinnedEcdhE2eeChannel;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
@@ -122,5 +125,69 @@ public final class AguiResumeGateTest {
         Assert.assertThrows(
                 IllegalArgumentException.class,
                 () -> gate.acceptReviewConfirm(wire, "phone-b", System.currentTimeMillis()));
+    }
+
+    @Test
+    public void e2eeReconnectsAndLanHandoffsShareStablePeerSpkiClientIdentity() throws Exception {
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("EC");
+        kpg.initialize(new ECGenParameterSpec("secp256r1"));
+        KeyPair serverKp = kpg.generateKeyPair();
+        KeyPair phoneAKp = kpg.generateKeyPair();
+        KeyPair phoneBKp = kpg.generateKeyPair();
+        KeyPair approvalKp = kpg.generateKeyPair();
+
+        PinnedEcdhE2eeChannel.IdentityMaterial serverId =
+                new PinnedEcdhE2eeChannel.IdentityMaterial(
+                        serverKp.getPrivate(), serverKp.getPublic());
+        PinnedEcdhE2eeChannel.IdentityMaterial phoneAId =
+                new PinnedEcdhE2eeChannel.IdentityMaterial(
+                        phoneAKp.getPrivate(), phoneAKp.getPublic());
+        String hkdfCtx = "0123456789abcdef|host-lock";
+        long nowMs = System.currentTimeMillis();
+        ClockSkewValidator.NonceReplayCache replayCache =
+                new ClockSkewValidator.NonceReplayCache(64, 120_000L);
+
+        PinnedEcdhE2eeChannel.ClientHandshakeState cli1 =
+                PinnedEcdhE2eeChannel.initiateClientHandshake(
+                        phoneAId, serverId.spkiSha256Hex(), hkdfCtx, nowMs);
+        PinnedEcdhE2eeChannel.ServerHandshakeResult srv1 =
+                PinnedEcdhE2eeChannel.acceptClientHandshake(
+                        cli1.initFrameJson(),
+                        serverId,
+                        phoneAId.spkiSha256Hex(),
+                        hkdfCtx,
+                        nowMs,
+                        replayCache);
+
+        PinnedEcdhE2eeChannel.ClientHandshakeState cli2 =
+                PinnedEcdhE2eeChannel.initiateClientHandshake(
+                        phoneAId, serverId.spkiSha256Hex(), hkdfCtx, nowMs + 500L);
+        PinnedEcdhE2eeChannel.ServerHandshakeResult srv2 =
+                PinnedEcdhE2eeChannel.acceptClientHandshake(
+                        cli2.initFrameJson(),
+                        serverId,
+                        phoneAId.spkiSha256Hex(),
+                        hkdfCtx,
+                        nowMs + 500L,
+                        replayCache);
+
+        String lanLeafSpkiHex = LockHashEngine.sha256Hex(phoneAKp.getPublic().getEncoded());
+        Assert.assertEquals(srv1.channel().peerSpkiSha256Hex(), lanLeafSpkiHex);
+        Assert.assertEquals(srv2.channel().peerSpkiSha256Hex(), lanLeafSpkiHex);
+
+        String approvalSpkiB64 =
+                Base64.getEncoder().encodeToString(approvalKp.getPublic().getEncoded());
+        AguiResumeGate gate = new AguiResumeGate();
+        gate.pinApprovalKey(approvalSpkiB64, srv1.channel().peerSpkiSha256Hex());
+        // Reconnecting over a fresh E2EE TCP socket from the same pinned phone SPKI must succeed
+        gate.pinApprovalKey(approvalSpkiB64, srv2.channel().peerSpkiSha256Hex());
+        // Handing off between LAN mTLS leaf SPKI and Internet E2EE static SPKI must also match
+        gate.pinApprovalKey(approvalSpkiB64, lanLeafSpkiHex);
+        Assert.assertEquals(gate.pinnedClientId(), lanLeafSpkiHex);
+
+        String rogueSpkiHex = LockHashEngine.sha256Hex(phoneBKp.getPublic().getEncoded());
+        Assert.assertThrows(
+                IllegalArgumentException.class,
+                () -> gate.pinApprovalKey(approvalSpkiB64, rogueSpkiHex));
     }
 }
