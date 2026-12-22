@@ -12,6 +12,7 @@ import io.shafthq.chaosterm.core.MobileOverlayInspectors;
  * SIGWINCH-free bottom sheet for overlay inspectors and action chips.
  * Hidden when every overlay field is omitted. Never resizes the PTY grid.
  * Chips dispatch over pinned mTLS when a sender is present, otherwise stay local.
+ * HUD ticks refresh a showing sheet in place so the daemon overlay-op result stays visible.
  */
 public final class OverlayInspectorSheet {
 
@@ -19,6 +20,12 @@ public final class OverlayInspectorSheet {
         boolean sendOverlayOp(String requestJson);
     }
 
+    private static Activity liveActivity;
+    private static ThemePalette livePalette;
+    private static OverlayOpSender liveSender;
+    private static Dialog liveSheet;
+    private static TextView livePreview;
+    private static LinearLayout liveChipHost;
     private static TextView liveActionNote;
 
     private OverlayInspectorSheet() {}
@@ -50,29 +57,15 @@ public final class OverlayInspectorSheet {
         preview.setText(body);
         preview.setTextColor(pal.textMuted);
         preview.setTextIsSelectable(true);
+        LinearLayout chipHost = new LinearLayout(activity);
+        chipHost.setOrientation(LinearLayout.VERTICAL);
         TextView actionNote = new TextView(activity);
         actionNote.setTextColor(pal.textMuted);
         actionNote.setTextIsSelectable(true);
         card.addView(title);
         card.addView(preview);
-        addAction(
-                activity, card, pal, actionNote, sender, "CHILD-STOP",
-                MobileOverlayInspectors.childCancelRequest(snapshot),
-                MobileOverlayInspectors.OP_CHILD_CANCEL);
-        addAction(
-                activity, card, pal, actionNote, sender, "SHADOW-RESTORE",
-                MobileOverlayInspectors.shadowRestoreRequest(snapshot),
-                MobileOverlayInspectors.OP_SHADOW_RESTORE);
-        addAction(
-                activity, card, pal, actionNote, sender, "RECOMPILE",
-                MobileOverlayInspectors.memfsRecompileRequest(snapshot),
-                MobileOverlayInspectors.OP_MEMFS_RECOMPILE);
-        addAction(
-                activity, card, pal, actionNote, sender, "LOOP-HALT",
-                MobileOverlayInspectors.loopHaltRequest(snapshot),
-                MobileOverlayInspectors.OP_LOOP_HALT);
+        card.addView(chipHost);
         card.addView(actionNote);
-        liveActionNote = actionNote;
         Button close = new Button(activity);
         close.setText("Close");
         close.setOnClickListener(v -> sheet.dismiss());
@@ -82,7 +75,34 @@ public final class OverlayInspectorSheet {
         if (sheet.getWindow() != null) {
             sheet.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         }
+        liveActivity = activity;
+        livePalette = pal;
+        liveSender = sender;
+        liveSheet = sheet;
+        livePreview = preview;
+        liveChipHost = chipHost;
+        liveActionNote = actionNote;
+        bindChips(snapshot);
+        sheet.setOnDismissListener(dialog -> clearLive(sheet));
         return sheet;
+    }
+
+    public static boolean refresh(
+            Dialog sheet, MobileOverlayInspectors.Snapshot snapshot, OverlayOpSender sender) {
+        if (sheet == null || sheet != liveSheet || !sheet.isShowing()) {
+            return false;
+        }
+        String body = MobileOverlayInspectors.formatInspectorSheet(snapshot);
+        if (body.isEmpty()) {
+            sheet.dismiss();
+            return false;
+        }
+        if (livePreview != null) {
+            livePreview.setText(body);
+        }
+        liveSender = sender;
+        bindChips(snapshot);
+        return true;
     }
 
     public static boolean emitsSigwinch() {
@@ -97,12 +117,38 @@ public final class OverlayInspectorSheet {
         note.setText(MobileOverlayInspectors.overlayOpResultNote(resultJson));
     }
 
+    private static void bindChips(MobileOverlayInspectors.Snapshot snapshot) {
+        LinearLayout chipHost = liveChipHost;
+        Activity activity = liveActivity;
+        ThemePalette pal = livePalette == null ? ThemePalette.DARK : livePalette;
+        TextView actionNote = liveActionNote;
+        if (chipHost == null || activity == null || actionNote == null) {
+            return;
+        }
+        chipHost.removeAllViews();
+        addAction(
+                activity, chipHost, pal, actionNote, "CHILD-STOP",
+                MobileOverlayInspectors.childCancelRequest(snapshot),
+                MobileOverlayInspectors.OP_CHILD_CANCEL);
+        addAction(
+                activity, chipHost, pal, actionNote, "SHADOW-RESTORE",
+                MobileOverlayInspectors.shadowRestoreRequest(snapshot),
+                MobileOverlayInspectors.OP_SHADOW_RESTORE);
+        addAction(
+                activity, chipHost, pal, actionNote, "RECOMPILE",
+                MobileOverlayInspectors.memfsRecompileRequest(snapshot),
+                MobileOverlayInspectors.OP_MEMFS_RECOMPILE);
+        addAction(
+                activity, chipHost, pal, actionNote, "LOOP-HALT",
+                MobileOverlayInspectors.loopHaltRequest(snapshot),
+                MobileOverlayInspectors.OP_LOOP_HALT);
+    }
+
     private static void addAction(
             Activity activity,
             LinearLayout card,
             ThemePalette pal,
             TextView actionNote,
-            OverlayOpSender sender,
             String label,
             String request,
             String op) {
@@ -114,6 +160,7 @@ public final class OverlayInspectorSheet {
         chip.setTextColor(pal.textPrimary);
         chip.setOnClickListener(
                 v -> {
+                    OverlayOpSender sender = liveSender;
                     if (MobileOverlayInspectors.overlayActionsDispatch()
                             && sender != null
                             && sender.sendOverlayOp(request)) {
@@ -123,5 +170,18 @@ public final class OverlayInspectorSheet {
                     actionNote.setText(MobileOverlayInspectors.failClosedActionNote(op));
                 });
         card.addView(chip);
+    }
+
+    private static void clearLive(Dialog sheet) {
+        if (liveSheet != sheet) {
+            return;
+        }
+        liveActivity = null;
+        livePalette = null;
+        liveSender = null;
+        liveSheet = null;
+        livePreview = null;
+        liveChipHost = null;
+        liveActionNote = null;
     }
 }

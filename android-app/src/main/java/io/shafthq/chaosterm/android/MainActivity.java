@@ -2024,12 +2024,17 @@ public final class MainActivity extends Activity
         if (MobileOverlayInspectors.formatInspectorSheet(lastOverlaySnapshot).isEmpty()) {
             dismissOverlayInspectorIfShown();
         } else if (overlayInspectorDialog != null && overlayInspectorDialog.isShowing()) {
-            dismissOverlayInspectorIfShown();
-            maybeOpenOverlayInspector();
+            OverlayInspectorSheet.refresh(
+                    overlayInspectorDialog,
+                    lastOverlaySnapshot,
+                    requestJson -> wsClient != null && wsClient.sendOverlayOp(requestJson));
         }
     }
 
     private void maybeOpenOverlayInspector() {
+        if (overlayInspectorDialog != null && overlayInspectorDialog.isShowing()) {
+            return;
+        }
         if (MobileOverlayInspectors.formatInspectorSheet(lastOverlaySnapshot).isEmpty()) {
             return;
         }
