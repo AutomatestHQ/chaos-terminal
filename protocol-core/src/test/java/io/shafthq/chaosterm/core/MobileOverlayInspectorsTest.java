@@ -1,0 +1,131 @@
+package io.shafthq.chaosterm.core;
+
+import org.testng.Assert;
+import org.testng.annotations.Test;
+
+public final class MobileOverlayInspectorsTest {
+
+    @Test
+    public void omittedOverlayFieldsStayHiddenAndNeverResizeThePty() {
+        MobileOverlayInspectors.Snapshot omitted =
+                MobileOverlayInspectors.parseStatusJson("{\"status\":\"HEALTHY\",\"kernel_sandbox\":{\"violations\":1}}");
+        Assert.assertFalse(omitted.visible());
+        Assert.assertTrue(MobileOverlayInspectors.formatPillBar(omitted).isEmpty());
+        Assert.assertFalse(MobileOverlayInspectors.emitsSigwinch());
+        Assert.assertFalse(MobileOverlayInspectors.uploadsCloudKeys());
+        Assert.assertFalse(MobileOverlayInspectors.opensRemoteTunnel());
+        Assert.assertEquals(MobileOverlayInspectors.childCancelRequest(omitted), "");
+        Assert.assertEquals(MobileOverlayInspectors.shadowRestoreRequest(omitted), "");
+        Assert.assertEquals(MobileOverlayInspectors.memfsRecompileRequest(omitted), "");
+        Assert.assertEquals(MobileOverlayInspectors.loopHaltRequest(omitted), "");
+    }
+
+    @Test
+    public void diffPreviewCapsAtTwoThousandCharsAndKeepsRecoveryNotes() {
+        StringBuilder preview = new StringBuilder();
+        for (int i = 0; i < 2_050; i++) {
+            preview.append('x');
+        }
+        String json =
+                "{\"diff_state\":{\"added\":2,\"changed\":1,\"removed\":3,\"preview\":\""
+                        + preview
+                        + "\",\"recovery_note\":\"retry child task\"}}";
+        MobileOverlayInspectors.Snapshot snap = MobileOverlayInspectors.parseStatusJson(json);
+        Assert.assertTrue(snap.diffState().visible());
+        Assert.assertEquals(snap.diffState().preview().length(), MobileOverlayInspectors.MAX_PREVIEW_CHARS);
+        Assert.assertEquals(snap.diffState().recoveryNote(), "retry child task");
+        String bar = MobileOverlayInspectors.formatPillBar(snap);
+        Assert.assertTrue(bar.contains("DIFF:+2/~1/-3"), bar);
+        Assert.assertTrue(bar.contains("retry child task") || bar.contains("xxx"), bar);
+        Assert.assertEquals(
+                MobileOverlayInspectors.inspectPreview(snap).length(), MobileOverlayInspectors.MAX_PREVIEW_CHARS);
+        Assert.assertFalse(MobileOverlayInspectors.emitsSigwinch());
+    }
+
+    @Test
+    public void childCancelKeepsParentSessionAndRequiresPinnedCapability() {
+        MobileOverlayInspectors.Snapshot blocked =
+                MobileOverlayInspectors.parseStatusJson(
+                        "{\"subordinate\":{\"child_id\":\"child-7\",\"parent_session_id\":\"parent-1\","
+                                + "\"snapshot_id\":\"snap-9\",\"action_capability\":false}}");
+        Assert.assertFalse(blocked.subordinate().visible());
+        Assert.assertEquals(MobileOverlayInspectors.childCancelRequest(blocked), "");
+
+        MobileOverlayInspectors.Snapshot ready =
+                MobileOverlayInspectors.parseStatusJson(
+                        "{\"subordinate\":{\"child_id\":\"child-7\",\"parent_session_id\":\"parent-1\","
+                                + "\"snapshot_id\":\"snap-9\",\"action_capability\":true}}");
+        String cancel = MobileOverlayInspectors.childCancelRequest(ready);
+        Assert.assertTrue(cancel.contains("\"op\":\"subordinate.cancel\""), cancel);
+        Assert.assertTrue(cancel.contains("\"child_id\":\"child-7\""), cancel);
+        Assert.assertTrue(cancel.contains("\"parent_session_id\":\"parent-1\""), cancel);
+        Assert.assertTrue(cancel.contains("\"parent_stop\":false"), cancel);
+        Assert.assertTrue(cancel.contains("\"transport\":\"mtls-1.3-spki\""), cancel);
+        Assert.assertFalse(cancel.contains("SESSION_STOP"), cancel);
+        String restore = MobileOverlayInspectors.shadowRestoreRequest(ready);
+        Assert.assertTrue(restore.contains("\"op\":\"workspace.shadow_restore\""), restore);
+        Assert.assertTrue(restore.contains("\"snapshot_id\":\"snap-9\""), restore);
+        Assert.assertTrue(restore.contains("\"transport\":\"mtls-1.3-spki\""), restore);
+        String bar = MobileOverlayInspectors.formatPillBar(ready);
+        Assert.assertTrue(bar.contains("CHILD-STOP"), bar);
+        Assert.assertTrue(bar.contains("SHADOW-RESTORE"), bar);
+    }
+
+    @Test
+    public void memfsQuotaAndOtelLoopWarningRenderWithoutCloudOrTunnel() {
+        MobileOverlayInspectors.Snapshot snap =
+                MobileOverlayInspectors.parseStatusJson(
+                        "{\"memfs\":{\"used_chars\":1800,\"max_chars\":2000,\"stale\":true,\"recompile_needed\":true},"
+                                + "\"otel\":{\"llm_calls\":4,\"tool_calls\":9,\"cost_usd\":0.125,\"loop_warning\":true}}");
+        Assert.assertEquals(snap.memfs().pct(), 90);
+        Assert.assertEquals(snap.otel().costMilliUsd(), 125);
+        String bar = MobileOverlayInspectors.formatPillBar(snap);
+        Assert.assertTrue(bar.contains("MEMFS:1800/2000"), bar);
+        Assert.assertTrue(bar.contains("RECOMPILE"), bar);
+        Assert.assertTrue(bar.contains("OTEL:4/9"), bar);
+        Assert.assertTrue(bar.contains("LOOP"), bar);
+        String recompile = MobileOverlayInspectors.memfsRecompileRequest(snap);
+        Assert.assertTrue(recompile.contains("\"cloud_key_upload\":false"), recompile);
+        String halt = MobileOverlayInspectors.loopHaltRequest(snap);
+        Assert.assertTrue(halt.contains("\"remote_tunnel\":false"), halt);
+        Assert.assertFalse(MobileOverlayInspectors.uploadsCloudKeys());
+        Assert.assertFalse(MobileOverlayInspectors.opensRemoteTunnel());
+        Assert.assertFalse(MobileOverlayInspectors.emitsSigwinch());
+    }
+
+    @Test
+    public void mergeHudJsonKeepsExistingPillsAndDropsOversizedOverlay() {
+        String hud = "{\"mcp_policy_alert\":null,\"lsp_heap_alert\":false}";
+        MobileOverlayInspectors.Snapshot snap =
+                MobileOverlayInspectors.parseStatusJson(
+                        "{\"diff_state\":{\"added\":1,\"changed\":0,\"removed\":0,\"preview\":\"ok\"}}");
+        String merged = MobileOverlayInspectors.mergeHudJson(hud, snap);
+        Assert.assertTrue(merged.contains("\"mcp_policy_alert\""), merged);
+        Assert.assertTrue(merged.contains("\"diff_state\""), merged);
+        Assert.assertTrue(merged.length() <= MobileOverlayInspectors.MAX_JSON_CHARS);
+
+        StringBuilder huge = new StringBuilder("{\"diff_state\":{\"preview\":\"");
+        for (int i = 0; i < 2_000; i++) {
+            huge.append('x');
+        }
+        huge.append("\"}}");
+        MobileOverlayInspectors.Snapshot bulky = MobileOverlayInspectors.parseStatusJson(huge.toString());
+        StringBuilder fatHud = new StringBuilder("{\"pad\":\"");
+        for (int i = 0; i < 3_000; i++) {
+            fatHud.append('y');
+        }
+        fatHud.append("\"}");
+        String kept = MobileOverlayInspectors.mergeHudJson(fatHud.toString(), bulky);
+        Assert.assertTrue(kept.contains("\"diff_state\""), kept);
+        Assert.assertEquals(MobileOverlayInspectors.parseStatusJson(kept).diffState().preview().length(), 80);
+        Assert.assertTrue(kept.length() <= MobileOverlayInspectors.MAX_JSON_CHARS);
+
+        StringBuilder packed = new StringBuilder("{\"pad\":\"");
+        for (int i = 0; i < 4_040; i++) {
+            packed.append('y');
+        }
+        packed.append("\"}");
+        String dropped = MobileOverlayInspectors.mergeHudJson(packed.toString(), bulky);
+        Assert.assertEquals(dropped, packed.toString());
+    }
+}

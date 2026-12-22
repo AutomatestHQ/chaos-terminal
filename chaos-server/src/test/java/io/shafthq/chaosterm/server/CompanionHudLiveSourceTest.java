@@ -1,6 +1,7 @@
 package io.shafthq.chaosterm.server;
 
 import io.shafthq.chaosterm.core.CompanionHudAlerts;
+import io.shafthq.chaosterm.core.MobileOverlayInspectors;
 import io.shafthq.chaosterm.core.TransportRetryPolicy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -168,6 +169,42 @@ public final class CompanionHudLiveSourceTest {
                                 control.toAbsolutePath().toString()));
         Assert.assertEquals(empty.mcpPolicyAlert(), CompanionHudAlerts.ALERT_COPYLEFT);
         Assert.assertEquals(empty.kernelSandbox().violations(), 4);
+    }
+
+    @Test
+    public void overlayFieldsStayHiddenUntilStatusFilePublishesThem() throws Exception {
+        Path dir = Files.createTempDirectory("chaosterm-overlay-hud");
+        Path status = dir.resolve("terminal-hud.json");
+        Files.writeString(
+                status,
+                "{\"kernel_sandbox\":{\"active\":true,\"violations\":1,\"userns_ready\":true}}",
+                StandardCharsets.UTF_8);
+        MobileOverlayInspectors.Snapshot hidden =
+                CompanionHudLiveSource.readOverlay(
+                        isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, status.toAbsolutePath().toString()));
+        Assert.assertFalse(hidden.visible());
+
+        Files.writeString(
+                status,
+                "{\"diff_state\":{\"added\":1,\"changed\":0,\"removed\":0,\"preview\":\"step ok\"},"
+                        + "\"memfs\":{\"used_chars\":10,\"max_chars\":100,\"stale\":false,\"recompile_needed\":false},"
+                        + "\"otel\":{\"llm_calls\":1,\"tool_calls\":2,\"loop_warning\":true}}",
+                StandardCharsets.UTF_8);
+        MobileOverlayInspectors.Snapshot shown =
+                CompanionHudLiveSource.readOverlay(
+                        isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, status.toAbsolutePath().toString()));
+        Assert.assertTrue(shown.visible());
+        String bar = MobileOverlayInspectors.formatPillBar(shown);
+        Assert.assertTrue(bar.contains("DIFF:+1/~0/-0"), bar);
+        Assert.assertTrue(bar.contains("MEMFS:10/100"), bar);
+        Assert.assertTrue(bar.contains("LOOP"), bar);
+
+        Path link = dir.resolve("overlay-link.json");
+        Files.createSymbolicLink(link, status);
+        MobileOverlayInspectors.Snapshot blocked =
+                CompanionHudLiveSource.readOverlay(
+                        isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, link.toAbsolutePath().toString()));
+        Assert.assertFalse(blocked.visible());
     }
 
     private static Map<String, String> isolated(String... kv) {

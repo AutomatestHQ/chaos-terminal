@@ -5,6 +5,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Base64;
 import io.shafthq.chaosterm.core.CompanionHudAlerts;
+import io.shafthq.chaosterm.core.MobileOverlayInspectors;
 import io.shafthq.chaosterm.core.EncryptedRendezvousBeacon;
 import io.shafthq.chaosterm.core.LockHashEngine;
 import io.shafthq.chaosterm.core.TransportRetryPolicy;
@@ -130,6 +131,8 @@ public final class MtlsWsClient implements AutoCloseable {
         default void onStreamingLease(long remainingTtlMs, String denialLayer) {}
 
         default void onCompanionHud(CompanionHudAlerts.Snapshot snapshot) {}
+
+        default void onMobileOverlay(MobileOverlayInspectors.Snapshot snapshot) {}
 
         default void onEmergencyStopAck(String ackJson) {}
     }
@@ -2367,9 +2370,15 @@ public final class MtlsWsClient implements AutoCloseable {
                     break;
                 }
                 case WsEnvelope.TYPE_COMPANION_HUD: {
+                    final String hudJson = msg.data() != null ? msg.data() : "";
                     final CompanionHudAlerts.Snapshot snapshot =
-                            CompanionHudAlerts.parseStatusJson(msg.data() != null ? msg.data() : "");
-                    mainHandler.post(() -> listener.onCompanionHud(snapshot));
+                            CompanionHudAlerts.parseStatusJson(hudJson);
+                    final MobileOverlayInspectors.Snapshot overlay =
+                            MobileOverlayInspectors.parseStatusJson(hudJson);
+                    mainHandler.post(() -> {
+                        listener.onCompanionHud(snapshot);
+                        listener.onMobileOverlay(overlay);
+                    });
                     break;
                 }
                 default:

@@ -1679,6 +1679,14 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
     }
 
     @Override
+    public void onMobileOverlay(io.shafthq.chaosterm.core.MobileOverlayInspectors.Snapshot snapshot) {
+        MtlsWsClient.Listener ui = this.attachedUi;
+        if (ui != null) {
+            ui.onMobileOverlay(snapshot);
+        }
+    }
+
+    @Override
     public void onEmergencyStopAck(String ackJson) {
         MtlsWsClient.Listener ui = this.attachedUi;
         if (ui != null) {

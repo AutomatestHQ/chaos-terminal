@@ -1,6 +1,7 @@
 package io.shafthq.chaosterm.server;
 
 import io.shafthq.chaosterm.core.CompanionHudAlerts;
+import io.shafthq.chaosterm.core.MobileOverlayInspectors;
 import io.shafthq.chaosterm.core.EncryptedRendezvousBeacon;
 import io.shafthq.chaosterm.core.LiveCompanionConfig;
 import io.shafthq.chaosterm.core.PinnedEcdhE2eeChannel;
@@ -935,6 +936,7 @@ public final class ChaosDaemonMain {
                         + ",\"elapsedMs\":"
                         + elapsedMs
                         + "}";
+        json = MobileOverlayInspectors.mergeHudJson(json, CompanionHudLiveSource.readOverlay(env));
         String redacted = io.shafthq.chaosterm.core.SensitiveTokenRedactor.redact(json);
         out.println(redacted.equals(json) ? json : redacted);
         return exit;
@@ -2068,9 +2070,11 @@ public final class ChaosDaemonMain {
                 long now = System.currentTimeMillis();
                 CompanionHudLiveSource.pingKeepAlive(env, retry, now);
                 CompanionHudAlerts.Snapshot snap = CompanionHudLiveSource.read(env);
-                boolean visible = snap.visible();
+                MobileOverlayInspectors.Snapshot overlay = CompanionHudLiveSource.readOverlay(env);
+                boolean visible = snap.visible() || overlay.visible();
                 if (visible || publishedVisible) {
-                    wsServer.broadcastCompanionHud(CompanionHudAlerts.toJson(snap));
+                    wsServer.broadcastCompanionHud(
+                            MobileOverlayInspectors.mergeHudJson(CompanionHudAlerts.toJson(snap), overlay));
                     publishedVisible = visible;
                 }
                 try {

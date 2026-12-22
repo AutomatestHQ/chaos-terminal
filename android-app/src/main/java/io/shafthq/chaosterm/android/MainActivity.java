@@ -40,6 +40,7 @@ import io.shafthq.chaosterm.core.TerminalScrollController;
 import io.shafthq.chaosterm.core.TuiClickableItemResolver;
 import io.shafthq.chaosterm.core.BrowserGuardPillMapper;
 import io.shafthq.chaosterm.core.CompanionHudAlerts;
+import io.shafthq.chaosterm.core.MobileOverlayInspectors;
 import io.shafthq.chaosterm.core.OverlayPillComposer;
 import io.shafthq.chaosterm.core.StreamingLeaseHud;
 import io.shafthq.chaosterm.core.WsEnvelope;
@@ -149,6 +150,8 @@ public final class MainActivity extends Activity
     private String lastSecurityPillLabel = "";
     private String lastLeasePillLabel = "";
     private String lastCompanionPillLabel = "";
+    private String lastCompanionHudLabel = "";
+    private String lastOverlayPillLabel = "";
     private String lastCompanionTone = "";
     private boolean pendingUiRefreshOnResume = false;
     private int lastInsetLeft = -1, lastInsetTop = -1, lastInsetRight = -1, lastInsetBottom = -1;
@@ -1993,17 +1996,30 @@ public final class MainActivity extends Activity
         if (statusPillOverlay == null) {
             return;
         }
-        String label = CompanionHudAlerts.formatPillBar(snapshot);
-        if (label.isEmpty()) {
-            lastCompanionPillLabel = "";
-            lastCompanionTone = "";
-            companionPillVisible = false;
-            refreshHudOverlay();
+        lastCompanionHudLabel = CompanionHudAlerts.formatPillBar(snapshot);
+        lastCompanionTone = CompanionHudAlerts.dominantTone(snapshot);
+        rebuildCompanionOverlayLabel();
+    }
+
+    @Override
+    public void onMobileOverlay(MobileOverlayInspectors.Snapshot snapshot) {
+        if (statusPillOverlay == null) {
             return;
         }
-        lastCompanionPillLabel = label;
-        lastCompanionTone = CompanionHudAlerts.dominantTone(snapshot);
-        companionPillVisible = true;
+        lastOverlayPillLabel = MobileOverlayInspectors.formatPillBar(snapshot);
+        if (lastCompanionTone.isEmpty() && snapshot != null && snapshot.otel().loopWarning()) {
+            lastCompanionTone = CompanionHudAlerts.TONE_RED;
+        }
+        rebuildCompanionOverlayLabel();
+    }
+
+    private void rebuildCompanionOverlayLabel() {
+        lastCompanionPillLabel =
+                OverlayPillComposer.compose(lastCompanionHudLabel, lastOverlayPillLabel, "");
+        companionPillVisible = !lastCompanionPillLabel.isEmpty();
+        if (!companionPillVisible) {
+            lastCompanionTone = "";
+        }
         refreshHudOverlay();
     }
 
@@ -2016,6 +2032,8 @@ public final class MainActivity extends Activity
             lastSecurityPillLabel = "";
             lastLeasePillLabel = "";
             lastCompanionPillLabel = "";
+            lastCompanionHudLabel = "";
+            lastOverlayPillLabel = "";
             lastCompanionTone = "";
             statusPillOverlay.show(ackJson == null ? "STOP" : ackJson);
         }
