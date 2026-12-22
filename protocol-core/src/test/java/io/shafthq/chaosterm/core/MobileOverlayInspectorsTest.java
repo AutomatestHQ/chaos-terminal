@@ -43,6 +43,34 @@ public final class MobileOverlayInspectorsTest {
     }
 
     @Test
+    public void inspectorSheetShowsCappedPreviewAndHidesWhenOmitted() {
+        MobileOverlayInspectors.Snapshot omitted =
+                MobileOverlayInspectors.parseStatusJson("{\"status\":\"HEALTHY\",\"kernel_sandbox\":{\"violations\":1}}");
+        Assert.assertEquals(MobileOverlayInspectors.formatInspectorSheet(omitted), "");
+        Assert.assertEquals(MobileOverlayInspectors.formatInspectorSheet(null), "");
+
+        StringBuilder preview = new StringBuilder();
+        for (int i = 0; i < 2_050; i++) {
+            preview.append('x');
+        }
+        String json =
+                "{\"diff_state\":{\"added\":2,\"changed\":1,\"removed\":3,\"preview\":\""
+                        + preview
+                        + "\",\"recovery_note\":\"retry child task\"}}";
+        MobileOverlayInspectors.Snapshot snap = MobileOverlayInspectors.parseStatusJson(json);
+        String sheet = MobileOverlayInspectors.formatInspectorSheet(snap);
+        Assert.assertTrue(sheet.startsWith("DIFF:+2/~1/-3\n"), sheet);
+        Assert.assertTrue(sheet.contains("retry child task"), sheet);
+        int previewStart = sheet.indexOf('\n') + 1;
+        int previewEnd = sheet.indexOf('\n', previewStart);
+        Assert.assertEquals(previewEnd - previewStart, MobileOverlayInspectors.MAX_PREVIEW_CHARS);
+        String bar = MobileOverlayInspectors.formatPillBar(snap);
+        Assert.assertTrue(bar.contains("DIFF:+2/~1/-3"), bar);
+        Assert.assertFalse(bar.contains(preview.substring(0, 81)), bar);
+        Assert.assertFalse(MobileOverlayInspectors.emitsSigwinch());
+    }
+
+    @Test
     public void childCancelKeepsParentSessionAndRequiresPinnedCapability() {
         MobileOverlayInspectors.Snapshot blocked =
                 MobileOverlayInspectors.parseStatusJson(

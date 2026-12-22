@@ -152,6 +152,8 @@ public final class MainActivity extends Activity
     private String lastCompanionPillLabel = "";
     private String lastCompanionHudLabel = "";
     private String lastOverlayPillLabel = "";
+    private MobileOverlayInspectors.Snapshot lastOverlaySnapshot = MobileOverlayInspectors.Snapshot.empty();
+    private Dialog overlayInspectorDialog = null;
     private String lastCompanionTone = "";
     private boolean pendingUiRefreshOnResume = false;
     private int lastInsetLeft = -1, lastInsetTop = -1, lastInsetRight = -1, lastInsetBottom = -1;
@@ -1190,6 +1192,7 @@ public final class MainActivity extends Activity
         keyDockController.updatePrimaryKeyStripFlexWeights(cfg);
         statusPillOverlay = new StatusPillOverlay(this, currentPalette());
         statusPillOverlay.attach(workspaceOverlayRoot);
+        statusPillOverlay.setOnClickListener(v -> maybeOpenOverlayInspector());
         emergencyStopController =
                 new EmergencyStopController(
                         this,
@@ -2006,11 +2009,37 @@ public final class MainActivity extends Activity
         if (statusPillOverlay == null) {
             return;
         }
-        lastOverlayPillLabel = MobileOverlayInspectors.formatPillBar(snapshot);
-        if (lastCompanionTone.isEmpty() && snapshot != null && snapshot.otel().loopWarning()) {
+        lastOverlaySnapshot =
+                snapshot == null ? MobileOverlayInspectors.Snapshot.empty() : snapshot;
+        lastOverlayPillLabel = MobileOverlayInspectors.formatPillBar(lastOverlaySnapshot);
+        if (lastCompanionTone.isEmpty() && lastOverlaySnapshot.otel().loopWarning()) {
             lastCompanionTone = CompanionHudAlerts.TONE_RED;
         }
         rebuildCompanionOverlayLabel();
+        if (MobileOverlayInspectors.formatInspectorSheet(lastOverlaySnapshot).isEmpty()) {
+            dismissOverlayInspectorIfShown();
+        }
+    }
+
+    private void maybeOpenOverlayInspector() {
+        if (MobileOverlayInspectors.formatInspectorSheet(lastOverlaySnapshot).isEmpty()) {
+            return;
+        }
+        Dialog sheet = OverlayInspectorSheet.show(this, currentPalette(), lastOverlaySnapshot);
+        if (sheet != null) {
+            overlayInspectorDialog = sheet;
+            showTrackedDialog(sheet);
+        }
+    }
+
+    private void dismissOverlayInspectorIfShown() {
+        if (overlayInspectorDialog != null && overlayInspectorDialog.isShowing()) {
+            try {
+                overlayInspectorDialog.dismiss();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        overlayInspectorDialog = null;
     }
 
     private void rebuildCompanionOverlayLabel() {
@@ -2034,6 +2063,8 @@ public final class MainActivity extends Activity
             lastCompanionPillLabel = "";
             lastCompanionHudLabel = "";
             lastOverlayPillLabel = "";
+            lastOverlaySnapshot = MobileOverlayInspectors.Snapshot.empty();
+            dismissOverlayInspectorIfShown();
             lastCompanionTone = "";
             statusPillOverlay.show(ackJson == null ? "STOP" : ackJson);
         }
