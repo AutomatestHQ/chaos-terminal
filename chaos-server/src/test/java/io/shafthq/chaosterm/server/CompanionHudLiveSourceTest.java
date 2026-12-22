@@ -5,6 +5,7 @@ import io.shafthq.chaosterm.core.TransportRetryPolicy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.Map;
 import org.testng.Assert;
 import org.testng.annotations.Test;
@@ -15,7 +16,7 @@ public final class CompanionHudLiveSourceTest {
     public void envOverridesSurfaceHudAlertsWithoutLeakingPaths() {
         CompanionHudAlerts.Snapshot snap =
                 CompanionHudLiveSource.read(
-                        Map.of(
+                        isolated(
                                 CompanionHudLiveSource.ENV_MCP_ALERT,
                                 CompanionHudAlerts.ALERT_COPYLEFT,
                                 CompanionHudLiveSource.ENV_LSP_HEAP,
@@ -67,7 +68,7 @@ public final class CompanionHudLiveSourceTest {
                 StandardCharsets.UTF_8);
         CompanionHudAlerts.Snapshot snap =
                 CompanionHudLiveSource.read(
-                        Map.of(
+                        isolated(
                                 CompanionHudLiveSource.ENV_STATUS_ROOT,
                                 root.toAbsolutePath().toString(),
                                 CompanionHudLiveSource.ENV_STATUS_FILE,
@@ -80,11 +81,51 @@ public final class CompanionHudLiveSourceTest {
                 StandardCharsets.UTF_8);
         CompanionHudAlerts.Snapshot allowed =
                 CompanionHudLiveSource.read(
-                        Map.of(
+                        isolated(
                                 CompanionHudLiveSource.ENV_STATUS_ROOT,
                                 root.toAbsolutePath().toString(),
                                 CompanionHudLiveSource.ENV_STATUS_FILE,
                                 inside.toAbsolutePath().toString()));
         Assert.assertEquals(allowed.mcpPolicyAlert(), CompanionHudAlerts.ALERT_COPYLEFT);
+    }
+
+    @Test
+    public void controlHudFileSurfacesKernelAndStuckPillsWithoutFollowingSymlinks() throws Exception {
+        Path dir = Files.createTempDirectory("chaosterm-control-hud");
+        Path status = dir.resolve("terminal-hud.json");
+        Files.writeString(
+                status,
+                "{\"kernel_sandbox\":{\"active\":true,\"violations\":2,\"userns_ready\":false},"
+                        + "\"stuck_detector\":{\"alert\":true,\"pattern\":\"plan.loop\"},"
+                        + "\"isolation_tier\":\"sandbox\"}",
+                StandardCharsets.UTF_8);
+        CompanionHudAlerts.Snapshot snap =
+                CompanionHudLiveSource.read(
+                        isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, status.toAbsolutePath().toString()));
+        Assert.assertEquals(snap.kernelSandbox().violations(), 2);
+        Assert.assertTrue(snap.stuckDetector().visible());
+        Assert.assertEquals(snap.isolationTier(), "sandbox");
+        String bar = CompanionHudAlerts.formatPillBar(snap);
+        Assert.assertTrue(bar.contains("SBX-BLK:2"), bar);
+        Assert.assertTrue(bar.contains("STUCK:plan.loop"), bar);
+        Assert.assertTrue(bar.contains("TIER:SANDBOX"), bar);
+
+        Path link = dir.resolve("hud-link.json");
+        Files.createSymbolicLink(link, status);
+        CompanionHudAlerts.Snapshot blocked =
+                CompanionHudLiveSource.read(
+                        isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, link.toAbsolutePath().toString()));
+        Assert.assertEquals(blocked.kernelSandbox().violations(), 0);
+        Assert.assertFalse(blocked.stuckDetector().visible());
+        Assert.assertTrue(blocked.isolationTier().isEmpty());
+    }
+
+    private static Map<String, String> isolated(String... kv) {
+        Map<String, String> env = new HashMap<String, String>();
+        env.put(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, "/no/such/chaosterm-control-hud.json");
+        for (int i = 0; i + 1 < kv.length; i += 2) {
+            env.put(kv[i], kv[i + 1]);
+        }
+        return env;
     }
 }
