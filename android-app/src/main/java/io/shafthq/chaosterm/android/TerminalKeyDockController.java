@@ -79,6 +79,12 @@ final class TerminalKeyDockController {
         }
 
         default void setSelectTextBypassEnabled(boolean enabled) {}
+
+        default boolean onVoicePttTouch(MotionEvent event) {
+            return false;
+        }
+
+        default void onEmergencyStopRequested() {}
     }
 
     static final int MAX_COMMAND_HISTORY =
@@ -329,7 +335,7 @@ final class TerminalKeyDockController {
     private HorizontalScrollView specialKeysTrayScroll;
     private final List<View> trayVerticalDividers = new ArrayList<>(2);
     private ImageView backspaceIconKeyBtn;
-    private TextView imeToggleBtn;
+    private ImageView imeToggleBtn;
     private TextView fnTrayToggleBtn;
     private GradientDrawable fnTrayToggleBg;
     private TextView ctrlModBtn;
@@ -347,18 +353,18 @@ final class TerminalKeyDockController {
     private LinearLayout composerInputRow;
     private int lastComposerScreenWidthDp = TerminalUiKit.COMPACT_COMPOSER_SINGLE_ROW_MIN_DP - 1;
     private GradientDrawable chatBubbleBg;
-    private TextView inputModeToggleChip;
+    private ImageView inputModeToggleChip;
     private GradientDrawable inputModeToggleBg;
     private RawTerminalEditText commandEditText;
-    private TextView linePasteBtn;
+    private ImageView linePasteBtn;
     private LinearLayout lineHistoryStackLayout;
     private TextView lineHistoryUpBtn;
     private TextView lineHistoryDownBtn;
     private ImageView sendButton;
     private LinearLayout rawModeControlsRow;
     private TextView rawLiveStatusView;
-    private TextView rawKbChip;
-    private TextView rawPasteChip;
+    private ImageView rawKbChip;
+    private ImageView rawPasteChip;
     private TextView rawEnterChip;
 
     private LinearLayout armedChordHudRow;
@@ -598,7 +604,7 @@ final class TerminalKeyDockController {
         chatBubbleContainer.setOrientation(LinearLayout.VERTICAL);
         chatBubbleContainer.setBaselineAligned(false);
         chatBubbleContainer.setGravity(Gravity.CENTER_VERTICAL);
-        chatBubbleContainer.setPadding(dp(8), dp(8), dp(8), dp(8));
+        chatBubbleContainer.setPadding(dp(8), dp(4), dp(8), dp(4));
         chatBubbleBg = TerminalUiKit.roundedSurface(pal.bgElevated, dp(24), dp(1), pal.border);
         chatBubbleContainer.setBackground(chatBubbleBg);
 
@@ -625,20 +631,20 @@ final class TerminalKeyDockController {
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        inputModeToggleChip = new TextView(activity);
-        inputModeToggleChip.setText("Line");
-        inputModeToggleChip.setTextColor(pal.textPrimary);
-        inputModeToggleChip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        inputModeToggleChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        inputModeToggleChip.setGravity(Gravity.CENTER);
-        inputModeToggleChip.setSingleLine(true);
-        inputModeToggleChip.setMinHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
+        float density = activity.getResources().getDisplayMetrics().density;
+        inputModeToggleChip = new ImageView(activity);
+        inputModeToggleChip.setScaleType(ImageView.ScaleType.CENTER);
         inputModeToggleChip.setMinimumHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
-        inputModeToggleChip.setMinWidth(dp(68));
-        inputModeToggleChip.setMinimumWidth(dp(68));
-        inputModeToggleChip.setPadding(dp(10), 0, dp(10), 0);
+        inputModeToggleChip.setMinimumWidth(dp(56));
+        inputModeToggleChip.setClickable(true);
+        inputModeToggleChip.setFocusable(true);
+        int modePillVInset = dp(8);
         inputModeToggleBg = TerminalUiKit.roundedSurface(pal.bgCarbon, dp(16), dp(1), pal.border);
-        inputModeToggleChip.setBackground(inputModeToggleBg);
+        inputModeToggleChip.setBackground(
+                new InsetDrawable(inputModeToggleBg, 0, modePillVInset, 0, modePillVInset));
+        inputModeToggleChip.setPadding(dp(12), modePillVInset, dp(12), modePillVInset);
+        inputModeToggleChip.setImageDrawable(
+                TerminalVectorIcons.createComposerModeDrawable(density, pal.textPrimary, false));
         inputModeToggleChip.setContentDescription(
                 "Input mode: Line buffered. Tap to switch to live Raw terminal mode");
         inputModeToggleChip.setOnClickListener(v -> toggleRawInputMode());
@@ -717,7 +723,7 @@ final class TerminalKeyDockController {
         commandEditText.setFocusable(true);
         commandEditText.setFocusableInTouchMode(true);
         commandEditText.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        commandEditText.setPadding(dp(8), dp(10), dp(6), dp(10));
+        commandEditText.setPadding(dp(8), dp(8), dp(6), dp(8));
         commandEditText.setOnTouchListener(
                 (v, event) -> {
                     if (!rawInputMode
@@ -807,19 +813,13 @@ final class TerminalKeyDockController {
         cmdLp.gravity = Gravity.BOTTOM;
         composerInputRow.addView(commandEditText, cmdLp);
 
-        linePasteBtn = new TextView(activity);
-        linePasteBtn.setText("Paste");
-        linePasteBtn.setTextColor(pal.textPrimary);
-        linePasteBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        linePasteBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        linePasteBtn.setGravity(Gravity.CENTER);
-        linePasteBtn.setSingleLine(true);
-        linePasteBtn.setIncludeFontPadding(false);
+        linePasteBtn = new ImageView(activity);
+        linePasteBtn.setScaleType(ImageView.ScaleType.CENTER);
+        linePasteBtn.setImageDrawable(
+                TerminalVectorIcons.createClipboardPasteDrawable(density, pal.textPrimary));
         int pasteW = dp(TerminalUiKit.COMPOSER_LINE_PASTE_WIDTH_DP);
         int targetH = dp(TerminalUiKit.MIN_TOUCH_TARGET_DP);
-        linePasteBtn.setMinWidth(pasteW);
         linePasteBtn.setMinimumWidth(pasteW);
-        linePasteBtn.setMinHeight(targetH);
         linePasteBtn.setMinimumHeight(targetH);
         linePasteBtn.setClickable(true);
         linePasteBtn.setFocusable(true);
@@ -867,7 +867,6 @@ final class TerminalKeyDockController {
                 lineHistoryDownBtn, new LinearLayout.LayoutParams(histW, histH));
         syncHistoryButtonsUi();
 
-        float density = activity.getResources().getDisplayMetrics().density;
         sendButton = new ImageView(activity);
         sendButton.setScaleType(ImageView.ScaleType.CENTER);
         sendButton.setMinimumWidth(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
@@ -915,11 +914,18 @@ final class TerminalKeyDockController {
                 rawLiveStatusView,
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        rawKbChip = createCompactRawActionChip("Keyboard", "Toggle soft keyboard in raw mode");
+        rawKbChip =
+                createCompactRawIconChip(
+                        TerminalVectorIcons.createKeyboardDrawable(
+                                density, pal.textPrimary, imeVisible),
+                        "Toggle soft keyboard in raw mode");
         rawKbChip.setOnClickListener(v -> toggleSoftKeyboard());
         TerminalUiKit.addSpacedBarButton(rawModeControlsRow, rawKbChip);
 
-        rawPasteChip = createCompactRawActionChip("Paste", "Paste clipboard to terminal");
+        rawPasteChip =
+                createCompactRawIconChip(
+                        TerminalVectorIcons.createClipboardPasteDrawable(density, pal.textPrimary),
+                        "Paste clipboard to terminal");
         rawPasteChip.setOnClickListener(
                 v ->
                         host.onPasteToTerminalRequested(
@@ -957,8 +963,15 @@ final class TerminalKeyDockController {
         strip.setPadding(0, dp(2), 0, dp(4));
 
         imeToggleBtn =
-                TerminalUiKit.createToolbarKeyButton(
-                        activity, pal, "KB", dp(48), "Show soft keyboard");
+                TerminalUiKit.createToolbarIconKeyButton(
+                        activity,
+                        pal,
+                        TerminalVectorIcons.createKeyboardDrawable(
+                                activity.getResources().getDisplayMetrics().density,
+                                pal.textPrimary,
+                                imeVisible),
+                        dp(48),
+                        "Show soft keyboard");
         imeToggleBtn.setOnClickListener(v -> toggleSoftKeyboard());
         LinearLayout.LayoutParams imeLp = new LinearLayout.LayoutParams(dp(48), dp(48));
         imeLp.setMarginEnd(dp(4));
@@ -1172,8 +1185,43 @@ final class TerminalKeyDockController {
             addSpecialKeyChip(row, label, dp(48), label + " function key", fKeys[i], false);
         }
 
+        addTrayVerticalDivider(row);
+        addCompanionActionChips(row);
+
         scroll.addView(row);
         return scroll;
+    }
+
+    private void addCompanionActionChips(LinearLayout row) {
+        ThemePalette pal = host.currentPalette();
+        TextView pttChip =
+                TerminalUiKit.createToolbarKeyButton(
+                        activity,
+                        pal,
+                        "PTT",
+                        dp(56),
+                        "Hold for voice push-to-talk");
+        pttChip.setOnTouchListener((v, event) -> host.onVoicePttTouch(event));
+        TerminalUiKit.addSpacedBarButton(row, pttChip);
+
+        TextView stopChip =
+                TerminalUiKit.createToolbarKeyButton(
+                        activity,
+                        pal,
+                        "STOP",
+                        dp(60),
+                        "Out-of-band emergency stop");
+        stopChip.setTextColor(pal.red);
+        PhysicalTouchApprovalGuard.apply(stopChip);
+        stopChip.setOnTouchListener(
+                (v, event) -> {
+                    if (!PhysicalTouchApprovalGuard.accept(event)) {
+                        return true;
+                    }
+                    return false;
+                });
+        stopChip.setOnClickListener(v -> host.onEmergencyStopRequested());
+        TerminalUiKit.addSpacedBarButton(row, stopChip);
     }
 
     private void addTrayVerticalDivider(LinearLayout row) {
@@ -1183,6 +1231,21 @@ final class TerminalKeyDockController {
         lp.setMargins(dp(4), 0, dp(8), 0);
         row.addView(div, lp);
         trayVerticalDividers.add(div);
+    }
+
+    private ImageView createCompactRawIconChip(Drawable icon, String contentDesc) {
+        ThemePalette pal = host.currentPalette();
+        ImageView btn = new ImageView(activity);
+        btn.setImageDrawable(icon);
+        btn.setScaleType(ImageView.ScaleType.CENTER);
+        btn.setMinimumWidth(dp(48));
+        btn.setMinimumHeight(dp(48));
+        btn.setClickable(true);
+        btn.setFocusable(true);
+        btn.setPadding(dp(10), dp(4), dp(10), dp(4));
+        btn.setBackground(TerminalUiKit.roundedSurface(pal.bgCarbon, dp(16), dp(1), pal.border));
+        btn.setContentDescription(contentDesc);
+        return btn;
     }
 
     private TextView createCompactRawActionChip(String label, String contentDesc) {
@@ -1500,10 +1563,19 @@ final class TerminalKeyDockController {
 
     void updateImeToggleUi(boolean visible) {
         this.imeVisible = visible;
+        ThemePalette pal = host.currentPalette();
+        float density = activity.getResources().getDisplayMetrics().density;
         if (imeToggleBtn != null) {
-            imeToggleBtn.setText(visible ? "Hide" : "KB");
+            imeToggleBtn.setImageDrawable(
+                    TerminalVectorIcons.createKeyboardDrawable(density, pal.textPrimary, visible));
             imeToggleBtn.setContentDescription(
                     visible ? "Hide soft keyboard" : "Show soft keyboard");
+        }
+        if (rawKbChip != null) {
+            rawKbChip.setImageDrawable(
+                    TerminalVectorIcons.createKeyboardDrawable(density, pal.textPrimary, visible));
+            rawKbChip.setContentDescription(
+                    visible ? "Hide soft keyboard in raw mode" : "Show soft keyboard in raw mode");
         }
         if (armedChordSummonImeBtn != null) {
             armedChordSummonImeBtn.setVisibility(
@@ -2507,8 +2579,11 @@ final class TerminalKeyDockController {
             }
             suppressRawWatcher = false;
 
-            inputModeToggleChip.setText("Raw");
-            inputModeToggleChip.setTextColor(pal.accentCyan);
+            inputModeToggleChip.setImageDrawable(
+                    TerminalVectorIcons.createComposerModeDrawable(
+                            activity.getResources().getDisplayMetrics().density,
+                            pal.accentCyan,
+                            true));
             inputModeToggleBg.setColor(pal.rawCyanTint);
             inputModeToggleBg.setStroke(Math.max(2, dp(2)), pal.accentCyan);
             inputModeToggleChip.setContentDescription(
@@ -2532,8 +2607,11 @@ final class TerminalKeyDockController {
                     commandEditText.hasFocus() ? Math.max(2, dp(2)) : dp(1),
                     commandEditText.hasFocus() ? pal.accentCyan : pal.border);
         } else {
-            inputModeToggleChip.setText("Line");
-            inputModeToggleChip.setTextColor(pal.textPrimary);
+            inputModeToggleChip.setImageDrawable(
+                    TerminalVectorIcons.createComposerModeDrawable(
+                            activity.getResources().getDisplayMetrics().density,
+                            pal.textPrimary,
+                            false));
             inputModeToggleBg.setColor(pal.bgCarbon);
             inputModeToggleBg.setStroke(dp(1), pal.border);
             inputModeToggleChip.setContentDescription(
@@ -2553,7 +2631,7 @@ final class TerminalKeyDockController {
             commandEditText.setMaxLines(LINE_COMPOSER_MAX_LINES);
             commandEditText.setMinHeight(dp(48));
             commandEditText.setMinimumHeight(dp(48));
-            commandEditText.setPadding(dp(8), dp(10), dp(6), dp(10));
+            commandEditText.setPadding(dp(8), dp(8), dp(6), dp(8));
             LinearLayout.LayoutParams lineCmdLp =
                     new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             lineCmdLp.gravity = Gravity.BOTTOM;
@@ -2741,7 +2819,17 @@ final class TerminalKeyDockController {
         if (composerDockTopBorder != null) {
             composerDockTopBorder.setBackgroundColor(pal.divider);
         }
-        restyleKeyButton(imeToggleBtn, pal);
+        float density = activity.getResources().getDisplayMetrics().density;
+        if (imeToggleBtn != null) {
+            imeToggleBtn.setImageDrawable(
+                    TerminalVectorIcons.createKeyboardDrawable(
+                            density, pal.textPrimary, imeVisible));
+            Drawable imeBg = imeToggleBtn.getBackground();
+            if (imeBg instanceof GradientDrawable gd) {
+                gd.setColor(pal.bgElevated);
+                gd.setStroke(dp(1), pal.border);
+            }
+        }
         restyleKeyStripContainer(primaryKeyStripRow, pal);
         if (specialKeysTrayScroll != null && specialKeysTrayScroll.getChildCount() > 0) {
             restyleKeyStripContainer(specialKeysTrayScroll.getChildAt(0), pal);
@@ -2773,20 +2861,26 @@ final class TerminalKeyDockController {
                     focused ? (rawInputMode ? pal.accentCyan : pal.accentBlue) : pal.border);
         }
         if (inputModeToggleChip != null && inputModeToggleBg != null) {
-            inputModeToggleChip.setTextColor(rawInputMode ? pal.accentCyan : pal.textPrimary);
+            inputModeToggleChip.setImageDrawable(
+                    TerminalVectorIcons.createComposerModeDrawable(
+                            density,
+                            rawInputMode ? pal.accentCyan : pal.textPrimary,
+                            rawInputMode));
             inputModeToggleBg.setColor(rawInputMode ? pal.rawCyanTint : pal.bgCarbon);
-            inputModeToggleBg.setStroke(dp(1), rawInputMode ? pal.accentCyan : pal.border);
+            inputModeToggleBg.setStroke(
+                    rawInputMode ? Math.max(2, dp(2)) : dp(1),
+                    rawInputMode ? pal.accentCyan : pal.border);
         }
         if (commandEditText != null) {
             commandEditText.setTextColor(pal.textPrimary);
             commandEditText.setHintTextColor(pal.textMuted);
         }
         if (linePasteBtn != null) {
-            linePasteBtn.setTextColor(pal.textPrimary);
+            linePasteBtn.setImageDrawable(
+                    TerminalVectorIcons.createClipboardPasteDrawable(density, pal.textPrimary));
         }
         syncHistoryButtonsUi();
         if (sendButton != null) {
-            float density = activity.getResources().getDisplayMetrics().density;
             GradientDrawable sendCircle = new GradientDrawable();
             sendCircle.setShape(GradientDrawable.OVAL);
             sendCircle.setSize(dp(44), dp(44));
@@ -2799,8 +2893,14 @@ final class TerminalKeyDockController {
         if (rawLiveStatusView != null) {
             rawLiveStatusView.setTextColor(pal.accentCyan);
         }
-        restyleRawChip(rawKbChip, pal, pal.textPrimary);
-        restyleRawChip(rawPasteChip, pal, pal.textPrimary);
+        restyleRawIconChip(
+                rawKbChip,
+                pal,
+                TerminalVectorIcons.createKeyboardDrawable(density, pal.textPrimary, imeVisible));
+        restyleRawIconChip(
+                rawPasteChip,
+                pal,
+                TerminalVectorIcons.createClipboardPasteDrawable(density, pal.textPrimary));
         restyleRawChip(rawEnterChip, pal, pal.accentCyan);
         if (armedChordHudRow != null) {
             armedChordHudRow.setBackground(
@@ -2827,6 +2927,15 @@ final class TerminalKeyDockController {
                 modMachine.stateOf(ModifierStateMachine.Modifier.CTRL),
                 modMachine.stateOf(ModifierStateMachine.Modifier.ALT),
                 modMachine.stateOf(ModifierStateMachine.Modifier.SHIFT));
+    }
+
+    private void restyleRawIconChip(ImageView chip, ThemePalette pal, Drawable icon) {
+        if (chip == null) {
+            return;
+        }
+        chip.setImageDrawable(icon);
+        chip.setBackground(
+                TerminalUiKit.roundedSurface(pal.bgCarbon, dp(16), dp(1), pal.border));
     }
 
     private void restyleRawChip(TextView chip, ThemePalette pal, int fg) {

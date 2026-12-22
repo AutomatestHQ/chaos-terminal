@@ -1180,10 +1180,21 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         }
 
         String clientIdentity() {
+            PinnedEcdhE2eeChannel e2ee = this.e2eeChannel;
+            if (e2ee != null && !e2ee.peerSpkiSha256Hex().isEmpty()) {
+                return e2ee.peerSpkiSha256Hex();
+            }
             if (socket instanceof javax.net.ssl.SSLSocket ssl) {
                 try {
                     java.security.cert.Certificate[] peers = ssl.getSession().getPeerCertificates();
                     if (peers != null && peers.length > 0 && peers[0] instanceof X509Certificate leaf) {
+                        byte[] spki =
+                                leaf.getPublicKey() != null
+                                        ? leaf.getPublicKey().getEncoded()
+                                        : null;
+                        if (spki != null && spki.length > 0) {
+                            return LockHashEngine.sha256Hex(spki);
+                        }
                         return java.util.HexFormat.of().formatHex(
                                 MessageDigest.getInstance("SHA-256").digest(leaf.getEncoded()));
                     }

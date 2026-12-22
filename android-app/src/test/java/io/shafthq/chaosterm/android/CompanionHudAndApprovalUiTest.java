@@ -93,6 +93,54 @@ public final class CompanionHudAndApprovalUiTest {
         Assert.assertFalse(OverlayInspectorSheet.emitsSigwinch());
     }
 
+    @Test
+    public void overlaysClearOnDisconnectAndNeverFloatRawPttOrStopOverChrome() throws Exception {
+        String main = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
+        Assert.assertTrue(main.contains("clearTransientRemoteHudOverlays();"));
+        Assert.assertFalse(main.contains("pttLp.bottomMargin = 160;"));
+        int offlineStart = main.indexOf("public void onOfflineReconnecting");
+        int offlineEnd = main.indexOf("public void onProtocolError");
+        Assert.assertTrue(offlineStart >= 0 && offlineEnd > offlineStart);
+        Assert.assertTrue(
+                main.substring(offlineStart, offlineEnd).contains("clearTransientRemoteHudOverlays();"));
+
+        String overlay =
+                readAndroidSource("src/main/java/io/shafthq/chaosterm/android/StatusPillOverlay.java");
+        Assert.assertTrue(overlay.contains("pill.setSingleLine(true);"));
+        Assert.assertTrue(overlay.contains("TextUtils.TruncateAt.END"));
+        Assert.assertTrue(overlay.contains("TOP_BAR_CLEARANCE_DP"));
+
+        String estop =
+                readAndroidSource("src/main/java/io/shafthq/chaosterm/android/EmergencyStopController.java");
+        Assert.assertTrue(estop.contains("pill.setVisibility(View.GONE);"));
+        Assert.assertTrue(estop.contains("TOP_BAR_CLEARANCE_DP"));
+
+        String client =
+                readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MtlsWsClient.java");
+        Assert.assertTrue(client.contains("manualReconnectRequested = true;"));
+        Assert.assertTrue(client.contains("tryDiscoverLatestWssBeacon(ephemeralReconnect);"));
+    }
+
+    @Test
+    public void keyDockUsesCrispVectorIconsForKeyboardClipboardAndModeSwitcher() throws Exception {
+        String icons =
+                readAndroidSource(
+                        "src/main/java/io/shafthq/chaosterm/android/TerminalVectorIcons.java");
+        Assert.assertTrue(icons.contains("createKeyboardDrawable("));
+        Assert.assertTrue(icons.contains("createClipboardPasteDrawable("));
+        Assert.assertTrue(icons.contains("createComposerModeDrawable("));
+
+        String dock =
+                readAndroidSource(
+                        "src/main/java/io/shafthq/chaosterm/android/TerminalKeyDockController.java");
+        Assert.assertTrue(dock.contains("TerminalVectorIcons.createKeyboardDrawable("));
+        Assert.assertTrue(dock.contains("TerminalVectorIcons.createClipboardPasteDrawable("));
+        Assert.assertTrue(dock.contains("TerminalVectorIcons.createComposerModeDrawable("));
+        Assert.assertFalse(dock.contains("imeToggleBtn.setText("));
+        Assert.assertFalse(dock.contains("linePasteBtn.setText("));
+        Assert.assertFalse(dock.contains("inputModeToggleChip.setText("));
+    }
+
     private static String readAndroidSource(String relative) throws Exception {
         Path cwd = Path.of("").toAbsolutePath();
         Path direct = cwd.resolve(relative);

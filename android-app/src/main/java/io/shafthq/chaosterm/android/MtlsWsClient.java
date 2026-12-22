@@ -534,8 +534,11 @@ public final class MtlsWsClient implements AutoCloseable {
         startConnectionAttempt();
     }
 
+    private volatile boolean manualReconnectRequested = false;
+
     public synchronized void reconnectNow() {
         desiredConnected.set(true);
+        manualReconnectRequested = true;
         reconnectAttempt = 0;
         transportRetry.reset();
         healthySinceWallMs = -1L;
@@ -545,6 +548,7 @@ public final class MtlsWsClient implements AutoCloseable {
 
     public synchronized void disconnect() {
         connectionGeneration.incrementAndGet();
+        manualReconnectRequested = false;
         pendingOfflineCatchupIds.clear();
         reconnectInputBuffer.clear();
         handshakeInFlight = false;
@@ -1460,13 +1464,19 @@ public final class MtlsWsClient implements AutoCloseable {
         boolean lanReachable = !cellularOnly && isFastLanReachable(savedLanHost, savedLanPort);
         MtlsWsClientCodec.ParsedWssTarget wssTarget = parseWssTarget(savedWssEndpoint);
 
+        final boolean forceManualBeaconRefresh;
+        synchronized (this) {
+            forceManualBeaconRefresh = this.manualReconnectRequested;
+            this.manualReconnectRequested = false;
+        }
+        boolean ephemeralReconnect =
+                wssTarget != null
+                        && (forceManualBeaconRefresh || this.reconnectAttempt >= 1)
+                        && isEphemeralQuickTunnelHost(wssTarget.host);
         boolean proactiveBeaconCheck =
-                !lanReachable
-                        && (wssTarget == null
-                                || (this.reconnectAttempt >= 1
-                                        && isEphemeralQuickTunnelHost(wssTarget.host)));
+                !lanReachable && (wssTarget == null || ephemeralReconnect);
         if (proactiveBeaconCheck) {
-            String discoveredWss = tryDiscoverLatestWssBeacon(false);
+            String discoveredWss = tryDiscoverLatestWssBeacon(ephemeralReconnect);
             MtlsWsClientCodec.ParsedWssTarget discoveredTarget = parseWssTarget(discoveredWss);
             if (discoveredTarget != null) {
                 // Save discovered beacon strictly into Internet WSS slot; NEVER overwrite saved LAN IP!
