@@ -155,6 +155,7 @@ public final class MainActivity extends Activity
     private MobileOverlayInspectors.Snapshot lastOverlaySnapshot = MobileOverlayInspectors.Snapshot.empty();
     private Dialog overlayInspectorDialog = null;
     private String lastCompanionTone = "";
+    private String lastCompanionHudTone = "";
     private boolean pendingUiRefreshOnResume = false;
     private int lastInsetLeft = -1, lastInsetTop = -1, lastInsetRight = -1, lastInsetBottom = -1;
     private int lastLegacyNonImeBottomInsetPx = 0;
@@ -749,7 +750,7 @@ public final class MainActivity extends Activity
         } else if (BrowserGuardPillMapper.TONE_BLUE.equals(lastCompanionTone)) {
             fg = pal.accentBlue;
             bg = pal.deepIonTint;
-        } else {
+        } else if (!lastCompanionTone.isEmpty()) {
             fg = pal.amber;
             bg = pal.amberTint;
         }
@@ -1979,6 +1980,7 @@ public final class MainActivity extends Activity
         lastOverlayPillLabel = "";
         lastOverlaySnapshot = MobileOverlayInspectors.Snapshot.empty();
         lastCompanionTone = "";
+        lastCompanionHudTone = "";
         dismissOverlayInspectorIfShown();
         if (emergencyStopController != null) {
             emergencyStopController.hide();
@@ -1992,7 +1994,7 @@ public final class MainActivity extends Activity
             return;
         }
         lastCompanionHudLabel = CompanionHudAlerts.formatPillBar(snapshot);
-        lastCompanionTone = CompanionHudAlerts.dominantTone(snapshot);
+        lastCompanionHudTone = CompanionHudAlerts.dominantTone(snapshot);
         rebuildCompanionOverlayLabel();
     }
 
@@ -2009,9 +2011,6 @@ public final class MainActivity extends Activity
         lastOverlaySnapshot =
                 snapshot == null ? MobileOverlayInspectors.Snapshot.empty() : snapshot;
         lastOverlayPillLabel = MobileOverlayInspectors.formatPillBar(lastOverlaySnapshot);
-        if (lastCompanionTone.isEmpty() && lastOverlaySnapshot.otel().loopWarning()) {
-            lastCompanionTone = CompanionHudAlerts.TONE_RED;
-        }
         rebuildCompanionOverlayLabel();
         if (MobileOverlayInspectors.formatInspectorSheet(lastOverlaySnapshot).isEmpty()) {
             dismissOverlayInspectorIfShown();
@@ -2058,6 +2057,11 @@ public final class MainActivity extends Activity
         companionPillVisible = !lastCompanionPillLabel.isEmpty();
         if (!companionPillVisible) {
             lastCompanionTone = "";
+        } else if (lastOverlaySnapshot.otel().loopWarning()
+                || lastOverlaySnapshot.cacheEpoch().isAlert()) {
+            lastCompanionTone = CompanionHudAlerts.TONE_RED;
+        } else {
+            lastCompanionTone = lastCompanionHudTone;
         }
         refreshHudOverlay();
     }
