@@ -58,6 +58,20 @@ public final class StreamingLeaseLiveSourceTest {
         Assert.assertEquals(snap.denialLayer(), "PERIMETER_TRANSPORT");
         Assert.assertFalse(snap.toString().contains("must-not-leak"));
         Assert.assertFalse(snap.toString().contains("secret-jti"));
+
+        Files.writeString(
+                status,
+                "{\"expires_at_ms\":9000,\"remainingTtlMs\":7000,\"denial_layer\":\"LEASE_POLICY\"}",
+                StandardCharsets.UTF_8);
+        StreamingLeaseLiveSource.Snapshot published =
+                StreamingLeaseLiveSource.read(
+                        Map.of(
+                                StreamingLeaseLiveSource.ENV_STATUS_FILE, status.toString(),
+                                StreamingLeaseLiveSource.ENV_AUDIT_PATH, audit.toString()),
+                        2_000L);
+        Assert.assertEquals(published.remainingTtlMs(), 7_000L);
+        Assert.assertEquals(published.denialLayer(), "LEASE_POLICY");
+        Assert.assertTrue(published.visible());
     }
 
     @Test

@@ -35,6 +35,53 @@ public final class CompanionHudAndLeaseSummaryTest {
     }
 
     @Test
+    public void controlHudFieldsRenderZeroSigwinchPillsAndIgnoreUnknownKeys() {
+        CompanionHudAlerts.Snapshot snap =
+                CompanionHudAlerts.parseStatusJson(
+                        "{\"kernel_sandbox\":{\"active\":true,\"violations\":3,\"userns_ready\":true},"
+                                + "\"cwv_last\":{\"cls_milli\":120,\"lcp_ms\":1800,\"passed\":false,\"sampled\":true},"
+                                + "\"mobile_bridge\":{\"vd_active\":true,\"binder_alive\":true,\"flag_secure_hit\":true},"
+                                + "\"durable_queue\":{\"dead_letters\":2},"
+                                + "\"usage_budget\":{\"pct\":91},"
+                                + "\"stuck_detector\":{\"alert\":true,\"pattern\":\"edit.test\"},"
+                                + "\"isolation_tier\":\"kernel_sandbox\","
+                                + "\"unknown_future_key\":9}");
+        String bar = CompanionHudAlerts.formatPillBar(snap);
+        Assert.assertTrue(bar.contains("SBX-BLK:3"), bar);
+        Assert.assertTrue(bar.contains("CLS:0.12/1.8s"), bar);
+        Assert.assertTrue(bar.contains("VD-OFFSCREEN"), bar);
+        Assert.assertTrue(bar.contains("SHIZUKU-OK"), bar);
+        Assert.assertTrue(bar.contains("FLAG-SECURE"), bar);
+        Assert.assertTrue(bar.contains("DLQ:2"), bar);
+        Assert.assertTrue(bar.contains("QUOTA:91%"), bar);
+        Assert.assertTrue(bar.contains("STUCK:edit.test"), bar);
+        Assert.assertTrue(bar.contains("TIER:KERNEL_SANDBOX"), bar);
+        Assert.assertEquals(CompanionHudAlerts.dominantTone(snap), "red");
+        Assert.assertFalse(CompanionHudAlerts.emitsSigwinch());
+        String roundTrip = CompanionHudAlerts.toJson(snap);
+        Assert.assertTrue(roundTrip.contains("\"kernel_sandbox\""), roundTrip);
+        Assert.assertFalse(roundTrip.contains("/home/"), roundTrip);
+
+        CompanionHudAlerts.Snapshot fallback =
+                CompanionHudAlerts.parseStatusJson(
+                        "{\"sandbox_violations\":4,\"cwv_gate\":{\"cls_ok\":true,\"lcp_ms\":900}}");
+        String fallbackBar = CompanionHudAlerts.formatPillBar(fallback);
+        Assert.assertTrue(fallbackBar.contains("SBX-BLK:4"), fallbackBar);
+        Assert.assertTrue(fallbackBar.contains("CLS:0.00/0.9s"), fallbackBar);
+
+        CompanionHudAlerts.Snapshot unsampled =
+                CompanionHudAlerts.parseStatusJson(
+                        "{\"cwv_last\":{\"cls_milli\":0,\"lcp_ms\":0,\"passed\":false,\"sampled\":false},"
+                                + "\"cwv_gate\":{\"cls_ok\":false,\"lcp_ms\":0},"
+                                + "\"isolation_tier\":\"kernel_sandbox\"}");
+        Assert.assertFalse(unsampled.cwvLast().sampled());
+        String unsampledBar = CompanionHudAlerts.formatPillBar(unsampled);
+        Assert.assertFalse(unsampledBar.contains("CLS:"), unsampledBar);
+        Assert.assertTrue(unsampledBar.contains("TIER:KERNEL_SANDBOX"), unsampledBar);
+        Assert.assertEquals(CompanionHudAlerts.dominantTone(unsampled), "blue");
+    }
+
+    @Test
     public void retryPolicyResetsAfterSixtySecondsAndNeverLocksOut() {
         TransportRetryPolicy policy = new TransportRetryPolicy();
         for (int i = 0; i < 12; i++) {

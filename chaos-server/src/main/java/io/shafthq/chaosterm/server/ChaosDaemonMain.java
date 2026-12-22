@@ -878,6 +878,8 @@ public final class ChaosDaemonMain {
         long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs);
         String mcpJson =
                 hud.mcpPolicyAlert() == null ? "null" : "\"" + hud.mcpPolicyAlert() + "\"";
+        String stuckPattern = hud.stuckDetector().pattern() == null ? "" : hud.stuckDetector().pattern();
+        String tier = hud.isolationTier() == null ? "" : hud.isolationTier();
         String json =
                 "{\"status\":\""
                         + status
@@ -901,7 +903,35 @@ public final class ChaosDaemonMain {
                         + hud.browserGuard().secretTaintActive()
                         + ",\"orphan_reaps\":"
                         + hud.browserGuard().orphanReaps()
-                        + "},\"elapsedMs\":"
+                        + "},\"kernel_sandbox\":{\"active\":"
+                        + hud.kernelSandbox().active()
+                        + ",\"violations\":"
+                        + hud.kernelSandbox().violations()
+                        + ",\"userns_ready\":"
+                        + hud.kernelSandbox().usernsReady()
+                        + "},\"cwv_last\":{\"cls_milli\":"
+                        + hud.cwvLast().clsMilli()
+                        + ",\"lcp_ms\":"
+                        + hud.cwvLast().lcpMs()
+                        + ",\"passed\":"
+                        + hud.cwvLast().passed()
+                        + ",\"sampled\":"
+                        + hud.cwvLast().sampled()
+                        + "},\"mobile_bridge\":{\"vd_active\":"
+                        + hud.mobileBridge().vdActive()
+                        + ",\"binder_alive\":"
+                        + hud.mobileBridge().binderAlive()
+                        + ",\"flag_secure_hit\":"
+                        + hud.mobileBridge().flagSecureHit()
+                        + "},\"durable_queue\":{\"dead_letters\":"
+                        + hud.durableQueue().deadLetters()
+                        + "},\"usage_budget\":{\"pct\":"
+                        + hud.usageBudget().pct()
+                        + "},\"stuck_detector\":{\"alert\":"
+                        + hud.stuckDetector().alert()
+                        + ",\"pattern\":\"" + stuckPattern.replace("\\", "").replace("\"", "") + "\""
+                        + "},\"isolation_tier\":\"" + tier.replace("\\", "").replace("\"", "") + "\""
+                        + ",\"elapsedMs\":"
                         + elapsedMs
                         + "}";
         String redacted = io.shafthq.chaosterm.core.SensitiveTokenRedactor.redact(json);
