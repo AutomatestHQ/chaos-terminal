@@ -2005,6 +2005,11 @@ public final class MainActivity extends Activity
     }
 
     @Override
+    public void onOverlayOpResult(String resultJson) {
+        OverlayInspectorSheet.applyOpResult(resultJson);
+    }
+
+    @Override
     public void onMobileOverlay(MobileOverlayInspectors.Snapshot snapshot) {
         if (statusPillOverlay == null) {
             return;
@@ -2033,11 +2038,7 @@ public final class MainActivity extends Activity
                         this,
                         currentPalette(),
                         lastOverlaySnapshot,
-                        requestJson -> {
-                            if (wsClient != null) {
-                                wsClient.sendOverlayOp(requestJson);
-                            }
-                        });
+                        requestJson -> wsClient != null && wsClient.sendOverlayOp(requestJson));
         if (sheet != null) {
             overlayInspectorDialog = sheet;
             showTrackedDialog(sheet);

@@ -424,8 +424,12 @@ public final class MtlsWsClient implements AutoCloseable {
                 WsEnvelope.builder(WsEnvelope.TYPE_CC_EMERGENCY_STOP).data(stopJson).build());
     }
 
-    public void sendOverlayOp(String requestJson) {
+    public boolean sendOverlayOp(String requestJson) {
+        if (!authenticated.get() || this.activeTransport == null) {
+            return false;
+        }
         enqueueEnvelopeIfConnected(WsEnvelope.overlayOp(null, requestJson));
+        return true;
     }
 
     public void sendVoicePttFrame(String voiceJson) {

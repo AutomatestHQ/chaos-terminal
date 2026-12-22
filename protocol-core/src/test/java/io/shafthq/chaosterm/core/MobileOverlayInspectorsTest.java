@@ -108,6 +108,19 @@ public final class MobileOverlayInspectorsTest {
         Assert.assertTrue(liveHud.contains("\"diff_state\""), liveHud);
         Assert.assertFalse(
                 MobileOverlayInspectors.parseStatusJson(liveHud).diffState().visible());
+        String secretHud =
+                MobileOverlayInspectors.includePublishedDiffState(
+                        "{\"status\":\"HEALTHY\"}",
+                        "{\"diff_state\":{\"added\":1,\"changed\":0,\"removed\":0,"
+                                + "\"preview\":\"see /home/alice/secret /media/alice/Data/token password=hunter2\","
+                                + "\"recovery_note\":\"\"}}");
+        Assert.assertFalse(secretHud.contains("hunter2"), secretHud);
+        Assert.assertFalse(secretHud.contains("/media/alice/"), secretHud);
+        Assert.assertFalse(secretHud.contains("/home/alice/"), secretHud);
+        Assert.assertTrue(secretHud.contains("<redacted-secret>"), secretHud);
+        Assert.assertEquals(
+                MobileOverlayInspectors.overlayOpResultNote("{\"ok\":false,\"error_code\":\"HANDLER_TIMEOUT\"}"),
+                "{\"ok\":false,\"error_code\":\"HANDLER_TIMEOUT\"}");
 
         MobileOverlayInspectors.Snapshot childOnly =
                 MobileOverlayInspectors.parseStatusJson(

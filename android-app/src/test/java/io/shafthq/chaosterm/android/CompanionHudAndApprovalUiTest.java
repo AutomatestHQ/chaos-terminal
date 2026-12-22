@@ -66,6 +66,8 @@ public final class CompanionHudAndApprovalUiTest {
         Assert.assertEquals(MobileOverlayInspectors.formatInspectorSheet(null), "");
         Assert.assertTrue(MobileOverlayInspectors.overlayActionsDispatch());
         Assert.assertTrue(main.contains("sendOverlayOp"));
+        Assert.assertTrue(main.contains("onOverlayOpResult"));
+        Assert.assertTrue(inspectorSheet.contains("applyOpResult"));
         Assert.assertFalse(main.contains("subordinate.cancel"));
         Assert.assertFalse(main.contains("workspace.shadow_restore"));
         Assert.assertTrue(client.contains("TYPE_OVERLAY_OP"));

@@ -399,6 +399,17 @@ public final class MobileOverlayInspectors {
         return "Sent " + op.trim() + " over pinned mTLS.";
     }
 
+    public static String overlayOpResultNote(String resultJson) {
+        if (resultJson == null || resultJson.trim().isEmpty()) {
+            return "Live handler refused. overlay op stays local.";
+        }
+        String redacted = capPreview(resultJson.trim());
+        if (redacted.length() > 240) {
+            return redacted.substring(0, 240);
+        }
+        return redacted;
+    }
+
     /**
      * Keep a publisher-written empty {@code diff_state} on status JSON.
      * UI pills still hide a zero-count empty preview.
@@ -541,11 +552,111 @@ public final class MobileOverlayInspectors {
         if (raw == null) {
             return "";
         }
-        String redacted = SensitiveTokenRedactor.redact(raw);
+        String redacted = redactOverlayPreview(SensitiveTokenRedactor.redact(raw));
         if (redacted.length() <= MAX_PREVIEW_CHARS) {
             return redacted;
         }
         return redacted.substring(0, MAX_PREVIEW_CHARS);
+    }
+
+    static String redactOverlayPreview(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        return redactPasswordAssignments(redactMediaUserPaths(raw));
+    }
+
+    private static String redactMediaUserPaths(String raw) {
+        StringBuilder out = null;
+        int copied = 0;
+        int i = 0;
+        while (i < raw.length()) {
+            int hit = raw.indexOf("/media/", i);
+            if (hit < 0) {
+                break;
+            }
+            int userStart = hit + 7;
+            int userEnd = userStart;
+            while (userEnd < raw.length() && raw.charAt(userEnd) != '/' && raw.charAt(userEnd) > ' ') {
+                userEnd++;
+            }
+            if (userEnd > userStart && userEnd < raw.length() && raw.charAt(userEnd) == '/') {
+                if (out == null) {
+                    out = new StringBuilder(raw.length());
+                }
+                out.append(raw, copied, hit).append('~');
+                copied = userEnd;
+                i = userEnd;
+            } else {
+                i = hit + 1;
+            }
+        }
+        if (out == null) {
+            return raw;
+        }
+        out.append(raw, copied, raw.length());
+        return out.toString();
+    }
+
+    private static String redactPasswordAssignments(String raw) {
+        StringBuilder out = null;
+        int copied = 0;
+        int i = 0;
+        while (i < raw.length()) {
+            int hit = indexOfIgnoreCase(raw, "password", i);
+            if (hit < 0) {
+                break;
+            }
+            boolean startOk = hit == 0 || !isIdentChar(raw.charAt(hit - 1));
+            int keyEnd = hit + 8;
+            boolean endOk = keyEnd >= raw.length() || !isIdentChar(raw.charAt(keyEnd));
+            int pos = keyEnd;
+            while (pos < raw.length() && (raw.charAt(pos) == ' ' || raw.charAt(pos) == '\t')) {
+                pos++;
+            }
+            if (startOk && endOk && pos < raw.length() && (raw.charAt(pos) == '=' || raw.charAt(pos) == ':')) {
+                pos++;
+                while (pos < raw.length() && (raw.charAt(pos) == ' ' || raw.charAt(pos) == '\t')) {
+                    pos++;
+                }
+                int valEnd = pos;
+                while (valEnd < raw.length() && raw.charAt(valEnd) > ' ' && raw.charAt(valEnd) != '"' && raw.charAt(valEnd) != '\'') {
+                    valEnd++;
+                }
+                if (valEnd > pos) {
+                    if (out == null) {
+                        out = new StringBuilder(raw.length());
+                    }
+                    out.append(raw, copied, pos).append("<redacted-secret>");
+                    copied = valEnd;
+                    i = valEnd;
+                    continue;
+                }
+            }
+            i = hit + 1;
+        }
+        if (out == null) {
+            return raw;
+        }
+        out.append(raw, copied, raw.length());
+        return out.toString();
+    }
+
+    private static int indexOfIgnoreCase(String raw, String needle, int from) {
+        int last = raw.length() - needle.length();
+        for (int i = Math.max(0, from); i <= last; i++) {
+            if (raw.regionMatches(true, i, needle, 0, needle.length())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isIdentChar(char c) {
+        return (c >= 'a' && c <= 'z')
+                || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9')
+                || c == '_';
     }
 
     static String sanitizeId(String raw) {

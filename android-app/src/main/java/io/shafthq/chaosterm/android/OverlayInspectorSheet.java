@@ -16,8 +16,10 @@ import io.shafthq.chaosterm.core.MobileOverlayInspectors;
 public final class OverlayInspectorSheet {
 
     public interface OverlayOpSender {
-        void sendOverlayOp(String requestJson);
+        boolean sendOverlayOp(String requestJson);
     }
+
+    private static TextView liveActionNote;
 
     private OverlayInspectorSheet() {}
 
@@ -70,6 +72,7 @@ public final class OverlayInspectorSheet {
                 MobileOverlayInspectors.loopHaltRequest(snapshot),
                 MobileOverlayInspectors.OP_LOOP_HALT);
         card.addView(actionNote);
+        liveActionNote = actionNote;
         Button close = new Button(activity);
         close.setText("Close");
         close.setOnClickListener(v -> sheet.dismiss());
@@ -84,6 +87,14 @@ public final class OverlayInspectorSheet {
 
     public static boolean emitsSigwinch() {
         return false;
+    }
+
+    public static void applyOpResult(String resultJson) {
+        TextView note = liveActionNote;
+        if (note == null) {
+            return;
+        }
+        note.setText(MobileOverlayInspectors.overlayOpResultNote(resultJson));
     }
 
     private static void addAction(
@@ -103,8 +114,9 @@ public final class OverlayInspectorSheet {
         chip.setTextColor(pal.textPrimary);
         chip.setOnClickListener(
                 v -> {
-                    if (MobileOverlayInspectors.overlayActionsDispatch() && sender != null) {
-                        sender.sendOverlayOp(request);
+                    if (MobileOverlayInspectors.overlayActionsDispatch()
+                            && sender != null
+                            && sender.sendOverlayOp(request)) {
                         actionNote.setText(MobileOverlayInspectors.overlayOpSentNote(op));
                         return;
                     }

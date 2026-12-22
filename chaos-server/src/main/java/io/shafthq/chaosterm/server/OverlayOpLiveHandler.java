@@ -55,8 +55,8 @@ public final class OverlayOpLiveHandler {
         if (!MobileOverlayInspectors.TRANSPORT_MTLS.equals(transport)) {
             return errorJson(cmd, "TRANSPORT_PIN_REQUIRED");
         }
-        if (Boolean.TRUE.equals(step.get("cloud_key_upload"))
-                || Boolean.TRUE.equals(step.get("remote_tunnel"))) {
+        if (egressForbidden(step.get("cloud_key_upload"))
+                || egressForbidden(step.get("remote_tunnel"))) {
             return errorJson(cmd, "OVERLAY_EGRESS_FORBIDDEN");
         }
         Path root = resolveControlRoot(safeEnv);
@@ -90,7 +90,11 @@ public final class OverlayOpLiveHandler {
             if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
                 return null;
             }
-            Path module = root.resolve("core").resolve("overlay_runtime.py");
+            Path core = root.resolve("core");
+            if (Files.isSymbolicLink(core) || !Files.isDirectory(core, LinkOption.NOFOLLOW_LINKS)) {
+                return null;
+            }
+            Path module = core.resolve("overlay_runtime.py");
             if (Files.isSymbolicLink(module)
                     || !Files.isRegularFile(module, LinkOption.NOFOLLOW_LINKS)) {
                 return null;
@@ -121,21 +125,36 @@ public final class OverlayOpLiveHandler {
                 stdin.write(requestJson.getBytes(StandardCharsets.UTF_8));
             }
             ByteArrayOutputStream out = new ByteArrayOutputStream();
+            long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(HANDLER_TIMEOUT_MS);
             try (InputStream stdout = process.getInputStream()) {
                 byte[] buf = new byte[512];
-                int n;
-                while ((n = stdout.read(buf)) >= 0) {
-                    if (out.size() + n > MAX_RESPONSE_CHARS) {
-                        process.destroyForcibly();
-                        return errorJson(cmd, "HANDLER_RESPONSE_TOO_LARGE");
+                while (true) {
+                    while (stdout.available() > 0) {
+                        int n = stdout.read(buf, 0, Math.min(buf.length, stdout.available()));
+                        if (n < 0) {
+                            break;
+                        }
+                        if (out.size() + n > MAX_RESPONSE_CHARS) {
+                            process.destroyForcibly();
+                            return errorJson(cmd, "HANDLER_RESPONSE_TOO_LARGE");
+                        }
+                        out.write(buf, 0, n);
                     }
-                    out.write(buf, 0, n);
+                    if (process.waitFor(20L, TimeUnit.MILLISECONDS)) {
+                        int n;
+                        while ((n = stdout.read(buf)) >= 0) {
+                            if (out.size() + n > MAX_RESPONSE_CHARS) {
+                                return errorJson(cmd, "HANDLER_RESPONSE_TOO_LARGE");
+                            }
+                            out.write(buf, 0, n);
+                        }
+                        break;
+                    }
+                    if (System.nanoTime() >= deadlineNs) {
+                        process.destroyForcibly();
+                        return errorJson(cmd, "HANDLER_TIMEOUT");
+                    }
                 }
-            }
-            boolean finished = process.waitFor(HANDLER_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            if (!finished) {
-                process.destroyForcibly();
-                return errorJson(cmd, "HANDLER_TIMEOUT");
             }
             String body = new String(out.toByteArray(), StandardCharsets.UTF_8).trim();
             if (body.isEmpty() || body.charAt(0) != '{' || body.length() > MAX_RESPONSE_CHARS) {
@@ -160,7 +179,13 @@ public final class OverlayOpLiveHandler {
     }
 
     static String resolvePython() {
-        String[] names = new String[] {"python3", "python", "python3.exe", "python.exe"};
+        String os = System.getProperty("os.name", "");
+        boolean windows = os.toLowerCase(java.util.Locale.ROOT).contains("win");
+        if (!windows) {
+            String trusted = HostSudoSupport.resolveTrustedPython3BinaryPath();
+            return trusted == null ? "" : trusted;
+        }
+        String[] names = new String[] {"python3.exe", "python.exe", "python3", "python"};
         String path = System.getenv("PATH");
         if (path == null || path.isEmpty()) {
             return "";
@@ -182,6 +207,13 @@ public final class OverlayOpLiveHandler {
             }
         }
         return "";
+    }
+
+    private static boolean egressForbidden(Object value) {
+        if (value == null || Boolean.FALSE.equals(value)) {
+            return false;
+        }
+        return true;
     }
 
     private static boolean isOverlayOp(String cmd) {

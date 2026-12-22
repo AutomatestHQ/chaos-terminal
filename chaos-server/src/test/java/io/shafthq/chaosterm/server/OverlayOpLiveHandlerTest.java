@@ -72,6 +72,45 @@ public final class OverlayOpLiveHandlerTest {
                         env);
         Assert.assertTrue(halt.contains("\"halted\":true"), halt);
         Assert.assertTrue(halt.contains("\"remote_tunnel\":false"), halt);
+        String stringEgress =
+                OverlayOpLiveHandler.handle(
+                        "{\"op\":\"otel.loop_halt\",\"transport\":\"mtls-1.3-spki\",\"remote_tunnel\":\"true\"}",
+                        env);
+        Assert.assertTrue(stringEgress.contains("OVERLAY_EGRESS_FORBIDDEN"), stringEgress);
+    }
+
+    @Test
+    public void coreDirectorySymlinkAndHungHandlerFailClosed() throws Exception {
+        Path fixture = fixtureRoot();
+        Path root = Files.createTempDirectory("chaosterm-overlay-core-link");
+        Files.createSymbolicLink(root.resolve("core"), fixture.resolve("core"));
+        Map<String, String> env = isolatedMissingRoot();
+        env.put(OverlayOpLiveHandler.ENV_CONTROL_ROOT, root.toAbsolutePath().toString());
+        String linked =
+                OverlayOpLiveHandler.handle(
+                        "{\"op\":\"otel.loop_halt\",\"transport\":\"mtls-1.3-spki\",\"remote_tunnel\":false}",
+                        env);
+        Assert.assertTrue(linked.contains("HANDLER_UNAVAILABLE"), linked);
+
+        Path hang = Files.createTempDirectory("chaosterm-overlay-hang");
+        Path hangCore = hang.resolve("core");
+        Files.createDirectories(hangCore);
+        Files.writeString(hangCore.resolve("__init__.py"), "");
+        Files.writeString(
+                hangCore.resolve("overlay_runtime.py"),
+                "import time\n"
+                        + "def handle_overlay_step(step, env=None):\n"
+                        + "    time.sleep(20)\n"
+                        + "    return {'ok': True, 'cmd': 'otel.loop_halt', 'halted': True}\n");
+        env.put(OverlayOpLiveHandler.ENV_CONTROL_ROOT, hang.toAbsolutePath().toString());
+        long started = System.nanoTime();
+        String hung =
+                OverlayOpLiveHandler.handle(
+                        "{\"op\":\"otel.loop_halt\",\"transport\":\"mtls-1.3-spki\",\"remote_tunnel\":false}",
+                        env);
+        long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
+        Assert.assertTrue(hung.contains("HANDLER_TIMEOUT"), hung);
+        Assert.assertTrue(elapsedMs < 8_000L, "timeout took " + elapsedMs + "ms");
     }
 
     @Test
