@@ -2,6 +2,7 @@ package io.shafthq.chaosterm.server;
 
 import io.shafthq.chaosterm.core.CompanionHudAlerts;
 import io.shafthq.chaosterm.core.EncryptedRendezvousBeacon;
+import io.shafthq.chaosterm.core.LiveCompanionConfig;
 import io.shafthq.chaosterm.core.PinnedEcdhE2eeChannel;
 import io.shafthq.chaosterm.core.PinnedMtlsFactory;
 import io.shafthq.chaosterm.core.SessionSummary;
@@ -1416,6 +1417,7 @@ public final class ChaosDaemonMain {
         List<SessionSummary> startupSessions = ptyManager.listSessions(true);
         out.println("[chaos-terminal] " + PtySessionManager.formatStartupDiscoverySummary(startupSessions));
         MtlsWebSocketServer wsServer = null;
+        AtomicReference<LiveCompanionSessionBridge> liveBridge = new AtomicReference<>();
         try {
             wsServer = new MtlsWebSocketServer(
                     config,
@@ -1485,12 +1487,17 @@ public final class ChaosDaemonMain {
             maybeHopControlRelay(serverIdentity, out, err);
             maybeStartStreamingLeaseHud(wsServer, stopping);
             maybeStartCompanionHud(wsServer, stopping);
+            maybeStartLiveCompanion(wsServer, stopping, liveBridge, err);
 
             final MtlsWebSocketServer serverRef = wsServer;
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 stopping.set(true);
                 Process p = activeTunnelProc.getAndSet(null);
                 if (p != null) p.destroy();
+                LiveCompanionSessionBridge live = liveBridge.getAndSet(null);
+                if (live != null) {
+                    live.complete();
+                }
                 serverRef.close();
                 ptyManager.close();
             }, "chaosterm-shutdown-hook"));
@@ -1504,6 +1511,10 @@ public final class ChaosDaemonMain {
             }
             if (wsServer != null) {
                 wsServer.close();
+            }
+            LiveCompanionSessionBridge live = liveBridge.getAndSet(null);
+            if (live != null) {
+                live.complete();
             }
             ptyManager.close();
         }
@@ -2071,6 +2082,53 @@ public final class ChaosDaemonMain {
         }, "chaosterm-companion-hud");
         hud.setDaemon(true);
         hud.start();
+    }
+
+    private static void maybeStartLiveCompanion(
+            MtlsWebSocketServer wsServer,
+            AtomicBoolean stopping,
+            AtomicReference<LiveCompanionSessionBridge> liveBridge,
+            PrintStream err) {
+        LiveCompanionSessionBridge bridge;
+        try {
+            bridge = LiveCompanionSessionBridge.fromEnv(System.getenv(), System.currentTimeMillis());
+        } catch (RuntimeException ex) {
+            err.println("[chaos-terminal] WARNING: Live companion start failed ("
+                    + scrubLiveStartError(ex) + ")");
+            return;
+        }
+        if (bridge == null) {
+            return;
+        }
+        liveBridge.set(bridge);
+        Thread live = new Thread(() -> {
+            boolean seenClient = false;
+            while (!stopping.get() && !bridge.completed()) {
+                int clients = wsServer.activeClientCount();
+                if (clients > 0) {
+                    seenClient = true;
+                } else if (seenClient) {
+                    bridge.onClientDisconnect();
+                    return;
+                }
+                bridge.pumpKeepalive(System.currentTimeMillis());
+                try {
+                    Thread.sleep(LiveCompanionConfig.KEEPALIVE_INTERVAL_MS);
+                } catch (InterruptedException e) {
+                    bridge.complete();
+                    return;
+                }
+            }
+            bridge.complete();
+        }, "chaosterm-live-companion");
+        live.setDaemon(true);
+        live.start();
+    }
+
+    private static String scrubLiveStartError(RuntimeException ex) {
+        String msg = ex.getMessage();
+        return LiveCompanionConfig.scrubError(
+                msg == null ? ex.getClass().getSimpleName() : msg, null);
     }
 
     private static boolean nonEmptyEnv(Map<String, String> env, String key) {
