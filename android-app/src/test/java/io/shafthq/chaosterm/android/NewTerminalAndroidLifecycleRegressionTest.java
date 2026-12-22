@@ -113,8 +113,8 @@ public class NewTerminalAndroidLifecycleRegressionTest {
         SessionSummary existingDesk =
                 new SessionSummary(
                         "sid-existing",
-                        "hrsd-automation-tests",
-                        "/workspace/hrsd-automation-tests",
+                        "sample-automation-tests",
+                        "/workspace/sample-automation-tests",
                         180,
                         44,
                         "desk",

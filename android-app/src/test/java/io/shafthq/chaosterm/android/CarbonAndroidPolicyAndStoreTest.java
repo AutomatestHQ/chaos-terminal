@@ -1312,16 +1312,16 @@ public final class CarbonAndroidPolicyAndStoreTest {
     @Test
     public void testPromptAndImeMultiChunk1200LineCsi3jRedrawNeverTransportsNearTopV403() {
         // -------------------------------------------------------------------------
-        // PART A: Prompt submission in a 1,200-line Gemini CLI session ("hrsd-automation-tests")
+        // PART A: Prompt submission in a 1,200-line Gemini CLI session ("sample-automation-tests")
         // reproducing 1797236391633.jpeg (25 slow chunks over >600ms with 70ms cellular jitter
         // and brand-new StyledLine.lineNumber() IDs after CSI 2 J + CSI 3 J + CSI H).
         // -------------------------------------------------------------------------
         TerminalSessionModel model =
                 new TerminalSessionModel(
-                        "sess-hrsd-1200",
-                        "hrsd-automation-tests",
+                        "sess-sample-1200",
+                        "sample-automation-tests",
                         "PTY",
-                        "/workspace/hrsd-automation-tests",
+                        "/workspace/sample-automation-tests",
                         "/bin/bash",
                         true,
                         0,
