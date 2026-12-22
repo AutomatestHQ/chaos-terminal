@@ -97,7 +97,7 @@ public final class ThemePaletteTest {
         Assert.assertEquals(ThemePalette.DARK.mapTerminalFg(rawDark, 0xFF000000), rawDark);
 
         // Light palette with default background maps default FG, preserves dark FG, and darkens
-        // near-neutral bright whites/grays (chromatic bright FG uses android.graphics.Color stubs).
+        // near-neutral bright whites/grays and chromatic bright FG via pure-Java HSV helpers.
         Assert.assertEquals(
                 ThemePalette.LIGHT.mapTerminalFg(
                         AnsiTerminalBuffer.DEFAULT_FG_ARGB, AnsiTerminalBuffer.DEFAULT_BG_ARGB),
@@ -109,6 +109,23 @@ public final class ThemePaletteTest {
                 ThemePalette.LIGHT.mapTerminalFg(0xFFF0F0F0, AnsiTerminalBuffer.DEFAULT_BG_ARGB);
         Assert.assertEquals(mappedNeutral >>> 24, 0xFF);
         Assert.assertTrue(contrastRatio(mappedNeutral, ThemePalette.LIGHT.terminalBg) >= 4.5);
+        int mappedBrightYellow =
+                ThemePalette.LIGHT.mapTerminalFg(0xFFFFFF00, AnsiTerminalBuffer.DEFAULT_BG_ARGB);
+        Assert.assertEquals(mappedBrightYellow >>> 24, 0xFF);
+        Assert.assertTrue(contrastRatio(mappedBrightYellow, ThemePalette.LIGHT.terminalBg) >= 4.5);
+        int mappedBrightCyan =
+                ThemePalette.LIGHT.mapTerminalFg(0xFF00FFFF, AnsiTerminalBuffer.DEFAULT_BG_ARGB);
+        Assert.assertEquals(mappedBrightCyan >>> 24, 0xFF);
+        Assert.assertTrue(contrastRatio(mappedBrightCyan, ThemePalette.LIGHT.terminalBg) >= 4.5);
+        Assert.assertEquals(
+                ThemePalette.DARK.mapTerminalFg(0x00000000, AnsiTerminalBuffer.DEFAULT_BG_ARGB),
+                0x00000000);
+        Assert.assertEquals(
+                ThemePalette.DARK.mapTerminalFg(0x80CD0000, AnsiTerminalBuffer.DEFAULT_BG_ARGB) >>> 24,
+                0x80);
+        Assert.assertEquals(
+                ThemePalette.LIGHT.mapTerminalFg(0x00FFFFFF, AnsiTerminalBuffer.DEFAULT_BG_ARGB),
+                0x00FFFFFF);
 
         // Light palette with explicit non-default background flips default FG for readability.
         Assert.assertEquals(
@@ -137,6 +154,43 @@ public final class ThemePaletteTest {
         Assert.assertEquals(sameBlend, 0xFF123456);
     }
 
+    @Test
+    public void testDarkModeAnsiContrastWcagAa() {
+        int[] palette = {
+            0xFF000000, 0xFFCD0000, 0xFF00CD00, 0xFFCDCD00,
+            0xFF0000EE, 0xFFCD00CD, 0xFF00CDCD, 0xFFE5E5E5,
+            0xFF7F7F7F, 0xFFFF0000, 0xFF00FF00, 0xFFFFFF00,
+            0xFF5C5CFF, 0xFFFF00FF, 0xFF00FFFF, 0xFFFFFFFF
+        };
+        int bg = ThemePalette.DARK.terminalBg;
+        Assert.assertEquals(bg, 0xFF06080D);
+
+        int mappedBlue =
+                ThemePalette.DARK.mapTerminalFg(0xFF0000EE, AnsiTerminalBuffer.DEFAULT_BG_ARGB);
+        Assert.assertEquals(mappedBlue, 0xFF58A6FF);
+        Assert.assertTrue(contrastRatio(mappedBlue, bg) >= 7.5);
+
+        for (int i = 0; i < palette.length; i++) {
+            int mapped =
+                    ThemePalette.DARK.mapTerminalFg(palette[i], AnsiTerminalBuffer.DEFAULT_BG_ARGB);
+            double ratio = contrastRatio(mapped, bg);
+            Assert.assertTrue(
+                    ratio >= 4.5,
+                    "Dark mode ANSI palette[" + i + "] contrast " + ratio + " < 4.5");
+        }
+
+        int[] edges = {0xFF5C5CFF, 0xFF000080, 0xFF5500AA, 0xFF0000FF, 0xFF200040, 0xFFCD0000, 0xFF00001C};
+        for (int edge : edges) {
+            int mapped = ThemePalette.DARK.mapTerminalFg(edge, AnsiTerminalBuffer.DEFAULT_BG_ARGB);
+            double ratio = contrastRatio(mapped, bg);
+            Assert.assertTrue(
+                    ratio >= 4.5,
+                    String.format("Dark mode edge 0x%08X -> 0x%08X contrast %.2f < 4.5", edge, mapped, ratio));
+            // Explicit non-default background must stay untouched.
+            Assert.assertEquals(ThemePalette.DARK.mapTerminalFg(edge, 0xFF1E293B), edge);
+        }
+    }
+
     private static double contrastRatio(int argb1, int argb2) {
         double l1 = relativeLuminance(argb1);
         double l2 = relativeLuminance(argb2);
@@ -153,6 +207,6 @@ public final class ThemePaletteTest {
     }
 
     private static double linearize(double srgb) {
-        return (srgb <= 0.03928) ? (srgb / 12.92) : Math.pow((srgb + 0.055) / 1.055, 2.4);
+        return (srgb <= 0.04045) ? (srgb / 12.92) : Math.pow((srgb + 0.055) / 1.055, 2.4);
     }
 }

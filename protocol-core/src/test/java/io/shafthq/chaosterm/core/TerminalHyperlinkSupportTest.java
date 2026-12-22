@@ -98,4 +98,62 @@ public final class TerminalHyperlinkSupportTest {
                                 false)
                         .isEmpty());
     }
+
+    @Test
+    public void wrappedPosixPathsResolveSafelyAndStayFailClosedForOpen() {
+        List<String> wrapped =
+                List.of(
+                        "report /tmp/sample-ws/.chaos-engine-state/failure-",
+                        "report-20261222T120000Z-abcdef.txt, done");
+        TerminalHyperlinkSupport.PathHit fromFirst =
+                TerminalHyperlinkSupport.findPosixPathAcrossWrap(wrapped, 1, 15);
+        TerminalHyperlinkSupport.PathHit fromSecond =
+                TerminalHyperlinkSupport.findPosixPathAcrossWrap(wrapped, 2, 5);
+        String expected = "/tmp/sample-ws/.chaos-engine-state/failure-report-20261222T120000Z-abcdef.txt";
+        Assert.assertNotNull(fromFirst);
+        Assert.assertNotNull(fromSecond);
+        Assert.assertEquals(fromFirst.posixPath(), expected);
+        Assert.assertEquals(fromSecond.posixPath(), expected);
+        Assert.assertEquals(
+                TerminalHyperlinkSupport.classifyForOpen(expected),
+                TerminalHyperlinkSupport.OpenDecision.BLOCK_RELATIVE);
+
+        TerminalHyperlinkSupport.PathHit prefixed =
+                TerminalHyperlinkSupport.findPosixPathAt("see error:/tmp/sample-ws/a.log.", 12);
+        Assert.assertEquals(prefixed.posixPath(), "/tmp/sample-ws/a.log");
+        Assert.assertEquals(prefixed.startCol0(), 10);
+        Assert.assertEquals(prefixed.endCol0(), 30);
+        Assert.assertEquals(
+                TerminalHyperlinkSupport.findPosixPathAt("open ~/logs/out.txt", 8).posixPath(),
+                "~/logs/out.txt");
+        Assert.assertEquals(
+                TerminalHyperlinkSupport.findPosixPathAt("run ./scripts/check.sh", 8).posixPath(),
+                "./scripts/check.sh");
+        Assert.assertEquals(
+                TerminalHyperlinkSupport.findPosixPathAt("log /tmp/report..v2.log", 8).posixPath(),
+                "/tmp/report..v2.log");
+
+        // 3-line wrapped path resolves cleanly from every row.
+        List<String> threeLines = List.of("/tmp/sample-ws/", "nested-dir/failure-", "report-v3.log, ok");
+        Assert.assertEquals(
+                TerminalHyperlinkSupport.findPosixPathAcrossWrap(threeLines, 1, 2).posixPath(),
+                "/tmp/sample-ws/nested-dir/failure-report-v3.log");
+        Assert.assertEquals(
+                TerminalHyperlinkSupport.findPosixPathAcrossWrap(threeLines, 3, 2).posixPath(),
+                "/tmp/sample-ws/nested-dir/failure-report-v3.log");
+
+        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("/tmp/sample-ws/../etc/passwd", 5));
+        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("file:///etc/passwd", 5));
+        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("file:/etc/passwd", 5));
+        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("http:/etc/passwd", 5));
+        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("C:/Windows/System32", 5));
+        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("user@host:/etc/passwd", 12));
+        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("foo:file:/etc/passwd", 12));
+        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("https://example.test/a/b", 5));
+        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("http://example.test/a/b", 5));
+        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("//evil.test/share", 5));
+        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("/tmp/safe\u202Etxt.sh", 5));
+        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("/tmp/safe\u200B/a.log", 5));
+        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("/a", 1));
+    }
 }

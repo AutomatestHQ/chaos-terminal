@@ -837,8 +837,28 @@ public final class TerminalAgentStateDetector {
                 && activeOscProgressUpdatedAtMs >= 0L
                 && (nowMillis - activeOscProgressUpdatedAtMs) <= OSC_PROGRESS_TTL_MS;
 
+        boolean fgJobOwnsTty = proc.foregroundPgid() > 0L
+                && proc.rootPid() > 0L
+                && proc.foregroundPgid() != proc.rootPid();
+        String fgCommRaw = proc.foregroundCommand();
+        String fgCommBase = fgCommRaw == null ? "" : fgCommRaw.trim();
+        int lastSlash = fgCommBase.lastIndexOf('/');
+        if (lastSlash >= 0 && lastSlash + 1 < fgCommBase.length()) {
+            fgCommBase = fgCommBase.substring(lastSlash + 1);
+        }
+        while (fgCommBase.startsWith("-")) {
+            fgCommBase = fgCommBase.substring(1);
+        }
+        String fgCommLower = fgCommBase.toLowerCase(Locale.ROOT);
+        boolean isRemoteHopFg = fgCommLower.equals("ssh")
+                || fgCommLower.equals("mosh-client")
+                || fgCommLower.equals("autossh");
+        boolean localShellFgJobWithoutLiveAgent =
+                proc.agentKind() == AgentKind.NONE && fgJobOwnsTty && !isRemoteHopFg;
+
         boolean hasActiveTasksOrSubagentsForOscGate =
                 proc.activeToolChildCount() > 0
+                        || localShellFgJobWithoutLiveAgent
                         || hookHasActiveSubagents
                         || hookSaysWorking
                         || w2.activeBackgroundTasks
@@ -927,7 +947,7 @@ public final class TerminalAgentStateDetector {
         boolean shellConfirmedIdleAtPrompt = false;
         boolean hasActiveSubagentsNow = this.lastActiveSubagentCount > 0;
         if (effectiveAgent != AgentKind.NONE) {
-            procExplicitActive = proc.activeToolChildCount() > 0;
+            procExplicitActive = proc.activeToolChildCount() > 0 || localShellFgJobWithoutLiveAgent;
             // F2: osc133CommandActive is scoped strictly to plain shells (AgentKind.NONE)
             screenExplicitActive =
                     w2.hardWorkingChrome
@@ -943,9 +963,6 @@ public final class TerminalAgentStateDetector {
             streamingActive = streamingCandidate
                     && (this.state == ActivityState.WORKING || substantiveViewportChanged);
         } else {
-            boolean fgJobOwnsTty = proc.foregroundPgid() > 0L
-                    && proc.rootPid() > 0L
-                    && proc.foregroundPgid() != proc.rootPid();
             shellConfirmedIdleAtPrompt = proc.rootPid() > 0L
                     && proc.foregroundPgid() == proc.rootPid()
                     && proc.activeToolChildCount() == 0
@@ -963,15 +980,20 @@ public final class TerminalAgentStateDetector {
         // 3b. Deterministic Hook Signal Turn Completion (when activeSubagents == 0 and no live work remains)
         if (hookSaysTurnComplete
                 && activeHook.timestampMs() > lastProcessedHookCompleteTsMs
-                && (proc.activeToolChildCount() > 0 || w2.activeBackgroundTasks || w3OscProgress || hasActiveSubagentsNow)) {
-            // Parent orchestrator emitted a turn-end hook while child tasks or TUI subagents remain active;
-            // consume this intermediate hook timestamp so it never fires mid-subagent.
+                && (proc.activeToolChildCount() > 0
+                        || localShellFgJobWithoutLiveAgent
+                        || w2.activeBackgroundTasks
+                        || w3OscProgress
+                        || hasActiveSubagentsNow)) {
+            // Parent orchestrator emitted a turn-end hook while child tasks, local shell jobs, or TUI subagents remain active;
+            // consume this intermediate/stale hook timestamp so it never fires mid-job.
             lastProcessedHookCompleteTsMs = activeHook.timestampMs();
         }
         if (hookSaysTurnComplete
                 && activeHook.timestampMs() > lastProcessedHookCompleteTsMs
                 && (this.state != ActivityState.WORKING || activeHook.timestampMs() >= turnStartedAtMs)
                 && proc.activeToolChildCount() == 0
+                && !localShellFgJobWithoutLiveAgent
                 && !w2.hardWorkingChrome
                 && !w2.softEscToCancel
                 && !w2.activeBackgroundTasks
@@ -1042,6 +1064,8 @@ public final class TerminalAgentStateDetector {
             }
         }
 
+        // Do NOT include localShellFgJobWithoutLiveAgent here: interactive shell foreground jobs
+        // (sudo, [y/N], BEL prompts) must still surface NEEDS_INPUT.
         boolean agentBusyWithRunningTasksOrSubagents =
                 w2.hardWorkingChrome
                         || w2.brailleSpinner
@@ -1177,6 +1201,7 @@ public final class TerminalAgentStateDetector {
             if (effectiveAgent != AgentKind.NONE) {
                 boolean hasIdlePrompt = hasPositiveIdleAgentPrompt(nonEmptyLines);
                 boolean hasActiveIndicators = proc.activeToolChildCount() > 0
+                        || localShellFgJobWithoutLiveAgent
                         || w2.hardWorkingChrome
                         || w2.softEscToCancel
                         || w2.activeBackgroundTasks
