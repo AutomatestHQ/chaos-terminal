@@ -1152,6 +1152,7 @@ public final class MainActivity extends Activity
 
     private void resetWorkspaceForLockedOrSignedOutState() {
         keyDockController.clearAllPendingSessionWireTasks();
+        keyDockController.clearAllQueuedCommands();
         activeSessionId = null;
         pendingDeepLinkSessionId = null;
         pendingOpenQuestionSheet = false;
@@ -1453,6 +1454,9 @@ public final class MainActivity extends Activity
 
         if (keyDockController != null) {
             keyDockController.rebindActiveSession(activeSessionId);
+            if (active != null) {
+                keyDockController.drainQueuedCommandsIfSessionIdle(active.sessionId());
+            }
         }
 
         if (active == null) {
@@ -2097,6 +2101,9 @@ public final class MainActivity extends Activity
         if (isFinishing() || isDestroyed() || sessionId == null || sessionId.isEmpty()) {
             return;
         }
+        if (keyDockController != null) {
+            keyDockController.clearQueuedCommandsForSession(sessionId);
+        }
         sessionListChromeTracker.invalidate();
         String label = (title != null && !title.isEmpty()) ? title : sessionId;
         DiagnosticRetrospectiveStore.recordEvent(
@@ -2451,6 +2458,7 @@ public final class MainActivity extends Activity
     @Override public ThemePalette.ThemeMode currentThemeMode() { return themeMode; }
     @Override public String activeSessionId() { return activeSessionId; }
     @Override public boolean isActivityStarted() { return activityStarted; }
+    @Override public void showDialog(android.app.Dialog dialog) { showTrackedDialog(dialog); }
     @Override public boolean isGlobalAutoFollowEnabled() { return globalAutoFollowEnabled; }
     @Override public boolean isAllowSudoEnabled() { return allowSudoEnabled; }
     @Override public boolean isScreenPrivacyEnabled() { return screenPrivacyEnabled; }
@@ -2799,7 +2807,39 @@ public final class MainActivity extends Activity
         TerminalHyperlinkSupport.LinkPreview preview =
                 TerminalHyperlinkSupport.previewForConfirmation(uri);
         if (!preview.openable()) {
-            return false;
+            if (uri != null && !uri.isEmpty()) {
+                return false;
+            }
+            TerminalHyperlinkSupport.PathHit pathHit =
+                    TerminalHyperlinkSupport.findPosixPathAcrossWrap(
+                            viewportLines, coords.screenRow1Based(), coords.col1Based());
+            if (pathHit == null || isFinishing() || isDestroyed()) {
+                return false;
+            }
+            final String path = pathHit.posixPath();
+            AlertDialog pathDialog =
+                    TerminalUiKit.newThemedAlertDialogBuilder(this, currentPalette())
+                            .setTitle("Diagnostic path")
+                            .setMessage(path)
+                            .setPositiveButton(
+                                    "Copy path",
+                                    (dialog, which) ->
+                                            TerminalUiKit.copyToClipboard(
+                                                    this, "ChaosTerminal path", path))
+                            .setNeutralButton(
+                                    "Insert into composer",
+                                    (dialog, which) -> {
+                                        if (keyDockController != null
+                                                && !isFinishing()
+                                                && !isDestroyed()) {
+                                            keyDockController.insertOrAppendIntoLineComposer(
+                                                    path, true);
+                                        }
+                                    })
+                            .setNegativeButton("Cancel", null)
+                            .create();
+            showTrackedDialog(pathDialog);
+            return true;
         }
         final String openUri = uri;
         String message = preview.displayUri();

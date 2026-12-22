@@ -1709,4 +1709,64 @@ public final class TerminalAgentStateDetectorTest {
                 settled.currentState() == ActivityState.TASK_FINISHED
                         || settled.currentState() == ActivityState.IDLE);
     }
+
+    @Test
+    public void localForegroundShellJobOverridesStaleTurnCompleteHookButNotAgentOrRemoteHop() {
+        AnsiTerminalBuffer buf = new AnsiTerminalBuffer(80, 24, 64);
+        TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
+        // Seed viewport with residual Claude Code idle chrome + stale turn_complete hook.
+        det.onPtyOutput("Claude Code\r\n> \r\n", 1_000L);
+        TerminalAgentStateDetector.HookSignal staleDone =
+                new TerminalAgentStateDetector.HookSignal("turn_complete", 0, "done", 2_000L, "claude");
+
+        // Local bash child python3 owns foreground PGID with agentKind=NONE -> MUST be WORKING.
+        ProcSnapshot fgPython =
+                new ProcSnapshot(1_000L, 2_450L, "python3", AgentKind.NONE, "python3", 0, "", false, 0L);
+        StepEvaluation runningEval = det.evaluate(fgPython, staleDone, 2_500L);
+        Assert.assertEquals(runningEval.currentState(), ActivityState.WORKING);
+
+        // Even a newer stale turn_complete hook while local python3 owns TTY stays WORKING.
+        TerminalAgentStateDetector.HookSignal newerStaleDone =
+                new TerminalAgentStateDetector.HookSignal("turn_complete", 0, "stale", 3_000L, "claude");
+        Assert.assertEquals(
+                det.evaluate(fgPython, newerStaleDone, 3_500L).currentState(), ActivityState.WORKING);
+
+        // Once python3 exits (fgPgid == rootPid), quiescence timer starts and session settles out of WORKING.
+        ProcSnapshot backToBash =
+                new ProcSnapshot(1_000L, 1_000L, "bash", AgentKind.NONE, "bash", 0, "", false, 0L);
+        det.evaluate(backToBash, TerminalAgentStateDetector.HookSignal.none(), 4_000L);
+        Assert.assertNotEquals(
+                det.evaluate(backToBash, TerminalAgentStateDetector.HookSignal.none(), 20_000L)
+                        .currentState(),
+                ActivityState.WORKING);
+
+        // Remote hops (ssh/mosh-client/autossh, including full path / leading dash) must NOT block remote turn-completion.
+        for (String hop : new String[] {"ssh", "mosh-client", "autossh", "/usr/bin/ssh", "-ssh"}) {
+            AnsiTerminalBuffer hopBuf = new AnsiTerminalBuffer(80, 24, 64);
+            TerminalAgentStateDetector hopDet = new TerminalAgentStateDetector(hopBuf);
+            hopDet.onPtyOutput("Claude Code\r\n> \r\n", 1_000L);
+            ProcSnapshot hopProc =
+                    new ProcSnapshot(1_000L, 2_500L, hop, AgentKind.NONE, hop, 0, "", false, 0L);
+            Assert.assertEquals(
+                    hopDet.evaluate(hopProc, staleDone, 2_500L).currentState(),
+                    ActivityState.TASK_FINISHED,
+                    "Remote hop " + hop + " must allow turn_complete");
+        }
+
+        // Local foreground python3 must also block premature OSC 777 task-finished notifications.
+        AnsiTerminalBuffer oscBuf = new AnsiTerminalBuffer(80, 24, 64);
+        TerminalAgentStateDetector oscDet = new TerminalAgentStateDetector(oscBuf);
+        oscDet.onPtyOutput("Claude Code\r\n> \r\n\u001B]777;notify;Done;Turn finished\u0007", 1_000L);
+        Assert.assertEquals(oscDet.evaluate(fgPython, staleDone, 2_500L).currentState(), ActivityState.WORKING);
+
+        // Live idle local agent (agentKind=CLAUDE, activeToolChildCount=0) stays TASK_FINISHED.
+        AnsiTerminalBuffer agentBuf = new AnsiTerminalBuffer(80, 24, 64);
+        TerminalAgentStateDetector agentDet = new TerminalAgentStateDetector(agentBuf);
+        agentDet.onPtyOutput("Claude Code\r\n> \r\n", 1_000L);
+        ProcSnapshot idleClaude =
+                new ProcSnapshot(1_000L, 2_600L, "claude", AgentKind.CLAUDE, "claude", 0, "", false, 0L);
+        Assert.assertEquals(
+                agentDet.evaluate(idleClaude, staleDone, 2_500L).currentState(),
+                ActivityState.TASK_FINISHED);
+    }
 }

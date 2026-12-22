@@ -43,12 +43,15 @@ import io.shafthq.chaosterm.core.PasteSanitizer;
 import io.shafthq.chaosterm.core.TerminalKeyEncoder;
 import io.shafthq.chaosterm.core.TerminalKeyEncoder.SpecialKey;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Two-Zone Chained Modifier Remote Key Dock, 23-key {@code Fn} tray, {@code ⚡ Raw}/{@code ⏎ Line}
@@ -82,6 +85,16 @@ final class TerminalKeyDockController {
 
         default boolean onVoicePttTouch(MotionEvent event) {
             return false;
+        }
+
+        default boolean isActivityStarted() {
+            return true;
+        }
+
+        default void showDialog(android.app.Dialog dialog) {
+            if (dialog != null) {
+                dialog.show();
+            }
         }
 
         default void onEmergencyStopRequested() {}
@@ -320,6 +333,14 @@ final class TerminalKeyDockController {
     private boolean rawInputMode = false;
     private boolean fnTrayExpanded = false;
     private boolean imeVisible = false;
+    private boolean lastHadDraftText = false;
+    private boolean composerLayoutInitialized = false;
+    private boolean lastTwoRowLine = false;
+    private boolean lastRawLayoutMode = false;
+    private boolean lastExpandHeaderRow = false;
+    // UI-thread only (matching pendingWireTasksBySession)
+    private final Map<String, ArrayDeque<String>> pendingIdleCommandQueues = new HashMap<>();
+    private final Set<String> busyQueueAwaitIdleSessions = new HashSet<>();
     private boolean lastImeSuppressCompose = false;
     private boolean suppressRawWatcher = false;
 
@@ -428,6 +449,8 @@ final class TerminalKeyDockController {
 
     void onDestroyCleanup() {
         clearAllPendingSessionWireTasks();
+        pendingIdleCommandQueues.clear();
+        busyQueueAwaitIdleSessions.clear();
         cancelActiveKeyRepeat();
         if (lastCommandEchoChip != null) {
             lastCommandEchoChip.removeCallbacks(hideEchoChipRunnable);
@@ -756,12 +779,8 @@ final class TerminalKeyDockController {
 
         commandEditText.setOnFocusChangeListener(
                 (v, hasFocus) -> {
-                    ThemePalette curPal = host.currentPalette();
-                    chatBubbleBg.setStroke(
-                            hasFocus ? Math.max(2, dp(2)) : dp(1),
-                            hasFocus
-                                    ? (rawInputMode ? curPal.accentCyan : curPal.accentBlue)
-                                    : curPal.border);
+                    syncComposerBubbleStroke();
+                    syncComposerResponsiveLayout(lastComposerScreenWidthDp);
                 });
 
         commandEditText.setOnKeyListener(
@@ -778,7 +797,14 @@ final class TerminalKeyDockController {
 
                     @Override
                     public void afterTextChanged(Editable s) {
-                        if (!rawInputMode || suppressRawWatcher || s == null || s.length() == 0) {
+                        if (!rawInputMode) {
+                            boolean hasDraft = s != null && s.length() > 0;
+                            if (hasDraft != lastHadDraftText) {
+                                syncComposerResponsiveLayout(lastComposerScreenWidthDp);
+                            }
+                            return;
+                        }
+                        if (suppressRawWatcher || s == null || s.length() == 0) {
                             return;
                         }
                         String residual = s.toString();
@@ -853,6 +879,14 @@ final class TerminalKeyDockController {
         lineHistoryStackLayout = new LinearLayout(activity);
         lineHistoryStackLayout.setOrientation(LinearLayout.HORIZONTAL);
         lineHistoryStackLayout.setGravity(Gravity.CENTER);
+        int histPillInset = dp(6);
+        lineHistoryStackLayout.setBackground(
+                new InsetDrawable(
+                        TerminalUiKit.roundedSurface(pal.bgCarbon, dp(14), dp(1), pal.border),
+                        0,
+                        histPillInset,
+                        0,
+                        histPillInset));
         int histW = dp(TerminalUiKit.COMPOSER_HISTORY_BUTTON_WIDTH_DP);
         int histH = dp(TerminalUiKit.COMPOSER_HISTORY_BUTTON_HEIGHT_DP);
         lineHistoryUpBtn =
@@ -1089,6 +1123,19 @@ final class TerminalKeyDockController {
         }
         boolean twoRowLine =
                 !rawInputMode && TerminalUiKit.useTwoRowLineComposer(lastComposerScreenWidthDp);
+        boolean hasDraftText = hasNonEmptyComposerDraft();
+        lastHadDraftText = hasDraftText;
+        boolean expandHeaderRow = twoRowLine && (imeVisible || hasDraftText);
+        if (composerLayoutInitialized
+                && lastTwoRowLine == twoRowLine
+                && lastRawLayoutMode == rawInputMode
+                && lastExpandHeaderRow == expandHeaderRow) {
+            return;
+        }
+        composerLayoutInitialized = true;
+        lastTwoRowLine = twoRowLine;
+        lastRawLayoutMode = rawInputMode;
+        lastExpandHeaderRow = expandHeaderRow;
         int targetH = dp(TerminalUiKit.MIN_TOUCH_TARGET_DP);
         int pasteW = dp(TerminalUiKit.COMPOSER_LINE_PASTE_WIDTH_DP);
         int histW = dp(TerminalUiKit.COMPOSER_HISTORY_BUTTON_WIDTH_DP) * 2;
@@ -1110,7 +1157,7 @@ final class TerminalKeyDockController {
                 cancelActiveKeyRepeat();
             }
             moveViewToParent(lineHistoryStackLayout, composerActionHeaderRow, 3, histLp);
-            composerActionHeaderRow.setVisibility(View.VISIBLE);
+            composerActionHeaderRow.setVisibility(expandHeaderRow ? View.VISIBLE : View.GONE);
         } else {
             moveViewToParent(inputModeToggleChip, composerInputRow, 0, modeLp);
             moveViewToParent(linePasteBtn, composerInputRow, 2, pasteLp);
@@ -1561,8 +1608,24 @@ final class TerminalKeyDockController {
         }
     }
 
+    void syncComposerBubbleStroke() {
+        if (chatBubbleBg == null || host == null) {
+            return;
+        }
+        ThemePalette curPal = host.currentPalette();
+        boolean activeVisualFocus =
+                imeVisible && commandEditText != null && commandEditText.hasFocus();
+        chatBubbleBg.setStroke(
+                activeVisualFocus ? Math.max(2, dp(2)) : dp(1),
+                activeVisualFocus
+                        ? (rawInputMode ? curPal.accentCyan : curPal.accentBlue)
+                        : curPal.border);
+    }
+
     void updateImeToggleUi(boolean visible) {
         this.imeVisible = visible;
+        syncComposerBubbleStroke();
+        syncComposerResponsiveLayout(lastComposerScreenWidthDp);
         ThemePalette pal = host.currentPalette();
         float density = activity.getResources().getDisplayMetrics().density;
         if (imeToggleBtn != null) {
@@ -2146,9 +2209,141 @@ final class TerminalKeyDockController {
         }
 
         String rawDraft =
-                commandEditText.getText() != null ? commandEditText.getText().toString() : "";
+                (commandEditText != null && commandEditText.getText() != null)
+                        ? commandEditText.getText().toString()
+                        : "";
         final TerminalSessionModel activeSession =
                 wsClient != null ? wsClient.getSession(sid) : null;
+        if (activeSession != null
+                && activeSession.isWorking()
+                && !isActiveSessionInAltScreen()
+                && !rawDraft.trim().isEmpty()) {
+            confirmOrQueueBusyComposerSend(sid, rawDraft);
+            return;
+        }
+        dispatchApprovedLineComposerDraft(sid, rawDraft, activeSession);
+    }
+
+    private void confirmOrQueueBusyComposerSend(String sid, String rawDraft) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        ArrayDeque<String> existing = pendingIdleCommandQueues.get(sid);
+        boolean hasQueued = existing != null && !existing.isEmpty();
+        String positiveLabel = hasQueued ? "Replace queued command" : "Queue for idle prompt";
+        String msg =
+                hasQueued
+                        ? "A command is already queued for this session. Replace it until the current job finishes cleanly, or send directly to stdin now?"
+                        : "Queue this command until the current job finishes cleanly, or send directly to stdin now?";
+        android.app.AlertDialog dialog =
+                TerminalUiKit.newThemedAlertDialogBuilder(activity, host.currentPalette())
+                        .setTitle("Foreground command running")
+                        .setMessage(msg)
+                        .setPositiveButton(
+                                positiveLabel,
+                                (d, w) -> {
+                                    if (activity == null
+                                            || activity.isFinishing()
+                                            || activity.isDestroyed()) {
+                                        return;
+                                    }
+                                    TerminalSessionModel cur =
+                                            wsClient != null ? wsClient.getSession(sid) : null;
+                                    if (cur == null || !cur.running()) {
+                                        clearQueuedCommandsForSession(sid);
+                                        return;
+                                    }
+                                    if (!cur.isWorking()
+                                            && !cur.needsInput()
+                                            && !cur.isInAltScreen()) {
+                                        dispatchApprovedLineComposerDraft(sid, rawDraft, cur);
+                                        return;
+                                    }
+                                    ArrayDeque<String> q =
+                                            pendingIdleCommandQueues.computeIfAbsent(
+                                                    sid, k -> new ArrayDeque<>(1));
+                                    q.clear();
+                                    q.addLast(rawDraft);
+                                    busyQueueAwaitIdleSessions.add(sid);
+                                    if (sid.equals(host.activeSessionId())) {
+                                        clearComposerDraftQuietlyIfPresent();
+                                    }
+                                    syncComposerResponsiveLayout(lastComposerScreenWidthDp);
+                                })
+                        .setNeutralButton(
+                                "Send to stdin now",
+                                (d, w) -> {
+                                    if (activity == null
+                                            || activity.isFinishing()
+                                            || activity.isDestroyed()) {
+                                        return;
+                                    }
+                                    TerminalSessionModel cur =
+                                            wsClient != null ? wsClient.getSession(sid) : null;
+                                    if (cur == null || !cur.running()) {
+                                        clearQueuedCommandsForSession(sid);
+                                        return;
+                                    }
+                                    dispatchApprovedLineComposerDraft(sid, rawDraft, cur);
+                                })
+                        .setNegativeButton("Cancel", null)
+                        .create();
+        host.showDialog(dialog);
+    }
+
+    void clearAllQueuedCommands() {
+        pendingIdleCommandQueues.clear();
+        busyQueueAwaitIdleSessions.clear();
+    }
+
+    void clearQueuedCommandsForSession(String sid) {
+        if (sid == null) {
+            return;
+        }
+        pendingIdleCommandQueues.remove(sid);
+        busyQueueAwaitIdleSessions.remove(sid);
+    }
+
+    void drainQueuedCommandsIfSessionIdle(String sid) {
+        if (sid == null
+                || wsClient == null
+                || activity == null
+                || activity.isFinishing()
+                || activity.isDestroyed()
+                || !host.isActivityStarted()) {
+            return;
+        }
+        TerminalSessionModel sess = wsClient.getSession(sid);
+        if (sess == null || !sess.running()) {
+            clearQueuedCommandsForSession(sid);
+            return;
+        }
+        if (sess.isWorking()) {
+            busyQueueAwaitIdleSessions.add(sid);
+            return;
+        }
+        if (rawInputMode
+                || hasNonEmptyComposerDraft()
+                || sess.needsInput()
+                || sess.isInAltScreen()
+                || !sid.equals(host.activeSessionId())) {
+            return;
+        }
+        if (!busyQueueAwaitIdleSessions.remove(sid)) {
+            return;
+        }
+        ArrayDeque<String> q = pendingIdleCommandQueues.remove(sid);
+        if (q == null || q.isEmpty()) {
+            return;
+        }
+        String nextDraft = q.pollFirst();
+        if (nextDraft != null && !nextDraft.trim().isEmpty()) {
+            dispatchApprovedLineComposerDraft(sid, nextDraft, sess);
+        }
+    }
+
+    private void dispatchApprovedLineComposerDraft(
+            String sid, String rawDraft, TerminalSessionModel activeSession) {
         final boolean useBpForMultiLine = shouldUseBracketedPasteForSession(activeSession, true);
         List<String> wireFrames = buildLineComposerSendWireFrames(rawDraft, useBpForMultiLine);
         if (wireFrames.isEmpty()) {
@@ -2603,9 +2798,7 @@ final class TerminalKeyDockController {
             commandEditText.requestFocus();
 
             syncComposerResponsiveLayout(lastComposerScreenWidthDp);
-            chatBubbleBg.setStroke(
-                    commandEditText.hasFocus() ? Math.max(2, dp(2)) : dp(1),
-                    commandEditText.hasFocus() ? pal.accentCyan : pal.border);
+            syncComposerBubbleStroke();
         } else {
             inputModeToggleChip.setImageDrawable(
                     TerminalVectorIcons.createComposerModeDrawable(
@@ -2640,9 +2833,7 @@ final class TerminalKeyDockController {
 
             syncComposerResponsiveLayout(lastComposerScreenWidthDp);
             syncHistoryButtonsUi();
-            chatBubbleBg.setStroke(
-                    commandEditText.hasFocus() ? Math.max(2, dp(2)) : dp(1),
-                    commandEditText.hasFocus() ? pal.accentBlue : pal.border);
+            syncComposerBubbleStroke();
         }
 
         lastImeSuppressCompose = !(rawInputMode || modMachine.hasAnyActive());
@@ -2855,10 +3046,7 @@ final class TerminalKeyDockController {
         }
         if (chatBubbleBg != null) {
             chatBubbleBg.setColor(pal.bgElevated);
-            boolean focused = commandEditText != null && commandEditText.hasFocus();
-            chatBubbleBg.setStroke(
-                    focused ? Math.max(2, dp(2)) : dp(1),
-                    focused ? (rawInputMode ? pal.accentCyan : pal.accentBlue) : pal.border);
+            syncComposerBubbleStroke();
         }
         if (inputModeToggleChip != null && inputModeToggleBg != null) {
             inputModeToggleChip.setImageDrawable(
@@ -2880,6 +3068,16 @@ final class TerminalKeyDockController {
                     TerminalVectorIcons.createClipboardPasteDrawable(density, pal.textPrimary));
         }
         syncHistoryButtonsUi();
+        if (lineHistoryStackLayout != null && pal != null) {
+            int histPillInset = dp(6);
+            lineHistoryStackLayout.setBackground(
+                    new InsetDrawable(
+                            TerminalUiKit.roundedSurface(pal.bgCarbon, dp(14), dp(1), pal.border),
+                            0,
+                            histPillInset,
+                            0,
+                            histPillInset));
+        }
         if (sendButton != null) {
             GradientDrawable sendCircle = new GradientDrawable();
             sendCircle.setShape(GradientDrawable.OVAL);

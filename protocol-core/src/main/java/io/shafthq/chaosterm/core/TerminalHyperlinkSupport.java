@@ -237,6 +237,151 @@ public final class TerminalHyperlinkSupport {
         return raw.substring(0, end);
     }
 
+    public record PathHit(String posixPath, int startCol0, int endCol0) {}
+
+    public static PathHit findPosixPathAcrossWrap(
+            java.util.List<String> lines, int row1Based, int col1Based) {
+        if (lines == null || row1Based < 1 || row1Based > lines.size()) {
+            return null;
+        }
+        int rowIdx = row1Based - 1;
+        String cur = lines.get(rowIdx);
+        if (cur == null || cur.isEmpty()) {
+            return null;
+        }
+        final int maxWrappedRows = 4;
+        int first = rowIdx;
+        int last = rowIdx;
+        while (first > 0 && (last - first + 1) < maxWrappedRows) {
+            String prev = lines.get(first - 1);
+            String head = lines.get(first);
+            if (prev != null && !prev.isEmpty()
+                    && head != null && !head.isEmpty()
+                    && !Character.isWhitespace(prev.charAt(prev.length() - 1))
+                    && !Character.isWhitespace(head.charAt(0))) {
+                first--;
+            } else {
+                break;
+            }
+        }
+        while (last + 1 < lines.size() && (last - first + 1) < maxWrappedRows) {
+            String tail = lines.get(last);
+            String next = lines.get(last + 1);
+            if (tail != null && !tail.isEmpty()
+                    && next != null && !next.isEmpty()
+                    && !Character.isWhitespace(tail.charAt(tail.length() - 1))
+                    && !Character.isWhitespace(next.charAt(0))) {
+                last++;
+            } else {
+                break;
+            }
+        }
+        if (first == last) {
+            return findPosixPathAt(cur, col1Based);
+        }
+        StringBuilder joined = new StringBuilder();
+        int curOffset = 0;
+        for (int r = first; r <= last; r++) {
+            if (r == rowIdx) {
+                curOffset = joined.length();
+            }
+            joined.append(lines.get(r));
+        }
+        return findPosixPathAt(joined.toString(), curOffset + col1Based);
+    }
+
+    public static PathHit findPosixPathAt(String line, int col1Based) {
+        if (line == null || line.isEmpty() || col1Based < 1) {
+            return null;
+        }
+        int idx = Math.min(line.length() - 1, Math.max(0, col1Based - 1));
+        int start = idx;
+        while (start > 0 && !Character.isWhitespace(line.charAt(start - 1))) {
+            start--;
+        }
+        int end = idx;
+        while (end + 1 < line.length() && !Character.isWhitespace(line.charAt(end + 1))) {
+            end++;
+        }
+        String rawToken = line.substring(start, end + 1);
+        String cleaned = stripHiddenAndBidiChars(rawToken);
+        if (cleaned.length() != rawToken.length()) {
+            return null;
+        }
+        for (int i = 0; i < cleaned.length(); i++) {
+            char c = cleaned.charAt(i);
+            if (c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F)) {
+                return null;
+            }
+        }
+        String token = stripTrailingPunctuation(cleaned);
+        int trimmedLen = token.length();
+        String lower = token.toLowerCase(Locale.ROOT);
+        if (lower.contains("://")
+                || lower.startsWith("file:")
+                || lower.startsWith("http:")
+                || lower.startsWith("https:")
+                || lower.startsWith("javascript:")
+                || lower.startsWith("data:")
+                || lower.startsWith("intent:")) {
+            return null;
+        }
+        int prefixOffset = 0;
+        int slashIdx = token.indexOf('/');
+        if (slashIdx > 0 && token.charAt(0) != '~' && token.charAt(0) != '.') {
+            int colonPath = token.indexOf(":/");
+            if (colonPath >= 0) {
+                String prefix = token.substring(0, colonPath);
+                if (!isDiagnosticPathPrefix(prefix)) {
+                    return null;
+                }
+                prefixOffset = colonPath + 1;
+                token = token.substring(prefixOffset);
+            }
+        }
+        if (!(token.startsWith("/") || token.startsWith("~/") || token.startsWith("./"))) {
+            return null;
+        }
+        if (token.startsWith("//") || token.length() < 3) {
+            return null;
+        }
+        for (String seg : token.split("/", -1)) {
+            if ("..".equals(seg)) {
+                return null;
+            }
+        }
+        return new PathHit(token, start + prefixOffset, start + trimmedLen);
+    }
+
+    private static boolean isDiagnosticPathPrefix(String prefix) {
+        if (prefix == null || prefix.length() < 2) {
+            return false;
+        }
+        String lower = prefix.toLowerCase(Locale.ROOT);
+        if (lower.equals("http")
+                || lower.equals("https")
+                || lower.equals("file")
+                || lower.equals("javascript")
+                || lower.equals("data")
+                || lower.equals("intent")) {
+            return false;
+        }
+        for (int i = 0; i < prefix.length(); i++) {
+            char c = prefix.charAt(i);
+            boolean ok =
+                    (c >= 'a' && c <= 'z')
+                            || (c >= 'A' && c <= 'Z')
+                            || (c >= '0' && c <= '9')
+                            || c == '.'
+                            || c == '_'
+                            || c == '-';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public static UrlHit findHttpUrlAcrossWrap(java.util.List<String> lines, int row1Based, int col1Based) {
         if (lines == null || row1Based < 1 || row1Based > lines.size()) {
             return null;

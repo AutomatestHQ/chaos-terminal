@@ -3,7 +3,6 @@ package io.shafthq.chaosterm.android;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
-import android.graphics.Color;
 import android.os.Build;
 import android.view.View;
 import android.view.Window;
@@ -323,33 +322,111 @@ public final class ThemePalette {
         boolean defaultBg =
                 (rawBgArgb >>> 24) == 0 || rawBgArgb == AnsiTerminalBuffer.DEFAULT_BG_ARGB;
         if (!isLight) {
-            return rawFgArgb;
+            if (!defaultBg || rawFgArgb == AnsiTerminalBuffer.DEFAULT_FG_ARGB) {
+                return rawFgArgb;
+            }
+            int alpha = (rawFgArgb >>> 24) & 0xFF;
+            if (alpha == 0) {
+                return rawFgArgb;
+            }
+            int r = (rawFgArgb >>> 16) & 0xFF;
+            int g = (rawFgArgb >>> 8) & 0xFF;
+            int b = rawFgArgb & 0xFF;
+            if (r < 32 && g < 32 && b >= 180) {
+                return (alpha << 24) | (cmdBubbleFg & 0x00FFFFFF);
+            }
+            double bgLuma =
+                    wcagLuminance(
+                            (terminalBg >>> 16) & 0xFF, (terminalBg >>> 8) & 0xFF, terminalBg & 0xFF);
+            if (wcagContrast(wcagLuminance(r, g, b), bgLuma) >= 4.5) {
+                return rawFgArgb;
+            }
+            int maxC = Math.max(r, Math.max(g, b));
+            int minC = Math.min(r, Math.min(g, b));
+            if ((maxC - minC) < 28) {
+                return (alpha << 24) | (textMuted & 0x00FFFFFF);
+            }
+            float[] hsv = HSV_SCRATCH.get();
+            rgbToHsv(r, g, b, hsv);
+            float h = hsv[0];
+            float s = hsv[1];
+            float v = Math.max(hsv[2], 0.90f);
+            int candidate = hsvToArgb(alpha, h, s, v);
+            for (int iter = 0; iter < 16; iter++) {
+                int cr = (candidate >>> 16) & 0xFF;
+                int cg = (candidate >>> 8) & 0xFF;
+                int cb = candidate & 0xFF;
+                if (wcagContrast(wcagLuminance(cr, cg, cb), bgLuma) >= 4.5) {
+                    return candidate;
+                }
+                if (v < 1.0f) {
+                    v = Math.min(1.0f, v + 0.05f);
+                } else if (s > 0.0f) {
+                    s = Math.max(0.0f, s - 0.06f);
+                } else {
+                    break;
+                }
+                candidate = hsvToArgb(alpha, h, s, v);
+            }
+            int cr = (candidate >>> 16) & 0xFF;
+            int cg = (candidate >>> 8) & 0xFF;
+            int cb = candidate & 0xFF;
+            return wcagContrast(wcagLuminance(cr, cg, cb), bgLuma) >= 4.5
+                    ? candidate
+                    : ((alpha << 24) | 0x00F2F7FF);
         }
         if (defaultBg) {
             if (rawFgArgb == AnsiTerminalBuffer.DEFAULT_FG_ARGB) {
                 return terminalFg;
             }
+            int alpha = (rawFgArgb >>> 24) & 0xFF;
+            if (alpha == 0) {
+                return rawFgArgb;
+            }
             // Adapt light/bright ANSI foreground colors so text is always crisp on light canvas
             int r = (rawFgArgb >>> 16) & 0xFF;
             int g = (rawFgArgb >>> 8) & 0xFF;
             int b = rawFgArgb & 0xFF;
-            float luma = relativeLuma(r, g, b);
-            if (luma > 0.48f) {
-                // Near-neutral whites / light grays -> deep readable slate
-                int maxC = Math.max(r, Math.max(g, b));
-                int minC = Math.min(r, Math.min(g, b));
-                if ((maxC - minC) < 28) {
-                    int inv = Math.max(15, Math.min(100, Math.round((1.0f - luma) * 180f + 15f)));
-                    return 0xFF000000 | (inv << 16) | (inv << 8) | Math.min(255, inv + 12);
-                }
-                // Chromatic bright ANSI colors (yellow, cyan, green, etc.) -> darken preserving hue
-                float[] hsv = HSV_SCRATCH.get();
-                Color.RGBToHSV(r, g, b, hsv);
-                hsv[1] = Math.min(1.0f, Math.max(hsv[1], 0.65f));
-                hsv[2] = Math.min(hsv[2], 0.52f);
-                return Color.HSVToColor(0xFF, hsv);
+            double bgLuma =
+                    wcagLuminance(
+                            (terminalBg >>> 16) & 0xFF, (terminalBg >>> 8) & 0xFF, terminalBg & 0xFF);
+            if (wcagContrast(wcagLuminance(r, g, b), bgLuma) >= 4.5) {
+                return rawFgArgb;
             }
-            return rawFgArgb;
+            int maxC = Math.max(r, Math.max(g, b));
+            int minC = Math.min(r, Math.min(g, b));
+            if ((maxC - minC) < 28) {
+                float luma = relativeLuma(r, g, b);
+                int inv = Math.max(15, Math.min(100, Math.round((1.0f - luma) * 180f + 15f)));
+                int neutral = (alpha << 24) | (inv << 16) | (inv << 8) | Math.min(255, inv + 12);
+                int nr = (neutral >>> 16) & 0xFF;
+                int ng = (neutral >>> 8) & 0xFF;
+                int nb = neutral & 0xFF;
+                return wcagContrast(wcagLuminance(nr, ng, nb), bgLuma) >= 4.5
+                        ? neutral
+                        : ((alpha << 24) | (terminalFg & 0x00FFFFFF));
+            }
+            // Chromatic bright ANSI colors (yellow, cyan, green, etc.) -> darken preserving hue to WCAG AA
+            float[] hsv = HSV_SCRATCH.get();
+            rgbToHsv(r, g, b, hsv);
+            float h = hsv[0];
+            float s = Math.min(1.0f, Math.max(hsv[1], 0.65f));
+            float v = Math.min(hsv[2], 0.52f);
+            int candidate = hsvToArgb(alpha, h, s, v);
+            for (int iter = 0; iter < 16; iter++) {
+                int cr = (candidate >>> 16) & 0xFF;
+                int cg = (candidate >>> 8) & 0xFF;
+                int cb = candidate & 0xFF;
+                if (wcagContrast(wcagLuminance(cr, cg, cb), bgLuma) >= 4.5) {
+                    return candidate;
+                }
+                if (v <= 0.0f) {
+                    break;
+                }
+                v = Math.max(0.0f, v - 0.05f);
+                candidate = hsvToArgb(alpha, h, s, v);
+            }
+            return (alpha << 24) | (terminalFg & 0x00FFFFFF);
         }
         // Explicit non-default cell background (e.g. TUI status bar): keep fg readable against rawBg
         if (rawFgArgb == AnsiTerminalBuffer.DEFAULT_FG_ARGB) {
@@ -380,5 +457,85 @@ public final class ThemePalette {
 
     private static float relativeLuma(int r, int g, int b) {
         return (0.299f * r + 0.587f * g + 0.114f * b) / 255.0f;
+    }
+
+    private static double wcagLuminance(int r, int g, int b) {
+        return 0.2126 * wcagLinearize(r / 255.0)
+                + 0.7152 * wcagLinearize(g / 255.0)
+                + 0.0722 * wcagLinearize(b / 255.0);
+    }
+
+    private static double wcagLinearize(double srgb) {
+        return (srgb <= 0.04045) ? (srgb / 12.92) : Math.pow((srgb + 0.055) / 1.055, 2.4);
+    }
+
+    private static double wcagContrast(double l1, double l2) {
+        double lighter = Math.max(l1, l2);
+        double darker = Math.min(l1, l2);
+        return (lighter + 0.05) / (darker + 0.05);
+    }
+
+    private static void rgbToHsv(int r, int g, int b, float[] out) {
+        float rf = r / 255.0f;
+        float gf = g / 255.0f;
+        float bf = b / 255.0f;
+        float max = Math.max(rf, Math.max(gf, bf));
+        float min = Math.min(rf, Math.min(gf, bf));
+        float delta = max - min;
+        float h;
+        if (delta == 0.0f) {
+            h = 0.0f;
+        } else if (max == rf) {
+            h = 60.0f * (((gf - bf) / delta) % 6.0f);
+        } else if (max == gf) {
+            h = 60.0f * (((bf - rf) / delta) + 2.0f);
+        } else {
+            h = 60.0f * (((rf - gf) / delta) + 4.0f);
+        }
+        if (h < 0.0f) {
+            h += 360.0f;
+        }
+        out[0] = h;
+        out[1] = max == 0.0f ? 0.0f : (delta / max);
+        out[2] = max;
+    }
+
+    private static int hsvToArgb(int alpha, float h, float s, float v) {
+        float hh = ((h % 360.0f) + 360.0f) % 360.0f;
+        float c = v * s;
+        float x = c * (1.0f - Math.abs(((hh / 60.0f) % 2.0f) - 1.0f));
+        float m = v - c;
+        float rf;
+        float gf;
+        float bf;
+        if (hh < 60.0f) {
+            rf = c;
+            gf = x;
+            bf = 0.0f;
+        } else if (hh < 120.0f) {
+            rf = x;
+            gf = c;
+            bf = 0.0f;
+        } else if (hh < 180.0f) {
+            rf = 0.0f;
+            gf = c;
+            bf = x;
+        } else if (hh < 240.0f) {
+            rf = 0.0f;
+            gf = x;
+            bf = c;
+        } else if (hh < 300.0f) {
+            rf = x;
+            gf = 0.0f;
+            bf = c;
+        } else {
+            rf = c;
+            gf = 0.0f;
+            bf = x;
+        }
+        int r = Math.max(0, Math.min(255, Math.round((rf + m) * 255.0f)));
+        int g = Math.max(0, Math.min(255, Math.round((gf + m) * 255.0f)));
+        int b = Math.max(0, Math.min(255, Math.round((bf + m) * 255.0f)));
+        return ((alpha & 0xFF) << 24) | (r << 16) | (g << 8) | b;
     }
 }
