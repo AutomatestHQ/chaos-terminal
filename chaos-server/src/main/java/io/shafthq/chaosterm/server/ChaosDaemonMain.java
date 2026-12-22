@@ -1872,9 +1872,7 @@ public final class ChaosDaemonMain {
                             // RETRO-CARBON-12 / CWE-214: Pass Cloudflare tunnel token strictly via environment!
                             pb.environment().put("TUNNEL_TOKEN", token);
                         }
-                        pb.redirectInput(ProcessBuilder.Redirect.DISCARD);
-                        pb.redirectErrorStream(true);
-                        pb.redirectOutput(ProcessBuilder.Redirect.to(tunnelLog.toFile()));
+                        configureDetachedTunnelIo(pb, tunnelLog);
                         Process proc = pb.start();
                         ProcessHandle handle = proc.toHandle();
                         activeTunnelProc.set(handle);
@@ -2012,7 +2010,15 @@ public final class ChaosDaemonMain {
         supervisor.start();
     }
 
-    private static Path prepareOwnerOnlyTunnelLogFile(Path stateDir) throws IOException {
+    static void configureDetachedTunnelIo(ProcessBuilder pb, Path tunnelLog) {
+        String osName = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        Path nullDevice = Path.of(osName.contains("win") ? "NUL" : "/dev/null");
+        pb.redirectInput(ProcessBuilder.Redirect.from(nullDevice.toFile()));
+        pb.redirectErrorStream(true);
+        pb.redirectOutput(ProcessBuilder.Redirect.to(tunnelLog.toFile()));
+    }
+
+    static Path prepareOwnerOnlyTunnelLogFile(Path stateDir) throws IOException {
         Path target = (stateDir != null)
                 ? stateDir.resolve(PERSISTED_TUNNEL_LOG_FILE)
                 : Files.createTempFile("chaosterm-cloudflared-", ".log");
