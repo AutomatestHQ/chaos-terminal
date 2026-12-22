@@ -112,6 +112,16 @@ public final class CompanionHudLiveSource {
         return overlay;
     }
 
+    public static String readPublishedOverlayJson(Map<String, String> env) {
+        Map<String, String> safeEnv = env == null ? Map.of() : env;
+        String controlJson = readBoundedRawJson(controlHudPath(safeEnv));
+        if (controlJson != null) {
+            return controlJson;
+        }
+        String companionJson = readBoundedRawJson(resolveCompanionStatusPath(safeEnv));
+        return companionJson == null ? "" : companionJson;
+    }
+
     public static boolean pingKeepAlive(Map<String, String> env, TransportRetryPolicy policy, long nowMs) {
         String url = env == null ? "" : trimToEmpty(env.get(ENV_KEEPALIVE_URL));
         if (url.isEmpty()) {

@@ -2005,6 +2005,11 @@ public final class MainActivity extends Activity
     }
 
     @Override
+    public void onOverlayOpResult(String resultJson) {
+        OverlayInspectorSheet.applyOpResult(resultJson);
+    }
+
+    @Override
     public void onMobileOverlay(MobileOverlayInspectors.Snapshot snapshot) {
         if (statusPillOverlay == null) {
             return;
@@ -2018,14 +2023,27 @@ public final class MainActivity extends Activity
         rebuildCompanionOverlayLabel();
         if (MobileOverlayInspectors.formatInspectorSheet(lastOverlaySnapshot).isEmpty()) {
             dismissOverlayInspectorIfShown();
+        } else if (overlayInspectorDialog != null && overlayInspectorDialog.isShowing()) {
+            OverlayInspectorSheet.refresh(
+                    overlayInspectorDialog,
+                    lastOverlaySnapshot,
+                    requestJson -> wsClient != null && wsClient.sendOverlayOp(requestJson));
         }
     }
 
     private void maybeOpenOverlayInspector() {
+        if (overlayInspectorDialog != null && overlayInspectorDialog.isShowing()) {
+            return;
+        }
         if (MobileOverlayInspectors.formatInspectorSheet(lastOverlaySnapshot).isEmpty()) {
             return;
         }
-        Dialog sheet = OverlayInspectorSheet.show(this, currentPalette(), lastOverlaySnapshot);
+        Dialog sheet =
+                OverlayInspectorSheet.show(
+                        this,
+                        currentPalette(),
+                        lastOverlaySnapshot,
+                        requestJson -> wsClient != null && wsClient.sendOverlayOp(requestJson));
         if (sheet != null) {
             overlayInspectorDialog = sheet;
             showTrackedDialog(sheet);

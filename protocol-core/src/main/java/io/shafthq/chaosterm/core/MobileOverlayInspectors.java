@@ -288,6 +288,9 @@ public final class MobileOverlayInspectors {
         }
         if (snap.otel().visible()) {
             appendPill(sb, "OTEL:" + snap.otel().llmCalls() + "/" + snap.otel().toolCalls());
+            if (snap.otel().costMilliUsd() > 0) {
+                appendPill(sb, "COST:" + formatUsdMilli(snap.otel().costMilliUsd()));
+            }
             if (snap.otel().loopWarning()) {
                 appendPill(sb, "LOOP");
             }
@@ -311,30 +314,193 @@ public final class MobileOverlayInspectors {
     }
 
     /**
-     * Full SIGWINCH-free inspector body. Empty when {@code diff_state} is omitted.
+     * Full SIGWINCH-free inspector body. Empty when every overlay field is omitted.
      * Preview and recovery stay at the already-capped 2000-char limit.
      */
     public static String formatInspectorSheet(Snapshot snapshot) {
         Snapshot snap = snapshot == null ? Snapshot.empty() : snapshot;
-        if (!snap.diffState().visible()) {
+        if (!snap.visible()) {
             return "";
         }
         StringBuilder sb = new StringBuilder();
-        sb.append("DIFF:+")
-                .append(snap.diffState().added())
-                .append("/~")
-                .append(snap.diffState().changed())
-                .append("/-")
-                .append(snap.diffState().removed());
-        String preview = snap.diffState().preview();
-        if (!preview.isEmpty()) {
-            sb.append('\n').append(preview);
+        if (snap.diffState().visible()) {
+            sb.append("DIFF:+")
+                    .append(snap.diffState().added())
+                    .append("/~")
+                    .append(snap.diffState().changed())
+                    .append("/-")
+                    .append(snap.diffState().removed());
+            String preview = snap.diffState().preview();
+            if (!preview.isEmpty()) {
+                sb.append('\n').append(preview);
+            }
+            String recovery = snap.diffState().recoveryNote();
+            if (!recovery.isEmpty()) {
+                sb.append('\n').append(recovery);
+            }
         }
-        String recovery = snap.diffState().recoveryNote();
-        if (!recovery.isEmpty()) {
-            sb.append('\n').append(recovery);
+        if (snap.memfs().visible()) {
+            appendSheetLine(
+                    sb,
+                    "MEMFS:"
+                            + snap.memfs().usedChars()
+                            + "/"
+                            + snap.memfs().maxChars()
+                            + " "
+                            + snap.memfs().pct()
+                            + "%");
+            if (snap.memfs().stale()) {
+                appendSheetLine(sb, "STALE");
+            }
+            if (snap.memfs().recompileNeeded()) {
+                appendSheetLine(sb, "RECOMPILE");
+            }
+        }
+        if (snap.otel().visible()) {
+            appendSheetLine(
+                    sb, "OTEL:" + snap.otel().llmCalls() + "/" + snap.otel().toolCalls());
+            if (snap.otel().costMilliUsd() > 0) {
+                appendSheetLine(sb, "COST:" + formatUsdMilli(snap.otel().costMilliUsd()));
+            }
+            if (snap.otel().loopWarning()) {
+                appendSheetLine(sb, "LOOP");
+            }
+        }
+        if (snap.subordinate().visible()) {
+            if (snap.subordinate().canCancelChild()) {
+                appendSheetLine(sb, "CHILD:" + snap.subordinate().childId());
+            }
+            if (snap.subordinate().canRestoreShadow()) {
+                appendSheetLine(sb, "SHADOW:" + snap.subordinate().snapshotId());
+            }
         }
         return sb.toString();
+    }
+
+    /**
+     * Overlay actions dispatch over pinned mTLS when the daemon has a live handler.
+     * The daemon still fail-closes when Control cannot run the op.
+     */
+    public static boolean overlayActionsDispatch() {
+        return true;
+    }
+
+    public static String failClosedActionNote(String op) {
+        if (op == null || op.trim().isEmpty()) {
+            return "";
+        }
+        return "Live handler refused. " + op.trim() + " stays local.";
+    }
+
+    public static String overlayOpSentNote(String op) {
+        if (op == null || op.trim().isEmpty()) {
+            return "";
+        }
+        return "Sent " + op.trim() + " over pinned mTLS.";
+    }
+
+    public static String overlayOpResultNote(String resultJson) {
+        if (resultJson == null || resultJson.trim().isEmpty()) {
+            return "Live handler refused. overlay op stays local.";
+        }
+        String trimmed = resultJson.trim();
+        if (trimmed.contains("\"ok\":true") || trimmed.contains("\"ok\": true")) {
+            return "Live handler accepted the overlay op.";
+        }
+        String code = overlayErrorCode(trimmed);
+        if (!code.isEmpty()) {
+            return "Live handler refused. " + code;
+        }
+        return "Live handler refused. overlay op stays local.";
+    }
+
+    private static String overlayErrorCode(String resultJson) {
+        String key = "\"error_code\"";
+        int hit = resultJson.indexOf(key);
+        if (hit < 0) {
+            return "";
+        }
+        int colon = resultJson.indexOf(':', hit + key.length());
+        if (colon < 0) {
+            return "";
+        }
+        int i = colon + 1;
+        while (i < resultJson.length() && (resultJson.charAt(i) == ' ' || resultJson.charAt(i) == '\t')) {
+            i++;
+        }
+        if (i >= resultJson.length() || resultJson.charAt(i) != '"') {
+            return "";
+        }
+        int start = i + 1;
+        int end = start;
+        while (end < resultJson.length() && resultJson.charAt(end) != '"') {
+            char c = resultJson.charAt(end);
+            boolean ok =
+                    (c >= 'A' && c <= 'Z')
+                            || (c >= 'a' && c <= 'z')
+                            || (c >= '0' && c <= '9')
+                            || c == '_'
+                            || c == '-';
+            if (!ok) {
+                return "";
+            }
+            end++;
+        }
+        if (end >= resultJson.length() || end == start || end - start > 64) {
+            return "";
+        }
+        return resultJson.substring(start, end);
+    }
+
+    /**
+     * Keep a publisher-written empty {@code diff_state} on status JSON.
+     * UI pills still hide a zero-count empty preview.
+     */
+    public static String includePublishedDiffState(String hudJson, String publishedJson) {
+        String hud = hudJson == null ? "" : hudJson.trim();
+        if (hud.isEmpty() || hud.charAt(0) != '{' || hud.charAt(hud.length() - 1) != '}') {
+            return hud;
+        }
+        if (hud.contains("\"diff_state\"")) {
+            return hud;
+        }
+        if (publishedJson == null || publishedJson.trim().isEmpty()) {
+            return hud;
+        }
+        Snapshot published = parseStatusJson(publishedJson);
+        Map<String, Object> map;
+        try {
+            map =
+                    StrictJson.parseObjectRejectingDuplicateKeys(
+                            publishedJson.trim(), MAX_JSON_CHARS, StrictJson.DEFAULT_MAX_DEPTH);
+        } catch (RuntimeException ignored) {
+            return hud;
+        }
+        if (map == null || !map.containsKey("diff_state")) {
+            return hud;
+        }
+        StringBuilder extra = new StringBuilder(96);
+        extra.append("\"diff_state\":{\"added\":")
+                .append(published.diffState().added())
+                .append(",\"changed\":")
+                .append(published.diffState().changed())
+                .append(",\"removed\":")
+                .append(published.diffState().removed())
+                .append(",\"preview\":");
+        appendJsonString(extra, published.diffState().preview());
+        extra.append(",\"recovery_note\":");
+        appendJsonString(extra, published.diffState().recoveryNote());
+        extra.append('}');
+        String merged;
+        if (hud.length() == 2) {
+            merged = "{" + extra + "}";
+        } else {
+            merged = hud.substring(0, hud.length() - 1) + "," + extra + "}";
+        }
+        if (merged.length() > MAX_JSON_CHARS) {
+            return hud;
+        }
+        return merged;
     }
 
     public static String childCancelRequest(Snapshot snapshot) {
@@ -391,6 +557,29 @@ public final class MobileOverlayInspectors {
         return false;
     }
 
+    static String formatUsdMilli(int costMilliUsd) {
+        int milli = Math.max(0, costMilliUsd);
+        int dollars = milli / 1000;
+        int rem = milli % 1000;
+        StringBuilder sb = new StringBuilder(8);
+        sb.append('$').append(dollars).append('.');
+        if (rem < 100) {
+            sb.append('0');
+        }
+        if (rem < 10) {
+            sb.append('0');
+        }
+        sb.append(rem);
+        return sb.toString();
+    }
+
+    private static void appendSheetLine(StringBuilder sb, String line) {
+        if (sb.length() > 0) {
+            sb.append('\n');
+        }
+        sb.append(line);
+    }
+
     static String compactText(String raw) {
         if (raw == null || raw.isEmpty()) {
             return "";
@@ -405,11 +594,50 @@ public final class MobileOverlayInspectors {
         if (raw == null) {
             return "";
         }
-        String redacted = SensitiveTokenRedactor.redact(raw);
+        String redacted = redactOverlayPreview(SensitiveTokenRedactor.redact(raw));
         if (redacted.length() <= MAX_PREVIEW_CHARS) {
             return redacted;
         }
         return redacted.substring(0, MAX_PREVIEW_CHARS);
+    }
+
+    static String redactOverlayPreview(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        return redactMediaUserPaths(raw);
+    }
+
+    private static String redactMediaUserPaths(String raw) {
+        StringBuilder out = null;
+        int copied = 0;
+        int i = 0;
+        while (i < raw.length()) {
+            int hit = raw.indexOf("/media/", i);
+            if (hit < 0) {
+                break;
+            }
+            int userStart = hit + 7;
+            int userEnd = userStart;
+            while (userEnd < raw.length() && raw.charAt(userEnd) != '/' && raw.charAt(userEnd) > ' ') {
+                userEnd++;
+            }
+            if (userEnd > userStart && userEnd < raw.length() && raw.charAt(userEnd) == '/') {
+                if (out == null) {
+                    out = new StringBuilder(raw.length());
+                }
+                out.append(raw, copied, hit).append('~');
+                copied = userEnd;
+                i = userEnd;
+            } else {
+                i = hit + 1;
+            }
+        }
+        if (out == null) {
+            return raw;
+        }
+        out.append(raw, copied, raw.length());
+        return out.toString();
     }
 
     static String sanitizeId(String raw) {

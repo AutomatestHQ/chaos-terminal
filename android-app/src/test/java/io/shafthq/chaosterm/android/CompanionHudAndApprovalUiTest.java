@@ -53,8 +53,44 @@ public final class CompanionHudAndApprovalUiTest {
         Assert.assertTrue(inspectorSheet.contains("wrapBottomSheetCardInScrollView"));
         Assert.assertTrue(inspectorSheet.contains("styleBottomSheetWindow"));
         Assert.assertTrue(inspectorSheet.contains("emitsSigwinch()"));
+        Assert.assertTrue(inspectorSheet.contains("overlayActionsDispatch"));
+        Assert.assertTrue(inspectorSheet.contains("failClosedActionNote"));
+        Assert.assertTrue(inspectorSheet.contains("overlayOpSentNote"));
+        Assert.assertTrue(inspectorSheet.contains("sendOverlayOp"));
+        Assert.assertTrue(inspectorSheet.contains("CHILD-STOP"));
+        Assert.assertTrue(inspectorSheet.contains("SHADOW-RESTORE"));
+        Assert.assertTrue(inspectorSheet.contains("RECOMPILE"));
+        Assert.assertTrue(inspectorSheet.contains("LOOP-HALT"));
+        Assert.assertFalse(inspectorSheet.contains("sheet.show()"));
         Assert.assertFalse(OverlayInspectorSheet.emitsSigwinch());
         Assert.assertEquals(MobileOverlayInspectors.formatInspectorSheet(null), "");
+        Assert.assertTrue(MobileOverlayInspectors.overlayActionsDispatch());
+        Assert.assertTrue(main.contains("sendOverlayOp"));
+        Assert.assertTrue(main.contains("onOverlayOpResult"));
+        Assert.assertTrue(inspectorSheet.contains("applyOpResult"));
+        Assert.assertTrue(inspectorSheet.contains("public static boolean refresh"));
+        Assert.assertFalse(main.contains("subordinate.cancel"));
+        Assert.assertFalse(main.contains("workspace.shadow_restore"));
+        Assert.assertTrue(client.contains("TYPE_OVERLAY_OP"));
+        Assert.assertTrue(client.contains("sendOverlayOp"));
+    }
+
+    @Test
+    public void showingOverlayInspectorIsNotRebuiltOnHudTick() throws Exception {
+        String main = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
+        int start = main.indexOf("public void onMobileOverlay");
+        int end = main.indexOf("private void maybeOpenOverlayInspector");
+        Assert.assertTrue(start >= 0 && end > start, main);
+        String onMobileOverlay = main.substring(start, end);
+        Assert.assertTrue(onMobileOverlay.contains("OverlayInspectorSheet.refresh"));
+        Assert.assertFalse(onMobileOverlay.contains("maybeOpenOverlayInspector"));
+        Assert.assertFalse(onMobileOverlay.contains("dismissOverlayInspectorIfShown();\n            maybeOpenOverlayInspector"));
+        String inspectorSheet =
+                readAndroidSource("src/main/java/io/shafthq/chaosterm/android/OverlayInspectorSheet.java");
+        Assert.assertTrue(inspectorSheet.contains("public static boolean refresh"));
+        Assert.assertTrue(inspectorSheet.contains("liveActionNote"));
+        Assert.assertTrue(inspectorSheet.contains("bindChips"));
+        Assert.assertFalse(OverlayInspectorSheet.emitsSigwinch());
     }
 
     private static String readAndroidSource(String relative) throws Exception {
