@@ -1,7 +1,9 @@
 package io.shafthq.chaosterm.server;
 
 import io.shafthq.chaosterm.core.CompanionHudAlerts;
+import io.shafthq.chaosterm.core.MobileOverlayInspectors;
 import io.shafthq.chaosterm.core.EncryptedRendezvousBeacon;
+import io.shafthq.chaosterm.core.LiveCompanionConfig;
 import io.shafthq.chaosterm.core.PinnedEcdhE2eeChannel;
 import io.shafthq.chaosterm.core.PinnedMtlsFactory;
 import io.shafthq.chaosterm.core.SessionSummary;
@@ -878,6 +880,8 @@ public final class ChaosDaemonMain {
         long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs);
         String mcpJson =
                 hud.mcpPolicyAlert() == null ? "null" : "\"" + hud.mcpPolicyAlert() + "\"";
+        String stuckPattern = hud.stuckDetector().pattern() == null ? "" : hud.stuckDetector().pattern();
+        String tier = hud.isolationTier() == null ? "" : hud.isolationTier();
         String json =
                 "{\"status\":\""
                         + status
@@ -901,9 +905,38 @@ public final class ChaosDaemonMain {
                         + hud.browserGuard().secretTaintActive()
                         + ",\"orphan_reaps\":"
                         + hud.browserGuard().orphanReaps()
-                        + "},\"elapsedMs\":"
+                        + "},\"kernel_sandbox\":{\"active\":"
+                        + hud.kernelSandbox().active()
+                        + ",\"violations\":"
+                        + hud.kernelSandbox().violations()
+                        + ",\"userns_ready\":"
+                        + hud.kernelSandbox().usernsReady()
+                        + "},\"cwv_last\":{\"cls_milli\":"
+                        + hud.cwvLast().clsMilli()
+                        + ",\"lcp_ms\":"
+                        + hud.cwvLast().lcpMs()
+                        + ",\"passed\":"
+                        + hud.cwvLast().passed()
+                        + ",\"sampled\":"
+                        + hud.cwvLast().sampled()
+                        + "},\"mobile_bridge\":{\"vd_active\":"
+                        + hud.mobileBridge().vdActive()
+                        + ",\"binder_alive\":"
+                        + hud.mobileBridge().binderAlive()
+                        + ",\"flag_secure_hit\":"
+                        + hud.mobileBridge().flagSecureHit()
+                        + "},\"durable_queue\":{\"dead_letters\":"
+                        + hud.durableQueue().deadLetters()
+                        + "},\"usage_budget\":{\"pct\":"
+                        + hud.usageBudget().pct()
+                        + "},\"stuck_detector\":{\"alert\":"
+                        + hud.stuckDetector().alert()
+                        + ",\"pattern\":\"" + stuckPattern.replace("\\", "").replace("\"", "") + "\""
+                        + "},\"isolation_tier\":\"" + tier.replace("\\", "").replace("\"", "") + "\""
+                        + ",\"elapsedMs\":"
                         + elapsedMs
                         + "}";
+        json = MobileOverlayInspectors.mergeHudJson(json, CompanionHudLiveSource.readOverlay(env));
         String redacted = io.shafthq.chaosterm.core.SensitiveTokenRedactor.redact(json);
         out.println(redacted.equals(json) ? json : redacted);
         return exit;
@@ -1386,6 +1419,7 @@ public final class ChaosDaemonMain {
         List<SessionSummary> startupSessions = ptyManager.listSessions(true);
         out.println("[chaos-terminal] " + PtySessionManager.formatStartupDiscoverySummary(startupSessions));
         MtlsWebSocketServer wsServer = null;
+        AtomicReference<LiveCompanionSessionBridge> liveBridge = new AtomicReference<>();
         try {
             wsServer = new MtlsWebSocketServer(
                     config,
@@ -1455,12 +1489,17 @@ public final class ChaosDaemonMain {
             maybeHopControlRelay(serverIdentity, out, err);
             maybeStartStreamingLeaseHud(wsServer, stopping);
             maybeStartCompanionHud(wsServer, stopping);
+            maybeStartLiveCompanion(wsServer, stopping, liveBridge, err);
 
             final MtlsWebSocketServer serverRef = wsServer;
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 stopping.set(true);
                 Process p = activeTunnelProc.getAndSet(null);
                 if (p != null) p.destroy();
+                LiveCompanionSessionBridge live = liveBridge.getAndSet(null);
+                if (live != null) {
+                    live.complete();
+                }
                 serverRef.close();
                 ptyManager.close();
             }, "chaosterm-shutdown-hook"));
@@ -1474,6 +1513,10 @@ public final class ChaosDaemonMain {
             }
             if (wsServer != null) {
                 wsServer.close();
+            }
+            LiveCompanionSessionBridge live = liveBridge.getAndSet(null);
+            if (live != null) {
+                live.complete();
             }
             ptyManager.close();
         }
@@ -2027,9 +2070,11 @@ public final class ChaosDaemonMain {
                 long now = System.currentTimeMillis();
                 CompanionHudLiveSource.pingKeepAlive(env, retry, now);
                 CompanionHudAlerts.Snapshot snap = CompanionHudLiveSource.read(env);
-                boolean visible = snap.visible();
+                MobileOverlayInspectors.Snapshot overlay = CompanionHudLiveSource.readOverlay(env);
+                boolean visible = snap.visible() || overlay.visible();
                 if (visible || publishedVisible) {
-                    wsServer.broadcastCompanionHud(CompanionHudAlerts.toJson(snap));
+                    wsServer.broadcastCompanionHud(
+                            MobileOverlayInspectors.mergeHudJson(CompanionHudAlerts.toJson(snap), overlay));
                     publishedVisible = visible;
                 }
                 try {
@@ -2041,6 +2086,53 @@ public final class ChaosDaemonMain {
         }, "chaosterm-companion-hud");
         hud.setDaemon(true);
         hud.start();
+    }
+
+    private static void maybeStartLiveCompanion(
+            MtlsWebSocketServer wsServer,
+            AtomicBoolean stopping,
+            AtomicReference<LiveCompanionSessionBridge> liveBridge,
+            PrintStream err) {
+        LiveCompanionSessionBridge bridge;
+        try {
+            bridge = LiveCompanionSessionBridge.fromEnv(System.getenv(), System.currentTimeMillis());
+        } catch (RuntimeException ex) {
+            err.println("[chaos-terminal] WARNING: Live companion start failed ("
+                    + scrubLiveStartError(ex) + ")");
+            return;
+        }
+        if (bridge == null) {
+            return;
+        }
+        liveBridge.set(bridge);
+        Thread live = new Thread(() -> {
+            boolean seenClient = false;
+            while (!stopping.get() && !bridge.completed()) {
+                int clients = wsServer.activeClientCount();
+                if (clients > 0) {
+                    seenClient = true;
+                } else if (seenClient) {
+                    bridge.onClientDisconnect();
+                    return;
+                }
+                bridge.pumpKeepalive(System.currentTimeMillis());
+                try {
+                    Thread.sleep(LiveCompanionConfig.KEEPALIVE_INTERVAL_MS);
+                } catch (InterruptedException e) {
+                    bridge.complete();
+                    return;
+                }
+            }
+            bridge.complete();
+        }, "chaosterm-live-companion");
+        live.setDaemon(true);
+        live.start();
+    }
+
+    private static String scrubLiveStartError(RuntimeException ex) {
+        String msg = ex.getMessage();
+        return LiveCompanionConfig.scrubError(
+                msg == null ? ex.getClass().getSimpleName() : msg, null);
     }
 
     private static boolean nonEmptyEnv(Map<String, String> env, String key) {

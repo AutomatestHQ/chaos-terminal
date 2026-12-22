@@ -206,7 +206,14 @@ public final class ChaosDaemonCliSecurityTest {
         int exit;
         try (PrintStream out = new PrintStream(outBuf, true, StandardCharsets.UTF_8);
                 PrintStream err = new PrintStream(errBuf, true, StandardCharsets.UTF_8)) {
-            exit = ChaosDaemonMain.executeCli(new String[] {"--status-json"}, Map.of(), out, err);
+            exit =
+                    ChaosDaemonMain.executeCli(
+                            new String[] {"--status-json"},
+                            Map.of(
+                                    CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE,
+                                    "/no/such/chaosterm-control-hud.json"),
+                            out,
+                            err);
         }
         long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
         String json = outBuf.toString(StandardCharsets.UTF_8).trim();
@@ -226,6 +233,13 @@ public final class ChaosDaemonCliSecurityTest {
         Assert.assertTrue(json.contains("\"mcp_policy_alert\":"), json);
         Assert.assertTrue(json.contains("\"lsp_heap_alert\":"), json);
         Assert.assertTrue(json.contains("\"browser_guard\":"), json);
+        Assert.assertTrue(json.contains("\"kernel_sandbox\":"), json);
+        Assert.assertTrue(json.contains("\"cwv_last\":"), json);
+        Assert.assertTrue(json.contains("\"mobile_bridge\":"), json);
+        Assert.assertTrue(json.contains("\"durable_queue\":"), json);
+        Assert.assertTrue(json.contains("\"usage_budget\":"), json);
+        Assert.assertTrue(json.contains("\"stuck_detector\":"), json);
+        Assert.assertTrue(json.contains("\"isolation_tier\":"), json);
         Assert.assertEquals(
                 json.contains("\"tmuxReady\":true"),
                 PtySessionManager.probeTmuxAvailable(),
@@ -250,7 +264,9 @@ public final class ChaosDaemonCliSecurityTest {
                                         "XDG_CONFIG_HOME",
                                         tempDir.toString(),
                                         "CHAOSTERM_PORT",
-                                        Integer.toString(effectivePort)),
+                                        Integer.toString(effectivePort),
+                                        CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE,
+                                        "/no/such/chaosterm-control-hud.json"),
                                 out,
                                 err);
             }

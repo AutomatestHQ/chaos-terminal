@@ -2,6 +2,7 @@ package io.shafthq.chaosterm.server;
 
 import io.shafthq.chaosterm.core.BrowserGuardPillMapper;
 import io.shafthq.chaosterm.core.CompanionHudAlerts;
+import io.shafthq.chaosterm.core.MobileOverlayInspectors;
 import io.shafthq.chaosterm.core.StrictJson;
 import io.shafthq.chaosterm.core.TransportRetryPolicy;
 import java.io.IOException;
@@ -30,6 +31,7 @@ public final class CompanionHudLiveSource {
     public static final String ENV_BROWSER_GUARD = "CHAOSTERM_BROWSER_GUARD_JSON";
     public static final String ENV_STATUS_FILE = "CHAOSTERM_COMPANION_STATUS_FILE";
     public static final String ENV_STATUS_ROOT = "CHAOSTERM_COMPANION_STATUS_ROOT";
+    public static final String ENV_CONTROL_STATUS_FILE = "CHAOS_CONTROL_HUD_STATUS_FILE";
     public static final String ENV_KEEPALIVE_URL = "CHAOSTERM_MCP_KEEPALIVE_URL";
     public static final long LSP_HEAP_ALERT_BYTES = 1_536L * 1024L * 1024L;
     public static final int MAX_PROC_SCAN = 1_024;
@@ -47,6 +49,13 @@ public final class CompanionHudLiveSource {
         String mcp = CompanionHudAlerts.normalizeMcpAlert(trimToEmpty(safeEnv.get(ENV_MCP_ALERT)));
         Boolean lspOverride = parseBoolOverride(safeEnv.get(ENV_LSP_HEAP));
         BrowserGuardPillMapper.GuardSnapshot guard = parseGuardOverride(safeEnv.get(ENV_BROWSER_GUARD));
+        CompanionHudAlerts.KernelSandbox kernel = CompanionHudAlerts.KernelSandbox.empty();
+        CompanionHudAlerts.CwvLast cwv = CompanionHudAlerts.CwvLast.empty();
+        CompanionHudAlerts.MobileBridge bridge = CompanionHudAlerts.MobileBridge.empty();
+        CompanionHudAlerts.DurableQueue dq = CompanionHudAlerts.DurableQueue.empty();
+        CompanionHudAlerts.UsageBudget budget = CompanionHudAlerts.UsageBudget.empty();
+        CompanionHudAlerts.StuckDetector stuck = CompanionHudAlerts.StuckDetector.empty();
+        String tier = "";
         if (fileSnap != null) {
             if (mcp == null) {
                 mcp = fileSnap.mcpPolicyAlert();
@@ -57,6 +66,23 @@ public final class CompanionHudLiveSource {
             if (guard == null) {
                 guard = fileSnap.browserGuard();
             }
+            kernel = fileSnap.kernelSandbox();
+            cwv = fileSnap.cwvLast();
+            bridge = fileSnap.mobileBridge();
+            dq = fileSnap.durableQueue();
+            budget = fileSnap.usageBudget();
+            stuck = fileSnap.stuckDetector();
+            tier = fileSnap.isolationTier();
+        }
+        CompanionHudAlerts.Snapshot controlSnap = readControlHudFile(safeEnv);
+        if (controlSnap != null && hasControlHudFields(controlSnap)) {
+            kernel = controlSnap.kernelSandbox();
+            cwv = controlSnap.cwvLast();
+            bridge = controlSnap.mobileBridge();
+            dq = controlSnap.durableQueue();
+            budget = controlSnap.usageBudget();
+            stuck = controlSnap.stuckDetector();
+            tier = controlSnap.isolationTier();
         }
         if (mcp == null) {
             mcp = scanMcpPolicyAlert();
@@ -65,7 +91,25 @@ public final class CompanionHudLiveSource {
         if (guard == null) {
             guard = BrowserGuardPillMapper.GuardSnapshot.empty();
         }
-        return new CompanionHudAlerts.Snapshot(mcp, lsp, guard);
+        return new CompanionHudAlerts.Snapshot(mcp, lsp, guard, kernel, cwv, bridge, dq, budget, stuck, tier);
+    }
+
+    public static MobileOverlayInspectors.Snapshot readOverlay(Map<String, String> env) {
+        Map<String, String> safeEnv = env == null ? Map.of() : env;
+        MobileOverlayInspectors.Snapshot overlay = MobileOverlayInspectors.Snapshot.empty();
+        String companionJson = readBoundedRawJson(resolveCompanionStatusPath(safeEnv));
+        if (companionJson != null) {
+            overlay = MobileOverlayInspectors.parseStatusJson(companionJson);
+        }
+        String controlJson = readBoundedRawJson(controlHudPath(safeEnv));
+        if (controlJson != null) {
+            MobileOverlayInspectors.Snapshot controlOverlay =
+                    MobileOverlayInspectors.parseStatusJson(controlJson);
+            if (controlOverlay.visible()) {
+                overlay = controlOverlay;
+            }
+        }
+        return overlay;
     }
 
     public static boolean pingKeepAlive(Map<String, String> env, TransportRetryPolicy policy, long nowMs) {
@@ -187,11 +231,60 @@ public final class CompanionHudLiveSource {
     }
 
     private static CompanionHudAlerts.Snapshot readStatusFile(Map<String, String> env) {
+        return readBoundedHudJson(resolveCompanionStatusPath(env));
+    }
+
+    private static Path resolveCompanionStatusPath(Map<String, String> env) {
         String rawPath = trimToEmpty(env.get(ENV_STATUS_FILE));
         if (rawPath.isEmpty()) {
             return null;
         }
-        Path path = resolveStatusFile(safePath(rawPath), env);
+        return resolveStatusFile(safePath(rawPath), env);
+    }
+
+    static Path controlHudPath(Map<String, String> env) {
+        Map<String, String> safeEnv = env == null ? Map.of() : env;
+        if (safeEnv.containsKey(ENV_CONTROL_STATUS_FILE)) {
+            String raw = trimToEmpty(safeEnv.get(ENV_CONTROL_STATUS_FILE));
+            return raw.isEmpty() ? null : safePath(raw);
+        }
+        String home = System.getProperty("user.home");
+        if (home == null || home.trim().isEmpty()) {
+            return null;
+        }
+        return Path.of(home, ".chaos-control", "terminal-hud.json");
+    }
+
+    private static CompanionHudAlerts.Snapshot readControlHudFile(Map<String, String> env) {
+        return readBoundedHudJson(controlHudPath(env));
+    }
+
+    private static boolean hasControlHudFields(CompanionHudAlerts.Snapshot snap) {
+        return snap.kernelSandbox().visible()
+                || snap.cwvLast().sampled()
+                || snap.mobileBridge().visible()
+                || snap.durableQueue().visible()
+                || snap.usageBudget().visible()
+                || snap.stuckDetector().visible()
+                || !snap.isolationTier().isEmpty();
+    }
+
+    private static CompanionHudAlerts.Snapshot readBoundedHudJson(Path path) {
+        String json = readBoundedRawJson(path);
+        if (json == null) {
+            return null;
+        }
+        try {
+            Map<String, Object> map =
+                    StrictJson.parseObjectRejectingDuplicateKeys(
+                            json, (int) MAX_STATUS_FILE_BYTES, StrictJson.DEFAULT_MAX_DEPTH);
+            return CompanionHudAlerts.fromMap(map);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String readBoundedRawJson(Path path) {
         if (path == null) {
             return null;
         }
@@ -208,7 +301,7 @@ public final class CompanionHudLiveSource {
                 raw = in.readNBytes((int) MAX_STATUS_FILE_BYTES);
             }
             String json = new String(raw, StandardCharsets.UTF_8).trim();
-            return CompanionHudAlerts.parseStatusJson(json);
+            return json.isEmpty() ? null : json;
         } catch (Exception ignored) {
             return null;
         }

@@ -16,26 +16,103 @@ public final class CompanionHudAlerts {
     public static final String PILL_MCP_UNPINNED = "MCP-UNPINNED";
     public static final String PILL_MCP_COPYLEFT = "MCP-COPYLEFT";
     public static final String PILL_LSP_HEAP = "LSP-HEAP";
+    public static final String PILL_SBX_BLK = "SBX-BLK";
+    public static final String PILL_CWV = "CLS";
+    public static final String PILL_VD = "VD";
+    public static final String PILL_BINDER = "BINDER";
+    public static final String PILL_FLAG_SECURE = "FLAG-SECURE";
+    public static final String PILL_DLQ = "DLQ";
+    public static final String PILL_QUOTA = "QUOTA";
+    public static final String PILL_STUCK = "STUCK";
+    public static final String PILL_TIER = "TIER";
+    public static final String TONE_RED = "red";
+    public static final String TONE_GREEN = "green";
     public static final int MAX_JSON_CHARS = 4_096;
+
+    public record KernelSandbox(boolean active, int violations, boolean usernsReady) {
+        public KernelSandbox {
+            violations = Math.max(0, violations);
+        }
+        public static KernelSandbox empty() { return new KernelSandbox(false, 0, false); }
+        public boolean visible() { return violations > 0 || (active && !usernsReady); }
+    }
+
+    public record CwvLast(int clsMilli, int lcpMs, boolean passed, boolean sampled) {
+        public CwvLast {
+            clsMilli = Math.max(0, clsMilli);
+            lcpMs = Math.max(0, lcpMs);
+        }
+        public static CwvLast empty() { return new CwvLast(0, 0, false, false); }
+        public boolean visible() { return sampled; }
+    }
+
+    public record MobileBridge(boolean vdActive, boolean binderAlive, boolean flagSecureHit) {
+        public static MobileBridge empty() { return new MobileBridge(false, false, false); }
+        public boolean visible() { return vdActive || binderAlive || flagSecureHit; }
+    }
+
+    public record DurableQueue(int deadLetters) {
+        public DurableQueue { deadLetters = Math.max(0, deadLetters); }
+        public static DurableQueue empty() { return new DurableQueue(0); }
+        public boolean visible() { return deadLetters > 0; }
+    }
+
+    public record UsageBudget(int pct) {
+        public UsageBudget { pct = Math.max(0, Math.min(100, pct)); }
+        public static UsageBudget empty() { return new UsageBudget(0); }
+        public boolean visible() { return pct > 0; }
+    }
+
+    public record StuckDetector(boolean alert, String pattern) {
+        public StuckDetector { pattern = normalizePattern(pattern); alert = alert && !pattern.isEmpty(); }
+        public static StuckDetector empty() { return new StuckDetector(false, ""); }
+        public boolean visible() { return alert && !pattern.isEmpty(); }
+    }
 
     public record Snapshot(
             String mcpPolicyAlert,
             boolean lspHeapAlert,
-            BrowserGuardPillMapper.GuardSnapshot browserGuard) {
+            BrowserGuardPillMapper.GuardSnapshot browserGuard,
+            KernelSandbox kernelSandbox,
+            CwvLast cwvLast,
+            MobileBridge mobileBridge,
+            DurableQueue durableQueue,
+            UsageBudget usageBudget,
+            StuckDetector stuckDetector,
+            String isolationTier) {
         public Snapshot {
             mcpPolicyAlert = normalizeMcpAlert(mcpPolicyAlert);
             browserGuard =
                     browserGuard == null
                             ? BrowserGuardPillMapper.GuardSnapshot.empty()
                             : browserGuard;
+            kernelSandbox = kernelSandbox == null ? KernelSandbox.empty() : kernelSandbox;
+            cwvLast = cwvLast == null ? CwvLast.empty() : cwvLast;
+            mobileBridge = mobileBridge == null ? MobileBridge.empty() : mobileBridge;
+            durableQueue = durableQueue == null ? DurableQueue.empty() : durableQueue;
+            usageBudget = usageBudget == null ? UsageBudget.empty() : usageBudget;
+            stuckDetector = stuckDetector == null ? StuckDetector.empty() : stuckDetector;
+            isolationTier = normalizeTier(isolationTier);
+        }
+
+        public Snapshot(String mcpPolicyAlert, boolean lspHeapAlert,
+                BrowserGuardPillMapper.GuardSnapshot browserGuard) {
+            this(mcpPolicyAlert, lspHeapAlert, browserGuard,
+                    KernelSandbox.empty(), CwvLast.empty(), MobileBridge.empty(),
+                    DurableQueue.empty(), UsageBudget.empty(), StuckDetector.empty(), "");
         }
 
         public static Snapshot empty() {
-            return new Snapshot(null, false, BrowserGuardPillMapper.GuardSnapshot.empty());
+            return new Snapshot(null, false, BrowserGuardPillMapper.GuardSnapshot.empty(),
+                    KernelSandbox.empty(), CwvLast.empty(), MobileBridge.empty(),
+                    DurableQueue.empty(), UsageBudget.empty(), StuckDetector.empty(), "");
         }
 
         public boolean visible() {
-            return mcpPolicyAlert != null || lspHeapAlert || browserGuard.visible();
+            return mcpPolicyAlert != null || lspHeapAlert || browserGuard.visible()
+                    || kernelSandbox.visible() || cwvLast.visible() || mobileBridge.visible()
+                    || durableQueue.visible() || usageBudget.visible() || stuckDetector.visible()
+                    || !isolationTier.isEmpty();
         }
     }
 
@@ -69,12 +146,25 @@ public final class CompanionHudAlerts {
         if (guard == null) {
             guard = map.get("browserGuard");
         }
-        return new Snapshot(mcp, lsp, BrowserGuardPillMapper.parse(guard));
+        KernelSandbox kernel = parseKernel(map.get("kernel_sandbox"));
+        if (!kernel.visible() && map.get("kernel_sandbox") == null) {
+            kernel = parseSandboxViolations(map.get("sandbox_violations"));
+        }
+        CwvLast cwv = parseCwv(map.get("cwv_last"));
+        if (map.get("cwv_last") == null && !cwv.sampled()) {
+            cwv = parseCwvGate(map.get("cwv_gate"), cwv);
+        }
+        MobileBridge bridge = parseBridge(map.get("mobile_bridge"));
+        DurableQueue dq = parseQueue(map.get("durable_queue"));
+        UsageBudget budget = parseBudget(map.get("usage_budget"));
+        StuckDetector stuck = parseStuck(map.get("stuck_detector"));
+        String tier = normalizeTier(stringField(map, "isolation_tier", "isolationTier"));
+        return new Snapshot(mcp, lsp, BrowserGuardPillMapper.parse(guard), kernel, cwv, bridge, dq, budget, stuck, tier);
     }
 
     public static String toJson(Snapshot snapshot) {
         Snapshot snap = snapshot == null ? Snapshot.empty() : snapshot;
-        StringBuilder sb = new StringBuilder(192);
+        StringBuilder sb = new StringBuilder(512);
         sb.append("{\"mcp_policy_alert\":");
         if (snap.mcpPolicyAlert() == null) {
             sb.append("null");
@@ -89,7 +179,26 @@ public final class CompanionHudAlerts {
                 .append(guard.secretTaintActive())
                 .append(",\"orphan_reaps\":")
                 .append(guard.orphanReaps())
-                .append("}}");
+                .append("}");
+        sb.append(",\"kernel_sandbox\":{\"active\":").append(snap.kernelSandbox().active())
+                .append(",\"violations\":").append(snap.kernelSandbox().violations())
+                .append(",\"userns_ready\":").append(snap.kernelSandbox().usernsReady()).append("}");
+        sb.append(",\"cwv_last\":{\"cls_milli\":").append(snap.cwvLast().clsMilli())
+                .append(",\"lcp_ms\":").append(snap.cwvLast().lcpMs())
+                .append(",\"passed\":").append(snap.cwvLast().passed())
+                .append(",\"sampled\":").append(snap.cwvLast().sampled()).append("}");
+        sb.append(",\"mobile_bridge\":{\"vd_active\":").append(snap.mobileBridge().vdActive())
+                .append(",\"binder_alive\":").append(snap.mobileBridge().binderAlive())
+                .append(",\"flag_secure_hit\":").append(snap.mobileBridge().flagSecureHit()).append("}");
+        sb.append(",\"durable_queue\":{\"dead_letters\":").append(snap.durableQueue().deadLetters()).append("}");
+        sb.append(",\"usage_budget\":{\"pct\":").append(snap.usageBudget().pct()).append("}");
+        sb.append(",\"stuck_detector\":{\"alert\":").append(snap.stuckDetector().alert())
+                .append(",\"pattern\":");
+        appendJsonString(sb, snap.stuckDetector().pattern());
+        sb.append("}");
+        sb.append(",\"isolation_tier\":");
+        appendJsonString(sb, snap.isolationTier());
+        sb.append("}");
         return sb.toString();
     }
 
@@ -98,16 +207,47 @@ public final class CompanionHudAlerts {
         if (!snap.visible()) {
             return Collections.emptyList();
         }
-        List<BrowserGuardPillMapper.Pill> out = new ArrayList<BrowserGuardPillMapper.Pill>(6);
+        List<BrowserGuardPillMapper.Pill> out = new ArrayList<BrowserGuardPillMapper.Pill>(12);
         if (ALERT_UNPINNED.equals(snap.mcpPolicyAlert())) {
             out.add(new BrowserGuardPillMapper.Pill(PILL_MCP_UNPINNED, BrowserGuardPillMapper.TONE_AMBER));
         } else if (ALERT_COPYLEFT.equals(snap.mcpPolicyAlert())) {
-            out.add(new BrowserGuardPillMapper.Pill(PILL_MCP_COPYLEFT, "red"));
+            out.add(new BrowserGuardPillMapper.Pill(PILL_MCP_COPYLEFT, TONE_RED));
         }
         if (snap.lspHeapAlert()) {
             out.add(new BrowserGuardPillMapper.Pill(PILL_LSP_HEAP, BrowserGuardPillMapper.TONE_AMBER));
         }
         out.addAll(BrowserGuardPillMapper.pills(snap.browserGuard()));
+        if (snap.kernelSandbox().violations() > 0) {
+            out.add(new BrowserGuardPillMapper.Pill(PILL_SBX_BLK + ":" + snap.kernelSandbox().violations(), BrowserGuardPillMapper.TONE_AMBER));
+        } else if (snap.kernelSandbox().active() && !snap.kernelSandbox().usernsReady()) {
+            out.add(new BrowserGuardPillMapper.Pill("SBX-USERNS", BrowserGuardPillMapper.TONE_AMBER));
+        }
+        if (snap.cwvLast().sampled()) {
+            String label = PILL_CWV + ":" + formatCls(snap.cwvLast().clsMilli()) + "/" + (snap.cwvLast().lcpMs() / 1000.0) + "s";
+            out.add(new BrowserGuardPillMapper.Pill(label, snap.cwvLast().passed() ? TONE_GREEN : TONE_RED));
+        }
+        if (snap.mobileBridge().vdActive()) {
+            out.add(new BrowserGuardPillMapper.Pill("VD-OFFSCREEN", BrowserGuardPillMapper.TONE_BLUE));
+        }
+        if (snap.mobileBridge().binderAlive()) {
+            out.add(new BrowserGuardPillMapper.Pill("SHIZUKU-OK", TONE_GREEN));
+        }
+        if (snap.mobileBridge().flagSecureHit()) {
+            out.add(new BrowserGuardPillMapper.Pill(PILL_FLAG_SECURE, BrowserGuardPillMapper.TONE_AMBER));
+        }
+        if (snap.durableQueue().deadLetters() > 0) {
+            out.add(new BrowserGuardPillMapper.Pill(PILL_DLQ + ":" + snap.durableQueue().deadLetters(), BrowserGuardPillMapper.TONE_AMBER));
+        }
+        if (snap.usageBudget().pct() > 0) {
+            String tone = snap.usageBudget().pct() >= 90 ? TONE_RED : BrowserGuardPillMapper.TONE_AMBER;
+            out.add(new BrowserGuardPillMapper.Pill(PILL_QUOTA + ":" + snap.usageBudget().pct() + "%", tone));
+        }
+        if (snap.stuckDetector().visible()) {
+            out.add(new BrowserGuardPillMapper.Pill(PILL_STUCK + ":" + snap.stuckDetector().pattern(), TONE_RED));
+        }
+        if (!snap.isolationTier().isEmpty()) {
+            out.add(new BrowserGuardPillMapper.Pill(PILL_TIER + ":" + snap.isolationTier().toUpperCase(java.util.Locale.ROOT), BrowserGuardPillMapper.TONE_BLUE));
+        }
         return out;
     }
 
@@ -128,17 +268,31 @@ public final class CompanionHudAlerts {
 
     public static String dominantTone(Snapshot snapshot) {
         List<BrowserGuardPillMapper.Pill> pills = pills(snapshot);
+        boolean amber = false;
         boolean blue = false;
+        boolean green = false;
         for (int i = 0; i < pills.size(); i++) {
             String tone = pills.get(i).tone();
-            if ("red".equals(tone) || BrowserGuardPillMapper.TONE_AMBER.equals(tone)) {
-                return tone;
+            if (TONE_RED.equals(tone)) {
+                return TONE_RED;
+            }
+            if (BrowserGuardPillMapper.TONE_AMBER.equals(tone)) {
+                amber = true;
             }
             if (BrowserGuardPillMapper.TONE_BLUE.equals(tone)) {
                 blue = true;
             }
+            if (TONE_GREEN.equals(tone)) {
+                green = true;
+            }
         }
-        return blue ? BrowserGuardPillMapper.TONE_BLUE : BrowserGuardPillMapper.TONE_AMBER;
+        if (amber) {
+            return BrowserGuardPillMapper.TONE_AMBER;
+        }
+        if (blue) {
+            return BrowserGuardPillMapper.TONE_BLUE;
+        }
+        return green ? TONE_GREEN : BrowserGuardPillMapper.TONE_AMBER;
     }
 
     public static boolean emitsSigwinch() {
@@ -157,6 +311,117 @@ public final class CompanionHudAlerts {
             return trimmed;
         }
         return null;
+    }
+
+    static String normalizeTier(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String t = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("kernel_sandbox".equals(t) || "sandbox".equals(t) || "host".equals(t)) {
+            return t;
+        }
+        return "";
+    }
+
+    static String normalizePattern(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < trimmed.length() && sb.length() < 32; i++) {
+            char c = trimmed.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':' || c == '-') {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static KernelSandbox parseKernel(Object raw) {
+        if (!(raw instanceof Map)) {
+            return KernelSandbox.empty();
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> m = (Map<String, Object>) raw;
+        return new KernelSandbox(boolField(m, "active"), intField(m, "violations"), boolField(m, "userns_ready", "usernsReady"));
+    }
+
+    private static KernelSandbox parseSandboxViolations(Object raw) {
+        if (raw instanceof Number) {
+            int count = Math.max(0, ((Number) raw).intValue());
+            return new KernelSandbox(count > 0, count, true);
+        }
+        return KernelSandbox.empty();
+    }
+
+    private static CwvLast parseCwvGate(Object raw, CwvLast fallback) {
+        if (!(raw instanceof Map)) {
+            return fallback == null ? CwvLast.empty() : fallback;
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> m = (Map<String, Object>) raw;
+        if (!m.containsKey("cls_ok") && !m.containsKey("lcp_ms")) {
+            return fallback == null ? CwvLast.empty() : fallback;
+        }
+        int lcp = intField(m, "lcp_ms", "lcpMs");
+        boolean clsOk = boolField(m, "cls_ok", "clsOk");
+        if (lcp <= 0 && !clsOk) {
+            return fallback == null ? CwvLast.empty() : fallback;
+        }
+        return new CwvLast(clsOk ? 0 : 101, lcp, clsOk && lcp <= 2500, true);
+    }
+
+    private static CwvLast parseCwv(Object raw) {
+        if (!(raw instanceof Map)) {
+            return CwvLast.empty();
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> m = (Map<String, Object>) raw;
+        return new CwvLast(intField(m, "cls_milli", "clsMilli"), intField(m, "lcp_ms", "lcpMs"),
+                boolField(m, "passed"), boolField(m, "sampled"));
+    }
+
+    private static MobileBridge parseBridge(Object raw) {
+        if (!(raw instanceof Map)) {
+            return MobileBridge.empty();
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> m = (Map<String, Object>) raw;
+        return new MobileBridge(boolField(m, "vd_active", "vdActive"), boolField(m, "binder_alive", "binderAlive"),
+                boolField(m, "flag_secure_hit", "flagSecureHit"));
+    }
+
+    private static DurableQueue parseQueue(Object raw) {
+        if (!(raw instanceof Map)) {
+            return DurableQueue.empty();
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> m = (Map<String, Object>) raw;
+        return new DurableQueue(intField(m, "dead_letters", "deadLetters"));
+    }
+
+    private static UsageBudget parseBudget(Object raw) {
+        if (!(raw instanceof Map)) {
+            return UsageBudget.empty();
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> m = (Map<String, Object>) raw;
+        return new UsageBudget(intField(m, "pct"));
+    }
+
+    private static StuckDetector parseStuck(Object raw) {
+        if (!(raw instanceof Map)) {
+            return StuckDetector.empty();
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> m = (Map<String, Object>) raw;
+        return new StuckDetector(boolField(m, "alert"), stringField(m, "pattern"));
     }
 
     private static String stringField(Map<String, Object> map, String... keys) {
@@ -180,5 +445,43 @@ public final class CompanionHudAlerts {
             }
         }
         return false;
+    }
+
+    private static int intField(Map<String, Object> map, String... keys) {
+        for (int i = 0; i < keys.length; i++) {
+            Object value = map.get(keys[i]);
+            if (value instanceof Number) {
+                return ((Number) value).intValue();
+            }
+            if (value instanceof String) {
+                try {
+                    return Integer.parseInt(((String) value).trim());
+                } catch (NumberFormatException ignored) {
+                    return 0;
+                }
+            }
+        }
+        return 0;
+    }
+
+    private static String formatCls(int clsMilli) {
+        return String.format(java.util.Locale.ROOT, "%.2f", clsMilli / 1000.0d);
+    }
+
+    private static void appendJsonString(StringBuilder sb, String value) {
+        if (value == null || value.isEmpty()) {
+            sb.append("\"\"");
+            return;
+        }
+        sb.append('"');
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '"' || c == '\\') {
+                sb.append('\\').append(c);
+            } else if (c >= 0x20 && c < 0x7f) {
+                sb.append(c);
+            }
+        }
+        sb.append('"');
     }
 }
