@@ -26,14 +26,17 @@ public final class CompanionHudAndApprovalUiTest {
         Assert.assertTrue(main.contains("onMobileOverlay"));
         Assert.assertTrue(main.contains("CompanionHudAlerts.formatPillBar"));
         Assert.assertTrue(main.contains("MobileOverlayInspectors.formatPillBar"));
+        Assert.assertTrue(main.contains("MobileOverlayInspectors.formatInspectorSheet"));
+        Assert.assertTrue(main.contains("OverlayInspectorSheet.show"));
+        Assert.assertTrue(main.contains("maybeOpenOverlayInspector"));
         Assert.assertTrue(main.contains("OverlayPillComposer.compose"));
         Assert.assertTrue(main.contains("statusPillOverlay.show"));
         Assert.assertFalse(main.contains("leasePillVisible = false;\n        companionPillVisible = true"));
-        String sheet =
+        String approvalSheet =
                 readAndroidSource("src/main/java/io/shafthq/chaosterm/android/AguiInterruptApprovalSheet.java");
-        Assert.assertTrue(sheet.contains("LeaseStepSummaryFormatter.fromInterrupt"));
-        Assert.assertTrue(sheet.contains("Show full argv"));
-        Assert.assertFalse(sheet.contains("MAX_COMMAND_ECHO_SUMMARY_CHARS"));
+        Assert.assertTrue(approvalSheet.contains("LeaseStepSummaryFormatter.fromInterrupt"));
+        Assert.assertTrue(approvalSheet.contains("Show full argv"));
+        Assert.assertFalse(approvalSheet.contains("MAX_COMMAND_ECHO_SUMMARY_CHARS"));
         String client = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MtlsWsClient.java");
         Assert.assertTrue(client.contains("TYPE_COMPANION_HUD"));
         Assert.assertTrue(client.contains("CompanionHudAlerts.parseStatusJson"));
@@ -44,6 +47,14 @@ public final class CompanionHudAndApprovalUiTest {
                 readAndroidSource("src/main/java/io/shafthq/chaosterm/android/StatusPillOverlay.java");
         Assert.assertTrue(overlay.contains("emitsSigwinch()"));
         Assert.assertTrue(overlay.contains("return false;"));
+        String inspectorSheet =
+                readAndroidSource("src/main/java/io/shafthq/chaosterm/android/OverlayInspectorSheet.java");
+        Assert.assertTrue(inspectorSheet.contains("MobileOverlayInspectors.formatInspectorSheet"));
+        Assert.assertTrue(inspectorSheet.contains("wrapBottomSheetCardInScrollView"));
+        Assert.assertTrue(inspectorSheet.contains("styleBottomSheetWindow"));
+        Assert.assertTrue(inspectorSheet.contains("emitsSigwinch()"));
+        Assert.assertFalse(OverlayInspectorSheet.emitsSigwinch());
+        Assert.assertEquals(MobileOverlayInspectors.formatInspectorSheet(null), "");
     }
 
     private static String readAndroidSource(String relative) throws Exception {

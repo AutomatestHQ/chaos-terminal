@@ -2,6 +2,7 @@ package io.shafthq.chaosterm.android;
 
 import android.app.Activity;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.TextView;
@@ -60,6 +61,11 @@ public final class StatusPillOverlay {
 
     public void hide() {
         pill.setVisibility(TextView.GONE);
+    }
+
+    public void setOnClickListener(View.OnClickListener listener) {
+        pill.setClickable(listener != null);
+        pill.setOnClickListener(listener);
     }
 
     public static String formatLabel(String rawLabel) {

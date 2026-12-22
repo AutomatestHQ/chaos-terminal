@@ -310,6 +310,33 @@ public final class MobileOverlayInspectors {
         return capPreview(SensitiveTokenRedactor.redact(preview));
     }
 
+    /**
+     * Full SIGWINCH-free inspector body. Empty when {@code diff_state} is omitted.
+     * Preview and recovery stay at the already-capped 2000-char limit.
+     */
+    public static String formatInspectorSheet(Snapshot snapshot) {
+        Snapshot snap = snapshot == null ? Snapshot.empty() : snapshot;
+        if (!snap.diffState().visible()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("DIFF:+")
+                .append(snap.diffState().added())
+                .append("/~")
+                .append(snap.diffState().changed())
+                .append("/-")
+                .append(snap.diffState().removed());
+        String preview = snap.diffState().preview();
+        if (!preview.isEmpty()) {
+            sb.append('\n').append(preview);
+        }
+        String recovery = snap.diffState().recoveryNote();
+        if (!recovery.isEmpty()) {
+            sb.append('\n').append(recovery);
+        }
+        return sb.toString();
+    }
+
     public static String childCancelRequest(Snapshot snapshot) {
         Snapshot snap = snapshot == null ? Snapshot.empty() : snapshot;
         if (!snap.subordinate().canCancelChild()) {
