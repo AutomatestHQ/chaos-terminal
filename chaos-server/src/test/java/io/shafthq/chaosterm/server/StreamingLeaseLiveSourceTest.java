@@ -1,5 +1,10 @@
 package io.shafthq.chaosterm.server;
 
+import java.io.IOException;
+import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertTrue;
+
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -138,5 +143,46 @@ public final class StreamingLeaseLiveSourceTest {
                         Map.of(StreamingLeaseLiveSource.ENV_AUDIT_PATH, audit.toString()), 2_000L);
         Assert.assertEquals(missingTs.denialLayer(), "");
         Assert.assertFalse(missingTs.visible());
+    }
+
+    @Test
+    public void unsetOrBlankAuditEnvDoesNotPollSharedTmp() {
+        Path expectedSuffix = Path.of("chaos-control-relay", "access.jsonl");
+        assertTrue(StreamingLeaseLiveSource.defaultAuditPath().endsWith(expectedSuffix));
+
+        StreamingLeaseLiveSource.Snapshot unset = StreamingLeaseLiveSource.read(Map.of(), 2_000L);
+        assertFalse(unset.visible());
+        assertEquals(unset.remainingTtlMs(), 0L);
+        assertEquals(unset.denialLayer(), "");
+
+        StreamingLeaseLiveSource.Snapshot blank =
+                StreamingLeaseLiveSource.read(Map.of(StreamingLeaseLiveSource.ENV_AUDIT_PATH, "   "), 2_000L);
+        assertFalse(blank.visible());
+        assertEquals(blank.remainingTtlMs(), 0L);
+        assertEquals(blank.denialLayer(), "");
+    }
+
+    @Test
+    public void expiredStatusFileClampsFrozenTtlAndAgesOutStaleDenial() throws IOException {
+        Path dir = Files.createTempDirectory("chaosterm-lease-expired-status");
+        Path statusFile = dir.resolve("status.json");
+        try {
+            Files.writeString(
+                    statusFile,
+                    "{\"expires_at_ms\":5000,\"remainingTtlMs\":4000,\"denial_layer\":\"PERIMETER_TRANSPORT\"}");
+            Map<String, String> env = Map.of(StreamingLeaseLiveSource.ENV_STATUS_FILE, statusFile.toString());
+
+            StreamingLeaseLiveSource.Snapshot freshDenial = StreamingLeaseLiveSource.read(env, 6_000L);
+            assertEquals(freshDenial.remainingTtlMs(), 0L);
+            assertEquals(freshDenial.denialLayer(), "PERIMETER_TRANSPORT");
+
+            StreamingLeaseLiveSource.Snapshot agedOut = StreamingLeaseLiveSource.read(env, 21_000L);
+            assertFalse(agedOut.visible());
+            assertEquals(agedOut.remainingTtlMs(), 0L);
+            assertEquals(agedOut.denialLayer(), "");
+        } finally {
+            Files.deleteIfExists(statusFile);
+            Files.deleteIfExists(dir);
+        }
     }
 }
