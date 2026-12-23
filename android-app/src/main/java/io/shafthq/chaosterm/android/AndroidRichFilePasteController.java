@@ -512,8 +512,8 @@ final class AndroidRichFilePasteController {
         || canon.equals("/sys") || canon.startsWith("/sys/")
         || canon.equals("/dev") || canon.startsWith("/dev/")
         || canon.equals("/data/misc") || canon.startsWith("/data/misc/")
-        || (d1 != null && !d1.isEmpty() && (canon.equals(d1) || canon.startsWith(d1 + "/")))
-        || (d2 != null && !d2.isEmpty() && (canon.equals(d2) || canon.startsWith(d2 + "/")))
+        || (d1 != null && !d1.isEmpty() && (canon.equals(d1) || canon.startsWith(d1.endsWith("/") ? d1 : d1 + "/")))
+        || (d2 != null && !d2.isEmpty() && (canon.equals(d2) || canon.startsWith(d2.endsWith("/") ? d2 : d2 + "/")))
         || canon.contains("/" + activity.getPackageName() + "/");
   }
 
