@@ -538,4 +538,37 @@ public final class TouchTargetA11yPolicyTest {
                 copySheetSrc.contains(
                         "TerminalUiKit.copySensitiveToClipboard(\n                            activity, \"ChaosTerminal Sensitive Line\", trimmedLine);"));
     }
+
+    @Test
+    public void testSessionsDrawerActiveBrightInactiveDimmedAndSingleStatusChannel()
+            throws Exception {
+        Assert.assertEquals(VerticalTabDrawerView.ACTIVE_CONTENT_ALPHA, 1.0f);
+        Assert.assertTrue(
+                VerticalTabDrawerView.INACTIVE_TITLE_ALPHA >= 0.58f
+                        && VerticalTabDrawerView.INACTIVE_TITLE_ALPHA <= 0.66f);
+        Assert.assertTrue(
+                VerticalTabDrawerView.INACTIVE_META_ALPHA >= 0.78f
+                        && VerticalTabDrawerView.INACTIVE_META_ALPHA <= 0.90f);
+        Assert.assertTrue(
+                VerticalTabDrawerView.INACTIVE_BADGE_ALPHA >= 0.80f
+                        && VerticalTabDrawerView.INACTIVE_BADGE_ALPHA <= 0.95f);
+
+        String drawerSrc =
+                readSource("src/main/java/io/shafthq/chaosterm/android/VerticalTabDrawerView.java");
+        Assert.assertTrue(
+                drawerSrc.contains("int cardFill = selected ? theme.bgElevated : theme.bgCarbon;"));
+        Assert.assertTrue(
+                drawerSrc.contains(
+                        "selected ? (needsInput ? theme.red : theme.accentBlue) : theme.divider"));
+        Assert.assertTrue(
+                drawerSrc.contains(
+                        "holder.activeTagView.setVisibility(selected ? View.VISIBLE : View.GONE);"));
+        Assert.assertFalse(drawerSrc.contains("newTermBtnBg.setColor(theme.jumpPillFill)"));
+        Assert.assertFalse(drawerSrc.contains("newTermBtnBg.setColor(next.jumpPillFill)"));
+        Assert.assertFalse(drawerSrc.contains("stackedHeader()"));
+        Assert.assertTrue(drawerSrc.contains("statusDot.setVisibility(View.GONE);"));
+        Assert.assertTrue(drawerSrc.contains("holder.previewView.setTextColor(theme.textMuted);"));
+        Assert.assertTrue(
+                drawerSrc.contains("Status color key: Running, Input needed, Done, Idle"));
+    }
 }
