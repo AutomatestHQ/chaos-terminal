@@ -79,4 +79,46 @@ public final class RemoteFilePasteStoreTest {
     Assert.assertEquals(Files.readAllBytes(cwd.resolve("report-1.pdf")), f0);
     Assert.assertEquals(gw.injected.toString(StandardCharsets.UTF_8), "\u001B[200~./report-1.pdf './notes 2.txt' \u001B[201~");
   }
+
+  @Test
+  public void rejectsMissingBase64HandlesMaxLengthNamePrunesDotPartFilesAndIsolatesConnections() throws Exception {
+    Path root = Files.createTempDirectory("ct-paste-p1");
+    FakeGw gw = new FakeGw(root);
+    RemoteFilePasteStore store = new RemoteFilePasteStore(root.resolve("paste"), 4L * 1024 * 1024, gw);
+
+    // 1. Long 200-byte filename + 64-char transferId must not fail NAME_MAX (255 bytes).
+    String longName = "x".repeat(196) + ".png";
+    String longTid = "t".repeat(64);
+    byte[] payload = "ok-bytes".getBytes(StandardCharsets.UTF_8);
+    String sha = LockHashEngine.encodeHex(MessageDigest.getInstance("SHA-256").digest(payload));
+    WsEnvelope rdy = store.handleFrame("dev#conn-2", WsEnvelope.filePaste("r1", "s1",
+        FilePasteWireProtocol.encodeBegin(longTid, "b_long", 0, 1, longName, "image/png", payload.length, "STAGE", false), null));
+    Assert.assertEquals(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(rdy.data()), "phase"), FilePasteWireProtocol.PHASE_READY);
+
+    // 2. Old connection disconnect (dev#conn-1) must not abort active dev#conn-2 transfer.
+    store.abortClientTransfers("dev#conn-1");
+    Assert.assertNull(store.handleFrame("dev#conn-2", WsEnvelope.filePaste("r2", "s1",
+        FilePasteWireProtocol.encodeChunk(longTid, 0, payload.length), Base64.getEncoder().encodeToString(payload))));
+    WsEnvelope end = store.handleFrame("dev#conn-2", WsEnvelope.filePaste("r3", "s1",
+        FilePasteWireProtocol.encodeEnd(longTid, 1, payload.length, sha), null));
+    Assert.assertEquals(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(end.data()), "phase"), FilePasteWireProtocol.PHASE_COMMITTED);
+
+    // 3. Missing dataBase64 in CHUNK must fail closed with BAD_BASE64 (not fall back to control JSON).
+    store.handleFrame("c2", WsEnvelope.filePaste("b1", "s1",
+        FilePasteWireProtocol.encodeBegin("tx_nb", "b_nb", 0, 1, "a.bin", "application/octet-stream", 10, "STAGE", false), null));
+    WsEnvelope badChunk = store.handleFrame("c2", WsEnvelope.filePaste("b2", "s1",
+        FilePasteWireProtocol.encodeChunk("tx_nb", 0, 10), null));
+    Assert.assertEquals(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(badChunk.data()), "code"), "BAD_BASE64");
+
+    // 4. Committed file containing ".part." must still expire under TTL pruning, and empty subdir removed.
+    Path oldDir = store.stagingRoot().resolve("s1").resolve("oldbatch");
+    Files.createDirectories(oldDir);
+    Path dotPartCommitted = oldDir.resolve("backup.part.1.bin");
+    Files.writeString(dotPartCommitted, "stale");
+    Files.setLastModifiedTime(dotPartCommitted, java.nio.file.attribute.FileTime.fromMillis(
+        System.currentTimeMillis() - RemoteFilePasteStore.STAGING_RETENTION_TTL_MS - 60_000L));
+    store.pruneExpiredQuietly();
+    Assert.assertFalse(Files.exists(dotPartCommitted));
+    Assert.assertFalse(Files.exists(oldDir));
+  }
 }

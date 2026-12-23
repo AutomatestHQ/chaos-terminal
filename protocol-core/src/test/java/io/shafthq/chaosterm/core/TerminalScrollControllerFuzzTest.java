@@ -514,4 +514,50 @@ public final class TerminalScrollControllerFuzzTest {
             }
         }
     }
+
+    @Test
+    public void passiveGestureScrollObservedNeverSilentlyRepinsUserBrowsedUp() {
+        TerminalScrollController ctrl = new TerminalScrollController();
+        ctrl.onTouchDown();
+        ctrl.onTouchDragUpPastSlop(true);
+        ctrl.onGestureScrollObserved(false);
+        ScrollAnchor anchor = new ScrollAnchor(10, -4, 123L, 456L, 0L, 0L, 0L);
+        ctrl.setScrollAnchor(anchor);
+        ctrl.onGestureEndedBeforeFlush(false);
+        ctrl.onOutputSnapshotCommitted(12, false);
+        Assert.assertEquals(ctrl.mode(), Mode.USER_BROWSED_UP);
+        Assert.assertEquals(ctrl.unreadLines(), 12);
+        Assert.assertFalse(ctrl.isInteractionHold());
+
+        // Passive layout/reflow/erase tick reporting atBottom=true while !isInteractionHold must NOT repin.
+        ctrl.onGestureScrollObserved(true);
+        Assert.assertEquals(ctrl.mode(), Mode.USER_BROWSED_UP);
+        Assert.assertEquals(ctrl.unreadLines(), 12);
+        Assert.assertNotNull(ctrl.scrollAnchor());
+    }
+
+    @Test
+    public void sparseShadowEraseHoldsPastQuietWindowUntilRepaintOrMaxHold() {
+        AnsiTerminalBuffer buf = new AnsiTerminalBuffer(80, 24, 2000);
+        buf.feedBytes("line1\r\nline2\r\nline3\r\nline4\r\n".getBytes(StandardCharsets.UTF_8));
+        // Clear screen + scrollback and draw only 1 sparse footer row.
+        buf.feedBytes("\u001B[2J\u001B[3J\u001B[HFooter row 0".getBytes(StandardCharsets.UTF_8));
+        long t0 = System.nanoTime();
+        Assert.assertTrue(buf.isHoldingShadowEraseFreeze(t0));
+        // Past 80ms quiet window (200ms) sparse single-row redraw must still hold pre-erase snapshot.
+        Assert.assertTrue(buf.isHoldingShadowEraseFreeze(t0 + 200_000_000L));
+        Assert.assertTrue(buf.nextPendingFreezeExpiryDelayMs(t0 + 200_000_000L) > 0L);
+
+        // Once >= 2 rows repaint and 80ms quiet elapses, freeze releases cleanly.
+        buf.feedBytes("\r\nline2 repainted".getBytes(StandardCharsets.UTF_8));
+        long tRepaint = System.nanoTime();
+        Assert.assertFalse(buf.isHoldingShadowEraseFreeze(tRepaint + 120_000_000L));
+
+        // Explicit clear with 0/1 row still releases cleanly once 800ms max hold elapses.
+        buf.feedBytes("\r\nline3\r\nline4\r\n".getBytes(StandardCharsets.UTF_8));
+        buf.feedBytes("\u001B[2J\u001B[3J\u001B[H".getBytes(StandardCharsets.UTF_8));
+        long tClear = System.nanoTime();
+        Assert.assertTrue(buf.isHoldingShadowEraseFreeze(tClear + 200_000_000L));
+        Assert.assertFalse(buf.isHoldingShadowEraseFreeze(tClear + 850_000_000L));
+    }
 }

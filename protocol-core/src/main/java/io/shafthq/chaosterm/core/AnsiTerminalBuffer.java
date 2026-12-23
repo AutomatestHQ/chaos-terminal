@@ -2118,8 +2118,9 @@ public final class AnsiTerminalBuffer {
         int liveCount = buildLiveSnapshot(true).size();
         long quietNanos = Math.max(0L, nowNanos - shadowEraseLastWriteNanos);
         long elapsedNanos = Math.max(0L, nowNanos - shadowEraseStartNanos);
+        boolean sparseRedraw = shadowPreEraseLineCount > 2 && liveCount <= 1;
         if ((shadowPreEraseLineCount > 0 && liveCount >= shadowPreEraseLineCount && quietNanos >= SHADOW_ERASE_FAST_QUIET_NANOS)
-                || quietNanos >= SHADOW_ERASE_QUIET_NANOS
+                || (!sparseRedraw && quietNanos >= SHADOW_ERASE_QUIET_NANOS)
                 || elapsedNanos >= SHADOW_ERASE_MAX_HOLD_NANOS) {
             releaseShadowEraseFreezeAdjustingDeltaLocked();
             return false;
@@ -2139,13 +2140,19 @@ public final class AnsiTerminalBuffer {
                 return 0L;
             }
             int liveCount = buildLiveSnapshot(true).size();
-            long quietTargetNs =
-                    (shadowPreEraseLineCount > 0 && liveCount >= shadowPreEraseLineCount)
-                            ? SHADOW_ERASE_FAST_QUIET_NANOS
-                            : SHADOW_ERASE_QUIET_NANOS;
-            long quietRemNs = (shadowEraseLastWriteNanos + quietTargetNs) - nowNanos;
+            boolean sparseRedraw = shadowPreEraseLineCount > 2 && liveCount <= 1;
             long maxRemNs = (shadowEraseStartNanos + SHADOW_ERASE_MAX_HOLD_NANOS) - nowNanos;
-            long remNs = Math.min(quietRemNs, maxRemNs);
+            long remNs;
+            if (sparseRedraw) {
+                remNs = maxRemNs;
+            } else {
+                long quietTargetNs =
+                        (shadowPreEraseLineCount > 0 && liveCount >= shadowPreEraseLineCount)
+                                ? SHADOW_ERASE_FAST_QUIET_NANOS
+                                : SHADOW_ERASE_QUIET_NANOS;
+                long quietRemNs = (shadowEraseLastWriteNanos + quietTargetNs) - nowNanos;
+                remNs = Math.min(quietRemNs, maxRemNs);
+            }
             long dMs = (remNs <= 0L) ? 0L : ((remNs + 999_999L) / 1_000_000L);
             minDelayMs = (minDelayMs < 0L) ? dMs : Math.min(minDelayMs, dMs);
         }

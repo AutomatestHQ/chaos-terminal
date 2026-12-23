@@ -68,6 +68,8 @@ public final class TerminalSessionModel {
     private int cachedClientSubagentSrvActive = -1;
     private int cachedClientSubagentSrvHidden = -1;
     private int cachedClientSubagentSrvSize = -1;
+    private boolean cachedClientSubagentBrowsedUp = false;
+    private boolean cachedClientSubagentInAlt = false;
     private long serverSubagentRosterGen = 0L;
     private long cachedClientSubagentRosterGen = -1L;
     private long lastClientSubagentScanNanos = 0L;
@@ -1237,6 +1239,10 @@ public final class TerminalSessionModel {
         final int srvSize;
         final long rosterGen;
 
+        final boolean browsedUp =
+                scrollController.mode() == TerminalScrollController.Mode.USER_BROWSED_UP;
+        final boolean inAlt = buffer.isInAltScreen();
+
         synchronized (clientSubagentCacheLock) {
             srvActive = running ? activeSubagentCount : 0;
             srvHidden = running ? hiddenSubagentCount : 0;
@@ -1248,7 +1254,9 @@ public final class TerminalSessionModel {
                             && rosterGen == cachedClientSubagentRosterGen
                             && srvActive == cachedClientSubagentSrvActive
                             && srvHidden == cachedClientSubagentSrvHidden
-                            && srvSize == cachedClientSubagentSrvSize;
+                            && srvSize == cachedClientSubagentSrvSize
+                            && browsedUp == cachedClientSubagentBrowsedUp
+                            && inAlt == cachedClientSubagentInAlt;
             if (exactMatch) {
                 return cachedClientSubagentSnapshot;
             }
@@ -1257,7 +1265,9 @@ public final class TerminalSessionModel {
                             && rosterGen == cachedClientSubagentRosterGen
                             && srvActive == cachedClientSubagentSrvActive
                             && srvHidden == cachedClientSubagentSrvHidden
-                            && srvSize == cachedClientSubagentSrvSize;
+                            && srvSize == cachedClientSubagentSrvSize
+                            && browsedUp == cachedClientSubagentBrowsedUp
+                            && inAlt == cachedClientSubagentInAlt;
             if (onlyBufRevChanged && (nowNs - lastClientSubagentScanNanos) < 160_000_000L) {
                 return cachedClientSubagentSnapshot;
             }
@@ -1267,6 +1277,16 @@ public final class TerminalSessionModel {
         TerminalAgentStateDetector.ClientSubagentSnapshot computed =
                 TerminalAgentStateDetector.scanClientBufferSubagents(
                         snap, 64, srvActive, srvHidden, srvList);
+        // When the user has scrolled up into history or the remote alt-screen TUI is scrolled,
+        // the bottom 64 lines of the visible buffer no longer reflect the live subagent tray.
+        // Prevent transient historical scans from clobbering the server's authoritative count.
+        if (computed.activeCount() < srvActive && (browsedUp || inAlt)) {
+            computed =
+                    new TerminalAgentStateDetector.ClientSubagentSnapshot(
+                            srvActive,
+                            Math.max(srvHidden, computed.hiddenCount()),
+                            (srvList != null && !srvList.isEmpty()) ? srvList : computed.subagents());
+        }
 
         synchronized (clientSubagentCacheLock) {
             if (bufRev < cachedClientSubagentBufferRev
@@ -1278,6 +1298,8 @@ public final class TerminalSessionModel {
             cachedClientSubagentSrvActive = srvActive;
             cachedClientSubagentSrvHidden = srvHidden;
             cachedClientSubagentSrvSize = srvSize;
+            cachedClientSubagentBrowsedUp = browsedUp;
+            cachedClientSubagentInAlt = inAlt;
             lastClientSubagentScanNanos = nowNs;
             cachedClientSubagentSnapshot = computed;
             return computed;
@@ -1335,6 +1357,9 @@ public final class TerminalSessionModel {
             cachedClientSubagentSrvActive = safeActive;
             cachedClientSubagentSrvHidden = safeHidden;
             cachedClientSubagentSrvSize = cleanList.size();
+            cachedClientSubagentBrowsedUp =
+                    scrollController.mode() == TerminalScrollController.Mode.USER_BROWSED_UP;
+            cachedClientSubagentInAlt = buffer.isInAltScreen();
             cachedClientSubagentSnapshot =
                     new TerminalAgentStateDetector.ClientSubagentSnapshot(
                             safeActive, safeHidden, cleanList);
