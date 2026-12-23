@@ -93,9 +93,11 @@ public final class StreamingLeaseLiveSource {
         }
         try {
             Map<String, Object> obj = StrictJson.parseObject(json, (int) MAX_STATUS_FILE_BYTES, 4);
+            long expires = longField(obj, "expires_at_ms", -1L);
             long remaining = longField(obj, "remainingTtlMs", -1L);
-            if (remaining < 0L) {
-                long expires = longField(obj, "expires_at_ms", -1L);
+            if (expires >= 0L && nowMs >= expires) {
+                remaining = 0L;
+            } else if (remaining < 0L) {
                 remaining = expires < 0L ? 0L : Math.max(0L, expires - nowMs);
             }
             Object layerRaw = obj.get("denialLayer");
@@ -103,6 +105,9 @@ public final class StreamingLeaseLiveSource {
                 layerRaw = obj.get("denial_layer");
             }
             String layer = layerRaw instanceof String s ? s : "";
+            if (expires >= 0L && nowMs - expires > AUDIT_DENIAL_MAX_AGE_MS) {
+                layer = "";
+            }
             return new Snapshot(remaining, layer);
         } catch (RuntimeException ignored) {
             return null;
@@ -111,7 +116,10 @@ public final class StreamingLeaseLiveSource {
 
     private static String readLatestAuditDenial(Map<String, String> env, long nowMs) {
         String rawPath = trimToEmpty(env.get(ENV_AUDIT_PATH));
-        Path path = rawPath.isEmpty() ? defaultAuditPath() : Path.of(rawPath);
+        if (rawPath.isEmpty()) {
+            return "";
+        }
+        Path path = Path.of(rawPath);
         String tail = readBoundedTail(path, MAX_AUDIT_TAIL_BYTES);
         if (tail == null || tail.isBlank()) {
             return "";
