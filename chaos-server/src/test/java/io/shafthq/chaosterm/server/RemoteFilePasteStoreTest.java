@@ -48,7 +48,7 @@ public final class RemoteFilePasteStoreTest {
     Assert.assertTrue(FilePasteWireProtocol.bool(ack, "injectedToPty"));
     Path committed = Path.of(FilePasteWireProtocol.str(ack, "remotePath"));
     Assert.assertEquals(Files.readAllBytes(committed), png);
-    Assert.assertEquals(gw.injected.toString(StandardCharsets.UTF_8), "\u001B[200~" + committed.toAbsolutePath() + " \u001B[201~");
+    Assert.assertEquals(gw.injected.toString(StandardCharsets.UTF_8), "\u001B[200~" + FilePasteWireProtocol.formatTerminalPathToken(committed.toAbsolutePath().toString(), false) + " \u001B[201~");
 
     gw.injected.reset();
     byte[] bad = "corrupt".getBytes(StandardCharsets.UTF_8);
