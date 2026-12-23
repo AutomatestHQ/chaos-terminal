@@ -30,12 +30,16 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.attribute.UserPrincipal;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
@@ -47,6 +51,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Loopback-only ({@code 127.0.0.1:0}) authenticated desktop console multiplexer speaking the
@@ -69,6 +75,92 @@ public final class DesktopConsoleMirrorServer implements AutoCloseable {
     public static final int STREAM_SO_TIMEOUT_MS = 45_000;
     public static final long PING_INTERVAL_MS = 15_000L;
     public static final long DEFAULT_GRANT_TTL_MS = 20_000L;
+
+    /** Strict zero-inline-JS Content-Security-Policy for any loopback desktop mirror UI surface (RDW7-CT-E1). */
+    public static final String STRICT_MIRROR_CSP =
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+                    + "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+    public static final Map<String, String> STRICT_MIRROR_SECURITY_HEADERS = buildStrictMirrorHeaders();
+
+    private static final Pattern HTML_TAG_RE = Pattern.compile("<\\s*([a-zA-Z][a-zA-Z0-9:-]*)([^>]*)>");
+    private static final Pattern HTML_ATTR_RE =
+            Pattern.compile("([a-zA-Z_:][a-zA-Z0-9_.:-]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))");
+    private static final Pattern INLINE_EVENT_ATTR_RE = Pattern.compile("^on[a-z]+$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SHA256_HEX_RE = Pattern.compile("^[0-9a-f]{64}$");
+
+    private static Map<String, String> buildStrictMirrorHeaders() {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Security-Policy", STRICT_MIRROR_CSP);
+        headers.put("X-Content-Type-Options", "nosniff");
+        headers.put("X-Frame-Options", "DENY");
+        headers.put("Referrer-Policy", "no-referrer");
+        headers.put("Cache-Control", "no-store");
+        return Collections.unmodifiableMap(headers);
+    }
+
+    /**
+     * Fails closed if mirror HTML contains inline {@code <script>} tags, {@code on*} event handlers,
+     * or {@code javascript:} URIs that violate {@link #STRICT_MIRROR_CSP}.
+     */
+    public static void assertZeroInlineJsHtml(String html) {
+        Objects.requireNonNull(html, "html must not be null");
+        Matcher tagMatcher = HTML_TAG_RE.matcher(html);
+        while (tagMatcher.find()) {
+            String tagName = tagMatcher.group(1).toLowerCase(Locale.ROOT);
+            String rawAttrs = tagMatcher.group(2);
+            boolean hasExternalSrc = false;
+            Matcher attrMatcher = HTML_ATTR_RE.matcher(rawAttrs);
+            while (attrMatcher.find()) {
+                String attrName = attrMatcher.group(1).toLowerCase(Locale.ROOT);
+                String rawVal = attrMatcher.group(2) != null
+                        ? attrMatcher.group(2)
+                        : (attrMatcher.group(3) != null ? attrMatcher.group(3) : attrMatcher.group(4));
+                String attrVal = rawVal == null ? "" : rawVal.trim();
+                String lowerVal = attrVal.toLowerCase(Locale.ROOT);
+                if (INLINE_EVENT_ATTR_RE.matcher(attrName).matches()) {
+                    throw new SecurityException(
+                            "Inline event attribute '" + attrName + "' violates zero-inline-JS mirror CSP");
+                }
+                if (("href".equals(attrName) || "src".equals(attrName) || "action".equals(attrName))
+                        && (lowerVal.startsWith("javascript:") || lowerVal.startsWith("data:"))) {
+                    throw new SecurityException(
+                            "Disallowed URI scheme in '" + attrName + "' violates zero-inline-JS mirror CSP");
+                }
+                if ("script".equals(tagName) && "src".equals(attrName) && !attrVal.isEmpty()) {
+                    hasExternalSrc = true;
+                }
+            }
+            if ("script".equals(tagName) && !hasExternalSrc) {
+                throw new SecurityException(
+                        "Inline <script> without external src violates script-src 'self' mirror CSP");
+            }
+        }
+    }
+
+    /** Computes lowercase SHA-256 hex digest for byte-pinned static mirror assets. */
+    public static String sha256PinAsset(byte[] assetBytes) {
+        Objects.requireNonNull(assetBytes, "assetBytes must not be null");
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(assetBytes));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    /** Verifies a static mirror asset against its expected SHA-256 hex digest in constant time. */
+    public static boolean verifyBytePinnedAsset(byte[] assetBytes, String expectedSha256Hex) {
+        if (assetBytes == null || expectedSha256Hex == null) {
+            return false;
+        }
+        String normExpected = expectedSha256Hex.trim().toLowerCase(Locale.ROOT);
+        if (!SHA256_HEX_RE.matcher(normExpected).matches()) {
+            return false;
+        }
+        byte[] actual = sha256PinAsset(assetBytes).getBytes(StandardCharsets.US_ASCII);
+        byte[] expected = normExpected.getBytes(StandardCharsets.US_ASCII);
+        return MessageDigest.isEqual(actual, expected);
+    }
 
     private static final byte[] CLIENT_MAGIC = "CHAOSDM1".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] SERVER_ACK_MAGIC = "CHAOSDOK".getBytes(StandardCharsets.US_ASCII);

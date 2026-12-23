@@ -1267,6 +1267,18 @@ public final class TerminalSessionModel {
         TerminalAgentStateDetector.ClientSubagentSnapshot computed =
                 TerminalAgentStateDetector.scanClientBufferSubagents(
                         snap, 64, srvActive, srvHidden, srvList);
+        // When the user has scrolled up into history or the remote alt-screen TUI is scrolled,
+        // the bottom 64 lines of the visible buffer no longer reflect the live subagent tray.
+        // Prevent transient historical scans from clobbering the server's authoritative count.
+        if (computed.activeCount() < srvActive
+                && (scrollController.mode() == TerminalScrollController.Mode.USER_BROWSED_UP
+                        || buffer.isInAltScreen())) {
+            computed =
+                    new TerminalAgentStateDetector.ClientSubagentSnapshot(
+                            srvActive,
+                            Math.max(srvHidden, computed.hiddenCount()),
+                            (srvList != null && !srvList.isEmpty()) ? srvList : computed.subagents());
+        }
 
         synchronized (clientSubagentCacheLock) {
             if (bufRev < cachedClientSubagentBufferRev

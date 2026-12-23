@@ -406,6 +406,42 @@ public final class DesktopConsoleMirrorAndLauncherTest {
         assertEquals(PtySessionManager.posixDesktopAttachResourceSha256().length(), 64);
     }
 
+    @Test
+    public void testMirrorZeroInlineJsCspAndBytePinnedAssets() {
+        assertTrue(DesktopConsoleMirrorServer.STRICT_MIRROR_CSP.contains("script-src 'self'"));
+        assertFalse(DesktopConsoleMirrorServer.STRICT_MIRROR_CSP.contains("unsafe-inline"));
+        assertFalse(DesktopConsoleMirrorServer.STRICT_MIRROR_CSP.contains("unsafe-eval"));
+        assertEquals(
+                DesktopConsoleMirrorServer.STRICT_MIRROR_SECURITY_HEADERS.get("Content-Security-Policy"),
+                DesktopConsoleMirrorServer.STRICT_MIRROR_CSP);
+        assertEquals(
+                DesktopConsoleMirrorServer.STRICT_MIRROR_SECURITY_HEADERS.get("X-Content-Type-Options"),
+                "nosniff");
+
+        // Clean external-only HTML passes
+        DesktopConsoleMirrorServer.assertZeroInlineJsHtml(
+                "<!doctype html><html><head><script src=\"/assets/mirror.js\"></script></head><body>OK</body></html>");
+
+        // Inline script, on* attribute, and javascript: URI fail closed
+        expectThrows(
+                SecurityException.class,
+                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<script>alert(1)</script>"));
+        expectThrows(
+                SecurityException.class,
+                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<button onclick=\"run()\">Go</button>"));
+        expectThrows(
+                SecurityException.class,
+                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<a href=\"javascript:void(0)\">x</a>"));
+
+        // Constant-time byte-pinned asset verification
+        byte[] asset = "console.log('pinned');".getBytes(StandardCharsets.UTF_8);
+        String pin = DesktopConsoleMirrorServer.sha256PinAsset(asset);
+        assertEquals(pin.length(), 64);
+        assertTrue(DesktopConsoleMirrorServer.verifyBytePinnedAsset(asset, pin));
+        assertFalse(DesktopConsoleMirrorServer.verifyBytePinnedAsset("tampered".getBytes(StandardCharsets.UTF_8), pin));
+        assertFalse(DesktopConsoleMirrorServer.verifyBytePinnedAsset(asset, "not-a-sha"));
+    }
+
 
     @Test
     public void testQuickTunnelExtractorIgnoresApiTrycloudflareAndGuiLauncherPreventsSigpipe() throws Exception {

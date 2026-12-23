@@ -853,8 +853,10 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                                 anchor.anchorLineNumber(),
                                 anchor.oldMaxLineNumber(),
                                 false);
-        if (fullReplaced || newFirstPos != anchor.firstVisiblePos()) {
-            lv.setSelectionFromTop(newFirstPos, anchor.topOffsetPx());
+        int maxIdx = nextLines.size() - 1;
+        int clampedPos = Math.max(0, Math.min(newFirstPos, maxIdx));
+        if (fullReplaced || clampedPos != anchor.firstVisiblePos()) {
+            lv.setSelectionFromTop(clampedPos, anchor.topOffsetPx());
         }
     }
 

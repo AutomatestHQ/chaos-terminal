@@ -249,11 +249,10 @@ public final class TerminalScrollController {
                     this.unreadLines = 0;
                 }
             }
-        } else if (this.mode == Mode.USER_BROWSED_UP && atContentBottom) {
-            this.mode = Mode.FOLLOWING_TAIL;
-            this.unreadLines = 0;
-            this.scrollAnchor = null;
         }
+        // Passive layout/reflow/output ticks (!isInteractionHold) must NEVER silently flip
+        // USER_BROWSED_UP back to FOLLOWING_TAIL; only explicit user actions (jump pill tap,
+        // prompt submit, or deliberate drag/fling reaching bottom) re-pin the viewport.
     }
 
     /**
