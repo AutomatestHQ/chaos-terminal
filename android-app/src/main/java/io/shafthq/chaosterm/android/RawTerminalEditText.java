@@ -93,14 +93,39 @@ final class RawTerminalEditText extends EditText {
     }
 
     static final String[] SUPPORTED_RICH_PASTE_MIME_TYPES =
-            new String[] {"image/*", "application/*", "text/*", "audio/*", "video/*", "*/*"};
+            new String[] {
+                "image/*",
+                "application/*",
+                "text/*",
+                "audio/*",
+                "video/*",
+                "font/*",
+                "model/*",
+                "message/*",
+                "multipart/*"
+            };
+
+    static String[] validateOnReceiveContentMimeTypes(String[] mimeTypes) {
+        if (mimeTypes == null || mimeTypes.length == 0) {
+            throw new IllegalArgumentException(
+                    "When the listener is set, mimeTypes must also be set");
+        }
+        for (String mimeType : mimeTypes) {
+            if (mimeType == null || mimeType.trim().isEmpty() || mimeType.startsWith("*")) {
+                throw new IllegalArgumentException(
+                        "A MIME type set here must not start with *: "
+                                + java.util.Arrays.toString(mimeTypes));
+            }
+        }
+        return mimeTypes.clone();
+    }
 
     RawTerminalEditText(Context context, ImeInterceptorCallback imeCallback) {
         super(context);
         this.imeCallback = imeCallback;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             setOnReceiveContentListener(
-                    SUPPORTED_RICH_PASTE_MIME_TYPES,
+                    validateOnReceiveContentMimeTypes(SUPPORTED_RICH_PASTE_MIME_TYPES),
                     (v, payload) -> this.imeCallback != null
                             ? this.imeCallback.onReceiveRichContent(payload) : payload);
         }
@@ -486,7 +511,7 @@ final class RawTerminalEditText extends EditText {
         resetVirtualComposingState();
         InputConnection base = super.onCreateInputConnection(outAttrs);
         if (outAttrs != null) {
-            outAttrs.contentMimeTypes = SUPPORTED_RICH_PASTE_MIME_TYPES;
+            outAttrs.contentMimeTypes = SUPPORTED_RICH_PASTE_MIME_TYPES.clone();
             outAttrs.imeOptions |=
                     EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
             if (imeCallback == null || !imeCallback.isRawModeActive()) {
