@@ -199,7 +199,7 @@ final class RawTerminalEditText extends EditText {
             resetVirtualComposingState();
             clearPreArmComposingWord();
             clearActiveComposingSpansInPlace();
-            if (id == android.R.id.paste && imeCallback != null && imeCallback.onClipboardBinaryPasteIfPresent()) {
+            if (imeCallback != null && imeCallback.onClipboardBinaryPasteIfPresent()) {
                 imeCallback.clearLatchedModifiers();
                 return true;
             }
@@ -502,7 +502,8 @@ final class RawTerminalEditText extends EditText {
         return new InputConnectionWrapper(base, true) {
             @Override
             public boolean commitContent(InputContentInfo info, int flags, Bundle opts) {
-                if (imeCallback != null && imeCallback.onRichImeCommitContent(info, flags)) {
+                if (imeCallback != null && info != null && info.getContentUri() != null) {
+                    imeCallback.onRichImeCommitContent(info, flags);
                     return true;
                 }
                 return super.commitContent(info, flags, opts);
