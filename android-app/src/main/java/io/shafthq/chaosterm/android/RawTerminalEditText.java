@@ -611,20 +611,12 @@ final class RawTerminalEditText extends EditText {
                                 && isSingleEmojiCluster(textStr)) {
                             preArmComposingWord = null;
                             clearActiveComposingSpansInPlace();
-            if (id == android.R.id.paste && imeCallback != null && imeCallback.onClipboardBinaryPasteIfPresent()) {
-                imeCallback.clearLatchedModifiers();
-                return true;
-            }
                             imeCallback.dispatchRawWire(textStr);
                             return true;
                         }
                         // ADV1-KEY-03 & ADV1-KEY-04: Multi-char paste (never fire bogus Ctrl+<lastChar>!)
                         preArmComposingWord = null;
                         clearActiveComposingSpansInPlace();
-            if (id == android.R.id.paste && imeCallback != null && imeCallback.onClipboardBinaryPasteIfPresent()) {
-                imeCallback.clearLatchedModifiers();
-                return true;
-            }
                         imeCallback.clearLatchedModifiers();
                         imeCallback.onPasteRequest(textStr);
                         return true;
@@ -636,10 +628,6 @@ final class RawTerminalEditText extends EditText {
                         lastShiftedComposingSource = null;
                         preArmComposingWord = null;
                         clearActiveComposingSpansInPlace();
-            if (id == android.R.id.paste && imeCallback != null && imeCallback.onClipboardBinaryPasteIfPresent()) {
-                imeCallback.clearLatchedModifiers();
-                return true;
-            }
                         imeCallback.clearLatchedModifiers();
                         imeCallback.onPasteRequest(textStr);
                         return true;
@@ -759,10 +747,6 @@ final class RawTerminalEditText extends EditText {
                             virtualInterceptedComposing = textStr;
                             preArmComposingWord = null;
                             clearActiveComposingSpansInPlace();
-            if (id == android.R.id.paste && imeCallback != null && imeCallback.onClipboardBinaryPasteIfPresent()) {
-                imeCallback.clearLatchedModifiers();
-                return true;
-            }
                             imeCallback.dispatchRawWire(textStr);
                             return true;
                         }
@@ -770,10 +754,6 @@ final class RawTerminalEditText extends EditText {
                         virtualInterceptedComposing = null;
                         preArmComposingWord = null;
                         clearActiveComposingSpansInPlace();
-            if (id == android.R.id.paste && imeCallback != null && imeCallback.onClipboardBinaryPasteIfPresent()) {
-                imeCallback.clearLatchedModifiers();
-                return true;
-            }
                         imeCallback.clearLatchedModifiers();
                         imeCallback.onPasteRequest(textStr);
                         return true;
@@ -785,10 +765,6 @@ final class RawTerminalEditText extends EditText {
                         lastShiftedComposingSource = null;
                         preArmComposingWord = null;
                         clearActiveComposingSpansInPlace();
-            if (id == android.R.id.paste && imeCallback != null && imeCallback.onClipboardBinaryPasteIfPresent()) {
-                imeCallback.clearLatchedModifiers();
-                return true;
-            }
                         imeCallback.clearLatchedModifiers();
                         imeCallback.onPasteRequest(textStr);
                         return true;
@@ -953,10 +929,6 @@ final class RawTerminalEditText extends EditText {
                     }
                     preArmComposingWord = null;
                     clearActiveComposingSpansInPlace();
-            if (id == android.R.id.paste && imeCallback != null && imeCallback.onClipboardBinaryPasteIfPresent()) {
-                imeCallback.clearLatchedModifiers();
-                return true;
-            }
                     return super.commitText("\n", 1);
                 }
                 return super.commitText("\n", 1);
