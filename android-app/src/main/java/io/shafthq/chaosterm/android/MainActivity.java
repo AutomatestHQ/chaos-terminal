@@ -127,6 +127,7 @@ public final class MainActivity extends Activity
     private StatusPillOverlay statusPillOverlay;
     private EmergencyStopController emergencyStopController;
     private VoicePttController voicePttController;
+    private AndroidRichFilePasteController richFilePasteController = null;
 
     private ThemePalette.ThemeMode themeMode = ThemePalette.ThemeMode.SYSTEM;
     private ThemePalette activePalette = ThemePalette.DARK;
@@ -256,6 +257,24 @@ public final class MainActivity extends Activity
                             this, wsClient, terminalAdapter, mainHandler, this);
             keyDockController =
                     new TerminalKeyDockController(this, wsClient, mainHandler, this);
+            richFilePasteController =
+                    new AndroidRichFilePasteController(
+                            this, wsClient, mainHandler,
+                            new AndroidRichFilePasteController.Host() {
+                                @Override public String activeSessionId() { return MainActivity.this.activeSessionId; }
+                                @Override public boolean isConnectedAndAuthenticated() { return wsClient != null && wsClient.isAuthenticated(); }
+                                @Override public boolean isComposerDraftInsertionPreferred() {
+                                    return keyDockController != null && !keyDockController.isRawInputMode()
+                                            && keyDockController.hasNonEmptyComposerDraft();
+                                }
+                                @Override public void insertFormattedPathIntoComposer(String arg) {
+                                    if (keyDockController != null) keyDockController.insertOrAppendIntoLineComposer(arg, true);
+                                }
+                                @Override public void onPastePillStateChanged() { refreshHudOverlay(); }
+                                @Override public void onFallbackPlainTextShared(String text) {
+                                    if (copySheetController != null) copySheetController.handlePasteToTerminalRequest(text);
+                                }
+                            });
             copySheetController =
                     new TerminalCopySheetController(
                             this,
@@ -412,6 +431,9 @@ public final class MainActivity extends Activity
             if (initialPairingUri != null) {
                 pendingPairingUri = initialPairingUri;
             }
+            if (savedInstanceState == null && richFilePasteController != null) {
+                richFilePasteController.captureIncomingShareIntent(getIntent());
+            }
             for (TerminalSessionModel restored : wsClient.snapshotSessions()) {
                 lastSeenRevisionBySession.put(
                         restored.sessionId(), restored.buffer().outputRevision());
@@ -440,6 +462,7 @@ public final class MainActivity extends Activity
                 refreshActiveSessionViewport(true, true);
                 applyPendingPairingUriIfAvailable();
                 applyPendingDeepLinkIfAvailable();
+                if (richFilePasteController != null) richFilePasteController.flushPendingSharedFilesIfConnected();
             } else {
                 chromeViews.loadingHandshakeEndpointText.setText(
                         "Verifying Android Hardware Keystore...");
@@ -495,6 +518,7 @@ public final class MainActivity extends Activity
             if (pairingUri != null) {
                 pendingPairingUri = pairingUri;
             }
+            if (richFilePasteController != null) richFilePasteController.captureIncomingShareIntent(intent);
             if (watchController != null
                     && watchController.isIntegrityVerifiedAllowed()
                     && authManager != null
@@ -505,6 +529,7 @@ public final class MainActivity extends Activity
                 watchController.onActivityStarted(true);
                 applyPendingPairingUriIfAvailable();
                 applyPendingDeepLinkIfAvailable();
+                if (richFilePasteController != null) richFilePasteController.flushPendingSharedFilesIfConnected();
                 return;
             }
             evaluateIntegrityAndBoot(intent);
@@ -728,6 +753,13 @@ public final class MainActivity extends Activity
 
     private void refreshHudOverlay() {
         if (statusPillOverlay == null) {
+            return;
+        }
+        if (lastSecurityPillLabel.isEmpty()
+                && richFilePasteController != null
+                && richFilePasteController.hasActiveStatusPill()) {
+            ThemePalette pal = currentPalette();
+            statusPillOverlay.show(richFilePasteController.activeStatusPillLabel(), pal.accentCyan, pal.deepIonTint);
             return;
         }
         String combined =
@@ -1194,7 +1226,14 @@ public final class MainActivity extends Activity
         keyDockController.updatePrimaryKeyStripFlexWeights(cfg);
         statusPillOverlay = new StatusPillOverlay(this, currentPalette());
         statusPillOverlay.attach(workspaceOverlayRoot);
-        statusPillOverlay.setOnClickListener(v -> maybeOpenOverlayInspector());
+        statusPillOverlay.setOnClickListener(v -> {
+            if (richFilePasteController != null && richFilePasteController.isUploadInFlight()) {
+                richFilePasteController.cancelActiveUpload();
+                return;
+            }
+            maybeOpenOverlayInspector();
+        });
+        if (richFilePasteController != null) richFilePasteController.installDragAndDropTarget(workspaceOverlayRoot);
         emergencyStopController =
                 new EmergencyStopController(
                         this,
@@ -1814,6 +1853,7 @@ public final class MainActivity extends Activity
         }
         chromeViews.errorBannerView.setVisibility(View.GONE);
         applyPendingDeepLinkIfAvailable();
+        if (richFilePasteController != null) richFilePasteController.flushPendingSharedFilesIfConnected();
         viewportController.recalculateViewportAndArbitrate(false, false);
         refreshActiveSessionViewport(true, true);
         keyDockController.ensureEditorFocusedForModifierChord();
@@ -2001,6 +2041,11 @@ public final class MainActivity extends Activity
     @Override
     public void onOverlayOpResult(String resultJson) {
         OverlayInspectorSheet.applyOpResult(resultJson);
+    }
+
+    @Override
+    public void onFilePasteResult(String sessionId, String controlJson) {
+        if (richFilePasteController != null) richFilePasteController.handleServerFilePasteResult(sessionId, controlJson);
     }
 
     @Override
@@ -2589,6 +2634,22 @@ public final class MainActivity extends Activity
     }
     @Override public void onUserScrollGestureStarted() { }
     @Override public void onPasteToTerminalRequested(String pasteText) { copySheetController.handlePasteToTerminalRequest(pasteText); }
+    @Override public boolean onBinaryClipboardPasteIfPresent(boolean preferComposer) {
+        return richFilePasteController != null && richFilePasteController.tryPasteBinaryClipboardIfPresent(preferComposer);
+    }
+    @Override public boolean onRichImeCommitContent(android.view.inputmethod.InputContentInfo info, int flags) {
+        return richFilePasteController != null && richFilePasteController.handleImeCommitContent(info, flags);
+    }
+    @Override public android.view.ContentInfo onReceiveRichContent(android.view.ContentInfo payload) {
+        return richFilePasteController != null ? richFilePasteController.handleOnReceiveContent(payload) : payload;
+    }
+    @Override public void onPickFilesToPasteRequested() {
+        if (richFilePasteController != null) richFilePasteController.launchSystemFilePicker();
+    }
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (richFilePasteController != null && richFilePasteController.handleActivityResult(requestCode, resultCode, data)) return;
+        super.onActivityResult(requestCode, resultCode, data);
+    }
 
     @Override
     public boolean onVoicePttTouch(android.view.MotionEvent event) {
