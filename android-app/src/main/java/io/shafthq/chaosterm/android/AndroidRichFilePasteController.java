@@ -34,6 +34,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -273,7 +275,7 @@ final class AndroidRichFilePasteController {
     List<Opened> opened = new ArrayList<>(cap);
     try {
       for (int i = 0; i < cap; i++) if (uris.get(i) != null) opened.add(openValidated(uris.get(i), i));
-    } catch (SecurityException | IOException ex) {
+    } catch (RuntimeException | IOException ex) {
       for (Opened s : opened) s.close();
       if (onRelease != null) onRelease.run();
       toast("Blocked or unreadable file: " + ex.getMessage()); return false;
@@ -354,6 +356,17 @@ final class AndroidRichFilePasteController {
         if (pi != null && activity.getPackageName().equals(pi.packageName))
           throw new SecurityException("Self content provider URIs are forbidden");
       }
+      String rawPath = uri.getPath();
+      if (rawPath == null || rawPath.isEmpty()) {
+        throw new SecurityException("Empty content URI path");
+      }
+      Path normContentPath = Paths.get(rawPath).normalize();
+      if (normContentPath.startsWith("/data")) {
+        throw new SecurityException("Refusing /data content URI path");
+      }
+      if (isForbiddenPath(normContentPath.toString())) {
+        throw new SecurityException("Refusing forbidden content URI path");
+      }
       AssetFileDescriptor afd = cr.openAssetFileDescriptor(uri, "r");
       if (afd == null) throw new IOException("Null AssetFileDescriptor");
       try {
@@ -367,8 +380,18 @@ final class AndroidRichFilePasteController {
     if (ContentResolver.SCHEME_FILE.equals(sc)) {
       String path = uri.getPath();
       if (path == null || path.isEmpty()) throw new IOException("Empty file URI");
-      File f = new File(path);
+      Path normPath = Paths.get(path).normalize();
+      if (normPath.startsWith("/data")) {
+        throw new SecurityException("Refusing /data file URI path");
+      }
+      File f = normPath.toFile();
       String canon = f.getCanonicalPath();
+      if (canon.startsWith("/data")) {
+        throw new SecurityException("Refusing /data canonical file URI path");
+      }
+      if (isForbiddenPath(canon)) {
+        throw new SecurityException("Refusing forbidden file URI path");
+      }
       ParcelFileDescriptor pfd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
       try {
         StructStat fdSt = Os.fstat(pfd.getFileDescriptor()), lSt = Os.lstat(canon);
