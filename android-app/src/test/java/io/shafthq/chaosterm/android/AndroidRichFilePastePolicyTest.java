@@ -36,6 +36,27 @@ public final class AndroidRichFilePastePolicyTest {
   }
 
   @Test
+  public void onReceiveContentMimeTypesSatisfyAospNonWildcardPrefixPrecondition() {
+    String[] validated =
+        RawTerminalEditText.validateOnReceiveContentMimeTypes(
+            RawTerminalEditText.SUPPORTED_RICH_PASTE_MIME_TYPES);
+    Assert.assertTrue(validated.length >= 5);
+    for (String mime : validated) {
+      Assert.assertNotNull(mime);
+      Assert.assertFalse(
+          mime.startsWith("*"),
+          "AOSP View.setOnReceiveContentListener rejects *-prefixed MIME type: " + mime);
+      Assert.assertTrue(mime.indexOf('/') > 0, "Invalid MIME pattern: " + mime);
+    }
+    Assert.assertThrows(
+        IllegalArgumentException.class,
+        () -> RawTerminalEditText.validateOnReceiveContentMimeTypes(new String[] {"image/*", "*/*"}));
+    Assert.assertThrows(
+        IllegalArgumentException.class,
+        () -> RawTerminalEditText.validateOnReceiveContentMimeTypes(new String[0]));
+  }
+
+  @Test
   public void lockHashEngineEncodeHexLowerHandlesEmptyNormalAndNull() {
     Assert.assertEquals(LockHashEngine.encodeHex(new byte[0]), "");
     Assert.assertEquals(
