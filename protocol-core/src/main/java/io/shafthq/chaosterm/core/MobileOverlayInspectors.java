@@ -1,6 +1,8 @@
 package io.shafthq.chaosterm.core;
 
+import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Fail-closed mobile overlay inspectors for step diffs, subordinate cancel,
@@ -12,7 +14,10 @@ public final class MobileOverlayInspectors {
     public static final int MAX_PREVIEW_CHARS = 2_000;
     public static final int MAX_JSON_CHARS = 4_096;
     public static final int MAX_ID_CHARS = 64;
+    public static final int CACHE_HIT_ALERT_THRESHOLD_PCT = 70;
     public static final String TRANSPORT_MTLS = "mtls-1.3-spki";
+    private static final Pattern COMPACTION_EPOCH_PATTERN =
+            Pattern.compile("^CE-EPOCH-[0-9a-fA-F]{8}\\z");
     public static final String OP_CHILD_CANCEL = "subordinate.cancel";
     public static final String OP_SHADOW_RESTORE = "workspace.shadow_restore";
     public static final String OP_MEMFS_RECOMPILE = "memfs.recompile";
@@ -103,20 +108,86 @@ public final class MobileOverlayInspectors {
         }
     }
 
-    public record Snapshot(DiffState diffState, SubordinateControl subordinate, MemFsStatus memfs, OtelWaterfall otel) {
+    public record CacheEpoch(
+            int cacheHitPct,
+            boolean hasCacheHitPct,
+            String tokenBudgetMode,
+            String compactionEpoch,
+            long pendingSweepBytes,
+            boolean hasPendingSweepBytes,
+            boolean compactionResetUnverified) {
+        public CacheEpoch {
+            if (hasCacheHitPct && cacheHitPct >= 0 && cacheHitPct <= 100) {
+                // valid percentage
+            } else {
+                hasCacheHitPct = false;
+                cacheHitPct = -1;
+            }
+            tokenBudgetMode = normalizeTokenBudgetMode(tokenBudgetMode);
+            compactionEpoch = normalizeCompactionEpoch(compactionEpoch);
+            if (hasPendingSweepBytes && pendingSweepBytes >= 0L) {
+                // valid byte count
+            } else {
+                hasPendingSweepBytes = false;
+                pendingSweepBytes = 0L;
+            }
+        }
+
+        public static CacheEpoch empty() {
+            return new CacheEpoch(-1, false, "", "", 0L, false, false);
+        }
+
+        public boolean visible() {
+            return hasCacheHitPct
+                    || !tokenBudgetMode.isEmpty()
+                    || !compactionEpoch.isEmpty()
+                    || (hasPendingSweepBytes && pendingSweepBytes > 0L)
+                    || compactionResetUnverified;
+        }
+
+        public boolean isAlert() {
+            return (hasCacheHitPct && cacheHitPct < CACHE_HIT_ALERT_THRESHOLD_PCT)
+                    || compactionResetUnverified;
+        }
+    }
+
+    public record Snapshot(
+            DiffState diffState,
+            SubordinateControl subordinate,
+            MemFsStatus memfs,
+            OtelWaterfall otel,
+            CacheEpoch cacheEpoch) {
         public Snapshot {
             diffState = diffState == null ? DiffState.empty() : diffState;
             subordinate = subordinate == null ? SubordinateControl.empty() : subordinate;
             memfs = memfs == null ? MemFsStatus.empty() : memfs;
             otel = otel == null ? OtelWaterfall.empty() : otel;
+            cacheEpoch = cacheEpoch == null ? CacheEpoch.empty() : cacheEpoch;
+        }
+
+        public Snapshot(
+                DiffState diffState,
+                SubordinateControl subordinate,
+                MemFsStatus memfs,
+                OtelWaterfall otel) {
+            this(diffState, subordinate, memfs, otel, CacheEpoch.empty());
         }
 
         public static Snapshot empty() {
-            return new Snapshot(DiffState.empty(), SubordinateControl.empty(), MemFsStatus.empty(), OtelWaterfall.empty());
+            return new Snapshot(
+                    DiffState.empty(),
+                    SubordinateControl.empty(),
+                    MemFsStatus.empty(),
+                    OtelWaterfall.empty(),
+                    CacheEpoch.empty());
         }
 
         public boolean visible() {
-            return diffState.visible() || subordinate.visible() || memfs.visible() || otel.visible();
+            return diffState.visible()
+                    || subordinate.visible()
+                    || memfs.visible()
+                    || otel.visible()
+                    || cacheEpoch.visible();
         }
     }
 
@@ -148,7 +219,8 @@ public final class MobileOverlayInspectors {
                 parseDiff(first(map, "diff_state", "diffState")),
                 parseSubordinate(map),
                 parseMemfs(first(map, "memfs", "mem_fs")),
-                parseOtel(first(map, "otel", "otel_waterfall")));
+                parseOtel(first(map, "otel", "otel_waterfall")),
+                parseCacheEpoch(map));
     }
 
     public static String toJson(Snapshot snapshot) {
@@ -216,8 +288,37 @@ public final class MobileOverlayInspectors {
                     .append(snap.otel().loopWarning())
                     .append('}');
         }
+        if (snap.cacheEpoch().visible()) {
+            CacheEpoch ce = snap.cacheEpoch();
+            wrote = appendComma(sb, wrote);
+            sb.append("\"cache_epoch\":{");
+            boolean ceWrote = false;
+            if (ce.hasCacheHitPct()) {
+                ceWrote = appendComma(sb, ceWrote);
+                sb.append("\"cache_hit_pct\":").append(ce.cacheHitPct());
+            }
+            if (!ce.tokenBudgetMode().isEmpty()) {
+                ceWrote = appendComma(sb, ceWrote);
+                sb.append("\"token_budget_mode\":");
+                appendJsonString(sb, ce.tokenBudgetMode());
+            }
+            if (!ce.compactionEpoch().isEmpty()) {
+                ceWrote = appendComma(sb, ceWrote);
+                sb.append("\"compaction_epoch\":");
+                appendJsonString(sb, ce.compactionEpoch());
+            }
+            if (ce.hasPendingSweepBytes()) {
+                ceWrote = appendComma(sb, ceWrote);
+                sb.append("\"pending_sweep_bytes\":").append(ce.pendingSweepBytes());
+            }
+            if (ce.compactionResetUnverified()) {
+                appendComma(sb, ceWrote);
+                sb.append("\"compaction_reset_unverified\":true");
+            }
+            sb.append('}');
+        }
         sb.append('}');
-        return sb.toString();
+        return sb.length() > MAX_JSON_CHARS ? "{}" : sb.toString();
     }
 
     public static String mergeHudJson(String hudJson, Snapshot overlay) {
@@ -241,10 +342,13 @@ public final class MobileOverlayInspectors {
     }
 
     private static String mergeInner(String hud, String overlayJson) {
-        if (overlayJson == null || overlayJson.length() < 2) {
+        if (overlayJson == null || overlayJson.length() <= 2) {
             return null;
         }
         String inner = overlayJson.substring(1, overlayJson.length() - 1);
+        if (inner.isEmpty()) {
+            return null;
+        }
         String merged;
         if (hud.length() == 2) {
             merged = "{" + inner + "}";
@@ -300,6 +404,27 @@ public final class MobileOverlayInspectors {
         }
         if (snap.subordinate().canRestoreShadow()) {
             appendPill(sb, "SHADOW-RESTORE");
+        }
+        if (snap.cacheEpoch().visible()) {
+            CacheEpoch ce = snap.cacheEpoch();
+            if (ce.hasCacheHitPct()) {
+                appendPill(sb, "KV:" + ce.cacheHitPct() + "%");
+                if (ce.cacheHitPct() < CACHE_HIT_ALERT_THRESHOLD_PCT) {
+                    appendPill(sb, "KV-LOW");
+                }
+            }
+            if (!ce.tokenBudgetMode().isEmpty()) {
+                appendPill(sb, "BUDGET:" + ce.tokenBudgetMode());
+            }
+            if (!ce.compactionEpoch().isEmpty()) {
+                appendPill(sb, ce.compactionEpoch());
+            }
+            if (ce.hasPendingSweepBytes() && ce.pendingSweepBytes() > 0L) {
+                appendPill(sb, "SWEEP:" + ce.pendingSweepBytes() + "B");
+            }
+            if (ce.compactionResetUnverified()) {
+                appendPill(sb, "EPOCH-UNVERIFIED");
+            }
         }
         return sb.toString();
     }
@@ -372,6 +497,27 @@ public final class MobileOverlayInspectors {
             }
             if (snap.subordinate().canRestoreShadow()) {
                 appendSheetLine(sb, "SHADOW:" + snap.subordinate().snapshotId());
+            }
+        }
+        if (snap.cacheEpoch().visible()) {
+            CacheEpoch ce = snap.cacheEpoch();
+            if (ce.hasCacheHitPct()) {
+                appendSheetLine(sb, "KV:" + ce.cacheHitPct() + "%");
+                if (ce.cacheHitPct() < CACHE_HIT_ALERT_THRESHOLD_PCT) {
+                    appendSheetLine(sb, "KV-LOW");
+                }
+            }
+            if (!ce.tokenBudgetMode().isEmpty()) {
+                appendSheetLine(sb, "BUDGET:" + ce.tokenBudgetMode());
+            }
+            if (!ce.compactionEpoch().isEmpty()) {
+                appendSheetLine(sb, ce.compactionEpoch());
+            }
+            if (ce.hasPendingSweepBytes()) {
+                appendSheetLine(sb, "SWEEP:" + ce.pendingSweepBytes() + "B");
+            }
+            if (ce.compactionResetUnverified()) {
+                appendSheetLine(sb, "EPOCH-UNVERIFIED");
             }
         }
         return sb.toString();
@@ -730,6 +876,112 @@ public final class MobileOverlayInspectors {
                 intField(m, "tool_calls", "toolCalls"),
                 costMilli,
                 boolField(m, "loop_warning", "loopWarning"));
+    }
+
+    private static CacheEpoch parseCacheEpoch(Map<String, Object> map) {
+        Object raw = first(map, "cache_epoch", "cacheEpoch");
+        Map<String, Object> m = map;
+        if (raw instanceof Map) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> nested = (Map<String, Object>) raw;
+            m = nested;
+        } else if (raw != null) {
+            return CacheEpoch.empty();
+        } else if (!map.containsKey("cache_hit_pct")
+                && !map.containsKey("cacheHitPct")
+                && !map.containsKey("token_budget_mode")
+                && !map.containsKey("tokenBudgetMode")
+                && !map.containsKey("compaction_epoch")
+                && !map.containsKey("compactionEpoch")
+                && !map.containsKey("pending_sweep_bytes")
+                && !map.containsKey("pendingSweepBytes")
+                && !map.containsKey("compaction_reset_unverified")
+                && !map.containsKey("compactionResetUnverified")) {
+            return CacheEpoch.empty();
+        }
+        int cacheHitPct = -1;
+        boolean hasCacheHitPct = false;
+        Object rawHit = first(m, "cache_hit_pct", "cacheHitPct");
+        if (rawHit instanceof Byte
+                || rawHit instanceof Short
+                || rawHit instanceof Integer
+                || rawHit instanceof Long) {
+            long lv = ((Number) rawHit).longValue();
+            if (lv >= 0L && lv <= 100L) {
+                cacheHitPct = (int) lv;
+                hasCacheHitPct = true;
+            }
+        } else if (rawHit instanceof Double || rawHit instanceof Float) {
+            double dv = ((Number) rawHit).doubleValue();
+            if (Double.isFinite(dv) && dv >= 0.0d && dv <= 100.0d) {
+                // Floor so 69.6 never rounds up to 70 and suppresses the < 70 alert.
+                cacheHitPct = (int) Math.floor(dv);
+                hasCacheHitPct = true;
+            }
+        }
+        long pendingSweep = 0L;
+        boolean hasPendingSweep = false;
+        Object rawSweep = first(m, "pending_sweep_bytes", "pendingSweepBytes");
+        if (rawSweep instanceof Byte
+                || rawSweep instanceof Short
+                || rawSweep instanceof Integer
+                || rawSweep instanceof Long) {
+            long lv = ((Number) rawSweep).longValue();
+            if (lv >= 0L && lv <= Long.MAX_VALUE / 2L) {
+                pendingSweep = lv;
+                hasPendingSweep = true;
+            }
+        } else if (rawSweep instanceof Double || rawSweep instanceof Float) {
+            double dv = ((Number) rawSweep).doubleValue();
+            if (Double.isFinite(dv)
+                    && dv >= 0.0d
+                    && dv <= (double) (1L << 53)
+                    && dv == Math.rint(dv)) {
+                pendingSweep = (long) dv;
+                hasPendingSweep = true;
+            }
+        }
+        Object rawUnverified = first(m, "compaction_reset_unverified", "compactionResetUnverified");
+        boolean resetUnverified = rawUnverified instanceof Boolean && ((Boolean) rawUnverified).booleanValue();
+        return new CacheEpoch(
+                cacheHitPct,
+                hasCacheHitPct,
+                stringField(m, "token_budget_mode", "tokenBudgetMode"),
+                stringField(m, "compaction_epoch", "compactionEpoch"),
+                pendingSweep,
+                hasPendingSweep,
+                resetUnverified);
+    }
+
+    static String normalizeTokenBudgetMode(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c < 0x20 || c == 0x7F) {
+                return "";
+            }
+        }
+        String mode = raw.trim().toLowerCase(Locale.ROOT);
+        if ("ultra-lean".equals(mode) || "balanced".equals(mode) || "deep".equals(mode)) {
+            return mode;
+        }
+        return "";
+    }
+
+    static String normalizeCompactionEpoch(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c < 0x20 || c == 0x7F) {
+                return "";
+            }
+        }
+        String trimmed = raw.trim();
+        return COMPACTION_EPOCH_PATTERN.matcher(trimmed).matches() ? trimmed : "";
     }
 
     private static Object first(Map<String, Object> map, String a, String b) {

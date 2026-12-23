@@ -146,6 +146,37 @@ public final class CompanionHudAndApprovalUiTest {
         Assert.assertTrue(client.contains("freshTarget.host.equalsIgnoreCase(effectiveHost)"));
     }
 
+    @Test
+    public void wave6CacheEpochAlertUsesToneRedZeroSigwinchAndWcagContrast() throws Exception {
+        String main = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
+        Assert.assertTrue(main.contains("lastOverlaySnapshot.cacheEpoch().isAlert()"), main);
+        Assert.assertTrue(main.contains("CompanionHudAlerts.TONE_RED"), main);
+        Assert.assertFalse(MobileOverlayInspectors.emitsSigwinch());
+        for (ThemePalette pal : new ThemePalette[] {ThemePalette.DARK, ThemePalette.LIGHT}) {
+            double ratio = contrastRatio(pal.red, pal.redTint);
+            Assert.assertTrue(
+                    ratio >= 4.5,
+                    "TONE_RED pill contrast " + ratio + " < 4.5 in " + (pal.isLight ? "LIGHT" : "DARK"));
+        }
+    }
+
+    private static double contrastRatio(int argb1, int argb2) {
+        double l1 = relativeLuminance(argb1);
+        double l2 = relativeLuminance(argb2);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+
+    private static double relativeLuminance(int argb) {
+        double r = linearize(((argb >>> 16) & 0xFF) / 255.0);
+        double g = linearize(((argb >>> 8) & 0xFF) / 255.0);
+        double b = linearize((argb & 0xFF) / 255.0);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+
+    private static double linearize(double srgb) {
+        return (srgb <= 0.04045) ? (srgb / 12.92) : Math.pow((srgb + 0.055) / 1.055, 2.4);
+    }
+
     private static String readAndroidSource(String relative) throws Exception {
         Path cwd = Path.of("").toAbsolutePath();
         Path direct = cwd.resolve(relative);

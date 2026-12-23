@@ -226,4 +226,145 @@ public final class MobileOverlayInspectorsTest {
         String dropped = MobileOverlayInspectors.mergeHudJson(packed.toString(), bulky);
         Assert.assertEquals(dropped, packed.toString());
     }
+
+    @Test
+    public void wave6CacheEpochTelemetryEnforcesAllowlistsAlertsAndCaps() {
+        // Nested valid healthy snapshot
+        String healthyJson =
+                "{\"cache_epoch\":{\"cache_hit_pct\":84,\"token_budget_mode\":\"balanced\","
+                        + "\"compaction_epoch\":\"CE-EPOCH-a1B2c3D4\",\"pending_sweep_bytes\":2048,"
+                        + "\"compaction_reset_unverified\":false}}";
+        MobileOverlayInspectors.Snapshot healthy = MobileOverlayInspectors.parseStatusJson(healthyJson);
+        Assert.assertTrue(healthy.visible());
+        Assert.assertTrue(healthy.cacheEpoch().visible());
+        Assert.assertFalse(healthy.cacheEpoch().isAlert());
+        Assert.assertEquals(healthy.cacheEpoch().cacheHitPct(), 84);
+        Assert.assertEquals(healthy.cacheEpoch().tokenBudgetMode(), "balanced");
+        Assert.assertEquals(healthy.cacheEpoch().compactionEpoch(), "CE-EPOCH-a1B2c3D4");
+        Assert.assertEquals(healthy.cacheEpoch().pendingSweepBytes(), 2048L);
+        String pill = MobileOverlayInspectors.formatPillBar(healthy);
+        Assert.assertTrue(pill.contains("KV:84%"), pill);
+        Assert.assertTrue(pill.contains("BUDGET:balanced"), pill);
+        Assert.assertTrue(pill.contains("CE-EPOCH-a1B2c3D4"), pill);
+        Assert.assertTrue(pill.contains("SWEEP:2048B"), pill);
+        Assert.assertFalse(pill.contains("KV-LOW"), pill);
+        Assert.assertFalse(pill.contains("EPOCH-UNVERIFIED"), pill);
+        String roundTrip = MobileOverlayInspectors.toJson(healthy);
+        Assert.assertTrue(roundTrip.length() <= MobileOverlayInspectors.MAX_JSON_CHARS);
+        Assert.assertEquals(
+                MobileOverlayInspectors.parseStatusJson(roundTrip).cacheEpoch().compactionEpoch(),
+                "CE-EPOCH-a1B2c3D4");
+
+        // Boundary: 70 is NOT alert, 69 IS alert
+        Assert.assertFalse(
+                MobileOverlayInspectors.parseStatusJson("{\"cache_hit_pct\":70}").cacheEpoch().isAlert());
+        MobileOverlayInspectors.Snapshot lowKv =
+                MobileOverlayInspectors.parseStatusJson(
+                        "{\"cache_hit_pct\":69,\"token_budget_mode\":\"ultra-lean\",\"compaction_epoch\":\"CE-EPOCH-deadbeef\"}");
+        Assert.assertTrue(lowKv.cacheEpoch().isAlert());
+        Assert.assertTrue(MobileOverlayInspectors.formatPillBar(lowKv).contains("KV-LOW"));
+        Assert.assertTrue(MobileOverlayInspectors.formatInspectorSheet(lowKv).contains("KV-LOW"));
+
+        // Unverified post-compaction state reset triggers alert even without cache_hit_pct
+        MobileOverlayInspectors.Snapshot unverified =
+                MobileOverlayInspectors.parseStatusJson(
+                        "{\"compaction_reset_unverified\":true,\"token_budget_mode\":\"deep\"}");
+        Assert.assertTrue(unverified.cacheEpoch().isAlert());
+        Assert.assertTrue(MobileOverlayInspectors.formatPillBar(unverified).contains("EPOCH-UNVERIFIED"));
+        Assert.assertEquals(unverified.cacheEpoch().tokenBudgetMode(), "deep");
+
+        // Fail-closed allowlist / range / duplicate-key / 4096 cap rejection
+        MobileOverlayInspectors.Snapshot invalid =
+                MobileOverlayInspectors.parseStatusJson(
+                        "{\"cache_hit_pct\":105,\"token_budget_mode\":\"unlimited\","
+                                + "\"compaction_epoch\":\"CE-EPOCH-zzzzzzzz\",\"pending_sweep_bytes\":-5,"
+                                + "\"compaction_reset_unverified\":false}");
+        Assert.assertFalse(invalid.cacheEpoch().visible());
+        Assert.assertFalse(invalid.cacheEpoch().isAlert());
+        Assert.assertFalse(
+                MobileOverlayInspectors.parseStatusJson("{\"cache_hit_pct\":-1}").cacheEpoch().visible());
+        Assert.assertFalse(
+                MobileOverlayInspectors.parseStatusJson("{\"compaction_epoch\":\"CE-EPOCH-1234\"}")
+                        .cacheEpoch()
+                        .visible());
+        Assert.assertFalse(
+                MobileOverlayInspectors.parseStatusJson(
+                                "{\"cache_hit_pct\":50,\"cache_hit_pct\":90}")
+                        .visible());
+        String oversized = "{\"pad\":\"" + "x".repeat(MobileOverlayInspectors.MAX_JSON_CHARS) + "\"}";
+        Assert.assertFalse(MobileOverlayInspectors.parseStatusJson(oversized).visible());
+        // Fractional 69.6 floors to 69 and stays alert; non-integer sweep bytes fail closed;
+        // standalone 0-byte sweep stays hidden; non-Boolean unverified flags fail closed.
+        MobileOverlayInspectors.Snapshot frac =
+                MobileOverlayInspectors.parseStatusJson("{\"cache_hit_pct\":69.6}");
+        Assert.assertEquals(frac.cacheEpoch().cacheHitPct(), 69);
+        Assert.assertTrue(frac.cacheEpoch().isAlert());
+        Assert.assertFalse(
+                MobileOverlayInspectors.parseStatusJson("{\"pending_sweep_bytes\":0}")
+                        .cacheEpoch()
+                        .visible());
+        Assert.assertFalse(
+                MobileOverlayInspectors.parseStatusJson("{\"pending_sweep_bytes\":0.9}")
+                        .cacheEpoch()
+                        .visible());
+        Assert.assertEquals(
+                MobileOverlayInspectors.parseStatusJson(
+                                "{\"pending_sweep_bytes\":" + (Long.MAX_VALUE / 2L) + "}")
+                        .cacheEpoch()
+                        .pendingSweepBytes(),
+                Long.MAX_VALUE / 2L);
+        Assert.assertFalse(
+                MobileOverlayInspectors.parseStatusJson("{\"compaction_reset_unverified\":\"TRUE \"}")
+                        .cacheEpoch()
+                        .visible());
+        Assert.assertFalse(
+                MobileOverlayInspectors.parseStatusJson("{\"compaction_reset_unverified\":1}")
+                        .cacheEpoch()
+                        .visible());
+        // Control chars rejected in mode/epoch.
+        Assert.assertFalse(
+                MobileOverlayInspectors.parseStatusJson("{\"compaction_epoch\":\"CE-EPOCH-0123abcd\\n\"}")
+                        .cacheEpoch()
+                        .visible());
+        Assert.assertFalse(
+                MobileOverlayInspectors.parseStatusJson("{\"token_budget_mode\":\"\\tultra-lean\\u0000\"}")
+                        .cacheEpoch()
+                        .visible());
+        // CamelCase aliases supported across top-level presence and numeric fields.
+        MobileOverlayInspectors.Snapshot camel =
+                MobileOverlayInspectors.parseStatusJson("{\"cacheHitPct\":65,\"pendingSweepBytes\":128}");
+        Assert.assertTrue(camel.cacheEpoch().isAlert());
+        Assert.assertEquals(camel.cacheEpoch().pendingSweepBytes(), 128L);
+        // Oversize Snapshot (> 4096 serialized) falls back to compact JSON instead of ",}".
+        MobileOverlayInspectors.Snapshot bigSnap =
+                new MobileOverlayInspectors.Snapshot(
+                        new MobileOverlayInspectors.DiffState(
+                                1, 1, 1, "p".repeat(2_000), "r".repeat(2_000)),
+                        MobileOverlayInspectors.SubordinateControl.empty(),
+                        new MobileOverlayInspectors.MemFsStatus(100, 200, false, false),
+                        new MobileOverlayInspectors.OtelWaterfall(1, 1, 10, false),
+                        new MobileOverlayInspectors.CacheEpoch(
+                                65, true, "ultra-lean", "CE-EPOCH-aabbccdd", 256L, true, false));
+        String mergedBig = MobileOverlayInspectors.mergeHudJson("{\"status\":\"OK\"}", bigSnap);
+        Assert.assertFalse(mergedBig.contains(",}"), mergedBig);
+        Assert.assertTrue(mergedBig.length() <= MobileOverlayInspectors.MAX_JSON_CHARS);
+        MobileOverlayInspectors.Snapshot reparsedBig = MobileOverlayInspectors.parseStatusJson(mergedBig);
+        Assert.assertTrue(reparsedBig.cacheEpoch().isAlert());
+        Assert.assertEquals(reparsedBig.cacheEpoch().compactionEpoch(), "CE-EPOCH-aabbccdd");
+        Assert.assertFalse(
+                MobileOverlayInspectors.parseStatusJson("{\"cache_epoch\":{},\"cache_hit_pct\":50}")
+                        .cacheEpoch()
+                        .visible());
+        Assert.assertFalse(
+                MobileOverlayInspectors.parseStatusJson("{\"cache_epoch\":\"bad\",\"cache_hit_pct\":50}")
+                        .cacheEpoch()
+                        .visible());
+        Assert.assertTrue(
+                MobileOverlayInspectors.parseStatusJson("{\"cache_epoch\":null,\"cache_hit_pct\":50}")
+                        .cacheEpoch()
+                        .isAlert());
+        Assert.assertFalse(MobileOverlayInspectors.emitsSigwinch());
+        Assert.assertFalse(MobileOverlayInspectors.uploadsCloudKeys());
+        Assert.assertFalse(MobileOverlayInspectors.opensRemoteTunnel());
+    }
 }
