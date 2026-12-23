@@ -108,6 +108,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     private final VoiceIpcForwarder voiceIpcForwarder;
     private final AguiResumeGate aguiResumeGate = new AguiResumeGate();
     private final AguiIpcStore aguiIpcStore;
+    private final RemoteFilePasteStore filePasteStore;
     private final Supplier<ExternalTunnelHealth> tunnelHealthSupplier;
 
     private final long authDeadlineMs;
@@ -201,6 +202,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                 : tunnelHealthSupplier;
         this.voiceIpcForwarder = createVoiceIpcForwarder();
         this.aguiIpcStore = createAguiIpcStore();
+        this.filePasteStore = new RemoteFilePasteStore(this.ptyManager);
 
         this.authDeadlineMs = (runtimeConfig != null)
                 ? runtimeConfig.authDeadlineMs()
@@ -348,6 +350,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     }
 
     private void sweepClientHeartbeatsSafe() {
+        filePasteStore.sweepIdleTransfers();
         if (closed.get()) {
             return;
         }
@@ -463,6 +466,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             if (clientConn != null) {
                 authenticatedClients.remove(clientConn);
                 clientConn.releaseActiveMobileSizeIfNeeded();
+                filePasteStore.abortClientTransfers(clientConn.clientIdentity());
                 ptyManager.unsubscribeAll(clientConn.outputListener);
                 clientConn.shutdownWriter();
             }
@@ -592,6 +596,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             if (clientConn != null) {
                 authenticatedClients.remove(clientConn);
                 clientConn.releaseActiveMobileSizeIfNeeded();
+                filePasteStore.abortClientTransfers(clientConn.clientIdentity());
                 ptyManager.unsubscribeAll(clientConn.outputListener);
                 clientConn.shutdownWriter();
             }
@@ -2263,6 +2268,13 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                                 OverlayOpLiveHandler.handle(
                                         frame.data(), System.getenv());
                         enqueueFrame(WsEnvelope.overlayOp(frame.requestId(), result));
+                    }
+                    case WsEnvelope.TYPE_FILE_PASTE -> {
+                        if (frame.sessionId() != null && !frame.sessionId().trim().isEmpty()) {
+                            ptyManager.ensureLiveOutputSubscription(frame.sessionId(), this.outputListener);
+                        }
+                        WsEnvelope reply = filePasteStore.handleFrame(clientIdentity(), frame);
+                        if (reply != null) enqueueFrame(reply);
                     }
                     case WsEnvelope.TYPE_PING -> enqueueFrame(
                             WsEnvelope.pongWithServerTime(frame.requestId(), System.currentTimeMillis()));
