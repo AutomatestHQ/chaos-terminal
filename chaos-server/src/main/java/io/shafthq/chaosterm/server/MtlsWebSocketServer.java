@@ -109,6 +109,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     private final AguiResumeGate aguiResumeGate = new AguiResumeGate();
     private final AguiIpcStore aguiIpcStore;
     private final RemoteFilePasteStore filePasteStore;
+    private final java.util.concurrent.atomic.AtomicLong pasteConnectionSeq = new java.util.concurrent.atomic.AtomicLong(0L);
     private final Supplier<ExternalTunnelHealth> tunnelHealthSupplier;
 
     private final long authDeadlineMs;
@@ -350,9 +351,13 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     }
 
     private void sweepClientHeartbeatsSafe() {
-        filePasteStore.sweepIdleTransfers();
         if (closed.get()) {
             return;
+        }
+        try {
+            filePasteStore.sweepIdleTransfers();
+        } catch (Exception ignored) {
+            // Fail closed: never allow idle paste sweep to terminate the heartbeat scheduler.
         }
         long nowNanos = System.nanoTime();
         long pingIntervalNanos = TimeUnit.MILLISECONDS.toNanos(this.pingIntervalMs);
@@ -466,7 +471,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             if (clientConn != null) {
                 authenticatedClients.remove(clientConn);
                 clientConn.releaseActiveMobileSizeIfNeeded();
-                filePasteStore.abortClientTransfers(clientConn.clientIdentity());
+                filePasteStore.abortClientTransfers(clientConn.pasteConnectionOwnerId());
                 ptyManager.unsubscribeAll(clientConn.outputListener);
                 clientConn.shutdownWriter();
             }
@@ -596,7 +601,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             if (clientConn != null) {
                 authenticatedClients.remove(clientConn);
                 clientConn.releaseActiveMobileSizeIfNeeded();
-                filePasteStore.abortClientTransfers(clientConn.clientIdentity());
+                filePasteStore.abortClientTransfers(clientConn.pasteConnectionOwnerId());
                 ptyManager.unsubscribeAll(clientConn.outputListener);
                 clientConn.shutdownWriter();
             }
@@ -991,6 +996,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             return;
         }
         heartbeatScheduler.shutdownNow();
+        filePasteStore.abortAllTransfers();
         ptyManager.removeSessionListListener(sessionListBroadcastHook);
         ptyManager.removeNewSessionListener(newSessionAutoAttachHook);
         ptyManager.removeSessionExitListener(sessionExitBroadcastHook);
@@ -1091,6 +1097,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         private static final byte[] PROACTIVE_PING_PAYLOAD =
                 "chaosterm-hb".getBytes(StandardCharsets.US_ASCII);
 
+        private final long connectionId = pasteConnectionSeq.incrementAndGet();
         private final Socket socket;
         private volatile PinnedEcdhE2eeChannel e2eeChannel;
         private volatile String activeMobileSizedSessionId;
@@ -1182,6 +1189,10 @@ public final class MtlsWebSocketServer implements AutoCloseable {
 
         void markAuthenticated() {
             authenticated.set(true);
+        }
+
+        String pasteConnectionOwnerId() {
+            return clientIdentity() + "#conn-" + connectionId;
         }
 
         String clientIdentity() {
@@ -2273,7 +2284,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                         if (frame.sessionId() != null && !frame.sessionId().trim().isEmpty()) {
                             ptyManager.ensureLiveOutputSubscription(frame.sessionId(), this.outputListener);
                         }
-                        WsEnvelope reply = filePasteStore.handleFrame(clientIdentity(), frame);
+                        WsEnvelope reply = filePasteStore.handleFrame(pasteConnectionOwnerId(), frame);
                         if (reply != null) enqueueFrame(reply);
                     }
                     case WsEnvelope.TYPE_PING -> enqueueFrame(

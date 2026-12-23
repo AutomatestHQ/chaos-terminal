@@ -1019,4 +1019,47 @@ public final class SubagentAndQuestionUiV430Test {
         return new String(Files.readAllBytes(candidate), StandardCharsets.UTF_8)
                 .replace("\r\n", "\n");
     }
+
+    @Test
+    public void scrolledUpAndAltScreenPreserveAuthoritativeServerSubagentCountAndScrollGuards()
+            throws Exception {
+        TerminalSessionModel model =
+                new TerminalSessionModel(
+                        "s-scroll", "Agent", "tmux", "~", "/bin/bash", true, 0, false, 80, 24);
+        model.setActivityState(TerminalSessionModel.STATE_WORKING);
+        List<SubagentInfo> srvSubs =
+                List.of(
+                        new SubagentInfo("A1", "m", "running", "10s", true),
+                        new SubagentInfo("A2", "m", "running", "12s", true),
+                        new SubagentInfo("A3", "m", "running", "15s", true),
+                        new SubagentInfo("A4", "m", "running", "20s", true));
+        model.updateSubagentRoster(4, 0, srvSubs);
+        model.buffer().appendAnsi("historical scrollback line without subagent footer\r\n");
+        model.scrollController().onTouchDown();
+        model.scrollController().onTouchDragUpPastSlop(true);
+        model.scrollController().onGestureEndedBeforeFlush(false);
+        Assert.assertEquals(
+                model.scrollController().mode(),
+                io.shafthq.chaosterm.core.TerminalScrollController.Mode.USER_BROWSED_UP);
+        Assert.assertEquals(model.activeSubagentCount(), 4);
+
+        // Alt-screen TUI scroll must also preserve authoritative srvActive.
+        model.scrollController().onJumpPillTapped();
+        model.buffer().appendAnsi("\u001B[?1049hAlt screen historical view");
+        Assert.assertTrue(model.buffer().isInAltScreen());
+        Assert.assertEquals(model.activeSubagentCount(), 4);
+
+        String vsc =
+                readAndroidSource(
+                        "src/main/java/io/shafthq/chaosterm/android/ViewportScrollAndZoomController.java");
+        Assert.assertTrue(vsc.contains("SCROLL_PINCH_LOCKOUT_MS"));
+        Assert.assertTrue(vsc.contains("PINCH_MIN_SCALE_DELTA"));
+        Assert.assertTrue(vsc.contains("altScreenWheelUpDepth"));
+        Assert.assertTrue(vsc.contains("keepPausedForReading"));
+        Assert.assertTrue(vsc.contains("applyBaseFontPinchStep(false)"));
+        String adapter =
+                readAndroidSource(
+                        "src/main/java/io/shafthq/chaosterm/android/TerminalSessionAdapter.java");
+        Assert.assertTrue(adapter.contains("int clampedPos = Math.max(0, Math.min(newFirstPos, maxIdx))"));
+    }
 }

@@ -16,6 +16,7 @@ public final class FilePasteWireProtocol {
   public static final int DEFAULT_CHUNK_BYTES = 192 * 1024;
   public static final int MAX_CHUNK_BYTES = 512 * 1024;
   public static final long MAX_SINGLE_FILE_BYTES = 256L * 1024L * 1024L;
+  public static final long MAX_CONFIGURABLE_FILE_BYTES = 2_048L * 1024L * 1024L;
   public static final int MAX_BATCH_FILES = 16;
   public static final int MAX_CONTROL_JSON_CHARS = 8_192;
   public static final int MAX_BASENAME_UTF8_BYTES = 200;
@@ -47,7 +48,7 @@ public final class FilePasteWireProtocol {
 
   public static String encodeBegin(String tid, String bid, int bIdx, int bCnt,
       String name, String mime, long decl, String mode, boolean inject) {
-    if (bCnt < 1 || bCnt > MAX_BATCH_FILES || bIdx < 0 || bIdx >= bCnt || decl < -1L || decl > MAX_SINGLE_FILE_BYTES)
+    if (bCnt < 1 || bCnt > MAX_BATCH_FILES || bIdx < 0 || bIdx >= bCnt || decl < -1L || decl > MAX_CONFIGURABLE_FILE_BYTES)
       throw new IllegalArgumentException("Bad BEGIN bounds");
     Map<String, Object> m = base(OP_BEGIN, reqId(tid));
     m.put("batchId", reqId(bid)); m.put("batchIndex", bIdx); m.put("batchCount", bCnt);
@@ -67,7 +68,7 @@ public final class FilePasteWireProtocol {
   }
 
   public static String encodeEnd(String tid, int cnt, long tot, String sha) {
-    if (cnt < 0 || tot < 0L || tot > MAX_SINGLE_FILE_BYTES) throw new IllegalArgumentException("Bad END");
+    if (cnt < 0 || tot < 0L || tot > MAX_CONFIGURABLE_FILE_BYTES) throw new IllegalArgumentException("Bad END");
     Map<String, Object> m = base(OP_END, reqId(tid));
     m.put("chunkCount", cnt); m.put("totalBytes", tot); m.put("sha256Hex", reqSha(sha));
     return toJson(m);
@@ -92,9 +93,11 @@ public final class FilePasteWireProtocol {
   }
 
   public static String encodeError(String tid, String code, String msg) {
-    Map<String, Object> m = base(OP_ERROR, tid == null ? "" : tid);
-    m.put("code", (code == null || code.isEmpty()) ? "IO_ERROR" : code);
-    m.put("message", msg == null ? "" : msg);
+    Map<String, Object> m = base(OP_ERROR, tid == null ? "" : (tid.length() > 64 ? tid.substring(0, 64) : tid));
+    m.put("code", (code == null || code.isEmpty()) ? "IO_ERROR" : (code.length() > 64 ? code.substring(0, 64) : code));
+    String safeMsg = msg == null ? "" : strip(msg, false);
+    if (safeMsg.length() > 512) safeMsg = safeMsg.substring(0, 512);
+    m.put("message", safeMsg);
     return toJson(m);
   }
 
@@ -130,7 +133,7 @@ public final class FilePasteWireProtocol {
         reqId(str(m, "batchId"));
         int bIdx = num(m, "batchIndex", 0), bCnt = num(m, "batchCount", 1);
         long decl = lnum(m, "declaredBytes", -1L);
-        if (bCnt < 1 || bCnt > MAX_BATCH_FILES || bIdx < 0 || bIdx >= bCnt || decl < -1L || decl > MAX_SINGLE_FILE_BYTES)
+        if (bCnt < 1 || bCnt > MAX_BATCH_FILES || bIdx < 0 || bIdx >= bCnt || decl < -1L || decl > MAX_CONFIGURABLE_FILE_BYTES)
           throw new IllegalArgumentException("Bad BEGIN");
       }
       case OP_CHUNK -> {
@@ -140,11 +143,11 @@ public final class FilePasteWireProtocol {
       case OP_END -> {
         int cnt = num(m, "chunkCount", -1);
         long tot = lnum(m, "totalBytes", -1L);
-        if (cnt < 0 || tot < 0L || tot > MAX_SINGLE_FILE_BYTES) throw new IllegalArgumentException("Bad END");
+        if (cnt < 0 || tot < 0L || tot > MAX_CONFIGURABLE_FILE_BYTES) throw new IllegalArgumentException("Bad END");
         m.put("sha256Hex", reqSha(str(m, "sha256Hex")));
       }
       case OP_CANCEL, OP_ACK, OP_ERROR -> {}
-      default -> throw new IllegalArgumentException("Unknown op: " + op);
+      default -> throw new IllegalArgumentException("Unknown op");
     }
     return m;
   }
@@ -158,8 +161,8 @@ public final class FilePasteWireProtocol {
     String c = rawName == null ? "" : rawName;
     int sl = Math.max(c.lastIndexOf('/'), c.lastIndexOf('\\'));
     if (sl >= 0) c = c.substring(sl + 1);
-    String base = strip(c, true).trim();
-    while (base.endsWith(".")) base = base.substring(0, base.length() - 1).trim();
+    String base = sanitizeFilenameChars(c).trim();
+    while (base.endsWith(".") || base.endsWith(" ")) base = base.substring(0, base.length() - 1).trim();
     if (base.equals(".") || base.equals("..")) base = "";
     String ext = extensionForMime(mimeType);
     String st = (tag == null || tag.trim().isEmpty()) ? "clip" : tag.trim();
@@ -168,9 +171,14 @@ public final class FilePasteWireProtocol {
     } else {
       if (base.lastIndexOf('.') <= 0 && !ext.isEmpty()) base = base + ext;
       int dot = base.indexOf('.');
-      if (WIN_RESERVED.contains((dot <= 0 ? base : base.substring(0, dot)).toUpperCase(Locale.ROOT))) base = "file-" + base;
+      String stemKey = (dot <= 0 ? base : base.substring(0, dot)).trim().toUpperCase(Locale.ROOT);
+      if (WIN_RESERVED.contains(stemKey)) base = "file-" + base;
     }
-    return clampUtf8(base, MAX_BASENAME_UTF8_BYTES);
+    String clamped = clampUtf8(base, MAX_BASENAME_UTF8_BYTES);
+    while (clamped.endsWith(".") || clamped.endsWith(" ")) {
+      clamped = clamped.substring(0, clamped.length() - 1).trim();
+    }
+    return clamped.isEmpty() ? ("paste-" + st + "-" + Math.max(1, index + 1) + ext) : clamped;
   }
 
   public static String extensionForMime(String mime) {
@@ -222,7 +230,8 @@ public final class FilePasteWireProtocol {
     if (path == null || path.isEmpty()) return "";
     String clean = strip(path, false);
     if (UNQUOTED_POSIX.matcher(clean).matches()) return clean;
-    return win ? ("\"" + clean.replace("\"", "\"\"") + "\"") : ("'" + clean.replace("'", "'\\''") + "'");
+    // On Windows (PowerShell / ConPTY), single quotes prevent $var, $(subexpr), and backtick expansion.
+    return win ? ("'" + clean.replace("'", "''") + "'") : ("'" + clean.replace("'", "'\\''") + "'");
   }
 
   public static String formatBatchInjectionPayload(List<String> paths, boolean bracketed, boolean win) {
@@ -238,6 +247,23 @@ public final class FilePasteWireProtocol {
     if (sb.length() == 0) return "";
     String out = sb.append(' ').toString();
     return (bracketed && !win) ? ("\u001B[200~" + out + "\u001B[201~") : out;
+  }
+
+  private static String sanitizeFilenameChars(String str) {
+    StringBuilder sb = new StringBuilder(str.length());
+    for (int i = 0; i < str.length(); ) {
+      int cp = str.codePointAt(i);
+      i += Character.charCount(cp);
+      if (cp <= 0x1F || (cp >= 0x7F && cp <= 0x9F) || cp == '/' || cp == '\\') {
+        continue;
+      }
+      if (cp == '<' || cp == '>' || cp == ':' || cp == '"' || cp == '|' || cp == '?' || cp == '*') {
+        sb.append('_');
+        continue;
+      }
+      sb.appendCodePoint(cp);
+    }
+    return sb.toString();
   }
 
   private static String strip(String str, boolean dropSlashes) {

@@ -4,7 +4,7 @@
 
 # ChaosTerminal
 
-*by [Automatest](https://www.automatest.org/) ([GitHub @AutomatestHQ](https://github.com/AutomatestHQ) · [Docs Portal](https://docs.automatest.org/)) — Part of the Automatest Open-Source Engineering Suite alongside [SHAFT Engine](https://github.com/AutomatestHQ/shaft) ([Docs](https://docs.automatest.org/shaft/)) and [ChaosEngine](https://github.com/AutomatestHQ/chaos-engine) ([Docs](https://docs.automatest.org/chaos/))*
+*by [Automatest](https://www.automatest.org/) ([GitHub @AutomatestHQ](https://github.com/AutomatestHQ) · [Docs Portal](https://docs.automatest.org/)) — Part of the Automatest Open-Source Engineering Suite alongside [SHAFT Engine](https://github.com/AutomatestHQ/shaft) ([Docs](https://docs.automatest.org/shaft/)), [ChaosEngine](https://github.com/AutomatestHQ/chaos-engine) ([Docs](https://docs.automatest.org/chaos/)), [ChaosControl](https://github.com/AutomatestHQ/chaos-control), and [ChaosCut](https://github.com/AutomatestHQ/chaos-cut)*
 
 **Hardware-Locked, TLS 1.3 SPKI-Pinned mTLS + Google OIDC Mobile & Cross-OS Workstation Terminal Multiplexer**
 
@@ -110,6 +110,18 @@ python3 scripts/ci_governance_gate.py --all --check-archive chaos-server/target/
 Per the **Automatest** brand unification standard:
 - **Canonical Product & Slug**: **ChaosTerminal** (`chaos-terminal`, *by [Automatest](https://www.automatest.org/)*).
 - **Frozen Technical Identifiers**: Android `applicationId` (`io.shafthq.chaosterm.android`), Java packages (`io.shafthq.chaosterm.{core,server,android}`), Keystore master vault (`PhoneDeviceGuard.java`), and release signing certificate remain permanently frozen so existing paired smartphones upgrade in place without losing StrongBox keys or requiring OAuth relogin.
+
+## Automatest Open-Source Suite
+
+| Product | Repository | Role in the Automatest Ecosystem |
+| :--- | :--- | :--- |
+| **SHAFT Engine** | [`AutomatestHQ/shaft`](https://github.com/AutomatestHQ/shaft) | Unified test automation engine for Web, Mobile, API, CLI, and DB ([Docs](https://docs.automatest.org/shaft/)) |
+| **ChaosEngine** | [`AutomatestHQ/chaos-engine`](https://github.com/AutomatestHQ/chaos-engine) | Multi-host AI coding agent harness, governance, and verification engine ([Docs](https://docs.automatest.org/chaos/)) |
+| **ChaosControl** | [`AutomatestHQ/chaos-control`](https://github.com/AutomatestHQ/chaos-control) | Zero-trust companion workstation control plane & remote orchestration hub |
+| **ChaosTerminal** | [`AutomatestHQ/chaos-terminal`](https://github.com/AutomatestHQ/chaos-terminal) | Hardware-locked mobile & cross-OS workstation terminal multiplexer (this repository) |
+| **ChaosCut** | [`AutomatestHQ/chaos-cut`](https://github.com/AutomatestHQ/chaos-cut) | Commercial-safe modular AI video & studio production engine for 6 GB VRAM workstations |
+
+Unified documentation portal: [https://docs.automatest.org/](https://docs.automatest.org/)
 
 ## Documentation & Governance Map
 

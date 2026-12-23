@@ -27,6 +27,7 @@ import ast
 from concurrent.futures import Future, ThreadPoolExecutor
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -1606,11 +1607,50 @@ def check_archive(
     return errors
 
 
+def _load_wave7_seo_sarif_module():
+    mod_path = Path(__file__).resolve().parent / "ci" / "ci_governance_seo_sarif.py"
+    spec = importlib.util.spec_from_file_location("ci_governance_seo_sarif", mod_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load Wave-7 governance module from {mod_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_WAVE7_MOD = _load_wave7_seo_sarif_module()
+GovernanceFinding = _WAVE7_MOD.GovernanceFinding
+verify_mirror_html_zero_inline_js = _WAVE7_MOD.verify_mirror_html_zero_inline_js
+verify_mirror_server_csp_and_assets = _WAVE7_MOD.verify_mirror_server_csp_and_assets
+verify_llms_txt_repo_routes = _WAVE7_MOD.verify_llms_txt_repo_routes
+verify_security_doc_tests = _WAVE7_MOD.verify_security_doc_tests
+to_sarif = _WAVE7_MOD.to_sarif
+
+
+def check_wave7_governance_findings(
+    repo_root: Path,
+    prelisted_files: list[str] | None = None,
+) -> list[GovernanceFinding]:
+    """Run Wave-7 llms.txt route parity, SECURITY.md/ACTIVE_INVARIANTS.md cited-test proof, and mirror CSP checks."""
+    return list(_WAVE7_MOD.run_wave7_governance_checks(repo_root, prelisted_files=prelisted_files))
+
+
+def check_wave7_governance(
+    repo_root: Path,
+    prelisted_files: list[str] | None = None,
+) -> list[str]:
+    return [
+        f"{f.file}:{f.line} [{f.rule_id}] {f.message}"
+        for f in check_wave7_governance_findings(repo_root, prelisted_files=prelisted_files)
+    ]
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Unified mechanical governance, always-loaded context budget, Markdown link/symbol/fact, "
-            "retrospective ledger, salted-hash zero-PII hygiene, and archive purity gate."
+            "retrospective ledger, salted-hash zero-PII hygiene, Wave-7 security/CSP/llms.txt proof, "
+            "SARIF 2.1.0 output, and archive purity gate."
         )
     )
     parser.add_argument(
@@ -1619,12 +1659,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=Path(__file__).resolve().parent.parent,
         help="Repository root directory (default: parent of scripts/).",
     )
-    parser.add_argument("--all", action="store_true", help="Run all 5 repository governance sub-gates.")
+    parser.add_argument("--all", action="store_true", help="Run all repository governance sub-gates.")
     parser.add_argument("--check-agent-parity", action="store_true", help="Verify 10-host parity & contract SHA-256.")
     parser.add_argument("--check-budget", action="store_true", help="Verify always-loaded L0/L1 context budgets.")
     parser.add_argument("--check-links", action="store_true", help="Verify Markdown links, anchors, symbols & facts.")
     parser.add_argument("--check-ledger", action="store_true", help="Verify retrospective ledger & active invariants.")
     parser.add_argument("--check-hygiene", action="store_true", help="Verify Action SHAs & salted-hash zero-PII hygiene.")
+    parser.add_argument(
+        "--check-wave7",
+        action="store_true",
+        help="Verify SECURITY.md/ACTIVE_INVARIANTS.md cited test existence, llms.txt routes & mirror zero-inline-JS CSP.",
+    )
     parser.add_argument(
         "--check-archive",
         action="append",
@@ -1633,7 +1678,26 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Verify unsealed .apk / .jar / .zip archive purity (may be specified multiple times).",
     )
     parser.add_argument("--json", action="store_true", help="Emit structured JSON report to stdout.")
+    parser.add_argument(
+        "--sarif-out",
+        type=Path,
+        default=None,
+        metavar="SARIF_PATH",
+        help="Optional output path to emit SARIF 2.1.0 governance findings JSON.",
+    )
     return parser
+
+
+def _errors_to_findings(gate_name: str, errs: list[str]) -> list[GovernanceFinding]:
+    rule_id = "CT-GOV-" + re.sub(r"[^A-Z0-9]+", "_", gate_name.upper()).strip("_")
+    out: list[GovernanceFinding] = []
+    for err in errs:
+        m = re.match(r"^([^:\s]+):(\d+)\s*(?:->\s*)?(.*)$", err)
+        if m:
+            out.append(GovernanceFinding(rule_id, "error", m.group(1), int(m.group(2)), m.group(3)))
+        else:
+            out.append(GovernanceFinding(rule_id, "error", "AGENTS.md", 1, err))
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1646,14 +1710,16 @@ def main(argv: list[str] | None = None) -> int:
     run_links = args.all or args.check_links
     run_ledger = args.all or args.check_ledger
     run_hygiene = args.all or args.check_hygiene
+    run_wave7 = args.all or args.check_wave7
     archives = [Path(p) for p in args.check_archive]
 
-    if not any((run_parity, run_budget, run_links, run_ledger, run_hygiene, bool(archives))):
+    if not any((run_parity, run_budget, run_links, run_ledger, run_hygiene, run_wave7, bool(archives))):
         parser.error("Specify `--all` or at least one `--check-*` flag.")
 
     repo_root = args.repo_root.resolve()
-    shared_files = list_repo_files(repo_root) if (run_links or run_hygiene) else None
+    shared_files = list_repo_files(repo_root) if (run_links or run_hygiene or run_wave7) else None
     gate_results: dict[str, list[str]] = {}
+    sarif_findings: list[GovernanceFinding] = []
 
     ledger_future: Future[list[str]] | None = None
     executor: ThreadPoolExecutor | None = None
@@ -1664,22 +1730,40 @@ def main(argv: list[str] | None = None) -> int:
 
         if run_parity:
             gate_results["agent_parity"] = check_agent_parity(repo_root)
+            sarif_findings.extend(_errors_to_findings("agent_parity", gate_results["agent_parity"]))
         if run_budget:
             gate_results["budget"] = check_budget(repo_root)
+            sarif_findings.extend(_errors_to_findings("budget", gate_results["budget"]))
         if run_links:
             gate_results["links_symbols_facts"] = check_links(repo_root, prelisted_files=shared_files)
+            sarif_findings.extend(_errors_to_findings("links_symbols_facts", gate_results["links_symbols_facts"]))
         if ledger_future is not None:
             gate_results["retro_ledger"] = ledger_future.result()
+            sarif_findings.extend(_errors_to_findings("retro_ledger", gate_results["retro_ledger"]))
         if run_hygiene:
             gate_results["hygiene"] = check_hygiene(repo_root, prelisted_files=shared_files)
+            sarif_findings.extend(_errors_to_findings("hygiene", gate_results["hygiene"]))
+        if run_wave7:
+            w7_findings = check_wave7_governance_findings(repo_root, prelisted_files=shared_files)
+            sarif_findings.extend(w7_findings)
+            gate_results["wave7_sec_csp_llms"] = [
+                f"{f.file}:{f.line} [{f.rule_id}] {f.message}" for f in w7_findings
+            ]
         for arch in archives:
             resolved_arch = arch if arch.is_absolute() else (Path.cwd() / arch)
             if not resolved_arch.exists():
                 resolved_arch = repo_root / arch
-            gate_results[f"archive:{arch}"] = check_archive(resolved_arch)
+            errs = check_archive(resolved_arch)
+            gate_results[f"archive:{arch}"] = errs
+            sarif_findings.extend(_errors_to_findings("archive", errs))
     finally:
         if executor is not None:
             executor.shutdown(wait=True)
+
+    if args.sarif_out is not None:
+        sarif_path = args.sarif_out if args.sarif_out.is_absolute() else (Path.cwd() / args.sarif_out)
+        sarif_path.parent.mkdir(parents=True, exist_ok=True)
+        sarif_path.write_text(json.dumps(to_sarif(sarif_findings), indent=2) + "\n", encoding="utf-8")
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     all_errors = [err for errs in gate_results.values() for err in errs]

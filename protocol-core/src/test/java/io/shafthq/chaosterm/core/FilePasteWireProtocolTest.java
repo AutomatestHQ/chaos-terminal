@@ -34,4 +34,22 @@ public final class FilePasteWireProtocolTest {
     Assert.assertEquals(FilePasteWireProtocol.formatBatchInjectionPayload(Arrays.asList(clean, tricky), true, false),
         "\u001B[200~" + clean + " '/var/tmp/chaosterm-paste-1000/s1/b1/My '\\''Shot'\\'' $(id).png' \u001B[201~");
   }
+
+  @Test
+  public void windowsQuotingAndIllegalFilenameCharsPreventInjectionAndInvalidPath() {
+    Assert.assertEquals(
+        FilePasteWireProtocol.sanitizeBasename("Screenshot 14:30:00 <test>?.png", "image/png", 0, "t"),
+        "Screenshot 14_30_00 _test__.png");
+    Assert.assertEquals(
+        FilePasteWireProtocol.sanitizeBasename("CON .png", "image/png", 0, "t"),
+        "file-CON .png");
+    Assert.assertEquals(
+        FilePasteWireProtocol.formatTerminalPathToken("C:\\Users\\dev\\shot$(calc) '1'.png", true),
+        "'C:\\Users\\dev\\shot$(calc) ''1''.png'");
+    String longStem = "a".repeat(230) + "....";
+    String sanitized = FilePasteWireProtocol.sanitizeBasename(longStem, "application/octet-stream", 0, "t");
+    Assert.assertTrue(sanitized.getBytes(StandardCharsets.UTF_8).length <= FilePasteWireProtocol.MAX_BASENAME_UTF8_BYTES);
+    Assert.assertFalse(sanitized.endsWith("."));
+    Assert.assertFalse(sanitized.endsWith(" "));
+  }
 }

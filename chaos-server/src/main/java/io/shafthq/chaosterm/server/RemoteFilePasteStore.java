@@ -24,24 +24,34 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 /** Streams byte-exact client pastes to zero-dot 0700 staging or active CWD, verifies SHA-256, and injects PTY paths. */
 public final class RemoteFilePasteStore {
   public static final String ENV_PASTE_DIR = "CHAOSTERM_PASTE_DIR", ENV_MAX_FILE_MB = "CHAOSTERM_PASTE_MAX_FILE_MB";
   public static final int MAX_CONCURRENT_TRANSFERS_PER_CLIENT = 2;
+  public static final int MAX_ACTIVE_BATCHES_PER_CLIENT = 16;
+  public static final int MAX_ACTIVE_BATCHES_GLOBAL = 64;
   public static final long IDLE_TRANSFER_TIMEOUT_MS = 60_000L;
   public static final long STAGING_RETENTION_TTL_MS = 24L * 60L * 60L * 1000L;
   public static final long STAGING_MAX_TOTAL_BYTES = 2L * 1024L * 1024L * 1024L;
   public static final long MIN_FREE_DISK_HEADROOM_BYTES = 64L * 1024L * 1024L;
+  private static final long DISK_HEADROOM_RECHECK_BYTES = 4L * 1024L * 1024L;
+  private static final String PART_PREFIX = ".ct-paste-";
+  private static final String PART_SUFFIX = ".part";
 
   private static final DateTimeFormatter TS_TAG = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC);
   private static final Set<PosixFilePermission> DIR_0700 = PosixFilePermissions.fromString("rwx------");
@@ -58,6 +68,8 @@ public final class RemoteFilePasteStore {
   private final Path stagingRoot;
   private final long maxBytes;
   private final SessionGateway gw;
+  private final Object admissionLock = new Object();
+  private final java.util.concurrent.atomic.AtomicLong partSeq = new java.util.concurrent.atomic.AtomicLong(0L);
   private final ConcurrentHashMap<String, InFlight> transfers = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<String, BatchAgg> batches = new ConcurrentHashMap<>();
 
@@ -94,9 +106,12 @@ public final class RemoteFilePasteStore {
     if (sid == null || sid.trim().isEmpty() || !gw.sessionExists(sid)) return err(req, sid, tid, "SESSION_NOT_FOUND", "Unknown session");
     long decl = FilePasteWireProtocol.lnum(c, "declaredBytes", -1L);
     if (decl > maxBytes) return err(req, sid, tid, "QUOTA_EXCEEDED", "File exceeds cap");
-    if (transfers.values().stream().filter(t -> t.cKey.equals(cKey)).count() >= MAX_CONCURRENT_TRANSFERS_PER_CLIENT && !transfers.containsKey(key))
-      return err(req, sid, tid, "TOO_MANY_TRANSFERS", "Busy");
-    abort(key);
+    synchronized (admissionLock) {
+      long activeForClient = transfers.values().stream().filter(t -> t.cKey.equals(cKey)).count();
+      if (activeForClient >= MAX_CONCURRENT_TRANSFERS_PER_CLIENT && !transfers.containsKey(key)) {
+        return err(req, sid, tid, "TOO_MANY_TRANSFERS", "Busy");
+      }
+    }
     pruneExpiredQuietly();
     String bid = FilePasteWireProtocol.str(c, "batchId");
     int bIdx = FilePasteWireProtocol.num(c, "batchIndex", 0), bCnt = FilePasteWireProtocol.num(c, "batchCount", 1);
@@ -105,16 +120,30 @@ public final class RemoteFilePasteStore {
     boolean wantCwd = FilePasteWireProtocol.TARGET_CWD.equals(FilePasteWireProtocol.str(c, "targetMode")), fellBack = false;
     Path dir = null;
     if (wantCwd) {
-      Path cwd = gw.resolveActiveCwd(sid);
+      Path cwd;
+      try { cwd = gw.resolveActiveCwd(sid); }
+      catch (NoSuchElementException ex) { return err(req, sid, tid, "SESSION_NOT_FOUND", "Session ended"); }
       if (cwd != null && isWritableDir(cwd)) dir = cwd; else fellBack = true;
     }
     try {
       if (dir == null) dir = ensureSecureDir(ensureSecureDir(stagingRoot.resolve(safeTok(sid))).resolve(bid));
       if (Files.getFileStore(dir).getUsableSpace() < Math.max(0L, decl) + MIN_FREE_DISK_HEADROOM_BYTES)
         throw new IOException("Insufficient disk space");
-      Path part = dir.resolve("." + base + ".part." + tid);
-      transfers.put(key, new InFlight(cKey, sid, tid, bid, bIdx, bCnt, base, decl, wantCwd && !fellBack,
-          fellBack, FilePasteWireProtocol.bool(c, "injectToPty"), dir, part, open0600(part)));
+      Path part = dir.resolve(PART_PREFIX + tid + "-" + Long.toHexString(partSeq.incrementAndGet()) + PART_SUFFIX);
+      synchronized (admissionLock) {
+        long activeForClient = transfers.values().stream().filter(t -> t.cKey.equals(cKey)).count();
+        if (activeForClient >= MAX_CONCURRENT_TRANSFERS_PER_CLIENT && !transfers.containsKey(key)) {
+          return err(req, sid, tid, "TOO_MANY_TRANSFERS", "Busy");
+        }
+        abort(key);
+        FileChannel ch = open0600(part);
+        InFlight fresh = new InFlight(cKey, sid, tid, bid, bIdx, bCnt, base, decl, wantCwd && !fellBack,
+            fellBack, FilePasteWireProtocol.bool(c, "injectToPty"), dir, part, ch);
+        InFlight displaced = transfers.put(key, fresh);
+        if (displaced != null) {
+          synchronized (displaced) { displaced.cleanup(); }
+        }
+      }
       return WsEnvelope.filePaste(req, sid, FilePasteWireProtocol.encodeAck(
           tid, bid, FilePasteWireProtocol.PHASE_READY, "", "", 0L, "", false, fellBack), null);
     } catch (IOException ex) {
@@ -125,8 +154,12 @@ public final class RemoteFilePasteStore {
   private WsEnvelope chunk(String key, String req, String sid, String tid, Map<String, Object> c, WsEnvelope frame) {
     InFlight t = transfers.get(key);
     if (t == null) return err(req, sid, tid, "TRANSFER_NOT_FOUND", "Unknown transferId");
+    String b64 = frame.dataBase64();
+    if (b64 == null || b64.isEmpty()) {
+      abort(key); return err(req, sid, tid, "BAD_BASE64", "Missing chunk dataBase64");
+    }
     byte[] bytes;
-    try { bytes = frame.decodeDataBytes(); }
+    try { bytes = Base64.getDecoder().decode(b64); }
     catch (IllegalArgumentException ex) { abort(key); return err(req, sid, tid, "BAD_BASE64", "Bad base64"); }
     if (bytes.length != FilePasteWireProtocol.num(c, "byteLength", -1)) {
       abort(key); return err(req, sid, tid, "CHUNK_LENGTH_MISMATCH", "Size mismatch");
@@ -140,6 +173,12 @@ public final class RemoteFilePasteStore {
         abort(key); return err(req, sid, tid, "QUOTA_EXCEEDED", "Cap exceeded");
       }
       try {
+        if (t.declared < 0L && (t.written == 0L || (next - t.lastSpaceCheckWritten) >= DISK_HEADROOM_RECHECK_BYTES)) {
+          if (Files.getFileStore(t.dir).getUsableSpace() < bytes.length + MIN_FREE_DISK_HEADROOM_BYTES) {
+            abort(key); return err(req, sid, tid, "IO_ERROR", "Insufficient disk space");
+          }
+          t.lastSpaceCheckWritten = next;
+        }
         ByteBuffer buf = ByteBuffer.wrap(bytes);
         while (buf.hasRemaining()) t.ch.write(buf);
         t.sha.update(bytes); t.written = next; t.seq++; t.lastMs = System.currentTimeMillis();
@@ -153,8 +192,12 @@ public final class RemoteFilePasteStore {
     if (t == null) return err(req, sid, tid, "TRANSFER_NOT_FOUND", "Unknown transferId");
     synchronized (t) {
       try {
+        long tot = FilePasteWireProtocol.lnum(c, "totalBytes", -1L);
+        if (tot > maxBytes) {
+          t.cleanup(); return err(req, sid, tid, "QUOTA_EXCEEDED", "Cap exceeded");
+        }
         if (t.seq != FilePasteWireProtocol.num(c, "chunkCount", -1)
-            || t.written != FilePasteWireProtocol.lnum(c, "totalBytes", -1L)
+            || t.written != tot
             || (t.declared >= 0L && t.written != t.declared)) {
           t.cleanup(); return err(req, sid, tid, "SIZE_MISMATCH", "Count mismatch");
         }
@@ -162,15 +205,30 @@ public final class RemoteFilePasteStore {
         if (!sha.equals(FilePasteWireProtocol.str(c, "sha256Hex"))) {
           t.cleanup(); return err(req, sid, tid, "CHECKSUM_MISMATCH", "SHA-256 mismatch");
         }
+        boolean win;
+        try { win = gw.isWindowsShell(t.sid); }
+        catch (NoSuchElementException ex) { t.cleanup(); return err(req, sid, tid, "SESSION_NOT_FOUND", "Session ended"); }
         t.ch.force(true); t.ch.close();
         Path dst = promoteNoOverwrite(t);
-        boolean win = gw.isWindowsShell(t.sid);
         String disp = t.inCwd ? ((win ? ".\\" : "./") + dst.getFileName()) : dst.toAbsolutePath().toString();
         String tok = FilePasteWireProtocol.formatTerminalPathToken(disp, win);
-        boolean injected = t.inject && maybeInjectBatch(cKey, t, disp, win);
-        return WsEnvelope.filePaste(req, t.sid, FilePasteWireProtocol.encodeAck(
-            t.tid, t.bid, FilePasteWireProtocol.PHASE_COMMITTED, dst.toAbsolutePath().toString(),
-            tok, t.written, sha, injected, t.fellBack), null);
+        boolean injected = false;
+        if (t.inject) {
+          try { injected = maybeInjectBatch(cKey, t, disp, win); }
+          catch (NoSuchElementException ex) { return err(req, sid, tid, "SESSION_NOT_FOUND", "Session ended"); }
+          catch (IllegalStateException ex) { return err(req, sid, tid, "BATCH_CONFLICT", ex.getMessage()); }
+        }
+        String absPath = dst.toAbsolutePath().toString();
+        String ackJson = FilePasteWireProtocol.encodeAck(
+            t.tid, t.bid, FilePasteWireProtocol.PHASE_COMMITTED, absPath,
+            tok, t.written, sha, injected, t.fellBack);
+        if (ackJson.length() > FilePasteWireProtocol.MAX_CONTROL_JSON_CHARS) {
+          String shortName = dst.getFileName() != null ? dst.getFileName().toString() : t.base;
+          ackJson = FilePasteWireProtocol.encodeAck(
+              t.tid, t.bid, FilePasteWireProtocol.PHASE_COMMITTED, shortName,
+              FilePasteWireProtocol.formatTerminalPathToken(shortName, win), t.written, sha, injected, t.fellBack);
+        }
+        return WsEnvelope.filePaste(req, t.sid, ackJson, null);
       } catch (IOException ex) { t.cleanup(); return err(req, sid, tid, "IO_ERROR", ex.getMessage()); }
     }
   }
@@ -181,9 +239,33 @@ public final class RemoteFilePasteStore {
       paths = List.of(disp);
     } else {
       String bKey = cKey + "|" + t.sid + "|" + t.bid;
-      paths = batches.computeIfAbsent(bKey, k -> new BatchAgg(t.bCnt)).put(t.bIdx, disp);
+      AtomicReference<List<String>> ready = new AtomicReference<>();
+      AtomicBoolean mismatch = new AtomicBoolean(false);
+      AtomicBoolean capped = new AtomicBoolean(false);
+      batches.compute(bKey, (k, existing) -> {
+        BatchAgg agg = existing;
+        if (agg == null) {
+          long clientBatches = batches.keySet().stream().filter(bk -> bk.startsWith(cKey + "|")).count();
+          if (batches.size() >= MAX_ACTIVE_BATCHES_GLOBAL || clientBatches >= MAX_ACTIVE_BATCHES_PER_CLIENT) {
+            capped.set(true);
+            return null;
+          }
+          agg = new BatchAgg(t.bCnt);
+        } else if (agg.slots.length != t.bCnt) {
+          mismatch.set(true);
+          return agg;
+        }
+        List<String> done = agg.putOnce(t.bIdx, disp);
+        if (done != null) {
+          ready.set(done);
+          return null;
+        }
+        return agg;
+      });
+      if (mismatch.get()) throw new IllegalStateException("Conflicting batchCount for batchId");
+      if (capped.get()) throw new IllegalStateException("Too many concurrent pending batches");
+      paths = ready.get();
       if (paths == null) return false;
-      batches.remove(bKey);
     }
     gw.injectInput(t.sid, FilePasteWireProtocol.formatBatchInjectionPayload(paths, gw.isBracketedPasteActive(t.sid), win).getBytes(StandardCharsets.UTF_8));
     return true;
@@ -201,9 +283,9 @@ public final class RemoteFilePasteStore {
       catch (FileAlreadyExistsException ex) { continue; }
       try {
         if (Files.isSymbolicLink(lock)) { Files.deleteIfExists(lock); throw new IOException("Symlink target"); }
+        // t.part was created with FILE_0600 in open0600(); atomic rename preserves mode 0600 without symlink-following chmod.
         try { Files.move(t.part, lock, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
         catch (AtomicMoveNotSupportedException ex) { Files.move(t.part, lock, StandardCopyOption.REPLACE_EXISTING); }
-        if (posix) Files.setPosixFilePermissions(lock, FILE_0600);
         return lock;
       } catch (IOException ex) { Files.deleteIfExists(lock); throw ex; }
     }
@@ -216,6 +298,11 @@ public final class RemoteFilePasteStore {
     batches.keySet().removeIf(k -> k.startsWith(pre));
   }
 
+  public void abortAllTransfers() {
+    for (String k : new ArrayList<>(transfers.keySet())) abort(k);
+    batches.clear();
+  }
+
   public void sweepIdleTransfers() {
     long now = System.currentTimeMillis();
     for (Map.Entry<String, InFlight> e : transfers.entrySet()) if ((now - e.getValue().lastMs) > IDLE_TRANSFER_TIMEOUT_MS) abort(e.getKey());
@@ -226,18 +313,42 @@ public final class RemoteFilePasteStore {
 
   public void pruneExpiredQuietly() {
     long now = System.currentTimeMillis(), total = 0L;
+    Set<Path> activeParts = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    for (InFlight inflight : transfers.values()) activeParts.add(inflight.part);
     try (Stream<Path> walk = Files.walk(stagingRoot, 4)) {
       record Item(Path p, long mt, long sz) {}
       List<Item> kept = new ArrayList<>();
+      List<Path> subdirs = new ArrayList<>();
       for (Path p : walk.toList()) {
-        if (Files.isSymbolicLink(p) || !Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS) || p.getFileName().toString().contains(".part.")) continue;
-        long mt = Files.getLastModifiedTime(p, LinkOption.NOFOLLOW_LINKS).toMillis();
-        if ((now - mt) > STAGING_RETENTION_TTL_MS) Files.deleteIfExists(p);
-        else { long sz = Files.size(p); kept.add(new Item(p, mt, sz)); total += sz; }
+        if (p.equals(stagingRoot)) continue;
+        try {
+          if (Files.isSymbolicLink(p)) continue;
+          if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) { subdirs.add(p); continue; }
+          if (!Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) continue;
+          String fn = p.getFileName() != null ? p.getFileName().toString() : "";
+          if (activeParts.contains(p) || (fn.startsWith(PART_PREFIX) && fn.endsWith(PART_SUFFIX))) continue;
+          long mt = Files.getLastModifiedTime(p, LinkOption.NOFOLLOW_LINKS).toMillis();
+          if ((now - mt) > STAGING_RETENTION_TTL_MS) {
+            Files.deleteIfExists(p);
+          } else {
+            long sz = Files.size(p);
+            kept.add(new Item(p, mt, sz));
+            total += sz;
+          }
+        } catch (IOException ignoredPerFile) {}
       }
       if (total > STAGING_MAX_TOTAL_BYTES) {
         kept.sort(Comparator.comparingLong(Item::mt));
-        for (Item it : kept) { if (total <= STAGING_MAX_TOTAL_BYTES) break; if (Files.deleteIfExists(it.p())) total -= it.sz(); }
+        for (Item it : kept) {
+          if (total <= STAGING_MAX_TOTAL_BYTES) break;
+          try { if (Files.deleteIfExists(it.p())) total -= it.sz(); } catch (IOException ignoredPerFile) {}
+        }
+      }
+      subdirs.sort(Comparator.comparingInt(Path::getNameCount).reversed());
+      for (Path d : subdirs) {
+        try (Stream<Path> kids = Files.list(d)) {
+          if (kids.findAny().isEmpty()) Files.deleteIfExists(d);
+        } catch (IOException ignoredPerDir) {}
       }
     } catch (IOException ignored) {}
   }
@@ -299,6 +410,8 @@ public final class RemoteFilePasteStore {
         if (owner != null && !me.isEmpty() && !owner.getName().equals(me)) throw new IOException("Staging owner mismatch");
         v.setPermissions(DIR_0700);
       }
+    } else if (norm.getFileSystem().supportedFileAttributeViews().contains("acl")) {
+      DesktopConsoleMirrorServer.enforceOwnerOnlyPermissions(norm, true);
     }
     return norm;
   }
@@ -311,15 +424,20 @@ public final class RemoteFilePasteStore {
   }
 
   private static final class BatchAgg {
-    final String[] slots; final long bornMs = System.currentTimeMillis(); int rem;
+    final String[] slots; final long bornMs = System.currentTimeMillis(); int rem; boolean completed = false;
     BatchAgg(int n) { this.slots = new String[n]; this.rem = n; }
-    synchronized List<String> put(int i, String p) { if (i >= 0 && i < slots.length && slots[i] == null) { slots[i] = p; rem--; } return rem == 0 ? List.of(slots) : null; }
+    synchronized List<String> putOnce(int i, String p) {
+      if (completed) return null;
+      if (i >= 0 && i < slots.length && slots[i] == null) { slots[i] = p; rem--; }
+      if (rem == 0) { completed = true; return List.of(slots); }
+      return null;
+    }
   }
 
   private static final class InFlight {
     final String cKey, sid, tid, bid, base; final int bIdx, bCnt; final long declared;
     final boolean inCwd, fellBack, inject; final Path dir, part; final FileChannel ch; final MessageDigest sha;
-    int seq = 0; long written = 0L; volatile long lastMs = System.currentTimeMillis();
+    int seq = 0; long written = 0L; long lastSpaceCheckWritten = 0L; volatile long lastMs = System.currentTimeMillis();
     InFlight(String cKey, String sid, String tid, String bid, int bIdx, int bCnt, String base,
         long declared, boolean inCwd, boolean fellBack, boolean inject, Path dir, Path part, FileChannel ch) {
       this.cKey = cKey; this.sid = sid; this.tid = tid; this.bid = bid; this.bIdx = bIdx; this.bCnt = bCnt;

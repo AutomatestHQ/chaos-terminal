@@ -30,12 +30,16 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.attribute.UserPrincipal;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
@@ -47,6 +51,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
+import java.util.regex.Pattern;
 
 /**
  * Loopback-only ({@code 127.0.0.1:0}) authenticated desktop console multiplexer speaking the
@@ -69,6 +74,333 @@ public final class DesktopConsoleMirrorServer implements AutoCloseable {
     public static final int STREAM_SO_TIMEOUT_MS = 45_000;
     public static final long PING_INTERVAL_MS = 15_000L;
     public static final long DEFAULT_GRANT_TTL_MS = 20_000L;
+
+    /** Strict zero-inline-JS Content-Security-Policy for any loopback desktop mirror UI surface (RDW7-CT-E1). */
+    public static final String STRICT_MIRROR_CSP =
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+                    + "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+    public static final Map<String, String> STRICT_MIRROR_SECURITY_HEADERS = buildStrictMirrorHeaders();
+
+    private static final Pattern INLINE_EVENT_ATTR_RE = Pattern.compile("^on[a-z]+$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SHA256_HEX_RE = Pattern.compile("^[0-9a-f]{64}$");
+    private static final Set<String> URL_BEARING_ATTRS = Set.of(
+            "href", "src", "action", "formaction", "xlink:href", "data");
+
+    private static Map<String, String> buildStrictMirrorHeaders() {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Security-Policy", STRICT_MIRROR_CSP);
+        headers.put("X-Content-Type-Options", "nosniff");
+        headers.put("X-Frame-Options", "DENY");
+        headers.put("Referrer-Policy", "no-referrer");
+        headers.put("Cache-Control", "no-store");
+        return Collections.unmodifiableMap(headers);
+    }
+
+    /**
+     * Fails closed if mirror HTML contains inline {@code <script>} tags (or non-empty bodies inside
+     * {@code <script src=...>}), {@code on*} event handlers, {@code srcdoc}, or disallowed
+     * {@code javascript:}/{@code data:}/{@code vbscript:} URIs (including entity/C0-obfuscated variants)
+     * that violate {@link #STRICT_MIRROR_CSP}.
+     */
+    public static void assertZeroInlineJsHtml(String html) {
+        Objects.requireNonNull(html, "html must not be null");
+        int n = html.length();
+        int i = 0;
+        while (i < n) {
+            int lt = html.indexOf('<', i);
+            if (lt < 0) {
+                break;
+            }
+            if (lt + 3 < n && html.startsWith("<!--", lt)) {
+                // WHATWG HTML5 §13.2.5.42-48: abrupt closers <!-->, <!--->, and --!> close comments immediately.
+                if (lt + 4 < n && html.charAt(lt + 4) == '>') {
+                    i = lt + 5;
+                    continue;
+                }
+                if (lt + 5 < n && html.charAt(lt + 4) == '-' && html.charAt(lt + 5) == '>') {
+                    i = lt + 6;
+                    continue;
+                }
+                int endNormal = html.indexOf("-->", lt + 4);
+                int endBang = html.indexOf("--!>", lt + 4);
+                if (endNormal < 0 && endBang < 0) {
+                    i = n;
+                } else if (endNormal >= 0 && (endBang < 0 || endNormal < endBang)) {
+                    i = endNormal + 3;
+                } else {
+                    i = endBang + 4;
+                }
+                continue;
+            }
+            if (lt + 1 < n && (html.charAt(lt + 1) == '!' || html.charAt(lt + 1) == '?')) {
+                int endDecl = html.indexOf('>', lt + 2);
+                i = endDecl < 0 ? n : (endDecl + 1);
+                continue;
+            }
+            int p = lt + 1;
+            while (p < n && Character.isWhitespace(html.charAt(p))) {
+                p++;
+            }
+            if (p >= n || html.charAt(p) == '/') {
+                int endClose = html.indexOf('>', p);
+                i = endClose < 0 ? n : (endClose + 1);
+                continue;
+            }
+            int nameStart = p;
+            while (p < n && isHtmlNameChar(html.charAt(p))) {
+                p++;
+            }
+            if (p == nameStart) {
+                i = lt + 1;
+                continue;
+            }
+            String tagName = html.substring(nameStart, p).toLowerCase(Locale.ROOT);
+            boolean firstSrcSeen = false;
+            boolean hasExternalSrc = false;
+            while (p < n) {
+                while (p < n && Character.isWhitespace(html.charAt(p))) {
+                    p++;
+                }
+                if (p >= n) {
+                    break;
+                }
+                char c = html.charAt(p);
+                if (c == '>') {
+                    p++;
+                    break;
+                }
+                if (c == '/') {
+                    p++;
+                    continue;
+                }
+                int attrStart = p;
+                while (p < n && !Character.isWhitespace(html.charAt(p))
+                        && html.charAt(p) != '=' && html.charAt(p) != '>' && html.charAt(p) != '/') {
+                    p++;
+                }
+                String attrName = html.substring(attrStart, p).toLowerCase(Locale.ROOT);
+                String rawVal = "";
+                while (p < n && Character.isWhitespace(html.charAt(p))) {
+                    p++;
+                }
+                if (p < n && html.charAt(p) == '=') {
+                    p++;
+                    while (p < n && Character.isWhitespace(html.charAt(p))) {
+                        p++;
+                    }
+                    if (p < n && (html.charAt(p) == '"' || html.charAt(p) == '\'')) {
+                        char q = html.charAt(p++);
+                        int vStart = p;
+                        while (p < n && html.charAt(p) != q) {
+                            p++;
+                        }
+                        rawVal = html.substring(vStart, p);
+                        if (p < n && html.charAt(p) == q) {
+                            p++;
+                        }
+                    } else {
+                        int vStart = p;
+                        while (p < n && !Character.isWhitespace(html.charAt(p)) && html.charAt(p) != '>') {
+                            p++;
+                        }
+                        rawVal = html.substring(vStart, p);
+                    }
+                }
+                if (INLINE_EVENT_ATTR_RE.matcher(attrName).matches()) {
+                    throw new SecurityException(
+                            "Inline event attribute '" + attrName + "' violates zero-inline-JS mirror CSP");
+                }
+                if ("srcdoc".equals(attrName)) {
+                    throw new SecurityException("srcdoc attribute violates zero-inline-JS mirror CSP");
+                }
+                String decodedVal = decodeHtmlEntities(rawVal);
+                String normalizedSchemeVal = stripAsciiControlsAndSpace(decodedVal).toLowerCase(Locale.ROOT);
+                if (URL_BEARING_ATTRS.contains(attrName)
+                        && (normalizedSchemeVal.startsWith("javascript:")
+                                || normalizedSchemeVal.startsWith("data:")
+                                || normalizedSchemeVal.startsWith("vbscript:"))) {
+                    throw new SecurityException(
+                            "Disallowed URI scheme in '" + attrName + "' violates zero-inline-JS mirror CSP");
+                }
+                if ("script".equals(tagName) && "src".equals(attrName) && !firstSrcSeen) {
+                    firstSrcSeen = true;
+                    hasExternalSrc = !decodedVal.trim().isEmpty();
+                }
+            }
+            if ("script".equals(tagName)) {
+                if (!hasExternalSrc) {
+                    throw new SecurityException(
+                            "Inline <script> without external src violates script-src 'self' mirror CSP");
+                }
+                // HTML5 <script> is never a void element; always inspect its body up to </script>.
+                int closeIdx = indexOfScriptEndTag(html, p);
+                String body = closeIdx < 0 ? html.substring(p) : html.substring(p, closeIdx);
+                if (!body.trim().isEmpty()) {
+                    throw new SecurityException(
+                            "Non-empty inline body inside <script src=...> violates script-src 'self' mirror CSP");
+                }
+                if (closeIdx >= 0) {
+                    int endGt = html.indexOf('>', closeIdx);
+                    p = endGt < 0 ? n : (endGt + 1);
+                }
+            }
+            i = p;
+        }
+    }
+
+    private static boolean isHtmlNameChar(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c == '-' || c == ':' || c == '_';
+    }
+
+    private static int indexOfScriptEndTag(String html, int fromIndex) {
+        int n = html.length();
+        for (int pos = fromIndex; pos + 8 <= n; pos++) {
+            if (html.charAt(pos) == '<'
+                    && html.charAt(pos + 1) == '/'
+                    && html.regionMatches(true, pos, "</script", 0, 8)) {
+                int after = pos + 8;
+                if (after >= n
+                        || Character.isWhitespace(html.charAt(after))
+                        || html.charAt(after) == '>'
+                        || html.charAt(after) == '/') {
+                    return pos;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static String decodeHtmlEntities(String raw) {
+        if (raw == null || raw.indexOf('&') < 0) {
+            return raw == null ? "" : raw;
+        }
+        StringBuilder sb = new StringBuilder(raw.length());
+        int n = raw.length();
+        for (int i = 0; i < n; ) {
+            char c = raw.charAt(i);
+            if (c != '&') {
+                sb.append(c);
+                i++;
+                continue;
+            }
+            // WHATWG HTML5 §13.2.5.75-76: numeric character references allow unlimited leading zeros.
+            if (i + 2 < n && raw.charAt(i + 1) == '#') {
+                int j = i + 2;
+                boolean hex = (j < n && (raw.charAt(j) == 'x' || raw.charAt(j) == 'X'));
+                if (hex) {
+                    j++;
+                }
+                int digitsStart = j;
+                while (j < n && raw.charAt(j) == '0') {
+                    j++;
+                }
+                int sigStart = j;
+                while (j < n) {
+                    char dc = raw.charAt(j);
+                    boolean ok = hex
+                            ? ((dc >= '0' && dc <= '9') || (dc >= 'a' && dc <= 'f') || (dc >= 'A' && dc <= 'F'))
+                            : (dc >= '0' && dc <= '9');
+                    if (!ok) {
+                        break;
+                    }
+                    j++;
+                }
+                if (j > digitsStart) {
+                    int cp;
+                    if (j == sigStart) {
+                        cp = 0;
+                    } else if ((j - sigStart) <= 7) {
+                        try {
+                            cp = Integer.parseInt(raw.substring(sigStart, j), hex ? 16 : 10);
+                        } catch (NumberFormatException ignored) {
+                            cp = 0xFFFD;
+                        }
+                    } else {
+                        cp = 0xFFFD;
+                    }
+                    if (cp < 0 || cp > Character.MAX_CODE_POINT) {
+                        cp = 0xFFFD;
+                    }
+                    sb.appendCodePoint(cp);
+                    i = (j < n && raw.charAt(j) == ';') ? (j + 1) : j;
+                    continue;
+                }
+            }
+            int semi = raw.indexOf(';', i + 1);
+            if (semi > i + 1 && (semi - i) <= 12) {
+                String ent = raw.substring(i + 1, semi);
+                int decoded = decodeSingleEntity(ent);
+                if (decoded >= 0) {
+                    sb.appendCodePoint(decoded);
+                    i = semi + 1;
+                    continue;
+                }
+            }
+            sb.append(c);
+            i++;
+        }
+        return sb.toString();
+    }
+
+    private static int decodeSingleEntity(String ent) {
+        if (ent.startsWith("#")) {
+            try {
+                boolean hex = ent.length() > 1 && (ent.charAt(1) == 'x' || ent.charAt(1) == 'X');
+                int cp = Integer.parseInt(ent.substring(hex ? 2 : 1), hex ? 16 : 10);
+                return (cp >= 0 && cp <= Character.MAX_CODE_POINT) ? cp : -1;
+            } catch (NumberFormatException ignored) {
+                return -1;
+            }
+        }
+        return switch (ent.toLowerCase(Locale.ROOT)) {
+            case "colon" -> ':';
+            case "tab" -> '\t';
+            case "newline" -> '\n';
+            case "amp" -> '&';
+            case "quot" -> '"';
+            case "apos" -> '\'';
+            case "lt" -> '<';
+            case "gt" -> '>';
+            default -> -1;
+        };
+    }
+
+    private static String stripAsciiControlsAndSpace(String s) {
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c > 0x20 && c != 0x7F) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Computes lowercase SHA-256 hex digest for byte-pinned static mirror assets. */
+    public static String sha256PinAsset(byte[] assetBytes) {
+        Objects.requireNonNull(assetBytes, "assetBytes must not be null");
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(assetBytes));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    /** Verifies a static mirror asset against its expected SHA-256 hex digest in constant time. */
+    public static boolean verifyBytePinnedAsset(byte[] assetBytes, String expectedSha256Hex) {
+        if (assetBytes == null || expectedSha256Hex == null) {
+            return false;
+        }
+        String normExpected = expectedSha256Hex.trim().toLowerCase(Locale.ROOT);
+        if (!SHA256_HEX_RE.matcher(normExpected).matches()) {
+            return false;
+        }
+        byte[] actual = sha256PinAsset(assetBytes).getBytes(StandardCharsets.US_ASCII);
+        byte[] expected = normExpected.getBytes(StandardCharsets.US_ASCII);
+        return MessageDigest.isEqual(actual, expected);
+    }
 
     private static final byte[] CLIENT_MAGIC = "CHAOSDM1".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] SERVER_ACK_MAGIC = "CHAOSDOK".getBytes(StandardCharsets.US_ASCII);

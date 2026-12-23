@@ -1381,10 +1381,32 @@ public final class PtySessionManager implements AutoCloseable {
         session.writeInput(bytes);
     }
 
+    private String resolveActiveTmuxPaneReadOnly(String tmuxName) {
+        if (tmuxName == null || tmuxName.isBlank() || windowsFallbackMode || !isTmuxAvailable()) {
+            return tmuxName;
+        }
+        Optional<String> out =
+                BoundedProcessRunner.runForSuccessStdout(
+                        buildTmuxCommand(
+                                "list-panes",
+                                "-s",
+                                "-t",
+                                tmuxName,
+                                "-F",
+                                "#{pane_id}\t#{window_active}\t#{pane_active}\t#{pane_in_mode}\t#{pane_mode}"),
+                        1_000L,
+                        16_384);
+        if (out.isEmpty()) {
+            return tmuxName;
+        }
+        String activePane = selectActivePaneFromTmuxList(out.get());
+        return (activePane == null || activePane.isEmpty()) ? tmuxName : activePane;
+    }
+
     public Path resolveActiveSessionCwd(String id) {
         ManagedSession session = requireActiveSession(id);
         if (!windowsFallbackMode && session.tmuxSessionName != null && isTmuxAvailable()) {
-            String pane = resolveAndPrepareActiveTmuxPaneForInput(session.tmuxSessionName);
+            String pane = resolveActiveTmuxPaneReadOnly(session.tmuxSessionName);
             Optional<String> out = BoundedProcessRunner.runForSuccessStdout(
                     buildTmuxCommand("display-message", "-p", "-t", pane, "#{pane_current_path}"), 800L, 4_096);
             if (out.isPresent() && !out.get().trim().isEmpty()) {
@@ -1400,7 +1422,7 @@ public final class PtySessionManager implements AutoCloseable {
                 if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) return p;
             } catch (RuntimeException ignored) {}
         }
-        return Path.of(System.getProperty("user.home", ".")).toAbsolutePath().normalize();
+        return null;
     }
 
     public boolean isSessionBracketedPasteActive(String id) { return requireActiveSession(id).shadowBuffer.bracketedPasteMode(); }
