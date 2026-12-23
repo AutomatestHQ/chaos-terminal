@@ -444,11 +444,58 @@ public final class MtlsWsClient implements AutoCloseable {
 
     public boolean sendFilePasteFrame(
             String requestId, String sessionId, String controlJson, String chunkBase64) {
-        if (!authenticated.get() || this.activeTransport == null) {
+        final ActiveTransport tp = this.activeTransport;
+        if (!authenticated.get() || tp == null) {
             return false;
         }
-        enqueueEnvelopeIfConnected(WsEnvelope.filePaste(requestId, sessionId, controlJson, chunkBase64));
-        return true;
+        return dispatchPlainJsonToTransport(
+                tp,
+                WsEnvelopeCodec.encode(
+                        WsEnvelope.filePaste(requestId, sessionId, controlJson, chunkBase64)));
+    }
+
+    public boolean sendFilePasteFrameSync(
+            String requestId, String sessionId, String controlJson, String chunkBase64) {
+        final ActiveTransport tp = this.activeTransport;
+        if (!authenticated.get() || tp == null) {
+            return false;
+        }
+        final String plainJson =
+                WsEnvelopeCodec.encode(
+                        WsEnvelope.filePaste(requestId, sessionId, controlJson, chunkBase64));
+        final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicBoolean ok =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        boolean submitted =
+                safeExecute(
+                        writeExecutor,
+                        () -> {
+                            try {
+                                if (tp.generation != connectionGeneration.get()) {
+                                    return;
+                                }
+                                writePlainJsonSync(tp, plainJson);
+                                ok.set(true);
+                            } catch (IOException | GeneralSecurityException | RuntimeException e) {
+                                if (tp.generation == connectionGeneration.get()) {
+                                    closeActiveSocketQuietly();
+                                }
+                            } finally {
+                                done.countDown();
+                            }
+                        });
+        if (!submitted) {
+            return false;
+        }
+        try {
+            if (!done.await(30L, java.util.concurrent.TimeUnit.SECONDS)) {
+                return false;
+            }
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        return ok.get();
     }
 
     public void sendVoicePttFrame(String voiceJson) {

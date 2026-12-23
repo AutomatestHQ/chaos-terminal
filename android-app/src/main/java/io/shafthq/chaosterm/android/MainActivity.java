@@ -871,6 +871,9 @@ public final class MainActivity extends Activity
         if (settingsController != null) {
             settingsController.clearActiveSettingsRefreshHook();
         }
+        if (richFilePasteController != null) {
+            richFilePasteController.shutdownCleanup();
+        }
         mainHandler.removeCallbacksAndMessages(null);
         detachActiveModalFocusListener(null);
         if (activeModalDialog != null && activeModalDialog.isShowing()) {
@@ -1196,6 +1199,9 @@ public final class MainActivity extends Activity
         chromeViews.dismissForegroundAlertHudChip();
         chromeViews.resetAgentQuestionBannerState();
         keyDockController.dismissCommandEchoChipImmediate();
+        if (richFilePasteController != null) {
+            richFilePasteController.onConnectionLostOrReset(true);
+        }
         lastSnapshotSignature =
                 TerminalSessionDiskCache.computeSnapshotSignature(
                         Collections.emptyList(), currentWorkspacePrefs());
@@ -2024,6 +2030,9 @@ public final class MainActivity extends Activity
         dismissOverlayInspectorIfShown();
         if (emergencyStopController != null) {
             emergencyStopController.hide();
+        }
+        if (richFilePasteController != null) {
+            richFilePasteController.onConnectionLostOrReset(false);
         }
         refreshHudOverlay();
     }

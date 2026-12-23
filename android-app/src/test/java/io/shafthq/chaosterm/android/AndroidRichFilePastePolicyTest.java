@@ -1,6 +1,7 @@
 package io.shafthq.chaosterm.android;
 
 import io.shafthq.chaosterm.core.FilePasteWireProtocol;
+import io.shafthq.chaosterm.core.LockHashEngine;
 import io.shafthq.chaosterm.core.WsEnvelope;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -18,13 +19,29 @@ public final class AndroidRichFilePastePolicyTest {
     String ctl = read("src/main/java/io/shafthq/chaosterm/android/AndroidRichFilePasteController.java");
     for (String tok : new String[] {
       "requestPermission()", "releasePermission()", "requestDragAndDropPermissions",
-      "ACTION_OPEN_DOCUMENT", "resolveContentProvider", "Os.fstat", "Os.lstat", "Process.myUid()", "SHA-256"
+      "ACTION_OPEN_DOCUMENT", "resolveContentProvider", "Os.fstat", "Os.lstat", "Process.myUid()", "SHA-256",
+      "O_NOFOLLOW", "O_NONBLOCK", "S_ISREG", "sendFilePasteFrameSync", "startsWith(\"/data/\")",
+      "lastIndexOf('@')", "shutdownCleanup", "onConnectionLostOrReset"
     }) Assert.assertTrue(ctl.contains(tok), "Missing " + tok);
+    Assert.assertFalse(ctl.contains("canon.startsWith(\"/data\")"), "Partial path traversal guard must include trailing slash");
     String ed = read("src/main/java/io/shafthq/chaosterm/android/RawTerminalEditText.java");
     Assert.assertTrue(ed.contains("outAttrs.contentMimeTypes") && ed.contains("commitContent(") && ed.contains("setOnReceiveContentListener"));
     Assert.assertTrue(read("src/main/java/io/shafthq/chaosterm/android/TerminalWatchController.java").contains("onFilePasteResult"));
+    String main = read("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
+    Assert.assertTrue(main.contains("richFilePasteController.shutdownCleanup()"));
+    Assert.assertTrue(main.contains("richFilePasteController.onConnectionLostOrReset(true)"));
+    Assert.assertTrue(main.contains("richFilePasteController.onConnectionLostOrReset(false)"));
     Assert.assertEquals(WsEnvelope.TYPE_FILE_PASTE, "FILE_PASTE");
     Assert.assertEquals(FilePasteWireProtocol.DEFAULT_CHUNK_BYTES, 192 * 1024);
+  }
+
+  @Test
+  public void lockHashEngineEncodeHexLowerHandlesEmptyNormalAndNull() {
+    Assert.assertEquals(LockHashEngine.encodeHex(new byte[0]), "");
+    Assert.assertEquals(
+        LockHashEngine.encodeHex(new byte[] {0x00, 0x0f, (byte) 0xab, (byte) 0xff}),
+        "000fabff");
+    Assert.assertThrows(IllegalArgumentException.class, () -> LockHashEngine.encodeHex(null));
   }
 
   private static String read(String rel) throws Exception {

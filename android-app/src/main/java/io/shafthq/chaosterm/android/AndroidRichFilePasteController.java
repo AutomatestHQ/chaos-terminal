@@ -31,6 +31,7 @@ import android.widget.Toast;
 import io.shafthq.chaosterm.core.FilePasteWireProtocol;
 import io.shafthq.chaosterm.core.LockHashEngine;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -55,6 +56,7 @@ final class AndroidRichFilePasteController {
   static final int REQUEST_OPEN_PASTE_DOCUMENTS = 0x5261;
   private static final String PREFS = "chaosterm_file_paste_prefs", PREF_MODE = "target_mode";
   private static final long PILL_HOLD_MS = 2_600L;
+  private static final long ACK_TIMEOUT_MS = 15_000L;
 
   interface Host {
     String activeSessionId();
@@ -75,6 +77,7 @@ final class AndroidRichFilePasteController {
   });
   private final Map<String, PendingAck> pendingAcks = new ConcurrentHashMap<>();
   private final List<Uri> queuedShareUris = new ArrayList<>();
+  private String queuedSharePlainText = null;
   private volatile ActiveJob activeJob = null;
   private volatile String pillLabel = "";
   private final Runnable clearPill;
@@ -106,9 +109,39 @@ final class AndroidRichFilePasteController {
     ActiveJob cur = this.activeJob;
     if (cur == null) return;
     cur.cancelled.set(true);
-    if (!cur.tid.isEmpty()) wsClient.sendFilePasteFrame("c-" + cur.tid, cur.sid, FilePasteWireProtocol.encodeCancel(cur.tid, "user_cancelled"), null);
+    String tid = cur.tid;
+    if (!tid.isEmpty()) {
+      pendingAcks.remove(tid);
+      wsClient.sendFilePasteFrame("c-" + tid, cur.sid, FilePasteWireProtocol.encodeCancel(tid, "user_cancelled"), null);
+    }
+    removePendingAcksForBatch(cur.bid);
     this.activeJob = null;
     showTransientPill("✕ File paste cancelled");
+  }
+
+  void onConnectionLostOrReset(boolean clearQueuedShares) {
+    ActiveJob cur = this.activeJob;
+    if (cur != null) {
+      cur.cancelled.set(true);
+      this.activeJob = null;
+    }
+    pendingAcks.clear();
+    if (clearQueuedShares) {
+      synchronized (queuedShareUris) {
+        queuedShareUris.clear();
+        queuedSharePlainText = null;
+      }
+    }
+    mainHandler.removeCallbacks(clearPill);
+    if (!pillLabel.isEmpty()) {
+      pillLabel = "";
+      host.onPastePillStateChanged();
+    }
+  }
+
+  void shutdownCleanup() {
+    onConnectionLostOrReset(true);
+    executor.shutdownNow();
   }
 
   boolean handleImeCommitContent(InputContentInfo info, int flags) {
@@ -152,7 +185,9 @@ final class AndroidRichFilePasteController {
       ClipData.Item it = clip.getItemAt(i);
       if (it != null && isBinaryUriItem(it, it.getUri())) uris.add(it.getUri());
     }
-    return !uris.isEmpty() && enqueueUris(uris, preferComposer, null);
+    if (uris.isEmpty()) return false;
+    enqueueUris(uris, preferComposer, null);
+    return true;
   }
 
   void installDragAndDropTarget(View target) {
@@ -167,7 +202,7 @@ final class AndroidRichFilePasteController {
       List<Uri> uris = new ArrayList<>();
       for (int i = 0, n = cd.getItemCount(); i < n; i++) {
         ClipData.Item it = cd.getItemAt(i);
-        if (it != null && it.getUri() != null) uris.add(it.getUri());
+        if (it != null && isSupportedLocalUriScheme(it.getUri())) uris.add(it.getUri());
       }
       if (uris.isEmpty()) { if (perms != null) perms.release(); return false; }
       Runnable rel = perms != null ? () -> { try { perms.release(); } catch (RuntimeException ignored) {} } : null;
@@ -180,32 +215,34 @@ final class AndroidRichFilePasteController {
     String act = intent.getAction();
     if (!Intent.ACTION_SEND.equals(act) && !Intent.ACTION_SEND_MULTIPLE.equals(act)) return;
     List<Uri> uris = extractShareUris(intent);
-    intent.setAction(Intent.ACTION_MAIN);
-    if (!uris.isEmpty()) {
-      if (host.isConnectedAndAuthenticated() && host.activeSessionId() != null) {
-        enqueueUris(uris, host.isComposerDraftInsertionPreferred(), null);
-      } else {
-        synchronized (queuedShareUris) {
-          queuedShareUris.clear();
-          queuedShareUris.addAll(uris.subList(0, Math.min(uris.size(), FilePasteWireProtocol.MAX_BATCH_FILES)));
-        }
-        showTransientPill("↑ Queued shared file(s) until session connects...");
-      }
-      return;
-    }
     CharSequence txt = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
-    if (txt != null && txt.length() > 0) host.onFallbackPlainTextShared(txt.toString());
+    intent.setAction(Intent.ACTION_MAIN);
+    synchronized (queuedShareUris) {
+      queuedShareUris.clear();
+      queuedSharePlainText = null;
+      if (!uris.isEmpty()) {
+        queuedShareUris.addAll(uris.subList(0, Math.min(uris.size(), FilePasteWireProtocol.MAX_BATCH_FILES)));
+      } else if (txt != null && txt.length() > 0) {
+        queuedSharePlainText = txt.toString();
+      }
+    }
   }
 
   void flushPendingSharedFilesIfConnected() {
     if (!host.isConnectedAndAuthenticated() || host.activeSessionId() == null) return;
     List<Uri> pending;
+    String pendingText;
     synchronized (queuedShareUris) {
-      if (queuedShareUris.isEmpty()) return;
-      pending = new ArrayList<>(queuedShareUris);
+      pending = queuedShareUris.isEmpty() ? Collections.emptyList() : new ArrayList<>(queuedShareUris);
       queuedShareUris.clear();
+      pendingText = queuedSharePlainText;
+      queuedSharePlainText = null;
     }
-    enqueueUris(pending, host.isComposerDraftInsertionPreferred(), null);
+    if (!pending.isEmpty()) {
+      enqueueUris(pending, host.isComposerDraftInsertionPreferred(), null);
+    } else if (pendingText != null && !pendingText.isEmpty()) {
+      host.onFallbackPlainTextShared(pendingText);
+    }
   }
 
   void launchSystemFilePicker() {
@@ -237,23 +274,34 @@ final class AndroidRichFilePasteController {
     if (FilePasteWireProtocol.OP_ERROR.equals(op)) {
       PendingAck rm = pendingAcks.remove(tid);
       ActiveJob cur = this.activeJob;
-      if (rm != null && cur != null && cur.bid.equals(rm.bid)) { cur.cancelled.set(true); this.activeJob = null; }
+      if (rm != null && cur != null && cur.bid.equals(rm.bid)) {
+        cur.cancelled.set(true);
+        removePendingAcksForBatch(cur.bid);
+        this.activeJob = null;
+      }
       showTransientPill("✕ Paste failed: " + FilePasteWireProtocol.str(m, "code"));
       return;
     }
     if (!FilePasteWireProtocol.OP_ACK.equals(op) || !FilePasteWireProtocol.PHASE_COMMITTED.equals(FilePasteWireProtocol.str(m, "phase"))) return;
     PendingAck ctx = pendingAcks.remove(tid);
     String shellArg = FilePasteWireProtocol.str(m, "formattedShellArg");
-    if (ctx != null && ctx.toComposer && !shellArg.isEmpty()) host.insertFormattedPathIntoComposer(shellArg + " ");
+    if (ctx != null && ctx.toComposer && !shellArg.isEmpty()
+        && Objects.equals(ctx.sid, host.activeSessionId())) {
+      host.insertFormattedPathIntoComposer(shellArg + " ");
+    }
     String p = FilePasteWireProtocol.str(m, "remotePath");
     int sl = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
     showTransientPill("✓ Pasted " + (sl >= 0 ? p.substring(sl + 1) : p) + (FilePasteWireProtocol.bool(m, "fellBackFromCwd") ? " (staged)" : ""));
   }
 
-  private boolean isBinaryUriItem(ClipData.Item it, Uri u) {
-    if (it == null || u == null || u.getScheme() == null) return false;
+  private static boolean isSupportedLocalUriScheme(Uri u) {
+    if (u == null || u.getScheme() == null) return false;
     String sc = u.getScheme().toLowerCase(Locale.ROOT);
-    if (!ContentResolver.SCHEME_CONTENT.equals(sc) && !ContentResolver.SCHEME_FILE.equals(sc)) return false;
+    return ContentResolver.SCHEME_CONTENT.equals(sc) || ContentResolver.SCHEME_FILE.equals(sc);
+  }
+
+  private boolean isBinaryUriItem(ClipData.Item it, Uri u) {
+    if (it == null || !isSupportedLocalUriScheme(u)) return false;
     if (it.getText() != null && it.getText().length() > 0) {
       String mime = safeMime(u);
       return mime != null && !mime.startsWith("text/") && !mime.equals("application/xhtml+xml");
@@ -285,13 +333,14 @@ final class AndroidRichFilePasteController {
     final ActiveJob job = new ActiveJob(sid, LockHashEngine.encodeHex(rnd));
     final String mode = currentTargetMode();
     this.activeJob = job;
-    setLivePill("↑ Preparing " + opened.size() + " file(s) · Tap to cancel");
+    setLivePill(job, "↑ Preparing " + opened.size() + " file(s) · Tap to cancel");
     executor.execute(() -> {
       try { streamAll(job, opened, mode, !toComposer, toComposer); }
       finally {
         for (Opened s : opened) s.close();
         if (onRelease != null) mainHandler.post(onRelease);
         if (this.activeJob == job) this.activeJob = null;
+        scheduleBatchAckTimeoutIfPending(job.bid);
       }
     });
     return true;
@@ -303,10 +352,10 @@ final class AndroidRichFilePasteController {
       Opened it = list.get(i);
       String tid = "fp_" + job.bid + "_" + i;
       job.tid = tid;
-      pendingAcks.put(tid, new PendingAck(job.bid, toComp));
-      if (!wsClient.sendFilePasteFrame("b-" + tid, job.sid, FilePasteWireProtocol.encodeBegin(
+      pendingAcks.put(tid, new PendingAck(job.bid, job.sid, toComp));
+      if (!wsClient.sendFilePasteFrameSync("b-" + tid, job.sid, FilePasteWireProtocol.encodeBegin(
           tid, job.bid, i, list.size(), it.name, it.mime, it.bytes, mode, toPty), null)) {
-        pendingAcks.remove(tid); postFail("✕ Disconnected during file paste"); return;
+        pendingAcks.remove(tid); postFail(job, "✕ Disconnected during file paste"); return;
       }
       MessageDigest sha;
       try { sha = MessageDigest.getInstance("SHA-256"); } catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
@@ -317,25 +366,25 @@ final class AndroidRichFilePasteController {
           if (n <= 0) break;
           sent += n;
           if (sent > FilePasteWireProtocol.MAX_SINGLE_FILE_BYTES) {
-            wsClient.sendFilePasteFrame("c-" + tid, job.sid, FilePasteWireProtocol.encodeCancel(tid, "cap"), null);
-            pendingAcks.remove(tid); postFail("✕ File exceeds 256 MB cap"); return;
+            wsClient.sendFilePasteFrameSync("c-" + tid, job.sid, FilePasteWireProtocol.encodeCancel(tid, "cap"), null);
+            pendingAcks.remove(tid); postFail(job, "✕ File exceeds 256 MB cap"); return;
           }
           sha.update(buf, 0, n);
-          if (!wsClient.sendFilePasteFrame("k-" + tid + "-" + seq, job.sid,
+          if (!wsClient.sendFilePasteFrameSync("k-" + tid + "-" + seq, job.sid,
               FilePasteWireProtocol.encodeChunk(tid, seq, n), Base64.encodeToString(buf, 0, n, Base64.NO_WRAP))) {
-            pendingAcks.remove(tid); postFail("✕ Disconnected during upload"); return;
+            pendingAcks.remove(tid); postFail(job, "✕ Disconnected during upload"); return;
           }
           seq++;
-          setLivePill(fmtProg(it.name, i + 1, list.size(), sent, it.bytes));
+          setLivePill(job, fmtProg(it.name, i + 1, list.size(), sent, it.bytes));
         }
       } catch (IOException ex) {
-        wsClient.sendFilePasteFrame("c-" + tid, job.sid, FilePasteWireProtocol.encodeCancel(tid, "io"), null);
-        pendingAcks.remove(tid); postFail("✕ Local file read error"); return;
+        wsClient.sendFilePasteFrameSync("c-" + tid, job.sid, FilePasteWireProtocol.encodeCancel(tid, "io"), null);
+        pendingAcks.remove(tid); postFail(job, "✕ Local file read error"); return;
       }
       if (job.cancelled.get()) { pendingAcks.remove(tid); return; }
-      if (!wsClient.sendFilePasteFrame("e-" + tid, job.sid,
+      if (!wsClient.sendFilePasteFrameSync("e-" + tid, job.sid,
           FilePasteWireProtocol.encodeEnd(tid, seq, sent, LockHashEngine.encodeHex(sha.digest())), null)) {
-        pendingAcks.remove(tid); postFail("✕ Disconnected finalizing paste"); return;
+        pendingAcks.remove(tid); postFail(job, "✕ Disconnected finalizing paste"); return;
       }
     }
   }
@@ -351,8 +400,13 @@ final class AndroidRichFilePasteController {
     ContentResolver cr = activity.getContentResolver();
     if (ContentResolver.SCHEME_CONTENT.equals(sc)) {
       String auth = uri.getAuthority();
-      if (auth != null && !auth.isEmpty()) {
-        ProviderInfo pi = activity.getPackageManager().resolveContentProvider(auth, 0);
+      if (auth == null || auth.isEmpty()) {
+        throw new SecurityException("Content URI missing authority");
+      }
+      int at = auth.lastIndexOf('@');
+      String bareAuth = at >= 0 ? auth.substring(at + 1) : auth;
+      if (!bareAuth.isEmpty()) {
+        ProviderInfo pi = activity.getPackageManager().resolveContentProvider(bareAuth, 0);
         if (pi != null && activity.getPackageName().equals(pi.packageName))
           throw new SecurityException("Self content provider URIs are forbidden");
       }
@@ -361,21 +415,33 @@ final class AndroidRichFilePasteController {
         throw new SecurityException("Empty content URI path");
       }
       Path normContentPath = Paths.get(rawPath).normalize();
-      if (normContentPath.startsWith("/data")) {
-        throw new SecurityException("Refusing /data content URI path");
+      if (normContentPath.startsWith("/data/data")
+          || normContentPath.startsWith("/data/user")
+          || normContentPath.startsWith("/data/user_de")
+          || normContentPath.startsWith("/data/misc")) {
+        throw new SecurityException("Refusing private /data content URI path");
       }
       if (isForbiddenPath(normContentPath.toString())) {
         throw new SecurityException("Refusing forbidden content URI path");
       }
       AssetFileDescriptor afd = cr.openAssetFileDescriptor(uri, "r");
       if (afd == null) throw new IOException("Null AssetFileDescriptor");
+      boolean transferred = false;
       try {
         ParcelFileDescriptor pfd = afd.getParcelFileDescriptor();
         if (pfd == null || Os.fstat(pfd.getFileDescriptor()).st_uid == Process.myUid()) {
-          afd.close(); throw new SecurityException("Refusing app-owned descriptor");
+          throw new SecurityException("Refusing app-owned descriptor");
         }
-      } catch (ErrnoException ex) { afd.close(); throw new IOException("fstat failed", ex); }
-      return queryMeta(cr, uri, afd, idx);
+        Opened opened = queryMeta(cr, uri, afd, idx);
+        transferred = true;
+        return opened;
+      } catch (ErrnoException ex) {
+        throw new IOException("fstat failed", ex);
+      } finally {
+        if (!transferred) {
+          try { afd.close(); } catch (IOException ignored) {}
+        }
+      }
     }
     if (ContentResolver.SCHEME_FILE.equals(sc)) {
       String path = uri.getPath();
@@ -385,30 +451,56 @@ final class AndroidRichFilePasteController {
         throw new SecurityException("Refusing /data file URI path");
       }
       File f = normPath.toFile();
-      String canon = f.getCanonicalPath();
-      if (canon.startsWith("/data")) {
-        throw new SecurityException("Refusing /data canonical file URI path");
+      try {
+        if (OsConstants.S_ISLNK(Os.lstat(f.getPath()).st_mode)) {
+          throw new SecurityException("Refusing symlink file URI");
+        }
+      } catch (ErrnoException ex) {
+        throw new IOException("lstat failed", ex);
       }
-      if (isForbiddenPath(canon)) {
+      String canon = f.getCanonicalPath();
+      if (canon.equals("/data") || canon.startsWith("/data/") || isForbiddenPath(canon)) {
         throw new SecurityException("Refusing forbidden file URI path");
       }
-      ParcelFileDescriptor pfd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
+      FileDescriptor rawFd;
+      try {
+        rawFd = Os.open(canon, OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK, 0);
+      } catch (ErrnoException ex) {
+        throw new IOException("open failed", ex);
+      }
+      ParcelFileDescriptor pfd;
+      try {
+        pfd = ParcelFileDescriptor.dup(rawFd);
+      } finally {
+        try { Os.close(rawFd); } catch (ErrnoException ignored) {}
+      }
+      boolean transferred = false;
       try {
         StructStat fdSt = Os.fstat(pfd.getFileDescriptor()), lSt = Os.lstat(canon);
-        if (OsConstants.S_ISLNK(lSt.st_mode) || fdSt.st_dev != lSt.st_dev || fdSt.st_ino != lSt.st_ino
-            || isForbiddenPath(canon) || fdSt.st_uid == Process.myUid()) {
-          throw new SecurityException("Refusing symlink or app-owned file URI");
+        if (OsConstants.S_ISLNK(lSt.st_mode)
+            || !OsConstants.S_ISREG(fdSt.st_mode)
+            || fdSt.st_dev != lSt.st_dev
+            || fdSt.st_ino != lSt.st_ino
+            || fdSt.st_uid == Process.myUid()) {
+          throw new SecurityException("Refusing symlink, non-regular, or app-owned file URI");
+        }
+        if (fdSt.st_size > FilePasteWireProtocol.MAX_SINGLE_FILE_BYTES) {
+          throw new SecurityException("File exceeds 256 MB cap");
         }
         String ext = MimeTypeMap.getFileExtensionFromUrl(Uri.fromFile(f).toString());
         String mime = (ext != null && !ext.isEmpty())
             ? MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.toLowerCase(Locale.ROOT)) : null;
         if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
-        return new Opened(null, pfd, FilePasteWireProtocol.sanitizeBasename(f.getName(), mime, idx, "clip"),
+        Opened opened = new Opened(null, pfd, FilePasteWireProtocol.sanitizeBasename(f.getName(), mime, idx, "clip"),
             mime, fdSt.st_size >= 0L ? fdSt.st_size : -1L);
-      } catch (ErrnoException | RuntimeException ex) {
-        try { pfd.close(); } catch (IOException ignored) {}
-        if (ex instanceof SecurityException se) throw se;
+        transferred = true;
+        return opened;
+      } catch (ErrnoException ex) {
         throw new IOException("fstat failed", ex);
+      } finally {
+        if (!transferred) {
+          try { pfd.close(); } catch (IOException ignored) {}
+        }
       }
     }
     throw new SecurityException("Unsupported URI scheme");
@@ -416,9 +508,12 @@ final class AndroidRichFilePasteController {
 
   private boolean isForbiddenPath(String canon) {
     String d1 = activity.getApplicationInfo().dataDir, d2 = activity.getApplicationInfo().deviceProtectedDataDir;
-    return canon.startsWith("/proc/") || canon.startsWith("/sys/") || canon.startsWith("/data/misc/")
-        || (d1 != null && !d1.isEmpty() && canon.startsWith(d1))
-        || (d2 != null && !d2.isEmpty() && canon.startsWith(d2))
+    return canon.equals("/proc") || canon.startsWith("/proc/")
+        || canon.equals("/sys") || canon.startsWith("/sys/")
+        || canon.equals("/dev") || canon.startsWith("/dev/")
+        || canon.equals("/data/misc") || canon.startsWith("/data/misc/")
+        || (d1 != null && !d1.isEmpty() && (canon.equals(d1) || canon.startsWith(d1 + "/")))
+        || (d2 != null && !d2.isEmpty() && (canon.equals(d2) || canon.startsWith(d2 + "/")))
         || canon.contains("/" + activity.getPackageName() + "/");
   }
 
@@ -470,9 +565,40 @@ final class AndroidRichFilePasteController {
     return out;
   }
 
+  private void removePendingAcksForBatch(String bid) {
+    pendingAcks.entrySet().removeIf(e -> bid.equals(e.getValue().bid));
+  }
+
+  private void scheduleBatchAckTimeoutIfPending(String bid) {
+    boolean anyPending = false;
+    for (PendingAck ack : pendingAcks.values()) {
+      if (bid.equals(ack.bid)) { anyPending = true; break; }
+    }
+    if (!anyPending) return;
+    mainHandler.postDelayed(() -> {
+      boolean removed = pendingAcks.entrySet().removeIf(e -> bid.equals(e.getValue().bid));
+      if (removed && this.activeJob == null && pillLabel.startsWith("↑")) {
+        showTransientPill("✕ Paste timed out waiting for daemon");
+      }
+    }, ACK_TIMEOUT_MS);
+  }
+
   private void toast(String msg) { Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show(); }
-  private void setLivePill(String l) { mainHandler.post(() -> { mainHandler.removeCallbacks(clearPill); pillLabel = l; host.onPastePillStateChanged(); }); }
-  private void postFail(String l) { mainHandler.post(() -> showTransientPill(l)); }
+  private void setLivePill(ActiveJob job, String l) {
+    mainHandler.post(() -> {
+      if (this.activeJob != job || job.cancelled.get()) return;
+      mainHandler.removeCallbacks(clearPill);
+      pillLabel = l;
+      host.onPastePillStateChanged();
+    });
+  }
+  private void postFail(ActiveJob job, String l) {
+    mainHandler.post(() -> {
+      if (job.cancelled.get()) return;
+      if (this.activeJob == job) this.activeJob = null;
+      showTransientPill(l);
+    });
+  }
   private void showTransientPill(String l) {
     mainHandler.removeCallbacks(clearPill); pillLabel = l; host.onPastePillStateChanged();
     mainHandler.postDelayed(clearPill, PILL_HOLD_MS);
@@ -487,7 +613,7 @@ final class AndroidRichFilePasteController {
         : ("↑ " + pre + name + " · " + h + " · Tap to cancel");
   }
 
-  private record PendingAck(String bid, boolean toComposer) {}
+  private record PendingAck(String bid, String sid, boolean toComposer) {}
   private static final class ActiveJob {
     final String sid, bid; final AtomicBoolean cancelled = new AtomicBoolean(false); volatile String tid = "";
     ActiveJob(String sid, String bid) { this.sid = sid; this.bid = bid; }

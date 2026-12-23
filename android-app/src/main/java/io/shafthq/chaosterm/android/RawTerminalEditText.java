@@ -502,7 +502,8 @@ final class RawTerminalEditText extends EditText {
         return new InputConnectionWrapper(base, true) {
             @Override
             public boolean commitContent(InputContentInfo info, int flags, Bundle opts) {
-                if (imeCallback != null && imeCallback.onRichImeCommitContent(info, flags)) {
+                if (imeCallback != null && info != null && info.getContentUri() != null) {
+                    imeCallback.onRichImeCommitContent(info, flags);
                     return true;
                 }
                 return super.commitContent(info, flags, opts);
