@@ -56,6 +56,7 @@ public final class WsEnvelope {
     public static final String TYPE_STREAMING_LEASE = "STREAMING_LEASE";
     public static final String TYPE_COMPANION_HUD = "COMPANION_HUD";
     public static final String TYPE_OVERLAY_OP = "OVERLAY_OP";
+    public static final String TYPE_FILE_PASTE = "FILE_PASTE";
 
     public static final String ALERT_NEEDS_INPUT = "NEEDS_INPUT";
     public static final String ALERT_TASK_FINISHED = "TASK_FINISHED";
@@ -1364,6 +1365,19 @@ public final class WsEnvelope {
             data = data.substring(0, MobileOverlayInspectors.MAX_JSON_CHARS);
         }
         return builder(TYPE_OVERLAY_OP).requestId(requestId).data(data).build();
+    }
+
+    public static WsEnvelope filePaste(
+            String requestId, String sessionId, String controlJson, String chunkBase64) {
+        String safeJson = controlJson == null ? "" : controlJson;
+        if (safeJson.length() > FilePasteWireProtocol.MAX_CONTROL_JSON_CHARS) {
+            throw new IllegalArgumentException("FILE_PASTE control JSON exceeds cap");
+        }
+        Builder b = builder(TYPE_FILE_PASTE).requestId(requestId).sessionId(sessionId).data(safeJson);
+        if (chunkBase64 != null && !chunkBase64.isEmpty()) {
+            b.dataBase64(chunkBase64);
+        }
+        return b.build();
     }
 
     public static WsEnvelope sessionWatchState(String sessionId, boolean watched, long updatedAtMs) {
