@@ -69,6 +69,7 @@ public final class RemoteFilePasteStore {
   private final long maxBytes;
   private final SessionGateway gw;
   private final Object admissionLock = new Object();
+  private final java.util.concurrent.atomic.AtomicLong partSeq = new java.util.concurrent.atomic.AtomicLong(0L);
   private final ConcurrentHashMap<String, InFlight> transfers = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<String, BatchAgg> batches = new ConcurrentHashMap<>();
 
@@ -105,6 +106,12 @@ public final class RemoteFilePasteStore {
     if (sid == null || sid.trim().isEmpty() || !gw.sessionExists(sid)) return err(req, sid, tid, "SESSION_NOT_FOUND", "Unknown session");
     long decl = FilePasteWireProtocol.lnum(c, "declaredBytes", -1L);
     if (decl > maxBytes) return err(req, sid, tid, "QUOTA_EXCEEDED", "File exceeds cap");
+    synchronized (admissionLock) {
+      long activeForClient = transfers.values().stream().filter(t -> t.cKey.equals(cKey)).count();
+      if (activeForClient >= MAX_CONCURRENT_TRANSFERS_PER_CLIENT && !transfers.containsKey(key)) {
+        return err(req, sid, tid, "TOO_MANY_TRANSFERS", "Busy");
+      }
+    }
     pruneExpiredQuietly();
     String bid = FilePasteWireProtocol.str(c, "batchId");
     int bIdx = FilePasteWireProtocol.num(c, "batchIndex", 0), bCnt = FilePasteWireProtocol.num(c, "batchCount", 1);
@@ -122,7 +129,7 @@ public final class RemoteFilePasteStore {
       if (dir == null) dir = ensureSecureDir(ensureSecureDir(stagingRoot.resolve(safeTok(sid))).resolve(bid));
       if (Files.getFileStore(dir).getUsableSpace() < Math.max(0L, decl) + MIN_FREE_DISK_HEADROOM_BYTES)
         throw new IOException("Insufficient disk space");
-      Path part = dir.resolve(PART_PREFIX + tid + PART_SUFFIX);
+      Path part = dir.resolve(PART_PREFIX + tid + "-" + Long.toHexString(partSeq.incrementAndGet()) + PART_SUFFIX);
       synchronized (admissionLock) {
         long activeForClient = transfers.values().stream().filter(t -> t.cKey.equals(cKey)).count();
         if (activeForClient >= MAX_CONCURRENT_TRANSFERS_PER_CLIENT && !transfers.containsKey(key)) {

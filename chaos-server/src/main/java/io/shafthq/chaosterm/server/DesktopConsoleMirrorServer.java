@@ -51,7 +51,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -83,11 +82,10 @@ public final class DesktopConsoleMirrorServer implements AutoCloseable {
 
     public static final Map<String, String> STRICT_MIRROR_SECURITY_HEADERS = buildStrictMirrorHeaders();
 
-    private static final Pattern HTML_TAG_RE = Pattern.compile("<\\s*([a-zA-Z][a-zA-Z0-9:-]*)([^>]*)>");
-    private static final Pattern HTML_ATTR_RE =
-            Pattern.compile("([a-zA-Z_:][a-zA-Z0-9_.:-]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))");
     private static final Pattern INLINE_EVENT_ATTR_RE = Pattern.compile("^on[a-z]+$", Pattern.CASE_INSENSITIVE);
     private static final Pattern SHA256_HEX_RE = Pattern.compile("^[0-9a-f]{64}$");
+    private static final Set<String> URL_BEARING_ATTRS = Set.of(
+            "href", "src", "action", "formaction", "xlink:href", "data");
 
     private static Map<String, String> buildStrictMirrorHeaders() {
         Map<String, String> headers = new LinkedHashMap<>();
@@ -100,42 +98,258 @@ public final class DesktopConsoleMirrorServer implements AutoCloseable {
     }
 
     /**
-     * Fails closed if mirror HTML contains inline {@code <script>} tags, {@code on*} event handlers,
-     * or {@code javascript:} URIs that violate {@link #STRICT_MIRROR_CSP}.
+     * Fails closed if mirror HTML contains inline {@code <script>} tags (or non-empty bodies inside
+     * {@code <script src=...>}), {@code on*} event handlers, {@code srcdoc}, or disallowed
+     * {@code javascript:}/{@code data:}/{@code vbscript:} URIs (including entity/C0-obfuscated variants)
+     * that violate {@link #STRICT_MIRROR_CSP}.
      */
     public static void assertZeroInlineJsHtml(String html) {
         Objects.requireNonNull(html, "html must not be null");
-        Matcher tagMatcher = HTML_TAG_RE.matcher(html);
-        while (tagMatcher.find()) {
-            String tagName = tagMatcher.group(1).toLowerCase(Locale.ROOT);
-            String rawAttrs = tagMatcher.group(2);
+        int n = html.length();
+        int i = 0;
+        while (i < n) {
+            int lt = html.indexOf('<', i);
+            if (lt < 0) {
+                break;
+            }
+            if (lt + 3 < n && html.startsWith("<!--", lt)) {
+                int endComment = html.indexOf("-->", lt + 4);
+                i = endComment < 0 ? n : (endComment + 3);
+                continue;
+            }
+            if (lt + 1 < n && (html.charAt(lt + 1) == '!' || html.charAt(lt + 1) == '?')) {
+                int endDecl = html.indexOf('>', lt + 2);
+                i = endDecl < 0 ? n : (endDecl + 1);
+                continue;
+            }
+            int p = lt + 1;
+            while (p < n && Character.isWhitespace(html.charAt(p))) {
+                p++;
+            }
+            if (p >= n || html.charAt(p) == '/') {
+                int endClose = html.indexOf('>', p);
+                i = endClose < 0 ? n : (endClose + 1);
+                continue;
+            }
+            int nameStart = p;
+            while (p < n && isHtmlNameChar(html.charAt(p))) {
+                p++;
+            }
+            if (p == nameStart) {
+                i = lt + 1;
+                continue;
+            }
+            String tagName = html.substring(nameStart, p).toLowerCase(Locale.ROOT);
             boolean hasExternalSrc = false;
-            Matcher attrMatcher = HTML_ATTR_RE.matcher(rawAttrs);
-            while (attrMatcher.find()) {
-                String attrName = attrMatcher.group(1).toLowerCase(Locale.ROOT);
-                String rawVal = attrMatcher.group(2) != null
-                        ? attrMatcher.group(2)
-                        : (attrMatcher.group(3) != null ? attrMatcher.group(3) : attrMatcher.group(4));
-                String attrVal = rawVal == null ? "" : rawVal.trim();
-                String lowerVal = attrVal.toLowerCase(Locale.ROOT);
+            boolean selfClosing = false;
+            while (p < n) {
+                while (p < n && Character.isWhitespace(html.charAt(p))) {
+                    p++;
+                }
+                if (p >= n) {
+                    break;
+                }
+                char c = html.charAt(p);
+                if (c == '>') {
+                    p++;
+                    break;
+                }
+                if (c == '/') {
+                    selfClosing = true;
+                    p++;
+                    continue;
+                }
+                int attrStart = p;
+                while (p < n && !Character.isWhitespace(html.charAt(p))
+                        && html.charAt(p) != '=' && html.charAt(p) != '>' && html.charAt(p) != '/') {
+                    p++;
+                }
+                String attrName = html.substring(attrStart, p).toLowerCase(Locale.ROOT);
+                String rawVal = "";
+                while (p < n && Character.isWhitespace(html.charAt(p))) {
+                    p++;
+                }
+                if (p < n && html.charAt(p) == '=') {
+                    p++;
+                    while (p < n && Character.isWhitespace(html.charAt(p))) {
+                        p++;
+                    }
+                    if (p < n && (html.charAt(p) == '"' || html.charAt(p) == '\'')) {
+                        char q = html.charAt(p++);
+                        int vStart = p;
+                        while (p < n && html.charAt(p) != q) {
+                            p++;
+                        }
+                        rawVal = html.substring(vStart, p);
+                        if (p < n && html.charAt(p) == q) {
+                            p++;
+                        }
+                    } else {
+                        int vStart = p;
+                        while (p < n && !Character.isWhitespace(html.charAt(p)) && html.charAt(p) != '>') {
+                            p++;
+                        }
+                        rawVal = html.substring(vStart, p);
+                    }
+                }
                 if (INLINE_EVENT_ATTR_RE.matcher(attrName).matches()) {
                     throw new SecurityException(
                             "Inline event attribute '" + attrName + "' violates zero-inline-JS mirror CSP");
                 }
-                if (("href".equals(attrName) || "src".equals(attrName) || "action".equals(attrName))
-                        && (lowerVal.startsWith("javascript:") || lowerVal.startsWith("data:"))) {
+                if ("srcdoc".equals(attrName)) {
+                    throw new SecurityException("srcdoc attribute violates zero-inline-JS mirror CSP");
+                }
+                String decodedVal = decodeHtmlEntities(rawVal);
+                String normalizedSchemeVal = stripAsciiControlsAndSpace(decodedVal).toLowerCase(Locale.ROOT);
+                if (URL_BEARING_ATTRS.contains(attrName)
+                        && (normalizedSchemeVal.startsWith("javascript:")
+                                || normalizedSchemeVal.startsWith("data:")
+                                || normalizedSchemeVal.startsWith("vbscript:"))) {
                     throw new SecurityException(
                             "Disallowed URI scheme in '" + attrName + "' violates zero-inline-JS mirror CSP");
                 }
-                if ("script".equals(tagName) && "src".equals(attrName) && !attrVal.isEmpty()) {
+                if ("script".equals(tagName) && "src".equals(attrName) && !decodedVal.trim().isEmpty()) {
                     hasExternalSrc = true;
                 }
             }
-            if ("script".equals(tagName) && !hasExternalSrc) {
-                throw new SecurityException(
-                        "Inline <script> without external src violates script-src 'self' mirror CSP");
+            if ("script".equals(tagName)) {
+                if (!hasExternalSrc) {
+                    throw new SecurityException(
+                            "Inline <script> without external src violates script-src 'self' mirror CSP");
+                }
+                if (!selfClosing) {
+                    int closeIdx = indexOfScriptEndTag(html, p);
+                    String body = closeIdx < 0 ? html.substring(p) : html.substring(p, closeIdx);
+                    if (!body.trim().isEmpty()) {
+                        throw new SecurityException(
+                                "Non-empty inline body inside <script src=...> violates script-src 'self' mirror CSP");
+                    }
+                    if (closeIdx >= 0) {
+                        int endGt = html.indexOf('>', closeIdx);
+                        p = endGt < 0 ? n : (endGt + 1);
+                    }
+                }
+            }
+            i = p;
+        }
+    }
+
+    private static boolean isHtmlNameChar(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c == '-' || c == ':' || c == '_';
+    }
+
+    private static int indexOfScriptEndTag(String html, int fromIndex) {
+        String lower = html.toLowerCase(Locale.ROOT);
+        int pos = fromIndex;
+        while (pos < lower.length()) {
+            int idx = lower.indexOf("</script", pos);
+            if (idx < 0) {
+                return -1;
+            }
+            int after = idx + 8;
+            if (after >= lower.length()
+                    || Character.isWhitespace(lower.charAt(after))
+                    || lower.charAt(after) == '>'
+                    || lower.charAt(after) == '/') {
+                return idx;
+            }
+            pos = after;
+        }
+        return -1;
+    }
+
+    private static String decodeHtmlEntities(String raw) {
+        if (raw == null || raw.indexOf('&') < 0) {
+            return raw == null ? "" : raw;
+        }
+        StringBuilder sb = new StringBuilder(raw.length());
+        int n = raw.length();
+        for (int i = 0; i < n; ) {
+            char c = raw.charAt(i);
+            if (c != '&') {
+                sb.append(c);
+                i++;
+                continue;
+            }
+            int semi = raw.indexOf(';', i + 1);
+            if (semi > i + 1 && (semi - i) <= 12) {
+                String ent = raw.substring(i + 1, semi);
+                int decoded = decodeSingleEntity(ent);
+                if (decoded >= 0) {
+                    sb.appendCodePoint(decoded);
+                    i = semi + 1;
+                    continue;
+                }
+            }
+            // Also handle semicolon-less numeric character references like &#106 or &#x6a
+            if (i + 2 < n && raw.charAt(i + 1) == '#') {
+                int j = i + 2;
+                boolean hex = (j < n && (raw.charAt(j) == 'x' || raw.charAt(j) == 'X'));
+                if (hex) {
+                    j++;
+                }
+                int digitsStart = j;
+                while (j < n && (j - digitsStart) < 7) {
+                    char dc = raw.charAt(j);
+                    boolean ok = hex
+                            ? ((dc >= '0' && dc <= '9') || (dc >= 'a' && dc <= 'f') || (dc >= 'A' && dc <= 'F'))
+                            : (dc >= '0' && dc <= '9');
+                    if (!ok) {
+                        break;
+                    }
+                    j++;
+                }
+                if (j > digitsStart) {
+                    try {
+                        int cp = Integer.parseInt(raw.substring(digitsStart, j), hex ? 16 : 10);
+                        if (cp >= 0 && cp <= Character.MAX_CODE_POINT) {
+                            sb.appendCodePoint(cp);
+                            i = (j < n && raw.charAt(j) == ';') ? (j + 1) : j;
+                            continue;
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+            sb.append(c);
+            i++;
+        }
+        return sb.toString();
+    }
+
+    private static int decodeSingleEntity(String ent) {
+        if (ent.startsWith("#")) {
+            try {
+                boolean hex = ent.length() > 1 && (ent.charAt(1) == 'x' || ent.charAt(1) == 'X');
+                int cp = Integer.parseInt(ent.substring(hex ? 2 : 1), hex ? 16 : 10);
+                return (cp >= 0 && cp <= Character.MAX_CODE_POINT) ? cp : -1;
+            } catch (NumberFormatException ignored) {
+                return -1;
             }
         }
+        return switch (ent.toLowerCase(Locale.ROOT)) {
+            case "colon" -> ':';
+            case "tab" -> '\t';
+            case "newline" -> '\n';
+            case "amp" -> '&';
+            case "quot" -> '"';
+            case "apos" -> '\'';
+            case "lt" -> '<';
+            case "gt" -> '>';
+            default -> -1;
+        };
+    }
+
+    private static String stripAsciiControlsAndSpace(String s) {
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c > 0x20 && c != 0x7F) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     /** Computes lowercase SHA-256 hex digest for byte-pinned static mirror assets. */

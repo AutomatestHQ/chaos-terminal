@@ -48,7 +48,7 @@ public final class FilePasteWireProtocol {
 
   public static String encodeBegin(String tid, String bid, int bIdx, int bCnt,
       String name, String mime, long decl, String mode, boolean inject) {
-    if (bCnt < 1 || bCnt > MAX_BATCH_FILES || bIdx < 0 || bIdx >= bCnt || decl < -1L || decl > MAX_SINGLE_FILE_BYTES)
+    if (bCnt < 1 || bCnt > MAX_BATCH_FILES || bIdx < 0 || bIdx >= bCnt || decl < -1L || decl > MAX_CONFIGURABLE_FILE_BYTES)
       throw new IllegalArgumentException("Bad BEGIN bounds");
     Map<String, Object> m = base(OP_BEGIN, reqId(tid));
     m.put("batchId", reqId(bid)); m.put("batchIndex", bIdx); m.put("batchCount", bCnt);
@@ -68,7 +68,7 @@ public final class FilePasteWireProtocol {
   }
 
   public static String encodeEnd(String tid, int cnt, long tot, String sha) {
-    if (cnt < 0 || tot < 0L || tot > MAX_SINGLE_FILE_BYTES) throw new IllegalArgumentException("Bad END");
+    if (cnt < 0 || tot < 0L || tot > MAX_CONFIGURABLE_FILE_BYTES) throw new IllegalArgumentException("Bad END");
     Map<String, Object> m = base(OP_END, reqId(tid));
     m.put("chunkCount", cnt); m.put("totalBytes", tot); m.put("sha256Hex", reqSha(sha));
     return toJson(m);

@@ -397,6 +397,7 @@ def verify_daemon_jar_integrity(
             [exe, "dgst", "-sha256", "-verify", str(public_key_path), "-signature", str(signature_path), str(jar_path)],
             capture_output=True,
             text=True,
+            timeout=30,
             check=False,
         )
         if proc.returncode != 0:
@@ -441,13 +442,20 @@ def probe_daemon_readiness(
         return False, f"--status-json exited {proc.returncode}" + (f": {detail}" if detail else "")
 
     raw_out = (proc.stdout or "").strip()
+    if not raw_out:
+        return False, "--status-json returned empty output"
     try:
-        payload = json.loads(raw_out) if raw_out else {}
+        payload = json.loads(raw_out)
     except json.JSONDecodeError as exc:
         return False, f"--status-json emitted invalid JSON: {exc}"
     if not isinstance(payload, dict):
         return False, "--status-json must return a JSON object"
-    if payload.get("healthy") is False or payload.get("ok") is False or str(payload.get("status", "")).lower() in ("error", "unhealthy", "failed"):
+    if (
+        payload.get("healthy") is False
+        or payload.get("ok") is False
+        or str(payload.get("status", "")).lower()
+        in ("error", "unhealthy", "failed", "config_error", "unavailable", "degraded")
+    ):
         return False, f"--status-json reported unhealthy state: {payload}"
 
     if probe_port and port is not None:
@@ -476,41 +484,55 @@ def supervised_upgrade_daemon_jar(
     port: int | None = 9443,
     probe_port: bool = False,
     probe_timeout_seconds: float = 5.0,
+    pre_swap_callback: Callable[[Path], None] | None = None,
     restart_callback: Callable[[Path], None] | None = None,
     health_probe: Callable[[Path], tuple[bool, str]] | None = None,
 ) -> dict[str, object]:
-    """Verify SHA-256/signature, swap shaded JAR with backup, probe health, and auto-rollback on failure.
+    """Verify SHA-256/signature on a staged copy (TOCTOU-free), swap shaded JAR with backup,
+    probe health, and auto-rollback on failure.
 
     Never modifies `chaosterm-lock.properties` (0600) or `.chaosterm-secrets/`.
     """
-    verified_sha256 = verify_daemon_jar_integrity(
-        source_jar,
-        expected_sha256=expected_sha256,
-        signature_path=signature_path,
-        public_key_path=public_key_path,
-    )
+    if source_jar.is_symlink() or not source_jar.is_file():
+        raise RuntimeError(f"Candidate daemon JAR must be a regular non-symlinked file: {source_jar}")
     dest_jar = resolve_persistent_jar_path(target_os, home_dir=home_dir)
-    backup_jar = dest_jar.with_name(dest_jar.name + ".prev")
-    had_previous = dest_jar.is_file() and not dest_jar.is_symlink()
-    previous_sha256: str | None = None
-    if had_previous:
-        previous_sha256 = compute_file_sha256(dest_jar)
-        atomic_copy_file(dest_jar, backup_jar, mode=0o600)
-
-    def _run_probe(jar_target: Path) -> tuple[bool, str]:
-        if health_probe is not None:
-            return health_probe(jar_target)
-        return probe_daemon_readiness(
-            java_bin=java_bin,
-            daemon_jar=jar_target,
-            config_file=config_file,
-            daemon_props=daemon_props,
-            port=port,
-            probe_port=probe_port,
-            timeout_seconds=probe_timeout_seconds,
+    ensure_private_dir(dest_jar.parent)
+    staged_candidate = dest_jar.with_name(f".{dest_jar.name}.candidate.{secrets.token_hex(6)}")
+    try:
+        atomic_copy_file(source_jar, staged_candidate, mode=0o600)
+        verified_sha256 = verify_daemon_jar_integrity(
+            staged_candidate,
+            expected_sha256=expected_sha256,
+            signature_path=signature_path,
+            public_key_path=public_key_path,
         )
+        backup_jar = dest_jar.with_name(dest_jar.name + ".prev")
+        had_previous = dest_jar.is_file() and not dest_jar.is_symlink()
+        previous_sha256: str | None = None
+        if had_previous:
+            previous_sha256 = compute_file_sha256(dest_jar)
+            atomic_copy_file(dest_jar, backup_jar, mode=0o600)
 
-    atomic_copy_file(source_jar, dest_jar, mode=0o600)
+        def _run_probe(jar_target: Path) -> tuple[bool, str]:
+            if health_probe is not None:
+                return health_probe(jar_target)
+            return probe_daemon_readiness(
+                java_bin=java_bin,
+                daemon_jar=jar_target,
+                config_file=config_file,
+                daemon_props=daemon_props,
+                port=port,
+                probe_port=probe_port,
+                timeout_seconds=probe_timeout_seconds,
+            )
+
+        if pre_swap_callback is not None:
+            pre_swap_callback(dest_jar)
+        os.replace(staged_candidate, dest_jar)
+        _fsync_parent_dir(dest_jar.parent)
+    except Exception:
+        staged_candidate.unlink(missing_ok=True)
+        raise
 
     failure_reason: str | None = None
     try:
@@ -535,6 +557,8 @@ def supervised_upgrade_daemon_jar(
 
     # Automatic rollback to previous known-good JAR without touching 0600 lock/secret files.
     if had_previous and backup_jar.is_file() and not backup_jar.is_symlink():
+        if pre_swap_callback is not None:
+            pre_swap_callback(dest_jar)
         atomic_copy_file(backup_jar, dest_jar, mode=0o600)
         restored_ok = False
         try:
@@ -553,6 +577,8 @@ def supervised_upgrade_daemon_jar(
             "reason": failure_reason,
         }
 
+    if pre_swap_callback is not None:
+        pre_swap_callback(dest_jar)
     dest_jar.unlink(missing_ok=True)
     return {
         "upgraded": False,
@@ -1757,18 +1783,70 @@ def main(argv: list[str] | None = None) -> int:
                 if args.java_bin is not None:
                     args.java_bin = normalize_cli_path(args.java_bin)
                 java_bin = resolve_java_binary(args.java_bin)
-                source_daemon_jar = (
-                    normalize_cli_path(args.daemon_jar).expanduser().resolve()
+                raw_jar = (
+                    normalize_cli_path(args.daemon_jar).expanduser()
                     if args.daemon_jar is not None
                     else resolve_default_daemon_jar(repo_root)
                 )
-                cfg_file = normalize_cli_path(args.config).expanduser().resolve() if args.config else None
-                props_file = normalize_cli_path(args.daemon_props).expanduser().resolve() if args.daemon_props else None
-                sig_file = normalize_cli_path(args.jar_signature).expanduser().resolve() if args.jar_signature else None
-                pub_file = normalize_cli_path(args.jar_pubkey).expanduser().resolve() if args.jar_pubkey else None
+                raw_cfg = normalize_cli_path(args.config).expanduser() if args.config else None
+                raw_props = normalize_cli_path(args.daemon_props).expanduser() if args.daemon_props else None
+                raw_sig = normalize_cli_path(args.jar_signature).expanduser() if args.jar_signature else None
+                raw_pub = normalize_cli_path(args.jar_pubkey).expanduser() if args.jar_pubkey else None
+                for raw_p, flag_name in (
+                    (raw_jar, "--daemon-jar"),
+                    (raw_cfg, "--config"),
+                    (raw_props, "--daemon-props"),
+                    (raw_sig, "--jar-signature"),
+                    (raw_pub, "--jar-pubkey"),
+                ):
+                    if raw_p is not None and raw_p.is_symlink():
+                        raise RuntimeError(f"{flag_name} must be a regular non-symlinked file: {raw_p}")
+
+                source_daemon_jar = raw_jar.resolve()
+                cfg_file = raw_cfg.resolve() if raw_cfg is not None else None
+                props_file = raw_props.resolve() if raw_props is not None else None
+                sig_file = raw_sig.resolve() if raw_sig is not None else None
+                pub_file = raw_pub.resolve() if raw_pub is not None else None
+
+                if args.dry_run:
+                    verified_sha = verify_daemon_jar_integrity(
+                        source_daemon_jar,
+                        expected_sha256=args.expected_sha256,
+                        signature_path=sig_file,
+                        public_key_path=pub_file,
+                    )
+                    dest_jar = resolve_persistent_jar_path(target_os, home_dir=args.home_dir)
+                    dry_payload = {
+                        "dry_run": True,
+                        "upgraded": False,
+                        "rolled_back": False,
+                        "candidate_jar": str(source_daemon_jar),
+                        "candidate_sha256": verified_sha,
+                        "target_jar": str(dest_jar),
+                    }
+                    if args.json:
+                        print(json.dumps(dry_payload, indent=2))
+                    else:
+                        print(
+                            f"[install-autostart] DRY-RUN upgrade verified sha256={verified_sha} -> {dest_jar}"
+                        )
+                    return 0
+
+                def _pre_swap_stop_windows(_jar_path: Path) -> None:
+                    if args.no_activate or target_os != "windows":
+                        return
+                    schtasks_bin_local = shutil.which("schtasks")
+                    if schtasks_bin_local:
+                        for task_name in (WINDOWS_TASK_NAME, *LEGACY_WINDOWS_TASK_NAMES):
+                            if _is_windows_schtask_running(schtasks_bin_local, task_name):
+                                subprocess.run(
+                                    [schtasks_bin_local, "/End", "/TN", task_name],
+                                    capture_output=True,
+                                    check=False,
+                                )
 
                 def _restart_service(_jar_path: Path) -> None:
-                    if args.no_activate or args.dry_run:
+                    if args.no_activate:
                         return
                     if target_os == "linux" and shutil.which("systemctl"):
                         subprocess.run(["systemctl", "--user", "restart", SYSTEMD_SERVICE_NAME], check=True)
@@ -1778,7 +1856,6 @@ def main(argv: list[str] | None = None) -> int:
                             check=True,
                         )
                     elif target_os == "windows" and shutil.which("schtasks"):
-                        subprocess.run(["schtasks", "/End", "/TN", WINDOWS_TASK_NAME], capture_output=True, check=False)
                         subprocess.run(["schtasks", "/Run", "/TN", WINDOWS_TASK_NAME], check=True)
 
                 result = supervised_upgrade_daemon_jar(
@@ -1794,6 +1871,7 @@ def main(argv: list[str] | None = None) -> int:
                     port=args.port or 9443,
                     probe_port=args.probe_port,
                     probe_timeout_seconds=args.health_probe_timeout,
+                    pre_swap_callback=_pre_swap_stop_windows if not args.no_activate else None,
                     restart_callback=_restart_service if not args.no_activate else None,
                 )
                 if args.json:

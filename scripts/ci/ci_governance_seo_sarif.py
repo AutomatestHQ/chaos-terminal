@@ -51,8 +51,12 @@ class _ZeroInlineJsInspector(html.parser.HTMLParser):
         for k, v in ad.items():
             if INLINE_EVENT_RE.match(k):
                 self.violations.append((line, f"Inline event attribute '{k}' violates zero-inline-JS mirror CSP."))
-            if k in {"href", "src", "action"} and v.strip().lower().startswith(("javascript:", "data:")):
-                self.violations.append((line, f"Disallowed URI scheme in '{k}' violates zero-inline-JS mirror CSP."))
+            if k == "srcdoc":
+                self.violations.append((line, "srcdoc attribute violates zero-inline-JS mirror CSP."))
+            if k in {"href", "src", "action", "formaction", "xlink:href", "data"}:
+                compact = re.sub(r"[\x00-\x20\x7f]+", "", v).lower()
+                if compact.startswith(("javascript:", "data:", "vbscript:")):
+                    self.violations.append((line, f"Disallowed URI scheme in '{k}' violates zero-inline-JS mirror CSP."))
 
     def handle_data(self, data: str) -> None:
         if self._in_external_script and data.strip():
@@ -324,7 +328,7 @@ def to_sarif(findings: list[GovernanceFinding]) -> dict:
                         "locations": [
                             {
                                 "physicalLocation": {
-                                    "artifactLocation": {"uri": f.file},
+                                    "artifactLocation": {"uri": f.file.replace("\\", "/")},
                                     "region": {"startLine": max(1, f.line)},
                                 }
                             }

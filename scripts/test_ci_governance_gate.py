@@ -1317,18 +1317,23 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             self.assertEqual(win_cmd[:7], ["schtasks", "/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED"])
 
     def test_wave7_security_tests_llms_routes_zero_inline_js_csp_and_sarif_output(self) -> None:
-        # 1. Live repository passes Wave-7 governance checks with 0 findings.
+        # 1. Live repository passes Wave-7 governance checks with 0 findings and retains DesktopConsoleMirrorServer.
+        self.assertTrue(
+            (REPO_ROOT / "chaos-server/src/main/java/io/shafthq/chaosterm/server/DesktopConsoleMirrorServer.java").is_file()
+        )
         self.assertEqual(cgg.check_wave7_governance(REPO_ROOT), [])
 
-        # 2. Inline JS, on* handlers, and javascript: URIs fail closed in mirror HTML.
+        # 2. Inline JS, on* handlers, tab/entity obfuscated javascript: URIs, and srcdoc fail closed in mirror HTML.
         clean_html = '<!doctype html><html><head><script src="/mirror.js"></script></head><body>ok</body></html>'
         self.assertEqual(cgg.verify_mirror_html_zero_inline_js(clean_html, "mirror.html"), [])
         bad_html = (
             '<html><head><script>alert(1)</script></head>'
-            '<body><button onclick="x()">hi</button><a href="javascript:void(0)">bad</a></body></html>'
+            '<body><button onclick="x()">hi</button>'
+            '<a href="java&#x09;script:void(0)">bad</a>'
+            '<iframe srcdoc="&lt;script&gt;1&lt;/script&gt;"></iframe></body></html>'
         )
         csp_findings = cgg.verify_mirror_html_zero_inline_js(bad_html, "mirror.html")
-        self.assertEqual(len(csp_findings), 3)
+        self.assertEqual(len(csp_findings), 4)
         self.assertTrue(all(f.rule_id == "CT-CSP-001" for f in csp_findings))
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1504,6 +1509,33 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
                 runner=_unhealthy_runner,
             )
             self.assertFalse(bad_probe)
+
+            empty_probe, _ = ia.probe_daemon_readiness(
+                java_bin=Path("/usr/bin/java"),
+                daemon_jar=active_jar,
+                runner=lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+            )
+            self.assertFalse(empty_probe)
+
+            # 7. CLI upgrade --dry-run verifies digest without mutating active_jar
+            before_sha = ia.compute_file_sha256(active_jar)
+            rc_dry = ia.main(
+                [
+                    "upgrade",
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(home),
+                    "--daemon-jar",
+                    str(good_v1),
+                    "--expected-sha256",
+                    good_v1_sha,
+                    "--dry-run",
+                    "--json",
+                ]
+            )
+            self.assertEqual(rc_dry, 0)
+            self.assertEqual(ia.compute_file_sha256(active_jar), before_sha)
 
 
 if __name__ == "__main__":

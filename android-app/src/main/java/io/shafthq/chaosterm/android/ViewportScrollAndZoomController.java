@@ -810,7 +810,7 @@ final class ViewportScrollAndZoomController {
         terminalListView.setPadding(0, dp(6), 0, dp(12));
         terminalListView.setVerticalScrollBarEnabled(true);
         terminalListView.setScrollbarFadingEnabled(false);
-        terminalListView.setFastScrollEnabled(true);
+        terminalListView.setFastScrollEnabled(false);
         terminalListView.setTranscriptMode(AbsListView.TRANSCRIPT_MODE_DISABLED);
         terminalListView.setLayoutAnimation(null);
         terminalListView.setScrollingCacheEnabled(false);
@@ -1041,22 +1041,41 @@ final class ViewportScrollAndZoomController {
         jumpLatestButton.setOnClickListener(
                 v -> {
                     if (isActiveInAltScreen() && altScreenWheelUpDepth > 0) {
-                        int steps = Math.min(altScreenWheelUpDepth + 2, 24);
-                        altScreenWheelUpDepth = 0;
+                        String sid = host.activeSessionId();
+                        TerminalSessionModel active =
+                                (wsClient != null && sid != null) ? wsClient.getSession(sid) : null;
+                        int rows =
+                                active != null && active.buffer().rows() > 0
+                                        ? active.buffer().rows()
+                                        : basePhoneRows;
+                        int cols =
+                                active != null && active.buffer().cols() > 0
+                                        ? active.buffer().cols()
+                                        : basePhoneCols;
+                        int targetSteps = Math.min(altScreenWheelUpDepth + 2, 256);
                         ViewportMetricsCalculator.TapCoordinates center =
                                 new ViewportMetricsCalculator.TapCoordinates(
-                                        Math.max(1, basePhoneCols / 2),
-                                        Math.max(1, basePhoneRows / 2));
-                        for (int i = 0; i < steps; i++) {
+                                        0,
+                                        Math.max(1, rows / 2),
+                                        Math.max(1, cols / 2),
+                                        true);
+                        int sent = 0;
+                        for (int i = 0; i < targetSteps; i++) {
                             if (!host.onAltScreenMouseWheel(center, false)) {
                                 break;
                             }
+                            sent++;
                         }
+                        altScreenWheelUpDepth = Math.max(0, altScreenWheelUpDepth - sent);
                         syncJumpPillUi();
                         return;
                     }
                     ScrollAction act = activeScrollController().onJumpPillTapped();
                     if (act == ScrollAction.PIN_EXACT_BOTTOM && !isActiveInAltScreen()) {
+                        if (terminalAdapter != null) {
+                            terminalAdapter.setForceWasAtBottomOverride(false);
+                            terminalAdapter.setScrollPaused(false);
+                        }
                         smoothScrollActiveListToBottom();
                         syncJumpPillUi();
                     } else {
@@ -2003,6 +2022,10 @@ final class ViewportScrollAndZoomController {
         altScreenWheelUpDepth = 0;
         ScrollAction action = activeScrollController().onUserPromptSubmitted();
         if (action == ScrollAction.PIN_EXACT_BOTTOM && !isActiveInAltScreen()) {
+            if (terminalAdapter != null) {
+                terminalAdapter.setForceWasAtBottomOverride(false);
+                terminalAdapter.setScrollPaused(false);
+            }
             smoothScrollActiveListToBottom();
             syncJumpPillUi();
         } else {
@@ -2011,9 +2034,13 @@ final class ViewportScrollAndZoomController {
     }
 
     void onGlobalAutoFollowToggled(boolean autoFollowEnabled) {
-        activeScrollController()
-                .onGlobalAutoFollowChanged(
-                        autoFollowEnabled, isListViewAtExactPixelBottom(terminalListView));
+        TerminalScrollController ctrl = activeScrollController();
+        ctrl.onGlobalAutoFollowChanged(
+                autoFollowEnabled, isListViewAtExactPixelBottom(terminalListView));
+        if (terminalAdapter != null && ctrl.isFollowingTail() && !pinchScalingInProgress) {
+            terminalAdapter.setForceWasAtBottomOverride(false);
+            terminalAdapter.setScrollPaused(false);
+        }
         syncJumpPillUi();
     }
 
@@ -2120,6 +2147,10 @@ final class ViewportScrollAndZoomController {
         if (isActiveInAltScreen()) {
             pinActiveListToExactBottom();
             return;
+        }
+        if (terminalAdapter != null && !pinchScalingInProgress && activeScrollController().isFollowingTail()) {
+            terminalAdapter.setForceWasAtBottomOverride(false);
+            terminalAdapter.setScrollPaused(false);
         }
         this.smoothScrollContinuations = 0;
         scheduleSmoothTailFollowNextFrame();

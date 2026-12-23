@@ -422,16 +422,31 @@ public final class DesktopConsoleMirrorAndLauncherTest {
         DesktopConsoleMirrorServer.assertZeroInlineJsHtml(
                 "<!doctype html><html><head><script src=\"/assets/mirror.js\"></script></head><body>OK</body></html>");
 
-        // Inline script, on* attribute, and javascript: URI fail closed
+        // Inline script, on* attribute, quoted '>' bypass, entity/tab obfuscation, srcdoc, script body fail closed
         expectThrows(
                 SecurityException.class,
                 () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<script>alert(1)</script>"));
         expectThrows(
                 SecurityException.class,
+                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<script src=\"/m.js\">alert(1)</script>"));
+        expectThrows(
+                SecurityException.class,
                 () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<button onclick=\"run()\">Go</button>"));
         expectThrows(
                 SecurityException.class,
+                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<img alt=\">\" onclick=\"alert(1)\">"));
+        expectThrows(
+                SecurityException.class,
                 () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<a href=\"javascript:void(0)\">x</a>"));
+        expectThrows(
+                SecurityException.class,
+                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<a href=\"&#106;ava&#x09;script:alert(1)\">x</a>"));
+        expectThrows(
+                SecurityException.class,
+                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<iframe srcdoc=\"&lt;script&gt;1&lt;/script&gt;\"></iframe>"));
+        expectThrows(
+                SecurityException.class,
+                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<button formaction=\"vbscript:msgbox(1)\">x</button>"));
 
         // Constant-time byte-pinned asset verification
         byte[] asset = "console.log('pinned');".getBytes(StandardCharsets.UTF_8);
