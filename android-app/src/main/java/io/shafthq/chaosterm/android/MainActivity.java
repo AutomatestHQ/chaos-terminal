@@ -1177,6 +1177,7 @@ public final class MainActivity extends Activity
         if (wsClient.isAuthenticated()) {
             refreshActiveSessionViewport(true, true);
             applyPendingDeepLinkIfAvailable();
+            if (richFilePasteController != null) richFilePasteController.flushPendingSharedFilesIfConnected();
         } else {
             transitionToState(UiState.LOADING);
             if (!wsClient.snapshotSessions().isEmpty()) {
@@ -1859,9 +1860,9 @@ public final class MainActivity extends Activity
         }
         chromeViews.errorBannerView.setVisibility(View.GONE);
         applyPendingDeepLinkIfAvailable();
-        if (richFilePasteController != null) richFilePasteController.flushPendingSharedFilesIfConnected();
         viewportController.recalculateViewportAndArbitrate(false, false);
         refreshActiveSessionViewport(true, true);
+        if (richFilePasteController != null) richFilePasteController.flushPendingSharedFilesIfConnected();
         keyDockController.ensureEditorFocusedForModifierChord();
         ListView lv = viewportController.terminalListView();
         if (lv != null) {
@@ -1935,6 +1936,7 @@ public final class MainActivity extends Activity
         sessionListChromeTracker.invalidate();
         refreshActiveSessionViewport(true, mobileSpawned);
         applyPendingDeepLinkIfAvailable();
+        if (richFilePasteController != null) richFilePasteController.flushPendingSharedFilesIfConnected();
         settingsController.maybePromptPostNotificationsOnceOnFirstWorking(
                 isWorkspaceAuthenticatedState() && hasWindowFocus());
         if (sessions.isEmpty() && wsAuthed) {

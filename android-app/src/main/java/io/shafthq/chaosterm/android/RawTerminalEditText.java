@@ -199,7 +199,7 @@ final class RawTerminalEditText extends EditText {
             resetVirtualComposingState();
             clearPreArmComposingWord();
             clearActiveComposingSpansInPlace();
-            if (id == android.R.id.paste && imeCallback != null && imeCallback.onClipboardBinaryPasteIfPresent()) {
+            if (imeCallback != null && imeCallback.onClipboardBinaryPasteIfPresent()) {
                 imeCallback.clearLatchedModifiers();
                 return true;
             }

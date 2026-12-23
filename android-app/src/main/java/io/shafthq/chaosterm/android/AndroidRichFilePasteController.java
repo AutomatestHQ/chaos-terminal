@@ -334,15 +334,22 @@ final class AndroidRichFilePasteController {
     final String mode = currentTargetMode();
     this.activeJob = job;
     setLivePill(job, "↑ Preparing " + opened.size() + " file(s) · Tap to cancel");
-    executor.execute(() -> {
-      try { streamAll(job, opened, mode, !toComposer, toComposer); }
-      finally {
-        for (Opened s : opened) s.close();
-        if (onRelease != null) mainHandler.post(onRelease);
-        if (this.activeJob == job) this.activeJob = null;
-        scheduleBatchAckTimeoutIfPending(job.bid);
-      }
-    });
+    try {
+      executor.execute(() -> {
+        try { streamAll(job, opened, mode, !toComposer, toComposer); }
+        finally {
+          for (Opened s : opened) s.close();
+          if (onRelease != null) mainHandler.post(onRelease);
+          if (this.activeJob == job) this.activeJob = null;
+          scheduleBatchAckTimeoutIfPending(job.bid);
+        }
+      });
+    } catch (java.util.concurrent.RejectedExecutionException ex) {
+      for (Opened s : opened) s.close();
+      if (onRelease != null) onRelease.run();
+      if (this.activeJob == job) this.activeJob = null;
+      return false;
+    }
     return true;
   }
 
@@ -405,11 +412,12 @@ final class AndroidRichFilePasteController {
       }
       int at = auth.lastIndexOf('@');
       String bareAuth = at >= 0 ? auth.substring(at + 1) : auth;
-      if (!bareAuth.isEmpty()) {
-        ProviderInfo pi = activity.getPackageManager().resolveContentProvider(bareAuth, 0);
-        if (pi != null && activity.getPackageName().equals(pi.packageName))
-          throw new SecurityException("Self content provider URIs are forbidden");
+      if (bareAuth.isEmpty()) {
+        throw new SecurityException("Content URI missing authority");
       }
+      ProviderInfo pi = activity.getPackageManager().resolveContentProvider(bareAuth, 0);
+      if (pi != null && activity.getPackageName().equals(pi.packageName))
+        throw new SecurityException("Self content provider URIs are forbidden");
       String rawPath = uri.getPath();
       if (rawPath == null || rawPath.isEmpty()) {
         throw new SecurityException("Empty content URI path");
@@ -519,7 +527,7 @@ final class AndroidRichFilePasteController {
 
   private Opened queryMeta(ContentResolver cr, Uri uri, AssetFileDescriptor afd, int idx) {
     String rawMime = safeMime(uri);
-    String mime = (rawMime == null || rawMime.trim().isEmpty()) ? "application/octet-stream" : rawMime;
+    String mime = sanitizeMime(rawMime);
     String name = null; long sz = -1L;
     try (Cursor c = cr.query(uri, new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
       if (c != null && c.moveToFirst()) {
@@ -539,6 +547,20 @@ final class AndroidRichFilePasteController {
       throw new SecurityException("File exceeds 256 MB cap");
     }
     return new Opened(afd, null, FilePasteWireProtocol.sanitizeBasename(name, mime, idx, "clip"), mime, known);
+  }
+
+  private static String sanitizeMime(String raw) {
+    if (raw == null) return "application/octet-stream";
+    String t = raw.trim();
+    if (t.isEmpty()) return "application/octet-stream";
+    int end = Math.min(t.length(), 128);
+    StringBuilder sb = new StringBuilder(end);
+    for (int i = 0; i < end; i++) {
+      char c = t.charAt(i);
+      if (c >= 0x20 && c < 0x7F) sb.append(c);
+    }
+    String clean = sb.toString().trim();
+    return clean.isEmpty() ? "application/octet-stream" : clean;
   }
 
   private String safeMime(Uri u) { try { return activity.getContentResolver().getType(u); } catch (RuntimeException ex) { return null; } }
