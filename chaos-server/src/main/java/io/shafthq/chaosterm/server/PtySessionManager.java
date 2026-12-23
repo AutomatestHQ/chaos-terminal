@@ -1381,6 +1381,31 @@ public final class PtySessionManager implements AutoCloseable {
         session.writeInput(bytes);
     }
 
+    public Path resolveActiveSessionCwd(String id) {
+        ManagedSession session = requireActiveSession(id);
+        if (!windowsFallbackMode && session.tmuxSessionName != null && isTmuxAvailable()) {
+            String pane = resolveAndPrepareActiveTmuxPaneForInput(session.tmuxSessionName);
+            Optional<String> out = BoundedProcessRunner.runForSuccessStdout(
+                    buildTmuxCommand("display-message", "-p", "-t", pane, "#{pane_current_path}"), 800L, 4_096);
+            if (out.isPresent() && !out.get().trim().isEmpty()) {
+                try {
+                    Path p = Path.of(out.get().trim()).toAbsolutePath().normalize();
+                    if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) return p;
+                } catch (RuntimeException ignored) {}
+            }
+        }
+        if (session.cwd != null && !session.cwd.trim().isEmpty()) {
+            try {
+                Path p = Path.of(session.cwd).toAbsolutePath().normalize();
+                if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) return p;
+            } catch (RuntimeException ignored) {}
+        }
+        return Path.of(System.getProperty("user.home", ".")).toAbsolutePath().normalize();
+    }
+
+    public boolean isSessionBracketedPasteActive(String id) { return requireActiveSession(id).shadowBuffer.bracketedPasteMode(); }
+    public boolean isSessionWindowsFallback(String id) { requireActiveSession(id); return windowsFallbackMode; }
+
     public void sendSignal(String id, String signalName) throws IOException {
         ManagedSession session = requireActiveSession(id);
         int posixSignal = PtyHostSupport.parsePosixSignalNumber(signalName);
