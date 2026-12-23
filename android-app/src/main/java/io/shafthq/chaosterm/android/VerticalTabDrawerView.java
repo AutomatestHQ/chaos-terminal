@@ -21,7 +21,6 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import io.shafthq.chaosterm.core.SessionSummary;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -47,6 +46,10 @@ import java.util.regex.Pattern;
 public final class VerticalTabDrawerView extends FrameLayout {
 
     public static final int RAIL_WIDTH_DP = 296;
+    public static final float ACTIVE_CONTENT_ALPHA = 1.0f;
+    public static final float INACTIVE_TITLE_ALPHA = 0.60f;
+    public static final float INACTIVE_META_ALPHA = 0.80f;
+    public static final float INACTIVE_BADGE_ALPHA = 0.86f;
     private static final int MIN_SCRIM_WIDTH_DP = 56;
     private static final int QUICK_FILTER_MIN_SESSIONS = 4;
 
@@ -100,6 +103,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
         final GradientDrawable dotBg;
         final GradientDrawable badgeBg;
         final TextView titleView;
+        final TextView activeTagView;
+        final GradientDrawable activeTagBg;
         final TextView stateBadge;
         final TextView cwdView;
         final TextView previewView;
@@ -128,6 +133,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 GradientDrawable dotBg,
                 GradientDrawable badgeBg,
                 TextView titleView,
+                TextView activeTagView,
+                GradientDrawable activeTagBg,
                 TextView stateBadge,
                 TextView cwdView,
                 TextView previewView,
@@ -139,6 +146,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
             this.dotBg = dotBg;
             this.badgeBg = badgeBg;
             this.titleView = titleView;
+            this.activeTagView = activeTagView;
+            this.activeTagBg = activeTagBg;
             this.stateBadge = stateBadge;
             this.cwdView = cwdView;
             this.previewView = previewView;
@@ -163,6 +172,11 @@ public final class VerticalTabDrawerView extends FrameLayout {
     private final GradientDrawable filterBarBg;
     private final EditText filterInputView;
     private final TextView filterClearBtn;
+    private final LinearLayout statusLegendRow;
+    private final TextView legendRunningView;
+    private final TextView legendInputView;
+    private final TextView legendDoneView;
+    private final TextView legendIdleView;
     private final View horizontalDivider;
     private final View rightBorderView;
 
@@ -263,7 +277,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
 
         newTermBtnView = new TextView(context);
         newTermBtnView.setText("+ New Terminal");
-        newTermBtnView.setTextColor(theme.jumpPillText);
+        newTermBtnView.setTextColor(theme.textPrimary);
         newTermBtnView.setTypeface(Typeface.DEFAULT_BOLD);
         newTermBtnView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         newTermBtnView.setGravity(Gravity.CENTER);
@@ -274,9 +288,9 @@ public final class VerticalTabDrawerView extends FrameLayout {
         newTermBtnView.setPadding(dp(14), dp(8), dp(14), dp(8));
         newTermBtnView.setContentDescription("New terminal, long press for custom options");
         newTermBtnBg = new GradientDrawable();
-        newTermBtnBg.setColor(theme.jumpPillFill);
+        newTermBtnBg.setColor(theme.bgElevated);
         newTermBtnBg.setCornerRadius(dp(12));
-        newTermBtnBg.setStroke(dp(1), theme.accentCyan);
+        newTermBtnBg.setStroke(dp(1), theme.border);
         newTermBtnView.setBackground(newTermBtnBg);
         newTermBtnView.setOnClickListener(
                 v -> {
@@ -382,6 +396,27 @@ public final class VerticalTabDrawerView extends FrameLayout {
                         ViewGroup.LayoutParams.WRAP_CONTENT);
         filterLp.setMargins(dp(12), 0, dp(12), dp(10));
         railPanel.addView(filterBarRow, filterLp);
+        statusLegendRow = new LinearLayout(context);
+        statusLegendRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusLegendRow.setGravity(Gravity.CENTER_VERTICAL);
+        statusLegendRow.setPadding(dp(14), 0, dp(14), dp(8));
+        statusLegendRow.setContentDescription(
+                "Status color key: Running, Input needed, Done, Idle");
+
+        legendRunningView = createLegendToken(context, "\u25CF Running", theme.accentCyan, 10);
+        legendInputView = createLegendToken(context, "\u25B2 Input", theme.amber, 10);
+        legendDoneView = createLegendToken(context, "\u2713 Done", theme.emerald, 10);
+        legendIdleView = createLegendToken(context, "\u25CB Idle", theme.textMuted, 0);
+
+        statusLegendRow.addView(legendRunningView);
+        statusLegendRow.addView(legendInputView);
+        statusLegendRow.addView(legendDoneView);
+        statusLegendRow.addView(legendIdleView);
+        railPanel.addView(
+                statusLegendRow,
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
 
         horizontalDivider = new View(context);
         horizontalDivider.setBackgroundColor(theme.divider);
@@ -538,6 +573,23 @@ public final class VerticalTabDrawerView extends FrameLayout {
         callback.onDrawerOpenStateChanged(false);
         applyVisibilityMode(true);
     }
+    private TextView createLegendToken(Context context, String label, int color, int endMarginDp) {
+        TextView tv = new TextView(context);
+        tv.setText(label);
+        tv.setTextColor(color);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tv.setSingleLine(true);
+        LinearLayout.LayoutParams lp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (endMarginDp > 0) {
+            lp.setMarginEnd(dp(endMarginDp));
+        }
+        tv.setLayoutParams(lp);
+        return tv;
+    }
 
     public void applyTheme(ThemePalette nextPalette) {
         ThemePalette next = (nextPalette != null) ? nextPalette : ThemePalette.DARK;
@@ -551,14 +603,18 @@ public final class VerticalTabDrawerView extends FrameLayout {
         countPillView.setTextColor(next.accentCyan);
         countPillBg.setColor(next.bgElevated);
         countPillBg.setStroke(dp(1), next.border);
-        newTermBtnView.setTextColor(next.jumpPillText);
-        newTermBtnBg.setColor(next.jumpPillFill);
-        newTermBtnBg.setStroke(dp(1), next.accentCyan);
+        newTermBtnView.setTextColor(next.textPrimary);
+        newTermBtnBg.setColor(next.bgElevated);
+        newTermBtnBg.setStroke(dp(1), next.border);
         filterBarBg.setColor(next.bgElevated);
         filterBarBg.setStroke(dp(1), next.border);
         filterInputView.setTextColor(next.textPrimary);
         filterInputView.setHintTextColor(next.textMuted);
         filterClearBtn.setTextColor(next.textMuted);
+        legendRunningView.setTextColor(next.accentCyan);
+        legendInputView.setTextColor(next.amber);
+        legendDoneView.setTextColor(next.emerald);
+        legendIdleView.setTextColor(next.textMuted);
         horizontalDivider.setBackgroundColor(next.divider);
         rightBorderView.setBackgroundColor(next.divider);
         if (emptyHintView != null) {
@@ -927,6 +983,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         GradientDrawable dotBg = new GradientDrawable();
         dotBg.setShape(GradientDrawable.OVAL);
         statusDot.setBackground(dotBg);
+        statusDot.setVisibility(View.GONE);
         LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(7), dp(7));
         dotLp.setMarginEnd(dp(8));
         titleRow.addView(statusDot, dotLp);
@@ -940,6 +997,25 @@ public final class VerticalTabDrawerView extends FrameLayout {
         titleRow.addView(
                 titleView,
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView activeTagView = new TextView(ctx);
+        activeTagView.setText("ACTIVE");
+        activeTagView.setTextColor(theme.textPrimary);
+        activeTagView.setTypeface(Typeface.DEFAULT_BOLD);
+        activeTagView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        activeTagView.setSingleLine(true);
+        activeTagView.setPadding(dp(7), dp(2), dp(7), dp(2));
+        GradientDrawable activeTagBg = new GradientDrawable();
+        activeTagBg.setColor(theme.deepIonTint);
+        activeTagBg.setCornerRadius(dp(999));
+        activeTagBg.setStroke(dp(1), theme.accentBlue);
+        activeTagView.setBackground(activeTagBg);
+        activeTagView.setVisibility(View.GONE);
+        LinearLayout.LayoutParams activeTagLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        activeTagLp.setMarginStart(dp(6));
+        titleRow.addView(activeTagView, activeTagLp);
         metaCol.addView(titleRow);
 
         // Row 2: Compact state pill + compact path
@@ -1029,6 +1105,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
                         dotBg,
                         badgeBg,
                         titleView,
+                        activeTagView,
+                        activeTagBg,
                         stateBadge,
                         cwdView,
                         previewView,
@@ -1071,30 +1149,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 (customSessionNames != null) ? customSessionNames.get(session.sessionId()) : null;
         boolean hasCustom = customName != null && !customName.isEmpty();
         String title = hasCustom ? customName : defaultTitle;
-        if (!selected) {
-            SessionSummary stacked =
-                    new SessionSummary(
-                            session.sessionId(),
-                            title,
-                            session.cwd(),
-                            80,
-                            24,
-                            "pty",
-                            session.running(),
-                            session.exitCode(),
-                            session.previewLine(),
-                            0L,
-                            session.activityState(),
-                            "",
-                            0L,
-                            0L,
-                            false,
-                            session.cachedActiveSubagentCount(),
-                            0,
-                            java.util.Collections.emptyList(),
-                            null);
-            title = stacked.stackedHeader();
-        }
+       
         String actState = session.activityState();
         boolean running = session.running();
         boolean needsInput = session.needsInput();
@@ -1110,28 +1165,29 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 activeSubs > 0
                         ? (" · " + activeSubs + (activeSubs == 1 ? " subagent" : " subagents"))
                         : "";
+        String unreadSuffix = (unread && !selected) ? " \u00B7 new" : "";
         if (needsInput) {
-            stateLabel = "Needs Input" + subSuffix;
+            stateLabel = "\u25B2 Input needed" + subSuffix;
             badgeTextColor = theme.amber;
             badgeStrokeColor = theme.red;
             badgeFillColor = theme.amberTint;
         } else if (working) {
-            stateLabel = "Running" + subSuffix;
+            stateLabel = "\u25CF Running" + subSuffix + unreadSuffix;
             badgeTextColor = theme.accentCyan;
             badgeStrokeColor = theme.accentCyan;
             badgeFillColor = theme.rawCyanTint;
         } else if (taskFinished) {
-            stateLabel = "Done";
+            stateLabel = "\u2713 Done" + unreadSuffix;
             badgeTextColor = theme.emerald;
             badgeStrokeColor = theme.emerald;
             badgeFillColor = theme.emeraldTint;
         } else if (!running) {
-            stateLabel = "Exited";
+            stateLabel = "\u25CB Exited" + unreadSuffix;
             badgeTextColor = theme.textMuted;
             badgeStrokeColor = theme.divider;
             badgeFillColor = theme.bgElevated;
         } else {
-            stateLabel = "Idle";
+            stateLabel = "\u25CB Idle" + unreadSuffix;
             badgeTextColor = theme.textMuted;
             badgeStrokeColor = theme.divider;
             badgeFillColor = theme.bgElevated;
@@ -1171,35 +1227,32 @@ public final class VerticalTabDrawerView extends FrameLayout {
                         || holder.lastRunning != running
                         || !Objects.equals(holder.lastActivityState, actState);
         if (stateVisualChanged) {
-            int cardFill;
-            if (selected) {
-                cardFill = theme.bgElevated;
-            } else if (needsInput) {
-                cardFill = theme.amberTint;
-            } else if (unread) {
-                cardFill = theme.deepIonTint;
-            } else {
-                cardFill = theme.bgCarbon;
-            }
+            int cardFill = selected ? theme.bgElevated : theme.bgCarbon;
             holder.cardBg.setColor(cardFill);
 
             int strokeWidthPx =
-                    (selected || needsInput)
+                    selected
                             ? Math.max(2, Math.round(1.5f * getResources().getDisplayMetrics().density))
                             : dp(1);
-            int strokeColor =
-                    selected
-                            ? (needsInput ? theme.red : theme.accentBlue)
-                            : (needsInput ? theme.red : (unread ? theme.accentCyan : theme.divider));
+            int strokeColor = selected ? (needsInput ? theme.red : theme.accentBlue) : theme.divider;
             holder.cardBg.setStroke(strokeWidthPx, strokeColor);
 
-            int accentColor =
-                    needsInput
-                            ? theme.red
-                            : (selected
-                                    ? theme.accentBlue
-                                    : (unread ? theme.accentCyan : 0x00000000));
+            int accentColor = selected ? (needsInput ? theme.red : theme.accentBlue) : 0x00000000;
             holder.accentBg.setColor(accentColor);
+            holder.activeTagView.setVisibility(selected ? View.VISIBLE : View.GONE);
+            holder.activeTagView.setTextColor(theme.textPrimary);
+            holder.activeTagBg.setColor(theme.deepIonTint);
+            holder.activeTagBg.setStroke(dp(1), needsInput ? theme.red : theme.accentBlue);
+
+            float titleAlpha = selected ? ACTIVE_CONTENT_ALPHA : INACTIVE_TITLE_ALPHA;
+            float metaAlpha = selected ? ACTIVE_CONTENT_ALPHA : INACTIVE_META_ALPHA;
+            float badgeAlpha =
+                    (selected || needsInput) ? ACTIVE_CONTENT_ALPHA : INACTIVE_BADGE_ALPHA;
+            holder.titleView.setAlpha(titleAlpha);
+            holder.cwdView.setAlpha(metaAlpha);
+            holder.previewView.setAlpha(metaAlpha);
+            holder.stateBadge.setAlpha(badgeAlpha);
+            holder.moreBtn.setAlpha(metaAlpha);
 
             int dotColor =
                     needsInput
@@ -1211,26 +1264,24 @@ public final class VerticalTabDrawerView extends FrameLayout {
                                             : (taskFinished ? theme.emerald : theme.textMuted)));
             holder.dotBg.setColor(dotColor);
 
-            holder.previewView.setTextColor(
-                    needsInput
-                            ? theme.amber
-                            : (taskFinished
-                                    ? theme.emerald
-                                    : ((selected || unread) ? theme.accentCyan : theme.textMuted)));
+            holder.previewView.setTextColor(theme.textMuted);
 
             holder.lastSelected = selected;
             holder.lastUnread = unread;
             holder.lastRunning = running;
             holder.lastActivityState = actState;
         }
-        if (!holder.initialized || !Objects.equals(holder.lastTitle, title)) {
+        if (!holder.initialized
+                || !Objects.equals(holder.lastTitle, title)
+                || stateVisualChanged
+                || !Objects.equals(holder.lastStateLabel, stateLabel)) {
             holder.titleView.setText(title);
             holder.cardOuter.setContentDescription(
-                    "Select session "
+                    "Session "
                             + title
-                            + (needsInput
-                                    ? ", input needed"
-                                    : (unread ? ", unread output" : ""))
+                            + (selected ? ", active session" : ", inactive session")
+                            + ", "
+                            + stateLabel
                             + ". Long press for session actions");
             holder.moreBtn.setContentDescription("Session options for " + title);
             holder.lastTitle = title;
