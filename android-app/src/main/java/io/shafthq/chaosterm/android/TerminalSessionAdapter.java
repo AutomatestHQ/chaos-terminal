@@ -853,8 +853,10 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                                 anchor.anchorLineNumber(),
                                 anchor.oldMaxLineNumber(),
                                 false);
-        if (fullReplaced || newFirstPos != anchor.firstVisiblePos()) {
-            lv.setSelectionFromTop(newFirstPos, anchor.topOffsetPx());
+        int maxIdx = nextLines.size() - 1;
+        int clampedPos = Math.max(0, Math.min(newFirstPos, maxIdx));
+        if (fullReplaced || clampedPos != anchor.firstVisiblePos()) {
+            lv.setSelectionFromTop(clampedPos, anchor.topOffsetPx());
         }
     }
 
@@ -907,8 +909,35 @@ public final class TerminalSessionAdapter extends BaseAdapter {
             return false;
         }
         this.fontSizeSp = clamped;
-        safeNotifyDataSetChanged();
+        if (this.pauseCoordinator.isScrollPaused()) {
+            requestVisualRepaintKeepingPausedSnapshot();
+        } else {
+            safeNotifyDataSetChanged();
+        }
         return true;
+    }
+
+    private void requestVisualRepaintKeepingPausedSnapshot() {
+        WeakReference<ListView> ref = this.attachedListViewRef;
+        ListView lv = (ref != null) ? ref.get() : null;
+        if (lv == null) {
+            return;
+        }
+        if (lv.isInLayout()) {
+            if (isTargetAttachedToWindow(lv)) {
+                postToNextPostLayoutFrame(
+                        lv,
+                        () -> {
+                            WeakReference<ListView> curRef = this.attachedListViewRef;
+                            ListView cur = (curRef != null) ? curRef.get() : null;
+                            if (cur != null && isTargetAttachedToWindow(cur) && !cur.isInLayout()) {
+                                super.notifyDataSetChanged();
+                            }
+                        });
+            }
+            return;
+        }
+        super.notifyDataSetChanged();
     }
 
     @Override

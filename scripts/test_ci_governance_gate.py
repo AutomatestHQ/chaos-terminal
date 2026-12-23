@@ -1316,6 +1316,230 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             win_cmd = ia.build_windows_schtasks_create_argv(exec_argv=exec_argv)
             self.assertEqual(win_cmd[:7], ["schtasks", "/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED"])
 
+    def test_wave7_security_tests_llms_routes_zero_inline_js_csp_and_sarif_output(self) -> None:
+        # 1. Live repository passes Wave-7 governance checks with 0 findings and retains DesktopConsoleMirrorServer.
+        self.assertTrue(
+            (REPO_ROOT / "chaos-server/src/main/java/io/shafthq/chaosterm/server/DesktopConsoleMirrorServer.java").is_file()
+        )
+        self.assertEqual(cgg.check_wave7_governance(REPO_ROOT), [])
+
+        # 2. Inline JS, on* handlers, tab/entity obfuscated javascript: URIs, and srcdoc fail closed in mirror HTML.
+        clean_html = '<!doctype html><html><head><script src="/mirror.js"></script></head><body>ok</body></html>'
+        self.assertEqual(cgg.verify_mirror_html_zero_inline_js(clean_html, "mirror.html"), [])
+        bad_html = (
+            '<html><head><script>alert(1)</script></head>'
+            '<body><button onclick="x()">hi</button>'
+            '<a href="java&#x09;script:void(0)">bad</a>'
+            '<iframe srcdoc="&lt;script&gt;1&lt;/script&gt;"></iframe>'
+            '<a href="javascript:alert(1)" href="/safe">dup</a>'
+            '<script src="" src="/safe.js">alert(1)</script>'
+            '<script src="/a.js"/>alert(1)</script></body></html>'
+        )
+        csp_findings = cgg.verify_mirror_html_zero_inline_js(bad_html, "mirror.html")
+        self.assertEqual(len(csp_findings), 7)
+        self.assertTrue(all(f.rule_id == "CT-CSP-001" for f in csp_findings))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _seed_valid_synthetic_repo(root)
+
+            # 3. Missing cited Java/Python test in SECURITY.md fails closed.
+            sec_md = root / "SECURITY.md"
+            sec_md.write_text(
+                sec_md.read_text(encoding="utf-8")
+                + "\nVerified by GhostMissingSecurityTest and test_nonexistent_gate.\n",
+                encoding="utf-8",
+            )
+            sec_findings = cgg.verify_security_doc_tests(sec_md, root)
+            self.assertEqual(len(sec_findings), 2)
+            self.assertTrue(all(f.rule_id == "CT-SEC-001" for f in sec_findings))
+
+            # 4. Broken relative route and path traversal in llms.txt fail closed.
+            llms = root / "llms.txt"
+            llms.write_text(
+                llms.read_text(encoding="utf-8")
+                + "\n- [Missing](docs/DOES_NOT_EXIST.md)\n- [Escape](../outside.md)\n",
+                encoding="utf-8",
+            )
+            llms_findings = cgg.verify_llms_txt_repo_routes(llms, root)
+            self.assertEqual(len(llms_findings), 2)
+            self.assertTrue(all(f.rule_id == "CT-LLMS-002" for f in llms_findings))
+
+            # 5. SARIF 2.1.0 schema emission via to_sarif() and CLI --sarif-out.
+            sarif_path = root / "out" / "governance.sarif"
+            rc = cgg.main(["--repo-root", str(root), "--check-wave7", "--sarif-out", str(sarif_path)])
+            self.assertEqual(rc, 1)
+            self.assertTrue(sarif_path.is_file())
+            sarif = json.loads(sarif_path.read_text(encoding="utf-8"))
+            self.assertEqual(sarif["version"], "2.1.0")
+            self.assertEqual(sarif["$schema"], "https://json.schemastore.org/sarif-2.1.0.json")
+            self.assertEqual(len(sarif["runs"]), 1)
+            run = sarif["runs"][0]
+            self.assertEqual(run["tool"]["driver"]["name"], "chaos-terminal-governance-gate")
+            rule_ids = {r["ruleId"] for r in run["results"]}
+            self.assertIn("CT-SEC-001", rule_ids)
+            self.assertIn("CT-LLMS-002", rule_ids)
+            for res in run["results"]:
+                loc = res["locations"][0]["physicalLocation"]
+                self.assertTrue(loc["artifactLocation"]["uri"])
+                self.assertGreaterEqual(loc["region"]["startLine"], 1)
+
+    def test_supervised_upgrade_verifies_sha256_rolls_back_corrupt_jar_and_preserves_0600_lock(self) -> None:
+        import install_autostart as ia
+        import stat
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            home = Path(tmpdir)
+            cfg_dir = home / ".config" / "chaos-terminal"
+            cfg_dir.mkdir(parents=True, exist_ok=True)
+            lock_file = cfg_dir / "chaosterm-lock.properties"
+            lock_bytes = b"LOCK_MARKER=preserved\n"
+            lock_file.write_bytes(lock_bytes)
+            if os.name != "nt":
+                os.chmod(lock_file, 0o600)
+            lock_mtime_before = lock_file.stat().st_mtime_ns
+
+            def _make_jar(path: Path, marker: bytes) -> Path:
+                with zipfile.ZipFile(path, "w") as zf:
+                    zf.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
+                    zf.writestr("marker.txt", marker)
+                return path
+
+            good_v1 = _make_jar(home / "daemon-v1.jar", b"GOOD_V1")
+            bad_v2 = _make_jar(home / "daemon-v2-broken.jar", b"BAD_V2")
+            not_a_jar = home / "corrupt-bytes.jar"
+            not_a_jar.write_bytes(b"not-a-zip-archive")
+
+            active_jar = ia.stage_persistent_daemon_jar(good_v1, "linux", home_dir=home)
+            good_v1_sha = ia.compute_file_sha256(good_v1)
+            self.assertEqual(ia.compute_file_sha256(active_jar), good_v1_sha)
+
+            with self.assertRaises(RuntimeError):
+                ia.supervised_upgrade_daemon_jar(
+                    source_jar=not_a_jar,
+                    target_os="linux",
+                    java_bin=Path("/usr/bin/java"),
+                    home_dir=home,
+                )
+            self.assertEqual(ia.compute_file_sha256(active_jar), good_v1_sha)
+
+            with self.assertRaises(RuntimeError):
+                ia.supervised_upgrade_daemon_jar(
+                    source_jar=bad_v2,
+                    target_os="linux",
+                    java_bin=Path("/usr/bin/java"),
+                    home_dir=home,
+                    expected_sha256="0" * 64,
+                )
+            self.assertEqual(ia.compute_file_sha256(active_jar), good_v1_sha)
+
+            bad_v2_sha = ia.compute_file_sha256(bad_v2)
+            restarts: list[str] = []
+
+            def _fake_probe(jar_path: Path) -> tuple[bool, str]:
+                with zipfile.ZipFile(jar_path, "r") as zf:
+                    marker = zf.read("marker.txt")
+                if marker == b"BAD_V2":
+                    return False, "--status-json exited 1: simulated crash"
+                return True, "ok"
+
+            outcome = ia.supervised_upgrade_daemon_jar(
+                source_jar=bad_v2,
+                target_os="linux",
+                java_bin=Path("/usr/bin/java"),
+                home_dir=home,
+                config_file=lock_file,
+                expected_sha256=bad_v2_sha,
+                restart_callback=lambda p: restarts.append(ia.compute_file_sha256(p)),
+                health_probe=_fake_probe,
+            )
+            self.assertFalse(outcome["upgraded"])
+            self.assertTrue(outcome["rolled_back"])
+            self.assertTrue(outcome["restored_healthy"])
+            self.assertEqual(outcome["active_sha256"], good_v1_sha)
+            self.assertEqual(ia.compute_file_sha256(active_jar), good_v1_sha)
+            self.assertEqual(restarts, [bad_v2_sha, good_v1_sha])
+
+            self.assertEqual(lock_file.read_bytes(), lock_bytes)
+            self.assertEqual(lock_file.stat().st_mtime_ns, lock_mtime_before)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(lock_file.stat().st_mode), 0o600)
+
+            good_v3 = _make_jar(home / "daemon-v3-good.jar", b"GOOD_V3")
+            good_v3_sha = ia.compute_file_sha256(good_v3)
+            ok_outcome = ia.supervised_upgrade_daemon_jar(
+                source_jar=good_v3,
+                target_os="linux",
+                java_bin=Path("/usr/bin/java"),
+                home_dir=home,
+                config_file=lock_file,
+                expected_sha256=good_v3_sha,
+                health_probe=_fake_probe,
+            )
+            self.assertTrue(ok_outcome["upgraded"])
+            self.assertFalse(ok_outcome["rolled_back"])
+            self.assertEqual(ia.compute_file_sha256(active_jar), good_v3_sha)
+
+            def _ok_runner(*_a, **_kw):
+                return subprocess.CompletedProcess([], 0, stdout='{"healthy": true, "status": "ok"}', stderr="")
+
+            def _unhealthy_runner(*_a, **_kw):
+                return subprocess.CompletedProcess([], 0, stdout='{"healthy": false, "status": "error"}', stderr="")
+
+            class _FakeSock:
+                def __init__(self) -> None:
+                    self.closed = False
+
+                def close(self) -> None:
+                    self.closed = True
+
+            fake_sock = _FakeSock()
+            ok_probe, _ = ia.probe_daemon_readiness(
+                java_bin=Path("/usr/bin/java"),
+                daemon_jar=active_jar,
+                port=9443,
+                probe_port=True,
+                runner=_ok_runner,
+                socket_connector=lambda _addr, timeout=5.0: fake_sock,
+            )
+            self.assertTrue(ok_probe)
+            self.assertTrue(fake_sock.closed)
+
+            bad_probe, _ = ia.probe_daemon_readiness(
+                java_bin=Path("/usr/bin/java"),
+                daemon_jar=active_jar,
+                runner=_unhealthy_runner,
+            )
+            self.assertFalse(bad_probe)
+
+            empty_probe, _ = ia.probe_daemon_readiness(
+                java_bin=Path("/usr/bin/java"),
+                daemon_jar=active_jar,
+                runner=lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+            )
+            self.assertFalse(empty_probe)
+
+            # 7. CLI upgrade --dry-run verifies digest without mutating active_jar
+            before_sha = ia.compute_file_sha256(active_jar)
+            rc_dry = ia.main(
+                [
+                    "upgrade",
+                    "--os",
+                    "linux",
+                    "--home-dir",
+                    str(home),
+                    "--daemon-jar",
+                    str(good_v1),
+                    "--expected-sha256",
+                    good_v1_sha,
+                    "--dry-run",
+                    "--json",
+                ]
+            )
+            self.assertEqual(rc_dry, 0)
+            self.assertEqual(ia.compute_file_sha256(active_jar), before_sha)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

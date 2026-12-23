@@ -94,6 +94,8 @@ final class ViewportScrollAndZoomController {
     static final String PREF_MIGRATED_READABLE_FONT_V410 = "migrated_readable_font_v410";
 
     private static final long PINCH_WIRE_THROTTLE_MS = 80L;
+    static final long SCROLL_PINCH_LOCKOUT_MS = 250L;
+    static final float PINCH_MIN_SCALE_DELTA = 0.04f;
     static final long HEIGHT_ONLY_RESIZE_DEBOUNCE_MS = 140L;
     private static final int MAX_SCROLL_LAYOUT_RETRIES = 4;
 
@@ -276,6 +278,9 @@ final class ViewportScrollAndZoomController {
     private int basePhoneRows = 24;
     private float pinchLiveBaseSp = ViewportMetricsCalculator.DEFAULT_BASE_FONT_SP;
     private long lastPinchWireResizeUptimeMs = 0L;
+    private long lastActiveVerticalScrollUptimeMs = 0L;
+    private int altScreenWheelUpDepth = 0;
+    private boolean pinchCommittedChange = false;
     private boolean pinchScalingInProgress = false;
     private String pendingPostReplayMobileSyncSessionId = null;
 
@@ -618,8 +623,9 @@ final class ViewportScrollAndZoomController {
         userTouchGestureArmedFling = false;
         pinchScalingInProgress = true;
         activeListTouchDown = false;
-        activeScrollController().onTouchCancelledForMultiPointer();
-        if (terminalAdapter != null) {
+        TerminalScrollController ctrl = activeScrollController();
+        ctrl.onTouchCancelledForMultiPointer();
+        if (terminalAdapter != null && ctrl.isFollowingTail()) {
             terminalAdapter.setScrollPaused(false);
         }
     }
@@ -629,6 +635,16 @@ final class ViewportScrollAndZoomController {
         TerminalScrollController ctrl = activeScrollController();
         boolean atBottomBeforeFlush = isListViewAtExactPixelBottom(terminalListView);
         ScrollAction preFlushAction = ctrl.onGestureEndedBeforeFlush(atBottomBeforeFlush);
+        boolean keepPausedForReading =
+                !isActiveInAltScreen() && ctrl.mode() == Mode.USER_BROWSED_UP;
+        if (keepPausedForReading) {
+            captureCurrentAnchorIfBrowsedUp(ctrl);
+            if (terminalAdapter != null) {
+                terminalAdapter.setScrollPaused(true);
+            }
+            syncJumpPillUi();
+            return;
+        }
         if (preFlushAction == ScrollAction.RESTORE_ANCHOR) {
             captureCurrentAnchorIfBrowsedUp(ctrl);
         }
@@ -707,10 +723,15 @@ final class ViewportScrollAndZoomController {
                     public boolean onTouchEvent(MotionEvent ev) {
                         int pointerCount = ev.getPointerCount();
                         int action = ev.getActionMasked();
-                        if (pointerCount > 1 || action == MotionEvent.ACTION_POINTER_DOWN) {
+                        long nowUptime = SystemClock.uptimeMillis();
+                        boolean inScrollPinchLockout =
+                                (nowUptime - lastActiveVerticalScrollUptimeMs)
+                                        < SCROLL_PINCH_LOCKOUT_MS;
+                        if ((pointerCount > 1 || action == MotionEvent.ACTION_POINTER_DOWN)
+                                && !inScrollPinchLockout) {
                             cancelMultiTouchHoldAndUnpauseForPinch();
                         }
-                        if (pinchZoomDetector != null) {
+                        if (pinchZoomDetector != null && !inScrollPinchLockout) {
                             pinchZoomDetector.onTouchEvent(ev);
                         }
                         if (pinchScalingInProgress && pointerCount > 1) {
@@ -743,9 +764,13 @@ final class ViewportScrollAndZoomController {
                                 && !pinchScalingInProgress
                                 && pointerCount == 1) {
                             if (dispatchAltScreenWheelIfNeeded(ev)) {
+                                lastActiveVerticalScrollUptimeMs = nowUptime;
                                 return true;
                             }
                             int slop = ViewConfiguration.get(activity).getScaledTouchSlop();
+                            if (Math.abs(ev.getY() - touchDownY) > slop) {
+                                lastActiveVerticalScrollUptimeMs = nowUptime;
+                            }
                             if ((ev.getY() - touchDownY) > slop && this.canScrollVertically(-1)) {
                                 TerminalScrollController ctrl = activeScrollController();
                                 ctrl.onTouchDragUpPastSlop(true);
@@ -759,8 +784,11 @@ final class ViewportScrollAndZoomController {
                             activeListTouchDown = false;
                             pinchScalingInProgress = false;
                             if (wasPinching) {
-                                activeScrollController().onTouchCancelledForMultiPointer();
-                                terminalAdapter.setScrollPaused(false);
+                                TerminalScrollController ctrl = activeScrollController();
+                                ctrl.onTouchCancelledForMultiPointer();
+                                if (ctrl.isFollowingTail()) {
+                                    terminalAdapter.setScrollPaused(false);
+                                }
                                 syncJumpPillUi();
                             } else if (currentListScrollState
                                     == AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
@@ -1012,8 +1040,42 @@ final class ViewportScrollAndZoomController {
         jumpLatestButton.setVisibility(View.GONE);
         jumpLatestButton.setOnClickListener(
                 v -> {
+                    if (isActiveInAltScreen() && altScreenWheelUpDepth > 0) {
+                        String sid = host.activeSessionId();
+                        TerminalSessionModel active =
+                                (wsClient != null && sid != null) ? wsClient.getSession(sid) : null;
+                        int rows =
+                                active != null && active.buffer().rows() > 0
+                                        ? active.buffer().rows()
+                                        : basePhoneRows;
+                        int cols =
+                                active != null && active.buffer().cols() > 0
+                                        ? active.buffer().cols()
+                                        : basePhoneCols;
+                        int targetSteps = Math.min(altScreenWheelUpDepth + 2, 256);
+                        ViewportMetricsCalculator.TapCoordinates center =
+                                new ViewportMetricsCalculator.TapCoordinates(
+                                        0,
+                                        Math.max(1, rows / 2),
+                                        Math.max(1, cols / 2),
+                                        true);
+                        int sent = 0;
+                        for (int i = 0; i < targetSteps; i++) {
+                            if (!host.onAltScreenMouseWheel(center, false)) {
+                                break;
+                            }
+                            sent++;
+                        }
+                        altScreenWheelUpDepth = Math.max(0, altScreenWheelUpDepth - sent);
+                        syncJumpPillUi();
+                        return;
+                    }
                     ScrollAction act = activeScrollController().onJumpPillTapped();
                     if (act == ScrollAction.PIN_EXACT_BOTTOM && !isActiveInAltScreen()) {
+                        if (terminalAdapter != null) {
+                            terminalAdapter.setForceWasAtBottomOverride(false);
+                            terminalAdapter.setScrollPaused(false);
+                        }
                         smoothScrollActiveListToBottom();
                         syncJumpPillUi();
                     } else {
@@ -1253,7 +1315,12 @@ final class ViewportScrollAndZoomController {
                         new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                             @Override
                             public boolean onScaleBegin(ScaleGestureDetector detector) {
+                                if ((SystemClock.uptimeMillis() - lastActiveVerticalScrollUptimeMs)
+                                        < SCROLL_PINCH_LOCKOUT_MS) {
+                                    return false;
+                                }
                                 cancelMultiTouchHoldAndUnpauseForPinch();
+                                pinchCommittedChange = false;
                                 pinchLiveBaseSp = effectiveFontSp;
                                 baseFontSp = effectiveFontSp;
                                 return true;
@@ -1261,30 +1328,38 @@ final class ViewportScrollAndZoomController {
 
                             @Override
                             public boolean onScale(ScaleGestureDetector detector) {
+                                float factor = detector.getScaleFactor();
+                                if (!pinchCommittedChange
+                                        && Math.abs(factor - 1.0f) < PINCH_MIN_SCALE_DELTA) {
+                                    return false;
+                                }
                                 cancelMultiTouchHoldAndUnpauseForPinch();
                                 pinchLiveBaseSp =
                                         ViewportMetricsCalculator.sanitizeBaseFontSp(
-                                                pinchLiveBaseSp * detector.getScaleFactor());
+                                                pinchLiveBaseSp * factor);
                                 if (Math.abs(pinchLiveBaseSp - effectiveFontSp) < 0.04f) {
                                     return true;
                                 }
+                                pinchCommittedChange = true;
                                 baseFontSp = pinchLiveBaseSp;
                                 userExplicitFontOverride = true;
                                 desktopFitModeEnabled = false;
                                 if (scalePolicy == ScalePolicy.LOCK_AUTO_FIT) {
                                     scalePolicy = ScalePolicy.AUTO_FIT_UNTIL_INPUT;
                                 }
-                                long now = SystemClock.uptimeMillis();
-                                boolean allowWireNow =
-                                        (now - lastPinchWireResizeUptimeMs)
-                                                >= PINCH_WIRE_THROTTLE_MS;
-                                applyBaseFontPinchStep(allowWireNow);
+                                // Defer wire PTY SIGWINCH resize until onScaleEnd() to prevent
+                                // mid-gesture column thrash and TUI footer smearing.
+                                applyBaseFontPinchStep(false);
                                 return true;
                             }
 
                             @Override
                             public void onScaleEnd(ScaleGestureDetector detector) {
                                 pinchScalingInProgress = false;
+                                if (!pinchCommittedChange) {
+                                    return;
+                                }
+                                pinchCommittedChange = false;
                                 userExplicitFontOverride = true;
                                 desktopFitModeEnabled = false;
                                 if (scalePolicy == ScalePolicy.LOCK_AUTO_FIT) {
@@ -1821,10 +1896,13 @@ final class ViewportScrollAndZoomController {
         if (terminalAdapter == null) {
             return;
         }
+        TerminalScrollController ctrl = activeScrollController();
+        boolean readingHistory = !isActiveInAltScreen() && ctrl.mode() == Mode.USER_BROWSED_UP;
         boolean shouldPause =
                 !pinchScalingInProgress
                         && !programmaticSmoothScrollActive
-                        && (activeListTouchDown
+                        && (readingHistory
+                                || activeListTouchDown
                                 || currentListScrollState
                                         == AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL
                                 || (userTouchGestureArmedFling
@@ -1888,6 +1966,11 @@ final class ViewportScrollAndZoomController {
         boolean scrollUp = dy > 0;
         if (host.onAltScreenMouseWheel(coords, scrollUp)) {
             touchDownY = ev.getY();
+            altScreenWheelUpDepth =
+                    scrollUp
+                            ? Math.min(256, altScreenWheelUpDepth + 1)
+                            : Math.max(0, altScreenWheelUpDepth - 1);
+            syncJumpPillUi();
             return true;
         }
         return false;
@@ -1925,6 +2008,7 @@ final class ViewportScrollAndZoomController {
     }
 
     void onTabSelected(boolean replayInFlight) {
+        altScreenWheelUpDepth = 0;
         ScrollAction action = activeScrollController().onTabSelected(replayInFlight);
         if (action == ScrollAction.PIN_EXACT_BOTTOM) {
             pinActiveListToExactBottom(true);
@@ -1935,8 +2019,13 @@ final class ViewportScrollAndZoomController {
     }
 
     void onUserPromptSubmitted() {
+        altScreenWheelUpDepth = 0;
         ScrollAction action = activeScrollController().onUserPromptSubmitted();
         if (action == ScrollAction.PIN_EXACT_BOTTOM && !isActiveInAltScreen()) {
+            if (terminalAdapter != null) {
+                terminalAdapter.setForceWasAtBottomOverride(false);
+                terminalAdapter.setScrollPaused(false);
+            }
             smoothScrollActiveListToBottom();
             syncJumpPillUi();
         } else {
@@ -1945,9 +2034,13 @@ final class ViewportScrollAndZoomController {
     }
 
     void onGlobalAutoFollowToggled(boolean autoFollowEnabled) {
-        activeScrollController()
-                .onGlobalAutoFollowChanged(
-                        autoFollowEnabled, isListViewAtExactPixelBottom(terminalListView));
+        TerminalScrollController ctrl = activeScrollController();
+        ctrl.onGlobalAutoFollowChanged(
+                autoFollowEnabled, isListViewAtExactPixelBottom(terminalListView));
+        if (terminalAdapter != null && ctrl.isFollowingTail() && !pinchScalingInProgress) {
+            terminalAdapter.setForceWasAtBottomOverride(false);
+            terminalAdapter.setScrollPaused(false);
+        }
         syncJumpPillUi();
     }
 
@@ -1994,19 +2087,36 @@ final class ViewportScrollAndZoomController {
         if (jumpLatestButton == null) {
             return;
         }
-        // ADV2-UX-03 & Pillar 4.2: Hide immediately in alt-screen, FOLLOWING_TAIL, or atContentBottom
         TerminalScrollController ctrl = activeScrollController();
-        boolean atBottom =
-                terminalListView != null
-                        && terminalListView.getChildCount() > 0
-                        && isListViewAtExactPixelBottom(terminalListView);
-        if (isActiveInAltScreen() || ctrl.isFollowingTail() || atBottom) {
-            if (atBottom && !ctrl.isInteractionHold() && ctrl.mode() == Mode.USER_BROWSED_UP) {
-                ctrl.onGestureScrollObserved(true);
+        boolean inAlt = isActiveInAltScreen();
+        if (terminalListView != null) {
+            boolean wantFastScroll =
+                    !inAlt && terminalAdapter != null && terminalAdapter.getCount() > 80;
+            if (terminalListView.isFastScrollEnabled() != wantFastScroll) {
+                terminalListView.setFastScrollEnabled(wantFastScroll);
             }
+        }
+        // ADV2-UX-03 & Pillar 4.2: Hide immediately in alt-screen (unless wheel-up escape hatch is active) or FOLLOWING_TAIL.
+        if (inAlt) {
+            if (altScreenWheelUpDepth > 0) {
+                jumpLatestButton.setVisibility(View.VISIBLE);
+                if (!Objects.equals(jumpLatestButton.getText().toString(), "↓ End")) {
+                    jumpLatestButton.setText("↓ End");
+                }
+                jumpLatestButton.setContentDescription("Jump to bottom of screen");
+            } else {
+                jumpLatestButton.setVisibility(View.GONE);
+            }
+            return;
+        }
+        altScreenWheelUpDepth = 0;
+        if (ctrl.isFollowingTail()) {
             jumpLatestButton.setVisibility(View.GONE);
             return;
         }
+        // Never mutate ctrl.mode() from USER_BROWSED_UP back to FOLLOWING_TAIL inside a passive UI
+        // sync tick. Transient layout/reflow/clear frames can briefly report atBottom == true;
+        // only deliberate user scroll gestures or tapping this pill may re-pin to live tail.
         boolean visible = ctrl.isJumpPillVisible();
         jumpLatestButton.setVisibility(visible ? View.VISIBLE : View.GONE);
         if (visible) {
@@ -2037,6 +2147,10 @@ final class ViewportScrollAndZoomController {
         if (isActiveInAltScreen()) {
             pinActiveListToExactBottom();
             return;
+        }
+        if (terminalAdapter != null && !pinchScalingInProgress && activeScrollController().isFollowingTail()) {
+            terminalAdapter.setForceWasAtBottomOverride(false);
+            terminalAdapter.setScrollPaused(false);
         }
         this.smoothScrollContinuations = 0;
         scheduleSmoothTailFollowNextFrame();
