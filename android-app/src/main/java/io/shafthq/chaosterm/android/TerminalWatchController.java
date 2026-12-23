@@ -1693,4 +1693,12 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
             ui.onEmergencyStopAck(ackJson);
         }
     }
+
+    @Override
+    public void onFilePasteResult(String sessionId, String controlJson) {
+        MtlsWsClient.Listener ui = this.attachedUi;
+        if (ui != null) {
+            ui.onFilePasteResult(sessionId, controlJson);
+        }
+    }
 }

@@ -6,9 +6,13 @@ import android.text.Editable;
 import android.text.Selection;
 import android.view.KeyEvent;
 import android.view.inputmethod.BaseInputConnection;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.ContentInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputConnectionWrapper;
+import android.view.inputmethod.InputContentInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import java.util.Objects;
@@ -41,6 +45,12 @@ final class RawTerminalEditText extends EditText {
         void dispatchRawWire(String wireSeq);
 
         void onPasteRequest(String pasteText);
+
+        default boolean onClipboardBinaryPasteIfPresent() { return false; }
+
+        default boolean onRichImeCommitContent(InputContentInfo info, int flags) { return false; }
+
+        default ContentInfo onReceiveRichContent(ContentInfo payload) { return payload; }
 
         boolean onKeyEvent(KeyEvent event);
     }
@@ -82,9 +92,18 @@ final class RawTerminalEditText extends EditText {
         return boundSessionId;
     }
 
+    static final String[] SUPPORTED_RICH_PASTE_MIME_TYPES =
+            new String[] {"image/*", "application/*", "text/*", "audio/*", "video/*", "*/*"};
+
     RawTerminalEditText(Context context, ImeInterceptorCallback imeCallback) {
         super(context);
         this.imeCallback = imeCallback;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            setOnReceiveContentListener(
+                    SUPPORTED_RICH_PASTE_MIME_TYPES,
+                    (v, payload) -> this.imeCallback != null
+                            ? this.imeCallback.onReceiveRichContent(payload) : payload);
+        }
     }
 
     void resetVirtualComposingState() {
@@ -180,6 +199,10 @@ final class RawTerminalEditText extends EditText {
             resetVirtualComposingState();
             clearPreArmComposingWord();
             clearActiveComposingSpansInPlace();
+            if (id == android.R.id.paste && imeCallback != null && imeCallback.onClipboardBinaryPasteIfPresent()) {
+                imeCallback.clearLatchedModifiers();
+                return true;
+            }
             String plain = TerminalKeyDockController.readAllClipboardPlainText(getContext());
             if (plain.isEmpty()) {
                 if (imeCallback != null) {
@@ -463,6 +486,7 @@ final class RawTerminalEditText extends EditText {
         resetVirtualComposingState();
         InputConnection base = super.onCreateInputConnection(outAttrs);
         if (outAttrs != null) {
+            outAttrs.contentMimeTypes = SUPPORTED_RICH_PASTE_MIME_TYPES;
             outAttrs.imeOptions |=
                     EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
             if (imeCallback == null || !imeCallback.isRawModeActive()) {
@@ -476,6 +500,14 @@ final class RawTerminalEditText extends EditText {
             return null;
         }
         return new InputConnectionWrapper(base, true) {
+            @Override
+            public boolean commitContent(InputContentInfo info, int flags, Bundle opts) {
+                if (imeCallback != null && imeCallback.onRichImeCommitContent(info, flags)) {
+                    return true;
+                }
+                return super.commitContent(info, flags, opts);
+            }
+
             @Override
             public boolean commitText(CharSequence text, int newCursorPosition) {
                 inInternalImeDispatch = true;

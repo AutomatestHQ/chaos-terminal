@@ -337,11 +337,16 @@ public final class LockHashEngine {
         if (bytes == null) {
             throw new IllegalArgumentException("bytes must not be null");
         }
-        char[] out = new char[bytes.length * 2];
-        for (int i = 0; i < bytes.length; i++) {
+        int len = bytes.length;
+        if (len < 0 || len > Integer.MAX_VALUE / 2) {
+            throw new IllegalArgumentException("bytes length exceeds maximum hex encoding size");
+        }
+        char[] out = new char[len << 1];
+        for (int i = 0; i < len; i++) {
             int v = bytes[i] & 0xFF;
-            out[i * 2] = HEX_LOWER[v >>> 4];
-            out[i * 2 + 1] = HEX_LOWER[v & 0x0F];
+            int outIdx = i << 1;
+            out[outIdx] = HEX_LOWER[v >>> 4];
+            out[outIdx | 1] = HEX_LOWER[v & 0x0F];
         }
         return new String(out);
     }

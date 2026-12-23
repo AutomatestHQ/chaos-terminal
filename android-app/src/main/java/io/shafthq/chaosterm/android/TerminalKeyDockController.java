@@ -73,6 +73,14 @@ final class TerminalKeyDockController {
 
         void onPasteToTerminalRequested(String pasteText);
 
+        default boolean onBinaryClipboardPasteIfPresent(boolean preferComposerInsertion) { return false; }
+
+        default boolean onRichImeCommitContent(android.view.inputmethod.InputContentInfo info, int flags) { return false; }
+
+        default android.view.ContentInfo onReceiveRichContent(android.view.ContentInfo payload) { return payload; }
+
+        default void onPickFilesToPasteRequested() {}
+
         default boolean mouseCaptureActive() {
             return false;
         }
@@ -677,6 +685,22 @@ final class TerminalKeyDockController {
                         activity,
                         new RawTerminalEditText.ImeInterceptorCallback() {
                             @Override
+                            public boolean onClipboardBinaryPasteIfPresent() {
+                                return host.onBinaryClipboardPasteIfPresent(!rawInputMode);
+                            }
+
+                            @Override
+                            public boolean onRichImeCommitContent(
+                                    android.view.inputmethod.InputContentInfo info, int flags) {
+                                return host.onRichImeCommitContent(info, flags);
+                            }
+
+                            @Override
+                            public android.view.ContentInfo onReceiveRichContent(
+                                    android.view.ContentInfo payload) {
+                                return host.onReceiveRichContent(payload);
+                            }
+                            @Override
                             public boolean isRawModeActive() {
                                 return rawInputMode;
                             }
@@ -852,11 +876,14 @@ final class TerminalKeyDockController {
         linePasteBtn.setContentDescription("Paste into text box or Paste and Send");
         linePasteBtn.setOnClickListener(
                 v -> {
+                    if (host.onBinaryClipboardPasteIfPresent(hasNonEmptyComposerDraft())) {
+                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                        return;
+                    }
                     String clipText = readAllClipboardPlainText(activity);
-                    if (clipText.isEmpty()
-                            || RawTerminalEditText.sanitizeLineComposerPasteText(clipText)
-                                    .isEmpty()) {
-                        Toast.makeText(activity, "Clipboard is empty", Toast.LENGTH_SHORT).show();
+                    if (clipText.isEmpty() || RawTerminalEditText.sanitizeLineComposerPasteText(clipText).isEmpty()) {
+                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                        host.onPickFilesToPasteRequested();
                         return;
                     }
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
@@ -865,14 +892,9 @@ final class TerminalKeyDockController {
         linePasteBtn.setOnLongClickListener(
                 v -> {
                     v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                    String clipText = readAllClipboardPlainText(activity);
-                    if (clipText.isEmpty()
-                            || RawTerminalEditText.sanitizeLineComposerPasteText(clipText)
-                                    .isEmpty()) {
-                        Toast.makeText(activity, "Clipboard is empty", Toast.LENGTH_SHORT).show();
-                        return true;
+                    if (!host.onBinaryClipboardPasteIfPresent(true)) {
+                        host.onPickFilesToPasteRequested();
                     }
-                    insertOrAppendIntoLineComposer(clipText, true);
                     return true;
                 });
 
@@ -961,9 +983,23 @@ final class TerminalKeyDockController {
                         TerminalVectorIcons.createClipboardPasteDrawable(density, pal.textPrimary),
                         "Paste clipboard to terminal");
         rawPasteChip.setOnClickListener(
-                v ->
-                        host.onPasteToTerminalRequested(
-                                readAllClipboardPlainText(activity)));
+                v -> {
+                    if (host.onBinaryClipboardPasteIfPresent(false)) {
+                        return;
+                    }
+                    String clipText = readAllClipboardPlainText(activity);
+                    if (clipText.isEmpty()) {
+                        host.onPickFilesToPasteRequested();
+                        return;
+                    }
+                    host.onPasteToTerminalRequested(clipText);
+                });
+        rawPasteChip.setOnLongClickListener(
+                v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    host.onPickFilesToPasteRequested();
+                    return true;
+                });
         TerminalUiKit.addSpacedBarButton(rawModeControlsRow, rawPasteChip);
 
         rawEnterChip = createCompactRawActionChip("⏎ Enter", "Send Enter key to terminal");
