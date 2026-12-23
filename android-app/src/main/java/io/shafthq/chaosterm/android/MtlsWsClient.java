@@ -145,6 +145,8 @@ public final class MtlsWsClient implements AutoCloseable {
         default void onOverlayOpResult(String resultJson) {}
 
         default void onEmergencyStopAck(String ackJson) {}
+
+        default void onFilePasteResult(String sessionId, String controlJson) {}
     }
 
     public record SessionAlertEvent(
@@ -437,6 +439,15 @@ public final class MtlsWsClient implements AutoCloseable {
             return false;
         }
         enqueueEnvelopeIfConnected(WsEnvelope.overlayOp(null, requestJson));
+        return true;
+    }
+
+    public boolean sendFilePasteFrame(
+            String requestId, String sessionId, String controlJson, String chunkBase64) {
+        if (!authenticated.get() || this.activeTransport == null) {
+            return false;
+        }
+        enqueueEnvelopeIfConnected(WsEnvelope.filePaste(requestId, sessionId, controlJson, chunkBase64));
         return true;
     }
 
@@ -2413,6 +2424,12 @@ public final class MtlsWsClient implements AutoCloseable {
                 case WsEnvelope.TYPE_OVERLAY_OP: {
                     final String resultJson = msg.data() != null ? msg.data() : "";
                     mainHandler.post(() -> listener.onOverlayOpResult(resultJson));
+                    break;
+                }
+                case WsEnvelope.TYPE_FILE_PASTE: {
+                    final String pasteSid = msg.sessionId() != null ? msg.sessionId() : "";
+                    final String ctrlJson = msg.data() != null ? msg.data() : "";
+                    mainHandler.post(() -> listener.onFilePasteResult(pasteSid, ctrlJson));
                     break;
                 }
                 case WsEnvelope.TYPE_COMPANION_HUD: {
