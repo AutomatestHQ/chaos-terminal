@@ -1357,6 +1357,9 @@ public final class TerminalSessionModel {
             cachedClientSubagentSrvActive = safeActive;
             cachedClientSubagentSrvHidden = safeHidden;
             cachedClientSubagentSrvSize = cleanList.size();
+            cachedClientSubagentBrowsedUp =
+                    scrollController.mode() == TerminalScrollController.Mode.USER_BROWSED_UP;
+            cachedClientSubagentInAlt = buffer.isInAltScreen();
             cachedClientSubagentSnapshot =
                     new TerminalAgentStateDetector.ClientSubagentSnapshot(
                             safeActive, safeHidden, cleanList);

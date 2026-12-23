@@ -1330,10 +1330,13 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             '<html><head><script>alert(1)</script></head>'
             '<body><button onclick="x()">hi</button>'
             '<a href="java&#x09;script:void(0)">bad</a>'
-            '<iframe srcdoc="&lt;script&gt;1&lt;/script&gt;"></iframe></body></html>'
+            '<iframe srcdoc="&lt;script&gt;1&lt;/script&gt;"></iframe>'
+            '<a href="javascript:alert(1)" href="/safe">dup</a>'
+            '<script src="" src="/safe.js">alert(1)</script>'
+            '<script src="/a.js"/>alert(1)</script></body></html>'
         )
         csp_findings = cgg.verify_mirror_html_zero_inline_js(bad_html, "mirror.html")
-        self.assertEqual(len(csp_findings), 4)
+        self.assertEqual(len(csp_findings), 7)
         self.assertTrue(all(f.rule_id == "CT-CSP-001" for f in csp_findings))
 
         with tempfile.TemporaryDirectory() as tmpdir:

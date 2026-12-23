@@ -14,10 +14,6 @@ INLINE_EVENT_RE = re.compile(r"^on[a-z]+$", re.IGNORECASE)
 MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
 CITED_TEST_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*Test(?:#[A-Za-z0-9_]+)?|test_[A-Za-z0-9_]+)\b")
 JAVA_METHOD_RE = re.compile(r"\b(?:public|protected|private)?\s*(?:static\s+)?void\s+([A-Za-z0-9_]+)\s*\(")
-MIRROR_CSP_CONST_RE = re.compile(
-    r'STRICT_MIRROR_CSP\s*=\s*((?:"[^"]*"\s*\+?\s*)+);',
-    re.MULTILINE,
-)
 
 
 @dataclass(slots=True)
@@ -36,19 +32,17 @@ class _ZeroInlineJsInspector(html.parser.HTMLParser):
         self._in_external_script = False
         self._script_start_line = 1
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        ad = {k.lower(): (v or "") for k, v in attrs}
+    def _inspect_tag_attrs(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         line = self.getpos()[0]
         lower_tag = tag.lower()
-        if lower_tag == "script":
-            src = ad.get("src", "").strip()
-            if not src:
-                self.violations.append((line, "Inline <script> without external src violates script-src 'self' CSP."))
-                self._in_external_script = False
-            else:
-                self._in_external_script = True
-                self._script_start_line = line
-        for k, v in ad.items():
+        first_src_seen = False
+        first_src_val = ""
+        for raw_k, raw_v in attrs:
+            k = raw_k.lower()
+            v = raw_v or ""
+            if lower_tag == "script" and k == "src" and not first_src_seen:
+                first_src_seen = True
+                first_src_val = v.strip()
             if INLINE_EVENT_RE.match(k):
                 self.violations.append((line, f"Inline event attribute '{k}' violates zero-inline-JS mirror CSP."))
             if k == "srcdoc":
@@ -57,6 +51,20 @@ class _ZeroInlineJsInspector(html.parser.HTMLParser):
                 compact = re.sub(r"[\x00-\x20\x7f]+", "", v).lower()
                 if compact.startswith(("javascript:", "data:", "vbscript:")):
                     self.violations.append((line, f"Disallowed URI scheme in '{k}' violates zero-inline-JS mirror CSP."))
+        if lower_tag == "script":
+            if not first_src_seen or not first_src_val:
+                self.violations.append((line, "Inline <script> without external src violates script-src 'self' CSP."))
+                self._in_external_script = False
+            else:
+                self._in_external_script = True
+                self._script_start_line = line
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._inspect_tag_attrs(tag, attrs)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # HTML5 <script> is not a void element; keep external-script body tracking active until </script>.
+        self._inspect_tag_attrs(tag, attrs)
 
     def handle_data(self, data: str) -> None:
         if self._in_external_script and data.strip():
@@ -68,6 +76,40 @@ class _ZeroInlineJsInspector(html.parser.HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if tag.lower() == "script":
             self._in_external_script = False
+
+
+def _extract_java_string_const(source: str, const_name: str) -> tuple[int, str] | None:
+    """Linear-time quote-aware extractor for a Java string constant (zero regex backtracking)."""
+    idx = source.find(const_name)
+    if idx < 0:
+        return None
+    eq_idx = source.find("=", idx + len(const_name))
+    if eq_idx < 0:
+        return None
+    n = len(source)
+    p = eq_idx + 1
+    parts: list[str] = []
+    while p < n:
+        ch = source[p]
+        if ch == ";":
+            ln = source.count("\n", 0, idx) + 1
+            return ln, "".join(parts)
+        if ch == '"':
+            p += 1
+            buf: list[str] = []
+            while p < n and source[p] != '"':
+                if source[p] == "\\" and p + 1 < n:
+                    buf.append(source[p + 1])
+                    p += 2
+                else:
+                    buf.append(source[p])
+                    p += 1
+            parts.append("".join(buf))
+            if p < n and source[p] == '"':
+                p += 1
+            continue
+        p += 1
+    return None
 
 
 def verify_mirror_html_zero_inline_js(html_text: str, rel_file: str) -> list[GovernanceFinding]:
@@ -97,8 +139,8 @@ def verify_mirror_server_csp_and_assets(
     if server_src.is_file():
         rel_src = server_src.relative_to(repo_root).as_posix()
         txt = server_src.read_text(encoding="utf-8", errors="replace")
-        m = MIRROR_CSP_CONST_RE.search(txt)
-        if not m:
+        extracted = _extract_java_string_const(txt, "STRICT_MIRROR_CSP")
+        if extracted is None:
             findings.append(
                 GovernanceFinding(
                     "CT-CSP-002",
@@ -109,8 +151,7 @@ def verify_mirror_server_csp_and_assets(
                 )
             )
         else:
-            csp_val = "".join(re.findall(r'"([^"]*)"', m.group(1)))
-            ln = txt.count("\n", 0, m.start()) + 1
+            ln, csp_val = extracted
             if "script-src 'self'" not in csp_val or "unsafe-inline" in csp_val or "unsafe-eval" in csp_val:
                 findings.append(
                     GovernanceFinding(

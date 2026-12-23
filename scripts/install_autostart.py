@@ -1786,7 +1786,7 @@ def main(argv: list[str] | None = None) -> int:
                 raw_jar = (
                     normalize_cli_path(args.daemon_jar).expanduser()
                     if args.daemon_jar is not None
-                    else resolve_default_daemon_jar(repo_root)
+                    else (repo_root / "chaos-server" / "target" / PERSISTENT_JAR_FILENAME)
                 )
                 raw_cfg = normalize_cli_path(args.config).expanduser() if args.config else None
                 raw_props = normalize_cli_path(args.daemon_props).expanduser() if args.daemon_props else None

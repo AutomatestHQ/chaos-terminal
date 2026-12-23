@@ -447,6 +447,24 @@ public final class DesktopConsoleMirrorAndLauncherTest {
         expectThrows(
                 SecurityException.class,
                 () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<button formaction=\"vbscript:msgbox(1)\">x</button>"));
+        expectThrows(
+                SecurityException.class,
+                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<!--><script>alert(1)</script><!-- -->"));
+        expectThrows(
+                SecurityException.class,
+                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<!---><script>alert(1)</script><!-- -->"));
+        expectThrows(
+                SecurityException.class,
+                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<!-- x --!><script>alert(1)</script><!-- -->"));
+        expectThrows(
+                SecurityException.class,
+                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<a href=\"&#00000000000106;avascript:alert(1)\">x</a>"));
+        expectThrows(
+                SecurityException.class,
+                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<script src=\"/a.js\"/>alert(1)</script>"));
+        expectThrows(
+                SecurityException.class,
+                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<script src=\"\" src=\"/safe.js\">alert(1)</script>"));
 
         // Constant-time byte-pinned asset verification
         byte[] asset = "console.log('pinned');".getBytes(StandardCharsets.UTF_8);

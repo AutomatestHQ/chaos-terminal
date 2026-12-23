@@ -113,8 +113,24 @@ public final class DesktopConsoleMirrorServer implements AutoCloseable {
                 break;
             }
             if (lt + 3 < n && html.startsWith("<!--", lt)) {
-                int endComment = html.indexOf("-->", lt + 4);
-                i = endComment < 0 ? n : (endComment + 3);
+                // WHATWG HTML5 §13.2.5.42-48: abrupt closers <!-->, <!--->, and --!> close comments immediately.
+                if (lt + 4 < n && html.charAt(lt + 4) == '>') {
+                    i = lt + 5;
+                    continue;
+                }
+                if (lt + 5 < n && html.charAt(lt + 4) == '-' && html.charAt(lt + 5) == '>') {
+                    i = lt + 6;
+                    continue;
+                }
+                int endNormal = html.indexOf("-->", lt + 4);
+                int endBang = html.indexOf("--!>", lt + 4);
+                if (endNormal < 0 && endBang < 0) {
+                    i = n;
+                } else if (endNormal >= 0 && (endBang < 0 || endNormal < endBang)) {
+                    i = endNormal + 3;
+                } else {
+                    i = endBang + 4;
+                }
                 continue;
             }
             if (lt + 1 < n && (html.charAt(lt + 1) == '!' || html.charAt(lt + 1) == '?')) {
@@ -140,8 +156,8 @@ public final class DesktopConsoleMirrorServer implements AutoCloseable {
                 continue;
             }
             String tagName = html.substring(nameStart, p).toLowerCase(Locale.ROOT);
+            boolean firstSrcSeen = false;
             boolean hasExternalSrc = false;
-            boolean selfClosing = false;
             while (p < n) {
                 while (p < n && Character.isWhitespace(html.charAt(p))) {
                     p++;
@@ -155,7 +171,6 @@ public final class DesktopConsoleMirrorServer implements AutoCloseable {
                     break;
                 }
                 if (c == '/') {
-                    selfClosing = true;
                     p++;
                     continue;
                 }
@@ -208,8 +223,9 @@ public final class DesktopConsoleMirrorServer implements AutoCloseable {
                     throw new SecurityException(
                             "Disallowed URI scheme in '" + attrName + "' violates zero-inline-JS mirror CSP");
                 }
-                if ("script".equals(tagName) && "src".equals(attrName) && !decodedVal.trim().isEmpty()) {
-                    hasExternalSrc = true;
+                if ("script".equals(tagName) && "src".equals(attrName) && !firstSrcSeen) {
+                    firstSrcSeen = true;
+                    hasExternalSrc = !decodedVal.trim().isEmpty();
                 }
             }
             if ("script".equals(tagName)) {
@@ -217,17 +233,16 @@ public final class DesktopConsoleMirrorServer implements AutoCloseable {
                     throw new SecurityException(
                             "Inline <script> without external src violates script-src 'self' mirror CSP");
                 }
-                if (!selfClosing) {
-                    int closeIdx = indexOfScriptEndTag(html, p);
-                    String body = closeIdx < 0 ? html.substring(p) : html.substring(p, closeIdx);
-                    if (!body.trim().isEmpty()) {
-                        throw new SecurityException(
-                                "Non-empty inline body inside <script src=...> violates script-src 'self' mirror CSP");
-                    }
-                    if (closeIdx >= 0) {
-                        int endGt = html.indexOf('>', closeIdx);
-                        p = endGt < 0 ? n : (endGt + 1);
-                    }
+                // HTML5 <script> is never a void element; always inspect its body up to </script>.
+                int closeIdx = indexOfScriptEndTag(html, p);
+                String body = closeIdx < 0 ? html.substring(p) : html.substring(p, closeIdx);
+                if (!body.trim().isEmpty()) {
+                    throw new SecurityException(
+                            "Non-empty inline body inside <script src=...> violates script-src 'self' mirror CSP");
+                }
+                if (closeIdx >= 0) {
+                    int endGt = html.indexOf('>', closeIdx);
+                    p = endGt < 0 ? n : (endGt + 1);
                 }
             }
             i = p;
@@ -240,21 +255,19 @@ public final class DesktopConsoleMirrorServer implements AutoCloseable {
     }
 
     private static int indexOfScriptEndTag(String html, int fromIndex) {
-        String lower = html.toLowerCase(Locale.ROOT);
-        int pos = fromIndex;
-        while (pos < lower.length()) {
-            int idx = lower.indexOf("</script", pos);
-            if (idx < 0) {
-                return -1;
+        int n = html.length();
+        for (int pos = fromIndex; pos + 8 <= n; pos++) {
+            if (html.charAt(pos) == '<'
+                    && html.charAt(pos + 1) == '/'
+                    && html.regionMatches(true, pos, "</script", 0, 8)) {
+                int after = pos + 8;
+                if (after >= n
+                        || Character.isWhitespace(html.charAt(after))
+                        || html.charAt(after) == '>'
+                        || html.charAt(after) == '/') {
+                    return pos;
+                }
             }
-            int after = idx + 8;
-            if (after >= lower.length()
-                    || Character.isWhitespace(lower.charAt(after))
-                    || lower.charAt(after) == '>'
-                    || lower.charAt(after) == '/') {
-                return idx;
-            }
-            pos = after;
         }
         return -1;
     }
@@ -272,17 +285,7 @@ public final class DesktopConsoleMirrorServer implements AutoCloseable {
                 i++;
                 continue;
             }
-            int semi = raw.indexOf(';', i + 1);
-            if (semi > i + 1 && (semi - i) <= 12) {
-                String ent = raw.substring(i + 1, semi);
-                int decoded = decodeSingleEntity(ent);
-                if (decoded >= 0) {
-                    sb.appendCodePoint(decoded);
-                    i = semi + 1;
-                    continue;
-                }
-            }
-            // Also handle semicolon-less numeric character references like &#106 or &#x6a
+            // WHATWG HTML5 §13.2.5.75-76: numeric character references allow unlimited leading zeros.
             if (i + 2 < n && raw.charAt(i + 1) == '#') {
                 int j = i + 2;
                 boolean hex = (j < n && (raw.charAt(j) == 'x' || raw.charAt(j) == 'X'));
@@ -290,7 +293,11 @@ public final class DesktopConsoleMirrorServer implements AutoCloseable {
                     j++;
                 }
                 int digitsStart = j;
-                while (j < n && (j - digitsStart) < 7) {
+                while (j < n && raw.charAt(j) == '0') {
+                    j++;
+                }
+                int sigStart = j;
+                while (j < n) {
                     char dc = raw.charAt(j);
                     boolean ok = hex
                             ? ((dc >= '0' && dc <= '9') || (dc >= 'a' && dc <= 'f') || (dc >= 'A' && dc <= 'F'))
@@ -301,15 +308,34 @@ public final class DesktopConsoleMirrorServer implements AutoCloseable {
                     j++;
                 }
                 if (j > digitsStart) {
-                    try {
-                        int cp = Integer.parseInt(raw.substring(digitsStart, j), hex ? 16 : 10);
-                        if (cp >= 0 && cp <= Character.MAX_CODE_POINT) {
-                            sb.appendCodePoint(cp);
-                            i = (j < n && raw.charAt(j) == ';') ? (j + 1) : j;
-                            continue;
+                    int cp;
+                    if (j == sigStart) {
+                        cp = 0;
+                    } else if ((j - sigStart) <= 7) {
+                        try {
+                            cp = Integer.parseInt(raw.substring(sigStart, j), hex ? 16 : 10);
+                        } catch (NumberFormatException ignored) {
+                            cp = 0xFFFD;
                         }
-                    } catch (NumberFormatException ignored) {
+                    } else {
+                        cp = 0xFFFD;
                     }
+                    if (cp < 0 || cp > Character.MAX_CODE_POINT) {
+                        cp = 0xFFFD;
+                    }
+                    sb.appendCodePoint(cp);
+                    i = (j < n && raw.charAt(j) == ';') ? (j + 1) : j;
+                    continue;
+                }
+            }
+            int semi = raw.indexOf(';', i + 1);
+            if (semi > i + 1 && (semi - i) <= 12) {
+                String ent = raw.substring(i + 1, semi);
+                int decoded = decodeSingleEntity(ent);
+                if (decoded >= 0) {
+                    sb.appendCodePoint(decoded);
+                    i = semi + 1;
+                    continue;
                 }
             }
             sb.append(c);
