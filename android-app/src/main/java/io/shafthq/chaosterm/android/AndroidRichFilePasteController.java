@@ -386,7 +386,7 @@ final class AndroidRichFilePasteController {
       }
       File f = normPath.toFile();
       String canon = f.getCanonicalPath();
-      if (canon.startsWith("/data")) {
+      if (canon.equals("/data") || canon.startsWith("/data/")) {
         throw new SecurityException("Refusing /data canonical file URI path");
       }
       if (isForbiddenPath(canon)) {
@@ -417,8 +417,8 @@ final class AndroidRichFilePasteController {
   private boolean isForbiddenPath(String canon) {
     String d1 = activity.getApplicationInfo().dataDir, d2 = activity.getApplicationInfo().deviceProtectedDataDir;
     return canon.startsWith("/proc/") || canon.startsWith("/sys/") || canon.startsWith("/data/misc/")
-        || (d1 != null && !d1.isEmpty() && canon.startsWith(d1))
-        || (d2 != null && !d2.isEmpty() && canon.startsWith(d2))
+        || (d1 != null && !d1.isEmpty() && (canon.equals(d1) || canon.startsWith(d1.endsWith("/") ? d1 : d1 + "/")))
+        || (d2 != null && !d2.isEmpty() && (canon.equals(d2) || canon.startsWith(d2.endsWith("/") ? d2 : d2 + "/")))
         || canon.contains("/" + activity.getPackageName() + "/");
   }
 
