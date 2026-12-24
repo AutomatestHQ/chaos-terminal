@@ -1458,6 +1458,16 @@ public final class PtySessionManager implements AutoCloseable {
         ManagedSession s = sessionsById.get(id);
         return s == null ? new AuthoritativeSnapshot(new byte[0], -1L) : s.exportAuthoritativeSnapshot(maxBytes);
     }
+    void exportAuthoritativeSnapshotAtomically(
+            String id, int maxBytes, java.util.function.Consumer<AuthoritativeSnapshot> underOutputLock) {
+        if (id == null || id.isEmpty() || underOutputLock == null) {
+            return;
+        }
+        ManagedSession s = sessionsById.get(id);
+        if (s != null) {
+            s.exportAuthoritativeSnapshotAtomically(maxBytes, underOutputLock);
+        }
+    }
 
     public void resizeSessionFromDesktopMirror(String id, int cols, int rows) throws IOException {
         ManagedSession session = requireActiveSession(id);
@@ -3716,49 +3726,26 @@ public final class PtySessionManager implements AutoCloseable {
             boolean truncated = retainedSize > maxReplayBytes;
             boolean ringWrapped = totalWritten > retainedSize;
             boolean partialFlag = truncated || ringWrapped;
-            if (partialFlag) { byte[] sn = snapOrHealLocked(maxReplayBytes); emitSnapChunksLocked(sn, earliestRetained, totalWritten, (b, s, e) -> listener.onOutputWatermarked(sessionId, b, true, true, s, e)); return new SubscribeReplayOutcome(true, true, totalWritten); }
-            byte[] healPrefix = new byte[0];
-
-            long rawStart = earliestRetained;
-            if (truncated) {
-                int tailBudget = Math.max(1, maxReplayBytes - healPrefix.length);
-                rawStart = Math.max(earliestRetained, totalWritten - tailBudget);
-                rawStart = advanceRawStartPastSplitEscape(scrollback, earliestRetained, rawStart, totalWritten);
+            if (partialFlag) {
+                byte[] sn = snapOrHealLocked(maxReplayBytes);
+                emitSnapChunksLocked(
+                        sn,
+                        totalWritten,
+                        (b, s, e) -> listener.onOutputWatermarked(sessionId, b, true, true, s, e));
+                return new SubscribeReplayOutcome(true, true, totalWritten);
             }
-            byte[] slice = scrollback.sliceFromTotalOffset(rawStart, (int) (totalWritten - rawStart));
-            int startOffset = partialFlag
-                    ? trimBrokenSliceStart(slice, 0, ringWrapped && rawStart == earliestRetained)
-                    : 0;
-
-            long logicalBaseOffset = rawStart + startOffset;
-            if (healPrefix.length > 0) {
-                int firstPayloadEnd = Math.min(
-                        slice.length,
-                        startOffset + Math.max(1, REPLAY_CHUNK_BYTES - healPrefix.length));
-                int firstPayloadLen = Math.max(0, firstPayloadEnd - startOffset);
-                byte[] firstChunk = new byte[healPrefix.length + firstPayloadLen];
-                System.arraycopy(healPrefix, 0, firstChunk, 0, healPrefix.length);
-                if (firstPayloadLen > 0) {
-                    System.arraycopy(slice, startOffset, firstChunk, healPrefix.length, firstPayloadLen);
-                }
-                long firstEndOff = logicalBaseOffset + firstPayloadLen;
-                listener.onOutputWatermarked(
-                        sessionId, firstChunk, true, partialFlag, logicalBaseOffset, firstEndOff);
-                startOffset = firstPayloadEnd;
-            }
-            for (int offset = startOffset; offset < slice.length; offset += REPLAY_CHUNK_BYTES) {
+            byte[] slice = scrollback.sliceFromTotalOffset(earliestRetained, retainedSize);
+            for (int offset = 0; offset < slice.length; offset += REPLAY_CHUNK_BYTES) {
                 int end = Math.min(slice.length, offset + REPLAY_CHUNK_BYTES);
-                long chunkStart = rawStart + offset;
-                long chunkEnd = rawStart + end;
                 listener.onOutputWatermarked(
                         sessionId,
                         Arrays.copyOfRange(slice, offset, end),
                         true,
-                        partialFlag,
-                        chunkStart,
-                        chunkEnd);
+                        false,
+                        earliestRetained + offset,
+                        earliestRetained + end);
             }
-            return new SubscribeReplayOutcome(true, partialFlag, totalWritten);
+            return new SubscribeReplayOutcome(true, false, totalWritten);
         }
 
         void subscribeWithoutReplay(SessionOutputListener listener) {
@@ -3828,43 +3815,27 @@ public final class PtySessionManager implements AutoCloseable {
                 boolean truncated = (watermark >= 0L)
                         ? ((currentTotal - watermark) > safeCap || watermark < earliestRetained || watermark > currentTotal)
                         : (retainedSize > safeCap || ringWrapped);
-                if (truncated) { byte[] sn = snapOrHealLocked(safeCap); emitSnapChunksLocked(sn, earliestRetained, currentTotal, (b, s, e) -> consumer.onCatchupWatermarked(b, true, true, false, s, e)); consumer.onCatchupWatermarked(new byte[0], false, true, true, currentTotal, currentTotal); return; }
-                byte[] healPrefix = new byte[0];
-                int tailBudget = truncated ? Math.max(1, safeCap - healPrefix.length) : safeCap;
-                long rawStart = (retainedSize > tailBudget) ? (currentTotal - tailBudget) : earliestRetained;
-                if (truncated && rawStart > earliestRetained) {
-                    rawStart = advanceRawStartPastSplitEscape(scrollback, earliestRetained, rawStart, currentTotal);
+                if (truncated) {
+                    byte[] sn = snapOrHealLocked(safeCap);
+                    emitSnapChunksLocked(
+                            sn,
+                            currentTotal,
+                            (b, s, e) -> consumer.onCatchupWatermarked(b, true, true, false, s, e));
+                    consumer.onCatchupWatermarked(new byte[0], false, true, true, currentTotal, currentTotal);
+                    return;
                 }
-                byte[] tail = scrollback.sliceFromTotalOffset(rawStart, (int) (currentTotal - rawStart));
-                int startIdx = truncated
-                        ? trimBrokenSliceStart(tail, 0, ringWrapped && rawStart == earliestRetained)
-                        : 0;
-                int payloadLen = Math.max(0, tail.length - startIdx);
-                long logicalStartOffset = currentTotal - payloadLen;
-                byte[] replayBuf = new byte[healPrefix.length + payloadLen];
-                if (healPrefix.length > 0) {
-                    System.arraycopy(healPrefix, 0, replayBuf, 0, healPrefix.length);
-                }
-                if (payloadLen > 0) {
-                    System.arraycopy(tail, startIdx, replayBuf, healPrefix.length, payloadLen);
-                }
-                for (int off = 0; off < replayBuf.length; off += REPLAY_CHUNK_BYTES) {
-                    int end = Math.min(replayBuf.length, off + REPLAY_CHUNK_BYTES);
-                    long chunkEnd = (end >= replayBuf.length)
-                            ? currentTotal
-                            : Math.min(currentTotal, logicalStartOffset + Math.max(0, end - healPrefix.length));
-                    long chunkStart = (off == 0)
-                            ? logicalStartOffset
-                            : Math.min(chunkEnd, logicalStartOffset + Math.max(0, off - healPrefix.length));
+                byte[] tail = scrollback.sliceFromTotalOffset(earliestRetained, retainedSize);
+                for (int off = 0; off < tail.length; off += REPLAY_CHUNK_BYTES) {
+                    int end = Math.min(tail.length, off + REPLAY_CHUNK_BYTES);
                     consumer.onCatchupWatermarked(
-                            Arrays.copyOfRange(replayBuf, off, end),
+                            Arrays.copyOfRange(tail, off, end),
                             true,
-                            truncated,
                             false,
-                            chunkStart,
-                            chunkEnd);
+                            false,
+                            earliestRetained + off,
+                            earliestRetained + end);
                 }
-                consumer.onCatchupWatermarked(new byte[0], false, truncated, true, currentTotal, currentTotal);
+                consumer.onCatchupWatermarked(new byte[0], false, false, true, currentTotal, currentTotal);
             }
         }
 
@@ -3882,13 +3853,18 @@ public final class PtySessionManager implements AutoCloseable {
 
         @FunctionalInterface interface SnapSink { void emit(byte[] b, long s, long e); }
         private byte[] snapOrHealLocked(int max) { byte[] s = shadowBuffer.exportAuthoritativeAnsiSnapshot(max); return s.length > 0 ? s : buildTerminalModeHealPrefixLocked(); }
-        private void emitSnapChunksLocked(byte[] sn, long min, long tot, SnapSink sink) {
+        private void emitSnapChunksLocked(byte[] sn, long tot, SnapSink sink) {
             for (int o = 0; o < sn.length; o += REPLAY_CHUNK_BYTES) {
                 int e = Math.min(sn.length, o + REPLAY_CHUNK_BYTES);
-                sink.emit(Arrays.copyOfRange(sn, o, e), o == 0 ? min : Math.max(min, tot - (sn.length - o)), e >= sn.length ? tot : Math.max(min, tot - (sn.length - e)));
+                sink.emit(Arrays.copyOfRange(sn, o, e), -1L, e >= sn.length ? tot : -1L);
             }
         }
         AuthoritativeSnapshot exportAuthoritativeSnapshot(int max) { synchronized (outputLock) { return new AuthoritativeSnapshot(shadowBuffer.exportAuthoritativeAnsiSnapshot(max), scrollback.totalBytesWritten()); } }
+        void exportAuthoritativeSnapshotAtomically(int max, java.util.function.Consumer<AuthoritativeSnapshot> underOutputLock) {
+            synchronized (outputLock) {
+                underOutputLock.accept(new AuthoritativeSnapshot(shadowBuffer.exportAuthoritativeAnsiSnapshot(max), scrollback.totalBytesWritten()));
+            }
+        }
         void forceRedraw(int rc, int rr) throws IOException {
             if (!usesFramedBridge) return;
             synchronized (writeLock) { bridgeOut.writeByte(BRIDGE_OP_FORCE_REDRAW); bridgeOut.writeInt(4); bridgeOut.writeShort(AnsiTerminalBuffer.clampCols(rc > 0 ? rc : cols)); bridgeOut.writeShort(AnsiTerminalBuffer.clampRows(rr > 0 ? rr : rows)); bridgeOut.flush(); }

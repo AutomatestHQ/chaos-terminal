@@ -671,7 +671,21 @@ public final class TerminalSessionModel {
         clearRedrawFreezeLocked();
     }
 
-    public synchronized boolean consumeNeedsAuthoritativeResyncOnResume() { boolean n = this.needsAuthoritativeResyncOnResume; this.needsAuthoritativeResyncOnResume = false; return n; }
+    public synchronized boolean needsAuthoritativeResyncOnResume() {
+        return this.needsAuthoritativeResyncOnResume;
+    }
+
+    public synchronized boolean consumeNeedsAuthoritativeResyncOnResume() {
+        return consumeNeedsAuthoritativeResyncIfReady(true);
+    }
+
+    public synchronized boolean consumeNeedsAuthoritativeResyncIfReady(boolean canSendNow) {
+        if (!canSendNow || !this.needsAuthoritativeResyncOnResume) {
+            return false;
+        }
+        this.needsAuthoritativeResyncOnResume = false;
+        return true;
+    }
     public synchronized void armExplicitAttachReplay() {
         long now = System.nanoTime();
         captureFrozenViewportIfNonEmpty();

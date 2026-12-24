@@ -1727,11 +1727,24 @@ public final class CarbonAndroidPolicyAndStoreTest {
         m.applySessionOutputFrame(1L, "\033[20;1HBOT\033[?2026h".getBytes(java.nio.charset.StandardCharsets.UTF_8), "", false, false, false, 80, 24, false, 0L, 18L);
         Assert.assertTrue(m.buffer().isSyncOutputActive());
         m.onQuietWatchArmed();
-        Assert.assertTrue(!m.buffer().isSyncOutputActive() && m.consumeNeedsAuthoritativeResyncOnResume() && !m.consumeNeedsAuthoritativeResyncOnResume());
+        Assert.assertFalse(m.buffer().isSyncOutputActive());
+        Assert.assertFalse(m.consumeNeedsAuthoritativeResyncIfReady(false));
+        Assert.assertTrue(m.needsAuthoritativeResyncOnResume());
+        Assert.assertTrue(m.consumeNeedsAuthoritativeResyncIfReady(true));
+        Assert.assertFalse(m.consumeNeedsAuthoritativeResyncIfReady(true));
+
         m.prepareForReplayGeneration(2L);
         Assert.assertTrue(m.buffer().snapshotPlainText().contains("BOT"));
         m.onQuietWatchArmed();
-        Assert.assertTrue(m.consumeNeedsAuthoritativeResyncOnResume() && !m.consumeNeedsAuthoritativeResyncOnResume());
+        Assert.assertTrue(m.consumeNeedsAuthoritativeResyncIfReady(true));
+        Assert.assertFalse(m.consumeNeedsAuthoritativeResyncIfReady(true));
+
+        // Foreground watermark gap while awaiting replay immediately arms resync without requiring quiet-watch
+        m.prepareForReplayGeneration(3L);
+        m.applySessionOutputFrame(3L, "GAP".getBytes(java.nio.charset.StandardCharsets.UTF_8), "", false, false, false, 80, 24, false, 500L, 503L);
+        Assert.assertTrue(m.needsAuthoritativeResyncOnResume());
+        Assert.assertTrue(m.consumeNeedsAuthoritativeResyncIfReady(true));
+
         Assert.assertEquals(io.shafthq.chaosterm.core.WsEnvelopeCodec.decode(io.shafthq.chaosterm.core.WsEnvelopeCodec.encode(io.shafthq.chaosterm.core.WsEnvelope.sessionResize("r", "s", 80, 24, true))).forceRedraw(), Boolean.TRUE);
     }
 

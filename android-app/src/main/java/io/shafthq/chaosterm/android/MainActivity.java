@@ -577,11 +577,6 @@ public final class MainActivity extends Activity
             if (returnedFromBackground && wsClient != null && terminalAdapter != null) {
                 pendingUiRefreshOnResume = false;
                 refreshActiveSessionViewport(true, returnedFromBackground);
-                TerminalSessionModel rm = (returnedFromBackground && wsClient != null && activeSessionId != null) ? wsClient.getSession(activeSessionId) : null;
-                if (rm != null && rm.consumeNeedsAuthoritativeResyncOnResume()) {
-                    boolean m = viewportController.isViewportMeasured();
-                    wsClient.resizeSessionAsync(activeSessionId, m ? viewportController.basePhoneCols() : rm.serverCols(), m ? viewportController.basePhoneRows() : rm.serverRows(), true, true);
-                }
             }
         } catch (Throwable t) {
             DiagnosticRetrospectiveStore.getInstance(this)
@@ -649,6 +644,7 @@ public final class MainActivity extends Activity
                 pendingUiRefreshOnResume = false;
                 refreshActiveSessionViewport(true, false);
             }
+            triggerAuthoritativeResyncIfNeeded(activeSessionId);
             sendActiveSessionWatchState(true);
             mainHandler.removeCallbacks(watchStateHeartbeatRunnable);
             mainHandler.postDelayed(watchStateHeartbeatRunnable, 60_000L);
@@ -1751,6 +1747,7 @@ public final class MainActivity extends Activity
 
         viewportController.recalculateViewportAndArbitrate(false, false);
         refreshActiveSessionViewport(true, true);
+        triggerAuthoritativeResyncIfNeeded(sessionId);
         keyDockController.ensureEditorFocusedForModifierChord();
         persistWorkspacePrefsAsync();
     }
@@ -1872,6 +1869,7 @@ public final class MainActivity extends Activity
         applyPendingDeepLinkIfAvailable();
         viewportController.recalculateViewportAndArbitrate(false, false);
         refreshActiveSessionViewport(true, true);
+        triggerAuthoritativeResyncIfNeeded(activeSessionId);
         if (wsClient != null) {
             wsClient.requestServerHealth();
         }
@@ -2304,6 +2302,27 @@ public final class MainActivity extends Activity
             return;
         }
         refreshActiveSessionViewport(false, false);
+        triggerAuthoritativeResyncIfNeeded(activeSessionId);
+    }
+
+    private void triggerAuthoritativeResyncIfNeeded(String sessionId) {
+        if (sessionId == null
+                || sessionId.isEmpty()
+                || wsClient == null
+                || !wsClient.isAuthenticated()
+                || wsClient.isQuietWatchMode()) {
+            return;
+        }
+        TerminalSessionModel model = wsClient.getSession(sessionId);
+        if (model == null || model.isReplayInProgress()) {
+            return;
+        }
+        if (model.consumeNeedsAuthoritativeResyncIfReady(true)) {
+            boolean measured = viewportController != null && viewportController.isViewportMeasured();
+            int cols = measured ? viewportController.basePhoneCols() : model.serverCols();
+            int rows = measured ? viewportController.basePhoneRows() : model.serverRows();
+            wsClient.resizeSessionAsync(sessionId, cols, rows, true, true);
+        }
     }
 
     @Override

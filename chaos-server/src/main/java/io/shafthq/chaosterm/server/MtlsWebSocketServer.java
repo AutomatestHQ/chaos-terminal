@@ -1133,7 +1133,10 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         private final ArrayDeque<PendingControlFrame> controlQueue = new ArrayDeque<>(64);
         private final ArrayDeque<PendingOutputChunk> outputQueue = new ArrayDeque<>(256);
         private final Map<String, Integer> perSessionQueuedBytes = new HashMap<>();
-        private final Set<String> sessionsNeedingSelfHeal = new HashSet<>(), sessionsNeedingAuthHeal = new HashSet<>();
+        private static final long AUTH_HEAL_COOLDOWN_NS = 250_000_000L;
+        private static final long FORCE_REDRAW_COOLDOWN_NS = 150_000_000L;
+        private final Set<String> sessionsNeedingSelfHeal = new HashSet<>();
+        private final Set<String> sessionsNeedingAuthHeal = new java.util.LinkedHashSet<>();
         private final Map<String, Long> lastAuthHealNs = new HashMap<>();
         private int queuedOutputBytes = 0;
 
@@ -1349,6 +1352,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             }
             synchronized (queueLock) {
                 sessionsNeedingSelfHeal.remove(sessionId);
+                sessionsNeedingAuthHeal.remove(sessionId);
+                lastAuthHealNs.remove(sessionId);
                 lastQuietDeliveredStateSignature.remove(sessionId);
                 if (perSessionQueuedBytes.getOrDefault(sessionId, 0) <= 0) {
                     perSessionQueuedBytes.remove(sessionId);
@@ -1391,6 +1396,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             }
             perSessionQueuedBytes.remove(sid);
             sessionsNeedingSelfHeal.remove(sid);
+            sessionsNeedingAuthHeal.remove(sid);
+            lastAuthHealNs.remove(sid);
             return removedBytes;
         }
 
@@ -1849,30 +1856,134 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                             sid, slice, isReplay, partialReplay, adjStart, endOffset);
                 }
             }
-            String hs = null; synchronized (queueLock) { if (!sessionsNeedingAuthHeal.isEmpty()) { hs = sessionsNeedingAuthHeal.iterator().next(); sessionsNeedingAuthHeal.remove(hs); } }
-            if (hs != null) enqueueAuthSnapshot(hs, true);
         }
-private void enqueueSlicedLocked(String sid,byte[] sl,boolean rep,boolean part,long sOff,long eOff) {
-int tgt=coalesceChunkTargetBytes();
-if (writerClosed.get() || sl==null || sl.length==0) return;
-if (!isInternetRelay() || sl.length<=tgt) { enqueueSessionOutputBypassingQuietGateLocked(sid,sl,rep,part,sOff,eOff);return;}
-boolean ok=eOff>=0L && sOff>=0L && (eOff - sOff)==sl.length;
-for (int i=0;i<sl.length;i += tgt) { int n=Math.min(tgt,sl.length - i);long ns=ok ? sOff + i : UNWATERMARKED_OFFSET;enqueueSessionOutputBypassingQuietGateLocked(sid,Arrays.copyOfRange(sl,i,i + n),rep,part,ns,ok ? ns + n : (i + n==sl.length ? eOff : UNWATERMARKED_OFFSET));}
-}
-private void enqueueAuthSnapshot(String sid,boolean rl) {
-if (writerClosed.get() || sid==null || sid.isEmpty()) return;
-long now=System.nanoTime();
-synchronized (queueLock) { if (rl && lastAuthHealNs.containsKey(sid) && now - lastAuthHealNs.get(sid)<250_000_000L) return;lastAuthHealNs.put(sid,now);}
-PtySessionManager.AuthoritativeSnapshot sn=ptyManager.exportAuthoritativeSnapshot(sid,effectiveInitialTailReplayBytes(ptyManager.initialTailReplayBytes()));
-byte[] d=sn.bytes();if (d==null || d.length==0) return;
-synchronized (queueLock) {
-if (writerClosed.get() || quietWatchMode || quietGatedSessions.contains(sid)) return;
-sessionsNeedingSelfHeal.remove(sid);sessionsNeedingAuthHeal.remove(sid);
-int tgt=coalesceChunkTargetBytes();
-for (int i=0;i<d.length;i += tgt) { int e=Math.min(d.length,i + tgt);enqueueSessionOutputBypassingQuietGateLocked(sid,Arrays.copyOfRange(d,i,e),true,true,UNWATERMARKED_OFFSET,e>=d.length ? sn.watermark() : UNWATERMARKED_OFFSET);}
-outputQueue.addLast(new PendingOutputChunk(sid,new byte[0],false,true,true,sn.watermark(),sn.watermark()));queueLock.notifyAll();
-}
-}
+        private void enqueueSlicedLocked(String sid, byte[] sl, boolean rep, boolean part, long sOff, long eOff) {
+            int tgt = coalesceChunkTargetBytes();
+            if (writerClosed.get() || sl == null || sl.length == 0) {
+                return;
+            }
+            if (!isInternetRelay() || sl.length <= tgt) {
+                enqueueSessionOutputBypassingQuietGateLocked(sid, sl, rep, part, sOff, eOff);
+                return;
+            }
+            boolean ok = eOff >= 0L && sOff >= 0L && (eOff - sOff) == sl.length;
+            for (int i = 0; i < sl.length; i += tgt) {
+                int n = Math.min(tgt, sl.length - i);
+                long ns = ok ? sOff + i : UNWATERMARKED_OFFSET;
+                enqueueSessionOutputBypassingQuietGateLocked(
+                        sid,
+                        Arrays.copyOfRange(sl, i, i + n),
+                        rep,
+                        part,
+                        ns,
+                        ok ? ns + n : (i + n == sl.length ? eOff : UNWATERMARKED_OFFSET));
+            }
+        }
+        private String pollReadyAuthHealLocked(long nowNs) {
+            if (quietWatchMode || sessionsNeedingAuthHeal.isEmpty()) {
+                return null;
+            }
+            Iterator<String> it = sessionsNeedingAuthHeal.iterator();
+            while (it.hasNext()) {
+                String sid = it.next();
+                if (quietGatedSessions.contains(sid)) {
+                    continue;
+                }
+                Long prev = lastAuthHealNs.get(sid);
+                if (prev == null || (nowNs - prev) >= AUTH_HEAL_COOLDOWN_NS) {
+                    it.remove();
+                    return sid;
+                }
+            }
+            return null;
+        }
+        private long nextAuthHealWaitMsLocked(long nowNs) {
+            if (quietWatchMode || sessionsNeedingAuthHeal.isEmpty()) {
+                return 0L;
+            }
+            long minRemNs = Long.MAX_VALUE;
+            for (String sid : sessionsNeedingAuthHeal) {
+                if (quietGatedSessions.contains(sid)) {
+                    continue;
+                }
+                Long prev = lastAuthHealNs.get(sid);
+                if (prev == null) {
+                    return 1L;
+                }
+                long rem = AUTH_HEAL_COOLDOWN_NS - (nowNs - prev);
+                if (rem <= 0L) {
+                    return 1L;
+                }
+                if (rem < minRemNs) {
+                    minRemNs = rem;
+                }
+            }
+            return minRemNs == Long.MAX_VALUE ? 0L : Math.max(1L, (minRemNs + 999_999L) / 1_000_000L);
+        }
+        private void enqueueAuthSnapshot(String sid, long minIntervalNs, boolean retryOnCooldown) {
+            if (writerClosed.get() || sid == null || sid.isEmpty()) {
+                return;
+            }
+            long now = System.nanoTime();
+            synchronized (queueLock) {
+                if (writerClosed.get() || quietWatchMode || quietGatedSessions.contains(sid)) {
+                    return;
+                }
+                Long prev = lastAuthHealNs.get(sid);
+                if (minIntervalNs > 0L && prev != null && (now - prev) < minIntervalNs) {
+                    if (retryOnCooldown) {
+                        sessionsNeedingAuthHeal.add(sid);
+                        queueLock.notifyAll();
+                    }
+                    return;
+                }
+            }
+            int cap = effectiveInitialTailReplayBytes(ptyManager.initialTailReplayBytes());
+            ptyManager.exportAuthoritativeSnapshotAtomically(sid, cap, sn -> {
+                byte[] d = (sn != null) ? sn.bytes() : null;
+                if (d == null || d.length == 0) {
+                    return;
+                }
+                synchronized (queueLock) {
+                    if (writerClosed.get() || quietWatchMode || quietGatedSessions.contains(sid)) {
+                        return;
+                    }
+                    long commitNow = System.nanoTime();
+                    Long prev = lastAuthHealNs.get(sid);
+                    if (minIntervalNs > 0L && prev != null && (commitNow - prev) < minIntervalNs) {
+                        if (retryOnCooldown) {
+                            sessionsNeedingAuthHeal.add(sid);
+                            queueLock.notifyAll();
+                        }
+                        return;
+                    }
+                    // Purge obsolete queued chunks of sid and reserve full snapshot headroom
+                    // while still holding ManagedSession.outputLock -> queueLock atomically.
+                    removeQueuedOutputForSessionLocked(sid);
+                    int reserveTotal = d.length + PARSER_SELF_HEAL_SYNC.length;
+                    if (queuedOutputBytes + reserveTotal > maxQueuedOutputBytes()) {
+                        evictFairlyForIncomingLocked(sid, reserveTotal);
+                    }
+                    sessionsNeedingSelfHeal.remove(sid);
+                    sessionsNeedingAuthHeal.remove(sid);
+                    lastAuthHealNs.put(sid, commitNow);
+                    int tgt = coalesceChunkTargetBytes();
+                    for (int i = 0; i < d.length; i += tgt) {
+                        int e = Math.min(d.length, i + tgt);
+                        enqueueSessionOutputBypassingQuietGateLocked(
+                                sid,
+                                Arrays.copyOfRange(d, i, e),
+                                true,
+                                true,
+                                UNWATERMARKED_OFFSET,
+                                e >= d.length ? sn.watermark() : UNWATERMARKED_OFFSET);
+                    }
+                    outputQueue.addLast(new PendingOutputChunk(
+                            sid, new byte[0], false, true, true, sn.watermark(), sn.watermark()));
+                    queueLock.notifyAll();
+                }
+            });
+        }
 
 
         private void enqueueSessionOutputBypassingQuietGateLocked(
@@ -2117,50 +2228,64 @@ outputQueue.addLast(new PendingOutputChunk(sid,new byte[0],false,true,true,sn.wa
                 while (!writerClosed.get() && !Thread.currentThread().isInterrupted()) {
                     RawControlFrame nextRawControl = null;
                     WsEnvelope nextFrame = null;
+                    String nextAuthHealSid = null;
                     synchronized (queueLock) {
-                        while (!writerClosed.get()
-                                && rawControlQueue.isEmpty()
-                                && !hasReadyControlFrameLocked()
-                                && (outputQueue.isEmpty() || pauseOutputDrainForTesting)) {
+                        while (!writerClosed.get()) {
+                            nextRawControl = rawControlQueue.pollFirst();
+                            if (nextRawControl != null) {
+                                break;
+                            }
+                            nextFrame = pollNextReadyControlFrameLocked();
+                            if (nextFrame != null) {
+                                break;
+                            }
+                            if (!pauseOutputDrainForTesting) {
+                                long nowNs = System.nanoTime();
+                                nextAuthHealSid = pollReadyAuthHealLocked(nowNs);
+                                if (nextAuthHealSid != null) {
+                                    break;
+                                }
+                                if (!outputQueue.isEmpty()) {
+                                    PendingOutputChunk chunk = outputQueue.pollFirst();
+                                    queuedOutputBytes = Math.max(0, queuedOutputBytes - chunk.data.length);
+                                    addPerSessionBytesLocked(chunk.sessionId, -chunk.data.length);
+                                    if (chunk.replayComplete) {
+                                        nextFrame = (chunk.endOffset >= 0L)
+                                                ? WsEnvelope.sessionReplayCompleteWatermarked(
+                                                        chunk.sessionId, chunk.partialReplay, chunk.endOffset)
+                                                : WsEnvelope.sessionReplayComplete(chunk.sessionId, chunk.partialReplay);
+                                    } else {
+                                        nextFrame = (chunk.endOffset >= 0L)
+                                                ? WsEnvelope.sessionOutputWatermarked(
+                                                        chunk.sessionId,
+                                                        chunk.data,
+                                                        chunk.isReplay,
+                                                        chunk.partialReplay,
+                                                        chunk.startOffset,
+                                                        chunk.endOffset)
+                                                : WsEnvelope.sessionOutput(
+                                                        chunk.sessionId,
+                                                        chunk.data,
+                                                        chunk.isReplay,
+                                                        chunk.partialReplay);
+                                    }
+                                    break;
+                                }
+                                long waitMs = nextAuthHealWaitMsLocked(nowNs);
+                                if (waitMs > 0L) {
+                                    queueLock.wait(waitMs);
+                                    continue;
+                                }
+                            }
                             queueLock.wait();
                         }
                         if (writerClosed.get()) {
                             return;
                         }
-                        nextRawControl = rawControlQueue.pollFirst();
-                        if (nextRawControl == null) {
-                            nextFrame = pollNextReadyControlFrameLocked();
-                        }
-                        if (nextRawControl == null
-                                && nextFrame == null
-                                && !outputQueue.isEmpty()
-                                && !pauseOutputDrainForTesting) {
-                            PendingOutputChunk chunk = outputQueue.pollFirst();
-                            queuedOutputBytes = Math.max(0, queuedOutputBytes - chunk.data.length);
-                            addPerSessionBytesLocked(chunk.sessionId, -chunk.data.length);
-                            if (chunk.replayComplete) {
-                                nextFrame = (chunk.endOffset >= 0L)
-                                        ? WsEnvelope.sessionReplayCompleteWatermarked(
-                                                chunk.sessionId, chunk.partialReplay, chunk.endOffset)
-                                        : WsEnvelope.sessionReplayComplete(chunk.sessionId, chunk.partialReplay);
-                            } else {
-                                nextFrame = (chunk.endOffset >= 0L)
-                                        ? WsEnvelope.sessionOutputWatermarked(
-                                                chunk.sessionId,
-                                                chunk.data,
-                                                chunk.isReplay,
-                                                chunk.partialReplay,
-                                                chunk.startOffset,
-                                                chunk.endOffset)
-                                        : WsEnvelope.sessionOutput(
-                                                chunk.sessionId,
-                                                chunk.data,
-                                                chunk.isReplay,
-                                                chunk.partialReplay);
-                            }
-                        }
                     }
-                    if (nextRawControl != null) {
+                    if (nextAuthHealSid != null) {
+                        enqueueAuthSnapshot(nextAuthHealSid, AUTH_HEAL_COOLDOWN_NS, true);
+                    } else if (nextRawControl != null) {
                         writeRawServerFrame(nextRawControl.opcode(), nextRawControl.payload());
                     } else if (nextFrame != null) {
                         writeFrameDirect(nextFrame);
@@ -2256,7 +2381,9 @@ outputQueue.addLast(new PendingOutputChunk(sid,new byte[0],false,true,true,sn.wa
                         int cols = (frame.cols() != null) ? frame.cols() : 80;
                         int rows = (frame.rows() != null) ? frame.rows() : 24;
                         switchActiveMobileSizedSession(frame.sessionId());
-                        if (ptyManager.resizeSessionFromClient(frame.sessionId(), cols, rows, Boolean.TRUE.equals(frame.forceRedraw()))) enqueueAuthSnapshot(frame.sessionId(), false);
+                        if (ptyManager.resizeSessionFromClient(frame.sessionId(), cols, rows, Boolean.TRUE.equals(frame.forceRedraw()))) {
+                            enqueueAuthSnapshot(frame.sessionId(), FORCE_REDRAW_COOLDOWN_NS, false);
+                        }
                     }
                     case WsEnvelope.TYPE_SESSION_SIGNAL -> {
                         if (frame.sessionId() == null || frame.sessionId().isBlank()) {

@@ -815,16 +815,17 @@ class PosixPtyBridgeSafetyTest(unittest.TestCase):
 
 
     def test_force_redraw_op6_throttled_in_both_bridges(self) -> None:
-        import ast, signal as sig, struct as st, threading, types
+        import ast, struct as st, threading, types
         base = Path(__file__).resolve().parent.parent / "chaos-server/src/main/resources/bridges"
         srcs = {}
         for n, e in (("tmux_raw_bridge.py",'"refresh-client", "-t", client_tty'),("posix_pty_bridge.py","os.kill(pid, signal.SIGWINCH)")):
             s=(base/n).read_text(encoding="utf-8"); srcs[n]=s; self.assertIn("elif op == 6:",s); self.assertIn("last_fr >= 0.150",s); self.assertIn(e,s); compile(s,n,"exec")
         fn = next(x for x in ast.parse(srcs["posix_pty_bridge.py"]).body if isinstance(x, ast.FunctionDef) and x.name == "stdin_to_pty")
+        fake_sig = types.SimpleNamespace(SIGWINCH=28)
         ev, seq, kills = threading.Event(), iter([st.pack(">BI", 6, 4), st.pack(">HH", 80, 24), None]), []
-        ns = {"cols": 80, "rows": 24, "master_fd": 9, "pid": 42, "stop_event": ev, "struct": st, "signal": sig, "fcntl": types.SimpleNamespace(ioctl=lambda *a: None), "termios": types.SimpleNamespace(TIOCSWINSZ=1), "os": types.SimpleNamespace(kill=lambda p, s: kills.append((p, s))), "time": types.SimpleNamespace(monotonic=lambda: 1.0, sleep=lambda _: None), "read_exact": lambda _fd, _n: next(seq), "terminate_child_group": ev.set, "input_cond": threading.Condition()}
+        ns = {"cols": 80, "rows": 24, "master_fd": 9, "pid": 42, "stop_event": ev, "struct": st, "signal": fake_sig, "fcntl": types.SimpleNamespace(ioctl=lambda *a: None), "termios": types.SimpleNamespace(TIOCSWINSZ=1), "os": types.SimpleNamespace(kill=lambda p, s: kills.append((p, s))), "time": types.SimpleNamespace(monotonic=lambda: 1.0, sleep=lambda _: None), "read_exact": lambda _fd, _n: next(seq), "terminate_child_group": ev.set, "input_cond": threading.Condition()}
         exec(compile(ast.Module(body=[fn], type_ignores=[]), "posix_pty_bridge.py", "exec"), ns); ns["stdin_to_pty"]()
-        self.assertEqual(kills, [(42, sig.SIGWINCH)])
+        self.assertEqual(kills, [(42, fake_sig.SIGWINCH)])
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

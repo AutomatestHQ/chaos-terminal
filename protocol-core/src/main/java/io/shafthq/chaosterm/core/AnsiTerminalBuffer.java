@@ -2279,8 +2279,9 @@ public final class AnsiTerminalBuffer {
 public synchronized boolean isSyncOutputActive() { return syncOutputActive;}
 public synchronized boolean forceEndSyncOutput() {
 boolean w=syncOutputActive;syncOutputActive=false;cachedSyncSnapshotWithCursor=null;cachedSyncSnapshotNoCursor=null;syncStartNanos=0L;
-if (w) outputRevision++;return w;
+if (w) bumpRevision();return w;
 }
+private static final byte[] HIST_CLEAR_SCREEN_HOME="\033[H\033[0J".getBytes(StandardCharsets.US_ASCII);
 public synchronized byte[] exportAuthoritativeAnsiSnapshot(int maxBytes) {
 if (maxBytes<=0) return new byte[0];
 byte[] hdr=("\033\\\033[0m\033[?2026l\033[?6l\033[r"+(inAltScreen ? "\033[?1049h" : "\033[?1049l")+"\033[2J\033[H").getBytes(StandardCharsets.UTF_8);
@@ -2298,7 +2299,7 @@ if (sgrMouseEncoding) tr.append("\033[?1006h");
 if (focusReportingEnabled) tr.append("\033[?1004h");
 if (originMode) tr.append("\033[?6h");
 byte[] trl=tr.append("\033[").append((originMode ? clampRange(cr-top,0,Math.max(0,bot-top)) : cr)+1).append(';').append(cc+1).append('H').toString().getBytes(StandardCharsets.UTF_8);
-if (hdr.length+trl.length>=maxBytes) return trl.length<=maxBytes ? trl : Arrays.copyOf(trl,maxBytes);
+if (hdr.length+trl.length>=maxBytes) return trl.length<=maxBytes ? trl : new byte[0];
 int bud=maxBytes-hdr.length-trl.length,lr=clampRange(Math.max(findLastActiveScreenRow(),cr),-1,screen.size()-1);
 byte[] scr=screenAnsi(lr,true,bud);boolean sty=scr.length<=bud;
 if (!sty) { scr=screenAnsi(lr,false,bud);if (scr.length>bud) scr=screenAnsi(lr,false,-bud);}
@@ -2321,6 +2322,7 @@ if (end<=0) continue;
 StringBuilder sb=new StringBuilder(end+16);
 if (sgr && (pfg!=DEFAULT_FG_ARGB || pbg!=DEFAULT_BG_ARGB || pfl!=0)) { sb.append("\033[0m");pfg=DEFAULT_FG_ARGB;pbg=DEFAULT_BG_ARGB;pfl=0;}
 sb.append("\033[").append(r+1).append(";1H");
+int csiPrefixLen=sb.length();
 for (int c=0;c<end;c++) {
 int cp=ml.codePoints[c];if (cp==WIDE_CONT_CELL) continue;
 if (sgr && (ml.fgArgb[c]!=pfg || ml.bgArgb[c]!=pbg || ml.flags[c]!=pfl)) { appendSgr(sb,pfg,pbg,pfl,ml.fgArgb[c],ml.bgArgb[c],ml.flags[c]);pfg=ml.fgArgb[c];pbg=ml.bgArgb[c];pfl=ml.flags[c];}
@@ -2328,7 +2330,7 @@ sb.appendCodePoint(cp==0 ? ' ' : cp);
 if (ml.combiningExtras!=null && c<ml.combiningExtras.length && ml.combiningExtras[c]!=null) sb.append(ml.combiningExtras[c]);
 }
 byte[] rb=sb.toString().getBytes(StandardCharsets.UTF_8);
-if (cap && tot+rb.length>lim) { if (tot==0) { int n=lim;while (n>0 && (rb[n] & 0xC0)==0x80) n--;return Arrays.copyOf(rb,n);} break;}
+if (cap && tot+rb.length>lim) { if (tot==0) { if (lim<=csiPrefixLen) return new byte[0];int n=lim;while (n>csiPrefixLen && (rb[n] & 0xC0)==0x80) n--;return n>csiPrefixLen ? Arrays.copyOf(rb,n) : new byte[0];} break;}
 rowsOut.add(rb);tot += rb.length;
 }
 if (sgr && (pfg!=DEFAULT_FG_ARGB || pbg!=DEFAULT_BG_ARGB || pfl!=0)) { byte[] z="\033[0m".getBytes(StandardCharsets.US_ASCII);rowsOut.add(z);tot += z.length;}
@@ -2336,23 +2338,28 @@ if (cap) Collections.reverse(rowsOut);
 byte[] out=new byte[tot];int p=0;for (byte[] rb : rowsOut) { System.arraycopy(rb,0,out,p,rb.length);p += rb.length;} return out;
 }
 private byte[] histAnsi(int bud) {
-if (rows<=0) return new byte[0];
+if (rows<=0 || bud<=HIST_CLEAR_SCREEN_HOME.length) return new byte[0];
+int effBud=bud-HIST_CLEAR_SCREEN_HOME.length;
 var sel=new ArrayList<byte[]>();int used=0;
 for (int i=historyLines.size()-1;i>=0;i--) {
 StyledLine ln=historyLines.get(i);StringBuilder sb=new StringBuilder(64);
-if (ln!=null) for (StyledSpan sp : ln.spans()) if (sp!=null) sb.append(sp.text());
+if (ln!=null) for (StyledSpan sp : ln.spans()) if (sp!=null && sp.text()!=null) {
+String t=sp.text();
+for (int k=0;k<t.length();k++) { char ch=t.charAt(k);if (ch>=0x20 && ch!=0x7F && (ch<0x80 || ch>0x9F)) sb.append(ch);}
+}
 byte[] lb=sb.toString().getBytes(StandardCharsets.UTF_8);
-if (used+lb.length+2+(((sel.size()+1)+rows-1) / rows) * 16>bud) break;
+if (used+lb.length+2+(((sel.size()+1)+rows-1) / rows) * 16>effBud) break;
 sel.add(lb);used += lb.length+2;
 }
 if (sel.isEmpty()) return new byte[0];
 Collections.reverse(sel);
-var bo=new java.io.ByteArrayOutputStream(Math.min(bud,used+48));
+var bo=new java.io.ByteArrayOutputStream(Math.min(bud,used+48+HIST_CLEAR_SCREEN_HOME.length));
 for (int i=0;i<sel.size();i += rows) {
 int e=Math.min(sel.size(),i+rows);bo.writeBytes("\033[1;1H".getBytes(StandardCharsets.US_ASCII));
 for (int j=i;j<e;j++) { bo.writeBytes(sel.get(j));if (j+1<e) bo.writeBytes(new byte[]{'\r','\n'});}
 bo.writeBytes(("\033["+(e-i)+"S").getBytes(StandardCharsets.US_ASCII));
 }
+bo.writeBytes(HIST_CLEAR_SCREEN_HOME);
 return bo.toByteArray();
 }
 private static void appendSgr(StringBuilder sb,int pfg,int pbg,int pfl,int fg,int bg,int fl) {
