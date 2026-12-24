@@ -1216,6 +1216,141 @@ public final class PtySessionManager implements AutoCloseable {
         return "";
     }
 
+    public static final long WORKTREE_DISPOSE_GRACEFUL_WAIT_MS = 1_500L;
+
+    public boolean tagSessionWorktree(String sessionId, Path worktreeRoot) {
+        if (sessionId == null || sessionId.isBlank() || worktreeRoot == null) {
+            return false;
+        }
+        ManagedSession session = sessionsById.get(sessionId);
+        if (session == null) {
+            return false;
+        }
+        Path canonical = canonicalizeWorktreePath(worktreeRoot);
+        if (canonical == null || canonical.getParent() == null) {
+            return false;
+        }
+        session.worktreeRoot = canonical;
+        return true;
+    }
+
+    public Path sessionWorktreeRoot(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return null;
+        }
+        ManagedSession session = sessionsById.get(sessionId);
+        return session == null ? null : session.worktreeRoot;
+    }
+
+    /**
+     * Disposes only active PTY/tmux sessions bound to {@code worktreeRoot} (canonical {@code realpath}
+     * match or strict child path), sending SIGTERM -> 1.5s graceful wait -> SIGKILL confined to
+     * each matched session's process group while leaving all sibling sessions untouched.
+     */
+    public List<String> disposeWorktreeSessions(Path worktreeRoot) {
+        return disposeWorktreeSessions(worktreeRoot, WORKTREE_DISPOSE_GRACEFUL_WAIT_MS);
+    }
+
+    List<String> disposeWorktreeSessions(Path worktreeRoot, long gracefulWaitMs) {
+        Path canonicalTarget = canonicalizeWorktreePath(worktreeRoot);
+        if (canonicalTarget == null || canonicalTarget.getParent() == null) {
+            return Collections.emptyList();
+        }
+        long clampedWaitMs = Math.max(50L, Math.min(gracefulWaitMs, 5_000L));
+        List<ManagedSession> matched = new ArrayList<>();
+        for (ManagedSession session : sessionsById.values()) {
+            if (sessionMatchesWorktree(session, canonicalTarget)) {
+                matched.add(session);
+            }
+        }
+        if (matched.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<String> disposedIds = new ArrayList<>(matched.size());
+        for (ManagedSession session : matched) {
+            if (!sessionsById.remove(session.sessionId, session)) {
+                continue;
+            }
+            session.markStopRequested();
+            DesktopConsoleMirrorServer mirror = this.desktopMirrorServer;
+            if (mirror != null) {
+                mirror.notifySessionStopped(session.sessionId);
+            }
+            if (session.tmuxSessionName != null) {
+                attachedTmuxSessionIds.remove(session.tmuxSessionName, session.sessionId);
+                detachedTmuxNames.remove(session.tmuxSessionName);
+                killTmuxServerSession(session.tmuxSessionName);
+            }
+            Set<Long> pgids = session.resolveRootShellPid() > 0L
+                    ? procInspector.collectProcessGroupPids(session.resolveRootShellPid())
+                    : Collections.emptySet();
+            session.terminateWorktreeConfined(pgids, clampedWaitMs);
+            procInspector.forgetSession(session.sessionId);
+            disposedIds.add(session.sessionId);
+        }
+        if (!disposedIds.isEmpty()) {
+            broadcastSessionListChanged();
+        }
+        return Collections.unmodifiableList(disposedIds);
+    }
+
+    private static boolean sessionMatchesWorktree(ManagedSession session, Path canonicalTarget) {
+        if (session == null || canonicalTarget == null) {
+            return false;
+        }
+        Path tagged = session.worktreeRoot;
+        if (tagged != null && (tagged.equals(canonicalTarget) || tagged.startsWith(canonicalTarget))) {
+            return true;
+        }
+        String rawCwd = session.cwd;
+        if (rawCwd != null && !rawCwd.isBlank()) {
+            Path cwdPath = canonicalizeWorktreePath(Path.of(rawCwd));
+            return cwdPath != null && (cwdPath.equals(canonicalTarget) || cwdPath.startsWith(canonicalTarget));
+        }
+        return false;
+    }
+
+    static Path resolveWorktreeRoot(String rawCwd) {
+        if (rawCwd == null || rawCwd.isBlank()) {
+            return null;
+        }
+        try {
+            Path canonical = canonicalizeWorktreePath(Path.of(rawCwd));
+            if (canonical == null) {
+                return null;
+            }
+            Path cursor = canonical;
+            for (int depth = 0; depth < 32 && cursor != null; depth++) {
+                Path dotGit = cursor.resolve(".git");
+                if (Files.exists(dotGit, LinkOption.NOFOLLOW_LINKS)) {
+                    return cursor;
+                }
+                cursor = cursor.getParent();
+            }
+            return canonical;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    static Path canonicalizeWorktreePath(Path rawPath) {
+        if (rawPath == null) {
+            return null;
+        }
+        try {
+            if (Files.exists(rawPath)) {
+                return rawPath.toRealPath();
+            }
+            return rawPath.toAbsolutePath().normalize();
+        } catch (IOException | RuntimeException ignored) {
+            try {
+                return rawPath.toAbsolutePath().normalize();
+            } catch (RuntimeException ex) {
+                return null;
+            }
+        }
+    }
+
     public boolean stopSession(String id, boolean force) {
         Objects.requireNonNull(id, "id must not be null");
         ManagedSession session = sessionsById.remove(id);
@@ -3016,6 +3151,7 @@ public final class PtySessionManager implements AutoCloseable {
         volatile String title;
         volatile boolean customTitleLocked = false;
         volatile String cwd;
+        volatile Path worktreeRoot;
         final String backend;
         final String tmuxSessionName;
         final long createdEpochMillis;
@@ -3072,6 +3208,7 @@ public final class PtySessionManager implements AutoCloseable {
             this.baseTitle = baseTitle;
             this.title = title;
             this.cwd = cwd;
+            this.worktreeRoot = resolveWorktreeRoot(cwd);
             this.cols = cols;
             this.rows = rows;
             this.backend = backend;
@@ -4023,6 +4160,47 @@ public final class PtySessionManager implements AutoCloseable {
                     if (!process.waitFor(300, TimeUnit.MILLISECONDS)) {
                         process.destroyForcibly();
                     }
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                process.destroyForcibly();
+            }
+            if (tmuxSessionName != null) {
+                detachTmuxPipePaneQuietly(tmuxSessionName);
+            }
+        }
+
+        void terminateWorktreeConfined(Set<Long> pgidPids, long gracefulWaitMs) {
+            if (usesFramedBridge && process.isAlive()) {
+                synchronized (writeLock) {
+                    try {
+                        bridgeOut.writeByte(BRIDGE_OP_CLOSE);
+                        bridgeOut.writeInt(0);
+                        bridgeOut.flush();
+                        bridgeOut.close();
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+            long selfPid = ProcessHandle.current().pid();
+            if (pgidPids != null) {
+                for (Long pid : pgidPids) {
+                    if (pid != null && pid > 1L && pid != selfPid) {
+                        ProcessHandle.of(pid).ifPresent(ProcessHandle::destroy);
+                    }
+                }
+            }
+            process.destroy();
+            try {
+                if (!process.waitFor(gracefulWaitMs, TimeUnit.MILLISECONDS)) {
+                    if (pgidPids != null) {
+                        for (Long pid : pgidPids) {
+                            if (pid != null && pid > 1L && pid != selfPid) {
+                                ProcessHandle.of(pid).ifPresent(ProcessHandle::destroyForcibly);
+                            }
+                        }
+                    }
+                    process.destroyForcibly();
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();

@@ -685,6 +685,14 @@ public final class MainActivity extends Activity
 
     @Override
     protected void onPause() {
+        if (voicePttController != null) {
+            int before = voicePttController.emittedFrames().size();
+            voicePttController.onPause(activeSessionId == null ? "ptt" : activeSessionId);
+            java.util.List<String> frames = voicePttController.emittedFrames();
+            if (wsClient != null && frames.size() > before) {
+                wsClient.sendVoicePttFrame(frames.get(frames.size() - 1));
+            }
+        }
         persistWorkspaceSnapshotAsync();
         mainHandler.removeCallbacks(watchStateHeartbeatRunnable);
         sendActiveSessionWatchState(false);
@@ -2715,7 +2723,17 @@ public final class MainActivity extends Activity
         }
         if (action == android.view.MotionEvent.ACTION_UP
                 || action == android.view.MotionEvent.ACTION_CANCEL) {
-            voicePttController.release(activeSessionId == null ? "ptt" : activeSessionId);
+            int before = voicePttController.emittedFrames().size();
+            String sid = activeSessionId == null ? "ptt" : activeSessionId;
+            if (action == android.view.MotionEvent.ACTION_CANCEL) {
+                voicePttController.cancel(sid);
+            } else {
+                voicePttController.release(sid);
+            }
+            java.util.List<String> frames = voicePttController.emittedFrames();
+            if (wsClient != null && frames.size() > before) {
+                wsClient.sendVoicePttFrame(frames.get(frames.size() - 1));
+            }
             return true;
         }
         return true;

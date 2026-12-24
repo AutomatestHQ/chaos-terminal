@@ -26,6 +26,7 @@ public final class VoicePttController {
     private State state = State.IDLE;
     private long streamStartedAtMs;
     private long lastVoiceAtMs;
+    private String stagedTranscript = "";
     private final List<String> emitted = new ArrayList<>();
 
     public VoicePttController(BooleanSupplier permissionGranted, LongSupplier clockMs) {
@@ -79,6 +80,46 @@ public final class VoicePttController {
                             VoicePttFrames.TYPE_END, sessionId, emitted.size() + 1L, new byte[0], null)));
         }
         state = State.IDLE;
+    }
+
+    /** Fail-close audio capture release on {@code ACTION_CANCEL}. */
+    public void cancel(String sessionId) {
+        release(sessionId);
+    }
+
+    /** Fail-close audio capture release on {@code Activity.onPause()}. */
+    public void onPause(String sessionId) {
+        release(sessionId);
+    }
+
+    /**
+     * Stages a recognized transcript for mobile composer preview with zero raw CR/LF bytes so
+     * speech never auto-executes a PTY command on button release.
+     */
+    public String stageTranscriptPreview(String rawTranscript) {
+        stagedTranscript = VoicePttFrames.sanitizeStagedTranscript(rawTranscript);
+        return stagedTranscript;
+    }
+
+    public String stagedTranscript() {
+        return stagedTranscript;
+    }
+
+    /**
+     * Consumes the staged transcript upon explicit {@code [Insert]} ({@code sendWithNewline=false})
+     * or {@code [Send]} ({@code sendWithNewline=true}) confirmation.
+     */
+    public String consumeStagedTranscript(boolean sendWithNewline) {
+        String current = stagedTranscript;
+        stagedTranscript = "";
+        if (current.isEmpty()) {
+            return "";
+        }
+        return sendWithNewline ? (current + "\n") : current;
+    }
+
+    public void clearStagedTranscript() {
+        stagedTranscript = "";
     }
 
     public boolean bargeIn(String sessionId) {

@@ -281,6 +281,27 @@ public final class CompanionHudLiveSourceTest {
         Assert.assertFalse(dup.visible());
     }
 
+    @Test
+    public void acpQuota32003PropagatesFromControlHudAndEnvOverride() throws Exception {
+        Path dir = Files.createTempDirectory("chaosterm-acp32003-hud");
+        Path status = dir.resolve("terminal-hud.json");
+        Files.writeString(
+                status,
+                "{\"usage_budget\":{\"pct\":80,\"acp_error_code\":-32003}}",
+                StandardCharsets.UTF_8);
+        CompanionHudAlerts.Snapshot fromFile =
+                CompanionHudLiveSource.read(
+                        isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, status.toAbsolutePath().toString()));
+        Assert.assertTrue(fromFile.usageBudget().quotaExhausted());
+        Assert.assertTrue(CompanionHudAlerts.formatPillBar(fromFile).contains("QUOTA-32003"));
+
+        CompanionHudAlerts.Snapshot fromEnv =
+                CompanionHudLiveSource.read(
+                        isolated(CompanionHudLiveSource.ENV_ACP_ERROR_CODE, "-32003"));
+        Assert.assertTrue(fromEnv.usageBudget().quotaExhausted());
+        Assert.assertEquals(CompanionHudAlerts.dominantTone(fromEnv), "amber");
+    }
+
     private static Map<String, String> isolated(String... kv) {
         Map<String, String> env = new HashMap<String, String>();
         env.put(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, "/no/such/chaosterm-control-hud.json");

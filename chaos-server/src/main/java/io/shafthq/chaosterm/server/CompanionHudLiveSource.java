@@ -33,6 +33,7 @@ public final class CompanionHudLiveSource {
     public static final String ENV_STATUS_ROOT = "CHAOSTERM_COMPANION_STATUS_ROOT";
     public static final String ENV_CONTROL_STATUS_FILE = "CHAOS_CONTROL_HUD_STATUS_FILE";
     public static final String ENV_KEEPALIVE_URL = "CHAOSTERM_MCP_KEEPALIVE_URL";
+    public static final String ENV_ACP_ERROR_CODE = "CHAOSTERM_ACP_ERROR_CODE";
     public static final long LSP_HEAP_ALERT_BYTES = 1_536L * 1024L * 1024L;
     public static final int MAX_PROC_SCAN = 1_024;
     public static final long MAX_STATUS_FILE_BYTES = 4_096L;
@@ -91,6 +92,10 @@ public final class CompanionHudLiveSource {
         boolean lsp = lspOverride != null ? lspOverride.booleanValue() : scanLspHeapAlert();
         if (guard == null) {
             guard = BrowserGuardPillMapper.GuardSnapshot.empty();
+        }
+        Integer acpOverride = parseIntOverride(safeEnv.get(ENV_ACP_ERROR_CODE));
+        if (acpOverride != null && acpOverride.intValue() != 0) {
+            budget = new CompanionHudAlerts.UsageBudget(budget.pct(), acpOverride.intValue());
         }
         return new CompanionHudAlerts.Snapshot(mcp, lsp, guard, kernel, cwv, bridge, dq, budget, stuck, tier);
     }
@@ -371,6 +376,18 @@ public final class CompanionHudLiveSource {
             return Boolean.FALSE;
         }
         return null;
+    }
+
+    private static Integer parseIntOverride(String raw) {
+        String trimmed = trimToEmpty(raw);
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(Integer.parseInt(trimmed));
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 
     private static boolean looksCopyleft(String cmdline) {

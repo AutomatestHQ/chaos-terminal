@@ -23,6 +23,8 @@ public final class CompanionHudAlerts {
     public static final String PILL_FLAG_SECURE = "FLAG-SECURE";
     public static final String PILL_DLQ = "DLQ";
     public static final String PILL_QUOTA = "QUOTA";
+    public static final String PILL_ACP_QUOTA = "QUOTA-32003";
+    public static final int ACP_QUOTA_ERROR_CODE = -32003;
     public static final String PILL_STUCK = "STUCK";
     public static final String PILL_TIER = "TIER";
     public static final String TONE_RED = "red";
@@ -57,10 +59,12 @@ public final class CompanionHudAlerts {
         public boolean visible() { return deadLetters > 0; }
     }
 
-    public record UsageBudget(int pct) {
+    public record UsageBudget(int pct, int acpErrorCode) {
         public UsageBudget { pct = Math.max(0, Math.min(100, pct)); }
-        public static UsageBudget empty() { return new UsageBudget(0); }
-        public boolean visible() { return pct > 0; }
+        public UsageBudget(int pct) { this(pct, 0); }
+        public static UsageBudget empty() { return new UsageBudget(0, 0); }
+        public boolean quotaExhausted() { return acpErrorCode == ACP_QUOTA_ERROR_CODE; }
+        public boolean visible() { return pct > 0 || quotaExhausted(); }
     }
 
     public record StuckDetector(boolean alert, String pattern) {
@@ -156,7 +160,7 @@ public final class CompanionHudAlerts {
         }
         MobileBridge bridge = parseBridge(map.get("mobile_bridge"));
         DurableQueue dq = parseQueue(map.get("durable_queue"));
-        UsageBudget budget = parseBudget(map.get("usage_budget"));
+        UsageBudget budget = parseBudget(map.get("usage_budget"), map);
         StuckDetector stuck = parseStuck(map.get("stuck_detector"));
         String tier = normalizeTier(stringField(map, "isolation_tier", "isolationTier"));
         return new Snapshot(mcp, lsp, BrowserGuardPillMapper.parse(guard), kernel, cwv, bridge, dq, budget, stuck, tier);
@@ -191,7 +195,8 @@ public final class CompanionHudAlerts {
                 .append(",\"binder_alive\":").append(snap.mobileBridge().binderAlive())
                 .append(",\"flag_secure_hit\":").append(snap.mobileBridge().flagSecureHit()).append("}");
         sb.append(",\"durable_queue\":{\"dead_letters\":").append(snap.durableQueue().deadLetters()).append("}");
-        sb.append(",\"usage_budget\":{\"pct\":").append(snap.usageBudget().pct()).append("}");
+        sb.append(",\"usage_budget\":{\"pct\":").append(snap.usageBudget().pct())
+                .append(",\"acp_error_code\":").append(snap.usageBudget().acpErrorCode()).append("}");
         sb.append(",\"stuck_detector\":{\"alert\":").append(snap.stuckDetector().alert())
                 .append(",\"pattern\":");
         appendJsonString(sb, snap.stuckDetector().pattern());
@@ -237,6 +242,9 @@ public final class CompanionHudAlerts {
         }
         if (snap.durableQueue().deadLetters() > 0) {
             out.add(new BrowserGuardPillMapper.Pill(PILL_DLQ + ":" + snap.durableQueue().deadLetters(), BrowserGuardPillMapper.TONE_AMBER));
+        }
+        if (snap.usageBudget().quotaExhausted()) {
+            out.add(new BrowserGuardPillMapper.Pill(PILL_ACP_QUOTA, BrowserGuardPillMapper.TONE_AMBER));
         }
         if (snap.usageBudget().pct() > 0) {
             String tone = snap.usageBudget().pct() >= 90 ? TONE_RED : BrowserGuardPillMapper.TONE_AMBER;
@@ -406,13 +414,22 @@ public final class CompanionHudAlerts {
         return new DurableQueue(intField(m, "dead_letters", "deadLetters"));
     }
 
-    private static UsageBudget parseBudget(Object raw) {
-        if (!(raw instanceof Map)) {
-            return UsageBudget.empty();
+    private static UsageBudget parseBudget(Object raw, Map<String, Object> root) {
+        int pct = 0;
+        int acpCode = 0;
+        if (raw instanceof Map) {
+            Map<?, ?> m = (Map<?, ?>) raw;
+            pct = intField(m, "pct");
+            acpCode = intField(m, "acp_error_code", "acpErrorCode", "error_code");
         }
-        @SuppressWarnings("unchecked")
-        Map<String, Object> m = (Map<String, Object>) raw;
-        return new UsageBudget(intField(m, "pct"));
+        if (acpCode == 0 && root != null) {
+            acpCode = intField(root, "acp_error_code", "acpErrorCode", "rpc_error_code");
+            if (acpCode == 0 && root.get("rpc_error") instanceof Map) {
+                Map<?, ?> rpc = (Map<?, ?>) root.get("rpc_error");
+                acpCode = intField(rpc, "code", "error_code");
+            }
+        }
+        return new UsageBudget(pct, acpCode);
     }
 
     private static StuckDetector parseStuck(Object raw) {
@@ -447,7 +464,7 @@ public final class CompanionHudAlerts {
         return false;
     }
 
-    private static int intField(Map<String, Object> map, String... keys) {
+    private static int intField(Map<?, ?> map, String... keys) {
         for (int i = 0; i < keys.length; i++) {
             Object value = map.get(keys[i]);
             if (value instanceof Number) {

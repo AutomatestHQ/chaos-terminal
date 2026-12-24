@@ -161,4 +161,43 @@ public final class CompanionHudAndLeaseSummaryTest {
         Assert.assertEquals(OverlayPillComposer.compose("", "LEASE 12s", ""), "LEASE 12s");
         Assert.assertFalse(OverlayPillComposer.emitsSigwinch());
     }
+
+    @Test
+    public void acpQuota32003AndMcpFullArgsDigestVerifyCloseGhsaF2g4() {
+        CompanionHudAlerts.Snapshot acpQuota =
+                CompanionHudAlerts.parseStatusJson("{\"rpc_error\":{\"code\":-32003,\"message\":\"quota exhausted\"}}");
+        Assert.assertTrue(acpQuota.visible());
+        Assert.assertTrue(acpQuota.usageBudget().quotaExhausted());
+        Assert.assertEquals(acpQuota.usageBudget().acpErrorCode(), CompanionHudAlerts.ACP_QUOTA_ERROR_CODE);
+        Assert.assertTrue(CompanionHudAlerts.formatPillBar(acpQuota).contains(CompanionHudAlerts.PILL_ACP_QUOTA));
+        Assert.assertEquals(CompanionHudAlerts.dominantTone(acpQuota), BrowserGuardPillMapper.TONE_AMBER);
+        Assert.assertFalse(CompanionHudAlerts.emitsSigwinch());
+        CompanionHudAlerts.Snapshot roundTrip = CompanionHudAlerts.parseStatusJson(CompanionHudAlerts.toJson(acpQuota));
+        Assert.assertTrue(roundTrip.usageBudget().quotaExhausted());
+
+        String mcpPayload =
+                "{\"tool\":\"shell.exec\",\"arguments\":{\"cmd\":\"git push --force\",\"token\":\"Bearer tok_live_999\"}}";
+        String goodSha = LeaseStepSummaryFormatter.sha256Hex(mcpPayload);
+        AguiInterruptEnvelope.Interrupt valid =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant", "run", "intr-mcp", goodSha, "single", "nonce-1", 1L, mcpPayload);
+        Assert.assertTrue(LeaseStepSummaryFormatter.verifyPayloadDigest(valid));
+        LeaseStepSummaryFormatter.Summary summary = LeaseStepSummaryFormatter.fromInterrupt(valid);
+        Assert.assertEquals(summary.stepCount(), 1);
+        Assert.assertTrue(summary.fullArgv().contains("shell.exec"), summary.fullArgv());
+        Assert.assertTrue(summary.fullArgv().contains("git push --force"), summary.fullArgv());
+        Assert.assertFalse(summary.fullArgv().contains("tok_live_999"), summary.fullArgv());
+
+        AguiInterruptEnvelope.Interrupt tampered =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant",
+                        "run",
+                        "intr-mcp",
+                        "0000000000000000000000000000000000000000000000000000000000000000",
+                        "single",
+                        "nonce-2",
+                        1L,
+                        mcpPayload);
+        Assert.assertFalse(LeaseStepSummaryFormatter.verifyPayloadDigest(tampered));
+    }
 }

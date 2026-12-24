@@ -16,8 +16,10 @@ public final class VoicePttFrames {
     public static final String TYPE_END = "VOICE_PTT_END";
     public static final String TYPE_BARGE_IN = "VOICE_BARGE_IN_ABORT";
     public static final String TYPE_STATUS = "CC_SESSION_STATUS_DELTA";
+    public static final String TYPE_TRANSCRIPT_PREVIEW = "VOICE_TRANSCRIPT_PREVIEW";
     public static final int MAX_OPUS_CHUNK_BYTES = 4_096;
     public static final int MAX_JSON_CHARS = 8_192;
+    public static final int MAX_TRANSCRIPT_CHARS = 2_048;
     public static final int SAMPLE_RATE_HZ = 16_000;
 
     public record Frame(String type, String sessionId, long seq, byte[] opus, String statusText) {}
@@ -43,6 +45,9 @@ public final class VoicePttFrames {
         if (TYPE_STATUS.equals(type) && frame.statusText() != null) {
             map.put("status", SensitiveTokenRedactor.redact(frame.statusText()));
         }
+        if (TYPE_TRANSCRIPT_PREVIEW.equals(type)) {
+            map.put("transcript", sanitizeStagedTranscript(frame.statusText()));
+        }
         String json = AguiCanonicalJson.canonicalize(map);
         if (json.length() > MAX_JSON_CHARS) {
             throw new IllegalArgumentException("voice frame exceeds JSON cap");
@@ -65,8 +70,44 @@ public final class VoicePttFrames {
                 throw new IllegalArgumentException("opus chunk size out of bounds");
             }
         }
-        String status = StrictJson.optString(map, "status");
+        String status = TYPE_TRANSCRIPT_PREVIEW.equals(type)
+                ? sanitizeStagedTranscript(StrictJson.optString(map, "transcript"))
+                : StrictJson.optString(map, "status");
         return new Frame(type, sessionId, seq == null ? 0L : seq.longValue(), opus, status);
+    }
+
+    /**
+     * Stages a voice transcript for mobile composer preview with zero raw CR/LF bytes so speech
+     * can never auto-execute a PTY command without explicit user confirmation.
+     */
+    public static String sanitizeStagedTranscript(String rawTranscript) {
+        if (rawTranscript == null) {
+            return "";
+        }
+        String redacted = SensitiveTokenRedactor.redact(rawTranscript);
+        StringBuilder out = new StringBuilder(Math.min(redacted.length(), MAX_TRANSCRIPT_CHARS));
+        boolean pendingSpace = false;
+        for (int i = 0; i < redacted.length() && out.length() < MAX_TRANSCRIPT_CHARS; i++) {
+            char c = redacted.charAt(i);
+            if (c == '\r' || c == '\n' || c == '\t' || c == ' ') {
+                if (out.length() > 0) {
+                    pendingSpace = true;
+                }
+                continue;
+            }
+            if (c < 0x20 || c == 0x7F) {
+                continue;
+            }
+            if (pendingSpace) {
+                if (out.length() + 1 >= MAX_TRANSCRIPT_CHARS) {
+                    break;
+                }
+                out.append(' ');
+                pendingSpace = false;
+            }
+            out.append(c);
+        }
+        return out.toString();
     }
 
     public static int idleAudioFramesEmitted(boolean pttPressed, int attemptedChunks) {
@@ -85,7 +126,8 @@ public final class VoicePttFrames {
                 && !TYPE_CHUNK.equals(normalized)
                 && !TYPE_END.equals(normalized)
                 && !TYPE_BARGE_IN.equals(normalized)
-                && !TYPE_STATUS.equals(normalized)) {
+                && !TYPE_STATUS.equals(normalized)
+                && !TYPE_TRANSCRIPT_PREVIEW.equals(normalized)) {
             throw new IllegalArgumentException("unsupported voice frame type");
         }
         return normalized;

@@ -48,11 +48,30 @@ public final class Wave34ApprovalAndVoiceTest {
         Assert.assertTrue(barge.press("sid"));
         Assert.assertTrue(barge.bargeIn("sid"));
         Assert.assertEquals(barge.state(), VoicePttController.State.IDLE);
+
+        // Fail-close release on ACTION_CANCEL and onPause, plus preview staging without auto-Enter
+        VoicePttController staged = new VoicePttController(() -> true, () -> now[0]);
+        Assert.assertTrue(staged.press("sid"));
+        staged.cancel("sid");
+        Assert.assertEquals(staged.state(), VoicePttController.State.IDLE);
+        Assert.assertTrue(staged.press("sid"));
+        staged.onPause("sid");
+        Assert.assertEquals(staged.state(), VoicePttController.State.IDLE);
+        String preview = staged.stageTranscriptPreview("git status\r\nwhoami");
+        Assert.assertEquals(preview, "git status whoami");
+        Assert.assertFalse(preview.contains("\n"));
+        Assert.assertEquals(staged.consumeStagedTranscript(false), "git status whoami");
+        Assert.assertEquals(staged.stagedTranscript(), "");
+        staged.stageTranscriptPreview("mvn test");
+        Assert.assertEquals(staged.consumeStagedTranscript(true), "mvn test\n");
     }
 
     @Test
     public void statusPillRedactsSecretsAndNeverEmitsSigwinch() {
         Assert.assertFalse(StatusPillOverlay.formatLabel("Authorization: Bearer tok_live_123").contains("tok_live_123"));
         Assert.assertEquals(StatusPillOverlay.formatLabel(null), "");
+        Assert.assertEquals(StatusPillOverlay.formatQuotaBadge(-32003), "QUOTA-32003");
+        Assert.assertEquals(StatusPillOverlay.formatQuotaBadge(0), "");
+        Assert.assertFalse(AguiInterruptApprovalSheet.emitsSigwinch());
     }
 }

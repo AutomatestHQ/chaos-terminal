@@ -127,6 +127,27 @@ public final class LeaseStepSummaryFormatter {
         return false;
     }
 
+    /**
+     * Constant-time SHA-256 verification of the signed interrupt payload against {@code payloadSha256}.
+     * Fails closed when either digest or payload is missing or mismatched.
+     */
+    public static boolean verifyPayloadDigest(AguiInterruptEnvelope.Interrupt interrupt) {
+        if (interrupt == null || interrupt.canonicalPayload() == null || interrupt.payloadSha256() == null) {
+            return false;
+        }
+        String expectedHex = interrupt.payloadSha256().trim().toLowerCase(Locale.ROOT);
+        if (expectedHex.length() != 64) {
+            return false;
+        }
+        String computedHex = sha256Hex(interrupt.canonicalPayload());
+        if (computedHex.length() != 64) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+                expectedHex.getBytes(StandardCharsets.US_ASCII),
+                computedHex.getBytes(StandardCharsets.US_ASCII));
+    }
+
     static String declaredStepsSha256(String canonicalPayload) {
         if (canonicalPayload == null) {
             return "";
@@ -177,6 +198,9 @@ public final class LeaseStepSummaryFormatter {
                 Step single = stepFromValue(map.get("argv"));
                 if (single == null) {
                     single = stepFromValue(map.get("command"));
+                }
+                if (single == null) {
+                    single = mcpToolStepFromMap(map);
                 }
                 if (single != null) {
                     return Collections.singletonList(single);
@@ -233,6 +257,39 @@ public final class LeaseStepSummaryFormatter {
             return argv.isEmpty() ? null : new Step(argv);
         }
         return null;
+    }
+
+    private static Step mcpToolStepFromMap(Map<String, Object> map) {
+        Object toolRaw = map.get("tool");
+        if (toolRaw == null) {
+            toolRaw = map.get("tool_name");
+        }
+        if (toolRaw == null) {
+            toolRaw = map.get("toolName");
+        }
+        if (!(toolRaw instanceof String)) {
+            return null;
+        }
+        String tool = ((String) toolRaw).trim();
+        if (tool.isEmpty()) {
+            return null;
+        }
+        Object argsRaw = map.get("arguments");
+        if (argsRaw == null) {
+            argsRaw = map.get("args");
+        }
+        List<String> argv = new ArrayList<String>();
+        argv.add(tool);
+        if (argsRaw != null) {
+            String canonicalArgs = SensitiveTokenRedactor.redact(AguiCanonicalJson.canonicalize(argsRaw));
+            if (canonicalArgs.length() > MAX_ARGV_CHARS) {
+                canonicalArgs = canonicalArgs.substring(0, MAX_ARGV_CHARS);
+            }
+            if (!canonicalArgs.isEmpty()) {
+                argv.add(canonicalArgs);
+            }
+        }
+        return new Step(argv);
     }
 
     static List<String> splitCommand(String command) {

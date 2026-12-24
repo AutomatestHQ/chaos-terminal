@@ -94,7 +94,7 @@ public final class LinuxProcTreeInspector {
     private static final Pattern COPILOT_PATH_SEGMENT = Pattern.compile(
             "(?i)(?:@github/copilot(?:-cli)?|(?:^|[/\\\\])(copilot|gh-copilot)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$))");
     private static final Pattern OPENCODE_PATH_SEGMENT = Pattern.compile(
-            "(?i)(?:^|[/\\\\])(opencode|opencode-ai)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$)");
+            "(?i)(?:^|[/\\\\])(opencode|opencode-ai|opencode-native)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$)");
     private static final Pattern CRUSH_PATH_SEGMENT = Pattern.compile(
             "(?i)(?:^|[/\\\\])(crush)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$)");
     private static final Pattern CURSOR_PATH_SEGMENT = Pattern.compile(
@@ -167,6 +167,53 @@ public final class LinuxProcTreeInspector {
         if (sessionId != null) {
             sessionChildCpuByPid.remove(sessionId);
         }
+    }
+
+    /**
+     * Collects bounded process-group and descendant PIDs belonging strictly to {@code rootPid}
+     * (excluding PID <= 1 and the current daemon JVM PID) for scoped per-worktree session disposal.
+     */
+    public Set<Long> collectProcessGroupPids(long rootPid) {
+        if (rootPid <= 1L || !Files.isDirectory(procRoot)) {
+            return Collections.emptySet();
+        }
+        RawProcStat rootStat = readStat(rootPid);
+        if (rootStat == null) {
+            return Collections.emptySet();
+        }
+        long selfPid = ProcessHandle.current().pid();
+        Set<Long> pids = new HashSet<>();
+        for (ProcNode node : collectSubtree(rootStat)) {
+            long p = node.stat.pid;
+            if (p > 1L && p != selfPid) {
+                pids.add(p);
+            }
+        }
+        long targetPgrp = rootStat.pgrp;
+        long selfPgrp = 0L;
+        RawProcStat selfStat = readStat(selfPid);
+        if (selfStat != null) {
+            selfPgrp = selfStat.pgrp;
+        }
+        if (targetPgrp > 1L && targetPgrp != selfPgrp) {
+            try (DirectoryStream<Path> dirs = Files.newDirectoryStream(procRoot)) {
+                for (Path entry : dirs) {
+                    if (pids.size() >= MAX_PROC_NODES) {
+                        break;
+                    }
+                    long pid = parsePositiveLong(entry.getFileName().toString());
+                    if (pid <= 1L || pid == selfPid || pids.contains(pid)) {
+                        continue;
+                    }
+                    RawProcStat st = readStat(pid);
+                    if (st != null && st.pgrp == targetPgrp && st.state != 'Z') {
+                        pids.add(pid);
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
+        return Collections.unmodifiableSet(pids);
     }
 
     public long resolveDirectPtyShellChildPid(long bridgePid) {
@@ -513,7 +560,9 @@ public final class LinuxProcTreeInspector {
                         || commLow.equals("agy-cli")) {
                     return new ClassifiedCommand(AgentKind.AGY, "agy", false, false);
                 }
-                if (isExactOrDelimitedComm(commLow, "opencode") || isExactOrDelimitedComm(commLow, "opencode-ai")) {
+                if (isExactOrDelimitedComm(commLow, "opencode")
+                        || isExactOrDelimitedComm(commLow, "opencode-ai")
+                        || isExactOrDelimitedComm(commLow, "opencode-native")) {
                     return new ClassifiedCommand(AgentKind.OPENCODE, "opencode", false, false);
                 }
                 if (isExactOrDelimitedComm(commLow, "crush")) {
@@ -574,7 +623,9 @@ public final class LinuxProcTreeInspector {
                 || (fullToken != null && COPILOT_PATH_SEGMENT.matcher(fullToken).find())) {
             return new AgentMatch(AgentKind.COPILOT, "copilot");
         }
-        if ("opencode".equals(cleanBase) || "opencode-ai".equals(cleanBase)
+        if ("opencode".equals(cleanBase)
+                || "opencode-ai".equals(cleanBase)
+                || "opencode-native".equals(cleanBase)
                 || (fullToken != null && OPENCODE_PATH_SEGMENT.matcher(fullToken).find())) {
             return new AgentMatch(AgentKind.OPENCODE, "opencode");
         }

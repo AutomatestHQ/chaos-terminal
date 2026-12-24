@@ -372,6 +372,58 @@ public final class Pdca1ServerEngineTest {
         }
     }
 
+    @Test
+    public void ptySessionManager_disposeWorktreeSessionsReapsTargetWithoutDisturbingSiblings() throws Exception {
+        if (PtySessionManager.isWindowsHost()) {
+            return;
+        }
+        Path root = Files.createTempDirectory("chaosterm-wt-dispose-");
+        Path wtA = Files.createDirectories(root.resolve("wt"));
+        Path wtA2 = Files.createDirectories(root.resolve("wt2"));
+        Path wtB = Files.createDirectories(root.resolve("sibling"));
+        try (PtySessionManager mgr = new PtySessionManager(false, null, "headless")) {
+            SessionSummary sA = mgr.startSession("wt-a", wtA.toString(), 80, 24, "/bin/sh");
+            SessionSummary sA2 = mgr.startSession("wt-a2", wtA2.toString(), 80, 24, "/bin/sh");
+            SessionSummary sB = mgr.startSession("wt-b", wtB.toString(), 80, 24, "/bin/sh");
+            Assert.assertEquals(mgr.sessionWorktreeRoot(sA.sessionId()), wtA.toRealPath());
+
+            // Filesystem root must fail closed and dispose nothing
+            Assert.assertTrue(mgr.disposeWorktreeSessions(Path.of("/"), 200L).isEmpty());
+
+            List<String> disposed = mgr.disposeWorktreeSessions(wtA, 400L);
+            Assert.assertEquals(disposed, List.of(sA.sessionId()));
+
+            List<String> remainingIds = mgr.listSessions().stream().map(SessionSummary::sessionId).toList();
+            Assert.assertFalse(remainingIds.contains(sA.sessionId()), "Target worktree session must be disposed");
+            Assert.assertTrue(remainingIds.contains(sA2.sessionId()), "Prefix-neighbor /wt2 must stay alive");
+            Assert.assertTrue(remainingIds.contains(sB.sessionId()), "Sibling worktree session must stay alive");
+        } finally {
+            deleteRecursively(root);
+        }
+    }
+
+    @Test
+    public void linuxProcTreeInspector_recognizesOpencodeNativeAndCollectsConfinedPgid() throws Exception {
+        LinuxProcTreeInspector.ClassifiedCommand ocNative = LinuxProcTreeInspector.classifyArgv(
+                "opencode-native", List.of("/usr/local/bin/opencode-native", "--tui"));
+        Assert.assertEquals(ocNative.agentKind(), AgentKind.OPENCODE);
+        Assert.assertEquals(ocNative.normalizedName(), "opencode");
+
+        Path fakeProc = Files.createTempDirectory("chaosterm-pgid-proc-");
+        try {
+            writeSyntheticProc(fakeProc, 300L, "bash", 'S', 1L, 300L, 300L, 10L, 5L, List.of("/bin/bash"));
+            writeSyntheticProc(fakeProc, 301L, "sleep", 'S', 300L, 300L, 300L, 1L, 0L, List.of("sleep", "60"));
+            writeSyntheticProc(fakeProc, 400L, "bash", 'S', 1L, 400L, 400L, 10L, 5L, List.of("/bin/bash"));
+            LinuxProcTreeInspector inspector = new LinuxProcTreeInspector(fakeProc);
+            java.util.Set<Long> pgids = inspector.collectProcessGroupPids(300L);
+            Assert.assertTrue(pgids.contains(300L));
+            Assert.assertTrue(pgids.contains(301L));
+            Assert.assertFalse(pgids.contains(400L), "Sibling PGID must never be collected");
+        } finally {
+            deleteRecursively(fakeProc);
+        }
+    }
+
     private static void writeSyntheticProc(
             Path procRoot,
             long pid,

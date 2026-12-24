@@ -38,6 +38,22 @@ public final class VoicePttAndEmergencyStopTest {
                         new byte[0],
                         "Authorization: Bearer tok_live_123"));
         Assert.assertFalse(status.contains("tok_live_123"));
+
+        String staged = VoicePttFrames.sanitizeStagedTranscript("git status\r\nrm -rf /\nAuthorization: Bearer tok_secret_9");
+        Assert.assertFalse(staged.contains("\n"));
+        Assert.assertFalse(staged.contains("\r"));
+        Assert.assertFalse(staged.contains("tok_secret_9"));
+        String previewJson = VoicePttFrames.encode(
+                new VoicePttFrames.Frame(
+                        VoicePttFrames.TYPE_TRANSCRIPT_PREVIEW,
+                        "sid-1",
+                        5L,
+                        new byte[0],
+                        "echo hello\nwhoami"));
+        VoicePttFrames.Frame decodedPreview = VoicePttFrames.decode(previewJson);
+        Assert.assertEquals(decodedPreview.type(), VoicePttFrames.TYPE_TRANSCRIPT_PREVIEW);
+        Assert.assertEquals(decodedPreview.statusText(), "echo hello whoami");
+        Assert.assertFalse(decodedPreview.statusText().contains("\n"));
     }
 
     @Test

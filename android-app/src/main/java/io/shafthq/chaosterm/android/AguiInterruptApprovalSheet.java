@@ -2,9 +2,11 @@ package io.shafthq.chaosterm.android;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.graphics.Typeface;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import io.shafthq.chaosterm.core.AguiInterruptEnvelope;
 import io.shafthq.chaosterm.core.LeaseStepSummaryFormatter;
@@ -27,6 +29,14 @@ public final class AguiInterruptApprovalSheet {
 
     public static boolean usesSecureFlag() {
         return true;
+    }
+
+    public static boolean emitsSigwinch() {
+        return false;
+    }
+
+    public static boolean verifyInterruptDigest(AguiInterruptEnvelope.Interrupt interrupt) {
+        return LeaseStepSummaryFormatter.verifyPayloadDigest(interrupt);
     }
 
     private static Dialog openSheet;
@@ -55,6 +65,7 @@ public final class AguiInterruptApprovalSheet {
         title.setTextColor(pal.textPrimary);
         final LeaseStepSummaryFormatter.Summary summary =
                 LeaseStepSummaryFormatter.fromInterrupt(interrupt);
+        final boolean digestVerified = verifyInterruptDigest(interrupt);
         TextView body = new TextView(activity);
         body.setText(
                 interrupt.runId()
@@ -63,19 +74,31 @@ public final class AguiInterruptApprovalSheet {
                         + "\n"
                         + summary.preview());
         body.setTextColor(pal.textMuted);
+        TextView digestBadge = new TextView(activity);
+        digestBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        digestBadge.setText(
+                digestVerified
+                        ? ("SHA-256 verified · " + summary.stepsSha256())
+                        : "SHA-256 digest mismatch — approval disabled");
+        digestBadge.setTextColor(digestVerified ? pal.emerald : pal.red);
+        final ScrollView fullArgvScroll = new ScrollView(activity);
         final TextView fullArgv = new TextView(activity);
+        fullArgv.setTypeface(Typeface.MONOSPACE);
+        fullArgv.setEllipsize(null);
         fullArgv.setText(summary.fullArgv());
         fullArgv.setTextColor(pal.textPrimary);
-        fullArgv.setVisibility(TextView.GONE);
+        fullArgvScroll.addView(fullArgv);
+        fullArgvScroll.setVisibility(ScrollView.VISIBLE);
         Button expand = new Button(activity);
         expand.setText("Show full argv");
         expand.setOnClickListener(
-                v -> fullArgv.setVisibility(
-                        fullArgv.getVisibility() == TextView.VISIBLE
-                                ? TextView.GONE
-                                : TextView.VISIBLE));
+                v -> fullArgvScroll.setVisibility(
+                        fullArgvScroll.getVisibility() == ScrollView.VISIBLE
+                                ? ScrollView.GONE
+                                : ScrollView.VISIBLE));
         Button approve = new Button(activity);
         approve.setText("Approve");
+        approve.setEnabled(digestVerified);
         Button reject = new Button(activity);
         reject.setText("Reject");
         PhysicalTouchApprovalGuard.apply(approve);
@@ -84,6 +107,9 @@ public final class AguiInterruptApprovalSheet {
         reject.setOnTouchListener((v, e) -> !PhysicalTouchApprovalGuard.accept(e));
         approve.setOnClickListener(
                 v -> {
+                    if (!digestVerified) {
+                        return;
+                    }
                     if (sink != null) {
                         sink.onDecision(interrupt, AguiInterruptEnvelope.DECISION_APPROVE);
                     }
@@ -98,8 +124,9 @@ public final class AguiInterruptApprovalSheet {
                 });
         card.addView(title);
         card.addView(body);
+        card.addView(digestBadge);
         card.addView(expand);
-        card.addView(fullArgv);
+        card.addView(fullArgvScroll);
         card.addView(approve);
         card.addView(reject);
         sheet.setContentView(TerminalUiKit.wrapBottomSheetCardInScrollView(activity, card));
