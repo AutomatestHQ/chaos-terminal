@@ -12,9 +12,23 @@ import org.testng.annotations.Test;
 public final class CompanionHudAndApprovalUiTest {
 
     @Test
-    public void versionCodeStaysFrozenAtTwentySeven() throws Exception {
+    public void manifestVersionMatchesCanonicalFactsAndIncrementsMonotonically() throws Exception {
         String manifest = readAndroidSource("src/main/AndroidManifest.xml");
-        Assert.assertTrue(manifest.contains("android:versionCode=\"27\""), manifest);
+        Path factsPath = Path.of("").toAbsolutePath().resolve("docs/governance/canonical-facts.json");
+        if (!Files.isRegularFile(factsPath)) {
+            factsPath = Path.of("").toAbsolutePath().resolve("../docs/governance/canonical-facts.json");
+        }
+        String factsJson = Files.readString(factsPath, StandardCharsets.UTF_8);
+        java.util.regex.Matcher vcMatcher =
+                java.util.regex.Pattern.compile("\"android_version_code\"\\s*:\\s*(\\d+)").matcher(factsJson);
+        java.util.regex.Matcher verMatcher =
+                java.util.regex.Pattern.compile("\"release_version\"\\s*:\\s*\"([^\"]+)\"").matcher(factsJson);
+        Assert.assertTrue(vcMatcher.find(), "Missing android_version_code in canonical-facts.json");
+        Assert.assertTrue(verMatcher.find(), "Missing release_version in canonical-facts.json");
+        int expectedVc = Integer.parseInt(vcMatcher.group(1));
+        Assert.assertTrue(expectedVc >= 28, "Expected monotonic versionCode >= 28, got " + expectedVc);
+        Assert.assertTrue(manifest.contains("android:versionCode=\"" + expectedVc + "\""), manifest);
+        Assert.assertTrue(manifest.contains("android:versionName=\"" + verMatcher.group(1) + "\""), manifest);
         Assert.assertFalse(CompanionHudAlerts.emitsSigwinch());
         Assert.assertFalse(LeaseStepSummaryFormatter.emitsSigwinch());
     }

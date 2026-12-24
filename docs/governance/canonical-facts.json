@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0",
-  "release_version": "4.3.1",
+  "release_version": "4.3.2",
   "android_package": "io.shafthq.chaosterm.android",
-  "android_version_code": 27,
+  "android_version_code": 28,
   "java_release": 17,
   "android_min_sdk": 29,
   "android_target_sdk": 35,
@@ -39,5 +39,27 @@
     "PTY_MULTIPLEXER": "PtySessionManager",
     "DESKTOP_MIRROR": "DesktopConsoleMirrorServer",
     "SUDO_GUARD": "HostSudoSupport"
-  }
+  },
+  "release_history": [
+    {
+      "version": "4.2.3",
+      "android_version_code": 24
+    },
+    {
+      "version": "4.2.4",
+      "android_version_code": 25
+    },
+    {
+      "version": "4.3.0",
+      "android_version_code": 26
+    },
+    {
+      "version": "4.3.1",
+      "android_version_code": 27
+    },
+    {
+      "version": "4.3.2",
+      "android_version_code": 28
+    }
+  ]
 }

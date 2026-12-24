@@ -877,6 +877,62 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
     expected_ver = release_version if valid_release else ""
     expected_vc_str = str(version_code) if valid_vc else ""
 
+    rel_hist = facts.get("release_history")
+    if rel_hist is not None:
+        if not isinstance(rel_hist, list) or not rel_hist:
+            errors.append("canonical-facts.json `release_history` must be a non-empty list")
+        else:
+            prev_ver_tup: tuple[int, int, int] | None = None
+            prev_vc_val: int | None = None
+            for idx, entry in enumerate(rel_hist):
+                if not isinstance(entry, dict):
+                    errors.append(f"canonical-facts.json release_history[{idx}] must be an object")
+                    continue
+                ev = entry.get("version")
+                evc = entry.get("android_version_code")
+                m_sv = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", ev.strip()) if isinstance(ev, str) else None
+                if m_sv is None:
+                    errors.append(f"canonical-facts.json release_history[{idx}].version invalid semver: {ev!r}")
+                    continue
+                if not isinstance(evc, int) or isinstance(evc, bool) or evc <= 0:
+                    errors.append(f"canonical-facts.json release_history[{idx}].android_version_code invalid: {evc!r}")
+                    continue
+                cur_tup = (int(m_sv.group(1)), int(m_sv.group(2)), int(m_sv.group(3)))
+                if prev_ver_tup is not None and cur_tup <= prev_ver_tup:
+                    errors.append(f"canonical-facts.json release_history[{idx}].version ({ev!r}) must strictly increase")
+                if prev_vc_val is not None and evc <= prev_vc_val:
+                    errors.append(f"canonical-facts.json release_history[{idx}].android_version_code ({evc}) must strictly increase")
+                prev_ver_tup = cur_tup
+                prev_vc_val = evc
+            last_entry = rel_hist[-1]
+            if isinstance(last_entry, dict):
+                if valid_release and last_entry.get("version") != expected_ver:
+                    errors.append(
+                        f"canonical-facts.json release_history[-1].version ({last_entry.get('version')!r}) != release_version ({expected_ver!r})"
+                    )
+                if valid_vc and last_entry.get("android_version_code") != version_code:
+                    errors.append(
+                        f"canonical-facts.json release_history[-1].android_version_code ({last_entry.get('android_version_code')!r}) != android_version_code ({version_code!r})"
+                    )
+
+    skill_doc_path = repo_root / "skills" / "chaos-terminal" / "SKILL.md"
+    if skill_doc_path.is_file() and valid_vc:
+        sk_vcs = re.findall(r"`versionCode=(\d+)`", skill_doc_path.read_text(encoding="utf-8"))
+        _assert_singleton_value(errors, "skills/chaos-terminal/SKILL.md versionCode", sk_vcs, expected_vc_str)
+
+    bug_tpl_path = repo_root / ".github" / "ISSUE_TEMPLATE" / "bug_report.yml"
+    if bug_tpl_path.is_file() and valid_release and valid_vc:
+        bt_matches = re.findall(
+            r'placeholder:\s*"v([^"\s]+)\s+\(versionCode=(\d+)\)"',
+            bug_tpl_path.read_text(encoding="utf-8"),
+        )
+        _assert_singleton_value(
+            errors,
+            ".github/ISSUE_TEMPLATE/bug_report.yml version placeholder",
+            [f"{v}:{c}" for v, c in bt_matches],
+            f"{expected_ver}:{expected_vc_str}",
+        )
+
     manifest_path = repo_root / "android-app" / "src" / "main" / "AndroidManifest.xml"
     if not manifest_path.is_file():
         errors.append("Missing required version-parity file: android-app/src/main/AndroidManifest.xml")

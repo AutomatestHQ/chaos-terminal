@@ -3,7 +3,7 @@
 - **Canonical Governance:** [AGENTS.md](AGENTS.md) | **Documentation Hub:** [docs/INDEX.md](docs/INDEX.md)
 - **Related Specs:** [SECURITY.md](SECURITY.md) | [GLOSSARY.md](GLOSSARY.md) | [README.md](README.md)
 
-**ChaosTerminal** (by **[Automatest](https://www.automatest.org/)**, repository `AutomatestHQ/chaos-terminal`, release `4.3.1`) is a hardware-locked, zero-trust mobile
+**ChaosTerminal** (by **[Automatest](https://www.automatest.org/)**, repository `AutomatestHQ/chaos-terminal`, release `4.3.2`) is a hardware-locked, zero-trust mobile
 and cross-OS workstation terminal control plane pairing a single owner-controlled workstation (`chaos-server` on Linux, macOS, or Windows) with a single owner-controlled
 Android handheld (`android-app`, API `29..35`) over local Wi-Fi mTLS 1.3 or an outbound E2EE WebSocket tunnel.
 
@@ -17,7 +17,7 @@ OAuth 2.0 Android Client bindings, or sealed local credentials, **ChaosTerminal*
 | :--- | :--- | :--- |
 | Product & Parent Brand | `ChaosTerminal` (*by Automatest*, `AutomatestHQ/chaos-terminal`) | User-facing documentation, UI & release artifacts |
 | Java Packages | `io.shafthq.chaosterm.{core,server,android}` | Binary & source compatibility across modules |
-| Android Application ID | `io.shafthq.chaosterm.android` (`versionCode=27`) | Frozen for APK signing SHA-1 & OAuth client attestation |
+| Android Application ID | `io.shafthq.chaosterm.android` (monotonic `versionCode=28`) | Application ID & signing SHA-1 frozen; `versionCode` increments every release |
 | OAuth Redirect Scheme | `com.googleusercontent.apps.<client_prefix>:/oauth2redirect` & `io.shafthq.chaosterm.android:/oauth2redirect` | Staged into build manifest overlay during APK packaging |
 | Keystore & Vault Storage | `MASTER_AES256_GCM` (`io.shafthq.chaosterm.android`), `chaosterm_keystore_vault`, `chaosterm_app_prefs`, `session_cache_v3.json` | Preserves StrongBox/TEE keys and encrypted session state |
 | Sealed Lock & WebSocket Path | `chaosterm-lock.properties` (`210,000` PBKDF2 default & floor), `/chaosterm/ws`, `CHAOSTERM_*` domain separators | Wire & cryptographic parity across Java 17 and Python 3.10+ |

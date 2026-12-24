@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release tag to publish (e.g., v4.3.1)"
+        description: "Unique release tag matching canonical-facts.json (e.g., v4.3.2)"
         required: true
         type: string
       prerelease:
@@ -39,12 +39,14 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Resolve & Validate Release Version Tag
+      - name: Resolve & Validate Unique Release Version Tag
         id: meta
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
             TAG="${INPUT_VERSION}"
           else
             TAG="${GITHUB_REF_NAME}"
@@ -53,8 +55,12 @@ jobs:
             echo "ERROR: Invalid release tag '$TAG'. Expected semantic version tag matching vX.Y.Z." >&2
             exit 1
           fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "ERROR: GitHub Release '$TAG' already exists. Every release must use a new version via 'python3 scripts/bump_version.py --bump patch'." >&2
+            exit 1
+          fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Resolved release tag: ${TAG}"
+          echo "Resolved unique release tag: ${TAG}"
 
       - name: Set up Python 3.11
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -74,6 +80,8 @@ jobs:
           tmux -V
 
       - name: Run Unified Governance Gate, Clean-Resource Safeguard & Cryptographic Parity Tests
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           python3 -m py_compile \
             scripts/ci_governance_gate.py \
@@ -89,7 +97,9 @@ jobs:
             scripts/verify_sealed_release.py \
             scripts/test_verify_sealed_release.py \
             scripts/test_mvn_retry.py \
-            scripts/test_bridge_safety.py
+            scripts/test_bridge_safety.py \
+            scripts/bump_version.py \
+            scripts/test_bump_version.py
           bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh scripts/install-chaos-autostart.sh scripts/mvn_retry.sh
           python3 scripts/test_retro_ledger.py
           python3 scripts/test_ci_governance_gate.py
@@ -97,6 +107,8 @@ jobs:
           python3 scripts/test_verify_sealed_release.py
           python3 scripts/test_mvn_retry.py
           python3 scripts/test_bridge_safety.py
+          python3 scripts/test_bump_version.py
+          python3 scripts/bump_version.py --verify-release-tag "${RELEASE_TAG}"
           python3 scripts/ci_governance_gate.py --all
           python3 - << 'EOF'
           import pathlib, sys
@@ -276,12 +288,11 @@ jobs:
           fi
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "Release ${RELEASE_TAG} already exists; uploading/replacing assets..."
-            gh release upload "$RELEASE_TAG" dist/* --clobber
-          else
-            gh release create "$RELEASE_TAG" dist/* \
-              --title "ChaosTerminal ${RELEASE_TAG}" \
-              --notes-file "$NOTES_FILE" \
-              --generate-notes \
-              "${EXTRA_FLAGS[@]}"
+            echo "ERROR: Immutable GitHub Release ${RELEASE_TAG} already exists; refusing to overwrite." >&2
+            exit 1
           fi
+          gh release create "$RELEASE_TAG" dist/* \
+            --title "ChaosTerminal ${RELEASE_TAG}" \
+            --notes-file "$NOTES_FILE" \
+            --generate-notes \
+            "${EXTRA_FLAGS[@]}"
