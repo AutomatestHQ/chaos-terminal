@@ -411,6 +411,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         try (Socket sock = rawSocket) {
             sock.setTcpNoDelay(true);
             sock.setKeepAlive(true);
+            configureBoundedSendBuffer(sock, ClientConnection.RELAY_SOCKET_SNDBUF_BYTES);
             long authDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(authDeadlineMs);
             applyRemainingDeadlineTimeout(sock, authDeadlineNanos);
 
@@ -536,6 +537,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
 
             sock.setTcpNoDelay(true);
             sock.setKeepAlive(true);
+            configureBoundedSendBuffer(sock, ClientConnection.DIRECT_SOCKET_SNDBUF_BYTES);
             sock.setEnabledProtocols(new String[]{PinnedMtlsFactory.TLS_PROTOCOL});
             sock.setNeedClientAuth(true);
 
@@ -634,7 +636,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                 nowMs)));
 
         Map<String, Long> resumeWatermarks = firstFrame.resumeWatermarks();
-        int tailCap = ptyManager.initialTailReplayBytes();
+        int tailCap = clientConn.effectiveInitialTailReplayBytes(ptyManager.initialTailReplayBytes());
         Set<String> subscribedIds = new HashSet<>(initialSessions.size() + 4);
 
         for (SessionSummary summary : initialSessions) {
@@ -1024,6 +1026,15 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         connectionPool.shutdownNow();
     }
 
+    private static void configureBoundedSendBuffer(Socket socket, int targetBytes) {
+        if (socket != null && targetBytes > 0) {
+            try {
+                socket.setSendBufferSize(targetBytes);
+            } catch (SocketException ignored) {
+            }
+        }
+    }
+
     private static void closeQuietly(Socket socket) {
         if (socket != null) {
             try {
@@ -1031,6 +1042,9 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             } catch (IOException ignored) {
             }
         }
+    }
+
+    private record RawControlFrame(int opcode, byte[] payload) {
     }
 
     private record PendingControlFrame(
@@ -1089,9 +1103,16 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     private final class ClientConnection {
         static final long UNWATERMARKED_OFFSET = -1L;
         static final String CAUSAL_BARRIER_ALL_PRECEDING = "*";
+        private static final int MAX_RAW_CONTROL_FRAMES = 16;
         private static final int MAX_CONTROL_QUEUE_FRAMES = 1024;
-        private static final int MAX_QUEUED_OUTPUT_BYTES = 4 * 1024 * 1024;
-        private static final int COALESCE_CHUNK_TARGET_BYTES = 64 * 1024;
+        static final int RELAY_SOCKET_SNDBUF_BYTES = 64 * 1024;
+        static final int DIRECT_SOCKET_SNDBUF_BYTES = 128 * 1024;
+        static final int MAX_QUEUED_OUTPUT_BYTES = 4 * 1024 * 1024;
+        static final int MAX_QUEUED_OUTPUT_BYTES_RELAY = 256 * 1024;
+        static final int COALESCE_CHUNK_TARGET_BYTES = 64 * 1024;
+        static final int COALESCE_CHUNK_TARGET_BYTES_RELAY = 16 * 1024;
+        static final int RELAY_INITIAL_TAIL_REPLAY_MAX_BYTES = 64 * 1024;
+        static final int RELAY_EXPLICIT_ATTACH_REPLAY_MAX_BYTES = 256 * 1024;
         private static final byte[] PARSER_SELF_HEAL_SYNC =
                 "\u001B\\\u001B[0m".getBytes(StandardCharsets.US_ASCII);
         private static final byte[] PROACTIVE_PING_PAYLOAD =
@@ -1108,6 +1129,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         private final Object writeMonitor = new Object();
 
         private final Object queueLock = new Object();
+        private final ArrayDeque<RawControlFrame> rawControlQueue = new ArrayDeque<>(MAX_RAW_CONTROL_FRAMES);
         private final ArrayDeque<PendingControlFrame> controlQueue = new ArrayDeque<>(64);
         private final ArrayDeque<PendingOutputChunk> outputQueue = new ArrayDeque<>(256);
         private final Map<String, Integer> perSessionQueuedBytes = new HashMap<>();
@@ -1135,12 +1157,68 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             this.e2eeChannel = ch;
         }
 
+        boolean isInternetRelay() {
+            return this.e2eeChannel != null;
+        }
+
+        int maxQueuedOutputBytes() {
+            return isInternetRelay() ? MAX_QUEUED_OUTPUT_BYTES_RELAY : MAX_QUEUED_OUTPUT_BYTES;
+        }
+
+        int coalesceChunkTargetBytes() {
+            return isInternetRelay() ? COALESCE_CHUNK_TARGET_BYTES_RELAY : COALESCE_CHUNK_TARGET_BYTES;
+        }
+
+        int effectiveInitialTailReplayBytes(int configuredBytes) {
+            int safe = Math.max(4096, configuredBytes);
+            return isInternetRelay() ? Math.min(safe, RELAY_INITIAL_TAIL_REPLAY_MAX_BYTES) : safe;
+        }
+
+        int effectiveExplicitAttachReplayBytes(int configuredBytes) {
+            int safe = Math.max(4096, configuredBytes);
+            return isInternetRelay() ? Math.min(safe, RELAY_EXPLICIT_ATTACH_REPLAY_MAX_BYTES) : safe;
+        }
+
+        void enqueueOrWriteRawControlFrame(int opcode, byte[] payload) throws IOException {
+            if (writerClosed.get()) {
+                return;
+            }
+            byte[] copy = (payload == null || payload.length == 0)
+                    ? new byte[0]
+                    : Arrays.copyOf(payload, payload.length);
+            boolean writeDirectly = false;
+            synchronized (queueLock) {
+                if (writerClosed.get()) {
+                    return;
+                }
+                if (writerThread == null) {
+                    writeDirectly = true;
+                } else {
+                    if (opcode == WS_OP_PING) {
+                        for (RawControlFrame existing : rawControlQueue) {
+                            if (existing.opcode() == WS_OP_PING) {
+                                return;
+                            }
+                        }
+                    }
+                    if (rawControlQueue.size() >= MAX_RAW_CONTROL_FRAMES) {
+                        rawControlQueue.pollFirst();
+                    }
+                    rawControlQueue.addLast(new RawControlFrame(opcode, copy));
+                    queueLock.notifyAll();
+                }
+            }
+            if (writeDirectly) {
+                writeRawServerFrame(opcode, copy);
+            }
+        }
+
         void sendProactivePingSafe() {
             if (writerClosed.get()) {
                 return;
             }
             try {
-                writeRawServerFrame(WS_OP_PING, PROACTIVE_PING_PAYLOAD);
+                enqueueOrWriteRawControlFrame(WS_OP_PING, PROACTIVE_PING_PAYLOAD);
             } catch (IOException e) {
                 releaseActiveMobileSizeIfNeeded();
                 shutdownWriter();
@@ -1167,7 +1245,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
 
                         @Override
                         public void onPing(byte[] pingPayload) throws IOException {
-                            writeRawServerFrame(WS_OP_PONG, pingPayload);
+                            enqueueOrWriteRawControlFrame(WS_OP_PONG, pingPayload);
                         }
 
                         @Override
@@ -1513,7 +1591,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                 return;
             }
 
-            int tailCap = ptyManager.initialTailReplayBytes();
+            int tailCap = effectiveInitialTailReplayBytes(ptyManager.initialTailReplayBytes());
             Set<String> attemptedIds = new HashSet<>(liveIds);
             attemptedIds.addAll(savedWatermarks.keySet());
             for (String sid : attemptedIds) {
@@ -1568,6 +1646,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         void shutdownWriter() {
             if (writerClosed.compareAndSet(false, true)) {
                 synchronized (queueLock) {
+                    rawControlQueue.clear();
                     controlQueue.clear();
                     outputQueue.clear();
                     perSessionQueuedBytes.clear();
@@ -1594,13 +1673,15 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         }
 
         private void evictFairlyForIncomingLocked(String incomingSid, int requiredFreeBytes) {
-            while (!outputQueue.isEmpty() && queuedOutputBytes + requiredFreeBytes > MAX_QUEUED_OUTPUT_BYTES) {
+            final int queueCap = maxQueuedOutputBytes();
+            final int chunkTarget = coalesceChunkTargetBytes();
+            while (!outputQueue.isEmpty() && queuedOutputBytes + requiredFreeBytes > queueCap) {
                 int activeCount = perSessionQueuedBytes.containsKey(incomingSid)
                         ? perSessionQueuedBytes.size()
                         : (perSessionQueuedBytes.size() + 1);
                 int fairQuota = Math.max(
-                        COALESCE_CHUNK_TARGET_BYTES,
-                        MAX_QUEUED_OUTPUT_BYTES / Math.max(1, activeCount));
+                        chunkTarget,
+                        queueCap / Math.max(1, activeCount));
 
                 String targetVictimSid = null;
                 int maxBytes = -1;
@@ -1728,7 +1809,9 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             byte[] slice = chunk;
             long adjStart = startOffset;
             boolean truncatedOversizedSingleChunk = false;
-            int maxSingle = MAX_QUEUED_OUTPUT_BYTES - PARSER_SELF_HEAL_SYNC.length;
+            final int queueCap = maxQueuedOutputBytes();
+            final int chunkTarget = coalesceChunkTargetBytes();
+            int maxSingle = queueCap - PARSER_SELF_HEAL_SYNC.length;
             if (slice.length > maxSingle) {
                 int dropped = slice.length - maxSingle;
                 slice = Arrays.copyOfRange(slice, dropped, slice.length);
@@ -1745,8 +1828,25 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                 if (truncatedOversizedSingleChunk) {
                     sessionsNeedingSelfHeal.add(sid);
                 }
-                enqueueSessionOutputBypassingQuietGateLocked(
-                        sid, slice, isReplay, partialReplay, adjStart, endOffset);
+                if (isInternetRelay() && slice.length > chunkTarget) {
+                    boolean hasValidOffsets =
+                            endOffset >= 0L
+                                    && adjStart >= 0L
+                                    && (endOffset - adjStart) == slice.length;
+                    int pos = 0;
+                    while (pos < slice.length) {
+                        int subLen = Math.min(chunkTarget, slice.length - pos);
+                        byte[] subSlice = Arrays.copyOfRange(slice, pos, pos + subLen);
+                        long subStart = hasValidOffsets ? (adjStart + pos) : UNWATERMARKED_OFFSET;
+                        long subEnd = hasValidOffsets ? (subStart + subLen) : (pos + subLen == slice.length ? endOffset : UNWATERMARKED_OFFSET);
+                        enqueueSessionOutputBypassingQuietGateLocked(
+                                sid, subSlice, isReplay, partialReplay, subStart, subEnd);
+                        pos += subLen;
+                    }
+                } else {
+                    enqueueSessionOutputBypassingQuietGateLocked(
+                            sid, slice, isReplay, partialReplay, adjStart, endOffset);
+                }
             }
         }
 
@@ -1760,8 +1860,10 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             if (writerClosed.get() || slice == null || slice.length == 0) {
                 return;
             }
+            final int queueCap = maxQueuedOutputBytes();
+            final int chunkTarget = coalesceChunkTargetBytes();
             int reserveExtra = slice.length + PARSER_SELF_HEAL_SYNC.length;
-            if (queuedOutputBytes + reserveExtra > MAX_QUEUED_OUTPUT_BYTES) {
+            if (queuedOutputBytes + reserveExtra > queueCap) {
                 evictFairlyForIncomingLocked(sid, reserveExtra);
             }
 
@@ -1778,8 +1880,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                     && tail.isReplay == isReplay
                     && tail.partialReplay == partialReplay
                     && offsetsContiguous
-                    && tail.data.length + slice.length <= COALESCE_CHUNK_TARGET_BYTES
-                    && queuedOutputBytes + slice.length <= MAX_QUEUED_OUTPUT_BYTES) {
+                    && tail.data.length + slice.length <= chunkTarget
+                    && queuedOutputBytes + slice.length <= queueCap) {
                 byte[] merged = Arrays.copyOf(tail.data, tail.data.length + slice.length);
                 System.arraycopy(slice, 0, merged, tail.data.length, slice.length);
                 tail.data = merged;
@@ -1988,9 +2090,11 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         private void writerLoop() {
             try {
                 while (!writerClosed.get() && !Thread.currentThread().isInterrupted()) {
+                    RawControlFrame nextRawControl = null;
                     WsEnvelope nextFrame = null;
                     synchronized (queueLock) {
                         while (!writerClosed.get()
+                                && rawControlQueue.isEmpty()
                                 && !hasReadyControlFrameLocked()
                                 && (outputQueue.isEmpty() || pauseOutputDrainForTesting)) {
                             queueLock.wait();
@@ -1998,8 +2102,14 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                         if (writerClosed.get()) {
                             return;
                         }
-                        nextFrame = pollNextReadyControlFrameLocked();
-                        if (nextFrame == null && !outputQueue.isEmpty() && !pauseOutputDrainForTesting) {
+                        nextRawControl = rawControlQueue.pollFirst();
+                        if (nextRawControl == null) {
+                            nextFrame = pollNextReadyControlFrameLocked();
+                        }
+                        if (nextRawControl == null
+                                && nextFrame == null
+                                && !outputQueue.isEmpty()
+                                && !pauseOutputDrainForTesting) {
                             PendingOutputChunk chunk = outputQueue.pollFirst();
                             queuedOutputBytes = Math.max(0, queuedOutputBytes - chunk.data.length);
                             addPerSessionBytesLocked(chunk.sessionId, -chunk.data.length);
@@ -2025,7 +2135,9 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                             }
                         }
                     }
-                    if (nextFrame != null) {
+                    if (nextRawControl != null) {
+                        writeRawServerFrame(nextRawControl.opcode(), nextRawControl.payload());
+                    } else if (nextFrame != null) {
                         writeFrameDirect(nextFrame);
                     }
                 }
@@ -2318,8 +2430,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                 requestedWatermark = frame.resumeWatermark();
             }
             int maxBytes = (requestedWatermark != null)
-                    ? ptyManager.initialTailReplayBytes()
-                    : PtySessionManager.SCROLLBACK_BUFFER_BYTES;
+                    ? effectiveInitialTailReplayBytes(ptyManager.initialTailReplayBytes())
+                    : effectiveExplicitAttachReplayBytes(PtySessionManager.SCROLLBACK_BUFFER_BYTES);
 
             PtySessionManager.SubscribeReplayOutcome outcome = ptyManager.replayScrollbackOnlyOutcome(
                     sid, requestedWatermark, maxBytes, this.outputListener);
@@ -2387,7 +2499,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
 
                         @Override
                         public void onPing(byte[] pingPayload) throws IOException {
-                            writeRawServerFrame(WS_OP_PONG, pingPayload);
+                            enqueueOrWriteRawControlFrame(WS_OP_PONG, pingPayload);
                         }
 
                         @Override

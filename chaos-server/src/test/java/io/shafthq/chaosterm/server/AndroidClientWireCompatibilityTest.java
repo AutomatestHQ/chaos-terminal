@@ -782,6 +782,229 @@ public final class AndroidClientWireCompatibilityTest {
         }
     }
 
+    @Test(groups = "posix-pty")
+    public void verifyRelayBackpressureNeverDeadlocksPingOrSessionStopAndSlicesOutputChunks() throws Exception {
+        Path tmpDir = Files.createTempDirectory("chaosterm-relay-nonblock");
+        try {
+            Path serverP12 = tmpDir.resolve("server.p12");
+            Path clientP12 = tmpDir.resolve("client.p12");
+            char[] ksPass = "relay-bp-2026".toCharArray();
+            genEcP12(serverP12, "chaos-server", new String(ksPass));
+            genEcP12(clientP12, "android-client", new String(ksPass));
+
+            KeyStore srvKs = loadP12(serverP12, ksPass);
+            KeyStore cliKs = loadP12(clientP12, ksPass);
+            PinnedEcdhE2eeChannel.IdentityMaterial srvId =
+                    PinnedEcdhE2eeChannel.IdentityMaterial.fromKeyStore(srvKs, ksPass);
+            PinnedEcdhE2eeChannel.IdentityMaterial cliId =
+                    PinnedEcdhE2eeChannel.IdentityMaterial.fromKeyStore(cliKs, ksPass);
+
+            String hostHwHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, CHAOS_PREIMAGE);
+            String phoneMacHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, PHONE_WIFI_MAC);
+            String phoneSerialHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, "TESTSERIAL999");
+            String googleIdHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, GOOGLE_SUB + "|" + GOOGLE_EMAIL);
+            BuildLockConfig serverCfg = new BuildLockConfig(
+                    SALT_HEX, hostHwHash, phoneMacHash, phoneSerialHash, googleIdHash,
+                    OAUTH_CLIENT_ID, cliId.spkiSha256Hex(), serverP12.toString(), ksPass, false, true);
+            KernelArpMacGate hybridGate = new KernelArpMacGate(
+                    serverCfg, tmpDir.resolve("absent-arp"), (argv, t) -> Optional.empty(), false, false);
+
+            KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+            kpg.initialize(2048);
+            KeyPair oidcKp = kpg.generateKeyPair();
+            RSAPublicKey rsaPub = (RSAPublicKey) oidcKp.getPublic();
+            String jwksJson = "{\"keys\":[{\"kty\":\"RSA\",\"alg\":\"RS256\",\"use\":\"sig\","
+                    + "\"kid\":\"gkey-wan\",\"n\":\"" + b64UrlUnsigned(rsaPub.getModulus())
+                    + "\",\"e\":\"" + b64UrlUnsigned(rsaPub.getPublicExponent()) + "\"}]}";
+            GoogleOidcVerifier oidcVerifier = new GoogleOidcVerifier(
+                    serverCfg,
+                    () -> new GoogleOidcVerifier.JwksResponse(jwksJson, Optional.of("max-age=3600")),
+                    Clock.systemUTC());
+            SSLContext srvSsl = PinnedMtlsFactory.createServerSslContext(srvKs, ksPass, cliId.spkiSha256Hex());
+
+            try (PtySessionManager ptyMgr = new PtySessionManager(false, newIsolatedTestTmuxSocket());
+                 MtlsWebSocketServer server = new MtlsWebSocketServer(
+                         serverCfg, srvSsl, 0, InetAddress.getLoopbackAddress(), hybridGate, oidcVerifier, ptyMgr, srvId)) {
+                server.start();
+                int relayPort = server.startLoopbackInternetRelay(0);
+                String hkdfCtx = SALT_HEX + "|" + hostHwHash;
+
+                try (Socket wanSock = new Socket("127.0.0.1", relayPort)) {
+                    wanSock.setSoTimeout(5000);
+                    InputStream in = wanSock.getInputStream();
+                    OutputStream out = wanSock.getOutputStream();
+                    performWsUpgrade(in, out, relayPort);
+
+                    PinnedEcdhE2eeChannel.ClientHandshakeState clientHs =
+                            PinnedEcdhE2eeChannel.initiateClientHandshake(cliId, srvId.spkiSha256Hex(), hkdfCtx);
+                    writeMaskedText(out, clientHs.initFrameJson());
+                    String replyJson = readUnmaskedText(in);
+                    PinnedEcdhE2eeChannel e2ee = clientHs.completeWithServerReply(replyJson);
+
+                    String idToken = signRs256Jwt(oidcKp, "gkey-wan", OAUTH_CLIENT_ID, GOOGLE_SUB, GOOGLE_EMAIL);
+                    String clientNonceHex = "0123456789abcdef0123456789abcdef";
+                    long ts = System.currentTimeMillis();
+                    String clientAndroidIdHash = LockHashEngine.deriveHashHex(SALT_HEX, "aid-wan|mobile-client|DEV-PHONE-01");
+                    String clientDeviceSealHash = LockHashEngine.deriveHashHex(SALT_HEX, "TESTSERIAL999");
+                    String transcript = "AUTH_HELLO|" + idToken + "|" + clientAndroidIdHash + "|"
+                            + clientDeviceSealHash + "|" + ts + "|" + clientNonceHex + "|" + srvId.spkiSha256Hex();
+                    String transcriptHmacHex = LockHashEngine.hmacSha256Hex(
+                            LockHashEngine.decodeHex(SALT_HEX), transcript);
+                    String plainHello = WsEnvelopeCodec.encode(
+                            WsEnvelope.builder(WsEnvelope.TYPE_AUTH_HELLO)
+                                    .idToken(idToken)
+                                    .clientAndroidIdHash(clientAndroidIdHash)
+                                    .clientDeviceSealHash(clientDeviceSealHash)
+                                    .timestampMs(ts)
+                                    .nonceHex(clientNonceHex)
+                                    .transcriptHmacHex(transcriptHmacHex)
+                                    .build());
+                    writeMaskedText(out, e2ee.sealUtf8Frame(plainHello));
+                    WsEnvelope authOk = WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in)));
+                    Assert.assertEquals(authOk.type(), WsEnvelope.TYPE_AUTH_OK);
+                    WsEnvelope initList = WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in)));
+                    Assert.assertEquals(initList.type(), WsEnvelope.TYPE_SESSION_LIST);
+
+                    WsEnvelope startEnv = WsEnvelope.builder(WsEnvelope.TYPE_SESSION_START)
+                            .requestId("start-bp")
+                            .title("bp-tab")
+                            .cwd("/tmp")
+                            .cols(80)
+                            .rows(24)
+                            .shell("/bin/sh")
+                            .backend("PTY")
+                            .headed(false)
+                            .build();
+                    writeMaskedText(out, e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(startEnv)));
+                    String startedSid = null;
+                    long deadline = System.currentTimeMillis() + 5000L;
+                    while (System.currentTimeMillis() < deadline && startedSid == null) {
+                        WsEnvelope ev = WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in)));
+                        if (WsEnvelope.TYPE_SESSION_LIST.equals(ev.type()) && "start-bp".equals(ev.requestId())) {
+                            startedSid = ev.createdSessionId();
+                        }
+                    }
+                    Assert.assertNotNull(startedSid);
+
+                    // Pause output drain to simulate Cloudflare tunnel backpressure, emit 70 KB output,
+                    // then send raw WS_OP_PING + SERVER_HEALTH_REQUEST + SESSION_STOP.
+                    server.setPauseOutputWriterForTesting(true);
+                    ptyMgr.sendInput(
+                            startedSid,
+                            "head -c 70000 /dev/zero | tr '\\0' 'A'\n".getBytes(StandardCharsets.UTF_8));
+
+                    byte[] pingPayload = "hb-under-bp".getBytes(StandardCharsets.UTF_8);
+                    writeMaskedControlFrameForTest(out, 0x9, pingPayload);
+                    writeMaskedText(
+                            out,
+                            e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(WsEnvelope.serverHealthRequest("health-bp-1"))));
+                    writeMaskedText(
+                            out,
+                            e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(WsEnvelope.sessionStop("stop-bp-1", startedSid, true))));
+
+                    boolean gotPong = false;
+                    boolean gotHealth = false;
+                    boolean gotStopList = false;
+                    long ctrlDeadline = System.currentTimeMillis() + 5000L;
+                    while (System.currentTimeMillis() < ctrlDeadline && (!gotPong || !gotHealth || !gotStopList)) {
+                        RawFrameForTest rf = readRawFrameForTest(in);
+                        if (rf.opcode == 0xA) {
+                            Assert.assertEquals(rf.payload, pingPayload);
+                            gotPong = true;
+                        } else if (rf.opcode == 0x1) {
+                            WsEnvelope ev = WsEnvelopeCodec.decode(
+                                    e2ee.openUtf8Frame(new String(rf.payload, StandardCharsets.UTF_8)));
+                            if (WsEnvelope.TYPE_SERVER_HEALTH.equals(ev.type())
+                                    && "health-bp-1".equals(ev.requestId())) {
+                                Assert.assertEquals(ev.serverHealth().transportMode(), "INTERNET_E2EE");
+                                gotHealth = true;
+                            } else if (WsEnvelope.TYPE_SESSION_LIST.equals(ev.type())
+                                    && "stop-bp-1".equals(ev.requestId())) {
+                                gotStopList = true;
+                            }
+                        }
+                    }
+                    Assert.assertTrue(gotPong, "Raw WS_OP_PONG must preempt paused output without reader deadlock");
+                    Assert.assertTrue(gotHealth, "SERVER_HEALTH must preempt paused output");
+                    Assert.assertTrue(gotStopList, "SESSION_STOP must execute without blocking behind output");
+                    Assert.assertEquals(ptyMgr.activeSessionsCount(), 0);
+
+                    server.setPauseOutputWriterForTesting(false);
+                    writeMaskedText(
+                            out,
+                            e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(WsEnvelope.ping("barrier-drain-1"))));
+                    boolean sawBarrier = false;
+                    long drainDeadline = System.currentTimeMillis() + 5000L;
+                    while (System.currentTimeMillis() < drainDeadline && !sawBarrier) {
+                        RawFrameForTest rf = readRawFrameForTest(in);
+                        if (rf.opcode == 0x1) {
+                            WsEnvelope ev = WsEnvelopeCodec.decode(
+                                    e2ee.openUtf8Frame(new String(rf.payload, StandardCharsets.UTF_8)));
+                            if (WsEnvelope.TYPE_SESSION_OUTPUT.equals(ev.type())) {
+                                byte[] raw = ev.decodeDataBytes();
+                                if (raw != null) {
+                                    Assert.assertTrue(
+                                            raw.length <= 16 * 1024 + 16,
+                                            "Relay chunk exceeded 16 KiB slice cap: " + raw.length);
+                                }
+                            } else if (WsEnvelope.TYPE_PONG.equals(ev.type())
+                                    && "barrier-drain-1".equals(ev.requestId())) {
+                                sawBarrier = true;
+                            }
+                        }
+                    }
+                    Assert.assertTrue(sawBarrier);
+                } finally {
+                    server.setPauseOutputWriterForTesting(false);
+                }
+            }
+        } finally {
+            Files.walk(tmpDir)
+                    .sorted(java.util.Comparator.reverseOrder())
+                    .forEach(q -> {
+                        try {
+                            Files.deleteIfExists(q);
+                        } catch (Exception ignored) {
+                        }
+                    });
+        }
+    }
+
+    private record RawFrameForTest(int opcode, byte[] payload) {}
+
+    private static void writeMaskedControlFrameForTest(OutputStream out, int opcode, byte[] payload) throws java.io.IOException {
+        byte[] mask = new byte[]{0x21, 0x43, 0x65, 0x77};
+        ByteArrayOutputStream frame = new ByteArrayOutputStream(payload.length + 8);
+        frame.write(0x80 | (opcode & 0x0F));
+        frame.write(0x80 | (payload.length & 0x7F));
+        frame.write(mask);
+        for (int i = 0; i < payload.length; i++) {
+            frame.write(payload[i] ^ mask[i & 3]);
+        }
+        out.write(frame.toByteArray());
+        out.flush();
+    }
+
+    private static RawFrameForTest readRawFrameForTest(InputStream in) throws java.io.IOException {
+        int b0 = in.read();
+        int b1 = in.read();
+        if (b0 < 0 || b1 < 0) {
+            throw new java.io.EOFException("EOF reading raw WS frame");
+        }
+        int opcode = b0 & 0x0F;
+        long len = b1 & 0x7F;
+        if (len == 126) {
+            len = ((in.read() & 0xFF) << 8) | (in.read() & 0xFF);
+        } else if (len == 127) {
+            len = 0L;
+            for (int i = 0; i < 8; i++) {
+                len = (len << 8) | (in.read() & 0xFF);
+            }
+        }
+        byte[] payload = in.readNBytes((int) len);
+        return new RawFrameForTest(opcode, payload);
+    }
+
     private static String resolveSystemBinary(String name) {
         for (String dir : List.of("/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin")) {
             Path candidate = Path.of(dir, name);

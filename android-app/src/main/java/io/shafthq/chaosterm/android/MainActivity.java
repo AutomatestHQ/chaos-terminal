@@ -180,6 +180,10 @@ public final class MainActivity extends Activity
     private String pendingPairingUri = null;
     private boolean pendingOpenQuestionSheet = false;
     private static final long MOBILE_SPAWN_RAPID_EXIT_DIAG_WINDOW_MS = 5_000L;
+    private static final long QUICK_SPAWN_DEBOUNCE_WINDOW_MS = 1_200L;
+    private static final long REPLAY_FREEZE_WATCHDOG_POLL_MS = 250L;
+    private long lastQuickSpawnRequestUptimeMs = 0L;
+    private int monotonicQuickSpawnCounter = 0;
     private final Set<String> alertedUnreadSessionIds = new HashSet<>();
     private final Map<String, Long> lastSeenRevisionBySession = new HashMap<>();
     private final Set<String> unreadSessionIds = new HashSet<>();
@@ -1728,12 +1732,6 @@ public final class MainActivity extends Activity
         boolean requestedAttachNow = false;
         if (selected != null) {
             lastSeenRevisionBySession.put(sessionId, selected.buffer().outputRevision());
-            if (selected.partialReplay()
-                    && !selected.hasRequestedFullHistory()
-                    && wsAuthed) {
-                wsClient.requestFullSessionAttach(sessionId);
-                requestedAttachNow = true;
-            }
         }
         // P0-AND-03: Bind editor session and commit new session's display lines to terminalAdapter
         // BEFORE onTabSelected / recalculateViewportAndArbitrate so pinning and font resizing never
@@ -1792,12 +1790,23 @@ public final class MainActivity extends Activity
 
     @Override
     public void onQuickNewTerminal() {
-        int nextIdx = wsClient.snapshotSessions().size() + 1;
+        long nowUptime = SystemClock.uptimeMillis();
+        if (lastQuickSpawnRequestUptimeMs > 0L
+                && (nowUptime - lastQuickSpawnRequestUptimeMs) < QUICK_SPAWN_DEBOUNCE_WINDOW_MS) {
+            return;
+        }
+        lastQuickSpawnRequestUptimeMs = nowUptime;
+        int baseIdx = wsClient.snapshotSessions().size() + 1;
+        if (baseIdx > monotonicQuickSpawnCounter) {
+            monotonicQuickSpawnCounter = baseIdx;
+        } else {
+            monotonicQuickSpawnCounter++;
+        }
         int spawnCols =
                 viewportController.isViewportMeasured() ? viewportController.basePhoneCols() : 80;
         int spawnRows =
                 viewportController.isViewportMeasured() ? viewportController.basePhoneRows() : 24;
-        String title = "term-" + nextIdx;
+        String title = "term-" + monotonicQuickSpawnCounter;
         recordMobileSessionSpawnRequest(title, headedSpawnMode, spawnCols, spawnRows);
         wsClient.startSession(
                 title, "~", "/bin/bash", "tmux", headedSpawnMode, spawnCols, spawnRows);
@@ -1858,6 +1867,9 @@ public final class MainActivity extends Activity
         applyPendingDeepLinkIfAvailable();
         viewportController.recalculateViewportAndArbitrate(false, false);
         refreshActiveSessionViewport(true, true);
+        if (wsClient != null) {
+            wsClient.requestServerHealth();
+        }
         if (richFilePasteController != null) richFilePasteController.flushPendingSharedFilesIfConnected();
         keyDockController.ensureEditorFocusedForModifierChord();
         ListView lv = viewportController.terminalListView();
@@ -2417,11 +2429,6 @@ public final class MainActivity extends Activity
             TerminalSessionModel selected = wsClient.getSession(sessionId);
             if (selected != null) {
                 lastSeenRevisionBySession.put(sessionId, selected.buffer().outputRevision());
-                if (selected.partialReplay()
-                        && !selected.hasRequestedFullHistory()
-                        && wsAuthed) {
-                    wsClient.requestFullSessionAttach(sessionId);
-                }
             }
             refreshActiveSessionViewport(true, true);
             persistWorkspacePrefsAsync();
@@ -2615,6 +2622,9 @@ public final class MainActivity extends Activity
         long delayMs = active.buffer().nextPendingFreezeExpiryDelayMs(System.nanoTime());
         if (delayMs >= 0L) {
             mainHandler.postDelayed(pendingFreezeExpiryCheckRunnable, Math.max(4L, delayMs + 2L));
+        } else if (active.isReplayInProgress() || active.isHoldingFrozenViewport()) {
+            mainHandler.postDelayed(
+                    pendingFreezeExpiryCheckRunnable, REPLAY_FREEZE_WATCHDOG_POLL_MS);
         }
     }
 
