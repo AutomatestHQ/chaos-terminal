@@ -143,6 +143,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private volatile boolean pauseOutputDrainForTesting = false;
+    private volatile boolean pauseAfterFirstReplayChunkForTesting = false;
     private Thread acceptThread;
 
     public MtlsWebSocketServer(
@@ -312,6 +313,10 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                 client.wakeWriterForTesting();
             }
         }
+    }
+
+    void setPauseAfterFirstReplayChunkForTesting(boolean enabled) {
+        this.pauseAfterFirstReplayChunkForTesting = enabled;
     }
 
     public int boundRelayPort() {
@@ -1137,6 +1142,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         private static final long FORCE_REDRAW_COOLDOWN_NS = 150_000_000L;
         private final Set<String> sessionsNeedingSelfHeal = new HashSet<>();
         private final Set<String> sessionsNeedingAuthHeal = new java.util.LinkedHashSet<>();
+        private final Set<String> inFlightReplaySessions = new HashSet<>();
         private final Map<String, Long> lastAuthHealNs = new HashMap<>();
         private int queuedOutputBytes = 0;
 
@@ -1353,6 +1359,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             synchronized (queueLock) {
                 sessionsNeedingSelfHeal.remove(sessionId);
                 sessionsNeedingAuthHeal.remove(sessionId);
+                inFlightReplaySessions.remove(sessionId);
                 lastAuthHealNs.remove(sessionId);
                 lastQuietDeliveredStateSignature.remove(sessionId);
                 if (perSessionQueuedBytes.getOrDefault(sessionId, 0) <= 0) {
@@ -1397,7 +1404,6 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             perSessionQueuedBytes.remove(sid);
             sessionsNeedingSelfHeal.remove(sid);
             sessionsNeedingAuthHeal.remove(sid);
-            lastAuthHealNs.remove(sid);
             return removedBytes;
         }
 
@@ -1658,7 +1664,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                     controlQueue.clear();
                     outputQueue.clear();
                     perSessionQueuedBytes.clear();
-                    sessionsNeedingSelfHeal.clear(); sessionsNeedingAuthHeal.clear(); lastAuthHealNs.clear();
+                    sessionsNeedingSelfHeal.clear(); sessionsNeedingAuthHeal.clear(); inFlightReplaySessions.clear(); lastAuthHealNs.clear();
                     queuedOutputBytes = 0;
                     queueLock.notifyAll();
                 }
@@ -1967,6 +1973,10 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                     sessionsNeedingSelfHeal.remove(sid);
                     sessionsNeedingAuthHeal.remove(sid);
                     lastAuthHealNs.put(sid, commitNow);
+                    if (inFlightReplaySessions.contains(sid)) {
+                        outputQueue.addLast(new PendingOutputChunk(
+                                sid, new byte[0], false, true, true, UNWATERMARKED_OFFSET, UNWATERMARKED_OFFSET));
+                    }
                     int tgt = coalesceChunkTargetBytes();
                     for (int i = 0; i < d.length; i += tgt) {
                         int e = Math.min(d.length, i + tgt);
@@ -2241,20 +2251,38 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                             }
                             if (!pauseOutputDrainForTesting) {
                                 long nowNs = System.nanoTime();
-                                nextAuthHealSid = pollReadyAuthHealLocked(nowNs);
-                                if (nextAuthHealSid != null) {
-                                    break;
+                                int healHeadroom = effectiveInitialTailReplayBytes(ptyManager.initialTailReplayBytes())
+                                        + PARSER_SELF_HEAL_SYNC.length;
+                                if (outputQueue.isEmpty() || queuedOutputBytes + healHeadroom <= maxQueuedOutputBytes()) {
+                                    nextAuthHealSid = pollReadyAuthHealLocked(nowNs);
+                                    if (nextAuthHealSid != null) {
+                                        break;
+                                    }
                                 }
                                 if (!outputQueue.isEmpty()) {
                                     PendingOutputChunk chunk = outputQueue.pollFirst();
                                     queuedOutputBytes = Math.max(0, queuedOutputBytes - chunk.data.length);
                                     addPerSessionBytesLocked(chunk.sessionId, -chunk.data.length);
                                     if (chunk.replayComplete) {
+                                        if (chunk.sessionId != null) {
+                                            inFlightReplaySessions.remove(chunk.sessionId);
+                                        }
                                         nextFrame = (chunk.endOffset >= 0L)
                                                 ? WsEnvelope.sessionReplayCompleteWatermarked(
                                                         chunk.sessionId, chunk.partialReplay, chunk.endOffset)
                                                 : WsEnvelope.sessionReplayComplete(chunk.sessionId, chunk.partialReplay);
                                     } else {
+                                        if (chunk.sessionId != null) {
+                                            if (chunk.isReplay) {
+                                                inFlightReplaySessions.add(chunk.sessionId);
+                                                if (pauseAfterFirstReplayChunkForTesting) {
+                                                    pauseAfterFirstReplayChunkForTesting = false;
+                                                    pauseOutputDrainForTesting = true;
+                                                }
+                                            } else {
+                                                inFlightReplaySessions.remove(chunk.sessionId);
+                                            }
+                                        }
                                         nextFrame = (chunk.endOffset >= 0L)
                                                 ? WsEnvelope.sessionOutputWatermarked(
                                                         chunk.sessionId,
