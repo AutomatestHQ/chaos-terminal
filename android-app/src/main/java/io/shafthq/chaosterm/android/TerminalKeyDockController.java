@@ -43,15 +43,12 @@ import io.shafthq.chaosterm.core.PasteSanitizer;
 import io.shafthq.chaosterm.core.TerminalKeyEncoder;
 import io.shafthq.chaosterm.core.TerminalKeyEncoder.SpecialKey;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Two-Zone Chained Modifier Remote Key Dock, 23-key {@code Fn} tray, {@code ⚡ Raw}/{@code ⏎ Line}
@@ -93,16 +90,6 @@ final class TerminalKeyDockController {
 
         default boolean onVoicePttTouch(MotionEvent event) {
             return false;
-        }
-
-        default boolean isActivityStarted() {
-            return true;
-        }
-
-        default void showDialog(android.app.Dialog dialog) {
-            if (dialog != null) {
-                dialog.show();
-            }
         }
 
         default void onEmergencyStopRequested() {}
@@ -346,9 +333,6 @@ final class TerminalKeyDockController {
     private boolean lastTwoRowLine = false;
     private boolean lastRawLayoutMode = false;
     private boolean lastExpandHeaderRow = false;
-    // UI-thread only (matching pendingWireTasksBySession)
-    private final Map<String, ArrayDeque<String>> pendingIdleCommandQueues = new HashMap<>();
-    private final Set<String> busyQueueAwaitIdleSessions = new HashSet<>();
     private boolean lastImeSuppressCompose = false;
     private boolean suppressRawWatcher = false;
 
@@ -457,8 +441,6 @@ final class TerminalKeyDockController {
 
     void onDestroyCleanup() {
         clearAllPendingSessionWireTasks();
-        pendingIdleCommandQueues.clear();
-        busyQueueAwaitIdleSessions.clear();
         cancelActiveKeyRepeat();
         if (lastCommandEchoChip != null) {
             lastCommandEchoChip.removeCallbacks(hideEchoChipRunnable);
@@ -2250,132 +2232,7 @@ final class TerminalKeyDockController {
                         : "";
         final TerminalSessionModel activeSession =
                 wsClient != null ? wsClient.getSession(sid) : null;
-        if (activeSession != null
-                && activeSession.isWorking()
-                && !isActiveSessionInAltScreen()
-                && !rawDraft.trim().isEmpty()) {
-            confirmOrQueueBusyComposerSend(sid, rawDraft);
-            return;
-        }
         dispatchApprovedLineComposerDraft(sid, rawDraft, activeSession);
-    }
-
-    private void confirmOrQueueBusyComposerSend(String sid, String rawDraft) {
-        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
-            return;
-        }
-        ArrayDeque<String> existing = pendingIdleCommandQueues.get(sid);
-        boolean hasQueued = existing != null && !existing.isEmpty();
-        String positiveLabel = hasQueued ? "Replace queued command" : "Queue for idle prompt";
-        String msg =
-                hasQueued
-                        ? "A command is already queued for this session. Replace it until the current job finishes cleanly, or send directly to stdin now?"
-                        : "Queue this command until the current job finishes cleanly, or send directly to stdin now?";
-        android.app.AlertDialog dialog =
-                TerminalUiKit.newThemedAlertDialogBuilder(activity, host.currentPalette())
-                        .setTitle("Foreground command running")
-                        .setMessage(msg)
-                        .setPositiveButton(
-                                positiveLabel,
-                                (d, w) -> {
-                                    if (activity == null
-                                            || activity.isFinishing()
-                                            || activity.isDestroyed()) {
-                                        return;
-                                    }
-                                    TerminalSessionModel cur =
-                                            wsClient != null ? wsClient.getSession(sid) : null;
-                                    if (cur == null || !cur.running()) {
-                                        clearQueuedCommandsForSession(sid);
-                                        return;
-                                    }
-                                    if (!cur.isWorking()
-                                            && !cur.needsInput()
-                                            && !cur.isInAltScreen()) {
-                                        dispatchApprovedLineComposerDraft(sid, rawDraft, cur);
-                                        return;
-                                    }
-                                    ArrayDeque<String> q =
-                                            pendingIdleCommandQueues.computeIfAbsent(
-                                                    sid, k -> new ArrayDeque<>(1));
-                                    q.clear();
-                                    q.addLast(rawDraft);
-                                    busyQueueAwaitIdleSessions.add(sid);
-                                    if (sid.equals(host.activeSessionId())) {
-                                        clearComposerDraftQuietlyIfPresent();
-                                    }
-                                    syncComposerResponsiveLayout(lastComposerScreenWidthDp);
-                                })
-                        .setNeutralButton(
-                                "Send to stdin now",
-                                (d, w) -> {
-                                    if (activity == null
-                                            || activity.isFinishing()
-                                            || activity.isDestroyed()) {
-                                        return;
-                                    }
-                                    TerminalSessionModel cur =
-                                            wsClient != null ? wsClient.getSession(sid) : null;
-                                    if (cur == null || !cur.running()) {
-                                        clearQueuedCommandsForSession(sid);
-                                        return;
-                                    }
-                                    dispatchApprovedLineComposerDraft(sid, rawDraft, cur);
-                                })
-                        .setNegativeButton("Cancel", null)
-                        .create();
-        host.showDialog(dialog);
-    }
-
-    void clearAllQueuedCommands() {
-        pendingIdleCommandQueues.clear();
-        busyQueueAwaitIdleSessions.clear();
-    }
-
-    void clearQueuedCommandsForSession(String sid) {
-        if (sid == null) {
-            return;
-        }
-        pendingIdleCommandQueues.remove(sid);
-        busyQueueAwaitIdleSessions.remove(sid);
-    }
-
-    void drainQueuedCommandsIfSessionIdle(String sid) {
-        if (sid == null
-                || wsClient == null
-                || activity == null
-                || activity.isFinishing()
-                || activity.isDestroyed()
-                || !host.isActivityStarted()) {
-            return;
-        }
-        TerminalSessionModel sess = wsClient.getSession(sid);
-        if (sess == null || !sess.running()) {
-            clearQueuedCommandsForSession(sid);
-            return;
-        }
-        if (sess.isWorking()) {
-            busyQueueAwaitIdleSessions.add(sid);
-            return;
-        }
-        if (rawInputMode
-                || hasNonEmptyComposerDraft()
-                || sess.needsInput()
-                || sess.isInAltScreen()
-                || !sid.equals(host.activeSessionId())) {
-            return;
-        }
-        if (!busyQueueAwaitIdleSessions.remove(sid)) {
-            return;
-        }
-        ArrayDeque<String> q = pendingIdleCommandQueues.remove(sid);
-        if (q == null || q.isEmpty()) {
-            return;
-        }
-        String nextDraft = q.pollFirst();
-        if (nextDraft != null && !nextDraft.trim().isEmpty()) {
-            dispatchApprovedLineComposerDraft(sid, nextDraft, sess);
-        }
     }
 
     private void dispatchApprovedLineComposerDraft(

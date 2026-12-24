@@ -249,6 +249,7 @@ jobs:
         run: |
           python3 scripts/test_retro_ledger.py
           python3 scripts/test_ci_governance_gate.py
+          python3 scripts/test_bump_version.py
           python3 scripts/ci_governance_gate.py --all
           python3 scripts/test_provisioning_parity.py
           bash scripts/mvn_retry.sh -B -ntp test "-Dtest=*SecurityProofVerificationTest"

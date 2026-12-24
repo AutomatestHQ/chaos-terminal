@@ -13,7 +13,10 @@ public final class AndroidRichFilePastePolicyTest {
   @Test
   public void manifestAndFiveRichPasteSurfacesAndConfusedDeputyGuardsAreWired() throws Exception {
     String manifest = read("src/main/AndroidManifest.xml");
-    Assert.assertTrue(manifest.contains("android:versionCode=\"27\""));
+    String facts = readRepoFile("docs/governance/canonical-facts.json");
+    java.util.regex.Matcher vcM = java.util.regex.Pattern.compile("\"android_version_code\"\\s*:\\s*(\\d+)").matcher(facts);
+    Assert.assertTrue(vcM.find());
+    Assert.assertTrue(manifest.contains("android:versionCode=\"" + vcM.group(1) + "\""));
     Assert.assertTrue(manifest.contains("android.intent.action.SEND"));
     Assert.assertTrue(manifest.contains("android.intent.action.SEND_MULTIPLE"));
     String ctl = read("src/main/java/io/shafthq/chaosterm/android/AndroidRichFilePasteController.java");
@@ -65,9 +68,23 @@ public final class AndroidRichFilePastePolicyTest {
     Assert.assertThrows(IllegalArgumentException.class, () -> LockHashEngine.encodeHex(null));
   }
 
+  @Test
+  public void lineComposerDispatchesDirectlyWithoutBusyModalPrompt() throws Exception {
+    String dock = read("src/main/java/io/shafthq/chaosterm/android/TerminalKeyDockController.java");
+    Assert.assertFalse(dock.contains("Foreground command running"));
+    Assert.assertFalse(dock.contains("confirmOrQueueBusyComposerSend"));
+    Assert.assertTrue(dock.contains("dispatchApprovedLineComposerDraft(sid, rawDraft, activeSession);"));
+  }
+
   private static String read(String rel) throws Exception {
     Path p = Path.of("").toAbsolutePath().resolve(rel);
     if (!Files.isRegularFile(p)) p = Path.of("").toAbsolutePath().resolve("android-app").resolve(rel);
+    return Files.readString(p, StandardCharsets.UTF_8);
+  }
+
+  private static String readRepoFile(String rel) throws Exception {
+    Path p = Path.of("").toAbsolutePath().resolve(rel);
+    if (!Files.isRegularFile(p)) p = Path.of("").toAbsolutePath().resolve("..").resolve(rel);
     return Files.readString(p, StandardCharsets.UTF_8);
   }
 }

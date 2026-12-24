@@ -1189,7 +1189,6 @@ public final class MainActivity extends Activity
 
     private void resetWorkspaceForLockedOrSignedOutState() {
         keyDockController.clearAllPendingSessionWireTasks();
-        keyDockController.clearAllQueuedCommands();
         activeSessionId = null;
         pendingDeepLinkSessionId = null;
         pendingOpenQuestionSheet = false;
@@ -1501,9 +1500,6 @@ public final class MainActivity extends Activity
 
         if (keyDockController != null) {
             keyDockController.rebindActiveSession(activeSessionId);
-            if (active != null) {
-                keyDockController.drainQueuedCommandsIfSessionIdle(active.sessionId());
-            }
         }
 
         if (active == null) {
@@ -2161,9 +2157,6 @@ public final class MainActivity extends Activity
         if (isFinishing() || isDestroyed() || sessionId == null || sessionId.isEmpty()) {
             return;
         }
-        if (keyDockController != null) {
-            keyDockController.clearQueuedCommandsForSession(sessionId);
-        }
         sessionListChromeTracker.invalidate();
         String label = (title != null && !title.isEmpty()) ? title : sessionId;
         DiagnosticRetrospectiveStore.recordEvent(
@@ -2518,7 +2511,6 @@ public final class MainActivity extends Activity
     @Override public ThemePalette.ThemeMode currentThemeMode() { return themeMode; }
     @Override public String activeSessionId() { return activeSessionId; }
     @Override public boolean isActivityStarted() { return activityStarted; }
-    @Override public void showDialog(android.app.Dialog dialog) { showTrackedDialog(dialog); }
     @Override public boolean isGlobalAutoFollowEnabled() { return globalAutoFollowEnabled; }
     @Override public boolean isAllowSudoEnabled() { return allowSudoEnabled; }
     @Override public boolean isScreenPrivacyEnabled() { return screenPrivacyEnabled; }
