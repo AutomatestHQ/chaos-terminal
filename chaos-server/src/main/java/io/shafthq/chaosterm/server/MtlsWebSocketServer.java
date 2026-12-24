@@ -1133,7 +1133,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         private final ArrayDeque<PendingControlFrame> controlQueue = new ArrayDeque<>(64);
         private final ArrayDeque<PendingOutputChunk> outputQueue = new ArrayDeque<>(256);
         private final Map<String, Integer> perSessionQueuedBytes = new HashMap<>();
-        private final Set<String> sessionsNeedingSelfHeal = new HashSet<>();
+        private final Set<String> sessionsNeedingSelfHeal = new HashSet<>(), sessionsNeedingAuthHeal = new HashSet<>();
+        private final Map<String, Long> lastAuthHealNs = new HashMap<>();
         private int queuedOutputBytes = 0;
 
         private volatile boolean quietWatchMode = false;
@@ -1626,7 +1627,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                                         quietGatedSessions.remove(sid);
                                         queueLock.notifyAll();
                                     } else {
-                                        enqueueSessionOutputBypassingQuietGateLocked(
+                                        enqueueSlicedLocked(
                                                 sid, chunk, isReplay, partialReplay, startOffset, endOffset);
                                     }
                                 }
@@ -1650,7 +1651,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                     controlQueue.clear();
                     outputQueue.clear();
                     perSessionQueuedBytes.clear();
-                    sessionsNeedingSelfHeal.clear();
+                    sessionsNeedingSelfHeal.clear(); sessionsNeedingAuthHeal.clear(); lastAuthHealNs.clear();
                     queuedOutputBytes = 0;
                     queueLock.notifyAll();
                 }
@@ -1717,7 +1718,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                             queuedOutputBytes = Math.max(0, queuedOutputBytes - cand.data.length);
                             addPerSessionBytesLocked(cand.sessionId, -cand.data.length);
                             if (cand.data.length > 0) {
-                                sessionsNeedingSelfHeal.add(cand.sessionId);
+                                sessionsNeedingSelfHeal.add(cand.sessionId); sessionsNeedingAuthHeal.add(cand.sessionId);
                                 totalDroppedOutputBytes.addAndGet(cand.data.length);
                                 totalEvictedChunkCount.incrementAndGet();
                             }
@@ -1734,7 +1735,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                     queuedOutputBytes = Math.max(0, queuedOutputBytes - oldest.data.length);
                     addPerSessionBytesLocked(oldest.sessionId, -oldest.data.length);
                     if (oldest.data.length > 0) {
-                        sessionsNeedingSelfHeal.add(oldest.sessionId);
+                        sessionsNeedingSelfHeal.add(oldest.sessionId); sessionsNeedingAuthHeal.add(oldest.sessionId);
                         totalDroppedOutputBytes.addAndGet(oldest.data.length);
                         totalEvictedChunkCount.incrementAndGet();
                     }
@@ -1826,7 +1827,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                     return;
                 }
                 if (truncatedOversizedSingleChunk) {
-                    sessionsNeedingSelfHeal.add(sid);
+                    sessionsNeedingSelfHeal.add(sid); sessionsNeedingAuthHeal.add(sid);
                 }
                 if (isInternetRelay() && slice.length > chunkTarget) {
                     boolean hasValidOffsets =
@@ -1848,7 +1849,31 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                             sid, slice, isReplay, partialReplay, adjStart, endOffset);
                 }
             }
+            String hs = null; synchronized (queueLock) { if (!sessionsNeedingAuthHeal.isEmpty()) { hs = sessionsNeedingAuthHeal.iterator().next(); sessionsNeedingAuthHeal.remove(hs); } }
+            if (hs != null) enqueueAuthSnapshot(hs, true);
         }
+private void enqueueSlicedLocked(String sid,byte[] sl,boolean rep,boolean part,long sOff,long eOff) {
+int tgt=coalesceChunkTargetBytes();
+if (writerClosed.get() || sl==null || sl.length==0) return;
+if (!isInternetRelay() || sl.length<=tgt) { enqueueSessionOutputBypassingQuietGateLocked(sid,sl,rep,part,sOff,eOff);return;}
+boolean ok=eOff>=0L && sOff>=0L && (eOff - sOff)==sl.length;
+for (int i=0;i<sl.length;i += tgt) { int n=Math.min(tgt,sl.length - i);long ns=ok ? sOff + i : UNWATERMARKED_OFFSET;enqueueSessionOutputBypassingQuietGateLocked(sid,Arrays.copyOfRange(sl,i,i + n),rep,part,ns,ok ? ns + n : (i + n==sl.length ? eOff : UNWATERMARKED_OFFSET));}
+}
+private void enqueueAuthSnapshot(String sid,boolean rl) {
+if (writerClosed.get() || sid==null || sid.isEmpty()) return;
+long now=System.nanoTime();
+synchronized (queueLock) { if (rl && lastAuthHealNs.containsKey(sid) && now - lastAuthHealNs.get(sid)<250_000_000L) return;lastAuthHealNs.put(sid,now);}
+PtySessionManager.AuthoritativeSnapshot sn=ptyManager.exportAuthoritativeSnapshot(sid,effectiveInitialTailReplayBytes(ptyManager.initialTailReplayBytes()));
+byte[] d=sn.bytes();if (d==null || d.length==0) return;
+synchronized (queueLock) {
+if (writerClosed.get() || quietWatchMode || quietGatedSessions.contains(sid)) return;
+sessionsNeedingSelfHeal.remove(sid);sessionsNeedingAuthHeal.remove(sid);
+int tgt=coalesceChunkTargetBytes();
+for (int i=0;i<d.length;i += tgt) { int e=Math.min(d.length,i + tgt);enqueueSessionOutputBypassingQuietGateLocked(sid,Arrays.copyOfRange(d,i,e),true,true,UNWATERMARKED_OFFSET,e>=d.length ? sn.watermark() : UNWATERMARKED_OFFSET);}
+outputQueue.addLast(new PendingOutputChunk(sid,new byte[0],false,true,true,sn.watermark(),sn.watermark()));queueLock.notifyAll();
+}
+}
+
 
         private void enqueueSessionOutputBypassingQuietGateLocked(
                 String sid,
@@ -2231,7 +2256,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                         int cols = (frame.cols() != null) ? frame.cols() : 80;
                         int rows = (frame.rows() != null) ? frame.rows() : 24;
                         switchActiveMobileSizedSession(frame.sessionId());
-                        ptyManager.resizeSessionFromClient(frame.sessionId(), cols, rows);
+                        if (ptyManager.resizeSessionFromClient(frame.sessionId(), cols, rows, Boolean.TRUE.equals(frame.forceRedraw()))) enqueueAuthSnapshot(frame.sessionId(), false);
                     }
                     case WsEnvelope.TYPE_SESSION_SIGNAL -> {
                         if (frame.sessionId() == null || frame.sessionId().isBlank()) {

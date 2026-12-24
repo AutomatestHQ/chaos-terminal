@@ -1244,6 +1244,10 @@ final class ViewportScrollAndZoomController {
         boolean wasImeTransition = pendingImeOnlyHeightChange;
         pendingImeOnlyHeightChange = false;
         if (heightOnlyChange && !wasUnmeasured) {
+            if (!host.isActivityStarted() || !activity.hasWindowFocus()) {
+                cancelPendingHeightOnlyResize();
+                return;
+            }
             int rawFrameH =
                     (viewportFrame != null && viewportFrame.getHeight() > 0)
                             ? viewportFrame.getHeight()

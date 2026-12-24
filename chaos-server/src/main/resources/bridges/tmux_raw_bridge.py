@@ -1124,6 +1124,7 @@ def stdin_to_pty():
     cur_cols, cur_rows = init_pty_cols, init_pty_rows
     ignore_size_active = True
     last_live_check_ts = 0.0
+    last_fr = 0.0
     try:
         while not stop_event.is_set():
             hdr = read_exact(0, 5)
@@ -1175,6 +1176,17 @@ def stdin_to_pty():
                         pass
                     time.sleep(0.025)
                     last_live_check_ts = time.monotonic()
+            elif op == 6:
+                attached_ready.wait(timeout=1.5)
+                if len(payload) == 4:
+                    nc, nr = struct.unpack(">HH", payload); rc, rr = max(1, nc), max(1, nr)
+                    if rc != cur_cols or rr != cur_rows: cur_cols, cur_rows = rc, rr; fcntl.ioctl(master_fd, termios.TIOCSWINSZ, struct.pack("HHHH", rr, rc, 0, 0))
+                if time.monotonic() - last_fr >= 0.150:
+                    last_fr = time.monotonic()
+                    if client_tty: subprocess.run(tmux_cmd("refresh-client", "-t", client_tty), capture_output=True)
+                    try: os.kill(pid, signal.SIGWINCH)
+                    except Exception: pass
+                    time.sleep(0.025); last_live_check_ts = time.monotonic()
             elif op == 5:
                 if not ignore_size_active and client_tty:
                     subprocess.run(

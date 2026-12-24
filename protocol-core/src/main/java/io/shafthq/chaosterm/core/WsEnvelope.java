@@ -1212,6 +1212,11 @@ public final class WsEnvelope {
                 Collections.emptyList(), null, null);
     }
 
+    public Boolean forceRedraw() { return TYPE_SESSION_RESIZE.equals(type) ? force : null; }
+    public static WsEnvelope sessionResize(String reqId, String sid, int cols, int rows, boolean forceRedraw) {
+        return forceRedraw ? builder(TYPE_SESSION_RESIZE).requestId(reqId).sessionId(sid).cols(cols).rows(rows).force(Boolean.TRUE).build() : sessionResize(reqId, sid, cols, rows);
+    }
+
     public static WsEnvelope sessionSignal(String requestId, String sessionId, String signal) {
         return new WsEnvelope(TYPE_SESSION_SIGNAL, requestId, null, null, null, null, null, null, null,
                 null, null, sessionId, null, null, null, null, null, null, signal, null, null, null, null,

@@ -1722,6 +1722,19 @@ public final class CarbonAndroidPolicyAndStoreTest {
         Assert.assertTrue(stopped.isEmpty());
     }
 
+    @Test public void testLazyReplayResetQuietWatchAndForceRedraw() {
+        TerminalSessionModel m = new TerminalSessionModel("s", "sh", "tmux", "~", "/bin/bash", true, 0, false, 80, 24);
+        m.applySessionOutputFrame(1L, "\033[20;1HBOT\033[?2026h".getBytes(java.nio.charset.StandardCharsets.UTF_8), "", false, false, false, 80, 24, false, 0L, 18L);
+        Assert.assertTrue(m.buffer().isSyncOutputActive());
+        m.onQuietWatchArmed();
+        Assert.assertTrue(!m.buffer().isSyncOutputActive() && m.consumeNeedsAuthoritativeResyncOnResume() && !m.consumeNeedsAuthoritativeResyncOnResume());
+        m.prepareForReplayGeneration(2L);
+        Assert.assertTrue(m.buffer().snapshotPlainText().contains("BOT"));
+        m.onQuietWatchArmed();
+        Assert.assertTrue(m.consumeNeedsAuthoritativeResyncOnResume() && !m.consumeNeedsAuthoritativeResyncOnResume());
+        Assert.assertEquals(io.shafthq.chaosterm.core.WsEnvelopeCodec.decode(io.shafthq.chaosterm.core.WsEnvelopeCodec.encode(io.shafthq.chaosterm.core.WsEnvelope.sessionResize("r", "s", 80, 24, true))).forceRedraw(), Boolean.TRUE);
+    }
+
     private static Properties loadPropertiesSafelyForTest(InputStream in) {
         Properties props = new Properties();
         if (in == null) {

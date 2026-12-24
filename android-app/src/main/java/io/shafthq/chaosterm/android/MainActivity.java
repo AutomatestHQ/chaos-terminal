@@ -576,7 +576,12 @@ public final class MainActivity extends Activity
             }
             if (returnedFromBackground && wsClient != null && terminalAdapter != null) {
                 pendingUiRefreshOnResume = false;
-                refreshActiveSessionViewport(true, false);
+                refreshActiveSessionViewport(true, returnedFromBackground);
+                TerminalSessionModel rm = (returnedFromBackground && wsClient != null && activeSessionId != null) ? wsClient.getSession(activeSessionId) : null;
+                if (rm != null && rm.consumeNeedsAuthoritativeResyncOnResume()) {
+                    boolean m = viewportController.isViewportMeasured();
+                    wsClient.resizeSessionAsync(activeSessionId, m ? viewportController.basePhoneCols() : rm.serverCols(), m ? viewportController.basePhoneRows() : rm.serverRows(), true, true);
+                }
             }
         } catch (Throwable t) {
             DiagnosticRetrospectiveStore.getInstance(this)
