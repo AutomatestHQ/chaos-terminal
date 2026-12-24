@@ -93,7 +93,7 @@ public final class TerminalSessionModel {
     private volatile long replayFreezeDeadlineNanos = 0L;
     private boolean activeReplayStreamOpen = false;
     private boolean preResetForNextReplayStream = false;
-    private boolean needsAuthoritativeResyncOnResume = false;
+    private boolean needsSnapshotResyncOnResume = false;
     private final AtomicBoolean cacheInvalidationPending = new AtomicBoolean(false);
     private volatile List<AnsiTerminalBuffer.StyledLine> frozenPreReplayLines = null;
     private final TerminalScrollController scrollController = new TerminalScrollController();
@@ -551,7 +551,7 @@ public final class TerminalSessionModel {
                 && ((nowNanos - this.replayStartedNanos > REPLAY_IN_PROGRESS_MAX_NS)
                         || (this.replayFreezeDeadlineNanos != 0L
                                 && nowNanos - this.replayFreezeDeadlineNanos > 0L))) {
-            if (this.preResetForNextReplayStream) { this.preResetForNextReplayStream = false; this.needsAuthoritativeResyncOnResume = true; }
+            if (this.preResetForNextReplayStream) { this.preResetForNextReplayStream = false; this.needsSnapshotResyncOnResume = true; }
             this.replayInProgress = false;
             this.replayFreezeDeadlineNanos = 0L;
             this.frozenPreReplayLines = null;
@@ -658,7 +658,7 @@ public final class TerminalSessionModel {
         if (this.activeReplayStreamOpen
                 || this.preResetForNextReplayStream
                 || this.buffer.isSyncOutputActive()) {
-            this.needsAuthoritativeResyncOnResume = true;
+            this.needsSnapshotResyncOnResume = true;
         }
         this.buffer.forceEndSyncOutput();
         this.activeReplayStreamOpen = false;
@@ -671,19 +671,19 @@ public final class TerminalSessionModel {
         clearRedrawFreezeLocked();
     }
 
-    public synchronized boolean needsAuthoritativeResyncOnResume() {
-        return this.needsAuthoritativeResyncOnResume;
+    public synchronized boolean needsSnapshotResyncOnResume() {
+        return this.needsSnapshotResyncOnResume;
     }
 
-    public synchronized boolean consumeNeedsAuthoritativeResyncOnResume() {
-        return consumeNeedsAuthoritativeResyncIfReady(true);
+    public synchronized boolean consumeNeedsSnapshotResyncOnResume() {
+        return consumeNeedsSnapshotResyncIfReady(true);
     }
 
-    public synchronized boolean consumeNeedsAuthoritativeResyncIfReady(boolean canSendNow) {
-        if (!canSendNow || !this.needsAuthoritativeResyncOnResume) {
+    public synchronized boolean consumeNeedsSnapshotResyncIfReady(boolean canSendNow) {
+        if (!canSendNow || !this.needsSnapshotResyncOnResume) {
             return false;
         }
-        this.needsAuthoritativeResyncOnResume = false;
+        this.needsSnapshotResyncOnResume = false;
         return true;
     }
     public synchronized void armExplicitAttachReplay() {
@@ -766,7 +766,7 @@ public final class TerminalSessionModel {
             this.lastReplayGeneration = generation;
         }
         this.partialReplay = wasReplaying ? partial : (this.partialReplay || partial);
-        if (wasReplaying) this.needsAuthoritativeResyncOnResume = false;
+        if (wasReplaying) this.needsSnapshotResyncOnResume = false;
         this.lastObservedCommittedLines = this.buffer.committedPrimaryLinesCounter();
         return wasReplaying;
     }
@@ -979,7 +979,7 @@ public final class TerminalSessionModel {
             beginOrContinueReplay(gen, this.serverCols, this.serverRows, partialReplayFlag);
         } else if (!isReplay && !isPendingExplicitAttachReset()) {
             synchronized (this) {
-                if (this.preResetForNextReplayStream && startOffset != null && startOffset >= 0L && this.outputWatermark >= 0L && startOffset > this.outputWatermark) this.needsAuthoritativeResyncOnResume = true;
+                if (this.preResetForNextReplayStream && startOffset != null && startOffset >= 0L && this.outputWatermark >= 0L && startOffset > this.outputWatermark) this.needsSnapshotResyncOnResume = true;
                 this.activeReplayStreamOpen = false;
                 this.preResetForNextReplayStream = false;
                 if (gen > 0L && this.lastReplayGeneration != gen) {

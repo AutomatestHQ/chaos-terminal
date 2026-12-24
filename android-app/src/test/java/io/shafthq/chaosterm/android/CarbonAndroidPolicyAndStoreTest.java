@@ -1728,22 +1728,22 @@ public final class CarbonAndroidPolicyAndStoreTest {
         Assert.assertTrue(m.buffer().isSyncOutputActive());
         m.onQuietWatchArmed();
         Assert.assertFalse(m.buffer().isSyncOutputActive());
-        Assert.assertFalse(m.consumeNeedsAuthoritativeResyncIfReady(false));
-        Assert.assertTrue(m.needsAuthoritativeResyncOnResume());
-        Assert.assertTrue(m.consumeNeedsAuthoritativeResyncIfReady(true));
-        Assert.assertFalse(m.consumeNeedsAuthoritativeResyncIfReady(true));
+        Assert.assertFalse(m.consumeNeedsSnapshotResyncIfReady(false));
+        Assert.assertTrue(m.needsSnapshotResyncOnResume());
+        Assert.assertTrue(m.consumeNeedsSnapshotResyncIfReady(true));
+        Assert.assertFalse(m.consumeNeedsSnapshotResyncIfReady(true));
 
         m.prepareForReplayGeneration(2L);
         Assert.assertTrue(m.buffer().snapshotPlainText().contains("BOT"));
         m.onQuietWatchArmed();
-        Assert.assertTrue(m.consumeNeedsAuthoritativeResyncIfReady(true));
-        Assert.assertFalse(m.consumeNeedsAuthoritativeResyncIfReady(true));
+        Assert.assertTrue(m.consumeNeedsSnapshotResyncIfReady(true));
+        Assert.assertFalse(m.consumeNeedsSnapshotResyncIfReady(true));
 
         // Foreground watermark gap while awaiting replay immediately arms resync without requiring quiet-watch
         m.prepareForReplayGeneration(3L);
         m.applySessionOutputFrame(3L, "GAP".getBytes(java.nio.charset.StandardCharsets.UTF_8), "", false, false, false, 80, 24, false, 500L, 503L);
-        Assert.assertTrue(m.needsAuthoritativeResyncOnResume());
-        Assert.assertTrue(m.consumeNeedsAuthoritativeResyncIfReady(true));
+        Assert.assertTrue(m.needsSnapshotResyncOnResume());
+        Assert.assertTrue(m.consumeNeedsSnapshotResyncIfReady(true));
 
         Assert.assertEquals(io.shafthq.chaosterm.core.WsEnvelopeCodec.decode(io.shafthq.chaosterm.core.WsEnvelopeCodec.encode(io.shafthq.chaosterm.core.WsEnvelope.sessionResize("r", "s", 80, 24, true))).forceRedraw(), Boolean.TRUE);
     }
