@@ -796,9 +796,70 @@ public final class MtlsWsClient implements AutoCloseable {
         return this.allowAutoViewportResize;
     }
 
+    static final long OPTIMISTIC_STOP_SUPPRESS_NS = 5_000_000_000L;
+    private final Map<String, Long> recentlyStoppedExpiryNanosById = new java.util.HashMap<>();
+
+    static List<SessionSummary> filterOptimisticallyStoppedSummaries(
+            List<SessionSummary> summaries,
+            Map<String, Long> stoppedExpiryById,
+            String listRequestId,
+            boolean isInitialAuthOk,
+            long nowNanos) {
+        if (summaries == null) {
+            return null;
+        }
+        if (stoppedExpiryById == null || stoppedExpiryById.isEmpty()) {
+            return summaries;
+        }
+        if (isInitialAuthOk) {
+            stoppedExpiryById.clear();
+            return summaries;
+        }
+        boolean authoritativeResponse =
+                listRequestId != null && !listRequestId.trim().isEmpty();
+        if (authoritativeResponse) {
+            Set<String> serverPresent = new HashSet<>(summaries.size() * 2 + 1);
+            for (int i = 0; i < summaries.size(); i++) {
+                SessionSummary s = summaries.get(i);
+                if (s != null && s.sessionId() != null) {
+                    serverPresent.add(s.sessionId());
+                }
+            }
+            java.util.Iterator<Map.Entry<String, Long>> it = stoppedExpiryById.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, Long> entry = it.next();
+                if (!serverPresent.contains(entry.getKey())
+                        || (nowNanos - entry.getValue().longValue() >= 0L)
+                        || listRequestId.startsWith("stop-")) {
+                    it.remove();
+                }
+            }
+            if (stoppedExpiryById.isEmpty()) {
+                return summaries;
+            }
+        }
+        List<SessionSummary> filtered = new ArrayList<>(summaries.size());
+        for (int i = 0; i < summaries.size(); i++) {
+            SessionSummary s = summaries.get(i);
+            if (s == null || s.sessionId() == null) {
+                continue;
+            }
+            Long exp = stoppedExpiryById.get(s.sessionId());
+            if (exp != null) {
+                if (nowNanos - exp.longValue() < 0L) {
+                    continue;
+                }
+                stoppedExpiryById.remove(s.sessionId());
+            }
+            filtered.add(s);
+        }
+        return filtered;
+    }
+
     public void clearSessions() {
         synchronized (sessionsById) {
             sessionsById.clear();
+            recentlyStoppedExpiryNanosById.clear();
         }
     }
 
@@ -984,9 +1045,24 @@ public final class MtlsWsClient implements AutoCloseable {
         if (sessionId == null || sessionId.isEmpty()) {
             return;
         }
+        boolean removedOptimistically = false;
+        if (authenticated.get()) {
+            synchronized (sessionsById) {
+                recentlyStoppedExpiryNanosById.put(
+                        sessionId, Long.valueOf(System.nanoTime() + OPTIMISTIC_STOP_SUPPRESS_NS));
+                pendingOfflineCatchupIds.remove(sessionId);
+                if (sessionsById.remove(sessionId) != null) {
+                    removedOptimistically = true;
+                }
+            }
+        }
         enqueueEnvelope(
                 WsEnvelope.sessionStop(
                         "stop-" + requestSeq.incrementAndGet(), sessionId, forceKill));
+        if (removedOptimistically) {
+            notifySessionsUpdated(null);
+            scheduleCoalescedTerminalFrame();
+        }
     }
 
     /**
@@ -2517,10 +2593,17 @@ public final class MtlsWsClient implements AutoCloseable {
             if (gen > 0L && gen != connectionGeneration.get()) {
                 return;
             }
+            List<SessionSummary> effectiveSummaries =
+                    filterOptimisticallyStoppedSummaries(
+                            summaries,
+                            recentlyStoppedExpiryNanosById,
+                            listRequestId,
+                            isInitialAuthOk,
+                            System.nanoTime());
             reconcileSessionMapWithPendingCatchup(
                     sessionsById,
                     pendingOfflineCatchupIds,
-                    summaries,
+                    effectiveSummaries,
                     gen,
                     this.quietWatchMode,
                     isInitialAuthOk,

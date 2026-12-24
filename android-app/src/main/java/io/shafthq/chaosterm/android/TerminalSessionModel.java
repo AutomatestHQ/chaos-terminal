@@ -21,7 +21,8 @@ public final class TerminalSessionModel {
     private static final int DEFAULT_ROWS = 24;
     private static final int MAX_SCROLLBACK_LINES = 20_000;
     private static final int RAW_ANSI_TAIL_CAPACITY = 64 * 1024;
-    private static final long REPLAY_IN_PROGRESS_MAX_NS = 1_800_000_000L;
+    static final long REPLAY_IN_PROGRESS_MAX_NS = 1_800_000_000L;
+    static final long REPLAY_FREEZE_HARD_CAP_NS = 3_500_000_000L;
     static final long REDRAW_FREEZE_QUIET_SETTLE_MS = 48L;
 
 
@@ -88,6 +89,8 @@ public final class TerminalSessionModel {
     private volatile long replayStartedNanos = 0L;
     private volatile boolean fullHistoryRequested = false;
     private volatile boolean pendingExplicitAttachReset = false;
+    private volatile long explicitAttachArmedNanos = 0L;
+    private volatile long replayFreezeDeadlineNanos = 0L;
     private boolean activeReplayStreamOpen = false;
     private boolean preResetForNextReplayStream = false;
     private final AtomicBoolean cacheInvalidationPending = new AtomicBoolean(false);
@@ -485,6 +488,8 @@ public final class TerminalSessionModel {
      */
     public synchronized void onTransportDisconnected() {
         this.pendingExplicitAttachReset = false;
+        this.explicitAttachArmedNanos = 0L;
+        this.replayFreezeDeadlineNanos = 0L;
         this.activeReplayStreamOpen = false;
         this.preResetForNextReplayStream = false;
         this.replayInProgress = false;
@@ -517,11 +522,56 @@ public final class TerminalSessionModel {
     }
 
     public synchronized boolean pollAndReleaseRedrawFreezeIfReady() {
-        boolean released = this.buffer.expirePendingFreezeIfDue(System.nanoTime());
+        long now = System.nanoTime();
+        boolean released = this.buffer.expirePendingFreezeIfDue(now);
+        if (expireStaleReplayOrAttachFreezeLocked(now)) {
+            released = true;
+        }
         if (released) {
             this.cacheInvalidationPending.set(true);
         }
         return released;
+    }
+
+    private boolean expireStaleReplayOrAttachFreezeLocked(long nowNanos) {
+        boolean expiredAny = false;
+        if (this.pendingExplicitAttachReset
+                && this.explicitAttachArmedNanos != 0L
+                && (nowNanos - this.explicitAttachArmedNanos > REPLAY_IN_PROGRESS_MAX_NS)) {
+            this.pendingExplicitAttachReset = false;
+            this.explicitAttachArmedNanos = 0L;
+            if (!this.replayInProgress) {
+                this.replayFreezeDeadlineNanos = 0L;
+                this.frozenPreReplayLines = null;
+            }
+            expiredAny = true;
+        }
+        if (this.replayInProgress
+                && ((nowNanos - this.replayStartedNanos > REPLAY_IN_PROGRESS_MAX_NS)
+                        || (this.replayFreezeDeadlineNanos != 0L
+                                && nowNanos - this.replayFreezeDeadlineNanos > 0L))) {
+            this.replayInProgress = false;
+            this.replayFreezeDeadlineNanos = 0L;
+            this.frozenPreReplayLines = null;
+            expiredAny = true;
+        }
+        if (expiredAny) {
+            this.cacheInvalidationPending.set(true);
+        }
+        return expiredAny;
+    }
+
+    synchronized void rewindReplayTimersForTest(long idleAgeNs, long wallOverdueNs) {
+        long now = System.nanoTime();
+        if (this.pendingExplicitAttachReset) {
+            this.explicitAttachArmedNanos = now - idleAgeNs;
+        }
+        if (this.replayInProgress) {
+            this.replayStartedNanos = now - idleAgeNs;
+            if (wallOverdueNs > 0L) {
+                this.replayFreezeDeadlineNanos = now - wallOverdueNs;
+            }
+        }
     }
 
     synchronized boolean pollAndReleaseRedrawFreezeIfReadyAt(long nowMs) {
@@ -550,16 +600,18 @@ public final class TerminalSessionModel {
         }
     }
 
-    public boolean isHoldingFrozenViewport() {
+    public synchronized boolean isHoldingFrozenViewport() {
+        expireStaleReplayOrAttachFreezeLocked(System.nanoTime());
         List<AnsiTerminalBuffer.StyledLine> frozen = this.frozenPreReplayLines;
-        return (isReplayInProgress() || this.pendingExplicitAttachReset)
+        return (this.replayInProgress || this.pendingExplicitAttachReset)
                 && frozen != null
                 && !frozen.isEmpty();
     }
 
     public synchronized List<AnsiTerminalBuffer.StyledLine> snapshotDisplayLines() {
+        expireStaleReplayOrAttachFreezeLocked(System.nanoTime());
         List<AnsiTerminalBuffer.StyledLine> frozen = this.frozenPreReplayLines;
-        if ((isReplayInProgress() || this.pendingExplicitAttachReset)
+        if ((this.replayInProgress || this.pendingExplicitAttachReset)
                 && frozen != null
                 && !frozen.isEmpty()) {
             return frozen;
@@ -574,19 +626,25 @@ public final class TerminalSessionModel {
     }
 
     public synchronized boolean prepareForReplayGeneration(long generation) {
+        long now = System.nanoTime();
         if (this.lastReplayGeneration == generation) {
             this.replayInProgress = true;
-            this.replayStartedNanos = System.nanoTime();
+            this.replayStartedNanos = now;
+            if (this.replayFreezeDeadlineNanos == 0L) {
+                this.replayFreezeDeadlineNanos = now + REPLAY_FREEZE_HARD_CAP_NS;
+            }
             return false;
         }
         captureFrozenViewportIfNonEmpty();
         this.lastReplayGeneration = generation;
         this.fullHistoryRequested = false;
         this.pendingExplicitAttachReset = false;
+        this.explicitAttachArmedNanos = 0L;
         this.partialReplay = false;
         this.cachedOfflineSnapshot = false;
         this.replayInProgress = true;
-        this.replayStartedNanos = System.nanoTime();
+        this.replayStartedNanos = now;
+        this.replayFreezeDeadlineNanos = now + REPLAY_FREEZE_HARD_CAP_NS;
         this.activeReplayStreamOpen = false;
         this.preResetForNextReplayStream = true;
         clearRedrawFreezeLocked();
@@ -602,21 +660,27 @@ public final class TerminalSessionModel {
         this.preResetForNextReplayStream = false;
         this.replayInProgress = false;
         this.pendingExplicitAttachReset = false;
+        this.explicitAttachArmedNanos = 0L;
+        this.replayFreezeDeadlineNanos = 0L;
         this.frozenPreReplayLines = null;
         clearRedrawFreezeLocked();
     }
 
     public synchronized void armExplicitAttachReplay() {
+        long now = System.nanoTime();
         captureFrozenViewportIfNonEmpty();
         this.fullHistoryRequested = true;
         this.pendingExplicitAttachReset = true;
+        this.explicitAttachArmedNanos = now;
+        this.replayFreezeDeadlineNanos = now + REPLAY_FREEZE_HARD_CAP_NS;
     }
 
     public synchronized void prepareForExplicitFullAttach() {
         armExplicitAttachReplay();
     }
 
-    public boolean isPendingExplicitAttachReset() {
+    public synchronized boolean isPendingExplicitAttachReset() {
+        expireStaleReplayOrAttachFreezeLocked(System.nanoTime());
         return pendingExplicitAttachReset;
     }
 
@@ -637,15 +701,20 @@ public final class TerminalSessionModel {
             this.lastReplayGeneration = generation;
             this.fullHistoryRequested = false;
         }
+        long now = System.nanoTime();
         this.preResetForNextReplayStream = false;
         this.activeReplayStreamOpen = true;
         this.cachedOfflineSnapshot = false;
+        if (!this.replayInProgress || this.replayFreezeDeadlineNanos == 0L || needsFreshReset) {
+            this.replayFreezeDeadlineNanos = now + REPLAY_FREEZE_HARD_CAP_NS;
+        }
         this.replayInProgress = true;
-        this.replayStartedNanos = System.nanoTime();
+        this.replayStartedNanos = now;
         clearRedrawFreezeLocked();
         if (needsFreshReset) {
             captureFrozenViewportIfNonEmpty();
             this.pendingExplicitAttachReset = false;
+            this.explicitAttachArmedNanos = 0L;
             this.partialReplay = partial;
             clearRawTail();
             this.buffer.resetForReplay(this.serverCols, this.serverRows);
@@ -665,6 +734,8 @@ public final class TerminalSessionModel {
                         || this.activeReplayStreamOpen
                         || this.pendingExplicitAttachReset;
         this.pendingExplicitAttachReset = false;
+        this.explicitAttachArmedNanos = 0L;
+        this.replayFreezeDeadlineNanos = 0L;
         this.replayInProgress = false;
         this.activeReplayStreamOpen = false;
         this.preResetForNextReplayStream = false;
@@ -683,6 +754,8 @@ public final class TerminalSessionModel {
 
     public synchronized void markReplayCompleted() {
         this.pendingExplicitAttachReset = false;
+        this.explicitAttachArmedNanos = 0L;
+        this.replayFreezeDeadlineNanos = 0L;
         this.replayInProgress = false;
         this.activeReplayStreamOpen = false;
         this.preResetForNextReplayStream = false;
@@ -697,12 +770,8 @@ public final class TerminalSessionModel {
         if (!replayInProgress) {
             return false;
         }
-        if (System.nanoTime() - replayStartedNanos > REPLAY_IN_PROGRESS_MAX_NS) {
-            replayInProgress = false;
-            frozenPreReplayLines = null;
-            return false;
-        }
-        return true;
+        expireStaleReplayOrAttachFreezeLocked(System.nanoTime());
+        return replayInProgress;
     }
 
     public synchronized boolean resizeBufferIfIdle(int targetCols, int targetRows) {

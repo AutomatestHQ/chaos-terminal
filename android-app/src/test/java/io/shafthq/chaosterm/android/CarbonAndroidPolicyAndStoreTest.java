@@ -1653,6 +1653,75 @@ public final class CarbonAndroidPolicyAndStoreTest {
                 "Post-swap snapshot must reflect AgentB");
     }
 
+    @Test
+    public void testExplicitAttachAndTrickleReplayFreezeSelfExpireWithinHardCap() {
+        TerminalSessionModel model =
+                new TerminalSessionModel(
+                        "sess-freeze-cap", "headed-term-1", "tmux", "~", "/bin/bash", true, 0, true, 80, 24);
+        model.seedCachedRawAnsiTail(
+                "3/8 steps · Running command...\r\n".getBytes(StandardCharsets.UTF_8));
+        Assert.assertFalse(model.isHoldingFrozenViewport());
+
+        // 1. Explicit attach armed without arriving replay stream must self-expire after REPLAY_IN_PROGRESS_MAX_NS
+        model.armExplicitAttachReplay();
+        Assert.assertTrue(model.isPendingExplicitAttachReset());
+        Assert.assertTrue(model.isHoldingFrozenViewport());
+
+        model.rewindReplayTimersForTest(TerminalSessionModel.REPLAY_IN_PROGRESS_MAX_NS + 10_000_000L, 0L);
+        Assert.assertTrue(model.pollAndReleaseRedrawFreezeIfReady());
+        Assert.assertFalse(model.isPendingExplicitAttachReset());
+        Assert.assertFalse(model.isHoldingFrozenViewport());
+
+        // 2. Multi-chunk trickling cellular replay must never hold frozen viewport past REPLAY_FREEZE_HARD_CAP_NS
+        model.seedCachedRawAnsiTail(
+                "3/8 steps · Running command...\r\n".getBytes(StandardCharsets.UTF_8));
+        model.prepareForReplayGeneration(7L);
+        byte[] trickle = "chunk-1\r\n".getBytes(StandardCharsets.UTF_8);
+        model.applySessionOutputFrame(
+                7L, trickle, "", true, true, false, 80, 24, false, 0L, (long) trickle.length);
+        Assert.assertTrue(model.isReplayInProgress());
+        Assert.assertTrue(model.isHoldingFrozenViewport());
+
+        // Idle age is only 100ms (trickle still arriving), but total wall-clock freeze exceeded 3.5s hard cap
+        model.rewindReplayTimersForTest(100_000_000L, 50_000_000L);
+        Assert.assertTrue(model.pollAndReleaseRedrawFreezeIfReady());
+        Assert.assertFalse(model.isReplayInProgress());
+        Assert.assertFalse(model.isHoldingFrozenViewport());
+        Assert.assertTrue(model.snapshotDisplayLines().get(0).plainText().contains("chunk-1"));
+    }
+
+    @Test
+    public void testOptimisticStopSuppressionFiltersUnrequestedBroadcastUntilAuthoritativeList() {
+        List<io.shafthq.chaosterm.core.SessionSummary> serverListWithTerm2 =
+                List.of(
+                        new io.shafthq.chaosterm.core.SessionSummary(
+                                "s1", "headed-term-1", "~", 80, 24, "/bin/bash", true, 1000L),
+                        new io.shafthq.chaosterm.core.SessionSummary(
+                                "s2", "term-2", "~", 68, 40, "/bin/bash", true, 2000L));
+        java.util.Map<String, Long> stopped = new java.util.HashMap<>();
+        long now = 10_000_000_000L;
+        stopped.put("s2", Long.valueOf(now + MtlsWsClient.OPTIMISTIC_STOP_SUPPRESS_NS));
+
+        // Unrequested broadcast SESSION_LIST (requestId == null) arriving 50ms after Kill Terminal must not resurrect s2
+        List<io.shafthq.chaosterm.core.SessionSummary> filteredBroadcast =
+                MtlsWsClient.filterOptimisticallyStoppedSummaries(
+                        serverListWithTerm2, stopped, null, false, now + 50_000_000L);
+        Assert.assertEquals(filteredBroadcast.size(), 1);
+        Assert.assertEquals(filteredBroadcast.get(0).sessionId(), "s1");
+        Assert.assertTrue(stopped.containsKey("s2"));
+
+        // Authoritative stop-* response clears suppression cleanly
+        List<io.shafthq.chaosterm.core.SessionSummary> afterStopList =
+                List.of(
+                        new io.shafthq.chaosterm.core.SessionSummary(
+                                "s1", "headed-term-1", "~", 80, 24, "/bin/bash", true, 1000L));
+        List<io.shafthq.chaosterm.core.SessionSummary> filteredAuth =
+                MtlsWsClient.filterOptimisticallyStoppedSummaries(
+                        afterStopList, stopped, "stop-42", false, now + 120_000_000L);
+        Assert.assertEquals(filteredAuth.size(), 1);
+        Assert.assertTrue(stopped.isEmpty());
+    }
+
     private static Properties loadPropertiesSafelyForTest(InputStream in) {
         Properties props = new Properties();
         if (in == null) {

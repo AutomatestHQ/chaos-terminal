@@ -1,15 +1,15 @@
 # ChaosTerminal — Canonical Agent Contract
-<!-- GOVERNANCE-CONTRACT-SHA256: 67e1ca497403a74e1df01670d729e925768ff619c39ede2cd45defa818f85a08 -->
+<!-- GOVERNANCE-CONTRACT-SHA256: 9787335cd31fa631f2b40a3e1cda9dd4ae0111deba27dc1766a277db1bf9b7b1 -->
 
 Single L0 contract for all coding agents in **ChaosTerminal** (`chaos-terminal`, by Automatest).
 
 ## Identity & Naming Bridge
 
-- **Product:** **ChaosTerminal** (*by Automatest*, slug `chaos-terminal`, `v4.3.2`).
+- **Product:** **ChaosTerminal** (*by Automatest*, slug `chaos-terminal`, `v4.3.3`).
 - **Java Packages:** `io.shafthq.chaosterm.{core,server,android}`.
 - **Maven Modules:** `protocol-core` + `chaos-server` (`chaos-terminal-daemon.jar`).
 - **Android Module:** `android-app` (`package="io.shafthq.chaosterm.android"`
-  frozen for zero-relogin Keystore & OAuth, monotonic `versionCode=28`, API `29..35`).
+  frozen for zero-relogin Keystore & OAuth, monotonic `versionCode=29`, API `29..35`).
 
 ## Module & Entry-Point Map
 
