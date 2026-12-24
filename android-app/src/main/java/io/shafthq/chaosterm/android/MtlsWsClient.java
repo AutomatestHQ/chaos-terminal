@@ -1331,8 +1331,8 @@ public final class MtlsWsClient implements AutoCloseable {
         }
     }
 
-    public void resizeSessionAsync(
-            final String sessionId, final int cols, final int rows, final boolean sendToServer) {
+    public void resizeSessionAsync(final String sessionId, final int cols, final int rows, final boolean sendToServer) { resizeSessionAsync(sessionId, cols, rows, sendToServer, false); }
+    public void resizeSessionAsync(final String sessionId, final int cols, final int rows, final boolean sendToServer, final boolean forceRedraw) {
         updateViewportDimensions(cols, rows);
         if (sessionId == null || sessionId.isEmpty()) {
             return;
@@ -1354,7 +1354,7 @@ public final class MtlsWsClient implements AutoCloseable {
         }
         final ActiveTransport tp = this.activeTransport;
         final long curGen = (tp != null) ? tp.generation : -1L;
-        if (curGen > 0L
+        if (!forceRedraw && curGen > 0L
                 && curGen == this.lastWireResizeGen
                 && sessionId.equals(this.lastWireResizeSessionId)
                 && safeC == this.lastWireResizeCols
@@ -1366,8 +1366,7 @@ public final class MtlsWsClient implements AutoCloseable {
         this.lastWireResizeCols = safeC;
         this.lastWireResizeRows = safeR;
         enqueueEnvelopeIfConnected(
-                WsEnvelope.sessionResize(
-                        "resize-" + requestSeq.incrementAndGet(), sessionId, safeC, safeR));
+                WsEnvelope.sessionResize("resize-" + requestSeq.incrementAndGet(), sessionId, safeC, safeR, forceRedraw));
     }
 
     public void resizeSession(String sessionId, int cols, int rows) {

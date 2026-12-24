@@ -405,6 +405,7 @@ def pty_to_stdout():
 
 def stdin_to_pty():
     cur_cols, cur_rows = cols, rows
+    last_fr = 0.0
     try:
         while not stop_event.is_set():
             hdr = read_exact(0, 5)
@@ -435,6 +436,15 @@ def stdin_to_pty():
                         os.kill(pid, signal.SIGWINCH)
                     except Exception:
                         pass
+                    time.sleep(0.015)
+            elif op == 6:
+                if len(payload) == 4:
+                    nc, nr = struct.unpack(">HH", payload); rc, rr = max(1, nc), max(1, nr)
+                    if rc != cur_cols or rr != cur_rows: cur_cols, cur_rows = rc, rr; fcntl.ioctl(master_fd, termios.TIOCSWINSZ, struct.pack("HHHH", rr, rc, 0, 0))
+                if time.monotonic() - last_fr >= 0.150:
+                    last_fr = time.monotonic()
+                    try: os.kill(pid, signal.SIGWINCH)
+                    except Exception: pass
                     time.sleep(0.015)
             elif op == 3 and len(payload) == 1:
                 if payload[0] in (2, 3, 9, 15):

@@ -970,6 +970,508 @@ public final class AndroidClientWireCompatibilityTest {
         }
     }
 
+    @Test(groups = "posix-pty")
+    public void testConcurrentTwoSessionBurstEvictionHealsWithoutDeadlock() throws Exception {
+        if (System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win")) {
+            return;
+        }
+        Path tmpDir = Files.createTempDirectory("chaosterm-2sess-evict-");
+        try {
+            Path serverP12 = tmpDir.resolve("server.p12");
+            Path clientP12 = tmpDir.resolve("client.p12");
+            char[] ksPass = "WireCompatTestPass123!".toCharArray();
+            genEcP12(serverP12, "chaos-server", new String(ksPass));
+            genEcP12(clientP12, "android-client", new String(ksPass));
+
+            KeyStore srvKs = loadP12(serverP12, ksPass);
+            KeyStore cliKs = loadP12(clientP12, ksPass);
+            PinnedEcdhE2eeChannel.IdentityMaterial srvId =
+                    PinnedEcdhE2eeChannel.IdentityMaterial.fromKeyStore(srvKs, ksPass);
+            PinnedEcdhE2eeChannel.IdentityMaterial cliId =
+                    PinnedEcdhE2eeChannel.IdentityMaterial.fromKeyStore(cliKs, ksPass);
+
+            String hostHwHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, CHAOS_PREIMAGE);
+            String phoneMacHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, PHONE_WIFI_MAC);
+            String phoneSerialHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, "TESTSERIAL999");
+            String googleIdHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, GOOGLE_SUB + "|" + GOOGLE_EMAIL);
+            BuildLockConfig serverCfg = new BuildLockConfig(
+                    SALT_HEX, hostHwHash, phoneMacHash, phoneSerialHash, googleIdHash,
+                    OAUTH_CLIENT_ID, cliId.spkiSha256Hex(), serverP12.toString(), ksPass, false, true);
+            KernelArpMacGate hybridGate = new KernelArpMacGate(
+                    serverCfg, tmpDir.resolve("absent-arp"), (argv, t) -> Optional.empty(), false, false);
+
+            KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+            kpg.initialize(2048);
+            KeyPair oidcKp = kpg.generateKeyPair();
+            RSAPublicKey rsaPub = (RSAPublicKey) oidcKp.getPublic();
+            String jwksJson = "{\"keys\":[{\"kty\":\"RSA\",\"alg\":\"RS256\",\"use\":\"sig\","
+                    + "\"kid\":\"gkey-2s\",\"n\":\"" + b64UrlUnsigned(rsaPub.getModulus())
+                    + "\",\"e\":\"" + b64UrlUnsigned(rsaPub.getPublicExponent()) + "\"}]}";
+            GoogleOidcVerifier oidcVerifier = new GoogleOidcVerifier(
+                    serverCfg,
+                    () -> new GoogleOidcVerifier.JwksResponse(jwksJson, Optional.of("max-age=3600")),
+                    Clock.systemUTC());
+            SSLContext srvSsl = PinnedMtlsFactory.createServerSslContext(srvKs, ksPass, cliId.spkiSha256Hex());
+
+            try (PtySessionManager ptyMgr = new PtySessionManager(false, newIsolatedTestTmuxSocket());
+                 MtlsWebSocketServer server = new MtlsWebSocketServer(
+                         serverCfg, srvSsl, 0, InetAddress.getLoopbackAddress(), hybridGate, oidcVerifier, ptyMgr, srvId)) {
+                server.start();
+                int relayPort = server.startLoopbackInternetRelay(0);
+                String hkdfCtx = SALT_HEX + "|" + hostHwHash;
+
+                try (Socket wanSock = new Socket("127.0.0.1", relayPort)) {
+                    wanSock.setSoTimeout(8000);
+                    InputStream in = wanSock.getInputStream();
+                    OutputStream out = wanSock.getOutputStream();
+                    performWsUpgrade(in, out, relayPort);
+
+                    PinnedEcdhE2eeChannel.ClientHandshakeState clientHs =
+                            PinnedEcdhE2eeChannel.initiateClientHandshake(cliId, srvId.spkiSha256Hex(), hkdfCtx);
+                    writeMaskedText(out, clientHs.initFrameJson());
+                    PinnedEcdhE2eeChannel e2ee = clientHs.completeWithServerReply(readUnmaskedText(in));
+
+                    String idToken = signRs256Jwt(oidcKp, "gkey-2s", OAUTH_CLIENT_ID, GOOGLE_SUB, GOOGLE_EMAIL);
+                    String clientNonceHex = "fedcba9876543210fedcba9876543210";
+                    long ts = System.currentTimeMillis();
+                    String clientAndroidIdHash = LockHashEngine.deriveHashHex(SALT_HEX, "aid-2s|mobile-client|DEV-PHONE-01");
+                    String clientDeviceSealHash = LockHashEngine.deriveHashHex(SALT_HEX, "TESTSERIAL999");
+                    String transcript = "AUTH_HELLO|" + idToken + "|" + clientAndroidIdHash + "|"
+                            + clientDeviceSealHash + "|" + ts + "|" + clientNonceHex + "|" + srvId.spkiSha256Hex();
+                    String transcriptHmacHex = LockHashEngine.hmacSha256Hex(
+                            LockHashEngine.decodeHex(SALT_HEX), transcript);
+                    writeMaskedText(out, e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(
+                            WsEnvelope.builder(WsEnvelope.TYPE_AUTH_HELLO)
+                                    .idToken(idToken)
+                                    .clientAndroidIdHash(clientAndroidIdHash)
+                                    .clientDeviceSealHash(clientDeviceSealHash)
+                                    .timestampMs(ts)
+                                    .nonceHex(clientNonceHex)
+                                    .transcriptHmacHex(transcriptHmacHex)
+                                    .build())));
+                    Assert.assertEquals(WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in))).type(), WsEnvelope.TYPE_AUTH_OK);
+                    Assert.assertEquals(WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in))).type(), WsEnvelope.TYPE_SESSION_LIST);
+
+                    String[] sids = new String[2];
+                    for (int idx = 0; idx < 2; idx++) {
+                        String req = "start-2s-" + idx;
+                        writeMaskedText(out, e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(
+                                WsEnvelope.builder(WsEnvelope.TYPE_SESSION_START)
+                                        .requestId(req)
+                                        .title("burst-" + idx)
+                                        .cwd("/tmp")
+                                        .cols(80)
+                                        .rows(24)
+                                        .shell("/bin/sh")
+                                        .backend("PTY")
+                                        .headed(false)
+                                        .build())));
+                        long dl = System.currentTimeMillis() + 5000L;
+                        while (System.currentTimeMillis() < dl && sids[idx] == null) {
+                            WsEnvelope ev = WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in)));
+                            if (WsEnvelope.TYPE_SESSION_LIST.equals(ev.type()) && req.equals(ev.requestId())) {
+                                sids[idx] = ev.createdSessionId();
+                            }
+                        }
+                        Assert.assertNotNull(sids[idx]);
+                    }
+
+                    // Pause drain and blast >320 KiB from BOTH sessions concurrently so fair eviction crosses A<->B.
+                    server.setPauseOutputWriterForTesting(true);
+                    ptyMgr.sendInput(sids[0], "head -c 200000 /dev/zero | tr '\\0' 'A'; printf '\\nDONE_A\\n'\n".getBytes(StandardCharsets.UTF_8));
+                    ptyMgr.sendInput(sids[1], "head -c 200000 /dev/zero | tr '\\0' 'B'; printf '\\nDONE_B\\n'\n".getBytes(StandardCharsets.UTF_8));
+
+                    long burstWait = System.currentTimeMillis() + 4000L;
+                    while (System.currentTimeMillis() < burstWait) {
+                        if (ptyMgr.currentOutputWatermark(sids[0]) >= 200_000L
+                                && ptyMgr.currentOutputWatermark(sids[1]) >= 200_000L) {
+                            break;
+                        }
+                        java.util.concurrent.locks.LockSupport.parkNanos(25_000_000L);
+                    }
+                    Assert.assertTrue(
+                            ptyMgr.currentOutputWatermark(sids[0]) >= 200_000L
+                                    && ptyMgr.currentOutputWatermark(sids[1]) >= 200_000L,
+                            "Both PTY pumps must complete bursts without cross-session AB-BA deadlock");
+
+                    // Resume drain and verify authoritative heal snapshots arrive for both sessions with <=16 KiB slices.
+                    server.setPauseOutputWriterForTesting(false);
+                    java.util.Set<String> healedSessions = new java.util.HashSet<>();
+                    long healDl = System.currentTimeMillis() + 8000L;
+                    while (System.currentTimeMillis() < healDl && healedSessions.size() < 2) {
+                        RawFrameForTest rf = readRawFrameForTest(in);
+                        if (rf.opcode == 0x1) {
+                            WsEnvelope ev = WsEnvelopeCodec.decode(
+                                    e2ee.openUtf8Frame(new String(rf.payload, StandardCharsets.UTF_8)));
+                            if (WsEnvelope.TYPE_SESSION_OUTPUT.equals(ev.type())) {
+                                byte[] raw = ev.decodeDataBytes();
+                                if (raw != null) {
+                                    Assert.assertTrue(raw.length <= 16 * 1024 + 16,
+                                            "Relay chunk exceeded 16 KiB slice cap: " + raw.length);
+                                }
+                                if (Boolean.TRUE.equals(ev.isReplay()) && ev.isPartialReplay() && ev.sessionId() != null) {
+                                    healedSessions.add(ev.sessionId());
+                                }
+                            } else if (WsEnvelope.TYPE_SESSION_REPLAY_COMPLETE.equals(ev.type())
+                                    && ev.isPartialReplay()
+                                    && ev.sessionId() != null) {
+                                healedSessions.add(ev.sessionId());
+                            }
+                        }
+                    }
+                    Assert.assertEquals(healedSessions.size(), 2, "Both evicted sessions must receive authoritative heal snapshots: " + healedSessions);
+
+                    // Clean up sessions
+                    ptyMgr.stopSession(sids[0], true);
+                    ptyMgr.stopSession(sids[1], true);
+                } finally {
+                    server.setPauseOutputWriterForTesting(false);
+                }
+            }
+        } finally {
+            Files.walk(tmpDir)
+                    .sorted(java.util.Comparator.reverseOrder())
+                    .forEach(q -> {
+                        try {
+                            Files.deleteIfExists(q);
+                        } catch (Exception ignored) {
+                        }
+                    });
+        }
+    }
+
+    @Test(groups = "posix-pty")
+    public void testFiveSessionHealHeadroomInFlightReplayClosureAndWatchModeCooldown() throws Exception {
+        if (System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win")) {
+            return;
+        }
+        Path tmpDir = Files.createTempDirectory("chaosterm-r2-fixes-");
+        try {
+            Path serverP12 = tmpDir.resolve("server.p12");
+            Path clientP12 = tmpDir.resolve("client.p12");
+            char[] ksPass = "WireCompatTestPass123!".toCharArray();
+            genEcP12(serverP12, "chaos-server", new String(ksPass));
+            genEcP12(clientP12, "android-client", new String(ksPass));
+
+            KeyStore srvKs = loadP12(serverP12, ksPass);
+            KeyStore cliKs = loadP12(clientP12, ksPass);
+            PinnedEcdhE2eeChannel.IdentityMaterial srvId =
+                    PinnedEcdhE2eeChannel.IdentityMaterial.fromKeyStore(srvKs, ksPass);
+            PinnedEcdhE2eeChannel.IdentityMaterial cliId =
+                    PinnedEcdhE2eeChannel.IdentityMaterial.fromKeyStore(cliKs, ksPass);
+
+            String hostHwHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, CHAOS_PREIMAGE);
+            String phoneMacHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, PHONE_WIFI_MAC);
+            String phoneSerialHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, "TESTSERIAL999");
+            String googleIdHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, GOOGLE_SUB + "|" + GOOGLE_EMAIL);
+            BuildLockConfig serverCfg = new BuildLockConfig(
+                    SALT_HEX, hostHwHash, phoneMacHash, phoneSerialHash, googleIdHash,
+                    OAUTH_CLIENT_ID, cliId.spkiSha256Hex(), serverP12.toString(), ksPass, false, true);
+            KernelArpMacGate hybridGate = new KernelArpMacGate(
+                    serverCfg, tmpDir.resolve("absent-arp"), (argv, t) -> Optional.empty(), false, false);
+
+            KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+            kpg.initialize(2048);
+            KeyPair oidcKp = kpg.generateKeyPair();
+            RSAPublicKey rsaPub = (RSAPublicKey) oidcKp.getPublic();
+            String jwksJson = "{\"keys\":[{\"kty\":\"RSA\",\"alg\":\"RS256\",\"use\":\"sig\","
+                    + "\"kid\":\"gkey-r2\",\"n\":\"" + b64UrlUnsigned(rsaPub.getModulus())
+                    + "\",\"e\":\"" + b64UrlUnsigned(rsaPub.getPublicExponent()) + "\"}]}";
+            GoogleOidcVerifier oidcVerifier = new GoogleOidcVerifier(
+                    serverCfg,
+                    () -> new GoogleOidcVerifier.JwksResponse(jwksJson, Optional.of("max-age=3600")),
+                    Clock.systemUTC());
+            SSLContext srvSsl = PinnedMtlsFactory.createServerSslContext(srvKs, ksPass, cliId.spkiSha256Hex());
+
+            try (PtySessionManager ptyMgr = new PtySessionManager(false, newIsolatedTestTmuxSocket());
+                 MtlsWebSocketServer server = new MtlsWebSocketServer(
+                         serverCfg, srvSsl, 0, InetAddress.getLoopbackAddress(), hybridGate, oidcVerifier, ptyMgr, srvId)) {
+                server.start();
+                int relayPort = server.startLoopbackInternetRelay(0);
+                String hkdfCtx = SALT_HEX + "|" + hostHwHash;
+
+                try (Socket wanSock = new Socket("127.0.0.1", relayPort)) {
+                    wanSock.setSoTimeout(8000);
+                    InputStream in = wanSock.getInputStream();
+                    OutputStream out = wanSock.getOutputStream();
+                    performWsUpgrade(in, out, relayPort);
+
+                    PinnedEcdhE2eeChannel.ClientHandshakeState clientHs =
+                            PinnedEcdhE2eeChannel.initiateClientHandshake(cliId, srvId.spkiSha256Hex(), hkdfCtx);
+                    writeMaskedText(out, clientHs.initFrameJson());
+                    PinnedEcdhE2eeChannel e2ee = clientHs.completeWithServerReply(readUnmaskedText(in));
+
+                    String idToken = signRs256Jwt(oidcKp, "gkey-r2", OAUTH_CLIENT_ID, GOOGLE_SUB, GOOGLE_EMAIL);
+                    String clientNonceHex = "0123456789abcdef0123456789abcdef";
+                    long ts = System.currentTimeMillis();
+                    String clientAndroidIdHash = LockHashEngine.deriveHashHex(SALT_HEX, "aid-r2|mobile-client|DEV-PHONE-01");
+                    String clientDeviceSealHash = LockHashEngine.deriveHashHex(SALT_HEX, "TESTSERIAL999");
+                    String transcript = "AUTH_HELLO|" + idToken + "|" + clientAndroidIdHash + "|"
+                            + clientDeviceSealHash + "|" + ts + "|" + clientNonceHex + "|" + srvId.spkiSha256Hex();
+                    String transcriptHmacHex = LockHashEngine.hmacSha256Hex(
+                            LockHashEngine.decodeHex(SALT_HEX), transcript);
+                    writeMaskedText(out, e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(
+                            WsEnvelope.builder(WsEnvelope.TYPE_AUTH_HELLO)
+                                    .idToken(idToken)
+                                    .clientAndroidIdHash(clientAndroidIdHash)
+                                    .clientDeviceSealHash(clientDeviceSealHash)
+                                    .timestampMs(ts)
+                                    .nonceHex(clientNonceHex)
+                                    .transcriptHmacHex(transcriptHmacHex)
+                                    .build())));
+                    Assert.assertEquals(WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in))).type(), WsEnvelope.TYPE_AUTH_OK);
+                    Assert.assertEquals(WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in))).type(), WsEnvelope.TYPE_SESSION_LIST);
+
+                    // 1) P1-1: 5 sessions burst concurrently > 256 KiB relay cap; every healed snapshot's chunk 0 must keep its header intact.
+                    String[] sids = new String[5];
+                    for (int idx = 0; idx < 5; idx++) {
+                        String req = "start-5s-" + idx;
+                        writeMaskedText(out, e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(
+                                WsEnvelope.builder(WsEnvelope.TYPE_SESSION_START)
+                                        .requestId(req)
+                                        .title("burst5-" + idx)
+                                        .cwd("/tmp")
+                                        .cols(80)
+                                        .rows(24)
+                                        .shell("/bin/sh")
+                                        .backend("PTY")
+                                        .headed(false)
+                                        .build())));
+                        long dl = System.currentTimeMillis() + 5000L;
+                        while (System.currentTimeMillis() < dl && sids[idx] == null) {
+                            WsEnvelope ev = WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in)));
+                            if (WsEnvelope.TYPE_SESSION_LIST.equals(ev.type()) && req.equals(ev.requestId())) {
+                                sids[idx] = ev.createdSessionId();
+                            }
+                        }
+                        Assert.assertNotNull(sids[idx]);
+                    }
+
+                    server.setPauseOutputWriterForTesting(true);
+                    for (int idx = 0; idx < 5; idx++) {
+                        ptyMgr.sendInput(
+                                sids[idx],
+                                ("head -c 150000 /dev/zero | tr '\\0' '" + (char) ('A' + idx) + "'; printf '\\nEND_" + idx + "\\n'\n")
+                                        .getBytes(StandardCharsets.UTF_8));
+                    }
+                    long burstDl = System.currentTimeMillis() + 6000L;
+                    boolean allBurstDone = false;
+                    while (System.currentTimeMillis() < burstDl) {
+                        allBurstDone = true;
+                        for (String s : sids) {
+                            if (ptyMgr.currentOutputWatermark(s) < 150_000L) {
+                                allBurstDone = false;
+                                break;
+                            }
+                        }
+                        if (allBurstDone) {
+                            break;
+                        }
+                        java.util.concurrent.locks.LockSupport.parkNanos(25_000_000L);
+                    }
+                    Assert.assertTrue(allBurstDone, "All 5 sessions must finish 150KB burst before drain");
+
+                    server.setPauseOutputWriterForTesting(false);
+                    String expectedHdr = "\033\\\033[0m\033[?2026l";
+                    java.util.Map<String, Boolean> firstReplayHeaderOk = new java.util.HashMap<>();
+                    java.util.Set<String> completedHeals = new java.util.HashSet<>();
+                    long healDl = System.currentTimeMillis() + 10_000L;
+                    try {
+                        while (System.currentTimeMillis() < healDl && completedHeals.size() < 5) {
+                            RawFrameForTest rf = readRawFrameForTest(in);
+                            if (rf.opcode == 0x1) {
+                                WsEnvelope ev = WsEnvelopeCodec.decode(
+                                        e2ee.openUtf8Frame(new String(rf.payload, StandardCharsets.UTF_8)));
+                                if (WsEnvelope.TYPE_SESSION_OUTPUT.equals(ev.type())
+                                        && Boolean.TRUE.equals(ev.isReplay())
+                                        && ev.isPartialReplay()
+                                        && ev.sessionId() != null) {
+                                    byte[] raw = ev.decodeDataBytes();
+                                    Assert.assertTrue(raw.length <= 16 * 1024 + 16);
+                                    firstReplayHeaderOk.putIfAbsent(
+                                            ev.sessionId(),
+                                            new String(raw, StandardCharsets.UTF_8).startsWith(expectedHdr));
+                                } else if ((WsEnvelope.TYPE_SESSION_REPLAY_COMPLETE.equals(ev.type())
+                                                || Boolean.TRUE.equals(ev.replayComplete()))
+                                        && ev.isPartialReplay()
+                                        && ev.sessionId() != null
+                                        && firstReplayHeaderOk.containsKey(ev.sessionId())) {
+                                    completedHeals.add(ev.sessionId());
+                                }
+                            }
+                        }
+                    } catch (java.net.SocketTimeoutException ste) {
+                        Assert.fail("Timeout waiting for 5 heals: completed=" + completedHeals.size()
+                                + " headers=" + firstReplayHeaderOk, ste);
+                    }
+                    Assert.assertEquals(completedHeals.size(), 5, "All 5 sessions must complete heals: " + completedHeals);
+                    for (String s : sids) {
+                        Assert.assertEquals(firstReplayHeaderOk.get(s), Boolean.TRUE,
+                                "Heal chunk 0 header decapitated for session " + s);
+                    }
+
+                    // Stop the 5 burst sessions before P1-2 & P2-1 test.
+                    for (String s : sids) {
+                        ptyMgr.stopSession(s, true);
+                    }
+
+                    // 2) P1-2 + P2-1: start a fresh session with >20 KiB snapshot (>16 KiB relay slice -> >=2 chunks).
+                    writeMaskedText(out, e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(
+                            WsEnvelope.builder(WsEnvelope.TYPE_SESSION_START)
+                                    .requestId("start-p12")
+                                    .title("p12-tab")
+                                    .cwd("/tmp")
+                                    .cols(80)
+                                    .rows(24)
+                                    .shell("/bin/sh")
+                                    .backend("PTY")
+                                    .headed(false)
+                                    .build())));
+                    String p12Sid = null;
+                    long p12Dl = System.currentTimeMillis() + 5000L;
+                    while (System.currentTimeMillis() < p12Dl && p12Sid == null) {
+                        WsEnvelope ev = WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in)));
+                        if (WsEnvelope.TYPE_SESSION_LIST.equals(ev.type()) && "start-p12".equals(ev.requestId())) {
+                            p12Sid = ev.createdSessionId();
+                        }
+                    }
+                    Assert.assertNotNull(p12Sid);
+
+                    ptyMgr.sendInput(
+                            p12Sid,
+                            "head -c 35000 /dev/zero | tr '\\0' 'X'; printf '\\nP12_READY\\n'\n"
+                                    .getBytes(StandardCharsets.UTF_8));
+                    long readyDl = System.currentTimeMillis() + 5000L;
+                    while (System.currentTimeMillis() < readyDl && ptyMgr.currentOutputWatermark(p12Sid) < 35_000L) {
+                        java.util.concurrent.locks.LockSupport.parkNanos(25_000_000L);
+                    }
+                    Assert.assertTrue(ptyMgr.currentOutputWatermark(p12Sid) >= 35_000L);
+
+                    // Pause automatically right after chunk 0 of SESSION_ATTACH replay is sent so inFlightReplaySessions contains p12Sid.
+                    server.setPauseAfterFirstReplayChunkForTesting(true);
+                    writeMaskedText(out, e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(
+                            WsEnvelope.sessionAttach("attach-p12", p12Sid))));
+
+                    boolean sawChunk0 = false;
+                    long c0Dl = System.currentTimeMillis() + 5000L;
+                    while (System.currentTimeMillis() < c0Dl && !sawChunk0) {
+                        RawFrameForTest rf = readRawFrameForTest(in);
+                        if (rf.opcode == 0x1) {
+                            WsEnvelope ev = WsEnvelopeCodec.decode(
+                                    e2ee.openUtf8Frame(new String(rf.payload, StandardCharsets.UTF_8)));
+                            if (WsEnvelope.TYPE_SESSION_OUTPUT.equals(ev.type())
+                                    && p12Sid.equals(ev.sessionId())
+                                    && Boolean.TRUE.equals(ev.isReplay())) {
+                                sawChunk0 = true;
+                            }
+                        }
+                    }
+                    Assert.assertTrue(sawChunk0, "Expected chunk 0 of SESSION_ATTACH replay");
+
+                    // Interrupt in-flight replay with forceRedraw=true (fresh session -> no prior cooldown).
+                    writeMaskedText(out, e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(
+                            WsEnvelope.sessionResize("fr-p12-1", p12Sid, 80, 24, true))));
+                    writeMaskedText(out, e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(WsEnvelope.ping("p12-armed"))));
+                    boolean armedPong = false;
+                    long armDl = System.currentTimeMillis() + 5000L;
+                    while (System.currentTimeMillis() < armDl && !armedPong) {
+                        RawFrameForTest rf = readRawFrameForTest(in);
+                        if (rf.opcode == 0x1) {
+                            WsEnvelope ev = WsEnvelopeCodec.decode(
+                                    e2ee.openUtf8Frame(new String(rf.payload, StandardCharsets.UTF_8)));
+                            if (WsEnvelope.TYPE_PONG.equals(ev.type()) && "p12-armed".equals(ev.requestId())) {
+                                armedPong = true;
+                            }
+                        }
+                    }
+                    Assert.assertTrue(armedPong);
+
+                    // Resume drain: first frame for p12Sid MUST be closing SESSION_REPLAY_COMPLETE before replacement snapshot chunk 0.
+                    server.setPauseOutputWriterForTesting(false);
+                    boolean sawClosingCompleteBeforeSnapshot = false;
+                    boolean sawReplacementHeader = false;
+                    boolean sawReplacementComplete = false;
+                    long repDl = System.currentTimeMillis() + 5000L;
+                    while (System.currentTimeMillis() < repDl && !sawReplacementComplete) {
+                        RawFrameForTest rf = readRawFrameForTest(in);
+                        if (rf.opcode == 0x1) {
+                            WsEnvelope ev = WsEnvelopeCodec.decode(
+                                    e2ee.openUtf8Frame(new String(rf.payload, StandardCharsets.UTF_8)));
+                            if (!p12Sid.equals(ev.sessionId())) {
+                                continue;
+                            }
+                            if (WsEnvelope.TYPE_SESSION_REPLAY_COMPLETE.equals(ev.type())
+                                    || Boolean.TRUE.equals(ev.replayComplete())) {
+                                if (!sawReplacementHeader) {
+                                    sawClosingCompleteBeforeSnapshot = true;
+                                } else {
+                                    sawReplacementComplete = true;
+                                }
+                            } else if (WsEnvelope.TYPE_SESSION_OUTPUT.equals(ev.type()) && Boolean.TRUE.equals(ev.isReplay())) {
+                                Assert.assertTrue(sawClosingCompleteBeforeSnapshot,
+                                        "P1-2: Replacement snapshot chunk arrived without closing interrupted replay stream first");
+                                if (!sawReplacementHeader) {
+                                    String txt = new String(ev.decodeDataBytes(), StandardCharsets.UTF_8);
+                                    Assert.assertTrue(txt.startsWith(expectedHdr),
+                                            "Replacement snapshot chunk 0 missing authoritative header");
+                                    sawReplacementHeader = true;
+                                }
+                            }
+                        }
+                    }
+                    Assert.assertTrue(sawClosingCompleteBeforeSnapshot && sawReplacementHeader && sawReplacementComplete);
+
+                    // 3) P2-1: WATCH_MODE_SET toggle immediately after forceRedraw must NOT clear lastAuthHealNs cooldown.
+                    writeMaskedText(out, e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(
+                            WsEnvelope.watchModeSet("wm-on", true, java.util.List.of("*")))));
+                    writeMaskedText(out, e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(
+                            WsEnvelope.watchModeSet("wm-off", false, java.util.List.of()))));
+                    writeMaskedText(out, e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(
+                            WsEnvelope.sessionResize("fr-p12-2-bypass", p12Sid, 80, 24, true))));
+                    writeMaskedText(out, e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(WsEnvelope.ping("p21-barrier"))));
+                    boolean sawWatchOffList = false;
+                    int replayChunksAfterWatchOff = 0;
+                    boolean sawP21Barrier = false;
+                    long p21Dl = System.currentTimeMillis() + 5000L;
+                    while (System.currentTimeMillis() < p21Dl && !sawP21Barrier) {
+                        RawFrameForTest rf = readRawFrameForTest(in);
+                        if (rf.opcode == 0x1) {
+                            WsEnvelope ev = WsEnvelopeCodec.decode(
+                                    e2ee.openUtf8Frame(new String(rf.payload, StandardCharsets.UTF_8)));
+                            if (WsEnvelope.TYPE_SESSION_LIST.equals(ev.type()) && "wm-off".equals(ev.requestId())) {
+                                sawWatchOffList = true;
+                            } else if (sawWatchOffList
+                                    && WsEnvelope.TYPE_SESSION_OUTPUT.equals(ev.type())
+                                    && p12Sid.equals(ev.sessionId())
+                                    && Boolean.TRUE.equals(ev.isReplay())) {
+                                replayChunksAfterWatchOff++;
+                            } else if (WsEnvelope.TYPE_PONG.equals(ev.type()) && "p21-barrier".equals(ev.requestId())) {
+                                sawP21Barrier = true;
+                            }
+                        }
+                    }
+                    Assert.assertTrue(sawWatchOffList && sawP21Barrier);
+                    Assert.assertEquals(replayChunksAfterWatchOff, 0,
+                            "P2-1: WATCH_MODE_SET toggle must not reset lastAuthHealNs cooldown for forceRedraw");
+
+                    ptyMgr.stopSession(p12Sid, true);
+                } finally {
+                    server.setPauseAfterFirstReplayChunkForTesting(false);
+                    server.setPauseOutputWriterForTesting(false);
+                }
+            }
+        } finally {
+            Files.walk(tmpDir)
+                    .sorted(java.util.Comparator.reverseOrder())
+                    .forEach(q -> {
+                        try {
+                            Files.deleteIfExists(q);
+                        } catch (Exception ignored) {
+                        }
+                    });
+        }
+    }
+
     private record RawFrameForTest(int opcode, byte[] payload) {}
 
     private static void writeMaskedControlFrameForTest(OutputStream out, int opcode, byte[] payload) throws java.io.IOException {

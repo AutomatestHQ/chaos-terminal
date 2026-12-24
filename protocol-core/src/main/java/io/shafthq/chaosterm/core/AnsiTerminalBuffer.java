@@ -2276,6 +2276,102 @@ public final class AnsiTerminalBuffer {
         return lastExplicitBlankRow;
     }
 
+public synchronized boolean isSyncOutputActive() { return syncOutputActive;}
+public synchronized boolean forceEndSyncOutput() {
+boolean w=syncOutputActive;syncOutputActive=false;cachedSyncSnapshotWithCursor=null;cachedSyncSnapshotNoCursor=null;syncStartNanos=0L;
+if (w) bumpRevision();return w;
+}
+private static final byte[] HIST_CLEAR_SCREEN_HOME="\033[H\033[0J".getBytes(StandardCharsets.US_ASCII);
+public synchronized byte[] exportAuthoritativeAnsiSnapshot(int maxBytes) {
+if (maxBytes<=0) return new byte[0];
+byte[] hdr=("\033\\\033[0m\033[?2026l\033[?6l\033[r"+(inAltScreen ? "\033[?1049h" : "\033[?1049l")+"\033[2J\033[H").getBytes(StandardCharsets.UTF_8);
+int top=clampRange(scrollTop,0,Math.max(0,rows-1)),bot=clampRange(scrollBottom,top,Math.max(0,rows-1));
+int cr=clampRange(cursorRow,0,Math.max(0,rows-1)),cc=clampRange(cursorCol,0,Math.max(0,cols-1));
+StringBuilder tr=new StringBuilder(64).append("\033[0m");
+if (top!=0 || bot!=rows-1) tr.append("\033[").append(top+1).append(';').append(bot+1).append('r');
+tr.append(autoWrapMode ? "\033[?7h" : "\033[?7l");
+if (applicationCursorKeys) tr.append("\033[?1h");
+if (bracketedPasteMode) tr.append("\033[?2004h");
+tr.append(cursorVisible ? "\033[?25h" : "\033[?25l");
+if (kittyKeyboardFlags()>0) tr.append("\033[>").append(kittyKeyboardFlags()).append('u');
+if (mouseTrackingMode==1000 || mouseTrackingMode==1002 || mouseTrackingMode==1003) tr.append("\033[?").append(mouseTrackingMode).append('h');
+if (sgrMouseEncoding) tr.append("\033[?1006h");
+if (focusReportingEnabled) tr.append("\033[?1004h");
+if (originMode) tr.append("\033[?6h");
+byte[] trl=tr.append("\033[").append((originMode ? clampRange(cr-top,0,Math.max(0,bot-top)) : cr)+1).append(';').append(cc+1).append('H').toString().getBytes(StandardCharsets.UTF_8);
+if (hdr.length+trl.length>=maxBytes) return trl.length<=maxBytes ? trl : new byte[0];
+int bud=maxBytes-hdr.length-trl.length,lr=clampRange(Math.max(findLastActiveScreenRow(),cr),-1,screen.size()-1);
+byte[] scr=screenAnsi(lr,true,bud);boolean sty=scr.length<=bud;
+if (!sty) { scr=screenAnsi(lr,false,bud);if (scr.length>bud) scr=screenAnsi(lr,false,-bud);}
+byte[] hist=(!inAltScreen && sty && historyLines.size()>0 && bud-scr.length>24) ? histAnsi(bud-scr.length) : new byte[0];
+var o=new java.io.ByteArrayOutputStream(hdr.length+hist.length+scr.length+trl.length);
+o.writeBytes(hdr);o.writeBytes(hist);o.writeBytes(scr);o.writeBytes(trl);return o.toByteArray();
+}
+private byte[] screenAnsi(int lastRow,boolean sgr,int bud) {
+if (lastRow<0) return new byte[0];
+boolean cap=bud<0;int lim=cap ? -bud : Integer.MAX_VALUE;
+var rowsOut=new ArrayList<byte[]>();int tot=0,pfg=DEFAULT_FG_ARGB,pbg=DEFAULT_BG_ARGB,pfl=0;
+for (int r=cap ? lastRow : 0;cap ? r>=0 : r<=lastRow;r += cap ? -1 : 1) {
+MutableLine ml=screen.get(r);int end=ml.touched ? ml.length : 0;
+while (end>0) {
+int i=end-1,cp=ml.codePoints[i],bg=ml.bgArgb[i];
+if (cp==WIDE_CONT_CELL || (ml.combiningExtras!=null && i<ml.combiningExtras.length && ml.combiningExtras[i]!=null && !ml.combiningExtras[i].isEmpty()) || ((cp!=' ' && cp!=0) || ((bg >>> 24)!=0 && bg!=DEFAULT_BG_ARGB))) break;
+end--;
+}
+if (end<=0) continue;
+StringBuilder sb=new StringBuilder(end+16);
+if (sgr && (pfg!=DEFAULT_FG_ARGB || pbg!=DEFAULT_BG_ARGB || pfl!=0)) { sb.append("\033[0m");pfg=DEFAULT_FG_ARGB;pbg=DEFAULT_BG_ARGB;pfl=0;}
+sb.append("\033[").append(r+1).append(";1H");
+int csiPrefixLen=sb.length();
+for (int c=0;c<end;c++) {
+int cp=ml.codePoints[c];if (cp==WIDE_CONT_CELL) continue;
+if (sgr && (ml.fgArgb[c]!=pfg || ml.bgArgb[c]!=pbg || ml.flags[c]!=pfl)) { appendSgr(sb,pfg,pbg,pfl,ml.fgArgb[c],ml.bgArgb[c],ml.flags[c]);pfg=ml.fgArgb[c];pbg=ml.bgArgb[c];pfl=ml.flags[c];}
+sb.appendCodePoint(cp==0 ? ' ' : cp);
+if (ml.combiningExtras!=null && c<ml.combiningExtras.length && ml.combiningExtras[c]!=null) sb.append(ml.combiningExtras[c]);
+}
+byte[] rb=sb.toString().getBytes(StandardCharsets.UTF_8);
+if (cap && tot+rb.length>lim) { if (tot==0) { if (lim<=csiPrefixLen) return new byte[0];int n=lim;while (n>csiPrefixLen && (rb[n] & 0xC0)==0x80) n--;return n>csiPrefixLen ? Arrays.copyOf(rb,n) : new byte[0];} break;}
+rowsOut.add(rb);tot += rb.length;
+}
+if (sgr && (pfg!=DEFAULT_FG_ARGB || pbg!=DEFAULT_BG_ARGB || pfl!=0)) { byte[] z="\033[0m".getBytes(StandardCharsets.US_ASCII);rowsOut.add(z);tot += z.length;}
+if (cap) Collections.reverse(rowsOut);
+byte[] out=new byte[tot];int p=0;for (byte[] rb : rowsOut) { System.arraycopy(rb,0,out,p,rb.length);p += rb.length;} return out;
+}
+private byte[] histAnsi(int bud) {
+if (rows<=0 || bud<=HIST_CLEAR_SCREEN_HOME.length) return new byte[0];
+int effBud=bud-HIST_CLEAR_SCREEN_HOME.length;
+var sel=new ArrayList<byte[]>();int used=0;
+for (int i=historyLines.size()-1;i>=0;i--) {
+StyledLine ln=historyLines.get(i);StringBuilder sb=new StringBuilder(64);
+if (ln!=null) for (StyledSpan sp : ln.spans()) if (sp!=null && sp.text()!=null) {
+String t=sp.text();
+for (int k=0;k<t.length();k++) { char ch=t.charAt(k);if (ch>=0x20 && ch!=0x7F && (ch<0x80 || ch>0x9F)) sb.append(ch);}
+}
+byte[] lb=sb.toString().getBytes(StandardCharsets.UTF_8);
+if (used+lb.length+2+(((sel.size()+1)+rows-1) / rows) * 16>effBud) break;
+sel.add(lb);used += lb.length+2;
+}
+if (sel.isEmpty()) return new byte[0];
+Collections.reverse(sel);
+var bo=new java.io.ByteArrayOutputStream(Math.min(bud,used+48+HIST_CLEAR_SCREEN_HOME.length));
+for (int i=0;i<sel.size();i += rows) {
+int e=Math.min(sel.size(),i+rows);bo.writeBytes("\033[1;1H".getBytes(StandardCharsets.US_ASCII));
+for (int j=i;j<e;j++) { bo.writeBytes(sel.get(j));if (j+1<e) bo.writeBytes(new byte[]{'\r','\n'});}
+bo.writeBytes(("\033["+(e-i)+"S").getBytes(StandardCharsets.US_ASCII));
+}
+bo.writeBytes(HIST_CLEAR_SCREEN_HOME);
+return bo.toByteArray();
+}
+private static void appendSgr(StringBuilder sb,int pfg,int pbg,int pfl,int fg,int bg,int fl) {
+boolean rst=(pfl & ~fl)!=0 || (pfg!=DEFAULT_FG_ARGB && fg==DEFAULT_FG_ARGB) || (pbg!=DEFAULT_BG_ARGB && bg==DEFAULT_BG_ARGB),f=true;
+sb.append("\033[");
+if (rst) { sb.append('0');f=false;pfg=DEFAULT_FG_ARGB;pbg=DEFAULT_BG_ARGB;pfl=0;}
+int[] bits={FLAG_BOLD,FLAG_DIM,FLAG_ITALIC,FLAG_UNDERLINE,FLAG_STRIKETHROUGH};char[] codes={'1','2','3','4','9'};
+for (int k=0;k<5;k++) if ((fl & bits[k])!=0 && (pfl & bits[k])==0) { if (!f) sb.append(';');sb.append(codes[k]);f=false;}
+if (fg!=pfg && fg!=DEFAULT_FG_ARGB) { if (!f) sb.append(';');sb.append("38;2;").append((fg >>> 16) & 255).append(';').append((fg >>> 8) & 255).append(';').append(fg & 255);f=false;}
+if (bg!=pbg && bg!=DEFAULT_BG_ARGB) { if (!f) sb.append(';');sb.append("48;2;").append((bg >>> 16) & 255).append(';').append((bg >>> 8) & 255).append(';').append(bg & 255);f=false;}
+if (f) sb.append('0');sb.append('m');
+}
     public synchronized String snapshotPlainText() {
         return plainTextPreview();
     }
