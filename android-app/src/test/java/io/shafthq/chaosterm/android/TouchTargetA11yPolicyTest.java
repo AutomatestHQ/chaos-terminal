@@ -556,10 +556,10 @@ public final class TouchTargetA11yPolicyTest {
         String drawerSrc =
                 readSource("src/main/java/io/shafthq/chaosterm/android/VerticalTabDrawerView.java");
         Assert.assertTrue(
-                drawerSrc.contains("int cardFill = selected ? theme.bgElevated : theme.bgCarbon;"));
+                drawerSrc.contains("int cardFill = selected ? theme.bgElevated : theme.bgVoid;"));
         Assert.assertTrue(
                 drawerSrc.contains(
-                        "selected ? (needsInput ? theme.red : theme.accentBlue) : theme.divider"));
+                        "selected ? theme.jumpPillFill : theme.divider"));
         Assert.assertTrue(
                 drawerSrc.contains(
                         "holder.activeTagView.setVisibility(selected ? View.VISIBLE : View.GONE);"));

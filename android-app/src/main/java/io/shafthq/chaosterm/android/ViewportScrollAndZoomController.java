@@ -1104,12 +1104,12 @@ final class ViewportScrollAndZoomController {
         if (jumpLatestButton == null || pal == null) {
             return;
         }
-        int translucentFill = pal.isLight ? 0xEAF2F7FF : 0xDC10141C;
-        jumpLatestButton.setTextColor(pal.isLight ? pal.accentBlue : pal.accentCyan);
+        int translucentFill = pal.isLight ? 0xEAFFFFFF : 0xDC0F172A;
+        jumpLatestButton.setTextColor(pal.isLight ? pal.accentBlue : pal.textPrimary);
         jumpLatestButton.setBackground(
                 new InsetDrawable(
                         TerminalUiKit.roundedSurface(
-                                translucentFill, dp(16), Math.max(1, dp(1)), pal.accentCyan),
+                                translucentFill, dp(16), Math.max(1, dp(1)), pal.isLight ? pal.accentBlue : pal.accentCyan),
                         0,
                         dp(7),
                         0,

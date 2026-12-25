@@ -42,7 +42,7 @@
         android:label="ChaosTerminal"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.ChaosTerm.QuantumMandate"
+        android:theme="@style/Theme.ChaosTerm.Caliber"
         android:usesCleartextTraffic="false">
 
         <activity
@@ -82,7 +82,7 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:noHistory="true"
-            android:theme="@style/Theme.ChaosTerm.QuantumMandate">
+            android:theme="@style/Theme.ChaosTerm.Caliber">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
