@@ -43,6 +43,10 @@ public final class GooglePkceAuthManager {
             "android.support.customtabs.extra.SESSION";
     private static final String EXTRA_CUSTOM_TABS_TOOLBAR_COLOR =
             "android.support.customtabs.extra.TOOLBAR_COLOR";
+    private static final String EXTRA_CUSTOM_TABS_COLOR_SCHEME =
+            "androidx.browser.customtabs.extra.COLOR_SCHEME";
+    private static final int CUSTOM_TABS_COLOR_SCHEME_LIGHT = 1;
+    private static final int CUSTOM_TABS_COLOR_SCHEME_DARK = 2;
 
     private static final String KEY_PKCE_VERIFIER = "oauth_pkce_verifier";
     private static final String KEY_PKCE_STATE = "oauth_pkce_state";
@@ -290,8 +294,13 @@ public final class GooglePkceAuthManager {
 
         Intent intent = new Intent(Intent.ACTION_VIEW, authUri);
         Bundle customTabExtras = new Bundle();
+        ThemePalette tabPal =
+                ThemePalette.resolve(activityContext, ThemePalette.loadThemeMode(activityContext));
         customTabExtras.putBinder(EXTRA_CUSTOM_TABS_SESSION, null);
-        customTabExtras.putInt(EXTRA_CUSTOM_TABS_TOOLBAR_COLOR, 0xFF0F172A);
+        customTabExtras.putInt(EXTRA_CUSTOM_TABS_TOOLBAR_COLOR, tabPal.bgCarbon);
+        customTabExtras.putInt(
+                EXTRA_CUSTOM_TABS_COLOR_SCHEME,
+                tabPal.isLight ? CUSTOM_TABS_COLOR_SCHEME_LIGHT : CUSTOM_TABS_COLOR_SCHEME_DARK);
         intent.putExtras(customTabExtras);
         ComponentName resolvedBrowser = resolveBrowserComponent(activityContext, authUri);
         if (resolvedBrowser != null) {

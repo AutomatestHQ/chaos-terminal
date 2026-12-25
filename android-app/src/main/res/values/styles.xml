@@ -5,7 +5,7 @@
         <item name="android:colorBackground">@color/caliber_white</item>
         <item name="android:colorPrimary">@color/caliber_garnet</item>
         <item name="android:colorAccent">@color/caliber_navy</item>
-        <item name="android:textColorPrimary">@color/caliber_obsidian</item>
+        <item name="android:textColorPrimary">@color/caliber_ink</item>
         <item name="android:textColorSecondary">@color/caliber_muted_light</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
         <item name="android:statusBarColor">@color/caliber_white</item>

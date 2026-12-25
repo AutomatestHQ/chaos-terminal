@@ -143,14 +143,28 @@ final class AuthAndLockScreensController {
     }
 
     static View buildFallbackDiagnosticScreen(Activity activity, Throwable err) {
+        int bgColor = 0xFF0F172A;
+        int errorColor = 0xFFF87171;
+        int textColor = 0xFFFFFFFF;
+        try {
+            ThemePalette pal = ThemePalette.resolve(activity, ThemePalette.loadThemeMode(activity));
+            if (pal != null) {
+                bgColor = pal.bgVoid;
+                errorColor = pal.red;
+                textColor = pal.textPrimary;
+                pal.applySystemBars(activity != null ? activity.getWindow() : null);
+            }
+        } catch (Throwable ignored) {
+            // Fatal-boot fallback must never throw if ThemePalette or Resources are unavailable.
+        }
         ScrollView sv = new ScrollView(activity);
-        sv.setBackgroundColor(ThemePalette.DARK.bgVoid);
+        sv.setBackgroundColor(bgColor);
         LinearLayout box = new LinearLayout(activity);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(48, 96, 48, 48);
         TextView title = new TextView(activity);
         title.setText("ChaosTerminal Startup Diagnostic");
-        title.setTextColor(ThemePalette.DARK.red);
+        title.setTextColor(errorColor);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
         box.addView(title);
         String msg =
@@ -160,7 +174,7 @@ final class AuthAndLockScreensController {
                                 : "Unknown startup error");
         TextView body = new TextView(activity);
         body.setText(msg);
-        body.setTextColor(ThemePalette.DARK.textPrimary);
+        body.setTextColor(textColor);
         body.setTypeface(Typeface.MONOSPACE);
         body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         box.addView(body);

@@ -1553,6 +1553,7 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             shutil.copytree(REPO_ROOT / "docs" / "brand", root / "docs" / "brand")
             shutil.copytree(REPO_ROOT / "docs" / "assets", root / "docs" / "assets")
             shutil.copytree(REPO_ROOT / "android-app" / "src" / "main" / "res", root / "android-app" / "src" / "main" / "res")
+            shutil.copytree(REPO_ROOT / "android-app" / "src" / "main" / "java", root / "android-app" / "src" / "main" / "java")
             shutil.copy2(
                 REPO_ROOT / "android-app" / "src" / "main" / "AndroidManifest.xml",
                 root / "android-app" / "src" / "main" / "AndroidManifest.xml",
@@ -1597,6 +1598,7 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             shutil.copytree(REPO_ROOT / "docs" / "brand", root / "docs" / "brand")
             shutil.copytree(REPO_ROOT / "docs" / "assets", root / "docs" / "assets")
             shutil.copytree(REPO_ROOT / "android-app" / "src" / "main" / "res", root / "android-app" / "src" / "main" / "res")
+            shutil.copytree(REPO_ROOT / "android-app" / "src" / "main" / "java", root / "android-app" / "src" / "main" / "java")
             shutil.copy2(
                 REPO_ROOT / "android-app" / "src" / "main" / "AndroidManifest.xml",
                 root / "android-app" / "src" / "main" / "AndroidManifest.xml",
@@ -1747,6 +1749,72 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             errs = cgg.check_brand(root, require_present=True)
             self.assertTrue(any("docs/brand/sub/evil.svg" in e and "<script>" in e for e in errs), errs)
             self.assertTrue(any("docs/assets/sub/evil.svg" in e and "#005596" in e for e in errs), errs)
+
+        # 6. #206 DayNight XML, #FF005596/#005596FF, 0xFF0F172A PKCE, OAuth recreate()/uiMode, missing java dir
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _make_clean_copy(root)
+            java_pkg = root / "android-app/src/main/java/io/shafthq/chaosterm/android"
+            (java_pkg / "AuthAndLockScreensController.java").write_text(
+                'class AuthAndLockScreensController { int c = ThemePalette.DARK.bgVoid; String s = "#005596FF"; }\n',
+                encoding="utf-8",
+            )
+            (java_pkg / "GooglePkceAuthManager.java").write_text(
+                "class GooglePkceAuthManager { int c = 0xFF0F172A; }\n",
+                encoding="utf-8",
+            )
+            (java_pkg / "OAuthRedirectActivity.java").write_text(
+                "class OAuthRedirectActivity { void f() { recreate(); } }\n",
+                encoding="utf-8",
+            )
+            colors_p = root / "android-app/src/main/res/values/colors.xml"
+            colors_p.write_text(
+                colors_p.read_text(encoding="utf-8").replace(
+                    "</resources>",
+                    '    <color name="bad_sapphire">#FF005596</color>\n</resources>\n',
+                ),
+                encoding="utf-8",
+            )
+            styles_p = root / "android-app/src/main/res/values/styles.xml"
+            styles_p.write_text(
+                styles_p.read_text(encoding="utf-8").replace(
+                    'android:windowLightNavigationBar">true',
+                    'android:windowLightNavigationBar">false',
+                ),
+                encoding="utf-8",
+            )
+            night_p = root / "android-app/src/main/res/values-night/styles.xml"
+            night_p.write_text(
+                night_p.read_text(encoding="utf-8").replace(
+                    'android:textColorSecondary">@color/caliber_muted',
+                    'android:textColorSecondary">@color/caliber_white',
+                ),
+                encoding="utf-8",
+            )
+            am_p = root / "android-app/src/main/AndroidManifest.xml"
+            am_p.write_text(
+                am_p.read_text(encoding="utf-8").replace("|uiMode|", "|"),
+                encoding="utf-8",
+            )
+            errs = cgg.check_brand(root, require_present=True)
+            self.assertTrue(any("#005596" in e and "bad_sapphire" in e for e in errs), errs)
+            self.assertTrue(any("AuthAndLockScreensController.java" in e and "#005596" in e for e in errs), errs)
+            self.assertTrue(any("windowLightNavigationBar" in e for e in errs), errs)
+            self.assertTrue(any("values-night/styles.xml" in e and "textColorSecondary" in e for e in errs), errs)
+            self.assertTrue(any("ThemePalette.DARK" in e for e in errs), errs)
+            self.assertTrue(any("0xFF0F172A" in e for e in errs), errs)
+            self.assertTrue(any("COLOR_SCHEME" in e for e in errs), errs)
+            self.assertTrue(any("onConfigurationChanged" in e for e in errs), errs)
+            self.assertTrue(any("applySystemBars(" in e for e in errs), errs)
+            self.assertTrue(any("recreate()" in e for e in errs), errs)
+            self.assertTrue(any(".OAuthRedirectActivity missing uiMode" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _make_clean_copy(root)
+            shutil.rmtree(root / "android-app/src/main/java")
+            errs = cgg.check_brand(root, require_present=True)
+            self.assertTrue(any("missing or symlinked Java UI directory" in e for e in errs), errs)
 
 
 if __name__ == "__main__":

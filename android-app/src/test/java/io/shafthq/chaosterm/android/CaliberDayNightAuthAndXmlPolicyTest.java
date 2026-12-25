@@ -1,0 +1,202 @@
+package io.shafthq.chaosterm.android;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Pattern;
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.testng.Assert;
+import org.testng.annotations.Test;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
+
+/**
+ * Pure-JVM TestNG suite verifying Caliber Design System v2.0 DayNight XML tokens, WCAG 2.2
+ * AA/AAA contrast computed from parsed colors.xml values, 0% Krypton Sapphire (#005596),
+ * and live auth/PKCE theme reactivity without recreate().
+ */
+public final class CaliberDayNightAuthAndXmlPolicyTest {
+
+    private static final String[] FORBIDDEN_HEXES = {"005596", "06080D", "10141C", "FF3B4D"};
+
+    private static Path resolveRepoRoot() {
+        Path p = Paths.get("").toAbsolutePath();
+        while (p != null && !Files.isDirectory(p.resolve("android-app"))) {
+            p = p.getParent();
+        }
+        if (p == null) {
+            throw new IllegalStateException("Could not locate repo root containing android-app/");
+        }
+        return p;
+    }
+
+    private static String readUtf8(Path path) throws Exception {
+        return new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
+    }
+
+    private static Document parseXmlStrict(String xml) throws Exception {
+        DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+        dbf.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        dbf.setFeature("http://xml.org/sax/features/external-general-entities", false);
+        dbf.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+        dbf.setExpandEntityReferences(false);
+        return dbf.newDocumentBuilder()
+                .parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static Map<String, String> parseColors(Document doc) {
+        Map<String, String> out = new HashMap<>();
+        NodeList nodes = doc.getElementsByTagName("color");
+        for (int i = 0; i < nodes.getLength(); i++) {
+            Element el = (Element) nodes.item(i);
+            out.put(el.getAttribute("name"), el.getTextContent().trim().toUpperCase(Locale.ROOT));
+        }
+        return out;
+    }
+
+    private static Map<String, String> parseStyleItems(Document doc, String styleName) {
+        Map<String, String> out = new HashMap<>();
+        NodeList styles = doc.getElementsByTagName("style");
+        for (int i = 0; i < styles.getLength(); i++) {
+            Element s = (Element) styles.item(i);
+            if (!styleName.equals(s.getAttribute("name"))) {
+                continue;
+            }
+            NodeList items = s.getElementsByTagName("item");
+            for (int j = 0; j < items.getLength(); j++) {
+                Element item = (Element) items.item(j);
+                out.put(item.getAttribute("name"), item.getTextContent().trim());
+            }
+        }
+        return out;
+    }
+
+    private static int parseRgb(String hex) {
+        String h = hex.startsWith("#") ? hex.substring(1) : hex;
+        if (h.length() == 8) {
+            h = h.substring(2);
+        }
+        return Integer.parseInt(h, 16);
+    }
+
+    private static final Pattern JAVA_TOKEN_RE =
+            Pattern.compile(
+                    "\"\"\"[\\s\\S]*?\"\"\"|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|/\\*[\\s\\S]*?\\*/|//[^\\n]*");
+
+    private static String stripComments(String src) {
+        java.util.regex.Matcher m = JAVA_TOKEN_RE.matcher(src);
+        StringBuffer sb = new StringBuffer(src.length());
+        while (m.find()) {
+            String tok = m.group();
+            String repl = (tok.startsWith("//") || tok.startsWith("/*")) ? " " : tok;
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(repl));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    private static double relLum(int rgb) {
+        double r = linearize(((rgb >> 16) & 0xFF) / 255.0);
+        double g = linearize(((rgb >> 8) & 0xFF) / 255.0);
+        double b = linearize((rgb & 0xFF) / 255.0);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+
+    private static double linearize(double srgb) {
+        return srgb <= 0.04045 ? (srgb / 12.92) : Math.pow((srgb + 0.055) / 1.055, 2.4);
+    }
+
+    private static double contrast(int fg, int bg) {
+        double l1 = Math.max(relLum(fg), relLum(bg));
+        double l2 = Math.min(relLum(fg), relLum(bg));
+        return (l1 + 0.05) / (l2 + 0.05);
+    }
+
+    @Test
+    public void testDayNightXmlTokensAndContrast() throws Exception {
+        Path root = resolveRepoRoot();
+        String colorsRaw = readUtf8(root.resolve("android-app/src/main/res/values/colors.xml"));
+        String lightRaw = readUtf8(root.resolve("android-app/src/main/res/values/styles.xml"));
+        String nightRaw = readUtf8(root.resolve("android-app/src/main/res/values-night/styles.xml"));
+
+        Map<String, String> colors = parseColors(parseXmlStrict(colorsRaw));
+        Assert.assertEquals(colors.get("caliber_canvas"), "#FFFFFF");
+        Assert.assertEquals(colors.get("caliber_wash"), "#F2F7FC");
+        Assert.assertEquals(colors.get("caliber_elevated_light"), "#F8FAFC");
+        Assert.assertEquals(colors.get("caliber_keyline"), "#CBD5E1");
+        Assert.assertEquals(colors.get("caliber_ink"), "#181D27");
+
+        Map<String, String> lightItems = parseStyleItems(parseXmlStrict(lightRaw), "Theme.ChaosTerm.Caliber");
+        Assert.assertEquals(lightItems.get("android:textColorPrimary"), "@color/caliber_ink");
+        Assert.assertEquals(lightItems.get("android:textColorSecondary"), "@color/caliber_muted_light");
+        Assert.assertEquals(lightItems.get("android:windowLightStatusBar"), "true");
+        Assert.assertEquals(lightItems.get("android:windowLightNavigationBar"), "true");
+
+        Map<String, String> nightItems = parseStyleItems(parseXmlStrict(nightRaw), "Theme.ChaosTerm.Caliber");
+        Assert.assertEquals(nightItems.get("android:textColorPrimary"), "@color/caliber_white");
+        Assert.assertEquals(nightItems.get("android:textColorSecondary"), "@color/caliber_muted");
+        Assert.assertEquals(nightItems.get("android:windowLightStatusBar"), "false");
+        Assert.assertEquals(nightItems.get("android:windowLightNavigationBar"), "false");
+
+        for (String bad : FORBIDDEN_HEXES) {
+            Assert.assertFalse(colors.values().stream().anyMatch(v -> v.toUpperCase(Locale.ROOT).contains(bad)));
+            Assert.assertFalse(lightItems.values().stream().anyMatch(v -> v.toUpperCase(Locale.ROOT).contains(bad)));
+            Assert.assertFalse(nightItems.values().stream().anyMatch(v -> v.toUpperCase(Locale.ROOT).contains(bad)));
+        }
+
+        int ink = parseRgb(colors.get("caliber_ink"));
+        int canvas = parseRgb(colors.get("caliber_canvas"));
+        int wash = parseRgb(colors.get("caliber_wash"));
+        int mutedLight = parseRgb(colors.get("caliber_muted_light"));
+        int obsidian = parseRgb(colors.get("caliber_obsidian"));
+        int white = parseRgb(colors.get("caliber_white"));
+        int mutedDark = parseRgb(colors.get("caliber_muted"));
+        int titanium = parseRgb(colors.get("caliber_titanium"));
+
+        Assert.assertTrue(contrast(ink, canvas) >= 16.0);
+        Assert.assertTrue(contrast(ink, wash) >= 15.0);
+        Assert.assertTrue(contrast(mutedLight, canvas) >= 7.0);
+        Assert.assertTrue(contrast(white, obsidian) >= 16.0);
+        Assert.assertTrue(contrast(mutedDark, obsidian) >= 4.5);
+        Assert.assertTrue(contrast(titanium, canvas) >= 3.0);
+    }
+
+    @Test
+    public void testOAuthAuthAndPkceLiveThemeCompliance() throws Exception {
+        Path root = resolveRepoRoot();
+        Path pkg = root.resolve("android-app/src/main/java/io/shafthq/chaosterm/android");
+
+        String oauth = stripComments(readUtf8(pkg.resolve("OAuthRedirectActivity.java")));
+        Assert.assertTrue(oauth.contains("public void onConfigurationChanged(Configuration newConfig)"));
+        Assert.assertTrue(oauth.contains("applyThemePalette(newConfig);"));
+        Assert.assertTrue(oauth.contains("spinnerView.setIndeterminateTintList("));
+        Assert.assertTrue(oauth.contains("palette.applySystemBars(getWindow());"));
+        Assert.assertFalse(Pattern.compile("\\brecreate\\s*\\(").matcher(oauth).find());
+
+        String auth = stripComments(readUtf8(pkg.resolve("AuthAndLockScreensController.java")));
+        Assert.assertFalse(auth.contains("ThemePalette.DARK"));
+        Assert.assertTrue(auth.contains("ThemePalette.resolve(activity, ThemePalette.loadThemeMode(activity))"));
+        Assert.assertTrue(auth.contains("catch (Throwable"));
+        Assert.assertTrue(auth.contains("applySystemBars("));
+
+        String pkce = stripComments(readUtf8(pkg.resolve("GooglePkceAuthManager.java")));
+        Assert.assertFalse(Pattern.compile("\\b0[xX][0-9A-Fa-f]{2}0[fF]172[aA]\\b").matcher(pkce).find());
+        Assert.assertTrue(pkce.contains("tabPal.bgCarbon"));
+        Assert.assertTrue(pkce.contains("androidx.browser.customtabs.extra.COLOR_SCHEME"));
+        Assert.assertTrue(Pattern.compile("CUSTOM_TABS_COLOR_SCHEME_LIGHT\\s*=\\s*1\\s*;").matcher(pkce).find());
+        Assert.assertTrue(Pattern.compile("CUSTOM_TABS_COLOR_SCHEME_DARK\\s*=\\s*2\\s*;").matcher(pkce).find());
+        Assert.assertTrue(
+                Pattern.compile(
+                                "tabPal\\.isLight\\s*\\?\\s*CUSTOM_TABS_COLOR_SCHEME_LIGHT\\s*:\\s*CUSTOM_TABS_COLOR_SCHEME_DARK")
+                        .matcher(pkce)
+                        .find());
+    }
+}

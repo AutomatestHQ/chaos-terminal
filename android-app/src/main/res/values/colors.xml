@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Caliber Design System v2.0 (caliber-v1) Light & shared tokens; zero Krypton Sapphire -->
+    <color name="caliber_canvas">#FFFFFF</color>
+    <color name="caliber_wash">#F2F7FC</color>
+    <color name="caliber_elevated_light">#F8FAFC</color>
+    <color name="caliber_keyline">#CBD5E1</color>
+    <color name="caliber_ink">#181D27</color>
     <color name="caliber_obsidian">#0F172A</color>
     <color name="caliber_surface">#162033</color>
     <color name="caliber_elevated">#1E293B</color>
