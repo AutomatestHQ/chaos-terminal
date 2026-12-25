@@ -2338,8 +2338,8 @@ if (cap) Collections.reverse(rowsOut);
 byte[] out=new byte[tot];int p=0;for (byte[] rb : rowsOut) { System.arraycopy(rb,0,out,p,rb.length);p += rb.length;} return out;
 }
 private byte[] histAnsi(int bud) {
-if (rows<=0 || bud<=HIST_CLEAR_SCREEN_HOME.length) return new byte[0];
-int effBud=bud-HIST_CLEAR_SCREEN_HOME.length;
+if (rows<=0 || bud<=HIST_CLEAR_SCREEN_HOME.length+10) return new byte[0];
+int effBud=bud-HIST_CLEAR_SCREEN_HOME.length-10;
 var sel=new ArrayList<byte[]>();int used=0;
 for (int i=historyLines.size()-1;i>=0;i--) {
 StyledLine ln=historyLines.get(i);StringBuilder sb=new StringBuilder(64);
@@ -2353,12 +2353,14 @@ sel.add(lb);used += lb.length+2;
 }
 if (sel.isEmpty()) return new byte[0];
 Collections.reverse(sel);
-var bo=new java.io.ByteArrayOutputStream(Math.min(bud,used+48+HIST_CLEAR_SCREEN_HOME.length));
+var bo=new java.io.ByteArrayOutputStream(Math.min(bud,used+58+HIST_CLEAR_SCREEN_HOME.length));
+bo.writeBytes("\033[?7l".getBytes(StandardCharsets.US_ASCII));
 for (int i=0;i<sel.size();i += rows) {
 int e=Math.min(sel.size(),i+rows);bo.writeBytes("\033[1;1H".getBytes(StandardCharsets.US_ASCII));
 for (int j=i;j<e;j++) { bo.writeBytes(sel.get(j));if (j+1<e) bo.writeBytes(new byte[]{'\r','\n'});}
 bo.writeBytes(("\033["+(e-i)+"S").getBytes(StandardCharsets.US_ASCII));
 }
+bo.writeBytes("\033[?7h".getBytes(StandardCharsets.US_ASCII));
 bo.writeBytes(HIST_CLEAR_SCREEN_HOME);
 return bo.toByteArray();
 }

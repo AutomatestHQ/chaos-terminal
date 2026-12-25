@@ -1664,7 +1664,7 @@ public final class PtySessionManager implements AutoCloseable {
     public boolean resizeSessionFromClient(String id, int cols, int rows, boolean forceRedraw) throws IOException {
         ManagedSession s = requireActiveSession(id);
         int sc = AnsiTerminalBuffer.clampCols(cols), sr = AnsiTerminalBuffer.clampRows(rows);
-        if (s.desktopViewerPresent() && s.cols > 0 && sc > 0 && (sc < s.cols || (s.rows > 0 && sr > 0 && sr < s.rows))) return forceRedraw;
+        if (!forceRedraw && s.desktopViewerPresent() && s.cols > 0 && sc > 0 && (sc < s.cols || (s.rows > 0 && sr > 0 && sr < s.rows))) return false;
         if (s.resize(sc, sr)) broadcastSessionListChanged();
         if (forceRedraw) { s.forceRedraw(sc, sr); return true; }
         return false;

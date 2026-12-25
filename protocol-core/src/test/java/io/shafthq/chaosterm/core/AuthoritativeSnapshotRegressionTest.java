@@ -46,4 +46,22 @@ assertTrue(tiny.length<=b);
 String s=new String(tiny,java.nio.charset.StandardCharsets.UTF_8);
 assertFalse(s.endsWith("\033") || s.endsWith("\033["),"Tiny budget "+b+" sliced mid-CSI: "+s);
 }
-}}
+}
+    @Test
+    public void longHistoryLinesDoNotWrapDuringAuthoritativeSnapshot() {
+        AnsiTerminalBuffer src = new AnsiTerminalBuffer(80, 24, 200);
+        String wideLine = "H".repeat(72) + "\r\n";
+        for (int i = 0; i < 30; i++) {
+            src.appendAnsi(wideLine);
+        }
+        src.resize(50, 24);
+        src.appendAnsi("\033[2J\033[1;1HPROMPT> ");
+        byte[] snap = src.exportAuthoritativeAnsiSnapshot(65536);
+        assertTrue(snap.length > 0);
+        AnsiTerminalBuffer dst = new AnsiTerminalBuffer(50, 24, 200);
+        dst.resetForReplay(50, 24);
+        dst.feedBytes(snap);
+        assertEquals(dst.cursorRow(), src.cursorRow());
+        assertEquals(dst.cursorCol(), src.cursorCol());
+    }
+}

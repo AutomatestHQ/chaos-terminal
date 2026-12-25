@@ -553,17 +553,9 @@ public final class MainActivity extends Activity
         activityStarted = true;
         try {
             boolean returnedFromBackground = wasAppInBackground;
-            if (wasAppInBackground) {
-                wasAppInBackground = false;
-                TerminalSessionModel cur =
-                        (wsClient != null && activeSessionId != null)
-                                ? wsClient.getSession(activeSessionId)
-                                : null;
-                boolean replayInFlight =
-                        wsClient == null
-                                || !wsClient.isAuthenticated()
-                                || (cur != null && cur.isReplayInProgress());
-                viewportController.onForegroundResume(replayInFlight);
+            // Defer clearing wasAppInBackground until onResume(), after setQuietWatchMode(false).
+            if (returnedFromBackground) {
+                pendingUiRefreshOnResume = true;
             }
             if (watchController != null) {
                 if (!watchStartedForCurrentResume) {
@@ -643,7 +635,9 @@ public final class MainActivity extends Activity
             if (returnedFromBackground || pendingUiRefreshOnResume) {
                 pendingUiRefreshOnResume = false;
                 refreshActiveSessionViewport(true, false);
+                viewportController.recalculateViewportAndArbitrate(false, true);
             }
+            maybeAutoRequestFullHistory(activeSessionId);
             resyncActiveViewportSnapshotIfNeeded();
             sendActiveSessionWatchState(true);
             mainHandler.removeCallbacks(watchStateHeartbeatRunnable);
@@ -655,6 +649,22 @@ public final class MainActivity extends Activity
                             "on_resume_error",
                             Thread.currentThread().getName(),
                             t);
+        }
+    }
+
+    private void maybeAutoRequestFullHistory(String sessionId) {
+        if (sessionId == null || sessionId.isEmpty() || wsClient == null) {
+            return;
+        }
+        if (!wsClient.isAuthenticated() || wsClient.isQuietWatchMode()) {
+            return;
+        }
+        TerminalSessionModel active = wsClient.getSession(sessionId);
+        if (active != null
+                && !active.isReplayInProgress()
+                && active.partialReplay()
+                && !active.hasRequestedFullHistory()) {
+            wsClient.requestFullSessionAttach(sessionId);
         }
     }
 
@@ -1409,6 +1419,7 @@ public final class MainActivity extends Activity
                 (activeSessionId != null && wsClient != null)
                         ? wsClient.getSession(activeSessionId)
                         : null;
+        maybeAutoRequestFullHistory(activeSessionId);
         drainOsc52ClipboardWrites(sessions);
         updateSecurityWarningPill(active);
         ThemePalette pal = currentPalette();

@@ -661,6 +661,7 @@ public final class TerminalSessionModel {
             this.needsSnapshotResyncOnResume = true;
         }
         this.buffer.forceEndSyncOutput();
+        this.fullHistoryRequested = false;
         this.activeReplayStreamOpen = false;
         this.preResetForNextReplayStream = false;
         this.replayInProgress = false;

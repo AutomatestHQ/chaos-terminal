@@ -1760,4 +1760,14 @@ public final class CarbonAndroidPolicyAndStoreTest {
         }
         return props;
     }
+
+    @Test
+    public void onQuietWatchArmedResetsFullHistoryRequested() {
+        TerminalSessionModel m =
+                new TerminalSessionModel("sess-qw-1", "qw", "headed", "~", "/bin/bash", true, 0, false, 80, 24);
+        m.armExplicitAttachReplay();
+        Assert.assertTrue(m.hasRequestedFullHistory());
+        m.onQuietWatchArmed();
+        Assert.assertFalse(m.hasRequestedFullHistory());
+    }
 }

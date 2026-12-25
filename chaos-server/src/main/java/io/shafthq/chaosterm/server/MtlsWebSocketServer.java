@@ -1519,6 +1519,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             long updatedAtMs = frame.timestampMs() == null ? System.currentTimeMillis() : frame.timestampMs().longValue();
             try {
                 ptyManager.writeSessionWatchState(sessionId, watched, updatedAtMs);
+            } catch (IllegalArgumentException | java.util.NoSuchElementException staleSessionEx) {
+                // Ignore stale/exited session watch heartbeats after reconnect/resume.
             } catch (Exception ex) {
                 enqueueFrame(WsEnvelope.error(frame.requestId(), "WATCH_STATE", "Unable to persist watch state"));
             }
