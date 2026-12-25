@@ -17,14 +17,15 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 import _seqlock_probe_io as io_mod  # noqa: E402
 import codegraph_mesh_hud_probe as probe  # noqa: E402
+from test_seqlock_probe_io import fstat_with  # noqa: E402
 
 SCRIPT = _SCRIPTS_DIR / "codegraph_mesh_hud_probe.py"
 
 
 class TestCodeGraphMeshHudProbe(unittest.TestCase):
-    def _write_snap(self, path: Path, payload: dict, mode: int = 0o600) -> None:
+    def _write_snap(self, path: Path, payload: dict) -> None:
         path.write_text(json.dumps(payload), encoding="utf-8")
-        os.chmod(path, mode)
+        os.chmod(path, 0o600)
 
     def test_green_graph_synced_and_boundary_below_caps(self) -> None:
         status = probe.classify_hud_status(
@@ -158,12 +159,15 @@ class TestCodeGraphMeshHudProbe(unittest.TestCase):
 
             cg = Path(td) / ".codegraph"
             cg.mkdir(mode=0o700)
+            os.chmod(cg, 0o700)
             if os.name == "posix":
+                real_fstat = os.fstat
                 for mode in (0o770, 0o702, 0o777):
-                    os.chmod(cg, mode)
-                    dp = probe._probe_codegraph_dir(cg)
-                    self.assertEqual(dp["quarantine_reason"], "GROUP_OR_WORLD_WRITABLE_DIR")
-                os.chmod(cg, 0o700)
+                    with mock.patch.object(
+                        os, "fstat", side_effect=lambda fd, m=mode: fstat_with(real_fstat, fd, mode=m)
+                    ):
+                        dp = probe._probe_codegraph_dir(cg)
+                        self.assertEqual(dp["quarantine_reason"], "GROUP_OR_WORLD_WRITABLE_DIR")
 
             # Truncated 1..15-byte graph.db MUST fail SQLite magic check
             (cg / "graph.db").write_bytes(b"BAD")
@@ -318,11 +322,14 @@ class TestCodeGraphMeshHudProbe(unittest.TestCase):
     def test_0644_permission_and_symlink_refused(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             snap = Path(td) / "snap.json"
-            self._write_snap(snap, {"seq": 2, "context_budget_tokens": 1000}, mode=0o644)
+            self._write_snap(snap, {"seq": 2, "context_budget_tokens": 1000})
             if os.name == "posix":
-                with self.assertRaisesRegex(io_mod.SeqlockProbeError, "0o600"):
-                    probe.read_seqlock_snapshot(snap)
-            os.chmod(snap, 0o600)
+                real_fstat = os.fstat
+                with mock.patch.object(
+                    os, "fstat", side_effect=lambda fd: fstat_with(real_fstat, fd, mode=0o644)
+                ):
+                    with self.assertRaisesRegex(io_mod.SeqlockProbeError, "0o600"):
+                        probe.read_seqlock_snapshot(snap)
             if hasattr(os, "symlink"):
                 lnk = Path(td) / "link.json"
                 os.symlink(snap, lnk)
@@ -364,17 +371,18 @@ class TestCodeGraphMeshHudProbe(unittest.TestCase):
             self.assertTrue(proc_txt.stdout.startswith(probe.BADGE_GREEN))
 
             # Dir quarantine short-circuits with rc=2 even if snapshot is missing
-            if os.name == "posix":
-                os.chmod(cg, 0o777)
+            if hasattr(os, "symlink"):
+                link_cg = Path(td) / "link_cg"
+                os.symlink(cg, link_cg)
                 proc_dir = subprocess.run(
-                    [sys.executable, str(SCRIPT), "--snapshot", str(Path(td) / "missing.json"), "--codegraph-dir", str(cg), "--status-json"],
+                    [sys.executable, str(SCRIPT), "--snapshot", str(Path(td) / "missing.json"), "--codegraph-dir", str(link_cg), "--status-json"],
                     capture_output=True,
                     text=True,
                     check=False,
                 )
                 self.assertEqual(proc_dir.returncode, 2)
-                self.assertEqual(json.loads(proc_dir.stdout)["reason"], "GROUP_OR_WORLD_WRITABLE_DIR")
-                os.chmod(cg, 0o700)
+                self.assertEqual(json.loads(proc_dir.stdout)["reason"], "SYMLINK_CODEGRAPH_DIR")
+                link_cg.unlink()
 
             # Empty --codegraph-dir "" MUST quarantine instead of normalizing to "."
             proc_empty = subprocess.run(
