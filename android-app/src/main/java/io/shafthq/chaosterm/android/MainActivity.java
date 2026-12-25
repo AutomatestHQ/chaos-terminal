@@ -638,10 +638,10 @@ public final class MainActivity extends Activity
     }
 
     private void maybeAutoRequestFullHistory(String sessionId) {
-        if (sessionId == null || sessionId.isEmpty() || wsClient == null) {
+        if (wsClient == null || !wsClient.isAuthenticated() || wsClient.isQuietWatchMode()) {
             return;
         }
-        if (!wsClient.isAuthenticated() || wsClient.isQuietWatchMode()) {
+        if (sessionId == null || sessionId.isEmpty()) {
             return;
         }
         TerminalSessionModel active = wsClient.getSession(sessionId);
@@ -649,7 +649,7 @@ public final class MainActivity extends Activity
                 && !active.isReplayInProgress()
                 && active.partialReplay()
                 && !active.hasRequestedFullHistory()) {
-            wsClient.requestFullSessionAttach(sessionId);
+            wsClient.requestFullSessionAttach(active.sessionId());
         }
     }
 
