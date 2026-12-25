@@ -412,7 +412,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
         statusLegendRow.setContentDescription(
                 "Status color key: Running, Input needed, Done, Idle");
 
-        legendRunningView = createLegendToken(context, "\u25CF Running", theme.accentCyan, 10);
+        legendRunningView =
+                createLegendToken(context, "\u25CF Running", theme.statusRunningFg(), 10);
         legendInputView = createLegendToken(context, "\u25B2 Input", theme.amber, 10);
         legendDoneView = createLegendToken(context, "\u2713 Done", theme.emerald, 10);
         legendIdleView = createLegendToken(context, "\u25CB Idle", theme.textMuted, 0);
@@ -620,7 +621,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         filterInputView.setTextColor(next.textPrimary);
         filterInputView.setHintTextColor(next.textMuted);
         filterClearBtn.setTextColor(next.textMuted);
-        legendRunningView.setTextColor(next.accentCyan);
+        legendRunningView.setTextColor(next.statusRunningFg());
         legendInputView.setTextColor(next.amber);
         legendDoneView.setTextColor(next.emerald);
         legendIdleView.setTextColor(next.textMuted);
@@ -1038,7 +1039,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         metaRowLp.topMargin = dp(5);
 
         TextView stateBadge = new TextView(ctx);
-        stateBadge.setTextColor(theme.accentCyan);
+        stateBadge.setTextColor(theme.statusRunningFg());
         stateBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         stateBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
         stateBadge.setSingleLine(true);
@@ -1182,8 +1183,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
             badgeFillColor = theme.amberTint;
         } else if (working) {
             stateLabel = "\u25CF Running" + subSuffix + unreadSuffix;
-            badgeTextColor = theme.accentCyan;
-            badgeStrokeColor = theme.accentCyan;
+            badgeTextColor = theme.statusRunningFg();
+            badgeStrokeColor = theme.statusRunningStroke();
             badgeFillColor = theme.rawCyanTint;
         } else if (taskFinished) {
             stateLabel = "\u2713 Done" + unreadSuffix;
@@ -1269,7 +1270,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
                             : (unread
                                     ? theme.red
                                     : (working
-                                            ? theme.accentCyan
+                                            ? theme.statusRunningFg()
                                             : (taskFinished ? theme.emerald : theme.textMuted)));
             holder.dotBg.setColor(dotColor);
 
