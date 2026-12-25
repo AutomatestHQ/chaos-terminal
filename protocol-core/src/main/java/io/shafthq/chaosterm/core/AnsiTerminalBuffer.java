@@ -31,8 +31,8 @@ import java.util.function.LongSupplier;
 public final class AnsiTerminalBuffer {
 
     public static final int DEFAULT_MAX_LINES = 20_000;
-    public static final int DEFAULT_FG_ARGB = 0xFFF2F7FF;
-    public static final int DEFAULT_BG_ARGB = 0xFF06080D;
+    public static final int DEFAULT_FG_ARGB = 0xFFFFFFFF;
+    public static final int DEFAULT_BG_ARGB = 0xFF0F172A;
     public static final int COMMAND_BUBBLE_FG_ARGB = 0xFF58A6FF;
     public static final int COMMAND_BUBBLE_BG_ARGB = 0xFF161B22;
 
