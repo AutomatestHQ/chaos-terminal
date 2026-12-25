@@ -1669,7 +1669,8 @@ _CALIBER_HEX_RE = re.compile(
     r"(?<![0-9A-Za-z])#([0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{3})(?![0-9A-Za-z])"
 )
 _CALIBER_PATH_CMD_RE = re.compile(r"[A-Za-z]")
-_CALIBER_PATH_TOKEN_RE = re.compile(r"[MLHVZ]|[-+]?\d+(?:\.\d+)?")
+_CALIBER_PATH_TOKEN_RE = re.compile(r"[MLHVZ]|[-+]?(?:\d+(?:\.\d+)?|\.\d+)")
+_CALIBER_PATH_SEP_RE = re.compile(r"[\s,]*")
 _CALIBER_ALLOWED_CMDS: frozenset[str] = frozenset("MLHVZ")
 _CALIBER_FORBIDDEN_SVG_TAGS: frozenset[str] = frozenset(
     {
@@ -1733,7 +1734,20 @@ def _eval_mlhvz_vertices(path_data: str) -> list[tuple[float, float]] | None:
     all_cmds = _CALIBER_PATH_CMD_RE.findall(path_data)
     if not all_cmds or any(c not in _CALIBER_ALLOWED_CMDS for c in all_cmds):
         return None
-    tokens = _CALIBER_PATH_TOKEN_RE.findall(path_data)
+    tokens: list[str] = []
+    pos = 0
+    end_pos = len(path_data)
+    while pos < end_pos:
+        m_sep = _CALIBER_PATH_SEP_RE.match(path_data, pos)
+        if m_sep is not None:
+            pos = m_sep.end()
+        if pos >= end_pos:
+            break
+        m_tok = _CALIBER_PATH_TOKEN_RE.match(path_data, pos)
+        if m_tok is None:
+            return None
+        tokens.append(m_tok.group(0))
+        pos = m_tok.end()
     if not tokens:
         return None
     pts: list[tuple[float, float]] = []
@@ -2276,14 +2290,22 @@ def check_brand(repo_root: Path, *, require_present: bool = False) -> list[str]:
             if layer_el is None or layer_el.attrib.get(f"{ans}drawable") != expected_ref:
                 errors.append(f'{mip_rel}: missing <{layer_tag} android:drawable="{expected_ref}" />')
 
-    # 6. Brand & asset SVGs
-    if brand_dir.is_dir():
-        for svg_p in sorted(brand_dir.glob("*.svg")):
-            errors.extend(_audit_caliber_svg(svg_p, repo_root, require_mlhvz=True))
-    assets_dir = repo_root / "docs" / "assets"
-    if assets_dir.is_dir():
-        for svg_p in sorted(assets_dir.glob("*.svg")):
-            errors.extend(_audit_caliber_svg(svg_p, repo_root, require_mlhvz=False))
+    # 6. Brand & asset SVGs (recursive with symlink & base-dir confinement)
+    for base_dir, require_mlhvz in ((brand_dir, True), (repo_root / "docs" / "assets", False)):
+        if not base_dir.is_dir():
+            continue
+        if base_dir.is_symlink():
+            errors.append(f"{base_dir.relative_to(repo_root).as_posix()}: symlink directory forbidden")
+            continue
+        for svg_p in sorted(base_dir.rglob("*.svg")):
+            rel_sub = svg_p.relative_to(base_dir).as_posix()
+            confined, p_err = _resolve_confined_manifest_path(
+                base_dir, rel_sub, svg_p.relative_to(repo_root).as_posix()
+            )
+            if p_err is not None or confined is None:
+                errors.append(p_err or f"{svg_p.relative_to(repo_root).as_posix()}: unconfined SVG")
+                continue
+            errors.extend(_audit_caliber_svg(confined, repo_root, require_mlhvz=require_mlhvz))
 
     # 7. docs/brand/brand-manifest.json parity (confined paths, SVGs, Play Store PNG chunks, Android icons)
     if manifest_json_path.is_symlink() or not manifest_json_path.is_file():

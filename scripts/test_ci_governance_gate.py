@@ -1725,6 +1725,29 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             self.assertTrue(any("ic_launcher_round.xml" in e and "<background" in e for e in errs), errs)
             self.assertTrue(any("ic_launcher_round.xml" in e and "<foreground" in e for e in errs), errs)
 
+        # 5. CT-193-R2 regressions: nested SVG rglob audit + strict MLHVZ decimal/malformed tokenizer
+        self.assertIsNone(cgg._eval_mlhvz_vertices("M 0 0 L ..5 --5 Z"))
+        self.assertEqual(cgg._eval_mlhvz_vertices("M 54 54 L .5 -.5 Z"), [(54.0, 54.0), (0.5, -0.5)])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _make_clean_copy(root)
+            nested_brand = root / "docs/brand/sub/evil.svg"
+            nested_brand.parent.mkdir(parents=True, exist_ok=True)
+            nested_brand.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" data-geometry="caliber-v1"><script>alert(1)</script></svg>',
+                encoding="utf-8",
+            )
+            nested_asset = root / "docs/assets/sub/evil.svg"
+            nested_asset.parent.mkdir(parents=True, exist_ok=True)
+            nested_asset.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" data-geometry="caliber-v1"><rect fill="#005596" width="10" height="10"/></svg>',
+                encoding="utf-8",
+            )
+            errs = cgg.check_brand(root, require_present=True)
+            self.assertTrue(any("docs/brand/sub/evil.svg" in e and "<script>" in e for e in errs), errs)
+            self.assertTrue(any("docs/assets/sub/evil.svg" in e and "#005596" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
