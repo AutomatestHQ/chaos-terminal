@@ -1665,12 +1665,43 @@ def check_archive(
 
 
 _CALIBER_FORBIDDEN_HEXES: frozenset[str] = frozenset({"#005596", "#06080D", "#10141C", "#FF3B4D"})
-_CALIBER_HEX_RE = re.compile(r"(?<![0-9A-Za-z])#([0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![0-9A-Za-z])")
+_CALIBER_HEX_RE = re.compile(
+    r"(?<![0-9A-Za-z])#([0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{3})(?![0-9A-Za-z])"
+)
 _CALIBER_PATH_CMD_RE = re.compile(r"[A-Za-z]")
-_CALIBER_PATH_TOKEN_RE = re.compile(r"[MLHVZmlhvz]|[-+]?\d+(?:\.\d+)?")
+_CALIBER_PATH_TOKEN_RE = re.compile(r"[MLHVZ]|[-+]?\d+(?:\.\d+)?")
 _CALIBER_ALLOWED_CMDS: frozenset[str] = frozenset("MLHVZ")
-_CALIBER_FORBIDDEN_SVG_TAGS: frozenset[str] = frozenset({"script", "foreignobject", "image", "iframe"})
-_CALIBER_EXT_URI_RE = re.compile(r"https?://", re.IGNORECASE)
+_CALIBER_FORBIDDEN_SVG_TAGS: frozenset[str] = frozenset(
+    {
+        "script",
+        "foreignobject",
+        "image",
+        "iframe",
+        "embed",
+        "object",
+        "feimage",
+        "animate",
+        "animatetransform",
+        "animatemotion",
+        "set",
+        "handler",
+    }
+)
+_CALIBER_URI_ATTRS: frozenset[str] = frozenset({"href", "src", "action", "formaction", "data", "poster"})
+_CALIBER_XML_DOCTYPE_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+_CALIBER_CTRL_WS_RE = re.compile(r"[\x00-\x20\x7f]+")
+_CALIBER_FORBIDDEN_SCHEMES: tuple[str, ...] = ("javascript:", "data:", "vbscript:", "http://", "https://")
+_CALIBER_CSS_URL_RE = re.compile(r"\burl\s*\(\s*([^)]*)\)", re.IGNORECASE)
+_CALIBER_CSS_IMPORT_RE = re.compile(r"@import\b", re.IGNORECASE)
+_CALIBER_CSS_UNGUARDED_ANIM_RE = re.compile(
+    r"(?:@keyframes\b|\banimation(?:-name|-duration|-timing-function|-delay|-iteration-count|-direction|-fill-mode|-play-state)?\s*:)",
+    re.IGNORECASE,
+)
+_CALIBER_MEDIA_NO_PREF_RE = re.compile(
+    r"@media\s*\(\s*prefers-reduced-motion\s*:\s*no-preference\s*\)\s*\{",
+    re.IGNORECASE,
+)
+_CALIBER_GROUP_FORBIDDEN_ATTRS: frozenset[str] = frozenset({"pivotX", "pivotY", "rotation"})
 
 
 def _extract_caliber_hexes(text: str) -> set[str]:
@@ -1678,15 +1709,30 @@ def _extract_caliber_hexes(text: str) -> set[str]:
     for m in _CALIBER_HEX_RE.finditer(text):
         h = m.group(1).upper()
         if len(h) == 3:
-            h = "".join(ch * 2 for ch in h)
+            out.add("#" + "".join(ch * 2 for ch in h))
+        elif len(h) == 4:
+            # Check both CSS #RGBA and Android #ARGB interpretations.
+            out.add(f"#{h[0]*2}{h[1]*2}{h[2]*2}")
+            out.add(f"#{h[1]*2}{h[2]*2}{h[3]*2}")
+        elif len(h) == 6:
+            out.add(f"#{h}")
         elif len(h) == 8:
-            h = h[2:] if h[:2] in ("FF", "00") else h[:6]
-        out.add(f"#{h}")
+            # Check BOTH CSS #RRGGBBAA (h[:6]) and Android #AARRGGBB (h[2:]) so neither bypasses.
+            out.add(f"#{h[:6]}")
+            out.add(f"#{h[2:]}")
     return out
 
 
+_CALIBER_PATH_ALLOWED_CHARS_RE = re.compile(r"^[\s,MLHVZ0-9.+-]+$")
+
+
 def _eval_mlhvz_vertices(path_data: str) -> list[tuple[float, float]] | None:
-    """Evaluate absolute M/L/H/V/Z path commands into vertex coordinates, returning None on unsupported cmds."""
+    """Evaluate strict absolute M/L/H/V/Z path commands into vertex coordinates; fail closed on any other command."""
+    if not path_data or not _CALIBER_PATH_ALLOWED_CHARS_RE.fullmatch(path_data):
+        return None
+    all_cmds = _CALIBER_PATH_CMD_RE.findall(path_data)
+    if not all_cmds or any(c not in _CALIBER_ALLOWED_CMDS for c in all_cmds):
+        return None
     tokens = _CALIBER_PATH_TOKEN_RE.findall(path_data)
     if not tokens:
         return None
@@ -1706,7 +1752,7 @@ def _eval_mlhvz_vertices(path_data: str) -> list[tuple[float, float]] | None:
                 cmd = None
             continue
         if cmd in ("M", "L"):
-            if i + 1 >= n:
+            if i + 1 >= n or tokens[i + 1].isalpha():
                 return None
             cx, cy = float(tok), float(tokens[i + 1])
             pts.append((cx, cy))
@@ -1723,16 +1769,248 @@ def _eval_mlhvz_vertices(path_data: str) -> list[tuple[float, float]] | None:
             i += 1
         else:
             return None
-    return pts
+    return pts if pts else None
+
+
+def _resolve_confined_manifest_path(base_dir: Path, raw_rel: str, label: str) -> tuple[Path | None, str | None]:
+    """Resolve a manifest-relative path strictly inside base_dir, rejecting absolute paths, .., and symlinks."""
+    if not isinstance(raw_rel, str) or not raw_rel.strip():
+        return None, f"{label}: empty path"
+    cleaned = raw_rel.strip()
+    if cleaned.startswith("/") or "\\" in cleaned or (len(cleaned) >= 2 and cleaned[1] == ":"):
+        return None, f"{label}: absolute or drive-prefixed path forbidden ({raw_rel!r})"
+    parts = cleaned.split("/")
+    if any(seg in ("", ".", "..") for seg in parts):
+        return None, f"{label}: path traversal or empty segment forbidden ({raw_rel!r})"
+    base_resolved = base_dir.resolve()
+    cur = base_dir
+    for seg in parts:
+        cur = cur / seg
+        if cur.is_symlink():
+            return None, f"{label}: symlink path forbidden ({raw_rel!r})"
+    if not cur.is_file():
+        return None, f"{label}: missing file ({raw_rel!r})"
+    try:
+        resolved = cur.resolve()
+    except OSError as exc:
+        return None, f"{label}: unable to resolve path ({exc})"
+    if not resolved.is_relative_to(base_resolved):
+        return None, f"{label}: path escapes base directory ({raw_rel!r})"
+    return cur, None
+
+
+def _has_forbidden_uri(raw_value: str, *, reject_protocol_relative: bool) -> str | None:
+    compact = _CALIBER_CTRL_WS_RE.sub("", raw_value).casefold()
+    for scheme in _CALIBER_FORBIDDEN_SCHEMES:
+        if scheme in compact:
+            return scheme
+    if reject_protocol_relative and compact.startswith("//"):
+        return "//"
+    return None
+
+
+def _strip_css_comments_and_strings(css: str) -> tuple[str | None, str | None]:
+    """Linear-time quote-aware CSS comment & string-interior stripper; fails closed on unclosed constructs."""
+    out: list[str] = []
+    i = 0
+    n = len(css)
+    while i < n:
+        ch = css[i]
+        if ch == "/" and i + 1 < n and css[i + 1] == "*":
+            end = css.find("*/", i + 2)
+            if end == -1:
+                return None, "unclosed CSS comment /*"
+            out.append(" ")
+            i = end + 2
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(quote)
+            i += 1
+            closed = False
+            while i < n:
+                c = css[i]
+                if c == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if c == quote:
+                    out.append(quote)
+                    i += 1
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                return None, f"unclosed CSS string {quote}"
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out), None
+
+
+def _strip_css_comments_only(css: str) -> tuple[str | None, str | None]:
+    """Quote-aware CSS /* ... */ comment stripper preserving string literals for URI inspection."""
+    out: list[str] = []
+    i = 0
+    n = len(css)
+    while i < n:
+        ch = css[i]
+        if ch == "/" and i + 1 < n and css[i + 1] == "*":
+            end = css.find("*/", i + 2)
+            if end == -1:
+                return None, "unclosed CSS comment /*"
+            out.append(" ")
+            i = end + 2
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(quote)
+            i += 1
+            closed = False
+            while i < n:
+                c = css[i]
+                if c == "\\" and i + 1 < n:
+                    out.append(css[i:i + 2])
+                    i += 2
+                    continue
+                out.append(c)
+                i += 1
+                if c == quote:
+                    closed = True
+                    break
+            if not closed:
+                return None, f"unclosed CSS string {quote}"
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out), None
+
+
+def _audit_caliber_css(css_text: str, rel: str, *, allow_reduced_motion_media: bool) -> list[str]:
+    errors: list[str] = []
+    no_comments, c_err = _strip_css_comments_only(css_text)
+    if c_err is not None or no_comments is None:
+        errors.append(f"{rel}: malformed CSS ({c_err})")
+        return errors
+
+    # Check comment-stripped CSS url(...) targets and @import before stripping string interiors.
+    if _CALIBER_CSS_IMPORT_RE.search(no_comments):
+        errors.append(f"{rel}: forbidden CSS @import")
+    for m_url in _CALIBER_CSS_URL_RE.finditer(no_comments):
+        inner = m_url.group(1).strip().strip("'\"")
+        bad = _has_forbidden_uri(inner, reject_protocol_relative=True)
+        if bad is not None:
+            errors.append(f"{rel}: forbidden CSS url(...) scheme {bad!r}")
+
+    sanitized, err = _strip_css_comments_and_strings(no_comments)
+    if err is not None or sanitized is None:
+        errors.append(f"{rel}: malformed CSS ({err})")
+        return errors
+
+    # Verify global balanced braces so stray '}' cannot prematurely close a @media guard.
+    depth = 0
+    for ch in sanitized:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                errors.append(f"{rel}: malformed CSS (unexpected closing '}}')")
+                return errors
+    if depth != 0:
+        errors.append(f"{rel}: malformed CSS (unclosed '{{')")
+        return errors
+
+    unguarded_parts: list[str] = []
+    if allow_reduced_motion_media:
+        pos = 0
+        n = len(sanitized)
+        while pos < n:
+            m_med = _CALIBER_MEDIA_NO_PREF_RE.search(sanitized, pos)
+            if m_med is None:
+                unguarded_parts.append(sanitized[pos:])
+                break
+            unguarded_parts.append(sanitized[pos:m_med.start()])
+            i = m_med.end()
+            brace_depth = 1
+            while i < n and brace_depth > 0:
+                if sanitized[i] == "{":
+                    brace_depth += 1
+                elif sanitized[i] == "}":
+                    brace_depth -= 1
+                i += 1
+            if brace_depth != 0:
+                errors.append(f"{rel}: unclosed @media (prefers-reduced-motion: no-preference) block")
+                return errors
+            pos = i
+    else:
+        unguarded_parts.append(sanitized)
+
+    unguarded = "".join(unguarded_parts)
+    if _CALIBER_CSS_UNGUARDED_ANIM_RE.search(unguarded):
+        errors.append(f"{rel}: unguarded CSS animation/@keyframes outside @media (prefers-reduced-motion: no-preference)")
+    return errors
+
+
+def _validate_opaque_512_rgb_png(raw: bytes, rel_label: str) -> list[str]:
+    """Walk PNG chunks verifying 512x512, 8-bit RGB (color_type=2), zero tRNS transparency, and valid IEND."""
+    errors: list[str] = []
+    if len(raw) < 33 or raw[:8] != b"\x89PNG\r\n\x1a\n":
+        return [f"{rel_label}: invalid PNG signature"]
+    pos = 8
+    total = len(raw)
+    saw_ihdr = False
+    saw_iend = False
+    while pos < total:
+        if pos + 12 > total:
+            errors.append(f"{rel_label}: truncated PNG chunk header at offset {pos}")
+            break
+        chunk_len = struct.unpack(">I", raw[pos:pos + 4])[0]
+        chunk_type = raw[pos + 4:pos + 8]
+        data_start = pos + 8
+        data_end = data_start + chunk_len
+        if data_end + 4 > total:
+            errors.append(f"{rel_label}: truncated PNG chunk {chunk_type!r}")
+            break
+        chunk_data = raw[data_start:data_end]
+        if not saw_ihdr:
+            if chunk_type != b"IHDR" or chunk_len != 13:
+                errors.append(f"{rel_label}: first PNG chunk must be 13-byte IHDR")
+                break
+            w, h, bit_depth, color_type = struct.unpack(">IIBB", chunk_data[:10])
+            if w != 512 or h != 512 or bit_depth != 8 or color_type != 2:
+                errors.append(
+                    f"{rel_label}: expected 512x512 8-bit opaque RGB PNG (bit_depth=8, color_type=2), "
+                    f"got {w}x{h} bit_depth={bit_depth} color_type={color_type}"
+                )
+            saw_ihdr = True
+        elif chunk_type == b"tRNS":
+            errors.append(f"{rel_label}: forbidden PNG tRNS transparency chunk in opaque Play Store icon")
+        elif chunk_type == b"IEND":
+            saw_iend = True
+            pos = data_end + 4
+            break
+        pos = data_end + 4
+    if not saw_ihdr:
+        errors.append(f"{rel_label}: missing PNG IHDR chunk")
+    if not saw_iend:
+        errors.append(f"{rel_label}: missing PNG IEND chunk")
+    return errors
 
 
 def _audit_caliber_svg(svg_path: Path, repo_root: Path, *, require_mlhvz: bool) -> list[str]:
     rel = svg_path.relative_to(repo_root).as_posix()
+    if svg_path.is_symlink():
+        return [f"{rel}: symlink SVG forbidden"]
     errors: list[str] = []
     try:
         text = svg_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return [f"{rel}: unable to read SVG ({exc})"]
+    if _CALIBER_XML_DOCTYPE_RE.search(text):
+        return [f"{rel}: forbidden XML <!DOCTYPE/<!ENTITY declaration"]
+    try:
         root_el = ET.fromstring(text)
-    except (OSError, ET.ParseError) as exc:
+    except ET.ParseError as exc:
         return [f"{rel}: invalid XML ({exc})"]
     if _xml_local_name(root_el.tag) != "svg":
         errors.append(f"{rel}: root element must be <svg>")
@@ -1744,7 +2022,8 @@ def _audit_caliber_svg(svg_path: Path, repo_root: Path, *, require_mlhvz: bool) 
     color_chunks: list[str] = []
     for elem in root_el.iter():
         tag = _xml_local_name(elem.tag)
-        if tag.casefold() in _CALIBER_FORBIDDEN_SVG_TAGS:
+        tag_cf = tag.casefold()
+        if tag_cf in _CALIBER_FORBIDDEN_SVG_TAGS:
             errors.append(f"{rel}: forbidden SVG tag <{tag}>")
         if require_mlhvz and tag == "path":
             bad_cmds = {
@@ -1756,19 +2035,149 @@ def _audit_caliber_svg(svg_path: Path, repo_root: Path, *, require_mlhvz: bool) 
             lk = _xml_local_name(k).casefold()
             if lk.startswith("on"):
                 errors.append(f"{rel}: forbidden SVG event handler {lk}")
-            if "javascript:" in v.casefold() or _CALIBER_EXT_URI_RE.search(v):
-                errors.append(f"{rel}: forbidden external/javascript URI in {lk}")
+            bad_uri = _has_forbidden_uri(v, reject_protocol_relative=(lk in _CALIBER_URI_ATTRS))
+            if bad_uri is not None:
+                errors.append(f"{rel}: forbidden URI scheme {bad_uri!r} in attribute {lk}")
+            if lk == "style":
+                errors.extend(_audit_caliber_css(v, rel, allow_reduced_motion_media=False))
             color_chunks.append(v)
+        if tag_cf == "style":
+            css_body = "".join(elem.itertext())
+            errors.extend(_audit_caliber_css(css_body, rel, allow_reduced_motion_media=True))
         for txt in (elem.text, elem.tail):
             if txt:
-                if "javascript:" in txt.casefold() or _CALIBER_EXT_URI_RE.search(txt):
-                    errors.append(f"{rel}: forbidden external/javascript URI in <{tag}>")
+                bad_uri = _has_forbidden_uri(txt, reject_protocol_relative=False)
+                if bad_uri is not None:
+                    errors.append(f"{rel}: forbidden URI scheme {bad_uri!r} in <{tag}>")
                 color_chunks.append(txt)
 
     found_hexes = _extract_caliber_hexes("\n".join(color_chunks))
     for bad_hex in sorted(_CALIBER_FORBIDDEN_HEXES & found_hexes):
         errors.append(f"{rel}: forbidden Caliber Color-Partition/legacy hex {bad_hex}")
     return errors
+
+
+def _parse_android_xml_strict(xml_path: Path, rel_label: str) -> tuple[ET.Element | None, list[str]]:
+    if xml_path.is_symlink():
+        return None, [f"{rel_label}: symlink XML forbidden"]
+    if not xml_path.is_file():
+        return None, [f"{rel_label}: missing"]
+    try:
+        raw_txt = xml_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return None, [f"{rel_label}: unable to read ({exc})"]
+    if _CALIBER_XML_DOCTYPE_RE.search(raw_txt):
+        return None, [f"{rel_label}: forbidden XML <!DOCTYPE/<!ENTITY declaration"]
+    try:
+        return ET.fromstring(raw_txt), []
+    except ET.ParseError as exc:
+        return None, [f"{rel_label}: invalid XML ({exc})"]
+
+
+def _extract_xml_element_hexes(root_el: ET.Element) -> set[str]:
+    """Extract hex colors strictly from parsed XML element attributes (immune to XML comment spoofing)."""
+    chunks: list[str] = []
+    for elem in root_el.iter():
+        chunks.extend(elem.attrib.values())
+    return _extract_caliber_hexes("\n".join(chunks))
+
+
+def _audit_caliber_vector_icon(
+    xml_path: Path,
+    rel_label: str,
+    ans: str,
+    *,
+    expected_vp: str,
+    required_fill_hexes: tuple[str, ...],
+    allowed_fill_hexes: frozenset[str] | None = None,
+    max_radius_dp: float | None = None,
+    bounds_box_dp: tuple[float, float] | None = None,
+) -> list[str]:
+    """Audit a 3-path Caliber Android VectorDrawable strictly via XML AST (zero sibling-path/comment bypass)."""
+    root_el, errs = _parse_android_xml_strict(xml_path, rel_label)
+    if root_el is None:
+        return errs
+    if _xml_local_name(root_el.tag) != "vector":
+        errs.append(f"{rel_label}: root element must be <vector>")
+        return errs
+    if (
+        root_el.attrib.get(f"{ans}viewportWidth") != expected_vp
+        or root_el.attrib.get(f"{ans}viewportHeight") != expected_vp
+    ):
+        errs.append(f"{rel_label}: viewport must be {expected_vp}x{expected_vp}")
+    if (
+        root_el.attrib.get(f"{ans}width") != f"{expected_vp}dp"
+        or root_el.attrib.get(f"{ans}height") != f"{expected_vp}dp"
+    ):
+        errs.append(f"{rel_label}: dimensions must be {expected_vp}dp x {expected_vp}dp")
+
+    el_hexes = _extract_xml_element_hexes(root_el)
+    for bad_hex in sorted(_CALIBER_FORBIDDEN_HEXES & el_hexes):
+        errs.append(f"{rel_label}: forbidden hex {bad_hex}")
+    for req_hex in required_fill_hexes:
+        if req_hex not in el_hexes:
+            errs.append(f"{rel_label}: missing required Caliber hex {req_hex}")
+
+    for child in root_el.iter():
+        lname = _xml_local_name(child.tag)
+        if lname not in ("vector", "group", "path"):
+            errs.append(f"{rel_label}: unexpected VectorDrawable element <{lname}>")
+
+    all_groups = [el for el in root_el.iter() if _xml_local_name(el.tag) == "group"]
+    all_paths = [el for el in root_el.iter() if _xml_local_name(el.tag) == "path"]
+    if len(all_groups) != 1:
+        errs.append(f"{rel_label}: expected exactly 1 <group>, found {len(all_groups)}")
+        return errs
+    grp = all_groups[0]
+    direct_grp_paths = [ch for ch in grp if _xml_local_name(ch.tag) == "path"]
+    if len(all_paths) != len(direct_grp_paths):
+        errs.append(f"{rel_label}: sibling/untransformed <path> outside transform <group> forbidden")
+    if len(direct_grp_paths) != 3:
+        errs.append(f"{rel_label}: expected 3 pure-symbol paths, found {len(direct_grp_paths)}")
+
+    for attr_k in grp.attrib:
+        if _xml_local_name(attr_k) in _CALIBER_GROUP_FORBIDDEN_ATTRS:
+            errs.append(f"{rel_label}: forbidden <group> transform attribute {_xml_local_name(attr_k)}")
+
+    try:
+        tx = float(grp.attrib.get(f"{ans}translateX", "0"))
+        ty = float(grp.attrib.get(f"{ans}translateY", "0"))
+        sx = float(grp.attrib.get(f"{ans}scaleX", "1"))
+        sy = float(grp.attrib.get(f"{ans}scaleY", "1"))
+    except ValueError as exc:
+        errs.append(f"{rel_label}: invalid group transform ({exc})")
+        return errs
+
+    center = float(expected_vp) / 2.0
+    max_r = 0.0
+    for p_el in direct_grp_paths:
+        fill_raw = p_el.attrib.get(f"{ans}fillColor", "")
+        fill_hexes = _extract_caliber_hexes(fill_raw)
+        if not fill_hexes:
+            errs.append(f"{rel_label}: path missing valid android:fillColor")
+        elif allowed_fill_hexes is not None and not fill_hexes.issubset(allowed_fill_hexes):
+            errs.append(f"{rel_label}: disallowed path fillColor {fill_raw!r}")
+        pts = _eval_mlhvz_vertices(p_el.attrib.get(f"{ans}pathData", ""))
+        if not pts:
+            errs.append(f"{rel_label}: invalid or non-MLHVZ pathData")
+            continue
+        for x, y in pts:
+            mx = tx + x * sx
+            my = ty + y * sy
+            if max_radius_dp is not None:
+                r = math.hypot(mx - center, my - center)
+                if r > max_r:
+                    max_r = r
+            if bounds_box_dp is not None:
+                lo, hi = bounds_box_dp
+                if mx < lo or mx > hi or my < lo or my > hi:
+                    errs.append(
+                        f"{rel_label}: mapped vertex ({mx:.2f}, {my:.2f})dp outside [{lo:.0f}, {hi:.0f}]dp optical box"
+                    )
+
+    if max_radius_dp is not None and max_r >= max_radius_dp:
+        errs.append(f"{rel_label}: safe-zone overflow r_max={max_r:.2f}dp >= {max_radius_dp:.0f}dp")
+    return errs
 
 
 def check_brand(repo_root: Path, *, require_present: bool = False) -> list[str]:
@@ -1784,117 +2193,90 @@ def check_brand(repo_root: Path, *, require_present: bool = False) -> list[str]:
     ans = "{http://schemas.android.com/apk/res/android}"
 
     # 1. Frozen Android applicationId
-    android_manifest = repo_root / "android-app" / "src" / "main" / "AndroidManifest.xml"
-    if not android_manifest.is_file():
-        errors.append("android-app/src/main/AndroidManifest.xml: missing AndroidManifest.xml")
-    else:
-        try:
-            am_root = ET.fromstring(android_manifest.read_text(encoding="utf-8"))
-            if am_root.attrib.get("package") != "io.shafthq.chaosterm.android":
-                errors.append(
-                    f"android-app/src/main/AndroidManifest.xml: package={am_root.attrib.get('package')!r} != 'io.shafthq.chaosterm.android'"
-                )
-        except ET.ParseError as exc:
-            errors.append(f"android-app/src/main/AndroidManifest.xml: invalid XML ({exc})")
+    am_root, am_errs = _parse_android_xml_strict(
+        repo_root / "android-app" / "src" / "main" / "AndroidManifest.xml",
+        "android-app/src/main/AndroidManifest.xml",
+    )
+    errors.extend(am_errs)
+    if am_root is not None and am_root.attrib.get("package") != "io.shafthq.chaosterm.android":
+        errors.append(
+            f"android-app/src/main/AndroidManifest.xml: package={am_root.attrib.get('package')!r} != 'io.shafthq.chaosterm.android'"
+        )
 
-    # 2. Android adaptive launcher background (#FFFFFF, 0 legacy/Sapphire)
-    bg_path = res_dir / "drawable" / "ic_launcher_background.xml"
-    if not bg_path.is_file():
-        errors.append("android-app/src/main/res/drawable/ic_launcher_background.xml: missing")
-    else:
-        bg_txt = bg_path.read_text(encoding="utf-8")
-        bg_hexes = _extract_caliber_hexes(bg_txt)
+    # 2. Android adaptive launcher background (#FFFFFF via parsed XML elements only, 0 legacy/Sapphire)
+    bg_rel = "android-app/src/main/res/drawable/ic_launcher_background.xml"
+    bg_root, bg_errs = _parse_android_xml_strict(res_dir / "drawable" / "ic_launcher_background.xml", bg_rel)
+    errors.extend(bg_errs)
+    if bg_root is not None:
+        if _xml_local_name(bg_root.tag) != "vector":
+            errors.append(f"{bg_rel}: root element must be <vector>")
+        if bg_root.attrib.get(f"{ans}viewportWidth") != "108" or bg_root.attrib.get(f"{ans}viewportHeight") != "108":
+            errors.append(f"{bg_rel}: viewport must be 108x108")
+        bg_paths = [el for el in bg_root.iter() if _xml_local_name(el.tag) == "path"]
+        if not bg_paths:
+            errors.append(f"{bg_rel}: missing background <path>")
+        bg_hexes = _extract_xml_element_hexes(bg_root)
         if "#FFFFFF" not in bg_hexes:
-            errors.append("android-app/src/main/res/drawable/ic_launcher_background.xml: missing #FFFFFF Calm Canvas background")
+            errors.append(f"{bg_rel}: missing #FFFFFF Calm Canvas background")
         for bad_hex in sorted(_CALIBER_FORBIDDEN_HEXES & bg_hexes):
-            errors.append(f"android-app/src/main/res/drawable/ic_launcher_background.xml: forbidden hex {bad_hex}")
+            errors.append(f"{bg_rel}: forbidden hex {bad_hex}")
 
-    # 3. Android adaptive launcher foreground (108x108dp, 0.0703125 at (18,18), r_max < 33dp, Color-Partition Law)
-    fg_path = res_dir / "drawable" / "ic_launcher_foreground.xml"
-    if not fg_path.is_file():
-        errors.append("android-app/src/main/res/drawable/ic_launcher_foreground.xml: missing")
-    else:
-        fg_txt = fg_path.read_text(encoding="utf-8")
-        fg_hexes = _extract_caliber_hexes(fg_txt)
-        for bad_hex in sorted(_CALIBER_FORBIDDEN_HEXES & fg_hexes):
-            errors.append(f"android-app/src/main/res/drawable/ic_launcher_foreground.xml: forbidden hex {bad_hex}")
-        for req_hex in ("#526378", "#00335C", "#C4162A"):
-            if req_hex not in fg_hexes:
-                errors.append(f"android-app/src/main/res/drawable/ic_launcher_foreground.xml: missing required Caliber hex {req_hex}")
-        try:
-            fg_root = ET.fromstring(fg_txt)
-            if fg_root.attrib.get(f"{ans}viewportWidth") != "108" or fg_root.attrib.get(f"{ans}viewportHeight") != "108":
-                errors.append("android-app/src/main/res/drawable/ic_launcher_foreground.xml: viewport must be 108x108")
-            grp = fg_root.find("group")
-            if grp is None:
-                errors.append("android-app/src/main/res/drawable/ic_launcher_foreground.xml: missing transform <group>")
-            else:
-                tx = float(grp.attrib.get(f"{ans}translateX", "0"))
-                ty = float(grp.attrib.get(f"{ans}translateY", "0"))
-                sx = float(grp.attrib.get(f"{ans}scaleX", "1"))
-                sy = float(grp.attrib.get(f"{ans}scaleY", "1"))
-                max_r = 0.0
-                path_els = grp.findall("path")
-                if len(path_els) != 3:
-                    errors.append(
-                        f"android-app/src/main/res/drawable/ic_launcher_foreground.xml: expected 3 pure-symbol paths, found {len(path_els)}"
-                    )
-                for p_el in path_els:
-                    pts = _eval_mlhvz_vertices(p_el.attrib.get(f"{ans}pathData", ""))
-                    if not pts:
-                        errors.append("android-app/src/main/res/drawable/ic_launcher_foreground.xml: invalid or non-MLHVZ pathData")
-                        continue
-                    for x, y in pts:
-                        r = math.hypot((tx + x * sx) - 54.0, (ty + y * sy) - 54.0)
-                        if r > max_r:
-                            max_r = r
-                if max_r >= 33.0:
-                    errors.append(
-                        f"android-app/src/main/res/drawable/ic_launcher_foreground.xml: safe-zone overflow r_max={max_r:.2f}dp >= 33dp"
-                    )
-        except (ET.ParseError, ValueError) as exc:
-            errors.append(f"android-app/src/main/res/drawable/ic_launcher_foreground.xml: parse error ({exc})")
+    # 3. Android adaptive launcher foreground (108x108dp, 3 paths, r_max < 33dp, Color-Partition Law)
+    errors.extend(
+        _audit_caliber_vector_icon(
+            res_dir / "drawable" / "ic_launcher_foreground.xml",
+            "android-app/src/main/res/drawable/ic_launcher_foreground.xml",
+            ans,
+            expected_vp="108",
+            required_fill_hexes=("#526378", "#00335C", "#C4162A"),
+            allowed_fill_hexes=frozenset({"#526378", "#00335C", "#C4162A"}),
+            max_radius_dp=33.0,
+        )
+    )
 
-    # 4. Monochrome & 24dp status-bar icon + mipmap-anydpi-v26 <monochrome>
-    mono_path = res_dir / "drawable" / "ic_launcher_monochrome.xml"
-    if not mono_path.is_file():
-        errors.append("android-app/src/main/res/drawable/ic_launcher_monochrome.xml: missing")
-    else:
-        mono_hexes = _extract_caliber_hexes(mono_path.read_text(encoding="utf-8"))
-        if "#000000" not in mono_hexes:
-            errors.append("android-app/src/main/res/drawable/ic_launcher_monochrome.xml: missing #000000 monochrome silhouette")
-        for bad_hex in sorted(_CALIBER_FORBIDDEN_HEXES & mono_hexes):
-            errors.append(f"android-app/src/main/res/drawable/ic_launcher_monochrome.xml: forbidden hex {bad_hex}")
+    # 4. Monochrome (108x108dp, #000000, 3 paths, r_max < 33dp) & 24dp status-bar icon ([2,22]dp, #FFFFFF)
+    errors.extend(
+        _audit_caliber_vector_icon(
+            res_dir / "drawable" / "ic_launcher_monochrome.xml",
+            "android-app/src/main/res/drawable/ic_launcher_monochrome.xml",
+            ans,
+            expected_vp="108",
+            required_fill_hexes=("#000000",),
+            allowed_fill_hexes=frozenset({"#000000"}),
+            max_radius_dp=33.0,
+        )
+    )
+    errors.extend(
+        _audit_caliber_vector_icon(
+            res_dir / "drawable" / "ic_stat_chaosterm.xml",
+            "android-app/src/main/res/drawable/ic_stat_chaosterm.xml",
+            ans,
+            expected_vp="24",
+            required_fill_hexes=("#FFFFFF",),
+            allowed_fill_hexes=frozenset({"#FFFFFF"}),
+            bounds_box_dp=(2.0, 22.0),
+        )
+    )
 
-    stat_path = res_dir / "drawable" / "ic_stat_chaosterm.xml"
-    if not stat_path.is_file():
-        errors.append("android-app/src/main/res/drawable/ic_stat_chaosterm.xml: missing")
-    else:
-        stat_txt = stat_path.read_text(encoding="utf-8")
-        stat_hexes = _extract_caliber_hexes(stat_txt)
-        if "#FFFFFF" not in stat_hexes:
-            errors.append("android-app/src/main/res/drawable/ic_stat_chaosterm.xml: missing #FFFFFF status glyph fill")
-        for bad_hex in sorted(_CALIBER_FORBIDDEN_HEXES & stat_hexes):
-            errors.append(f"android-app/src/main/res/drawable/ic_stat_chaosterm.xml: forbidden hex {bad_hex}")
-
+    # 5. mipmap-anydpi-v26 <background>, <foreground>, and <monochrome>
     for mip_name in ("ic_launcher.xml", "ic_launcher_round.xml"):
-        mip_path = res_dir / "mipmap-anydpi-v26" / mip_name
-        if not mip_path.is_file():
-            errors.append(f"android-app/src/main/res/mipmap-anydpi-v26/{mip_name}: missing")
+        mip_rel = f"android-app/src/main/res/mipmap-anydpi-v26/{mip_name}"
+        m_root, m_errs = _parse_android_xml_strict(res_dir / "mipmap-anydpi-v26" / mip_name, mip_rel)
+        errors.extend(m_errs)
+        if m_root is None:
             continue
-        try:
-            m_root = ET.fromstring(mip_path.read_text(encoding="utf-8"))
-            if _xml_local_name(m_root.tag) != "adaptive-icon":
-                errors.append(f"android-app/src/main/res/mipmap-anydpi-v26/{mip_name}: root must be <adaptive-icon>")
-            mono_el = m_root.find("monochrome")
-            if mono_el is None or mono_el.attrib.get(f"{ans}drawable") != "@drawable/ic_launcher_monochrome":
-                errors.append(
-                    f"android-app/src/main/res/mipmap-anydpi-v26/{mip_name}: missing <monochrome android:drawable=\"@drawable/ic_launcher_monochrome\" />"
-                )
-        except ET.ParseError as exc:
-            errors.append(f"android-app/src/main/res/mipmap-anydpi-v26/{mip_name}: invalid XML ({exc})")
+        if _xml_local_name(m_root.tag) != "adaptive-icon":
+            errors.append(f"{mip_rel}: root must be <adaptive-icon>")
+        for layer_tag, expected_ref in (
+            ("background", "@drawable/ic_launcher_background"),
+            ("foreground", "@drawable/ic_launcher_foreground"),
+            ("monochrome", "@drawable/ic_launcher_monochrome"),
+        ):
+            layer_el = m_root.find(layer_tag)
+            if layer_el is None or layer_el.attrib.get(f"{ans}drawable") != expected_ref:
+                errors.append(f'{mip_rel}: missing <{layer_tag} android:drawable="{expected_ref}" />')
 
-    # 5. Brand & asset SVGs
+    # 6. Brand & asset SVGs
     if brand_dir.is_dir():
         for svg_p in sorted(brand_dir.glob("*.svg")):
             errors.extend(_audit_caliber_svg(svg_p, repo_root, require_mlhvz=True))
@@ -1903,9 +2285,9 @@ def check_brand(repo_root: Path, *, require_present: bool = False) -> list[str]:
         for svg_p in sorted(assets_dir.glob("*.svg")):
             errors.extend(_audit_caliber_svg(svg_p, repo_root, require_mlhvz=False))
 
-    # 6. docs/brand/brand-manifest.json parity (SVGs, Play Store 512x512 RGB PNG, Android icons)
-    if not manifest_json_path.is_file():
-        errors.append("docs/brand/brand-manifest.json: missing brand manifest")
+    # 7. docs/brand/brand-manifest.json parity (confined paths, SVGs, Play Store PNG chunks, Android icons)
+    if manifest_json_path.is_symlink() or not manifest_json_path.is_file():
+        errors.append("docs/brand/brand-manifest.json: missing or symlinked brand manifest")
         return errors
     try:
         bm = json.loads(manifest_json_path.read_text(encoding="utf-8"))
@@ -1922,49 +2304,62 @@ def check_brand(repo_root: Path, *, require_present: bool = False) -> list[str]:
 
     listed_svgs: set[str] = set()
     for key, asset in (ct_entry.get("assets") or {}).items():
+        if not isinstance(asset, dict):
+            errors.append(f"docs/brand/brand-manifest.json: invalid asset entry {key!r}")
+            continue
         rel_p = str(asset.get("path") or "")
         listed_svgs.add(rel_p)
-        target = brand_dir / rel_p
-        if not target.is_file():
-            errors.append(f"docs/brand/brand-manifest.json: missing asset docs/brand/{rel_p} ({key})")
+        target, p_err = _resolve_confined_manifest_path(
+            brand_dir, rel_p, f"docs/brand/brand-manifest.json:assets.{key}"
+        )
+        if p_err is not None or target is None:
+            errors.append(p_err or f"docs/brand/brand-manifest.json: invalid asset {key}")
             continue
         raw = target.read_bytes()
         if hashlib.sha256(raw).hexdigest() != asset.get("sha256"):
             errors.append(f"docs/brand/brand-manifest.json: sha256 mismatch for docs/brand/{rel_p}")
         try:
-            vb = ET.fromstring(raw.decode("utf-8")).attrib.get("viewBox")
+            decoded = raw.decode("utf-8")
+            vb = None if _CALIBER_XML_DOCTYPE_RE.search(decoded) else ET.fromstring(decoded).attrib.get("viewBox")
         except (UnicodeError, ET.ParseError):
             vb = None
         if vb != asset.get("viewBox"):
             errors.append(f"docs/brand/brand-manifest.json: viewBox mismatch for docs/brand/{rel_p}")
 
-    disk_svgs = {p.name for p in brand_dir.glob("*.svg")} if brand_dir.is_dir() else set()
+    disk_svgs = (
+        {p.relative_to(brand_dir).as_posix() for p in brand_dir.rglob("*.svg")}
+        if brand_dir.is_dir()
+        else set()
+    )
     for extra in sorted(disk_svgs - listed_svgs):
         errors.append(f"docs/brand/brand-manifest.json: unlisted brand SVG docs/brand/{extra}")
 
     for key, raster in (ct_entry.get("raster_assets") or {}).items():
+        if not isinstance(raster, dict):
+            errors.append(f"docs/brand/brand-manifest.json: invalid raster entry {key!r}")
+            continue
         rel_p = str(raster.get("path") or "")
-        target = brand_dir / rel_p
-        if not target.is_file():
-            errors.append(f"docs/brand/brand-manifest.json: missing raster docs/brand/{rel_p} ({key})")
+        target, p_err = _resolve_confined_manifest_path(
+            brand_dir, rel_p, f"docs/brand/brand-manifest.json:raster_assets.{key}"
+        )
+        if p_err is not None or target is None:
+            errors.append(p_err or f"docs/brand/brand-manifest.json: invalid raster {key}")
             continue
         raw = target.read_bytes()
         if hashlib.sha256(raw).hexdigest() != raster.get("sha256"):
             errors.append(f"docs/brand/brand-manifest.json: sha256 mismatch for docs/brand/{rel_p}")
-        if len(raw) < 26 or raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR":
-            errors.append(f"docs/brand/{rel_p}: invalid PNG IHDR header")
-        else:
-            w, h, _bd, color_type = struct.unpack(">IIBB", raw[16:26])
-            if w != 512 or h != 512 or color_type != 2:
-                errors.append(
-                    f"docs/brand/{rel_p}: expected 512x512 opaque RGB PNG (color_type=2), got {w}x{h} color_type={color_type}"
-                )
+        errors.extend(_validate_opaque_512_rgb_png(raw, f"docs/brand/{rel_p}"))
 
     for key, icon_entry in (ct_entry.get("android_icons") or {}).items():
+        if not isinstance(icon_entry, dict):
+            errors.append(f"docs/brand/brand-manifest.json: invalid android_icons entry {key!r}")
+            continue
         rel_p = str(icon_entry.get("path") or "")
-        target = repo_root / rel_p
-        if not target.is_file():
-            errors.append(f"docs/brand/brand-manifest.json: missing Android icon {rel_p} ({key})")
+        target, p_err = _resolve_confined_manifest_path(
+            repo_root, rel_p, f"docs/brand/brand-manifest.json:android_icons.{key}"
+        )
+        if p_err is not None or target is None:
+            errors.append(p_err or f"docs/brand/brand-manifest.json: invalid android_icons {key}")
             continue
         if hashlib.sha256(target.read_bytes()).hexdigest() != icon_entry.get("sha256"):
             errors.append(f"docs/brand/brand-manifest.json: sha256 mismatch for {rel_p}")

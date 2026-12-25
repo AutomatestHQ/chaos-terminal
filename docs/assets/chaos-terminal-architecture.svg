@@ -10,9 +10,9 @@
         .flow-pipe { animation: dash-flow 1.6s linear infinite; }
         .flow-garnet { animation: dash-flow 1.6s linear infinite; }
         .cursor-pulse { animation: cursor-step 1.2s steps(1, end) infinite; }
+        @keyframes dash-flow { to { stroke-dashoffset: -28; } }
+        @keyframes cursor-step { 0%, 55% { opacity: 1; } 56%, 100% { opacity: 0.2; } }
       }
-      @keyframes dash-flow { to { stroke-dashoffset: -28; } }
-      @keyframes cursor-step { 0%, 55% { opacity: 1; } 56%, 100% { opacity: 0.2; } }
     </style>
   </defs>
   <rect width="1200" height="440" rx="20" fill="#0F172A"/>
