@@ -1247,7 +1247,7 @@ public final class CarbonAndroidPolicyAndStoreTest {
             beforeEviction.add(
                     new StyledLine(
                             ln,
-                            List.of(new StyledSpan("row-" + ln, 0xFFF2F7FF, 0, false, false, false, false, false)),
+                            List.of(new StyledSpan("row-" + ln, AnsiTerminalBuffer.DEFAULT_FG_ARGB, 0, false, false, false, false, false)),
                             false,
                             ""));
         }
@@ -1260,7 +1260,7 @@ public final class CarbonAndroidPolicyAndStoreTest {
             afterBottomAppend.add(
                     new StyledLine(
                             ln,
-                            List.of(new StyledSpan("row-" + ln, 0xFFF2F7FF, 0, false, false, false, false, false)),
+                            List.of(new StyledSpan("row-" + ln, AnsiTerminalBuffer.DEFAULT_FG_ARGB, 0, false, false, false, false, false)),
                             false,
                             ""));
         }
