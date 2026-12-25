@@ -16,8 +16,10 @@ public final class VoicePttFrames {
     public static final String TYPE_END = "VOICE_PTT_END";
     public static final String TYPE_BARGE_IN = "VOICE_BARGE_IN_ABORT";
     public static final String TYPE_STATUS = "CC_SESSION_STATUS_DELTA";
+    public static final String TYPE_TRANSCRIPT_PREVIEW = "VOICE_TRANSCRIPT_PREVIEW";
     public static final int MAX_OPUS_CHUNK_BYTES = 4_096;
     public static final int MAX_JSON_CHARS = 8_192;
+    public static final int MAX_TRANSCRIPT_CHARS = 2_048;
     public static final int SAMPLE_RATE_HZ = 16_000;
 
     public record Frame(String type, String sessionId, long seq, byte[] opus, String statusText) {}
@@ -43,6 +45,9 @@ public final class VoicePttFrames {
         if (TYPE_STATUS.equals(type) && frame.statusText() != null) {
             map.put("status", SensitiveTokenRedactor.redact(frame.statusText()));
         }
+        if (TYPE_TRANSCRIPT_PREVIEW.equals(type)) {
+            map.put("transcript", sanitizeStagedTranscript(frame.statusText()));
+        }
         String json = AguiCanonicalJson.canonicalize(map);
         if (json.length() > MAX_JSON_CHARS) {
             throw new IllegalArgumentException("voice frame exceeds JSON cap");
@@ -65,8 +70,157 @@ public final class VoicePttFrames {
                 throw new IllegalArgumentException("opus chunk size out of bounds");
             }
         }
-        String status = StrictJson.optString(map, "status");
+        String status = TYPE_TRANSCRIPT_PREVIEW.equals(type)
+                ? sanitizeStagedTranscript(StrictJson.optString(map, "transcript"))
+                : StrictJson.optString(map, "status");
         return new Frame(type, sessionId, seq == null ? 0L : seq.longValue(), opus, status);
+    }
+
+    /**
+     * Stages a voice transcript for mobile composer preview with zero raw CR/LF, ANSI/C1 escapes,
+     * or Bidi overrides. Controls are stripped BEFORE secret redaction so split/control-injected
+     * credentials cannot evade {@link SensitiveTokenRedactor}.
+     */
+    public static String sanitizeStagedTranscript(String rawTranscript) {
+        if (rawTranscript == null || rawTranscript.isEmpty()) {
+            return "";
+        }
+        String stripped = stripControlsAndNormalizeWhitespace(rawTranscript);
+        if (stripped.isEmpty()) {
+            return "";
+        }
+        String redacted = SensitiveTokenRedactor.redact(stripped);
+        String finalClean = stripControlsAndNormalizeWhitespace(redacted);
+        return clampSurrogateSafe(finalClean, MAX_TRANSCRIPT_CHARS);
+    }
+
+    private static String stripControlsAndNormalizeWhitespace(String raw) {
+        int len = raw.length();
+        StringBuilder out = new StringBuilder(Math.min(len, MAX_TRANSCRIPT_CHARS * 2));
+        boolean pendingSpace = false;
+        int i = 0;
+        while (i < len) {
+            char c = raw.charAt(i);
+            // 7-bit ESC sequences (CSI, OSC, or 2-char ESC)
+            if (c == 0x1B) {
+                i = skipEscSequence(raw, i);
+                continue;
+            }
+            // 8-bit CSI (U+009B)
+            if (c == 0x9B) {
+                i = skipCsiParameters(raw, i + 1);
+                continue;
+            }
+            // 8-bit OSC (U+009D ... BEL / ST U+009C)
+            if (c == 0x9D) {
+                i = skipOscSequence(raw, i + 1);
+                continue;
+            }
+            // Line breaks & horizontal whitespace -> single space
+            if (c == '\r' || c == '\n' || c == '\t' || c == ' '
+                    || c == '\u0085' || c == '\u2028' || c == '\u2029') {
+                if (out.length() > 0) {
+                    pendingSpace = true;
+                }
+                i++;
+                continue;
+            }
+            // Remaining C0, DEL, C1, and Unicode Bidi controls dropped without inserting space
+            if (c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F) || isBidiControl(c)) {
+                i++;
+                continue;
+            }
+            if (pendingSpace) {
+                out.append(' ');
+                pendingSpace = false;
+            }
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 < len && Character.isLowSurrogate(raw.charAt(i + 1))) {
+                    out.append(c).append(raw.charAt(i + 1));
+                    i += 2;
+                } else {
+                    i++;
+                }
+                continue;
+            }
+            if (Character.isLowSurrogate(c)) {
+                i++;
+                continue;
+            }
+            out.append(c);
+            i++;
+        }
+        return out.toString();
+    }
+
+    private static int skipEscSequence(String s, int escIdx) {
+        int len = s.length();
+        int next = escIdx + 1;
+        if (next >= len) {
+            return len;
+        }
+        char lead = s.charAt(next);
+        if (lead == '[') {
+            return skipCsiParameters(s, next + 1);
+        }
+        if (lead == ']') {
+            return skipOscSequence(s, next + 1);
+        }
+        return Math.min(len, next + 1);
+    }
+
+    private static int skipCsiParameters(String s, int start) {
+        int len = s.length();
+        int i = start;
+        while (i < len) {
+            char c = s.charAt(i);
+            if (c >= 0x40 && c <= 0x7E) {
+                return i + 1;
+            }
+            if (c < 0x20 || c > 0x3F) {
+                return i;
+            }
+            i++;
+        }
+        return len;
+    }
+
+    private static int skipOscSequence(String s, int start) {
+        int len = s.length();
+        int i = start;
+        while (i < len) {
+            char c = s.charAt(i);
+            if (c == 0x07 || c == 0x9C) {
+                return i + 1;
+            }
+            if (c == 0x1B && i + 1 < len && s.charAt(i + 1) == '\\') {
+                return i + 2;
+            }
+            if (c == '\r' || c == '\n') {
+                return i;
+            }
+            i++;
+        }
+        return len;
+    }
+
+    private static boolean isBidiControl(char c) {
+        return (c >= '\u202A' && c <= '\u202E')
+                || (c >= '\u2066' && c <= '\u2069')
+                || c == '\u200E'
+                || c == '\u200F'
+                || c == '\u061C';
+    }
+
+    private static String clampSurrogateSafe(String s, int maxChars) {
+        if (s.length() <= maxChars) {
+            return s;
+        }
+        int end = maxChars;
+        if (end > 0 && Character.isHighSurrogate(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(0, end);
     }
 
     public static int idleAudioFramesEmitted(boolean pttPressed, int attemptedChunks) {
@@ -85,7 +239,8 @@ public final class VoicePttFrames {
                 && !TYPE_CHUNK.equals(normalized)
                 && !TYPE_END.equals(normalized)
                 && !TYPE_BARGE_IN.equals(normalized)
-                && !TYPE_STATUS.equals(normalized)) {
+                && !TYPE_STATUS.equals(normalized)
+                && !TYPE_TRANSCRIPT_PREVIEW.equals(normalized)) {
             throw new IllegalArgumentException("unsupported voice frame type");
         }
         return normalized;

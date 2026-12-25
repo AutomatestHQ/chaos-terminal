@@ -94,7 +94,9 @@ public final class LinuxProcTreeInspector {
     private static final Pattern COPILOT_PATH_SEGMENT = Pattern.compile(
             "(?i)(?:@github/copilot(?:-cli)?|(?:^|[/\\\\])(copilot|gh-copilot)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$))");
     private static final Pattern OPENCODE_PATH_SEGMENT = Pattern.compile(
-            "(?i)(?:^|[/\\\\])(opencode|opencode-ai)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$)");
+            "(?i)(?:^|[/\\\\])(opencode|opencode-ai|opencode-native(?:-[a-z0-9_]+)*)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$)");
+    private static final Pattern OPENCODE_BINARY_BASENAME = Pattern.compile(
+            "(?i)^opencode(?:-(?:ai|native(?:-[a-z0-9_]+)*))?$");
     private static final Pattern CRUSH_PATH_SEGMENT = Pattern.compile(
             "(?i)(?:^|[/\\\\])(crush)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$)");
     private static final Pattern CURSOR_PATH_SEGMENT = Pattern.compile(
@@ -167,6 +169,71 @@ public final class LinuxProcTreeInspector {
         if (sessionId != null) {
             sessionChildCpuByPid.remove(sessionId);
         }
+    }
+
+    /**
+     * Collects bounded process-group and descendant PIDs -> {@code startTimeTicks} belonging
+     * strictly to {@code rootPid} (excluding PID <= 1 and the current daemon JVM PID) for
+     * PID-reuse-safe (RETRO-CARBON-09) per-worktree session disposal.
+     *
+     * <p>Only scans process-group siblings when {@code rootPid} is the actual PGID leader
+     * ({@code rootStat.pgrp == rootStat.pid}) AND the daemon's own {@code /proc/<self>/stat}
+     * is readable (failing closed otherwise).
+     */
+    public Map<Long, Long> collectProcessGroupStartTicks(long rootPid) {
+        if (rootPid <= 1L || !Files.isDirectory(procRoot)) {
+            return Collections.emptyMap();
+        }
+        RawProcStat rootStat = readStat(rootPid);
+        if (rootStat == null) {
+            return Collections.emptyMap();
+        }
+        long selfPid = ProcessHandle.current().pid();
+        Map<Long, Long> pidStartTicks = new HashMap<>();
+        for (ProcNode node : collectSubtree(rootStat)) {
+            long p = node.stat.pid;
+            if (p > 1L && p != selfPid && node.stat.state != 'Z') {
+                pidStartTicks.put(p, node.stat.startTimeTicks);
+            }
+        }
+        long targetPgrp = rootStat.pgrp;
+        RawProcStat selfStat = readStat(selfPid);
+        // Require true PGID leader AND verifiable selfPgrp (fail closed if selfStat is unreadable)
+        if (selfStat != null && targetPgrp == rootStat.pid && targetPgrp > 1L && targetPgrp != selfStat.pgrp) {
+            try (DirectoryStream<Path> dirs = Files.newDirectoryStream(procRoot)) {
+                for (Path entry : dirs) {
+                    if (pidStartTicks.size() >= MAX_PROC_NODES) {
+                        break;
+                    }
+                    long pid = parsePositiveLong(entry.getFileName().toString());
+                    if (pid <= 1L || pid == selfPid || pidStartTicks.containsKey(pid)) {
+                        continue;
+                    }
+                    RawProcStat st = readStat(pid);
+                    if (st != null && st.pgrp == targetPgrp && st.state != 'Z') {
+                        pidStartTicks.put(pid, st.startTimeTicks);
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
+        return Collections.unmodifiableMap(pidStartTicks);
+    }
+
+    public Set<Long> collectProcessGroupPids(long rootPid) {
+        return collectProcessGroupStartTicks(rootPid).keySet();
+    }
+
+    /**
+     * Re-verifies {@code (pid, startTimeTicks)} immediately before issuing {@code SIGKILL} so a
+     * recycled PID belonging to an unrelated process is never killed (RETRO-CARBON-09).
+     */
+    public boolean matchesStartTimeTicks(long pid, long expectedStartTimeTicks) {
+        if (pid <= 1L || expectedStartTimeTicks <= 0L || !Files.isDirectory(procRoot)) {
+            return false;
+        }
+        RawProcStat st = readStat(pid);
+        return st != null && st.state != 'Z' && st.startTimeTicks == expectedStartTimeTicks;
     }
 
     public long resolveDirectPtyShellChildPid(long bridgePid) {
@@ -513,7 +580,9 @@ public final class LinuxProcTreeInspector {
                         || commLow.equals("agy-cli")) {
                     return new ClassifiedCommand(AgentKind.AGY, "agy", false, false);
                 }
-                if (isExactOrDelimitedComm(commLow, "opencode") || isExactOrDelimitedComm(commLow, "opencode-ai")) {
+                if (isExactOrDelimitedComm(commLow, "opencode")
+                        || isExactOrDelimitedComm(commLow, "opencode-ai")
+                        || isExactOrDelimitedComm(commLow, "opencode-native")) {
                     return new ClassifiedCommand(AgentKind.OPENCODE, "opencode", false, false);
                 }
                 if (isExactOrDelimitedComm(commLow, "crush")) {
@@ -574,7 +643,7 @@ public final class LinuxProcTreeInspector {
                 || (fullToken != null && COPILOT_PATH_SEGMENT.matcher(fullToken).find())) {
             return new AgentMatch(AgentKind.COPILOT, "copilot");
         }
-        if ("opencode".equals(cleanBase) || "opencode-ai".equals(cleanBase)
+        if (OPENCODE_BINARY_BASENAME.matcher(cleanBase).matches()
                 || (fullToken != null && OPENCODE_PATH_SEGMENT.matcher(fullToken).find())) {
             return new AgentMatch(AgentKind.OPENCODE, "opencode");
         }

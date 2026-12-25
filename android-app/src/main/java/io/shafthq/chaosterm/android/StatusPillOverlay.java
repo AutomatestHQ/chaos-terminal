@@ -10,6 +10,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import io.shafthq.chaosterm.core.CompanionHudAlerts;
 import io.shafthq.chaosterm.core.SensitiveTokenRedactor;
 
 /**
@@ -102,6 +103,12 @@ public final class StatusPillOverlay {
             return "";
         }
         return SensitiveTokenRedactor.redact(rawLabel);
+    }
+
+    public static String formatQuotaBadge(int acpErrorCode) {
+        return acpErrorCode == CompanionHudAlerts.ACP_QUOTA_ERROR_CODE
+                ? CompanionHudAlerts.PILL_ACP_QUOTA
+                : "";
     }
 
     public boolean isVisible() {

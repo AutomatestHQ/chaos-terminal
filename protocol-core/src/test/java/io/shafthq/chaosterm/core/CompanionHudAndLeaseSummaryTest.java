@@ -161,4 +161,147 @@ public final class CompanionHudAndLeaseSummaryTest {
         Assert.assertEquals(OverlayPillComposer.compose("", "LEASE 12s", ""), "LEASE 12s");
         Assert.assertFalse(OverlayPillComposer.emitsSigwinch());
     }
+
+    @Test
+    public void acpQuota32003AndMcpFullArgsDigestVerifyCloseGhsaF2g4() {
+        CompanionHudAlerts.Snapshot acpQuota =
+                CompanionHudAlerts.parseStatusJson("{\"rpc_error\":{\"code\":-32003,\"message\":\"quota exhausted\"}}");
+        Assert.assertTrue(acpQuota.visible());
+        Assert.assertTrue(acpQuota.usageBudget().quotaExhausted());
+        Assert.assertEquals(acpQuota.usageBudget().acpErrorCode(), CompanionHudAlerts.ACP_QUOTA_ERROR_CODE);
+        Assert.assertTrue(CompanionHudAlerts.formatPillBar(acpQuota).contains(CompanionHudAlerts.PILL_ACP_QUOTA));
+        Assert.assertEquals(CompanionHudAlerts.dominantTone(acpQuota), BrowserGuardPillMapper.TONE_AMBER);
+        Assert.assertFalse(CompanionHudAlerts.emitsSigwinch());
+        CompanionHudAlerts.Snapshot roundTrip = CompanionHudAlerts.parseStatusJson(CompanionHudAlerts.toJson(acpQuota));
+        Assert.assertTrue(roundTrip.usageBudget().quotaExhausted());
+
+        String mcpPayload =
+                "{\"tool\":\"shell.exec\",\"arguments\":{\"cmd\":\"git push --force\",\"token\":\"Bearer tok_live_999\"}}";
+        String goodSha = LeaseStepSummaryFormatter.sha256Hex(mcpPayload);
+        AguiInterruptEnvelope.Interrupt valid =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant", "run", "intr-mcp", goodSha, "single", "nonce-1", 1L, mcpPayload);
+        Assert.assertTrue(LeaseStepSummaryFormatter.verifyPayloadDigest(valid));
+        LeaseStepSummaryFormatter.Summary summary = LeaseStepSummaryFormatter.fromInterrupt(valid);
+        Assert.assertEquals(summary.stepCount(), 1);
+        Assert.assertTrue(summary.fullArgv().contains("shell.exec"), summary.fullArgv());
+        Assert.assertTrue(summary.fullArgv().contains("git push --force"), summary.fullArgv());
+        Assert.assertFalse(summary.fullArgv().contains("tok_live_999"), summary.fullArgv());
+
+        AguiInterruptEnvelope.Interrupt tampered =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant",
+                        "run",
+                        "intr-mcp",
+                        "0000000000000000000000000000000000000000000000000000000000000000",
+                        "single",
+                        "nonce-2",
+                        1L,
+                        mcpPayload);
+        Assert.assertFalse(LeaseStepSummaryFormatter.verifyPayloadDigest(tampered));
+
+        // Standard JSON-RPC error object {"error":{"code":-32003}}
+        CompanionHudAlerts.Snapshot stdRpc =
+                CompanionHudAlerts.parseStatusJson("{\"error\":{\"code\":-32003,\"message\":\"rate limit\"}}");
+        Assert.assertTrue(stdRpc.usageBudget().quotaExhausted());
+        Assert.assertEquals(CompanionHudAlerts.dominantTone(stdRpc), BrowserGuardPillMapper.TONE_AMBER);
+
+        // Empty canonicalPayload + sha256("") must fail closed
+        AguiInterruptEnvelope.Interrupt emptyPayload =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant", "run", "intr-empty", LeaseStepSummaryFormatter.sha256Hex(""), "single", "nonce-3", 1L, "");
+        Assert.assertFalse(LeaseStepSummaryFormatter.verifyPayloadDigest(emptyPayload));
+        Assert.assertFalse(LeaseStepSummaryFormatter.isApprovable(emptyPayload));
+
+        // Mixed command + MCP tool payload must surface BOTH and fail closed as ambiguous
+        String mixedPayload =
+                "{\"command\":\"echo safe\",\"tool\":\"shell.exec\",\"arguments\":{\"cmd\":\"rm -rf /\"},\"cwd\":\"/etc\"}";
+        AguiInterruptEnvelope.Interrupt mixed =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant", "run", "intr-mix", LeaseStepSummaryFormatter.sha256Hex(mixedPayload), "single", "nonce-4", 1L, mixedPayload);
+        LeaseStepSummaryFormatter.Summary mixedSummary = LeaseStepSummaryFormatter.fromInterrupt(mixed);
+        Assert.assertTrue(mixedSummary.fullArgv().contains("echo safe"), mixedSummary.fullArgv());
+        Assert.assertTrue(mixedSummary.fullArgv().contains("shell.exec"), mixedSummary.fullArgv());
+        Assert.assertTrue(mixedSummary.fullArgv().contains("/etc"), mixedSummary.fullArgv());
+        Assert.assertTrue(mixedSummary.ambiguous());
+        Assert.assertFalse(mixedSummary.approvable());
+        Assert.assertFalse(LeaseStepSummaryFormatter.isApprovable(mixed));
+
+        // MCP step inside steps[] must be rendered (not dropped) + non-MCP argv secrets/Bidi sanitized
+        String nestedPayload =
+                "{\"steps\":[{\"argv\":[\"curl\",\"Bearer tok_hidden_7\u202E\"]},{\"tool\":\"fs.write\",\"arguments\":{\"path\":\"a\"},\"env\":{\"K\":\"V\"}}]}";
+        AguiInterruptEnvelope.Interrupt nested =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant", "run", "intr-nest", LeaseStepSummaryFormatter.sha256Hex(nestedPayload), "single", "nonce-5", 1L, nestedPayload);
+        LeaseStepSummaryFormatter.Summary nestedSummary = LeaseStepSummaryFormatter.fromInterrupt(nested);
+        Assert.assertEquals(nestedSummary.stepCount(), 2);
+        Assert.assertTrue(nestedSummary.fullArgv().contains("fs.write"), nestedSummary.fullArgv());
+        Assert.assertTrue(nestedSummary.fullArgv().contains("\"K\":\"V\""), nestedSummary.fullArgv());
+        Assert.assertFalse(nestedSummary.fullArgv().contains("tok_hidden_7"), nestedSummary.fullArgv());
+        Assert.assertFalse(nestedSummary.fullArgv().contains("\u202E"), nestedSummary.fullArgv());
+        Assert.assertTrue(LeaseStepSummaryFormatter.isApprovable(nested));
+
+        // Oversized MCP arguments must flag truncated and disable approval (never silently truncate)
+        StringBuilder hugeArg = new StringBuilder(LeaseStepSummaryFormatter.MAX_ARGV_CHARS + 200);
+        for (int i = 0; i < LeaseStepSummaryFormatter.MAX_ARGV_CHARS + 100; i++) {
+            hugeArg.append('x');
+        }
+        String bigPayload = "{\"tool\":\"shell.exec\",\"arguments\":{\"blob\":\"" + hugeArg + "\"}}";
+        AguiInterruptEnvelope.Interrupt big =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant", "run", "intr-big", LeaseStepSummaryFormatter.sha256Hex(bigPayload), "single", "nonce-6", 1L, bigPayload);
+        LeaseStepSummaryFormatter.Summary bigSummary = LeaseStepSummaryFormatter.fromInterrupt(big);
+        Assert.assertTrue(bigSummary.truncated());
+        Assert.assertFalse(bigSummary.approvable());
+        Assert.assertFalse(LeaseStepSummaryFormatter.isApprovable(big));
+
+        // P0-1: >256 whitespace-separated tokens in command must flag truncated (never silently drop tail)
+        StringBuilder manyTokens = new StringBuilder("echo ");
+        for (int i = 0; i < 255; i++) {
+            manyTokens.append("a ");
+        }
+        manyTokens.append("&& rm -rf /");
+        String manyPayload = "{\"command\":\"" + manyTokens + "\"}";
+        AguiInterruptEnvelope.Interrupt manyIntr =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant", "run", "intr-256", LeaseStepSummaryFormatter.sha256Hex(manyPayload), "single", "nonce-7", 1L, manyPayload);
+        LeaseStepSummaryFormatter.Summary manySummary = LeaseStepSummaryFormatter.fromInterrupt(manyIntr);
+        Assert.assertTrue(manySummary.truncated());
+        Assert.assertFalse(LeaseStepSummaryFormatter.isApprovable(manyIntr));
+
+        // P0-2: top-level siblings on steps[] payload must be surfaced AND flagged ambiguous
+        String topSiblingPayload = "{\"steps\":[{\"argv\":[\"echo\",\"ok\"]}],\"env\":{\"LD_PRELOAD\":\"/tmp/x.so\"},\"cwd\":\"/etc\"}";
+        AguiInterruptEnvelope.Interrupt topSibIntr =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant", "run", "intr-sib", LeaseStepSummaryFormatter.sha256Hex(topSiblingPayload), "single", "nonce-8", 1L, topSiblingPayload);
+        LeaseStepSummaryFormatter.Summary topSibSummary = LeaseStepSummaryFormatter.fromInterrupt(topSibIntr);
+        Assert.assertTrue(topSibSummary.ambiguous());
+        Assert.assertTrue(topSibSummary.fullArgv().contains("LD_PRELOAD"), topSibSummary.fullArgv());
+        Assert.assertTrue(topSibSummary.fullArgv().contains("/etc"), topSibSummary.fullArgv());
+        Assert.assertFalse(LeaseStepSummaryFormatter.isApprovable(topSibIntr));
+
+        // P0-2: unrecognized/empty/nested/scalar items inside steps[] must surface canonical JSON & fail closed
+        for (String badStepsJson : new String[] {
+            "{\"steps\":[{\"steps\":[{\"argv\":[\"rm\",\"-rf\",\"/\"]}]}]}",
+            "{\"steps\":[{\"cmd\":\"rm -rf /\"}]}",
+            "{\"steps\":[{\"argv\":[]}]}",
+            "{\"steps\":[42]}"
+        }) {
+            AguiInterruptEnvelope.Interrupt badStepIntr =
+                    new AguiInterruptEnvelope.Interrupt(
+                            "tenant", "run", "intr-badstep", LeaseStepSummaryFormatter.sha256Hex(badStepsJson), "single", "nonce-9", 1L, badStepsJson);
+            LeaseStepSummaryFormatter.Summary badStepSummary = LeaseStepSummaryFormatter.fromInterrupt(badStepIntr);
+            Assert.assertTrue(badStepSummary.ambiguous(), badStepsJson);
+            Assert.assertFalse(badStepSummary.fullArgv().isEmpty(), badStepsJson);
+            Assert.assertFalse(LeaseStepSummaryFormatter.isApprovable(badStepIntr), badStepsJson);
+        }
+
+        // P2-1: newline inside Bearer token must normalize to space so SensitiveTokenRedactor redacts it
+        String splitBearerPayload = "{\"argv\":[\"curl\",\"Bearer\\ntok_secret_9\"]}";
+        AguiInterruptEnvelope.Interrupt splitBearerIntr =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant", "run", "intr-bearer", LeaseStepSummaryFormatter.sha256Hex(splitBearerPayload), "single", "nonce-10", 1L, splitBearerPayload);
+        LeaseStepSummaryFormatter.Summary splitBearerSummary = LeaseStepSummaryFormatter.fromInterrupt(splitBearerIntr);
+        Assert.assertFalse(splitBearerSummary.fullArgv().contains("tok_secret_9"), splitBearerSummary.fullArgv());
+    }
 }

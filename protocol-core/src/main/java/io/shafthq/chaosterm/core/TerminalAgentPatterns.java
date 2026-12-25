@@ -123,11 +123,11 @@ final class TerminalAgentPatterns {
     static final Pattern COPILOT_TITLE_PATTERN = Pattern.compile(
             "(?i)(?:^\\s*(?:gh-)?copilot\\s*$|\\bgithub\\s+copilot\\b)");
     static final Pattern OPENCODE_VIEWPORT_CHROME_PATTERN = Pattern.compile(
-            "(?i)(?:\\bOpenCode\\b|\\bopencode-ai\\b|@opencode\\b|\\bBuild\\s*[·•|]\\s*Plan\\b|"
+            "(?i)(?:\\bOpenCode\\b|\\bopencode-(?:ai|native)\\b|@opencode\\b|\\bBuild\\s*[·•|]\\s*Plan\\b|"
                     + "\\[(?:build|plan)\\]|\\bctrl\\+x\\b|\\bCompacting(?:\\s+session)?\\b|"
                     + "\\bAllow once\\b|\\bAlways allow\\b)");
     static final Pattern OPENCODE_TITLE_PATTERN = Pattern.compile(
-            "(?i)(?:^\\s*opencode(?:-ai)?\\s*$|\\bopencode\\b)");
+            "(?i)(?:^\\s*opencode(?:-(?:ai|native))?\\s*$|\\bopencode(?:-native)?\\b)");
     static final Pattern CRUSH_VIEWPORT_CHROME_PATTERN = Pattern.compile(
             "(?i)(?:\\bCrush\\b|\\bAllow for session\\b|\\bCompacting\\b)");
     static final Pattern CRUSH_TITLE_PATTERN = Pattern.compile(

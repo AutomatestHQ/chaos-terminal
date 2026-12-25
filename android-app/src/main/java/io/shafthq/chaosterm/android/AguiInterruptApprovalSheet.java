@@ -2,6 +2,7 @@ package io.shafthq.chaosterm.android;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.graphics.Typeface;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -29,6 +30,18 @@ public final class AguiInterruptApprovalSheet {
         return true;
     }
 
+    public static boolean emitsSigwinch() {
+        return false;
+    }
+
+    public static boolean verifyInterruptDigest(AguiInterruptEnvelope.Interrupt interrupt) {
+        return LeaseStepSummaryFormatter.verifyPayloadDigest(interrupt);
+    }
+
+    public static boolean isApprovable(AguiInterruptEnvelope.Interrupt interrupt) {
+        return LeaseStepSummaryFormatter.isApprovable(interrupt);
+    }
+
     private static Dialog openSheet;
 
     public static void dismissOpen() {
@@ -44,6 +57,7 @@ public final class AguiInterruptApprovalSheet {
             ThemePalette palette,
             AguiInterruptEnvelope.Interrupt interrupt,
             DecisionSink sink) {
+        dismissOpen();
         ThemePalette pal = palette == null ? ThemePalette.DARK : palette;
         Dialog sheet = new Dialog(activity);
         LinearLayout card = new LinearLayout(activity);
@@ -55,27 +69,53 @@ public final class AguiInterruptApprovalSheet {
         title.setTextColor(pal.textPrimary);
         final LeaseStepSummaryFormatter.Summary summary =
                 LeaseStepSummaryFormatter.fromInterrupt(interrupt);
+        final boolean digestVerified = verifyInterruptDigest(interrupt);
+        final boolean canApprove = digestVerified && summary.approvable();
+        final String verifiedDigestHex =
+                (interrupt != null && interrupt.payloadSha256() != null)
+                        ? interrupt.payloadSha256().trim()
+                        : "";
+        final String runIdLabel =
+                (interrupt != null && interrupt.runId() != null) ? interrupt.runId() : "";
+        final String interruptIdLabel =
+                (interrupt != null && interrupt.interruptId() != null) ? interrupt.interruptId() : "";
         TextView body = new TextView(activity);
         body.setText(
-                interrupt.runId()
+                runIdLabel
                         + " / "
-                        + interrupt.interruptId()
+                        + interruptIdLabel
                         + "\n"
                         + summary.preview());
         body.setTextColor(pal.textMuted);
+        TextView digestBadge = new TextView(activity);
+        digestBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        String badgeText;
+        if (!digestVerified) {
+            badgeText = "SHA-256 digest mismatch — approval disabled";
+        } else if (!summary.approvable()) {
+            badgeText = "Ambiguous or truncated payload — approval disabled";
+        } else {
+            badgeText = "SHA-256 verified · " + verifiedDigestHex;
+        }
+        digestBadge.setText(badgeText);
+        digestBadge.setTextColor(canApprove ? pal.emerald : pal.red);
         final TextView fullArgv = new TextView(activity);
+        fullArgv.setTypeface(Typeface.MONOSPACE);
+        fullArgv.setEllipsize(null);
         fullArgv.setText(summary.fullArgv());
         fullArgv.setTextColor(pal.textPrimary);
-        fullArgv.setVisibility(TextView.GONE);
-        Button expand = new Button(activity);
-        expand.setText("Show full argv");
+        fullArgv.setVisibility(TextView.VISIBLE);
+        final Button expand = new Button(activity);
+        expand.setText("Hide full argv");
         expand.setOnClickListener(
-                v -> fullArgv.setVisibility(
-                        fullArgv.getVisibility() == TextView.VISIBLE
-                                ? TextView.GONE
-                                : TextView.VISIBLE));
+                v -> {
+                    boolean showing = fullArgv.getVisibility() == TextView.VISIBLE;
+                    fullArgv.setVisibility(showing ? TextView.GONE : TextView.VISIBLE);
+                    expand.setText(showing ? "Show full argv" : "Hide full argv");
+                });
         Button approve = new Button(activity);
         approve.setText("Approve");
+        approve.setEnabled(canApprove);
         Button reject = new Button(activity);
         reject.setText("Reject");
         PhysicalTouchApprovalGuard.apply(approve);
@@ -84,6 +124,9 @@ public final class AguiInterruptApprovalSheet {
         reject.setOnTouchListener((v, e) -> !PhysicalTouchApprovalGuard.accept(e));
         approve.setOnClickListener(
                 v -> {
+                    if (!canApprove) {
+                        return;
+                    }
                     if (sink != null) {
                         sink.onDecision(interrupt, AguiInterruptEnvelope.DECISION_APPROVE);
                     }
@@ -98,6 +141,7 @@ public final class AguiInterruptApprovalSheet {
                 });
         card.addView(title);
         card.addView(body);
+        card.addView(digestBadge);
         card.addView(expand);
         card.addView(fullArgv);
         card.addView(approve);

@@ -50,7 +50,16 @@ public final class CompanionHudAndApprovalUiTest {
                 readAndroidSource("src/main/java/io/shafthq/chaosterm/android/AguiInterruptApprovalSheet.java");
         Assert.assertTrue(approvalSheet.contains("LeaseStepSummaryFormatter.fromInterrupt"));
         Assert.assertTrue(approvalSheet.contains("Show full argv"));
+        Assert.assertTrue(approvalSheet.contains("Hide full argv"));
+        Assert.assertTrue(approvalSheet.contains("dismissOpen();"));
+        Assert.assertTrue(approvalSheet.contains("interrupt.payloadSha256()"));
+        Assert.assertTrue(approvalSheet.contains("Typeface.MONOSPACE"));
+        Assert.assertTrue(approvalSheet.contains("verifyInterruptDigest"));
+        Assert.assertTrue(approvalSheet.contains("emitsSigwinch()"));
+        Assert.assertFalse(approvalSheet.contains("new ScrollView("));
         Assert.assertFalse(approvalSheet.contains("MAX_COMMAND_ECHO_SUMMARY_CHARS"));
+        Assert.assertFalse(AguiInterruptApprovalSheet.emitsSigwinch());
+        Assert.assertEquals(StatusPillOverlay.formatQuotaBadge(-32003), CompanionHudAlerts.PILL_ACP_QUOTA);
         String client = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MtlsWsClient.java");
         Assert.assertTrue(client.contains("TYPE_COMPANION_HUD"));
         Assert.assertTrue(client.contains("CompanionHudAlerts.parseStatusJson"));

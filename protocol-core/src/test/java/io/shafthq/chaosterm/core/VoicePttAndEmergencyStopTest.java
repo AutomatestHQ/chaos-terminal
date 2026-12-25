@@ -38,6 +38,39 @@ public final class VoicePttAndEmergencyStopTest {
                         new byte[0],
                         "Authorization: Bearer tok_live_123"));
         Assert.assertFalse(status.contains("tok_live_123"));
+
+        String staged = VoicePttFrames.sanitizeStagedTranscript("git status\r\nrm -rf /\nAuthorization: Bearer tok_secret_9");
+        Assert.assertFalse(staged.contains("\n"));
+        Assert.assertFalse(staged.contains("\r"));
+        Assert.assertFalse(staged.contains("tok_secret_9"));
+        String previewJson = VoicePttFrames.encode(
+                new VoicePttFrames.Frame(
+                        VoicePttFrames.TYPE_TRANSCRIPT_PREVIEW,
+                        "sid-1",
+                        5L,
+                        new byte[0],
+                        "echo hello\nwhoami"));
+        VoicePttFrames.Frame decodedPreview = VoicePttFrames.decode(previewJson);
+        Assert.assertEquals(decodedPreview.type(), VoicePttFrames.TYPE_TRANSCRIPT_PREVIEW);
+        Assert.assertEquals(decodedPreview.statusText(), "echo hello whoami");
+        Assert.assertFalse(decodedPreview.statusText().contains("\n"));
+
+        // P1-4: Strip controls/ANSI/C1/Bidi BEFORE redaction so split/control-injected secrets are caught
+        Assert.assertFalse(VoicePttFrames.sanitizeStagedTranscript("Bearer\ntok_secret_9").contains("tok_secret_9"));
+        Assert.assertFalse(VoicePttFrames.sanitizeStagedTranscript("password=\nsupersecret").contains("supersecret"));
+        Assert.assertFalse(VoicePttFrames.sanitizeStagedTranscript("pa\u0007ssword=supersecret").contains("supersecret"));
+        Assert.assertEquals(
+                VoicePttFrames.sanitizeStagedTranscript("hello \u001B[31mred\u001B[0m \u009B31mcsi\u0020\u202Ebidi\u2066\u0085next\u2028line\u2029end"),
+                "hello red csi bidi next line end");
+        // UTF-16 surrogate boundary safety at MAX_TRANSCRIPT_CHARS
+        StringBuilder surrogateOverflow = new StringBuilder(VoicePttFrames.MAX_TRANSCRIPT_CHARS + 4);
+        for (int i = 0; i < VoicePttFrames.MAX_TRANSCRIPT_CHARS - 1; i++) {
+            surrogateOverflow.append('a');
+        }
+        surrogateOverflow.append("\uD83D\uDE80"); // 2-char surrogate pair straddling cap
+        String clamped = VoicePttFrames.sanitizeStagedTranscript(surrogateOverflow.toString());
+        Assert.assertTrue(clamped.length() <= VoicePttFrames.MAX_TRANSCRIPT_CHARS);
+        Assert.assertFalse(Character.isHighSurrogate(clamped.charAt(clamped.length() - 1)));
     }
 
     @Test

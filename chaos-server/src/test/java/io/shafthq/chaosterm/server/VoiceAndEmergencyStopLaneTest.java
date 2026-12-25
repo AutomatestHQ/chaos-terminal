@@ -101,4 +101,60 @@ public final class VoiceAndEmergencyStopLaneTest {
         EmergencyStopFrames.Ack second = lane.accept(stop, System.nanoTime(), System.nanoTime());
         Assert.assertEquals(second.generationEpoch(), 2L);
     }
+
+    @Test
+    public void cpuOnlyZeroVramSttStagesPreviewWithoutNewlinesAndFirewallsMoonshine() throws Exception {
+        Assert.assertTrue(VoiceIpcForwarder.isAllowedCpuSttDescriptor(VoiceIpcForwarder.DEFAULT_CPU_ENGINE));
+        Assert.assertFalse(
+                VoiceIpcForwarder.isAllowedCpuSttDescriptor(
+                        new VoiceIpcForwarder.SttEngineDescriptor("silero-vad-v6.2", "moonshine-base", 0)));
+        Assert.assertFalse(
+                VoiceIpcForwarder.isAllowedCpuSttDescriptor(
+                        new VoiceIpcForwarder.SttEngineDescriptor("silero-vad-v6.2", "parakeet-tdt-0.6b-v3", 512)));
+
+        Path dir = VoiceIpcForwarder.createPrivateIpcDirectory();
+        boolean posix = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
+        try {
+            VoiceIpcForwarder forwarder = new VoiceIpcForwarder(dir);
+            Assert.assertThrows(
+                    IllegalArgumentException.class,
+                    () -> forwarder.attachSttProvider(
+                            new VoiceIpcForwarder.SttEngineDescriptor("silero-vad-v6.2", "moonshine-tiny", 0),
+                            (sid, pcm) -> "bad"));
+            forwarder.attachSttProvider(
+                    VoiceIpcForwarder.DEFAULT_CPU_ENGINE,
+                    (sid, pcm) -> "git diff --stat\r\nrm -rf /");
+            String previewFrame = forwarder.transcribeToPreviewFrame("sid-ptt", new byte[] {1, 2, 3, 4}, 7L);
+            VoicePttFrames.Frame decoded = VoicePttFrames.decode(previewFrame);
+            Assert.assertEquals(decoded.type(), VoicePttFrames.TYPE_TRANSCRIPT_PREVIEW);
+            Assert.assertEquals(decoded.statusText(), "git diff --stat rm -rf /");
+            Assert.assertFalse(decoded.statusText().contains("\n"));
+            Assert.assertFalse(decoded.statusText().contains("\r"));
+
+            Path stagedFile = dir.resolve("voice-transcript-preview.json");
+            Assert.assertTrue(Files.isRegularFile(stagedFile));
+            if (posix) {
+                Assert.assertEquals(
+                        Files.getPosixFilePermissions(stagedFile),
+                        PosixFilePermissions.fromString("rw-------"));
+            }
+            Files.deleteIfExists(stagedFile);
+            Path target = dir.resolve("other.json");
+            Files.writeString(target, "{}");
+            Files.createSymbolicLink(stagedFile, target);
+            Assert.assertThrows(
+                    Exception.class,
+                    () -> forwarder.stageTranscriptPreviewFile(previewFrame));
+        } finally {
+            Files.walk(dir)
+                    .sorted((a, b) -> b.compareTo(a))
+                    .forEach(
+                            p -> {
+                                try {
+                                    Files.deleteIfExists(p);
+                                } catch (Exception ignored) {
+                                }
+                            });
+        }
+    }
 }
