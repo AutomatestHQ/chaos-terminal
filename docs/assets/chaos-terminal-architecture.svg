@@ -28,7 +28,7 @@
   <text x="108" y="46" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" font-weight="700" letter-spacing="2">AUTOMATEST // CALIBER v2.0 DEFENSE-IN-DEPTH PIPELINE</text>
   <text x="108" y="76" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="24" font-weight="800">ChaosTerminal — 4-Gate mTLS, Single-QR SPKI &amp; Active-Pane PTY Architecture</text>
   <g transform="translate(40, 118)">
-    <rect x="0" y="0" width="290" height="276" rx="16" fill="#00335C" stroke="#526378" stroke-width="1.8"/>
+    <rect x="0" y="0" width="290" height="276" rx="16" fill="#162033" stroke="#526378" stroke-width="1.8"/>
     <text x="20" y="34" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">ANDROID API 29..35 CLIENT</text>
     <text x="20" y="60" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="18" font-weight="700">android-app (Zero-AAR)</text>
     <g fill="#FFFFFF" fill-opacity="0.90" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">
@@ -42,7 +42,7 @@
     </g>
   </g>
   <g transform="translate(356, 118)">
-    <rect x="0" y="0" width="256" height="276" rx="16" fill="#00335C" stroke="#526378" stroke-width="1.8"/>
+    <rect x="0" y="0" width="256" height="276" rx="16" fill="#162033" stroke="#526378" stroke-width="1.8"/>
     <text x="20" y="34" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">GATE 1 &amp; GATE 2</text>
     <text x="20" y="60" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="18" font-weight="700">Pinned Dual Transport</text>
     <rect x="18" y="82" width="220" height="78" rx="10" fill="#0F172A" stroke="#526378" stroke-width="1.2"/>
@@ -55,7 +55,7 @@
     <text x="30" y="240" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">ECDH P-256 + AES-256-GCM</text>
   </g>
   <g transform="translate(638, 118)">
-    <rect x="0" y="0" width="256" height="276" rx="16" fill="#00335C" stroke="#C4162A" stroke-width="2"/>
+    <rect x="0" y="0" width="256" height="276" rx="16" fill="#162033" stroke="#C4162A" stroke-width="2"/>
     <text x="20" y="34" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">GATE 0 &amp; GATE 3</text>
     <text x="20" y="60" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="18" font-weight="700">chaos-server Daemon</text>
     <g fill="#FFFFFF" fill-opacity="0.90" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">
@@ -69,7 +69,7 @@
     </g>
   </g>
   <g transform="translate(920, 118)">
-    <rect x="0" y="0" width="240" height="276" rx="16" fill="#00335C" stroke="#526378" stroke-width="1.8"/>
+    <rect x="0" y="0" width="240" height="276" rx="16" fill="#162033" stroke="#526378" stroke-width="1.8"/>
     <text x="20" y="34" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">LIVE MULTIPLEXER</text>
     <text x="20" y="60" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="18" font-weight="700">PtySessionManager</text>
     <g fill="#FFFFFF" fill-opacity="0.90" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">
