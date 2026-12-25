@@ -72,7 +72,15 @@ jobs:
             scripts/inference_mesh_probe.py \
             scripts/test_inference_mesh_probe.py \
             scripts/brain_corpus_probe.py \
-            scripts/test_brain_corpus_probe.py
+            scripts/test_brain_corpus_probe.py \
+            scripts/_seqlock_probe_io.py \
+            scripts/test_seqlock_probe_io.py \
+            scripts/icm_pipeline_probe.py \
+            scripts/test_icm_pipeline_probe.py \
+            scripts/nvme_kv_mesh_probe.py \
+            scripts/test_nvme_kv_mesh_probe.py \
+            scripts/voice_dictation_and_dub_mesh_probe.py \
+            scripts/test_voice_dictation_and_dub_mesh_probe.py
           bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh scripts/install-chaos-autostart.sh scripts/mvn_retry.sh
           python scripts/test_retro_ledger.py
           python scripts/test_ci_governance_gate.py
@@ -83,6 +91,10 @@ jobs:
           python scripts/test_bump_version.py
           python scripts/test_inference_mesh_probe.py
           python scripts/test_brain_corpus_probe.py
+          python scripts/test_seqlock_probe_io.py
+          python scripts/test_icm_pipeline_probe.py
+          python scripts/test_nvme_kv_mesh_probe.py
+          python scripts/test_voice_dictation_and_dub_mesh_probe.py
           python scripts/ci_governance_gate.py --all
 
       - name: Execute Python + Java PBKDF2 / SPKI / TLSv1.3 mTLS Parity Suite
@@ -261,17 +273,41 @@ jobs:
         run: |
           python3 -m py_compile \
             scripts/test_bridge_safety.py \
+            scripts/_seqlock_probe_io.py \
+            scripts/test_seqlock_probe_io.py \
+            scripts/icm_pipeline_probe.py \
+            scripts/test_icm_pipeline_probe.py \
+            scripts/nvme_kv_mesh_probe.py \
+            scripts/test_nvme_kv_mesh_probe.py \
+            scripts/voice_dictation_and_dub_mesh_probe.py \
+            scripts/test_voice_dictation_and_dub_mesh_probe.py \
             chaos-server/src/main/resources/bridges/posix_desktop_attach.py \
             chaos-server/src/main/resources/bridges/posix_pty_bridge.py \
             chaos-server/src/main/resources/bridges/tmux_raw_bridge.py
           python3 scripts/test_bridge_safety.py
+          python3 scripts/test_seqlock_probe_io.py
+          python3 scripts/test_icm_pipeline_probe.py
+          python3 scripts/test_nvme_kv_mesh_probe.py
+          python3 scripts/test_voice_dictation_and_dub_mesh_probe.py
           if [ -x /usr/bin/python3 ]; then
             /usr/bin/python3 -m py_compile \
               scripts/test_bridge_safety.py \
+              scripts/_seqlock_probe_io.py \
+              scripts/test_seqlock_probe_io.py \
+              scripts/icm_pipeline_probe.py \
+              scripts/test_icm_pipeline_probe.py \
+              scripts/nvme_kv_mesh_probe.py \
+              scripts/test_nvme_kv_mesh_probe.py \
+              scripts/voice_dictation_and_dub_mesh_probe.py \
+              scripts/test_voice_dictation_and_dub_mesh_probe.py \
               chaos-server/src/main/resources/bridges/posix_desktop_attach.py \
               chaos-server/src/main/resources/bridges/posix_pty_bridge.py \
               chaos-server/src/main/resources/bridges/tmux_raw_bridge.py
             /usr/bin/python3 scripts/test_bridge_safety.py
+            /usr/bin/python3 scripts/test_seqlock_probe_io.py
+            /usr/bin/python3 scripts/test_icm_pipeline_probe.py
+            /usr/bin/python3 scripts/test_nvme_kv_mesh_probe.py
+            /usr/bin/python3 scripts/test_voice_dictation_and_dub_mesh_probe.py
           fi
 
       - name: Run Targeted macOS Server Regression Tests
