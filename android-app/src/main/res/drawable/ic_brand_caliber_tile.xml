@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <!-- Calm-Canvas-plated Caliber Design System v2.0 (caliber-v1) ChaosTerminal mark for in-app Pairing & Drawer headers -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:strokeColor="#CBD5E1"
+        android:strokeWidth="24"
+        android:pathData="M 228 16 H 796 Q 1008 16 1008 228 V 796 Q 1008 1008 796 1008 H 228 Q 16 1008 16 796 V 228 Q 16 16 228 16 Z" />
+    <path android:fillColor="#526378" android:pathData="M 294 226 L 568 500 L 466 602 L 192 328 Z" />
+    <path android:fillColor="#00335C" android:pathData="M 336 524 L 438 626 L 300 764 L 198 662 Z" />
+    <path android:fillColor="#C4162A" android:pathData="M 536 634 H 832 L 856 658 V 748 L 832 772 H 536 Z" />
+</vector>

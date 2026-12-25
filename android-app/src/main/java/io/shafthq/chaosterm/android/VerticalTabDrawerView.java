@@ -221,6 +221,15 @@ public final class VerticalTabDrawerView extends FrameLayout {
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
         headerRow.setPadding(dp(16), dp(14), dp(14), dp(10));
 
+        ImageView drawerBrandIcon = new ImageView(context);
+        drawerBrandIcon.setImageResource(R.drawable.ic_brand_caliber_tile);
+        drawerBrandIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        drawerBrandIcon.setContentDescription("ChaosTerminal emblem");
+        LinearLayout.LayoutParams drawerBrandLp =
+                new LinearLayout.LayoutParams(dp(20), dp(20));
+        drawerBrandLp.setMarginEnd(dp(8));
+        headerRow.addView(drawerBrandIcon, drawerBrandLp);
+
         headerTitleView = new TextView(context);
         headerTitleView.setText("SESSIONS");
         headerTitleView.setTextColor(theme.textMuted);

@@ -1540,6 +1540,214 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             self.assertEqual(rc_dry, 0)
             self.assertEqual(ia.compute_file_sha256(active_jar), before_sha)
 
+    def test_caliber_brand_gate_passes_live_and_rejects_regressions(self) -> None:
+        # 1. Live repository passes fail-closed Caliber v2.0 brand check
+        self.assertEqual(cgg.check_brand(REPO_ROOT, require_present=True), [])
+
+        # 2. Mutated copy catches #06080D background, missing <monochrome>, #005596 Sapphire,
+        #    wrong applicationId, and safe-zone overflow r_max >= 33dp
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            shutil.copytree(REPO_ROOT / "docs" / "brand", root / "docs" / "brand")
+            shutil.copytree(REPO_ROOT / "docs" / "assets", root / "docs" / "assets")
+            shutil.copytree(REPO_ROOT / "android-app" / "src" / "main" / "res", root / "android-app" / "src" / "main" / "res")
+            shutil.copy2(
+                REPO_ROOT / "android-app" / "src" / "main" / "AndroidManifest.xml",
+                root / "android-app" / "src" / "main" / "AndroidManifest.xml",
+            )
+            self.assertEqual(cgg.check_brand(root, require_present=True), [])
+
+            # Mutate background to legacy #06080D
+            bg = root / "android-app/src/main/res/drawable/ic_launcher_background.xml"
+            bg.write_text(bg.read_text(encoding="utf-8").replace("#FFFFFF", "#06080D"), encoding="utf-8")
+            # Remove <monochrome> from ic_launcher.xml
+            mip = root / "android-app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml"
+            mip.write_text(
+                '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">'
+                '<background android:drawable="@drawable/ic_launcher_background" />'
+                '<foreground android:drawable="@drawable/ic_launcher_foreground" />'
+                "</adaptive-icon>\n",
+                encoding="utf-8",
+            )
+            # Inject forbidden Krypton Sapphire #005596 into symbol-primary.svg
+            sym = root / "docs/brand/symbol-primary.svg"
+            sym.write_text(sym.read_text(encoding="utf-8").replace("#00335C", "#005596"), encoding="utf-8")
+            # Mutate applicationId
+            am = root / "android-app/src/main/AndroidManifest.xml"
+            am.write_text(am.read_text(encoding="utf-8").replace("io.shafthq.chaosterm.android", "com.example.wrong"), encoding="utf-8")
+            # Blow safe zone (> 33dp) by doubling foreground scale
+            fg = root / "android-app/src/main/res/drawable/ic_launcher_foreground.xml"
+            fg.write_text(fg.read_text(encoding="utf-8").replace("0.0703125", "0.14"), encoding="utf-8")
+
+            errs = cgg.check_brand(root, require_present=True)
+            self.assertTrue(any("#06080D" in e for e in errs), errs)
+            self.assertTrue(any("monochrome" in e for e in errs), errs)
+            self.assertTrue(any("#005596" in e for e in errs), errs)
+            self.assertTrue(any("io.shafthq.chaosterm.android" in e for e in errs), errs)
+            self.assertTrue(any("safe-zone overflow" in e for e in errs), errs)
+
+    def test_caliber_brand_gate_blocks_adversarial_bypasses(self) -> None:
+        import shutil
+        import struct
+        import zlib
+
+        def _make_clean_copy(root: Path) -> None:
+            shutil.copytree(REPO_ROOT / "docs" / "brand", root / "docs" / "brand")
+            shutil.copytree(REPO_ROOT / "docs" / "assets", root / "docs" / "assets")
+            shutil.copytree(REPO_ROOT / "android-app" / "src" / "main" / "res", root / "android-app" / "src" / "main" / "res")
+            shutil.copy2(
+                REPO_ROOT / "android-app" / "src" / "main" / "AndroidManifest.xml",
+                root / "android-app" / "src" / "main" / "AndroidManifest.xml",
+            )
+
+        # 1. P1-1: Manifest path traversal (../outside.xml), absolute path, and symlink confinement
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "repo"
+            _make_clean_copy(root)
+            outside = Path(tmpdir) / "outside.xml"
+            outside.write_text("<vector/>", encoding="utf-8")
+            bm_path = root / "docs/brand/brand-manifest.json"
+            bm = json.loads(bm_path.read_text(encoding="utf-8"))
+            bm["first_party"]["chaosterminal"]["android_icons"]["ic_launcher_background.xml"]["path"] = "../outside.xml"
+            bm["first_party"]["chaosterminal"]["assets"]["symbol_primary"]["path"] = "/etc/hosts"
+            bm["first_party"]["chaosterminal"]["raster_assets"]["play_store_512"]["path"] = "../outside.xml"
+            bm_path.write_text(json.dumps(bm), encoding="utf-8")
+            errs = cgg.check_brand(root, require_present=True)
+            self.assertTrue(any("path traversal" in e and "android_icons" in e for e in errs), errs)
+            self.assertTrue(any("absolute" in e and "assets.symbol_primary" in e for e in errs), errs)
+            self.assertTrue(any("path traversal" in e and "raster_assets.play_store_512" in e for e in errs), errs)
+
+        if hasattr(os, "symlink"):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                root = Path(tmpdir) / "repo"
+                _make_clean_copy(root)
+                outside = Path(tmpdir) / "outside.svg"
+                outside.write_text((root / "docs/brand/symbol-primary.svg").read_text(encoding="utf-8"), encoding="utf-8")
+                sym = root / "docs/brand/symbol-primary.svg"
+                sym.unlink()
+                os.symlink(outside, sym)
+                errs = cgg.check_brand(root, require_present=True)
+                self.assertTrue(any("symlink" in e for e in errs), errs)
+
+        # 2. P1-2: DOCTYPE/ENTITY, data:, vbscript:, //evil, entity-obfuscated java&#x0a;script:, SMIL, CSS tricks
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _make_clean_copy(root)
+            hero = root / "docs/assets/chaos-terminal-hero.svg"
+
+            hero.write_text('<!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" data-geometry="caliber-v1"/>', encoding="utf-8")
+            errs = cgg.check_brand(root, require_present=True)
+            self.assertTrue(any("DOCTYPE" in e for e in errs), errs)
+
+            for payload, needle in (
+                ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" data-geometry="caliber-v1"><a href="data:text/html,hi"/></svg>', "data:"),
+                ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" data-geometry="caliber-v1"><a href="vbscript:msgbox(1)"/></svg>', "vbscript:"),
+                ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" data-geometry="caliber-v1"><a href="//evil.example/x.svg"/></svg>', "'//'"),
+                ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" data-geometry="caliber-v1"><a href="java&#x0a;script:alert(1)"/></svg>', "javascript:"),
+                ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" data-geometry="caliber-v1"><animate attributeName="x" from="0" to="1"/></svg>', "forbidden SVG tag <animate>"),
+                ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" data-geometry="caliber-v1"><style>@media (prefers-reduced-motion: no-preference) { /* } */ .x { opacity: 1; } } .y { animation: spin 1s linear infinite; }</style></svg>', "unguarded CSS animation"),
+                ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" data-geometry="caliber-v1"><style>@keyframes sneak { to { opacity: 0; } }</style></svg>', "unguarded CSS animation"),
+                ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" data-geometry="caliber-v1"><style>/* unclosed comment</style></svg>', "unclosed CSS comment"),
+            ):
+                hero.write_text(payload, encoding="utf-8")
+                errs = cgg.check_brand(root, require_present=True)
+                self.assertTrue(any(needle in e for e in errs), (payload, errs))
+
+        # 3. P1-3: 8-digit hexes (#FF3B4DFF, #FE005596), comment-spoofed bg, sibling <path>, rotation, C curve cmd
+        self.assertIn("#FF3B4D", cgg._extract_caliber_hexes("#FF3B4DFF"))
+        self.assertIn("#005596", cgg._extract_caliber_hexes("#FE005596"))
+        self.assertIsNone(cgg._eval_mlhvz_vertices("M 0 0 C 10 10 20 20 30 30 Z"))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _make_clean_copy(root)
+            bg = root / "android-app/src/main/res/drawable/ic_launcher_background.xml"
+            bg.write_text(
+                '<?xml version="1.0" encoding="utf-8"?>\n'
+                '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">\n'
+                "<!-- #FFFFFF -->\n"
+                '<path android:fillColor="#FE005596" android:pathData="M0,0H108V108H0Z" />\n'
+                "</vector>\n",
+                encoding="utf-8",
+            )
+            fg = root / "android-app/src/main/res/drawable/ic_launcher_foreground.xml"
+            fg.write_text(
+                '<?xml version="1.0" encoding="utf-8"?>\n'
+                '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">\n'
+                '<path android:fillColor="#FF3B4DFF" android:pathData="M 0 0 L 108 108 Z" />\n'
+                '<group android:translateX="18" android:translateY="18" android:scaleX="0.0703125" android:scaleY="0.0703125" android:rotation="45">\n'
+                '<path android:fillColor="#526378" android:pathData="M 294 226 C 300 300 400 400 568 500 Z" />\n'
+                '<path android:fillColor="#00335C" android:pathData="M 336 524 L 438 626 L 300 764 L 198 662 Z" />\n'
+                '<path android:fillColor="#C4162A" android:pathData="M 536 634 H 832 L 856 658 V 748 L 832 772 H 536 Z" />\n'
+                "</group></vector>\n",
+                encoding="utf-8",
+            )
+            errs = cgg.check_brand(root, require_present=True)
+            self.assertTrue(any("ic_launcher_background.xml: missing #FFFFFF" in e for e in errs), errs)
+            self.assertTrue(any("ic_launcher_background.xml: forbidden hex #005596" in e for e in errs), errs)
+            self.assertTrue(any("ic_launcher_foreground.xml: forbidden hex #FF3B4D" in e for e in errs), errs)
+            self.assertTrue(any("sibling/untransformed <path>" in e for e in errs), errs)
+            self.assertTrue(any("forbidden <group> transform attribute rotation" in e for e in errs), errs)
+            self.assertTrue(any("non-MLHVZ pathData" in e for e in errs), errs)
+
+        # 4. P2: PNG tRNS chunk, ic_stat_chaosterm out-of-[2,22] bounds, monochrome overflow, mipmap <background>/<foreground>
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _make_clean_copy(root)
+            # Inject a tRNS chunk right after IHDR into play-store-512.png
+            png_path = root / "docs/brand/play-store-512.png"
+            orig_png = png_path.read_bytes()
+            ihdr_end = 8 + 12 + 13
+            trns_data = b"\x00\x00\x00\x00\x00\x00"
+            trns_chunk = struct.pack(">I", len(trns_data)) + b"tRNS" + trns_data + struct.pack(">I", zlib.crc32(b"tRNS" + trns_data) & 0xFFFFFFFF)
+            mutated_png = orig_png[:ihdr_end] + trns_chunk + orig_png[ihdr_end:]
+            png_path.write_bytes(mutated_png)
+
+            stat_path = root / "android-app/src/main/res/drawable/ic_stat_chaosterm.xml"
+            stat_path.write_text(stat_path.read_text(encoding="utf-8").replace('android:translateX="-2"', 'android:translateX="10"'), encoding="utf-8")
+
+            mono_path = root / "android-app/src/main/res/drawable/ic_launcher_monochrome.xml"
+            mono_path.write_text(mono_path.read_text(encoding="utf-8").replace("0.0703125", "0.14"), encoding="utf-8")
+
+            mip_round = root / "android-app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml"
+            mip_round.write_text(
+                '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">'
+                '<monochrome android:drawable="@drawable/ic_launcher_monochrome" />'
+                "</adaptive-icon>\n",
+                encoding="utf-8",
+            )
+            errs = cgg.check_brand(root, require_present=True)
+            self.assertTrue(any("forbidden PNG tRNS" in e for e in errs), errs)
+            self.assertTrue(any("ic_stat_chaosterm.xml" in e and "optical box" in e for e in errs), errs)
+            self.assertTrue(any("ic_launcher_monochrome.xml: safe-zone overflow" in e for e in errs), errs)
+            self.assertTrue(any("ic_launcher_round.xml" in e and "<background" in e for e in errs), errs)
+            self.assertTrue(any("ic_launcher_round.xml" in e and "<foreground" in e for e in errs), errs)
+
+        # 5. CT-193-R2 regressions: nested SVG rglob audit + strict MLHVZ decimal/malformed tokenizer
+        self.assertIsNone(cgg._eval_mlhvz_vertices("M 0 0 L ..5 --5 Z"))
+        self.assertEqual(cgg._eval_mlhvz_vertices("M 54 54 L .5 -.5 Z"), [(54.0, 54.0), (0.5, -0.5)])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _make_clean_copy(root)
+            nested_brand = root / "docs/brand/sub/evil.svg"
+            nested_brand.parent.mkdir(parents=True, exist_ok=True)
+            nested_brand.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" data-geometry="caliber-v1"><script>alert(1)</script></svg>',
+                encoding="utf-8",
+            )
+            nested_asset = root / "docs/assets/sub/evil.svg"
+            nested_asset.parent.mkdir(parents=True, exist_ok=True)
+            nested_asset.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" data-geometry="caliber-v1"><rect fill="#005596" width="10" height="10"/></svg>',
+                encoding="utf-8",
+            )
+            errs = cgg.check_brand(root, require_present=True)
+            self.assertTrue(any("docs/brand/sub/evil.svg" in e and "<script>" in e for e in errs), errs)
+            self.assertTrue(any("docs/assets/sub/evil.svg" in e and "#005596" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -497,7 +497,7 @@ public final class DiagnosticRetrospectiveStore {
         return sanitizeZeroPii(sb.toString());
     }
 
-    static final String FALLBACK_APP_VERSION_NAME = "4.3.3";
+    static final String FALLBACK_APP_VERSION_NAME = "4.3.4";
 
     static String resolveAppVersionName(Context context) {
         if (context != null) {
