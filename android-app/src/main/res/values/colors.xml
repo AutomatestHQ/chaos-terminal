@@ -8,6 +8,7 @@
     <color name="caliber_border">#334155</color>
     <color name="caliber_white">#FFFFFF</color>
     <color name="caliber_muted">#94A3B8</color>
+    <color name="caliber_muted_light">#475569</color>
     <color name="caliber_garnet">#C4162A</color>
     <color name="caliber_emerald">#22C55E</color>
 </resources>

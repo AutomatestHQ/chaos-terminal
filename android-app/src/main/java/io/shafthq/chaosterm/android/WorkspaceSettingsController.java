@@ -1195,6 +1195,11 @@ final class WorkspaceSettingsController {
                     restyleEditText(lanHostField, pal);
                     restyleEditText(lanPortField, pal);
                     restyleEditText(internetWssField, pal);
+                    restyleEditText(pairingUriField, pal);
+                    applyPairingBtn.setTextColor(pal.textPrimary);
+                    applyPairingBtn.setBackground(
+                            TerminalUiKit.roundedSurface(
+                                    pal.bgElevated, dp(10), dp(1), pal.border));
 
                     keepaliveLabelTv.setTextColor(pal.textPrimary);
                     KeepaliveProfile curKa = host.keepaliveProfile();

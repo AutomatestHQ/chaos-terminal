@@ -4,6 +4,15 @@ import android.content.Context;
 import android.content.res.Configuration;
 import io.shafthq.chaosterm.android.ThemePalette.ThemeMode;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer;
+import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
@@ -189,6 +198,214 @@ public final class ThemePaletteTest {
             // Explicit non-default background must stay untouched.
             Assert.assertEquals(ThemePalette.DARK.mapTerminalFg(edge, 0xFF1E293B), edge);
         }
+    }
+
+    @Test
+    public void testResolveUiModeForSystemAndOverrides() {
+        Assert.assertSame(
+                ThemePalette.resolveUiMode(Configuration.UI_MODE_NIGHT_NO, ThemeMode.SYSTEM),
+                ThemePalette.LIGHT);
+        Assert.assertSame(
+                ThemePalette.resolveUiMode(Configuration.UI_MODE_NIGHT_YES, ThemeMode.SYSTEM),
+                ThemePalette.DARK);
+        Assert.assertSame(
+                ThemePalette.resolveUiMode(Configuration.UI_MODE_NIGHT_UNDEFINED, ThemeMode.SYSTEM),
+                ThemePalette.DARK);
+        Assert.assertSame(ThemePalette.resolveUiMode(0, ThemeMode.SYSTEM), ThemePalette.DARK);
+
+        Assert.assertSame(
+                ThemePalette.resolveUiMode(Configuration.UI_MODE_NIGHT_YES, ThemeMode.LIGHT),
+                ThemePalette.LIGHT);
+        Assert.assertSame(
+                ThemePalette.resolveUiMode(Configuration.UI_MODE_NIGHT_NO, ThemeMode.DARK),
+                ThemePalette.DARK);
+        Assert.assertEquals(ThemePalette.loadThemeMode(null), ThemeMode.SYSTEM);
+    }
+
+    @Test
+    public void testCaliberTokensZeroForbiddenHexesAndExtendedContrast() throws Exception {
+        Assert.assertEquals(ThemePalette.DARK.bgVoid, 0xFF0F172A);
+        Assert.assertEquals(ThemePalette.DARK.terminalBg, 0xFF0F172A);
+        Assert.assertEquals(ThemePalette.DARK.border, 0xFF526378);
+        Assert.assertEquals(ThemePalette.DARK.modOffBorder, 0xFF526378);
+        Assert.assertEquals(ThemePalette.DARK.jumpPillFill, 0xFFC4162A);
+        Assert.assertEquals(ThemePalette.DARK.accentBlue, 0xFFC4162A);
+        Assert.assertEquals(ThemePalette.DARK.textPrimary, 0xFFFFFFFF);
+
+        Assert.assertEquals(ThemePalette.LIGHT.bgVoid, 0xFFFFFFFF);
+        Assert.assertEquals(ThemePalette.LIGHT.terminalBg, 0xFFFFFFFF);
+        Assert.assertEquals(ThemePalette.LIGHT.textPrimary, 0xFF0F172A);
+        Assert.assertEquals(ThemePalette.LIGHT.accentCyan, 0xFF00335C);
+        Assert.assertEquals(ThemePalette.LIGHT.cmdBubbleFg, 0xFF00335C);
+        Assert.assertEquals(ThemePalette.LIGHT.modOffBorder, 0xFF526378);
+        Assert.assertEquals(ThemePalette.LIGHT.jumpPillFill, 0xFFC4162A);
+        Assert.assertEquals(ThemePalette.LIGHT.red, 0xFFC4162A);
+
+        Set<Integer> forbiddenRgb =
+                Set.of(0x005596, 0x06080D, 0x10141C, 0xFF3B4D, 0x2F7DFF, 0x61D4FF, 0xF2F7FF);
+        for (ThemePalette pal : new ThemePalette[] {ThemePalette.DARK, ThemePalette.LIGHT}) {
+            for (Field field : ThemePalette.class.getFields()) {
+                if (field.getType() == int.class && !java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
+                    int rgb = field.getInt(pal) & 0x00FFFFFF;
+                    Assert.assertFalse(
+                            forbiddenRgb.contains(rgb),
+                            String.format("Forbidden hex #%06X in ThemePalette.%s", rgb, field.getName()));
+                }
+            }
+            Assert.assertTrue(contrastRatio(pal.textMuted, pal.bgElevated) >= 4.5);
+            Assert.assertTrue(contrastRatio(pal.accentCyan, pal.bgVoid) >= 4.5);
+            Assert.assertTrue(contrastRatio(pal.accentCyan, pal.deepIonTint) >= 4.5);
+            Assert.assertTrue(contrastRatio(pal.emerald, pal.emeraldTint) >= 4.5);
+            Assert.assertTrue(contrastRatio(pal.amber, pal.amberTint) >= 4.5);
+            Assert.assertTrue(contrastRatio(pal.red, pal.redTint) >= 4.5);
+            Assert.assertTrue(contrastRatio(pal.red, pal.bgVoid) >= 4.5);
+        }
+        Assert.assertTrue(contrastRatio(ThemePalette.LIGHT.accentBlue, ThemePalette.LIGHT.bgVoid) >= 4.5);
+        Assert.assertTrue(contrastRatio(ThemePalette.LIGHT.modOffBorder, ThemePalette.LIGHT.bgVoid) >= 4.5);
+    }
+
+    @Test
+    public void testDayNightStylesAndColorsAndLiveUiModeContract() throws Exception {
+        Path mainRoot = resolveAndroidMainRoot();
+        String colorsXml = Files.readString(mainRoot.resolve("res/values/colors.xml"));
+        String lightStylesXml = Files.readString(mainRoot.resolve("res/values/styles.xml"));
+        String darkStylesXml = Files.readString(mainRoot.resolve("res/values-night/styles.xml"));
+        String manifestXml = Files.readString(mainRoot.resolve("AndroidManifest.xml"));
+        String mainActivitySrc =
+                Files.readString(mainRoot.resolve("java/io/shafthq/chaosterm/android/MainActivity.java"));
+        String settingsSrc =
+                Files.readString(
+                        mainRoot.resolve(
+                                "java/io/shafthq/chaosterm/android/WorkspaceSettingsController.java"));
+
+        Pattern colorDef = Pattern.compile("<color\\s+name=\"([^\"]+)\">([^<]+)</color>");
+        Map<String, Integer> colors = new HashMap<>();
+        Matcher cm = colorDef.matcher(colorsXml);
+        while (cm.find()) {
+            String hex = cm.group(2).trim().toUpperCase(Locale.ROOT);
+            Assert.assertTrue(hex.matches("#[0-9A-F]{6}"), "Expected #RRGGBB for " + cm.group(1));
+            colors.put(cm.group(1), 0xFF000000 | Integer.parseInt(hex.substring(1), 16));
+        }
+
+        Set<String> forbiddenHexes =
+                Set.of("005596", "06080D", "10141C", "FF3B4D", "2F7DFF", "61D4FF", "F2F7FF");
+        Pattern anyHex = Pattern.compile("#(?:[0-9A-Fa-f]{2})?([0-9A-Fa-f]{6})(?![0-9A-Fa-f])");
+        for (String xml : new String[] {colorsXml, lightStylesXml, darkStylesXml}) {
+            Matcher hm = anyHex.matcher(xml);
+            while (hm.find()) {
+                String rgb = hm.group(1).toUpperCase(Locale.ROOT);
+                Assert.assertFalse(forbiddenHexes.contains(rgb), "Forbidden hex #" + rgb);
+            }
+        }
+
+        Assert.assertTrue(lightStylesXml.contains("parent=\"@android:style/Theme.Material.Light.NoActionBar\""));
+        assertStyleItem(lightStylesXml, "android:windowBackground", "@color/caliber_white");
+        assertStyleItem(lightStylesXml, "android:colorBackground", "@color/caliber_white");
+        assertStyleItem(lightStylesXml, "android:colorPrimary", "@color/caliber_garnet");
+        assertStyleItem(lightStylesXml, "android:colorAccent", "@color/caliber_navy");
+        assertStyleItem(lightStylesXml, "android:textColorPrimary", "@color/caliber_obsidian");
+        assertStyleItem(lightStylesXml, "android:textColorSecondary", "@color/caliber_muted_light");
+        assertStyleItem(lightStylesXml, "android:statusBarColor", "@color/caliber_white");
+        assertStyleItem(lightStylesXml, "android:navigationBarColor", "@color/caliber_white");
+        assertStyleItem(lightStylesXml, "android:windowLightStatusBar", "true");
+        assertStyleItem(lightStylesXml, "android:windowLightNavigationBar", "true");
+        assertStyleItem(lightStylesXml, "android:enforceNavigationBarContrast", "false");
+
+        Assert.assertTrue(darkStylesXml.contains("parent=\"@android:style/Theme.Material.NoActionBar\""));
+        assertStyleItem(darkStylesXml, "android:windowBackground", "@color/caliber_obsidian");
+        assertStyleItem(darkStylesXml, "android:colorBackground", "@color/caliber_obsidian");
+        assertStyleItem(darkStylesXml, "android:colorPrimary", "@color/caliber_garnet");
+        assertStyleItem(darkStylesXml, "android:colorAccent", "@color/caliber_muted");
+        assertStyleItem(darkStylesXml, "android:textColorPrimary", "@color/caliber_white");
+        assertStyleItem(darkStylesXml, "android:textColorSecondary", "@color/caliber_muted");
+        assertStyleItem(darkStylesXml, "android:statusBarColor", "@color/caliber_obsidian");
+        assertStyleItem(darkStylesXml, "android:navigationBarColor", "@color/caliber_obsidian");
+        assertStyleItem(darkStylesXml, "android:windowLightStatusBar", "false");
+        assertStyleItem(darkStylesXml, "android:windowLightNavigationBar", "false");
+        assertStyleItem(darkStylesXml, "android:enforceNavigationBarContrast", "false");
+
+        Pattern colorRef = Pattern.compile("@color/([A-Za-z0-9_]+)");
+        for (String styleXml : new String[] {lightStylesXml, darkStylesXml}) {
+            Matcher rm = colorRef.matcher(styleXml);
+            while (rm.find()) {
+                Assert.assertTrue(
+                        colors.containsKey(rm.group(1)),
+                        "Missing color resource @" + rm.group(1) + " in colors.xml");
+            }
+        }
+
+        int white = colors.get("caliber_white");
+        int obsidian = colors.get("caliber_obsidian");
+        Assert.assertTrue(contrastRatio(obsidian, white) >= 4.5);
+        Assert.assertTrue(contrastRatio(colors.get("caliber_muted_light"), white) >= 4.5);
+        Assert.assertTrue(contrastRatio(colors.get("caliber_navy"), white) >= 4.5);
+        Assert.assertTrue(contrastRatio(colors.get("caliber_garnet"), white) >= 4.5);
+        Assert.assertTrue(contrastRatio(white, obsidian) >= 4.5);
+        Assert.assertTrue(contrastRatio(colors.get("caliber_muted"), obsidian) >= 4.5);
+        Assert.assertTrue(contrastRatio(white, colors.get("caliber_garnet")) >= 4.5);
+
+        Assert.assertTrue(manifestXml.contains("android:theme=\"@style/Theme.ChaosTerm.Caliber\""));
+        Matcher mainActMatcher =
+                Pattern.compile(
+                                "<activity\\b[^>]*android:name=\"\\.MainActivity\"[^>]*>",
+                                Pattern.DOTALL)
+                        .matcher(manifestXml);
+        Assert.assertTrue(mainActMatcher.find(), "MainActivity entry missing from manifest");
+        Assert.assertTrue(
+                Pattern.compile("android:configChanges=\"[^\"]*\\buiMode\\b[^\"]*\"")
+                        .matcher(mainActMatcher.group())
+                        .find(),
+                "MainActivity must handle uiMode configChanges");
+
+        String cfgBody = extractBracedBlock(mainActivitySrc, "public void onConfigurationChanged(Configuration newConfig)");
+        Assert.assertTrue(
+                cfgBody.contains("ThemePalette resolved = ThemePalette.resolve(newConfig, themeMode);"));
+        Assert.assertTrue(cfgBody.contains("if (resolved != activePalette)"));
+        Assert.assertTrue(cfgBody.contains("applyThemeToAllViews();"));
+
+        String applyBody = extractBracedBlock(mainActivitySrc, "private void applyThemeToAllViews()");
+        Assert.assertTrue(applyBody.contains("settingsController.notifyWatchRefresh();"));
+
+        String pillBody =
+                extractBracedBlock(
+                        mainActivitySrc,
+                        "else if (BrowserGuardPillMapper.TONE_BLUE.equals(lastCompanionTone))");
+        Assert.assertTrue(pillBody.contains("fg = pal.accentCyan;"));
+        Assert.assertTrue(pillBody.contains("bg = pal.deepIonTint;"));
+
+        Assert.assertTrue(settingsSrc.contains("restyleEditText(pairingUriField, pal);"));
+        Assert.assertTrue(settingsSrc.contains("applyPairingBtn.setTextColor(pal.textPrimary);"));
+    }
+
+    private static String extractBracedBlock(String src, String header) {
+        int start = src.indexOf(header);
+        Assert.assertTrue(start >= 0, "Missing block header: " + header);
+        int open = src.indexOf('{', start + header.length());
+        Assert.assertTrue(open >= 0, "Missing opening brace for: " + header);
+        int depth = 0;
+        for (int i = open; i < src.length(); i++) {
+            char c = src.charAt(i);
+            if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth == 0) {
+                    return src.substring(open, i + 1);
+                }
+            }
+        }
+        Assert.fail("Unclosed brace for: " + header);
+        return "";
+    }
+
+    private static Path resolveAndroidMainRoot() {
+        Path fromRepoRoot = Path.of("android-app/src/main");
+        return Files.isDirectory(fromRepoRoot) ? fromRepoRoot : Path.of("src/main");
+    }
+
+    private static void assertStyleItem(String xml, String name, String expectedValue) {
+        String needle = "<item name=\"" + name + "\">" + expectedValue + "</item>";
+        Assert.assertTrue(xml.contains(needle), "Missing style item: " + needle);
     }
 
     private static double contrastRatio(int argb1, int argb2) {
