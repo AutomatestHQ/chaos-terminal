@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="qm_void">#06080D</color>
-    <color name="qm_carbon">#10141C</color>
-    <color name="qm_elevated">#161C28</color>
-    <color name="qm_border">#232C3D</color>
-    <color name="qm_optical_white">#F2F7FF</color>
-    <color name="qm_muted">#94A3B8</color>
-    <color name="qm_ion_blue">#2F7DFF</color>
-    <color name="qm_electric_cyan">#61D4FF</color>
-    <color name="qm_emerald">#22C55E</color>
-    <color name="qm_cybernetic_red">#FF3B4D</color>
+    <color name="caliber_obsidian">#0F172A</color>
+    <color name="caliber_surface">#162033</color>
+    <color name="caliber_elevated">#1E293B</color>
+    <color name="caliber_navy">#00335C</color>
+    <color name="caliber_titanium">#526378</color>
+    <color name="caliber_border">#334155</color>
+    <color name="caliber_white">#FFFFFF</color>
+    <color name="caliber_muted">#94A3B8</color>
+    <color name="caliber_garnet">#C4162A</color>
+    <color name="caliber_emerald">#22C55E</color>
 </resources>

@@ -36,7 +36,7 @@ body:
     id: version
     attributes:
       label: ChaosTerminal Release Version
-      placeholder: "v4.3.4 (versionCode=30)"
+      placeholder: "v4.3.5 (versionCode=31)"
     validations:
       required: true
   - type: textarea

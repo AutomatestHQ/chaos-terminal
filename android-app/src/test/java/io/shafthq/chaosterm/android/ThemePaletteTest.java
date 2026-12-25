@@ -163,11 +163,11 @@ public final class ThemePaletteTest {
             0xFF5C5CFF, 0xFFFF00FF, 0xFF00FFFF, 0xFFFFFFFF
         };
         int bg = ThemePalette.DARK.terminalBg;
-        Assert.assertEquals(bg, 0xFF06080D);
+        Assert.assertEquals(bg, 0xFF0F172A);
 
         int mappedBlue =
                 ThemePalette.DARK.mapTerminalFg(0xFF0000EE, AnsiTerminalBuffer.DEFAULT_BG_ARGB);
-        Assert.assertEquals(mappedBlue, 0xFF58A6FF);
+        Assert.assertEquals(mappedBlue, 0xFF93C5FD);
         Assert.assertTrue(contrastRatio(mappedBlue, bg) >= 7.5);
 
         for (int i = 0; i < palette.length; i++) {

@@ -52,8 +52,8 @@ public final class TerminalSessionAdapter extends BaseAdapter {
     public static final float DEFAULT_FONT_SP = 13.0f;
     public static final float MAX_FONT_SP = 22.0f;
 
-    public static final int CURSOR_BG_ARGB = 0xFF61D4FF; // Electric Cyan
-    public static final int CURSOR_FG_ARGB = 0xFF06080D; // Void Dark
+    public static final int CURSOR_BG_ARGB = 0xFFC4162A; // Caliber Cyber Garnet
+    public static final int CURSOR_FG_ARGB = 0xFFFFFFFF; // Caliber Calm Canvas
 
     /** Memory-weighted cache cap (~512 Ki character units including span overhead). */
     private static final int MAX_SPAN_CACHE_WEIGHT_CHARS = 512 * 1024;

@@ -71,22 +71,7 @@ public final class MainActivity extends Activity
                 WorkspaceSettingsController.HostCallbacks,
                 TerminalUiKit.WorkspaceChromeViews.ChromeActions {
 
-    public static final int COLOR_VOID = 0xFF06080D;
-    public static final int COLOR_CARBON = 0xFF10141C;
     private static final int REQUEST_RECORD_AUDIO = 0x5254;
-    public static final int COLOR_ELEVATED = 0xFF161C28;
-    public static final int COLOR_BORDER = 0xFF5B6B82;
-    public static final int COLOR_MOD_OFF_BORDER = 0xFF64748B;
-    public static final int COLOR_DEEP_ION_TINT = 0xFF0E223D;
-    public static final int COLOR_RAW_CYAN_TINT = 0xFF082433;
-    public static final int COLOR_JUMP_PILL_FILL = 0xFF1B5FD6;
-    public static final int COLOR_OPTICAL_WHITE = 0xFFF2F7FF;
-    public static final int COLOR_MUTED = 0xFF94A3B8;
-    public static final int COLOR_ION_BLUE = 0xFF2F7DFF;
-    public static final int COLOR_ELECTRIC_CYAN = 0xFF61D4FF;
-    public static final int COLOR_EMERALD = 0xFF22C55E;
-    public static final int COLOR_AMBER = 0xFFF59E0B;
-    public static final int COLOR_CYBERNETIC_RED = 0xFFFF3B4D;
 
     private static final long DRAWER_PREVIEW_THROTTLE_MS = 250L;
     private static final long DISK_CACHE_THROTTLE_MS = 2_000L;
@@ -553,17 +538,9 @@ public final class MainActivity extends Activity
         activityStarted = true;
         try {
             boolean returnedFromBackground = wasAppInBackground;
-            if (wasAppInBackground) {
-                wasAppInBackground = false;
-                TerminalSessionModel cur =
-                        (wsClient != null && activeSessionId != null)
-                                ? wsClient.getSession(activeSessionId)
-                                : null;
-                boolean replayInFlight =
-                        wsClient == null
-                                || !wsClient.isAuthenticated()
-                                || (cur != null && cur.isReplayInProgress());
-                viewportController.onForegroundResume(replayInFlight);
+            // Defer clearing wasAppInBackground until onResume(), after setQuietWatchMode(false).
+            if (returnedFromBackground) {
+                pendingUiRefreshOnResume = true;
             }
             if (watchController != null) {
                 if (!watchStartedForCurrentResume) {
@@ -643,7 +620,9 @@ public final class MainActivity extends Activity
             if (returnedFromBackground || pendingUiRefreshOnResume) {
                 pendingUiRefreshOnResume = false;
                 refreshActiveSessionViewport(true, false);
+                viewportController.recalculateViewportAndArbitrate(false, true);
             }
+            maybeAutoRequestFullHistory(activeSessionId);
             resyncActiveViewportSnapshotIfNeeded();
             sendActiveSessionWatchState(true);
             mainHandler.removeCallbacks(watchStateHeartbeatRunnable);
@@ -655,6 +634,22 @@ public final class MainActivity extends Activity
                             "on_resume_error",
                             Thread.currentThread().getName(),
                             t);
+        }
+    }
+
+    private void maybeAutoRequestFullHistory(String sessionId) {
+        if (wsClient == null || !wsClient.isAuthenticated() || wsClient.isQuietWatchMode()) {
+            return;
+        }
+        if (sessionId == null || sessionId.isEmpty()) {
+            return;
+        }
+        TerminalSessionModel active = wsClient.getSession(sessionId);
+        if (active != null
+                && !active.isReplayInProgress()
+                && active.partialReplay()
+                && !active.hasRequestedFullHistory()) {
+            wsClient.requestFullSessionAttach(active.sessionId());
         }
     }
 
@@ -1409,6 +1404,7 @@ public final class MainActivity extends Activity
                 (activeSessionId != null && wsClient != null)
                         ? wsClient.getSession(activeSessionId)
                         : null;
+        maybeAutoRequestFullHistory(activeSessionId);
         drainOsc52ClipboardWrites(sessions);
         updateSecurityWarningPill(active);
         ThemePalette pal = currentPalette();

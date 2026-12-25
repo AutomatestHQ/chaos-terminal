@@ -255,7 +255,7 @@ public abstract class TerminalVectorIcons extends Drawable {
     }
 
     private static final class BellVectorDrawable extends TerminalVectorIcons {
-        private static final int PINNED_DOME_FILL_COLOR = 0x2E61D4FF;
+        private static final int PINNED_DOME_FILL_COLOR = 0x2EC4162A;
         private static final int BASE_FILL_ALPHA = 0x2E;
 
         private final boolean pinnedActive;
@@ -681,7 +681,7 @@ public abstract class TerminalVectorIcons extends Drawable {
     }
 
     private static final class ComposerModeVectorDrawable extends TerminalVectorIcons {
-        private static final int LIVE_BOLT_FILL_COLOR = 0x2E61D4FF;
+        private static final int LIVE_BOLT_FILL_COLOR = 0x2EC4162A;
         private static final int BASE_BOLT_FILL_ALPHA = 0x2E;
 
         private final boolean liveRawMode;

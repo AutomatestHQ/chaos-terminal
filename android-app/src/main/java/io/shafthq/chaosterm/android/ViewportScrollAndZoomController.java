@@ -560,7 +560,10 @@ final class ViewportScrollAndZoomController {
                 && active != null
                 && active.isMobilePtySynced()
                 && activeSessionId.equals(resizeArbitrator.mobileSizedSessionId())
-                && active.buffer().cols() == basePhoneCols) {
+                && active.buffer().cols() == basePhoneCols
+                && active.buffer().rows() == basePhoneRows
+                && active.serverCols() == basePhoneCols
+                && active.serverRows() == basePhoneRows) {
             if (heightSettleResizePending) {
                 scheduleDebouncedHeightOnlyResize();
             }
@@ -776,6 +779,18 @@ final class ViewportScrollAndZoomController {
                                 ctrl.onTouchDragUpPastSlop(true);
                                 captureCurrentAnchorIfBrowsedUp(ctrl);
                                 syncJumpPillUi();
+                            } else if ((ev.getY() - touchDownY) > slop && !this.canScrollVertically(-1)) {
+                                String sid = host.activeSessionId();
+                                TerminalSessionModel cur =
+                                        (wsClient != null && sid != null) ? wsClient.getSession(sid) : null;
+                                if (cur != null
+                                        && !cur.isReplayInProgress()
+                                        && cur.partialReplay()
+                                        && !cur.hasRequestedFullHistory()
+                                        && wsClient.isAuthenticated()
+                                        && !wsClient.isQuietWatchMode()) {
+                                    wsClient.requestFullSessionAttach(sid);
+                                }
                             }
                         } else if (action == MotionEvent.ACTION_UP
                                 || action == MotionEvent.ACTION_CANCEL) {
@@ -1089,12 +1104,12 @@ final class ViewportScrollAndZoomController {
         if (jumpLatestButton == null || pal == null) {
             return;
         }
-        int translucentFill = pal.isLight ? 0xEAF2F7FF : 0xDC10141C;
-        jumpLatestButton.setTextColor(pal.isLight ? pal.accentBlue : pal.accentCyan);
+        int translucentFill = pal.isLight ? 0xEAFFFFFF : 0xDC0F172A;
+        jumpLatestButton.setTextColor(pal.isLight ? pal.accentBlue : pal.textPrimary);
         jumpLatestButton.setBackground(
                 new InsetDrawable(
                         TerminalUiKit.roundedSurface(
-                                translucentFill, dp(16), Math.max(1, dp(1)), pal.accentCyan),
+                                translucentFill, dp(16), Math.max(1, dp(1)), pal.isLight ? pal.accentBlue : pal.accentCyan),
                         0,
                         dp(7),
                         0,
@@ -1260,7 +1275,7 @@ final class ViewportScrollAndZoomController {
                             wasImeTransition,
                             rawFrameH,
                             stableNonImeFrameHeightPx,
-                            dp(96));
+                            dp(24));
             if (shouldResizePty) {
                 if (!ctrl.isInteractionHold()) {
                     captureCurrentAnchorIfBrowsedUp(ctrl);
@@ -1548,7 +1563,7 @@ final class ViewportScrollAndZoomController {
                         currentExtraImeBottomPx,
                         imeCurrentlyVisible,
                         stableNonImeFrameHeightPx,
-                        dp(96));
+                        dp(24));
         if (effectiveFrameHeight > 0) {
             stableNonImeFrameHeightPx = effectiveFrameHeight;
         }
@@ -1660,9 +1675,10 @@ final class ViewportScrollAndZoomController {
                 explicitForceSync
                         || !active.isDesktopSharedSession()
                         || scalePolicy == ScalePolicy.ALWAYS_SYNC_ON_FOCUS
-                        || (userInitiatedInput && scalePolicy != ScalePolicy.LOCK_AUTO_FIT)
-                        || (activeSessionId.equals(resizeArbitrator.mobileSizedSessionId())
-                                && scalePolicy != ScalePolicy.LOCK_AUTO_FIT);
+                        || (scalePolicy != ScalePolicy.LOCK_AUTO_FIT
+                                && (userInitiatedInput
+                                        || !desktopFitModeEnabled
+                                        || activeSessionId.equals(resizeArbitrator.mobileSizedSessionId())));
 
         if (!wsAuth && (active.isDesktopSharedSession() || active.isCachedOfflineSnapshot())) {
             if (userInitiatedInput || explicitForceSync) {
@@ -1731,6 +1747,8 @@ final class ViewportScrollAndZoomController {
         boolean geomDiff =
                 active.buffer().cols() != basePhoneCols
                         || active.buffer().rows() != basePhoneRows
+                        || active.serverCols() != basePhoneCols
+                        || active.serverRows() != basePhoneRows
                         || !active.isMobilePtySynced()
                         || !sid.equals(resizeArbitrator.mobileSizedSessionId());
         boolean arbShouldSend =
@@ -1756,7 +1774,7 @@ final class ViewportScrollAndZoomController {
                 }
             }
             active.setMobilePtySynced(true);
-            wsClient.resizeSessionAsync(sid, basePhoneCols, basePhoneRows, true);
+            wsClient.resizeSessionAsync(sid, basePhoneCols, basePhoneRows, true, true);
             sentWireResize = true;
         }
         updateZoomAndFitUi(active);
@@ -1964,7 +1982,7 @@ final class ViewportScrollAndZoomController {
         float dy = ev.getY() - touchDownY;
         int slop = ViewConfiguration.get(activity).getScaledTouchSlop();
         if (Math.abs(dy) < slop) {
-            return true;
+            return false;
         }
         ViewportMetricsCalculator.TapCoordinates coords = resolveTapCoordinates(ev);
         boolean scrollUp = dy > 0;

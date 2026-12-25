@@ -291,7 +291,7 @@ public final class GooglePkceAuthManager {
         Intent intent = new Intent(Intent.ACTION_VIEW, authUri);
         Bundle customTabExtras = new Bundle();
         customTabExtras.putBinder(EXTRA_CUSTOM_TABS_SESSION, null);
-        customTabExtras.putInt(EXTRA_CUSTOM_TABS_TOOLBAR_COLOR, 0xFF10141C);
+        customTabExtras.putInt(EXTRA_CUSTOM_TABS_TOOLBAR_COLOR, 0xFF0F172A);
         intent.putExtras(customTabExtras);
         ComponentName resolvedBrowser = resolveBrowserComponent(activityContext, authUri);
         if (resolvedBrowser != null) {

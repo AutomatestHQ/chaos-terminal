@@ -144,13 +144,13 @@ final class AuthAndLockScreensController {
 
     static View buildFallbackDiagnosticScreen(Activity activity, Throwable err) {
         ScrollView sv = new ScrollView(activity);
-        sv.setBackgroundColor(MainActivity.COLOR_VOID);
+        sv.setBackgroundColor(ThemePalette.DARK.bgVoid);
         LinearLayout box = new LinearLayout(activity);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(48, 96, 48, 48);
         TextView title = new TextView(activity);
         title.setText("ChaosTerminal Startup Diagnostic");
-        title.setTextColor(MainActivity.COLOR_CYBERNETIC_RED);
+        title.setTextColor(ThemePalette.DARK.red);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
         box.addView(title);
         String msg =
@@ -160,7 +160,7 @@ final class AuthAndLockScreensController {
                                 : "Unknown startup error");
         TextView body = new TextView(activity);
         body.setText(msg);
-        body.setTextColor(MainActivity.COLOR_OPTICAL_WHITE);
+        body.setTextColor(ThemePalette.DARK.textPrimary);
         body.setTypeface(Typeface.MONOSPACE);
         body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         box.addView(body);

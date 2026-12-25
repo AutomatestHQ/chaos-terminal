@@ -1236,22 +1236,22 @@ public final class VerticalTabDrawerView extends FrameLayout {
                         || holder.lastRunning != running
                         || !Objects.equals(holder.lastActivityState, actState);
         if (stateVisualChanged) {
-            int cardFill = selected ? theme.bgElevated : theme.bgCarbon;
+            int cardFill = selected ? theme.bgElevated : theme.bgVoid;
             holder.cardBg.setColor(cardFill);
 
             int strokeWidthPx =
                     selected
                             ? Math.max(2, Math.round(1.5f * getResources().getDisplayMetrics().density))
                             : dp(1);
-            int strokeColor = selected ? (needsInput ? theme.red : theme.accentBlue) : theme.divider;
+            int strokeColor = selected ? theme.jumpPillFill : theme.divider;
             holder.cardBg.setStroke(strokeWidthPx, strokeColor);
 
-            int accentColor = selected ? (needsInput ? theme.red : theme.accentBlue) : 0x00000000;
+            int accentColor = selected ? theme.jumpPillFill : 0x00000000;
             holder.accentBg.setColor(accentColor);
             holder.activeTagView.setVisibility(selected ? View.VISIBLE : View.GONE);
             holder.activeTagView.setTextColor(theme.textPrimary);
             holder.activeTagBg.setColor(theme.deepIonTint);
-            holder.activeTagBg.setStroke(dp(1), needsInput ? theme.red : theme.accentBlue);
+            holder.activeTagBg.setStroke(dp(1), theme.jumpPillFill);
 
             float titleAlpha = selected ? ACTIVE_CONTENT_ALPHA : INACTIVE_TITLE_ALPHA;
             float metaAlpha = selected ? ACTIVE_CONTENT_ALPHA : INACTIVE_META_ALPHA;
@@ -1265,9 +1265,9 @@ public final class VerticalTabDrawerView extends FrameLayout {
 
             int dotColor =
                     needsInput
-                            ? theme.red
+                            ? theme.amber
                             : (unread
-                                    ? theme.accentCyan
+                                    ? theme.red
                                     : (working
                                             ? theme.accentCyan
                                             : (taskFinished ? theme.emerald : theme.textMuted)));

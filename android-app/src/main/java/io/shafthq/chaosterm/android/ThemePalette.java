@@ -53,64 +53,64 @@ public final class ThemePalette {
     public static final ThemePalette DARK =
             new ThemePalette(
                     false,
-                    0xFF06080D, // bgVoid
-                    0xFF10141C, // bgCarbon
-                    0xFF161C28, // bgElevated
-                    0xFF5B6B82, // border
-                    0xFF64748B, // modOffBorder
-                    0xFF232C3D, // divider
-                    0xFF0E223D, // deepIonTint
-                    0xFF082433, // rawCyanTint
+                    0xFF0F172A, // bgVoid (Caliber Stealth Obsidian canvas)
+                    0xFF0F172A, // bgCarbon (status/nav/flat inactive surface)
+                    0xFF162033, // bgElevated (elevated card / active session surface)
+                    0xFF526378, // border (Anodized Titanium)
+                    0xFF526378, // modOffBorder (Anodized Titanium)
+                    0xFF334155, // divider (1dp inactive card hairline)
+                    0xFF0A2239, // deepIonTint (Deep Navy structural header tint)
+                    0xFF1E293B, // rawCyanTint (elevated slate surface)
                     0xFF241A08, // amberTint
                     0xFF092216, // emeraldTint
-                    0xFF2A0C12, // redTint
-                    0xFF1B5FD6, // jumpPillFill
-                    0xFFF2F7FF, // jumpPillText
-                    0xFFF2F7FF, // textPrimary
+                    0xFF2D0F18, // redTint
+                    0xFFC4162A, // jumpPillFill (Cyber Garnet focal CTA)
+                    0xFFFFFFFF, // jumpPillText
+                    0xFFFFFFFF, // textPrimary
                     0xFF94A3B8, // textMuted
-                    0xFF2F7DFF, // accentBlue
-                    0xFF61D4FF, // accentCyan
+                    0xFFC4162A, // accentBlue (Caliber Cyber Garnet focal accent; 0% blue brand chrome)
+                    0xFFCBD5E1, // accentCyan (High-contrast neutral/silver structural chrome on dark >= 12:1)
                     0xFF22C55E, // emerald
                     0xFFF59E0B, // amber
-                    0xFFFF3B4D, // red
-                    0xFF06080D, // terminalBg
-                    0xFFF2F7FF, // terminalFg
-                    0xFF61D4FF, // cursorBg
-                    0xFF06080D, // cursorFg
-                    0xFF161B22, // cmdBubbleBg
-                    0xFF58A6FF, // cmdBubbleFg
-                    0xB806080D  // scrim
+                    0xFFF87171, // red (WCAG AA >= 4.5:1 on dark redTint #2D0F18; focal chrome uses jumpPillFill #C4162A)
+                    0xFF0F172A, // terminalBg (Stealth Obsidian)
+                    0xFFFFFFFF, // terminalFg
+                    0xFFC4162A, // cursorBg (Cyber Garnet)
+                    0xFFFFFFFF, // cursorFg
+                    0xFF162033, // cmdBubbleBg
+                    0xFF93C5FD, // cmdBubbleFg (WCAG AA >= 7.5:1 on #0F172A & #162033)
+                    0xB80F172A  // scrim
                     );
 
     public static final ThemePalette LIGHT =
             new ThemePalette(
                     true,
-                    0xFFF8FAFC, // bgVoid (Slate-50 crisp canvas)
+                    0xFFFFFFFF, // bgVoid (Calm Canvas)
                     0xFFFFFFFF, // bgCarbon (Pure white chrome/bars)
-                    0xFFF1F5F9, // bgElevated (Slate-100 pills/keys/inputs)
-                    0xFFCBD5E1, // border (Slate-300)
-                    0xFF94A3B8, // modOffBorder (Slate-400)
-                    0xFFE2E8F0, // divider (Slate-200)
-                    0xFFDBEAFE, // deepIonTint (Blue-100)
-                    0xFFE0F2FE, // rawCyanTint (Sky-100)
-                    0xFFFEF3C7, // amberTint (Amber-100)
-                    0xFFDCFCE7, // emeraldTint (Green-100)
-                    0xFFFEE2E2, // redTint (Red-100)
-                    0xFF1D4ED8, // jumpPillFill (Blue-700 CTA)
+                    0xFFF8FAFC, // bgElevated (Receded secondary surface)
+                    0xFFCBD5E1, // border (Keyline)
+                    0xFF526378, // modOffBorder (Anodized Titanium)
+                    0xFFCBD5E1, // divider
+                    0xFFF1F5F9, // deepIonTint (Neutral subtle tint)
+                    0xFFF8FAFC, // rawCyanTint
+                    0xFFFEF3C7, // amberTint
+                    0xFFDCFCE7, // emeraldTint
+                    0xFFFEE2E2, // redTint
+                    0xFFC4162A, // jumpPillFill (Cyber Garnet focal CTA)
                     0xFFFFFFFF, // jumpPillText
-                    0xFF0F172A, // textPrimary (Slate-900 ink)
-                    0xFF475569, // textMuted (Slate-600)
-                    0xFF1D4ED8, // accentBlue (Blue-700)
-                    0xFF0369A1, // accentCyan (Sky-700 high contrast on light)
-                    0xFF15803D, // emerald (Green-700)
-                    0xFFB45309, // amber (Amber-700)
-                    0xFFB91C1C, // red (Red-700, WCAG AA >= 4.5:1 on redTint)
-                    0xFFF8FAFC, // terminalBg
-                    0xFF0F172A, // terminalFg
-                    0xFF0284C7, // cursorBg (Sky-600)
+                    0xFF0F172A, // textPrimary (Stealth Obsidian ink)
+                    0xFF475569, // textMuted
+                    0xFFC4162A, // accentBlue (Cyber Garnet focal accent)
+                    0xFF00335C, // accentCyan (Deep Navy structural chrome on light)
+                    0xFF15803D, // emerald
+                    0xFFB45309, // amber
+                    0xFFC4162A, // red (Cyber Garnet)
+                    0xFFFFFFFF, // terminalBg (Calm Canvas)
+                    0xFF0F172A, // terminalFg (Stealth Obsidian)
+                    0xFFC4162A, // cursorBg (Cyber Garnet)
                     0xFFFFFFFF, // cursorFg
-                    0xFFE2E8F0, // cmdBubbleBg
-                    0xFF1D4ED8, // cmdBubbleFg
+                    0xFFF8FAFC, // cmdBubbleBg
+                    0xFF00335C, // cmdBubbleFg (Deep Navy)
                     0x660F172A  // scrim
                     );
 
@@ -373,7 +373,7 @@ public final class ThemePalette {
             int cb = candidate & 0xFF;
             return wcagContrast(wcagLuminance(cr, cg, cb), bgLuma) >= 4.5
                     ? candidate
-                    : ((alpha << 24) | 0x00F2F7FF);
+                    : ((alpha << 24) | 0x00FFFFFF);
         }
         if (defaultBg) {
             if (rawFgArgb == AnsiTerminalBuffer.DEFAULT_FG_ARGB) {
