@@ -1,6 +1,12 @@
 <div align="center">
 
-<img src="docs/assets/chaos-terminal-hero.svg" alt="ChaosTerminal — Quantum Mandate Hero" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/lockup-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/brand/lockup-light.svg" />
+  <img src="docs/brand/lockup-light.svg" alt="ChaosTerminal — Caliber Design System v2.0 Lockup" width="680" />
+</picture>
+
+<img src="docs/assets/chaos-terminal-hero.svg" alt="ChaosTerminal — Caliber Design System v2.0 Hero" width="100%" />
 
 # ChaosTerminal
 
@@ -15,9 +21,9 @@
 [![Cross-OS](https://img.shields.io/badge/Host-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-22C55E?style=flat-square)](#cross-os-workstation--privilege-model)
 [![Java 17](https://img.shields.io/badge/Java-17%20(-Werror)-2F7DFF?style=flat-square)](#build--verification)
 [![Android API 29..35](https://img.shields.io/badge/Android-API%2029..35%20(Zero--AAR)-61D4FF?style=flat-square)](#build--verification)
-[![Quantum Mandate](https://img.shields.io/badge/Theme-Quantum%20Mandate-FF3B4D?style=flat-square)](#architecture--4-gate-zero-trust-model)
+[![Caliber v2.0](https://img.shields.io/badge/Brand-Caliber%20v2.0-C4162A?style=flat-square)](docs/brand/BRAND.md)
 
-[Unified Docs Portal](https://docs.automatest.org/) · [Hero Visual](docs/assets/chaos-terminal-hero.svg) · [Architecture](ARCHITECTURE.md) · [Security Model](SECURITY.md) · [Agentic Setup](docs/setup/AGENTIC-SETUP-PROMPT.md) · [Docs Index](docs/INDEX.md)
+[Unified Docs Portal](https://docs.automatest.org/) · [Brand Identity](docs/brand/BRAND.md) · [Hero Visual](docs/assets/chaos-terminal-hero.svg) · [Architecture](ARCHITECTURE.md) · [Security Model](SECURITY.md) · [Agentic Setup](docs/setup/AGENTIC-SETUP-PROMPT.md) · [Docs Index](docs/INDEX.md)
 
 </div>
 
@@ -126,7 +132,7 @@ Unified documentation portal: [https://docs.automatest.org/](https://docs.automa
 ## Documentation & Governance Map
 
 - **[AGENTS.md](AGENTS.md)** — Canonical L0 agent contract (synchronized across 10 AI coding hosts).
-- **[docs/INDEX.md](docs/INDEX.md)** & **[llms.txt](llms.txt)** — L1 progressive discovery hub, brand assets, and ADRs.
+- **[docs/INDEX.md](docs/INDEX.md)** & **[llms.txt](llms.txt)** — L1 progressive discovery hub, brand assets ([Caliber v2.0](docs/brand/BRAND.md), [manifest](docs/brand/brand-manifest.json), [Play Store 512px](docs/brand/play-store-512.png)), and ADRs.
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** — Module topology, wire framing (`WsEnvelope.java`), privilege guard (`HostSudoSupport.java`), VT100 engine (`AnsiTerminalBuffer.java`), and PTY bridges.
 - **[SECURITY.md](SECURITY.md)** — Cryptographic threat model, opt-in sudo isolation, CWE mitigations, and archive purity invariants.
 - **[GLOSSARY.md](GLOSSARY.md)** — Canonical domain and protocol terminology.

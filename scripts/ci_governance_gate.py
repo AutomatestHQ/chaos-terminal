@@ -33,6 +33,7 @@ import math
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -1663,6 +1664,314 @@ def check_archive(
     return errors
 
 
+_CALIBER_FORBIDDEN_HEXES: frozenset[str] = frozenset({"#005596", "#06080D", "#10141C", "#FF3B4D"})
+_CALIBER_HEX_RE = re.compile(r"(?<![0-9A-Za-z])#([0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![0-9A-Za-z])")
+_CALIBER_PATH_CMD_RE = re.compile(r"[A-Za-z]")
+_CALIBER_PATH_TOKEN_RE = re.compile(r"[MLHVZmlhvz]|[-+]?\d+(?:\.\d+)?")
+_CALIBER_ALLOWED_CMDS: frozenset[str] = frozenset("MLHVZ")
+_CALIBER_FORBIDDEN_SVG_TAGS: frozenset[str] = frozenset({"script", "foreignobject", "image", "iframe"})
+_CALIBER_EXT_URI_RE = re.compile(r"https?://", re.IGNORECASE)
+
+
+def _extract_caliber_hexes(text: str) -> set[str]:
+    out: set[str] = set()
+    for m in _CALIBER_HEX_RE.finditer(text):
+        h = m.group(1).upper()
+        if len(h) == 3:
+            h = "".join(ch * 2 for ch in h)
+        elif len(h) == 8:
+            h = h[2:] if h[:2] in ("FF", "00") else h[:6]
+        out.add(f"#{h}")
+    return out
+
+
+def _eval_mlhvz_vertices(path_data: str) -> list[tuple[float, float]] | None:
+    """Evaluate absolute M/L/H/V/Z path commands into vertex coordinates, returning None on unsupported cmds."""
+    tokens = _CALIBER_PATH_TOKEN_RE.findall(path_data)
+    if not tokens:
+        return None
+    pts: list[tuple[float, float]] = []
+    cmd: str | None = None
+    cx, cy = 0.0, 0.0
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok.isalpha():
+            if tok not in _CALIBER_ALLOWED_CMDS:
+                return None
+            cmd = tok
+            i += 1
+            if cmd == "Z":
+                cmd = None
+            continue
+        if cmd in ("M", "L"):
+            if i + 1 >= n:
+                return None
+            cx, cy = float(tok), float(tokens[i + 1])
+            pts.append((cx, cy))
+            i += 2
+            if cmd == "M":
+                cmd = "L"
+        elif cmd == "H":
+            cx = float(tok)
+            pts.append((cx, cy))
+            i += 1
+        elif cmd == "V":
+            cy = float(tok)
+            pts.append((cx, cy))
+            i += 1
+        else:
+            return None
+    return pts
+
+
+def _audit_caliber_svg(svg_path: Path, repo_root: Path, *, require_mlhvz: bool) -> list[str]:
+    rel = svg_path.relative_to(repo_root).as_posix()
+    errors: list[str] = []
+    try:
+        text = svg_path.read_text(encoding="utf-8")
+        root_el = ET.fromstring(text)
+    except (OSError, ET.ParseError) as exc:
+        return [f"{rel}: invalid XML ({exc})"]
+    if _xml_local_name(root_el.tag) != "svg":
+        errors.append(f"{rel}: root element must be <svg>")
+    if root_el.attrib.get("data-geometry") != "caliber-v1":
+        errors.append(f'{rel}: missing data-geometry="caliber-v1"')
+    if not (root_el.attrib.get("viewBox") or "").strip():
+        errors.append(f"{rel}: missing viewBox")
+
+    color_chunks: list[str] = []
+    for elem in root_el.iter():
+        tag = _xml_local_name(elem.tag)
+        if tag.casefold() in _CALIBER_FORBIDDEN_SVG_TAGS:
+            errors.append(f"{rel}: forbidden SVG tag <{tag}>")
+        if require_mlhvz and tag == "path":
+            bad_cmds = {
+                c for c in _CALIBER_PATH_CMD_RE.findall(elem.attrib.get("d", "")) if c not in _CALIBER_ALLOWED_CMDS
+            }
+            if bad_cmds:
+                errors.append(f"{rel}: non-MLHVZ path commands {sorted(bad_cmds)}")
+        for k, v in elem.attrib.items():
+            lk = _xml_local_name(k).casefold()
+            if lk.startswith("on"):
+                errors.append(f"{rel}: forbidden SVG event handler {lk}")
+            if "javascript:" in v.casefold() or _CALIBER_EXT_URI_RE.search(v):
+                errors.append(f"{rel}: forbidden external/javascript URI in {lk}")
+            color_chunks.append(v)
+        for txt in (elem.text, elem.tail):
+            if txt:
+                if "javascript:" in txt.casefold() or _CALIBER_EXT_URI_RE.search(txt):
+                    errors.append(f"{rel}: forbidden external/javascript URI in <{tag}>")
+                color_chunks.append(txt)
+
+    found_hexes = _extract_caliber_hexes("\n".join(color_chunks))
+    for bad_hex in sorted(_CALIBER_FORBIDDEN_HEXES & found_hexes):
+        errors.append(f"{rel}: forbidden Caliber Color-Partition/legacy hex {bad_hex}")
+    return errors
+
+
+def check_brand(repo_root: Path, *, require_present: bool = False) -> list[str]:
+    """Verify Caliber Design System v2.0 (caliber-v1) adaptive icons, brand SVGs, manifest & applicationId."""
+    errors: list[str] = []
+    brand_dir = repo_root / "docs" / "brand"
+    manifest_json_path = brand_dir / "brand-manifest.json"
+    res_dir = repo_root / "android-app" / "src" / "main" / "res"
+
+    if not require_present and not manifest_json_path.is_file() and not (res_dir / "drawable" / "ic_launcher_background.xml").is_file():
+        return errors
+
+    ans = "{http://schemas.android.com/apk/res/android}"
+
+    # 1. Frozen Android applicationId
+    android_manifest = repo_root / "android-app" / "src" / "main" / "AndroidManifest.xml"
+    if not android_manifest.is_file():
+        errors.append("android-app/src/main/AndroidManifest.xml: missing AndroidManifest.xml")
+    else:
+        try:
+            am_root = ET.fromstring(android_manifest.read_text(encoding="utf-8"))
+            if am_root.attrib.get("package") != "io.shafthq.chaosterm.android":
+                errors.append(
+                    f"android-app/src/main/AndroidManifest.xml: package={am_root.attrib.get('package')!r} != 'io.shafthq.chaosterm.android'"
+                )
+        except ET.ParseError as exc:
+            errors.append(f"android-app/src/main/AndroidManifest.xml: invalid XML ({exc})")
+
+    # 2. Android adaptive launcher background (#FFFFFF, 0 legacy/Sapphire)
+    bg_path = res_dir / "drawable" / "ic_launcher_background.xml"
+    if not bg_path.is_file():
+        errors.append("android-app/src/main/res/drawable/ic_launcher_background.xml: missing")
+    else:
+        bg_txt = bg_path.read_text(encoding="utf-8")
+        bg_hexes = _extract_caliber_hexes(bg_txt)
+        if "#FFFFFF" not in bg_hexes:
+            errors.append("android-app/src/main/res/drawable/ic_launcher_background.xml: missing #FFFFFF Calm Canvas background")
+        for bad_hex in sorted(_CALIBER_FORBIDDEN_HEXES & bg_hexes):
+            errors.append(f"android-app/src/main/res/drawable/ic_launcher_background.xml: forbidden hex {bad_hex}")
+
+    # 3. Android adaptive launcher foreground (108x108dp, 0.0703125 at (18,18), r_max < 33dp, Color-Partition Law)
+    fg_path = res_dir / "drawable" / "ic_launcher_foreground.xml"
+    if not fg_path.is_file():
+        errors.append("android-app/src/main/res/drawable/ic_launcher_foreground.xml: missing")
+    else:
+        fg_txt = fg_path.read_text(encoding="utf-8")
+        fg_hexes = _extract_caliber_hexes(fg_txt)
+        for bad_hex in sorted(_CALIBER_FORBIDDEN_HEXES & fg_hexes):
+            errors.append(f"android-app/src/main/res/drawable/ic_launcher_foreground.xml: forbidden hex {bad_hex}")
+        for req_hex in ("#526378", "#00335C", "#C4162A"):
+            if req_hex not in fg_hexes:
+                errors.append(f"android-app/src/main/res/drawable/ic_launcher_foreground.xml: missing required Caliber hex {req_hex}")
+        try:
+            fg_root = ET.fromstring(fg_txt)
+            if fg_root.attrib.get(f"{ans}viewportWidth") != "108" or fg_root.attrib.get(f"{ans}viewportHeight") != "108":
+                errors.append("android-app/src/main/res/drawable/ic_launcher_foreground.xml: viewport must be 108x108")
+            grp = fg_root.find("group")
+            if grp is None:
+                errors.append("android-app/src/main/res/drawable/ic_launcher_foreground.xml: missing transform <group>")
+            else:
+                tx = float(grp.attrib.get(f"{ans}translateX", "0"))
+                ty = float(grp.attrib.get(f"{ans}translateY", "0"))
+                sx = float(grp.attrib.get(f"{ans}scaleX", "1"))
+                sy = float(grp.attrib.get(f"{ans}scaleY", "1"))
+                max_r = 0.0
+                path_els = grp.findall("path")
+                if len(path_els) != 3:
+                    errors.append(
+                        f"android-app/src/main/res/drawable/ic_launcher_foreground.xml: expected 3 pure-symbol paths, found {len(path_els)}"
+                    )
+                for p_el in path_els:
+                    pts = _eval_mlhvz_vertices(p_el.attrib.get(f"{ans}pathData", ""))
+                    if not pts:
+                        errors.append("android-app/src/main/res/drawable/ic_launcher_foreground.xml: invalid or non-MLHVZ pathData")
+                        continue
+                    for x, y in pts:
+                        r = math.hypot((tx + x * sx) - 54.0, (ty + y * sy) - 54.0)
+                        if r > max_r:
+                            max_r = r
+                if max_r >= 33.0:
+                    errors.append(
+                        f"android-app/src/main/res/drawable/ic_launcher_foreground.xml: safe-zone overflow r_max={max_r:.2f}dp >= 33dp"
+                    )
+        except (ET.ParseError, ValueError) as exc:
+            errors.append(f"android-app/src/main/res/drawable/ic_launcher_foreground.xml: parse error ({exc})")
+
+    # 4. Monochrome & 24dp status-bar icon + mipmap-anydpi-v26 <monochrome>
+    mono_path = res_dir / "drawable" / "ic_launcher_monochrome.xml"
+    if not mono_path.is_file():
+        errors.append("android-app/src/main/res/drawable/ic_launcher_monochrome.xml: missing")
+    else:
+        mono_hexes = _extract_caliber_hexes(mono_path.read_text(encoding="utf-8"))
+        if "#000000" not in mono_hexes:
+            errors.append("android-app/src/main/res/drawable/ic_launcher_monochrome.xml: missing #000000 monochrome silhouette")
+        for bad_hex in sorted(_CALIBER_FORBIDDEN_HEXES & mono_hexes):
+            errors.append(f"android-app/src/main/res/drawable/ic_launcher_monochrome.xml: forbidden hex {bad_hex}")
+
+    stat_path = res_dir / "drawable" / "ic_stat_chaosterm.xml"
+    if not stat_path.is_file():
+        errors.append("android-app/src/main/res/drawable/ic_stat_chaosterm.xml: missing")
+    else:
+        stat_txt = stat_path.read_text(encoding="utf-8")
+        stat_hexes = _extract_caliber_hexes(stat_txt)
+        if "#FFFFFF" not in stat_hexes:
+            errors.append("android-app/src/main/res/drawable/ic_stat_chaosterm.xml: missing #FFFFFF status glyph fill")
+        for bad_hex in sorted(_CALIBER_FORBIDDEN_HEXES & stat_hexes):
+            errors.append(f"android-app/src/main/res/drawable/ic_stat_chaosterm.xml: forbidden hex {bad_hex}")
+
+    for mip_name in ("ic_launcher.xml", "ic_launcher_round.xml"):
+        mip_path = res_dir / "mipmap-anydpi-v26" / mip_name
+        if not mip_path.is_file():
+            errors.append(f"android-app/src/main/res/mipmap-anydpi-v26/{mip_name}: missing")
+            continue
+        try:
+            m_root = ET.fromstring(mip_path.read_text(encoding="utf-8"))
+            if _xml_local_name(m_root.tag) != "adaptive-icon":
+                errors.append(f"android-app/src/main/res/mipmap-anydpi-v26/{mip_name}: root must be <adaptive-icon>")
+            mono_el = m_root.find("monochrome")
+            if mono_el is None or mono_el.attrib.get(f"{ans}drawable") != "@drawable/ic_launcher_monochrome":
+                errors.append(
+                    f"android-app/src/main/res/mipmap-anydpi-v26/{mip_name}: missing <monochrome android:drawable=\"@drawable/ic_launcher_monochrome\" />"
+                )
+        except ET.ParseError as exc:
+            errors.append(f"android-app/src/main/res/mipmap-anydpi-v26/{mip_name}: invalid XML ({exc})")
+
+    # 5. Brand & asset SVGs
+    if brand_dir.is_dir():
+        for svg_p in sorted(brand_dir.glob("*.svg")):
+            errors.extend(_audit_caliber_svg(svg_p, repo_root, require_mlhvz=True))
+    assets_dir = repo_root / "docs" / "assets"
+    if assets_dir.is_dir():
+        for svg_p in sorted(assets_dir.glob("*.svg")):
+            errors.extend(_audit_caliber_svg(svg_p, repo_root, require_mlhvz=False))
+
+    # 6. docs/brand/brand-manifest.json parity (SVGs, Play Store 512x512 RGB PNG, Android icons)
+    if not manifest_json_path.is_file():
+        errors.append("docs/brand/brand-manifest.json: missing brand manifest")
+        return errors
+    try:
+        bm = json.loads(manifest_json_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return errors + [f"docs/brand/brand-manifest.json: invalid JSON ({exc})"]
+
+    if bm.get("geometry") != "caliber-v1":
+        errors.append(f"docs/brand/brand-manifest.json: geometry={bm.get('geometry')!r} != 'caliber-v1'")
+
+    ct_entry = (bm.get("first_party") or {}).get("chaosterminal")
+    if not isinstance(ct_entry, dict):
+        errors.append("docs/brand/brand-manifest.json: missing first_party.chaosterminal")
+        return errors
+
+    listed_svgs: set[str] = set()
+    for key, asset in (ct_entry.get("assets") or {}).items():
+        rel_p = str(asset.get("path") or "")
+        listed_svgs.add(rel_p)
+        target = brand_dir / rel_p
+        if not target.is_file():
+            errors.append(f"docs/brand/brand-manifest.json: missing asset docs/brand/{rel_p} ({key})")
+            continue
+        raw = target.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != asset.get("sha256"):
+            errors.append(f"docs/brand/brand-manifest.json: sha256 mismatch for docs/brand/{rel_p}")
+        try:
+            vb = ET.fromstring(raw.decode("utf-8")).attrib.get("viewBox")
+        except (UnicodeError, ET.ParseError):
+            vb = None
+        if vb != asset.get("viewBox"):
+            errors.append(f"docs/brand/brand-manifest.json: viewBox mismatch for docs/brand/{rel_p}")
+
+    disk_svgs = {p.name for p in brand_dir.glob("*.svg")} if brand_dir.is_dir() else set()
+    for extra in sorted(disk_svgs - listed_svgs):
+        errors.append(f"docs/brand/brand-manifest.json: unlisted brand SVG docs/brand/{extra}")
+
+    for key, raster in (ct_entry.get("raster_assets") or {}).items():
+        rel_p = str(raster.get("path") or "")
+        target = brand_dir / rel_p
+        if not target.is_file():
+            errors.append(f"docs/brand/brand-manifest.json: missing raster docs/brand/{rel_p} ({key})")
+            continue
+        raw = target.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != raster.get("sha256"):
+            errors.append(f"docs/brand/brand-manifest.json: sha256 mismatch for docs/brand/{rel_p}")
+        if len(raw) < 26 or raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR":
+            errors.append(f"docs/brand/{rel_p}: invalid PNG IHDR header")
+        else:
+            w, h, _bd, color_type = struct.unpack(">IIBB", raw[16:26])
+            if w != 512 or h != 512 or color_type != 2:
+                errors.append(
+                    f"docs/brand/{rel_p}: expected 512x512 opaque RGB PNG (color_type=2), got {w}x{h} color_type={color_type}"
+                )
+
+    for key, icon_entry in (ct_entry.get("android_icons") or {}).items():
+        rel_p = str(icon_entry.get("path") or "")
+        target = repo_root / rel_p
+        if not target.is_file():
+            errors.append(f"docs/brand/brand-manifest.json: missing Android icon {rel_p} ({key})")
+            continue
+        if hashlib.sha256(target.read_bytes()).hexdigest() != icon_entry.get("sha256"):
+            errors.append(f"docs/brand/brand-manifest.json: sha256 mismatch for {rel_p}")
+
+    return errors
+
+
 def _load_wave7_seo_sarif_module():
     mod_path = Path(__file__).resolve().parent / "ci" / "ci_governance_seo_sarif.py"
     spec = importlib.util.spec_from_file_location("ci_governance_seo_sarif", mod_path)
@@ -1722,6 +2031,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check-ledger", action="store_true", help="Verify retrospective ledger & active invariants.")
     parser.add_argument("--check-hygiene", action="store_true", help="Verify Action SHAs & salted-hash zero-PII hygiene.")
     parser.add_argument(
+        "--check-brand",
+        action="store_true",
+        help="Verify Caliber Design System v2.0 (caliber-v1) icons, brand SVGs, Play Store PNG & manifest parity.",
+    )
+    parser.add_argument(
         "--check-wave7",
         action="store_true",
         help="Verify SECURITY.md/ACTIVE_INVARIANTS.md cited test existence, llms.txt routes & mirror zero-inline-JS CSP.",
@@ -1766,10 +2080,11 @@ def main(argv: list[str] | None = None) -> int:
     run_links = args.all or args.check_links
     run_ledger = args.all or args.check_ledger
     run_hygiene = args.all or args.check_hygiene
+    run_brand = args.all or args.check_brand
     run_wave7 = args.all or args.check_wave7
     archives = [Path(p) for p in args.check_archive]
 
-    if not any((run_parity, run_budget, run_links, run_ledger, run_hygiene, run_wave7, bool(archives))):
+    if not any((run_parity, run_budget, run_links, run_ledger, run_hygiene, run_brand, run_wave7, bool(archives))):
         parser.error("Specify `--all` or at least one `--check-*` flag.")
 
     repo_root = args.repo_root.resolve()
@@ -1799,6 +2114,9 @@ def main(argv: list[str] | None = None) -> int:
         if run_hygiene:
             gate_results["hygiene"] = check_hygiene(repo_root, prelisted_files=shared_files)
             sarif_findings.extend(_errors_to_findings("hygiene", gate_results["hygiene"]))
+        if run_brand:
+            gate_results["brand_caliber"] = check_brand(repo_root, require_present=args.check_brand)
+            sarif_findings.extend(_errors_to_findings("brand_caliber", gate_results["brand_caliber"]))
         if run_wave7:
             w7_findings = check_wave7_governance_findings(repo_root, prelisted_files=shared_files)
             sarif_findings.extend(w7_findings)

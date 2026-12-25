@@ -13,6 +13,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -272,21 +273,42 @@ final class AuthAndLockScreensController {
         unauthAuthCard.setBackground(
                 TerminalUiKit.roundedSurface(pal.bgCarbon, dp(20), dp(1), pal.border));
 
+        LinearLayout brandHeaderRow = new LinearLayout(activity);
+        brandHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
+        brandHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageView brandIconView = new ImageView(activity);
+        brandIconView.setImageResource(R.drawable.ic_brand_caliber_tile);
+        brandIconView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        brandIconView.setContentDescription("ChaosTerminal Caliber emblem");
+        LinearLayout.LayoutParams brandIconLp =
+                new LinearLayout.LayoutParams(dp(40), dp(40));
+        brandIconLp.setMarginEnd(dp(12));
+        brandHeaderRow.addView(brandIconView, brandIconLp);
+
+        LinearLayout brandTextCol = new LinearLayout(activity);
+        brandTextCol.setOrientation(LinearLayout.VERTICAL);
+
         unauthBrandTagView = new TextView(activity);
-        unauthBrandTagView.setText("AUTOMATEST • QUANTUM MANDATE");
+        unauthBrandTagView.setText("AUTOMATEST • CALIBER v2.0");
         unauthBrandTagView.setTextColor(pal.accentCyan);
         unauthBrandTagView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         unauthBrandTagView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         unauthBrandTagView.setSingleLine(true);
         unauthBrandTagView.setEllipsize(TextUtils.TruncateAt.END);
-        unauthAuthCard.addView(unauthBrandTagView);
+        brandTextCol.addView(unauthBrandTagView);
 
         unauthAppTitleView = new TextView(activity);
         unauthAppTitleView.setText("ChaosTerminal");
         unauthAppTitleView.setTextColor(pal.textPrimary);
         unauthAppTitleView.setTypeface(Typeface.DEFAULT_BOLD);
         unauthAppTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f);
-        TerminalUiKit.addTopMarginView(unauthAuthCard, unauthAppTitleView, dp(6));
+        TerminalUiKit.addTopMarginView(brandTextCol, unauthAppTitleView, dp(2));
+
+        brandHeaderRow.addView(
+                brandTextCol,
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        unauthAuthCard.addView(brandHeaderRow);
 
         unauthKeystoreBadgeView = new TextView(activity);
         unauthKeystoreBadgeView.setTextColor(pal.emerald);

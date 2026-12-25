@@ -1540,6 +1540,54 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             self.assertEqual(rc_dry, 0)
             self.assertEqual(ia.compute_file_sha256(active_jar), before_sha)
 
+    def test_caliber_brand_gate_passes_live_and_rejects_regressions(self) -> None:
+        # 1. Live repository passes fail-closed Caliber v2.0 brand check
+        self.assertEqual(cgg.check_brand(REPO_ROOT, require_present=True), [])
+
+        # 2. Mutated copy catches #06080D background, missing <monochrome>, #005596 Sapphire,
+        #    wrong applicationId, and safe-zone overflow r_max >= 33dp
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            shutil.copytree(REPO_ROOT / "docs" / "brand", root / "docs" / "brand")
+            shutil.copytree(REPO_ROOT / "docs" / "assets", root / "docs" / "assets")
+            shutil.copytree(REPO_ROOT / "android-app" / "src" / "main" / "res", root / "android-app" / "src" / "main" / "res")
+            shutil.copy2(
+                REPO_ROOT / "android-app" / "src" / "main" / "AndroidManifest.xml",
+                root / "android-app" / "src" / "main" / "AndroidManifest.xml",
+            )
+            self.assertEqual(cgg.check_brand(root, require_present=True), [])
+
+            # Mutate background to legacy #06080D
+            bg = root / "android-app/src/main/res/drawable/ic_launcher_background.xml"
+            bg.write_text(bg.read_text(encoding="utf-8").replace("#FFFFFF", "#06080D"), encoding="utf-8")
+            # Remove <monochrome> from ic_launcher.xml
+            mip = root / "android-app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml"
+            mip.write_text(
+                '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">'
+                '<background android:drawable="@drawable/ic_launcher_background" />'
+                '<foreground android:drawable="@drawable/ic_launcher_foreground" />'
+                "</adaptive-icon>\n",
+                encoding="utf-8",
+            )
+            # Inject forbidden Krypton Sapphire #005596 into symbol-primary.svg
+            sym = root / "docs/brand/symbol-primary.svg"
+            sym.write_text(sym.read_text(encoding="utf-8").replace("#00335C", "#005596"), encoding="utf-8")
+            # Mutate applicationId
+            am = root / "android-app/src/main/AndroidManifest.xml"
+            am.write_text(am.read_text(encoding="utf-8").replace("io.shafthq.chaosterm.android", "com.example.wrong"), encoding="utf-8")
+            # Blow safe zone (> 33dp) by doubling foreground scale
+            fg = root / "android-app/src/main/res/drawable/ic_launcher_foreground.xml"
+            fg.write_text(fg.read_text(encoding="utf-8").replace("0.0703125", "0.14"), encoding="utf-8")
+
+            errs = cgg.check_brand(root, require_present=True)
+            self.assertTrue(any("#06080D" in e for e in errs), errs)
+            self.assertTrue(any("monochrome" in e for e in errs), errs)
+            self.assertTrue(any("#005596" in e for e in errs), errs)
+            self.assertTrue(any("io.shafthq.chaosterm.android" in e for e in errs), errs)
+            self.assertTrue(any("safe-zone overflow" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

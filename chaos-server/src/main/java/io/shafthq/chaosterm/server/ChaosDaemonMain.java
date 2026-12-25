@@ -63,7 +63,7 @@ import javax.net.ssl.SSLContext;
  */
 public final class ChaosDaemonMain {
 
-    public static final String VERSION = "4.3.3";
+    public static final String VERSION = "4.3.4";
     public static final int DEFAULT_PORT = RuntimeDaemonConfig.DEFAULT_PORT;
     public static final int DEFAULT_RELAY_PORT = RuntimeDaemonConfig.DEFAULT_RELAY_PORT;
 

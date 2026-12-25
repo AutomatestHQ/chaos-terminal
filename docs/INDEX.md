@@ -23,7 +23,8 @@
   [release](../.github/workflows/release.yml)
 
 ## Brand
-- [lockup-d](brand/lockup-dark.svg), [lockup-l](brand/lockup-light.svg),
+- [BRAND](brand/BRAND.md), [manifest](brand/brand-manifest.json), [play-512](brand/play-store-512.png),
+  [lockup-d](brand/lockup-dark.svg), [lockup-l](brand/lockup-light.svg),
   [symbol](brand/symbol-primary.svg), [symbol-d](brand/symbol-dark.svg),
   [symbol-l](brand/symbol-light.svg), [favicon](brand/favicon.svg),
   [favicon-d](brand/favicon-dark.svg)

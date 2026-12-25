@@ -1,51 +1,64 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" width="1200" height="440" role="img" aria-label="ChaosTerminal Four-Gate Zero-Trust Architecture">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" width="1200" height="440" data-geometry="caliber-v1" data-product="chaos-terminal" role="img" aria-labelledby="title desc">
+  <title id="title">ChaosTerminal Four-Gate Zero-Trust Architecture</title>
+  <desc id="desc">Caliber Design System v2.0 animated diagram of Android zero-AAR client, Single-QR SPKI mTLS 1.3 and E2EE transport, chaos-server daemon gates, and active-pane PtySessionManager.</desc>
   <defs>
-    <linearGradient id="archBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#06080D"/>
-      <stop offset="100%" stop-color="#10141C"/>
-    </linearGradient>
-    <linearGradient id="pipeFlow" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#61D4FF"/>
-      <stop offset="50%" stop-color="#2F7DFF"/>
-      <stop offset="100%" stop-color="#FF3B4D"/>
-    </linearGradient>
+    <style>
+      .flow-pipe { fill: none; stroke: #CBD5E1; stroke-width: 2.6; stroke-dasharray: 8 6; }
+      .flow-garnet { fill: none; stroke: #C4162A; stroke-width: 2.6; stroke-dasharray: 8 6; }
+      .cursor-pulse { opacity: 1; }
+      @media (prefers-reduced-motion: no-preference) {
+        .flow-pipe { animation: dash-flow 1.6s linear infinite; }
+        .flow-garnet { animation: dash-flow 1.6s linear infinite; }
+        .cursor-pulse { animation: cursor-step 1.2s steps(1, end) infinite; }
+      }
+      @keyframes dash-flow { to { stroke-dashoffset: -28; } }
+      @keyframes cursor-step { 0%, 55% { opacity: 1; } 56%, 100% { opacity: 0.2; } }
+    </style>
   </defs>
-  <rect width="1200" height="440" rx="20" fill="url(#archBg)"/>
-  <rect x="1.5" y="1.5" width="1197" height="437" rx="18.5" fill="none" stroke="#2F7DFF" stroke-opacity="0.45" stroke-width="2"/>
-  <text x="44" y="46" fill="#61D4FF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" font-weight="700" letter-spacing="2">AUTOMATEST // DEFENSE-IN-DEPTH PIPELINE</text>
-  <text x="44" y="78" fill="#F2F7FF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="24" font-weight="800">ChaosTerminal — 4-Gate Cryptographic &amp; Active-Pane PTY Architecture</text>
+  <rect width="1200" height="440" rx="20" fill="#0F172A"/>
+  <rect x="1.5" y="1.5" width="1197" height="437" rx="18.5" fill="none" stroke="#526378" stroke-width="2"/>
+  <g transform="translate(40, 26)" data-geometry="caliber-v1" data-product="chaos-terminal">
+    <rect x="0" y="0" width="52" height="52" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+    <g transform="scale(0.05078125)">
+      <path fill="#526378" d="M 294 226 L 568 500 L 466 602 L 192 328 Z"/>
+      <path fill="#00335C" d="M 336 524 L 438 626 L 300 764 L 198 662 Z"/>
+      <path class="cursor-pulse" fill="#C4162A" d="M 536 634 H 832 L 856 658 V 748 L 832 772 H 536 Z"/>
+    </g>
+  </g>
+  <text x="108" y="46" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" font-weight="700" letter-spacing="2">AUTOMATEST // CALIBER v2.0 DEFENSE-IN-DEPTH PIPELINE</text>
+  <text x="108" y="76" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="24" font-weight="800">ChaosTerminal — 4-Gate mTLS, Single-QR SPKI &amp; Active-Pane PTY Architecture</text>
   <g transform="translate(40, 118)">
-    <rect x="0" y="0" width="290" height="276" rx="16" fill="#06080D" stroke="#61D4FF" stroke-width="1.8"/>
-    <text x="20" y="34" fill="#61D4FF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">ANDROID API 29..35 CLIENT</text>
-    <text x="20" y="60" fill="#F2F7FF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="18" font-weight="700">android-app (Zero-AAR)</text>
-    <g fill="#F2F7FF" fill-opacity="0.84" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">
+    <rect x="0" y="0" width="290" height="276" rx="16" fill="#00335C" stroke="#526378" stroke-width="1.8"/>
+    <text x="20" y="34" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">ANDROID API 29..35 CLIENT</text>
+    <text x="20" y="60" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="18" font-weight="700">android-app (Zero-AAR)</text>
+    <g fill="#FFFFFF" fill-opacity="0.90" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">
       <text x="20" y="96">• PhoneDeviceGuard Keystore</text>
-      <text x="20" y="122">• GooglePkceAuthManager S256</text>
-      <text x="20" y="148">• Frame-1 Stack-From-Bottom</text>
-      <text x="20" y="174">• Frozen Replay + Sync Pill</text>
+      <text x="20" y="122">• SingleQrPairingIntake SPKI</text>
+      <text x="20" y="148">• GooglePkceAuthManager S256</text>
+      <text x="20" y="174">• VerticalTabDrawerView 60Hz</text>
       <text x="20" y="200">• 5s Reconnect Input Buffer</text>
       <text x="20" y="226">• TerminalCopyFormatter</text>
       <text x="20" y="252">• Raw &amp; Line Chord Dock</text>
     </g>
   </g>
   <g transform="translate(356, 118)">
-    <rect x="0" y="0" width="256" height="276" rx="16" fill="#10141C" stroke="#2F7DFF" stroke-width="1.8"/>
-    <text x="20" y="34" fill="#2F7DFF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">GATE 1 &amp; GATE 2</text>
-    <text x="20" y="60" fill="#F2F7FF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="18" font-weight="700">Pinned Dual Transport</text>
-    <rect x="18" y="82" width="220" height="78" rx="10" fill="#06080D" stroke="#61D4FF" stroke-width="1.2"/>
-    <text x="30" y="106" fill="#61D4FF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">Direct LAN (/chaosterm/ws)</text>
-    <text x="30" y="128" fill="#F2F7FF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">TLS 1.3 CA:FALSE Leaf SPKI</text>
-    <text x="30" y="146" fill="#F2F7FF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">+ KernelArpMacGate L2 Bind</text>
-    <rect x="18" y="176" width="220" height="82" rx="10" fill="#06080D" stroke="#FF3B4D" stroke-width="1.2"/>
-    <text x="30" y="200" fill="#FF3B4D" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">WAN E2EE Tunnel Relay</text>
-    <text x="30" y="222" fill="#F2F7FF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">PinnedEcdhE2eeChannel</text>
-    <text x="30" y="240" fill="#F2F7FF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">ECDH P-256 + AES-256-GCM</text>
+    <rect x="0" y="0" width="256" height="276" rx="16" fill="#00335C" stroke="#526378" stroke-width="1.8"/>
+    <text x="20" y="34" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">GATE 1 &amp; GATE 2</text>
+    <text x="20" y="60" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="18" font-weight="700">Pinned Dual Transport</text>
+    <rect x="18" y="82" width="220" height="78" rx="10" fill="#0F172A" stroke="#526378" stroke-width="1.2"/>
+    <text x="30" y="106" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">Direct LAN (/chaosterm/ws)</text>
+    <text x="30" y="128" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">TLS 1.3 CA:FALSE Leaf SPKI</text>
+    <text x="30" y="146" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">+ KernelArpMacGate L2 Bind</text>
+    <rect x="18" y="176" width="220" height="82" rx="10" fill="#0F172A" stroke="#C4162A" stroke-width="1.4"/>
+    <text x="30" y="200" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">WAN E2EE Tunnel Relay</text>
+    <text x="30" y="222" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">PinnedEcdhE2eeChannel</text>
+    <text x="30" y="240" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">ECDH P-256 + AES-256-GCM</text>
   </g>
   <g transform="translate(638, 118)">
-    <rect x="0" y="0" width="256" height="276" rx="16" fill="#06080D" stroke="#FF3B4D" stroke-width="1.8"/>
-    <text x="20" y="34" fill="#FF3B4D" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">GATE 0 &amp; GATE 3</text>
-    <text x="20" y="60" fill="#F2F7FF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="18" font-weight="700">chaos-server Daemon</text>
-    <g fill="#F2F7FF" fill-opacity="0.84" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">
+    <rect x="0" y="0" width="256" height="276" rx="16" fill="#00335C" stroke="#C4162A" stroke-width="2"/>
+    <text x="20" y="34" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">GATE 0 &amp; GATE 3</text>
+    <text x="20" y="60" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="18" font-weight="700">chaos-server Daemon</text>
+    <g fill="#FFFFFF" fill-opacity="0.90" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">
       <text x="20" y="96">• HostHardwareGuard Seal</text>
       <text x="20" y="122">• GoogleOidcVerifier JWKS</text>
       <text x="20" y="148">• NonceReplayCache +/-30s</text>
@@ -56,10 +69,10 @@
     </g>
   </g>
   <g transform="translate(920, 118)">
-    <rect x="0" y="0" width="240" height="276" rx="16" fill="#10141C" stroke="#61D4FF" stroke-width="1.8"/>
-    <text x="20" y="34" fill="#61D4FF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">LIVE MULTIPLEXER</text>
-    <text x="20" y="60" fill="#F2F7FF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="18" font-weight="700">PtySessionManager</text>
-    <g fill="#F2F7FF" fill-opacity="0.84" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">
+    <rect x="0" y="0" width="240" height="276" rx="16" fill="#00335C" stroke="#526378" stroke-width="1.8"/>
+    <text x="20" y="34" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">LIVE MULTIPLEXER</text>
+    <text x="20" y="60" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="18" font-weight="700">PtySessionManager</text>
+    <g fill="#FFFFFF" fill-opacity="0.90" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">
       <text x="20" y="96">• Active #{pane_id} Lookup</text>
       <text x="20" y="122">• Auto copy-mode -q Exit</text>
       <text x="20" y="148">• send-keys -H Fallback</text>
@@ -69,9 +82,7 @@
       <text x="20" y="252">• Zero-Shell Fixed-Argv</text>
     </g>
   </g>
-  <g stroke="url(#pipeFlow)" stroke-width="3" fill="none">
-    <line x1="330" y1="256" x2="356" y2="256"/>
-    <line x1="612" y1="256" x2="638" y2="256"/>
-    <line x1="894" y1="256" x2="920" y2="256"/>
-  </g>
+  <line class="flow-pipe" x1="330" y1="256" x2="356" y2="256"/>
+  <line class="flow-garnet" x1="612" y1="256" x2="638" y2="256"/>
+  <line class="flow-pipe" x1="894" y1="256" x2="920" y2="256"/>
 </svg>

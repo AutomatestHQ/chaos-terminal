@@ -637,17 +637,34 @@ public class NewTerminalAndroidLifecycleRegressionTest {
             }
         }
         Assert.assertNotNull(resRoot, "Unable to locate android-app/src/main/res");
+        String bgXml = Files.readString(resRoot.resolve("drawable/ic_launcher_background.xml"));
         String fgXml = Files.readString(resRoot.resolve("drawable/ic_launcher_foreground.xml"));
         String monoXml = Files.readString(resRoot.resolve("drawable/ic_launcher_monochrome.xml"));
+        String statXml = Files.readString(resRoot.resolve("drawable/ic_stat_chaosterm.xml"));
+        String tileXml = Files.readString(resRoot.resolve("drawable/ic_brand_caliber_tile.xml"));
         String launcherXml = Files.readString(resRoot.resolve("mipmap-anydpi-v26/ic_launcher.xml"));
         String roundXml = Files.readString(resRoot.resolve("mipmap-anydpi-v26/ic_launcher_round.xml"));
 
-        Assert.assertTrue(fgXml.contains("quantum-mandate-v4"));
-        Assert.assertTrue(fgXml.contains("TERMINAL"));
-        Assert.assertTrue(fgXml.contains("#FF3B4D"), "Must preserve Cybernetic Red core");
-        Assert.assertTrue(fgXml.contains("#61D4FF"), "Must include Electric Cyan TERMINAL sub-badge accent");
-        Assert.assertTrue(fgXml.contains("android:fillType=\"evenOdd\""));
-        Assert.assertTrue(monoXml.contains("TERMINAL"));
+        Assert.assertTrue(bgXml.contains("#FFFFFF"), "Adaptive icon background must be Calm Canvas #FFFFFF");
+        Assert.assertFalse(bgXml.contains("#06080D"), "Legacy Deep Void #06080D must be removed");
+        Assert.assertTrue(fgXml.contains("caliber-v1"));
+        Assert.assertTrue(fgXml.contains("android:scaleX=\"0.0703125\""));
+        Assert.assertTrue(fgXml.contains("android:scaleY=\"0.0703125\""));
+        Assert.assertTrue(fgXml.contains("android:translateX=\"18\""));
+        Assert.assertTrue(fgXml.contains("android:translateY=\"18\""));
+        Assert.assertTrue(fgXml.contains("#526378"), "Must use Anodized Titanium upper blade");
+        Assert.assertTrue(fgXml.contains("#00335C"), "Must use Deep Navy lower blade");
+        Assert.assertTrue(fgXml.contains("#C4162A"), "Must use Cyber Garnet cursor");
+        Assert.assertFalse(fgXml.contains("TERMINAL"), "Pure-symbol Caliber icon must contain zero embedded text");
+        Assert.assertFalse(fgXml.contains("#005596"), "Chaos* marks must contain 0% Krypton Sapphire #005596");
+        Assert.assertFalse(fgXml.contains("#06080D") || fgXml.contains("#10141C") || fgXml.contains("#FF3B4D"),
+                "Caliber icon must contain 0 legacy Quantum Mandate hexes");
+        Assert.assertTrue(monoXml.contains("#000000"), "Monochrome layer must render #000000 silhouette");
+        Assert.assertFalse(monoXml.contains("TERMINAL"), "Monochrome layer must contain zero embedded text");
+        Assert.assertTrue(statXml.contains("android:width=\"24dp\"") && statXml.contains("#FFFFFF"),
+                "Status bar icon must be 24dp #FFFFFF glyph");
+        Assert.assertTrue(tileXml.contains("#FFFFFF") && tileXml.contains("#C4162A"),
+                "In-app Caliber brand tile must include Calm Canvas plate and Cyber Garnet cursor");
         Assert.assertTrue(launcherXml.contains("@drawable/ic_launcher_monochrome"));
         Assert.assertTrue(roundXml.contains("@drawable/ic_launcher_monochrome"));
     }
