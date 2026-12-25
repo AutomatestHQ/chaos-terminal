@@ -258,17 +258,19 @@ public final class ThemePalette {
     }
 
     public static ThemePalette resolve(Configuration config, ThemeMode mode) {
+        return resolveUiMode(config != null ? config.uiMode : 0, mode);
+    }
+
+    static ThemePalette resolveUiMode(int uiMode, ThemeMode mode) {
         if (mode == ThemeMode.LIGHT) {
             return LIGHT;
         }
         if (mode == ThemeMode.DARK) {
             return DARK;
         }
-        if (config != null) {
-            int nightMask = config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
-            if (nightMask == Configuration.UI_MODE_NIGHT_NO) {
-                return LIGHT;
-            }
+        int nightMask = uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        if (nightMask == Configuration.UI_MODE_NIGHT_NO) {
+            return LIGHT;
         }
         return DARK;
     }

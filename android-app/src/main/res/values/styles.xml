@@ -1,12 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.ChaosTerm.Caliber" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/caliber_obsidian</item>
-        <item name="android:colorBackground">@color/caliber_obsidian</item>
+    <style name="Theme.ChaosTerm.Caliber" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/caliber_white</item>
+        <item name="android:colorBackground">@color/caliber_white</item>
         <item name="android:colorPrimary">@color/caliber_garnet</item>
-        <item name="android:colorAccent">@color/caliber_titanium</item>
-        <item name="android:textColorPrimary">@color/caliber_white</item>
-        <item name="android:textColorSecondary">@color/caliber_muted</item>
+        <item name="android:colorAccent">@color/caliber_navy</item>
+        <item name="android:textColorPrimary">@color/caliber_obsidian</item>
+        <item name="android:textColorSecondary">@color/caliber_muted_light</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:statusBarColor">@color/caliber_white</item>
+        <item name="android:navigationBarColor">@color/caliber_white</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
     </style>
 </resources>

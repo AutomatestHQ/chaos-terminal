@@ -788,7 +788,7 @@ public final class MainActivity extends Activity
             fg = pal.red;
             bg = pal.redTint;
         } else if (BrowserGuardPillMapper.TONE_BLUE.equals(lastCompanionTone)) {
-            fg = pal.accentBlue;
+            fg = pal.accentCyan;
             bg = pal.deepIonTint;
         } else if (!lastCompanionTone.isEmpty()) {
             fg = pal.amber;
@@ -2541,6 +2541,9 @@ public final class MainActivity extends Activity
         viewportController.applyTheme(pal);
         keyDockController.applyTheme(pal);
         copySheetController.applyTheme(pal);
+        if (settingsController != null) {
+            settingsController.notifyWatchRefresh();
+        }
     }
 
     // --- Package-Private HostCallbacks & ChromeActions Bridge Methods ---
