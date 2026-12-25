@@ -3,7 +3,7 @@
 """Read-only seqlock probe for ReadKnit CLI/MCP & ChaosBrain corpus HUD badges."""
 from __future__ import annotations
 
-import argparse, errno, json, os, stat
+import argparse, errno, json, os, stat, sys
 from pathlib import Path
 from typing import Any
 
@@ -12,10 +12,13 @@ REQUIRED_INTS = (
     "deps_total", "quarantined_items", "spdx_blocked_items", "ssrf_blocked_items",
 )
 VALID_MCP_MODES = frozenset({"disabled", "readonly_file", "chrome_socket"})
+MAX_SNAPSHOT_BYTES = 65536
+MAX_SEQLOCK_ATTEMPTS = 5
 BADGE_GREEN = "GREEN_CORPUS_READY"
 BADGE_BLUE = "BLUE_STREAMING_READABLE"
 BADGE_AMBER = "AMBER_QUARANTINE_PENDING"
 BADGE_RED = "RED_SPDX_OR_SSRF_BLOCKED"
+BADGE_IDLE = "IDLE_CORPUS_EMPTY"
 
 
 class CorpusProbeError(ValueError):
@@ -45,8 +48,28 @@ def _validate(data: Any) -> dict[str, Any]:
     return out
 
 
+def _has_symlink_ancestor(path: Path) -> bool:
+    cur = path if path.is_absolute() else (Path.cwd() / path)
+    darwin_firmlinks = {Path("/var"), Path("/tmp"), Path("/etc")} if sys.platform == "darwin" else set()
+    if cur.is_symlink():
+        return True
+    for anc in cur.parents:
+        if anc in darwin_firmlinks:
+            continue
+        if anc.is_symlink():
+            return True
+    return False
+
+
 def _read_regular_0600(path: Path) -> bytes:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    if _has_symlink_ancestor(path):
+        raise CorpusProbeError("symlink refused")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
     try:
         fd = os.open(str(path), flags)
     except OSError as exc:
@@ -55,21 +78,30 @@ def _read_regular_0600(path: Path) -> bytes:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise CorpusProbeError("non-regular file refused")
+        if hasattr(os, "getuid") and st.st_uid != os.getuid():
+            raise CorpusProbeError("snapshot owner mismatch")
         if stat.S_IMODE(st.st_mode) != 0o600:
             raise CorpusProbeError(f"expected 0o600, got {oct(stat.S_IMODE(st.st_mode))}")
+        if st.st_size > MAX_SNAPSHOT_BYTES:
+            raise CorpusProbeError(f"snapshot exceeds {MAX_SNAPSHOT_BYTES} byte cap")
         out: list[bytes] = []
-        while buf := os.read(fd, 65536):
+        total = 0
+        while buf := os.read(fd, MAX_SNAPSHOT_BYTES - total + 1):
+            total += len(buf)
+            if total > MAX_SNAPSHOT_BYTES:
+                raise CorpusProbeError(f"snapshot exceeds {MAX_SNAPSHOT_BYTES} byte cap")
             out.append(buf)
         return b"".join(out)
     finally:
         os.close(fd)
 
 
-def read_corpus_seqlock(path: str | Path, *, max_attempts: int = 5) -> dict[str, Any]:
+def read_corpus_seqlock(path: str | Path, *, max_attempts: int = MAX_SEQLOCK_ATTEMPTS) -> dict[str, Any]:
     if max_attempts < 1:
         raise CorpusProbeError("max_attempts must be >= 1")
+    bounded = min(max_attempts, MAX_SEQLOCK_ATTEMPTS)
     target, err = Path(path), "seqlock retries exhausted"
-    for _ in range(max_attempts):
+    for _ in range(bounded):
         raw_a = _read_regular_0600(target)
         try:
             snap = _validate(json.loads(raw_a.decode("utf-8")))
@@ -97,6 +129,9 @@ def classify_hud_status(snapshot: dict[str, Any]) -> dict[str, Any]:
     ):
         badge, color = BADGE_GREEN, "green"
         detail = f"pages={s['pages_saved']}/{s['pages_total']} mcp={s['mcp_mode']}"
+    elif not s["first_page_ready"] and s["pages_saved"] == 0 and s["pages_total"] == 0:
+        badge, color = BADGE_IDLE, "gray"
+        detail = f"pages=0/0 mcp={s['mcp_mode']}"
     else:
         badge, color = BADGE_BLUE, "blue"
         detail = f"pages={s['pages_saved']}/{s['pages_total']} mcp={s['mcp_mode']}"

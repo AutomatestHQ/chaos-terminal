@@ -6,7 +6,6 @@ import android.graphics.Typeface;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import io.shafthq.chaosterm.core.AguiInterruptEnvelope;
 import io.shafthq.chaosterm.core.LeaseStepSummaryFormatter;
@@ -39,6 +38,10 @@ public final class AguiInterruptApprovalSheet {
         return LeaseStepSummaryFormatter.verifyPayloadDigest(interrupt);
     }
 
+    public static boolean isApprovable(AguiInterruptEnvelope.Interrupt interrupt) {
+        return LeaseStepSummaryFormatter.isApprovable(interrupt);
+    }
+
     private static Dialog openSheet;
 
     public static void dismissOpen() {
@@ -54,6 +57,7 @@ public final class AguiInterruptApprovalSheet {
             ThemePalette palette,
             AguiInterruptEnvelope.Interrupt interrupt,
             DecisionSink sink) {
+        dismissOpen();
         ThemePalette pal = palette == null ? ThemePalette.DARK : palette;
         Dialog sheet = new Dialog(activity);
         LinearLayout card = new LinearLayout(activity);
@@ -66,6 +70,11 @@ public final class AguiInterruptApprovalSheet {
         final LeaseStepSummaryFormatter.Summary summary =
                 LeaseStepSummaryFormatter.fromInterrupt(interrupt);
         final boolean digestVerified = verifyInterruptDigest(interrupt);
+        final boolean canApprove = digestVerified && summary.approvable();
+        final String verifiedDigestHex =
+                (interrupt != null && interrupt.payloadSha256() != null)
+                        ? interrupt.payloadSha256().trim()
+                        : "";
         TextView body = new TextView(activity);
         body.setText(
                 interrupt.runId()
@@ -76,29 +85,33 @@ public final class AguiInterruptApprovalSheet {
         body.setTextColor(pal.textMuted);
         TextView digestBadge = new TextView(activity);
         digestBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        digestBadge.setText(
-                digestVerified
-                        ? ("SHA-256 verified · " + summary.stepsSha256())
-                        : "SHA-256 digest mismatch — approval disabled");
-        digestBadge.setTextColor(digestVerified ? pal.emerald : pal.red);
-        final ScrollView fullArgvScroll = new ScrollView(activity);
+        String badgeText;
+        if (!digestVerified) {
+            badgeText = "SHA-256 digest mismatch — approval disabled";
+        } else if (!summary.approvable()) {
+            badgeText = "Ambiguous or truncated payload — approval disabled";
+        } else {
+            badgeText = "SHA-256 verified · " + verifiedDigestHex;
+        }
+        digestBadge.setText(badgeText);
+        digestBadge.setTextColor(canApprove ? pal.emerald : pal.red);
         final TextView fullArgv = new TextView(activity);
         fullArgv.setTypeface(Typeface.MONOSPACE);
         fullArgv.setEllipsize(null);
         fullArgv.setText(summary.fullArgv());
         fullArgv.setTextColor(pal.textPrimary);
-        fullArgvScroll.addView(fullArgv);
-        fullArgvScroll.setVisibility(ScrollView.VISIBLE);
-        Button expand = new Button(activity);
-        expand.setText("Show full argv");
+        fullArgv.setVisibility(TextView.VISIBLE);
+        final Button expand = new Button(activity);
+        expand.setText("Hide full argv");
         expand.setOnClickListener(
-                v -> fullArgvScroll.setVisibility(
-                        fullArgvScroll.getVisibility() == ScrollView.VISIBLE
-                                ? ScrollView.GONE
-                                : ScrollView.VISIBLE));
+                v -> {
+                    boolean showing = fullArgv.getVisibility() == TextView.VISIBLE;
+                    fullArgv.setVisibility(showing ? TextView.GONE : TextView.VISIBLE);
+                    expand.setText(showing ? "Show full argv" : "Hide full argv");
+                });
         Button approve = new Button(activity);
         approve.setText("Approve");
-        approve.setEnabled(digestVerified);
+        approve.setEnabled(canApprove);
         Button reject = new Button(activity);
         reject.setText("Reject");
         PhysicalTouchApprovalGuard.apply(approve);
@@ -107,7 +120,7 @@ public final class AguiInterruptApprovalSheet {
         reject.setOnTouchListener((v, e) -> !PhysicalTouchApprovalGuard.accept(e));
         approve.setOnClickListener(
                 v -> {
-                    if (!digestVerified) {
+                    if (!canApprove) {
                         return;
                     }
                     if (sink != null) {
@@ -126,7 +139,7 @@ public final class AguiInterruptApprovalSheet {
         card.addView(body);
         card.addView(digestBadge);
         card.addView(expand);
-        card.addView(fullArgvScroll);
+        card.addView(fullArgv);
         card.addView(approve);
         card.addView(reject);
         sheet.setContentView(TerminalUiKit.wrapBottomSheetCardInScrollView(activity, card));

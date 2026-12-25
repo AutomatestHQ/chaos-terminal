@@ -300,6 +300,41 @@ public final class CompanionHudLiveSourceTest {
                         isolated(CompanionHudLiveSource.ENV_ACP_ERROR_CODE, "-32003"));
         Assert.assertTrue(fromEnv.usageBudget().quotaExhausted());
         Assert.assertEquals(CompanionHudAlerts.dominantTone(fromEnv), "amber");
+
+        // Explicit ENV_ACP_ERROR_CODE="0" clears a file-sourced -32003
+        CompanionHudAlerts.Snapshot cleared =
+                CompanionHudLiveSource.read(
+                        isolated(
+                                CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE,
+                                status.toAbsolutePath().toString(),
+                                CompanionHudLiveSource.ENV_ACP_ERROR_CODE,
+                                "0"));
+        Assert.assertFalse(cleared.usageBudget().quotaExhausted());
+        Assert.assertEquals(cleared.usageBudget().pct(), 80);
+
+        // Control HUD without usage_budget must NOT wipe companion status file's usage_budget
+        Path companion = dir.resolve("companion-status.json");
+        Files.writeString(
+                companion,
+                "{\"usage_budget\":{\"pct\":75,\"acp_error_code\":-32003}}",
+                StandardCharsets.UTF_8);
+        Path controlOnlyTier = dir.resolve("control-tier.json");
+        Files.writeString(
+                controlOnlyTier,
+                "{\"isolation_tier\":\"sandbox\"}",
+                StandardCharsets.UTF_8);
+        CompanionHudAlerts.Snapshot preserved =
+                CompanionHudLiveSource.read(
+                        isolated(
+                                CompanionHudLiveSource.ENV_STATUS_ROOT,
+                                dir.toAbsolutePath().toString(),
+                                CompanionHudLiveSource.ENV_STATUS_FILE,
+                                companion.toAbsolutePath().toString(),
+                                CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE,
+                                controlOnlyTier.toAbsolutePath().toString()));
+        Assert.assertEquals(preserved.isolationTier(), "sandbox");
+        Assert.assertEquals(preserved.usageBudget().pct(), 75);
+        Assert.assertTrue(preserved.usageBudget().quotaExhausted());
     }
 
     private static Map<String, String> isolated(String... kv) {

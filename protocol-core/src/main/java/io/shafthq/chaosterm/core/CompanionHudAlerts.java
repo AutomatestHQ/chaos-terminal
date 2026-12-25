@@ -428,6 +428,10 @@ public final class CompanionHudAlerts {
                 Map<?, ?> rpc = (Map<?, ?>) root.get("rpc_error");
                 acpCode = intField(rpc, "code", "error_code");
             }
+            if (acpCode == 0 && root.get("error") instanceof Map) {
+                Map<?, ?> err = (Map<?, ?>) root.get("error");
+                acpCode = intField(err, "code", "error_code");
+            }
         }
         return new UsageBudget(pct, acpCode);
     }

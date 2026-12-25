@@ -68,7 +68,11 @@ jobs:
             scripts/test_mvn_retry.py \
             scripts/test_bridge_safety.py \
             scripts/bump_version.py \
-            scripts/test_bump_version.py
+            scripts/test_bump_version.py \
+            scripts/inference_mesh_probe.py \
+            scripts/test_inference_mesh_probe.py \
+            scripts/brain_corpus_probe.py \
+            scripts/test_brain_corpus_probe.py
           bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh scripts/install-chaos-autostart.sh scripts/mvn_retry.sh
           python scripts/test_retro_ledger.py
           python scripts/test_ci_governance_gate.py
@@ -77,6 +81,8 @@ jobs:
           python scripts/test_mvn_retry.py
           python scripts/test_bridge_safety.py
           python scripts/test_bump_version.py
+          python scripts/test_inference_mesh_probe.py
+          python scripts/test_brain_corpus_probe.py
           python scripts/ci_governance_gate.py --all
 
       - name: Execute Python + Java PBKDF2 / SPKI / TLSv1.3 mTLS Parity Suite

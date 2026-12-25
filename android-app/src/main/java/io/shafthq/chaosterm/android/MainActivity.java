@@ -686,11 +686,11 @@ public final class MainActivity extends Activity
     @Override
     protected void onPause() {
         if (voicePttController != null) {
-            int before = voicePttController.emittedFrames().size();
+            long before = voicePttController.emittedCount();
             voicePttController.onPause(activeSessionId == null ? "ptt" : activeSessionId);
-            java.util.List<String> frames = voicePttController.emittedFrames();
-            if (wsClient != null && frames.size() > before) {
-                wsClient.sendVoicePttFrame(frames.get(frames.size() - 1));
+            String frame = voicePttController.lastEmittedFrame();
+            if (wsClient != null && voicePttController.emittedCount() > before && frame != null) {
+                wsClient.sendVoicePttFrame(frame);
             }
         }
         persistWorkspaceSnapshotAsync();
@@ -2714,25 +2714,26 @@ public final class MainActivity extends Activity
                 return true;
             }
             if (voicePttController.press(activeSessionId == null ? "ptt" : activeSessionId)
-                    && wsClient != null
-                    && !voicePttController.emittedFrames().isEmpty()) {
-                java.util.List<String> frames = voicePttController.emittedFrames();
-                wsClient.sendVoicePttFrame(frames.get(frames.size() - 1));
+                    && wsClient != null) {
+                String frame = voicePttController.lastEmittedFrame();
+                if (frame != null) {
+                    wsClient.sendVoicePttFrame(frame);
+                }
             }
             return true;
         }
         if (action == android.view.MotionEvent.ACTION_UP
                 || action == android.view.MotionEvent.ACTION_CANCEL) {
-            int before = voicePttController.emittedFrames().size();
+            long before = voicePttController.emittedCount();
             String sid = activeSessionId == null ? "ptt" : activeSessionId;
             if (action == android.view.MotionEvent.ACTION_CANCEL) {
                 voicePttController.cancel(sid);
             } else {
                 voicePttController.release(sid);
             }
-            java.util.List<String> frames = voicePttController.emittedFrames();
-            if (wsClient != null && frames.size() > before) {
-                wsClient.sendVoicePttFrame(frames.get(frames.size() - 1));
+            String frame = voicePttController.lastEmittedFrame();
+            if (wsClient != null && voicePttController.emittedCount() > before && frame != null) {
+                wsClient.sendVoicePttFrame(frame);
             }
             return true;
         }

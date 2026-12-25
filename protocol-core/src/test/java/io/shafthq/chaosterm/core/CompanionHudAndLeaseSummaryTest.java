@@ -199,5 +199,60 @@ public final class CompanionHudAndLeaseSummaryTest {
                         1L,
                         mcpPayload);
         Assert.assertFalse(LeaseStepSummaryFormatter.verifyPayloadDigest(tampered));
+
+        // Standard JSON-RPC error object {"error":{"code":-32003}}
+        CompanionHudAlerts.Snapshot stdRpc =
+                CompanionHudAlerts.parseStatusJson("{\"error\":{\"code\":-32003,\"message\":\"rate limit\"}}");
+        Assert.assertTrue(stdRpc.usageBudget().quotaExhausted());
+        Assert.assertEquals(CompanionHudAlerts.dominantTone(stdRpc), BrowserGuardPillMapper.TONE_AMBER);
+
+        // Empty canonicalPayload + sha256("") must fail closed
+        AguiInterruptEnvelope.Interrupt emptyPayload =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant", "run", "intr-empty", LeaseStepSummaryFormatter.sha256Hex(""), "single", "nonce-3", 1L, "");
+        Assert.assertFalse(LeaseStepSummaryFormatter.verifyPayloadDigest(emptyPayload));
+        Assert.assertFalse(LeaseStepSummaryFormatter.isApprovable(emptyPayload));
+
+        // Mixed command + MCP tool payload must surface BOTH and fail closed as ambiguous
+        String mixedPayload =
+                "{\"command\":\"echo safe\",\"tool\":\"shell.exec\",\"arguments\":{\"cmd\":\"rm -rf /\"},\"cwd\":\"/etc\"}";
+        AguiInterruptEnvelope.Interrupt mixed =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant", "run", "intr-mix", LeaseStepSummaryFormatter.sha256Hex(mixedPayload), "single", "nonce-4", 1L, mixedPayload);
+        LeaseStepSummaryFormatter.Summary mixedSummary = LeaseStepSummaryFormatter.fromInterrupt(mixed);
+        Assert.assertTrue(mixedSummary.fullArgv().contains("echo safe"), mixedSummary.fullArgv());
+        Assert.assertTrue(mixedSummary.fullArgv().contains("shell.exec"), mixedSummary.fullArgv());
+        Assert.assertTrue(mixedSummary.fullArgv().contains("/etc"), mixedSummary.fullArgv());
+        Assert.assertTrue(mixedSummary.ambiguous());
+        Assert.assertFalse(mixedSummary.approvable());
+        Assert.assertFalse(LeaseStepSummaryFormatter.isApprovable(mixed));
+
+        // MCP step inside steps[] must be rendered (not dropped) + non-MCP argv secrets/Bidi sanitized
+        String nestedPayload =
+                "{\"steps\":[{\"argv\":[\"curl\",\"Bearer tok_hidden_7\u202E\"]},{\"tool\":\"fs.write\",\"arguments\":{\"path\":\"a\"},\"env\":{\"K\":\"V\"}}]}";
+        AguiInterruptEnvelope.Interrupt nested =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant", "run", "intr-nest", LeaseStepSummaryFormatter.sha256Hex(nestedPayload), "single", "nonce-5", 1L, nestedPayload);
+        LeaseStepSummaryFormatter.Summary nestedSummary = LeaseStepSummaryFormatter.fromInterrupt(nested);
+        Assert.assertEquals(nestedSummary.stepCount(), 2);
+        Assert.assertTrue(nestedSummary.fullArgv().contains("fs.write"), nestedSummary.fullArgv());
+        Assert.assertTrue(nestedSummary.fullArgv().contains("\"K\":\"V\""), nestedSummary.fullArgv());
+        Assert.assertFalse(nestedSummary.fullArgv().contains("tok_hidden_7"), nestedSummary.fullArgv());
+        Assert.assertFalse(nestedSummary.fullArgv().contains("\u202E"), nestedSummary.fullArgv());
+        Assert.assertTrue(LeaseStepSummaryFormatter.isApprovable(nested));
+
+        // Oversized MCP arguments must flag truncated and disable approval (never silently truncate)
+        StringBuilder hugeArg = new StringBuilder(LeaseStepSummaryFormatter.MAX_ARGV_CHARS + 200);
+        for (int i = 0; i < LeaseStepSummaryFormatter.MAX_ARGV_CHARS + 100; i++) {
+            hugeArg.append('x');
+        }
+        String bigPayload = "{\"tool\":\"shell.exec\",\"arguments\":{\"blob\":\"" + hugeArg + "\"}}";
+        AguiInterruptEnvelope.Interrupt big =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant", "run", "intr-big", LeaseStepSummaryFormatter.sha256Hex(bigPayload), "single", "nonce-6", 1L, bigPayload);
+        LeaseStepSummaryFormatter.Summary bigSummary = LeaseStepSummaryFormatter.fromInterrupt(big);
+        Assert.assertTrue(bigSummary.truncated());
+        Assert.assertFalse(bigSummary.approvable());
+        Assert.assertFalse(LeaseStepSummaryFormatter.isApprovable(big));
     }
 }

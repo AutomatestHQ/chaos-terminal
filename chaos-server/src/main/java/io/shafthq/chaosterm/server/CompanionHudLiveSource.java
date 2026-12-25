@@ -78,13 +78,27 @@ public final class CompanionHudLiveSource {
         }
         CompanionHudAlerts.Snapshot controlSnap = readControlHudFile(safeEnv);
         if (controlSnap != null && hasControlHudFields(controlSnap)) {
-            kernel = controlSnap.kernelSandbox();
-            cwv = controlSnap.cwvLast();
-            bridge = controlSnap.mobileBridge();
-            dq = controlSnap.durableQueue();
-            budget = controlSnap.usageBudget();
-            stuck = controlSnap.stuckDetector();
-            tier = controlSnap.isolationTier();
+            if (controlSnap.kernelSandbox().visible()) {
+                kernel = controlSnap.kernelSandbox();
+            }
+            if (controlSnap.cwvLast().sampled()) {
+                cwv = controlSnap.cwvLast();
+            }
+            if (controlSnap.mobileBridge().visible()) {
+                bridge = controlSnap.mobileBridge();
+            }
+            if (controlSnap.durableQueue().visible()) {
+                dq = controlSnap.durableQueue();
+            }
+            if (controlSnap.usageBudget().visible()) {
+                budget = controlSnap.usageBudget();
+            }
+            if (controlSnap.stuckDetector().visible()) {
+                stuck = controlSnap.stuckDetector();
+            }
+            if (!controlSnap.isolationTier().isEmpty()) {
+                tier = controlSnap.isolationTier();
+            }
         }
         if (mcp == null) {
             mcp = scanMcpPolicyAlert();
@@ -94,7 +108,7 @@ public final class CompanionHudLiveSource {
             guard = BrowserGuardPillMapper.GuardSnapshot.empty();
         }
         Integer acpOverride = parseIntOverride(safeEnv.get(ENV_ACP_ERROR_CODE));
-        if (acpOverride != null && acpOverride.intValue() != 0) {
+        if (acpOverride != null) {
             budget = new CompanionHudAlerts.UsageBudget(budget.pct(), acpOverride.intValue());
         }
         return new CompanionHudAlerts.Snapshot(mcp, lsp, guard, kernel, cwv, bridge, dq, budget, stuck, tier);

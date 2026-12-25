@@ -3,9 +3,11 @@ package io.shafthq.chaosterm.server;
 import io.shafthq.chaosterm.core.VoicePttFrames;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.AclEntry;
 import java.nio.file.attribute.AclEntryType;
@@ -202,19 +204,36 @@ public final class VoiceIpcForwarder {
         if (Files.isSymbolicLink(out)) {
             throw new IOException("refusing symlinked voice preview file");
         }
-        Files.write(
-                out,
-                frameJson.getBytes(StandardCharsets.UTF_8),
-                StandardOpenOption.CREATE,
-                StandardOpenOption.TRUNCATE_EXISTING,
-                StandardOpenOption.WRITE,
-                LinkOption.NOFOLLOW_LINKS);
+        boolean posix = ServerRetrospectiveStore.supportsPosix(ipcDir);
+        FileAttribute<?>[] attrs = posix
+                ? new FileAttribute<?>[] {
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
+                }
+                : new FileAttribute<?>[0];
+        Path tmp = Files.createTempFile(ipcDir, ".voice-transcript-preview-", ".tmp", attrs);
+        boolean moved = false;
         try {
-            Files.setPosixFilePermissions(out, PosixFilePermissions.fromString("rw-------"));
-        } catch (UnsupportedOperationException ignored) {
-            // Non-POSIX filesystem
+            if (!posix) {
+                applyOwnerOnlyAcl(tmp);
+            }
+            Files.write(
+                    tmp,
+                    frameJson.getBytes(StandardCharsets.UTF_8),
+                    StandardOpenOption.WRITE,
+                    StandardOpenOption.TRUNCATE_EXISTING,
+                    LinkOption.NOFOLLOW_LINKS);
+            try {
+                Files.move(tmp, out, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException ignored) {
+                Files.move(tmp, out, StandardCopyOption.REPLACE_EXISTING);
+            }
+            moved = true;
+            return out;
+        } finally {
+            if (!moved) {
+                deleteQuietly(tmp);
+            }
         }
-        return out;
     }
 
     public void persistHeadForTest() throws IOException {

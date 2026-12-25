@@ -387,16 +387,47 @@ public final class Pdca1ServerEngineTest {
             SessionSummary sB = mgr.startSession("wt-b", wtB.toString(), 80, 24, "/bin/sh");
             Assert.assertEquals(mgr.sessionWorktreeRoot(sA.sessionId()), wtA.toRealPath());
 
-            // Filesystem root must fail closed and dispose nothing
+            // Filesystem root, $HOME, /tmp, and /home must fail closed and dispose nothing
             Assert.assertTrue(mgr.disposeWorktreeSessions(Path.of("/"), 200L).isEmpty());
+            Assert.assertTrue(mgr.disposeWorktreeSessions(Path.of("/tmp"), 200L).isEmpty());
+            String userHome = System.getProperty("user.home", "");
+            if (!userHome.isBlank()) {
+                Assert.assertTrue(mgr.disposeWorktreeSessions(Path.of(userHome), 200L).isEmpty());
+            }
 
-            List<String> disposed = mgr.disposeWorktreeSessions(wtA, 400L);
+            // Explicit worktreeRoot tag mismatch must NOT fall through to cwd
+            Path otherTag = Files.createDirectories(root.resolve("explicit-other"));
+            Assert.assertTrue(mgr.tagSessionWorktree(sB.sessionId(), otherTag));
+            Assert.assertTrue(mgr.disposeWorktreeSessions(wtB, 200L).isEmpty());
+
+            // Independent nested git worktree inside wtA must NOT be disposed when wtA is disposed
+            Path nestedWt = Files.createDirectories(wtA.resolve("nested-sub-wt"));
+            Files.writeString(nestedWt.resolve(".git"), "gitdir: ../fake\n", StandardCharsets.UTF_8);
+            SessionSummary sNested = mgr.startSession("wt-nested", nestedWt.toString(), 80, 24, "/bin/sh");
+            Assert.assertEquals(mgr.sessionWorktreeRoot(sNested.sessionId()), nestedWt.toRealPath());
+
+            // Deleted worktree under a symlinked parent dir must still canonicalize and dispose
+            Path realParent = Files.createDirectories(root.resolve("real-parent"));
+            Path linkParent = root.resolve("link-parent");
+            Files.createSymbolicLink(linkParent, realParent);
+            Path wtDeleted = Files.createDirectories(realParent.resolve("wt-del"));
+            SessionSummary sDel = mgr.startSession("wt-del", wtDeleted.toString(), 80, 24, "/bin/sh");
+            Files.delete(wtDeleted);
+            List<String> disposedDeleted = mgr.disposeWorktreeSessions(linkParent.resolve("wt-del"), 400L);
+            Assert.assertEquals(disposedDeleted, List.of(sDel.sessionId()));
+
+            // Stubborn child ignoring SIGTERM must be reaped via SIGKILL after gracefulWaitMs
+            mgr.sendInput(sA.sessionId(), "trap '' TERM; sleep 30 &\n".getBytes(StandardCharsets.UTF_8));
+            java.util.concurrent.locks.LockSupport.parkNanos(java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(120L));
+
+            List<String> disposed = mgr.disposeWorktreeSessions(wtA, 250L);
             Assert.assertEquals(disposed, List.of(sA.sessionId()));
 
             List<String> remainingIds = mgr.listSessions().stream().map(SessionSummary::sessionId).toList();
             Assert.assertFalse(remainingIds.contains(sA.sessionId()), "Target worktree session must be disposed");
             Assert.assertTrue(remainingIds.contains(sA2.sessionId()), "Prefix-neighbor /wt2 must stay alive");
             Assert.assertTrue(remainingIds.contains(sB.sessionId()), "Sibling worktree session must stay alive");
+            Assert.assertTrue(remainingIds.contains(sNested.sessionId()), "Independent nested git worktree must stay alive");
         } finally {
             deleteRecursively(root);
         }
@@ -409,16 +440,34 @@ public final class Pdca1ServerEngineTest {
         Assert.assertEquals(ocNative.agentKind(), AgentKind.OPENCODE);
         Assert.assertEquals(ocNative.normalizedName(), "opencode");
 
+        LinuxProcTreeInspector.ClassifiedCommand ocPlatform = LinuxProcTreeInspector.classifyArgv(
+                "opencode-native-linux-x64", List.of("/opt/bin/opencode-native-linux-x64"));
+        Assert.assertEquals(ocPlatform.agentKind(), AgentKind.OPENCODE);
+        Assert.assertEquals(ocPlatform.normalizedName(), "opencode");
+
         Path fakeProc = Files.createTempDirectory("chaosterm-pgid-proc-");
         try {
+            long selfPid = ProcessHandle.current().pid();
+            writeSyntheticProc(fakeProc, selfPid, "java", 'S', 1L, selfPid, selfPid, 1L, 1L, List.of("java"));
             writeSyntheticProc(fakeProc, 300L, "bash", 'S', 1L, 300L, 300L, 10L, 5L, List.of("/bin/bash"));
             writeSyntheticProc(fakeProc, 301L, "sleep", 'S', 300L, 300L, 300L, 1L, 0L, List.of("sleep", "60"));
+            writeSyntheticProc(fakeProc, 302L, "orphan-pgid", 'S', 1L, 300L, 300L, 1L, 0L, List.of("sleep", "60"));
             writeSyntheticProc(fakeProc, 400L, "bash", 'S', 1L, 400L, 400L, 10L, 5L, List.of("/bin/bash"));
             LinuxProcTreeInspector inspector = new LinuxProcTreeInspector(fakeProc);
-            java.util.Set<Long> pgids = inspector.collectProcessGroupPids(300L);
-            Assert.assertTrue(pgids.contains(300L));
-            Assert.assertTrue(pgids.contains(301L));
-            Assert.assertFalse(pgids.contains(400L), "Sibling PGID must never be collected");
+            java.util.Map<Long, Long> tracked = inspector.collectProcessGroupStartTicks(300L);
+            Assert.assertTrue(tracked.containsKey(300L));
+            Assert.assertTrue(tracked.containsKey(301L));
+            Assert.assertTrue(tracked.containsKey(302L), "PGID leader scan includes same-PGID member when selfStat is known");
+            Assert.assertFalse(tracked.containsKey(400L), "Sibling PGID must never be collected");
+
+            // Non-leader root (pgrp != pid) must NOT pull unrelated same-PGID siblings
+            java.util.Map<Long, Long> nonLeader = inspector.collectProcessGroupStartTicks(301L);
+            Assert.assertTrue(nonLeader.containsKey(301L));
+            Assert.assertFalse(nonLeader.containsKey(302L));
+
+            // PID reuse defense: startTimeTicks mismatch fails closed
+            Assert.assertTrue(inspector.matchesStartTimeTicks(301L, 100L));
+            Assert.assertFalse(inspector.matchesStartTimeTicks(301L, 999L));
         } finally {
             deleteRecursively(fakeProc);
         }
