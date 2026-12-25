@@ -303,7 +303,7 @@ public final class ThemePaletteTest {
         assertStyleItem(lightStylesXml, "android:colorBackground", "@color/caliber_white");
         assertStyleItem(lightStylesXml, "android:colorPrimary", "@color/caliber_garnet");
         assertStyleItem(lightStylesXml, "android:colorAccent", "@color/caliber_navy");
-        assertStyleItem(lightStylesXml, "android:textColorPrimary", "@color/caliber_obsidian");
+        assertStyleItem(lightStylesXml, "android:textColorPrimary", "@color/caliber_ink");
         assertStyleItem(lightStylesXml, "android:textColorSecondary", "@color/caliber_muted_light");
         assertStyleItem(lightStylesXml, "android:statusBarColor", "@color/caliber_white");
         assertStyleItem(lightStylesXml, "android:navigationBarColor", "@color/caliber_white");
@@ -336,6 +336,8 @@ public final class ThemePaletteTest {
 
         int white = colors.get("caliber_white");
         int obsidian = colors.get("caliber_obsidian");
+        int ink = colors.get("caliber_ink");
+        Assert.assertTrue(contrastRatio(ink, white) >= 4.5);
         Assert.assertTrue(contrastRatio(obsidian, white) >= 4.5);
         Assert.assertTrue(contrastRatio(colors.get("caliber_muted_light"), white) >= 4.5);
         Assert.assertTrue(contrastRatio(colors.get("caliber_navy"), white) >= 4.5);

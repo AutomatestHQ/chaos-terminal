@@ -2386,6 +2386,128 @@ def check_brand(repo_root: Path, *, require_present: bool = False) -> list[str]:
         if hashlib.sha256(target.read_bytes()).hexdigest() != icon_entry.get("sha256"):
             errors.append(f"docs/brand/brand-manifest.json: sha256 mismatch for {rel_p}")
 
+    # 8. Caliber v2.0 DayNight XML styles, 0% #005596 Sapphire & live auth/PKCE theme parity
+    if am_root is not None:
+        oauth_act = am_root.find(f".//activity[@{ans}name='.OAuthRedirectActivity']")
+        if oauth_act is None:
+            errors.append("android-app/src/main/AndroidManifest.xml: missing .OAuthRedirectActivity")
+        else:
+            cfg = oauth_act.attrib.get(f"{ans}configChanges", "")
+            if "uiMode" not in [tok.strip() for tok in cfg.split("|")]:
+                errors.append(
+                    "android-app/src/main/AndroidManifest.xml: .OAuthRedirectActivity missing uiMode in android:configChanges"
+                )
+
+    colors_xml_rel = "android-app/src/main/res/values/colors.xml"
+    colors_root, colors_errs = _parse_android_xml_strict(res_dir / "values" / "colors.xml", colors_xml_rel)
+    errors.extend(colors_errs)
+    if colors_root is not None:
+        color_map = {
+            el.attrib.get("name", ""): (el.text or "").strip().upper()
+            for el in colors_root.findall("color")
+        }
+        expected_light_tokens = {
+            "caliber_canvas": "#FFFFFF",
+            "caliber_wash": "#F2F7FC",
+            "caliber_elevated_light": "#F8FAFC",
+            "caliber_keyline": "#CBD5E1",
+            "caliber_ink": "#181D27",
+        }
+        for tname, tval in expected_light_tokens.items():
+            if color_map.get(tname) != tval:
+                errors.append(f"{colors_xml_rel}: {tname} must be {tval} (got {color_map.get(tname)!r})")
+        for cname, cval in sorted(color_map.items()):
+            for bad_hex in sorted(_CALIBER_FORBIDDEN_HEXES & _extract_caliber_hexes(cval)):
+                errors.append(f"{colors_xml_rel}: forbidden hex {bad_hex} on color {cname}")
+
+    for extra_colors in sorted(res_dir.glob("values*/colors.xml")):
+        if extra_colors.parent.name == "values":
+            continue
+        erel = extra_colors.relative_to(repo_root).as_posix()
+        eroot, eerrs = _parse_android_xml_strict(extra_colors, erel)
+        errors.extend(eerrs)
+        if eroot is not None:
+            for cel in eroot.findall("color"):
+                cval = (cel.text or "").strip().upper()
+                for bad_hex in sorted(_CALIBER_FORBIDDEN_HEXES & _extract_caliber_hexes(cval)):
+                    errors.append(f"{erel}: forbidden hex {bad_hex} on color {cel.attrib.get('name', '')}")
+
+    for style_rel, expect_light_bars, expect_text_primary, expect_text_secondary in (
+        ("android-app/src/main/res/values/styles.xml", "true", "@color/caliber_ink", "@color/caliber_muted_light"),
+        ("android-app/src/main/res/values-night/styles.xml", "false", "@color/caliber_white", "@color/caliber_muted"),
+    ):
+        s_root, s_errs = _parse_android_xml_strict(repo_root / style_rel, style_rel)
+        errors.extend(s_errs)
+        if s_root is None:
+            continue
+        for any_style in s_root.findall("./style"):
+            for any_item in any_style.findall("item"):
+                for bad_hex in sorted(_CALIBER_FORBIDDEN_HEXES & _extract_caliber_hexes((any_item.text or "").strip())):
+                    errors.append(
+                        f"{style_rel}: forbidden hex {bad_hex} on {any_style.attrib.get('name', '')}/{any_item.attrib.get('name', '')}"
+                    )
+        s_el = s_root.find("./style[@name='Theme.ChaosTerm.Caliber']")
+        if s_el is None:
+            errors.append(f"{style_rel}: missing Theme.ChaosTerm.Caliber style")
+            continue
+        s_items = {el.attrib.get("name", ""): (el.text or "").strip() for el in s_el.findall("item")}
+        for req_name, req_val in (
+            ("android:textColorPrimary", expect_text_primary),
+            ("android:textColorSecondary", expect_text_secondary),
+            ("android:windowLightStatusBar", expect_light_bars),
+            ("android:windowLightNavigationBar", expect_light_bars),
+        ):
+            if s_items.get(req_name) != req_val:
+                errors.append(f"{style_rel}: {req_name}={s_items.get(req_name)!r} != {req_val!r}")
+
+    def _read_java_confined(rel_path: str) -> str | None:
+        target, p_err = _resolve_confined_manifest_path(repo_root, rel_path, rel_path)
+        if p_err is not None or target is None:
+            errors.append(p_err or f"{rel_path}: missing or symlinked")
+            return None
+        try:
+            return _strip_java_comments_preserving_lines(target.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError) as exc:
+            errors.append(f"{rel_path}: unreadable UTF-8 Java source ({exc})")
+            return None
+
+    java_ui_rel = "android-app/src/main/java"
+    java_ui_dir = repo_root / java_ui_rel
+    sapphire_java_re = re.compile(r"(?:#|0[xX])(?:[0-9A-Fa-f]{2})?005596(?:[0-9A-Fa-f]{2})?(?![0-9A-Fa-f])")
+    if java_ui_dir.is_symlink() or not java_ui_dir.is_dir():
+        errors.append(f"{java_ui_rel}: missing or symlinked Java UI directory")
+    else:
+        for anc in (repo_root / "android-app", repo_root / "android-app" / "src", repo_root / "android-app" / "src" / "main"):
+            if anc.is_symlink():
+                errors.append(f"{anc.relative_to(repo_root).as_posix()}: symlinked ancestor forbidden")
+                return errors
+        for jf in sorted(java_ui_dir.rglob("*.java")):
+            jrel = jf.relative_to(repo_root).as_posix()
+            jcode = _read_java_confined(jrel)
+            if jcode is not None and sapphire_java_re.search(jcode):
+                errors.append(f"{jrel}: forbidden Krypton Sapphire #005596 detected")
+
+        pkg_rel = "android-app/src/main/java/io/shafthq/chaosterm/android"
+        acode = _read_java_confined(f"{pkg_rel}/AuthAndLockScreensController.java")
+        if acode is not None and "ThemePalette.DARK" in acode:
+            errors.append("AuthAndLockScreensController.java: hardcoded ThemePalette.DARK forbidden; use ThemePalette.resolve(...)")
+
+        pcode = _read_java_confined(f"{pkg_rel}/GooglePkceAuthManager.java")
+        if pcode is not None:
+            if re.search(r"\b0[xX][0-9A-Fa-f]{2}0[fF]172[aA]\b", pcode):
+                errors.append("GooglePkceAuthManager.java: hardcoded 0xFF0F172A Custom Tabs toolbar color forbidden")
+            if "androidx.browser.customtabs.extra.COLOR_SCHEME" not in pcode:
+                errors.append("GooglePkceAuthManager.java: missing Custom Tabs COLOR_SCHEME extra")
+
+        ocode = _read_java_confined(f"{pkg_rel}/OAuthRedirectActivity.java")
+        if ocode is not None:
+            if "onConfigurationChanged(Configuration" not in ocode:
+                errors.append("OAuthRedirectActivity.java: missing onConfigurationChanged live re-theme handler")
+            if "applySystemBars(" not in ocode:
+                errors.append("OAuthRedirectActivity.java: missing applySystemBars() call")
+            if re.search(r"\brecreate\s*\(", ocode):
+                errors.append("OAuthRedirectActivity.java: Activity.recreate() forbidden during PKCE flow")
+
     return errors
 
 
