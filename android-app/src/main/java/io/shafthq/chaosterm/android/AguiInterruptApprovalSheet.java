@@ -75,11 +75,15 @@ public final class AguiInterruptApprovalSheet {
                 (interrupt != null && interrupt.payloadSha256() != null)
                         ? interrupt.payloadSha256().trim()
                         : "";
+        final String runIdLabel =
+                (interrupt != null && interrupt.runId() != null) ? interrupt.runId() : "";
+        final String interruptIdLabel =
+                (interrupt != null && interrupt.interruptId() != null) ? interrupt.interruptId() : "";
         TextView body = new TextView(activity);
         body.setText(
-                interrupt.runId()
+                runIdLabel
                         + " / "
-                        + interrupt.interruptId()
+                        + interruptIdLabel
                         + "\n"
                         + summary.preview());
         body.setTextColor(pal.textMuted);

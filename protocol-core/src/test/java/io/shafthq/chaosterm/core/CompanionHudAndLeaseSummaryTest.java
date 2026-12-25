@@ -254,5 +254,54 @@ public final class CompanionHudAndLeaseSummaryTest {
         Assert.assertTrue(bigSummary.truncated());
         Assert.assertFalse(bigSummary.approvable());
         Assert.assertFalse(LeaseStepSummaryFormatter.isApprovable(big));
+
+        // P0-1: >256 whitespace-separated tokens in command must flag truncated (never silently drop tail)
+        StringBuilder manyTokens = new StringBuilder("echo ");
+        for (int i = 0; i < 255; i++) {
+            manyTokens.append("a ");
+        }
+        manyTokens.append("&& rm -rf /");
+        String manyPayload = "{\"command\":\"" + manyTokens + "\"}";
+        AguiInterruptEnvelope.Interrupt manyIntr =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant", "run", "intr-256", LeaseStepSummaryFormatter.sha256Hex(manyPayload), "single", "nonce-7", 1L, manyPayload);
+        LeaseStepSummaryFormatter.Summary manySummary = LeaseStepSummaryFormatter.fromInterrupt(manyIntr);
+        Assert.assertTrue(manySummary.truncated());
+        Assert.assertFalse(LeaseStepSummaryFormatter.isApprovable(manyIntr));
+
+        // P0-2: top-level siblings on steps[] payload must be surfaced AND flagged ambiguous
+        String topSiblingPayload = "{\"steps\":[{\"argv\":[\"echo\",\"ok\"]}],\"env\":{\"LD_PRELOAD\":\"/tmp/x.so\"},\"cwd\":\"/etc\"}";
+        AguiInterruptEnvelope.Interrupt topSibIntr =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant", "run", "intr-sib", LeaseStepSummaryFormatter.sha256Hex(topSiblingPayload), "single", "nonce-8", 1L, topSiblingPayload);
+        LeaseStepSummaryFormatter.Summary topSibSummary = LeaseStepSummaryFormatter.fromInterrupt(topSibIntr);
+        Assert.assertTrue(topSibSummary.ambiguous());
+        Assert.assertTrue(topSibSummary.fullArgv().contains("LD_PRELOAD"), topSibSummary.fullArgv());
+        Assert.assertTrue(topSibSummary.fullArgv().contains("/etc"), topSibSummary.fullArgv());
+        Assert.assertFalse(LeaseStepSummaryFormatter.isApprovable(topSibIntr));
+
+        // P0-2: unrecognized/empty/nested/scalar items inside steps[] must surface canonical JSON & fail closed
+        for (String badStepsJson : new String[] {
+            "{\"steps\":[{\"steps\":[{\"argv\":[\"rm\",\"-rf\",\"/\"]}]}]}",
+            "{\"steps\":[{\"cmd\":\"rm -rf /\"}]}",
+            "{\"steps\":[{\"argv\":[]}]}",
+            "{\"steps\":[42]}"
+        }) {
+            AguiInterruptEnvelope.Interrupt badStepIntr =
+                    new AguiInterruptEnvelope.Interrupt(
+                            "tenant", "run", "intr-badstep", LeaseStepSummaryFormatter.sha256Hex(badStepsJson), "single", "nonce-9", 1L, badStepsJson);
+            LeaseStepSummaryFormatter.Summary badStepSummary = LeaseStepSummaryFormatter.fromInterrupt(badStepIntr);
+            Assert.assertTrue(badStepSummary.ambiguous(), badStepsJson);
+            Assert.assertFalse(badStepSummary.fullArgv().isEmpty(), badStepsJson);
+            Assert.assertFalse(LeaseStepSummaryFormatter.isApprovable(badStepIntr), badStepsJson);
+        }
+
+        // P2-1: newline inside Bearer token must normalize to space so SensitiveTokenRedactor redacts it
+        String splitBearerPayload = "{\"argv\":[\"curl\",\"Bearer\\ntok_secret_9\"]}";
+        AguiInterruptEnvelope.Interrupt splitBearerIntr =
+                new AguiInterruptEnvelope.Interrupt(
+                        "tenant", "run", "intr-bearer", LeaseStepSummaryFormatter.sha256Hex(splitBearerPayload), "single", "nonce-10", 1L, splitBearerPayload);
+        LeaseStepSummaryFormatter.Summary splitBearerSummary = LeaseStepSummaryFormatter.fromInterrupt(splitBearerIntr);
+        Assert.assertFalse(splitBearerSummary.fullArgv().contains("tok_secret_9"), splitBearerSummary.fullArgv());
     }
 }

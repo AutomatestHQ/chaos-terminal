@@ -174,7 +174,7 @@ public final class VoicePttController {
             return "";
         }
         String normalizedExpected = expectedSessionId == null ? "" : expectedSessionId.trim();
-        if (!bound.isEmpty() && !bound.equals(normalizedExpected)) {
+        if (!bound.equals(normalizedExpected)) {
             return "";
         }
         return sendWithNewline ? (current + "\n") : current;

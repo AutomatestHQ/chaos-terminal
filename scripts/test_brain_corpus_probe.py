@@ -60,23 +60,24 @@ class BrainCorpusProbeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             ok = self._w(td, "ok.json", _snap())
 
-            # Non-0600 mode rejected without creating any world-readable file on disk
-            real_fstat = os.fstat
+            # Non-0600 mode rejected on POSIX without creating any world-readable file on disk
+            if os.name != "nt":
+                real_fstat = os.fstat
 
-            def _fstat_mode_644(fd: int) -> os.stat_result:
-                st = real_fstat(fd)
-                vals = list(st)
-                vals[stat.ST_MODE] = stat.S_IFREG | 0o644
-                return os.stat_result(vals)
+                def _fstat_mode_644(fd: int) -> os.stat_result:
+                    st = real_fstat(fd)
+                    vals = list(st)
+                    vals[stat.ST_MODE] = stat.S_IFREG | 0o644
+                    return os.stat_result(vals)
 
-            with mock.patch.object(os, "fstat", side_effect=_fstat_mode_644):
-                with self.assertRaises(probe.CorpusProbeError):
-                    probe.read_corpus_seqlock(ok)
-
-            if hasattr(os, "getuid"):
-                with mock.patch.object(os, "getuid", return_value=os.getuid() + 1):
+                with mock.patch.object(os, "fstat", side_effect=_fstat_mode_644):
                     with self.assertRaises(probe.CorpusProbeError):
                         probe.read_corpus_seqlock(ok)
+
+                if hasattr(os, "getuid"):
+                    with mock.patch.object(os, "getuid", return_value=os.getuid() + 1):
+                        with self.assertRaises(probe.CorpusProbeError):
+                            probe.read_corpus_seqlock(ok)
 
             # Oversized (> 64 KiB) snapshot rejected
             oversized = self._w(td, "big.json", _snap(extra="a" * (probe.MAX_SNAPSHOT_BYTES + 128)))
@@ -88,16 +89,21 @@ class BrainCorpusProbeTest(unittest.TestCase):
 
             # Direct symlink and symlinked parent directory both rejected
             link = Path(td) / "l.json"
-            os.symlink(ok, link)
-            with self.assertRaises(probe.CorpusProbeError):
-                probe.read_corpus_seqlock(link)
-            real_sub = Path(td) / "real_sub"
-            real_sub.mkdir()
-            self._w(str(real_sub), "ok.json", _snap())
-            link_sub = Path(td) / "link_sub"
-            os.symlink(real_sub, link_sub)
-            with self.assertRaises(probe.CorpusProbeError):
-                probe.read_corpus_seqlock(link_sub / "ok.json")
+            try:
+                os.symlink(ok, link)
+            except OSError:
+                if os.name != "nt":
+                    raise
+            else:
+                with self.assertRaises(probe.CorpusProbeError):
+                    probe.read_corpus_seqlock(link)
+                real_sub = Path(td) / "real_sub"
+                real_sub.mkdir()
+                self._w(str(real_sub), "ok.json", _snap())
+                link_sub = Path(td) / "link_sub"
+                os.symlink(real_sub, link_sub, target_is_directory=True)
+                with self.assertRaises(probe.CorpusProbeError):
+                    probe.read_corpus_seqlock(link_sub / "ok.json")
 
             a, b = json.dumps(_snap(seq=2)).encode(), json.dumps(_snap(seq=4)).encode()
             with mock.patch.object(probe, "_read_regular_0600", side_effect=[a, b, b, b]):

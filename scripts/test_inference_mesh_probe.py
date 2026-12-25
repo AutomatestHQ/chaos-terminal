@@ -37,23 +37,24 @@ class InferenceMeshProbeTest(unittest.TestCase):
             )
             self.assertEqual(4120, probe.read_seqlock_advisory(p)["vram_used_mib"])
 
-            # Non-0600 mode rejected without creating any world-readable file on disk
-            real_fstat = os.fstat
+            # Non-0600 mode rejected on POSIX without creating any world-readable file on disk
+            if os.name != "nt":
+                real_fstat = os.fstat
 
-            def _fstat_with_mode(fd: int, mode: int) -> os.stat_result:
-                st = real_fstat(fd)
-                vals = list(st)
-                vals[stat.ST_MODE] = stat.S_IFREG | mode
-                return os.stat_result(vals)
+                def _fstat_with_mode(fd: int, mode: int) -> os.stat_result:
+                    st = real_fstat(fd)
+                    vals = list(st)
+                    vals[stat.ST_MODE] = stat.S_IFREG | mode
+                    return os.stat_result(vals)
 
-            for bad_mode in (0o644, 0o640, 0o700):
-                with mock.patch.object(os, "fstat", side_effect=lambda fd, m=bad_mode: _fstat_with_mode(fd, m)):
-                    self.assertIsNone(probe.read_seqlock_advisory(p))
+                for bad_mode in (0o644, 0o640, 0o700):
+                    with mock.patch.object(os, "fstat", side_effect=lambda fd, m=bad_mode: _fstat_with_mode(fd, m)):
+                        self.assertIsNone(probe.read_seqlock_advisory(p))
 
-            # Owner UID mismatch rejected
-            if hasattr(os, "getuid"):
-                with mock.patch.object(os, "getuid", return_value=os.getuid() + 1):
-                    self.assertIsNone(probe.read_seqlock_advisory(p))
+                # Owner UID mismatch rejected
+                if hasattr(os, "getuid"):
+                    with mock.patch.object(os, "getuid", return_value=os.getuid() + 1):
+                        self.assertIsNone(probe.read_seqlock_advisory(p))
 
             # Odd, boolean, float seq and non-dict JSON rejected
             for bad_payload in (
@@ -72,14 +73,19 @@ class InferenceMeshProbeTest(unittest.TestCase):
             # Direct symlink and symlinked parent directory both rejected
             _write_0600(p, json.dumps({"seq": 4, "vram_used_mib": 4120}))
             link = Path(tmp, "mesh.link")
-            link.symlink_to(p)
-            self.assertIsNone(probe.read_seqlock_advisory(link))
-            real_sub = Path(tmp, "real_sub")
-            real_sub.mkdir()
-            _write_0600(real_sub / "mesh.seq", json.dumps({"seq": 4, "vram_used_mib": 4120}))
-            link_dir = Path(tmp, "link_sub")
-            link_dir.symlink_to(real_sub)
-            self.assertIsNone(probe.read_seqlock_advisory(link_dir / "mesh.seq"))
+            try:
+                link.symlink_to(p)
+            except OSError:
+                if os.name != "nt":
+                    raise
+            else:
+                self.assertIsNone(probe.read_seqlock_advisory(link))
+                real_sub = Path(tmp, "real_sub")
+                real_sub.mkdir()
+                _write_0600(real_sub / "mesh.seq", json.dumps({"seq": 4, "vram_used_mib": 4120}))
+                link_dir = Path(tmp, "link_sub")
+                link_dir.symlink_to(real_sub, target_is_directory=True)
+                self.assertIsNone(probe.read_seqlock_advisory(link_dir / "mesh.seq"))
 
             # Double-read seqlock retries torn JSON/changed read and converges on matching even seq
             torn = b'{"seq": 2'

@@ -81,7 +81,7 @@ public final class VoiceIpcForwarder {
                     throw new IOException("voice IPC directory POSIX permissions unavailable", ex);
                 }
             } else {
-                applyOwnerOnlyAcl(dir);
+                applyOwnerOnlyAcl(dir, true);
             }
             requireCurrentUserOwner(dir);
             new VoiceIpcForwarder(dir).requireSecureDirectory();
@@ -214,7 +214,7 @@ public final class VoiceIpcForwarder {
         boolean moved = false;
         try {
             if (!posix) {
-                applyOwnerOnlyAcl(tmp);
+                applyOwnerOnlyAcl(tmp, false);
             }
             Files.write(
                     tmp,
@@ -249,22 +249,22 @@ public final class VoiceIpcForwarder {
         Files.write(out, head.getBytes(StandardCharsets.UTF_8));
     }
 
-    private static void applyOwnerOnlyAcl(Path dir) throws IOException {
+    private static void applyOwnerOnlyAcl(Path path, boolean isDirectory) throws IOException {
         AclFileAttributeView aclView =
-                Files.getFileAttributeView(dir, AclFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+                Files.getFileAttributeView(path, AclFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
         if (aclView == null) {
-            throw new IOException("voice IPC directory does not support owner-only permissions");
+            throw new IOException("voice IPC path does not support owner-only permissions");
         }
         UserPrincipal owner = aclView.getOwner();
         if (owner == null) {
-            throw new IOException("voice IPC directory owner cannot be verified");
+            throw new IOException("voice IPC path owner cannot be verified");
         }
-        aclView.setAcl(List.of(DesktopConsoleMirrorServer.buildOwnerOnlyAclEntry(owner, true)));
+        aclView.setAcl(List.of(DesktopConsoleMirrorServer.buildOwnerOnlyAclEntry(owner, isDirectory)));
         for (AclEntry entry : aclView.getAcl()) {
             if (entry.type() == AclEntryType.ALLOW
                     && !sameUser(entry.principal().getName(), owner.getName())
                     && !sameUser(entry.principal().getName(), System.getProperty("user.name", ""))) {
-                throw new IOException("voice IPC directory ACL must be owner-only");
+                throw new IOException("voice IPC path ACL must be owner-only");
             }
         }
     }

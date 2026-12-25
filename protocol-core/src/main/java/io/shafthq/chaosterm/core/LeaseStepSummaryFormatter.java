@@ -274,13 +274,15 @@ public final class LeaseStepSummaryFormatter {
                 trimmed.length() > MAX_ARGV_CHARS
                         ? (trimmed.substring(0, MAX_ARGV_CHARS) + TRUNCATED_SUFFIX)
                         : trimmed;
-        acc.steps.add(new Step(splitCommand(displayRaw)));
+        acc.steps.add(new Step(splitCommand(displayRaw, acc)));
         return acc;
     }
 
     private static void collectStepsFromObject(
             Map<?, ?> map, ParseAccumulator acc, boolean allowNestedSteps) {
+        int stepsBefore = acc.steps.size();
         boolean hasSteps = allowNestedSteps && map.get("steps") != null;
+        boolean hasNestedStepsKey = !allowNestedSteps && map.get("steps") != null;
         boolean hasArgv = map.get("argv") != null;
         boolean hasCommand = map.get("command") != null;
         int toolAliases = countPresentKeys(map, "tool", "tool_name", "toolName");
@@ -288,23 +290,44 @@ public final class LeaseStepSummaryFormatter {
         boolean hasMcp = toolAliases > 0 || argAliases > 0;
 
         int families = (hasSteps ? 1 : 0) + (hasArgv ? 1 : 0) + (hasCommand ? 1 : 0) + (hasMcp ? 1 : 0);
-        if (families > 1 || toolAliases > 1 || argAliases > 1) {
+        if (families > 1 || toolAliases > 1 || argAliases > 1 || hasNestedStepsKey) {
             acc.ambiguous = true;
         }
 
         if (hasSteps) {
+            int beforeList = acc.steps.size();
             collectStepsFromList(map.get("steps"), acc);
+            if (acc.steps.size() == beforeList) {
+                acc.ambiguous = true;
+            }
+            Map<String, Object> topSiblings = extractSiblingExtras(map, true);
+            if (!topSiblings.isEmpty()) {
+                acc.ambiguous = true;
+                String canonicalSiblings = AguiCanonicalJson.canonicalize(topSiblings);
+                if (canonicalSiblings.length() > MAX_ARGV_CHARS) {
+                    acc.truncated = true;
+                    canonicalSiblings = canonicalSiblings.substring(0, MAX_ARGV_CHARS) + TRUNCATED_SUFFIX;
+                }
+                List<String> sibArgv = new ArrayList<String>(2);
+                sibArgv.add("<top-level-siblings>");
+                sibArgv.add(canonicalSiblings);
+                acc.steps.add(new Step(sibArgv));
+            }
         }
         if (hasArgv) {
             Step argvStep = stepFromValue(map.get("argv"), acc);
             if (argvStep != null) {
                 acc.steps.add(appendSiblingExtras(argvStep, map, acc, allowNestedSteps));
+            } else {
+                acc.ambiguous = true;
             }
         }
         if (hasCommand) {
             Step cmdStep = stepFromValue(map.get("command"), acc);
             if (cmdStep != null) {
                 acc.steps.add(appendSiblingExtras(cmdStep, map, acc, allowNestedSteps));
+            } else {
+                acc.ambiguous = true;
             }
         }
         if (hasMcp) {
@@ -313,13 +336,30 @@ public final class LeaseStepSummaryFormatter {
                 acc.steps.add(mcpStep);
             }
         }
+        if (acc.steps.size() == stepsBefore) {
+            acc.ambiguous = true;
+            String rawCanonical = AguiCanonicalJson.canonicalize(map);
+            if (rawCanonical.length() > MAX_ARGV_CHARS) {
+                acc.truncated = true;
+                rawCanonical = rawCanonical.substring(0, MAX_ARGV_CHARS) + TRUNCATED_SUFFIX;
+            }
+            List<String> fallbackArgv = new ArrayList<String>(2);
+            fallbackArgv.add("<unrecognized-step>");
+            fallbackArgv.add(rawCanonical);
+            acc.steps.add(new Step(fallbackArgv));
+        }
     }
 
     private static void collectStepsFromList(Object raw, ParseAccumulator acc) {
         if (!(raw instanceof List)) {
+            acc.ambiguous = true;
             return;
         }
         List<?> list = (List<?>) raw;
+        if (list.isEmpty()) {
+            acc.ambiguous = true;
+            return;
+        }
         if (list.size() > MAX_STEPS) {
             acc.truncated = true;
         }
@@ -331,6 +371,17 @@ public final class LeaseStepSummaryFormatter {
                 Step step = stepFromValue(item, acc);
                 if (step != null) {
                     acc.steps.add(step);
+                } else {
+                    acc.ambiguous = true;
+                    String rawScalar = AguiCanonicalJson.canonicalize(item);
+                    if (rawScalar.length() > MAX_ARGV_CHARS) {
+                        acc.truncated = true;
+                        rawScalar = rawScalar.substring(0, MAX_ARGV_CHARS) + TRUNCATED_SUFFIX;
+                    }
+                    List<String> scalarArgv = new ArrayList<String>(2);
+                    scalarArgv.add("<unrecognized-step>");
+                    scalarArgv.add(rawScalar);
+                    acc.steps.add(new Step(scalarArgv));
                 }
             }
         }
@@ -365,14 +416,13 @@ public final class LeaseStepSummaryFormatter {
             return sub.steps.isEmpty() ? null : sub.steps.get(0);
         }
         if (raw instanceof String) {
-            List<String> argv = splitCommand((String) raw);
+            List<String> argv = splitCommand((String) raw, acc);
             return argv.isEmpty() ? null : new Step(argv);
         }
         return null;
     }
 
-    private static Step appendSiblingExtras(
-            Step base, Map<?, ?> map, ParseAccumulator acc, boolean topLevel) {
+    private static Map<String, Object> extractSiblingExtras(Map<?, ?> map, boolean topLevel) {
         Map<String, Object> extras = new LinkedHashMap<String, Object>();
         for (Map.Entry<?, ?> entry : map.entrySet()) {
             String key = entry.getKey() == null ? "" : String.valueOf(entry.getKey());
@@ -389,6 +439,12 @@ public final class LeaseStepSummaryFormatter {
             }
             extras.put(key, entry.getValue());
         }
+        return extras;
+    }
+
+    private static Step appendSiblingExtras(
+            Step base, Map<?, ?> map, ParseAccumulator acc, boolean topLevel) {
+        Map<String, Object> extras = extractSiblingExtras(map, topLevel);
         if (extras.isEmpty()) {
             return base;
         }
@@ -489,6 +545,10 @@ public final class LeaseStepSummaryFormatter {
         StringBuilder sb = new StringBuilder(raw.length());
         for (int i = 0; i < raw.length(); i++) {
             char c = raw.charAt(i);
+            if (c == '\r' || c == '\n' || c == '\u0085' || c == '\u2028' || c == '\u2029') {
+                sb.append(' ');
+                continue;
+            }
             if ((c >= '\u202A' && c <= '\u202E')
                     || (c >= '\u2066' && c <= '\u2069')
                     || c == '\u200E'
@@ -505,6 +565,10 @@ public final class LeaseStepSummaryFormatter {
     }
 
     static List<String> splitCommand(String command) {
+        return splitCommand(command, null);
+    }
+
+    private static List<String> splitCommand(String command, ParseAccumulator acc) {
         List<String> argv = new ArrayList<String>();
         if (command == null) {
             return argv;
@@ -514,7 +578,8 @@ public final class LeaseStepSummaryFormatter {
             return argv;
         }
         StringBuilder cur = new StringBuilder();
-        for (int i = 0; i < trimmed.length() && argv.size() < 256; i++) {
+        int i = 0;
+        for (; i < trimmed.length() && argv.size() < 256; i++) {
             char c = trimmed.charAt(i);
             if (c == ' ' || c == '\t') {
                 if (cur.length() > 0) {
@@ -525,8 +590,23 @@ public final class LeaseStepSummaryFormatter {
                 cur.append(c);
             }
         }
-        if (cur.length() > 0) {
+        if (cur.length() > 0 && argv.size() < 256) {
             argv.add(cur.toString());
+            cur.setLength(0);
+        }
+        if (acc != null) {
+            if (cur.length() > 0) {
+                acc.truncated = true;
+            } else {
+                while (i < trimmed.length()) {
+                    char rem = trimmed.charAt(i);
+                    if (rem != ' ' && rem != '\t') {
+                        acc.truncated = true;
+                        break;
+                    }
+                    i++;
+                }
+            }
         }
         return argv;
     }

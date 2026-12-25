@@ -82,6 +82,10 @@ public final class Wave34ApprovalAndVoiceTest {
         Assert.assertEquals(staged.stagedTranscript(), "");
         staged.stageTranscriptPreview("sid-a", "mvn test");
         Assert.assertEquals(staged.consumeStagedTranscript("sid-a", true), "mvn test\n");
+        // Unbound empty sessionId must NOT be consumed by a non-empty target session
+        staged.stageTranscriptPreview("", "echo unbound");
+        Assert.assertEquals(staged.consumeStagedTranscript("sid-a", true), "");
+        Assert.assertEquals(staged.stagedTranscript(), "");
 
         // Emitted frame history stays bounded at MAX_EMITTED_FRAMES while emittedCount increments monotonically
         VoicePttController bounded = new VoicePttController(() -> true, () -> now[0]);

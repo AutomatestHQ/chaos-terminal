@@ -76,10 +76,11 @@ def _read_regular_0600_bounded(target: Path) -> bytes | None:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_SNAPSHOT_BYTES:
             return None
-        if hasattr(os, "getuid") and st.st_uid != os.getuid():
-            return None
-        if stat.S_IMODE(st.st_mode) != 0o600:
-            return None
+        if os.name != "nt":
+            if hasattr(os, "getuid") and st.st_uid != os.getuid():
+                return None
+            if stat.S_IMODE(st.st_mode) != 0o600:
+                return None
         chunks: list[bytes] = []
         total = 0
         while True:

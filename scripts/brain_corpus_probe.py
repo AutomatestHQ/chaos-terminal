@@ -78,10 +78,11 @@ def _read_regular_0600(path: Path) -> bytes:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise CorpusProbeError("non-regular file refused")
-        if hasattr(os, "getuid") and st.st_uid != os.getuid():
-            raise CorpusProbeError("snapshot owner mismatch")
-        if stat.S_IMODE(st.st_mode) != 0o600:
-            raise CorpusProbeError(f"expected 0o600, got {oct(stat.S_IMODE(st.st_mode))}")
+        if os.name != "nt":
+            if hasattr(os, "getuid") and st.st_uid != os.getuid():
+                raise CorpusProbeError("snapshot owner mismatch")
+            if stat.S_IMODE(st.st_mode) != 0o600:
+                raise CorpusProbeError(f"expected 0o600, got {oct(stat.S_IMODE(st.st_mode))}")
         if st.st_size > MAX_SNAPSHOT_BYTES:
             raise CorpusProbeError(f"snapshot exceeds {MAX_SNAPSHOT_BYTES} byte cap")
         out: list[bytes] = []
