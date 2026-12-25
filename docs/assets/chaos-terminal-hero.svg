@@ -34,24 +34,27 @@
   <text x="64" y="184" fill="#FFFFFF" fill-opacity="0.92" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="17" font-weight="500">Hardware-locked TLS 1.3 SPKI-pinned mTLS &amp; E2EE terminal control plane.</text>
   <text x="64" y="213" fill="#CBD5E1" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="14">Zero-AAR Android API 29..35 · Single-QR SPKI Pairing · 60 Hz tmux · Opt-in Sudo Guard.</text>
   <g transform="translate(64, 256)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">
-    <rect x="0" y="0" width="194" height="36" rx="18" fill="#00335C" stroke="#C4162A" stroke-width="1.5"/>
+    <rect x="0" y="0" width="194" height="36" rx="18" fill="#1E293B" stroke="#C4162A" stroke-width="1.5"/>
     <circle cx="20" cy="18" r="4.5" fill="#C4162A"/>
     <text x="34" y="22.5" fill="#FFFFFF">4-GATE ZERO TRUST</text>
-    <rect x="208" y="0" width="206" height="36" rx="18" fill="#00335C" stroke="#526378" stroke-width="1.5"/>
+    <rect x="208" y="0" width="206" height="36" rx="18" fill="#1E293B" stroke="#526378" stroke-width="1.5"/>
     <circle cx="228" cy="18" r="4.5" fill="#CBD5E1"/>
     <text x="242" y="22.5" fill="#FFFFFF">SINGLE-QR SPKI TLS1.3</text>
-    <rect x="428" y="0" width="218" height="36" rx="18" fill="#00335C" stroke="#526378" stroke-width="1.5"/>
+    <rect x="428" y="0" width="218" height="36" rx="18" fill="#1E293B" stroke="#526378" stroke-width="1.5"/>
     <circle cx="448" cy="18" r="4.5" fill="#C4162A"/>
     <text x="462" y="22.5" fill="#FFFFFF">60 HZ SESSION DRAWER</text>
   </g>
   <g transform="translate(744, 46)">
-    <rect x="0" y="0" width="408" height="288" rx="16" fill="#0F172A" stroke="#526378" stroke-width="1.6"/>
-    <rect x="0" y="0" width="408" height="38" rx="16" fill="#00335C"/>
+    <rect x="0" y="0" width="408" height="288" rx="16" fill="#0F172A"/>
+    <rect x="0" y="0" width="408" height="38" rx="16" fill="#162033"/>
+    <rect x="0" y="22" width="408" height="16" fill="#162033"/>
+    <line x1="0" y1="38" x2="408" y2="38" stroke="#334155" stroke-width="1"/>
+    <rect x="0" y="0" width="408" height="288" rx="16" fill="none" stroke="#526378" stroke-width="1.6"/>
     <circle cx="22" cy="19" r="5" fill="#C4162A"/>
     <circle cx="40" cy="19" r="5" fill="#526378"/>
     <circle cx="58" cy="19" r="5" fill="#CBD5E1"/>
     <text x="80" y="23" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">drawer · desk #1 · mTLS 1.3</text>
-    <rect x="12" y="48" width="96" height="228" rx="10" fill="#00335C" stroke="#526378" stroke-width="1"/>
+    <rect x="12" y="48" width="96" height="228" rx="10" fill="#162033" stroke="#526378" stroke-width="1"/>
     <text x="22" y="68" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="700">SESSIONS</text>
     <rect x="18" y="78" width="84" height="38" rx="7" fill="#0F172A" stroke="#C4162A" stroke-width="1.2"/>
     <text x="24" y="94" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="700">desk #1</text>
@@ -67,7 +70,7 @@
       <text x="4" y="108" fill="#FFFFFF">[PASS] gate_1   L2 MAC bound</text>
       <text x="4" y="130" fill="#FFFFFF">[PASS] tmux     Active %pane</text>
       <text x="4" y="160" fill="#CBD5E1">Frame-1 Bottom Pin · Synced</text>
-      <rect x="4" y="178" width="272" height="32" rx="8" fill="#00335C" stroke="#526378" stroke-width="1"/>
+      <rect x="4" y="178" width="272" height="32" rx="8" fill="#1E293B" stroke="#526378" stroke-width="1"/>
       <text x="14" y="198" fill="#FFFFFF">&gt; mvn -B -ntp clean package</text>
       <rect class="cursor-blink" x="214" y="186" width="9" height="16" fill="#C4162A"/>
     </g>
