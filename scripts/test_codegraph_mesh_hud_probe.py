@@ -161,10 +161,18 @@ class TestCodeGraphMeshHudProbe(unittest.TestCase):
             cg.mkdir(mode=0o700)
             os.chmod(cg, 0o700)
             if os.name == "posix":
+                import stat as _stat
+
                 real_fstat = os.fstat
+
+                def _dir_fstat_with(fd: int, m: int) -> os.stat_result:
+                    vals = list(real_fstat(fd))
+                    vals[_stat.ST_MODE] = _stat.S_IFDIR | m
+                    return os.stat_result(vals)
+
                 for mode in (0o770, 0o702, 0o777):
                     with mock.patch.object(
-                        os, "fstat", side_effect=lambda fd, m=mode: fstat_with(real_fstat, fd, mode=m)
+                        os, "fstat", side_effect=lambda fd, m=mode: _dir_fstat_with(fd, m)
                     ):
                         dp = probe._probe_codegraph_dir(cg)
                         self.assertEqual(dp["quarantine_reason"], "GROUP_OR_WORLD_WRITABLE_DIR")
