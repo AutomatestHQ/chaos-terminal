@@ -2325,7 +2325,11 @@ sb.append("\033[").append(r+1).append(";1H");
 int csiPrefixLen=sb.length();
 for (int c=0;c<end;c++) {
 int cp=ml.codePoints[c];if (cp==WIDE_CONT_CELL) continue;
-if (sgr && (ml.fgArgb[c]!=pfg || ml.bgArgb[c]!=pbg || ml.flags[c]!=pfl)) { appendSgr(sb,pfg,pbg,pfl,ml.fgArgb[c],ml.bgArgb[c],ml.flags[c]);pfg=ml.fgArgb[c];pbg=ml.bgArgb[c];pfl=ml.flags[c];}
+if (sgr) {
+int cfg=(ml.fgArgb[c] >>> 24)==0 ? DEFAULT_FG_ARGB : ml.fgArgb[c];
+int cbg=(ml.bgArgb[c] >>> 24)==0 ? DEFAULT_BG_ARGB : ml.bgArgb[c];
+if (cfg!=pfg || cbg!=pbg || ml.flags[c]!=pfl) { appendSgr(sb,pfg,pbg,pfl,cfg,cbg,ml.flags[c]);pfg=cfg;pbg=cbg;pfl=ml.flags[c];}
+}
 sb.appendCodePoint(cp==0 ? ' ' : cp);
 if (ml.combiningExtras!=null && c<ml.combiningExtras.length && ml.combiningExtras[c]!=null) sb.append(ml.combiningExtras[c]);
 }
@@ -2341,12 +2345,21 @@ private byte[] histAnsi(int bud) {
 if (rows<=0 || bud<=HIST_CLEAR_SCREEN_HOME.length+10) return new byte[0];
 int effBud=bud-HIST_CLEAR_SCREEN_HOME.length-10;
 var sel=new ArrayList<byte[]>();int used=0;
+StringBuilder spanBuf=new StringBuilder(64);
 for (int i=historyLines.size()-1;i>=0;i--) {
 StyledLine ln=historyLines.get(i);StringBuilder sb=new StringBuilder(64);
+int pfg=DEFAULT_FG_ARGB,pbg=DEFAULT_BG_ARGB,pfl=0;
 if (ln!=null) for (StyledSpan sp : ln.spans()) if (sp!=null && sp.text()!=null) {
-String t=sp.text();
-for (int k=0;k<t.length();k++) { char ch=t.charAt(k);if (ch>=0x20 && ch!=0x7F && (ch<0x80 || ch>0x9F)) sb.append(ch);}
+String t=sp.text();spanBuf.setLength(0);
+for (int k=0;k<t.length();k++) { char ch=t.charAt(k);if (ch>=0x20 && ch!=0x7F && (ch<0x80 || ch>0x9F)) spanBuf.append(ch);}
+if (spanBuf.length()==0) continue;
+int fg=(sp.fgArgb() >>> 24)==0 ? DEFAULT_FG_ARGB : sp.fgArgb();
+int bg=(sp.bgArgb() >>> 24)==0 ? DEFAULT_BG_ARGB : sp.bgArgb();
+int fl=sp.flagsMask();
+if (fg!=pfg || bg!=pbg || fl!=pfl) { appendSgr(sb,pfg,pbg,pfl,fg,bg,fl);pfg=fg;pbg=bg;pfl=fl;}
+sb.append(spanBuf);
 }
+if (pfg!=DEFAULT_FG_ARGB || pbg!=DEFAULT_BG_ARGB || pfl!=0) sb.append("\033[0m");
 byte[] lb=sb.toString().getBytes(StandardCharsets.UTF_8);
 if (used+lb.length+2+(((sel.size()+1)+rows-1) / rows) * 16>effBud) break;
 sel.add(lb);used += lb.length+2;
@@ -2365,6 +2378,11 @@ bo.writeBytes(HIST_CLEAR_SCREEN_HOME);
 return bo.toByteArray();
 }
 private static void appendSgr(StringBuilder sb,int pfg,int pbg,int pfl,int fg,int bg,int fl) {
+if ((pfg >>> 24)==0) pfg=DEFAULT_FG_ARGB;
+if ((fg >>> 24)==0) fg=DEFAULT_FG_ARGB;
+if ((pbg >>> 24)==0) pbg=DEFAULT_BG_ARGB;
+if ((bg >>> 24)==0) bg=DEFAULT_BG_ARGB;
+if (pfg==fg && pbg==bg && pfl==fl) return;
 boolean rst=(pfl & ~fl)!=0 || (pfg!=DEFAULT_FG_ARGB && fg==DEFAULT_FG_ARGB) || (pbg!=DEFAULT_BG_ARGB && bg==DEFAULT_BG_ARGB),f=true;
 sb.append("\033[");
 if (rst) { sb.append('0');f=false;pfg=DEFAULT_FG_ARGB;pbg=DEFAULT_BG_ARGB;pfl=0;}

@@ -64,4 +64,147 @@ assertFalse(s.endsWith("\033") || s.endsWith("\033["),"Tiny budget "+b+" sliced 
         assertEquals(dst.cursorRow(), src.cursorRow());
         assertEquals(dst.cursorCol(), src.cursorCol());
     }
+
+    @Test
+    public void histAnsiPreservesSgrFormattingAcrossScrollbackReplay() {
+        AnsiTerminalBuffer src = new AnsiTerminalBuffer(80, 6, 200);
+        // Push styled lines above the active 6-row viewport into historyLines
+        src.appendAnsi("\033[1;38;2;88;166;255;48;2;22;27;34mWS-7\033[0m \033[2mdim\033[0m \033[3mital\033[0m \033[4mdocs.automatest.org/pull/199\033[0m \033[9mstrike\033[0m\r\n");
+        src.appendAnsi("\033[38;5;196mCOLOR256\033[0m \033[1;32mPR #199\033[0m \033[48;2;30;35;45mbuild.py\033[0m\r\n");
+        src.appendAnsi("UNSTYLED_NEXT_LINE\r\n");
+        for (int i = 0; i < 8; i++) {
+            src.appendAnsi("FILL_" + i + "\r\n");
+        }
+        byte[] snap = src.exportAuthoritativeAnsiSnapshot(16384);
+        assertTrue(snap.length > 0 && snap.length <= 16384);
+
+        AnsiTerminalBuffer dst = new AnsiTerminalBuffer(80, 6, 200);
+        dst.resetForReplay(80, 6);
+        dst.feedBytes(snap);
+
+        var lines = dst.snapshotLines(true);
+        AnsiTerminalBuffer.StyledLine ws7Line = null;
+        AnsiTerminalBuffer.StyledLine prLine = null;
+        AnsiTerminalBuffer.StyledLine unstyledLine = null;
+        for (AnsiTerminalBuffer.StyledLine ln : lines) {
+            String pt = ln.plainText();
+            assertFalse(pt.contains("\033["), "Plain text must not leak raw ANSI escape sequences: " + pt);
+            if (pt.contains("WS-7")) ws7Line = ln;
+            if (pt.contains("PR #199")) prLine = ln;
+            if (pt.contains("UNSTYLED_NEXT_LINE")) unstyledLine = ln;
+        }
+        assertNotNull(ws7Line, "Replayed scrollback must contain WS-7 line");
+        assertNotNull(prLine, "Replayed scrollback must contain PR #199 line");
+        assertNotNull(unstyledLine, "Replayed scrollback must contain UNSTYLED_NEXT_LINE");
+
+        var ws7Span = ws7Line.spans().stream().filter(s -> s.text().contains("WS-7")).findFirst().orElseThrow();
+        assertTrue(ws7Span.bold(), "WS-7 must remain bold in scrollback");
+        assertEquals(ws7Span.fgArgb(), 0xFF58A6FF, "WS-7 TrueColor fg must match");
+        assertEquals(ws7Span.bgArgb(), 0xFF161B22, "WS-7 TrueColor bg must match");
+
+        var dimSpan = ws7Line.spans().stream().filter(s -> s.text().contains("dim")).findFirst().orElseThrow();
+        assertTrue(dimSpan.dim(), "dim span must remain dim in scrollback");
+
+        var italSpan = ws7Line.spans().stream().filter(s -> s.text().contains("ital")).findFirst().orElseThrow();
+        assertTrue(italSpan.italic(), "italic span must remain italic in scrollback");
+
+        var urlSpan = ws7Line.spans().stream().filter(s -> s.text().contains("docs.automatest.org/pull/199")).findFirst().orElseThrow();
+        assertTrue(urlSpan.underline(), "URL span must remain underlined in scrollback");
+
+        var strikeSpan = ws7Line.spans().stream().filter(s -> s.text().contains("strike")).findFirst().orElseThrow();
+        assertTrue(strikeSpan.strikethrough(), "strikethrough span must remain struck through in scrollback");
+
+        var prSpan = prLine.spans().stream().filter(s -> s.text().contains("PR #199")).findFirst().orElseThrow();
+        assertTrue(prSpan.bold(), "PR #199 must remain bold in scrollback");
+        assertNotEquals(prSpan.fgArgb(), AnsiTerminalBuffer.DEFAULT_FG_ARGB, "PR #199 green fg must survive");
+
+        var codeSpan = prLine.spans().stream().filter(s -> s.text().contains("build.py")).findFirst().orElseThrow();
+        assertEquals(codeSpan.bgArgb(), 0xFF1E232D, "inline code bg highlight must survive in scrollback");
+
+        // Verify end-of-line SGR reset prevents bleed into subsequent unstyled history rows
+        var unstyledSpan = unstyledLine.spans().stream().filter(s -> s.text().contains("UNSTYLED_NEXT_LINE")).findFirst().orElseThrow();
+        assertEquals(unstyledSpan.fgArgb(), AnsiTerminalBuffer.DEFAULT_FG_ARGB, "fg must reset at end of styled history line");
+        assertEquals(unstyledSpan.bgArgb(), AnsiTerminalBuffer.DEFAULT_BG_ARGB, "bg must reset at end of styled history line");
+        assertEquals(unstyledSpan.flagsMask(), 0, "style flags must reset at end of styled history line");
+
+        // Verify tiny budget safety with styled history (never exceeds budget, never slices mid-CSI)
+        java.util.regex.Pattern trailingPartialCsi = java.util.regex.Pattern.compile("\\033(\\[[0-9;:?>]*)?$");
+        int styledLineBytes = ("\033[1;38;2;88;166;255;48;2;22;27;34mWS-7\033[0m").length();
+        for (int b : new int[]{64, 128, 160, 256, Math.max(64, styledLineBytes + 32)}) {
+            byte[] tiny = src.exportAuthoritativeAnsiSnapshot(b);
+            assertTrue(tiny.length <= b, "Snapshot exceeded budget " + b);
+            String raw = new String(tiny, java.nio.charset.StandardCharsets.UTF_8);
+            assertFalse(trailingPartialCsi.matcher(raw).find(), "Budget " + b + " sliced mid-CSI: " + raw);
+        }
+    }
+
+    @Test
+    public void transparentFgAndBgNormalizeWithoutNoOpResetOrBlackEmit() throws Exception {
+        AnsiTerminalBuffer src = new AnsiTerminalBuffer(80, 4, 50);
+        // Inject a history line carrying alpha==0 fgArgb and bgArgb
+        java.lang.reflect.Method pushHist = AnsiTerminalBuffer.class.getDeclaredMethod("pushHistoryLine", AnsiTerminalBuffer.StyledLine.class);
+        pushHist.setAccessible(true);
+        AnsiTerminalBuffer.StyledLine transHist = new AnsiTerminalBuffer.StyledLine(
+                1L,
+                java.util.List.of(
+                        new AnsiTerminalBuffer.StyledSpan("TRANS_FG_BG", 0x00000000, 0x00000000, true, false, false, false, false),
+                        new AnsiTerminalBuffer.StyledSpan("AFTER_DEFAULT", AnsiTerminalBuffer.DEFAULT_FG_ARGB, AnsiTerminalBuffer.DEFAULT_BG_ARGB, true, false, false, false, false)),
+                false,
+                null);
+        pushHist.invoke(src, transHist);
+
+        // Inject an active screen row transitioning from bg=0x00000000 (alpha==0) to DEFAULT_BG_ARGB with bold+fg preserved
+        java.lang.reflect.Field screenField = AnsiTerminalBuffer.class.getDeclaredField("screen");
+        screenField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        java.util.ArrayList<Object> screenRows = (java.util.ArrayList<Object>) screenField.get(src);
+        Object row0 = screenRows.get(0);
+        Class<?> mlCls = row0.getClass();
+        java.lang.reflect.Field touchedF = mlCls.getDeclaredField("touched");
+        touchedF.setAccessible(true);
+        touchedF.setBoolean(row0, true);
+        java.lang.reflect.Field lengthF = mlCls.getDeclaredField("length");
+        lengthF.setAccessible(true);
+        lengthF.setInt(row0, 2);
+        java.lang.reflect.Field cpsF = mlCls.getDeclaredField("codePoints");
+        cpsF.setAccessible(true);
+        int[] cps = (int[]) cpsF.get(row0);
+        java.lang.reflect.Field fgsF = mlCls.getDeclaredField("fgArgb");
+        fgsF.setAccessible(true);
+        int[] fgs = (int[]) fgsF.get(row0);
+        java.lang.reflect.Field bgsF = mlCls.getDeclaredField("bgArgb");
+        bgsF.setAccessible(true);
+        int[] bgs = (int[]) bgsF.get(row0);
+        java.lang.reflect.Field flsF = mlCls.getDeclaredField("flags");
+        flsF.setAccessible(true);
+        int[] fls = (int[]) flsF.get(row0);
+        cps[0] = 'A';
+        fgs[0] = 0xFF58A6FF;
+        bgs[0] = 0x00000000;
+        fls[0] = 1; // FLAG_BOLD
+        cps[1] = 'B';
+        fgs[1] = 0xFF58A6FF;
+        bgs[1] = AnsiTerminalBuffer.DEFAULT_BG_ARGB;
+        fls[1] = 1; // FLAG_BOLD
+
+        byte[] snap = src.exportAuthoritativeAnsiSnapshot(8192);
+        String raw = new String(snap, java.nio.charset.StandardCharsets.UTF_8);
+        assertFalse(raw.contains("48;2;0;0;0"), "Transparent bg must normalize to DEFAULT_BG_ARGB, never 48;2;0;0;0");
+        assertFalse(raw.contains("38;2;0;0;0"), "Transparent fg must normalize to DEFAULT_FG_ARGB, never 38;2;0;0;0");
+
+        AnsiTerminalBuffer dst = new AnsiTerminalBuffer(80, 4, 50);
+        dst.resetForReplay(80, 4);
+        dst.feedBytes(snap);
+        var lines = dst.snapshotLines(true);
+        var histLine = lines.stream().filter(l -> l.plainText().contains("TRANS_FG_BG")).findFirst().orElseThrow();
+        var transSpan = histLine.spans().stream().filter(s -> s.text().contains("TRANS_FG_BG")).findFirst().orElseThrow();
+        assertEquals(transSpan.fgArgb(), AnsiTerminalBuffer.DEFAULT_FG_ARGB);
+        assertEquals(transSpan.bgArgb(), AnsiTerminalBuffer.DEFAULT_BG_ARGB);
+        assertTrue(transSpan.bold());
+
+        var activeLine = lines.stream().filter(l -> l.plainText().contains("AB")).findFirst().orElseThrow();
+        var bSpan = activeLine.spans().stream().filter(s -> s.text().contains("B")).findFirst().orElseThrow();
+        assertTrue(bSpan.bold(), "screenAnsi bg=0 -> DEFAULT_BG_ARGB transition must not emit spurious \\033[0m wiping bold");
+        assertEquals(bSpan.fgArgb(), 0xFF58A6FF, "screenAnsi bg=0 -> DEFAULT_BG_ARGB transition must preserve active fg");
+    }
 }

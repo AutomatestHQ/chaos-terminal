@@ -2,6 +2,8 @@ package io.shafthq.chaosterm.android;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -27,6 +29,13 @@ public final class OAuthRedirectActivity extends Activity {
 
     private volatile boolean handlingCallback = false;
     private volatile boolean uiDetached = false;
+    private LinearLayout rootView;
+    private LinearLayout cardView;
+    private GradientDrawable cardBg;
+    private ProgressBar spinnerView;
+    private TextView titleView;
+    private TextView subtitleView;
+    private float densityPx = 1f;
 
     static boolean isValidRedirectComponents(
             String expectedScheme, String scheme, String authority, String host, String path) {
@@ -65,6 +74,41 @@ public final class OAuthRedirectActivity extends Activity {
         palette.applySystemBars(getWindow());
         setContentView(buildQuantumProgressView(palette));
         processRedirectIntent(getIntent(), false);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applyThemePalette(newConfig);
+    }
+
+    private void applyThemePalette(Configuration config) {
+        if (uiDetached || isFinishing() || isDestroyed()) {
+            return;
+        }
+        densityPx = getResources().getDisplayMetrics().density;
+        Configuration effectiveCfg = (config != null) ? config : getResources().getConfiguration();
+        ThemePalette palette = ThemePalette.resolve(effectiveCfg, ThemePalette.loadThemeMode(this));
+        palette.applySystemBars(getWindow());
+        if (rootView != null) {
+            rootView.setBackgroundColor(palette.bgVoid);
+        }
+        if (cardBg != null) {
+            cardBg.setColor(palette.bgElevated);
+            cardBg.setStroke(Math.max(1, Math.round(1.5f * densityPx)), palette.accentBlue);
+            if (cardView != null) {
+                cardView.setBackground(cardBg);
+            }
+        }
+        if (spinnerView != null) {
+            spinnerView.setIndeterminateTintList(ColorStateList.valueOf(palette.accentCyan));
+        }
+        if (titleView != null) {
+            titleView.setTextColor(palette.textPrimary);
+        }
+        if (subtitleView != null) {
+            subtitleView.setTextColor(palette.textMuted);
+        }
     }
 
     @Override
@@ -148,27 +192,33 @@ public final class OAuthRedirectActivity extends Activity {
     private LinearLayout buildQuantumProgressView(ThemePalette palette) {
         ThemePalette pal = (palette != null) ? palette : ThemePalette.DARK;
         float density = getResources().getDisplayMetrics().density;
+        densityPx = density;
         int pad24 = Math.round(24f * density);
         int pad16 = Math.round(16f * density);
 
         LinearLayout root = new LinearLayout(this);
+        rootView = root;
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER);
         root.setBackgroundColor(pal.bgVoid);
         root.setPadding(pad24, pad24, pad24, pad24);
 
         LinearLayout card = new LinearLayout(this);
+        cardView = card;
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER_HORIZONTAL);
         card.setPadding(pad24, pad24, pad24, pad24);
-        GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(pal.bgElevated);
-        cardBg.setCornerRadius(20f * density);
-        cardBg.setStroke(Math.max(1, Math.round(1.5f * density)), pal.accentBlue);
-        card.setBackground(cardBg);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(pal.bgElevated);
+        bg.setCornerRadius(20f * density);
+        bg.setStroke(Math.max(1, Math.round(1.5f * density)), pal.accentBlue);
+        cardBg = bg;
+        card.setBackground(bg);
         card.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
 
         ProgressBar spinner = new ProgressBar(this);
+        spinnerView = spinner;
+        spinner.setIndeterminateTintList(ColorStateList.valueOf(pal.accentCyan));
         spinner.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         spinner.setContentDescription("Verifying Google PKCE sign-in");
         card.addView(
@@ -177,6 +227,7 @@ public final class OAuthRedirectActivity extends Activity {
                         Math.round(48f * density), Math.round(48f * density)));
 
         TextView title = new TextView(this);
+        titleView = title;
         title.setText("Verifying Google PKCE & Keystore Seal");
         title.setTextColor(pal.textPrimary);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -190,6 +241,7 @@ public final class OAuthRedirectActivity extends Activity {
         card.addView(title, titleLp);
 
         TextView subtitle = new TextView(this);
+        subtitleView = subtitle;
         subtitle.setText("Exchanging S256 challenge and binding OIDC identity...");
         subtitle.setTextColor(pal.textMuted);
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);

@@ -2,6 +2,8 @@ package io.shafthq.chaosterm.android;
 
 import android.app.Activity;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.os.Build;
 import android.os.Handler;
@@ -821,11 +823,15 @@ final class ViewportScrollAndZoomController {
         terminalListView.setDivider(null);
         terminalListView.setDividerHeight(0);
         terminalListView.setBackgroundColor(pal.terminalBg);
-        terminalListView.setClipToPadding(false);
+        terminalListView.setClipToPadding(true);
         terminalListView.setPadding(0, dp(6), 0, dp(12));
+        terminalListView.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
         terminalListView.setVerticalScrollBarEnabled(true);
-        terminalListView.setScrollbarFadingEnabled(false);
+        terminalListView.setScrollbarFadingEnabled(true);
+        terminalListView.setScrollBarDefaultDelayBeforeFade(900);
+        terminalListView.setScrollBarFadeDuration(250);
         terminalListView.setFastScrollEnabled(false);
+        applyThemedScrollbarDrawables(pal);
         terminalListView.setTranscriptMode(AbsListView.TRANSCRIPT_MODE_DISABLED);
         terminalListView.setLayoutAnimation(null);
         terminalListView.setScrollingCacheEnabled(false);
@@ -894,7 +900,13 @@ final class ViewportScrollAndZoomController {
                             lastObservedListHeightPx = vh;
                         }
                         if (listHeightChangedNow) {
-                            syncJumpPillUi();
+                            if (!activeListTouchDown
+                                    && !userTouchGestureArmedFling
+                                    && ctrl.isFollowingTail()) {
+                                applyScrollAction(ctrl.onViewportHeightOrFontChanged());
+                            } else {
+                                syncJumpPillUi();
+                            }
                             return;
                         }
                         if (programmaticSmoothScrollActive
@@ -2112,10 +2124,8 @@ final class ViewportScrollAndZoomController {
         TerminalScrollController ctrl = activeScrollController();
         boolean inAlt = isActiveInAltScreen();
         if (terminalListView != null) {
-            boolean wantFastScroll =
-                    !inAlt && terminalAdapter != null && terminalAdapter.getCount() > 80;
-            if (terminalListView.isFastScrollEnabled() != wantFastScroll) {
-                terminalListView.setFastScrollEnabled(wantFastScroll);
+            if (terminalListView.isFastScrollEnabled()) {
+                terminalListView.setFastScrollEnabled(false);
             }
         }
         // ADV2-UX-03 & Pillar 4.2: Hide immediately in alt-screen (unless wheel-up escape hatch is active) or FOLLOWING_TAIL.
@@ -2316,14 +2326,6 @@ final class ViewportScrollAndZoomController {
             terminalAdapter.setScrollPaused(false);
         }
 
-        if (currentListScrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
-            try {
-                terminalListView.smoothScrollBy(0, 0);
-            } catch (RuntimeException ignored) {
-            }
-            currentListScrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
-        }
-
         int count = terminalAdapter.getCount();
         if (count <= 0) {
             pendingLayoutPinSessionId = null;
@@ -2357,6 +2359,14 @@ final class ViewportScrollAndZoomController {
                         });
             }
             return;
+        }
+
+        if (currentListScrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
+            try {
+                terminalListView.smoothScrollBy(0, 0);
+            } catch (RuntimeException ignored) {
+            }
+            currentListScrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
         }
 
         final boolean effectiveForceReset = this.pendingForceSelectionReset;
@@ -2403,6 +2413,7 @@ final class ViewportScrollAndZoomController {
         }
         if (terminalListView != null) {
             terminalListView.setBackgroundColor(pal.terminalBg);
+            applyThemedScrollbarDrawables(pal);
         }
         if (ultrawideSyncStrip != null) {
             ultrawideSyncStrip.setBackground(
@@ -2432,6 +2443,22 @@ final class ViewportScrollAndZoomController {
         styleJumpPillBackground(pal);
         String activeSessionId = host.activeSessionId();
         updateZoomAndFitUi(wsClient != null ? wsClient.getSession(activeSessionId) : null);
+    }
+
+    private void applyThemedScrollbarDrawables(ThemePalette pal) {
+        if (terminalListView == null || pal == null) {
+            return;
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            GradientDrawable thumb = new GradientDrawable();
+            thumb.setShape(GradientDrawable.RECTANGLE);
+            thumb.setColor(pal.scrollbarThumbArgb());
+            thumb.setCornerRadius(dp(2));
+            thumb.setSize(Math.max(2, dp(3)), Math.max(dp(24), 24));
+            terminalListView.setVerticalScrollbarThumbDrawable(
+                    new InsetDrawable(thumb, 0, dp(2), dp(2), dp(2)));
+            terminalListView.setVerticalScrollbarTrackDrawable(new ColorDrawable(0x00000000));
+        }
     }
 
     private int dp(int value) {
