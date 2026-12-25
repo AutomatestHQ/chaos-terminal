@@ -915,8 +915,8 @@ final class TerminalKeyDockController {
         GradientDrawable sendCircle = new GradientDrawable();
         sendCircle.setShape(GradientDrawable.OVAL);
         sendCircle.setSize(dp(44), dp(44));
-        sendCircle.setColor(pal.accentBlue);
-        sendCircle.setStroke(dp(1), pal.accentCyan);
+        sendCircle.setColor(pal.jumpPillFill);
+        sendCircle.setStroke(0, 0);
         sendButton.setBackground(new InsetDrawable(sendCircle, dp(2)));
         sendButton.setImageDrawable(
                 TerminalVectorIcons.createSendArrowDrawable(density, 0xFFFFFFFF));
@@ -1032,10 +1032,13 @@ final class TerminalKeyDockController {
         // Center Scrollable Primary Keys (expands to full-width flex row on >= 640dp desktop/landscape)
         primaryKeyStripScroll = new HorizontalScrollView(activity);
         primaryKeyStripScroll.setHorizontalScrollBarEnabled(false);
+        primaryKeyStripScroll.setHorizontalFadingEdgeEnabled(false);
+        primaryKeyStripScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        primaryKeyStripScroll.setBackgroundColor(0x00000000);
         primaryKeyStripScroll.setFillViewport(true);
         primaryKeyStripScroll.setClipChildren(true);
         primaryKeyStripScroll.setClipToPadding(true);
-        primaryKeyStripScroll.setPadding(0, 0, dp(8), 0);
+        primaryKeyStripScroll.setPadding(0, 0, 0, 0);
         primaryKeyStripRow = new LinearLayout(activity);
         primaryKeyStripRow.setOrientation(LinearLayout.HORIZONTAL);
         primaryKeyStripRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1099,7 +1102,7 @@ final class TerminalKeyDockController {
         fnTrayToggleBtn.setOnClickListener(v -> setFnTrayExpanded(!fnTrayExpanded));
         LinearLayout.LayoutParams fnLp =
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
-        fnLp.setMarginStart(dp(8));
+        fnLp.setMarginStart(dp(6));
         strip.addView(fnTrayToggleBtn, fnLp);
 
         return strip;
@@ -2975,8 +2978,8 @@ final class TerminalKeyDockController {
             GradientDrawable sendCircle = new GradientDrawable();
             sendCircle.setShape(GradientDrawable.OVAL);
             sendCircle.setSize(dp(44), dp(44));
-            sendCircle.setColor(pal.accentBlue);
-            sendCircle.setStroke(dp(1), pal.accentCyan);
+            sendCircle.setColor(pal.jumpPillFill);
+            sendCircle.setStroke(0, 0);
             sendButton.setBackground(new InsetDrawable(sendCircle, dp(2)));
             sendButton.setImageDrawable(
                     TerminalVectorIcons.createSendArrowDrawable(density, 0xFFFFFFFF));

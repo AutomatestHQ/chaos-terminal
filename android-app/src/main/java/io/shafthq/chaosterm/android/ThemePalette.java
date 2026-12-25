@@ -3,6 +3,7 @@ package io.shafthq.chaosterm.android;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.view.View;
 import android.view.Window;
@@ -281,6 +282,7 @@ public final class ThemePalette {
             return;
         }
         try {
+            window.setBackgroundDrawable(new ColorDrawable(bgCarbon));
             View decor = window.getDecorView();
             if (decor != null) {
                 // Ensure API 35+ edge-to-edge system bar inset surfaces match bgCarbon cleanly
@@ -311,6 +313,21 @@ public final class ThemePalette {
             }
         } catch (RuntimeException ignored) {
         }
+    }
+
+    /** Caliber v2.0 4-Color Runtime Status Channel exception for live running sessions. */
+    public int statusRunningFg() {
+        return isLight ? 0xFF0369A1 : 0xFF38BDF8;
+    }
+
+    /** Calm semantic border stroke for live running pills (>= 3.0:1 UI non-text contrast). */
+    public int statusRunningStroke() {
+        return isLight ? 0xFF0369A1 : 0xFF0284C7;
+    }
+
+    /** Semi-transparent Caliber overlay scrollbar thumb ARGB for active scroll gestures. */
+    public int scrollbarThumbArgb() {
+        return isLight ? 0x7A475569 : 0x88526378;
     }
 
     public int mapTerminalBg(int rawBgArgb) {

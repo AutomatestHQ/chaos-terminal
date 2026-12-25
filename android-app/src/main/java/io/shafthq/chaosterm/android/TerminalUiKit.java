@@ -1724,6 +1724,7 @@ final class TerminalUiKit {
         GradientDrawable tabCounterSquareBg;
         View unreadTabDotView;
         GradientDrawable unreadTabDotBg;
+        boolean lastAnyUnreadNeedsInput;
         TextView topSessionTitleView;
         LinearLayout topSubtitleRow;
         TextView topSessionStatePillView;
@@ -2097,8 +2098,8 @@ final class TerminalUiKit {
             unreadTabDotView = new View(activity);
             unreadTabDotBg = new GradientDrawable();
             unreadTabDotBg.setShape(GradientDrawable.OVAL);
-            unreadTabDotBg.setColor(pal.accentCyan);
-            unreadTabDotBg.setStroke(Math.max(1, d(1)), pal.bgCarbon);
+            unreadTabDotBg.setColor(pal.statusRunningFg());
+            unreadTabDotBg.setStroke(Math.max(2, d(1)), pal.bgCarbon);
             unreadTabDotView.setBackground(unreadTabDotBg);
             unreadTabDotView.setVisibility(View.GONE);
             FrameLayout.LayoutParams dotLp =
@@ -2255,7 +2256,8 @@ final class TerminalUiKit {
 
             offlineRetryBtn =
                     createCompactBannerButton(
-                            activity, "Retry Now", pal.jumpPillFill, pal.jumpPillText, pal.border);
+                            activity, "Retry Now", pal.jumpPillFill, pal.jumpPillText, pal.jumpPillFill);
+            offlineRetryBtn.setBackground(roundedSurface(pal.jumpPillFill, d(12), 0, 0));
             offlineRetryBtn.setContentDescription("Retry mTLS tunnel connection immediately");
             offlineRetryBtn.setOnClickListener(v -> actions.onRetryReconnectNow());
             offlineBannerView.addView(offlineRetryBtn);
@@ -2294,7 +2296,7 @@ final class TerminalUiKit {
             partialReplayBannerView.setGravity(Gravity.CENTER_VERTICAL);
             partialReplayBannerView.setElevation(d(4));
             partialReplayBannerView.setBackground(
-                    roundedSurface(pal.rawCyanTint, d(8), d(1), pal.border));
+                    roundedSurface(pal.rawCyanTint, d(12), d(1), pal.border));
             partialReplayBannerView.setMinimumHeight(d(28));
             partialReplayBannerView.setPadding(d(10), 0, d(6), 0);
             partialReplayBannerView.setVisibility(View.GONE);
@@ -2372,12 +2374,12 @@ final class TerminalUiKit {
                             "View & Answer",
                             pal.jumpPillFill,
                             pal.jumpPillText,
-                            pal.accentCyan);
+                            pal.jumpPillFill);
             agentQuestionAnswerBtn.setMinHeight(d(MIN_TOUCH_TARGET_DP));
             agentQuestionAnswerBtn.setMinimumHeight(d(MIN_TOUCH_TARGET_DP));
             agentQuestionAnswerBtn.setBackground(
                     new InsetDrawable(
-                            roundedSurface(pal.jumpPillFill, d(12), d(1), pal.accentCyan),
+                            roundedSurface(pal.jumpPillFill, d(12), 0, 0),
                             0,
                             d(7),
                             0,
@@ -2659,7 +2661,8 @@ final class TerminalUiKit {
                             "+  Spawn ChaosTerminal",
                             pal.jumpPillFill,
                             pal.jumpPillText,
-                            pal.accentCyan);
+                            pal.jumpPillFill);
+            emptySpawnBtn.setBackground(roundedSurface(pal.jumpPillFill, d(24), 0, 0));
             emptySpawnBtn.setOnClickListener(v -> actions.onQuickNewTerminal());
             LinearLayout.LayoutParams ctaLp =
                     new LinearLayout.LayoutParams(
@@ -2768,10 +2771,13 @@ final class TerminalUiKit {
                 boolean hasUnread,
                 boolean anyUnreadNeedsInput,
                 ThemePalette pal) {
+            this.lastAnyUnreadNeedsInput = anyUnreadNeedsInput;
             tabCounterSquareText.setText(Integer.toString(tabCount));
             if (unreadTabDotView != null) {
                 if (unreadTabDotBg != null) {
-                    unreadTabDotBg.setColor(anyUnreadNeedsInput ? pal.amber : pal.accentCyan);
+                    unreadTabDotBg.setColor(
+                            anyUnreadNeedsInput ? pal.amber : pal.statusRunningFg());
+                    unreadTabDotBg.setStroke(Math.max(2, d(1)), pal.bgCarbon);
                 }
                 unreadTabDotView.setVisibility(hasUnread ? View.VISIBLE : View.GONE);
             }
@@ -2834,8 +2840,8 @@ final class TerminalUiKit {
                 pillStrokeColor = pal.red;
                 pillFillColor = pal.amberTint;
             } else if (active.isWorking()) {
-                pillTextColor = pal.accentCyan;
-                pillStrokeColor = pal.accentCyan;
+                pillTextColor = pal.statusRunningFg();
+                pillStrokeColor = pal.statusRunningStroke();
                 pillFillColor = pal.rawCyanTint;
             } else if (active.isTaskFinished()) {
                 pillTextColor = pal.emerald;
@@ -2847,8 +2853,8 @@ final class TerminalUiKit {
                 pillFillColor = pal.bgElevated;
             } else {
                 boolean hasSubHistory = !active.cachedSubagents().isEmpty();
-                pillTextColor = hasSubHistory ? pal.accentCyan : pal.textMuted;
-                pillStrokeColor = hasSubHistory ? pal.accentBlue : pal.divider;
+                pillTextColor = hasSubHistory ? pal.statusRunningFg() : pal.textMuted;
+                pillStrokeColor = hasSubHistory ? pal.statusRunningStroke() : pal.divider;
                 pillFillColor = pal.bgElevated;
             }
             bindAgentQuestionBanner(active, pal);
@@ -3036,14 +3042,28 @@ final class TerminalUiKit {
             if (topBarBorderView != null) {
                 topBarBorderView.setBackgroundColor(pal.divider);
             }
+            if (topHudHeaderSlot != null) {
+                topHudHeaderSlot.setBackgroundColor(pal.bgCarbon);
+            }
+            if (foregroundAlertHudChip != null) {
+                boolean needsInput = foregroundAlertOpenQuestionSheet;
+                int alertFg = needsInput ? pal.amber : pal.emerald;
+                int alertStroke = needsInput ? pal.red : pal.emerald;
+                int alertFill = needsInput ? pal.amberTint : pal.emeraldTint;
+                foregroundAlertHudChip.setTextColor(alertFg);
+                foregroundAlertHudBg =
+                        roundedSurface(alertFill, d(12), Math.max(2, d(1)), alertStroke);
+                foregroundAlertHudChip.setBackground(foregroundAlertHudBg);
+            }
             if (tabCounterSquareText != null && tabCounterSquareBg != null) {
                 tabCounterSquareText.setTextColor(pal.textPrimary);
                 tabCounterSquareBg.setColor(pal.bgElevated);
                 tabCounterSquareBg.setStroke(Math.max(2, d(2)), pal.accentBlue);
             }
             if (unreadTabDotBg != null) {
-                unreadTabDotBg.setColor(pal.accentCyan);
-                unreadTabDotBg.setStroke(Math.max(1, d(1)), pal.bgCarbon);
+                unreadTabDotBg.setColor(
+                        lastAnyUnreadNeedsInput ? pal.amber : pal.statusRunningFg());
+                unreadTabDotBg.setStroke(Math.max(2, d(1)), pal.bgCarbon);
             }
             float density = activity.getResources().getDisplayMetrics().density;
             if (topSessionTitleView != null) {
@@ -3077,7 +3097,7 @@ final class TerminalUiKit {
                 offlineBannerText.setTextColor(pal.textPrimary);
                 offlineRetryBtn.setTextColor(pal.jumpPillText);
                 offlineRetryBtn.setBackground(
-                        roundedSurface(pal.jumpPillFill, d(12), d(1), pal.border));
+                        roundedSurface(pal.jumpPillFill, d(12), 0, 0));
             }
             if (errorBannerView != null) {
                 errorBannerView.setBackgroundColor(pal.redTint);
@@ -3107,7 +3127,7 @@ final class TerminalUiKit {
                 agentQuestionAnswerBtn.setTextColor(pal.jumpPillText);
                 agentQuestionAnswerBtn.setBackground(
                         new InsetDrawable(
-                                roundedSurface(pal.jumpPillFill, d(12), d(1), pal.accentCyan),
+                                roundedSurface(pal.jumpPillFill, d(12), 0, 0),
                                 0,
                                 d(7),
                                 0,
@@ -3140,7 +3160,7 @@ final class TerminalUiKit {
                 emptySubView.setTextColor(pal.textMuted);
                 emptySpawnBtn.setTextColor(pal.jumpPillText);
                 emptySpawnBtn.setBackground(
-                        roundedSurface(pal.jumpPillFill, d(24), d(1), pal.accentCyan));
+                        roundedSurface(pal.jumpPillFill, d(24), 0, 0));
             }
             if (loadingHandshakeCard != null) {
                 loadingHandshakeCard.setBackground(

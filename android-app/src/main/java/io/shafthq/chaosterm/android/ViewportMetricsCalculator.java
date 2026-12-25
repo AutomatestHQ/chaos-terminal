@@ -63,7 +63,11 @@ public final class ViewportMetricsCalculator {
         return new TapCoordinates(adapterPos, screenRow1Based, col1Based, inLiveViewport);
     }
 
-    private static final int SCROLLBAR_RESERVE_DP = 2;
+    private static final int SCROLLBAR_RESERVE_DP = 4;
+    static final String SAMPLE_64_BOX_LIGHT =
+            "────────────────────────────────────────────────────────────────";
+    static final String SAMPLE_64_BOX_HEAVY =
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━";
     private static final String SAMPLE_64M =
             "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM";
     private static final String SAMPLE_64I =
@@ -306,7 +310,8 @@ public final class ViewportMetricsCalculator {
                 cachedNormalPaint.setTextSize(pxSize);
                 float normalM = cachedNormalPaint.measureText(SAMPLE_64M) / 64.0f;
                 float normalI = cachedNormalPaint.measureText(SAMPLE_64I) / 64.0f;
-                float tuiAdv = cachedNormalPaint.measureText(SAMPLE_TUI_GLYPHS) / SAMPLE_TUI_GLYPHS.length();
+                float tuiAdv =
+                        measureMaxBoxAndTuiGlyphAdvance(cachedNormalPaint, normalM);
                 float baseAdv =
                         (Math.abs(normalM - normalI) <= 0.35f)
                                 ? normalM
@@ -325,6 +330,33 @@ public final class ViewportMetricsCalculator {
                 return 0f;
             }
         }
+    }
+
+    static float clampFallbackBoxGlyphAdvance(float asciiBaseAdvance, float candidateBoxAdvance) {
+        if (asciiBaseAdvance <= 0f || Float.isNaN(asciiBaseAdvance) || Float.isInfinite(asciiBaseAdvance)) {
+            return (Float.isNaN(candidateBoxAdvance)
+                            || Float.isInfinite(candidateBoxAdvance)
+                            || candidateBoxAdvance <= 0f)
+                    ? 0f
+                    : candidateBoxAdvance;
+        }
+        if (candidateBoxAdvance <= asciiBaseAdvance
+                || Float.isNaN(candidateBoxAdvance)
+                || Float.isInfinite(candidateBoxAdvance)) {
+            return asciiBaseAdvance;
+        }
+        // Cap fallback box-drawing expansion at 1.25x ASCII cell pitch so 1.10-1.15x One UI / Noto
+        // box-drawing horizontal rules never soft-wrap, while pathological 2-cell CJK glyphs cannot
+        // collapse terminal column count in half.
+        return Math.min(candidateBoxAdvance, asciiBaseAdvance * 1.25f);
+    }
+
+    private static float measureMaxBoxAndTuiGlyphAdvance(TextPaint paint, float asciiBaseAdv) {
+        float avgMix = paint.measureText(SAMPLE_TUI_GLYPHS) / SAMPLE_TUI_GLYPHS.length();
+        float boxLight = paint.measureText(SAMPLE_64_BOX_LIGHT) / 64.0f;
+        float boxHeavy = paint.measureText(SAMPLE_64_BOX_HEAVY) / 64.0f;
+        float rawMax = Math.max(avgMix, Math.max(boxLight, boxHeavy));
+        return clampFallbackBoxGlyphAdvance(asciiBaseAdv, rawMax);
     }
 
     private static float measureFontHeightWithTextPaint(float pxSize) {
