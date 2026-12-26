@@ -25,3 +25,11 @@ Forbidden in all `ChaosTerminal` brand/icon assets: `#005596` (Krypton Sapphire,
 - [`play-store-512.png`](play-store-512.png) — opaque `512x512` `#FFFFFF` RGB Play Store raster
 - [`brand-manifest.json`](brand-manifest.json) — SHA-256 parity manifest for SVGs, Play Store PNG, and Android drawables
 - Android adaptive icon (`android-app/src/main/res/`): `108x108dp` `#FFFFFF` background, `0.0703125` foreground at `(18, 18)` (`r_max = 29.33dp < 33dp`), `#000000` monochrome silhouette, `24dp` `#FFFFFF` status-bar glyph, and `24dp` Calm-Canvas tile for Pairing/Drawer UI.
+
+## Caliber Duo v1.0.0 Wide-Header Lockups & Fonts (`CAL-FONT-CT-E1`, `#218`)
+
+Synced from `AutomatestHQ/automatest-brain@7e3674ec` (`brand/caliber-v2/`):
+
+- [`../../assets/brand/chaos-terminal-lockup-light.svg`](../../assets/brand/chaos-terminal-lockup-light.svg) · [`../../assets/brand/chaos-terminal-lockup-dark.svg`](../../assets/brand/chaos-terminal-lockup-dark.svg) (`1148.7x240`, Space-Separated Title Case `Chaos Terminal`, `0%` `#005596` Sapphire).
+- [`../../assets/fonts/caliber-duo/`](../../assets/fonts/caliber-duo/caliber-duo-font-manifest.json): verified `CaliberDisplay-SemiBold.woff2`, `CaliberText-Medium.woff2`, `CaliberText-Regular.woff2`, `caliber-duo.css`, and `caliber-duo-font-manifest.json`.
+- **`pendingUpstream` (omitted honestly until clean upstream upload):** `CaliberDisplay-Bold.woff2` (Drive `1L1TP2_GBbolctWyJ8m7n-CFrv9ADqkaK` truncated to `3503 B` vs expected `3504 B`, Brotli decompression failure; `@font-face` rule omitted from `caliber-duo.css`) and `.ttf` masters (`CaliberDisplay-Bold.ttf`, `CaliberDisplay-SemiBold.ttf`, `CaliberText-Regular.ttf`) for `android-app/src/main/res/font/`.

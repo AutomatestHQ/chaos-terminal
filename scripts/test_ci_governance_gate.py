@@ -1816,6 +1816,35 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             errs = cgg.check_brand(root, require_present=True)
             self.assertTrue(any("missing or symlinked Java UI directory" in e for e in errs), errs)
 
+    def test_caliber_duo_assets_gate_and_pending_upstream(self) -> None:
+        import shutil
+
+        # 1. Real repo assets/brand & assets/fonts/caliber-duo pass cleanly
+        self.assertEqual(cgg._check_caliber_duo_assets(REPO_ROOT), [])
+
+        # 2. Mutated copy catches corrupt Bold WOFF2 presence, @font-face leak, remote URL, and wrong aria-label
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            shutil.copytree(REPO_ROOT / "assets", root / "assets")
+            (root / "assets/fonts/caliber-duo/CaliberDisplay-Bold.woff2").write_bytes(b"corrupt")
+            css_p = root / "assets/fonts/caliber-duo/caliber-duo.css"
+            css_p.write_text(
+                css_p.read_text(encoding="utf-8")
+                + "\n@font-face { src: url('./CaliberDisplay-Bold.woff2') format('woff2'); }\n"
+                + "@font-face { src: url('https://cdn.example/x.woff2') format('woff2'); }\n",
+                encoding="utf-8",
+            )
+            lk_p = root / "assets/brand/chaos-terminal-lockup-light.svg"
+            lk_p.write_text(
+                lk_p.read_text(encoding="utf-8").replace('aria-label="Chaos Terminal"', 'aria-label="ChaosTerminal"'),
+                encoding="utf-8",
+            )
+            errs = cgg._check_caliber_duo_assets(root)
+            self.assertTrue(any("CaliberDisplay-Bold.woff2" in e and "must not be committed" in e for e in errs), errs)
+            self.assertTrue(any("disallowed/pending font URL './CaliberDisplay-Bold.woff2'" in e for e in errs), errs)
+            self.assertTrue(any("non-local font URL 'https://cdn.example/x.woff2'" in e for e in errs), errs)
+            self.assertTrue(any("aria-label='ChaosTerminal'" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

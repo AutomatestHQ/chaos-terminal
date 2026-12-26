@@ -2508,6 +2508,128 @@ def check_brand(repo_root: Path, *, require_present: bool = False) -> list[str]:
             if re.search(r"\brecreate\s*\(", ocode):
                 errors.append("OAuthRedirectActivity.java: Activity.recreate() forbidden during PKCE flow")
 
+    errors.extend(_check_caliber_duo_assets(repo_root))
+    return errors
+
+
+def _check_caliber_duo_assets(repo_root: Path) -> list[str]:
+    """Audit Caliber Duo v1.0.0 assets under assets/brand/ and assets/fonts/caliber-duo/ when present."""
+    errors: list[str] = []
+    assets_brand_dir = repo_root / "assets" / "brand"
+    if assets_brand_dir.is_symlink():
+        errors.append("assets/brand: symlink directory forbidden")
+    elif assets_brand_dir.is_dir():
+        for svg_p in sorted(assets_brand_dir.rglob("*.svg")):
+            rel_sub = svg_p.relative_to(assets_brand_dir).as_posix()
+            rel_full = svg_p.relative_to(repo_root).as_posix()
+            confined, p_err = _resolve_confined_manifest_path(assets_brand_dir, rel_sub, rel_full)
+            if p_err is not None or confined is None:
+                errors.append(p_err or f"{rel_full}: unconfined SVG")
+                continue
+            errors.extend(_audit_caliber_svg(confined, repo_root, require_mlhvz=True))
+            if svg_p.name.startswith("chaos-terminal-lockup-"):
+                try:
+                    raw_svg = confined.read_text(encoding="utf-8")
+                    el = None if _CALIBER_XML_DOCTYPE_RE.search(raw_svg) else ET.fromstring(raw_svg)
+                except (OSError, UnicodeError, ET.ParseError):
+                    el = None
+                if el is not None and el.attrib.get("aria-label") != "Chaos Terminal":
+                    errors.append(
+                        f"{rel_full}: aria-label={el.attrib.get('aria-label')!r} != 'Chaos Terminal'"
+                    )
+
+    fonts_dir = repo_root / "assets" / "fonts" / "caliber-duo"
+    if fonts_dir.is_symlink():
+        errors.append("assets/fonts/caliber-duo: symlink directory forbidden")
+        return errors
+    if not fonts_dir.is_dir():
+        return errors
+    for anc in (repo_root / "assets", repo_root / "assets" / "fonts"):
+        if anc.is_symlink():
+            errors.append(f"{anc.relative_to(repo_root).as_posix()}: symlink ancestor forbidden")
+            return errors
+
+    mf_path, mf_err = _resolve_confined_manifest_path(
+        fonts_dir, "caliber-duo-font-manifest.json", "assets/fonts/caliber-duo/caliber-duo-font-manifest.json"
+    )
+    if mf_err is not None or mf_path is None:
+        return errors + [mf_err or "assets/fonts/caliber-duo/caliber-duo-font-manifest.json: missing"]
+    try:
+        mf = json.loads(mf_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return errors + [f"assets/fonts/caliber-duo/caliber-duo-font-manifest.json: invalid JSON ({exc})"]
+
+    for key, expected_val in (
+        ("schema", "caliber-font-manifest/v1"),
+        ("geometry", "caliber-v1"),
+        ("fontSuiteId", "caliber-duo-v1"),
+    ):
+        if mf.get(key) != expected_val:
+            errors.append(
+                f"assets/fonts/caliber-duo/caliber-duo-font-manifest.json: {key}={mf.get(key)!r} != {expected_val!r}"
+            )
+
+    pending = mf.get("pendingUpstream") if isinstance(mf.get("pendingUpstream"), dict) else {}
+    corrupt_files: set[str] = set()
+    for item in pending.get("corruptWoff2") or []:
+        if isinstance(item, dict) and isinstance(item.get("file"), str) and item["file"]:
+            corrupt_files.add(item["file"])
+
+    expected_woff2: set[str] = set()
+    for entry in mf.get("fonts") or []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("woff2"), dict):
+            errors.append("assets/fonts/caliber-duo/caliber-duo-font-manifest.json: invalid font entry")
+            continue
+        wmeta = entry["woff2"]
+        wfile = str(wmeta.get("file") or "")
+        if not wfile or "/" in wfile or "\\" in wfile or wfile in {".", ".."}:
+            errors.append(f"assets/fonts/caliber-duo/caliber-duo-font-manifest.json: unsafe woff2.file {wfile!r}")
+            continue
+        wrel = f"assets/fonts/caliber-duo/{wfile}"
+        if wfile in corrupt_files:
+            if (fonts_dir / wfile).exists() or (fonts_dir / wfile).is_symlink():
+                errors.append(f"{wrel}: corrupt pendingUpstream WOFF2 must not be committed")
+            continue
+        expected_woff2.add(wfile)
+        wpath, w_err = _resolve_confined_manifest_path(fonts_dir, wfile, wrel)
+        if w_err is not None or wpath is None:
+            errors.append(w_err or f"{wrel}: missing verified WOFF2 asset")
+            continue
+        raw = wpath.read_bytes()
+        if len(raw) != wmeta.get("bytes"):
+            errors.append(f"{wrel}: byte length {len(raw)} != manifest {wmeta.get('bytes')}")
+        if hashlib.sha256(raw).hexdigest() != wmeta.get("sha256"):
+            errors.append(f"{wrel}: sha256 mismatch against caliber-duo-font-manifest.json")
+        if len(raw) < 48 or len(raw) % 4 != 0:
+            errors.append(f"{wrel}: invalid WOFF2 size/alignment ({len(raw)} B)")
+        else:
+            sig, _flavor, hdr_len, num_tables, reserved, _sfnt_sz, comp_sz = struct.unpack(">4sIIHHII", raw[:24])
+            if sig != b"wOF2" or hdr_len != len(raw) or reserved != 0 or num_tables == 0 or comp_sz == 0:
+                errors.append(f"{wrel}: invalid WOFF2 header")
+
+    for disk_w in sorted(fonts_dir.glob("*.woff2")):
+        if disk_w.name not in expected_woff2:
+            errors.append(f"assets/fonts/caliber-duo/{disk_w.name}: unlisted or pendingUpstream WOFF2 file")
+
+    css_path, css_err = _resolve_confined_manifest_path(
+        fonts_dir, "caliber-duo.css", "assets/fonts/caliber-duo/caliber-duo.css"
+    )
+    if css_err is not None or css_path is None:
+        errors.append(css_err or "assets/fonts/caliber-duo/caliber-duo.css: missing")
+    else:
+        css_raw = css_path.read_text(encoding="utf-8")
+        if "/*" in re.sub(r"/\*.*?\*/", "", css_raw, flags=re.S):
+            errors.append("assets/fonts/caliber-duo/caliber-duo.css: unclosed CSS comment")
+        css_clean = re.sub(r"/\*.*?\*/", "", css_raw, flags=re.S)
+        for m in re.finditer(r"url\(\s*(?:\"([^\"]*)\"|'([^']*)'|([^)\s\"']+))\s*\)", css_clean, re.I):
+            uval = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+            if not uval.startswith("./") or not uval.endswith(".woff2"):
+                errors.append(f"assets/fonts/caliber-duo/caliber-duo.css: non-local font URL {uval!r}")
+                continue
+            fname = uval[2:]
+            if "/" in fname or "\\" in fname or fname in corrupt_files or fname not in expected_woff2:
+                errors.append(f"assets/fonts/caliber-duo/caliber-duo.css: disallowed/pending font URL {uval!r}")
+
     return errors
 
 
