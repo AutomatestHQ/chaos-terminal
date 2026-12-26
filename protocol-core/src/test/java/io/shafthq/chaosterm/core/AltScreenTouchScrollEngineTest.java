@@ -73,5 +73,14 @@ public final class AltScreenTouchScrollEngineTest {
         Assert.assertFalse(
                 AltScreenTouchScrollEngine.containsSingleCellBoxOrBlockGlyph(
                         "delete-code: WZVVZY (one use, 30 min)"));
+
+        AnsiTerminalBuffer buf = new AnsiTerminalBuffer(58, 36, 100);
+        Assert.assertFalse(buf.alternateScrollEnabled());
+        buf.feedBytes("\u001B[?1007h".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        Assert.assertTrue(buf.alternateScrollEnabled());
+        buf.feedBytes("\u001B[?1007l".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        Assert.assertFalse(buf.alternateScrollEnabled());
+        buf.feedBytes("\u001B[?1007h\u001B[!p".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        Assert.assertFalse(buf.alternateScrollEnabled());
     }
 }

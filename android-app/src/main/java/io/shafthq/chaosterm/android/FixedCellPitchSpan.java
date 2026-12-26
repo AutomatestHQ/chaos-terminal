@@ -6,6 +6,7 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
+import android.text.SpannedString;
 import android.text.style.BackgroundColorSpan;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.ReplacementSpan;
@@ -16,6 +17,9 @@ import android.widget.ListAdapter;
 import android.widget.TextView;
 import android.widget.WrapperListAdapter;
 import io.shafthq.chaosterm.core.AltScreenTouchScrollEngine;
+import java.lang.ref.WeakReference;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * Normalizes contiguous 1-cell box-drawing, block-element, and Braille runs ({@code U+2500..U+259F},
@@ -29,6 +33,20 @@ final class FixedCellPitchSpan extends ReplacementSpan {
 
     interface FontSpSupplier {
         float currentFontSp();
+    }
+
+    private static final int MAX_ROW_CACHE_ENTRIES = 128;
+
+    private static final class CachedNormalizedRow {
+        final WeakReference<CharSequence> rawRef;
+        final float advPx;
+        final SpannedString normalized;
+
+        CachedNormalizedRow(CharSequence raw, float advPx, SpannedString normalized) {
+            this.rawRef = new WeakReference<>(raw);
+            this.advPx = advPx;
+            this.normalized = normalized;
+        }
     }
 
     private final int cellCount;
@@ -83,27 +101,34 @@ final class FixedCellPitchSpan extends ReplacementSpan {
         float targetW = cellCount * targetAdvancePx;
         int prevColor = paint.getColor();
         Paint.Style prevStyle = paint.getStyle();
-        if (explicitBgArgb != null && (explicitBgArgb.intValue() >>> 24) != 0) {
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(explicitBgArgb.intValue());
-            canvas.drawRect(x, top, x + targetW, bottom, paint);
+        try {
+            if (explicitBgArgb != null && (explicitBgArgb.intValue() >>> 24) != 0) {
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(explicitBgArgb.intValue());
+                canvas.drawRect(x, top, x + targetW, bottom, paint);
+                paint.setStyle(prevStyle);
+                paint.setColor(prevColor);
+            }
+            if (explicitFgArgb != null) {
+                paint.setColor(explicitFgArgb.intValue());
+            }
+            float rawW = paint.measureText(text, start, end);
+            if (rawW > 0.5f && Math.abs(rawW - targetW) > 0.25f) {
+                int save = canvas.save();
+                try {
+                    canvas.translate(x, 0f);
+                    canvas.scale(targetW / rawW, 1.0f);
+                    canvas.drawText(text, start, end, 0f, y, paint);
+                } finally {
+                    canvas.restoreToCount(save);
+                }
+            } else {
+                canvas.drawText(text, start, end, x, y, paint);
+            }
+        } finally {
             paint.setStyle(prevStyle);
             paint.setColor(prevColor);
         }
-        if (explicitFgArgb != null) {
-            paint.setColor(explicitFgArgb.intValue());
-        }
-        float rawW = paint.measureText(text, start, end);
-        if (rawW > 0.5f && Math.abs(rawW - targetW) > 0.25f) {
-            int save = canvas.save();
-            canvas.translate(x, 0f);
-            canvas.scale(targetW / rawW, 1.0f);
-            canvas.drawText(text, start, end, 0f, y, paint);
-            canvas.restoreToCount(save);
-        } else {
-            canvas.drawText(text, start, end, x, y, paint);
-        }
-        paint.setColor(prevColor);
     }
 
     static CharSequence normalizeIfNeeded(CharSequence source, float cellAdvancePx) {
@@ -123,26 +148,40 @@ final class FixedCellPitchSpan extends ReplacementSpan {
             }
         }
         SpannableStringBuilder ssb = new SpannableStringBuilder(source);
-        FixedCellPitchSpan[] stale = ssb.getSpans(0, ssb.length(), FixedCellPitchSpan.class);
+        int len = ssb.length();
+        FixedCellPitchSpan[] stale = ssb.getSpans(0, len, FixedCellPitchSpan.class);
         if (stale != null) {
             for (FixedCellPitchSpan s : stale) {
                 ssb.removeSpan(s);
             }
         }
-        int len = ssb.length();
+        ForegroundColorSpan[] fgSpans = ssb.getSpans(0, len, ForegroundColorSpan.class);
+        int[] fgStarts = new int[fgSpans.length];
+        int[] fgEnds = new int[fgSpans.length];
+        for (int k = 0; k < fgSpans.length; k++) {
+            fgStarts[k] = ssb.getSpanStart(fgSpans[k]);
+            fgEnds[k] = ssb.getSpanEnd(fgSpans[k]);
+        }
+        BackgroundColorSpan[] bgSpans = ssb.getSpans(0, len, BackgroundColorSpan.class);
+        int[] bgStarts = new int[bgSpans.length];
+        int[] bgEnds = new int[bgSpans.length];
+        for (int k = 0; k < bgSpans.length; k++) {
+            bgStarts[k] = ssb.getSpanStart(bgSpans[k]);
+            bgEnds[k] = ssb.getSpanEnd(bgSpans[k]);
+        }
         int i = 0;
         while (i < len) {
             if (!isSingleCellBoxBlockOrBraille(ssb.charAt(i))) {
                 i++;
                 continue;
             }
-            Integer runFg = resolveInnermostFgAt(ssb, i);
-            Integer runBg = resolveInnermostBgAt(ssb, i);
+            Integer runFg = resolveInnermostFgAt(fgSpans, fgStarts, fgEnds, i);
+            Integer runBg = resolveInnermostBgAt(bgSpans, bgStarts, bgEnds, i);
             int runEnd = i + 1;
             while (runEnd < len
                     && isSingleCellBoxBlockOrBraille(ssb.charAt(runEnd))
-                    && java.util.Objects.equals(runFg, resolveInnermostFgAt(ssb, runEnd))
-                    && java.util.Objects.equals(runBg, resolveInnermostBgAt(ssb, runEnd))) {
+                    && java.util.Objects.equals(runFg, resolveInnermostFgAt(fgSpans, fgStarts, fgEnds, runEnd))
+                    && java.util.Objects.equals(runBg, resolveInnermostBgAt(bgSpans, bgStarts, bgEnds, runEnd))) {
                 runEnd++;
             }
             ssb.setSpan(
@@ -152,27 +191,40 @@ final class FixedCellPitchSpan extends ReplacementSpan {
                     Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             i = runEnd;
         }
-        return ssb;
+        return SpannedString.valueOf(ssb);
     }
 
-    private static Integer resolveInnermostFgAt(Spanned sp, int index) {
-        ForegroundColorSpan[] spans = sp.getSpans(index, index + 1, ForegroundColorSpan.class);
-        if (spans == null || spans.length == 0) {
-            return null;
+    private static Integer resolveInnermostFgAt(
+            ForegroundColorSpan[] spans, int[] starts, int[] ends, int index) {
+        Integer found = null;
+        for (int k = 0; k < spans.length; k++) {
+            if (index >= starts[k] && index < ends[k]) {
+                found = spans[k].getForegroundColor();
+            }
         }
-        return spans[spans.length - 1].getForegroundColor();
+        return found;
     }
 
-    private static Integer resolveInnermostBgAt(Spanned sp, int index) {
-        BackgroundColorSpan[] spans = sp.getSpans(index, index + 1, BackgroundColorSpan.class);
-        if (spans == null || spans.length == 0) {
-            return null;
+    private static Integer resolveInnermostBgAt(
+            BackgroundColorSpan[] spans, int[] starts, int[] ends, int index) {
+        Integer found = null;
+        for (int k = 0; k < spans.length; k++) {
+            if (index >= starts[k] && index < ends[k]) {
+                found = spans[k].getBackgroundColor();
+            }
         }
-        return spans[spans.length - 1].getBackgroundColor();
+        return found;
     }
 
     static ListAdapter wrapListAdapter(
             Context context, TerminalSessionAdapter delegate, FontSpSupplier fontSpSupplier) {
+        final Map<Integer, CachedNormalizedRow> rowCache =
+                new LinkedHashMap<Integer, CachedNormalizedRow>(32, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<Integer, CachedNormalizedRow> eldest) {
+                        return size() > MAX_ROW_CACHE_ENTRIES;
+                    }
+                };
         return new WrapperListAdapter() {
             @Override
             public ListAdapter getWrappedAdapter() {
@@ -229,9 +281,21 @@ final class FixedCellPitchSpan extends ReplacementSpan {
                         float cellAdv =
                                 ViewportMetricsCalculator.maxMonospaceCellAdvancePx(
                                         fontSpSupplier.currentFontSp(), dm);
+                        CachedNormalizedRow cached = rowCache.get(position);
+                        if (cached != null
+                                && cached.rawRef.get() == cur
+                                && Math.abs(cached.advPx - cellAdv) < 0.05f) {
+                            tv.setText(cached.normalized, TextView.BufferType.SPANNABLE);
+                            return row;
+                        }
                         CharSequence normalized = normalizeIfNeeded(cur, cellAdv);
                         if (normalized != cur) {
-                            tv.setText(normalized, TextView.BufferType.SPANNABLE);
+                            SpannedString immutable =
+                                    normalized instanceof SpannedString ss
+                                            ? ss
+                                            : SpannedString.valueOf(normalized);
+                            rowCache.put(position, new CachedNormalizedRow(cur, cellAdv, immutable));
+                            tv.setText(immutable, TextView.BufferType.SPANNABLE);
                         }
                     }
                 }

@@ -449,6 +449,7 @@ public final class AnsiTerminalBuffer {
     private boolean bracketedPasteMode = false;    // Bracketed Paste (?2004h/?2004l)
     private int mouseTrackingMode = 0;             // DEC ?1000 / ?1002 / ?1003
     private boolean sgrMouseEncoding = false;      // DEC ?1006h/?1006l
+    private boolean alternateScrollEnabled = false; // DEC ?1007h/?1007l
     private String currentHyperlinkUri = "";
     private boolean focusReportingEnabled = false; // DEC ?1004h/?1004l
     private long printableCodePointsWritten = 0L;
@@ -1780,6 +1781,7 @@ public final class AnsiTerminalBuffer {
     public synchronized long printableCodePointsWritten() { return printableCodePointsWritten; }
     public synchronized int mouseTrackingMode() { return mouseTrackingMode; }
     public synchronized boolean sgrMouseEncoding() { return sgrMouseEncoding; }
+    public synchronized boolean alternateScrollEnabled() { return alternateScrollEnabled; }
     public synchronized boolean focusReportingEnabled() { return focusReportingEnabled; }
     public synchronized boolean inAltScreen() { return inAltScreen; }
     public synchronized boolean isInAltScreen() { return inAltScreen; }
@@ -1803,6 +1805,7 @@ public final class AnsiTerminalBuffer {
         this.bracketedPasteMode = false;
         this.mouseTrackingMode = 0;
         this.sgrMouseEncoding = false;
+        this.alternateScrollEnabled = false;
         this.currentHyperlinkUri = "";
         this.focusReportingEnabled = false;
         this.primaryKittyFlags = 0;
@@ -2296,6 +2299,7 @@ tr.append(cursorVisible ? "\033[?25h" : "\033[?25l");
 if (kittyKeyboardFlags()>0) tr.append("\033[>").append(kittyKeyboardFlags()).append('u');
 if (mouseTrackingMode==1000 || mouseTrackingMode==1002 || mouseTrackingMode==1003) tr.append("\033[?").append(mouseTrackingMode).append('h');
 if (sgrMouseEncoding) tr.append("\033[?1006h");
+if (alternateScrollEnabled) tr.append("\033[?1007h");
 if (focusReportingEnabled) tr.append("\033[?1004h");
 if (originMode) tr.append("\033[?6h");
 byte[] trl=tr.append("\033[").append((originMode ? clampRange(cr-top,0,Math.max(0,bot-top)) : cr)+1).append(';').append(cc+1).append('H').toString().getBytes(StandardCharsets.UTF_8);
@@ -3626,6 +3630,7 @@ if (f) sb.append('0');sb.append('m');
                 }
                 case 1004 -> focusReportingEnabled = enable;
                 case 1006 -> sgrMouseEncoding = enable;
+                case 1007 -> alternateScrollEnabled = enable;
                 case 2004 -> bracketedPasteMode = enable;
                 case 2027 -> graphemeClusteringMode = enable;
                 case 2026 -> {
@@ -3680,6 +3685,7 @@ if (f) sb.append('0');sb.append('m');
         bracketedPasteMode = false;
         mouseTrackingMode = 0;
         sgrMouseEncoding = false;
+        alternateScrollEnabled = false;
         currentHyperlinkUri = "";
         focusReportingEnabled = false;
         if (inAltScreen) {

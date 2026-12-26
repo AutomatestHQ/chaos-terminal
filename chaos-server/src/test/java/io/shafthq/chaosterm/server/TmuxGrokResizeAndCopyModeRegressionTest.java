@@ -41,6 +41,9 @@ public final class TmuxGrokResizeAndCopyModeRegressionTest {
                 bridgeSrc.contains(
                         "\"refresh-client\", \"-t\", client_tty, \"-C\", f\"{cur_cols}x{cur_rows}\""),
                 "op == 6 forceRedraw must pass -C colsxrows to lift -f ignore-size on client_tty");
+        Assert.assertTrue(bridgeSrc.contains("\"-f\", \"!ignore-size\""));
+        Assert.assertTrue(bridgeSrc.contains("timeout=1.5"));
+        Assert.assertTrue(bridgeSrc.contains("min(1000, max(1, nc))"));
         Assert.assertTrue(bridgeSrc.contains("\"refresh-client\", \"-t\", client_tty"));
     }
 }

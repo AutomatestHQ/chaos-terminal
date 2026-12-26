@@ -44,8 +44,8 @@ public final class GrokScrollAndCellPitchRegressionTest {
                 src.contains("dp(96)"),
                 "Height-only resize deadband must use dp(24) instead of 6-row dp(96) deadband");
         Assert.assertTrue(
-                src.contains("wsClient.resizeSessionAsync(sid, basePhoneCols, basePhoneRows, true, true);"),
-                "performMobilePtySync must keep forceRedraw=true on 5-arg resizeSessionAsync");
+                src.contains("wsClient.resizeSessionAsync(sid, basePhoneCols, basePhoneRows, true, userInitiated);"),
+                "performMobilePtySync must forward userInitiated so passive paths send forceRedraw=false");
         Assert.assertTrue(
                 src.contains("FixedCellPitchSpan.wrapListAdapter("),
                 "terminalListView must wrap adapter with FixedCellPitchSpan normalizer without touching TerminalSessionAdapter");
@@ -53,5 +53,17 @@ public final class GrokScrollAndCellPitchRegressionTest {
         Assert.assertTrue(
                 normalizedSrc.contains("AltScreenTouchScrollEngine.encodeAlternateScrollFallback("),
                 "Alt-screen touch scroll must fall back to ?1007h cursor keys when mouseTrackingMode == 0");
+        Assert.assertTrue(
+                normalizedSrc.contains("active.buffer().alternateScrollEnabled()"),
+                "Alt-screen arrow fallback must be gated on DECSET ?1007h");
+        Assert.assertTrue(
+                normalizedSrc.contains("wsClient.isQuietWatchMode()"),
+                "Alt-screen scroll must respect quietWatchMode");
+        Assert.assertTrue(
+                normalizedSrc.contains("MotionEvent.ACTION_CANCEL"),
+                "ACTION_UP after committed alt-scroll must cancel super.onTouchEvent");
+        Assert.assertTrue(
+                normalizedSrc.contains("altFlingGeneration"),
+                "Fling Choreographer callbacks must be generation-gated");
     }
 }

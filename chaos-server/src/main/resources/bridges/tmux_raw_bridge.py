@@ -1179,14 +1179,19 @@ def stdin_to_pty():
             elif op == 6:
                 attached_ready.wait(timeout=1.5)
                 if len(payload) == 4:
-                    nc, nr = struct.unpack(">HH", payload); rc, rr = max(1, nc), max(1, nr)
+                    nc, nr = struct.unpack(">HH", payload); rc, rr = min(1000, max(1, nc)), min(500, max(1, nr))
                     if rc != cur_cols or rr != cur_rows: cur_cols, cur_rows = rc, rr; fcntl.ioctl(master_fd, termios.TIOCSWINSZ, struct.pack("HHHH", rr, rc, 0, 0))
                 if time.monotonic() - last_fr >= 0.150:
                     last_fr = time.monotonic()
                     if client_tty:
-                        rc_res = subprocess.run(tmux_cmd("refresh-client", "-t", client_tty, "-C", f"{cur_cols}x{cur_rows}"), capture_output=True)
-                        if rc_res.returncode != 0:
-                            subprocess.run(tmux_cmd("refresh-client", "-t", client_tty), capture_output=True)
+                        try:
+                            rc_res = subprocess.run(tmux_cmd("refresh-client", "-t", client_tty, "-C", f"{cur_cols}x{cur_rows}", "-f", "!ignore-size"), capture_output=True, timeout=1.5)
+                            if rc_res.returncode == 0:
+                                ignore_size_active = False
+                            else:
+                                subprocess.run(tmux_cmd("refresh-client", "-t", client_tty), capture_output=True, timeout=1.5)
+                        except (subprocess.TimeoutExpired, OSError):
+                            pass
                     try: os.kill(pid, signal.SIGWINCH)
                     except Exception: pass
                     time.sleep(0.025); last_live_check_ts = time.monotonic()
