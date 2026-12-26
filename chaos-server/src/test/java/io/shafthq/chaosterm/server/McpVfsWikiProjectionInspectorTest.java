@@ -340,6 +340,23 @@ public final class McpVfsWikiProjectionInspectorTest {
             Files.createSymbolicLink(rootLink, tmp.resolve("03_technical"));
             Assert.assertNotNull(Assert.expectThrows(
                     SecurityException.class, () -> new McpVfsWikiProjectionInspector(rootLink, List.of())));
+
+            // Simulate macOS ancestor symlink (/var -> /private/var) where wikiRoot itself is real
+            Path realParent = tmp.resolve("private-var");
+            Path symlinkParent = tmp.resolve("var-link");
+            Path realWiki = realParent.resolve("wiki");
+            Files.createDirectories(realWiki.resolve("03_technical"));
+            Files.writeString(realWiki.resolve("03_technical").resolve("utf8.md"), "ok-via-ancestor", StandardCharsets.UTF_8);
+            Files.createSymbolicLink(symlinkParent, realParent);
+            Path ancestorAliasedRoot = symlinkParent.resolve("wiki");
+            Assert.assertFalse(Files.isSymbolicLink(ancestorAliasedRoot));
+            McpVfsWikiProjectionInspector aliasedInspector =
+                    new McpVfsWikiProjectionInspector(ancestorAliasedRoot, List.of());
+            Assert.assertEquals(
+                    aliasedInspector.readNote("03_technical", "utf8.md").content(), "ok-via-ancestor");
+            Files.createSymbolicLink(realWiki.resolve("03_technical").resolve("esc.md"), secret);
+            Assert.assertNotNull(Assert.expectThrows(
+                    SecurityException.class, () -> aliasedInspector.readNote("03_technical", "esc.md")));
         } finally {
             deleteTree(tmp);
         }

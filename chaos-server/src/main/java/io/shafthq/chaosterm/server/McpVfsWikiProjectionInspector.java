@@ -525,8 +525,16 @@ public final class McpVfsWikiProjectionInspector {
         if (Files.isSymbolicLink(wikiRoot) || Files.isSymbolicLink(pillarDir) || Files.isSymbolicLink(notePath)) {
             throw new SecurityException("Note traversal or symlink blocked: " + noteFilename);
         }
-        Path realNote = notePath.toRealPath(LinkOption.NOFOLLOW_LINKS);
-        if (!realNote.equals(realRoot.resolve(pillar).resolve(noteFilename))) {
+        Path expectedReal = realRoot.resolve(pillar).resolve(noteFilename);
+        if (!notePath.toRealPath().equals(expectedReal)) {
+            throw new SecurityException("Note path escaped wiki root via symlink: " + noteFilename);
+        }
+        // Check with NOFOLLOW_LINKS against wikiRoot using the same option so OS ancestor
+        // symlinks (e.g. macOS /var -> /private/var) canonicalize identically while any symlink
+        // swap at wikiRoot, pillarDir, or notePath still fails closed.
+        Path expectedNoFollow = wikiRoot.toRealPath(LinkOption.NOFOLLOW_LINKS).resolve(pillar).resolve(noteFilename);
+        Path realNoteNoFollow = notePath.toRealPath(LinkOption.NOFOLLOW_LINKS);
+        if (!realNoteNoFollow.equals(expectedNoFollow)) {
             throw new SecurityException("Note path escaped wiki root via symlink: " + noteFilename);
         }
     }

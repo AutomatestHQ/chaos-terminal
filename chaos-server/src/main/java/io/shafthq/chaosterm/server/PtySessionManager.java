@@ -260,6 +260,8 @@ public final class PtySessionManager implements AutoCloseable {
 
     private final AtomicInteger deskOrdinalCounter = new AtomicInteger(0);
     private final ConcurrentHashMap<String, Integer> tmuxOrdinals = new ConcurrentHashMap<>();
+    private final Set<String> reconciledDiscoveredTmuxNames =
+            ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, RapidBridgeExitState> rapidTmuxBridgeExits =
             new ConcurrentHashMap<>();
     private final ScheduledExecutorService scheduler;
@@ -1520,6 +1522,9 @@ public final class PtySessionManager implements AutoCloseable {
         return false;
     }
 
+    private static final ThreadLocal<Boolean> PRESERVE_TMUX_COPY_MODE_ON_INPUT =
+            ThreadLocal.withInitial(() -> Boolean.FALSE);
+
     String resolveAndPrepareActiveTmuxPaneForInput(String tmuxName) {
         if (tmuxName == null || tmuxName.isBlank() || windowsFallbackMode || !isTmuxAvailable()) {
             return tmuxName;
@@ -1543,7 +1548,8 @@ public final class PtySessionManager implements AutoCloseable {
         if (activePane == null || activePane.isEmpty()) {
             return tmuxName;
         }
-        if (isPaneInCopyModeFromTmuxList(listing, activePane)) {
+        if (!Boolean.TRUE.equals(PRESERVE_TMUX_COPY_MODE_ON_INPUT.get())
+                && isPaneInCopyModeFromTmuxList(listing, activePane)) {
             BoundedProcessRunner.run(
                     buildTmuxCommand("copy-mode", "-q", "-t", activePane), 800L, 4_096);
         }
@@ -1565,7 +1571,22 @@ public final class PtySessionManager implements AutoCloseable {
         if (hasSess.isEmpty() || !hasSess.get().isSuccess()) {
             return false;
         }
-        String targetPane = resolveAndPrepareActiveTmuxPaneForInput(tmuxName);
+        Boolean prevPreserve = PRESERVE_TMUX_COPY_MODE_ON_INPUT.get();
+        boolean preserveCopy =
+                Boolean.TRUE.equals(prevPreserve)
+                        || io.shafthq.chaosterm.core.TmuxScrollAndResizeProtocol
+                                .isNonExitingCopyModeScrollInput(data, offset, length);
+        PRESERVE_TMUX_COPY_MODE_ON_INPUT.set(preserveCopy);
+        final String targetPane;
+        try {
+            targetPane = resolveAndPrepareActiveTmuxPaneForInput(tmuxName);
+        } finally {
+            if (prevPreserve == null) {
+                PRESERVE_TMUX_COPY_MODE_ON_INPUT.remove();
+            } else {
+                PRESERVE_TMUX_COPY_MODE_ON_INPUT.set(prevPreserve);
+            }
+        }
         int pos = offset;
         int end = offset + length;
         while (pos < end) {
@@ -1595,7 +1616,20 @@ public final class PtySessionManager implements AutoCloseable {
             return;
         }
         ManagedSession session = requireActiveSession(id);
-        session.writeInput(bytes);
+        Boolean prevPreserve = PRESERVE_TMUX_COPY_MODE_ON_INPUT.get();
+        boolean preserveCopy =
+                io.shafthq.chaosterm.core.TmuxScrollAndResizeProtocol
+                        .isNonExitingCopyModeScrollInput(bytes, 0, bytes.length);
+        PRESERVE_TMUX_COPY_MODE_ON_INPUT.set(preserveCopy);
+        try {
+            session.writeInput(bytes);
+        } finally {
+            if (prevPreserve == null) {
+                PRESERVE_TMUX_COPY_MODE_ON_INPUT.remove();
+            } else {
+                PRESERVE_TMUX_COPY_MODE_ON_INPUT.set(prevPreserve);
+            }
+        }
     }
 
     private String resolveActiveTmuxPaneReadOnly(String tmuxName) {
@@ -1664,8 +1698,16 @@ public final class PtySessionManager implements AutoCloseable {
     public boolean resizeSessionFromClient(String id, int cols, int rows, boolean forceRedraw) throws IOException {
         ManagedSession s = requireActiveSession(id);
         int sc = AnsiTerminalBuffer.clampCols(cols), sr = AnsiTerminalBuffer.clampRows(rows);
-        if (!forceRedraw && s.desktopViewerPresent() && s.cols > 0 && sc > 0 && (sc < s.cols || (s.rows > 0 && sr > 0 && sr < s.rows))) return false;
-        if (s.resize(sc, sr)) broadcastSessionListChanged();
+        if (!io.shafthq.chaosterm.core.TmuxScrollAndResizeProtocol.shouldAllowClientPtyResize(
+                s.desktopViewerPresent(), forceRedraw, s.cols, s.rows, sc, sr)) {
+            if ((s.cols != sc || s.rows != sr) && s.shouldBroadcastRejectedResizeNow()) {
+                broadcastSessionListChanged();
+            }
+            return false;
+        }
+        if (s.resize(sc, sr) || forceRedraw) {
+            broadcastSessionListChanged();
+        }
         if (forceRedraw) { s.forceRedraw(sc, sr); return true; }
         return false;
     }
@@ -1738,6 +1780,56 @@ public final class PtySessionManager implements AutoCloseable {
             }
         }
         return snapshotSummariesInternal();
+    }
+
+    private void reconcileDiscoveredTmuxErgonomicsAndModesQuietly() {
+        if (windowsFallbackMode || closed.get() || !isTmuxAvailable()) {
+            return;
+        }
+        Set<String> liveNames = new java.util.HashSet<>();
+        for (ManagedSession s : sessionsById.values()) {
+            if (s != null && s.tmuxSessionName != null && s.isAlive()) {
+                liveNames.add(s.tmuxSessionName);
+            }
+        }
+        reconciledDiscoveredTmuxNames.retainAll(liveNames);
+        for (ManagedSession s : sessionsById.values()) {
+            if (s == null || s.tmuxSessionName == null || !s.isAlive()) {
+                continue;
+            }
+            if (!reconciledDiscoveredTmuxNames.add(s.tmuxSessionName)) {
+                continue;
+            }
+            String activePane = resolveActiveTmuxPaneReadOnly(s.tmuxSessionName);
+            Optional<String> modeOut =
+                    BoundedProcessRunner.runForSuccessStdout(
+                            buildTmuxCommand(
+                                    "display-message",
+                                    "-p",
+                                    "-t",
+                                    activePane,
+                                    io.shafthq.chaosterm.core.TmuxScrollAndResizeProtocol
+                                            .TMUX_MODE_FORMAT_QUERY),
+                            600L,
+                            1_024);
+            if (modeOut.isPresent()) {
+                synchronized (s.outputLock) {
+                    byte[] seed =
+                            io.shafthq.chaosterm.core.TmuxScrollAndResizeProtocol
+                                    .synthesizeTmuxModeBootstrapAnsi(modeOut.get(), s.shadowBuffer);
+                    if (seed.length > 0) {
+                        long startOff = s.scrollback.totalBytesWritten();
+                        s.scrollback.append(seed);
+                        s.stateDetector.onPtyOutput(seed, 0, seed.length, System.currentTimeMillis());
+                        long endOff = s.scrollback.totalBytesWritten();
+                        for (SessionOutputListener sub : s.subscribers) {
+                            sub.onOutputWatermarked(
+                                    s.sessionId, seed, false, false, startOff, endOff);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     public boolean subscribeWithReplay(String sessionId, SessionOutputListener listener) {
@@ -2681,6 +2773,8 @@ public final class PtySessionManager implements AutoCloseable {
             detachedTmuxNames.retainAll(liveTmuxNames);
             tmuxOrdinals.keySet().retainAll(liveTmuxNames);
             rapidTmuxBridgeExits.keySet().retainAll(liveTmuxNames);
+            reconciledDiscoveredTmuxNames.retainAll(liveTmuxNames);
+            reconcileDiscoveredTmuxErgonomicsAndModesQuietly();
             initialDiscoveryCompleted = true;
             lastDiscoveryFinishNanos = System.nanoTime();
             if (wasFirstDiscovery) {
@@ -3570,6 +3664,17 @@ public final class PtySessionManager implements AutoCloseable {
             } else {
                 desktopViewerCount.updateAndGet(v -> v > 0 ? v - 1 : 0);
             }
+        }
+
+        private final AtomicLong lastRejectedResizeBroadcastNanos = new AtomicLong(0L);
+
+        boolean shouldBroadcastRejectedResizeNow() {
+            long now = System.nanoTime();
+            long prev = lastRejectedResizeBroadcastNanos.get();
+            if (prev != 0L && (now - prev) < 1_000_000_000L) {
+                return false;
+            }
+            return lastRejectedResizeBroadcastNanos.compareAndSet(prev, now);
         }
 
         boolean desktopViewerPresent() {

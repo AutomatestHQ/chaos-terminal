@@ -351,12 +351,19 @@ public final class ViewportMetricsCalculator {
         return Math.min(candidateBoxAdvance, asciiBaseAdvance * 1.25f);
     }
 
-    private static float measureMaxBoxAndTuiGlyphAdvance(TextPaint paint, float asciiBaseAdv) {
+    static float measureRawFallbackBoxAndTuiAdvance(TextPaint paint, float asciiBaseAdv) {
         float avgMix = paint.measureText(SAMPLE_TUI_GLYPHS) / SAMPLE_TUI_GLYPHS.length();
         float boxLight = paint.measureText(SAMPLE_64_BOX_LIGHT) / SAMPLE_64_BOX_LIGHT.length();
         float boxHeavy = paint.measureText(SAMPLE_64_BOX_HEAVY) / SAMPLE_64_BOX_HEAVY.length();
         float rawMax = Math.max(avgMix, Math.max(boxLight, boxHeavy));
         return clampFallbackBoxGlyphAdvance(asciiBaseAdv, rawMax);
+    }
+
+    private static float measureMaxBoxAndTuiGlyphAdvance(TextPaint paint, float asciiBaseAdv) {
+        // FixedCellPitchSpan normalizes U+2500..U+259F and U+2800..U+28FF runs onto exact
+        // asciiBaseAdv cell pitch at render time, eliminating both box-rule soft-wrapping AND
+        // the ~21.5% right-edge cliff on pure-ASCII / BackgroundColorSpan TUI rows.
+        return asciiBaseAdv > 0f ? asciiBaseAdv : measureRawFallbackBoxAndTuiAdvance(paint, asciiBaseAdv);
     }
 
     private static float measureFontHeightWithTextPaint(float pxSize) {

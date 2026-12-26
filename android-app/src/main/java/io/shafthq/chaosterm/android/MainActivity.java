@@ -689,6 +689,9 @@ public final class MainActivity extends Activity
             }
         }
         persistWorkspaceSnapshotAsync();
+        if (viewportController != null) {
+            viewportController.onLifecycleCleanup();
+        }
         mainHandler.removeCallbacks(watchStateHeartbeatRunnable);
         sendActiveSessionWatchState(false);
         super.onPause();
@@ -808,6 +811,9 @@ public final class MainActivity extends Activity
         if (keyDockController != null) {
             keyDockController.onStopCleanup();
         }
+        if (viewportController != null) {
+            viewportController.onLifecycleCleanup();
+        }
         try {
             if (watchController != null && !changingConfigs) {
                 watchController.onActivityStopped();
@@ -869,6 +875,9 @@ public final class MainActivity extends Activity
     protected void onDestroy() {
         if (keyDockController != null) {
             keyDockController.onDestroyCleanup();
+        }
+        if (viewportController != null) {
+            viewportController.onLifecycleCleanup();
         }
         if (chromeViews != null) {
             chromeViews.onDestroyCleanup();
