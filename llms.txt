@@ -34,5 +34,5 @@
 
 - [Automatest](https://www.automatest.org/): Parent engineering and AI test automation banner.
 - [Docs Portal](https://docs.automatest.org/): Unified Automatest documentation hub.
-- [ChaosEngine](https://github.com/AutomatestHQ/chaos-engine): Multi-host AI coding agent harness and governance engine.
+- [Chaos Engine](https://github.com/AutomatestHQ/chaos-engine): Multi-host AI coding agent harness and governance engine.
 - [SHAFT Engine](https://github.com/AutomatestHQ/shaft): Unified test automation engine for Web, Mobile, API, CLI, and DB.
