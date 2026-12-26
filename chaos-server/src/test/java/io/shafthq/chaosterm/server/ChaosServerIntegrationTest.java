@@ -1507,11 +1507,19 @@ public final class ChaosServerIntegrationTest {
             hookScript = Path.of("../scripts/desktop-terminal-hook.sh");
         }
         assertTrue(Files.isRegularFile(hookScript), "TC-ADV2-03: scripts/desktop-terminal-hook.sh must exist");
-        ProcessBuilder hookPb = new ProcessBuilder(
+        Path setsidBin = Path.of("/usr/bin/setsid");
+        List<String> hookCmd = new ArrayList<>();
+        if (Files.isExecutable(setsidBin)) {
+            hookCmd.add(setsidBin.toString());
+            hookCmd.add("-w");
+        }
+        hookCmd.addAll(List.of(
                 "/bin/bash", "--norc", "--noprofile", "-i", "-c",
-                "source '" + hookScript.toAbsolutePath() + "'; echo HOOK_SURVIVED_OK");
+                "set +m; source '" + hookScript.toAbsolutePath() + "'; echo HOOK_SURVIVED_OK"));
+        ProcessBuilder hookPb = new ProcessBuilder(hookCmd);
         hookPb.environment().put("PATH", fakeBin.toAbsolutePath() + ":" + System.getenv("PATH"));
         hookPb.environment().put("DISPLAY", ":0");
+        hookPb.environment().put("PS1", "");
         hookPb.environment().remove("TMUX");
         hookPb.environment().remove("CHAOSTERM_MANAGED_PTY");
         hookPb.environment().remove("CHAOSTERM_HOOK_ACTIVE");
@@ -1629,10 +1637,14 @@ public final class ChaosServerIntegrationTest {
 
                 Process mouseQuery = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", c3Sock, "show-options", "-v", "-t", "chaos-desk-213412-5501", "mouse")
                         .redirectErrorStream(true).start();
-                String mouseVal = new String(mouseQuery.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
-                if (!mouseQuery.waitFor(2, TimeUnit.SECONDS)) {
+                ProcResult mouseRes;
+                try {
+                    mouseRes = runBoundedProcessOutput(mouseQuery, 2000L);
+                } finally {
                     terminateTestProcessTree(mouseQuery);
                 }
+                assertTrue(!mouseRes.timedOut(), "TC-ADV2-03c: tmux show-options mouse timed out");
+                String mouseVal = mouseRes.output();
                 assertTrue(!"on".equalsIgnoreCase(mouseVal),
                         "TC-ADV2-03c: daemon must NOT force `mouse on` onto desktop chaos-desk-* sessions, got: " + mouseVal);
 
@@ -1674,16 +1686,16 @@ public final class ChaosServerIntegrationTest {
                 while (System.nanoTime() < reapDeadlineNs) {
                     Process hasProc = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", c3Sock, "has-session", "-t", "chaos-desk-213412-5501")
                             .redirectErrorStream(true).start();
-                    try (java.io.InputStream hasOut = hasProc.getInputStream()) {
-                        hasOut.readAllBytes();
-                        if (!hasProc.waitFor(1, TimeUnit.SECONDS)) {
+                    ProcResult hasRes;
+                    try {
+                        hasRes = runBoundedProcessOutput(hasProc, 1000L);
+                    } finally {
+                        if (hasProc.isAlive()) {
                             terminateTestProcessTree(hasProc);
                         }
-                    } finally {
-                        terminateTestProcessTree(hasProc);
                     }
                     boolean inList = mgr.listSessions().stream().anyMatch(s -> s.sessionId().equals(desk1.sessionId()));
-                    if (hasProc.exitValue() != 0 && !inList) {
+                    if (!hasRes.timedOut() && hasRes.exitCode() != 0 && !inList) {
                         reaped = true;
                         break;
                     }
@@ -1698,14 +1710,64 @@ public final class ChaosServerIntegrationTest {
             terminateTestProcessTree(extGuiClient2);
             Process killServer = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", c3Sock, "kill-server")
                     .redirectErrorStream(true).start();
-            try (java.io.InputStream killOut = killServer.getInputStream()) {
-                killOut.readAllBytes();
-                if (!killServer.waitFor(2, TimeUnit.SECONDS)) {
+            try {
+                runBoundedProcessOutput(killServer, 2000L);
+            } finally {
+                if (killServer.isAlive()) {
                     terminateTestProcessTree(killServer);
                 }
-            } finally {
-                terminateTestProcessTree(killServer);
             }
+        }
+    }
+
+    private record ProcResult(boolean timedOut, int exitCode, String output) {
+    }
+
+    private static ProcResult runBoundedProcessOutput(Process proc, long timeoutMs) throws InterruptedException {
+        java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+        Thread reader = new Thread(() -> {
+            byte[] chunk = new byte[4096];
+            try (InputStream in = proc.getInputStream()) {
+                int n;
+                while ((n = in.read(chunk)) != -1) {
+                    if (buf.size() < 65_536) {
+                        buf.write(chunk, 0, Math.min(n, 65_536 - buf.size()));
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }, "test-proc-drain");
+        reader.setDaemon(true);
+        reader.start();
+        try {
+            if (!proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                terminateTestProcessTree(proc);
+                try {
+                    proc.getInputStream().close();
+                } catch (IOException ignored) {
+                }
+                reader.interrupt();
+                reader.join(200L);
+                return new ProcResult(true, -1, "");
+            }
+            reader.join(500L);
+            if (reader.isAlive()) {
+                try {
+                    proc.getInputStream().close();
+                } catch (IOException ignored) {
+                }
+                reader.interrupt();
+                reader.join(200L);
+            }
+            return new ProcResult(false, proc.exitValue(), buf.toString(StandardCharsets.UTF_8).trim());
+        } catch (InterruptedException ie) {
+            try {
+                proc.getInputStream().close();
+            } catch (IOException ignored) {
+            }
+            terminateTestProcessTree(proc);
+            reader.interrupt();
+            throw ie;
         }
     }
 
@@ -1713,8 +1775,15 @@ public final class ChaosServerIntegrationTest {
         if (proc == null) {
             return;
         }
+        List<ProcessHandle> descendants = List.of();
         try {
-            proc.descendants().forEach(ProcessHandle::destroyForcibly);
+            descendants = proc.descendants().toList();
+            for (ProcessHandle d : descendants) {
+                try {
+                    d.destroyForcibly();
+                } catch (Exception ignored) {
+                }
+            }
         } catch (Exception ignored) {
         }
         if (proc.isAlive()) {
@@ -1725,6 +1794,14 @@ public final class ChaosServerIntegrationTest {
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
         }
+        for (ProcessHandle d : descendants) {
+            try {
+                if (d.isAlive()) {
+                    d.destroyForcibly();
+                }
+            } catch (Exception ignored) {
+            }
+        }
         try {
             proc.descendants().forEach(ProcessHandle::destroyForcibly);
         } catch (Exception ignored) {
@@ -1734,12 +1811,15 @@ public final class ChaosServerIntegrationTest {
     private static boolean hasTmuxAttachedClient(String socket, String sessionName) throws Exception {
         Process proc = new ProcessBuilder(resolveSystemBinary("tmux"), "-L", socket, "list-clients", "-t", sessionName, "-F", "#{client_tty}")
                 .redirectErrorStream(true).start();
-        String out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
-        if (!proc.waitFor(2, TimeUnit.SECONDS)) {
-            proc.destroyForcibly();
-            return false;
+        ProcResult res;
+        try {
+            res = runBoundedProcessOutput(proc, 2000L);
+        } finally {
+            if (proc.isAlive()) {
+                terminateTestProcessTree(proc);
+            }
         }
-        return proc.exitValue() == 0 && !out.isEmpty();
+        return !res.timedOut() && res.exitCode() == 0 && !res.output().isEmpty();
     }
 
     private static String resolveBashBinary() {
