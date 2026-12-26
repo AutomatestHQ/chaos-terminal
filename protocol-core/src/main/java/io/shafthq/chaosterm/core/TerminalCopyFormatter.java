@@ -45,6 +45,44 @@ public final class TerminalCopyFormatter {
 
     private static final Pattern NUMBERED_LIST_PREFIX_RE =
             Pattern.compile("^\\d+[.)]\\s+");
+    private static final Pattern BULLET_OR_NUMBERED_PREFIX_RE =
+            Pattern.compile("^(?:[-*+\\u2022\\u25E6]|\\d+[.)])\\s+");
+    private static final Pattern ENV_PREFIX_ONLY_RE =
+            Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*=\\S*(?:\\s+[A-Za-z_][A-Za-z0-9_]*=\\S*)*$");
+    private static final Pattern ENV_PREFIX_CMD_RE =
+            Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+\\S");
+    private static final Pattern GENERIC_CLI_FLAG_CMD_RE =
+            Pattern.compile("^[a-z][a-z0-9._-]*\\s+-[A-Za-z-]");
+    private static final Pattern UNAMBIGUOUS_WRAPPER_RE =
+            Pattern.compile(
+                    "^(?:sudo|nohup|xargs|exec|strace|setsid|stdbuf|chrt|taskset|unbuffer|ssh|npx|"
+                            + "(?:uv|poetry|pipenv|podman|docker)\\s+run|"
+                            + "(?:docker|kubectl|pnpm)\\s+exec|"
+                            + "(?:ba|z)?sh\\s+-c)(?:\\s|$)");
+    private static final Pattern DISAMBIGUATED_WRAPPER_RE =
+            Pattern.compile(
+                    "^(?:env\\s+(?:-|[A-Za-z_][A-Za-z0-9_]*=)|"
+                            + "nice\\s+-|ionice\\s+-|watch\\s+-|"
+                            + "timeout\\s+(?:-|\\d)|"
+                            + "time(?:\\s*$|\\s+(?:-[a-z]|[A-Za-z_][A-Za-z0-9_]*=|"
+                            + "(?:git|gh|pytest|uv|cargo|npm|pnpm|mvn|gradle|python3?|bash|sh|make|go|\\./|/))))");
+    private static final Pattern SHELL_COLON_ARG_RE =
+            Pattern.compile(
+                    "^(?:scp|rsync|sftp)\\s+.*\\S:$|"
+                            + "^rclone\\s+(?:copy|sync|move|ls|lsf|lsd|cat|check|mkdir|purge|delete)\\s+.*\\S:$|"
+                            + "^(?:docker|podman)\\s+(?:run|create|exec)\\s+(?:.*\\s)?(?:-v|--volume)\\s+\\S+:$");
+    private static final Pattern UNAMBIGUOUS_CMD_START_RE =
+            Pattern.compile(
+                    "^(?:git|gh|pytest|uv|helm|docker|podman|kubectl|cargo|npm|pnpm|yarn|mvn|"
+                            + "gradle|python3?|pip3?|ruff|mypy|bash|sh|zsh|curl|wget|ssh|scp|"
+                            + "rsync|sudo|awk|sed|jq|tar|ls|rm|cp|mv|mkdir|rmdir|chmod|chown|"
+                            + "df|du|ps|kill|rg|grep|systemctl|journalctl|tmux|adb|rclone|node|"
+                            + "npx|eslint|tsc|javac?|cmake|cd|echo|cat|wc|uniq|uname)(?:\\s|$)");
+    private static final Pattern DISAMBIGUATED_WORD_CMD_RE =
+            Pattern.compile(
+                    "^(?:make\\s+(?:-|[A-Za-z_][A-Za-z0-9_]*=)|"
+                            + "go\\s+(?:test|build|run|mod|get|vet|fmt|install|generate|tool)(?:\\s|$)|"
+                            + "find\\s+[-./~])");
     private static final Pattern CLI_OPT_REQUIRING_ARG_RE =
             Pattern.compile(
                     "(?:^|\\s)(?:-[CcfmoOpPuUieL]|--(?:cwd|config|file|format|message|output|path|"
@@ -336,10 +374,21 @@ public final class TerminalCopyFormatter {
         // where next line doesn't start a fresh shell prompt `$ ` / `# ` / `❯ `).
         int prevIndent = countLeadingSpaces(prev.rawContent);
         int nextIndent = countLeadingSpaces(next.rawContent);
-        // Never fuse a numbered/bullet/heading label ending in ':' into an indented block below.
+        // Never fuse a heading/label ending in ':' into a deeper-indented block (except remote/
+        // volume shell args like `scp ... user@host:`), nor non-shell prose/flags into an indented
+        // command (including equal-indent TUI-guttered boxes).
         if (nextIndent > prevIndent
                 && prevNoIndent.endsWith(":")
-                && looksLikeFreshBlockBoundary(prevNoIndent)) {
+                && !SHELL_COLON_ARG_RE.matcher(prevNoIndent).find()) {
+            return false;
+        }
+        boolean indentedOrGuttered =
+                (nextIndent >= Math.max(2, prevIndent + 2))
+                        || (prev.hadGutter && next.hadGutter && nextIndent >= prevIndent);
+        if (indentedOrGuttered
+                && !looksLikeFreshPrompt(nextTrim)
+                && looksLikeIndentedCommandStart(nextTrim)
+                && !isShellContinuationSource(prevNoIndent)) {
             return false;
         }
         if ((prev.hadGutter && next.hadGutter && nextIndent >= prevIndent && !looksLikeFreshPrompt(nextTrim))
@@ -641,17 +690,50 @@ public final class TerminalCopyFormatter {
         if (!isMidTokenContinuation(lastTok, firstTok, activeQuote)) {
             return false;
         }
-        // Guard against fusing two space-separated path/ref args (e.g. "/tmp/wt-2" + "branch/name")
-        // when the line ended strictly before the terminal wrap column without a split delimiter.
+        // Guard against fusing a non-wrapped path/ref line with a separate following argument
+        // (e.g. "/tmp/wt-2" + "branch/name", or "/repo/chaos-engine" + "status") when the line
+        // ended strictly before the terminal wrap column without a split delimiter or file-ext tail.
         if (!prev.softWrapped
-                && !prev.hadGutter
+                && (!prev.hadGutter || prevHadTrailingSpace)
                 && prevWidth < minFullWidth
                 && isPathOrUrlToken(lastTok)
-                && firstTok.indexOf('/') >= 0
-                && !endsWithContinuationDelimiter(lastTok)) {
+                && !endsWithContinuationDelimiter(lastTok)
+                && (firstTok.indexOf('/') >= 0
+                        || (!KNOWN_FILE_EXT_TOKEN_RE.matcher(firstTok).matches()
+                                && !firstTok.startsWith(".")))) {
             return false;
         }
         return true;
+    }
+
+    private static boolean isShellContinuationSource(String prevNoIndent) {
+        return (!prevNoIndent.endsWith(":")
+                        && BULLET_OR_NUMBERED_PREFIX_RE.matcher(prevNoIndent).find())
+                || ENV_PREFIX_ONLY_RE.matcher(prevNoIndent).matches()
+                || UNAMBIGUOUS_WRAPPER_RE.matcher(prevNoIndent).find()
+                || DISAMBIGUATED_WRAPPER_RE.matcher(prevNoIndent).find()
+                || UNAMBIGUOUS_CMD_START_RE.matcher(prevNoIndent).find()
+                || DISAMBIGUATED_WORD_CMD_RE.matcher(prevNoIndent).find();
+    }
+
+    private static boolean looksLikeIndentedCommandStart(String nextTrim) {
+        boolean hasShellSyntax =
+                nextTrim.indexOf('/') >= 0
+                        || nextTrim.contains(" -")
+                        || nextTrim.contains(" && ")
+                        || nextTrim.contains(" || ")
+                        || nextTrim.contains(" | ")
+                        || nextTrim.indexOf('=') >= 0;
+        if (endsWithTerminalSentenceStop(nextTrim) && !hasShellSyntax) {
+            return false;
+        }
+        return startsWithPathPrefix(nextTrim)
+                || ENV_PREFIX_CMD_RE.matcher(nextTrim).find()
+                || UNAMBIGUOUS_WRAPPER_RE.matcher(nextTrim).find()
+                || DISAMBIGUATED_WRAPPER_RE.matcher(nextTrim).find()
+                || UNAMBIGUOUS_CMD_START_RE.matcher(nextTrim).find()
+                || DISAMBIGUATED_WORD_CMD_RE.matcher(nextTrim).find()
+                || GENERIC_CLI_FLAG_CMD_RE.matcher(nextTrim).find();
     }
 
     private static boolean endsWithContinuationDelimiter(String tok) {

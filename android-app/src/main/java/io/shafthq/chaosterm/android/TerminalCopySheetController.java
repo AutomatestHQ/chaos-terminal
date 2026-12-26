@@ -1140,6 +1140,7 @@ final class TerminalCopySheetController {
         final TerminalCopyFormatter.Mode[] selectedMode =
                 new TerminalCopyFormatter.Mode[] {TerminalCopyFormatter.Mode.SINGLE_LINE};
         final TextView[] copyPrimaryBtnRef = new TextView[1];
+        final TextView[] copyWithBreaksBtnRef = new TextView[1];
 
         final ThemePalette pal = host.currentPalette();
         final Dialog sheet = new Dialog(activity);
@@ -1385,6 +1386,12 @@ final class TerminalCopySheetController {
                     if (copyPrimaryBtnRef[0] != null) {
                         copyPrimaryBtnRef[0].setText(primaryCtaLabelForMode(curMode));
                     }
+                    boolean preserveBreaks =
+                            (curMode == TerminalCopyFormatter.Mode.PRESERVE_LINE_BREAKS);
+                    if (copyWithBreaksBtnRef[0] != null) {
+                        copyWithBreaksBtnRef[0].setVisibility(
+                                preserveBreaks ? View.GONE : View.VISIBLE);
+                    }
                     pickerAdapter.notifyDataSetChanged();
                 };
 
@@ -1489,7 +1496,7 @@ final class TerminalCopySheetController {
         copyUnbrokenBtn.setMinimumHeight(dp(48));
         copyUnbrokenBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
         copyUnbrokenBtn.setBackground(
-                TerminalUiKit.roundedSurface(pal.jumpPillFill, dp(14), dp(1), pal.accentCyan));
+                TerminalUiKit.roundedSurface(pal.jumpPillFill, dp(14), 0, 0));
         copyUnbrokenBtn.setOnClickListener(
                 v -> {
                     String out =
@@ -1500,6 +1507,7 @@ final class TerminalCopySheetController {
                 });
 
         TextView copyWithBreaksBtn = new TextView(activity);
+        copyWithBreaksBtnRef[0] = copyWithBreaksBtn;
         copyWithBreaksBtn.setText("With Line Breaks");
         copyWithBreaksBtn.setTextColor(pal.textPrimary);
         copyWithBreaksBtn.setTypeface(Typeface.DEFAULT_BOLD);

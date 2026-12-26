@@ -168,6 +168,28 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
         Assert.assertFalse(
                 Pattern.compile("working\\s*\\?\\s*theme\\.accentCyan").matcher(drawerSrc).find(),
                 "Drawer running dotColor must use semantic statusRunningFg instead of silver-white accentCyan");
+
+        String copySheetSrc = readMainSource("TerminalCopySheetController.java");
+        Assert.assertFalse(
+                Pattern.compile(
+                                "roundedSurface\\s*\\(\\s*pal\\.jumpPillFill\\s*,\\s*dp\\(\\d+\\)\\s*,\\s*dp\\(1\\)")
+                        .matcher(copySheetSrc)
+                        .find(),
+                "copyUnbrokenBtn Cyber Garnet CTA must not carry a 1dp stroke");
+        Assert.assertTrue(
+                copySheetSrc.contains(
+                        "TerminalUiKit.roundedSurface(pal.jumpPillFill, dp(14), 0, 0)"),
+                "copyUnbrokenBtn must use 0,0 stroke on Cyber Garnet fill");
+        Assert.assertTrue(
+                copySheetSrc.contains("copyWithBreaksBtnRef[0] = copyWithBreaksBtn;"),
+                "copyWithBreaksBtnRef must bind copyWithBreaksBtn so refreshCopyUi toggles visibility");
+        Assert.assertTrue(
+                Pattern.compile(
+                                "copyWithBreaksBtnRef\\[0\\]\\.setVisibility\\(\\s*"
+                                        + "preserveBreaks\\s*\\?\\s*View\\.GONE\\s*:\\s*View\\.VISIBLE\\s*\\)\\s*;")
+                        .matcher(copySheetSrc)
+                        .find(),
+                "copyWithBreaksBtn must hide on PRESERVE_LINE_BREAKS and restore View.VISIBLE otherwise");
     }
 
     @Test
