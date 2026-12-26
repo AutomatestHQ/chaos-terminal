@@ -30,6 +30,25 @@ public final class TmuxGrokResizeAndCopyModeRegressionTest {
         Assert.assertTrue(
                 mgrSrc.contains("reconcileDiscoveredTmuxErgonomicsAndModesQuietly();"),
                 "Discovered tmux:* sessions must reconcile mouse on, window-size latest, and DEC alt/mouse flags");
+        int methodStart = mgrSrc.indexOf("private void reconcileDiscoveredTmuxErgonomicsAndModesQuietly()");
+        Assert.assertTrue(methodStart >= 0, "Missing reconcileDiscoveredTmuxErgonomicsAndModesQuietly method");
+        int methodEnd = mgrSrc.indexOf("public boolean subscribeWithReplay(", methodStart);
+        Assert.assertTrue(methodEnd > methodStart, "Could not bound reconcileDiscoveredTmuxErgonomicsAndModesQuietly");
+        String methodBody = mgrSrc.substring(methodStart, methodEnd);
+        int containsIdx = methodBody.indexOf("reconciledDiscoveredTmuxNames.contains(s.tmuxSessionName)");
+        int modePresentIdx = methodBody.indexOf("if (modeOut.isPresent() && reconciledDiscoveredTmuxNames.add(s.tmuxSessionName)) {");
+        Assert.assertTrue(
+                containsIdx >= 0 && modePresentIdx > containsIdx,
+                "Expected contains guard before atomic if (modeOut.isPresent() && reconciledDiscoveredTmuxNames.add(s.tmuxSessionName)) {");
+        int addIdx = methodBody.indexOf("reconciledDiscoveredTmuxNames.add(s.tmuxSessionName)", modePresentIdx);
+        Assert.assertEquals(
+                methodBody.indexOf("reconciledDiscoveredTmuxNames.add("),
+                addIdx,
+                "Must not add to reconciledDiscoveredTmuxNames before the modeOut.isPresent() guard");
+        Assert.assertEquals(
+                methodBody.indexOf("reconciledDiscoveredTmuxNames.add(", addIdx + 1),
+                -1,
+                "Must not add to reconciledDiscoveredTmuxNames more than once");
 
         Path bridgePath =
                 Path.of("chaos-server/src/main/resources/bridges/tmux_raw_bridge.py");

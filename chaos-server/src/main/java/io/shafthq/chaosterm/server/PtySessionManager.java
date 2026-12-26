@@ -1798,7 +1798,7 @@ public final class PtySessionManager implements AutoCloseable {
             if (s == null || s.tmuxSessionName == null || !s.isAlive()) {
                 continue;
             }
-            if (!reconciledDiscoveredTmuxNames.add(s.tmuxSessionName)) {
+            if (reconciledDiscoveredTmuxNames.contains(s.tmuxSessionName)) {
                 continue;
             }
             String activePane = resolveActiveTmuxPaneReadOnly(s.tmuxSessionName);
@@ -1813,7 +1813,7 @@ public final class PtySessionManager implements AutoCloseable {
                                             .TMUX_MODE_FORMAT_QUERY),
                             600L,
                             1_024);
-            if (modeOut.isPresent()) {
+            if (modeOut.isPresent() && reconciledDiscoveredTmuxNames.add(s.tmuxSessionName)) {
                 synchronized (s.outputLock) {
                     byte[] seed =
                             io.shafthq.chaosterm.core.TmuxScrollAndResizeProtocol
