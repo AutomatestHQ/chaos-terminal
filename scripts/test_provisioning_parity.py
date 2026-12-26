@@ -810,13 +810,14 @@ class ProvisioningParityTests(unittest.TestCase):
             fake_core_jar = tmp / "protocol-core-stub.jar"
             fake_core_jar.write_bytes(b"PK\x05\x06" + (b"\x00" * 18))
 
-            # 1b) Banner/warning/error lines must not confuse JDK major parsing
+            # 1b) Banner/warning/error/malformed lines must not confuse JDK major parsing
             bad_banner_cases = (
                 ("jto11", "Picked up JAVA_TOOL_OPTIONS: -Xmx24g\njavac 11.0.22", 'Picked up JAVA_TOOL_OPTIONS: -Xmx24g\nopenjdk version "11.0.22" 2024-01-16'),
                 ("jdkopt11", "NOTE: Picked up JDK_JAVA_OPTIONS: -Xmx24g\njavac 11.0.22", "NOTE: Picked up JDK_JAVA_OPTIONS: -Xmx24g\nopenjdk 11.0.22 2024-01-16"),
                 ("javaopt11", "Picked up _JAVA_OPTIONS: -Xmx24g\njavac 1.8.0_402\r", 'Picked up _JAVA_OPTIONS: -Xmx24g\njava version "1.8.0_402"\r'),
                 ("vmwarn11", "OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes\nopenjdk 11.0.22 2024-01-16", "OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes\nopenjdk 11.0.22 2024-01-16"),
                 ("banneronly", "NOTE: Picked up JDK_JAVA_OPTIONS: -Xmx24g\nError: Could not find or load main class", "Picked up _JAVA_OPTIONS: -Xmx24g"),
+                ("malformed", "javac 17abc", "2026-12-26\n21. Something failed"),
             )
             for tag, javac_out, java_out in bad_banner_cases:
                 fjdk = tmp / f"fake-{tag}"
@@ -826,6 +827,7 @@ class ProvisioningParityTests(unittest.TestCase):
                     tpath.write_text(
                         f"#!/bin/sh\nprintf '%s\\n' '{ver_out}' >&2\nexit 0\n",
                         encoding="utf-8",
+                        newline="\n",
                     )
                     if os.name != "nt":
                         os.chmod(tpath, 0o700)
@@ -848,12 +850,31 @@ class ProvisioningParityTests(unittest.TestCase):
                 self.assertIn("fix-next:", proc_bad_case.stderr, msg=tag)
                 self.assertNotIn("[preflight] JDK verified", proc_bad_case.stdout, msg=tag)
 
+            # PATH-only (unset JAVA_HOME) banner case also rejects JDK 11
+            jto11_bin = tmp / "fake-jto11" / "bin"
+            proc_path_only_jto = subprocess.run(
+                [bash_exe, str(build_apk)],
+                env={
+                    "PATH": f"{jto11_bin}:/usr/bin:/bin",
+                    "HOME": str(fake_home),
+                    "XDG_CONFIG_HOME": str(tmp / "xdg-empty"),
+                    "CHAOSTERM_CORE_CLASSES": str(fake_core_jar),
+                    "CHAOSTERM_PYTHON_BIN": sys.executable,
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc_path_only_jto.returncode, 0)
+            self.assertIn("Active javac", proc_path_only_jto.stderr)
+            self.assertNotIn("[preflight] JDK verified", proc_path_only_jto.stdout)
+
             # 2) Auto-detects $HOME/Android/Sdk, highest android-37.0 & 37.0.0, and refuses silent ephemeral fallback
             valid_jdk = tmp / "fake-jdk21"
             (valid_jdk / "bin").mkdir(parents=True)
             for tool, ver in (("javac", "javac 21.0.5"), ("java", 'openjdk version "21.0.5"'), ("keytool", "keytool 21")):
                 tpath = valid_jdk / "bin" / tool
-                tpath.write_text(f"#!/bin/sh\necho '{ver}' >&2\nexit 0\n", encoding="utf-8")
+                tpath.write_text(f"#!/bin/sh\necho '{ver}' >&2\nexit 0\n", encoding="utf-8", newline="\n")
                 if os.name != "nt":
                     os.chmod(tpath, 0o700)
 
@@ -868,6 +889,7 @@ class ProvisioningParityTests(unittest.TestCase):
                 tpath.write_text(
                     f"#!/bin/sh\nprintf '%s\\n' '{ver}' >&2\nexit 0\n",
                     encoding="utf-8",
+                    newline="\n",
                 )
                 if os.name != "nt":
                     os.chmod(tpath, 0o700)

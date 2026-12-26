@@ -594,5 +594,103 @@ public final class TerminalCopyFormatterTest {
                         TerminalCopyFormatter.plainStyledLine(1L, "fourth", true),
                         TerminalCopyFormatter.plainStyledLine(2L, "   git -C", false),
                         80));
+
+        // R2 P1/P2 regressions: guttered padded path+arg, wrappers/disambiguated cmds, colon remote/volume vs labels.
+        List<StyledLine> gutteredGit =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(1L, "│    git -C │", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                2L, "│    /home/dev/projects/chaos-engine │", false),
+                        TerminalCopyFormatter.plainStyledLine(3L, "│    status │", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(gutteredGit, 0, 2, 48, Mode.SINGLE_LINE),
+                "git -C /home/dev/projects/chaos-engine status");
+        List<StyledLine> gutteredWidestPathRef =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "│   /tmp/cal3-wt-brain /tmp/cal3-wt-brain-2   │", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                2L, "│   caliber/fix && git status                 │", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(gutteredWidestPathRef, 0, 1, 48, Mode.SINGLE_LINE),
+                "/tmp/cal3-wt-brain /tmp/cal3-wt-brain-2 caliber/fix && git status");
+
+        for (String cmd :
+                new String[] {
+                    "   go test ./...",
+                    "   find . -name '*.java'",
+                    "   make CC=gcc",
+                    "   poetry run pytest",
+                    "   pipenv run pytest",
+                    "   nohup python3 server.py",
+                    "   exec ./server",
+                    "   xargs rm",
+                    "   env FOO=1 ./run.sh",
+                    "   timeout 30 pytest tests/"
+                }) {
+            Assert.assertFalse(
+                    TerminalCopyFormatter.isLogicalContinuation(
+                            TerminalCopyFormatter.plainStyledLine(1L, "fourth", false),
+                            TerminalCopyFormatter.plainStyledLine(2L, cmd, false),
+                            80),
+                    "Should not fuse prose into: " + cmd);
+        }
+
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "time to run", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   git status", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "watch this output", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   pytest tests/", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "nice work, now run", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   cargo test", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "env setup done", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   uv run pytest", false),
+                        80));
+
+        // Equal-indent guttered bullet/numbered colon labels stay separate from commands.
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "│ 1. Run this: │", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "│ pytest tests/ │", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "│ - Check status: │", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "│ git status │", false),
+                        80));
+
+        // Remote/volume shell commands ending in ':' still continue; prose/setup labels do not.
+        Assert.assertTrue(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "  scp file.txt user@host:", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "    /var/www/html/", false),
+                        80));
+        Assert.assertTrue(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "  rclone copy /tmp/backup remote:", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "    /backups/daily", false),
+                        80));
+        Assert.assertTrue(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "  docker run -v /host/dir:", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "    /container/dir alpine", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "  docker setup:", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "    install docker first", false),
+                        80));
     }
 }

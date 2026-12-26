@@ -116,8 +116,8 @@ if not lines:
     sys.exit(1)
 m = None
 for pat in (
-    r"^javac\s+(\d+)(?:\.(\d+))?",
-    r"^(?:openjdk|java)(?:\s+version)?\s+\"?(\d+)(?:\.(\d+))?",
+    r"^javac\s+(\d+)(?:\.(\d+))?(?:[._+-]|\s|$)",
+    r"^(?:openjdk|java)(?:\s+version)?\s+\"?(\d+)(?:\.(\d+))?(?:[._+-]|\s|\"|$)",
 ):
     for ln in lines:
         m = re.match(pat, ln, re.IGNORECASE)
@@ -127,7 +127,7 @@ for pat in (
         break
 if not m:
     for ln in lines:
-        m = re.match(r"^(\d+)(?:\.(\d+))?(?:[._+-]|$)", ln)
+        m = re.match(r"^(\d+)(?:\.(\d+)(?:\.\d+)*(?:[._+-][A-Za-z0-9._-]+)?)?$", ln)
         if m:
             break
 if not m:

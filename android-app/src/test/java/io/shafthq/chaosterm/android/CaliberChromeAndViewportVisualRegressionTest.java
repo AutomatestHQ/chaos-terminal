@@ -184,8 +184,11 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
                 copySheetSrc.contains("copyWithBreaksBtnRef[0] = copyWithBreaksBtn;"),
                 "copyWithBreaksBtnRef must bind copyWithBreaksBtn so refreshCopyUi toggles visibility");
         Assert.assertTrue(
-                copySheetSrc.contains(
-                        "copyWithBreaksBtnRef[0].setVisibility(\n                                preserveBreaks ? View.GONE : View.VISIBLE);"),
+                Pattern.compile(
+                                "copyWithBreaksBtnRef\\[0\\]\\.setVisibility\\(\\s*"
+                                        + "preserveBreaks\\s*\\?\\s*View\\.GONE\\s*:\\s*View\\.VISIBLE\\s*\\)\\s*;")
+                        .matcher(copySheetSrc)
+                        .find(),
                 "copyWithBreaksBtn must hide on PRESERVE_LINE_BREAKS and restore View.VISIBLE otherwise");
     }
 

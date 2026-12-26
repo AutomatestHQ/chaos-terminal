@@ -53,13 +53,24 @@ public final class TerminalCopyFormatter {
             Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+\\S");
     private static final Pattern GENERIC_CLI_FLAG_CMD_RE =
             Pattern.compile("^[a-z][a-z0-9._-]*\\s+-[A-Za-z-]");
-    private static final Pattern WRAPPER_CMD_PREFIX_RE =
+    private static final Pattern UNAMBIGUOUS_WRAPPER_RE =
             Pattern.compile(
-                    "^(?:sudo|env|nice|ionice|timeout|nohup|time|xargs|watch|exec|strace|"
-                            + "setsid|stdbuf|chrt|taskset|unbuffer|ssh|npx|"
+                    "^(?:sudo|nohup|xargs|exec|strace|setsid|stdbuf|chrt|taskset|unbuffer|ssh|npx|"
                             + "(?:uv|poetry|pipenv|podman|docker)\\s+run|"
                             + "(?:docker|kubectl|pnpm)\\s+exec|"
                             + "(?:ba|z)?sh\\s+-c)(?:\\s|$)");
+    private static final Pattern DISAMBIGUATED_WRAPPER_RE =
+            Pattern.compile(
+                    "^(?:env\\s+(?:-|[A-Za-z_][A-Za-z0-9_]*=)|"
+                            + "nice\\s+-|ionice\\s+-|watch\\s+-|"
+                            + "timeout\\s+(?:-|\\d)|"
+                            + "time(?:\\s*$|\\s+(?:-[a-z]|[A-Za-z_][A-Za-z0-9_]*=|"
+                            + "(?:git|gh|pytest|uv|cargo|npm|pnpm|mvn|gradle|python3?|bash|sh|make|go|\\./|/))))");
+    private static final Pattern SHELL_COLON_ARG_RE =
+            Pattern.compile(
+                    "^(?:scp|rsync|sftp)\\s+.*\\S:$|"
+                            + "^rclone\\s+(?:copy|sync|move|ls|lsf|lsd|cat|check|mkdir|purge|delete)\\s+.*\\S:$|"
+                            + "^(?:docker|podman)\\s+(?:run|create|exec)\\s+(?:.*\\s)?(?:-v|--volume)\\s+\\S+:$");
     private static final Pattern UNAMBIGUOUS_CMD_START_RE =
             Pattern.compile(
                     "^(?:git|gh|pytest|uv|helm|docker|podman|kubectl|cargo|npm|pnpm|yarn|mvn|"
@@ -363,9 +374,12 @@ public final class TerminalCopyFormatter {
         // where next line doesn't start a fresh shell prompt `$ ` / `# ` / `❯ `).
         int prevIndent = countLeadingSpaces(prev.rawContent);
         int nextIndent = countLeadingSpaces(next.rawContent);
-        // Never fuse a heading/label ending in ':' into a deeper-indented block, nor non-shell
-        // prose/flags into an indented command (including equal-indent TUI-guttered boxes).
-        if (nextIndent > prevIndent && prevNoIndent.endsWith(":")) {
+        // Never fuse a heading/label ending in ':' into a deeper-indented block (except remote/
+        // volume shell args like `scp ... user@host:`), nor non-shell prose/flags into an indented
+        // command (including equal-indent TUI-guttered boxes).
+        if (nextIndent > prevIndent
+                && prevNoIndent.endsWith(":")
+                && !SHELL_COLON_ARG_RE.matcher(prevNoIndent).find()) {
             return false;
         }
         boolean indentedOrGuttered =
@@ -680,7 +694,7 @@ public final class TerminalCopyFormatter {
         // (e.g. "/tmp/wt-2" + "branch/name", or "/repo/chaos-engine" + "status") when the line
         // ended strictly before the terminal wrap column without a split delimiter or file-ext tail.
         if (!prev.softWrapped
-                && !prev.hadGutter
+                && (!prev.hadGutter || prevHadTrailingSpace)
                 && prevWidth < minFullWidth
                 && isPathOrUrlToken(lastTok)
                 && !endsWithContinuationDelimiter(lastTok)
@@ -693,9 +707,11 @@ public final class TerminalCopyFormatter {
     }
 
     private static boolean isShellContinuationSource(String prevNoIndent) {
-        return BULLET_OR_NUMBERED_PREFIX_RE.matcher(prevNoIndent).find()
+        return (!prevNoIndent.endsWith(":")
+                        && BULLET_OR_NUMBERED_PREFIX_RE.matcher(prevNoIndent).find())
                 || ENV_PREFIX_ONLY_RE.matcher(prevNoIndent).matches()
-                || WRAPPER_CMD_PREFIX_RE.matcher(prevNoIndent).find()
+                || UNAMBIGUOUS_WRAPPER_RE.matcher(prevNoIndent).find()
+                || DISAMBIGUATED_WRAPPER_RE.matcher(prevNoIndent).find()
                 || UNAMBIGUOUS_CMD_START_RE.matcher(prevNoIndent).find()
                 || DISAMBIGUATED_WORD_CMD_RE.matcher(prevNoIndent).find();
     }
@@ -713,7 +729,10 @@ public final class TerminalCopyFormatter {
         }
         return startsWithPathPrefix(nextTrim)
                 || ENV_PREFIX_CMD_RE.matcher(nextTrim).find()
+                || UNAMBIGUOUS_WRAPPER_RE.matcher(nextTrim).find()
+                || DISAMBIGUATED_WRAPPER_RE.matcher(nextTrim).find()
                 || UNAMBIGUOUS_CMD_START_RE.matcher(nextTrim).find()
+                || DISAMBIGUATED_WORD_CMD_RE.matcher(nextTrim).find()
                 || GENERIC_CLI_FLAG_CMD_RE.matcher(nextTrim).find();
     }
 
