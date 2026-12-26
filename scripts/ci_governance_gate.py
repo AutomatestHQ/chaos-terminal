@@ -2018,7 +2018,7 @@ def _audit_caliber_svg(svg_path: Path, repo_root: Path, *, require_mlhvz: bool) 
     errors: list[str] = []
     try:
         text = svg_path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         return [f"{rel}: unable to read SVG ({exc})"]
     if _CALIBER_XML_DOCTYPE_RE.search(text):
         return [f"{rel}: forbidden XML <!DOCTYPE/<!ENTITY declaration"]
@@ -2583,28 +2583,62 @@ def _validate_woff2_bytes(raw: bytes) -> str | None:
         return f"WOFF2 compressed stream exceeds file ({stream_end} > {len(raw)})"
     if (meta_off == 0) != (meta_len == 0) or (priv_off == 0) != (priv_len == 0):
         return "WOFF2 metadata/private offset must be 0 iff length is 0"
-    if meta_off == 0 and priv_off == 0:
-        pad = len(raw) - stream_end
-        if pad < 0 or pad > 3 or any(b != 0 for b in raw[stream_end:]):
-            return "invalid WOFF2 trailing padding"
-    else:
-        for sec_name, sec_off, sec_len in (("metadata", meta_off, meta_len), ("private", priv_off, priv_len)):
-            if sec_len and (sec_off < stream_end or sec_off + sec_len > len(raw)):
-                return f"WOFF2 {sec_name} block out of bounds"
+    if (meta_len == 0) != (_meta_orig_len == 0):
+        return "WOFF2 metaOrigLength must be 0 iff metaLength is 0"
+    cur = stream_end
+    for sec_name, sec_off, sec_len in (("metadata", meta_off, meta_len), ("private", priv_off, priv_len)):
+        if sec_len == 0:
+            continue
+        if sec_off % 4 != 0 or sec_off < cur or sec_off - cur > 3 or any(b != 0 for b in raw[cur:sec_off]):
+            return f"WOFF2 {sec_name} alignment/gap padding invalid"
+        if sec_off + sec_len > len(raw):
+            return f"WOFF2 {sec_name} block out of bounds"
+        cur = sec_off + sec_len
+    pad = len(raw) - cur
+    if pad < 0 or pad > 3 or any(b != 0 for b in raw[cur:]):
+        return "invalid WOFF2 trailing padding"
     return None
 
 
 def _is_safe_woff2_name(val: object) -> bool:
-    return (
-        isinstance(val, str)
-        and bool(val)
-        and val == val.strip()
-        and val.endswith(".woff2")
-        and "/" not in val
-        and "\\" not in val
-        and "\x00" not in val
-        and val not in {".", ".."}
-    )
+    return isinstance(val, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.woff2", val))
+
+
+def _iter_font_face_blocks(css_clean: str) -> tuple[list[str], str | None]:
+    """Quote-aware extractor for @font-face { ... } blocks."""
+    blocks: list[str] = []
+    pos = 0
+    for m in re.finditer(r"@font-face\b", css_clean, re.I):
+        if m.start() < pos:
+            continue
+        brace_idx = css_clean.find("{", m.end())
+        if brace_idx == -1 or css_clean[m.end():brace_idx].strip():
+            return [], "malformed @font-face block header"
+        i = brace_idx + 1
+        depth = 1
+        while i < len(css_clean) and depth > 0:
+            ch = css_clean[i]
+            if ch in ("'", '"'):
+                q = ch
+                i += 1
+                while i < len(css_clean) and css_clean[i] != q:
+                    i += 1
+                if i >= len(css_clean):
+                    return [], f"unclosed CSS string {q}"
+                i += 1
+                continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    blocks.append(css_clean[brace_idx + 1 : i])
+                    pos = i + 1
+                    break
+            i += 1
+        if depth != 0:
+            return [], "unclosed @font-face block"
+    return blocks, None
 
 
 def _check_caliber_duo_assets(repo_root: Path) -> list[str]:
@@ -2681,7 +2715,7 @@ def _check_caliber_duo_assets(repo_root: Path) -> list[str]:
             if not isinstance(item, dict) or not _is_safe_woff2_name(item.get("file")):
                 errors.append(f"{mf_rel}: unsafe or invalid corruptWoff2 entry {item!r}")
                 continue
-            corrupt_files.add(item["file"])
+            corrupt_files.add(item["file"].casefold())
 
     fonts_raw = mf.get("fonts")
     if not isinstance(fonts_raw, list) or not fonts_raw:
@@ -2699,7 +2733,7 @@ def _check_caliber_duo_assets(repo_root: Path) -> list[str]:
             errors.append(f"{mf_rel}: unsafe woff2.file {wfile!r}")
             continue
         wrel = f"assets/fonts/caliber-duo/{wfile}"
-        if wfile in corrupt_files:
+        if wfile.casefold() in corrupt_files:
             if (fonts_dir / wfile).exists() or (fonts_dir / wfile).is_symlink():
                 errors.append(f"{wrel}: corrupt pendingUpstream WOFF2 must not be committed")
             continue
@@ -2759,6 +2793,11 @@ def _check_caliber_duo_assets(repo_root: Path) -> list[str]:
             errors.append(f"{css_rel}: CSS backslash escape forbidden")
         if _CALIBER_CSS_IMPORT_RE.search(css_clean):
             errors.append(f"{css_rel}: forbidden CSS @import")
+        if re.search(r"\bimage-set\s*\(", css_clean, re.I):
+            errors.append(f"{css_rel}: forbidden CSS image-set()")
+        bad_uri = _has_forbidden_uri(css_clean, reject_protocol_relative=False)
+        if bad_uri is not None:
+            errors.append(f"{css_rel}: forbidden URI scheme {bad_uri!r}")
 
         url_re = re.compile(r"url\(\s*(?:\"([^\"]*)\"|'([^']*)'|([^)\s\"']+))\s*\)", re.I)
         for m in url_re.finditer(css_clean):
@@ -2767,27 +2806,41 @@ def _check_caliber_duo_assets(repo_root: Path) -> list[str]:
                 errors.append(f"{css_rel}: non-local font URL {uval!r}")
                 continue
             fname = uval[2:]
-            if not _is_safe_woff2_name(fname) or fname in corrupt_files or fname not in expected_meta:
+            if not _is_safe_woff2_name(fname) or fname.casefold() in corrupt_files or fname not in expected_meta:
                 errors.append(f"{css_rel}: disallowed/pending font URL {uval!r}")
 
+        blocks, blk_err = _iter_font_face_blocks(css_clean)
+        if blk_err is not None:
+            errors.append(f"{css_rel}: malformed CSS ({blk_err})")
+            return errors
         seen_rules: set[str] = set()
-        for blk_m in re.finditer(r"@font-face\s*\{([^}]*)\}", css_clean, re.I | re.S):
-            blk = blk_m.group(1)
-            um = url_re.search(blk)
-            if um is None:
+        for blk in blocks:
+            if re.search(r"\blocal\s*\(", blk, re.I):
+                errors.append(f"{css_rel}: local() font fallback forbidden in @font-face")
                 continue
-            uval = um.group(1) if um.group(1) is not None else (um.group(2) if um.group(2) is not None else um.group(3))
+            urls = [
+                m.group(1) if m.group(1) is not None else (m.group(2) if m.group(2) is not None else m.group(3))
+                for m in url_re.finditer(blk)
+            ]
+            if len(urls) != 1:
+                errors.append(f"{css_rel}: @font-face must declare exactly 1 url() (found {len(urls)})")
+                continue
+            uval = urls[0]
             if not uval.startswith("./") or uval[2:] not in expected_meta:
                 continue
             fname = uval[2:]
             exp_fam, exp_wt = expected_meta[fname]
-            fm = re.search(r"font-family\s*:\s*(?:\"([^\"]*)\"|'([^']*)'|([^;]+))", blk, re.I)
-            wm = re.search(r"font-weight\s*:\s*(\d+)\s*(?:;|$)", blk, re.I)
-            got_fam = (fm.group(1) if fm and fm.group(1) is not None else (fm.group(2) if fm and fm.group(2) is not None else (fm.group(3).strip() if fm else "")))
-            got_wt = int(wm.group(1)) if wm else None
-            if got_fam != exp_fam or got_wt != exp_wt:
+            fams = [
+                m.group(1) if m.group(1) is not None else (m.group(2) if m.group(2) is not None else m.group(3).strip())
+                for m in re.finditer(r"(?:^|;)\s*font-family\s*:\s*(?:\"([^\"]*)\"|'([^']*)'|([^;]+))", blk, re.I)
+            ]
+            wts = [
+                int(m.group(1))
+                for m in re.finditer(r"(?:^|;)\s*font-weight\s*:\s*(\d+)\s*(?:;|$)", blk, re.I)
+            ]
+            if fams != [exp_fam] or wts != [exp_wt]:
                 errors.append(
-                    f"{css_rel}: @font-face for {fname} has ({got_fam!r}, {got_wt}) != manifest ({exp_fam!r}, {exp_wt})"
+                    f"{css_rel}: @font-face for {fname} has ({fams!r}, {wts!r}) != manifest ({[exp_fam]!r}, {[exp_wt]!r})"
                 )
             seen_rules.add(fname)
         for missing_rule in sorted(set(expected_meta) - seen_rules):

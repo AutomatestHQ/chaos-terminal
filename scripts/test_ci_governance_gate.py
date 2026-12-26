@@ -1869,10 +1869,61 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
                 "disallowed/pending font URL './CaliberDisplay-Bold.woff2'",
                 "non-local font URL 'https://cdn.example/x.woff2'",
                 "non-local font URL './CaliberDisplay-SemiBold.woff2 '",
-                "!= manifest ('Caliber Display', 600)",
+                "!= manifest (['Caliber Display'], [600])",
                 "aria-label='ChaosTerminal'",
             ):
                 self.assertTrue(any(needle in e for e in errs), (needle, errs))
+
+        # 2b. P2 bypasses: WOFF2 meta/priv gap/overlap/align/tail, @font-face dup/prefix/brace/local()/multi-url,
+        #     CSS image-set(), non-UTF-8 SVG, and unsafe woff2 names / casefold corruptWoff2
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            shutil.copytree(REPO_ROOT / "assets", root / "assets")
+            (root / "assets/brand/bad-utf8.svg").write_bytes(b"\xff\xfe")
+            css_p = root / "assets/fonts/caliber-duo/caliber-duo.css"
+            css_p.write_text(
+                css_p.read_text(encoding="utf-8")
+                + '\n.bg { background-image: image-set("https://evil.example/p.png" 1x); }\n'
+                + '@font-face { font-family: "Caliber Display"; font-weight: 600; font-weight: 100; src: url("./CaliberDisplay-SemiBold.woff2"); }\n'
+                + '@font-face { x-font-family: "Caliber Display"; font-family: "Evil"; x-font-weight: 600; font-weight: 100; src: url("./CaliberDisplay-SemiBold.woff2"); }\n'
+                + '@font-face { font-family: "Caliber Display"; font-weight: 600; --x: "}"; font-weight: 100; src: url("./CaliberDisplay-SemiBold.woff2"); }\n'
+                + '@font-face { font-family: "Caliber Display"; font-weight: 600; src: local("Arial"), url("./CaliberDisplay-SemiBold.woff2"); }\n'
+                + '@font-face { font-family: "Caliber Display"; font-weight: 600; src: url("./CaliberDisplay-SemiBold.woff2"), url("./CaliberText-Regular.woff2"); }\n',
+                encoding="utf-8",
+            )
+            mf_p = root / "assets/fonts/caliber-duo/caliber-duo-font-manifest.json"
+            mf = json.loads(mf_p.read_text(encoding="utf-8"))
+            mf["fonts"].append({"family": "Caliber Display", "weight": 700, "woff2": {"file": "caliberdisplay-bold.woff2", "bytes": 48, "sha256": "0" * 64}})
+            (root / "assets/fonts/caliber-duo/caliberdisplay-bold.woff2").write_bytes(b"x" * 48)
+            mf_p.write_text(json.dumps(mf), encoding="utf-8")
+            errs = cgg._check_caliber_duo_assets(root)
+            for needle in (
+                "bad-utf8.svg: unable to read SVG",
+                "forbidden CSS image-set()",
+                "forbidden URI scheme 'https://'",
+                "local() font fallback forbidden",
+                "must declare exactly 1 url()",
+                "!= manifest (['Caliber Display'], [600])",
+                "has (['Evil'], [100])",
+                "caliberdisplay-bold.woff2: corrupt pendingUpstream WOFF2 must not be committed",
+            ):
+                self.assertTrue(any(needle in e for e in errs), (needle, errs))
+
+        for bad_name in ("C:evil.woff2", "a\nb.woff2", ".woff2", "../x.woff2"):
+            self.assertFalse(cgg._is_safe_woff2_name(bad_name), bad_name)
+
+        # Synthetic WOFF2 table dir (1 custom table tag=0x3F, orig_len=1, comp_sz=1 -> off=54, stream_end=55)
+        def _mk_woff2(meta_off: int, meta_len: int, meta_orig: int, priv_off: int, priv_len: int, total: int) -> bytes:
+            hdr = struct.pack(">4sIIHHIIHHIIIII", b"wOF2", 0x00010000, total, 1, 0, 1, 1, 1, 0, meta_off, meta_len, meta_orig, priv_off, priv_len)
+            tdir = b"\x3fTEST\x01"
+            return hdr + tdir + b"\x00" * (total - len(hdr) - len(tdir))
+
+        self.assertIsNotNone(cgg._validate_woff2_bytes(_mk_woff2(996, 4, 4, 0, 0, 1000)))
+        self.assertIsNotNone(cgg._validate_woff2_bytes(_mk_woff2(56, 8, 8, 56, 8, 64)))
+        self.assertIsNotNone(cgg._validate_woff2_bytes(_mk_woff2(57, 3, 3, 0, 0, 60)))
+        self.assertIsNotNone(cgg._validate_woff2_bytes(_mk_woff2(56, 4, 4, 0, 0, 1000)))
+        self.assertIsNotNone(cgg._validate_woff2_bytes(_mk_woff2(56, 4, 0, 0, 0, 60)))
+        self.assertIsNone(cgg._validate_woff2_bytes(_mk_woff2(56, 4, 4, 0, 0, 60)))
 
         # 3. Literal "/*" inside CSS string is NOT a false-positive unclosed comment
         with tempfile.TemporaryDirectory() as tmpdir:
