@@ -1,0 +1,157 @@
+package io.shafthq.chaosterm.server;
+
+import io.shafthq.chaosterm.server.OntologyRcaHypothesisHudInspector.DrawerStatusBadge;
+import io.shafthq.chaosterm.server.OntologyRcaHypothesisHudInspector.EncodedHudFrame;
+import io.shafthq.chaosterm.server.OntologyRcaHypothesisHudInspector.EvidencePill;
+import io.shafthq.chaosterm.server.OntologyRcaHypothesisHudInspector.FlywheelAction;
+import io.shafthq.chaosterm.server.OntologyRcaHypothesisHudInspector.FlywheelFeedbackPayload;
+import io.shafthq.chaosterm.server.OntologyRcaHypothesisHudInspector.HudHypothesisCard;
+import java.util.ArrayList;
+import java.util.List;
+import org.testng.Assert;
+import org.testng.annotations.Test;
+
+public class OntologyRcaHypothesisHudInspectorTest {
+
+    private static final String FORBIDDEN_SAPPHIRE = "#" + "00" + "5596";
+
+    @Test
+    public void encodesHudCardWithin48KiBWithZeroSigwinch() {
+        HudHypothesisCard card = new HudHypothesisCard(
+                "hyp:checkout:FAST_10M",
+                "checkout-api",
+                "FAST_10M",
+                0.7825d,
+                "deploy v4.2 (-12m) \u001b[31mred\u001b[0m",
+                DrawerStatusBadge.ALERT_RED,
+                List.of(
+                        new EvidencePill("ev-1", "obo_dep", true),
+                        new EvidencePill("ev-fake", "obo_log", false)
+                )
+        );
+        EncodedHudFrame frame = OntologyRcaHypothesisHudInspector.encodeHudFrame(
+                1_766_700_000_000L, "1.0.0", List.of(card));
+        Assert.assertTrue(frame.utf8Bytes() <= OntologyRcaHypothesisHudInspector.MAX_FRAME_UTF8_BYTES);
+        Assert.assertFalse(frame.truncated());
+        Assert.assertFalse(frame.jsonPayload().contains("\u001b"));
+        Assert.assertFalse(frame.jsonPayload().contains("\u009b"));
+        Assert.assertFalse(frame.jsonPayload().contains("[31m"));
+        Assert.assertTrue(frame.jsonPayload().contains("ev-1"));
+        Assert.assertFalse(frame.jsonPayload().contains("ev-fake"));
+    }
+
+    @Test
+    public void truncatesOversizedPayloadStrictlyUnder49152Utf8Bytes() {
+        List<HudHypothesisCard> cards = new ArrayList<>();
+        String longBadge = "delta-\u0645\u0631".repeat(120);
+        for (int i = 0; i < 60; i++) {
+            cards.add(new HudHypothesisCard(
+                    "hyp-" + i, "svc-" + i, "SLOW_6H", Double.NaN, longBadge,
+                    DrawerStatusBadge.ATTENTION_AMBER,
+                    List.of(new EvidencePill("ev-" + i, "obo_met", true))));
+        }
+        EncodedHudFrame frame = OntologyRcaHypothesisHudInspector.encodeHudFrame(
+                1_766_700_000_000L, "1.0.0", cards);
+        Assert.assertTrue(frame.truncated());
+        Assert.assertTrue(frame.utf8Bytes() <= 49152);
+        Assert.assertTrue(frame.jsonPayload().contains("\"truncated\":true"));
+        Assert.assertTrue(frame.jsonPayload().endsWith("]}"));
+
+        EncodedHudFrame giantSemVer = OntologyRcaHypothesisHudInspector.encodeHudFrame(
+                1_766_700_000_000L, "v".repeat(60_000), List.of());
+        Assert.assertTrue(giantSemVer.truncated());
+        Assert.assertTrue(giantSemVer.utf8Bytes() <= 49152);
+    }
+
+    @Test
+    public void scrubsSecretsEmailsAndAnsiLinearly() {
+        String fakeBearer = "Bearer " + "tok" + "12345";
+        String fakePat = "ghp_" + "sec" + "ret999";
+        String fakeKey = "sk-" + "ab" + "cd";
+        String fakeJwt = "eyJ" + "hbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiIxMjM0NTY3OCJ9" + ".sig0123456789";
+        String fakeCookie = "Cookie: session=" + "sessVal999";
+        String fakeJsonAuth = "{\\\"authorization\\\":\\\"Bearer " + "hdrTok77\\\"}";
+        String raw = "\u001b]0;title\u0007\u009d1;t\u0007\u001bP1;2|q\u001b\\"
+                + fakeBearer + "\tsrc/" + fakeKey + ".java a&ghp_" + "12" + "34&b "
+                + "sk-\u001bc12" + "345 " + "ghp_\u001b[0m" + "0123456789ab "
+                + "(" + fakePat + "), " + fakeJwt + " " + fakeCookie + "\n"
+                + fakeJsonAuth + " Bearer ... nextWord alice@example.com. node@20.11 ok";
+        String scrubbed = OntologyRcaHypothesisHudInspector.scrubSecrets(raw);
+        String twice = OntologyRcaHypothesisHudInspector.scrubSecrets(scrubbed);
+        Assert.assertEquals(twice, scrubbed);
+        Assert.assertFalse(scrubbed.contains("tok12345"));
+        Assert.assertFalse(scrubbed.contains("[[REDACTED]]"));
+        Assert.assertFalse(scrubbed.contains("secret999"));
+        Assert.assertFalse(scrubbed.contains("sk-abcd"));
+        Assert.assertFalse(scrubbed.contains("ghp_1234"));
+        Assert.assertFalse(scrubbed.contains("c12345"));
+        Assert.assertFalse(scrubbed.contains("0123456789ab"));
+        Assert.assertFalse(scrubbed.contains("hbGciOiJIUzI1NiJ9"));
+        Assert.assertFalse(scrubbed.contains("sessVal999"));
+        Assert.assertFalse(scrubbed.contains("hdrTok77"));
+        Assert.assertTrue(scrubbed.contains("{\\\"authorization\\\":\\\"Bearer [REDACTED]\\\"}"));
+        Assert.assertTrue(scrubbed.contains("nextWord"));
+        Assert.assertFalse(scrubbed.contains("alice@example.com"));
+        Assert.assertTrue(scrubbed.contains("node@20.11"));
+        Assert.assertFalse(scrubbed.contains("\u001b"));
+        Assert.assertFalse(scrubbed.contains("\u009d"));
+        Assert.assertFalse(scrubbed.contains("P1;2|q"));
+        Assert.assertTrue(scrubbed.contains("[REDACTED]"));
+        Assert.assertTrue(scrubbed.contains("[EMAIL_REDACTED]"));
+    }
+
+    @Test
+    public void roundTripsOneTapFlywheelApproveAndRejectPayloadWithEscapes() {
+        FlywheelFeedbackPayload orig = new FlywheelFeedbackPayload(
+                FlywheelAction.REJECT_HYPOTHESIS,
+                "hyp:auth:FAST_10M",
+                "auth-svc",
+                1_766_700_123_000L,
+                "line1\nfalse \"alarm\"\tby ops@example.com");
+        String encoded = OntologyRcaHypothesisHudInspector.encodeFlywheelFeedback(orig);
+        FlywheelFeedbackPayload decoded = OntologyRcaHypothesisHudInspector.decodeFlywheelFeedback(encoded);
+        Assert.assertEquals(decoded.action(), FlywheelAction.REJECT_HYPOTHESIS);
+        Assert.assertEquals(decoded.hypothesisId(), "hyp:auth:FAST_10M");
+        Assert.assertEquals(decoded.targetId(), "auth-svc");
+        Assert.assertEquals(decoded.decidedEpochMs(), 1_766_700_123_000L);
+        Assert.assertEquals(decoded.operatorNote(), "line1\nfalse \"alarm\"\tby [EMAIL_REDACTED]");
+    }
+
+    @Test
+    public void rejectsMalformedSpoofedOrTrailingFlywheelJson() {
+        String spoofed = "{\"note\":\"\\\"action\\\":\\\"APPROVE_HYPOTHESIS\\\"\",\"type\":\"ODO_FLYWHEEL_FEEDBACK\","
+                + "\"action\":\"REJECT_HYPOTHESIS\",\"hypothesisId\":\"h1\",\"targetId\":\"t1\",\"decidedEpochMs\":1}";
+        Assert.assertEquals(
+                OntologyRcaHypothesisHudInspector.decodeFlywheelFeedback(spoofed).action(),
+                FlywheelAction.REJECT_HYPOTHESIS);
+
+        for (String bad : List.of(
+                "{}",
+                "{\"action\":\"REJECT_HYPOTHESIS\",\"hypothesisId\":\"h\",\"targetId\":\"t\",\"decidedEpochMs\":1,\"note\":\"n\"} trailing",
+                "{\"action\":\"REJECT_HYPOTHESIS\",\"action\":\"APPROVE_HYPOTHESIS\",\"hypothesisId\":\"h\",\"targetId\":\"t\",\"decidedEpochMs\":1,\"note\":\"n\"}",
+                "{\"action\":\"REJECT_HYPOTHESIS\",\"hypothesisId\":\"h\",\"targetId\":\"t\",\"decidedEpochMs\":-1,\"note\":\"n\"}",
+                "{\"action\":\"REJECT_HYPOTHESIS\",\"hypothesisId\":\"h\",\"targetId\":\"t\",\"decidedEpochMs\":01,\"note\":\"n\"}",
+                "{\"action\":\"REJECT_HYPOTHESIS\",\"hypothesisId\":\"h\",\"targetId\":\"t\",\"decidedEpochMs\":-0,\"note\":\"n\"}",
+                "{\"action\":\"REJECT_HYPOTHESIS\",\"hypothesisId\":\"h\",\"targetId\":\"t\",\"decidedEpochMs\":1,\"note\":\"\\u+041\"}",
+                "{\"action\":\"REJECT_HYPOTHESIS\",\"hypothesisId\":\"h\",\"targetId\":\"t\",\"decidedEpochMs\":1,\"note\":\"\\u-001\"}",
+                "{\"type\":\"WRONG\",\"action\":\"REJECT_HYPOTHESIS\",\"hypothesisId\":\"h\",\"targetId\":\"t\",\"decidedEpochMs\":1,\"note\":\"n\"}",
+                "{\"action\":\"REJECT_HYPOTHESIS\",\"hypothesisId\":\"h\",\"targetId\":\"t\",\"decidedEpochMs\":1,\"note\":\"n\",\"extra\":1}"
+        )) {
+            Assert.assertThrows(
+                    IllegalArgumentException.class,
+                    () -> OntologyRcaHypothesisHudInspector.decodeFlywheelFeedback(bad));
+        }
+    }
+
+    @Test
+    public void usesCaliberV2TokensWithZeroSapphire() {
+        EncodedHudFrame frame = OntologyRcaHypothesisHudInspector.encodeHudFrame(
+                1_766_700_000_000L, "1.0.0", List.of());
+        Assert.assertTrue(frame.jsonPayload().contains("#0F172A"));
+        Assert.assertTrue(frame.jsonPayload().contains("#C4162A"));
+        Assert.assertTrue(frame.jsonPayload().contains("#F2F7FC"));
+        Assert.assertFalse(frame.jsonPayload().toUpperCase(java.util.Locale.ROOT).contains(FORBIDDEN_SAPPHIRE));
+        Assert.assertEquals(OntologyRcaHypothesisHudInspector.FROZEN_VERSION_CODE, 31);
+        Assert.assertEquals(OntologyRcaHypothesisHudInspector.FROZEN_APP_VERSION, "4.3.5");
+    }
+}
