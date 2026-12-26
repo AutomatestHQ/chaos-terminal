@@ -280,7 +280,11 @@ public final class ForgeUndoDiffAndSwarmInspector {
                     out.append(s, start, valStart).append(headerTag);
                     return valEnd;
                 }
+                out.append(s, start, valStart);
+                return valStart;
             }
+            out.append(s, start, p);
+            return p;
         }
         if (s.regionMatches(true, start, "authorization", 0, 13)) {
             int p = skipOptionalQuote(s, start + 13, n);
@@ -305,9 +309,17 @@ public final class ForgeUndoDiffAndSwarmInspector {
                             out.append(s, start, valStart).append(headerTag);
                             return valEnd;
                         }
+                        out.append(s, start, valStart);
+                        return valStart;
                     }
+                    out.append(s, start, afterWs);
+                    return afterWs;
                 }
+                out.append(s, start, p);
+                return p;
             }
+            out.append(s, start, p);
+            return p;
         }
         if (s.regionMatches(true, start, "bearer", 0, 6)) {
             int afterScheme = start + 6;
@@ -321,6 +333,8 @@ public final class ForgeUndoDiffAndSwarmInspector {
                     return valEnd;
                 }
             }
+            out.append(s, start, afterWs);
+            return afterWs;
         }
         return start;
     }
