@@ -86,7 +86,9 @@ jobs:
             scripts/mobile_mic_voice_cleaner_probe.py \
             scripts/test_mobile_mic_voice_cleaner_probe.py \
             scripts/mobile_tap_task_reel_dispatcher.py \
-            scripts/test_mobile_tap_task_reel_dispatcher.py
+            scripts/test_mobile_tap_task_reel_dispatcher.py \
+            scripts/terminal_micro_motion_and_a11y_gate.py \
+            scripts/test_terminal_micro_motion_and_a11y_gate.py
           bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh scripts/install-chaos-autostart.sh scripts/mvn_retry.sh
           python scripts/test_retro_ledger.py
           python scripts/test_ci_governance_gate.py
@@ -104,6 +106,7 @@ jobs:
           python scripts/test_seg_review_and_security_hud_probe.py
           python scripts/test_mobile_mic_voice_cleaner_probe.py
           python scripts/test_mobile_tap_task_reel_dispatcher.py
+          python scripts/test_terminal_micro_motion_and_a11y_gate.py
           python scripts/ci_governance_gate.py --all
 
       - name: Execute Python + Java PBKDF2 / SPKI / TLSv1.3 mTLS Parity Suite
@@ -296,6 +299,8 @@ jobs:
             scripts/test_mobile_mic_voice_cleaner_probe.py \
             scripts/mobile_tap_task_reel_dispatcher.py \
             scripts/test_mobile_tap_task_reel_dispatcher.py \
+            scripts/terminal_micro_motion_and_a11y_gate.py \
+            scripts/test_terminal_micro_motion_and_a11y_gate.py \
             chaos-server/src/main/resources/bridges/posix_desktop_attach.py \
             chaos-server/src/main/resources/bridges/posix_pty_bridge.py \
             chaos-server/src/main/resources/bridges/tmux_raw_bridge.py
@@ -307,6 +312,7 @@ jobs:
           python3 scripts/test_seg_review_and_security_hud_probe.py
           python3 scripts/test_mobile_mic_voice_cleaner_probe.py
           python3 scripts/test_mobile_tap_task_reel_dispatcher.py
+          python3 scripts/test_terminal_micro_motion_and_a11y_gate.py
           if [ -x /usr/bin/python3 ]; then
             /usr/bin/python3 -m py_compile \
               scripts/test_bridge_safety.py \
@@ -324,6 +330,8 @@ jobs:
               scripts/test_mobile_mic_voice_cleaner_probe.py \
               scripts/mobile_tap_task_reel_dispatcher.py \
               scripts/test_mobile_tap_task_reel_dispatcher.py \
+              scripts/terminal_micro_motion_and_a11y_gate.py \
+              scripts/test_terminal_micro_motion_and_a11y_gate.py \
               chaos-server/src/main/resources/bridges/posix_desktop_attach.py \
               chaos-server/src/main/resources/bridges/posix_pty_bridge.py \
               chaos-server/src/main/resources/bridges/tmux_raw_bridge.py
@@ -335,6 +343,7 @@ jobs:
             /usr/bin/python3 scripts/test_seg_review_and_security_hud_probe.py
             /usr/bin/python3 scripts/test_mobile_mic_voice_cleaner_probe.py
             /usr/bin/python3 scripts/test_mobile_tap_task_reel_dispatcher.py
+            /usr/bin/python3 scripts/test_terminal_micro_motion_and_a11y_gate.py
           fi
 
       - name: Run Targeted macOS Server Regression Tests
