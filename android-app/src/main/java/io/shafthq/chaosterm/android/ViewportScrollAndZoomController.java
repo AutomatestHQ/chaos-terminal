@@ -17,6 +17,7 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
+import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
@@ -24,6 +25,7 @@ import android.widget.AbsListView;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.OverScroller;
 import android.widget.TextView;
 import io.shafthq.chaosterm.android.ViewportMetricsCalculator.ScalePolicy;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
@@ -331,6 +333,13 @@ final class ViewportScrollAndZoomController {
     private boolean activeListTouchDown = false;
     private int currentListScrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
     private float touchDownY = 0f;
+    private final io.shafthq.chaosterm.core.AltScreenTouchScrollEngine altScrollEngine =
+            new io.shafthq.chaosterm.core.AltScreenTouchScrollEngine();
+    private ViewportMetricsCalculator.TapCoordinates latchedAltTouchCoords = null;
+    private VelocityTracker altVelocityTracker = null;
+    private OverScroller altFlingScroller = null;
+    private int lastAltFlingY = 0;
+    private boolean altFlingFrameScheduled = false;
     private int currentBottomOpaqueInsetPx = 0;
 
     private FrameLayout viewportFrame;
@@ -761,6 +770,8 @@ final class ViewportScrollAndZoomController {
                             pendingLayoutPinSessionId = null;
                             terminalAdapter.setForceWasAtBottomOverride(false);
                             touchDownY = ev.getY();
+                            cancelAltScreenFling();
+                            beginAltScreenTouchTracking(ev);
                             activeScrollController().onTouchDown();
                             host.onUserScrollGestureStarted();
                             syncAdapterScrollPauseState();
@@ -768,6 +779,7 @@ final class ViewportScrollAndZoomController {
                                 && activeListTouchDown
                                 && !pinchScalingInProgress
                                 && pointerCount == 1) {
+                            trackAltScreenTouchVelocity(ev);
                             if (dispatchAltScreenWheelIfNeeded(ev)) {
                                 lastActiveVerticalScrollUptimeMs = nowUptime;
                                 return true;
@@ -797,6 +809,13 @@ final class ViewportScrollAndZoomController {
                         } else if (action == MotionEvent.ACTION_UP
                                 || action == MotionEvent.ACTION_CANCEL) {
                             boolean wasPinching = pinchScalingInProgress;
+                            if (!wasPinching && action == MotionEvent.ACTION_UP) {
+                                maybeStartAltScreenFlingOnUp(ev);
+                            } else {
+                                recycleAltVelocityTracker();
+                                altScrollEngine.resetGesture();
+                                latchedAltTouchCoords = null;
+                            }
                             boolean handled = super.onTouchEvent(ev);
                             activeListTouchDown = false;
                             pinchScalingInProgress = false;
@@ -819,7 +838,9 @@ final class ViewportScrollAndZoomController {
                         return super.onTouchEvent(ev);
                     }
                 };
-        terminalListView.setAdapter(terminalAdapter);
+        terminalListView.setAdapter(
+                FixedCellPitchSpan.wrapListAdapter(
+                        activity, terminalAdapter, terminalAdapter::fontSizeSp));
         terminalListView.setDivider(null);
         terminalListView.setDividerHeight(0);
         terminalListView.setBackgroundColor(pal.terminalBg);
@@ -1068,6 +1089,7 @@ final class ViewportScrollAndZoomController {
         jumpLatestButton.setOnClickListener(
                 v -> {
                     if (isActiveInAltScreen() && altScreenWheelUpDepth > 0) {
+                        cancelAltScreenFling();
                         String sid = host.activeSessionId();
                         TerminalSessionModel active =
                                 (wsClient != null && sid != null) ? wsClient.getSession(sid) : null;
@@ -1088,7 +1110,7 @@ final class ViewportScrollAndZoomController {
                                         true);
                         int sent = 0;
                         for (int i = 0; i < targetSteps; i++) {
-                            if (!host.onAltScreenMouseWheel(center, false)) {
+                            if (!emitSingleAltScreenScrollStep(active, center, false)) {
                                 break;
                             }
                             sent++;
@@ -1878,6 +1900,11 @@ final class ViewportScrollAndZoomController {
                         ? ViewportMetricsCalculator.clampCols(
                                 active.serverCols() <= 0 ? 80 : active.serverCols())
                         : basePhoneCols;
+        int srvRows =
+                active != null
+                        ? ViewportMetricsCalculator.clampRows(
+                                active.serverRows() <= 0 ? 24 : active.serverRows())
+                        : basePhoneRows;
 
         if (ultrawideSyncStrip != null) {
             lastUltrawideSrvCols = srvCols;
@@ -1888,10 +1915,15 @@ final class ViewportScrollAndZoomController {
                             && active.isDesktopSharedSession()
                             && !active.isMobilePtySynced()
                             && !active.sessionId().equals(resizeArbitrator.mobileSizedSessionId())
-                            && srvCols > basePhoneCols;
+                            && io.shafthq.chaosterm.core.AltScreenTouchScrollEngine
+                                    .shouldOfferPtyGeometrySync(
+                                            srvCols, srvRows, basePhoneCols, basePhoneRows);
             if (shouldShow) {
                 ultrawideSyncText.setText(
-                        formatUltrawideSyncLabelText(srvCols, partialReplayInlineActive));
+                        formatGeometrySyncLabelText(
+                                srvCols, srvRows, basePhoneCols, partialReplayInlineActive));
+                ultrawideFitToggleBtn.setVisibility(
+                        srvCols > basePhoneCols ? View.VISIBLE : View.GONE);
                 if (desktopFitModeEnabled && !userExplicitFontOverride) {
                     ultrawideFitToggleBtn.setText("Aa Readable " + formatSpBadge(baseFontSp) + "sp");
                 } else {
@@ -1979,6 +2011,194 @@ final class ViewportScrollAndZoomController {
                 dm != null ? dm.density : 1.0f);
     }
 
+    static String formatGeometrySyncLabelText(
+            int srvCols, int srvRows, int phoneCols, boolean inlinePartialReplay) {
+        if (srvCols > phoneCols) {
+            return formatUltrawideSyncLabelText(srvCols, inlinePartialReplay);
+        }
+        String base = "\uD83D\uDDA5 " + srvCols + "x" + srvRows + " PTY";
+        return inlinePartialReplay ? (base + " \u00B7 \u26A1 Tail replay") : base;
+    }
+
+    private void beginAltScreenTouchTracking(MotionEvent ev) {
+        recycleAltVelocityTracker();
+        String sid = host.activeSessionId();
+        TerminalSessionModel active =
+                (wsClient != null && sid != null) ? wsClient.getSession(sid) : null;
+        if (selectTextBypass || active == null || !active.buffer().isInAltScreen()) {
+            altScrollEngine.resetGesture();
+            latchedAltTouchCoords = null;
+            return;
+        }
+        int cols = Math.max(1, active.buffer().cols() > 0 ? active.buffer().cols() : basePhoneCols);
+        int rows = Math.max(1, active.buffer().rows() > 0 ? active.buffer().rows() : basePhoneRows);
+        ViewportMetricsCalculator.TapCoordinates raw = resolveTapCoordinates(ev);
+        int candCol = (raw != null && raw.inLiveViewport()) ? raw.col1Based() : -1;
+        int candRow = (raw != null && raw.inLiveViewport()) ? raw.screenRow1Based() : -1;
+        altScrollEngine.beginGesture(ev.getY(), candCol, candRow, cols, rows);
+        latchedAltTouchCoords =
+                new ViewportMetricsCalculator.TapCoordinates(
+                        raw != null ? raw.adapterPos() : 0,
+                        altScrollEngine.latchedRow1Based(),
+                        altScrollEngine.latchedCol1Based(),
+                        true);
+        altVelocityTracker = VelocityTracker.obtain();
+        altVelocityTracker.addMovement(ev);
+    }
+
+    private void trackAltScreenTouchVelocity(MotionEvent ev) {
+        if (altVelocityTracker != null && ev != null) {
+            altVelocityTracker.addMovement(ev);
+        }
+    }
+
+    private void recycleAltVelocityTracker() {
+        if (altVelocityTracker != null) {
+            try {
+                altVelocityTracker.recycle();
+            } catch (RuntimeException ignored) {
+            }
+            altVelocityTracker = null;
+        }
+    }
+
+    void cancelAltScreenFling() {
+        altFlingFrameScheduled = false;
+        if (altFlingScroller != null && !altFlingScroller.isFinished()) {
+            altFlingScroller.abortAnimation();
+        }
+    }
+
+    private float resolveActiveAltStepPx() {
+        DisplayMetrics dm = activity.getResources().getDisplayMetrics();
+        float fontSp = terminalAdapter != null ? terminalAdapter.fontSizeSp() : effectiveFontSp;
+        float exactPx = ViewportMetricsCalculator.resolveExactFontPx(fontSp, dm);
+        float rowH = ViewportMetricsCalculator.computeFixedRowHeightPx(exactPx, dm.density, true);
+        return io.shafthq.chaosterm.core.AltScreenTouchScrollEngine.computeStepPx(rowH);
+    }
+
+    private boolean emitSingleAltScreenScrollStep(
+            TerminalSessionModel active,
+            ViewportMetricsCalculator.TapCoordinates coords,
+            boolean scrollUp) {
+        if (active == null || !active.running() || !active.buffer().isInAltScreen()) {
+            return false;
+        }
+        if (active.buffer().mouseTrackingMode() != 0
+                && coords != null
+                && host.onAltScreenMouseWheel(coords, scrollUp)) {
+            return true;
+        }
+        if (wsClient == null || !wsClient.isAuthenticated()) {
+            return false;
+        }
+        String wire =
+                io.shafthq.chaosterm.core.AltScreenTouchScrollEngine
+                        .encodeAlternateScrollFallback(
+                                scrollUp, active.buffer().applicationCursorKeys());
+        wsClient.sendInput(active.sessionId(), wire);
+        return true;
+    }
+
+    private void maybeStartAltScreenFlingOnUp(MotionEvent ev) {
+        VelocityTracker vt = altVelocityTracker;
+        altVelocityTracker = null;
+        boolean wasCommitted = altScrollEngine.isSlopCommitted();
+        if (vt == null) {
+            altScrollEngine.resetGesture();
+            latchedAltTouchCoords = null;
+            return;
+        }
+        float vy = 0f;
+        try {
+            if (ev != null) {
+                vt.addMovement(ev);
+            }
+            ViewConfiguration vc = ViewConfiguration.get(activity);
+            vt.computeCurrentVelocity(1000, vc.getScaledMaximumFlingVelocity());
+            vy = vt.getYVelocity();
+            if (!wasCommitted || Math.abs(vy) < vc.getScaledMinimumFlingVelocity()) {
+                altScrollEngine.resetGesture();
+                latchedAltTouchCoords = null;
+                return;
+            }
+        } finally {
+            try {
+                vt.recycle();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (altFlingScroller == null) {
+            altFlingScroller = new OverScroller(activity);
+        } else {
+            altFlingScroller.abortAnimation();
+        }
+        lastAltFlingY = 0;
+        altFlingScroller.fling(
+                0, 0, 0, Math.round(vy), 0, 0, -200_000, 200_000);
+        scheduleNextAltFlingFrame();
+    }
+
+    private void scheduleNextAltFlingFrame() {
+        if (altFlingFrameScheduled) {
+            return;
+        }
+        altFlingFrameScheduled = true;
+        postOnNextPostLayoutFrame(this::stepAltScreenFlingFrame);
+    }
+
+    private void stepAltScreenFlingFrame() {
+        altFlingFrameScheduled = false;
+        if (activity.isFinishing()
+                || activity.isDestroyed()
+                || activeListTouchDown
+                || pinchScalingInProgress
+                || selectTextBypass
+                || altFlingScroller == null
+                || !altFlingScroller.computeScrollOffset()) {
+            altScrollEngine.resetGesture();
+            latchedAltTouchCoords = null;
+            return;
+        }
+        String sid = host.activeSessionId();
+        TerminalSessionModel active =
+                (wsClient != null && sid != null) ? wsClient.getSession(sid) : null;
+        if (active == null || !active.running() || !active.buffer().isInAltScreen()) {
+            cancelAltScreenFling();
+            altScrollEngine.resetGesture();
+            latchedAltTouchCoords = null;
+            return;
+        }
+        int currY = altFlingScroller.getCurrY();
+        int dy = currY - lastAltFlingY;
+        lastAltFlingY = currY;
+        io.shafthq.chaosterm.core.AltScreenTouchScrollEngine.StepBatch batch =
+                altScrollEngine.onFlingDelta(dy, resolveActiveAltStepPx());
+        ViewportMetricsCalculator.TapCoordinates coords = latchedAltTouchCoords;
+        int sent = 0;
+        for (int i = 0; i < batch.ticks(); i++) {
+            if (!emitSingleAltScreenScrollStep(active, coords, batch.scrollUp())) {
+                cancelAltScreenFling();
+                break;
+            }
+            sent++;
+        }
+        if (sent > 0) {
+            altScreenWheelUpDepth =
+                    batch.scrollUp()
+                            ? Math.min(256, altScreenWheelUpDepth + sent)
+                            : Math.max(0, altScreenWheelUpDepth - sent);
+            lastActiveVerticalScrollUptimeMs = SystemClock.uptimeMillis();
+            syncJumpPillUi();
+        }
+        if (!altFlingScroller.isFinished()) {
+            scheduleNextAltFlingFrame();
+        } else {
+            altScrollEngine.resetGesture();
+            latchedAltTouchCoords = null;
+        }
+    }
+
     private boolean dispatchAltScreenWheelIfNeeded(MotionEvent ev) {
         String activeSessionId = host.activeSessionId();
         TerminalSessionModel active =
@@ -1987,23 +2207,34 @@ final class ViewportScrollAndZoomController {
                         : null;
         if (selectTextBypass
                 || active == null
-                || !active.buffer().isInAltScreen()
-                || active.buffer().mouseTrackingMode() == 0) {
+                || !active.buffer().isInAltScreen()) {
             return false;
         }
-        float dy = ev.getY() - touchDownY;
+        if (latchedAltTouchCoords == null) {
+            beginAltScreenTouchTracking(ev);
+        }
         int slop = ViewConfiguration.get(activity).getScaledTouchSlop();
-        if (Math.abs(dy) < slop) {
+        io.shafthq.chaosterm.core.AltScreenTouchScrollEngine.StepBatch batch =
+                altScrollEngine.onTouchMove(ev.getY(), slop, resolveActiveAltStepPx());
+        if (!batch.committed()) {
             return false;
         }
-        ViewportMetricsCalculator.TapCoordinates coords = resolveTapCoordinates(ev);
-        boolean scrollUp = dy > 0;
-        if (host.onAltScreenMouseWheel(coords, scrollUp)) {
-            touchDownY = ev.getY();
+        touchDownY = ev.getY();
+        if (batch.ticks() <= 0) {
+            return true;
+        }
+        int sent = 0;
+        for (int i = 0; i < batch.ticks(); i++) {
+            if (!emitSingleAltScreenScrollStep(active, latchedAltTouchCoords, batch.scrollUp())) {
+                break;
+            }
+            sent++;
+        }
+        if (sent > 0) {
             altScreenWheelUpDepth =
-                    scrollUp
-                            ? Math.min(256, altScreenWheelUpDepth + 1)
-                            : Math.max(0, altScreenWheelUpDepth - 1);
+                    batch.scrollUp()
+                            ? Math.min(256, altScreenWheelUpDepth + sent)
+                            : Math.max(0, altScreenWheelUpDepth - sent);
             syncJumpPillUi();
             return true;
         }
@@ -2042,6 +2273,7 @@ final class ViewportScrollAndZoomController {
     }
 
     void onTabSelected(boolean replayInFlight) {
+        cancelAltScreenFling();
         altScreenWheelUpDepth = 0;
         ScrollAction action = activeScrollController().onTabSelected(replayInFlight);
         if (action == ScrollAction.PIN_EXACT_BOTTOM) {
@@ -2053,6 +2285,7 @@ final class ViewportScrollAndZoomController {
     }
 
     void onUserPromptSubmitted() {
+        cancelAltScreenFling();
         altScreenWheelUpDepth = 0;
         ScrollAction action = activeScrollController().onUserPromptSubmitted();
         if (action == ScrollAction.PIN_EXACT_BOTTOM && !isActiveInAltScreen()) {

@@ -1,0 +1,57 @@
+package io.shafthq.chaosterm.android;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.testng.Assert;
+import org.testng.annotations.Test;
+
+/**
+ * Pure-JVM TestNG regression suite verifying Grok CLI (?1049h) kinetic scroll wiring, ?1007h
+ * alternate-scroll fallback, bidirectional PTY geometry sync banner labels, explicit forceRedraw
+ * wire propagation, dp(24) height threshold, and FixedCellPitchSpan box-drawing normalization.
+ */
+public final class GrokScrollAndCellPitchRegressionTest {
+
+    @Test
+    public void testGeometrySyncBannerFormattingCoversNarrowShortAndUltrawidePtys() {
+        Assert.assertEquals(
+                ViewportScrollAndZoomController.formatGeometrySyncLabelText(47, 30, 58, false),
+                "\uD83D\uDDA5 47x30 PTY");
+        Assert.assertEquals(
+                ViewportScrollAndZoomController.formatGeometrySyncLabelText(58, 30, 58, true),
+                "\uD83D\uDDA5 58x30 PTY \u00B7 \u26A1 Tail replay");
+        Assert.assertTrue(
+                ViewportScrollAndZoomController.formatGeometrySyncLabelText(120, 36, 58, false)
+                        .contains("120c PTY"));
+    }
+
+    @Test
+    public void testFixedCellPitchClassificationAndSourceWiringInvariants() throws Exception {
+        Assert.assertTrue(FixedCellPitchSpan.isSingleCellBoxBlockOrBraille('\u2500'));
+        Assert.assertTrue(FixedCellPitchSpan.isSingleCellBoxBlockOrBraille('\u283F'));
+        Assert.assertFalse(FixedCellPitchSpan.isSingleCellBoxBlockOrBraille('M'));
+
+        Path p =
+                Path.of(
+                        "android-app/src/main/java/io/shafthq/chaosterm/android/ViewportScrollAndZoomController.java");
+        if (!Files.isRegularFile(p)) {
+            p =
+                    Path.of(
+                            "src/main/java/io/shafthq/chaosterm/android/ViewportScrollAndZoomController.java");
+        }
+        String src = Files.readString(p);
+        Assert.assertFalse(
+                src.contains("dp(96)"),
+                "Height-only resize deadband must use dp(24) instead of 6-row dp(96) deadband");
+        Assert.assertTrue(
+                src.contains("wsClient.resizeSessionAsync(sid, basePhoneCols, basePhoneRows, true, true);"),
+                "performMobilePtySync must keep forceRedraw=true on 5-arg resizeSessionAsync");
+        Assert.assertTrue(
+                src.contains("FixedCellPitchSpan.wrapListAdapter("),
+                "terminalListView must wrap adapter with FixedCellPitchSpan normalizer without touching TerminalSessionAdapter");
+        String normalizedSrc = src.replaceAll("\\s+", "");
+        Assert.assertTrue(
+                normalizedSrc.contains("AltScreenTouchScrollEngine.encodeAlternateScrollFallback("),
+                "Alt-screen touch scroll must fall back to ?1007h cursor keys when mouseTrackingMode == 0");
+    }
+}
