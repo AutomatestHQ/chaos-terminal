@@ -46,7 +46,11 @@ public final class TerminalCopyFormatter {
     private static final Pattern NUMBERED_LIST_PREFIX_RE =
             Pattern.compile("^\\d+[.)]\\s+");
     private static final Pattern CLI_OPT_REQUIRING_ARG_RE =
-            Pattern.compile("(?:^|\\s)(?:-[A-Za-z]|--[a-z0-9-]+)$");
+            Pattern.compile(
+                    "(?:^|\\s)(?:-[CcfmoOpPuUieL]|--(?:cwd|config|file|format|message|output|path|"
+                            + "target|repo|branch|namespace|context|project|env|dir|root|input|"
+                            + "header|data|url|tag|image|profile|region|user|host|port|key|cert|"
+                            + "token|secret))$");
     private static final Pattern YAML_KEY_LINE_RE =
             Pattern.compile("^[A-Za-z_][A-Za-z0-9_.-]*:\\s+");
 
@@ -343,14 +347,16 @@ public final class TerminalCopyFormatter {
             return true;
         }
         int minFullWidth = (terminalCols > 16) ? (terminalCols - 2) : 60;
-        if (prevIndent >= 2 && nextIndent == prevIndent && !looksLikeFreshBlockBoundary(nextTrim)) {
+        if (prevIndent >= 2
+                && nextIndent == prevIndent
+                && !looksLikeFreshBlockBoundary(nextTrim)
+                && !looksLikeStructuredLineBoundary(nextTrim)) {
             if (isIndentedShellContinuationPair(prevNoIndent, nextTrim)) {
                 return true;
             }
             int firstNextWordCols = displayColumnWidth(extractFirstWhitespaceToken(nextTrim));
             if (displayColumnWidth(prevTrim) + 1 + firstNextWordCols >= minFullWidth
-                    && !endsWithTerminalSentenceStop(prevNoIndent)
-                    && !looksLikeStructuredLineBoundary(nextTrim)) {
+                    && !endsWithTerminalSentenceStop(prevNoIndent)) {
                 return true;
             }
         }
@@ -457,8 +463,8 @@ public final class TerminalCopyFormatter {
             return false;
         }
         if (!prevIsFlagRow
+                && looksLikeShellCommandInvocation(prevNoIndent)
                 && CLI_OPT_REQUIRING_ARG_RE.matcher(prevNoIndent).find()
-                && !prevNoIndent.endsWith("--")
                 && !startsWithKnownTopLevelCommand(nextTrim)) {
             return true;
         }
@@ -476,16 +482,18 @@ public final class TerminalCopyFormatter {
         if (prevIsPathRow || prevIsFlagRow) {
             if (nextTrim.startsWith("&& ")
                     || nextTrim.startsWith("|| ")
-                    || nextTrim.startsWith("| ")
-                    || nextTrim.indexOf('/') >= 0
+                    || nextTrim.startsWith("| ")) {
+                return true;
+            }
+            if (startsWithKnownTopLevelCommand(nextTrim)) {
+                return false;
+            }
+            return nextTrim.indexOf('/') >= 0
                     || nextTrim.contains(" --")
                     || nextTrim.contains(" && ")
                     || nextTrim.contains(" || ")
-                    || nextTrim.contains(" | ")) {
-                return true;
-            }
-            return !startsWithKnownTopLevelCommand(nextTrim)
-                    && Character.isLowerCase(nextTrim.codePointAt(0));
+                    || nextTrim.contains(" | ")
+                    || Character.isLowerCase(nextTrim.codePointAt(0));
         }
         return false;
     }
@@ -507,7 +515,7 @@ public final class TerminalCopyFormatter {
 
     private static boolean looksLikeShellCommandInvocation(String s) {
         String[] prefixes = {
-            "git ", "docker ", "kubectl ", "mvn ", "gradle ", "python",
+            "git ", "docker ", "kubectl ", "mvn ", "gradle ", "python ", "python3 ",
             "bash ", "sh ", "curl ", "adb ", "npm ", "pnpm ", "cargo ",
             "go ", "./", "/"
         };
@@ -634,8 +642,10 @@ public final class TerminalCopyFormatter {
             return false;
         }
         // Guard against fusing two space-separated path/ref args (e.g. "/tmp/wt-2" + "branch/name")
-        // when the line ended strictly before the observed wrap column without a split delimiter.
-        if (prevWidth < effectiveWrapCols
+        // when the line ended strictly before the terminal wrap column without a split delimiter.
+        if (!prev.softWrapped
+                && !prev.hadGutter
+                && prevWidth < minFullWidth
                 && isPathOrUrlToken(lastTok)
                 && firstTok.indexOf('/') >= 0
                 && !endsWithContinuationDelimiter(lastTok)) {

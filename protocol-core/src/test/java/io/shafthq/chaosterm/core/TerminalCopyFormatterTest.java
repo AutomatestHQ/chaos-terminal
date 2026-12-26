@@ -342,11 +342,52 @@ public final class TerminalCopyFormatterTest {
                 TerminalCopyFormatter.formatLines(pipeThenTable, 0, 1, 80, Mode.SMART_MULTILINE),
                 "echo a |\n| col1 | col2 |");
 
-        // R1 regression: flag-ending cmd + unlisted cmd, flag list, path list, long Python/YAML.
+        // R1/R2 regressions: flag-ending cmd + unlisted cmd, flag/path lists, Python/YAML,
+        // path/flag + listed/structured lines, and mid-token path+ref widest-row case.
         Assert.assertFalse(
                 TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "   git diff --stat", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   uv run check", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "   git diff --stat", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   return True", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "   --all", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   image: ghcr.io/org/app:v1", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "   /etc/hosts", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   status: ok", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "   --force", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   pytest tests/", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "   /etc/hosts", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   git status --short", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "   /tmp/wt-brain", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   python3 scripts/check.py", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "   --verbose", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   echo ok && echo done", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "   /var/log/syslog", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   cat f | wc -l", false),
                         80));
         Assert.assertFalse(
                 TerminalCopyFormatter.isLogicalContinuation(
@@ -371,5 +412,21 @@ public final class TerminalCopyFormatterTest {
                         TerminalCopyFormatter.plainStyledLine(
                                 2L, "  command: [\"/bin/sh\", \"-c\", \"start\"]", false),
                         48));
+        List<StyledLine> widestPathRefPair =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "   /tmp/cal3-wt-brain /tmp/cal3-wt-brain-2", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                2L, "   caliber/fix && git status", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(widestPathRefPair, 0, 1, 48, Mode.SINGLE_LINE),
+                "/tmp/cal3-wt-brain /tmp/cal3-wt-brain-2 caliber/fix && git status");
+        List<StyledLine> pathDotSlashPair =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(1L, "   /tmp/wt-2", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   ./script.sh", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(pathDotSlashPair, 0, 1, 48, Mode.SINGLE_LINE),
+                "/tmp/wt-2 ./script.sh");
     }
 }

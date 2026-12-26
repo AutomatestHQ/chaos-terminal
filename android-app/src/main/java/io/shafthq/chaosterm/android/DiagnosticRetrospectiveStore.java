@@ -516,21 +516,24 @@ public final class DiagnosticRetrospectiveStore {
         return FALLBACK_APP_VERSION_NAME;
     }
 
-    static long resolveAppVersionCode(Context context) {
-        if (context != null) {
-            try {
-                android.content.pm.PackageManager pm = context.getPackageManager();
-                String pkg = context.getPackageName();
-                if (pm != null && pkg != null && !pkg.isEmpty()) {
-                    android.content.pm.PackageInfo pi = getPackageInfoCompat(pm, pkg);
-                    if (pi != null) {
-                        return pi.getLongVersionCode();
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
+    private static android.content.pm.PackageInfo readPackageInfo(Context context) {
+        if (context == null) {
+            return null;
         }
-        return 0L;
+        try {
+            android.content.pm.PackageManager pm = context.getPackageManager();
+            String pkg = context.getPackageName();
+            if (pm != null && pkg != null && !pkg.isEmpty()) {
+                return getPackageInfoCompat(pm, pkg);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    static long resolveAppVersionCode(Context context) {
+        android.content.pm.PackageInfo pi = readPackageInfo(context);
+        return pi != null ? pi.getLongVersionCode() : 0L;
     }
 
     static String formatAppVersionLabel(String versionName, long versionCode) {
@@ -542,8 +545,13 @@ public final class DiagnosticRetrospectiveStore {
     }
 
     static String resolveAppVersionFooter(Context context) {
-        return "ChaosTerminal "
-                + formatAppVersionLabel(resolveAppVersionName(context), resolveAppVersionCode(context));
+        android.content.pm.PackageInfo pi = readPackageInfo(context);
+        String name =
+                (pi != null && pi.versionName != null && !pi.versionName.trim().isEmpty())
+                        ? pi.versionName
+                        : FALLBACK_APP_VERSION_NAME;
+        long code = pi != null ? pi.getLongVersionCode() : 0L;
+        return "ChaosTerminal " + formatAppVersionLabel(name, code);
     }
 
     @SuppressWarnings("deprecation")

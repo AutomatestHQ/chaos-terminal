@@ -63,7 +63,7 @@ public final class MultiLineCopySnapshotAlignmentTest {
         }
         shifted.set(
                 2147,
-                line(2148L, "\u001B[36m\u001B]8;;https://example.com\u0007   git -C\u001B]8;;\u0007\u001B[0m"));
+                line(2148L, "\u001B[36m\u009B31m\u001B]8;;https://example.com\u0007   git -C\u001B]8;;\u0007\u001B[0m"));
 
         Assert.assertEquals(
                 TerminalCopySheetController.reanchorByExpectedText(shifted, 2214, "   git -C"),

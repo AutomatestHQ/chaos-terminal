@@ -321,7 +321,7 @@ final class TerminalCopySheetController {
     }
 
     private static final Pattern ANSI_CSI_RE =
-            Pattern.compile("\u001B\\[[0-?]*[ -/]*[@-~]");
+            Pattern.compile("(?:\u001B\\[|\u009B)[0-?]*[ -/]*[@-~]");
     private static final Pattern ANSI_OSC_RE =
             Pattern.compile("\u001B\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)");
 

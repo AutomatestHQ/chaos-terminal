@@ -125,9 +125,10 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
                         && headerBlock.contains("pillStrokeColor = pal.statusRunningStroke();"),
                 "bindActiveSessionHeader must use semantic running tokens instead of silver-white accentCyan");
         Assert.assertTrue(
-                headerBlock.contains("+ pillTextColor")
-                        && headerBlock.contains("+ pillStrokeColor")
-                        && headerBlock.contains("+ pillFillColor"),
+                Pattern.compile(
+                                "String\\s+pillKey\\s*=[^;]*\\bpillTextColor\\b[^;]*\\bpillStrokeColor\\b[^;]*\\bpillFillColor\\b[^;]*;")
+                        .matcher(headerBlock)
+                        .find(),
                 "pillKey must include pill colors so state-pill styling cannot go stale");
 
         String settingsSrc = readMainSource("WorkspaceSettingsController.java");
