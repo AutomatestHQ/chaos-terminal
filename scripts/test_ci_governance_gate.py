@@ -1834,7 +1834,7 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             (root / "assets/fonts/caliber-duo/CaliberDisplay-Bold.woff2").write_bytes(b"corrupt")
             (root / "assets/fonts/caliber-duo/sub").mkdir()
             (root / "assets/fonts/caliber-duo/sub/CaliberDisplay-Bold.woff2").write_bytes(b"nested")
-            (root / "assets/fonts/caliber-duo/CaliberDisplay-Bold.WOFF2").write_bytes(b"upper")
+            (root / "assets/fonts/caliber-duo/ExtraFont.WOFF2").write_bytes(b"upper")
             (root / "assets/fonts/caliber-duo/CaliberDisplay-Bold.ttf").write_bytes(b"ttf")
             (root / "assets/brand/EVIL.SVG").write_text(
                 '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" data-geometry="caliber-v1"><script>x</script></svg>',
@@ -1861,7 +1861,7 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             for needle in (
                 "must not be committed",
                 "sub/CaliberDisplay-Bold.woff2",
-                "CaliberDisplay-Bold.WOFF2",
+                "ExtraFont.WOFF2",
                 "CaliberDisplay-Bold.ttf",
                 "EVIL.SVG",
                 "forbidden CSS @import",
