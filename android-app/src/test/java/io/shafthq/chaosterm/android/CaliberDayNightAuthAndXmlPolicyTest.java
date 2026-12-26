@@ -167,6 +167,16 @@ public final class CaliberDayNightAuthAndXmlPolicyTest {
         Assert.assertTrue(contrast(white, obsidian) >= 16.0);
         Assert.assertTrue(contrast(mutedDark, obsidian) >= 4.5);
         Assert.assertTrue(contrast(titanium, canvas) >= 3.0);
+        Assert.assertEquals(
+                ThemePalette.LIGHT.textPrimary,
+                0xFF000000 | ink,
+                "ThemePalette.LIGHT.textPrimary must match @color/caliber_ink");
+        Assert.assertTrue(
+                contrast(ThemePalette.DARK.border, ThemePalette.DARK.bgVoid) >= 3.0,
+                "ThemePalette.DARK.border must meet WCAG 2.2 SC 1.4.11 >= 3.0:1 on bgVoid");
+        Assert.assertTrue(
+                contrast(ThemePalette.DARK.border, ThemePalette.DARK.bgElevated) >= 3.0,
+                "ThemePalette.DARK.border must meet WCAG 2.2 SC 1.4.11 >= 3.0:1 on bgElevated");
     }
 
     @Test

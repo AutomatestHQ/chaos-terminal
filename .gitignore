@@ -38,3 +38,6 @@ trivy-results.sarif
 *.iml
 .DS_Store
 __pycache__/
+
+# ChaosEngine local session state
+.chaos-engine-state/

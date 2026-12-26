@@ -232,4 +232,144 @@ public final class TerminalCopyFormatterTest {
         Assert.assertFalse(TerminalCopyFormatter.isLogicalContinuation(gutteredBox.get(1), gutteredBox.get(2), 80));
         Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(gutteredBox, 0, 80), new int[]{0, 0});
     }
+
+    @Test
+    public void findCommandBlockRangeExpandsEqualIndentWrappedGitWorktreeCommandBlock() {
+        List<StyledLine> lines =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "2. Clean blocked merger worktrees:", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   git -C", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                3L, "   /home/dev/projects/docs-brain", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                4L, "   worktree remove --force", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                5L, "   /tmp/cal3-wt-brain /tmp/cal3-wt-brain-2", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                6L, "   caliber/brand-v1-1-20261226-g6 && git -C", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                7L, "   /home/dev/projects/chaos-engine", false),
+                        TerminalCopyFormatter.plainStyledLine(8L, "   worktree prune", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                9L, "3. Verify clean status:", false));
+
+        int[] rangeFromHead = TerminalCopyFormatter.findCommandBlockRange(lines, 1, 48);
+        Assert.assertEquals(rangeFromHead, new int[] {1, 7});
+        int[] rangeFromMiddle = TerminalCopyFormatter.findCommandBlockRange(lines, 5, 48);
+        Assert.assertEquals(rangeFromMiddle, new int[] {1, 7});
+
+        String singleLine =
+                TerminalCopyFormatter.formatLines(
+                        lines, rangeFromHead[0], rangeFromHead[1], 48, Mode.SINGLE_LINE);
+        Assert.assertEquals(
+                singleLine,
+                "git -C /home/dev/projects/docs-brain worktree remove --force "
+                        + "/tmp/cal3-wt-brain /tmp/cal3-wt-brain-2 "
+                        + "caliber/brand-v1-1-20261226-g6 && git -C "
+                        + "/home/dev/projects/chaos-engine worktree prune");
+    }
+
+    @Test
+    public void findCommandBlockRangeExpandsEqualIndentWrappedProseAndStopsAtListBoundaries() {
+        List<StyledLine> lines =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(1L, "1. Governance controls:", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                2L, "   Rulesets + Merge Queues: Enforce", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                3L, "   SSO/SAML/OIDC, SSH/Sigstore commit signing,", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                4L, "   immutable release tag rulesets (like", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                5L, "   example-shop-demo-app 30525109), and", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                6L, "   branch protection checks.", false),
+                        TerminalCopyFormatter.plainStyledLine(7L, "2. Next item:", false));
+
+        int[] range = TerminalCopyFormatter.findCommandBlockRange(lines, 2, 48);
+        Assert.assertEquals(range, new int[] {1, 5});
+    }
+
+    @Test
+    public void explicitShellOperatorsAndFreshBlockGuardsWorkWithoutFalseMerging() {
+        Assert.assertTrue(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("echo a &&"));
+        Assert.assertTrue(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("echo a ||"));
+        Assert.assertTrue(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("cat f |"));
+        Assert.assertFalse(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("# comment &&"));
+        Assert.assertFalse(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("| col1 | col2 |"));
+        Assert.assertFalse(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("flags |="));
+        Assert.assertFalse(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("|"));
+
+        List<StyledLine> ops =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(1L, "echo first &&", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "echo second |", false),
+                        TerminalCopyFormatter.plainStyledLine(3L, "wc -l", false));
+        Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(ops, 0, 80), new int[] {0, 2});
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(ops, 0, 2, 80, Mode.SMART_MULTILINE),
+                "echo first && echo second | wc -l");
+
+        List<StyledLine> separateCmds =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(1L, "   git status", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   git diff", false));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        separateCmds.get(0), separateCmds.get(1), 80));
+
+        List<StyledLine> pyLines =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(1L, "  def run():", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "  return 1", false));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(pyLines.get(0), pyLines.get(1), 80));
+
+        // R1 regression: SMART_MULTILINE respects fresh-block boundaries after trailing shell ops.
+        List<StyledLine> opThenBoundary =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(1L, "echo a &&", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "# comment", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(opThenBoundary, 0, 1, 80, Mode.SMART_MULTILINE),
+                "echo a &&\n# comment");
+        List<StyledLine> pipeThenTable =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(1L, "echo a |", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "| col1 | col2 |", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(pipeThenTable, 0, 1, 80, Mode.SMART_MULTILINE),
+                "echo a |\n| col1 | col2 |");
+
+        // R1 regression: flag-ending cmd + unlisted cmd, flag list, path list, long Python/YAML.
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "   git diff --stat", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   pytest tests/", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "   --all", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   --cached", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "   /etc/passwd", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   /etc/shadow", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "  if very_long_condition_expression_here:", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "  return True", false),
+                        48));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "  image: ghcr.io/org/service-name:v1.2.3", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                2L, "  command: [\"/bin/sh\", \"-c\", \"start\"]", false),
+                        48));
+    }
 }

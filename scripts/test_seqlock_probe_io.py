@@ -76,6 +76,10 @@ class SeqlockProbeIoTest(unittest.TestCase):
             if io_mod._USE_DIRFD_WALK:
                 with self.assertRaises(io_mod.SeqlockProbeError):
                     io_mod.open_dir_nofollow(Path(td) / "sub" / "..")
+                double_slash_path = Path("//" + str(p).lstrip("/"))
+                self.assertEqual(io_mod.read_regular_bounded(double_slash_path), json.dumps({"seq": 4}).encode("utf-8"))
+                with self.assertRaises(io_mod.SeqlockProbeError):
+                    io_mod.read_regular_bounded(Path("//"))
 
             raw = b'{"seq": 4}'
             # Same bytes across swapped inode (ABA) must NOT confirm until same inode repeats

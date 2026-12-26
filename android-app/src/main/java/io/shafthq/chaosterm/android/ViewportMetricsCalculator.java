@@ -353,8 +353,8 @@ public final class ViewportMetricsCalculator {
 
     private static float measureMaxBoxAndTuiGlyphAdvance(TextPaint paint, float asciiBaseAdv) {
         float avgMix = paint.measureText(SAMPLE_TUI_GLYPHS) / SAMPLE_TUI_GLYPHS.length();
-        float boxLight = paint.measureText(SAMPLE_64_BOX_LIGHT) / 64.0f;
-        float boxHeavy = paint.measureText(SAMPLE_64_BOX_HEAVY) / 64.0f;
+        float boxLight = paint.measureText(SAMPLE_64_BOX_LIGHT) / SAMPLE_64_BOX_LIGHT.length();
+        float boxHeavy = paint.measureText(SAMPLE_64_BOX_HEAVY) / SAMPLE_64_BOX_HEAVY.length();
         float rawMax = Math.max(avgMix, Math.max(boxLight, boxHeavy));
         return clampFallbackBoxGlyphAdvance(asciiBaseAdv, rawMax);
     }

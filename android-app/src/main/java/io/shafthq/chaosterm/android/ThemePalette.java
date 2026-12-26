@@ -57,7 +57,7 @@ public final class ThemePalette {
                     0xFF0F172A, // bgVoid (Caliber Stealth Obsidian canvas)
                     0xFF0F172A, // bgCarbon (status/nav/flat inactive surface)
                     0xFF162033, // bgElevated (elevated card / active session surface)
-                    0xFF526378, // border (Anodized Titanium)
+                    0xFF64748B, // border (SC 1.4.11 >= 3.0:1 across dark #0F172A/#162033/#1E293B)
                     0xFF526378, // modOffBorder (Anodized Titanium)
                     0xFF334155, // divider (1dp inactive card hairline)
                     0xFF0A2239, // deepIonTint (Deep Navy structural header tint)
@@ -99,7 +99,7 @@ public final class ThemePalette {
                     0xFFFEE2E2, // redTint
                     0xFFC4162A, // jumpPillFill (Cyber Garnet focal CTA)
                     0xFFFFFFFF, // jumpPillText
-                    0xFF0F172A, // textPrimary (Stealth Obsidian ink)
+                    0xFF181D27, // textPrimary (aligned with XML @color/caliber_ink)
                     0xFF475569, // textMuted
                     0xFFC4162A, // accentBlue (Cyber Garnet focal accent)
                     0xFF00335C, // accentCyan (Deep Navy structural chrome on light)

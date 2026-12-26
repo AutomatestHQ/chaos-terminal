@@ -124,6 +124,16 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
                 headerBlock.contains("pillTextColor = pal.statusRunningFg();")
                         && headerBlock.contains("pillStrokeColor = pal.statusRunningStroke();"),
                 "bindActiveSessionHeader must use semantic running tokens instead of silver-white accentCyan");
+        Assert.assertTrue(
+                headerBlock.contains("+ pillTextColor")
+                        && headerBlock.contains("+ pillStrokeColor")
+                        && headerBlock.contains("+ pillFillColor"),
+                "pillKey must include pill colors so state-pill styling cannot go stale");
+
+        String settingsSrc = readMainSource("WorkspaceSettingsController.java");
+        Assert.assertTrue(
+                settingsSrc.contains("DiagnosticRetrospectiveStore.resolveAppVersionFooter(activity)"),
+                "Settings dialog footer must render versionName (versionCode)");
 
         // All Cyber Garnet CTAs must have zero border stroke
         Assert.assertFalse(

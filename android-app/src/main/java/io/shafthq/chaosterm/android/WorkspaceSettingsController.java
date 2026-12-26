@@ -955,6 +955,14 @@ final class WorkspaceSettingsController {
         doneBtn.setOnClickListener(v -> dialog.dismiss());
         TerminalUiKit.addTopMarginView(card, doneBtn, dp(14));
 
+        final TextView versionFooterTv = new TextView(activity);
+        versionFooterTv.setText(DiagnosticRetrospectiveStore.resolveAppVersionFooter(activity));
+        versionFooterTv.setGravity(Gravity.CENTER);
+        versionFooterTv.setTypeface(Typeface.MONOSPACE);
+        versionFooterTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        versionFooterTv.setPadding(dp(8), dp(2), dp(8), 0);
+        TerminalUiKit.addTopMarginView(card, versionFooterTv, dp(10));
+
         final Runnable refreshSettingsUi =
                 () -> {
                     ThemePalette pal = host.currentPalette();
@@ -1223,6 +1231,7 @@ final class WorkspaceSettingsController {
                     doneBtn.setBackground(
                             TerminalUiKit.roundedSurface(
                                     pal.bgElevated, dp(10), dp(1), pal.border));
+                    versionFooterTv.setTextColor(pal.textMuted);
                 };
 
         autoFitSegBtn.setOnClickListener(

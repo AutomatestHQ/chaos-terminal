@@ -2860,7 +2860,16 @@ final class TerminalUiKit {
             bindAgentQuestionBanner(active, pal);
 
             if (topSessionStatePillView != null && topSessionStatePillBg != null) {
-                String pillKey = pal.isLight + "|" + statePillText;
+                String pillKey =
+                        pal.isLight
+                                + "|"
+                                + statePillText
+                                + "|"
+                                + pillTextColor
+                                + "|"
+                                + pillStrokeColor
+                                + "|"
+                                + pillFillColor;
                 if (!Objects.equals(pillKey, lastRenderedTopStatePill)) {
                     lastRenderedTopStatePill = pillKey;
                     topSessionStatePillView.setText(statePillText);
