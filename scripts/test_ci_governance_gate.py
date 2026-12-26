@@ -1816,6 +1816,183 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             errs = cgg.check_brand(root, require_present=True)
             self.assertTrue(any("missing or symlinked Java UI directory" in e for e in errs), errs)
 
+    def test_caliber_duo_assets_gate_and_pending_upstream(self) -> None:
+        import hashlib
+        import json
+        import os
+        import shutil
+        import struct
+
+        # 1. Real repo assets/brand & assets/fonts/caliber-duo pass cleanly
+        self.assertEqual(cgg._check_caliber_duo_assets(REPO_ROOT), [])
+
+        # 2. Mutated copy catches corrupt Bold WOFF2, @font-face leak, remote URL, wrong aria-label,
+        #    comment-in-string spoof, @import, backslash escape, subdir/uppercase/ttf, and EVIL.SVG
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            shutil.copytree(REPO_ROOT / "assets", root / "assets")
+            (root / "assets/fonts/caliber-duo/CaliberDisplay-Bold.woff2").write_bytes(b"corrupt")
+            (root / "assets/fonts/caliber-duo/sub").mkdir()
+            (root / "assets/fonts/caliber-duo/sub/CaliberDisplay-Bold.woff2").write_bytes(b"nested")
+            (root / "assets/fonts/caliber-duo/ExtraFont.WOFF2").write_bytes(b"upper")
+            (root / "assets/fonts/caliber-duo/CaliberDisplay-Bold.ttf").write_bytes(b"ttf")
+            (root / "assets/brand/EVIL.SVG").write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" data-geometry="caliber-v1"><script>x</script></svg>',
+                encoding="utf-8",
+            )
+            css_p = root / "assets/fonts/caliber-duo/caliber-duo.css"
+            css_p.write_text(
+                css_p.read_text(encoding="utf-8").replace("font-weight: 600;", "font-weight: 700;", 1)
+                + '\n.a { content: "/*"; }\n'
+                + '@import "https://evil.example/remote.css";\n'
+                + '@font-face { src: url("./CaliberDisplay-Bold.woff2") format("woff2"); }\n'
+                + '@font-face { src: url("https://cdn.example/x.woff2") format("woff2"); }\n'
+                + '@font-face { src: \\75 rl("https://evil.example/e.woff2") format("woff2"); }\n'
+                + '@font-face { src: url("./CaliberDisplay-SemiBold.woff2 ") format("woff2"); }\n'
+                + '.b { content: "*/"; }\n',
+                encoding="utf-8",
+            )
+            lk_p = root / "assets/brand/chaos-terminal-lockup-light.svg"
+            lk_p.write_text(
+                lk_p.read_text(encoding="utf-8").replace('aria-label="Chaos Terminal"', 'aria-label="ChaosTerminal"'),
+                encoding="utf-8",
+            )
+            errs = cgg._check_caliber_duo_assets(root)
+            for needle in (
+                "must not be committed",
+                "sub/CaliberDisplay-Bold.woff2",
+                "ExtraFont.WOFF2",
+                "CaliberDisplay-Bold.ttf",
+                "EVIL.SVG",
+                "forbidden CSS @import",
+                "CSS backslash escape forbidden",
+                "disallowed/pending font URL './CaliberDisplay-Bold.woff2'",
+                "non-local font URL 'https://cdn.example/x.woff2'",
+                "non-local font URL './CaliberDisplay-SemiBold.woff2 '",
+                "!= manifest (['Caliber Display'], [600])",
+                "aria-label='ChaosTerminal'",
+            ):
+                self.assertTrue(any(needle in e for e in errs), (needle, errs))
+
+        # 2b. P2 bypasses: WOFF2 meta/priv gap/overlap/align/tail, @font-face dup/prefix/brace/local()/multi-url,
+        #     CSS image-set(), non-UTF-8 SVG, and unsafe woff2 names / casefold corruptWoff2
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            shutil.copytree(REPO_ROOT / "assets", root / "assets")
+            (root / "assets/brand/bad-utf8.svg").write_bytes(b"\xff\xfe")
+            css_p = root / "assets/fonts/caliber-duo/caliber-duo.css"
+            css_p.write_text(
+                css_p.read_text(encoding="utf-8")
+                + '\n.bg { background-image: image-set("https://evil.example/p.png" 1x); }\n'
+                + '@font-face { font-family: "Caliber Display"; font-weight: 600; font-weight: 100; src: url("./CaliberDisplay-SemiBold.woff2"); }\n'
+                + '@font-face { x-font-family: "Caliber Display"; font-family: "Evil"; x-font-weight: 600; font-weight: 100; src: url("./CaliberDisplay-SemiBold.woff2"); }\n'
+                + '@font-face { font-family: "Caliber Display"; font-weight: 600; --x: "}"; font-weight: 100; src: url("./CaliberDisplay-SemiBold.woff2"); }\n'
+                + '@font-face { font-family: "Caliber Display"; font-weight: 600; src: local("Arial"), url("./CaliberDisplay-SemiBold.woff2"); }\n'
+                + '@font-face { font-family: "Caliber Display"; font-weight: 600; src: url("./CaliberDisplay-SemiBold.woff2"), url("./CaliberText-Regular.woff2"); }\n',
+                encoding="utf-8",
+            )
+            mf_p = root / "assets/fonts/caliber-duo/caliber-duo-font-manifest.json"
+            mf = json.loads(mf_p.read_text(encoding="utf-8"))
+            mf["fonts"].append({"family": "Caliber Display", "weight": 700, "woff2": {"file": "caliberdisplay-bold.woff2", "bytes": 48, "sha256": "0" * 64}})
+            (root / "assets/fonts/caliber-duo/caliberdisplay-bold.woff2").write_bytes(b"x" * 48)
+            mf_p.write_text(json.dumps(mf), encoding="utf-8")
+            errs = cgg._check_caliber_duo_assets(root)
+            for needle in (
+                "bad-utf8.svg: unable to read SVG",
+                "forbidden CSS image-set()",
+                "forbidden URI scheme 'https://'",
+                "local() font fallback forbidden",
+                "must declare exactly 1 url()",
+                "!= manifest (['Caliber Display'], [600])",
+                "has (['Evil'], [100])",
+                "caliberdisplay-bold.woff2: corrupt pendingUpstream WOFF2 must not be committed",
+            ):
+                self.assertTrue(any(needle in e for e in errs), (needle, errs))
+
+        for bad_name in ("C:evil.woff2", "a\nb.woff2", ".woff2", "../x.woff2"):
+            self.assertFalse(cgg._is_safe_woff2_name(bad_name), bad_name)
+
+        # Synthetic WOFF2 table dir (1 custom table tag=0x3F, orig_len=1, comp_sz=1 -> off=54, stream_end=55)
+        def _mk_woff2(meta_off: int, meta_len: int, meta_orig: int, priv_off: int, priv_len: int, total: int) -> bytes:
+            hdr = struct.pack(">4sIIHHIIHHIIIII", b"wOF2", 0x00010000, total, 1, 0, 1, 1, 1, 0, meta_off, meta_len, meta_orig, priv_off, priv_len)
+            tdir = b"\x3fTEST\x01"
+            return hdr + tdir + b"\x00" * (total - len(hdr) - len(tdir))
+
+        self.assertIsNotNone(cgg._validate_woff2_bytes(_mk_woff2(996, 4, 4, 0, 0, 1000)))
+        self.assertIsNotNone(cgg._validate_woff2_bytes(_mk_woff2(56, 8, 8, 56, 8, 64)))
+        self.assertIsNotNone(cgg._validate_woff2_bytes(_mk_woff2(57, 3, 3, 0, 0, 60)))
+        self.assertIsNotNone(cgg._validate_woff2_bytes(_mk_woff2(56, 4, 4, 0, 0, 1000)))
+        self.assertIsNotNone(cgg._validate_woff2_bytes(_mk_woff2(56, 4, 0, 0, 0, 60)))
+        self.assertIsNone(cgg._validate_woff2_bytes(_mk_woff2(56, 4, 4, 0, 0, 60)))
+
+        # 3. Literal "/*" inside CSS string is NOT a false-positive unclosed comment
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            shutil.copytree(REPO_ROOT / "assets", root / "assets")
+            css_p = root / "assets/fonts/caliber-duo/caliber-duo.css"
+            css_p.write_text(css_p.read_text(encoding="utf-8") + '\n.ok { content: "/*"; }\n', encoding="utf-8")
+            self.assertEqual(cgg._check_caliber_duo_assets(root), [])
+
+        # 4. Missing @font-face rule fails
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            shutil.copytree(REPO_ROOT / "assets", root / "assets")
+            css_p = root / "assets/fonts/caliber-duo/caliber-duo.css"
+            css_p.write_text("", encoding="utf-8")
+            errs = cgg._check_caliber_duo_assets(root)
+            self.assertTrue(any("missing @font-face rule for CaliberDisplay-SemiBold.woff2" in e for e in errs), errs)
+
+        # 5. Malformed manifest JSON shapes, empty fonts, invalid UTF-8 CSS, and forged 48B WOFF2 stub
+        for label, bad_mf, expected_sub in (
+            ("list_root", "[]", "root JSON value must be an object"),
+            (
+                "bad_corrupt_type",
+                json.dumps({"schema": "caliber-font-manifest/v1", "geometry": "caliber-v1", "fontSuiteId": "caliber-duo-v1", "pendingUpstream": {"corruptWoff2": 123}, "fonts": []}),
+                "corruptWoff2 must be a list",
+            ),
+            (
+                "empty_fonts",
+                json.dumps({"schema": "caliber-font-manifest/v1", "geometry": "caliber-v1", "fontSuiteId": "caliber-duo-v1", "fonts": []}),
+                "fonts must be a non-empty list",
+            ),
+        ):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                root = Path(tmpdir)
+                shutil.copytree(REPO_ROOT / "assets", root / "assets")
+                (root / "assets/fonts/caliber-duo/caliber-duo-font-manifest.json").write_text(bad_mf, encoding="utf-8")
+                errs = cgg._check_caliber_duo_assets(root)
+                self.assertTrue(any(expected_sub in e for e in errs), (label, errs))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            shutil.copytree(REPO_ROOT / "assets", root / "assets")
+            (root / "assets/fonts/caliber-duo/caliber-duo.css").write_bytes(b"\xff\xfe")
+            errs = cgg._check_caliber_duo_assets(root)
+            self.assertTrue(any("unreadable UTF-8 CSS" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            shutil.copytree(REPO_ROOT / "assets", root / "assets")
+            stub = struct.pack(">4sIIHHIIHHIIIII", b"wOF2", 0, 48, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0)
+            target = root / "assets/fonts/caliber-duo/CaliberDisplay-SemiBold.woff2"
+            target.write_bytes(stub)
+            mf_p = root / "assets/fonts/caliber-duo/caliber-duo-font-manifest.json"
+            mf = json.loads(mf_p.read_text(encoding="utf-8"))
+            for ent in mf["fonts"]:
+                if ent["woff2"]["file"] == "CaliberDisplay-SemiBold.woff2":
+                    ent["woff2"]["bytes"] = len(stub)
+                    ent["woff2"]["sha256"] = hashlib.sha256(stub).hexdigest()
+            mf_p.write_text(json.dumps(mf), encoding="utf-8")
+            errs = cgg._check_caliber_duo_assets(root)
+            self.assertTrue(any("invalid WOFF2 header" in e for e in errs), errs)
+
+        # 6. Symlinked top-level assets/ dir fails closed
+        with tempfile.TemporaryDirectory() as tmpdir, tempfile.TemporaryDirectory() as extdir:
+            root = Path(tmpdir)
+            os.symlink(extdir, root / "assets")
+            errs = cgg._check_caliber_duo_assets(root)
+            self.assertTrue(any("assets: symlink directory forbidden" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,16 +1,16 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/lockup-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/brand/lockup-light.svg" />
-  <img src="docs/brand/lockup-light.svg" alt="ChaosTerminal — Caliber Design System v2.0 Lockup" width="680" />
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/chaos-terminal-lockup-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/brand/chaos-terminal-lockup-light.svg" />
+  <img src="assets/brand/chaos-terminal-lockup-light.svg" alt="Chaos Terminal — Caliber Design System v2.0 Lockup" width="680" />
 </picture>
 
-<img src="docs/assets/chaos-terminal-hero.svg" alt="ChaosTerminal — Caliber Design System v2.0 Hero" width="100%" />
+<img src="docs/assets/chaos-terminal-hero.svg" alt="Chaos Terminal — Caliber Design System v2.0 Hero" width="100%" />
 
-# ChaosTerminal
+# Chaos Terminal
 
-*by [Automatest](https://www.automatest.org/) ([GitHub @AutomatestHQ](https://github.com/AutomatestHQ) · [Docs Portal](https://docs.automatest.org/)) — Part of the Automatest Open-Source Engineering Suite alongside [SHAFT Engine](https://github.com/AutomatestHQ/shaft) ([Docs](https://docs.automatest.org/shaft/)), [ChaosEngine](https://github.com/AutomatestHQ/chaos-engine) ([Docs](https://docs.automatest.org/chaos/)), [ChaosControl](https://github.com/AutomatestHQ/chaos-control), and [ChaosCut](https://github.com/AutomatestHQ/chaos-cut)*
+*by [Automatest](https://www.automatest.org/) ([GitHub @AutomatestHQ](https://github.com/AutomatestHQ) · [Docs Portal](https://docs.automatest.org/)) — Part of the Automatest Open-Source Engineering Suite alongside [SHAFT Engine](https://github.com/AutomatestHQ/shaft) ([Docs](https://docs.automatest.org/shaft/)), [Chaos Engine](https://github.com/AutomatestHQ/chaos-engine) ([Docs](https://docs.automatest.org/chaos/)), [Chaos Control](https://github.com/AutomatestHQ/chaos-control), and [Chaos Cut](https://github.com/AutomatestHQ/chaos-cut)*
 
 **Hardware-Locked, TLS 1.3 SPKI-Pinned mTLS + Google OIDC Mobile & Cross-OS Workstation Terminal Multiplexer**
 
@@ -29,9 +29,9 @@
 
 ---
 
-## Why ChaosTerminal
+## Why Chaos Terminal
 
-**ChaosTerminal** (`chaos-terminal`, by **[Automatest](https://www.automatest.org/)**) pairs an Android smartphone directly to a developer workstation across **Linux, macOS, and Windows** over **SPKI-pinned TLS 1.3 mutual TLS** on local Wi-Fi and **pinned ECDH P-256 + AES-256-GCM end-to-end encryption** over untrusted WAN relays—with zero third-party Android AAR dependencies, zero cloud account databases, opt-in privilege isolation, and live 60 Hz `tmux` / POSIX PTY / Windows ConPTY multiplexing.
+**Chaos Terminal** (`chaos-terminal`, by **[Automatest](https://www.automatest.org/)**) pairs an Android smartphone directly to a developer workstation across **Linux, macOS, and Windows** over **SPKI-pinned TLS 1.3 mutual TLS** on local Wi-Fi and **pinned ECDH P-256 + AES-256-GCM end-to-end encryption** over untrusted WAN relays—with zero third-party Android AAR dependencies, zero cloud account databases, opt-in privilege isolation, and live 60 Hz `tmux` / POSIX PTY / Windows ConPTY multiplexing.
 
 | Capability Pillar | Engineering Guarantee | Core Implementation |
 | :--- | :--- | :--- |
@@ -45,7 +45,7 @@
 
 ## Cross-OS Workstation & Privilege Model
 
-**ChaosTerminal** runs identically from a single Java 17 shaded daemon (`chaos-terminal-daemon.jar`) across all three desktop operating systems while preserving a frozen Android upgrade identity:
+**Chaos Terminal** runs identically from a single Java 17 shaded daemon (`chaos-terminal-daemon.jar`) across all three desktop operating systems while preserving a frozen Android upgrade identity:
 
 | Platform | Terminal & Multiplexer Backend | L2 Neighbor & Hardware Anchor | User-Level Login Autostart (`scripts/install_autostart.py`) | `Allow sudo` Settings Policy |
 | :--- | :--- | :--- | :--- | :--- |
@@ -58,7 +58,7 @@
 
 ## Architecture & 4-Gate Zero-Trust Model
 
-![ChaosTerminal 4-Gate Architecture](docs/assets/chaos-terminal-architecture.svg)
+![Chaos Terminal 4-Gate Architecture](docs/assets/chaos-terminal-architecture.svg)
 
 1. **Gate 0 — Workstation Hardware Seal (`HostHardwareGuard.java`)**: Verifies salted PBKDF2-HMAC-SHA256 host identity across physical NIC MACs, OS machine ID (`Linux` `/etc/machine-id`, `macOS` `IOPlatformUUID`, `Windows` `MachineGuid`), and board/product anchor before opening keystores or sockets.
 2. **Gate 1 — Layer-2 Neighbor Binding (`KernelArpMacGate.java`, `MacNormalizer.java`)**: Verifies LAN client IP-to-MAC neighbor table state across Linux, macOS BSD `arp -an`, and Windows `arp -a` in constant time (`MessageDigest.isEqual`) while routing WAN relay traffic strictly through end-to-end encrypted channels.
@@ -114,7 +114,7 @@ python3 scripts/ci_governance_gate.py --all --check-archive chaos-server/target/
 ## Brand Unification & Frozen Upgrade Identity
 
 Per the **Automatest** brand unification standard:
-- **Canonical Product & Slug**: **ChaosTerminal** (`chaos-terminal`, *by [Automatest](https://www.automatest.org/)*).
+- **Canonical Product & Slug**: **Chaos Terminal** (`chaos-terminal`, *by [Automatest](https://www.automatest.org/)*).
 - **Frozen Technical Identifiers**: Android `applicationId` (`io.shafthq.chaosterm.android`), Java packages (`io.shafthq.chaosterm.{core,server,android}`), Keystore master vault (`PhoneDeviceGuard.java`), and release signing certificate remain permanently frozen so existing paired smartphones upgrade in place without losing StrongBox keys or requiring OAuth relogin.
 
 ## Automatest Open-Source Suite
@@ -122,10 +122,10 @@ Per the **Automatest** brand unification standard:
 | Product | Repository | Role in the Automatest Ecosystem |
 | :--- | :--- | :--- |
 | **SHAFT Engine** | [`AutomatestHQ/shaft`](https://github.com/AutomatestHQ/shaft) | Unified test automation engine for Web, Mobile, API, CLI, and DB ([Docs](https://docs.automatest.org/shaft/)) |
-| **ChaosEngine** | [`AutomatestHQ/chaos-engine`](https://github.com/AutomatestHQ/chaos-engine) | Multi-host AI coding agent harness, governance, and verification engine ([Docs](https://docs.automatest.org/chaos/)) |
-| **ChaosControl** | [`AutomatestHQ/chaos-control`](https://github.com/AutomatestHQ/chaos-control) | Zero-trust companion workstation control plane & remote orchestration hub |
-| **ChaosTerminal** | [`AutomatestHQ/chaos-terminal`](https://github.com/AutomatestHQ/chaos-terminal) | Hardware-locked mobile & cross-OS workstation terminal multiplexer (this repository) |
-| **ChaosCut** | [`AutomatestHQ/chaos-cut`](https://github.com/AutomatestHQ/chaos-cut) | Commercial-safe modular AI video & studio production engine for 6 GB VRAM workstations |
+| **Chaos Engine** | [`AutomatestHQ/chaos-engine`](https://github.com/AutomatestHQ/chaos-engine) | Multi-host AI coding agent harness, governance, and verification engine ([Docs](https://docs.automatest.org/chaos/)) |
+| **Chaos Control** | [`AutomatestHQ/chaos-control`](https://github.com/AutomatestHQ/chaos-control) | Zero-trust companion workstation control plane & remote orchestration hub |
+| **Chaos Terminal** | [`AutomatestHQ/chaos-terminal`](https://github.com/AutomatestHQ/chaos-terminal) | Hardware-locked mobile & cross-OS workstation terminal multiplexer (this repository) |
+| **Chaos Cut** | [`AutomatestHQ/chaos-cut`](https://github.com/AutomatestHQ/chaos-cut) | Commercial-safe modular AI video & studio production engine for 6 GB VRAM workstations |
 
 Unified documentation portal: [https://docs.automatest.org/](https://docs.automatest.org/)
 
