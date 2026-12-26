@@ -429,4 +429,170 @@ public final class TerminalCopyFormatterTest {
                 TerminalCopyFormatter.formatLines(pathDotSlashPair, 0, 1, 48, Mode.SINGLE_LINE),
                 "/tmp/wt-2 ./script.sh");
     }
+
+    @Test
+    public void proseFollowedByIndentedCommandDoesNotFuse() {
+        List<StyledLine> proseThenGit =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(1L, "fourth", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   git -C", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                3L, "   /home/dev/projects/chaos-engine", false),
+                        TerminalCopyFormatter.plainStyledLine(4L, "   status", false));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        proseThenGit.get(0), proseThenGit.get(1), 48));
+        Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(proseThenGit, 0, 48), new int[] {0, 0});
+        Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(proseThenGit, 1, 48), new int[] {1, 3});
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(proseThenGit, 0, 3, 48, Mode.SMART_MULTILINE),
+                "fourth\ngit -C /home/dev/projects/chaos-engine status");
+
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "   fourth", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "     git -C /home/dev/repo", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "│ fourth │", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "│    git -C /home/dev/repo │", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "│ fourth │", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "│ git -C /home/dev/repo │", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "make sure you clean up", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   git -C /home/dev/repo status", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "find the stale worktrees", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   git worktree prune", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "go ahead and run", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   pytest tests/", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "Run with --dry-run first", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   git -C /home/dev/repo status", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "Check A | B", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   git status", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "fourth", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   uv run pytest", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "fourth", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   FOO=1 ./run.sh", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "fourth", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   helm list", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "fourth", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   my-tool -f foo", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "Run this:", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   uv run pytest", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "Run this:", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   FOO=1 ./run.sh", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "--verbose", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "  echo ok && echo done", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "fourth", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   pytest tests/", false),
+                        80));
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "Run this:", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   ./script.sh --check", false),
+                        80));
+        // Positive guards: genuine wrapper/env/command continuations, wrapped prose, bullets, and PTY soft-wrap stay intact.
+        Assert.assertTrue(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "  git -C", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "    /home/dev/repo", false),
+                        80));
+        Assert.assertTrue(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "  xargs -I{}", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "    git -C {} status", false),
+                        80));
+        Assert.assertTrue(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "  nohup", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "    python3 server.py", false),
+                        80));
+        Assert.assertTrue(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "  time", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "    cargo test", false),
+                        80));
+        Assert.assertTrue(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "  watch -n 1", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "    git status", false),
+                        80));
+        Assert.assertTrue(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "  uv run", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "    pytest tests/", false),
+                        80));
+        Assert.assertTrue(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "  LANG=C", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "    sort input.txt", false),
+                        80));
+        Assert.assertTrue(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "  podman run alpine", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "    sh -c id", false),
+                        80));
+        Assert.assertTrue(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "- Update the script to run", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "    pytest tests/", false),
+                        80));
+        Assert.assertTrue(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "Remember to always", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "  find the right commit before pushing.", false),
+                        80));
+        Assert.assertTrue(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "We should", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "  go back and review the diff.", false),
+                        80));
+        Assert.assertTrue(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        TerminalCopyFormatter.plainStyledLine(1L, "fourth", true),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   git -C", false),
+                        80));
+    }
 }

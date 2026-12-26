@@ -102,8 +102,34 @@ parse_jdk_major() {
   local raw="$1"
   "$PYTHON_BIN" -c '
 import re, sys
-txt = sys.argv[1]
-m = re.search(r"(\d+)(?:\.(\d+))?", txt)
+lines = []
+for raw_ln in sys.argv[1].splitlines():
+    ln = raw_ln.strip()
+    if not ln:
+        continue
+    if re.match(r"^(?:NOTE:\s+)?Picked up\s+", ln, re.IGNORECASE):
+        continue
+    if re.search(r"\b(?:warning|error):", ln, re.IGNORECASE):
+        continue
+    lines.append(ln)
+if not lines:
+    sys.exit(1)
+m = None
+for pat in (
+    r"^javac\s+(\d+)(?:\.(\d+))?",
+    r"^(?:openjdk|java)(?:\s+version)?\s+\"?(\d+)(?:\.(\d+))?",
+):
+    for ln in lines:
+        m = re.match(pat, ln, re.IGNORECASE)
+        if m:
+            break
+    if m:
+        break
+if not m:
+    for ln in lines:
+        m = re.match(r"^(\d+)(?:\.(\d+))?(?:[._+-]|$)", ln)
+        if m:
+            break
 if not m:
     sys.exit(1)
 major = int(m.group(1))
@@ -142,12 +168,12 @@ validate_jdk_preflight() {
         exit 1
       fi
     done
-    jh_javac_ver="$("$jh_javac" -version 2>&1 | head -n 1 || true)"
+    jh_javac_ver="$("$jh_javac" -version 2>&1 || true)"
     jh_javac_major="$(parse_jdk_major "$jh_javac_ver")"
-    jh_java_ver="$("$jh_java" -version 2>&1 | head -n 1 || true)"
+    jh_java_ver="$("$jh_java" -version 2>&1 || true)"
     jh_java_major="$(parse_jdk_major "$jh_java_ver")"
     if [ -z "$jh_javac_major" ] || [ "$jh_javac_major" -lt "$min_major" ] || [ -z "$jh_java_major" ] || [ "$jh_java_major" -lt "$min_major" ]; then
-      echo "ERROR: JAVA_HOME ($JAVA_HOME) uses unsupported JDK major (${jh_javac_ver:-unknown}); JDK ${min_major}+ (JDK 17/21+) is required for --release 17 and Android d8/apksigner." >&2
+      echo "ERROR: JAVA_HOME ($JAVA_HOME) uses unsupported JDK major (javac=${jh_javac_ver:-unknown}, java=${jh_java_ver:-unknown}); JDK ${min_major}+ (JDK 17/21+) is required for --release 17 and Android d8/apksigner." >&2
       echo "fix-next: Install JDK 17 or JDK 21+ and update JAVA_HOME and PATH." >&2
       exit 1
     fi
@@ -163,9 +189,9 @@ validate_jdk_preflight() {
 
   path_javac="$(command -v javac)"
   path_java="$(command -v java)"
-  path_javac_ver="$("$path_javac" -version 2>&1 | head -n 1 || true)"
+  path_javac_ver="$("$path_javac" -version 2>&1 || true)"
   path_javac_major="$(parse_jdk_major "$path_javac_ver")"
-  path_java_ver="$("$path_java" -version 2>&1 | head -n 1 || true)"
+  path_java_ver="$("$path_java" -version 2>&1 || true)"
   path_java_major="$(parse_jdk_major "$path_java_ver")"
 
   if [ -z "$path_javac_major" ] || [ "$path_javac_major" -lt "$min_major" ]; then

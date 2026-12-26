@@ -58,7 +58,7 @@ public final class ThemePalette {
                     0xFF0F172A, // bgCarbon (status/nav/flat inactive surface)
                     0xFF162033, // bgElevated (elevated card / active session surface)
                     0xFF64748B, // border (SC 1.4.11 >= 3.0:1 across dark #0F172A/#162033/#1E293B)
-                    0xFF526378, // modOffBorder (Anodized Titanium)
+                    0xFF64748B, // modOffBorder (SC 1.4.11 >= 3.0:1 across dark #0F172A/#162033/#1E293B)
                     0xFF334155, // divider (1dp inactive card hairline)
                     0xFF0A2239, // deepIonTint (Deep Navy structural header tint)
                     0xFF1E293B, // rawCyanTint (elevated slate surface)

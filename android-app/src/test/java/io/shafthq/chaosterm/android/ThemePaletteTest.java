@@ -227,10 +227,13 @@ public final class ThemePaletteTest {
         Assert.assertEquals(ThemePalette.DARK.bgVoid, 0xFF0F172A);
         Assert.assertEquals(ThemePalette.DARK.terminalBg, 0xFF0F172A);
         Assert.assertEquals(ThemePalette.DARK.border, 0xFF64748B);
-        Assert.assertEquals(ThemePalette.DARK.modOffBorder, 0xFF526378);
+        Assert.assertEquals(ThemePalette.DARK.modOffBorder, 0xFF64748B);
         Assert.assertTrue(contrastRatio(ThemePalette.DARK.border, ThemePalette.DARK.bgVoid) >= 3.0);
         Assert.assertTrue(contrastRatio(ThemePalette.DARK.border, ThemePalette.DARK.bgElevated) >= 3.0);
         Assert.assertTrue(contrastRatio(ThemePalette.DARK.border, ThemePalette.DARK.rawCyanTint) >= 3.0);
+        Assert.assertTrue(contrastRatio(ThemePalette.DARK.modOffBorder, ThemePalette.DARK.bgVoid) >= 3.0);
+        Assert.assertTrue(contrastRatio(ThemePalette.DARK.modOffBorder, ThemePalette.DARK.bgElevated) >= 3.0);
+        Assert.assertTrue(contrastRatio(ThemePalette.DARK.modOffBorder, ThemePalette.DARK.rawCyanTint) >= 3.0);
         Assert.assertEquals(ThemePalette.DARK.jumpPillFill, 0xFFC4162A);
         Assert.assertEquals(ThemePalette.DARK.accentBlue, 0xFFC4162A);
         Assert.assertEquals(ThemePalette.DARK.textPrimary, 0xFFFFFFFF);

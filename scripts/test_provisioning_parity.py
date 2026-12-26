@@ -807,6 +807,47 @@ class ProvisioningParityTests(unittest.TestCase):
             self.assertNotEqual(proc_bad_jdk.returncode, 0)
             self.assertIn("fix-next:", proc_bad_jdk.stderr)
 
+            fake_core_jar = tmp / "protocol-core-stub.jar"
+            fake_core_jar.write_bytes(b"PK\x05\x06" + (b"\x00" * 18))
+
+            # 1b) Banner/warning/error lines must not confuse JDK major parsing
+            bad_banner_cases = (
+                ("jto11", "Picked up JAVA_TOOL_OPTIONS: -Xmx24g\njavac 11.0.22", 'Picked up JAVA_TOOL_OPTIONS: -Xmx24g\nopenjdk version "11.0.22" 2024-01-16'),
+                ("jdkopt11", "NOTE: Picked up JDK_JAVA_OPTIONS: -Xmx24g\njavac 11.0.22", "NOTE: Picked up JDK_JAVA_OPTIONS: -Xmx24g\nopenjdk 11.0.22 2024-01-16"),
+                ("javaopt11", "Picked up _JAVA_OPTIONS: -Xmx24g\njavac 1.8.0_402\r", 'Picked up _JAVA_OPTIONS: -Xmx24g\njava version "1.8.0_402"\r'),
+                ("vmwarn11", "OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes\nopenjdk 11.0.22 2024-01-16", "OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes\nopenjdk 11.0.22 2024-01-16"),
+                ("banneronly", "NOTE: Picked up JDK_JAVA_OPTIONS: -Xmx24g\nError: Could not find or load main class", "Picked up _JAVA_OPTIONS: -Xmx24g"),
+            )
+            for tag, javac_out, java_out in bad_banner_cases:
+                fjdk = tmp / f"fake-{tag}"
+                (fjdk / "bin").mkdir(parents=True)
+                for tool, ver_out in (("javac", javac_out), ("java", java_out), ("keytool", "keytool 11")):
+                    tpath = fjdk / "bin" / tool
+                    tpath.write_text(
+                        f"#!/bin/sh\nprintf '%s\\n' '{ver_out}' >&2\nexit 0\n",
+                        encoding="utf-8",
+                    )
+                    if os.name != "nt":
+                        os.chmod(tpath, 0o700)
+                proc_bad_case = subprocess.run(
+                    [bash_exe, str(build_apk)],
+                    env={
+                        "PATH": f"{fjdk / 'bin'}:/usr/bin:/bin",
+                        "JAVA_HOME": str(fjdk),
+                        "HOME": str(fake_home),
+                        "XDG_CONFIG_HOME": str(tmp / "xdg-empty"),
+                        "CHAOSTERM_CORE_CLASSES": str(fake_core_jar),
+                        "CHAOSTERM_PYTHON_BIN": sys.executable,
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(proc_bad_case.returncode, 0, msg=tag)
+                self.assertIn("unsupported JDK major", proc_bad_case.stderr, msg=tag)
+                self.assertIn("fix-next:", proc_bad_case.stderr, msg=tag)
+                self.assertNotIn("[preflight] JDK verified", proc_bad_case.stdout, msg=tag)
+
             # 2) Auto-detects $HOME/Android/Sdk, highest android-37.0 & 37.0.0, and refuses silent ephemeral fallback
             valid_jdk = tmp / "fake-jdk21"
             (valid_jdk / "bin").mkdir(parents=True)
@@ -816,8 +857,35 @@ class ProvisioningParityTests(unittest.TestCase):
                 if os.name != "nt":
                     os.chmod(tpath, 0o700)
 
-            fake_core_jar = tmp / "protocol-core-stub.jar"
-            fake_core_jar.write_bytes(b"PK\x05\x06" + (b"\x00" * 18))
+            fake_jdk21_jto = tmp / "fake-jdk21-jto"
+            (fake_jdk21_jto / "bin").mkdir(parents=True)
+            for tool, ver in (
+                ("javac", "Picked up JAVA_TOOL_OPTIONS: -Xmx2g\r\njavac 21.0.5\r"),
+                ("java", 'NOTE: Picked up JDK_JAVA_OPTIONS: -Xmx2g\r\nopenjdk version "21.0.5" 2024-10-15\r'),
+                ("keytool", "keytool 21"),
+            ):
+                tpath = fake_jdk21_jto / "bin" / tool
+                tpath.write_text(
+                    f"#!/bin/sh\nprintf '%s\\n' '{ver}' >&2\nexit 0\n",
+                    encoding="utf-8",
+                )
+                if os.name != "nt":
+                    os.chmod(tpath, 0o700)
+            proc_jto_ok = subprocess.run(
+                [bash_exe, str(build_apk)],
+                env={
+                    "PATH": f"{fake_jdk21_jto / 'bin'}:/usr/bin:/bin",
+                    "JAVA_HOME": str(fake_jdk21_jto),
+                    "HOME": str(fake_home),
+                    "XDG_CONFIG_HOME": str(tmp / "xdg-empty"),
+                    "CHAOSTERM_CORE_CLASSES": str(fake_core_jar),
+                    "CHAOSTERM_PYTHON_BIN": sys.executable,
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertIn("[preflight] JDK verified: javac/java major=21", proc_jto_ok.stdout)
 
             env_auto = {
                 "PATH": f"{valid_jdk / 'bin'}:/usr/bin:/bin",
