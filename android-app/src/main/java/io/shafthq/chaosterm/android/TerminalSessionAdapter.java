@@ -949,6 +949,22 @@ public final class TerminalSessionAdapter extends BaseAdapter {
         this.commitMachine.requestSafeNotify();
     }
 
+    /**
+     * Returns the session ID currently backing the adapter's committed rows, or {@code null}
+     * if unbound.
+     */
+    public String committedSessionId() {
+        return this.pauseCoordinator.committedSessionId();
+    }
+
+    /**
+     * Returns a defensive snapshot copy of the exact {@link StyledLine} rows currently rendered
+     * by this adapter, preserving frozen reading coordinates while scroll-pause is active.
+     */
+    public List<StyledLine> snapshotCommittedLines() {
+        return new java.util.ArrayList<>(this.pauseCoordinator.committedLines());
+    }
+
     @Override
     public int getCount() {
         return this.pauseCoordinator.committedLines().size();

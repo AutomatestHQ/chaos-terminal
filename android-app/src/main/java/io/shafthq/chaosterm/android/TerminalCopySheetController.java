@@ -39,6 +39,8 @@ import java.util.Collections;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
+import java.util.regex.Pattern;
 
 /**
  * Smart-token context sheet, unbroken multi-line copy sheet, paste preview sheet, session rename
@@ -290,10 +292,206 @@ final class TerminalCopySheetController {
         findCloseBtn.setTextColor(pal.textMuted);
     }
 
+    static final class ViewportAlignedSnapshot {
+        final String sessionId;
+        final List<StyledLine> lines;
+        final int resolvedAnchor;
+
+        ViewportAlignedSnapshot(String sessionId, List<StyledLine> lines, int resolvedAnchor) {
+            this.sessionId = sessionId;
+            this.lines = (lines != null) ? lines : Collections.emptyList();
+            this.resolvedAnchor = resolvedAnchor;
+        }
+
+        int totalCount() {
+            return lines.size();
+        }
+
+        String plainText() {
+            StringBuilder sb = new StringBuilder(lines.size() * 48);
+            for (int i = 0; i < lines.size(); i++) {
+                if (i > 0) {
+                    sb.append('\n');
+                }
+                StyledLine sl = lines.get(i);
+                sb.append(sl != null && sl.plainText() != null ? sl.plainText() : "");
+            }
+            return sb.toString();
+        }
+    }
+
+    private static final Pattern ANSI_CSI_RE =
+            Pattern.compile("(?:\u001B\\[|\u009B)[0-?]*[ -/]*[@-~]");
+    private static final Pattern ANSI_OSC_RE =
+            Pattern.compile("\u001B\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)");
+
+    static String normalizeAnchorMatchText(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        String noAnsi = ANSI_OSC_RE.matcher(ANSI_CSI_RE.matcher(raw).replaceAll("")).replaceAll("");
+        StringBuilder sb = new StringBuilder(noAnsi.length());
+        for (int i = 0, n = noAnsi.length(); i < n; i++) {
+            char ch = noAnsi.charAt(i);
+            if ((ch >= 0x20 && ch != 0x7F && !(ch >= 0x80 && ch <= 0x9F)) || ch == '\t') {
+                sb.append(ch);
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    static int reanchorByExpectedText(
+            List<StyledLine> lines, int candidateIndex, String expectedAnchorText) {
+        if (lines == null || lines.isEmpty()) {
+            return -1;
+        }
+        int clamped = Math.max(0, Math.min(candidateIndex, lines.size() - 1));
+        String target = normalizeAnchorMatchText(expectedAnchorText);
+        if (target.isEmpty()) {
+            return clamped;
+        }
+        StyledLine atLine = lines.get(clamped);
+        String atClamped =
+                normalizeAnchorMatchText(atLine != null ? atLine.plainText() : null);
+        if (target.equals(atClamped)) {
+            return clamped;
+        }
+        int maxRadius = Math.min(128, lines.size());
+        for (int delta = 1; delta <= maxRadius; delta++) {
+            int up = clamped - delta;
+            if (up >= 0) {
+                StyledLine upLine = lines.get(up);
+                if (target.equals(
+                        normalizeAnchorMatchText(upLine != null ? upLine.plainText() : null))) {
+                    return up;
+                }
+            }
+            int down = clamped + delta;
+            if (down < lines.size()) {
+                StyledLine downLine = lines.get(down);
+                if (target.equals(
+                        normalizeAnchorMatchText(downLine != null ? downLine.plainText() : null))) {
+                    return down;
+                }
+            }
+        }
+        return clamped;
+    }
+
+    static ViewportAlignedSnapshot resolveAlignedSnapshot(
+            String activeSessionId,
+            String committedSessionId,
+            List<StyledLine> committedLines,
+            List<StyledLine> liveFallbackLines,
+            String expectedAnchorText,
+            int anchorPosition) {
+        List<StyledLine> sourceLines = null;
+        if (activeSessionId != null
+                && activeSessionId.equals(committedSessionId)
+                && committedLines != null
+                && !committedLines.isEmpty()) {
+            sourceLines = committedLines;
+        }
+        if (sourceLines == null) {
+            sourceLines = (liveFallbackLines != null) ? liveFallbackLines : Collections.emptyList();
+        }
+        int resolved =
+                (anchorPosition >= 0 && !sourceLines.isEmpty())
+                        ? reanchorByExpectedText(sourceLines, anchorPosition, expectedAnchorText)
+                        : -1;
+        return new ViewportAlignedSnapshot(activeSessionId, sourceLines, resolved);
+    }
+
+    static int[] resolveInitialMultiLineRange(
+            List<StyledLine> lines,
+            int resolvedAnchor,
+            int termCols,
+            boolean scrolledUpWithVisibleChildren,
+            int firstVisiblePos,
+            int lastVisiblePos) {
+        if (lines == null || lines.isEmpty()) {
+            return new int[] {0, 0};
+        }
+        int totalCount = lines.size();
+        if (resolvedAnchor < 0 && scrolledUpWithVisibleChildren) {
+            int first = Math.max(0, Math.min(totalCount - 1, firstVisiblePos));
+            int last = Math.max(first, Math.min(totalCount - 1, lastVisiblePos));
+            return new int[] {first, last};
+        }
+        int initialAnchor = resolvedAnchor;
+        if (initialAnchor < 0 || initialAnchor >= totalCount) {
+            initialAnchor = totalCount - 1;
+            for (int i = totalCount - 1; i >= 0; i--) {
+                StyledLine sl = lines.get(i);
+                if (sl != null && sl.plainText() != null && !sl.plainText().trim().isEmpty()) {
+                    initialAnchor = i;
+                    break;
+                }
+            }
+        }
+        return TerminalLineCopyHelper.findWrappedBlockRange(lines, initialAnchor, termCols);
+    }
+
+    static String primaryCtaLabelForMode(TerminalCopyFormatter.Mode mode) {
+        if (mode == TerminalCopyFormatter.Mode.SMART_MULTILINE) {
+            return "📋 Copy smart multiline";
+        }
+        if (mode == TerminalCopyFormatter.Mode.PRESERVE_LINE_BREAKS) {
+            return "📋 Copy preserving line breaks";
+        }
+        return "📋 Copy without line breaks";
+    }
+
+    private ViewportAlignedSnapshot captureViewportAlignedSnapshot(
+            TerminalSessionModel active, String expectedAnchorText, int anchorPosition) {
+        if (active == null) {
+            return new ViewportAlignedSnapshot(null, Collections.emptyList(), -1);
+        }
+        String committedSid = terminalAdapter != null ? terminalAdapter.committedSessionId() : null;
+        List<StyledLine> committed =
+                (terminalAdapter != null)
+                        ? terminalAdapter.snapshotCommittedLines()
+                        : Collections.emptyList();
+        return resolveAlignedSnapshot(
+                active.sessionId(),
+                committedSid,
+                committed,
+                active.snapshotDisplayLines(),
+                expectedAnchorText,
+                anchorPosition);
+    }
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private static void installNestedScrollTouchGuard(View scrollableView) {
+        scrollableView.setOnTouchListener(
+                (v, event) -> {
+                    android.view.ViewParent parent = v.getParent();
+                    if (parent != null) {
+                        int action = event.getActionMasked();
+                        if (action == android.view.MotionEvent.ACTION_DOWN
+                                || action == android.view.MotionEvent.ACTION_MOVE) {
+                            boolean canScroll =
+                                    v.canScrollVertically(-1) || v.canScrollVertically(1);
+                            parent.requestDisallowInterceptTouchEvent(canScroll);
+                        } else if (action == android.view.MotionEvent.ACTION_UP
+                                || action == android.view.MotionEvent.ACTION_CANCEL) {
+                            parent.requestDisallowInterceptTouchEvent(false);
+                        }
+                    }
+                    return false;
+                });
+    }
+
     void showQuantumContextSheet(final StyledLine line, final int anchorPosition) {
         final String rawLineText = (line != null && line.plainText() != null) ? line.plainText() : "";
         final String trimmedLine = TerminalLineCopyHelper.stripTrailingWhitespace(rawLineText);
         final ThemePalette pal = host.currentPalette();
+        final TerminalSessionModel active =
+                wsClient != null ? wsClient.getSession(host.activeSessionId()) : null;
+        final ViewportAlignedSnapshot preCaptured =
+                active != null
+                        ? captureViewportAlignedSnapshot(active, rawLineText, anchorPosition)
+                        : null;
 
         final Dialog sheet = new Dialog(activity);
         sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -402,20 +600,24 @@ final class TerminalCopySheetController {
                 () -> {
                     TerminalSessionModel cur =
                             wsClient != null ? wsClient.getSession(host.activeSessionId()) : null;
-                    List<StyledLine> snap =
-                            cur != null ? cur.snapshotDisplayLines() : Collections.emptyList();
+                    ViewportAlignedSnapshot snap =
+                            (preCaptured != null
+                                            && cur != null
+                                            && Objects.equals(cur.sessionId(), preCaptured.sessionId))
+                                    ? preCaptured
+                                    : captureViewportAlignedSnapshot(cur, rawLineText, anchorPosition);
                     int cols = (cur != null && cur.buffer().cols() > 0) ? cur.buffer().cols() : 80;
                     String formatted;
-                    if (!snap.isEmpty()) {
+                    if (snap.totalCount() > 0) {
                         int safeAnchor =
-                                (anchorPosition >= 0 && anchorPosition < snap.size())
-                                        ? anchorPosition
-                                        : (snap.size() - 1);
+                                (snap.resolvedAnchor >= 0 && snap.resolvedAnchor < snap.totalCount())
+                                        ? snap.resolvedAnchor
+                                        : (snap.totalCount() - 1);
                         int[] blk =
-                                TerminalCopyFormatter.findCommandBlockRange(snap, safeAnchor, cols);
+                                TerminalCopyFormatter.findCommandBlockRange(snap.lines, safeAnchor, cols);
                         formatted =
                                 TerminalCopyFormatter.formatLines(
-                                        snap,
+                                        snap.lines,
                                         blk[0],
                                         blk[1],
                                         cols,
@@ -437,7 +639,7 @@ final class TerminalCopySheetController {
                 "Select range · Copy without line breaks / Smart multiline / Preserve",
                 () -> {
                     sheet.dismiss();
-                    showMultiLineCopySheet(anchorPosition);
+                    showMultiLineCopySheet(anchorPosition, rawLineText, preCaptured);
                 });
 
         addContextSheetActionRow(
@@ -497,20 +699,26 @@ final class TerminalCopySheetController {
                     sheet.dismiss();
                 });
 
-        TerminalSessionModel active =
-                wsClient != null ? wsClient.getSession(host.activeSessionId()) : null;
-        int totalLines = terminalAdapter != null ? terminalAdapter.getCount() : 0;
+        int totalLines =
+                preCaptured != null
+                        ? preCaptured.totalCount()
+                        : (terminalAdapter != null ? terminalAdapter.getCount() : 0);
         addContextSheetActionRow(
                 card,
                 pal,
                 "📜  Copy Full Scrollback (" + totalLines + " lines)",
                 "Entire local ANSI ring buffer plain text",
                 () -> {
-                    if (active != null) {
+                    TerminalSessionModel cur =
+                            wsClient != null ? wsClient.getSession(host.activeSessionId()) : null;
+                    if (cur != null) {
+                        String transcript =
+                                (preCaptured != null
+                                                && Objects.equals(cur.sessionId(), preCaptured.sessionId))
+                                        ? preCaptured.plainText()
+                                        : cur.buffer().snapshotPlainText();
                         TerminalUiKit.copyToClipboard(
-                                activity,
-                                "ChaosTerminal Transcript",
-                                active.buffer().snapshotPlainText());
+                                activity, "ChaosTerminal Transcript", transcript);
                     }
                     sheet.dismiss();
                 });
@@ -880,38 +1088,58 @@ final class TerminalCopySheetController {
     }
 
     void showMultiLineCopySheet(final int anchorPosition) {
+        showMultiLineCopySheet(anchorPosition, null, null);
+    }
+
+    void showMultiLineCopySheet(
+            final int anchorPosition,
+            final String expectedAnchorText,
+            final ViewportAlignedSnapshot preCaptured) {
         if (activity.isFinishing() || activity.isDestroyed()) {
             return;
         }
         String activeSid = host.activeSessionId();
         final TerminalSessionModel active =
                 (wsClient != null && activeSid != null) ? wsClient.getSession(activeSid) : null;
-        final List<StyledLine> snapshot =
-                (active != null) ? active.snapshotDisplayLines() : Collections.emptyList();
+        final ViewportAlignedSnapshot aligned =
+                (preCaptured != null
+                                && active != null
+                                && Objects.equals(active.sessionId(), preCaptured.sessionId))
+                        ? preCaptured
+                        : captureViewportAlignedSnapshot(active, expectedAnchorText, anchorPosition);
+        final List<StyledLine> snapshot = aligned.lines;
         if (snapshot == null || snapshot.isEmpty()) {
             Toast.makeText(activity, "No terminal lines to copy", Toast.LENGTH_SHORT).show();
             return;
         }
-        final int totalCount = snapshot.size();
+        final int totalCount = aligned.totalCount();
         final int termCols =
                 (active != null && active.buffer().cols() > 0) ? active.buffer().cols() : 80;
 
-        int initialAnchor = anchorPosition;
-        if (initialAnchor < 0 || initialAnchor >= totalCount) {
-            initialAnchor = totalCount - 1;
-            for (int i = totalCount - 1; i >= 0; i--) {
-                StyledLine sl = snapshot.get(i);
-                if (sl != null && sl.plainText() != null && !sl.plainText().trim().isEmpty()) {
-                    initialAnchor = i;
-                    break;
-                }
-            }
-        }
+        ListView hostList = viewportController.terminalListView();
+        boolean adapterAligned =
+                terminalAdapter != null
+                        && Objects.equals(terminalAdapter.committedSessionId(), aligned.sessionId)
+                        && terminalAdapter.getCount() == totalCount;
+        boolean scrolledUpWithChildren =
+                adapterAligned
+                        && hostList != null
+                        && !viewportController.isListViewAtExactPixelBottom(hostList)
+                        && hostList.getChildCount() > 0;
+        int visFirst = scrolledUpWithChildren ? hostList.getFirstVisiblePosition() : 0;
+        int visLast = scrolledUpWithChildren ? hostList.getLastVisiblePosition() : 0;
         int[] initialRange =
-                TerminalLineCopyHelper.findWrappedBlockRange(snapshot, initialAnchor, termCols);
+                resolveInitialMultiLineRange(
+                        snapshot,
+                        aligned.resolvedAnchor,
+                        termCols,
+                        scrolledUpWithChildren,
+                        visFirst,
+                        visLast);
         final int[] range = new int[] {initialRange[0], initialRange[1]};
         final TerminalCopyFormatter.Mode[] selectedMode =
                 new TerminalCopyFormatter.Mode[] {TerminalCopyFormatter.Mode.SINGLE_LINE};
+        final TextView[] copyPrimaryBtnRef = new TextView[1];
 
         final ThemePalette pal = host.currentPalette();
         final Dialog sheet = new Dialog(activity);
@@ -1076,6 +1304,7 @@ final class TerminalCopySheetController {
                     }
                 };
         pickerList.setAdapter(pickerAdapter);
+        installNestedScrollTouchGuard(pickerList);
         LinearLayout.LayoutParams listLp =
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(200));
         listLp.topMargin = dp(8);
@@ -1097,6 +1326,7 @@ final class TerminalCopySheetController {
         TerminalUiKit.addTopMarginView(card, previewHeaderTv, dp(8));
 
         ScrollView previewScroll = new ScrollView(activity);
+        installNestedScrollTouchGuard(previewScroll);
         previewScroll.setBackground(
                 TerminalUiKit.roundedSurface(pal.bgElevated, dp(10), dp(1), pal.border));
         final TextView previewTv = new TextView(activity);
@@ -1152,6 +1382,9 @@ final class TerminalCopySheetController {
                                     + breaks
                                     + (breaks == 1 ? " line break" : " line breaks"));
                     previewTv.setText(joined.isEmpty() ? "(empty selection)" : joined);
+                    if (copyPrimaryBtnRef[0] != null) {
+                        copyPrimaryBtnRef[0].setText(primaryCtaLabelForMode(curMode));
+                    }
                     pickerAdapter.notifyDataSetChanged();
                 };
 
@@ -1207,7 +1440,11 @@ final class TerminalCopySheetController {
         visibleBtn.setOnClickListener(
                 v -> {
                     ListView lv = viewportController.terminalListView();
-                    if (lv != null) {
+                    if (lv != null
+                            && terminalAdapter != null
+                            && Objects.equals(
+                                    terminalAdapter.committedSessionId(), aligned.sessionId)
+                            && terminalAdapter.getCount() == totalCount) {
                         int first =
                                 Math.max(0, Math.min(totalCount - 1, lv.getFirstVisiblePosition()));
                         int last =
@@ -1218,6 +1455,12 @@ final class TerminalCopySheetController {
                         range[1] = last;
                         refreshCopyUi.run();
                         pickerList.setSelection(range[0]);
+                    } else if (lv != null) {
+                        Toast.makeText(
+                                        activity,
+                                        "Viewport updated — reopen copy sheet to sync visible range",
+                                        Toast.LENGTH_SHORT)
+                                .show();
                     }
                 });
         stripTogglePill.setOnClickListener(
@@ -1236,7 +1479,8 @@ final class TerminalCopySheetController {
         actionsRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView copyUnbrokenBtn = new TextView(activity);
-        copyUnbrokenBtn.setText("📋 Copy without line breaks");
+        copyPrimaryBtnRef[0] = copyUnbrokenBtn;
+        copyUnbrokenBtn.setText(primaryCtaLabelForMode(selectedMode[0]));
         copyUnbrokenBtn.setTextColor(pal.jumpPillText);
         copyUnbrokenBtn.setTypeface(Typeface.DEFAULT_BOLD);
         copyUnbrokenBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
@@ -1289,7 +1533,12 @@ final class TerminalCopySheetController {
         TerminalUiKit.addTopMarginView(card, actionsRow, dp(12));
 
         refreshCopyUi.run();
-        pickerList.setSelection(Math.max(0, range[0] - 1));
+        pickerList.post(
+                () -> {
+                    if (sheet.isShowing() && !activity.isFinishing() && !activity.isDestroyed()) {
+                        pickerList.setSelectionFromTop(Math.max(0, range[0] - 1), dp(28));
+                    }
+                });
 
         sheet.setContentView(TerminalUiKit.wrapBottomSheetCardInScrollView(activity, card));
         TerminalUiKit.styleBottomSheetWindow(sheet);

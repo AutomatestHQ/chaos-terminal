@@ -43,6 +43,17 @@ public final class TerminalCopyFormatter {
     private static final Pattern TRAILING_GUTTER_RE =
             Pattern.compile("[" + GUTTER_CHARS + "]+[ \\t]*$");
 
+    private static final Pattern NUMBERED_LIST_PREFIX_RE =
+            Pattern.compile("^\\d+[.)]\\s+");
+    private static final Pattern CLI_OPT_REQUIRING_ARG_RE =
+            Pattern.compile(
+                    "(?:^|\\s)(?:-[CcfmoOpPuUieL]|--(?:cwd|config|file|format|message|output|path|"
+                            + "target|repo|branch|namespace|context|project|env|dir|root|input|"
+                            + "header|data|url|tag|image|profile|region|user|host|port|key|cert|"
+                            + "token|secret))$");
+    private static final Pattern YAML_KEY_LINE_RE =
+            Pattern.compile("^[A-Za-z_][A-Za-z0-9_.-]*:\\s+");
+
     private TerminalCopyFormatter() {}
 
     public static StyledLine plainStyledLine(long lineId, String text, boolean softWrapped) {
@@ -227,6 +238,7 @@ public final class TerminalCopyFormatter {
             hasNext = nextIdx < cleaned.size() && !cleaned.get(nextIdx).rawContent.trim().isEmpty();
 
             boolean backslashCont = hasUnescapedTrailingBackslash(cur.rawContent);
+            boolean shellOpCont = false;
             String piece =
                     backslashCont
                             ? stripUnescapedTrailingBackslash(cur.rawContent).trim()
@@ -241,6 +253,7 @@ public final class TerminalCopyFormatter {
             }
 
             CleanedRow nxt = cleaned.get(nextIdx);
+            shellOpCont = !backslashCont && isShellOperatorContinuationPair(cur, nxt);
             boolean joinOnSameLine;
             if (effectiveMode == Mode.SINGLE_LINE) {
                 joinOnSameLine = true;
@@ -248,6 +261,7 @@ public final class TerminalCopyFormatter {
             } else {
                 joinOnSameLine =
                         backslashCont
+                                || shellOpCont
                                 || activeQuote != 0
                                 || isWrappedContinuationRowPair(cur, nxt, terminalCols);
             }
@@ -255,6 +269,7 @@ public final class TerminalCopyFormatter {
             if (joinOnSameLine) {
                 boolean exactMidTokenSplice =
                         !backslashCont
+                                && !shellOpCont
                                 && shouldSpliceMidTokenWithoutSpace(
                                         cur, nxt, terminalCols, maxObservedRowWidth, activeQuote);
                 if (!exactMidTokenSplice && out.length() > 0 && out.charAt(out.length() - 1) != ' ') {
@@ -290,7 +305,17 @@ public final class TerminalCopyFormatter {
         if (hasUnescapedTrailingBackslash(cPrev.rawContent)) {
             return true;
         }
+        if (isShellOperatorContinuationPair(cPrev, cNext)) {
+            return true;
+        }
         return isWrappedContinuationRowPair(cPrev, cNext, terminalCols);
+    }
+
+    private static boolean isShellOperatorContinuationPair(CleanedRow prev, CleanedRow next) {
+        String nextTrim = next.rawContent.trim();
+        return hasExplicitShellOperatorContinuation(prev.rawContent)
+                && !nextTrim.isEmpty()
+                && !looksLikeFreshBlockBoundary(nextTrim);
     }
 
     private static boolean isWrappedContinuationRowPair(
@@ -299,8 +324,9 @@ public final class TerminalCopyFormatter {
             return false;
         }
         String prevTrim = stripTrailingWhitespace(prev.rawContent);
+        String prevNoIndent = prevTrim.trim();
         String nextTrim = next.rawContent.trim();
-        if (prevTrim.isEmpty() || nextTrim.isEmpty()) {
+        if (prevNoIndent.isEmpty() || nextTrim.isEmpty()) {
             return false;
         }
         if (prev.softWrapped) {
@@ -310,9 +336,32 @@ public final class TerminalCopyFormatter {
         // where next line doesn't start a fresh shell prompt `$ ` / `# ` / `❯ `).
         int prevIndent = countLeadingSpaces(prev.rawContent);
         int nextIndent = countLeadingSpaces(next.rawContent);
+        // Never fuse a numbered/bullet/heading label ending in ':' into an indented block below.
+        if (nextIndent > prevIndent
+                && prevNoIndent.endsWith(":")
+                && looksLikeFreshBlockBoundary(prevNoIndent)) {
+            return false;
+        }
         if ((prev.hadGutter && next.hadGutter && nextIndent >= prevIndent && !looksLikeFreshPrompt(nextTrim))
                 || (nextIndent >= Math.max(2, prevIndent + 2) && !looksLikeFreshPrompt(nextTrim))) {
             return true;
+        }
+        int minFullWidth = (terminalCols > 16) ? (terminalCols - 2) : 60;
+        if (prevIndent >= 2
+                && nextIndent == prevIndent
+                && !looksLikeFreshBlockBoundary(nextTrim)
+                && !looksLikeStructuredLineBoundary(nextTrim)) {
+            if (isIndentedShellContinuationPair(prevNoIndent, nextTrim)) {
+                return true;
+            }
+            int firstNextWordCols = displayColumnWidth(extractFirstWhitespaceToken(nextTrim));
+            if (displayColumnWidth(prevTrim) + 1 + firstNextWordCols >= minFullWidth
+                    && !endsWithTerminalSentenceStop(prevNoIndent)) {
+                return true;
+            }
+        }
+        if (looksLikeFreshBlockBoundary(nextTrim) || looksLikeStructuredLineBoundary(nextTrim)) {
+            return false;
         }
         int pairMaxWidth =
                 Math.max(
@@ -321,11 +370,180 @@ public final class TerminalCopyFormatter {
         if (shouldSpliceMidTokenWithoutSpace(prev, next, terminalCols, pairMaxWidth, (char) 0)) {
             return true;
         }
-        int minFullWidth = (terminalCols > 16) ? (terminalCols - 2) : 60;
         if (displayColumnWidth(prevTrim) >= minFullWidth) {
             int lastCp = prevTrim.codePointBefore(prevTrim.length());
             int firstNextCp = next.rawContent.codePointAt(0);
             if (!Character.isWhitespace(lastCp) && !Character.isWhitespace(firstNextCp)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean hasExplicitShellOperatorContinuation(String line) {
+        if (line == null || line.isEmpty()) {
+            return false;
+        }
+        String trimmedRight = stripTrailingWhitespace(line);
+        String trimmed = trimmedRight.trim();
+        if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+            return false;
+        }
+        // Exclude Markdown table rows (e.g. "| col1 | col2 |") and standalone pipe borders.
+        if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
+            return false;
+        }
+        if (trimmed.endsWith("&&") || trimmed.endsWith("||")) {
+            return true;
+        }
+        return trimmed.endsWith("|") && !trimmed.endsWith("|=");
+    }
+
+    private static boolean looksLikeFreshBlockBoundary(String nextTrim) {
+        if (nextTrim == null || nextTrim.isEmpty()) {
+            return true;
+        }
+        if (looksLikeFreshPrompt(nextTrim)) {
+            return true;
+        }
+        if (nextTrim.startsWith("- ")
+                || nextTrim.startsWith("* ")
+                || nextTrim.startsWith("+ ")
+                || nextTrim.startsWith("\u2022 ")
+                || nextTrim.startsWith("\u25E6 ")) {
+            return true;
+        }
+        if (NUMBERED_LIST_PREFIX_RE.matcher(nextTrim).find()) {
+            return true;
+        }
+        if (nextTrim.startsWith("#")
+                || nextTrim.startsWith("```")
+                || nextTrim.startsWith("> ")) {
+            return true;
+        }
+        return nextTrim.startsWith("|")
+                || nextTrim.startsWith("\u250C")
+                || nextTrim.startsWith("\u256D")
+                || nextTrim.startsWith("\u251C")
+                || nextTrim.startsWith("\u2514")
+                || nextTrim.startsWith("\u2570");
+    }
+
+    private static boolean endsWithTerminalSentenceStop(String trimmed) {
+        if (trimmed == null || trimmed.isEmpty()) {
+            return false;
+        }
+        char last = trimmed.charAt(trimmed.length() - 1);
+        return last == '.' || last == '!' || last == '?' || last == ':';
+    }
+
+    private static boolean looksLikeStructuredLineBoundary(String nextTrim) {
+        if (YAML_KEY_LINE_RE.matcher(nextTrim).find()) {
+            return true;
+        }
+        String[] keywords = {
+            "return ", "if ", "elif ", "else:", "for ", "while ", "def ", "class ",
+            "import ", "from ", "try:", "except ", "finally:", "with ", "raise ", "assert "
+        };
+        for (int i = 0; i < keywords.length; i++) {
+            if (nextTrim.startsWith(keywords[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isIndentedShellContinuationPair(String prevNoIndent, String nextTrim) {
+        boolean prevIsFlagRow = startsWithCliFlag(prevNoIndent);
+        boolean prevIsPathRow = startsWithPathPrefix(prevNoIndent);
+        boolean nextIsFlagRow = startsWithCliFlag(nextTrim);
+        boolean nextIsPathRow = startsWithPathPrefix(nextTrim);
+        // Never merge consecutive standalone flag lists ("--all" / "--cached") or path lists ("/etc/a" / "/etc/b").
+        if ((prevIsFlagRow && nextIsFlagRow) || (prevIsPathRow && nextIsPathRow)) {
+            return false;
+        }
+        if (!prevIsFlagRow
+                && looksLikeShellCommandInvocation(prevNoIndent)
+                && CLI_OPT_REQUIRING_ARG_RE.matcher(prevNoIndent).find()
+                && !startsWithKnownTopLevelCommand(nextTrim)) {
+            return true;
+        }
+        boolean nextIsFlagPathOrOp =
+                nextIsFlagRow
+                        || nextIsPathRow
+                        || nextTrim.startsWith("&& ")
+                        || nextTrim.startsWith("|| ")
+                        || nextTrim.startsWith("| ");
+        if (looksLikeShellCommandInvocation(prevNoIndent)
+                && nextIsFlagPathOrOp
+                && !startsWithKnownTopLevelCommand(nextTrim)) {
+            return true;
+        }
+        if (prevIsPathRow || prevIsFlagRow) {
+            if (nextTrim.startsWith("&& ")
+                    || nextTrim.startsWith("|| ")
+                    || nextTrim.startsWith("| ")) {
+                return true;
+            }
+            if (startsWithKnownTopLevelCommand(nextTrim)) {
+                return false;
+            }
+            return nextTrim.indexOf('/') >= 0
+                    || nextTrim.contains(" --")
+                    || nextTrim.contains(" && ")
+                    || nextTrim.contains(" || ")
+                    || nextTrim.contains(" | ")
+                    || Character.isLowerCase(nextTrim.codePointAt(0));
+        }
+        return false;
+    }
+
+    private static boolean startsWithCliFlag(String s) {
+        if (s.length() < 2 || s.charAt(0) != '-') {
+            return false;
+        }
+        char second = s.charAt(1);
+        return second == '-' || Character.isLetter(second);
+    }
+
+    private static boolean startsWithPathPrefix(String s) {
+        return s.startsWith("/")
+                || s.startsWith("./")
+                || s.startsWith("../")
+                || s.startsWith("~/");
+    }
+
+    private static boolean looksLikeShellCommandInvocation(String s) {
+        String[] prefixes = {
+            "git ", "docker ", "kubectl ", "mvn ", "gradle ", "python ", "python3 ",
+            "bash ", "sh ", "curl ", "adb ", "npm ", "pnpm ", "cargo ",
+            "go ", "./", "/"
+        };
+        for (int i = 0; i < prefixes.length; i++) {
+            if (s.startsWith(prefixes[i])) {
+                return true;
+            }
+        }
+        return s.contains(" --")
+                || s.contains(" && ")
+                || s.contains(" || ")
+                || s.contains(" | ");
+    }
+
+    private static boolean startsWithKnownTopLevelCommand(String s) {
+        String first = extractFirstWhitespaceToken(s);
+        String[] cmds = {
+            "cd", "bash", "sh", "zsh", "python", "python3", "pip", "pip3", "pytest", "mypy",
+            "ruff", "black", "java", "javac", "mvn", "gradle", "make", "cmake", "git", "gh",
+            "curl", "wget", "ssh", "scp", "rsync", "sudo", "echo", "cat", "head", "tail", "wc",
+            "sort", "uniq", "diff", "rg", "grep", "find", "awk", "sed", "jq", "tar", "ls", "rm",
+            "cp", "mv", "mkdir", "rmdir", "ln", "touch", "chmod", "chown", "df", "du", "ps",
+            "kill", "htop", "date", "uname", "timeout", "nice", "export", "env", "source",
+            "rclone", "adb", "tmux", "systemctl", "journalctl", "docker", "kubectl", "node",
+            "npx", "npm", "pnpm", "eslint", "tsc", "cargo", "go"
+        };
+        for (int i = 0; i < cmds.length; i++) {
+            if (cmds[i].equals(first)) {
                 return true;
             }
         }
@@ -359,8 +577,11 @@ public final class TerminalCopyFormatter {
     private static boolean looksLikeFreshPrompt(String trimmed) {
         return trimmed.startsWith("$ ")
                 || trimmed.startsWith("# ")
-                || trimmed.startsWith("❯ ")
-                || trimmed.startsWith(">>> ");
+                || trimmed.startsWith("% ")
+                || trimmed.startsWith("\u276F")
+                || trimmed.startsWith("\u203A")
+                || trimmed.startsWith(">>> ")
+                || trimmed.startsWith("PS ");
     }
 
     private static final Pattern KNOWN_FILE_EXT_TOKEN_RE =
@@ -417,7 +638,28 @@ public final class TerminalCopyFormatter {
 
         String lastTok = extractLastWhitespaceToken(prevRight);
         String firstTok = extractFirstWhitespaceToken(nextTrim);
-        return isMidTokenContinuation(lastTok, firstTok, activeQuote);
+        if (!isMidTokenContinuation(lastTok, firstTok, activeQuote)) {
+            return false;
+        }
+        // Guard against fusing two space-separated path/ref args (e.g. "/tmp/wt-2" + "branch/name")
+        // when the line ended strictly before the terminal wrap column without a split delimiter.
+        if (!prev.softWrapped
+                && !prev.hadGutter
+                && prevWidth < minFullWidth
+                && isPathOrUrlToken(lastTok)
+                && firstTok.indexOf('/') >= 0
+                && !endsWithContinuationDelimiter(lastTok)) {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean endsWithContinuationDelimiter(String tok) {
+        if (tok == null || tok.isEmpty()) {
+            return false;
+        }
+        char c = tok.charAt(tok.length() - 1);
+        return c == '/' || c == '\\' || c == '-' || c == '_' || c == '.' || c == '=' || c == ':';
     }
 
     private static String extractLastWhitespaceToken(String rightTrimmed) {

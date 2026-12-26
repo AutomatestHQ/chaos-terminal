@@ -516,6 +516,44 @@ public final class DiagnosticRetrospectiveStore {
         return FALLBACK_APP_VERSION_NAME;
     }
 
+    private static android.content.pm.PackageInfo readPackageInfo(Context context) {
+        if (context == null) {
+            return null;
+        }
+        try {
+            android.content.pm.PackageManager pm = context.getPackageManager();
+            String pkg = context.getPackageName();
+            if (pm != null && pkg != null && !pkg.isEmpty()) {
+                return getPackageInfoCompat(pm, pkg);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    static long resolveAppVersionCode(Context context) {
+        android.content.pm.PackageInfo pi = readPackageInfo(context);
+        return pi != null ? pi.getLongVersionCode() : 0L;
+    }
+
+    static String formatAppVersionLabel(String versionName, long versionCode) {
+        String base =
+                (versionName != null && !versionName.trim().isEmpty())
+                        ? sanitizeZeroPii(versionName.trim())
+                        : FALLBACK_APP_VERSION_NAME;
+        return versionCode > 0L ? (base + " (" + versionCode + ")") : base;
+    }
+
+    static String resolveAppVersionFooter(Context context) {
+        android.content.pm.PackageInfo pi = readPackageInfo(context);
+        String name =
+                (pi != null && pi.versionName != null && !pi.versionName.trim().isEmpty())
+                        ? pi.versionName
+                        : FALLBACK_APP_VERSION_NAME;
+        long code = pi != null ? pi.getLongVersionCode() : 0L;
+        return "ChaosTerminal " + formatAppVersionLabel(name, code);
+    }
+
     @SuppressWarnings("deprecation")
     private static android.content.pm.PackageInfo getPackageInfoCompat(
             android.content.pm.PackageManager pm, String packageName)

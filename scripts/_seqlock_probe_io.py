@@ -154,7 +154,7 @@ def _open_file_nofollow(path: Path) -> int:
             raise SeqlockProbeError(f"invalid path: {path}") from exc
 
     parts = cur.parts
-    if not parts or parts[0] != "/" or len(parts) == 1:
+    if not parts or parts[0] not in ("/", "//") or len(parts) == 1:
         raise SeqlockProbeError(f"non-regular file refused: {path}")
     leaf = parts[-1]
     if leaf in ("", ".", ".."):

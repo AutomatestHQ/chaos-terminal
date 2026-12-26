@@ -226,15 +226,18 @@ public final class ThemePaletteTest {
     public void testCaliberTokensZeroForbiddenHexesAndExtendedContrast() throws Exception {
         Assert.assertEquals(ThemePalette.DARK.bgVoid, 0xFF0F172A);
         Assert.assertEquals(ThemePalette.DARK.terminalBg, 0xFF0F172A);
-        Assert.assertEquals(ThemePalette.DARK.border, 0xFF526378);
+        Assert.assertEquals(ThemePalette.DARK.border, 0xFF64748B);
         Assert.assertEquals(ThemePalette.DARK.modOffBorder, 0xFF526378);
+        Assert.assertTrue(contrastRatio(ThemePalette.DARK.border, ThemePalette.DARK.bgVoid) >= 3.0);
+        Assert.assertTrue(contrastRatio(ThemePalette.DARK.border, ThemePalette.DARK.bgElevated) >= 3.0);
+        Assert.assertTrue(contrastRatio(ThemePalette.DARK.border, ThemePalette.DARK.rawCyanTint) >= 3.0);
         Assert.assertEquals(ThemePalette.DARK.jumpPillFill, 0xFFC4162A);
         Assert.assertEquals(ThemePalette.DARK.accentBlue, 0xFFC4162A);
         Assert.assertEquals(ThemePalette.DARK.textPrimary, 0xFFFFFFFF);
 
         Assert.assertEquals(ThemePalette.LIGHT.bgVoid, 0xFFFFFFFF);
         Assert.assertEquals(ThemePalette.LIGHT.terminalBg, 0xFFFFFFFF);
-        Assert.assertEquals(ThemePalette.LIGHT.textPrimary, 0xFF0F172A);
+        Assert.assertEquals(ThemePalette.LIGHT.textPrimary, 0xFF181D27);
         Assert.assertEquals(ThemePalette.LIGHT.accentCyan, 0xFF00335C);
         Assert.assertEquals(ThemePalette.LIGHT.cmdBubbleFg, 0xFF00335C);
         Assert.assertEquals(ThemePalette.LIGHT.modOffBorder, 0xFF526378);

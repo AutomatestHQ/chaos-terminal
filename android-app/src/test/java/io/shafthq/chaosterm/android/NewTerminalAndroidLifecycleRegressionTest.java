@@ -89,6 +89,15 @@ public class NewTerminalAndroidLifecycleRegressionTest {
             Assert.assertTrue(
                     report.contains("Version: " + DiagnosticRetrospectiveStore.FALLBACK_APP_VERSION_NAME + " · Android API "),
                     "Diagnostics header must report current fallback release version: " + report);
+            Assert.assertEquals(
+                    DiagnosticRetrospectiveStore.formatAppVersionLabel("4.3.5", 31L),
+                    "4.3.5 (31)");
+            Assert.assertEquals(
+                    DiagnosticRetrospectiveStore.formatAppVersionLabel("4.3.5", 0L),
+                    "4.3.5");
+            Assert.assertEquals(
+                    DiagnosticRetrospectiveStore.resolveAppVersionFooter(null),
+                    "ChaosTerminal " + DiagnosticRetrospectiveStore.FALLBACK_APP_VERSION_NAME);
             Assert.assertFalse(report.contains("Version: 3.5.0"));
             Assert.assertTrue(report.contains("Daemon: 4.1.2 · Mode: INTERNET_E2EE"));
             Assert.assertTrue(report.contains("Sessions: 2 active / 0 retained"));
