@@ -342,7 +342,6 @@ final class ViewportScrollAndZoomController {
     private boolean altFlingFrameScheduled = false;
     private long altFlingGeneration = 0L;
     private int activeAltPointerId = MotionEvent.INVALID_POINTER_ID;
-    private String lastPassiveResizeKey = null;
     private int currentBottomOpaqueInsetPx = 0;
 
     private FrameLayout viewportFrame;
@@ -1783,6 +1782,19 @@ final class ViewportScrollAndZoomController {
         updateZoomAndFitUi(active);
     }
 
+    static boolean shouldDeferPassiveDesktopShrink(
+            boolean userInitiated,
+            boolean desktopShared,
+            int serverCols,
+            int serverRows,
+            int phoneCols,
+            int phoneRows) {
+        return !userInitiated
+                && desktopShared
+                && ((serverCols > 0 && phoneCols < serverCols)
+                        || (serverRows > 0 && phoneRows < serverRows));
+    }
+
     boolean performMobilePtySync(TerminalSessionModel active, boolean userInitiated) {
         if (active == null) {
             return false;
@@ -1800,6 +1812,17 @@ final class ViewportScrollAndZoomController {
 
         if (active.sessionId().equals(pendingPostReplayMobileSyncSessionId)) {
             pendingPostReplayMobileSyncSessionId = null;
+        }
+
+        if (shouldDeferPassiveDesktopShrink(
+                userInitiated,
+                active.isDesktopSharedSession(),
+                active.serverCols(),
+                active.serverRows(),
+                basePhoneCols,
+                basePhoneRows)) {
+            applyPassiveAutoFit(active);
+            return false;
         }
 
         desktopFitModeEnabled = false;
@@ -1823,27 +1846,8 @@ final class ViewportScrollAndZoomController {
                                 userInitiated,
                                 active.isDesktopSharedSession());
 
-        boolean passiveBlockedRepeat = false;
-        String passiveKey =
-                sid
-                        + "|"
-                        + basePhoneCols
-                        + "x"
-                        + basePhoneRows
-                        + "|"
-                        + active.serverCols()
-                        + "x"
-                        + active.serverRows();
-        if (userInitiated) {
-            lastPassiveResizeKey = null;
-        } else if (active.isDesktopSharedSession()
-                && (basePhoneCols < active.serverCols() || basePhoneRows < active.serverRows())
-                && passiveKey.equals(lastPassiveResizeKey)) {
-            passiveBlockedRepeat = true;
-        }
-
         boolean sentWireResize = false;
-        if (arbShouldSend && !passiveBlockedRepeat) {
+        if (arbShouldSend) {
             String detached =
                     resizeArbitrator.recordWireResizeAndGetDetachedSession(
                             sid, basePhoneCols, basePhoneRows);
@@ -1855,13 +1859,7 @@ final class ViewportScrollAndZoomController {
                     wsClient.releaseSessionSizeConstraint(detached);
                 }
             }
-            if (userInitiated || !active.isDesktopSharedSession()) {
-                active.setMobilePtySynced(true);
-            } else if (basePhoneCols < active.serverCols() || basePhoneRows < active.serverRows()) {
-                lastPassiveResizeKey = passiveKey;
-            } else {
-                active.setMobilePtySynced(true);
-            }
+            active.setMobilePtySynced(true);
             wsClient.resizeSessionAsync(sid, basePhoneCols, basePhoneRows, true, userInitiated);
             sentWireResize = true;
         }
@@ -1897,7 +1895,6 @@ final class ViewportScrollAndZoomController {
     }
 
     void syncActivePtyToPhoneNow() {
-        lastPassiveResizeKey = null;
         desktopFitModeEnabled = false;
         if (scalePolicy == ScalePolicy.LOCK_AUTO_FIT) {
             scalePolicy = ScalePolicy.AUTO_FIT_UNTIL_INPUT;
@@ -2352,7 +2349,6 @@ final class ViewportScrollAndZoomController {
     }
 
     void onTabSelected(boolean replayInFlight) {
-        lastPassiveResizeKey = null;
         onLifecycleCleanup();
         altScreenWheelUpDepth = 0;
         ScrollAction action = activeScrollController().onTabSelected(replayInFlight);

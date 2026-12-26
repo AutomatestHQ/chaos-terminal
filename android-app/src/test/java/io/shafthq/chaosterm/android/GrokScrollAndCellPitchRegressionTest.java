@@ -65,5 +65,38 @@ public final class GrokScrollAndCellPitchRegressionTest {
         Assert.assertTrue(
                 normalizedSrc.contains("altFlingGeneration"),
                 "Fling Choreographer callbacks must be generation-gated");
+
+        int passiveDeferIdx = src.indexOf("shouldDeferPassiveDesktopShrink(");
+        int recordResizeIdx = src.indexOf("resizeArbitrator.recordWireResizeAndGetDetachedSession(");
+        Assert.assertTrue(
+                passiveDeferIdx > 0 && recordResizeIdx > passiveDeferIdx,
+                "Passive desktop shrink must defer to applyPassiveAutoFit before recording resizeArbitrator ownership");
+    }
+
+    @Test
+    public void testPassiveDesktopShrinkDefersWithoutMutatingArbitrator() {
+        // Passive shrink on cols or rows -> defer
+        Assert.assertTrue(
+                ViewportScrollAndZoomController.shouldDeferPassiveDesktopShrink(
+                        false, true, 120, 40, 58, 36));
+        Assert.assertTrue(
+                ViewportScrollAndZoomController.shouldDeferPassiveDesktopShrink(
+                        false, true, 58, 40, 58, 36));
+        Assert.assertTrue(
+                ViewportScrollAndZoomController.shouldDeferPassiveDesktopShrink(
+                        false, true, 120, 36, 58, 36));
+        // Explicit user sync, non-desktop session, or expansion -> do NOT defer
+        Assert.assertFalse(
+                ViewportScrollAndZoomController.shouldDeferPassiveDesktopShrink(
+                        true, true, 120, 40, 58, 36));
+        Assert.assertFalse(
+                ViewportScrollAndZoomController.shouldDeferPassiveDesktopShrink(
+                        false, false, 120, 40, 58, 36));
+        Assert.assertFalse(
+                ViewportScrollAndZoomController.shouldDeferPassiveDesktopShrink(
+                        false, true, 47, 30, 58, 36));
+        Assert.assertFalse(
+                ViewportScrollAndZoomController.shouldDeferPassiveDesktopShrink(
+                        false, true, 58, 36, 58, 36));
     }
 }
