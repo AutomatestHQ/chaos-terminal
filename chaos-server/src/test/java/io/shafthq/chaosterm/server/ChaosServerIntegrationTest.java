@@ -1508,7 +1508,7 @@ public final class ChaosServerIntegrationTest {
         }
         assertTrue(Files.isRegularFile(hookScript), "TC-ADV2-03: scripts/desktop-terminal-hook.sh must exist");
         ProcessBuilder hookPb = new ProcessBuilder(
-                "/bin/bash", "-i", "-c",
+                "/bin/bash", "--norc", "--noprofile", "-i", "-c",
                 "source '" + hookScript.toAbsolutePath() + "'; echo HOOK_SURVIVED_OK");
         hookPb.environment().put("PATH", fakeBin.toAbsolutePath() + ":" + System.getenv("PATH"));
         hookPb.environment().put("DISPLAY", ":0");
@@ -1516,18 +1516,47 @@ public final class ChaosServerIntegrationTest {
         hookPb.environment().remove("CHAOSTERM_MANAGED_PTY");
         hookPb.environment().remove("CHAOSTERM_HOOK_ACTIVE");
         hookPb.environment().remove("SSH_CONNECTION");
+        hookPb.redirectInput(new java.io.File("/dev/null"));
         hookPb.redirectErrorStream(true);
         Process hookProc = hookPb.start();
         String hookOut;
+        java.io.ByteArrayOutputStream hookBuf = new java.io.ByteArrayOutputStream();
+        Thread hookReader = new Thread(() -> {
+            byte[] chunk = new byte[4096];
+            try (InputStream in = hookProc.getInputStream()) {
+                int n;
+                while ((n = in.read(chunk)) != -1) {
+                    if (hookBuf.size() < 65_536) {
+                        hookBuf.write(chunk, 0, Math.min(n, 65_536 - hookBuf.size()));
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }, "hook-stdout-drain");
+        hookReader.setDaemon(true);
+        hookReader.start();
         try {
-            hookOut = new String(hookProc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
             if (!hookProc.waitFor(5, TimeUnit.SECONDS)) {
                 terminateTestProcessTree(hookProc);
                 throw new AssertionError("TC-ADV2-03a: desktop-terminal-hook.sh timed out");
             }
+            hookReader.join(1000L);
+            if (hookReader.isAlive()) {
+                try {
+                    hookProc.getInputStream().close();
+                } catch (IOException ignored) {
+                }
+                hookReader.interrupt();
+                hookReader.join(200L);
+            }
+            hookOut = hookBuf.toString(StandardCharsets.UTF_8);
             assertTrue(hookProc.exitValue() == 0,
                     "TC-ADV2-03a: desktop-terminal-hook.sh must survive non-zero tmux exit without killing interactive bash");
         } finally {
+            try {
+                hookProc.getInputStream().close();
+            } catch (IOException ignored) {
+            }
             terminateTestProcessTree(hookProc);
             Files.deleteIfExists(fakeTmux);
             Files.deleteIfExists(fakeBin);
@@ -1681,18 +1710,24 @@ public final class ChaosServerIntegrationTest {
     }
 
     private static void terminateTestProcessTree(Process proc) {
-        if (proc == null || !proc.isAlive()) {
+        if (proc == null) {
             return;
         }
         try {
             proc.descendants().forEach(ProcessHandle::destroyForcibly);
         } catch (Exception ignored) {
         }
-        proc.destroyForcibly();
+        if (proc.isAlive()) {
+            proc.destroyForcibly();
+        }
         try {
             proc.waitFor(1, TimeUnit.SECONDS);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
+        }
+        try {
+            proc.descendants().forEach(ProcessHandle::destroyForcibly);
+        } catch (Exception ignored) {
         }
     }
 

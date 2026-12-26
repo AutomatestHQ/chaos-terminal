@@ -145,13 +145,28 @@ def _open_file_nofollow(path: Path) -> int:
         if has_symlink_ancestor(cur):
             raise SeqlockProbeError(f"symlink refused: {path}")
         try:
-            return os.open(str(cur), _open_read_flags())
+            pre = os.lstat(cur)
+        except OSError as exc:
+            raise SeqlockProbeError(f"open failed for {path}: {exc}") from exc
+        if stat.S_ISLNK(pre.st_mode) or not stat.S_ISREG(pre.st_mode):
+            raise SeqlockProbeError(f"non-regular file refused: {path}")
+        try:
+            fd = os.open(str(cur), _open_read_flags())
         except OSError as exc:
             if exc.errno == errno.ELOOP:
                 raise SeqlockProbeError(f"symlink refused: {path}") from exc
             raise SeqlockProbeError(f"open failed for {path}: {exc}") from exc
         except ValueError as exc:
             raise SeqlockProbeError(f"invalid path: {path}") from exc
+        try:
+            post = os.fstat(fd)
+        except OSError as exc:
+            os.close(fd)
+            raise SeqlockProbeError(f"open failed for {path}: {exc}") from exc
+        if not stat.S_ISREG(post.st_mode) or (post.st_dev, post.st_ino) != (pre.st_dev, pre.st_ino):
+            os.close(fd)
+            raise SeqlockProbeError(f"symlink refused: {path}")
+        return fd
 
     parts = cur.parts
     if not parts or parts[0] not in ("/", "//") or len(parts) == 1:
@@ -184,6 +199,8 @@ def _read_fd_bounded(
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise SeqlockProbeError(f"non-regular file refused: {label}")
+        # Explicit Windows skip: POSIX 0600 mode/uid and hardlink st_nlink semantics
+        # are enforced on POSIX hosts; Windows relies on NTFS ACLs and reparse checks.
         if os.name != "nt":
             if require_mode_0600:
                 uid = os.geteuid() if hasattr(os, "geteuid") else (os.getuid() if hasattr(os, "getuid") else None)
@@ -247,13 +264,14 @@ def read_regular_at_dirfd(
     return data
 
 
-def _read_regular_with_ident(
+def read_regular_with_ident(
     path: Path,
     *,
     require_mode_0600: bool = False,
     reject_hardlink: bool = False,
     max_bytes: int = DEFAULT_MAX_SNAPSHOT_BYTES,
 ) -> tuple[bytes, tuple[int, int]]:
+    """Safely read a regular file and return (bytes, (st_dev, st_ino)) for seqlock checks."""
     if max_bytes < 0:
         raise SeqlockProbeError("max_bytes must be >= 0")
     fd = _open_file_nofollow(path)
@@ -264,6 +282,9 @@ def _read_regular_with_ident(
         reject_hardlink=reject_hardlink,
         max_bytes=max_bytes,
     )
+
+
+_read_regular_with_ident = read_regular_with_ident
 
 
 def read_regular_bounded(
@@ -283,30 +304,36 @@ def read_regular_bounded(
     return data
 
 
-def _reject_non_finite(token: str) -> Any:
+def reject_non_finite(token: str) -> Any:
     raise SeqlockProbeError(f"non-finite JSON constant: {token}")
 
 
-def _parse_finite_float(token: str) -> float:
+def parse_finite_float(token: str) -> float:
     val = float(token)
     if not math.isfinite(val):
         raise SeqlockProbeError(f"non-finite JSON float: {token}")
     return val
 
 
-def _parse_bounded_int(token: str) -> int:
+def parse_bounded_int(token: str) -> int:
     if len(token.lstrip("+-")) > MAX_INT_DIGITS:
         raise SeqlockProbeError(f"JSON integer exceeds {MAX_INT_DIGITS} digits")
     return int(token)
 
 
-def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+def no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in pairs:
         if key in out:
             raise SeqlockProbeError(f"duplicate JSON key: {key!r}")
         out[key] = value
     return out
+
+
+_reject_non_finite = reject_non_finite
+_parse_finite_float = parse_finite_float
+_parse_bounded_int = parse_bounded_int
+_no_duplicate_keys = no_duplicate_keys
 
 
 def read_seqlock_snapshot(

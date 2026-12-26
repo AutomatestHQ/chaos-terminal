@@ -43,8 +43,8 @@ def _load_banned_hex_tokens() -> frozenset[str]:
     raw = _io.read_regular_bounded(_BRAND_MANIFEST_PATH, max_bytes=32_768)
     manifest = json.loads(
         raw.decode("utf-8"),
-        parse_constant=_io._reject_non_finite,
-        object_pairs_hook=_io._no_duplicate_keys,
+        parse_constant=_io.reject_non_finite,
+        object_pairs_hook=_io.no_duplicate_keys,
     )
     items = manifest.get("forbidden_hexes") if isinstance(manifest, dict) else None
     if (
@@ -175,7 +175,7 @@ def read_seqlock_status_json(status_path: Path) -> Mapping[str, Any]:
 
     for _ in range(MAX_SEQLOCK_RETRIES):
         try:
-            raw, ident = _io._read_regular_with_ident(
+            raw, ident = _io.read_regular_with_ident(
                 target,
                 require_mode_0600=True,
                 max_bytes=MAX_STATUS_BYTES,
@@ -186,10 +186,10 @@ def read_seqlock_status_json(status_path: Path) -> Mapping[str, Any]:
         try:
             payload = json.loads(
                 raw.decode("utf-8"),
-                parse_constant=_io._reject_non_finite,
-                parse_float=_io._parse_finite_float,
-                parse_int=_io._parse_bounded_int,
-                object_pairs_hook=_io._no_duplicate_keys,
+                parse_constant=_io.reject_non_finite,
+                parse_float=_io.parse_finite_float,
+                parse_int=_io.parse_bounded_int,
+                object_pairs_hook=_io.no_duplicate_keys,
             )
         except _io.SeqlockProbeError as exc:
             raise SeqlockProbeError(str(exc)) from exc
