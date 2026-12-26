@@ -89,5 +89,15 @@ public final class WatchtowerSecurityBriefInspectorTest {
         Assert.assertEquals(
                 frame.payloadUtf8().getBytes(StandardCharsets.UTF_8).length,
                 frame.byteLength());
+
+        for (String worst : new String[]{"\"".repeat(48_640), "\u0000".repeat(48_640), "CVE\n".repeat(12_160)}) {
+            var wf = WatchtowerSecurityBriefInspector.buildInspectionFrame(
+                    "sec.watch_brief", "Act", worst, true);
+            Assert.assertTrue(wf.truncated(), "JSON-escaped payload > 48,640 B must truncate");
+            Assert.assertTrue(
+                    WatchtowerSecurityBriefInspector.jsonEscapedUtf8Length(wf.payloadUtf8())
+                            <= WatchtowerSecurityBriefInspector.MAX_PAYLOAD_BYTES,
+                    "JSON-escaped length must fit within MAX_PAYLOAD_BYTES");
+        }
     }
 }

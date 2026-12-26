@@ -85,7 +85,7 @@ public final class ForgeUndoDiffAndSwarmInspector {
         }
     }
 
-    /** Linear-time scrubber for PEM keys, JWTs, BYOK keys, and Authorization/x-api-key headers. */
+    /** Linear-time scrubber for PEM keys, JWTs/JWEs, BYOK keys, and Authorization/x-api-key headers. */
     public static String scrubSecrets(String raw) {
         return scrubSecretsWithTags(raw, REDACTED, REDACTED, REDACTED);
     }
@@ -106,19 +106,30 @@ public final class ForgeUndoDiffAndSwarmInspector {
         if (idx < 0) {
             return s;
         }
-        StringBuilder out = new StringBuilder(s.length());
+        int n = s.length();
+        StringBuilder out = new StringBuilder(n);
         int pos = 0;
         while (idx >= 0) {
-            int headerEnd = s.indexOf("-----", idx + 11);
-            if (headerEnd >= 0 && headerEnd - idx <= 80 && s.indexOf('\n', idx) == -1
-                    || (headerEnd >= 0 && headerEnd - idx <= 80 && headerEnd < s.indexOf('\n', idx))) {
+            int headerEnd = -1;
+            int limit = Math.min(n, idx + 81);
+            for (int k = idx + 11; k < limit; k++) {
+                char c = s.charAt(k);
+                if (c == '\n' || c == '\r') {
+                    break;
+                }
+                if (c == '-' && s.startsWith("-----", k)) {
+                    headerEnd = k;
+                    break;
+                }
+            }
+            if (headerEnd >= 0) {
                 String label = s.substring(idx + 11, headerEnd);
                 if (label.contains("PRIVATE KEY")) {
                     out.append(s, pos, idx);
                     out.append(keyTag);
                     String endMarker = "-----END " + label + "-----";
                     int endIdx = s.indexOf(endMarker, headerEnd + 5);
-                    pos = (endIdx >= 0) ? endIdx + endMarker.length() : s.length();
+                    pos = (endIdx >= 0) ? endIdx + endMarker.length() : n;
                     idx = s.indexOf("-----BEGIN ", pos);
                     continue;
                 }
@@ -127,7 +138,7 @@ public final class ForgeUndoDiffAndSwarmInspector {
             pos = idx + 11;
             idx = s.indexOf("-----BEGIN ", pos);
         }
-        out.append(s, pos, s.length());
+        out.append(s, pos, n);
         return out.toString();
     }
 
@@ -167,15 +178,33 @@ public final class ForgeUndoDiffAndSwarmInspector {
             boolean matched = false;
             while (pos != -1) {
                 boolean leftBoundaryOk = (pos == 0 || !isAsciiAlphaNum(seg.charAt(pos - 1)));
-                if (leftBoundaryOk
-                        && seg.length() - pos - 3 >= 8
-                        && i + 2 < segs.length
-                        && segs[i + 1].length() >= 8
-                        && segs[i + 2].length() >= 8) {
-                    out.add(seg.substring(0, pos) + jwtTag);
-                    i += 3;
-                    matched = true;
-                    break;
+                if (leftBoundaryOk && seg.length() - pos - 3 >= 8) {
+                    boolean isJwe5 = i + 4 < segs.length
+                            && (segs[i + 1].isEmpty() || segs[i + 1].length() >= 8)
+                            && segs[i + 2].length() >= 8
+                            && segs[i + 3].length() >= 8
+                            && segs[i + 4].length() >= 8;
+                    boolean isJws3 = i + 2 < segs.length
+                            && segs[i + 1].length() >= 8
+                            && segs[i + 2].length() >= 8;
+                    if (isJwe5) {
+                        out.add(seg.substring(0, pos) + jwtTag);
+                        i += 5;
+                        matched = true;
+                        break;
+                    }
+                    if (isJws3) {
+                        out.add(seg.substring(0, pos) + jwtTag);
+                        int consume = 3;
+                        while (consume < 5
+                                && i + consume < segs.length
+                                && segs[i + consume].length() >= 8) {
+                            consume++;
+                        }
+                        i += consume;
+                        matched = true;
+                        break;
+                    }
                 }
                 pos = seg.indexOf("eyJ", pos + 1);
             }
@@ -192,23 +221,25 @@ public final class ForgeUndoDiffAndSwarmInspector {
         int i = 0;
         int n = s.length();
         while (i < n) {
-            String matched = null;
-            for (String prefix : KEY_PREFIXES) {
-                if (s.startsWith(prefix, i) && (i == 0 || !isAsciiAlphaNum(s.charAt(i - 1)))) {
-                    matched = prefix;
-                    break;
+            int matchedEnd = -1;
+            if (i == 0 || !isAsciiAlphaNum(s.charAt(i - 1))) {
+                for (String prefix : KEY_PREFIXES) {
+                    if (s.startsWith(prefix, i)) {
+                        int j = i + prefix.length();
+                        while (j < n && isKeyChar(s.charAt(j))) {
+                            j++;
+                        }
+                        if (j - (i + prefix.length()) >= 8) {
+                            matchedEnd = j;
+                            break;
+                        }
+                    }
                 }
             }
-            if (matched != null) {
-                int j = i + matched.length();
-                while (j < n && isKeyChar(s.charAt(j))) {
-                    j++;
-                }
-                if (j - (i + matched.length()) >= 8) {
-                    out.append(keyTag);
-                    i = j;
-                    continue;
-                }
+            if (matchedEnd >= 0) {
+                out.append(keyTag);
+                i = matchedEnd;
+                continue;
             }
             out.append(s.charAt(i));
             i++;
@@ -242,11 +273,12 @@ public final class ForgeUndoDiffAndSwarmInspector {
             p = skipHorizontalWs(s, p, n);
             if (p < n && s.charAt(p) == ':') {
                 p = skipHorizontalWs(s, p + 1, n);
-                p = skipOptionalQuote(s, p, n);
-                int end = scanAuthToken(s, p, n);
-                if (end > p) {
-                    out.append(s, start, p).append(headerTag);
-                    return end;
+                int quoteMode = detectQuoteMode(s, p, n);
+                int valStart = p + quoteAdvance(quoteMode);
+                int valEnd = scanAuthValue(s, valStart, n, quoteMode);
+                if (valEnd > valStart) {
+                    out.append(s, start, valStart).append(headerTag);
+                    return valEnd;
                 }
             }
         }
@@ -266,8 +298,9 @@ public final class ForgeUndoDiffAndSwarmInspector {
                     int afterScheme = p + schemeLen;
                     int afterWs = skipHorizontalWs(s, afterScheme, n);
                     if (afterWs > afterScheme) {
-                        int valStart = skipOptionalQuote(s, afterWs, n);
-                        int valEnd = scanAuthToken(s, valStart, n);
+                        int quoteMode = detectQuoteMode(s, afterWs, n);
+                        int valStart = afterWs + quoteAdvance(quoteMode);
+                        int valEnd = scanAuthValue(s, valStart, n, quoteMode);
                         if (valEnd > valStart) {
                             out.append(s, start, valStart).append(headerTag);
                             return valEnd;
@@ -280,9 +313,10 @@ public final class ForgeUndoDiffAndSwarmInspector {
             int afterScheme = start + 6;
             int afterWs = skipHorizontalWs(s, afterScheme, n);
             if (afterWs > afterScheme) {
-                int valStart = skipOptionalQuote(s, afterWs, n);
-                int valEnd = scanAuthToken(s, valStart, n);
-                if (valEnd - valStart >= 8) {
+                int quoteMode = detectQuoteMode(s, afterWs, n);
+                int valStart = afterWs + quoteAdvance(quoteMode);
+                int valEnd = scanAuthValue(s, valStart, n, quoteMode);
+                if (looksLikeBearerToken(s, valStart, valEnd)) {
                     out.append(s, start, valStart).append(headerTag);
                     return valEnd;
                 }
@@ -291,11 +325,36 @@ public final class ForgeUndoDiffAndSwarmInspector {
         return start;
     }
 
-    private static int skipOptionalQuote(String s, int p, int n) {
-        if (p < n && (s.charAt(p) == '"' || s.charAt(p) == '\'')) {
-            return p + 1;
+    /** 0 = unquoted, 1 = ", 2 = ', 3 = \", 4 = \'. */
+    private static int detectQuoteMode(String s, int p, int n) {
+        if (p >= n) {
+            return 0;
         }
-        return p;
+        char c = s.charAt(p);
+        if (c == '"') {
+            return 1;
+        }
+        if (c == '\'') {
+            return 2;
+        }
+        if (c == '\\' && p + 1 < n) {
+            char next = s.charAt(p + 1);
+            if (next == '"') {
+                return 3;
+            }
+            if (next == '\'') {
+                return 4;
+            }
+        }
+        return 0;
+    }
+
+    private static int quoteAdvance(int quoteMode) {
+        return quoteMode == 0 ? 0 : (quoteMode <= 2 ? 1 : 2);
+    }
+
+    private static int skipOptionalQuote(String s, int p, int n) {
+        return p + quoteAdvance(detectQuoteMode(s, p, n));
     }
 
     private static int skipHorizontalWs(String s, int p, int n) {
@@ -305,11 +364,59 @@ public final class ForgeUndoDiffAndSwarmInspector {
         return p;
     }
 
-    private static int scanAuthToken(String s, int p, int n) {
-        while (p < n && isAuthTokenChar(s.charAt(p))) {
+    private static int scanAuthValue(String s, int p, int n, int quoteMode) {
+        while (p < n) {
+            char c = s.charAt(p);
+            if (c <= ' ' || c == '\u007F') {
+                break;
+            }
+            if (quoteMode == 1) {
+                if (c == '"') {
+                    break;
+                }
+                if (c == '\\' && p + 1 < n && (s.charAt(p + 1) == '"' || s.charAt(p + 1) == '\\')) {
+                    p += 2;
+                    continue;
+                }
+            } else if (quoteMode == 2) {
+                if (c == '\'') {
+                    break;
+                }
+            } else if (quoteMode == 3) {
+                if (c == '\\' && p + 1 < n && s.charAt(p + 1) == '"') {
+                    break;
+                }
+            } else if (quoteMode == 4) {
+                if (c == '\\' && p + 1 < n && s.charAt(p + 1) == '\'') {
+                    break;
+                }
+            } else {
+                if (c == '"' || c == '\'' || c == ',' || c == ';' || c == '}' || c == '{'
+                        || c == ']' || c == '[' || c == ')' || c == '<' || c == '>') {
+                    break;
+                }
+            }
             p++;
         }
         return p;
+    }
+
+    private static boolean looksLikeBearerToken(String s, int start, int end) {
+        int len = end - start;
+        if (len < 8) {
+            return false;
+        }
+        if (len >= 20) {
+            return true;
+        }
+        for (int k = start; k < end; k++) {
+            char c = s.charAt(k);
+            if ((c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+                    || c == '+' || c == '/' || c == '=') {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isAsciiAlphaNum(char c) {
@@ -320,10 +427,6 @@ public final class ForgeUndoDiffAndSwarmInspector {
 
     private static boolean isKeyChar(char c) {
         return isAsciiAlphaNum(c) || c == '_' || c == '-';
-    }
-
-    private static boolean isAuthTokenChar(char c) {
-        return isKeyChar(c) || c == '.' || c == '+' || c == '/' || c == '=';
     }
 
     private static boolean isJwtRunChar(char c) {

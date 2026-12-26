@@ -566,6 +566,8 @@ except Exception:
     client_tty = ""
 winsz = struct.pack("HHHH", init_pty_rows, init_pty_cols, 0, 0)
 fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, winsz)
+
+
 def ensure_tmux_truecolor_env(target):
     """Pin COLORTERM=truecolor in the tmux session env without mutating update-environment."""
     try:

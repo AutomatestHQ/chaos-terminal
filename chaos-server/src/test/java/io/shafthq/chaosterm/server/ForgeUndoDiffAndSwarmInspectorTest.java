@@ -66,6 +66,39 @@ public final class ForgeUndoDiffAndSwarmInspectorTest {
         String scrubbedLeak = ForgeUndoDiffAndSwarmInspector.scrubSecrets(leakInput);
         Assert.assertFalse(scrubbedLeak.contains("MYSEC"));
         Assert.assertTrue(scrubbedLeak.contains("[REDACTED_TOKEN]"));
+
+        String escapedJson = "\\\"x-api-key\\\": \\\"escSecret123\\\" \\\"Authorization\\\": \\\"Bearer abc123\\\"";
+        String scrubbedEsc = ForgeUndoDiffAndSwarmInspector.scrubSecrets(escapedJson);
+        Assert.assertFalse(scrubbedEsc.contains("escSecret123"));
+        Assert.assertFalse(scrubbedEsc.contains("abc123"));
+
+        String delimInput = "Authorization: Basic admin:secretPass x-api-key: tok:SECRET123 x-api-key: $ecret123 "
+                + "Authorization: Bearer abc~def12345 {\"x-api-key\": \"foo\\\"bar\"}";
+        String scrubbedDelim = ForgeUndoDiffAndSwarmInspector.scrubSecrets(delimInput);
+        for (String s : new String[]{"admin:secretPass", "secretPass", "SECRET123", "$ecret123", "~def12345", "foo\\\"bar"}) {
+            Assert.assertFalse(scrubbedDelim.contains(s), "delimited secret leaked: " + s);
+        }
+
+        String jwe5 = "eyJhbGciOiJSU0EifQ.encKey12345.iv12345678.ciphertext1234.authtag1234";
+        String jweDir = "eyJhbGciOiJkaXIifQ..iv12345678.ciphertext1234.authtag1234";
+        String adj = "eyJfakefake.eyJrealhdr123.eyJrealpayload123.REALSIG12345678";
+        String scrubbedJwt = ForgeUndoDiffAndSwarmInspector.scrubSecrets(jwe5 + " " + jweDir + " " + adj);
+        for (String s : new String[]{"ciphertext1234", "authtag1234", "REALSIG12345678"}) {
+            Assert.assertFalse(scrubbedJwt.contains(s), "JWT/JWE tail leaked: " + s);
+        }
+
+        String shortSk = "sk-" + "ant-1234567";
+        Assert.assertEquals(ForgeUndoDiffAndSwarmInspector.scrubSecrets(shortSk), "[REDACTED_TOKEN]");
+        Assert.assertEquals(
+                ForgeUndoDiffAndSwarmInspector.scrubSecrets("bearer authentication bearer credentials"),
+                "bearer authentication bearer credentials");
+
+        String pemDos = "-----BEGIN ".repeat(2000) + "A".repeat(20000) + "\n";
+        long t0 = System.nanoTime();
+        String pemRes = ForgeUndoDiffAndSwarmInspector.scrubSecrets(pemDos);
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+        Assert.assertEquals(pemRes.length(), pemDos.length());
+        Assert.assertTrue(elapsedMs < 500L, "PEM scanner must be O(n), took " + elapsedMs + " ms");
     }
 
     @Test

@@ -1047,11 +1047,10 @@ public final class PtySessionManager implements AutoCloseable {
         }
         opts.add(new String[]{"set-option", "-t", tmuxName, "window-size", "latest"});
         opts.add(new String[]{"set-option", "-t", tmuxName, "history-limit", "20000"});
-        opts.add(new String[]{"set-environment", "-t", tmuxName,
-                CaliberInstallerPtyEnvPolicy.COLORTERM_KEY, CaliberInstallerPtyEnvPolicy.COLORTERM_VALUE});
         for (String[] opt : opts) {
             BoundedProcessRunner.run(buildTmuxCommand(opt), 600L, 8_192);
         }
+        CaliberInstallerPtyEnvPolicy.pinTmuxColortermQuietly(resolveTmuxBinaryPath(), tmuxSocketName, tmuxName);
     }
 
     private void launchDesktopGuiTerminalAsync(

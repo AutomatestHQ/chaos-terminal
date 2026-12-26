@@ -9,7 +9,7 @@ import java.util.Set;
  * Pure-JDK 17 read-only Watchtower CVE/KEV delta-brief &amp; MCP tool-hash inspector for
  * {@code chaos-server} over mTLS 1.3.
  *
- * <p>Enforces {@code <= 48 KiB} UTF-8-continuation-safe frames (reserving {@value
+ * <p>Enforces {@code <= 48 KiB} JSON-escaped UTF-8 wire frames (reserving {@value
  * #ENVELOPE_RESERVE_BYTES} bytes for the mTLS JSON envelope), Caliber Design System v2.0 Dark/Light
  * tokens (0% #005596 Sapphire), linear secret redaction, and {@code toolExecutionTriggered == false}.
  * Companion Android {@code versionCode="31"} remains frozen.
@@ -79,7 +79,7 @@ public final class WatchtowerSecurityBriefInspector {
         return new StatusBadge(decisionOrEvent.trim(), colorHex, bg, fg);
     }
 
-    /** Redacts PEM private keys, API keys, Bearer/Basic headers, x-api-key values, and JWTs. */
+    /** Redacts PEM private keys, API keys, Bearer/Basic headers, x-api-key values, and JWTs/JWEs. */
     public static String redactSecrets(String raw) {
         return ForgeUndoDiffAndSwarmInspector.scrubSecretsWithTags(
                 raw, "[REDACTED_JWT]", "[REDACTED_API_KEY]", "[REDACTED]");
@@ -93,10 +93,7 @@ public final class WatchtowerSecurityBriefInspector {
         if (text == null || text.isEmpty() || maxBytes <= 0) {
             return new byte[0];
         }
-        return truncateUtf8BytesSafe(text.getBytes(StandardCharsets.UTF_8), maxBytes);
-    }
-
-    private static byte[] truncateUtf8BytesSafe(byte[] bytes, int maxBytes) {
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         if (bytes.length <= maxBytes) {
             return bytes;
         }
@@ -109,10 +106,38 @@ public final class WatchtowerSecurityBriefInspector {
         return out;
     }
 
+    /** Returns the UTF-8 byte length of {@code text} once JSON-string escaped per RFC 8259. */
+    static int jsonEscapedUtf8Length(String text) {
+        int total = 0;
+        int n = text.length();
+        for (int i = 0; i < n; ) {
+            char c = text.charAt(i);
+            if (Character.isHighSurrogate(c) && i + 1 < n && Character.isLowSurrogate(text.charAt(i + 1))) {
+                total += 4;
+                i += 2;
+                continue;
+            }
+            if (Character.isSurrogate(c)) {
+                total += 3; // U+FFFD
+            } else {
+                total += jsonEscapedCharBytes(c);
+            }
+            i++;
+        }
+        return total;
+    }
+
+    private static int jsonEscapedCharBytes(char c) {
+        return switch (c) {
+            case '"', '\\', '\b', '\f', '\n', '\r', '\t' -> 2;
+            default -> c < 0x20 ? 6 : (c <= 0x7F ? 1 : (c <= 0x7FF ? 2 : 3));
+        };
+    }
+
     /**
      * Builds a read-only mTLS inspection frame strictly enforcing op allowlist, Caliber v2.0 badge
-     * color, secret redaction, and {@code <= MAX_PAYLOAD_BYTES} (leaving {@value
-     * #ENVELOPE_RESERVE_BYTES} B envelope headroom within the 48 KiB wire cap).
+     * color, secret redaction, and {@code jsonEscapedUtf8Length(payloadUtf8) <= MAX_PAYLOAD_BYTES}
+     * (leaving {@value #ENVELOPE_RESERVE_BYTES} B envelope headroom within the 48 KiB wire cap).
      */
     public static InspectionFrame buildInspectionFrame(
             String op,
@@ -124,15 +149,36 @@ public final class WatchtowerSecurityBriefInspector {
         }
         StatusBadge badge = resolveStatusBadge(decisionOrEvent, darkTheme);
         String sanitized = redactSecrets(rawPayload);
-        byte[] full = sanitized.getBytes(StandardCharsets.UTF_8);
-        boolean truncated = full.length > MAX_PAYLOAD_BYTES;
-        byte[] safeBytes = truncated ? truncateUtf8BytesSafe(full, MAX_PAYLOAD_BYTES) : full;
-        String finalText = new String(safeBytes, StandardCharsets.UTF_8);
+        int n = sanitized.length();
+        int escapedBytes = 0;
+        int cut = 0;
+        boolean truncated = false;
+        while (cut < n) {
+            char c = sanitized.charAt(cut);
+            int stepChars = 1;
+            int stepEscaped;
+            if (Character.isHighSurrogate(c) && cut + 1 < n && Character.isLowSurrogate(sanitized.charAt(cut + 1))) {
+                stepChars = 2;
+                stepEscaped = 4;
+            } else if (Character.isSurrogate(c)) {
+                stepEscaped = 3;
+            } else {
+                stepEscaped = jsonEscapedCharBytes(c);
+            }
+            if (escapedBytes + stepEscaped > MAX_PAYLOAD_BYTES) {
+                truncated = true;
+                break;
+            }
+            escapedBytes += stepEscaped;
+            cut += stepChars;
+        }
+        String finalText = truncated ? sanitized.substring(0, cut) : sanitized;
+        int rawUtf8Len = finalText.getBytes(StandardCharsets.UTF_8).length;
         return new InspectionFrame(
                 op.trim(),
                 badge.colorHex(),
                 finalText,
-                safeBytes.length,
+                rawUtf8Len,
                 truncated,
                 false);
     }

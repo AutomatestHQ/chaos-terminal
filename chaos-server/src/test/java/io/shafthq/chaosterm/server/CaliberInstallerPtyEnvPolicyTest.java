@@ -23,6 +23,12 @@ public final class CaliberInstallerPtyEnvPolicyTest {
         Assert.assertEquals(fixed.get("TERM"), "xterm-256color");
         Assert.assertEquals(fixed.get("COLORTERM"), "truecolor");
 
+        Map<String, String> dumb = new LinkedHashMap<>();
+        dumb.put("TERM", "dumb");
+        CaliberInstallerPtyEnvPolicy.applyTruecolor(dumb);
+        Assert.assertEquals(dumb.get("TERM"), "xterm-256color");
+        Assert.assertEquals(dumb.get("COLORTERM"), "truecolor");
+
         Map<String, String> existing = new LinkedHashMap<>(Map.of("TERM", "tmux-256color", "FOO", "bar"));
         CaliberInstallerPtyEnvPolicy.applyTruecolor(existing);
         Assert.assertEquals(existing.get("TERM"), "tmux-256color");
@@ -50,12 +56,9 @@ public final class CaliberInstallerPtyEnvPolicyTest {
                             4_096)
                     .map(BoundedProcessRunner.ProcessResult::isSuccess)
                     .orElse(false));
-            Assert.assertTrue(BoundedProcessRunner.run(
-                            List.of("tmux", "-L", sock, "set-environment", "-t", "probe", "COLORTERM", "truecolor"),
-                            1_000L,
-                            4_096)
-                    .map(BoundedProcessRunner.ProcessResult::isSuccess)
-                    .orElse(false));
+            Assert.assertTrue(
+                    CaliberInstallerPtyEnvPolicy.pinTmuxColortermQuietly("tmux", sock, "probe"),
+                    "production pinTmuxColortermQuietly must succeed");
             String colorterm = BoundedProcessRunner.run(
                             List.of("tmux", "-L", sock, "show-environment", "-t", "probe", "COLORTERM"),
                             1_000L,
