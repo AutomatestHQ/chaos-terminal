@@ -172,6 +172,73 @@ public final class ForgeUndoDiffAndSwarmInspectorTest {
     }
 
     @Test
+    public void scrubsAuthHeadersInLinearTimeOnRepeatedWhitespace() {
+        String emptyKey = "x-api-key: \"\" x-api-key: MYKEY_1";
+        String emptyAuth = "authorization: bearer \"\" x-api-key: MYKEY_2";
+        String quoteAfterBearer = "authorization: bearer\"x-api-key: MYKEY_3\"";
+        String noColonAuth = "authorization   authorization: bearer MYTOK_4";
+        String boundaryKeep = "myx-api-key: KEEP_ME";
+        String boundaryQuote = "x-api-key\"bearer KEEP_TOK_123";
+        String overlapAuth = "authorization:   authorization: bearer OVERLAP_TOK_1";
+        String overlapBearer = "bearer   authorization: bearer OVERLAP_TOK_2";
+        String tabsAndBasic = "Authorization:\tBasic\tadmin:secretPass123";
+        String mixedCase = "X-ApI-KeY:  MixedKey_42";
+
+        Assert.assertEquals(
+                ForgeUndoDiffAndSwarmInspector.scrubSecrets(emptyKey),
+                "x-api-key: \"\" x-api-key: [REDACTED_TOKEN]");
+        Assert.assertEquals(
+                ForgeUndoDiffAndSwarmInspector.scrubSecrets(emptyAuth),
+                "authorization: bearer \"\" x-api-key: [REDACTED_TOKEN]");
+        Assert.assertEquals(
+                ForgeUndoDiffAndSwarmInspector.scrubSecrets(quoteAfterBearer),
+                "authorization: bearer\"x-api-key: [REDACTED_TOKEN]\"");
+        Assert.assertEquals(
+                ForgeUndoDiffAndSwarmInspector.scrubSecrets(noColonAuth),
+                "authorization   authorization: bearer [REDACTED_TOKEN]");
+        Assert.assertEquals(
+                ForgeUndoDiffAndSwarmInspector.scrubSecrets(boundaryKeep),
+                "myx-api-key: KEEP_ME");
+        Assert.assertEquals(
+                ForgeUndoDiffAndSwarmInspector.scrubSecrets(boundaryQuote),
+                "x-api-key\"bearer [REDACTED_TOKEN]");
+        Assert.assertEquals(
+                ForgeUndoDiffAndSwarmInspector.scrubSecrets(overlapAuth),
+                "authorization:   authorization: bearer [REDACTED_TOKEN]");
+        Assert.assertEquals(
+                ForgeUndoDiffAndSwarmInspector.scrubSecrets(overlapBearer),
+                "bearer   authorization: bearer [REDACTED_TOKEN]");
+        Assert.assertEquals(
+                ForgeUndoDiffAndSwarmInspector.scrubSecrets(tabsAndBasic),
+                "Authorization:\tBasic\t[REDACTED_TOKEN]");
+        Assert.assertEquals(
+                ForgeUndoDiffAndSwarmInspector.scrubSecrets(mixedCase),
+                "X-ApI-KeY:  [REDACTED_TOKEN]");
+
+        // Warm up and verify linear completion on 64 KiB repeated header/whitespace inputs (N vs 4N).
+        String small = "authorization:     ".repeat(800) + "authorization: Bearer REALTOK_12345";
+        String large = "authorization:     ".repeat(3200) + "authorization: Bearer REALTOK_12345";
+        String keyDos = "x-api-key     ".repeat(4200) + "x-api-key: MYKEY_98765";
+        String bearerDos = "bearer" + "     ".repeat(12000) + "bearer   REAL_BEARER_12345";
+        ForgeUndoDiffAndSwarmInspector.scrubSecrets(small);
+        long tSmallStart = System.nanoTime();
+        String rSmall = ForgeUndoDiffAndSwarmInspector.scrubSecrets(small);
+        long smallNs = Math.max(1L, System.nanoTime() - tSmallStart);
+        long tLargeStart = System.nanoTime();
+        String rLarge = ForgeUndoDiffAndSwarmInspector.scrubSecrets(large);
+        String rKey = ForgeUndoDiffAndSwarmInspector.scrubSecrets(keyDos);
+        String rBearer = ForgeUndoDiffAndSwarmInspector.scrubSecrets(bearerDos);
+        long largeNs = System.nanoTime() - tLargeStart;
+
+        Assert.assertEquals(rSmall, "authorization:     ".repeat(800) + "authorization: Bearer [REDACTED_TOKEN]");
+        Assert.assertEquals(rLarge, "authorization:     ".repeat(3200) + "authorization: Bearer [REDACTED_TOKEN]");
+        Assert.assertEquals(rKey, "x-api-key     ".repeat(4200) + "x-api-key: [REDACTED_TOKEN]");
+        Assert.assertEquals(rBearer, "bearer" + "     ".repeat(12000) + "bearer   [REDACTED_TOKEN]");
+        Assert.assertTrue(largeNs < 500_000_000L, "auth header scrubber must finish in <500ms, took " + largeNs + " ns");
+        Assert.assertTrue(smallNs > 0L);
+    }
+
+    @Test
     public void rejectsNegativeUndoCountsAndExcessApprovals() {
         IllegalArgumentException neg = Assert.expectThrows(
                 IllegalArgumentException.class, () -> new UndoCounts(-1, 0, 0, 0));
