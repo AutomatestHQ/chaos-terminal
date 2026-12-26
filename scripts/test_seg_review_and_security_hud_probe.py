@@ -43,7 +43,7 @@ class SegMobileHudProbeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "status.json"
             path.write_text(json.dumps({"seq_start": 2, "seq_end": 2}), encoding="utf-8")
-            os.chmod(path, 0o644)
+            os.chmod(path, 0o400)
             with self.assertRaisesRegex(SeqlockProbeError, "PERMISSIONS_NOT_0600"):
                 read_seqlock_status_json(path)
 

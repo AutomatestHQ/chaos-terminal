@@ -2,6 +2,7 @@ package io.shafthq.chaosterm.server;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -324,13 +325,15 @@ public final class McpVfsWikiProjectionInspectorTest {
             Assert.assertNotNull(Assert.expectThrows(
                     SecurityException.class, () -> inspector.readNote("04_decisions", "note.md")));
 
-            Path hard = pillar.resolve("hard.md");
-            try {
-                Files.createLink(hard, secret);
-                Assert.assertNotNull(Assert.expectThrows(
-                        SecurityException.class, () -> inspector.readNote("03_technical", "hard.md")));
-            } catch (UnsupportedOperationException | IOException ignored) {
-                // Hardlinks may be restricted by filesystem policy.
+            if (FileSystems.getDefault().supportedFileAttributeViews().contains("unix")) {
+                Path hard = pillar.resolve("hard.md");
+                try {
+                    Files.createLink(hard, secret);
+                    Assert.assertNotNull(Assert.expectThrows(
+                            SecurityException.class, () -> inspector.readNote("03_technical", "hard.md")));
+                } catch (UnsupportedOperationException | IOException ignored) {
+                    // Hardlinks may be restricted by filesystem policy.
+                }
             }
 
             Path rootLink = tmp.resolve("root-link");
