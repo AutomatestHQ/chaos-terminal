@@ -109,7 +109,7 @@ for raw_ln in sys.argv[1].splitlines():
         continue
     if re.match(r"^(?:NOTE:\s+)?Picked up\s+", ln, re.IGNORECASE):
         continue
-    if re.search(r"\b(?:warning|error):", ln, re.IGNORECASE):
+    if re.match(r"^(?:(?:warning|error):|(?:openjdk|java)\b[^\"\r\n]*?\bvm\s+warning:)", ln, re.IGNORECASE):
         continue
     lines.append(ln)
 if not lines:

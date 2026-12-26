@@ -167,7 +167,7 @@ class SegMobileHudProbeTests(unittest.TestCase):
             seq_a = (json.dumps({"seq_start": 2, "seq_end": 2, "a": 1}).encode("utf-8"), (1, 1))
             seq_b = (json.dumps({"seq_start": 2, "seq_end": 2, "a": 2}).encode("utf-8"), (1, 1))
             with mock.patch(
-                "seg_review_and_security_hud_probe._io._read_regular_with_ident",
+                "seg_review_and_security_hud_probe._io.read_regular_with_ident",
                 side_effect=[seq_a, seq_b, seq_a, seq_b, seq_a],
             ) as m_read:
                 with self.assertRaisesRegex(SeqlockProbeError, "SEQLOCK_TORN_DOUBLE_READ"):
@@ -177,7 +177,7 @@ class SegMobileHudProbeTests(unittest.TestCase):
             swap_1 = (json.dumps({"seq_start": 2, "seq_end": 2}).encode("utf-8"), (1, 1))
             swap_2 = (json.dumps({"seq_start": 2, "seq_end": 2}).encode("utf-8"), (1, 2))
             with mock.patch(
-                "seg_review_and_security_hud_probe._io._read_regular_with_ident",
+                "seg_review_and_security_hud_probe._io.read_regular_with_ident",
                 side_effect=[swap_1, swap_2, swap_1, swap_2, swap_1],
             ):
                 with self.assertRaisesRegex(SeqlockProbeError, "SEQLOCK_TORN_DOUBLE_READ"):

@@ -645,6 +645,13 @@ class ProvisioningParityTests(unittest.TestCase):
         self.assertEqual(pal.parse_java_major_version("javac 17.0.12-rc.1"), 17)
         self.assertEqual(pal.parse_java_major_version("javac 17.0.12-ea+1"), 17)
         self.assertEqual(pal.parse_java_major_version("1.8.0_412"), 8)
+        self.assertEqual(pal.parse_java_major_version("javac 21.0.5 warning: trailing note"), 21)
+        self.assertEqual(pal.parse_java_major_version("javac 21.0.5 (error: ignored note)"), 21)
+        self.assertEqual(
+            pal.parse_java_major_version("Java HotSpot(TM) 64-Bit Server VM warning: info\njava version \"21.0.5\""),
+            21,
+        )
+        self.assertEqual(pal.parse_java_major_version('openjdk version "21.0.5" warning: tail'), 21)
         for bad_ver in (
             "",
             "   \r\n  ",

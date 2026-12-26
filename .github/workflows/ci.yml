@@ -80,7 +80,11 @@ jobs:
             scripts/nvme_kv_mesh_probe.py \
             scripts/test_nvme_kv_mesh_probe.py \
             scripts/voice_dictation_and_dub_mesh_probe.py \
-            scripts/test_voice_dictation_and_dub_mesh_probe.py
+            scripts/test_voice_dictation_and_dub_mesh_probe.py \
+            scripts/seg_review_and_security_hud_probe.py \
+            scripts/test_seg_review_and_security_hud_probe.py \
+            scripts/mobile_mic_voice_cleaner_probe.py \
+            scripts/test_mobile_mic_voice_cleaner_probe.py
           bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh scripts/install-chaos-autostart.sh scripts/mvn_retry.sh
           python scripts/test_retro_ledger.py
           python scripts/test_ci_governance_gate.py
@@ -95,6 +99,8 @@ jobs:
           python scripts/test_icm_pipeline_probe.py
           python scripts/test_nvme_kv_mesh_probe.py
           python scripts/test_voice_dictation_and_dub_mesh_probe.py
+          python scripts/test_seg_review_and_security_hud_probe.py
+          python scripts/test_mobile_mic_voice_cleaner_probe.py
           python scripts/ci_governance_gate.py --all
 
       - name: Execute Python + Java PBKDF2 / SPKI / TLSv1.3 mTLS Parity Suite
@@ -281,6 +287,10 @@ jobs:
             scripts/test_nvme_kv_mesh_probe.py \
             scripts/voice_dictation_and_dub_mesh_probe.py \
             scripts/test_voice_dictation_and_dub_mesh_probe.py \
+            scripts/seg_review_and_security_hud_probe.py \
+            scripts/test_seg_review_and_security_hud_probe.py \
+            scripts/mobile_mic_voice_cleaner_probe.py \
+            scripts/test_mobile_mic_voice_cleaner_probe.py \
             chaos-server/src/main/resources/bridges/posix_desktop_attach.py \
             chaos-server/src/main/resources/bridges/posix_pty_bridge.py \
             chaos-server/src/main/resources/bridges/tmux_raw_bridge.py
@@ -289,6 +299,8 @@ jobs:
           python3 scripts/test_icm_pipeline_probe.py
           python3 scripts/test_nvme_kv_mesh_probe.py
           python3 scripts/test_voice_dictation_and_dub_mesh_probe.py
+          python3 scripts/test_seg_review_and_security_hud_probe.py
+          python3 scripts/test_mobile_mic_voice_cleaner_probe.py
           if [ -x /usr/bin/python3 ]; then
             /usr/bin/python3 -m py_compile \
               scripts/test_bridge_safety.py \
@@ -300,6 +312,10 @@ jobs:
               scripts/test_nvme_kv_mesh_probe.py \
               scripts/voice_dictation_and_dub_mesh_probe.py \
               scripts/test_voice_dictation_and_dub_mesh_probe.py \
+              scripts/seg_review_and_security_hud_probe.py \
+              scripts/test_seg_review_and_security_hud_probe.py \
+              scripts/mobile_mic_voice_cleaner_probe.py \
+              scripts/test_mobile_mic_voice_cleaner_probe.py \
               chaos-server/src/main/resources/bridges/posix_desktop_attach.py \
               chaos-server/src/main/resources/bridges/posix_pty_bridge.py \
               chaos-server/src/main/resources/bridges/tmux_raw_bridge.py
@@ -308,6 +324,8 @@ jobs:
             /usr/bin/python3 scripts/test_icm_pipeline_probe.py
             /usr/bin/python3 scripts/test_nvme_kv_mesh_probe.py
             /usr/bin/python3 scripts/test_voice_dictation_and_dub_mesh_probe.py
+            /usr/bin/python3 scripts/test_seg_review_and_security_hud_probe.py
+            /usr/bin/python3 scripts/test_mobile_mic_voice_cleaner_probe.py
           fi
 
       - name: Run Targeted macOS Server Regression Tests

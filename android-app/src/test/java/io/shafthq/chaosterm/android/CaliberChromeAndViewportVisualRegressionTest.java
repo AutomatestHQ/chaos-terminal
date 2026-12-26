@@ -216,13 +216,14 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
                 false);
         String authSrc = readMainSource("AuthAndLockScreensController.java");
         Path mainDir = resolveAndroidMainDir();
-        try (var stream = Files.list(mainDir)) {
-            for (Path javaFile : stream.toList()) {
-                if (!javaFile.toString().endsWith(".java")) {
-                    continue;
-                }
+        try (var stream = Files.walk(mainDir)) {
+            List<Path> javaFiles =
+                    stream.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".java"))
+                            .sorted()
+                            .toList();
+            for (Path javaFile : javaFiles) {
                 assertZeroGarnetCtaStroke(
-                        javaFile.getFileName().toString(), Files.readString(javaFile), false);
+                        mainDir.relativize(javaFile).toString(), Files.readString(javaFile), false);
             }
         }
         Assert.assertEquals(
