@@ -827,5 +827,33 @@ class PosixPtyBridgeSafetyTest(unittest.TestCase):
         exec(compile(ast.Module(body=[fn], type_ignores=[]), "posix_pty_bridge.py", "exec"), ns); ns["stdin_to_pty"]()
         self.assertEqual(kills, [(42, fake_sig.SIGWINCH)])
 
+    def test_tmux_bridge_truecolor_env_preserves_update_env_without_sigwinch(self) -> None:
+        import ast, types
+        src = (Path(__file__).resolve().parent.parent / "chaos-server/src/main/resources/bridges/tmux_raw_bridge.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        fn = next(x for x in tree.body if isinstance(x, ast.FunctionDef) and x.name == "ensure_tmux_truecolor_env")
+        calls = []
+
+        def fake_run(cmd, capture_output=True, timeout=None, text=False):
+            calls.append(list(cmd))
+            if "show-option" in cmd and "-v" in cmd:
+                return types.SimpleNamespace(returncode=0, stdout="")
+            if "show-option" in cmd and "-gv" in cmd:
+                return types.SimpleNamespace(returncode=0, stdout="DISPLAY\nSSH_AUTH_SOCK\nDISPLAY\n")
+            return types.SimpleNamespace(returncode=0, stdout="")
+
+        ns = {
+            "subprocess": types.SimpleNamespace(run=fake_run),
+            "tmux_cmd": lambda *args: ["tmux", *args],
+        }
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), "tmux_raw_bridge.py", "exec"), ns)
+        ns["ensure_tmux_truecolor_env"]("sess-1")
+        self.assertIn(["tmux", "set-environment", "-t", "sess-1", "COLORTERM", "truecolor"], calls)
+        self.assertIn(
+            ["tmux", "set-option", "-t", "sess-1", "update-environment", "DISPLAY SSH_AUTH_SOCK COLORTERM"],
+            calls,
+        )
+        self.assertFalse(any("refresh-client" in c or "SIGWINCH" in str(c) for c in calls))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

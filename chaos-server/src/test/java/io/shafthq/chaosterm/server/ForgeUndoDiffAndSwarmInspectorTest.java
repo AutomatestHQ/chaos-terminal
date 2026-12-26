@@ -1,0 +1,118 @@
+package io.shafthq.chaosterm.server;
+
+import io.shafthq.chaosterm.server.ForgeUndoDiffAndSwarmInspector.DiffHunkPreview;
+import io.shafthq.chaosterm.server.ForgeUndoDiffAndSwarmInspector.ForgeDrawerSnapshot;
+import io.shafthq.chaosterm.server.ForgeUndoDiffAndSwarmInspector.InterruptCheckpointMeta;
+import io.shafthq.chaosterm.server.ForgeUndoDiffAndSwarmInspector.SwarmWorkerRow;
+import io.shafthq.chaosterm.server.ForgeUndoDiffAndSwarmInspector.UndoCounts;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import org.testng.Assert;
+import org.testng.annotations.Test;
+
+/** Unit tests for {@link ForgeUndoDiffAndSwarmInspector} ([FRG-CT-E1]). */
+public final class ForgeUndoDiffAndSwarmInspectorTest {
+
+    @Test
+    public void projectsCompactScrubbedDrawerJson() {
+        String fakeAnt = "sk-" + "ant-" + "ABCDEFGHIJ123456";
+        String fakeJwt = "eyJ" + "a".repeat(14) + "." + "b".repeat(14) + "." + "c".repeat(14);
+        String fakeBearer = "abc+def/ghi=12345";
+        String fakeAws = "AKIA" + "0123456789ABCDEF";
+        ForgeDrawerSnapshot snap = new ForgeDrawerSnapshot(
+                "abc123def456",
+                1,
+                new UndoCounts(2, 3, 1, 1),
+                new InterruptCheckpointMeta("sess-42", "SIGINT", 9, "snap-09", 1766700000L),
+                List.of(new DiffHunkPreview(
+                        "core/app.py",
+                        4,
+                        2,
+                        "+token=" + fakeAnt + "\n+jwt=" + fakeJwt
+                                + "\nAuthorization: Bearer " + fakeBearer
+                                + "\n+aws=" + fakeAws)),
+                List.of(new SwarmWorkerRow("w1", "wt-core", "running", "core/**")));
+
+        String json = ForgeUndoDiffAndSwarmInspector.projectToJson(snap);
+        Assert.assertTrue(json.getBytes(StandardCharsets.UTF_8).length <= ForgeUndoDiffAndSwarmInspector.MAX_FRAME_BYTES);
+        for (String secret : new String[]{fakeAnt, fakeJwt, fakeBearer, "ghi=12345", fakeAws}) {
+            Assert.assertFalse(json.contains(secret), "secret leaked: " + secret);
+        }
+        Assert.assertTrue(json.contains("\"created\":2"));
+        Assert.assertTrue(json.contains("\"reason\":\"SIGINT\""));
+        Assert.assertTrue(json.contains("\"truncated\":false"));
+        Assert.assertTrue(json.contains("\"id\":\"w1\""));
+    }
+
+    @Test
+    public void scrubsBeforeTruncatingAndPreservesUtf16SurrogatePairs() {
+        String fakeKey = "sk-" + "ant-" + "Z".repeat(80);
+        String emojiOverCap = "x" + "\uD83D\uDEE1".repeat(130); // 521 UTF-8 bytes forces mid-pair cut check
+        String edgeSecret = "a".repeat(504) + " " + fakeKey;
+        ForgeDrawerSnapshot snap = new ForgeDrawerSnapshot(
+                "digest-" + fakeKey,
+                0,
+                new UndoCounts(0, 0, 0, 1),
+                new InterruptCheckpointMeta("sess-trunc", "SIGINT", 1, "snap-01", 1766700000L),
+                List.of(
+                        new DiffHunkPreview("a.py", 1, 0, edgeSecret),
+                        new DiffHunkPreview("b.py", 1, 0, emojiOverCap)),
+                List.of());
+
+        String json = ForgeUndoDiffAndSwarmInspector.projectToJson(snap);
+        Assert.assertFalse(json.contains("ZZZZZZZZ"), "key prefix must be scrubbed before truncation");
+        Assert.assertFalse(json.contains("sk-" + "ant-"), "partial key prefix must not leak at 512B boundary");
+        Assert.assertTrue(json.contains("[REDACTED_TOKEN]"));
+        Assert.assertEquals(ForgeUndoDiffAndSwarmInspector.scrubSecrets("task-1234567890"), "task-1234567890");
+        for (int i = 0; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (Character.isHighSurrogate(c)) {
+                Assert.assertTrue(i + 1 < json.length() && Character.isLowSurrogate(json.charAt(i + 1)),
+                        "unpaired high surrogate in JSON output");
+                i++;
+            } else {
+                Assert.assertFalse(Character.isLowSurrogate(c), "unpaired low surrogate in JSON output");
+            }
+        }
+    }
+
+    @Test
+    public void enforcesHard48KiBFrameCapWithTruncation() {
+        List<DiffHunkPreview> huge = new ArrayList<>();
+        String line = "+" + "X".repeat(400) + "\n";
+        for (int i = 0; i < 200; i++) {
+            huge.add(new DiffHunkPreview("src/file_" + i + ".py", 10, 5, line.repeat(4)));
+        }
+        ForgeDrawerSnapshot snap = new ForgeDrawerSnapshot(
+                "deadbeef",
+                1,
+                new UndoCounts(10, 200, 0, 2),
+                new InterruptCheckpointMeta("sess-big", "USER_TAKEOVER_EPOCH_REVOKED", 12, "snap-12", 1766700100L),
+                huge,
+                List.of(new SwarmWorkerRow("w1", "wt-1", "done", "src/**")));
+
+        String json = ForgeUndoDiffAndSwarmInspector.projectToJson(snap);
+        int byteLen = json.getBytes(StandardCharsets.UTF_8).length;
+        Assert.assertTrue(byteLen <= ForgeUndoDiffAndSwarmInspector.MAX_FRAME_BYTES,
+                "Expected <= 49152 bytes, got " + byteLen);
+        Assert.assertTrue(json.contains("\"truncated\":true"));
+    }
+
+    @Test
+    public void rejectsNegativeUndoCountsAndExcessApprovals() {
+        IllegalArgumentException neg = Assert.expectThrows(
+                IllegalArgumentException.class, () -> new UndoCounts(-1, 0, 0, 0));
+        Assert.assertTrue(neg.getMessage().contains(">= 0"));
+        IllegalArgumentException excess = Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> new ForgeDrawerSnapshot(
+                        "deadbeef",
+                        2,
+                        new UndoCounts(0, 0, 0, 0),
+                        new InterruptCheckpointMeta("sess-1", "SIGINT", 0, "snap-0", 1L),
+                        List.of(),
+                        List.of()));
+        Assert.assertTrue(excess.getMessage().contains("approvalsConsumed"));
+    }
+}

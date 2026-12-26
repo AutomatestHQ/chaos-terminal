@@ -566,6 +566,48 @@ except Exception:
     client_tty = ""
 winsz = struct.pack("HHHH", init_pty_rows, init_pty_cols, 0, 0)
 fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, winsz)
+def ensure_tmux_truecolor_env(target):
+    """Ensure TERM/COLORTERM=truecolor propagates on tmux reattach without SIGWINCH churn."""
+    try:
+        subprocess.run(
+            tmux_cmd("set-environment", "-t", target, "COLORTERM", "truecolor"),
+            capture_output=True,
+            timeout=0.8,
+        )
+        local_res = subprocess.run(
+            tmux_cmd("show-option", "-v", "-t", target, "update-environment"),
+            capture_output=True,
+            timeout=0.8,
+            text=True,
+        )
+        local_val = local_res.stdout.strip() if local_res.returncode == 0 and local_res.stdout else ""
+        local_tokens = local_val.split()
+        if local_res.returncode == 0 and "COLORTERM" not in local_tokens:
+            base_tokens = list(dict.fromkeys(local_tokens))
+            can_set = bool(base_tokens)
+            if not base_tokens:
+                global_res = subprocess.run(
+                    tmux_cmd("show-option", "-gv", "update-environment"),
+                    capture_output=True,
+                    timeout=0.8,
+                    text=True,
+                )
+                if global_res.returncode == 0:
+                    global_val = global_res.stdout.strip() if global_res.stdout else ""
+                    base_tokens = list(dict.fromkeys(global_val.split()))
+                    can_set = True
+            if can_set:
+                base_tokens.append("COLORTERM")
+                subprocess.run(
+                    tmux_cmd("set-option", "-t", target, "update-environment", " ".join(base_tokens)),
+                    capture_output=True,
+                    timeout=0.8,
+                )
+    except Exception:
+        pass
+
+
+ensure_tmux_truecolor_env(tmux_target)
 attach_argv = tmux_cmd("attach-session", "-f", "ignore-size", "-t", tmux_target)
 
 pid = os.fork()
