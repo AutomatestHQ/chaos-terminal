@@ -114,10 +114,20 @@ for raw_ln in sys.argv[1].splitlines():
     lines.append(ln)
 if not lines:
     sys.exit(1)
+ver_tag = (
+    r"(?:(?:ea|ga|rc|beta|alpha|internal|lts)(?:\.?\d+)?|b\d+|\d+[A-Za-z][A-Za-z0-9.-]*)"
+)
+ver = (
+    r"(\d+)(?:\.(\d+)(?:\.\d+)*)?(?:_\d+)?"
+    rf"(?:-{ver_tag}(?:\.\d+)*)?"
+    r"(?:\+\d+(?:-[A-Za-z0-9.-]+)?)?"
+)
 m = None
 for pat in (
-    r"^javac\s+(\d+)(?:\.(\d+))?(?:[._+-]|\s|$)",
-    r"^(?:openjdk|java)(?:\s+version)?\s+\"?(\d+)(?:\.(\d+))?(?:[._+-]|\s|\"|$)",
+    rf"^javac\s+{ver}(?:\s|$)",
+    rf"^(?:openjdk|java)(?:\s+version)?\s+\"{ver}\"(?:\s|$)",
+    rf"^(?:openjdk|java)(?:\s+version)?\s+{ver}(?:\s|$)",
+    rf"^{ver}$",
 ):
     for ln in lines:
         m = re.match(pat, ln, re.IGNORECASE)
@@ -125,11 +135,6 @@ for pat in (
             break
     if m:
         break
-if not m:
-    for ln in lines:
-        m = re.match(r"^(\d+)(?:\.(\d+)(?:\.\d+)*(?:[._+-][A-Za-z0-9._-]+)?)?$", ln)
-        if m:
-            break
 if not m:
     sys.exit(1)
 major = int(m.group(1))

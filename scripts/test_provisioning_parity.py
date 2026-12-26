@@ -611,6 +611,64 @@ class ProvisioningParityTests(unittest.TestCase):
         self.assertEqual(pal.parse_java_major_version("openjdk version \"17.0.12\""), 17)
         self.assertEqual(pal.parse_java_major_version("javac 21.0.5"), 21)
         self.assertEqual(pal.parse_java_major_version("javac 25.0.5.1"), 25)
+        self.assertEqual(
+            pal.parse_java_major_version("Picked up JAVA_TOOL_OPTIONS: -Xmx24g\njavac 21.0.5"),
+            21,
+        )
+        self.assertEqual(
+            pal.parse_java_major_version(
+                'NOTE: Picked up JDK_JAVA_OPTIONS: -Xmx2g\r\nopenjdk version "21.0.5" 2024-10-15\r'
+            ),
+            21,
+        )
+        self.assertEqual(
+            pal.parse_java_major_version(
+                'Picked up _JAVA_OPTIONS: -Xmx2g\r\njava version "1.8.0_402"\r'
+            ),
+            8,
+        )
+        self.assertEqual(
+            pal.parse_java_major_version(
+                "OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes\n"
+                "openjdk 11.0.22 2024-01-16"
+            ),
+            11,
+        )
+        self.assertEqual(pal.parse_java_major_version("17"), 17)
+        self.assertEqual(pal.parse_java_major_version("21.0.5+11-LTS"), 21)
+        self.assertEqual(pal.parse_java_major_version("21+35"), 21)
+        self.assertEqual(pal.parse_java_major_version("17-ea+1"), 17)
+        self.assertEqual(pal.parse_java_major_version("javac 21+35"), 21)
+        self.assertEqual(pal.parse_java_major_version("javac 21-rc1"), 21)
+        self.assertEqual(pal.parse_java_major_version('openjdk version "17.0.12-beta2"'), 17)
+        self.assertEqual(pal.parse_java_major_version('openjdk version "1.8.0_412-b08"'), 8)
+        self.assertEqual(pal.parse_java_major_version("javac 17.0.12-rc.1"), 17)
+        self.assertEqual(pal.parse_java_major_version("javac 17.0.12-ea+1"), 17)
+        self.assertEqual(pal.parse_java_major_version("1.8.0_412"), 8)
+        for bad_ver in (
+            "",
+            "   \r\n  ",
+            "Picked up JAVA_TOOL_OPTIONS: -Xmx24g",
+            "NOTE: Picked up JDK_JAVA_OPTIONS: -Xmx24g\nError: Could not find or load main class",
+            "Picked up _JAVA_OPTIONS: -Xmx24g\nOpenJDK 64-Bit Server VM warning: Oops",
+            "javac 17abc",
+            "javac 21. Something failed",
+            "javac 21+invalid",
+            "javac 21_bad",
+            "openjdk 21. Something failed",
+            'java version "21',
+            'java version 21"',
+            "21.0+invalid",
+            "21.0_bad",
+            "21.0._foo",
+            "21.0.5+invalid",
+            "21.0-garbage",
+            "2026-12-26",
+            "21. Something failed",
+            "unknown version output",
+        ):
+            with self.assertRaises(ValueError, msg=repr(bad_ver)):
+                pal.parse_java_major_version(bad_ver)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -619,6 +677,49 @@ class ProvisioningParityTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"JAVA_HOME": str(bad_jh)}, clear=False):
                 with self.assertRaisesRegex(RuntimeError, "fix-next"):
                     pal.validate_jdk_preflight(require_javac=True)
+
+            # Banner-emitting JDK 11 fails preflight; banner-emitting JDK 21 passes
+            if os.name != "nt":
+                for tag, javac_out, java_out, should_pass in (
+                    (
+                        "jto11",
+                        "Picked up JAVA_TOOL_OPTIONS: -Xmx24g\njavac 11.0.22",
+                        'Picked up JAVA_TOOL_OPTIONS: -Xmx24g\nopenjdk version "11.0.22" 2024-01-16',
+                        False,
+                    ),
+                    (
+                        "jto21",
+                        "Picked up JAVA_TOOL_OPTIONS: -Xmx2g\r\njavac 21.0.5\r",
+                        'NOTE: Picked up JDK_JAVA_OPTIONS: -Xmx2g\r\nopenjdk version "21.0.5" 2024-10-15\r',
+                        True,
+                    ),
+                ):
+                    stub_jh = tmp / f"stub-{tag}"
+                    (stub_jh / "bin").mkdir(parents=True)
+                    for tool_name, ver_out in (
+                        ("javac", javac_out),
+                        ("java", java_out),
+                        ("keytool", "keytool 21"),
+                    ):
+                        tpath = stub_jh / "bin" / tool_name
+                        tpath.write_text(
+                            f"#!/bin/sh\nprintf '%s\\n' '{ver_out}' >&2\nexit 0\n",
+                            encoding="utf-8",
+                            newline="\n",
+                        )
+                        os.chmod(tpath, 0o700)
+                    with mock.patch.dict(
+                        os.environ,
+                        {"JAVA_HOME": str(stub_jh), "PATH": f"{stub_jh / 'bin'}:/usr/bin:/bin"},
+                        clear=False,
+                    ):
+                        if should_pass:
+                            info = pal.validate_jdk_preflight(require_javac=True)
+                            self.assertEqual(info["java_major"], 21)
+                            self.assertEqual(info["javac_major"], 21)
+                        else:
+                            with self.assertRaisesRegex(RuntimeError, "unsupported JDK 11"):
+                                pal.validate_jdk_preflight(require_javac=True)
 
             # Canonical secrets dir resolution across XDG_CONFIG_HOME & Windows APPDATA
             xdg_dir = tmp / "xdg"
@@ -818,6 +919,10 @@ class ProvisioningParityTests(unittest.TestCase):
                 ("vmwarn11", "OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes\nopenjdk 11.0.22 2024-01-16", "OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes\nopenjdk 11.0.22 2024-01-16"),
                 ("banneronly", "NOTE: Picked up JDK_JAVA_OPTIONS: -Xmx24g\nError: Could not find or load main class", "Picked up _JAVA_OPTIONS: -Xmx24g"),
                 ("malformed", "javac 17abc", "2026-12-26\n21. Something failed"),
+                ("malformed_javac_dot", "javac 21. Something failed", "openjdk 21. Something failed"),
+                ("malformed_suffix", "javac 21+invalid", 'java version "21'),
+                ("malformed_under", "javac 21_bad", 'java version 21"'),
+                ("malformed_bare", "21.0+invalid", "21.0_bad\n21.0._foo\n21.0.5+invalid"),
             )
             for tag, javac_out, java_out in bad_banner_cases:
                 fjdk = tmp / f"fake-{tag}"

@@ -257,7 +257,7 @@ final class AuthAndLockScreensController {
                         "One-Time Hardware Serial Activation",
                         pal.jumpPillFill,
                         pal.jumpPillText,
-                        pal.accentCyan);
+                        0);
         permissionSerialBtn.setOnClickListener(v -> showOneTimeSerialActivationDialog());
         TerminalUiKit.addTopMarginView(permissionCardView, permissionSerialBtn, dp(10));
 
@@ -344,7 +344,7 @@ final class AuthAndLockScreensController {
                         "Sign in with Google (OAuth 2.0 PKCE)",
                         pal.jumpPillFill,
                         pal.jumpPillText,
-                        pal.accentCyan);
+                        0);
         unauthSignInBtn.setOnClickListener(v -> launchGooglePkceSignIn());
         TerminalUiKit.addTopMarginView(unauthAuthCard, unauthSignInBtn, dp(18));
 
@@ -633,7 +633,7 @@ final class AuthAndLockScreensController {
             permissionSerialBtn.setTextColor(pal.jumpPillText);
             permissionSerialBtn.setBackground(
                     TerminalUiKit.roundedSurface(
-                            pal.jumpPillFill, dp(24), dp(1), pal.accentCyan));
+                            pal.jumpPillFill, dp(24), 0, 0));
         }
 
         if (unauthScrollView != null) {
@@ -659,7 +659,7 @@ final class AuthAndLockScreensController {
             unauthSignInBtn.setTextColor(pal.jumpPillText);
             unauthSignInBtn.setBackground(
                     TerminalUiKit.roundedSurface(
-                            pal.jumpPillFill, dp(24), dp(1), pal.accentCyan));
+                            pal.jumpPillFill, dp(24), 0, 0));
         }
         if (unauthConfigSheet != null) {
             unauthConfigSheet.setBackground(

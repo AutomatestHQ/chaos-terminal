@@ -115,6 +115,7 @@ public final class TerminalCopyFormatter {
     private record CleanedRow(
             String rawContent,
             boolean hadGutter,
+            boolean hadTrailingGutter,
             boolean pureBoxBorder,
             boolean softWrapped,
             boolean commandBubble) {}
@@ -685,25 +686,54 @@ public final class TerminalCopyFormatter {
             return false;
         }
 
+        boolean strongWrapEvidence =
+                prev.softWrapped
+                        || prevWidth >= minFullWidth
+                        || (prev.hadTrailingGutter && !prevHadTrailingSpace);
         String lastTok = extractLastWhitespaceToken(prevRight);
         String firstTok = extractFirstWhitespaceToken(nextTrim);
-        if (!isMidTokenContinuation(lastTok, firstTok, activeQuote)) {
+        if (!isMidTokenContinuation(lastTok, firstTok, activeQuote, strongWrapEvidence)) {
             return false;
         }
-        // Guard against fusing a non-wrapped path/ref line with a separate following argument
-        // (e.g. "/tmp/wt-2" + "branch/name", or "/repo/chaos-engine" + "status") when the line
-        // ended strictly before the terminal wrap column without a split delimiter or file-ext tail.
-        if (!prev.softWrapped
-                && (!prev.hadGutter || prevHadTrailingSpace)
-                && prevWidth < minFullWidth
-                && isPathOrUrlToken(lastTok)
-                && !endsWithContinuationDelimiter(lastTok)
-                && (firstTok.indexOf('/') >= 0
-                        || (!KNOWN_FILE_EXT_TOKEN_RE.matcher(firstTok).matches()
-                                && !firstTok.startsWith(".")))) {
-            return false;
+        // Without strong wrap evidence (soft-wrap, terminal wrap width, or flush right TUI
+        // border), only splice tokens with explicit continuation/wrap structure rather than
+        // fusing standalone dotfiles, non-wrapped path/ref arguments, or prose/colon words.
+        String cleanLastTok = stripLeadingWrapperPunct(lastTok);
+        String cleanFirstTok = stripTrailingWrapperPunct(firstTok);
+        if (!strongWrapEvidence) {
+            boolean explicitPathOrRemoteDelim = isPathOrRemoteContinuationDelimiter(cleanLastTok);
+            if (!explicitPathOrRemoteDelim) {
+                if (cleanFirstTok.startsWith(".")) {
+                    return false;
+                }
+                if (isPathOrUrlToken(cleanLastTok)) {
+                    if (cleanFirstTok.indexOf('/') >= 0
+                            || !KNOWN_FILE_EXT_TOKEN_RE.matcher(cleanFirstTok).matches()) {
+                        return false;
+                    }
+                } else if (!cleanFirstTok.startsWith("/")
+                        && !(HEX_OR_DIGEST_FRAGMENT_RE.matcher(cleanLastTok).matches()
+                                && HEX_OR_DIGEST_FRAGMENT_RE.matcher(cleanFirstTok).matches())) {
+                    return false;
+                }
+            }
         }
         return true;
+    }
+
+    private static boolean isPathOrRemoteContinuationDelimiter(String tok) {
+        if (!endsWithContinuationDelimiter(tok)) {
+            return false;
+        }
+        if (tok.charAt(tok.length() - 1) != ':') {
+            return true;
+        }
+        return isPathOrUrlToken(tok)
+                || tok.indexOf('@') >= 0
+                || tok.equalsIgnoreCase("http:")
+                || tok.equalsIgnoreCase("https:")
+                || tok.equalsIgnoreCase("ftp:")
+                || tok.equalsIgnoreCase("ssh:");
     }
 
     private static boolean isShellContinuationSource(String prevNoIndent) {
@@ -771,7 +801,10 @@ public final class TerminalCopyFormatter {
     }
 
     private static boolean isMidTokenContinuation(
-            String rawLastTok, String rawFirstTok, char activeQuote) {
+            String rawLastTok,
+            String rawFirstTok,
+            char activeQuote,
+            boolean strongWrapEvidence) {
         if (rawLastTok == null || rawFirstTok == null) {
             return false;
         }
@@ -835,7 +868,11 @@ public final class TerminalCopyFormatter {
         if (firstHasSlash && IDENTIFIER_OR_PATH_TAIL_RE.matcher(lastTok).matches()) {
             return true;
         }
-        if ((firstHasFileExt || (firstTok.startsWith(".") && firstTok.length() >= 2 && Character.isLetterOrDigit(firstTok.charAt(1))))
+        if ((firstHasFileExt
+                        || (strongWrapEvidence
+                                && firstTok.startsWith(".")
+                                && firstTok.length() >= 2
+                                && Character.isLetterOrDigit(firstTok.charAt(1))))
                 && IDENTIFIER_OR_PATH_TAIL_RE.matcher(lastTok).matches()) {
             return true;
         }
@@ -925,12 +962,13 @@ public final class TerminalCopyFormatter {
     private static CleanedRow cleanSingleRow(
             String line, boolean softWrapped, boolean commandBubble) {
         if (line == null || line.isEmpty()) {
-            return new CleanedRow("", false, false, softWrapped, commandBubble);
+            return new CleanedRow("", false, false, false, softWrapped, commandBubble);
         }
         if (isPureUnicodeBoxBorderLine(line)) {
-            return new CleanedRow("", true, true, false, commandBubble);
+            return new CleanedRow("", true, true, true, false, commandBubble);
         }
         boolean hadGutter = false;
+        boolean hadTrailingGutter = false;
         String working = line;
         Matcher mLead = LEADING_GUTTER_RE.matcher(working);
         if (mLead.find()) {
@@ -940,9 +978,10 @@ public final class TerminalCopyFormatter {
         Matcher mTrail = TRAILING_GUTTER_RE.matcher(working);
         if (mTrail.find()) {
             hadGutter = true;
+            hadTrailingGutter = true;
             working = working.substring(0, mTrail.start());
         }
-        return new CleanedRow(working, hadGutter, false, softWrapped, commandBubble);
+        return new CleanedRow(working, hadGutter, hadTrailingGutter, false, softWrapped, commandBubble);
     }
 
     public static boolean isPureUnicodeBoxBorderLine(String line) {

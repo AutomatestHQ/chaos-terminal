@@ -994,7 +994,7 @@ final class TerminalUiKit {
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(fillArgb);
         gd.setCornerRadius(radiusPx);
-        if (strokeWidthPx > 0) {
+        if (strokeWidthPx > 0 && (strokeArgb >>> 24) != 0) {
             gd.setStroke(strokeWidthPx, strokeArgb);
         }
         return gd;
@@ -1059,8 +1059,9 @@ final class TerminalUiKit {
         btn.setMinimumHeight(minH);
         btn.setPadding(dp(context, 18), dp(context, 10), dp(context, 18), dp(context, 10));
         btn.setContentDescription(text);
+        int strokeWidthPx = (strokeArgb >>> 24) == 0 ? 0 : dp(context, 1);
         btn.setBackground(
-                roundedSurface(fillArgb, dp(context, 24), dp(context, 1), strokeArgb));
+                roundedSurface(fillArgb, dp(context, 24), strokeWidthPx, strokeArgb));
         return btn;
     }
 
@@ -1081,8 +1082,9 @@ final class TerminalUiKit {
         btn.setMinimumWidth(minW);
         btn.setPadding(dp(context, 12), dp(context, 6), dp(context, 12), dp(context, 6));
         btn.setContentDescription(text);
+        int strokeWidthPx = (borderArgb >>> 24) == 0 ? 0 : dp(context, 1);
         btn.setBackground(
-                roundedSurface(fillArgb, dp(context, 12), dp(context, 1), borderArgb));
+                roundedSurface(fillArgb, dp(context, 12), strokeWidthPx, borderArgb));
         return btn;
     }
 
@@ -2256,7 +2258,7 @@ final class TerminalUiKit {
 
             offlineRetryBtn =
                     createCompactBannerButton(
-                            activity, "Retry Now", pal.jumpPillFill, pal.jumpPillText, pal.jumpPillFill);
+                            activity, "Retry Now", pal.jumpPillFill, pal.jumpPillText, 0);
             offlineRetryBtn.setBackground(roundedSurface(pal.jumpPillFill, d(12), 0, 0));
             offlineRetryBtn.setContentDescription("Retry mTLS tunnel connection immediately");
             offlineRetryBtn.setOnClickListener(v -> actions.onRetryReconnectNow());
@@ -2374,7 +2376,7 @@ final class TerminalUiKit {
                             "View & Answer",
                             pal.jumpPillFill,
                             pal.jumpPillText,
-                            pal.jumpPillFill);
+                            0);
             agentQuestionAnswerBtn.setMinHeight(d(MIN_TOUCH_TARGET_DP));
             agentQuestionAnswerBtn.setMinimumHeight(d(MIN_TOUCH_TARGET_DP));
             agentQuestionAnswerBtn.setBackground(
@@ -2661,7 +2663,7 @@ final class TerminalUiKit {
                             "+  Spawn ChaosTerminal",
                             pal.jumpPillFill,
                             pal.jumpPillText,
-                            pal.jumpPillFill);
+                            0);
             emptySpawnBtn.setBackground(roundedSurface(pal.jumpPillFill, d(24), 0, 0));
             emptySpawnBtn.setOnClickListener(v -> actions.onQuickNewTerminal());
             LinearLayout.LayoutParams ctaLp =

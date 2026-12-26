@@ -1219,7 +1219,7 @@ final class WorkspaceSettingsController {
                     saveReconnectBtn.setTextColor(pal.jumpPillText);
                     saveReconnectBtn.setBackground(
                             TerminalUiKit.roundedSurface(
-                                    pal.jumpPillFill, dp(10), dp(1), pal.accentCyan));
+                                    pal.jumpPillFill, dp(10), 0, 0));
                     signOutBtn.setTextColor(pal.red);
                     signOutBtn.setBackground(
                             TerminalUiKit.roundedSurface(pal.bgElevated, dp(10), dp(1), pal.red));
@@ -1467,7 +1467,7 @@ final class WorkspaceSettingsController {
                         "Copy Redacted Report",
                         pal.jumpPillFill,
                         pal.jumpPillText,
-                        pal.accentCyan);
+                        0);
         copyBtn.setOnClickListener(
                 v -> {
                     String transport =
