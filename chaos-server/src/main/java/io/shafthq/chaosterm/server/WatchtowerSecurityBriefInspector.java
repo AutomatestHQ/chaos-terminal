@@ -4,20 +4,21 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * Pure-JDK 17 read-only Watchtower CVE/KEV delta-brief &amp; MCP tool-hash inspector for
  * {@code chaos-server} over mTLS 1.3.
  *
- * <p>Enforces {@code <= 48 KiB} UTF-8-continuation-safe frames, Caliber Design System v2.0
- * Dark/Light tokens (0% #005596 Sapphire), secret redaction, and
- * {@code toolExecutionTriggered == false}. Companion Android {@code versionCode="31"} remains
- * frozen.
+ * <p>Enforces {@code <= 48 KiB} UTF-8-continuation-safe frames (reserving {@value
+ * #ENVELOPE_RESERVE_BYTES} bytes for the mTLS JSON envelope), Caliber Design System v2.0 Dark/Light
+ * tokens (0% #005596 Sapphire), linear secret redaction, and {@code toolExecutionTriggered == false}.
+ * Companion Android {@code versionCode="31"} remains frozen.
  */
 public final class WatchtowerSecurityBriefInspector {
 
     public static final int MAX_FRAME_BYTES = 48 * 1024; // 49,152 B
+    public static final int ENVELOPE_RESERVE_BYTES = 512;
+    public static final int MAX_PAYLOAD_BYTES = MAX_FRAME_BYTES - ENVELOPE_RESERVE_BYTES; // 48,640 B
     public static final String FROZEN_VERSION_CODE = "31";
 
     public static final String CALIBER_GARNET = "#C4162A";
@@ -40,15 +41,6 @@ public final class WatchtowerSecurityBriefInspector {
             "sec.watch_brief",
             "sec.triage_summary",
             "sec.manifest_verify");
-
-    private static final Pattern BEARER_PATTERN =
-            Pattern.compile("(?i)\\bBearer\\s+[A-Za-z0-9._\\-+/=]{8,}");
-    private static final Pattern X_API_KEY_PATTERN =
-            Pattern.compile("(?i)(x-api-key\\s*:\\s*)[A-Za-z0-9._\\-+/=]{8,}");
-    private static final Pattern JWT_PATTERN =
-            Pattern.compile("\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b");
-    private static final Pattern TOKEN_KEY_PATTERN =
-            Pattern.compile("\\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{12,}|AKIA[0-9A-Z]{16}|AIza[A-Za-z0-9_-]{12,})\\b");
 
     public record StatusBadge(String code, String colorHex, String backgroundHex, String textHex) {}
 
@@ -87,16 +79,10 @@ public final class WatchtowerSecurityBriefInspector {
         return new StatusBadge(decisionOrEvent.trim(), colorHex, bg, fg);
     }
 
-    /** Redacts API keys, Bearer tokens, x-api-key values, and JWTs from Watchtower payloads. */
+    /** Redacts PEM private keys, API keys, Bearer/Basic headers, x-api-key values, and JWTs. */
     public static String redactSecrets(String raw) {
-        if (raw == null || raw.isEmpty()) {
-            return "";
-        }
-        String out = BEARER_PATTERN.matcher(raw).replaceAll("Bearer [REDACTED]");
-        out = X_API_KEY_PATTERN.matcher(out).replaceAll("$1[REDACTED]");
-        out = JWT_PATTERN.matcher(out).replaceAll("[REDACTED_JWT]");
-        out = TOKEN_KEY_PATTERN.matcher(out).replaceAll("[REDACTED_API_KEY]");
-        return out;
+        return ForgeUndoDiffAndSwarmInspector.scrubSecretsWithTags(
+                raw, "[REDACTED_JWT]", "[REDACTED_API_KEY]", "[REDACTED]");
     }
 
     /**
@@ -107,7 +93,10 @@ public final class WatchtowerSecurityBriefInspector {
         if (text == null || text.isEmpty() || maxBytes <= 0) {
             return new byte[0];
         }
-        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        return truncateUtf8BytesSafe(text.getBytes(StandardCharsets.UTF_8), maxBytes);
+    }
+
+    private static byte[] truncateUtf8BytesSafe(byte[] bytes, int maxBytes) {
         if (bytes.length <= maxBytes) {
             return bytes;
         }
@@ -122,7 +111,8 @@ public final class WatchtowerSecurityBriefInspector {
 
     /**
      * Builds a read-only mTLS inspection frame strictly enforcing op allowlist, Caliber v2.0 badge
-     * color, secret redaction, and {@code <= 48 KiB} UTF-8 frame size.
+     * color, secret redaction, and {@code <= MAX_PAYLOAD_BYTES} (leaving {@value
+     * #ENVELOPE_RESERVE_BYTES} B envelope headroom within the 48 KiB wire cap).
      */
     public static InspectionFrame buildInspectionFrame(
             String op,
@@ -135,8 +125,8 @@ public final class WatchtowerSecurityBriefInspector {
         StatusBadge badge = resolveStatusBadge(decisionOrEvent, darkTheme);
         String sanitized = redactSecrets(rawPayload);
         byte[] full = sanitized.getBytes(StandardCharsets.UTF_8);
-        boolean truncated = full.length > MAX_FRAME_BYTES;
-        byte[] safeBytes = truncated ? truncateUtf8Safe(sanitized, MAX_FRAME_BYTES) : full;
+        boolean truncated = full.length > MAX_PAYLOAD_BYTES;
+        byte[] safeBytes = truncated ? truncateUtf8BytesSafe(full, MAX_PAYLOAD_BYTES) : full;
         String finalText = new String(safeBytes, StandardCharsets.UTF_8);
         return new InspectionFrame(
                 op.trim(),

@@ -3,7 +3,6 @@ package io.shafthq.chaosterm.server;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 
 /**
@@ -23,7 +22,7 @@ public final class ForgeUndoDiffAndSwarmInspector {
     private static final String[] KEY_PREFIXES = {
         "sk-ant-", "sk-or-", "sk-proj-", "sk-",
         "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_",
-        "AKIA", "AIza"
+        "AKIA", "ASIA", "AIza"
     };
 
     private ForgeUndoDiffAndSwarmInspector() {}
@@ -86,17 +85,53 @@ public final class ForgeUndoDiffAndSwarmInspector {
         }
     }
 
-    /** Linear-time scrubber for JWTs, provider BYOK keys, and Bearer/x-api-key values. */
+    /** Linear-time scrubber for PEM keys, JWTs, BYOK keys, and Authorization/x-api-key headers. */
     public static String scrubSecrets(String raw) {
+        return scrubSecretsWithTags(raw, REDACTED, REDACTED, REDACTED);
+    }
+
+    /** Shared zero-regex O(n) scrubber preserving 1:1 char offsets (safe with non-ASCII chars). */
+    static String scrubSecretsWithTags(String raw, String jwtTag, String keyTag, String headerTag) {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        String step1 = scrubJwtsLinear(raw);
-        String step2 = scrubPrefixedKeysLinear(step1);
-        return scrubAuthHeaders(step2);
+        String step0 = scrubPemBlocksLinear(raw, keyTag);
+        String step1 = scrubJwtsLinear(step0, jwtTag);
+        String step2 = scrubPrefixedKeysLinear(step1, keyTag);
+        return scrubAuthHeadersLinear(step2, headerTag);
     }
 
-    private static String scrubJwtsLinear(String s) {
+    private static String scrubPemBlocksLinear(String s, String keyTag) {
+        int idx = s.indexOf("-----BEGIN ");
+        if (idx < 0) {
+            return s;
+        }
+        StringBuilder out = new StringBuilder(s.length());
+        int pos = 0;
+        while (idx >= 0) {
+            int headerEnd = s.indexOf("-----", idx + 11);
+            if (headerEnd >= 0 && headerEnd - idx <= 80 && s.indexOf('\n', idx) == -1
+                    || (headerEnd >= 0 && headerEnd - idx <= 80 && headerEnd < s.indexOf('\n', idx))) {
+                String label = s.substring(idx + 11, headerEnd);
+                if (label.contains("PRIVATE KEY")) {
+                    out.append(s, pos, idx);
+                    out.append(keyTag);
+                    String endMarker = "-----END " + label + "-----";
+                    int endIdx = s.indexOf(endMarker, headerEnd + 5);
+                    pos = (endIdx >= 0) ? endIdx + endMarker.length() : s.length();
+                    idx = s.indexOf("-----BEGIN ", pos);
+                    continue;
+                }
+            }
+            out.append(s, pos, idx + 11);
+            pos = idx + 11;
+            idx = s.indexOf("-----BEGIN ", pos);
+        }
+        out.append(s, pos, s.length());
+        return out.toString();
+    }
+
+    private static String scrubJwtsLinear(String s, String jwtTag) {
         if (!s.contains("eyJ")) {
             return s;
         }
@@ -109,7 +144,7 @@ public final class ForgeUndoDiffAndSwarmInspector {
                 while (j < n && isJwtRunChar(s.charAt(j))) {
                     j++;
                 }
-                out.append(redactJwtRun(s.substring(i, j)));
+                out.append(redactJwtRun(s.substring(i, j), jwtTag));
                 i = j;
             } else {
                 out.append(s.charAt(i));
@@ -119,7 +154,7 @@ public final class ForgeUndoDiffAndSwarmInspector {
         return out.toString();
     }
 
-    private static String redactJwtRun(String run) {
+    private static String redactJwtRun(String run, String jwtTag) {
         if (!run.contains("eyJ")) {
             return run;
         }
@@ -129,22 +164,30 @@ public final class ForgeUndoDiffAndSwarmInspector {
         while (i < segs.length) {
             String seg = segs[i];
             int pos = seg.indexOf("eyJ");
-            if (pos != -1
-                    && seg.length() - pos - 3 >= 10
-                    && i + 2 < segs.length
-                    && segs[i + 1].length() >= 10
-                    && segs[i + 2].length() >= 10) {
-                out.add(seg.substring(0, pos) + REDACTED);
-                i += 3;
-                continue;
+            boolean matched = false;
+            while (pos != -1) {
+                boolean leftBoundaryOk = (pos == 0 || !isAsciiAlphaNum(seg.charAt(pos - 1)));
+                if (leftBoundaryOk
+                        && seg.length() - pos - 3 >= 8
+                        && i + 2 < segs.length
+                        && segs[i + 1].length() >= 8
+                        && segs[i + 2].length() >= 8) {
+                    out.add(seg.substring(0, pos) + jwtTag);
+                    i += 3;
+                    matched = true;
+                    break;
+                }
+                pos = seg.indexOf("eyJ", pos + 1);
             }
-            out.add(seg);
-            i++;
+            if (!matched) {
+                out.add(seg);
+                i++;
+            }
         }
         return String.join(".", out);
     }
 
-    private static String scrubPrefixedKeysLinear(String s) {
+    private static String scrubPrefixedKeysLinear(String s, String keyTag) {
         StringBuilder out = new StringBuilder(s.length());
         int i = 0;
         int n = s.length();
@@ -162,7 +205,7 @@ public final class ForgeUndoDiffAndSwarmInspector {
                     j++;
                 }
                 if (j - (i + matched.length()) >= 8) {
-                    out.append(REDACTED);
+                    out.append(keyTag);
                     i = j;
                     continue;
                 }
@@ -173,33 +216,100 @@ public final class ForgeUndoDiffAndSwarmInspector {
         return out.toString();
     }
 
-    private static String scrubAuthHeaders(String s) {
-        String lower = s.toLowerCase(Locale.ROOT);
-        String[] markers = {"authorization: bearer ", "x-api-key: "};
-        String cur = s;
-        for (String marker : markers) {
-            String curLower = lower;
-            int idx = curLower.indexOf(marker);
-            if (idx < 0) {
-                continue;
-            }
-            StringBuilder sb = new StringBuilder(cur.length());
-            int pos = 0;
-            while (idx >= 0) {
-                sb.append(cur, pos, idx + marker.length());
-                int end = idx + marker.length();
-                while (end < cur.length() && isAuthTokenChar(cur.charAt(end))) {
-                    end++;
+    private static String scrubAuthHeadersLinear(String s, String headerTag) {
+        StringBuilder out = new StringBuilder(s.length());
+        int i = 0;
+        int n = s.length();
+        while (i < n) {
+            boolean leftBoundaryOk = (i == 0 || !isAsciiAlphaNum(s.charAt(i - 1)));
+            if (leftBoundaryOk) {
+                int next = tryMatchHeaderOrBearer(s, i, n, out, headerTag);
+                if (next > i) {
+                    i = next;
+                    continue;
                 }
-                sb.append(REDACTED);
-                pos = end;
-                idx = curLower.indexOf(marker, pos);
             }
-            sb.append(cur, pos, cur.length());
-            cur = sb.toString();
-            lower = cur.toLowerCase(Locale.ROOT);
+            out.append(s.charAt(i));
+            i++;
         }
-        return cur;
+        return out.toString();
+    }
+
+    private static int tryMatchHeaderOrBearer(
+            String s, int start, int n, StringBuilder out, String headerTag) {
+        if (s.regionMatches(true, start, "x-api-key", 0, 9)) {
+            int p = skipOptionalQuote(s, start + 9, n);
+            p = skipHorizontalWs(s, p, n);
+            if (p < n && s.charAt(p) == ':') {
+                p = skipHorizontalWs(s, p + 1, n);
+                p = skipOptionalQuote(s, p, n);
+                int end = scanAuthToken(s, p, n);
+                if (end > p) {
+                    out.append(s, start, p).append(headerTag);
+                    return end;
+                }
+            }
+        }
+        if (s.regionMatches(true, start, "authorization", 0, 13)) {
+            int p = skipOptionalQuote(s, start + 13, n);
+            p = skipHorizontalWs(s, p, n);
+            if (p < n && s.charAt(p) == ':') {
+                p = skipHorizontalWs(s, p + 1, n);
+                p = skipOptionalQuote(s, p, n);
+                int schemeLen = 0;
+                if (s.regionMatches(true, p, "bearer", 0, 6)) {
+                    schemeLen = 6;
+                } else if (s.regionMatches(true, p, "basic", 0, 5)) {
+                    schemeLen = 5;
+                }
+                if (schemeLen > 0) {
+                    int afterScheme = p + schemeLen;
+                    int afterWs = skipHorizontalWs(s, afterScheme, n);
+                    if (afterWs > afterScheme) {
+                        int valStart = skipOptionalQuote(s, afterWs, n);
+                        int valEnd = scanAuthToken(s, valStart, n);
+                        if (valEnd > valStart) {
+                            out.append(s, start, valStart).append(headerTag);
+                            return valEnd;
+                        }
+                    }
+                }
+            }
+        }
+        if (s.regionMatches(true, start, "bearer", 0, 6)) {
+            int afterScheme = start + 6;
+            int afterWs = skipHorizontalWs(s, afterScheme, n);
+            if (afterWs > afterScheme) {
+                int valStart = skipOptionalQuote(s, afterWs, n);
+                int valEnd = scanAuthToken(s, valStart, n);
+                if (valEnd - valStart >= 8) {
+                    out.append(s, start, valStart).append(headerTag);
+                    return valEnd;
+                }
+            }
+        }
+        return start;
+    }
+
+    private static int skipOptionalQuote(String s, int p, int n) {
+        if (p < n && (s.charAt(p) == '"' || s.charAt(p) == '\'')) {
+            return p + 1;
+        }
+        return p;
+    }
+
+    private static int skipHorizontalWs(String s, int p, int n) {
+        while (p < n && (s.charAt(p) == ' ' || s.charAt(p) == '\t')) {
+            p++;
+        }
+        return p;
+    }
+
+    private static int scanAuthToken(String s, int p, int n) {
+        while (p < n && isAuthTokenChar(s.charAt(p))) {
+            p++;
+        }
+        return p;
     }
 
     private static boolean isAsciiAlphaNum(char c) {
@@ -209,9 +319,7 @@ public final class ForgeUndoDiffAndSwarmInspector {
     }
 
     private static boolean isKeyChar(char c) {
-        return isAsciiAlphaNum(c)
-                || c == '_'
-                || c == '-';
+        return isAsciiAlphaNum(c) || c == '_' || c == '-';
     }
 
     private static boolean isAuthTokenChar(char c) {
@@ -222,9 +330,12 @@ public final class ForgeUndoDiffAndSwarmInspector {
         return isKeyChar(c) || c == '.';
     }
 
-    private static String scrubTruncateEscape(String raw, int maxBytes) {
+    private static String scrubTruncateEscape(String raw, int maxBytes, boolean[] truncFlag) {
         String scrubbed = scrubSecrets(raw);
         String bounded = truncateUtf8(scrubbed, maxBytes);
+        if (bounded.length() < scrubbed.length()) {
+            truncFlag[0] = true;
+        }
         StringBuilder sb = new StringBuilder(bounded.length() + 8);
         for (int i = 0; i < bounded.length(); i++) {
             char c = bounded.charAt(i);
@@ -280,14 +391,14 @@ public final class ForgeUndoDiffAndSwarmInspector {
         Objects.requireNonNull(snap, "snap");
         int hunkLimit = Math.min(snap.diffHunks().size(), 64);
         int snippetCap = 512;
-        boolean truncated = snap.diffHunks().size() > hunkLimit || snap.swarmWorkers().size() > 16;
+        boolean baseTruncated = snap.diffHunks().size() > hunkLimit || snap.swarmWorkers().size() > 16;
 
         while (true) {
-            String candidate = buildJson(snap, hunkLimit, snippetCap, truncated);
+            String candidate = buildJson(snap, hunkLimit, snippetCap, baseTruncated);
             if (candidate.getBytes(StandardCharsets.UTF_8).length <= MAX_FRAME_BYTES) {
                 return candidate;
             }
-            truncated = true;
+            baseTruncated = true;
             if (snippetCap > 64) {
                 snippetCap /= 2;
             } else if (hunkLimit > 0) {
@@ -299,46 +410,48 @@ public final class ForgeUndoDiffAndSwarmInspector {
     }
 
     private static String buildJson(
-            ForgeDrawerSnapshot snap, int hunkLimit, int snippetCap, boolean truncated) {
-        StringBuilder sb = new StringBuilder(1024);
-        sb.append("{\"leaseDigest\":\"").append(scrubTruncateEscape(snap.leaseDigest(), 128)).append('"');
-        sb.append(",\"approvalsConsumed\":").append(snap.approvalsConsumed());
-        sb.append(",\"truncated\":").append(truncated);
+            ForgeDrawerSnapshot snap, int hunkLimit, int snippetCap, boolean baseTruncated) {
+        boolean[] truncFlag = {baseTruncated};
+        String leaseEsc = scrubTruncateEscape(snap.leaseDigest(), 128, truncFlag);
+        StringBuilder tail = new StringBuilder(1024);
         UndoCounts u = snap.undoCounts();
-        sb.append(",\"undo\":{\"created\":").append(u.createdFiles())
+        tail.append(",\"undo\":{\"created\":").append(u.createdFiles())
                 .append(",\"modified\":").append(u.modifiedFiles())
                 .append(",\"deleted\":").append(u.deletedFiles())
                 .append(",\"excludedSecrets\":").append(u.excludedSecrets()).append('}');
         InterruptCheckpointMeta c = snap.checkpoint();
-        sb.append(",\"checkpoint\":{\"sessionId\":\"").append(scrubTruncateEscape(c.sessionId(), 64))
-                .append("\",\"reason\":\"").append(scrubTruncateEscape(c.reason(), 48))
+        tail.append(",\"checkpoint\":{\"sessionId\":\"").append(scrubTruncateEscape(c.sessionId(), 64, truncFlag))
+                .append("\",\"reason\":\"").append(scrubTruncateEscape(c.reason(), 48, truncFlag))
                 .append("\",\"turnWatermark\":").append(c.turnWatermark())
-                .append(",\"undoSnapshotId\":\"").append(scrubTruncateEscape(c.undoSnapshotId(), 64))
+                .append(",\"undoSnapshotId\":\"").append(scrubTruncateEscape(c.undoSnapshotId(), 64, truncFlag))
                 .append("\",\"savedAtEpoch\":").append(c.savedAtEpoch()).append('}');
-        sb.append(",\"hunks\":[");
+        tail.append(",\"hunks\":[");
         for (int i = 0; i < hunkLimit; i++) {
             if (i > 0) {
-                sb.append(',');
+                tail.append(',');
             }
             DiffHunkPreview h = snap.diffHunks().get(i);
-            sb.append("{\"path\":\"").append(scrubTruncateEscape(h.path(), 160))
+            tail.append("{\"path\":\"").append(scrubTruncateEscape(h.path(), 160, truncFlag))
                     .append("\",\"added\":").append(h.addedLines())
                     .append(",\"removed\":").append(h.removedLines())
-                    .append(",\"snippet\":\"").append(scrubTruncateEscape(h.snippet(), snippetCap)).append("\"}");
+                    .append(",\"snippet\":\"").append(scrubTruncateEscape(h.snippet(), snippetCap, truncFlag)).append("\"}");
         }
-        sb.append("],\"swarm\":[");
+        tail.append("],\"swarm\":[");
         int swarmLimit = Math.min(snap.swarmWorkers().size(), 16);
         for (int i = 0; i < swarmLimit; i++) {
             if (i > 0) {
-                sb.append(',');
+                tail.append(',');
             }
             SwarmWorkerRow w = snap.swarmWorkers().get(i);
-            sb.append("{\"id\":\"").append(scrubTruncateEscape(w.workerId(), 48))
-                    .append("\",\"worktree\":\"").append(scrubTruncateEscape(w.worktreeName(), 64))
-                    .append("\",\"state\":\"").append(scrubTruncateEscape(w.state(), 32))
-                    .append("\",\"scope\":\"").append(scrubTruncateEscape(w.scopeSummary(), 96)).append("\"}");
+            tail.append("{\"id\":\"").append(scrubTruncateEscape(w.workerId(), 48, truncFlag))
+                    .append("\",\"worktree\":\"").append(scrubTruncateEscape(w.worktreeName(), 64, truncFlag))
+                    .append("\",\"state\":\"").append(scrubTruncateEscape(w.state(), 32, truncFlag))
+                    .append("\",\"scope\":\"").append(scrubTruncateEscape(w.scopeSummary(), 96, truncFlag)).append("\"}");
         }
-        sb.append("]}");
-        return sb.toString();
+        tail.append("]}");
+        return "{\"leaseDigest\":\"" + leaseEsc
+                + "\",\"approvalsConsumed\":" + snap.approvalsConsumed()
+                + ",\"truncated\":" + truncFlag[0]
+                + tail;
     }
 }

@@ -1052,35 +1052,6 @@ public final class PtySessionManager implements AutoCloseable {
         for (String[] opt : opts) {
             BoundedProcessRunner.run(buildTmuxCommand(opt), 600L, 8_192);
         }
-        Optional<BoundedProcessRunner.ProcessResult> localOptRes = BoundedProcessRunner.run(
-                buildTmuxCommand("show-option", "-v", "-t", tmuxName, "update-environment"),
-                600L,
-                4_096);
-        if (localOptRes.isPresent() && localOptRes.get().isSuccess()) {
-            String sessionUpdateEnv = localOptRes.get().stdout();
-            if (!CaliberInstallerPtyEnvPolicy.containsColortermToken(sessionUpdateEnv)) {
-                boolean canSetUpdateEnv = !sessionUpdateEnv.isBlank();
-                String globalUpdateEnv = "";
-                if (!canSetUpdateEnv) {
-                    Optional<BoundedProcessRunner.ProcessResult> globalRes = BoundedProcessRunner.run(
-                            buildTmuxCommand("show-option", "-gv", "update-environment"),
-                            600L,
-                            4_096);
-                    if (globalRes.isPresent() && globalRes.get().isSuccess()) {
-                        globalUpdateEnv = globalRes.get().stdout();
-                        canSetUpdateEnv = true;
-                    }
-                }
-                if (canSetUpdateEnv) {
-                    String mergedUpdateEnv = CaliberInstallerPtyEnvPolicy.mergeUpdateEnvironment(
-                            sessionUpdateEnv, globalUpdateEnv);
-                    BoundedProcessRunner.run(
-                            buildTmuxCommand("set-option", "-t", tmuxName, "update-environment", mergedUpdateEnv),
-                            600L,
-                            4_096);
-                }
-            }
-        }
     }
 
     private void launchDesktopGuiTerminalAsync(
@@ -2499,8 +2470,7 @@ public final class PtySessionManager implements AutoCloseable {
         ProcessBuilder pb = new ProcessBuilder(launchArgv);
         pb.directory(Path.of(resolvedCwd).toFile());
         Map<String, String> env = pb.environment();
-        env.put("TERM", CaliberInstallerPtyEnvPolicy.DEFAULT_TERM);
-        env.putAll(CaliberInstallerPtyEnvPolicy.enforceTruecolor(env));
+        CaliberInstallerPtyEnvPolicy.applyTruecolor(env);
         env.put("CHAOSTERM_MANAGED_PTY", "1");
         env.put("CHAOS_TERM_SESSION_ID", sessionId);
         env.put("CHAOS_TERM_VIEWPORT_CLASS", cols < 100 ? "narrow" : "wide");
@@ -3043,8 +3013,7 @@ public final class PtySessionManager implements AutoCloseable {
 
     private Map<String, String> buildManagedPosixLaunchEnv(String targetShell, int cols) {
         Map<String, String> env = new LinkedHashMap<>();
-        env.put("TERM", CaliberInstallerPtyEnvPolicy.DEFAULT_TERM);
-        env.putAll(CaliberInstallerPtyEnvPolicy.enforceTruecolor(env));
+        CaliberInstallerPtyEnvPolicy.applyTruecolor(env);
         env.put("CHAOSTERM_MANAGED_PTY", "1");
         env.put("CHAOS_TERM_VIEWPORT_CLASS", cols < 100 ? "narrow" : "wide");
         String homeDir = resolveUserHomeDirectory();

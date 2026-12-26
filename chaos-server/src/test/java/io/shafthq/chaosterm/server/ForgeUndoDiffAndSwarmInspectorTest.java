@@ -19,7 +19,10 @@ public final class ForgeUndoDiffAndSwarmInspectorTest {
         String fakeAnt = "sk-" + "ant-" + "ABCDEFGHIJ123456";
         String fakeJwt = "eyJ" + "a".repeat(14) + "." + "b".repeat(14) + "." + "c".repeat(14);
         String fakeBearer = "abc+def/ghi=12345";
+        String fakeBasic = "dXNlcjpwYXNz";
         String fakeAws = "AKIA" + "0123456789ABCDEF";
+        String fakeAsia = "ASIA" + "0123456789ABCDEF";
+        String fakePem = "-----BEGIN " + "PRIVATE KEY-----\nSECRET_BODY_LINE";
         ForgeDrawerSnapshot snap = new ForgeDrawerSnapshot(
                 "abc123def456",
                 1,
@@ -30,19 +33,39 @@ public final class ForgeUndoDiffAndSwarmInspectorTest {
                         4,
                         2,
                         "+token=" + fakeAnt + "\n+jwt=" + fakeJwt
-                                + "\nAuthorization: Bearer " + fakeBearer
-                                + "\n+aws=" + fakeAws)),
+                                + "\nAuthorization:   Bearer  " + fakeBearer
+                                + "\nAuthorization: Basic " + fakeBasic
+                                + "\nx-api-key:  twoSpaceKey\nx-api-key:noSpaceKey"
+                                + "\n{\"x-api-key\":\"jsonKeyVal\"}"
+                                + "\n+aws=" + fakeAws + "\n+asia=" + fakeAsia
+                                + "\n" + fakePem)),
                 List.of(new SwarmWorkerRow("w1", "wt-core", "running", "core/**")));
 
         String json = ForgeUndoDiffAndSwarmInspector.projectToJson(snap);
         Assert.assertTrue(json.getBytes(StandardCharsets.UTF_8).length <= ForgeUndoDiffAndSwarmInspector.MAX_FRAME_BYTES);
-        for (String secret : new String[]{fakeAnt, fakeJwt, fakeBearer, "ghi=12345", fakeAws}) {
+        for (String secret : new String[]{
+            fakeAnt, fakeJwt, fakeBearer, "ghi=12345", fakeBasic,
+            "twoSpaceKey", "noSpaceKey", "jsonKeyVal", fakeAws, fakeAsia, "SECRET_BODY_LINE"
+        }) {
             Assert.assertFalse(json.contains(secret), "secret leaked: " + secret);
         }
         Assert.assertTrue(json.contains("\"created\":2"));
         Assert.assertTrue(json.contains("\"reason\":\"SIGINT\""));
         Assert.assertTrue(json.contains("\"truncated\":false"));
         Assert.assertTrue(json.contains("\"id\":\"w1\""));
+    }
+
+    @Test
+    public void handlesUnicodeCaseExpansionWithoutIndexDriftOrLeak() {
+        String crashInput = "\u0130".repeat(20) + "x-api-key: s";
+        String scrubbedCrash = ForgeUndoDiffAndSwarmInspector.scrubSecrets(crashInput);
+        Assert.assertTrue(scrubbedCrash.contains("[REDACTED_TOKEN]"));
+        Assert.assertFalse(scrubbedCrash.endsWith(": s"));
+
+        String leakInput = "\u0130".repeat(5) + "x-api-key: MYSECRET123456";
+        String scrubbedLeak = ForgeUndoDiffAndSwarmInspector.scrubSecrets(leakInput);
+        Assert.assertFalse(scrubbedLeak.contains("MYSEC"));
+        Assert.assertTrue(scrubbedLeak.contains("[REDACTED_TOKEN]"));
     }
 
     @Test
@@ -61,10 +84,13 @@ public final class ForgeUndoDiffAndSwarmInspectorTest {
                 List.of());
 
         String json = ForgeUndoDiffAndSwarmInspector.projectToJson(snap);
+        Assert.assertTrue(json.contains("\"truncated\":true"), "field truncation must set truncated=true");
         Assert.assertFalse(json.contains("ZZZZZZZZ"), "key prefix must be scrubbed before truncation");
         Assert.assertFalse(json.contains("sk-" + "ant-"), "partial key prefix must not leak at 512B boundary");
-        Assert.assertTrue(json.contains("[REDACTED_TOKEN]"));
+        Assert.assertTrue(json.contains("\"path\":\"a.py\",\"added\":1,\"removed\":0,\"snippet\":\""
+                + "a".repeat(504) + " [REDACT"));
         Assert.assertEquals(ForgeUndoDiffAndSwarmInspector.scrubSecrets("task-1234567890"), "task-1234567890");
+        Assert.assertEquals(ForgeUndoDiffAndSwarmInspector.scrubSecrets("basic concepts"), "basic concepts");
         for (int i = 0; i < json.length(); i++) {
             char c = json.charAt(i);
             if (Character.isHighSurrogate(c)) {
@@ -75,6 +101,19 @@ public final class ForgeUndoDiffAndSwarmInspectorTest {
                 Assert.assertFalse(Character.isLowSurrogate(c), "unpaired low surrogate in JSON output");
             }
         }
+    }
+
+    @Test
+    public void reportsTruncatedTrueWhenSingleSnippetExceedsCap() {
+        ForgeDrawerSnapshot snap = new ForgeDrawerSnapshot(
+                "deadbeef",
+                1,
+                new UndoCounts(0, 1, 0, 0),
+                new InterruptCheckpointMeta("sess-1", "SIGINT", 1, "snap-1", 1L),
+                List.of(new DiffHunkPreview("a.py", 1, 0, "x".repeat(600))),
+                List.of());
+        String json = ForgeUndoDiffAndSwarmInspector.projectToJson(snap);
+        Assert.assertTrue(json.contains("\"truncated\":true"));
     }
 
     @Test
