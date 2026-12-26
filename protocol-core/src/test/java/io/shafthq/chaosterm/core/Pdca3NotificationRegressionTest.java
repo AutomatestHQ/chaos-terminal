@@ -447,12 +447,12 @@ public final class Pdca3NotificationRegressionTest {
         det.onUserInput("approved to proceed and implement selfie cam restore\r".getBytes(StandardCharsets.UTF_8), 1_000L);
         String screenWithSubagentTray =
                 "\u001B[2J\u001B[H"
-                        + "> approved to track upstream chaosengine-harness enhancement.\r\n"
+                        + "> approved to track upstream Chaos Engine enhancement.\r\n"
                         + "87.3k in | 6.7k out | 3.6k thinking\r\n"
                         + "● ManageSubagents(list) (ctrl+o to expand)\r\n"
                         + "The Video Editing Specialist subagent is finalizing its audit of the Sonic v3 contact sheets.\r\n"
                         + "Once its v4 product decisions arrive, I will finalize the execution plan:\r\n"
-                        + "1. Filing the upstream ShaftHQ/chaosengine-harness issue.\r\n"
+                        + "1. Filing the upstream AutomatestHQ/chaos-engine issue.\r\n"
                         + "2. Implementing skills/selfie-cam-restore/ in a clean worktree.\r\n"
                         + "3. Producing Sonic v4 using skills/selfie-cam-restore/.\r\n"
                         + "────────────────────────────────────────────────────────────────────\r\n"

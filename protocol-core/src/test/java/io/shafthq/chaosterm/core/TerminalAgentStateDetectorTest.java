@@ -243,9 +243,13 @@ public final class TerminalAgentStateDetectorTest {
         Assert.assertNotNull(buf.latestOscProgressState());
         Assert.assertEquals(buf.latestOscProgressState().state(), 1);
         Assert.assertEquals(buf.latestOscProgressState().percent(), 45);
+        Assert.assertEquals(buf.snapshotPlainText().trim(), "", "OSC 9;4 (BEL) must not leak into scrollback/copy buffer");
         StepEvaluation progStep = det.evaluate(codexProc, 1_000L);
         Assert.assertEquals(progStep.currentState(), ActivityState.WORKING);
         Assert.assertNull(progStep.alert());
+        det.onPtyOutput("\u001B]9;4;3\u001B\\\u001B]9;4;0\u0007", 1_050L);
+        Assert.assertEquals(buf.latestOscProgressState().state(), 0);
+        Assert.assertEquals(buf.snapshotPlainText().trim(), "", "OSC 9;4 (ST/clear) must not leak into scrollback/copy buffer");
 
         det.onPtyOutput("\u001B]9;Approval needed: run bash\u0007", 1_100L);
         StepEvaluation oscInput = det.evaluate(codexProc, 1_100L);

@@ -566,6 +566,29 @@ except Exception:
     client_tty = ""
 winsz = struct.pack("HHHH", init_pty_rows, init_pty_cols, 0, 0)
 fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, winsz)
+
+
+def ensure_tmux_truecolor_env(target):
+    """Pin COLORTERM=truecolor in the tmux session env without mutating update-environment."""
+    try:
+        subprocess.run(
+            tmux_cmd("set-environment", "-t", target, "COLORTERM", "truecolor"),
+            capture_output=True,
+            timeout=0.5,
+        )
+    except Exception:
+        pass
+
+
+ensure_tmux_truecolor_env(tmux_target)
+if _shutdown_sig[0] != 0:
+    try:
+        subprocess.run(tmux_cmd("pipe-pane", "-t", pane_target), capture_output=True, timeout=1.5)
+    except Exception:
+        pass
+    restore_tmux_exit_options()
+    unlink_fifo_quietly()
+    sys.exit(128 + _shutdown_sig[0])
 attach_argv = tmux_cmd("attach-session", "-f", "ignore-size", "-t", tmux_target)
 
 pid = os.fork()

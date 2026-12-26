@@ -1050,6 +1050,7 @@ public final class PtySessionManager implements AutoCloseable {
         for (String[] opt : opts) {
             BoundedProcessRunner.run(buildTmuxCommand(opt), 600L, 8_192);
         }
+        CaliberInstallerPtyEnvPolicy.pinTmuxColortermQuietly(resolveTmuxBinaryPath(), tmuxSocketName, tmuxName);
     }
 
     private void launchDesktopGuiTerminalAsync(
@@ -2468,8 +2469,7 @@ public final class PtySessionManager implements AutoCloseable {
         ProcessBuilder pb = new ProcessBuilder(launchArgv);
         pb.directory(Path.of(resolvedCwd).toFile());
         Map<String, String> env = pb.environment();
-        env.put("TERM", "xterm-256color");
-        env.put("COLORTERM", "truecolor");
+        CaliberInstallerPtyEnvPolicy.applyTruecolor(env);
         env.put("CHAOSTERM_MANAGED_PTY", "1");
         env.put("CHAOS_TERM_SESSION_ID", sessionId);
         env.put("CHAOS_TERM_VIEWPORT_CLASS", cols < 100 ? "narrow" : "wide");
@@ -3012,8 +3012,7 @@ public final class PtySessionManager implements AutoCloseable {
 
     private Map<String, String> buildManagedPosixLaunchEnv(String targetShell, int cols) {
         Map<String, String> env = new LinkedHashMap<>();
-        env.put("TERM", "xterm-256color");
-        env.put("COLORTERM", "truecolor");
+        CaliberInstallerPtyEnvPolicy.applyTruecolor(env);
         env.put("CHAOSTERM_MANAGED_PTY", "1");
         env.put("CHAOS_TERM_VIEWPORT_CLASS", cols < 100 ? "narrow" : "wide");
         String homeDir = resolveUserHomeDirectory();
