@@ -432,7 +432,39 @@ def derive_diagnostic_code_device_hash(
 
 def parse_java_major_version(version_output: str) -> int:
     """Parse major version integer from `javac -version` / `java -version` output (handles 1.8 and 17/21/25+)."""
-    m = re.search(r"(\d+)(?:\.(\d+))?", version_output or "")
+    lines: list[str] = []
+    for raw_ln in (version_output or "").splitlines():
+        ln = raw_ln.strip()
+        if not ln:
+            continue
+        if re.match(r"^(?:NOTE:\s+)?Picked up\s+", ln, re.IGNORECASE):
+            continue
+        if re.search(r"\b(?:warning|error):", ln, re.IGNORECASE):
+            continue
+        lines.append(ln)
+    if not lines:
+        raise ValueError(f"Could not parse JDK major version from: {version_output!r}")
+    ver_tag = (
+        r"(?:(?:ea|ga|rc|beta|alpha|internal|lts)(?:\.?\d+)?|b\d+|\d+[A-Za-z][A-Za-z0-9.-]*)"
+    )
+    ver = (
+        r"(\d+)(?:\.(\d+)(?:\.\d+)*)?(?:_\d+)?"
+        rf"(?:-{ver_tag}(?:\.\d+)*)?"
+        r"(?:\+\d+(?:-[A-Za-z0-9.-]+)?)?"
+    )
+    m: re.Match[str] | None = None
+    for pat in (
+        rf"^javac\s+{ver}(?:\s|$)",
+        rf'^(?:openjdk|java)(?:\s+version)?\s+"{ver}"(?:\s|$)',
+        rf"^(?:openjdk|java)(?:\s+version)?\s+{ver}(?:\s|$)",
+        rf"^{ver}$",
+    ):
+        for ln in lines:
+            m = re.match(pat, ln, re.IGNORECASE)
+            if m:
+                break
+        if m:
+            break
     if not m:
         raise ValueError(f"Could not parse JDK major version from: {version_output!r}")
     major = int(m.group(1))

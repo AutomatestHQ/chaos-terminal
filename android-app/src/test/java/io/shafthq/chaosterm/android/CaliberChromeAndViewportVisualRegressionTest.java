@@ -2,6 +2,8 @@ package io.shafthq.chaosterm.android;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.testng.Assert;
@@ -181,6 +183,79 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
                         "TerminalUiKit.roundedSurface(pal.jumpPillFill, dp(14), 0, 0)"),
                 "copyUnbrokenBtn must use 0,0 stroke on Cyber Garnet fill");
         Assert.assertTrue(
+                uiKitSrc.contains(
+                        "int strokeWidthPx = (strokeArgb >>> 24) == 0 ? 0 : dp(context, 1);"),
+                "createActionPillButton must strip border stroke width to 0 for transparent strokeArgb");
+        Assert.assertTrue(
+                uiKitSrc.contains(
+                        "int strokeWidthPx = (borderArgb >>> 24) == 0 ? 0 : dp(context, 1);"),
+                "createCompactBannerButton must strip border stroke width to 0 for transparent borderArgb");
+        Assert.assertTrue(
+                uiKitSrc.contains(
+                        "if (strokeWidthPx > 0 && (strokeArgb >>> 24) != 0)"),
+                "roundedSurface must ignore strokeWidthPx when strokeArgb alpha is 0");
+        assertZeroGarnetCtaStroke(
+                "selfTest-action-bad",
+                "createActionPillButton(a, \"x\", pal.jumpPillFill, 0xFFFFFFFF, pal.accentCyan);",
+                true);
+        assertZeroGarnetCtaStroke(
+                "selfTest-action-comment-ok",
+                "createActionPillButton(a, \"x\", theme.jumpPillFill, theme.jumpPillText, 0 /* flat */);",
+                false);
+        assertZeroGarnetCtaStroke(
+                "selfTest-rounded-nested-bad",
+                "roundedSurface(ThemePalette.DARK.jumpPillFill, helper(a, 0, b), dp(1), pal.accentCyan);",
+                true);
+        assertZeroGarnetCtaStroke(
+                "selfTest-rounded-nested-ok",
+                "roundedSurface(pal.jumpPillFill, Math.max(0, dp(12)), 0, 0);",
+                false);
+        assertZeroGarnetCtaStroke(
+                "selfTest-rounded-hexzero-ok",
+                "roundedSurface(pal.jumpPillFill, dp(24), 0x0, 0);",
+                false);
+        String authSrc = readMainSource("AuthAndLockScreensController.java");
+        Path mainDir = resolveAndroidMainDir();
+        try (var stream = Files.list(mainDir)) {
+            for (Path javaFile : stream.toList()) {
+                if (!javaFile.toString().endsWith(".java")) {
+                    continue;
+                }
+                assertZeroGarnetCtaStroke(
+                        javaFile.getFileName().toString(), Files.readString(javaFile), false);
+            }
+        }
+        Assert.assertEquals(
+                countMatches(
+                        copySheetSrc,
+                        "pal\\.jumpPillFill\\s*,\\s*pal\\.jumpPillText\\s*,\\s*0\\s*\\)"),
+                3,
+                "pasteIntoBoxBtn, pasteAndSubmitBtn, and customReplyBtn must pass 0 stroke");
+        Assert.assertEquals(
+                countMatches(
+                        authSrc,
+                        "pal\\.jumpPillFill\\s*,\\s*pal\\.jumpPillText\\s*,\\s*0\\s*\\)"),
+                2,
+                "permissionSerialBtn and unauthSignInBtn must pass 0 stroke on build");
+        Assert.assertEquals(
+                countMatches(
+                        authSrc,
+                        "TerminalUiKit\\.roundedSurface\\(\\s*pal\\.jumpPillFill\\s*,\\s*dp\\(24\\)\\s*,\\s*0\\s*,\\s*0\\s*\\)"),
+                2,
+                "permissionSerialBtn and unauthSignInBtn must use 0,0 stroke on restyle");
+        Assert.assertEquals(
+                countMatches(
+                        settingsSrc,
+                        "pal\\.jumpPillFill\\s*,\\s*pal\\.jumpPillText\\s*,\\s*0\\s*\\)"),
+                1,
+                "Diagnostics copyBtn must pass 0 stroke");
+        Assert.assertEquals(
+                countMatches(
+                        settingsSrc,
+                        "TerminalUiKit\\.roundedSurface\\(\\s*pal\\.jumpPillFill\\s*,\\s*dp\\(10\\)\\s*,\\s*0\\s*,\\s*0\\s*\\)"),
+                1,
+                "saveReconnectBtn must use 0,0 stroke on restyle");
+        Assert.assertTrue(
                 copySheetSrc.contains("copyWithBreaksBtnRef[0] = copyWithBreaksBtn;"),
                 "copyWithBreaksBtnRef must bind copyWithBreaksBtn so refreshCopyUi toggles visibility");
         Assert.assertTrue(
@@ -219,14 +294,121 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
                 "smoothScrollBy(0, 0) must run after the inLayout guard in pinActiveListToExactBottom");
     }
 
-    private static String readMainSource(String fileName) throws Exception {
-        Path p =
-                Path.of(
-                        "android-app/src/main/java/io/shafthq/chaosterm/android/" + fileName);
-        if (!Files.isRegularFile(p)) {
-            p = Path.of("src/main/java/io/shafthq/chaosterm/android/" + fileName);
+    private static final Pattern JUMP_PILL_FILL_REF_RE =
+            Pattern.compile("(?:^|[^A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_.]*\\.)?jumpPillFill$");
+    private static final Pattern ZERO_INT_LITERAL_RE =
+            Pattern.compile("^(?:0|0[xX]0+)[lL]?$");
+
+    private static void assertZeroGarnetCtaStroke(
+            String fileName, String rawSrc, boolean expectViolation) {
+        String src = stripJavaCommentsAndStrings(rawSrc);
+        String found = null;
+        for (List<String> args : extractCallArgumentLists(src, "createActionPillButton")) {
+            if (args.size() == 5
+                    && JUMP_PILL_FILL_REF_RE.matcher(args.get(2).trim()).find()
+                    && !ZERO_INT_LITERAL_RE.matcher(args.get(4).trim()).matches()) {
+                found = "createActionPillButton stroke=" + args.get(4).trim();
+            }
         }
-        return Files.readString(p);
+        for (List<String> args : extractCallArgumentLists(src, "createCompactBannerButton")) {
+            if (args.size() == 5
+                    && JUMP_PILL_FILL_REF_RE.matcher(args.get(2).trim()).find()
+                    && !ZERO_INT_LITERAL_RE.matcher(args.get(4).trim()).matches()) {
+                found = "createCompactBannerButton stroke=" + args.get(4).trim();
+            }
+        }
+        for (List<String> args : extractCallArgumentLists(src, "roundedSurface")) {
+            if (args.size() == 4
+                    && JUMP_PILL_FILL_REF_RE.matcher(args.get(0).trim()).find()
+                    && !ZERO_INT_LITERAL_RE.matcher(args.get(2).trim()).matches()) {
+                found = "roundedSurface strokeWidth=" + args.get(2).trim();
+            }
+        }
+        if (expectViolation) {
+            Assert.assertNotNull(found, fileName + " expected violation but none found");
+        } else {
+            Assert.assertNull(
+                    found, fileName + " must pass 0 stroke on Cyber Garnet CTAs, got: " + found);
+        }
+    }
+
+    private static List<List<String>> extractCallArgumentLists(String src, String methodName) {
+        List<List<String>> calls = new ArrayList<>();
+        Pattern callPat = Pattern.compile("\\b" + Pattern.quote(methodName) + "\\s*\\(");
+        Matcher m = callPat.matcher(src);
+        while (m.find()) {
+            int openIdx = m.end() - 1;
+            int depth = 0;
+            int argStart = openIdx + 1;
+            List<String> args = new ArrayList<>();
+            for (int i = openIdx; i < src.length(); i++) {
+                char c = src.charAt(i);
+                if (c == '(') {
+                    depth++;
+                } else if (c == ')') {
+                    depth--;
+                    if (depth == 0) {
+                        args.add(src.substring(argStart, i));
+                        calls.add(args);
+                        break;
+                    }
+                } else if (c == ',' && depth == 1) {
+                    args.add(src.substring(argStart, i));
+                    argStart = i + 1;
+                }
+            }
+        }
+        return calls;
+    }
+
+    private static String stripJavaCommentsAndStrings(String src) {
+        StringBuilder out = new StringBuilder(src.length());
+        int i = 0;
+        int n = src.length();
+        while (i < n) {
+            char c = src.charAt(i);
+            char next = (i + 1 < n) ? src.charAt(i + 1) : 0;
+            if (c == '/' && next == '/') {
+                while (i < n && src.charAt(i) != '\n') {
+                    i++;
+                }
+            } else if (c == '/' && next == '*') {
+                i += 2;
+                while (i + 1 < n && !(src.charAt(i) == '*' && src.charAt(i + 1) == '/')) {
+                    i++;
+                }
+                i += 2;
+            } else if (c == '"') {
+                out.append("\"\"");
+                i++;
+                while (i < n) {
+                    if (src.charAt(i) == '\\') {
+                        i += 2;
+                    } else if (src.charAt(i) == '"') {
+                        i++;
+                        break;
+                    } else {
+                        i++;
+                    }
+                }
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
+    private static Path resolveAndroidMainDir() {
+        Path p = Path.of("android-app/src/main/java/io/shafthq/chaosterm/android");
+        if (!Files.isDirectory(p)) {
+            p = Path.of("src/main/java/io/shafthq/chaosterm/android");
+        }
+        return p;
+    }
+
+    private static String readMainSource(String fileName) throws Exception {
+        return Files.readString(resolveAndroidMainDir().resolve(fileName));
     }
 
     private static int countMatches(String src, String regex) {

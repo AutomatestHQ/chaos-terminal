@@ -692,5 +692,213 @@ public final class TerminalCopyFormatterTest {
                         TerminalCopyFormatter.plainStyledLine(1L, "  docker setup:", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "    install docker first", false),
                         80));
+
+        // Dotfile & prose-word mid-token splice guards (non-softWrapped, below terminalCols - 2)
+        List<StyledLine> pathDotfile =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "   git -C /home/dev/projects/chaos-engine", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   .gitignore", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(pathDotfile, 0, 1, 80, Mode.SINGLE_LINE),
+                "git -C /home/dev/projects/chaos-engine .gitignore");
+
+        List<StyledLine> pathDotEnv =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "   git -C /home/dev/projects/chaos-engine", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   .env", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(pathDotEnv, 0, 1, 80, Mode.SINGLE_LINE),
+                "git -C /home/dev/projects/chaos-engine .env");
+
+        List<StyledLine> proseDotfile =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "   Check ignore configuration files", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   .gitignore", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(proseDotfile, 0, 1, 80, Mode.SINGLE_LINE),
+                "Check ignore configuration files .gitignore");
+
+        List<StyledLine> proseFileDotEnv =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "   Update the production config file", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   .env", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(proseFileDotEnv, 0, 1, 80, Mode.SINGLE_LINE),
+                "Update the production config file .env");
+
+        List<StyledLine> proseWordPath =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "   Check the latest build output under", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   scripts/check.py", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(proseWordPath, 0, 1, 80, Mode.SINGLE_LINE),
+                "Check the latest build output under scripts/check.py");
+        Assert.assertFalse(
+                TerminalCopyFormatter.isLogicalContinuation(
+                        proseWordPath.get(0), proseWordPath.get(1), 80));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(proseWordPath, 0, 1, 80, Mode.SMART_MULTILINE),
+                "Check the latest build output under\nscripts/check.py");
+
+        for (String prep : new String[] {"in", "on", "at", "to", "for", "of", "by", "as", "or"}) {
+            List<StyledLine> prepPath =
+                    List.of(
+                            TerminalCopyFormatter.plainStyledLine(
+                                    1L, "   Inspect the generated output stored " + prep, false),
+                            TerminalCopyFormatter.plainStyledLine(2L, "   scripts/check.py", false));
+            Assert.assertEquals(
+                    TerminalCopyFormatter.formatLines(prepPath, 0, 1, 80, Mode.SINGLE_LINE),
+                    "Inspect the generated output stored " + prep + " scripts/check.py",
+                    "Should not fuse preposition: " + prep);
+        }
+
+        List<StyledLine> proseUpperWordPath =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "   CHECK THE LATEST BUILD OUTPUT UNDER", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   scripts/check.py", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(proseUpperWordPath, 0, 1, 80, Mode.SINGLE_LINE),
+                "CHECK THE LATEST BUILD OUTPUT UNDER scripts/check.py");
+
+        List<StyledLine> proseWordExtFile =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "   Inspect generated output from", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   report.json", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(proseWordExtFile, 0, 1, 80, Mode.SINGLE_LINE),
+                "Inspect generated output from report.json");
+
+        List<StyledLine> proseWordDotEnv =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "   Update secret keys inside your", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   .env", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(proseWordDotEnv, 0, 1, 80, Mode.SINGLE_LINE),
+                "Update secret keys inside your .env");
+
+        List<StyledLine> prosePunctDotfile =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "   Update ignore rules inside (your", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   .env), please", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(prosePunctDotfile, 0, 1, 80, Mode.SINGLE_LINE),
+                "Update ignore rules inside (your .env), please");
+
+        // Positive guards: split dot-extension at wrap width, flush guttered TUI border wraps
+        // (including unlisted extensions & compound suffixes), trailing slash, and soft-wrap.
+        List<StyledLine> splitDotExtAtWrap =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "   /home/dev/projects/my-service-app", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   .py", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(splitDotExtAtWrap, 0, 1, 38, Mode.SINGLE_LINE),
+                "/home/dev/projects/my-service-app.py");
+
+        List<StyledLine> gutteredHardWrapTf =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "│   kubectl apply -f cluster-bootstrap│", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                2L, "│   .tf                               │", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(gutteredHardWrapTf, 0, 1, 80, Mode.SINGLE_LINE),
+                "kubectl apply -f cluster-bootstrap.tf");
+
+        List<StyledLine> gutteredHardWrapEnvLocal =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "│   cat /srv/app/config/production-api│", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                2L, "│   .env.local                        │", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(
+                        gutteredHardWrapEnvLocal, 0, 1, 80, Mode.SINGLE_LINE),
+                "cat /srv/app/config/production-api.env.local");
+
+        List<StyledLine> slashDotfile =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "   cat /home/dev/projects/chaos-engine/", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   .gitignore", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(slashDotfile, 0, 1, 80, Mode.SINGLE_LINE),
+                "cat /home/dev/projects/chaos-engine/.gitignore");
+
+        List<StyledLine> softWrapDotfile =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "/home/dev/projects/chaos-engine", true),
+                        TerminalCopyFormatter.plainStyledLine(2L, ".gitignore", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(softWrapDotfile, 0, 1, 80, Mode.SINGLE_LINE),
+                "/home/dev/projects/chaos-engine.gitignore");
+
+        // Soft-wrap with indented continuation bypasses line 671 fast-path and exercises strongWrapEvidence.
+        List<StyledLine> softWrapIndentedDotfile =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "   /home/dev/projects/chaos-engine", true),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   .gitignore", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(
+                        softWrapIndentedDotfile, 0, 1, 80, Mode.SINGLE_LINE),
+                "/home/dev/projects/chaos-engine.gitignore");
+
+        // Leading-only gutter (no right border) must NOT set strongWrapEvidence.
+        String[][] leftOnlyCases = {
+            {"│   git -C /home/dev/projects/chaos-engine", "│   .gitignore", "git -C /home/dev/projects/chaos-engine .gitignore"},
+            {"│   Check the latest build output under", "│   scripts/check.py", "Check the latest build output under scripts/check.py"},
+            {"│   Inspect generated output from", "│   report.json", "Inspect generated output from report.json"},
+            {"│   Update lint config inside", "│   .eslintrc.json", "Update lint config inside .eslintrc.json"},
+        };
+        for (String[] pair : leftOnlyCases) {
+            List<StyledLine> rows =
+                    List.of(
+                            TerminalCopyFormatter.plainStyledLine(1L, pair[0], false),
+                            TerminalCopyFormatter.plainStyledLine(2L, pair[1], false));
+            Assert.assertEquals(
+                    TerminalCopyFormatter.formatLines(rows, 0, 1, 80, Mode.SINGLE_LINE),
+                    pair[2],
+                    "Left-only gutter must not falsely splice: " + pair[0]);
+        }
+
+        // Unlisted prose words and prose colons below wrap width must keep space.
+        String[][] proseAndColonCases = {
+            {"   See the updated deployment config file", "   scripts/check.py", "See the updated deployment config file scripts/check.py"},
+            {"   Please review the updated file", "   config.yaml", "Please review the updated file config.yaml"},
+            {"   Compare the generated output vs", "   report.json", "Compare the generated output vs report.json"},
+            {"   Run the full verification check via", "   scripts/check.py", "Run the full verification check via scripts/check.py"},
+            {"   Inspect generated output from:", "   scripts/check.py", "Inspect generated output from: scripts/check.py"},
+            {"   Please update the following file:", "   config.yaml", "Please update the following file: config.yaml"},
+        };
+        for (String[] pair : proseAndColonCases) {
+            List<StyledLine> rows =
+                    List.of(
+                            TerminalCopyFormatter.plainStyledLine(1L, pair[0], false),
+                            TerminalCopyFormatter.plainStyledLine(2L, pair[1], false));
+            Assert.assertEquals(
+                    TerminalCopyFormatter.formatLines(rows, 0, 1, 80, Mode.SINGLE_LINE),
+                    pair[2],
+                    "Prose/colon row must not falsely splice: " + pair[0]);
+        }
+
+        List<StyledLine> dirTokenNotBlocked =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "   copy the build artifact from src", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "   /main.java", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(dirTokenNotBlocked, 0, 1, 80, Mode.SINGLE_LINE),
+                "copy the build artifact from src/main.java");
     }
 }

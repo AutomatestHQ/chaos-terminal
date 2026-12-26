@@ -962,7 +962,7 @@ final class TerminalCopySheetController {
                                         : "📥 Paste into Text Box",
                                 pal.jumpPillFill,
                                 pal.jumpPillText,
-                                pal.accentCyan);
+                                0);
                 pasteIntoBoxBtn.setOnClickListener(
                         v -> {
                             previewDialog.dismiss();
@@ -1020,7 +1020,7 @@ final class TerminalCopySheetController {
                                     : "Paste & Submit to PTY (⏎)",
                             pal.jumpPillFill,
                             pal.jumpPillText,
-                            pal.accentCyan);
+                            0);
             pasteAndSubmitBtn.setOnClickListener(
                     v -> {
                         previewDialog.dismiss();
@@ -1960,7 +1960,7 @@ final class TerminalCopySheetController {
                         "✍ Write Custom Answer in Text Box",
                         pal.jumpPillFill,
                         pal.jumpPillText,
-                        pal.accentCyan);
+                        0);
         customReplyBtn.setOnClickListener(
                 v -> {
                     sheet.dismiss();
