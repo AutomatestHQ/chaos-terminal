@@ -901,4 +901,103 @@ public final class TerminalCopyFormatterTest {
                 TerminalCopyFormatter.formatLines(dirTokenNotBlocked, 0, 1, 80, Mode.SINGLE_LINE),
                 "copy the build artifact from src/main.java");
     }
+
+    @Test
+    public void singleLineSplicesWrappedVersionSegmentsHyphenPathsAndQuotedHexTails() {
+        // #248: mobile single-line copy corruptions (non-soft-wrapped at narrow width).
+        List<StyledLine> buildToolsVersion =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "/home/dev/Android/Sdk/build-tools/37", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, ".0.0", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(buildToolsVersion, 0, 1, 80, Mode.SINGLE_LINE),
+                "/home/dev/Android/Sdk/build-tools/37.0.0");
+
+        List<StyledLine> buildToolsSubpath =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "/home/dev/Android/Sdk/build-tools/37", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, ".0.0/apksigner", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(buildToolsSubpath, 0, 1, 80, Mode.SINGLE_LINE),
+                "/home/dev/Android/Sdk/build-tools/37.0.0/apksigner");
+
+        List<StyledLine> platformHyphenPath =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "/home/dev/Android/Sdk/platforms/android", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "-37.2/android.jar", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(platformHyphenPath, 0, 1, 80, Mode.SINGLE_LINE),
+                "/home/dev/Android/Sdk/platforms/android-37.2/android.jar");
+
+        List<StyledLine> quotedHexNonSoftWrap =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L,
+                                "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f",
+                                false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "96\"", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(quotedHexNonSoftWrap, 0, 1, 80, Mode.SINGLE_LINE),
+                "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f96\"");
+
+        List<StyledLine> quotedHexSoftWrap =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L,
+                                "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f",
+                                true),
+                        TerminalCopyFormatter.plainStyledLine(2L, "96\"", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(quotedHexSoftWrap, 0, 1, 80, Mode.SINGLE_LINE),
+                "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f96\"");
+
+        // Negative guards: standalone dotfiles, numeric flags, short non-digest tokens, and
+        // snug right-bordered prose box (#211 residual) stay space-separated.
+        List<StyledLine> lsDotEnv =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(1L, "ls", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, ".env", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(lsDotEnv, 0, 1, 80, Mode.SINGLE_LINE),
+                "ls .env");
+
+        List<StyledLine> pathNumericFlag =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "tail /home/dev/Android/Sdk/build.log", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "-10", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(pathNumericFlag, 0, 1, 80, Mode.SINGLE_LINE),
+                "tail /home/dev/Android/Sdk/build.log -10");
+
+        List<StyledLine> nonHexAfterLongHex =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "zz\"", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(nonHexAfterLongHex, 0, 1, 80, Mode.SINGLE_LINE),
+                "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90 zz\"");
+
+        List<StyledLine> shortWordHexLookalike =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(1L, "echo some prefix word deadbeef", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "12", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(shortWordHexLookalike, 0, 1, 80, Mode.SINGLE_LINE),
+                "echo some prefix word deadbeef 12");
+
+        List<StyledLine> snugProseBoxDotEnv =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "│   Check the config file inside│", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                2L, "│   .env                        │", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(snugProseBoxDotEnv, 0, 1, 80, Mode.SINGLE_LINE),
+                "Check the config file inside .env");
+    }
 }

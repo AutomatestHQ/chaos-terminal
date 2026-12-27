@@ -1553,6 +1553,56 @@ class ProvisioningParityTests(unittest.TestCase):
                 self.assertGreaterEqual(len(fsync_calls), 1, f"{label}: atomic writer did not call os.fsync()")
                 self.assertEqual(len(replace_calls), 1, f"{label}: atomic writer did not call os.replace()")
 
+    def test_build_apk_run_apksigner_native_access_gating(self) -> None:
+        bash_exe = shutil.which("bash")
+        if not bash_exe:
+            self.skipTest("bash not available on PATH")
+        build_apk = SCRIPTS_DIR.parent / "android-app" / "build-apk.sh"
+        script_text = build_apk.read_text(encoding="utf-8")
+        marker_start = script_text.index("run_apksigner() {")
+        marker_end = script_text.index("\n}\n", marker_start) + 3
+        fn_body = script_text[marker_start:marker_end]
+        if os.name == "nt":
+            self.assertIn("--enable-native-access=ALL-UNNAMED", fn_body)
+            self.assertIn("-J-enable-native-access=ALL-UNNAMED", fn_body)
+            self.assertNotIn("-J--enable-native-access", fn_body)
+            return
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            stub_java = tmp / "java"
+            stub_java.write_text("#!/bin/sh\nprintf 'JAVA %s\\n' \"$*\"\n", encoding="utf-8", newline="\n")
+            os.chmod(stub_java, 0o700)
+            bt_dir = tmp / "bt"
+            (bt_dir / "lib").mkdir(parents=True)
+            jar_path = bt_dir / "lib" / "apksigner.jar"
+            jar_path.write_bytes(b"JAR")
+            wrapper = bt_dir / "apksigner"
+            wrapper.write_text("#!/bin/sh\nprintf 'WRAP %s\\n' \"$*\"\n", encoding="utf-8", newline="\n")
+            os.chmod(wrapper, 0o700)
+            wrapper_only = tmp / "wrapper-only"
+            wrapper_only.mkdir()
+            wo_bin = wrapper_only / "apksigner"
+            wo_bin.write_text("#!/bin/sh\nprintf 'WRAP %s\\n' \"$*\"\n", encoding="utf-8", newline="\n")
+            os.chmod(wo_bin, 0o700)
+
+            env = {"PATH": f"{tmp}:/usr/bin:/bin"}
+            probe = (
+                "set -euo pipefail\n"
+                "to_host_path() { printf '%s\\n' \"$1\"; }\n"
+                + fn_body
+                + f"\nAPKSIGNER='{wrapper}'\n"
+                + "JDK_MAJOR=25 run_apksigner verify foo.apk\n"
+                + "JDK_MAJOR=21 run_apksigner verify foo.apk\n"
+                + f"APKSIGNER='{wo_bin}'\n"
+                + "JDK_MAJOR=25 run_apksigner sign foo.apk\n"
+            )
+            proc = subprocess.run([bash_exe, "-c", probe], env=env, capture_output=True, text=True, check=True)
+            lines = proc.stdout.strip().splitlines()
+            self.assertEqual(lines[0], f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {jar_path} verify foo.apk")
+            self.assertEqual(lines[1], "WRAP verify foo.apk")
+            self.assertEqual(lines[2], "WRAP -J-enable-native-access=ALL-UNNAMED sign foo.apk")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

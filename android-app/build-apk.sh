@@ -219,9 +219,11 @@ validate_jdk_preflight() {
     echo "fix-next: Align PATH with JAVA_HOME: export PATH=\"\$JAVA_HOME/bin:\$PATH\"" >&2
     exit 1
   fi
+  JDK_MAJOR="$path_javac_major"
   echo "[preflight] JDK verified: javac/java major=$path_javac_major (--release 17 compatible)"
 }
 
+JDK_MAJOR=0
 validate_jdk_preflight
 
 discover_android_sdk_root() {
@@ -951,9 +953,32 @@ if [ ! -f "$KEYSTORE_PATH" ]; then
   )
 fi
 
+run_apksigner() {
+  if [ "${JDK_MAJOR:-0}" -ge 24 ]; then
+    local apksigner_dir apksigner_jar
+    apksigner_dir="$(dirname "$APKSIGNER")"
+    if [ -f "$apksigner_dir/lib/apksigner.jar" ]; then
+      apksigner_jar="$apksigner_dir/lib/apksigner.jar"
+    elif [ -f "$apksigner_dir/apksigner.jar" ]; then
+      apksigner_jar="$apksigner_dir/apksigner.jar"
+    else
+      apksigner_jar=""
+    fi
+    if [ -n "$apksigner_jar" ]; then
+      # Invoke apksigner.jar directly so --enable-native-access=ALL-UNNAMED avoids both
+      # the AOSP wrapper's single-hyphen -J bug and Windows apksigner.bat '=' splitting.
+      java -Xmx1024M --enable-native-access=ALL-UNNAMED -jar "$(to_host_path "$apksigner_jar")" "$@"
+      return
+    fi
+    "$APKSIGNER" -J-enable-native-access=ALL-UNNAMED "$@"
+    return
+  fi
+  "$APKSIGNER" "$@"
+}
+
 CHAOSTERM_BUILD_KS_PASS="$STORE_PASS" \
 CHAOSTERM_BUILD_KEY_PASS="$KEY_PASS" \
-"$APKSIGNER" sign \
+run_apksigner sign \
   --ks "$(to_host_path "$KEYSTORE_PATH")" \
   --ks-pass env:CHAOSTERM_BUILD_KS_PASS \
   --key-pass env:CHAOSTERM_BUILD_KEY_PASS \
@@ -964,6 +989,6 @@ CHAOSTERM_BUILD_KEY_PASS="$KEY_PASS" \
   --out "$(to_host_path "$SIGNED_APK")" \
   "$(to_host_path "$ALIGNED_APK")"
 
-"$APKSIGNER" verify --verbose --print-certs "$(to_host_path "$SIGNED_APK")"
+run_apksigner verify --verbose --print-certs "$(to_host_path "$SIGNED_APK")"
 APK_BYTES="$(wc -c < "$SIGNED_APK" | tr -d '[:space:]')"
 echo "=== BUILD SUCCEEDED: $SIGNED_APK (${APK_BYTES} bytes) ==="
