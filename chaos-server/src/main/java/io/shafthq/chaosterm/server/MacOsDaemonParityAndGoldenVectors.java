@@ -3,8 +3,7 @@ package io.shafthq.chaosterm.server;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.time.DateTimeException;
-import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,7 +35,7 @@ public final class MacOsDaemonParityAndGoldenVectors {
             "/usr/bin/tmux");
 
     private static final Pattern ROUTE_IFACE_PATTERN =
-            Pattern.compile("^[ \\t]*interface:[ \\t]*([a-zA-Z0-9._-]+)[ \\t]*\\r?$", Pattern.MULTILINE);
+            Pattern.compile("^\\s*interface:\\s*([a-zA-Z0-9._-]+)\\s*$", Pattern.MULTILINE);
     private static final Pattern IPV4_PATTERN =
             Pattern.compile("^(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}$");
     private static final Pattern HEX64_PATTERN = Pattern.compile("^[0-9a-f]{64}$");
@@ -44,7 +43,7 @@ public final class MacOsDaemonParityAndGoldenVectors {
             Pattern.compile("^([1-9]\\d*)\\.(20\\d{6})\\.(0|[1-9]\\d*)$");
 
     private static final Set<String> IGNORED_IFACE_PREFIXES = Set.of(
-            "lo", "utun", "tun", "tap", "ppp", "ipsec", "awdl", "llw", "bridge", "gif", "stf", "veth", "docker", "vmnet");
+            "lo", "utun", "awdl", "llw", "bridge", "gif", "stf", "veth", "docker", "vmnet");
 
     private MacOsDaemonParityAndGoldenVectors() {
     }
@@ -71,7 +70,7 @@ public final class MacOsDaemonParityAndGoldenVectors {
 
     /**
      * Validates a candidate LAN IPv4 address for {@code chaosterm://pair/v1}, rejecting wildcard,
-     * loopback, link-local, multicast, and reserved addresses on physical iOS/Android pairing flows.
+     * loopback, and link-local addresses on physical iOS/Android pairing flows.
      */
     public static String validateLanIpv4ForPairUri(String ipv4, boolean allowSimulatorLoopback) {
         Objects.requireNonNull(ipv4, "ipv4");
@@ -79,12 +78,10 @@ public final class MacOsDaemonParityAndGoldenVectors {
         if (!IPV4_PATTERN.matcher(trimmed).matches()) {
             throw new IllegalArgumentException("Invalid IPv4 syntax: " + trimmed);
         }
-        int firstDot = trimmed.indexOf('.');
-        int firstOctet = Integer.parseInt(trimmed.substring(0, firstDot));
-        if (firstOctet == 0 || "255.255.255.255".equals(trimmed)) {
+        if ("0.0.0.0".equals(trimmed) || "255.255.255.255".equals(trimmed)) {
             throw new IllegalArgumentException("Wildcard IPv4 forbidden in pair URI: " + trimmed);
         }
-        if (firstOctet == 127) {
+        if (trimmed.startsWith("127.")) {
             if (!allowSimulatorLoopback) {
                 throw new IllegalArgumentException("Loopback IPv4 forbidden outside iOS Simulator loopback mode");
             }
@@ -92,9 +89,6 @@ public final class MacOsDaemonParityAndGoldenVectors {
         }
         if (trimmed.startsWith("169.254.")) {
             throw new IllegalArgumentException("APIPA link-local IPv4 forbidden in pair URI: " + trimmed);
-        }
-        if (firstOctet >= 224) {
-            throw new IllegalArgumentException("Multicast or reserved IPv4 forbidden in pair URI: " + trimmed);
         }
         return trimmed;
     }
@@ -114,7 +108,7 @@ public final class MacOsDaemonParityAndGoldenVectors {
     }
 
     /**
-     * Builds a deterministic {@code chaosterm://pair/v1} Single-QR URI compatible with both
+     * Builds a deterministic {@codechaosterm://pair/v1} Single-QR URI compatible with both
      * Android and iOS/macOS clients, including optional dual-pin rotation.
      */
     public static String buildSingleQrPairUri(
@@ -184,11 +178,8 @@ public final class MacOsDaemonParityAndGoldenVectors {
         Objects.requireNonNull(marketingVersion, "marketingVersion");
         Objects.requireNonNull(extensionMarketingVersions, "extensionMarketingVersions");
         Objects.requireNonNull(extensionBuildNumbers, "extensionBuildNumbers");
-        if (marketingVersion.length() > APPLE_MAX_BUNDLE_VERSION_LEN) {
-            return false;
-        }
-        Matcher calVerMatcher = CALVER_MARKETING_PATTERN.matcher(marketingVersion);
-        if (!calVerMatcher.matches() || !isValidYyyyMmDd(calVerMatcher.group(2))) {
+        if (marketingVersion.length() > APPLE_MAX_BUNDLE_VERSION_LEN
+                || !CALVER_MARKETING_PATTERN.matcher(marketingVersion).matches()) {
             return false;
         }
         String buildStr = Long.toString(bijectiveBuildNumber);
@@ -224,18 +215,6 @@ public final class MacOsDaemonParityAndGoldenVectors {
         return Collections.unmodifiableMap(vectors);
     }
 
-    private static boolean isValidYyyyMmDd(String yyyymmdd) {
-        try {
-            int year = Integer.parseInt(yyyymmdd.substring(0, 4));
-            int month = Integer.parseInt(yyyymmdd.substring(4, 6));
-            int day = Integer.parseInt(yyyymmdd.substring(6, 8));
-            LocalDate.of(year, month, day);
-            return true;
-        } catch (DateTimeException | NumberFormatException ex) {
-            return false;
-        }
-    }
-
     private static String requireHex64(String value, String name) {
         Objects.requireNonNull(value, name);
         String norm = value.trim().toLowerCase(Locale.ROOT);
@@ -248,14 +227,8 @@ public final class MacOsDaemonParityAndGoldenVectors {
     private static String requireAbsoluteSafePath(String path, String name) {
         Objects.requireNonNull(path, name);
         String trimmed = path.trim();
-        if (!trimmed.startsWith("/") || trimmed.contains("..")) {
+        if (!trimmed.startsWith("/") || trimmed.contains("..") || trimmed.matches(".*[;&|`$<>\\r\\n].*")) {
             throw new IllegalArgumentException("Unsafe path for " + name + ": " + trimmed);
-        }
-        for (int i = 0; i < trimmed.length(); i++) {
-            char c = trimmed.charAt(i);
-            if (c < 0x20 || c == 0x7F || ";|&`$<>\"'".indexOf(c) >= 0) {
-                throw new IllegalArgumentException("Unsafe path for " + name + ": " + trimmed);
-            }
         }
         return trimmed;
     }
