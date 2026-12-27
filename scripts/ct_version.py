@@ -188,7 +188,7 @@ def write_release_meta(repo_root: Path, out_path: Path, **kwargs: Any) -> dict[s
         | getattr(os, "O_BINARY", 0)
     )
     try:
-        fd = os.open(str(out_path), flags, 0o644)
+        fd = os.open(str(out_path), flags, 0o600)
     except OSError as exc:
         raise ValueError(f"Refusing to write RELEASE_META path (symlink, FIFO, or open error): {out_path}") from exc
     try:
