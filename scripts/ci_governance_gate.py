@@ -2702,20 +2702,56 @@ def _check_caliber_duo_assets(repo_root: Path) -> list[str]:
         if mf.get(key) != expected_val:
             errors.append(f"{mf_rel}: {key}={mf.get(key)!r} != {expected_val!r}")
 
+    pending_present = "pendingUpstream" in mf
     pending_raw = mf.get("pendingUpstream")
-    if pending_raw is not None and not isinstance(pending_raw, dict):
-        errors.append(f"{mf_rel}: pendingUpstream must be an object")
-        pending_raw = {}
-    corrupt_raw = (pending_raw or {}).get("corruptWoff2", [])
     corrupt_files: set[str] = set()
-    if not isinstance(corrupt_raw, list):
-        errors.append(f"{mf_rel}: pendingUpstream.corruptWoff2 must be a list")
+    missing_ttfs: set[str] = set()
+    canonical_woff2_set = frozenset({
+        "CaliberDisplay-Bold.woff2",
+        "CaliberDisplay-SemiBold.woff2",
+        "CaliberText-Medium.woff2",
+        "CaliberText-Regular.woff2",
+    })
+    android_ttf_map = {
+        "CaliberDisplay-Bold.ttf": "caliber_display_bold.ttf",
+        "CaliberDisplay-SemiBold.ttf": "caliber_display_semibold.ttf",
+        "CaliberText-Medium.ttf": "caliber_text_medium.ttf",
+        "CaliberText-Regular.ttf": "caliber_text_regular.ttf",
+    }
+    if pending_present:
+        if not isinstance(pending_raw, dict):
+            errors.append(f"{mf_rel}: pendingUpstream must be an object")
+            pending_raw = {}
+        else:
+            unk_pending = sorted(set(pending_raw) - {"sourceFolderId", "corruptWoff2", "missingTtfMasters"})
+            if unk_pending:
+                errors.append(f"{mf_rel}: pendingUpstream has unknown keys {unk_pending}")
+            if "sourceFolderId" in pending_raw and (not isinstance(pending_raw["sourceFolderId"], str) or not pending_raw["sourceFolderId"].strip()):
+                errors.append(f"{mf_rel}: pendingUpstream.sourceFolderId must be a non-empty string")
+            if "corruptWoff2" in pending_raw:
+                corrupt_raw = pending_raw["corruptWoff2"]
+                if not isinstance(corrupt_raw, list):
+                    errors.append(f"{mf_rel}: pendingUpstream.corruptWoff2 must be a list")
+                else:
+                    for item in corrupt_raw:
+                        if not isinstance(item, dict) or not _is_safe_woff2_name(item.get("file")):
+                            errors.append(f"{mf_rel}: unsafe or invalid corruptWoff2 entry {item!r}")
+                            continue
+                        corrupt_files.add(item["file"].casefold())
+            if "missingTtfMasters" in pending_raw:
+                missing_ttf_raw = pending_raw["missingTtfMasters"]
+                if not isinstance(missing_ttf_raw, list):
+                    errors.append(f"{mf_rel}: pendingUpstream.missingTtfMasters must be a list")
+                else:
+                    for item in missing_ttf_raw:
+                        if not isinstance(item, str) or item not in android_ttf_map:
+                            errors.append(f"{mf_rel}: unsafe or unknown missingTtfMasters entry {item!r}")
+                            continue
+                        missing_ttfs.add(item)
+            if not corrupt_files and not missing_ttfs:
+                errors.append(f"{mf_rel}: pendingUpstream must not be empty")
     else:
-        for item in corrupt_raw:
-            if not isinstance(item, dict) or not _is_safe_woff2_name(item.get("file")):
-                errors.append(f"{mf_rel}: unsafe or invalid corruptWoff2 entry {item!r}")
-                continue
-            corrupt_files.add(item["file"].casefold())
+        pending_raw = {}
 
     fonts_raw = mf.get("fonts")
     if not isinstance(fonts_raw, list) or not fonts_raw:
@@ -2723,6 +2759,7 @@ def _check_caliber_duo_assets(repo_root: Path) -> list[str]:
         fonts_raw = []
 
     expected_meta: dict[str, tuple[str, int]] = {}
+    declared_woff2_cf: set[str] = set()
     for entry in fonts_raw:
         if not isinstance(entry, dict) or not isinstance(entry.get("woff2"), dict):
             errors.append(f"{mf_rel}: invalid font entry")
@@ -2732,6 +2769,7 @@ def _check_caliber_duo_assets(repo_root: Path) -> list[str]:
         if not _is_safe_woff2_name(wfile):
             errors.append(f"{mf_rel}: unsafe woff2.file {wfile!r}")
             continue
+        declared_woff2_cf.add(wfile.casefold())
         wrel = f"assets/fonts/caliber-duo/{wfile}"
         if wfile.casefold() in corrupt_files:
             if (fonts_dir / wfile).exists() or (fonts_dir / wfile).is_symlink():
@@ -2767,6 +2805,11 @@ def _check_caliber_duo_assets(repo_root: Path) -> list[str]:
         w2_err = _validate_woff2_bytes(raw)
         if w2_err is not None:
             errors.append(f"{wrel}: {w2_err}")
+
+    for unk_c in sorted(corrupt_files - declared_woff2_cf):
+        errors.append(f"{mf_rel}: unknown pendingUpstream.corruptWoff2 entry {unk_c!r}")
+    if (declared_woff2_cf | corrupt_files) != {n.casefold() for n in canonical_woff2_set}:
+        errors.append(f"{mf_rel}: WOFF2 coverage {sorted(declared_woff2_cf | corrupt_files)} != {sorted(n.casefold() for n in canonical_woff2_set)}")
 
     allowed_files = {"caliber-duo-font-manifest.json", "caliber-duo.css"} | set(expected_meta)
     for disk_entry in sorted(fonts_dir.rglob("*")):
@@ -2845,6 +2888,77 @@ def _check_caliber_duo_assets(repo_root: Path) -> list[str]:
             seen_rules.add(fname)
         for missing_rule in sorted(set(expected_meta) - seen_rules):
             errors.append(f"{css_rel}: missing @font-face rule for {missing_rule}")
+        css_no_ff = re.sub(r"@font-face\s*\{[^}]*\}", "", css_clean, flags=re.I)
+        if not re.search(r"(?:^|[;{])\s*--caliber-font-mono\s*:\s*['\"]JetBrains Mono['\"]", css_no_ff, re.M):
+            errors.append(f"{css_rel}: --caliber-font-mono must preserve 'JetBrains Mono'")
+
+    android_root = repo_root / "android-app"
+    res_font_dir = android_root / "src" / "main" / "res" / "font"
+    if android_root.is_symlink() or (android_root / "src").is_symlink() or (android_root / "src" / "main").is_symlink() or (android_root / "src" / "main" / "res").is_symlink() or res_font_dir.is_symlink():
+        errors.append("android-app/src/main/res/font: symlink ancestor or directory forbidden")
+    elif res_font_dir.exists() and not res_font_dir.is_dir():
+        errors.append("android-app/src/main/res/font: expected directory")
+    elif res_font_dir.is_dir() or (android_root.is_dir() and missing_ttfs != set(android_ttf_map)):
+        if not res_font_dir.is_dir():
+            errors.append("android-app/src/main/res/font: missing Android Caliber Duo TTF directory")
+        else:
+            expected_res_ttfs: set[str] = set()
+            seen_tfiles_cf: set[str] = set()
+            for entry in fonts_raw:
+                if not isinstance(entry, dict):
+                    continue
+                tmeta = entry.get("ttf")
+                if tmeta is None:
+                    if not pending_present or not missing_ttfs:
+                        errors.append(f"{mf_rel}: missing or invalid ttf object in font entry")
+                    continue
+                if not isinstance(tmeta, dict):
+                    errors.append(f"{mf_rel}: missing or invalid ttf object in font entry")
+                    continue
+                tfile = tmeta.get("file")
+                if not isinstance(tfile, str) or tfile not in android_ttf_map:
+                    errors.append(f"{mf_rel}: unexpected ttf.file {tfile!r}")
+                    continue
+                if tfile.casefold() in seen_tfiles_cf:
+                    errors.append(f"{mf_rel}: duplicate ttf.file {tfile!r}")
+                    continue
+                seen_tfiles_cf.add(tfile.casefold())
+                if tfile in missing_ttfs:
+                    continue
+                res_name = android_ttf_map[tfile]
+                expected_res_ttfs.add(res_name)
+                rrel = f"android-app/src/main/res/font/{res_name}"
+                rpath, r_err = _resolve_confined_manifest_path(res_font_dir, res_name, rrel)
+                if r_err is not None or rpath is None:
+                    errors.append(r_err or f"{rrel}: missing Android TTF asset")
+                    continue
+                exp_tbytes = tmeta.get("bytes")
+                exp_tsha = tmeta.get("sha256")
+                if type(exp_tbytes) is not int or exp_tbytes <= 0 or not isinstance(exp_tsha, str) or not re.fullmatch(r"[0-9a-f]{64}", exp_tsha):
+                    errors.append(f"{mf_rel}: invalid ttf metadata for {tfile}")
+                    continue
+                try:
+                    traw = rpath.read_bytes()
+                except OSError as exc:
+                    errors.append(f"{rrel}: unable to read TTF ({exc})")
+                    continue
+                if len(traw) != exp_tbytes:
+                    errors.append(f"{rrel}: byte length {len(traw)} != manifest {exp_tbytes}")
+                if hashlib.sha256(traw).hexdigest() != exp_tsha:
+                    errors.append(f"{rrel}: sha256 mismatch against caliber-duo-font-manifest.json")
+                if len(traw) < 12 or traw[:4] != b"\x00\x01\x00\x00":
+                    errors.append(f"{rrel}: invalid TrueType magic")
+            wanted_res_ttfs = set(android_ttf_map.values()) - {android_ttf_map[m] for m in missing_ttfs if m in android_ttf_map}
+            if expected_res_ttfs != wanted_res_ttfs:
+                errors.append(f"{mf_rel}: Android TTF coverage {sorted(expected_res_ttfs)} != {sorted(wanted_res_ttfs)}")
+            for disk_entry in sorted(res_font_dir.rglob("*")):
+                rel_sub = disk_entry.relative_to(res_font_dir).as_posix()
+                if disk_entry.is_symlink():
+                    errors.append(f"android-app/src/main/res/font/{rel_sub}: symlink forbidden")
+                elif disk_entry.is_dir():
+                    errors.append(f"android-app/src/main/res/font/{rel_sub}: unexpected subdirectory")
+                elif disk_entry.is_file() and rel_sub not in expected_res_ttfs:
+                    errors.append(f"android-app/src/main/res/font/{rel_sub}: unlisted Android font file")
 
     return errors
 
