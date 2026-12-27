@@ -28,8 +28,8 @@ Forbidden in all `ChaosTerminal` brand/icon assets: `#005596` (Krypton Sapphire,
 
 ## Caliber Duo v1.0.0 Wide-Header Lockups & Fonts (`CAL-FONT-CT-E1`, `#218`)
 
-Synced from `AutomatestHQ/automatest-brain@7e3674ec` (`brand/caliber-v2/`):
+Synced from `AutomatestHQ/automatest-brain@8357f02afd` (`brand/caliber-v2/`):
 
 - [`../../assets/brand/chaos-terminal-lockup-light.svg`](../../assets/brand/chaos-terminal-lockup-light.svg) · [`../../assets/brand/chaos-terminal-lockup-dark.svg`](../../assets/brand/chaos-terminal-lockup-dark.svg) (`1148.7x240`, Space-Separated Title Case `Chaos Terminal`, `0%` `#005596` Sapphire).
-- [`../../assets/fonts/caliber-duo/`](../../assets/fonts/caliber-duo/caliber-duo-font-manifest.json): verified `CaliberDisplay-SemiBold.woff2`, `CaliberText-Medium.woff2`, `CaliberText-Regular.woff2`, `caliber-duo.css`, and `caliber-duo-font-manifest.json`.
-- **`pendingUpstream` (omitted honestly until clean upstream upload):** `CaliberDisplay-Bold.woff2` (Drive `1L1TP2_GBbolctWyJ8m7n-CFrv9ADqkaK` truncated to `3503 B` vs expected `3504 B`, Brotli decompression failure; `@font-face` rule omitted from `caliber-duo.css`) and `.ttf` masters (`CaliberDisplay-Bold.ttf`, `CaliberDisplay-SemiBold.ttf`, `CaliberText-Regular.ttf`) for `android-app/src/main/res/font/`.
+- [`../../assets/fonts/caliber-duo/`](../../assets/fonts/caliber-duo/caliber-duo-font-manifest.json): all 4 verified `.woff2` files (`CaliberDisplay-Bold.woff2`, `CaliberDisplay-SemiBold.woff2`, `CaliberText-Medium.woff2`, `CaliberText-Regular.woff2`), `caliber-duo.css` (weights `700/600/500/400`; preserves `'JetBrains Mono'`), and `caliber-duo-font-manifest.json` (no `pendingUpstream`).
+- `android-app/src/main/res/font/`: all 4 verified TrueType masters (`caliber_display_bold.ttf`, `caliber_display_semibold.ttf`, `caliber_text_medium.ttf`, `caliber_text_regular.ttf`).

@@ -1823,14 +1823,80 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
         import shutil
         import struct
 
-        # 1. Real repo assets/brand & assets/fonts/caliber-duo pass cleanly
+        # 1. Real repo assets/brand, assets/fonts/caliber-duo & android-app/src/main/res/font pass cleanly
         self.assertEqual(cgg._check_caliber_duo_assets(REPO_ROOT), [])
+        mf_real = json.loads((REPO_ROOT / "assets/fonts/caliber-duo/caliber-duo-font-manifest.json").read_text(encoding="utf-8"))
+        self.assertNotIn("pendingUpstream", mf_real)
+        css_real = (REPO_ROOT / "assets/fonts/caliber-duo/caliber-duo.css").read_text(encoding="utf-8")
+        self.assertIn("url('./CaliberDisplay-Bold.woff2')", css_real)
+        self.assertIn("'JetBrains Mono'", css_real)
+
+        # 1b. Android TTF tamper/unlisted file, omitted ttf, unknown missingTtfMasters, duplicate ttf, symlink ancestor, comment-only mono
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            shutil.copytree(REPO_ROOT / "assets", root / "assets")
+            shutil.copytree(REPO_ROOT / "android-app/src/main/res/font", root / "android-app/src/main/res/font")
+            (root / "android-app/src/main/res/font/caliber_display_bold.ttf").write_bytes(b"BAD!" * 4)
+            (root / "android-app/src/main/res/font/rogue.ttf").write_bytes(b"x")
+            errs = cgg._check_caliber_duo_assets(root)
+            self.assertTrue(any("caliber_display_bold.ttf: invalid TrueType magic" in e for e in errs), errs)
+            self.assertTrue(any("rogue.ttf: unlisted Android font file" in e for e in errs), errs)
+
+            mf_p = root / "assets/fonts/caliber-duo/caliber-duo-font-manifest.json"
+            no_ttf = json.loads(json.dumps(mf_real))
+            for ent in no_ttf["fonts"]:
+                ent.pop("ttf", None)
+            mf_p.write_text(json.dumps(no_ttf), encoding="utf-8")
+            e_nottf = cgg._check_caliber_duo_assets(root)
+            self.assertTrue(any("missing or invalid ttf object" in e for e in e_nottf), e_nottf)
+            self.assertTrue(any("Android TTF coverage" in e for e in e_nottf), e_nottf)
+
+            bad_mf = json.loads(json.dumps(mf_real))
+            bad_mf["pendingUpstream"] = {"missingTtfMasters": ["Unknown.ttf", 123]}
+            bad_mf["fonts"][1]["ttf"]["file"] = bad_mf["fonts"][0]["ttf"]["file"]
+            mf_p.write_text(json.dumps(bad_mf), encoding="utf-8")
+            e_bad = cgg._check_caliber_duo_assets(root)
+            self.assertTrue(any("unsafe or unknown missingTtfMasters entry" in e for e in e_bad), e_bad)
+            self.assertTrue(any("duplicate ttf.file" in e for e in e_bad), e_bad)
+
+            css_p = root / "assets/fonts/caliber-duo/caliber-duo.css"
+            css_p.write_text("/* 'JetBrains Mono' */\n" + css_real.replace("'JetBrains Mono'", "'IBM Plex Mono'"), encoding="utf-8")
+            self.assertTrue(any("--caliber-font-mono must preserve 'JetBrains Mono'" in e for e in cgg._check_caliber_duo_assets(root)))
+
+            # Adv R2 regressions: unknown corruptWoff2, missing res/font with partial pending TTF, non-dict ttf with pending TTF
+            r2_mf = json.loads(json.dumps(mf_real))
+            r2_mf["pendingUpstream"] = {"corruptWoff2": [{"file": "NonExistent.woff2"}]}
+            mf_p.write_text(json.dumps(r2_mf), encoding="utf-8")
+            self.assertTrue(any("unknown pendingUpstream.corruptWoff2" in e for e in cgg._check_caliber_duo_assets(root)))
+
+            r2_mf2 = json.loads(json.dumps(mf_real))
+            r2_mf2["pendingUpstream"] = {"missingTtfMasters": ["CaliberDisplay-Bold.ttf"]}
+            r2_mf2["fonts"][0]["ttf"] = "garbage"
+            mf_p.write_text(json.dumps(r2_mf2), encoding="utf-8")
+            shutil.rmtree(root / "android-app/src/main/res/font")
+            e_r2 = cgg._check_caliber_duo_assets(root)
+            self.assertTrue(any("missing Android Caliber Duo TTF directory" in e for e in e_r2), e_r2)
+            (root / "android-app/src/main/res/font").mkdir(parents=True)
+            e_r2b = cgg._check_caliber_duo_assets(root)
+            self.assertTrue(any("missing or invalid ttf object" in e for e in e_r2b), e_r2b)
+
+        with tempfile.TemporaryDirectory() as tmpdir, tempfile.TemporaryDirectory() as extdir:
+            root = Path(tmpdir)
+            shutil.copytree(REPO_ROOT / "assets", root / "assets")
+            (root / "android-app/src/main/res").mkdir(parents=True)
+            os.symlink(extdir, root / "android-app/src/main/res/font")
+            errs = cgg._check_caliber_duo_assets(root)
+            self.assertTrue(any("android-app/src/main/res/font: symlink ancestor or directory forbidden" in e for e in errs), errs)
 
         # 2. Mutated copy catches corrupt Bold WOFF2, @font-face leak, remote URL, wrong aria-label,
         #    comment-in-string spoof, @import, backslash escape, subdir/uppercase/ttf, and EVIL.SVG
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             shutil.copytree(REPO_ROOT / "assets", root / "assets")
+            mf_p = root / "assets/fonts/caliber-duo/caliber-duo-font-manifest.json"
+            mf = json.loads(mf_p.read_text(encoding="utf-8"))
+            mf["pendingUpstream"] = {"corruptWoff2": [{"file": "CaliberDisplay-Bold.woff2"}]}
+            mf_p.write_text(json.dumps(mf), encoding="utf-8")
             (root / "assets/fonts/caliber-duo/CaliberDisplay-Bold.woff2").write_bytes(b"corrupt")
             (root / "assets/fonts/caliber-duo/sub").mkdir()
             (root / "assets/fonts/caliber-duo/sub/CaliberDisplay-Bold.woff2").write_bytes(b"nested")
@@ -1893,6 +1959,7 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             )
             mf_p = root / "assets/fonts/caliber-duo/caliber-duo-font-manifest.json"
             mf = json.loads(mf_p.read_text(encoding="utf-8"))
+            mf["pendingUpstream"] = {"corruptWoff2": [{"file": "CaliberDisplay-Bold.woff2"}]}
             mf["fonts"].append({"family": "Caliber Display", "weight": 700, "woff2": {"file": "caliberdisplay-bold.woff2", "bytes": 48, "sha256": "0" * 64}})
             (root / "assets/fonts/caliber-duo/caliberdisplay-bold.woff2").write_bytes(b"x" * 48)
             mf_p.write_text(json.dumps(mf), encoding="utf-8")
