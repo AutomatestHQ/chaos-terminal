@@ -70,8 +70,11 @@ def discover_git_semver_tags(repo_root: Path) -> list[str]:
             cwd=str(repo_root),
             capture_output=True,
             text=True,
+            timeout=30,
             check=False,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("git tag -l v* timed out while checking CalVer tag monotonicity.") from exc
     except OSError:
         return []
     if proc.returncode != 0:
@@ -99,8 +102,11 @@ def discover_git_calver_tags(repo_root: Path) -> list[str]:
             cwd=str(repo_root),
             capture_output=True,
             text=True,
+            timeout=30,
             check=False,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("git tag -l v* timed out while checking CalVer tag monotonicity.") from exc
     except OSError:
         return []
     if proc.returncode != 0:
@@ -129,6 +135,7 @@ def _is_full_git_checkout(repo_root: Path) -> bool:
             cwd=str(repo_root),
             capture_output=True,
             text=True,
+            timeout=30,
             check=False,
         )
         if shallow_proc.returncode != 0 or shallow_proc.stdout.strip().lower() != "false":
@@ -138,10 +145,11 @@ def _is_full_git_checkout(repo_root: Path) -> bool:
             cwd=str(repo_root),
             capture_output=True,
             text=True,
+            timeout=30,
             check=False,
         )
         return head_proc.returncode == 0
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
 

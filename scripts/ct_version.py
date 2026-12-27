@@ -297,37 +297,39 @@ def embed_release_meta_in_jar(jar_path: Path, meta_path: Path) -> dict[str, Any]
         st = os.fstat(jar_fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"Target JAR must be a regular non-symlink file: {jar_path}")
-        orig_mode = stat.S_IMODE(st.st_mode)
-        with tempfile.NamedTemporaryFile(
-            dir=jar_path.parent,
-            delete=False,
-            prefix=".embed-meta-",
-            suffix=".jar",
-        ) as tmp_fh:
-            tmp_path = Path(tmp_fh.name)
+        orig_mode = stat.S_IMODE(st.st_mode) & 0o777
         with os.fdopen(jar_fd, "rb") as jar_fh:
             jar_fd = -1
-            with (
-                zipfile.ZipFile(jar_fh, "r") as zin,
-                zipfile.ZipFile(tmp_path, "w") as zout,
-            ):
-                for info in zin.infolist():
-                    if info.filename == EMBEDDED_META_JAR_ENTRY:
-                        continue
-                    out_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
-                    out_info.compress_type = info.compress_type
-                    out_info.create_system = info.create_system
-                    out_info.external_attr = info.external_attr
-                    out_info.extra = info.extra
-                    out_info.comment = info.comment
-                    zout.writestr(out_info, zin.read(info))
-                meta_info = zipfile.ZipInfo(EMBEDDED_META_JAR_ENTRY, date_time=(1980, 1, 1, 0, 0, 0))
-                meta_info.compress_type = zipfile.ZIP_DEFLATED
-                meta_info.create_system = 0
-                meta_info.external_attr = 0o644 << 16
-                zout.writestr(meta_info, meta_bytes)
-        if os.name != "nt":
-            os.chmod(tmp_path, orig_mode)
+            with tempfile.NamedTemporaryFile(
+                dir=jar_path.parent,
+                delete=False,
+                prefix=".embed-meta-",
+                suffix=".jar",
+            ) as tmp_fh:
+                tmp_path = Path(tmp_fh.name)
+                with (
+                    zipfile.ZipFile(jar_fh, "r") as zin,
+                    zipfile.ZipFile(tmp_fh, "w") as zout,
+                ):
+                    for info in zin.infolist():
+                        if info.filename == EMBEDDED_META_JAR_ENTRY:
+                            continue
+                        out_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                        out_info.compress_type = info.compress_type
+                        out_info.create_system = info.create_system
+                        out_info.external_attr = info.external_attr
+                        out_info.extra = info.extra
+                        out_info.comment = info.comment
+                        zout.writestr(out_info, zin.read(info))
+                    meta_info = zipfile.ZipInfo(EMBEDDED_META_JAR_ENTRY, date_time=(1980, 1, 1, 0, 0, 0))
+                    meta_info.compress_type = zipfile.ZIP_DEFLATED
+                    meta_info.create_system = 0
+                    meta_info.external_attr = 0o644 << 16
+                    zout.writestr(meta_info, meta_bytes)
+                tmp_fh.flush()
+                if os.name != "nt":
+                    os.fchmod(tmp_fh.fileno(), orig_mode)
+                os.fsync(tmp_fh.fileno())
         os.replace(tmp_path, jar_path)
         tmp_path = None
     finally:

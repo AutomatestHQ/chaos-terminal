@@ -1906,7 +1906,7 @@ class ProvisioningParityTests(unittest.TestCase):
             # 5) Whitespace-only CHAOSTERM_RELEASE_META_PATH does not invoke to_host_path and keeps manifest default.
             ws_runner = (
                 "set -euo pipefail\n"
-                'to_host_path() { if [ -z "${1//[[:space:]]/}" ]; then echo "UNEXPECTED_WS_HOST_PATH" >&2; exit 99; fi; printf \'%s\\n\' "$1"; }\n'
+                'to_host_path() { case "$1" in [[:space:]]*|*[[:space:]]) echo "UNEXPECTED_WS_HOST_PATH" >&2; exit 99;; esac; printf \'%s\\n\' "$1"; }\n'
                 + stage_block
             )
             ws_proc = subprocess.run(
@@ -1917,6 +1917,19 @@ class ProvisioningParityTests(unittest.TestCase):
                 check=True,
             )
             self.assertNotIn("UNEXPECTED_WS_HOST_PATH", ws_proc.stderr)
+
+            # 6) Leading/trailing whitespace around CHAOSTERM_RELEASE_META_PATH is trimmed before to_host_path.
+            padded_proc = subprocess.run(
+                [bash_exe, "-c", ws_runner],
+                env={**base_env, "CHAOSTERM_RELEASE_META_PATH": f"  {meta_valid}  "},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertNotIn("UNEXPECTED_WS_HOST_PATH", padded_proc.stderr)
+            padded_xml = dst_manifest.read_text(encoding="utf-8")
+            self.assertIn(f'android:versionCode="{expected_vc}"', padded_xml)
+            self.assertIn('android:versionName="4.20260115.2"', padded_xml)
 
 
 if __name__ == "__main__":
