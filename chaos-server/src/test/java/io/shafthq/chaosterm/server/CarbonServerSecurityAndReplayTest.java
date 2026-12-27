@@ -309,7 +309,7 @@ public final class CarbonServerSecurityAndReplayTest {
                 WsEnvelope healthEnv = client.readUntilType(WsEnvelope.TYPE_SERVER_HEALTH, 3_000);
                 Assert.assertEquals(healthEnv.requestId(), "health-1");
                 Assert.assertNotNull(healthEnv.serverHealth());
-                Assert.assertEquals(healthEnv.serverHealth().daemonVersion(), ChaosDaemonMain.VERSION);
+                Assert.assertEquals(healthEnv.serverHealth().daemonVersion(), ChaosDaemonMain.runtimeVersion());
                 Assert.assertTrue(healthEnv.serverHealth().cloudflaredAlive());
                 Assert.assertEquals(healthEnv.serverHealth().lastBeaconStatus(), "OK");
                 Assert.assertTrue(healthEnv.serverHealth().retainedExitedSessionsCount() >= 1);
@@ -1062,7 +1062,7 @@ public final class CarbonServerSecurityAndReplayTest {
                     new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
             Assert.assertEquals(verCode, ChaosDaemonMain.EX_OK);
             Assert.assertTrue(
-                    verOut.toString(StandardCharsets.UTF_8).trim().startsWith("ChaosTerminal server v" + ChaosDaemonMain.VERSION),
+                    verOut.toString(StandardCharsets.UTF_8).trim().startsWith("ChaosTerminal server v" + ChaosDaemonMain.runtimeVersion()),
                     "Unexpected --version output: " + verOut.toString(StandardCharsets.UTF_8));
 
             // Unsealed template config -> exit 78 (EX_CONFIG)
@@ -1141,7 +1141,7 @@ public final class CarbonServerSecurityAndReplayTest {
             Map<String, Object> okJson = StrictJson.parseObject(
                     docOkOut.toString(StandardCharsets.UTF_8), 65_536, 16);
             Assert.assertEquals(StrictJson.optBool(okJson, "healthy"), Boolean.TRUE);
-            Assert.assertEquals(StrictJson.reqString(okJson, "version"), ChaosDaemonMain.VERSION);
+            Assert.assertEquals(StrictJson.reqString(okJson, "version"), ChaosDaemonMain.runtimeVersion());
             String okGuiMode = StrictJson.reqString(okJson, "desktopGuiMode");
             Assert.assertTrue(
                     Set.of(
@@ -1931,7 +1931,7 @@ public final class CarbonServerSecurityAndReplayTest {
                     new PrintStream(docErr, true, StandardCharsets.UTF_8));
             Map<String, Object> parsedDoc =
                     io.shafthq.chaosterm.core.StrictJson.parseObject(docOut.toString(StandardCharsets.UTF_8));
-            Assert.assertEquals(io.shafthq.chaosterm.core.StrictJson.reqString(parsedDoc, "version"), ChaosDaemonMain.VERSION);
+            Assert.assertEquals(io.shafthq.chaosterm.core.StrictJson.reqString(parsedDoc, "version"), ChaosDaemonMain.runtimeVersion());
             Assert.assertTrue(parsedDoc.containsKey("trackedSessionsCount"));
             Assert.assertNotNull(io.shafthq.chaosterm.core.StrictJson.optList(parsedDoc, "trackedSessions"));
         } finally {

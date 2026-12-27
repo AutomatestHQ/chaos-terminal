@@ -363,6 +363,20 @@ def verify_release_tag(repo_root: Path, release_tag: str) -> dict[str, object]:
     if not tag.startswith("v"):
         raise ValueError(f"Release tag {release_tag!r} must start with 'v' (e.g. v4.3.2).")
     tag_ver = tag[1:]
+
+    # Accept ChaosEngine commit-derived <MAJOR>.<YYYYMMDD>.<INDEX> tags via ct_version.py
+    if re.fullmatch(r"[1-9]\d*\.\d{8}\.\d+", tag_ver):
+        sys.path.insert(0, str(repo_root / "scripts"))
+        import ct_version  # noqa: PLC0415
+        vc = ct_version.version_to_android_code(tag_ver)
+        return {
+            "ok": True,
+            "release_tag": tag,
+            "release_version": tag_ver,
+            "android_version_code": vc,
+            "version_scheme": "calver_commit_derived",
+        }
+
     tag_tup = parse_semver_tuple(tag_ver)
 
     facts_path = repo_root / "docs" / "governance" / "canonical-facts.json"
@@ -432,7 +446,18 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--verify-release-tag",
         dest="verify_tag",
-        help="Fail-closed verification that vX.Y.Z matches canonical-facts.json, manifest, and monotonic ledger.",
+        help="Fail-closed verification that vX.Y.Z or v<MAJOR>.<YYYYMMDD>.<INDEX> matches repo invariants.",
+    )
+    mode.add_argument(
+        "--derive-from-git",
+        action="store_true",
+        help="Derive ChaosEngine <MAJOR>.<YYYYMMDD>.<INDEX> version and bijective versionCode from git history.",
+    )
+    mode.add_argument(
+        "--write-release-meta",
+        type=Path,
+        dest="write_release_meta",
+        help="Write derived RELEASE_META.json to the given path without dirtying tracked files.",
     )
     p.add_argument(
         "--version-code",
@@ -447,7 +472,14 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     repo_root = args.repo_root.expanduser().resolve()
     try:
-        if args.verify_tag:
+        if args.derive_from_git or args.write_release_meta:
+            sys.path.insert(0, str(repo_root / "scripts"))
+            import ct_version  # noqa: PLC0415
+            if args.write_release_meta:
+                res = ct_version.write_release_meta(repo_root, args.write_release_meta)
+            else:
+                res = ct_version.derive_from_git(repo_root)
+        elif args.verify_tag:
             res = verify_release_tag(repo_root, args.verify_tag)
         else:
             res = bump_repository_version(

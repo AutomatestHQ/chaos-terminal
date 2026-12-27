@@ -653,6 +653,16 @@ if 'android:scheme="http"' not in xml:
         </intent>''',
         1,
     )
+try:
+    repo_root = src_manifest.resolve().parents[3]
+    sys.path.insert(0, str(repo_root / "scripts"))
+    import ct_version  # noqa: E402
+    meta = ct_version.derive_from_git(repo_root)
+    xml = re.sub(r'android:versionCode="[^"]+"', f'android:versionCode="{meta["android_version_code"]}"', xml, count=1)
+    xml = re.sub(r'android:versionName="[^"]+"', f'android:versionName="{meta["version"]}"', xml, count=1)
+except Exception:
+    pass
+
 if 'android:host="review"' not in xml:
     activity_anchor = '''            <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
