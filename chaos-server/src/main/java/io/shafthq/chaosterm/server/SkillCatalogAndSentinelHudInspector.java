@@ -2,6 +2,7 @@
 package io.shafthq.chaosterm.server;
 
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -23,7 +24,7 @@ public final class SkillCatalogAndSentinelHudInspector {
             "skills.inspect_verifier_ledger",
             "sentinel.list_approval_holds");
     private static final Pattern FORBIDDEN_SAPPHIRE = Pattern.compile(
-            "(?i)#(?:[0-9a-f]{2})?005596(?![0-9a-f])");
+            "(?i)#(?:(?:[0-9a-f]{2})?005596|005596[0-9a-f]{2})(?![0-9a-f])");
     private static final Pattern OTP_REDACT = Pattern.compile(
             "(?i)\\botp[\"']?[ \\t]*[:= ][ \\t]*[\"']?\\d{6}(?!\\d)");
     private static final Pattern REFERRAL_REDACT = Pattern.compile("(?i)(?:3C77QC|N8DCUB)");
@@ -149,42 +150,67 @@ public final class SkillCatalogAndSentinelHudInspector {
         return i;
     }
 
-    /** Linear O(n) redactor for 3-to-5-segment eyJ JWT/JWE tokens shorter than sibling >=8 threshold. */
+    /** Strictly O(n) redactor for 3-to-5-segment eyJ JWT/JWE tokens (incl. alg:"dir" empty 2nd seg). */
     private static String redactShortJwtRuns(String s) {
         int n = s.length();
         StringBuilder out = new StringBuilder(n);
         int i = 0;
         while (i < n) {
-            boolean leftOk = (i == 0 || !isAsciiAlphaNum(s.charAt(i - 1)));
-            if (leftOk && s.startsWith("eyJ", i)) {
-                int j = i + 3;
-                int dots = 0;
-                int segLen = 3;
-                while (j < n) {
-                    char ch = s.charAt(j);
-                    if (isB64UrlChar(ch)) {
-                        segLen++;
-                        j++;
-                    } else if (ch == '.' && dots < 4 && segLen > 0) {
-                        dots++;
-                        segLen = 0;
-                        j++;
-                    } else {
-                        break;
-                    }
+            if (isJwtRunChar(s.charAt(i))) {
+                int end = i + 1;
+                while (end < n && isJwtRunChar(s.charAt(end))) {
+                    end++;
                 }
-                if (segLen == 0 && dots > 0) {
-                    dots--;
-                    j--;
-                }
-                if (dots >= 2) {
-                    out.append("[REDACTED]");
-                    i = j;
-                    continue;
-                }
+                out.append(redactShortJwtRun(s.substring(i, end)));
+                i = end;
+                continue;
             }
             out.append(s.charAt(i));
             i++;
+        }
+        return out.toString();
+    }
+
+    private static String redactShortJwtRun(String run) {
+        if (run.indexOf('.') < 0 || run.indexOf("eyJ") < 0) {
+            return run;
+        }
+        String[] segs = run.split("\\.", -1);
+        StringBuilder out = new StringBuilder(run.length());
+        int k = 0;
+        while (k < segs.length) {
+            if (k > 0) {
+                out.append('.');
+            }
+            String seg = segs[k];
+            if (seg.length() > 3 && seg.startsWith("eyJ")) {
+                boolean isDirJwe5 = k + 4 < segs.length
+                        && segs[k + 1].isEmpty()
+                        && !segs[k + 2].isEmpty()
+                        && !segs[k + 3].isEmpty()
+                        && !segs[k + 4].isEmpty();
+                boolean isStandardJwt = k + 2 < segs.length
+                        && !segs[k + 1].isEmpty()
+                        && !segs[k + 2].isEmpty();
+                if (isDirJwe5) {
+                    out.append("[REDACTED]");
+                    k += 5;
+                    continue;
+                }
+                if (isStandardJwt) {
+                    int consume = 3;
+                    while (consume < 5
+                            && k + consume < segs.length
+                            && !segs[k + consume].isEmpty()) {
+                        consume++;
+                    }
+                    out.append("[REDACTED]");
+                    k += consume;
+                    continue;
+                }
+            }
+            out.append(seg);
+            k++;
         }
         return out.toString();
     }
@@ -193,8 +219,8 @@ public final class SkillCatalogAndSentinelHudInspector {
         return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
     }
 
-    private static boolean isB64UrlChar(char c) {
-        return isAsciiAlphaNum(c) || c == '_' || c == '-';
+    private static boolean isJwtRunChar(char c) {
+        return isAsciiAlphaNum(c) || c == '_' || c == '-' || c == '.';
     }
 
     private static String truncateJsonEscapedUtf8(String input, int maxEscapedBytes) {
@@ -246,23 +272,24 @@ public final class SkillCatalogAndSentinelHudInspector {
     }
 
     private static String normalizeIdentity(String raw) {
-        if (raw == null) {
+        if (raw == null || raw.isEmpty()) {
             return "";
         }
-        StringBuilder out = new StringBuilder(raw.length());
-        for (int i = 0; i < raw.length(); i++) {
-            char c = raw.charAt(i);
-            if (Character.isWhitespace(c)
-                    || c == '\u00a0'
-                    || c == '\u200b'
-                    || c == '\u200c'
-                    || c == '\u200d'
-                    || c == '\ufeff') {
+        String nfkc = Normalizer.normalize(raw, Normalizer.Form.NFKC);
+        StringBuilder out = new StringBuilder(nfkc.length());
+        for (int i = 0; i < nfkc.length(); ) {
+            int cp = nfkc.codePointAt(i);
+            i += Character.charCount(cp);
+            int type = Character.getType(cp);
+            if (Character.isWhitespace(cp)
+                    || Character.isSpaceChar(cp)
+                    || type == Character.FORMAT
+                    || type == Character.NON_SPACING_MARK) {
                 continue;
             }
-            out.append(c);
+            out.appendCodePoint(cp);
         }
-        return out.toString();
+        return out.toString().toLowerCase(Locale.ROOT);
     }
 
     public static String renderVerifierBadge(String authorId, String verifierId, String verdict) {
@@ -270,7 +297,7 @@ public final class SkillCatalogAndSentinelHudInspector {
         String normVerifier = normalizeIdentity(verifierId);
         if (normAuthor.isEmpty()
                 || normVerifier.isEmpty()
-                || normAuthor.equalsIgnoreCase(normVerifier)) {
+                || normAuthor.equals(normVerifier)) {
             return "BLOCKED_SELF_VERIFY";
         }
         String normalizedVerdict = verdict == null ? "" : verdict.trim().toUpperCase(Locale.ROOT);

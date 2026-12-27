@@ -33,6 +33,12 @@ public class SkillCatalogAndSentinelHudInspectorTest {
                         "android:color=\"#FF005596\""));
         Assert.assertFalse(
                 SkillCatalogAndSentinelHudInspector.isCaliberV2PaletteClean("fill: #fe005596;"));
+        Assert.assertFalse(
+                SkillCatalogAndSentinelHudInspector.isCaliberV2PaletteClean("fill: #005596FF;"));
+        Assert.assertFalse(
+                SkillCatalogAndSentinelHudInspector.isCaliberV2PaletteClean("fill: #00559680;"));
+        Assert.assertFalse(
+                SkillCatalogAndSentinelHudInspector.isCaliberV2PaletteClean("fill: #00559600;"));
         Assert.assertTrue(
                 SkillCatalogAndSentinelHudInspector.isCaliberV2PaletteClean("color: #C4162A;"));
         Assert.assertTrue(SkillCatalogAndSentinelHudInspector.isCaliberV2PaletteClean(null));
@@ -53,13 +59,14 @@ public class SkillCatalogAndSentinelHudInspectorTest {
     public void redactsJwtTokensOtpAndReferralCodes() {
         String out =
                 SkillCatalogAndSentinelHudInspector.sanitizeHudPayload(
-                        "eyJabc\u001b]0;x\u0007.def123.ghi456 eyJa.b.c.d.e "
+                        "eyJabc\u001b]0;x\u0007.def123.ghi456 eyJa.b.c.d.e eyJa..b.c.d "
                                 + "ghp_1234567890abcdef sk-proj-1234567890abcdef "
                                 + "Authorization: Bearer secret_token_12345 "
                                 + "{\"otp\":\"123456\"} OTP: 654321 code 3c77qc N8DCUB "
                                 + "3C\u001b[>0m77QC");
         Assert.assertFalse(out.contains("eyJabc"));
         Assert.assertFalse(out.contains(".d.e"));
+        Assert.assertFalse(out.contains("eyJa..b.c.d"));
         Assert.assertFalse(out.contains("ghp_"));
         Assert.assertFalse(out.contains("sk-proj-"));
         Assert.assertFalse(out.contains("secret_token_12345"));
@@ -68,10 +75,17 @@ public class SkillCatalogAndSentinelHudInspectorTest {
         Assert.assertFalse(out.toLowerCase(java.util.Locale.ROOT).contains("3c77qc"));
         Assert.assertFalse(out.toLowerCase(java.util.Locale.ROOT).contains("n8dcub"));
 
-        // Linear-time guard against repeated eyJ prefixes
+        // Linear-time guard against repeated eyJ, eyJ-, and eyJ_ prefixes
         String pathological = "eyJ".repeat(10_000);
         String pOut = SkillCatalogAndSentinelHudInspector.sanitizeHudPayload(pathological);
         Assert.assertEquals(pOut.length(), pathological.length());
+
+        String hyphenPathological = "eyJ-".repeat(50_000);
+        long startNs = System.nanoTime();
+        String hOut = SkillCatalogAndSentinelHudInspector.sanitizeHudPayload(hyphenPathological);
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+        Assert.assertEquals(hOut.length(), SkillCatalogAndSentinelHudInspector.MAX_PAYLOAD_BYTES);
+        Assert.assertTrue(elapsedMs < 2_000L, "Expected linear scan, took " + elapsedMs + " ms");
     }
 
     @Test
@@ -109,6 +123,34 @@ public class SkillCatalogAndSentinelHudInspectorTest {
         Assert.assertEquals(
                 SkillCatalogAndSentinelHudInspector.renderVerifierBadge(
                         "alice", "alice\u200b", "VERIFIED"),
+                "BLOCKED_SELF_VERIFY");
+        Assert.assertEquals(
+                SkillCatalogAndSentinelHudInspector.renderVerifierBadge(
+                        "alice", "alice\u2060", "VERIFIED"),
+                "BLOCKED_SELF_VERIFY");
+        Assert.assertEquals(
+                SkillCatalogAndSentinelHudInspector.renderVerifierBadge(
+                        "alice", "alice\u00ad", "VERIFIED"),
+                "BLOCKED_SELF_VERIFY");
+        Assert.assertEquals(
+                SkillCatalogAndSentinelHudInspector.renderVerifierBadge(
+                        "alice", "alice\u200e", "VERIFIED"),
+                "BLOCKED_SELF_VERIFY");
+        Assert.assertEquals(
+                SkillCatalogAndSentinelHudInspector.renderVerifierBadge(
+                        "alice", "alice\u2007", "VERIFIED"),
+                "BLOCKED_SELF_VERIFY");
+        Assert.assertEquals(
+                SkillCatalogAndSentinelHudInspector.renderVerifierBadge(
+                        "\u2060", "bob", "VERIFIED"),
+                "BLOCKED_SELF_VERIFY");
+        Assert.assertEquals(
+                SkillCatalogAndSentinelHudInspector.renderVerifierBadge(
+                        "caf\u00e9", "cafe\u0301", "VERIFIED"),
+                "BLOCKED_SELF_VERIFY");
+        Assert.assertEquals(
+                SkillCatalogAndSentinelHudInspector.renderVerifierBadge(
+                        "alice", "\uff41\uff4c\uff49\uff43\uff45", "VERIFIED"),
                 "BLOCKED_SELF_VERIFY");
         Assert.assertEquals(
                 SkillCatalogAndSentinelHudInspector.renderVerifierBadge(
