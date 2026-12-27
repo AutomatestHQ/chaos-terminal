@@ -128,6 +128,15 @@ public final class AppleSwiftTermClientContractTest {
         Assert.expectThrows(IllegalArgumentException.class,
                 () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
                         48, false, "STAGE", "AGENT_AT", "/tmp/evil\u0000.txt"));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "/tmp/a.txt\u0000"));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "/tmp/a.txt\n"));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "/tmp/a.txt\u001B"));
         IllegalArgumentException ctrlEx = Assert.expectThrows(IllegalArgumentException.class,
                 () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
                         48, false, "STAGE", "AGENT_AT", "/tmp/evil\nrm -rf /"));

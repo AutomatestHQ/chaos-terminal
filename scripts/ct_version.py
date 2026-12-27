@@ -57,7 +57,7 @@ def parse_commit_version(raw: str) -> tuple[int, str, int]:
 
 def is_commit_version(raw: str) -> bool:
     try:
-        parse_commit_version(raw)
+        version_to_android_code(raw)
         return True
     except ValueError:
         return False
@@ -183,18 +183,19 @@ def write_release_meta(repo_root: Path, out_path: Path, **kwargs: Any) -> dict[s
     flags = (
         os.O_WRONLY
         | os.O_CREAT
-        | os.O_TRUNC
         | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_BINARY", 0)
     )
     try:
         fd = os.open(str(out_path), flags, 0o644)
     except OSError as exc:
-        raise ValueError(f"Refusing to write RELEASE_META path (symlink or open error): {out_path}") from exc
+        raise ValueError(f"Refusing to write RELEASE_META path (symlink, FIFO, or open error): {out_path}") from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"Refusing to write non-regular RELEASE_META path: {out_path}")
+        os.ftruncate(fd, 0)
         with os.fdopen(fd, "wb") as fh:
             fd = -1
             fh.write(payload)
@@ -234,14 +235,30 @@ def _read_regular_file_nofollow(path: Path, max_bytes: int = MAX_META_BYTES) -> 
             os.close(fd)
 
 
+def _parse_json_object_no_duplicates(raw_text: str) -> dict[str, Any]:
+    def _reject_dups(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"Duplicate JSON key in RELEASE_META: {k!r}")
+            out[k] = v
+        return out
+
+    def _reject_const(token: str) -> Any:
+        raise ValueError(f"Non-standard JSON constant rejected in RELEASE_META: {token!r}")
+
+    parsed = json.loads(raw_text, object_pairs_hook=_reject_dups, parse_constant=_reject_const)
+    if not isinstance(parsed, dict):
+        raise ValueError("RELEASE_META must be a JSON object")
+    return parsed
+
+
 def verify_release_meta(meta_path: Path) -> dict[str, Any]:
     raw = _read_regular_file_nofollow(meta_path)
-    meta = json.loads(raw.decode("utf-8"))
-    if not isinstance(meta, dict):
-        raise ValueError(f"RELEASE_META must be a JSON object: {meta_path}")
+    meta = _parse_json_object_no_duplicates(raw.decode("utf-8"))
     ver = meta.get("version")
-    if not isinstance(ver, str):
-        raise ValueError(f"RELEASE_META missing string version: {meta_path}")
+    if not isinstance(ver, str) or ver.strip().startswith("v"):
+        raise ValueError(f"RELEASE_META missing canonical non-'v' string version: {meta_path}")
     vc = meta.get("android_version_code")
     if isinstance(vc, bool) or not isinstance(vc, int):
         raise ValueError(f"RELEASE_META android_version_code must be an integer: {vc!r}")
@@ -282,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
             res = write_release_meta(repo_root, args.write_release_meta)
         elif args.verify_release_meta:
             res = verify_release_meta(args.verify_release_meta)
-        elif args.to_version_code:
+        elif args.to_version_code is not None:
             res = {"version": args.to_version_code, "android_version_code": version_to_android_code(args.to_version_code)}
         elif args.check:
             res = check_derived(repo_root)

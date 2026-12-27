@@ -31,7 +31,7 @@ public final class AppleSwiftTermClientContract {
     public static final String CALIBER_LIGHT_BG = "#F2F7FC";
     public static final String CALIBER_LIGHT_INK = "#181D27";
 
-    private static final Pattern HEX64_PATTERN = Pattern.compile("^[0-9a-f]{64}$");
+    private static final Pattern HEX64_PATTERN = Pattern.compile("^[0-9a-f]{64}\\z");
     private static final Set<String> FORBIDDEN_BG_MODES =
             Collections.unmodifiableSet(new HashSet<>(Arrays.asList("location", "audio", "voip")));
     private static final Set<String> ALLOWED_ATTACH_DESTINATIONS =
@@ -142,6 +142,9 @@ public final class AppleSwiftTermClientContract {
             throw new IllegalArgumentException("Unsupported attach destination/format");
         }
         Objects.requireNonNull(stagedPosixPath, "stagedPosixPath");
+        if (hasControlChars(stagedPosixPath)) {
+            throw new IllegalArgumentException("Rejected unsafe attachment path");
+        }
         String clean = stagedPosixPath.trim();
         if (!isSafeAbsolutePosixFilePath(clean)) {
             throw new IllegalArgumentException("Rejected unsafe attachment path");

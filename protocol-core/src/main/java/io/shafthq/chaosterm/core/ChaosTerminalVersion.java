@@ -39,6 +39,7 @@ public final class ChaosTerminalVersion {
   public static final int MAX_INDEX_PER_DAY = 999;
   public static final int MAX_DAYS_SINCE_EPOCH = 99_999;
   public static final int MAX_ANDROID_VERSION_CODE = 2_100_000_000;
+  public static final int MAX_MAJOR = MAX_ANDROID_VERSION_CODE / 100_000_000;
 
   private static final LocalDate EPOCH_DAY = LocalDate.of(2026, 1, 1);
   private static final int MAX_META_BYTES = 65_536;
@@ -86,6 +87,9 @@ public final class ChaosTerminalVersion {
     } catch (NumberFormatException ex) {
       throw new IllegalArgumentException("Version numeric component overflow: " + raw, ex);
     }
+    if (major < 1L || major > MAX_MAJOR) {
+      throw new IllegalArgumentException("Version major out of range 1.." + MAX_MAJOR + ": " + major);
+    }
     if (index < 0 || index > MAX_INDEX_PER_DAY) {
       throw new IllegalArgumentException("Commit index out of range 0.." + MAX_INDEX_PER_DAY + ": " + index);
     }
@@ -94,7 +98,14 @@ public final class ChaosTerminalVersion {
     if (days < 0L || days > MAX_DAYS_SINCE_EPOCH) {
       throw new IllegalArgumentException("Date outside supported epoch window: " + m.group(2));
     }
-    long code = major * 100_000_000L + days * 1_000L + index;
+    long code;
+    try {
+      long majorPart = Math.multiplyExact(major, 100_000_000L);
+      long daysPart = Math.multiplyExact(days, 1_000L);
+      code = Math.addExact(Math.addExact(majorPart, daysPart), (long) index);
+    } catch (ArithmeticException ex) {
+      throw new IllegalArgumentException("Derived Android versionCode overflow: " + raw, ex);
+    }
     if (code <= 0L || code > MAX_ANDROID_VERSION_CODE) {
       throw new IllegalArgumentException("Derived Android versionCode out of valid range: " + code);
     }
@@ -165,9 +176,14 @@ public final class ChaosTerminalVersion {
     return t.startsWith("v") ? t.substring(1) : t;
   }
 
+  /**
+   * Reads a regular metadata file without following symlinks and with a strict 64 KiB cap.
+   * Note: Java NIO on Android minSdk 29 does not expose POSIX {@code O_NONBLOCK}; callers should
+   * point {@code CHAOSTERM_RELEASE_META_PATH} only at trusted, non-world-writable directories.
+   */
   private static String readVersionFromRegularFile(Path p) {
     try {
-      if (p == null || Files.isSymbolicLink(p)) return null;
+      if (p == null) return null;
       BasicFileAttributes attrs = Files.readAttributes(p, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
       if (!attrs.isRegularFile() || attrs.isSymbolicLink() || attrs.size() > MAX_META_BYTES) {
         return null;
@@ -211,19 +227,20 @@ public final class ChaosTerminalVersion {
     try {
       Map<String, Object> m = StrictJson.parseObjectRejectingDuplicateKeys(json, MAX_META_BYTES, StrictJson.DEFAULT_MAX_DEPTH);
       String version = StrictJson.optString(m, "version");
-      if (!isValidVersion(version)) return null;
-      String normalized = stripV(version);
-      if (m.containsKey("android_version_code") && COMMIT_VERSION_RE.matcher(normalized).matches()) {
+      if (version == null) return null;
+      String trimmed = version.trim();
+      if (trimmed.startsWith("v") || !isValidVersion(trimmed)) return null;
+      if (COMMIT_VERSION_RE.matcher(trimmed).matches()) {
         Object vcObj = m.get("android_version_code");
         if (!(vcObj instanceof Number) || vcObj instanceof Double || vcObj instanceof Float) {
           return null;
         }
         long vc = ((Number) vcObj).longValue();
-        if (vc != (long) versionToAndroidCode(normalized)) {
+        if (vc != (long) versionToAndroidCode(trimmed)) {
           return null;
         }
       }
-      return normalized;
+      return trimmed;
     } catch (IllegalArgumentException ex) {
       return null;
     }

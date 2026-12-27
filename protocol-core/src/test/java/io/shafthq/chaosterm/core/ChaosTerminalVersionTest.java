@@ -18,6 +18,8 @@ public final class ChaosTerminalVersionTest {
     Assert.assertFalse(ChaosTerminalVersion.isValidVersion("4.20261399.0"));
     Assert.assertFalse(ChaosTerminalVersion.isValidVersion("4.20261227.01"));
     Assert.assertFalse(ChaosTerminalVersion.isValidVersion("vv4.20261227.0"));
+    Assert.assertFalse(ChaosTerminalVersion.isValidVersion("184467440742.20260101.0"));
+    Assert.assertFalse(ChaosTerminalVersion.isValidVersion("184467440738.20260101.0"));
 
     Assert.assertEquals(
         ChaosTerminalVersion.resolveVersion(
@@ -73,6 +75,15 @@ public final class ChaosTerminalVersionTest {
           StandardCharsets.UTF_8);
       Assert.assertEquals(ChaosTerminalVersion.resolveVersion(Collections.emptyMap(), tampered, "4.3.5"), "4.3.5");
 
+      // Missing android_version_code or leading 'v' inside RELEASE_META.json must fall back
+      Files.writeString(tampered, "{\"version\":\"4.20261227.7\"}\n", StandardCharsets.UTF_8);
+      Assert.assertEquals(ChaosTerminalVersion.resolveVersion(Collections.emptyMap(), tampered, "4.3.5"), "4.3.5");
+      Files.writeString(
+          tampered,
+          "{\"version\":\"v4.20261227.7\",\"android_version_code\":400360007}\n",
+          StandardCharsets.UTF_8);
+      Assert.assertEquals(ChaosTerminalVersion.resolveVersion(Collections.emptyMap(), tampered, "4.3.5"), "4.3.5");
+
       Files.writeString(
           oversized,
           "{\"version\":\"4.20261227.7\",\"pad\":\"" + "a".repeat(70_000) + "\"}\n",
@@ -113,6 +124,8 @@ public final class ChaosTerminalVersionTest {
     Assert.expectThrows(IllegalArgumentException.class, () -> ChaosTerminalVersion.versionToAndroidCode("4.20261399.0"));
     Assert.expectThrows(IllegalArgumentException.class, () -> ChaosTerminalVersion.versionToAndroidCode("4.20261227.1000"));
     Assert.expectThrows(IllegalArgumentException.class, () -> ChaosTerminalVersion.versionToAndroidCode("4.20251231.0"));
+    Assert.expectThrows(IllegalArgumentException.class, () -> ChaosTerminalVersion.versionToAndroidCode("184467440742.20260101.0"));
+    Assert.expectThrows(IllegalArgumentException.class, () -> ChaosTerminalVersion.versionToAndroidCode("184467440738.20260101.0"));
     Assert.expectThrows(IllegalArgumentException.class, () -> ChaosTerminalVersion.androidCodeToVersion(0));
     Assert.expectThrows(IllegalArgumentException.class, () -> ChaosTerminalVersion.androidCodeToVersion(99_999_999));
   }

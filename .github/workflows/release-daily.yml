@@ -70,7 +70,7 @@ jobs:
           echo "target_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VC}" >> "$GITHUB_OUTPUT"
           echo "stage_meta=${STAGE_META}" >> "$GITHUB_OUTPUT"
-          python3 scripts/bump_version.py --verify-release-tag "$TAG"
+          python3 scripts/bump_version.py --verify-release-tag "$TAG" --allow-calver
 
       - name: Run Governance Gate & Build Artifacts
         env:

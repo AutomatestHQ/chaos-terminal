@@ -227,7 +227,13 @@ def bump_repository_version(
     )
 
     if explicit_version is not None:
-        next_ver = explicit_version.lstrip("v").strip()
+        next_ver = explicit_version.strip()
+        if next_ver.startswith("v"):
+            next_ver = next_ver[1:]
+        if CALVER_CORE_RE.fullmatch(next_ver):
+            raise ValueError(
+                f"CalVer version {explicit_version!r} cannot be written with --set; use ct_version.py for derived CalVer."
+            )
         next_tup = parse_semver_tuple(next_ver)
     elif bump_part == "major":
         next_tup = (max_known_tup[0] + 1, 0, 0)
@@ -363,14 +369,24 @@ def bump_repository_version(
     }
 
 
-def verify_release_tag(repo_root: Path, release_tag: str) -> dict[str, object]:
+def verify_release_tag(
+    repo_root: Path,
+    release_tag: str,
+    *,
+    allow_calver: bool = False,
+) -> dict[str, object]:
     tag = release_tag.strip()
     if not tag.startswith("v"):
         raise ValueError(f"Release tag {release_tag!r} must start with 'v' (e.g. v4.3.2 or v4.20261227.0).")
     tag_ver = tag[1:]
 
-    # Accept ChaosEngine commit-derived <MAJOR>.<YYYYMMDD>.<INDEX> tags via sibling ct_version.py
+    # Accept ChaosEngine commit-derived <MAJOR>.<YYYYMMDD>.<INDEX> tags only when explicitly enabled
+    # (prevents SemVer release.yml from publishing a CalVer tag with 4.3.5 artifacts).
     if CALVER_CORE_RE.fullmatch(tag_ver):
+        if not allow_calver:
+            raise ValueError(
+                f"CalVer release tag {tag!r} requires --allow-calver (use release-daily.yml, not SemVer release.yml)."
+            )
         scripts_dir = str(Path(__file__).resolve().parent)
         if scripts_dir not in sys.path:
             sys.path.insert(0, scripts_dir)
@@ -467,6 +483,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write derived RELEASE_META.json to the given path without dirtying tracked files.",
     )
     p.add_argument(
+        "--allow-calver",
+        action="store_true",
+        help="Allow ChaosEngine <MAJOR>.<YYYYMMDD>.<INDEX> tags with --verify-release-tag (for release-daily.yml).",
+    )
+    p.add_argument(
         "--version-code",
         type=int,
         dest="version_code",
@@ -489,7 +510,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 res = ct_version.derive_from_git(repo_root)
         elif args.verify_tag:
-            res = verify_release_tag(repo_root, args.verify_tag)
+            res = verify_release_tag(repo_root, args.verify_tag, allow_calver=args.allow_calver)
         else:
             res = bump_repository_version(
                 repo_root,

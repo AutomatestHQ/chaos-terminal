@@ -70,6 +70,11 @@ class TestCtVersionCalver(unittest.TestCase):
         self.assertFalse(ct_version.is_supported_release_version("4.20261399.0"))
         self.assertFalse(ct_version.is_supported_release_version("vv4.20261227.0"))
         self.assertFalse(ct_version.is_supported_release_version("4.20261227.01"))
+        self.assertFalse(ct_version.is_supported_release_version("4.20251231.0"))
+        self.assertFalse(ct_version.is_supported_release_version("4.23000101.0"))
+        self.assertFalse(ct_version.is_supported_release_version("22.20261227.0"))
+        self.assertFalse(ct_version.is_commit_version("4.20251231.0"))
+        self.assertFalse(ct_version.is_commit_version("22.20261227.0"))
         self.assertFalse(ct_version.is_supported_release_version("\u0664.\u0663.\u0665"))
         self.assertFalse(ct_version.is_supported_release_version("\u0664.\u0662\u0660\u0662\u0666\u0661\u0662\u0662\u0667.\u0660"))
 
@@ -127,6 +132,22 @@ class TestCtVersionCalver(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ct_version.verify_release_meta(tampered)
 
+            dup_keys = Path(td) / "DUP_KEYS_META.json"
+            dup_keys.write_text(
+                '{"version":"4.20261227.1","version":"4.20261227.2","android_version_code":400360002}\n',
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                ct_version.verify_release_meta(dup_keys)
+
+            v_prefixed = Path(td) / "V_PREFIX_META.json"
+            v_prefixed.write_text(
+                json.dumps({"version": "v4.20261227.1", "android_version_code": 400_360_001}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                ct_version.verify_release_meta(v_prefixed)
+
             if hasattr(os, "symlink"):
                 sym = Path(td) / "symlink-meta.json"
                 try:
@@ -144,6 +165,8 @@ class TestCtVersionCalver(unittest.TestCase):
                 os.mkfifo(fifo)
                 with self.assertRaises(ValueError):
                     ct_version.verify_release_meta(fifo)
+                with self.assertRaises(ValueError):
+                    ct_version.write_release_meta(repo, fifo, now_utc=now_future)
 
             _git(repo, "tag", "v4.3.5")
             _git(repo, "tag", "v4.20261227.0")
@@ -167,16 +190,18 @@ class TestCtVersionCalver(unittest.TestCase):
 
     def test_bump_version_accepts_calver_tag_and_rejects_bad_calver(self) -> None:
         with tempfile.TemporaryDirectory() as isolated:
-            res = bump_version.verify_release_tag(Path(isolated), "v4.20261227.0")
+            with self.assertRaises(ValueError):
+                bump_version.verify_release_tag(Path(isolated), "v4.20261227.0")
+            res = bump_version.verify_release_tag(Path(isolated), "v4.20261227.0", allow_calver=True)
         self.assertTrue(res["ok"])
         self.assertEqual(res["android_version_code"], 400_360_000)
         self.assertEqual(res["version_scheme"], "calver_commit_derived")
         with self.assertRaises(ValueError):
-            bump_version.verify_release_tag(REPO_ROOT, "v4.20261399.0")
+            bump_version.verify_release_tag(REPO_ROOT, "v4.20261399.0", allow_calver=True)
         with self.assertRaises(ValueError):
-            bump_version.verify_release_tag(REPO_ROOT, "v4.20261227.01")
+            bump_version.verify_release_tag(REPO_ROOT, "v4.20261227.01", allow_calver=True)
         with self.assertRaises(ValueError):
-            bump_version.verify_release_tag(REPO_ROOT, "v\u0664.\u0662\u0660\u0662\u0666\u0661\u0662\u0662\u0667.\u0660")
+            bump_version.verify_release_tag(REPO_ROOT, "v\u0664.\u0662\u0660\u0662\u0666\u0661\u0662\u0662\u0667.\u0660", allow_calver=True)
 
 
 if __name__ == "__main__":
