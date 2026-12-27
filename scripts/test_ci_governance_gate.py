@@ -1862,6 +1862,27 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             css_p = root / "assets/fonts/caliber-duo/caliber-duo.css"
             css_p.write_text("/* 'JetBrains Mono' */\n" + css_real.replace("'JetBrains Mono'", "'IBM Plex Mono'"), encoding="utf-8")
             self.assertTrue(any("--caliber-font-mono must preserve 'JetBrains Mono'" in e for e in cgg._check_caliber_duo_assets(root)))
+            # #253: declaration-level CSS mono check rejects string-embedded, non-:root, and overridden declarations.
+            css_p.write_text(
+                css_real.replace("'JetBrains Mono'", "'IBM Plex Mono'")
+                + "\n.decoy { content: \"; --caliber-font-mono: 'JetBrains Mono'\"; }\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(any("--caliber-font-mono must preserve 'JetBrains Mono'" in e for e in cgg._check_caliber_duo_assets(root)))
+            css_p.write_text(
+                css_real.replace(":root {", ".not-root {"),
+                encoding="utf-8",
+            )
+            self.assertTrue(any("--caliber-font-mono must preserve 'JetBrains Mono'" in e for e in cgg._check_caliber_duo_assets(root)))
+            css_p.write_text(
+                css_real.replace(
+                    "--caliber-font-mono: 'JetBrains Mono'",
+                    "--caliber-font-mono: 'JetBrains Mono', monospace;\n  --caliber-font-mono: 'IBM Plex Mono'",
+                ),
+                encoding="utf-8",
+            )
+            self.assertTrue(any("--caliber-font-mono must preserve 'JetBrains Mono'" in e for e in cgg._check_caliber_duo_assets(root)))
+            css_p.write_text(css_real, encoding="utf-8")
 
             # Adv R2 regressions: unknown corruptWoff2, missing res/font with partial pending TTF, non-dict ttf with pending TTF
             r2_mf = json.loads(json.dumps(mf_real))

@@ -2641,6 +2641,138 @@ def _iter_font_face_blocks(css_clean: str) -> tuple[list[str], str | None]:
     return blocks, None
 
 
+def _record_mono_decl(raw_decl: str, mono_values: list[str]) -> None:
+    colon = raw_decl.find(":")
+    if colon == -1:
+        return
+    if raw_decl[:colon].strip() == "--caliber-font-mono":
+        mono_values.append(raw_decl[colon + 1 :].strip())
+
+
+def _split_top_level_csv(text: str) -> list[str]:
+    parts: list[str] = []
+    start = 0
+    stack: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            while i < n:
+                if text[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if text[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch in ("(", "["):
+            stack.append(ch)
+        elif ch == ")" and stack and stack[-1] == "(":
+            stack.pop()
+        elif ch == "]" and stack and stack[-1] == "[":
+            stack.pop()
+        elif ch == "," and not stack:
+            parts.append(text[start:i].strip())
+            start = i + 1
+        i += 1
+    parts.append(text[start:].strip())
+    return parts
+
+
+def _has_root_mono_jetbrains_declaration(css_clean: str) -> bool:
+    """Strict quote-aware delimiter-stack scanner verifying :root --caliber-font-mono preserves 'JetBrains Mono'."""
+    stack: list[str] = []
+    selector_buf: list[str] = []
+    decl_buf: list[str] = []
+    in_root_block = False
+    mono_values: list[str] = []
+    i = 0
+    n = len(css_clean)
+    while i < n:
+        ch = css_clean[i]
+        if ch in ("'", '"'):
+            quote = ch
+            lit_start = i
+            i += 1
+            while i < n:
+                c = css_clean[i]
+                if c == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                i += 1
+                if c == quote:
+                    break
+            else:
+                return False
+            lit = css_clean[lit_start:i]
+            if not stack:
+                selector_buf.append(lit)
+            elif in_root_block and len(stack) == 1 and stack[0] == "{":
+                decl_buf.append(lit)
+            continue
+        if ch in ("(", "["):
+            if not stack:
+                selector_buf.append(ch)
+            elif in_root_block and len(stack) == 1 and stack[0] == "{":
+                decl_buf.append(ch)
+            stack.append(ch)
+            i += 1
+            continue
+        if ch in (")", "]"):
+            expected = "(" if ch == ")" else "["
+            if not stack or stack[-1] != expected:
+                return False
+            stack.pop()
+            if not stack:
+                selector_buf.append(ch)
+            elif in_root_block and len(stack) == 1 and stack[0] == "{":
+                decl_buf.append(ch)
+            i += 1
+            continue
+        if ch == "{":
+            if not stack:
+                sel = "".join(selector_buf).strip()
+                selector_buf.clear()
+                in_root_block = ":root" in _split_top_level_csv(sel)
+                decl_buf.clear()
+            elif in_root_block and len(stack) == 1 and stack[0] == "{":
+                decl_buf.clear()
+            stack.append("{")
+            i += 1
+            continue
+        if ch == "}":
+            if not stack or stack[-1] != "{":
+                return False
+            if in_root_block and len(stack) == 1:
+                _record_mono_decl("".join(decl_buf), mono_values)
+                decl_buf.clear()
+                in_root_block = False
+            stack.pop()
+            i += 1
+            continue
+        if ch == ";":
+            if not stack:
+                selector_buf.clear()
+            elif in_root_block and len(stack) == 1 and stack[0] == "{":
+                _record_mono_decl("".join(decl_buf), mono_values)
+                decl_buf.clear()
+            i += 1
+            continue
+        if not stack:
+            selector_buf.append(ch)
+        elif in_root_block and len(stack) == 1 and stack[0] == "{":
+            decl_buf.append(ch)
+        i += 1
+    if stack or not mono_values:
+        return False
+    first_tok = _split_top_level_csv(mono_values[-1])[0]
+    return first_tok in ("'JetBrains Mono'", '"JetBrains Mono"')
+
+
 def _check_caliber_duo_assets(repo_root: Path) -> list[str]:
     """Audit Caliber Duo v1.0.0 assets under assets/brand/ and assets/fonts/caliber-duo/ when present."""
     errors: list[str] = []
@@ -2888,8 +3020,7 @@ def _check_caliber_duo_assets(repo_root: Path) -> list[str]:
             seen_rules.add(fname)
         for missing_rule in sorted(set(expected_meta) - seen_rules):
             errors.append(f"{css_rel}: missing @font-face rule for {missing_rule}")
-        css_no_ff = re.sub(r"@font-face\s*\{[^}]*\}", "", css_clean, flags=re.I)
-        if not re.search(r"(?:^|[;{])\s*--caliber-font-mono\s*:\s*['\"]JetBrains Mono['\"]", css_no_ff, re.M):
+        if not _has_root_mono_jetbrains_declaration(css_clean):
             errors.append(f"{css_rel}: --caliber-font-mono must preserve 'JetBrains Mono'")
 
     android_root = repo_root / "android-app"

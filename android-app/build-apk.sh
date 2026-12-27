@@ -957,7 +957,7 @@ run_apksigner() {
   if [ "${JDK_MAJOR:-0}" -ge 24 ]; then
     local apksigner_resolved apksigner_real apksigner_dir apksigner_jar
     case "$APKSIGNER" in
-      */*) apksigner_resolved="$APKSIGNER" ;;
+      */*|*\\*) apksigner_resolved="$(to_posix_path "$APKSIGNER")" ;;
       *) apksigner_resolved="$(command -v "$APKSIGNER" 2>/dev/null || true)" ;;
     esac
     apksigner_real=""

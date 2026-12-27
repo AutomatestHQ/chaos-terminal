@@ -2279,11 +2279,21 @@ final class ViewportScrollAndZoomController {
                 (wsClient != null && activeSessionId != null)
                         ? wsClient.getSession(activeSessionId)
                         : null;
-        if (selectTextBypass
-                || active == null
-                || !active.buffer().isInAltScreen()
-                || (active.buffer().mouseTrackingMode() == 0
-                        && !active.buffer().alternateScrollEnabled())) {
+        boolean altScrollUnavailable =
+                selectTextBypass
+                        || active == null
+                        || !active.buffer().isInAltScreen()
+                        || (active.buffer().mouseTrackingMode() == 0
+                                && (!active.buffer().alternateScrollEnabled()
+                                        || wsClient == null
+                                        || !wsClient.isAuthenticated()
+                                        || wsClient.isQuietWatchMode()));
+        if (altScrollUnavailable) {
+            if (altScrollEngine.isSlopCommitted() || latchedAltTouchCoords != null) {
+                recycleAltVelocityTracker();
+                altScrollEngine.resetGesture();
+                latchedAltTouchCoords = null;
+            }
             return false;
         }
         if (latchedAltTouchCoords == null) {

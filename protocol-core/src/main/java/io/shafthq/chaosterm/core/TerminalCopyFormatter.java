@@ -641,7 +641,7 @@ public final class TerminalCopyFormatter {
                             + "apk|aab|jar|war|zip|gz|tgz|xz|bz2|tar|7z|p12|pfx|jks|keystore|pem|crt|"
                             + "cer|key|pub|service|socket|timer|conf|cfg|ini|env|properties|lock|"
                             + "gradle|rb|go|rs|c|cc|cpp|h|hpp|swift|php|pl|lua|r|ipynb|pdf|png|jpg|"
-                            + "jpeg|webp|svg|gif|mp4|mov|wav|mp3)(?:[:#?].*)?$");
+                            + "jpeg|webp|svg|gif|mp4|mov|wav|mp3|bin|out|so|elf|o)(?:[:#?].*)?$");
 
     private static final Pattern HEX_OR_DIGEST_FRAGMENT_RE =
             Pattern.compile("^(?:sha(?:256|384|512)-)?[0-9a-fA-F-]{8,}$");
@@ -657,10 +657,22 @@ public final class TerminalCopyFormatter {
             Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*=");
 
     private static final Pattern HEX_CONTINUATION_TAIL_RE =
-            Pattern.compile("^[0-9a-fA-F]+$");
+            Pattern.compile("^[0-9a-fA-F]+(?:-[0-9a-fA-F]+)*$");
 
     private static final Pattern VERSION_SEGMENT_TAIL_RE =
-            Pattern.compile("^\\.\\d+(?:\\.\\d+)*(?:-[A-Za-z0-9.]+)?(?:/[A-Za-z0-9._-]*)*$");
+            Pattern.compile(
+                    "^\\.\\d+(?:\\.\\d+)*(?:-[A-Za-z0-9.]+)?(?:\\+[A-Za-z0-9.-]+)?(?:/[A-Za-z0-9._-]*)*$");
+
+    private static final Pattern VERSION_AFTER_DOT_PATH_RE =
+            Pattern.compile("^\\d+(?:\\.\\d+)+(?:/|-).*");
+
+    private static final Pattern CAPITALIZED_SENTENCE_STARTER_RE =
+            Pattern.compile("^[A-Z][a-z][A-Za-z':-]*$");
+
+    private static final Pattern COMMIT_OR_ECHO_MESSAGE_RE =
+            Pattern.compile(
+                    "^(?:git\\s+(?:commit|tag|merge|notes|revert)\\b.*(?:^|\\s)(?:-[A-Za-z]*m|--message)(?:\\s|=)|"
+                            + "(?:echo|printf)\\s)");
 
     private static final Pattern HYPHEN_DIGIT_PATH_TAIL_RE =
             Pattern.compile("^-\\d+[./][A-Za-z0-9._/-]*$");
@@ -728,7 +740,7 @@ public final class TerminalCopyFormatter {
                         && !endsWithSentenceStop
                         && (isPathOrUrlToken(cleanLastTok)
                                 || (cleanFirstTok.startsWith(".")
-                                        && isShellContinuationSource(prevNoIndent)
+                                        && isFlushBoxDotExtShellSource(prevNoIndent)
                                         && (cleanLastTok.indexOf('-') >= 0
                                                 || cleanLastTok.indexOf('_') >= 0
                                                 || containsAsciiDigit(cleanLastTok))));
@@ -742,7 +754,10 @@ public final class TerminalCopyFormatter {
         // structure rather than fusing standalone dotfiles, non-wrapped path/ref arguments, or
         // prose/colon words.
         if (!strongWrapEvidence) {
-            boolean explicitPathOrRemoteDelim = isPathOrRemoteContinuationDelimiter(cleanLastTok);
+            boolean explicitPathOrRemoteDelim =
+                    (!prevHadTrailingSpace
+                                    || isTrailingVersionPathWrap(cleanLastTok, cleanFirstTok))
+                            && isPathOrRemoteContinuationDelimiter(cleanLastTok, cleanFirstTok);
             if (!explicitPathOrRemoteDelim) {
                 boolean versionSegCont =
                         !prevHadTrailingSpace
@@ -772,12 +787,21 @@ public final class TerminalCopyFormatter {
         return true;
     }
 
-    private static boolean isPathOrRemoteContinuationDelimiter(String tok) {
+    private static boolean isTrailingVersionPathWrap(String cleanLastTok, String cleanFirstTok) {
+        return cleanLastTok.endsWith(".")
+                && isPathOrUrlToken(cleanLastTok)
+                && VERSION_AFTER_DOT_PATH_RE.matcher(cleanFirstTok).matches();
+    }
+
+    private static boolean isPathOrRemoteContinuationDelimiter(String tok, String nextTok) {
         if (!endsWithContinuationDelimiter(tok)) {
             return false;
         }
         char last = tok.charAt(tok.length() - 1);
         if (last == '.') {
+            if (CAPITALIZED_SENTENCE_STARTER_RE.matcher(nextTok).matches()) {
+                return false;
+            }
             String stem = tok.substring(0, tok.length() - 1);
             return isPathOrUrlToken(stem)
                     || stem.indexOf('-') >= 0
@@ -794,6 +818,18 @@ public final class TerminalCopyFormatter {
                 || tok.equalsIgnoreCase("https:")
                 || tok.equalsIgnoreCase("ftp:")
                 || tok.equalsIgnoreCase("ssh:");
+    }
+
+    private static boolean isFlushBoxDotExtShellSource(String prevNoIndent) {
+        String stripped = BULLET_OR_NUMBERED_PREFIX_RE.matcher(prevNoIndent).replaceFirst("");
+        if (COMMIT_OR_ECHO_MESSAGE_RE.matcher(stripped).find()) {
+            return false;
+        }
+        return ENV_PREFIX_ONLY_RE.matcher(stripped).matches()
+                || UNAMBIGUOUS_WRAPPER_RE.matcher(stripped).find()
+                || DISAMBIGUATED_WRAPPER_RE.matcher(stripped).find()
+                || UNAMBIGUOUS_CMD_START_RE.matcher(stripped).find()
+                || DISAMBIGUATED_WORD_CMD_RE.matcher(stripped).find();
     }
 
     private static boolean isShellContinuationSource(String prevNoIndent) {
@@ -924,14 +960,14 @@ public final class TerminalCopyFormatter {
             return false;
         }
 
+        if (versionSegCont) {
+            return true;
+        }
         if (lastIsPathOrUrl) {
             return IDENTIFIER_OR_PATH_TAIL_RE.matcher(firstTok).matches();
         }
         if (lastTok.endsWith("=") || lastTok.endsWith(".")) {
             return IDENTIFIER_OR_PATH_TAIL_RE.matcher(firstTok).matches();
-        }
-        if (versionSegCont) {
-            return true;
         }
         if (firstHasSlash && IDENTIFIER_OR_PATH_TAIL_RE.matcher(lastTok).matches()) {
             return true;
@@ -980,30 +1016,34 @@ public final class TerminalCopyFormatter {
         return Character.isLetterOrDigit(lastCh);
     }
 
-    private static boolean hasHexLetterAndDigit(String s, int startIdx) {
+    private static int hexCharStats(String s, int startIdx) {
+        // bit 0: has digit, bit 1: has hex letter, upper bits: non-hyphen hex char count
         boolean hasLetter = false;
         boolean hasDigit = false;
+        int count = 0;
         for (int i = startIdx; i < s.length(); i++) {
             char c = s.charAt(i);
             if (c >= '0' && c <= '9') {
                 hasDigit = true;
-            } else if (c != '-') {
+                count++;
+            } else if ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
                 hasLetter = true;
-            }
-            if (hasLetter && hasDigit) {
-                return true;
+                count++;
             }
         }
-        return false;
+        return (count << 2) | (hasLetter ? 2 : 0) | (hasDigit ? 1 : 0);
     }
 
     private static boolean isHexDigestSplit(String cleanLastTok, String cleanFirstTok) {
         if (HEX_OR_DIGEST_FRAGMENT_RE.matcher(cleanLastTok).matches()
                 && HEX_OR_DIGEST_FRAGMENT_RE.matcher(cleanFirstTok).matches()) {
             Matcher sha = SHA_DIGEST_PREFIX_RE.matcher(cleanLastTok);
-            return sha.find()
-                    || hasHexLetterAndDigit(cleanLastTok, 0)
-                    || hasHexLetterAndDigit(cleanFirstTok, 0);
+            if (sha.find()) {
+                return true;
+            }
+            int lastStats = hexCharStats(cleanLastTok, 0);
+            int firstStats = hexCharStats(cleanFirstTok, 0);
+            return (lastStats >>> 2) >= 8 && (((lastStats | firstStats) & 3) == 3);
         }
         if (!LONG_HEX_DIGEST_PREFIX_RE.matcher(cleanLastTok).matches()
                 || !HEX_CONTINUATION_TAIL_RE.matcher(cleanFirstTok).matches()) {
@@ -1021,7 +1061,12 @@ public final class TerminalCopyFormatter {
                 bodyStart = kvMatcher.end();
             }
         }
-        return hasShaPrefix || hasHexLetterAndDigit(cleanLastTok, bodyStart);
+        int lastStats = hexCharStats(cleanLastTok, bodyStart);
+        if ((lastStats >>> 2) < 8) {
+            return false;
+        }
+        int firstStats = hexCharStats(cleanFirstTok, 0);
+        return hasShaPrefix || (((lastStats | firstStats) & 3) == 3);
     }
 
     private static String stripLeadingWrapperPunct(String tok) {
