@@ -126,13 +126,33 @@ public final class ChaosDaemonTunnelAdoptionTest {
                 "wss://shark-connect-facing-harry.trycloudflare.com");
     }
 
+    private static String resolveWindowsCmdExe() {
+        String sysRoot = System.getenv("SystemRoot");
+        if (sysRoot != null && !sysRoot.isBlank()) {
+            Path candidate = Path.of(sysRoot.trim(), "System32", "cmd.exe").normalize();
+            if (candidate.isAbsolute()
+                    && Files.isRegularFile(candidate, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                return candidate.toString();
+            }
+        }
+        String comSpec = System.getenv("ComSpec");
+        if (comSpec != null && !comSpec.isBlank()) {
+            Path candidate = Path.of(comSpec.trim()).normalize();
+            if (candidate.isAbsolute()
+                    && Files.isRegularFile(candidate, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                return candidate.toString();
+            }
+        }
+        return "C:\\Windows\\System32\\cmd.exe";
+    }
+
     @Test
     public void detachedTunnelIoUsesReadableNullDeviceAndCapturesOutput() throws Exception {
         Path tmp = Files.createTempDirectory("chaosterm-cf-io-");
         Path log = ChaosDaemonMain.prepareOwnerOnlyTunnelLogFile(tmp);
         boolean isWin = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
         ProcessBuilder pb = isWin
-                ? new ProcessBuilder("cmd.exe", "/c", "echo tunnel-ok")
+                ? new ProcessBuilder(resolveWindowsCmdExe(), "/c", "echo tunnel-ok")
                 : new ProcessBuilder("/bin/sh", "-c", "cat; echo tunnel-ok");
         ChaosDaemonMain.configureDetachedTunnelIo(pb, log);
         Process proc = pb.start();

@@ -901,4 +901,147 @@ public final class TerminalCopyFormatterTest {
                 TerminalCopyFormatter.formatLines(dirTokenNotBlocked, 0, 1, 80, Mode.SINGLE_LINE),
                 "copy the build artifact from src/main.java");
     }
+
+    @Test
+    public void singleLineSplicesWrappedVersionSegmentsHyphenPathsAndQuotedHexTails() {
+        // #248: mobile single-line copy corruptions (non-soft-wrapped at narrow width).
+        List<StyledLine> buildToolsVersion =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "/home/dev/Android/Sdk/build-tools/37", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, ".0.0", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(buildToolsVersion, 0, 1, 80, Mode.SINGLE_LINE),
+                "/home/dev/Android/Sdk/build-tools/37.0.0");
+
+        List<StyledLine> buildToolsSubpath =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "/home/dev/Android/Sdk/build-tools/37", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, ".0.0/apksigner", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(buildToolsSubpath, 0, 1, 80, Mode.SINGLE_LINE),
+                "/home/dev/Android/Sdk/build-tools/37.0.0/apksigner");
+
+        List<StyledLine> platformHyphenPath =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "/home/dev/Android/Sdk/platforms/android", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "-37.2/android.jar", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(platformHyphenPath, 0, 1, 80, Mode.SINGLE_LINE),
+                "/home/dev/Android/Sdk/platforms/android-37.2/android.jar");
+
+        List<StyledLine> quotedHexNonSoftWrap =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L,
+                                "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f",
+                                false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "96\"", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(quotedHexNonSoftWrap, 0, 1, 80, Mode.SINGLE_LINE),
+                "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f96\"");
+
+        List<StyledLine> quotedHexSoftWrap =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L,
+                                "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f",
+                                true),
+                        TerminalCopyFormatter.plainStyledLine(2L, "96\"", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(quotedHexSoftWrap, 0, 1, 80, Mode.SINGLE_LINE),
+                "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f96\"");
+
+        // Negative guards: standalone dotfiles, numeric flags, short non-digest tokens, and
+        // snug right-bordered prose box (#211 residual) stay space-separated.
+        List<StyledLine> lsDotEnv =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(1L, "ls", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, ".env", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(lsDotEnv, 0, 1, 80, Mode.SINGLE_LINE),
+                "ls .env");
+
+        List<StyledLine> pathNumericFlag =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "tail /home/dev/Android/Sdk/build.log", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "-10", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(pathNumericFlag, 0, 1, 80, Mode.SINGLE_LINE),
+                "tail /home/dev/Android/Sdk/build.log -10");
+
+        List<StyledLine> nonHexAfterLongHex =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "zz\"", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(nonHexAfterLongHex, 0, 1, 80, Mode.SINGLE_LINE),
+                "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90 zz\"");
+
+        List<StyledLine> shortWordHexLookalike =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(1L, "echo some prefix word deadbeef", false),
+                        TerminalCopyFormatter.plainStyledLine(2L, "12", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(shortWordHexLookalike, 0, 1, 80, Mode.SINGLE_LINE),
+                "echo some prefix word deadbeef 12");
+
+        List<StyledLine> snugProseBoxDotEnv =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "│   Check the config file inside│", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                2L, "│   .env                        │", false));
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(snugProseBoxDotEnv, 0, 1, 80, Mode.SINGLE_LINE),
+                "Check the config file inside .env");
+
+        // Adv R1 regressions: snug boxes (sentence stop, hyphen/underscore prose), negative float
+        // args on file paths, pure 20+ digit decimals, sha256:/SHA256-/UUID digests, trailing '/',
+        // prerelease version segments, and trailing-space separation.
+        String[][] r1SeparateCases = {
+            {"│   Please check the config file.│", "│   .env                         │", "Please check the config file. .env"},
+            {"│   Please check the config file.│", "│   config.yaml                  │", "Please check the config file. config.yaml"},
+            {"│   Please review the follow-up│", "│   config.yaml                │", "Please review the follow-up config.yaml"},
+            {"│   Please check the follow-up│", "│   .env                      │", "Please check the follow-up .env"},
+            {"│   Please inspect the foo_bar│", "│   .env                      │", "Please inspect the foo_bar .env"},
+            {"python3 /home/dev/scripts/plot_wave.py", "-1.5", "python3 /home/dev/scripts/plot_wave.py -1.5"},
+            {"sed -n /home/dev/scripts/run.sh", "-1.0", "sed -n /home/dev/scripts/run.sh -1.0"},
+            {"diff /home/dev/a/b/c/d/file1.txt", "-1/other", "diff /home/dev/a/b/c/d/file1.txt -1/other"},
+            {"echo \"compare 10000000000000000000", "20000000000000000000\"", "echo \"compare 10000000000000000000 20000000000000000000\""},
+            {"/home/dev/Android/Sdk/platforms/android ", "-37.2/android.jar", "/home/dev/Android/Sdk/platforms/android -37.2/android.jar"},
+        };
+        for (String[] c : r1SeparateCases) {
+            List<StyledLine> rows =
+                    List.of(
+                            TerminalCopyFormatter.plainStyledLine(1L, c[0], false),
+                            TerminalCopyFormatter.plainStyledLine(2L, c[1], false));
+            Assert.assertEquals(
+                    TerminalCopyFormatter.formatLines(rows, 0, 1, 80, Mode.SINGLE_LINE),
+                    c[2],
+                    "Must keep space for: " + c[0] + " + " + c[1]);
+        }
+
+        String[][] r1SpliceCases = {
+            {"echo \"sha256:0123456789abcdef0123", "4567\"", "echo \"sha256:0123456789abcdef01234567\""},
+            {"echo \"SHA256-0123456789abcdef", "96\"", "echo \"SHA256-0123456789abcdef96\""},
+            {"echo \"uuid=550e8400-e29b-41d4-a716-4466", "5544\"", "echo \"uuid=550e8400-e29b-41d4-a716-44665544\""},
+            {"/home/dev/Android/Sdk/build-tools/37", ".0.0/", "/home/dev/Android/Sdk/build-tools/37.0.0/"},
+            {"/home/dev/Android/Sdk/build-tools/37", ".0.0-rc1/lib/", "/home/dev/Android/Sdk/build-tools/37.0.0-rc1/lib/"},
+        };
+        for (String[] c : r1SpliceCases) {
+            List<StyledLine> rows =
+                    List.of(
+                            TerminalCopyFormatter.plainStyledLine(1L, c[0], false),
+                            TerminalCopyFormatter.plainStyledLine(2L, c[1], false));
+            Assert.assertEquals(
+                    TerminalCopyFormatter.formatLines(rows, 0, 1, 80, Mode.SINGLE_LINE),
+                    c[2],
+                    "Must splice: " + c[0] + " + " + c[1]);
+        }
+    }
 }

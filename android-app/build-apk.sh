@@ -219,9 +219,11 @@ validate_jdk_preflight() {
     echo "fix-next: Align PATH with JAVA_HOME: export PATH=\"\$JAVA_HOME/bin:\$PATH\"" >&2
     exit 1
   fi
+  JDK_MAJOR="$path_javac_major"
   echo "[preflight] JDK verified: javac/java major=$path_javac_major (--release 17 compatible)"
 }
 
+JDK_MAJOR=0
 validate_jdk_preflight
 
 discover_android_sdk_root() {
@@ -951,9 +953,49 @@ if [ ! -f "$KEYSTORE_PATH" ]; then
   )
 fi
 
+run_apksigner() {
+  if [ "${JDK_MAJOR:-0}" -ge 24 ]; then
+    local apksigner_resolved apksigner_real apksigner_dir apksigner_jar
+    case "$APKSIGNER" in
+      */*) apksigner_resolved="$APKSIGNER" ;;
+      *) apksigner_resolved="$(command -v "$APKSIGNER" 2>/dev/null || true)" ;;
+    esac
+    apksigner_real=""
+    if [ -n "$apksigner_resolved" ]; then
+      apksigner_real="$(
+        "$PYTHON_BIN" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' \
+          "$(to_host_path "$apksigner_resolved")" 2>/dev/null || printf '%s' "$apksigner_resolved"
+      )"
+      apksigner_real="$(to_posix_path "$apksigner_real")"
+      case "$apksigner_real" in
+        */*) ;;
+        *) apksigner_real="" ;;
+      esac
+    fi
+    apksigner_jar=""
+    if [ -n "$apksigner_real" ]; then
+      apksigner_dir="$(dirname "$apksigner_real")"
+      if [ -f "$apksigner_dir/lib/apksigner.jar" ]; then
+        apksigner_jar="$apksigner_dir/lib/apksigner.jar"
+      elif [ -f "$apksigner_dir/apksigner.jar" ]; then
+        apksigner_jar="$apksigner_dir/apksigner.jar"
+      fi
+    fi
+    if [ -n "$apksigner_jar" ]; then
+      # Invoke apksigner.jar directly so --enable-native-access=ALL-UNNAMED avoids the
+      # AOSP wrapper's -J-- double-hyphen bug and Windows apksigner.bat '=' splitting.
+      java -Xmx1024M --enable-native-access=ALL-UNNAMED -jar "$(to_host_path "$apksigner_jar")" "$@"
+      return
+    fi
+    "$APKSIGNER" -J-enable-native-access=ALL-UNNAMED "$@"
+    return
+  fi
+  "$APKSIGNER" "$@"
+}
+
 CHAOSTERM_BUILD_KS_PASS="$STORE_PASS" \
 CHAOSTERM_BUILD_KEY_PASS="$KEY_PASS" \
-"$APKSIGNER" sign \
+run_apksigner sign \
   --ks "$(to_host_path "$KEYSTORE_PATH")" \
   --ks-pass env:CHAOSTERM_BUILD_KS_PASS \
   --key-pass env:CHAOSTERM_BUILD_KEY_PASS \
@@ -964,6 +1006,6 @@ CHAOSTERM_BUILD_KEY_PASS="$KEY_PASS" \
   --out "$(to_host_path "$SIGNED_APK")" \
   "$(to_host_path "$ALIGNED_APK")"
 
-"$APKSIGNER" verify --verbose --print-certs "$(to_host_path "$SIGNED_APK")"
+run_apksigner verify --verbose --print-certs "$(to_host_path "$SIGNED_APK")"
 APK_BYTES="$(wc -c < "$SIGNED_APK" | tr -d '[:space:]')"
 echo "=== BUILD SUCCEEDED: $SIGNED_APK (${APK_BYTES} bytes) ==="

@@ -281,12 +281,16 @@ final class FixedCellPitchSpan extends ReplacementSpan {
                         float cellAdv =
                                 ViewportMetricsCalculator.maxMonospaceCellAdvancePx(
                                         fontSpSupplier.currentFontSp(), dm);
-                        CachedNormalizedRow cached = rowCache.get(position);
-                        if (cached != null
-                                && cached.rawRef.get() == cur
-                                && Math.abs(cached.advPx - cellAdv) < 0.05f) {
-                            tv.setText(cached.normalized, TextView.BufferType.SPANNABLE);
-                            return row;
+                        boolean immutableInput =
+                                cur instanceof String || cur instanceof SpannedString;
+                        if (immutableInput) {
+                            CachedNormalizedRow cached = rowCache.get(position);
+                            if (cached != null
+                                    && cached.rawRef.get() == cur
+                                    && Math.abs(cached.advPx - cellAdv) < 0.05f) {
+                                tv.setText(cached.normalized, TextView.BufferType.NORMAL);
+                                return row;
+                            }
                         }
                         CharSequence normalized = normalizeIfNeeded(cur, cellAdv);
                         if (normalized != cur) {
@@ -294,8 +298,11 @@ final class FixedCellPitchSpan extends ReplacementSpan {
                                     normalized instanceof SpannedString ss
                                             ? ss
                                             : SpannedString.valueOf(normalized);
-                            rowCache.put(position, new CachedNormalizedRow(cur, cellAdv, immutable));
-                            tv.setText(immutable, TextView.BufferType.SPANNABLE);
+                            if (immutableInput) {
+                                rowCache.put(
+                                        position, new CachedNormalizedRow(cur, cellAdv, immutable));
+                            }
+                            tv.setText(immutable, TextView.BufferType.NORMAL);
                         }
                     }
                 }
