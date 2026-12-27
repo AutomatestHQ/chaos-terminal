@@ -136,6 +136,8 @@ public final class RemoteFilePasteStore {
       if (Files.getFileStore(dir).getUsableSpace() < Math.max(0L, decl) + MIN_FREE_DISK_HEADROOM_BYTES)
         throw new IOException("Insufficient disk space");
       Path part = requireWithinRoot(dir, dir.resolve(PART_PREFIX + tid + "-" + Long.toHexString(partSeq.incrementAndGet()) + PART_SUFFIX));
+      InFlight prev = null;
+      InFlight displaced = null;
       synchronized (admissionLock) {
         if (!gw.sessionExists(sid)) {
           return err(req, sid, tid, "SESSION_NOT_FOUND", "Session ended");
@@ -144,15 +146,14 @@ public final class RemoteFilePasteStore {
         if (activeForClient >= MAX_CONCURRENT_TRANSFERS_PER_CLIENT && !transfers.containsKey(key)) {
           return err(req, sid, tid, "TOO_MANY_TRANSFERS", "Busy");
         }
-        abort(key);
+        prev = transfers.remove(key);
         FileChannel ch = open0600(part);
         InFlight fresh = new InFlight(cKey, sid, tid, bid, bIdx, bCnt, base, decl, wantCwd && !fellBack,
             fellBack, injectToPty, injectFormat, dir, part, ch);
-        InFlight displaced = transfers.put(key, fresh);
-        if (displaced != null) {
-          synchronized (displaced) { displaced.cleanup(); }
-        }
+        displaced = transfers.put(key, fresh);
       }
+      if (prev != null) { synchronized (prev) { prev.cleanup(); } }
+      if (displaced != null) { synchronized (displaced) { displaced.cleanup(); } }
       return WsEnvelope.filePaste(req, sid, FilePasteWireProtocol.encodeAck(
           tid, bid, FilePasteWireProtocol.PHASE_READY, "", "", 0L, "", false, fellBack), null);
     } catch (IOException ex) {
@@ -197,41 +198,63 @@ public final class RemoteFilePasteStore {
   }
 
   private WsEnvelope end(String cKey, String key, String req, String sid, String tid, Map<String, Object> c) {
-    InFlight t = transfers.remove(key);
+    InFlight t = transfers.get(key);
     if (t == null) return err(req, sid, tid, "TRANSFER_NOT_FOUND", "Unknown transferId");
     synchronized (t) {
       try {
+        if (transfers.get(key) != t) {
+          t.cleanup(); return err(req, sid, tid, "TRANSFER_NOT_FOUND", "Unknown transferId");
+        }
         long tot = FilePasteWireProtocol.lnum(c, "totalBytes", -1L);
         if (tot > maxBytes) {
-          t.cleanup(); return err(req, sid, tid, "QUOTA_EXCEEDED", "Cap exceeded");
+          transfers.remove(key, t); t.cleanup(); return err(req, sid, tid, "QUOTA_EXCEEDED", "Cap exceeded");
         }
         if (t.seq != FilePasteWireProtocol.num(c, "chunkCount", -1)
             || t.written != tot
             || (t.declared >= 0L && t.written != t.declared)) {
-          t.cleanup(); return err(req, sid, tid, "SIZE_MISMATCH", "Count mismatch");
+          transfers.remove(key, t); t.cleanup(); return err(req, sid, tid, "SIZE_MISMATCH", "Count mismatch");
         }
         String sha = LockHashEngine.encodeHex(t.sha.digest());
         if (!sha.equals(FilePasteWireProtocol.str(c, "sha256Hex"))) {
-          t.cleanup(); return err(req, sid, tid, "CHECKSUM_MISMATCH", "SHA-256 mismatch");
+          transfers.remove(key, t); t.cleanup(); return err(req, sid, tid, "CHECKSUM_MISMATCH", "SHA-256 mismatch");
+        }
+        if (t.bCnt > 1) {
+          BatchAgg existing = batches.get(cKey + "|" + t.sid + "|" + t.bid);
+          boolean wantInject = t.inject && !FilePasteWireProtocol.FORMAT_STAGE_ONLY.equals(t.injectFormat);
+          if (existing != null
+              && (existing.slots.length != t.bCnt
+                  || !existing.injectFormat.equals(t.injectFormat)
+                  || existing.inject != wantInject)) {
+            transfers.remove(key, t); t.cleanup();
+            return err(req, sid, tid, "BATCH_CONFLICT", "Conflicting batchCount or injectFormat for batchId");
+          }
         }
         boolean win;
         try { win = gw.isWindowsShell(t.sid); }
-        catch (NoSuchElementException ex) { t.cleanup(); return err(req, sid, tid, "SESSION_NOT_FOUND", "Session ended"); }
+        catch (NoSuchElementException ex) {
+          transfers.remove(key, t); t.cleanup(); return err(req, sid, tid, "SESSION_NOT_FOUND", "Session ended");
+        }
         t.ch.force(true); t.ch.close();
-        Path dst = promoteNoOverwrite(t);
+        Path dst;
+        synchronized (admissionLock) {
+          if (!transfers.remove(key, t) || !gw.sessionExists(t.sid)) {
+            t.cleanup(); return err(req, sid, tid, "SESSION_NOT_FOUND", "Session ended");
+          }
+          dst = promoteNoOverwrite(t);
+        }
         String disp = t.inCwd ? ((win ? ".\\" : "./") + dst.getFileName()) : dst.toAbsolutePath().toString();
         String tok = FilePasteWireProtocol.FORMAT_AGENT_AT_PATH.equals(t.injectFormat)
             ? FilePasteWireProtocol.formatAgentAtPathToken(disp, win)
             : FilePasteWireProtocol.formatTerminalPathToken(disp, win);
+        boolean wantInject = t.inject && !FilePasteWireProtocol.FORMAT_STAGE_ONLY.equals(t.injectFormat);
         boolean injected = false;
-        if (t.inject && !FilePasteWireProtocol.FORMAT_STAGE_ONLY.equals(t.injectFormat)) {
-          try { injected = maybeInjectBatch(cKey, t, disp, win); }
-          catch (NoSuchElementException ex) { return err(req, sid, tid, "SESSION_NOT_FOUND", "Session ended"); }
-          catch (IllegalStateException ex) { return err(req, sid, tid, "BATCH_CONFLICT", ex.getMessage()); }
-        } else if (t.bCnt > 1) {
-          BatchAgg existing = batches.get(cKey + "|" + t.sid + "|" + t.bid);
-          if (existing != null && !existing.injectFormat.equals(t.injectFormat)) {
-            return err(req, sid, tid, "BATCH_CONFLICT", "Conflicting injectFormat for batchId");
+        if (wantInject || t.bCnt > 1) {
+          try { injected = maybeInjectBatch(cKey, t, disp, win, wantInject); }
+          catch (NoSuchElementException ex) {
+            Files.deleteIfExists(dst); return err(req, sid, tid, "SESSION_NOT_FOUND", "Session ended");
+          }
+          catch (IllegalStateException ex) {
+            Files.deleteIfExists(dst); return err(req, sid, tid, "BATCH_CONFLICT", ex.getMessage());
           }
         }
         String absPath = dst.toAbsolutePath().toString();
@@ -249,13 +272,16 @@ public final class RemoteFilePasteStore {
               shortTok, t.written, sha, injected, t.fellBack);
         }
         return WsEnvelope.filePaste(req, t.sid, ackJson, null);
-      } catch (IOException ex) { t.cleanup(); return err(req, sid, tid, "IO_ERROR", ex.getMessage()); }
+      } catch (IOException ex) {
+        transfers.remove(key, t); t.cleanup(); return err(req, sid, tid, "IO_ERROR", ex.getMessage());
+      }
     }
   }
 
-  private boolean maybeInjectBatch(String cKey, InFlight t, String disp, boolean win) throws IOException {
+  private boolean maybeInjectBatch(String cKey, InFlight t, String disp, boolean win, boolean wantInject) throws IOException {
     List<String> paths;
     if (t.bCnt <= 1) {
+      if (!wantInject) return false;
       paths = List.of(disp);
     } else {
       String bKey = cKey + "|" + t.sid + "|" + t.bid;
@@ -270,8 +296,8 @@ public final class RemoteFilePasteStore {
             capped.set(true);
             return null;
           }
-          agg = new BatchAgg(t.sid, t.bCnt, t.injectFormat);
-        } else if (agg.slots.length != t.bCnt || !agg.injectFormat.equals(t.injectFormat)) {
+          agg = new BatchAgg(t.sid, t.bCnt, t.injectFormat, wantInject);
+        } else if (agg.slots.length != t.bCnt || !agg.injectFormat.equals(t.injectFormat) || agg.inject != wantInject) {
           mismatch.set(true);
           return agg;
         }
@@ -285,7 +311,7 @@ public final class RemoteFilePasteStore {
       if (mismatch.get()) throw new IllegalStateException("Conflicting batchCount or injectFormat for batchId");
       if (capped.get()) throw new IllegalStateException("Too many concurrent pending batches");
       paths = ready.get();
-      if (paths == null) return false;
+      if (paths == null || !wantInject) return false;
     }
     String payload = FilePasteWireProtocol.formatBatchInjectionPayload(paths, gw.isBracketedPasteActive(t.sid), win, t.injectFormat);
     if (payload.isEmpty()) return false;
@@ -382,41 +408,47 @@ public final class RemoteFilePasteStore {
   public void purgeSessionStaging(String sessionId) {
     if (sessionId == null || sessionId.trim().isEmpty()) return;
     String sidTok = safeTok(sessionId);
+    List<InFlight> doomed = new ArrayList<>();
     synchronized (admissionLock) {
       transfers.entrySet().removeIf(e -> {
         if (sessionId.equals(e.getValue().sid)) {
-          synchronized (e.getValue()) { e.getValue().cleanup(); }
+          doomed.add(e.getValue());
           return true;
         }
         return false;
       });
       batches.entrySet().removeIf(e -> sessionId.equals(e.getValue().sid));
-    }
-    Path sessDir;
-    try {
-      sessDir = requireWithinRoot(stagingRoot, stagingRoot.resolve(sidTok));
-    } catch (IOException ex) {
-      return;
-    }
-    if (!Files.exists(sessDir, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(sessDir)) return;
-    try (Stream<Path> walk = Files.walk(sessDir)) {
-      List<Path> items = walk.sorted(Comparator.reverseOrder()).toList();
-      for (Path p : items) {
-        try {
-          if (p.equals(stagingRoot)) continue;
-          if (Files.isSymbolicLink(p)) {
-            Path parent = p.getParent();
-            if (parent != null) {
-              requireWithinRoot(sessDir, parent);
-              Files.deleteIfExists(p);
-            }
-            continue;
-          }
-          requireWithinRoot(sessDir, p);
-          Files.deleteIfExists(p);
-        } catch (IOException ignoredPerEntry) {}
+      Path sessDir;
+      try {
+        sessDir = requireWithinRoot(stagingRoot, stagingRoot.resolve(sidTok));
+      } catch (IOException ex) {
+        sessDir = null;
       }
-    } catch (IOException ignored) {}
+      if (sessDir != null && Files.exists(sessDir, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(sessDir)) {
+        try (Stream<Path> walk = Files.walk(sessDir)) {
+          List<Path> items = walk.sorted(Comparator.reverseOrder()).toList();
+          for (Path p : items) {
+            try {
+              if (Files.isSymbolicLink(p)) {
+                Path parent = p.getParent();
+                if (parent != null) {
+                  requireWithinRoot(sessDir, parent);
+                  Files.deleteIfExists(p);
+                }
+                continue;
+              }
+              Path canon = requireWithinRoot(sessDir, p);
+              if (!canon.equals(Path.of(stagingRoot.toFile().getCanonicalPath()))) {
+                Files.deleteIfExists(canon);
+              }
+            } catch (IOException ignoredPerEntry) {}
+          }
+        } catch (IOException ignored) {}
+      }
+    }
+    for (InFlight d : doomed) {
+      synchronized (d) { d.cleanup(); }
+    }
   }
 
   static Path requireWithinRoot(Path root, Path candidate) throws IOException {
@@ -425,14 +457,14 @@ public final class RemoteFilePasteStore {
     if (!canonCand.startsWith(canonRoot)) {
       throw new IOException("Path escapes staging root");
     }
-    return candidate.toAbsolutePath().normalize();
+    return canonCand;
   }
 
   static String safeTok(String raw) {
     if (raw == null || raw.isEmpty()) return "session";
     String s = raw.replaceAll("[^A-Za-z0-9_-]", "_");
-    if (s.equals(raw)) return s;
-    String prefix = s.isEmpty() ? "session" : s;
+    if (s.equals(raw) && s.length() <= 64) return s;
+    String prefix = s.isEmpty() ? "session" : (s.length() > 64 ? s.substring(0, 64) : s);
     try {
       byte[] digest = MessageDigest.getInstance("SHA-256").digest(raw.getBytes(StandardCharsets.UTF_8));
       return prefix + "-x" + LockHashEngine.encodeHex(digest).substring(0, 12);
@@ -466,8 +498,10 @@ public final class RemoteFilePasteStore {
     String home = System.getProperty("user.home", "");
     if (!home.trim().isEmpty()) {
       try {
-        Path hp = Path.of(home.trim()).resolve(".cache").resolve("chaos-terminal").resolve("attachments");
-        return ensureSecureDir(hp);
+        Path hp = Path.of(home.trim());
+        if (hp.isAbsolute()) {
+          return ensureSecureDir(hp.resolve(".cache").resolve("chaos-terminal").resolve("attachments"));
+        }
       } catch (IOException | java.nio.file.InvalidPathException ignored) {}
     }
     String tag = "chaosterm-paste-" + safeTok(System.getProperty("user.name", "user"));
@@ -526,8 +560,10 @@ public final class RemoteFilePasteStore {
   }
 
   private static final class BatchAgg {
-    final String sid, injectFormat; final String[] slots; final long bornMs = System.currentTimeMillis(); int rem; boolean completed = false;
-    BatchAgg(String sid, int n, String injectFormat) { this.sid = sid; this.injectFormat = injectFormat; this.slots = new String[n]; this.rem = n; }
+    final String sid, injectFormat; final boolean inject; final String[] slots; final long bornMs = System.currentTimeMillis(); int rem; boolean completed = false;
+    BatchAgg(String sid, int n, String injectFormat, boolean inject) {
+      this.sid = sid; this.injectFormat = injectFormat; this.inject = inject; this.slots = new String[n]; this.rem = n;
+    }
     synchronized List<String> putOnce(int i, String p) {
       if (completed) return null;
       if (i >= 0 && i < slots.length && slots[i] == null) { slots[i] = p; rem--; }

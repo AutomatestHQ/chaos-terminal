@@ -44,7 +44,7 @@ public final class MacOsDaemonParityAndGoldenVectors {
             Pattern.compile("^([1-9]\\d*)\\.(20\\d{6})\\.(0|[1-9]\\d*)$");
 
     private static final Set<String> IGNORED_IFACE_PREFIXES = Set.of(
-            "lo", "utun", "awdl", "llw", "bridge", "gif", "stf", "veth", "docker", "vmnet");
+            "lo", "utun", "tun", "tap", "ppp", "ipsec", "awdl", "llw", "bridge", "gif", "stf", "veth", "docker", "vmnet");
 
     private MacOsDaemonParityAndGoldenVectors() {
     }

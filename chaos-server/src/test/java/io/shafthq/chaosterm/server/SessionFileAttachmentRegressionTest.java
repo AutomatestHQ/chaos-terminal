@@ -76,12 +76,15 @@ public final class SessionFileAttachmentRegressionTest {
     Path fallbackResolved = RemoteFilePasteStore.resolveDefaultStagingRoot(Map.of("XDG_CACHE_HOME", "/bad\0path"), false, true);
     Assert.assertTrue(Files.isDirectory(fallbackResolved));
 
-    // safeTok must not collide distinct non-alnum session IDs like "s:1" vs "s/1".
+    // safeTok must not collide distinct non-alnum session IDs like "s:1" vs "s/1" and must bound length <= NAME_MAX.
     Assert.assertNotEquals(RemoteFilePasteStore.safeTok("s:1"), RemoteFilePasteStore.safeTok("s/1"));
     Assert.assertEquals(RemoteFilePasteStore.safeTok("s1"), "s1");
+    Assert.assertTrue(RemoteFilePasteStore.safeTok("a".repeat(250) + ":").length() <= 100);
 
     Path inside = resolved.resolve("s1").resolve("file.txt");
-    Assert.assertEquals(RemoteFilePasteStore.requireWithinRoot(resolved, inside), inside.toAbsolutePath().normalize());
+    Assert.assertEquals(
+        RemoteFilePasteStore.requireWithinRoot(resolved, inside),
+        Path.of(inside.toFile().getCanonicalPath()));
     Assert.assertThrows(IOException.class, () ->
         RemoteFilePasteStore.requireWithinRoot(resolved, resolved.resolve("..").resolve("escape.txt")));
     Assert.assertThrows(IOException.class, () ->
@@ -142,6 +145,23 @@ public final class SessionFileAttachmentRegressionTest {
     WsEnvelope conflict = store.handleFrame("c1", WsEnvelope.filePaste("m6", "s2",
         FilePasteWireProtocol.encodeEnd("txm1", 1, data.length, sha), null));
     Assert.assertEquals(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(conflict.data()), "code"), "BATCH_CONFLICT");
+
+    // STAGE_ONLY slot 0 followed by SHELL slot 1 in same batchId must also fail closed with BATCH_CONFLICT.
+    store.handleFrame("c1", WsEnvelope.filePaste("m7", "s2",
+        FilePasteWireProtocol.encodeBegin("txs0", "bmix2", 0, 2, "c.txt", "text/plain", data.length,
+            FilePasteWireProtocol.TARGET_STAGE, true, FilePasteWireProtocol.FORMAT_STAGE_ONLY), null));
+    store.handleFrame("c1", WsEnvelope.filePaste("m8", "s2",
+        FilePasteWireProtocol.encodeChunk("txs0", 0, data.length), Base64.getEncoder().encodeToString(data)));
+    store.handleFrame("c1", WsEnvelope.filePaste("m9", "s2",
+        FilePasteWireProtocol.encodeEnd("txs0", 1, data.length, sha), null));
+    store.handleFrame("c1", WsEnvelope.filePaste("m10", "s2",
+        FilePasteWireProtocol.encodeBegin("txs1", "bmix2", 1, 2, "d.txt", "text/plain", data.length,
+            FilePasteWireProtocol.TARGET_STAGE, true, FilePasteWireProtocol.FORMAT_SHELL_PATH), null));
+    store.handleFrame("c1", WsEnvelope.filePaste("m11", "s2",
+        FilePasteWireProtocol.encodeChunk("txs1", 0, data.length), Base64.getEncoder().encodeToString(data)));
+    WsEnvelope conflict2 = store.handleFrame("c1", WsEnvelope.filePaste("m12", "s2",
+        FilePasteWireProtocol.encodeEnd("txs1", 1, data.length, sha), null));
+    Assert.assertEquals(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(conflict2.data()), "code"), "BATCH_CONFLICT");
   }
 
   @Test

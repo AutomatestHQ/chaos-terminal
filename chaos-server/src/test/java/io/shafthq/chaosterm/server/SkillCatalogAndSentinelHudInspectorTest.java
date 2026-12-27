@@ -59,6 +59,15 @@ public class SkillCatalogAndSentinelHudInspectorTest {
                 SkillCatalogAndSentinelHudInspector.isCaliberV2PaletteClean(
                         "color: rgba(0, 85, 150, /* long comment exceeding thirty two characters */ 0.5);"));
         Assert.assertFalse(
+                SkillCatalogAndSentinelHudInspector.isCaliberV2PaletteClean(
+                        "color: rgba(0, 85, 150,\n 0.5);"));
+        Assert.assertFalse(
+                SkillCatalogAndSentinelHudInspector.isCaliberV2PaletteClean(
+                        "color: rgb(.0, 85, 150);"));
+        Assert.assertFalse(
+                SkillCatalogAndSentinelHudInspector.isCaliberV2PaletteClean(
+                        "color: rgb(0%, 33.3%, 58.8%);"));
+        Assert.assertFalse(
                 SkillCatalogAndSentinelHudInspector.isCaliberV2PaletteClean("int c = 0x005596;"));
         Assert.assertFalse(
                 SkillCatalogAndSentinelHudInspector.isCaliberV2PaletteClean("int c = 0xFF005596;"));

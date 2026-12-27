@@ -19,6 +19,10 @@ public final class MacOsDaemonParityAndGoldenVectorsTest {
         Assert.expectThrows(IllegalArgumentException.class,
                 () -> MacOsDaemonParityAndGoldenVectors.parseBsdDefaultRouteInterface("interface: utun4\n"));
         Assert.expectThrows(IllegalArgumentException.class,
+                () -> MacOsDaemonParityAndGoldenVectors.parseBsdDefaultRouteInterface("interface: tun0\n"));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> MacOsDaemonParityAndGoldenVectors.parseBsdDefaultRouteInterface("interface: ppp0\n"));
+        Assert.expectThrows(IllegalArgumentException.class,
                 () -> MacOsDaemonParityAndGoldenVectors.parseBsdDefaultRouteInterface("interface: awdl0\n"));
     }
 
