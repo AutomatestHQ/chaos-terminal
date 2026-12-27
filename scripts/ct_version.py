@@ -28,8 +28,8 @@ MAX_DAYS_SINCE_EPOCH = 99_999
 MAX_ANDROID_VERSION_CODE = 2_100_000_000
 MAX_META_BYTES = 65_536
 
-COMMIT_VERSION_RE = re.compile(r"^(?P<major>[1-9]\d*)\.(?P<date>\d{8})\.(?P<index>0|[1-9]\d*)$")
-LEGACY_SEMVER_RE = re.compile(r"^(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)$")
+COMMIT_VERSION_RE = re.compile(r"^(?P<major>[1-9]\d*)\.(?P<date>\d{8})\.(?P<index>0|[1-9]\d*)$", re.ASCII)
+LEGACY_SEMVER_RE = re.compile(r"^(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)$", re.ASCII)
 
 
 def _strip_optional_v_prefix(raw: str) -> str:
@@ -179,14 +179,40 @@ def write_release_meta(repo_root: Path, out_path: Path, **kwargs: Any) -> dict[s
     if out_path.is_symlink():
         raise ValueError(f"Refusing to overwrite symlink RELEASE_META path: {out_path}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    payload = (json.dumps(meta, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_TRUNC
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        fd = os.open(str(out_path), flags, 0o644)
+    except OSError as exc:
+        raise ValueError(f"Refusing to write RELEASE_META path (symlink or open error): {out_path}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Refusing to write non-regular RELEASE_META path: {out_path}")
+        with os.fdopen(fd, "wb") as fh:
+            fd = -1
+            fh.write(payload)
+    finally:
+        if fd >= 0:
+            os.close(fd)
     return meta
 
 
 def _read_regular_file_nofollow(path: Path, max_bytes: int = MAX_META_BYTES) -> bytes:
     if path.is_symlink():
         raise ValueError(f"RELEASE_META symlink rejected: {path}")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
     try:
         fd = os.open(str(path), flags)
     except OSError as exc:

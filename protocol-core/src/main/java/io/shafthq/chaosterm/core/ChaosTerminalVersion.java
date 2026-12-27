@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.DateTimeException;
 import java.time.LocalDate;
@@ -171,9 +172,10 @@ public final class ChaosTerminalVersion {
       if (!attrs.isRegularFile() || attrs.isSymbolicLink() || attrs.size() > MAX_META_BYTES) {
         return null;
       }
-      byte[] raw = Files.readAllBytes(p);
-      if (raw.length > MAX_META_BYTES) return null;
-      return extractVersionField(new String(raw, StandardCharsets.UTF_8));
+      try (InputStream in = Files.newInputStream(p, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+        String json = readBoundedUtf8(in);
+        return json == null ? null : extractVersionField(json);
+      }
     } catch (IOException | RuntimeException ex) {
       return null;
     }
@@ -184,19 +186,24 @@ public final class ChaosTerminalVersion {
     if (cl == null) return null;
     try (InputStream in = cl.getResourceAsStream(CLASSPATH_RELEASE_META)) {
       if (in == null) return null;
-      ByteArrayOutputStream baos = new ByteArrayOutputStream();
-      byte[] buf = new byte[4096];
-      int total = 0;
-      int n;
-      while ((n = in.read(buf)) != -1) {
-        total += n;
-        if (total > MAX_META_BYTES) return null;
-        baos.write(buf, 0, n);
-      }
-      return extractVersionField(new String(baos.toByteArray(), StandardCharsets.UTF_8));
+      String json = readBoundedUtf8(in);
+      return json == null ? null : extractVersionField(json);
     } catch (IOException | RuntimeException ex) {
       return null;
     }
+  }
+
+  private static String readBoundedUtf8(InputStream in) throws IOException {
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    byte[] buf = new byte[4096];
+    int total = 0;
+    int n;
+    while ((n = in.read(buf)) != -1) {
+      total += n;
+      if (total > MAX_META_BYTES) return null;
+      baos.write(buf, 0, n);
+    }
+    return new String(baos.toByteArray(), StandardCharsets.UTF_8);
   }
 
   private static String extractVersionField(String json) {

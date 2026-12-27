@@ -43,7 +43,15 @@ public final class ChaosDaemonVersionResolutionTest {
             Assert.assertEquals(StrictJson.reqString(parsed, "version"), "4.20261227.8");
         } finally {
             Files.deleteIfExists(meta);
-            Files.deleteIfExists(stateDir);
+            try (java.util.stream.Stream<Path> walk = Files.walk(stateDir)) {
+                walk.sorted(java.util.Comparator.reverseOrder())
+                        .forEach(p -> {
+                            try {
+                                Files.deleteIfExists(p);
+                            } catch (Exception ignored) {
+                            }
+                        });
+            }
         }
     }
 }

@@ -90,6 +90,10 @@ public final class AppleSwiftTermClientContractTest {
                 48, false, "STAGE", "AGENT_AT", "/var/tmp/chaos-terminal/attachments/spec.pdf");
         Assert.assertEquals(token, "@/var/tmp/chaos-terminal/attachments/spec.pdf ");
 
+        String doubleDotName = AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                48, false, "STAGE", "AGENT_AT", "/var/tmp/chaos-terminal/report..v2.pdf");
+        Assert.assertEquals(doubleDotName, "@/var/tmp/chaos-terminal/report..v2.pdf ");
+
         String quotedAt = AppleSwiftTermClientContract.formatAttachInjectionPayload(
                 48, false, "STAGE", "AGENT_AT", "/var/tmp/chaos-terminal/my spec.pdf");
         Assert.assertEquals(quotedAt, "@'/var/tmp/chaos-terminal/my spec.pdf' ");
@@ -114,10 +118,23 @@ public final class AppleSwiftTermClientContractTest {
                         48, false, "STAGE", "AGENT_AT", "/tmp/../etc/shadow"));
         Assert.expectThrows(IllegalArgumentException.class,
                 () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
-                        48, false, "STAGE", "AGENT_AT", "/tmp/evil\u0000.txt"));
+                        48, false, "STAGE", "AGENT_AT", "/tmp/./a.txt"));
         Assert.expectThrows(IllegalArgumentException.class,
                 () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "//etc/passwd"));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "/."));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "/tmp/evil\u0000.txt"));
+        IllegalArgumentException ctrlEx = Assert.expectThrows(IllegalArgumentException.class,
+                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
                         48, false, "STAGE", "AGENT_AT", "/tmp/evil\nrm -rf /"));
+        Assert.assertFalse(ctrlEx.getMessage().contains("\n"), "Exception must not echo raw control chars");
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "/tmp/evil\u2028line.txt"));
         Assert.expectThrows(IllegalArgumentException.class,
                 () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
                         48, false, "STAGE", "AGENT_AT", "relative/path.txt"));

@@ -21,7 +21,8 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
-SEMVER_CORE_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+SEMVER_CORE_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$", re.ASCII)
+CALVER_CORE_RE = re.compile(r"^[1-9]\d*\.\d{8}\.\d+$", re.ASCII)
 STAMP_LINE_RE = re.compile(r"^<!--\s*GOVERNANCE-CONTRACT-SHA256:\s*([0-9a-f]{64})\s*-->$")
 
 PROSE_HOST_SHIMS: tuple[str, ...] = (
@@ -78,8 +79,12 @@ def discover_git_semver_tags(repo_root: Path) -> list[str]:
     tags: list[str] = []
     for line in proc.stdout.splitlines():
         cand = line.strip()
-        if cand.startswith("v") and SEMVER_CORE_RE.fullmatch(cand[1:]):
-            tags.append(cand[1:])
+        if cand.startswith("v"):
+            ver = cand[1:]
+            if CALVER_CORE_RE.fullmatch(ver):
+                continue
+            if SEMVER_CORE_RE.fullmatch(ver):
+                tags.append(ver)
     tags.sort(key=parse_semver_tuple)
     return tags
 
@@ -364,9 +369,9 @@ def verify_release_tag(repo_root: Path, release_tag: str) -> dict[str, object]:
         raise ValueError(f"Release tag {release_tag!r} must start with 'v' (e.g. v4.3.2 or v4.20261227.0).")
     tag_ver = tag[1:]
 
-    # Accept ChaosEngine commit-derived <MAJOR>.<YYYYMMDD>.<INDEX> tags via ct_version.py
-    if re.fullmatch(r"[1-9]\d*\.\d{8}\.\d+", tag_ver):
-        scripts_dir = str(repo_root / "scripts")
+    # Accept ChaosEngine commit-derived <MAJOR>.<YYYYMMDD>.<INDEX> tags via sibling ct_version.py
+    if CALVER_CORE_RE.fullmatch(tag_ver):
+        scripts_dir = str(Path(__file__).resolve().parent)
         if scripts_dir not in sys.path:
             sys.path.insert(0, scripts_dir)
         import ct_version  # noqa: PLC0415
@@ -475,7 +480,7 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = args.repo_root.expanduser().resolve()
     try:
         if args.derive_from_git or args.write_release_meta:
-            scripts_dir = str(repo_root / "scripts")
+            scripts_dir = str(Path(__file__).resolve().parent)
             if scripts_dir not in sys.path:
                 sys.path.insert(0, scripts_dir)
             import ct_version  # noqa: PLC0415

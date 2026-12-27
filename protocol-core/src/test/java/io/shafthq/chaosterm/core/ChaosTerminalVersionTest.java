@@ -62,6 +62,7 @@ public final class ChaosTerminalVersionTest {
   @Test
   public void rejectsTamperedMetaAndSymlinks() throws Exception {
     Path tampered = Files.createTempFile("ct-release-meta-bad", ".json");
+    Path oversized = Files.createTempFile("ct-release-meta-big", ".json");
     Path good = Files.createTempFile("ct-release-meta-good", ".json");
     Path linkDir = Files.createTempDirectory("ct-release-meta-sym");
     Path sym = linkDir.resolve("link.json");
@@ -71,6 +72,12 @@ public final class ChaosTerminalVersionTest {
           "{\"version\":\"4.20261227.7\",\"android_version_code\":400360999}\n",
           StandardCharsets.UTF_8);
       Assert.assertEquals(ChaosTerminalVersion.resolveVersion(Collections.emptyMap(), tampered, "4.3.5"), "4.3.5");
+
+      Files.writeString(
+          oversized,
+          "{\"version\":\"4.20261227.7\",\"pad\":\"" + "a".repeat(70_000) + "\"}\n",
+          StandardCharsets.UTF_8);
+      Assert.assertEquals(ChaosTerminalVersion.resolveVersion(Collections.emptyMap(), oversized, "4.3.5"), "4.3.5");
 
       Files.writeString(
           good,
@@ -86,6 +93,7 @@ public final class ChaosTerminalVersionTest {
       Files.deleteIfExists(sym);
       Files.deleteIfExists(linkDir);
       Files.deleteIfExists(good);
+      Files.deleteIfExists(oversized);
       Files.deleteIfExists(tampered);
     }
   }

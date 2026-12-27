@@ -143,8 +143,8 @@ public final class AppleSwiftTermClientContract {
         }
         Objects.requireNonNull(stagedPosixPath, "stagedPosixPath");
         String clean = stagedPosixPath.trim();
-        if (clean.length() < 2 || !clean.startsWith("/") || clean.contains("..") || hasControlChars(clean)) {
-            throw new IllegalArgumentException("Rejected unsafe attachment path: " + clean);
+        if (!isSafeAbsolutePosixFilePath(clean)) {
+            throw new IllegalArgumentException("Rejected unsafe attachment path");
         }
         if ("STAGE_ONLY".equals(format)) {
             return "";
@@ -169,10 +169,26 @@ public final class AppleSwiftTermClientContract {
         return Collections.unmodifiableMap(map);
     }
 
+    private static boolean isSafeAbsolutePosixFilePath(String path) {
+        if (path.length() < 2 || !path.startsWith("/") || path.endsWith("/") || path.contains("//")) {
+            return false;
+        }
+        if (hasControlChars(path)) {
+            return false;
+        }
+        String[] segments = path.substring(1).split("/", -1);
+        for (String seg : segments) {
+            if (seg.isEmpty() || ".".equals(seg) || "..".equals(seg)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static boolean hasControlChars(String s) {
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (c <= 0x1F || (c >= 0x7F && c <= 0x9F)) {
+            if (c <= 0x1F || (c >= 0x7F && c <= 0x9F) || c == '\u2028' || c == '\u2029') {
                 return true;
             }
         }

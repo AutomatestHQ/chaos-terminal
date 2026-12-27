@@ -83,14 +83,33 @@ jobs:
           python3 scripts/test_bump_version.py
           python3 scripts/ci_governance_gate.py --all
           bash scripts/mvn_retry.sh -B -ntp clean package
-          CHAOSTERM_DERIVED_VERSION="${DERIVED_VERSION}" java -jar chaos-server/target/chaos-terminal-daemon.jar --version | grep -F "ChaosTerminal server v${DERIVED_VERSION} "
           bash scripts/mvn_retry.sh -B -ntp org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom \
             -DoutputFormat=json -DoutputName=chaos-terminal-sbom
           rm -rf dist
-          mkdir -p dist
+          mkdir -p dist "$RUNNER_TEMP/daily-release/jar-overlay/META-INF/chaos-terminal"
           cp "$STAGE_META" dist/RELEASE_META.json
+          cp "$STAGE_META" "$RUNNER_TEMP/daily-release/jar-overlay/META-INF/chaos-terminal/release-meta.json"
           cp target/chaos-terminal-sbom.json "dist/chaos-terminal-${RELEASE_TAG}-sbom.cdx.json"
           cp chaos-server/target/chaos-terminal-daemon.jar "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar"
+          jar uf "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar" \
+            -C "$RUNNER_TEMP/daily-release/jar-overlay" META-INF/chaos-terminal/release-meta.json
+          java -jar "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar" --version | grep -F "ChaosTerminal server v${DERIVED_VERSION} "
+          python3 - "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar" << 'EOF'
+          import pathlib, sys, zipfile
+          jar_path = pathlib.Path(sys.argv[1])
+          required_entries = {
+              "META-INF/chaos-terminal/release-meta.json",
+              "bridges/windows_conpty_bridge.ps1",
+              "bridges/windows_desktop_attach.ps1",
+              "bridges/posix_desktop_attach.py",
+              "bridges/posix_pty_bridge.py",
+              "bridges/tmux_raw_bridge.py",
+          }
+          with zipfile.ZipFile(jar_path, "r") as zf:
+              missing = sorted(required_entries - set(zf.namelist()))
+              if missing:
+                  raise SystemExit(f"ERROR: Daily daemon JAR missing required entries: {missing}")
+          EOF
           python3 scripts/ci_governance_gate.py --check-archive "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar"
           (
             cd dist

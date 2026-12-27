@@ -70,6 +70,8 @@ class TestCtVersionCalver(unittest.TestCase):
         self.assertFalse(ct_version.is_supported_release_version("4.20261399.0"))
         self.assertFalse(ct_version.is_supported_release_version("vv4.20261227.0"))
         self.assertFalse(ct_version.is_supported_release_version("4.20261227.01"))
+        self.assertFalse(ct_version.is_supported_release_version("\u0664.\u0663.\u0665"))
+        self.assertFalse(ct_version.is_supported_release_version("\u0664.\u0662\u0660\u0662\u0666\u0661\u0662\u0662\u0667.\u0660"))
 
     def test_derive_from_isolated_git_history_and_meta_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -134,6 +136,18 @@ class TestCtVersionCalver(unittest.TestCase):
                 if sym is not None:
                     with self.assertRaises(ValueError):
                         ct_version.verify_release_meta(sym)
+                    with self.assertRaises(ValueError):
+                        ct_version.write_release_meta(repo, sym, now_utc=now_future)
+
+            if hasattr(os, "mkfifo"):
+                fifo = Path(td) / "meta.fifo"
+                os.mkfifo(fifo)
+                with self.assertRaises(ValueError):
+                    ct_version.verify_release_meta(fifo)
+
+            _git(repo, "tag", "v4.3.5")
+            _git(repo, "tag", "v4.20261227.0")
+            self.assertEqual(bump_version.discover_git_semver_tags(repo), ["4.3.5"])
 
     def test_real_repo_history_when_complete(self) -> None:
         shallow = subprocess.run(
@@ -152,7 +166,8 @@ class TestCtVersionCalver(unittest.TestCase):
         self.assertGreater(meta["android_version_code"], 400_000_000)
 
     def test_bump_version_accepts_calver_tag_and_rejects_bad_calver(self) -> None:
-        res = bump_version.verify_release_tag(REPO_ROOT, "v4.20261227.0")
+        with tempfile.TemporaryDirectory() as isolated:
+            res = bump_version.verify_release_tag(Path(isolated), "v4.20261227.0")
         self.assertTrue(res["ok"])
         self.assertEqual(res["android_version_code"], 400_360_000)
         self.assertEqual(res["version_scheme"], "calver_commit_derived")
@@ -160,6 +175,8 @@ class TestCtVersionCalver(unittest.TestCase):
             bump_version.verify_release_tag(REPO_ROOT, "v4.20261399.0")
         with self.assertRaises(ValueError):
             bump_version.verify_release_tag(REPO_ROOT, "v4.20261227.01")
+        with self.assertRaises(ValueError):
+            bump_version.verify_release_tag(REPO_ROOT, "v\u0664.\u0662\u0660\u0662\u0666\u0661\u0662\u0662\u0667.\u0660")
 
 
 if __name__ == "__main__":
