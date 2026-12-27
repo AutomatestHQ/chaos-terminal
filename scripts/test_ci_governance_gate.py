@@ -1862,6 +1862,51 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             css_p = root / "assets/fonts/caliber-duo/caliber-duo.css"
             css_p.write_text("/* 'JetBrains Mono' */\n" + css_real.replace("'JetBrains Mono'", "'IBM Plex Mono'"), encoding="utf-8")
             self.assertTrue(any("--caliber-font-mono must preserve 'JetBrains Mono'" in e for e in cgg._check_caliber_duo_assets(root)))
+            # #253: declaration-level CSS mono check rejects string-embedded, non-:root, and overridden declarations.
+            css_p.write_text(
+                css_real.replace("'JetBrains Mono'", "'IBM Plex Mono'")
+                + "\n.decoy { content: \"; --caliber-font-mono: 'JetBrains Mono'\"; }\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(any("--caliber-font-mono must preserve 'JetBrains Mono'" in e for e in cgg._check_caliber_duo_assets(root)))
+            css_p.write_text(
+                css_real.replace(":root {", ".not-root {"),
+                encoding="utf-8",
+            )
+            self.assertTrue(any("--caliber-font-mono must preserve 'JetBrains Mono'" in e for e in cgg._check_caliber_duo_assets(root)))
+            css_p.write_text(
+                css_real.replace(
+                    "--caliber-font-mono: 'JetBrains Mono'",
+                    "--caliber-font-mono: 'JetBrains Mono', monospace;\n  --caliber-font-mono: 'IBM Plex Mono'",
+                ),
+                encoding="utf-8",
+            )
+            self.assertTrue(any("--caliber-font-mono must preserve 'JetBrains Mono'" in e for e in cgg._check_caliber_duo_assets(root)))
+            # Adv R1 regressions: @media override, nested &, compound html:root, !important override/valid, uppercase :ROOT.
+            for bad_css in (
+                css_real + "\n@media (prefers-color-scheme: dark) { :root { --caliber-font-mono: 'IBM Plex Mono'; } }\n",
+                css_real.replace("--caliber-font-mono: 'JetBrains Mono'", "--caliber-font-mono: 'JetBrains Mono'; & { --caliber-font-mono: 'IBM Plex Mono'; }\n  --x: 'JetBrains Mono'"),
+                css_real + "\nhtml:root { --caliber-font-mono: 'IBM Plex Mono'; }\n",
+                css_real.replace("--caliber-font-mono: 'JetBrains Mono'", "--caliber-font-mono: 'IBM Plex Mono' !important;\n  --caliber-font-mono: 'JetBrains Mono'"),
+                # Adv R2 regressions: grouping at-rules nested inside :root and @scope (:root)
+                css_real.replace("Consolas, monospace;", "Consolas, monospace;\n  @media (min-width: 1px) { --caliber-font-mono: 'IBM Plex Mono'; }"),
+                css_real.replace("Consolas, monospace;", "Consolas, monospace;\n  @media (min-width: 1px) { & { --caliber-font-mono: 'IBM Plex Mono'; } }"),
+                css_real.replace("Consolas, monospace;", "Consolas, monospace;\n  @supports (display: grid) { --caliber-font-mono: 'IBM Plex Mono'; }"),
+                css_real.replace("Consolas, monospace;", "Consolas, monospace;\n  @layer x { --caliber-font-mono: 'IBM Plex Mono'; }"),
+                css_real.replace("Consolas, monospace;", "Consolas, monospace;\n  @media (min-width: 1px) { @supports (display: grid) { --caliber-font-mono: 'IBM Plex Mono'; } }"),
+                css_real + "\n@scope (:root) { :scope { --caliber-font-mono: 'IBM Plex Mono'; } }\n",
+            ):
+                css_p.write_text(bad_css, encoding="utf-8")
+                self.assertTrue(any("--caliber-font-mono must preserve 'JetBrains Mono'" in e for e in cgg._check_caliber_duo_assets(root)), bad_css)
+            for good_css in (
+                css_real.replace("monospace;", "monospace !important;"),
+                css_real.replace(":root {", ":ROOT {"),
+                css_real.replace("Consolas, monospace;", "Consolas, monospace;\n  @media (min-width: 1px) { --caliber-font-mono: 'JetBrains Mono', monospace; }"),
+                css_real.replace("Consolas, monospace;", "Consolas, monospace;\n  @supports (display: grid) { --caliber-other: 'IBM Plex Mono'; }"),
+            ):
+                css_p.write_text(good_css, encoding="utf-8")
+                self.assertFalse(any("--caliber-font-mono must preserve 'JetBrains Mono'" in e for e in cgg._check_caliber_duo_assets(root)), good_css)
+            css_p.write_text(css_real, encoding="utf-8")
 
             # Adv R2 regressions: unknown corruptWoff2, missing res/font with partial pending TTF, non-dict ttf with pending TTF
             r2_mf = json.loads(json.dumps(mf_real))

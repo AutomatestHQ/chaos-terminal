@@ -1619,6 +1619,7 @@ class ProvisioningParityTests(unittest.TestCase):
                 "T_SIB": str(sib_bin),
                 "T_EVIL_CWD": str(cwd_evil),
             }
+            env.pop("CHAOSTERM_BUILD_KS_PASS", None)
             probe = (
                 "set -euo pipefail\n"
                 "to_host_path() { printf '%s\\n' \"$1\"; }\n"
@@ -1654,6 +1655,31 @@ class ProvisioningParityTests(unittest.TestCase):
                 f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {sib_jar} verify foo.apk | PASS=",
             )
             self.assertEqual(lines[5], "WRAP -J-enable-native-access=ALL-UNNAMED sign foo.apk")
+
+            # #253: ambient CHAOSTERM_BUILD_KS_PASS must be isolated, backslash APKSIGNER normalized via to_posix_path,
+            # and IS_WINDOWS=1 without cygpath still resolves apksigner.jar when realpath returns backslashes.
+            from unittest import mock
+            stub_win_py = tmp / "stub-win-py"
+            stub_win_py.write_text("#!/bin/sh\nprintf '%s\\n' \"$T_WIN_WRAP\"\n", encoding="utf-8", newline="\n")
+            os.chmod(stub_win_py, 0o700)
+            with mock.patch.dict(os.environ, {"CHAOSTERM_BUILD_KS_PASS": "ambient-leak"}, clear=False):
+                iso_env = {**env, "PYTHON_BIN": str(stub_win_py)}
+                iso_env.pop("CHAOSTERM_BUILD_KS_PASS", None)
+                win_env = {**iso_env, "T_WIN_WRAP": str(wrapper).replace("/", "\\")}
+                win_probe = (
+                    "set -euo pipefail\n"
+                    "IS_WINDOWS=1\n"
+                    "to_host_path() { printf '%s\\n' \"$1\"; }\n"
+                    "to_posix_path() { printf '%s\\n' \"$1\"; }\n"
+                    + fn_body
+                    + "\nAPKSIGNER=\"$T_WIN_WRAP\"\n"
+                    + "JDK_MAJOR=25 run_apksigner verify foo.apk\n"
+                )
+                win_proc = subprocess.run([bash_exe, "-c", win_probe], env=win_env, capture_output=True, text=True, check=True)
+                self.assertEqual(
+                    win_proc.stdout.strip(),
+                    f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {jar_path} verify foo.apk | PASS=",
+                )
 
 
 if __name__ == "__main__":

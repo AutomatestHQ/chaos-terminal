@@ -2641,6 +2641,229 @@ def _iter_font_face_blocks(css_clean: str) -> tuple[list[str], str | None]:
     return blocks, None
 
 
+_ROOT_SELECTOR_RE = re.compile(r"(?i)(?<![:\\]):root(?=$|[\s.:#\[),+>~])")
+_CSS_GROUPING_AT_RULE_RE = re.compile(r"(?i)^@(?:media|supports|layer|container|scope|starting-style)\b")
+_CSS_IMPORTANT_RE = re.compile(r"\s*!\s*important\s*$", re.I)
+
+
+def _strip_css_quoted(text: str) -> str:
+    """Replace quoted CSS string contents with empty quotes so selector regexes ignore strings."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            while i < n:
+                if text[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if text[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            out.append(quote + quote)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _split_top_level_csv(text: str) -> list[str]:
+    parts: list[str] = []
+    start = 0
+    stack: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            while i < n:
+                if text[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if text[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch in ("(", "["):
+            stack.append(ch)
+        elif ch == ")" and stack and stack[-1] == "(":
+            stack.pop()
+        elif ch == "]" and stack and stack[-1] == "[":
+            stack.pop()
+        elif ch == "," and not stack:
+            parts.append(text[start:i].strip())
+            start = i + 1
+        i += 1
+    parts.append(text[start:].strip())
+    return parts
+
+
+def _is_jetbrains_mono_first_token(raw_val: str) -> bool:
+    val = _CSS_IMPORTANT_RE.sub("", raw_val).strip()
+    if not val:
+        return False
+    first_tok = _split_top_level_csv(val)[0].strip()
+    return first_tok in ("'JetBrains Mono'", '"JetBrains Mono"')
+
+
+def _record_mono_decl(raw_decl: str, mono_decls: list[tuple[str, bool]]) -> None:
+    colon = raw_decl.find(":")
+    if colon == -1:
+        return
+    if raw_decl[:colon].strip() != "--caliber-font-mono":
+        return
+    raw_val = raw_decl[colon + 1 :].strip()
+    is_imp = bool(_CSS_IMPORTANT_RE.search(raw_val))
+    mono_decls.append((raw_val, is_imp))
+
+
+def _has_root_mono_jetbrains_declaration(css_clean: str) -> bool:
+    """Strict quote-aware delimiter-stack scanner verifying :root --caliber-font-mono preserves 'JetBrains Mono'."""
+    block_stack: list[tuple[str, bool, bool]] = []  # (kind, in_root_scope, is_top_level_unconditional_root)
+    paren_stack: list[str] = []
+    header_buf: list[str] = []
+    decl_buf: list[str] = []
+    top_root_decls: list[tuple[str, bool]] = []
+    any_root_scope_decls: list[tuple[str, bool]] = []
+
+    def _in_decl_scope() -> bool:
+        if not block_stack:
+            return False
+        kind, in_root, _ = block_stack[-1]
+        return kind == "rule" or (kind == "group" and in_root)
+
+    def _flush_decl() -> None:
+        if not block_stack or not decl_buf:
+            decl_buf.clear()
+            return
+        raw_decl = "".join(decl_buf)
+        decl_buf.clear()
+        kind, in_root, is_top_root = block_stack[-1]
+        if not in_root or kind not in ("rule", "group"):
+            return
+        _record_mono_decl(raw_decl, any_root_scope_decls)
+        if is_top_root:
+            _record_mono_decl(raw_decl, top_root_decls)
+
+    i = 0
+    n = len(css_clean)
+    while i < n:
+        ch = css_clean[i]
+        if ch in ("'", '"'):
+            quote = ch
+            lit_start = i
+            i += 1
+            while i < n:
+                c = css_clean[i]
+                if c == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                i += 1
+                if c == quote:
+                    break
+            else:
+                return False
+            lit = css_clean[lit_start:i]
+            if _in_decl_scope():
+                decl_buf.append(lit)
+            else:
+                header_buf.append(lit)
+            continue
+        if ch in ("(", "["):
+            paren_stack.append(ch)
+            if _in_decl_scope():
+                decl_buf.append(ch)
+            else:
+                header_buf.append(ch)
+            i += 1
+            continue
+        if ch in (")", "]"):
+            expected = "(" if ch == ")" else "["
+            if not paren_stack or paren_stack[-1] != expected:
+                return False
+            paren_stack.pop()
+            if _in_decl_scope():
+                decl_buf.append(ch)
+            else:
+                header_buf.append(ch)
+            i += 1
+            continue
+        if paren_stack:
+            if _in_decl_scope():
+                decl_buf.append(ch)
+            else:
+                header_buf.append(ch)
+            i += 1
+            continue
+        if ch == "{":
+            if _in_decl_scope():
+                # Nested rule or grouping at-rule inside a rule / :root-scoped group.
+                raw_hdr = "".join(decl_buf).strip()
+                decl_buf.clear()
+                parent_in_root = block_stack[-1][1]
+                hdr_unq = _strip_css_quoted(raw_hdr)
+                if _CSS_GROUPING_AT_RULE_RE.match(hdr_unq):
+                    scope_root = hdr_unq.lower().startswith("@scope") and bool(_ROOT_SELECTOR_RE.search(hdr_unq))
+                    block_stack.append(("group", parent_in_root or scope_root, False))
+                elif hdr_unq.startswith("@"):
+                    block_stack.append(("other_at", False, False))
+                else:
+                    nested_root = parent_in_root or bool(_ROOT_SELECTOR_RE.search(hdr_unq))
+                    block_stack.append(("rule", nested_root, False))
+            else:
+                raw_hdr = "".join(header_buf).strip()
+                header_buf.clear()
+                hdr_unq = _strip_css_quoted(raw_hdr)
+                if _CSS_GROUPING_AT_RULE_RE.match(hdr_unq):
+                    scope_root = hdr_unq.lower().startswith("@scope") and bool(_ROOT_SELECTOR_RE.search(hdr_unq))
+                    block_stack.append(("group", scope_root, False))
+                elif hdr_unq.startswith("@"):
+                    block_stack.append(("other_at", False, False))
+                else:
+                    matches_root = bool(_ROOT_SELECTOR_RE.search(hdr_unq))
+                    is_uncond_top = not block_stack and matches_root
+                    block_stack.append(("rule", matches_root, is_uncond_top))
+            i += 1
+            continue
+        if ch == "}":
+            if not block_stack:
+                return False
+            _flush_decl()
+            header_buf.clear()
+            block_stack.pop()
+            i += 1
+            continue
+        if ch == ";":
+            if _in_decl_scope():
+                _flush_decl()
+            else:
+                header_buf.clear()
+            i += 1
+            continue
+        if _in_decl_scope():
+            decl_buf.append(ch)
+        else:
+            header_buf.append(ch)
+        i += 1
+
+    if block_stack or paren_stack or not top_root_decls:
+        return False
+    # Every :root-scoped declaration (including @media/@supports/@layer, nested `&`, and compound selectors)
+    # must preserve 'JetBrains Mono' so no conditional/important override can swap the mono token.
+    if not all(_is_jetbrains_mono_first_token(val) for val, _ in any_root_scope_decls):
+        return False
+    imp_vals = [val for val, is_imp in top_root_decls if is_imp]
+    effective_val = imp_vals[-1] if imp_vals else top_root_decls[-1][0]
+    return _is_jetbrains_mono_first_token(effective_val)
+
+
 def _check_caliber_duo_assets(repo_root: Path) -> list[str]:
     """Audit Caliber Duo v1.0.0 assets under assets/brand/ and assets/fonts/caliber-duo/ when present."""
     errors: list[str] = []
@@ -2888,8 +3111,7 @@ def _check_caliber_duo_assets(repo_root: Path) -> list[str]:
             seen_rules.add(fname)
         for missing_rule in sorted(set(expected_meta) - seen_rules):
             errors.append(f"{css_rel}: missing @font-face rule for {missing_rule}")
-        css_no_ff = re.sub(r"@font-face\s*\{[^}]*\}", "", css_clean, flags=re.I)
-        if not re.search(r"(?:^|[;{])\s*--caliber-font-mono\s*:\s*['\"]JetBrains Mono['\"]", css_no_ff, re.M):
+        if not _has_root_mono_jetbrains_declaration(css_clean):
             errors.append(f"{css_rel}: --caliber-font-mono must preserve 'JetBrains Mono'")
 
     android_root = repo_root / "android-app"

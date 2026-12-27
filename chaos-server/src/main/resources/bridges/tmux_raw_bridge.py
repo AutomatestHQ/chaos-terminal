@@ -486,11 +486,15 @@ def _merge_history_and_fifo(raw_history, pre_fifo):
 
 
 def query_tmux_window_size():
-    res = subprocess.run(
-        tmux_cmd("display-message", "-p", "-t", tmux_target, "#{window_width},#{window_height}"),
-        capture_output=True,
-        text=True,
-    )
+    try:
+        res = subprocess.run(
+            tmux_cmd("display-message", "-p", "-t", tmux_target, "#{window_width},#{window_height}"),
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None, None
     if res.returncode == 0:
         parts = res.stdout.strip().split(",")
         if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
@@ -1168,31 +1172,45 @@ def stdin_to_pty():
             elif op == 2 and len(payload) == 4:
                 attached_ready.wait(timeout=1.5)
                 new_cols, new_rows = struct.unpack(">HH", payload)
-                r_cols, r_rows = max(1, new_cols), max(1, new_rows)
+                r_cols, r_rows = min(1000, max(1, new_cols)), min(500, max(1, new_rows))
                 size_changed = r_cols != cur_cols or r_rows != cur_rows
                 need_apply = size_changed
                 now_ts = time.monotonic()
-                if not need_apply and (ignore_size_active or (now_ts - last_live_check_ts > 0.75)):
+                if not need_apply and now_ts - last_live_check_ts > 0.75:
                     last_live_check_ts = now_ts
-                    tw, th = query_tmux_window_size()
-                    if (tw is not None and tw != r_cols) or (th is not None and th != r_rows):
+                    if ignore_size_active:
                         need_apply = True
+                    else:
+                        tw, th = query_tmux_window_size()
+                        if (tw is not None and tw != r_cols) or (th is not None and th != r_rows):
+                            need_apply = True
                 if need_apply:
                     cur_cols, cur_rows = r_cols, r_rows
                     ws = struct.pack("HHHH", r_rows, r_cols, 0, 0)
                     fcntl.ioctl(master_fd, termios.TIOCSWINSZ, ws)
                     if ignore_size_active:
                         if client_tty:
-                            subprocess.run(
-                                tmux_cmd("refresh-client", "-t", client_tty, "-f", "!ignore-size"),
-                                capture_output=True,
-                            )
+                            try:
+                                rc_res = subprocess.run(
+                                    tmux_cmd("refresh-client", "-t", client_tty, "-f", "!ignore-size"),
+                                    capture_output=True,
+                                    timeout=1.5,
+                                )
+                                if rc_res.returncode == 0:
+                                    ignore_size_active = False
+                            except (subprocess.TimeoutExpired, OSError):
+                                pass
                         else:
-                            subprocess.run(
-                                tmux_cmd("resize-window", "-t", tmux_target, "-x", str(r_cols), "-y", str(r_rows)),
-                                capture_output=True,
-                            )
-                        ignore_size_active = False
+                            try:
+                                rc_res = subprocess.run(
+                                    tmux_cmd("resize-window", "-t", tmux_target, "-x", str(r_cols), "-y", str(r_rows)),
+                                    capture_output=True,
+                                    timeout=1.5,
+                                )
+                                if rc_res.returncode == 0:
+                                    ignore_size_active = False
+                            except (subprocess.TimeoutExpired, OSError):
+                                pass
                     try:
                         os.kill(pid, signal.SIGWINCH)
                     except Exception:
@@ -1218,13 +1236,19 @@ def stdin_to_pty():
                     try: os.kill(pid, signal.SIGWINCH)
                     except Exception: pass
                     time.sleep(0.025); last_live_check_ts = time.monotonic()
-            elif op == 5:
+            elif op == 5 and len(payload) == 0:
+                attached_ready.wait(timeout=1.5)
                 if not ignore_size_active and client_tty:
-                    subprocess.run(
-                        tmux_cmd("refresh-client", "-t", client_tty, "-f", "ignore-size"),
-                        capture_output=True,
-                    )
-                    ignore_size_active = True
+                    try:
+                        rc_res = subprocess.run(
+                            tmux_cmd("refresh-client", "-t", client_tty, "-f", "ignore-size"),
+                            capture_output=True,
+                            timeout=1.5,
+                        )
+                        if rc_res.returncode == 0:
+                            ignore_size_active = True
+                    except (subprocess.TimeoutExpired, OSError):
+                        pass
             elif op == 3 and len(payload) == 1:
                 send_pane_signal(payload[0])
             elif op == 4:

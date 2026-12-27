@@ -821,12 +821,19 @@ final class ViewportScrollAndZoomController {
                         } else if (action == MotionEvent.ACTION_UP
                                 || action == MotionEvent.ACTION_CANCEL) {
                             boolean wasPinching = pinchScalingInProgress;
+                            String upSid = host.activeSessionId();
+                            TerminalSessionModel upActive =
+                                    (wsClient != null && upSid != null)
+                                            ? wsClient.getSession(upSid)
+                                            : null;
+                            boolean altStillAllowed = isAltScreenScrollAllowed(upActive);
                             boolean wasAltCommitted =
                                     !wasPinching
                                             && action == MotionEvent.ACTION_UP
-                                            && altScrollEngine.isSlopCommitted();
+                                            && altScrollEngine.isSlopCommitted()
+                                            && altStillAllowed;
                             activeAltPointerId = MotionEvent.INVALID_POINTER_ID;
-                            if (!wasPinching && action == MotionEvent.ACTION_UP) {
+                            if (!wasPinching && action == MotionEvent.ACTION_UP && altStillAllowed) {
                                 maybeStartAltScreenFlingOnUp(ev);
                             } else {
                                 recycleAltVelocityTracker();
@@ -2072,16 +2079,24 @@ final class ViewportScrollAndZoomController {
         return inlinePartialReplay ? (base + " \u00B7 \u26A1 Tail replay") : base;
     }
 
+    private boolean isAltScreenScrollAllowed(TerminalSessionModel active) {
+        return !selectTextBypass
+                && active != null
+                && active.running()
+                && active.buffer().isInAltScreen()
+                && wsClient != null
+                && wsClient.isAuthenticated()
+                && !wsClient.isQuietWatchMode()
+                && (active.buffer().mouseTrackingMode() != 0
+                        || active.buffer().alternateScrollEnabled());
+    }
+
     private void beginAltScreenTouchTracking(MotionEvent ev) {
         recycleAltVelocityTracker();
         String sid = host.activeSessionId();
         TerminalSessionModel active =
                 (wsClient != null && sid != null) ? wsClient.getSession(sid) : null;
-        if (selectTextBypass
-                || active == null
-                || !active.buffer().isInAltScreen()
-                || (active.buffer().mouseTrackingMode() == 0
-                        && !active.buffer().alternateScrollEnabled())) {
+        if (!isAltScreenScrollAllowed(active)) {
             altScrollEngine.resetGesture();
             latchedAltTouchCoords = null;
             return;
@@ -2146,16 +2161,13 @@ final class ViewportScrollAndZoomController {
             TerminalSessionModel active,
             ViewportMetricsCalculator.TapCoordinates coords,
             boolean scrollUp) {
-        if (active == null || !active.running() || !active.buffer().isInAltScreen()) {
+        if (!isAltScreenScrollAllowed(active)) {
             return false;
         }
         if (active.buffer().mouseTrackingMode() != 0
                 && coords != null
                 && host.onAltScreenMouseWheel(coords, scrollUp)) {
             return true;
-        }
-        if (wsClient == null || !wsClient.isAuthenticated() || wsClient.isQuietWatchMode()) {
-            return false;
         }
         if (active.buffer().mouseTrackingMode() == 0
                 && !active.buffer().alternateScrollEnabled()) {
@@ -2279,11 +2291,13 @@ final class ViewportScrollAndZoomController {
                 (wsClient != null && activeSessionId != null)
                         ? wsClient.getSession(activeSessionId)
                         : null;
-        if (selectTextBypass
-                || active == null
-                || !active.buffer().isInAltScreen()
-                || (active.buffer().mouseTrackingMode() == 0
-                        && !active.buffer().alternateScrollEnabled())) {
+        if (!isAltScreenScrollAllowed(active)) {
+            if (altScrollEngine.isSlopCommitted() || latchedAltTouchCoords != null) {
+                recycleAltVelocityTracker();
+                altScrollEngine.resetGesture();
+                latchedAltTouchCoords = null;
+                touchDownY = ev.getY();
+            }
             return false;
         }
         if (latchedAltTouchCoords == null) {
