@@ -1566,42 +1566,94 @@ class ProvisioningParityTests(unittest.TestCase):
             self.assertIn("--enable-native-access=ALL-UNNAMED", fn_body)
             self.assertIn("-J-enable-native-access=ALL-UNNAMED", fn_body)
             self.assertNotIn("-J--enable-native-access", fn_body)
+            self.assertIn("os.path.realpath", fn_body)
             return
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             stub_java = tmp / "java"
-            stub_java.write_text("#!/bin/sh\nprintf 'JAVA %s\\n' \"$*\"\n", encoding="utf-8", newline="\n")
+            stub_java.write_text(
+                "#!/bin/sh\nprintf 'JAVA %s | PASS=%s\\n' \"$*\" \"${CHAOSTERM_BUILD_KS_PASS:-}\"\n",
+                encoding="utf-8",
+                newline="\n",
+            )
             os.chmod(stub_java, 0o700)
-            bt_dir = tmp / "bt"
+
+            bt_dir = tmp / "bt with spaces"
             (bt_dir / "lib").mkdir(parents=True)
             jar_path = bt_dir / "lib" / "apksigner.jar"
             jar_path.write_bytes(b"JAR")
             wrapper = bt_dir / "apksigner"
             wrapper.write_text("#!/bin/sh\nprintf 'WRAP %s\\n' \"$*\"\n", encoding="utf-8", newline="\n")
             os.chmod(wrapper, 0o700)
+
+            sym_dir = tmp / "sym-bin"
+            sym_dir.mkdir()
+            sym_bin = sym_dir / "apksigner"
+            sym_bin.symlink_to(wrapper)
+
+            sib_dir = tmp / "sib"
+            sib_dir.mkdir()
+            sib_jar = sib_dir / "apksigner.jar"
+            sib_jar.write_bytes(b"JAR")
+            sib_bin = sib_dir / "apksigner"
+            sib_bin.write_text("#!/bin/sh\nprintf 'WRAP %s\\n' \"$*\"\n", encoding="utf-8", newline="\n")
+            os.chmod(sib_bin, 0o700)
+
+            cwd_evil = tmp / "evil-cwd"
+            (cwd_evil / "lib").mkdir(parents=True)
+            (cwd_evil / "lib" / "apksigner.jar").write_bytes(b"EVIL")
+
             wrapper_only = tmp / "wrapper-only"
             wrapper_only.mkdir()
             wo_bin = wrapper_only / "apksigner"
             wo_bin.write_text("#!/bin/sh\nprintf 'WRAP %s\\n' \"$*\"\n", encoding="utf-8", newline="\n")
             os.chmod(wo_bin, 0o700)
 
-            env = {"PATH": f"{tmp}:/usr/bin:/bin"}
+            env = {
+                **os.environ,
+                "PATH": f"{tmp}{os.pathsep}{wrapper_only}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
+                "PYTHON_BIN": sys.executable,
+                "T_WRAPPER": str(wrapper),
+                "T_SYM": str(sym_bin),
+                "T_SIB": str(sib_bin),
+                "T_EVIL_CWD": str(cwd_evil),
+            }
             probe = (
                 "set -euo pipefail\n"
                 "to_host_path() { printf '%s\\n' \"$1\"; }\n"
+                "to_posix_path() { printf '%s\\n' \"$1\"; }\n"
                 + fn_body
-                + f"\nAPKSIGNER='{wrapper}'\n"
-                + "JDK_MAJOR=25 run_apksigner verify foo.apk\n"
+                + "\nAPKSIGNER=\"$T_WRAPPER\"\n"
+                + "CHAOSTERM_BUILD_KS_PASS=secret123 JDK_MAJOR=25 run_apksigner verify foo.apk\n"
+                + "JDK_MAJOR=24 run_apksigner verify foo.apk\n"
                 + "JDK_MAJOR=21 run_apksigner verify foo.apk\n"
-                + f"APKSIGNER='{wo_bin}'\n"
-                + "JDK_MAJOR=25 run_apksigner sign foo.apk\n"
+                + "APKSIGNER=\"$T_SYM\"\n"
+                + "JDK_MAJOR=25 run_apksigner verify foo.apk\n"
+                + "APKSIGNER=\"$T_SIB\"\n"
+                + "JDK_MAJOR=25 run_apksigner verify foo.apk\n"
+                + "cd \"$T_EVIL_CWD\" && APKSIGNER=apksigner JDK_MAJOR=25 run_apksigner sign foo.apk\n"
             )
             proc = subprocess.run([bash_exe, "-c", probe], env=env, capture_output=True, text=True, check=True)
             lines = proc.stdout.strip().splitlines()
-            self.assertEqual(lines[0], f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {jar_path} verify foo.apk")
-            self.assertEqual(lines[1], "WRAP verify foo.apk")
-            self.assertEqual(lines[2], "WRAP -J-enable-native-access=ALL-UNNAMED sign foo.apk")
+            self.assertEqual(
+                lines[0],
+                f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {jar_path} verify foo.apk | PASS=secret123",
+            )
+            self.assertEqual(
+                lines[1],
+                f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {jar_path} verify foo.apk | PASS=",
+            )
+            self.assertEqual(lines[2], "WRAP verify foo.apk")
+            self.assertEqual(
+                lines[3],
+                f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {jar_path} verify foo.apk | PASS=",
+            )
+            self.assertEqual(
+                lines[4],
+                f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {sib_jar} verify foo.apk | PASS=",
+            )
+            self.assertEqual(lines[5], "WRAP -J-enable-native-access=ALL-UNNAMED sign foo.apk")
 
 
 if __name__ == "__main__":

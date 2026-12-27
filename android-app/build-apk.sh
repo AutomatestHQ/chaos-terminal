@@ -955,18 +955,35 @@ fi
 
 run_apksigner() {
   if [ "${JDK_MAJOR:-0}" -ge 24 ]; then
-    local apksigner_dir apksigner_jar
-    apksigner_dir="$(dirname "$APKSIGNER")"
-    if [ -f "$apksigner_dir/lib/apksigner.jar" ]; then
-      apksigner_jar="$apksigner_dir/lib/apksigner.jar"
-    elif [ -f "$apksigner_dir/apksigner.jar" ]; then
-      apksigner_jar="$apksigner_dir/apksigner.jar"
-    else
-      apksigner_jar=""
+    local apksigner_resolved apksigner_real apksigner_dir apksigner_jar
+    case "$APKSIGNER" in
+      */*) apksigner_resolved="$APKSIGNER" ;;
+      *) apksigner_resolved="$(command -v "$APKSIGNER" 2>/dev/null || true)" ;;
+    esac
+    apksigner_real=""
+    if [ -n "$apksigner_resolved" ]; then
+      apksigner_real="$(
+        "$PYTHON_BIN" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' \
+          "$(to_host_path "$apksigner_resolved")" 2>/dev/null || printf '%s' "$apksigner_resolved"
+      )"
+      apksigner_real="$(to_posix_path "$apksigner_real")"
+      case "$apksigner_real" in
+        */*) ;;
+        *) apksigner_real="" ;;
+      esac
+    fi
+    apksigner_jar=""
+    if [ -n "$apksigner_real" ]; then
+      apksigner_dir="$(dirname "$apksigner_real")"
+      if [ -f "$apksigner_dir/lib/apksigner.jar" ]; then
+        apksigner_jar="$apksigner_dir/lib/apksigner.jar"
+      elif [ -f "$apksigner_dir/apksigner.jar" ]; then
+        apksigner_jar="$apksigner_dir/apksigner.jar"
+      fi
     fi
     if [ -n "$apksigner_jar" ]; then
-      # Invoke apksigner.jar directly so --enable-native-access=ALL-UNNAMED avoids both
-      # the AOSP wrapper's single-hyphen -J bug and Windows apksigner.bat '=' splitting.
+      # Invoke apksigner.jar directly so --enable-native-access=ALL-UNNAMED avoids the
+      # AOSP wrapper's -J-- double-hyphen bug and Windows apksigner.bat '=' splitting.
       java -Xmx1024M --enable-native-access=ALL-UNNAMED -jar "$(to_host_path "$apksigner_jar")" "$@"
       return
     fi
