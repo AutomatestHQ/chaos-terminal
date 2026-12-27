@@ -69,7 +69,7 @@ to_posix_path() {
   fi
   if [ "${IS_WINDOWS:-0}" -eq 1 ]; then
     if command -v cygpath >/dev/null 2>&1; then
-      cygpath -u "$p"
+      cygpath -u -- "$p"
     else
       printf '%s\n' "${p//\\//}"
     fi

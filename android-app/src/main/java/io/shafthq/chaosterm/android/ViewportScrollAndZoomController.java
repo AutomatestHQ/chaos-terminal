@@ -2325,6 +2325,11 @@ final class ViewportScrollAndZoomController {
             syncJumpPillUi();
             return true;
         }
+        if (active.buffer().mouseTrackingMode() != 0) {
+            recycleAltVelocityTracker();
+            altScrollEngine.resetGesture();
+            latchedAltTouchCoords = null;
+        }
         return false;
     }
 

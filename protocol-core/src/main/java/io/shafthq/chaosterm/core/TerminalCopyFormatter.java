@@ -843,6 +843,36 @@ public final class TerminalCopyFormatter {
         return true;
     }
 
+    private static boolean bundledShortOptTakesValue(String opt, String valueFlags) {
+        if (opt.length() < 2 || opt.charAt(0) != '-' || opt.charAt(1) == '-') {
+            return false;
+        }
+        for (int i = 1; i < opt.length(); i++) {
+            if (valueFlags.indexOf(opt.charAt(i)) >= 0) {
+                return i == opt.length() - 1;
+            }
+        }
+        return false;
+    }
+
+    private static boolean sudoOptTakesValue(String opt) {
+        if ("--user".equals(opt) || "--group".equals(opt) || "--other-user".equals(opt)
+                || "--close-from".equals(opt) || "--chdir".equals(opt) || "--chroot".equals(opt)
+                || "--command-timeout".equals(opt) || "--host".equals(opt)
+                || "--prompt".equals(opt) || "--role".equals(opt) || "--type".equals(opt)) {
+            return true;
+        }
+        return bundledShortOptTakesValue(opt, "ugUCDRThprt");
+    }
+
+    private static boolean envOptTakesValue(String opt) {
+        if ("--unset".equals(opt) || "--chdir".equals(opt) || "--split-string".equals(opt)
+                || "--argv0".equals(opt)) {
+            return true;
+        }
+        return bundledShortOptTakesValue(opt, "uCSa");
+    }
+
     private static boolean isCommitOrEchoMessageLine(String stripped) {
         String[] toks = stripped.split("\\s+");
         int idx = 0;
@@ -856,12 +886,7 @@ public final class TerminalCopyFormatter {
                     if ("--".equals(opt)) {
                         break;
                     }
-                    if (isSudo
-                            && ("-u".equals(opt) || "-g".equals(opt) || "-U".equals(opt)
-                                    || "-C".equals(opt) || "-D".equals(opt) || "-R".equals(opt)
-                                    || "-T".equals(opt) || "-h".equals(opt) || "-p".equals(opt)
-                                    || "-r".equals(opt) || "-t".equals(opt))
-                            && idx < toks.length) {
+                    if (isSudo && sudoOptTakesValue(opt) && idx < toks.length) {
                         idx++;
                     }
                 }
@@ -877,11 +902,7 @@ public final class TerminalCopyFormatter {
                     }
                     if (opt.startsWith("-")) {
                         idx++;
-                        if (("-u".equals(opt) || "-C".equals(opt) || "-S".equals(opt)
-                                        || "-a".equals(opt) || "--unset".equals(opt)
-                                        || "--chdir".equals(opt) || "--split-string".equals(opt)
-                                        || "--argv0".equals(opt))
-                                && idx < toks.length) {
+                        if (envOptTakesValue(opt) && idx < toks.length) {
                             idx++;
                         }
                         continue;
