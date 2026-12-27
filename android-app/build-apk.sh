@@ -67,8 +67,12 @@ to_posix_path() {
   if [ -z "$p" ]; then
     return 0
   fi
-  if [ "$IS_WINDOWS" -eq 1 ] && command -v cygpath >/dev/null 2>&1; then
-    cygpath -u "$p"
+  if [ "${IS_WINDOWS:-0}" -eq 1 ]; then
+    if command -v cygpath >/dev/null 2>&1; then
+      cygpath -u "$p"
+    else
+      printf '%s\n' "${p//\\//}"
+    fi
   else
     printf '%s\n' "$p"
   fi
@@ -958,7 +962,7 @@ run_apksigner() {
     local apksigner_resolved apksigner_real apksigner_dir apksigner_jar
     case "$APKSIGNER" in
       */*|*\\*) apksigner_resolved="$(to_posix_path "$APKSIGNER")" ;;
-      *) apksigner_resolved="$(command -v "$APKSIGNER" 2>/dev/null || true)" ;;
+      *) apksigner_resolved="$(command -v -- "$APKSIGNER" 2>/dev/null || true)" ;;
     esac
     apksigner_real=""
     if [ -n "$apksigner_resolved" ]; then
@@ -977,7 +981,7 @@ run_apksigner() {
     fi
     apksigner_jar=""
     if [ -n "$apksigner_real" ]; then
-      apksigner_dir="$(dirname "$apksigner_real")"
+      apksigner_dir="$(dirname -- "$apksigner_real")"
       if [ -f "$apksigner_dir/lib/apksigner.jar" ]; then
         apksigner_jar="$apksigner_dir/lib/apksigner.jar"
       elif [ -f "$apksigner_dir/apksigner.jar" ]; then

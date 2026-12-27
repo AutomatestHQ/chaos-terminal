@@ -1076,6 +1076,12 @@ public final class TerminalCopyFormatterTest {
             {"│   git -C /repo commit -m fix config-bug│", "│   .env                                 │", "git -C /repo commit -m fix config-bug .env"},
             {"│   git commit -m\"fix config-bug\"│", "│   .env                         │", "git commit -m\"fix config-bug\" .env"},
             {"│   sudo echo updating config-bug│", "│   .env                         │", "sudo echo updating config-bug .env"},
+            {"│   sudo -u root echo updating config-bug│", "│   .env                                 │", "sudo -u root echo updating config-bug .env"},
+            {"│   env -u FOO echo updating config-bug│", "│   .env                               │", "env -u FOO echo updating config-bug .env"},
+            {"│   _FOO=bar echo updating config-bug│", "│   .env                             │", "_FOO=bar echo updating config-bug .env"},
+            {"│   sudo -u root _FOO=bar git commit -m fix config-bug│", "│   .env                                              │", "sudo -u root _FOO=bar git commit -m fix config-bug .env"},
+            {"│   env -u FOO -- _BAR=baz printf hello config-bug│", "│   .env                                          │", "env -u FOO -- _BAR=baz printf hello config-bug .env"},
+            {"│   sudo -u│", "│   .env   │", "sudo -u .env"},
             {"echo \"sha256---------", "deadbeef\"", "echo \"sha256--------- deadbeef\""},
         };
         for (String[] c : rsi253SeparateCases) {

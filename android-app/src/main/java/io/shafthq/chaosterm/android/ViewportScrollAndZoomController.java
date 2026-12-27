@@ -2164,13 +2164,10 @@ final class ViewportScrollAndZoomController {
         if (!isAltScreenScrollAllowed(active)) {
             return false;
         }
-        if (active.buffer().mouseTrackingMode() != 0
-                && coords != null
-                && host.onAltScreenMouseWheel(coords, scrollUp)) {
-            return true;
+        if (active.buffer().mouseTrackingMode() != 0) {
+            return coords != null && host.onAltScreenMouseWheel(coords, scrollUp);
         }
-        if (active.buffer().mouseTrackingMode() == 0
-                && !active.buffer().alternateScrollEnabled()) {
+        if (!active.buffer().alternateScrollEnabled()) {
             return false;
         }
         String wire =

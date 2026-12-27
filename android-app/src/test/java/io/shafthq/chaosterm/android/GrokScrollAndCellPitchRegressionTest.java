@@ -57,6 +57,10 @@ public final class GrokScrollAndCellPitchRegressionTest {
                 normalizedSrc.contains("active.buffer().alternateScrollEnabled()"),
                 "Alt-screen arrow fallback must be gated on DECSET ?1007h");
         Assert.assertTrue(
+                normalizedSrc.contains(
+                        "if(active.buffer().mouseTrackingMode()!=0){returncoords!=null&&host.onAltScreenMouseWheel(coords,scrollUp);}"),
+                "Mouse-tracking alt-screen scroll must not fall through to ?1007h arrow keys");
+        Assert.assertTrue(
                 normalizedSrc.contains("wsClient.isQuietWatchMode()"),
                 "Alt-screen scroll must respect quietWatchMode");
         Assert.assertTrue(

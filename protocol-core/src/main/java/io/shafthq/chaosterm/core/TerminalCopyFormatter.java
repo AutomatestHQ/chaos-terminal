@@ -822,26 +822,79 @@ public final class TerminalCopyFormatter {
                 || tok.equalsIgnoreCase("ssh:");
     }
 
+    private static boolean isEnvVarAssignment(String token) {
+        int eq = token.indexOf('=');
+        if (eq <= 0) {
+            return false;
+        }
+        char first = token.charAt(0);
+        if (!((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_')) {
+            return false;
+        }
+        for (int i = 1; i < eq; i++) {
+            char c = token.charAt(i);
+            if (!((c >= 'A' && c <= 'Z')
+                    || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || c == '_')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static boolean isCommitOrEchoMessageLine(String stripped) {
         String[] toks = stripped.split("\\s+");
         int idx = 0;
         while (idx < toks.length) {
             String t = toks[idx];
             if ("sudo".equals(t) || "nohup".equals(t)) {
+                boolean isSudo = "sudo".equals(t);
                 idx++;
                 while (idx < toks.length && toks[idx].startsWith("-")) {
-                    idx++;
+                    String opt = toks[idx++];
+                    if ("--".equals(opt)) {
+                        break;
+                    }
+                    if (isSudo
+                            && ("-u".equals(opt) || "-g".equals(opt) || "-U".equals(opt)
+                                    || "-C".equals(opt) || "-D".equals(opt) || "-R".equals(opt)
+                                    || "-T".equals(opt) || "-h".equals(opt) || "-p".equals(opt)
+                                    || "-r".equals(opt) || "-t".equals(opt))
+                            && idx < toks.length) {
+                        idx++;
+                    }
                 }
                 continue;
             }
             if ("env".equals(t)) {
                 idx++;
-                while (idx < toks.length && (toks[idx].startsWith("-") || toks[idx].indexOf('=') > 0)) {
-                    idx++;
+                while (idx < toks.length) {
+                    String opt = toks[idx];
+                    if ("--".equals(opt)) {
+                        idx++;
+                        break;
+                    }
+                    if (opt.startsWith("-")) {
+                        idx++;
+                        if (("-u".equals(opt) || "-C".equals(opt) || "-S".equals(opt)
+                                        || "-a".equals(opt) || "--unset".equals(opt)
+                                        || "--chdir".equals(opt) || "--split-string".equals(opt)
+                                        || "--argv0".equals(opt))
+                                && idx < toks.length) {
+                            idx++;
+                        }
+                        continue;
+                    }
+                    if (isEnvVarAssignment(opt)) {
+                        idx++;
+                        continue;
+                    }
+                    break;
                 }
                 continue;
             }
-            if (t.indexOf('=') > 0 && Character.isLetter(t.charAt(0))) {
+            if (isEnvVarAssignment(t)) {
                 idx++;
                 continue;
             }
