@@ -2293,6 +2293,7 @@ final class ViewportScrollAndZoomController {
                 recycleAltVelocityTracker();
                 altScrollEngine.resetGesture();
                 latchedAltTouchCoords = null;
+                activeAltPointerId = MotionEvent.INVALID_POINTER_ID;
                 touchDownY = ev.getY();
             }
             return false;
@@ -2306,8 +2307,8 @@ final class ViewportScrollAndZoomController {
         if (!batch.committed()) {
             return false;
         }
-        touchDownY = ev.getY();
         if (batch.ticks() <= 0) {
+            touchDownY = ev.getY();
             return true;
         }
         int sent = 0;
@@ -2318,6 +2319,7 @@ final class ViewportScrollAndZoomController {
             sent++;
         }
         if (sent > 0) {
+            touchDownY = ev.getY();
             altScreenWheelUpDepth =
                     batch.scrollUp()
                             ? Math.min(256, altScreenWheelUpDepth + sent)
@@ -2329,6 +2331,7 @@ final class ViewportScrollAndZoomController {
             recycleAltVelocityTracker();
             altScrollEngine.resetGesture();
             latchedAltTouchCoords = null;
+            activeAltPointerId = MotionEvent.INVALID_POINTER_ID;
         }
         return false;
     }

@@ -870,11 +870,55 @@ public final class TerminalCopyFormatter {
                 || "--argv0".equals(opt)) {
             return true;
         }
-        return bundledShortOptTakesValue(opt, "uCSa");
+        return bundledShortOptTakesValue(opt, "uCSaP");
+    }
+
+    private static List<String> tokenizeShellWords(String s) {
+        List<String> out = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        char quote = 0;
+        boolean inToken = false;
+        for (int i = 0, n = s.length(); i < n; i++) {
+            char c = s.charAt(i);
+            if (quote == 0) {
+                if (Character.isWhitespace(c)) {
+                    if (inToken) {
+                        out.add(cur.toString());
+                        cur.setLength(0);
+                        inToken = false;
+                    }
+                    continue;
+                }
+                inToken = true;
+                if (c == '\\' && i + 1 < n) {
+                    cur.append(c).append(s.charAt(++i));
+                    continue;
+                }
+                if (c == '"' || c == '\'') {
+                    quote = c;
+                }
+                cur.append(c);
+            } else {
+                inToken = true;
+                if (quote == '"' && c == '\\' && i + 1 < n) {
+                    cur.append(c).append(s.charAt(++i));
+                    continue;
+                }
+                if (c == quote) {
+                    quote = 0;
+                }
+                cur.append(c);
+            }
+        }
+        if (inToken) {
+            out.add(cur.toString());
+        }
+        return out;
     }
 
     private static boolean isCommitOrEchoMessageLine(String stripped) {
-        String[] toks = stripped.split("\\s+");
+        List<String> tokList = tokenizeShellWords(stripped);
+        String[] toks = tokList.toArray(new String[0]);
         int idx = 0;
         while (idx < toks.length) {
             String t = toks[idx];

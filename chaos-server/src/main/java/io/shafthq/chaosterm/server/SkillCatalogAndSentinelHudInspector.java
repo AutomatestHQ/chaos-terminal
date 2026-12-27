@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Split-SPDX note: This #255 clean-room inspector carries Apache-2.0 under the repository MIT LICENSE.
 package io.shafthq.chaosterm.server;
 
 import java.nio.charset.StandardCharsets;
@@ -24,9 +25,12 @@ public final class SkillCatalogAndSentinelHudInspector {
             "skills.inspect_verifier_ledger",
             "sentinel.list_approval_holds");
     private static final Pattern FORBIDDEN_SAPPHIRE = Pattern.compile(
-            "(?i)#(?:(?:[0-9a-f]{2})?005596|005596[0-9a-f]{2})(?![0-9a-f])");
+            "(?i)(?:#(?:(?:[0-9a-f]{2})?005596|005596[0-9a-f]{2})(?![0-9a-f])"
+                    + "|(?<![0-9a-f])0x(?:(?:[0-9a-f]{2})?005596|005596[0-9a-f]{2})(?![0-9a-f])"
+                    + "|\\brgba?\\s*\\(\\s*0+(?:\\s*,\\s*|\\s+)0*85(?:\\s*,\\s*|\\s+)0*150"
+                    + "(?:\\s*(?:,|/)\\s*[^)\\r\\n]{1,32})?\\s*\\))");
     private static final Pattern OTP_REDACT = Pattern.compile(
-            "(?i)\\botp[\"']?[ \\t]*[:= ][ \\t]*[\"']?\\d{6}(?!\\d)");
+            "(?i)\\b(?:t|h)?otp(?:\\\\?[\"'])?[ \\t]*[:= ][ \\t]*(?:\\\\?[\"'])?(?:\\d{6}|\\d{3}[ -]\\d{3})(?!\\d)");
     private static final Pattern REFERRAL_REDACT = Pattern.compile("(?i)(?:3C77QC|N8DCUB)");
 
     private SkillCatalogAndSentinelHudInspector() {}
@@ -95,7 +99,7 @@ public final class SkillCatalogAndSentinelHudInspector {
                 i = skipStringSequence(raw, i + 1, n, false);
                 continue;
             }
-            if (c == '\u009c') {
+            if (c >= '\u0080' && c <= '\u009f') {
                 i++;
                 continue;
             }
@@ -193,14 +197,17 @@ public final class SkillCatalogAndSentinelHudInspector {
                         && !segs[k + 1].isEmpty()
                         && !segs[k + 2].isEmpty();
                 if (isDirJwe5) {
+                    int consume = 5;
+                    while (k + consume < segs.length && !segs[k + consume].isEmpty()) {
+                        consume++;
+                    }
                     out.append("[REDACTED]");
-                    k += 5;
+                    k += consume;
                     continue;
                 }
                 if (isStandardJwt) {
                     int consume = 3;
-                    while (consume < 5
-                            && k + consume < segs.length
+                    while (k + consume < segs.length
                             && !segs[k + consume].isEmpty()) {
                         consume++;
                     }

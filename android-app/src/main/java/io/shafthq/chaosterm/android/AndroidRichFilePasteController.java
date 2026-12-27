@@ -54,7 +54,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Pure Android Framework (API 29–35, zero AndroidX) 5-surface rich image & file paste controller with CWE-610 firewall. */
 final class AndroidRichFilePasteController {
   static final int REQUEST_OPEN_PASTE_DOCUMENTS = 0x5261;
-  private static final String PREFS = "chaosterm_file_paste_prefs", PREF_MODE = "target_mode";
+  static final String PREFS = "chaosterm_file_paste_prefs";
+  static final String PREF_MODE = "target_mode";
+  static final String PREF_INJECT_FORMAT = "inject_format";
   private static final long PILL_HOLD_MS = 2_600L;
   private static final long ACK_TIMEOUT_MS = 15_000L;
 
@@ -103,6 +105,16 @@ final class AndroidRichFilePasteController {
   void setTargetMode(String mode) {
     activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
         .putString(PREF_MODE, FilePasteWireProtocol.TARGET_CWD.equals(mode) ? FilePasteWireProtocol.TARGET_CWD : FilePasteWireProtocol.TARGET_STAGE).apply();
+  }
+
+  String currentInjectFormat() {
+    String s = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_INJECT_FORMAT, FilePasteWireProtocol.FORMAT_SHELL_PATH);
+    return FilePasteWireProtocol.normalizeInjectFormat(s);
+  }
+
+  void setInjectFormat(String format) {
+    activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        .putString(PREF_INJECT_FORMAT, FilePasteWireProtocol.normalizeInjectFormat(format)).apply();
   }
 
   void cancelActiveUpload() {
@@ -332,11 +344,13 @@ final class AndroidRichFilePasteController {
     byte[] rnd = new byte[6]; random.nextBytes(rnd);
     final ActiveJob job = new ActiveJob(sid, LockHashEngine.encodeHex(rnd));
     final String mode = currentTargetMode();
+    final String injectFormat = currentInjectFormat();
+    final boolean stageOnly = FilePasteWireProtocol.FORMAT_STAGE_ONLY.equals(injectFormat);
     this.activeJob = job;
     setLivePill(job, "↑ Preparing " + opened.size() + " file(s) · Tap to cancel");
     try {
       executor.execute(() -> {
-        try { streamAll(job, opened, mode, !toComposer, toComposer); }
+        try { streamAll(job, opened, mode, !toComposer && !stageOnly, toComposer && !stageOnly, injectFormat); }
         finally {
           for (Opened s : opened) s.close();
           if (onRelease != null) mainHandler.post(onRelease);
@@ -353,7 +367,7 @@ final class AndroidRichFilePasteController {
     return true;
   }
 
-  private void streamAll(ActiveJob job, List<Opened> list, String mode, boolean toPty, boolean toComp) {
+  private void streamAll(ActiveJob job, List<Opened> list, String mode, boolean toPty, boolean toComp, String injectFormat) {
     byte[] buf = new byte[FilePasteWireProtocol.DEFAULT_CHUNK_BYTES];
     for (int i = 0; i < list.size() && !job.cancelled.get(); i++) {
       Opened it = list.get(i);
@@ -361,7 +375,7 @@ final class AndroidRichFilePasteController {
       job.tid = tid;
       pendingAcks.put(tid, new PendingAck(job.bid, job.sid, toComp));
       if (!wsClient.sendFilePasteFrameSync("b-" + tid, job.sid, FilePasteWireProtocol.encodeBegin(
-          tid, job.bid, i, list.size(), it.name, it.mime, it.bytes, mode, toPty), null)) {
+          tid, job.bid, i, list.size(), it.name, it.mime, it.bytes, mode, toPty, injectFormat), null)) {
         pendingAcks.remove(tid); postFail(job, "✕ Disconnected during file paste"); return;
       }
       MessageDigest sha;

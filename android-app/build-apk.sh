@@ -823,17 +823,72 @@ PY
       fi
     }
 
-    TESTNG_JAR="$(pick_latest_jar testng "$M2_REPO/org/testng/testng" || true)"
+    pick_pom_property() {
+      local prop_name="$1"
+      local pom_host
+      pom_host="$(to_host_path "$REPO_ROOT/pom.xml")"
+      local val=""
+      val="$("$PYTHON_BIN" - "$pom_host" "$prop_name" << 'PY'
+import sys, xml.etree.ElementTree as ET
+pom_path, prop_name = sys.argv[1], sys.argv[2]
+try:
+    root = ET.parse(pom_path).getroot()
+except OSError:
+    sys.exit(0)
+for elem in root.iter():
+    tag = elem.tag.split("}", 1)[-1]
+    if tag == "properties":
+        for child in elem:
+            if child.tag.split("}", 1)[-1] == prop_name and child.text and child.text.strip():
+                print(child.text.strip())
+                sys.exit(0)
+PY
+      )"
+      val="${val%$'\r'}"
+      if [ -n "$val" ]; then
+        printf '%s\n' "$val"
+      fi
+    }
+
+    pick_pinned_jar() {
+      local prefix="$1"
+      local version="$2"
+      shift 2
+      [ -n "$version" ] || return 0
+      local raw_root=""
+      for raw_root in "$@"; do
+        local cand="${raw_root}/${version}/${prefix}-${version}.jar"
+        if [ -f "$cand" ]; then
+          to_host_path "$cand"
+          return 0
+        fi
+      done
+    }
+
+    PINNED_TESTNG_VERSION="$(pick_pom_property testng.version || true)"
+    if [ -n "$PINNED_TESTNG_VERSION" ]; then
+      TESTNG_JAR="$(pick_pinned_jar testng "$PINNED_TESTNG_VERSION" "$M2_REPO/org/testng/testng" || true)"
+    else
+      TESTNG_JAR="$(pick_latest_jar testng "$M2_REPO/org/testng/testng" || true)"
+    fi
     if [ -z "$TESTNG_JAR" ] && command -v mvn >/dev/null 2>&1; then
       MVN_TEST_LOG="$BUILD_DIR/mvn-test-compile.log"
       if ! run_mvn -B -ntp "-Dmaven.repo.local=$(to_host_path "$M2_REPO")" -f "$(to_host_path "$REPO_ROOT/pom.xml")" -pl protocol-core test-compile >"$MVN_TEST_LOG" 2>&1; then
         cat "$MVN_TEST_LOG" >&2
         exit 1
       fi
-      TESTNG_JAR="$(pick_latest_jar testng "$M2_REPO/org/testng/testng" || true)"
+      if [ -n "$PINNED_TESTNG_VERSION" ]; then
+        TESTNG_JAR="$(pick_pinned_jar testng "$PINNED_TESTNG_VERSION" "$M2_REPO/org/testng/testng" || true)"
+      else
+        TESTNG_JAR="$(pick_latest_jar testng "$M2_REPO/org/testng/testng" || true)"
+      fi
     fi
     if [ -z "$TESTNG_JAR" ]; then
-      echo "ERROR: Could not locate TestNG JAR under $M2_REPO for --run-jvm-tests." >&2
+      if [ -n "$PINNED_TESTNG_VERSION" ]; then
+        echo "ERROR: Could not locate pinned TestNG JAR testng-${PINNED_TESTNG_VERSION}.jar under $M2_REPO for --run-jvm-tests." >&2
+      else
+        echo "ERROR: Could not locate TestNG JAR under $M2_REPO for --run-jvm-tests." >&2
+      fi
       exit 1
     fi
     JCOMMANDER_JAR="$(pick_latest_jar jcommander "$M2_REPO/org/jcommander/jcommander" "$M2_REPO/com/beust/jcommander" || true)"
