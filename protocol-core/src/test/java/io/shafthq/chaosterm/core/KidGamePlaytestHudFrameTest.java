@@ -52,8 +52,20 @@ public class KidGamePlaytestHudFrameTest {
     // assert-justified: TestNG expectedExceptions asserts IllegalArgumentException is thrown
     @Test(expectedExceptions = IllegalArgumentException.class)
     public void rejectsNegativeParticlesOrPiiSlug() {
+        Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> new KidGamePlaytestHudFrame("kgs-valid-01", 6, 8, 2, true, true, 60, -1, 4, 120));
+        byte[] valid =
+                new KidGamePlaytestHudFrame("kgs-valid-01", 6, 8, 2, true, true, 60, 10, 4, 120).encode();
+        Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> KidGamePlaytestHudFrame.decode(java.util.Arrays.copyOf(valid, valid.length - 1)));
+        byte[] trailing = java.util.Arrays.copyOf(valid, valid.length + 1);
+        Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> KidGamePlaytestHudFrame.decode(trailing));
         new KidGamePlaytestHudFrame(
-                "kid@example.com", 6, 8, 2, true, true, 60, -1, 4, 120
+                "kid@example.com", 6, 8, 2, true, true, 60, 10, 4, 120
         );
     }
 

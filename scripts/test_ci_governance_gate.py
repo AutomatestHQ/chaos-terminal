@@ -1882,6 +1882,21 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertTrue(any("--caliber-font-mono must preserve 'JetBrains Mono'" in e for e in cgg._check_caliber_duo_assets(root)))
+            # Adv R1 regressions: @media override, nested &, compound html:root, !important override/valid, uppercase :ROOT.
+            for bad_css in (
+                css_real + "\n@media (prefers-color-scheme: dark) { :root { --caliber-font-mono: 'IBM Plex Mono'; } }\n",
+                css_real.replace("--caliber-font-mono: 'JetBrains Mono'", "--caliber-font-mono: 'JetBrains Mono'; & { --caliber-font-mono: 'IBM Plex Mono'; }\n  --x: 'JetBrains Mono'"),
+                css_real + "\nhtml:root { --caliber-font-mono: 'IBM Plex Mono'; }\n",
+                css_real.replace("--caliber-font-mono: 'JetBrains Mono'", "--caliber-font-mono: 'IBM Plex Mono' !important;\n  --caliber-font-mono: 'JetBrains Mono'"),
+            ):
+                css_p.write_text(bad_css, encoding="utf-8")
+                self.assertTrue(any("--caliber-font-mono must preserve 'JetBrains Mono'" in e for e in cgg._check_caliber_duo_assets(root)), bad_css)
+            for good_css in (
+                css_real.replace("monospace;", "monospace !important;"),
+                css_real.replace(":root {", ":ROOT {"),
+            ):
+                css_p.write_text(good_css, encoding="utf-8")
+                self.assertFalse(any("--caliber-font-mono must preserve 'JetBrains Mono'" in e for e in cgg._check_caliber_duo_assets(root)), good_css)
             css_p.write_text(css_real, encoding="utf-8")
 
             # Adv R2 regressions: unknown corruptWoff2, missing res/font with partial pending TTF, non-dict ttf with pending TTF

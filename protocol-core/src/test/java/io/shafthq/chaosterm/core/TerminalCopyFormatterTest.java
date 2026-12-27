@@ -1066,7 +1066,17 @@ public final class TerminalCopyFormatterTest {
             {"readelf /home/dev/lib/foo.so", "-1.2", "readelf /home/dev/lib/foo.so -1.2"},
             {"objdump /home/dev/build/core.elf", "-1.0", "objdump /home/dev/build/core.elf -1.0"},
             {"objdump /home/dev/build/main.o", "-1.0", "objdump /home/dev/build/main.o -1.0"},
+            {"readelf /home/dev/lib/libfoo.so.6", "-1.2", "readelf /home/dev/lib/libfoo.so.6 -1.2"},
             {"echo \"test uuid=a-----------", "44665544\"", "echo \"test uuid=a----------- 44665544\""},
+            {"See /home/dev/docs/release. ", "2.0-beta shipped today", "See /home/dev/docs/release. 2.0-beta shipped today"},
+            {"Open /tmp/app. ", "1.2/notes.md", "Open /tmp/app. 1.2/notes.md"},
+            {"Updated release baseline v2.", "I ran checks", "Updated release baseline v2. I ran checks"},
+            {"Please complete setup step 1.", "CI passed cleanly", "Please complete setup step 1. CI passed cleanly"},
+            {"Updated release baseline v2.", "Done.", "Updated release baseline v2. Done."},
+            {"│   git -C /repo commit -m fix config-bug│", "│   .env                                 │", "git -C /repo commit -m fix config-bug .env"},
+            {"│   git commit -m\"fix config-bug\"│", "│   .env                         │", "git commit -m\"fix config-bug\" .env"},
+            {"│   sudo echo updating config-bug│", "│   .env                         │", "sudo echo updating config-bug .env"},
+            {"echo \"sha256---------", "deadbeef\"", "echo \"sha256--------- deadbeef\""},
         };
         for (String[] c : rsi253SeparateCases) {
             List<StyledLine> rows =
@@ -1078,5 +1088,29 @@ public final class TerminalCopyFormatterTest {
                     c[2],
                     "Must keep space for #253: " + c[0] + " + " + c[1]);
         }
+        // Positive #253 Adv R1 regressions: trailing-space pure version path wrap & CamelCase class after package dot.
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(
+                        List.of(
+                                TerminalCopyFormatter.plainStyledLine(
+                                        1L, "/home/dev/Android/Sdk/build-tools/37. ", false),
+                                TerminalCopyFormatter.plainStyledLine(2L, "0.0", false)),
+                        0,
+                        1,
+                        80,
+                        Mode.SINGLE_LINE),
+                "/home/dev/Android/Sdk/build-tools/37.0.0");
+        Assert.assertEquals(
+                TerminalCopyFormatter.formatLines(
+                        List.of(
+                                TerminalCopyFormatter.plainStyledLine(
+                                        1L, "Inspect io.shafthq.chaosterm.core.", false),
+                                TerminalCopyFormatter.plainStyledLine(
+                                        2L, "TerminalCopyFormatter", false)),
+                        0,
+                        1,
+                        80,
+                        Mode.SINGLE_LINE),
+                "Inspect io.shafthq.chaosterm.core.TerminalCopyFormatter");
     }
 }

@@ -967,6 +967,9 @@ run_apksigner() {
           "$(to_host_path "$apksigner_resolved")" 2>/dev/null || printf '%s' "$apksigner_resolved"
       )"
       apksigner_real="$(to_posix_path "$apksigner_real")"
+      if [ "${IS_WINDOWS:-0}" -eq 1 ]; then
+        apksigner_real="${apksigner_real//\\//}"
+      fi
       case "$apksigner_real" in
         */*) ;;
         *) apksigner_real="" ;;

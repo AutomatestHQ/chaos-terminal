@@ -149,7 +149,7 @@ public final class KidGamePlaytestHudFrame {
         int ageMin = Byte.toUnsignedInt(buf.get());
         int ageMax = Byte.toUnsignedInt(buf.get());
         int mastery = Short.toUnsignedInt(buf.getShort());
-        int flags = Byte.toUnsignedInt(buf.get());
+        int flags = Byte.toUnsignedInt(buf.get()); // unknown upper bits masked off for forward compat
         int fps = Short.toUnsignedInt(buf.getShort());
         int particles = buf.getInt();
         int chunks = buf.getInt();
