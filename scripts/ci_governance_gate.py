@@ -2733,6 +2733,12 @@ def _has_root_mono_jetbrains_declaration(css_clean: str) -> bool:
     top_root_decls: list[tuple[str, bool]] = []
     any_root_scope_decls: list[tuple[str, bool]] = []
 
+    def _in_decl_scope() -> bool:
+        if not block_stack:
+            return False
+        kind, in_root, _ = block_stack[-1]
+        return kind == "rule" or (kind == "group" and in_root)
+
     def _flush_decl() -> None:
         if not block_stack or not decl_buf:
             decl_buf.clear()
@@ -2740,7 +2746,7 @@ def _has_root_mono_jetbrains_declaration(css_clean: str) -> bool:
         raw_decl = "".join(decl_buf)
         decl_buf.clear()
         kind, in_root, is_top_root = block_stack[-1]
-        if kind != "rule" or not in_root:
+        if not in_root or kind not in ("rule", "group"):
             return
         _record_mono_decl(raw_decl, any_root_scope_decls)
         if is_top_root:
@@ -2765,19 +2771,14 @@ def _has_root_mono_jetbrains_declaration(css_clean: str) -> bool:
             else:
                 return False
             lit = css_clean[lit_start:i]
-            if paren_stack:
-                if block_stack and block_stack[-1][0] == "rule":
-                    decl_buf.append(lit)
-                else:
-                    header_buf.append(lit)
-            elif block_stack and block_stack[-1][0] == "rule":
+            if _in_decl_scope():
                 decl_buf.append(lit)
             else:
                 header_buf.append(lit)
             continue
         if ch in ("(", "["):
             paren_stack.append(ch)
-            if block_stack and block_stack[-1][0] == "rule":
+            if _in_decl_scope():
                 decl_buf.append(ch)
             else:
                 header_buf.append(ch)
@@ -2788,29 +2789,29 @@ def _has_root_mono_jetbrains_declaration(css_clean: str) -> bool:
             if not paren_stack or paren_stack[-1] != expected:
                 return False
             paren_stack.pop()
-            if block_stack and block_stack[-1][0] == "rule":
+            if _in_decl_scope():
                 decl_buf.append(ch)
             else:
                 header_buf.append(ch)
             i += 1
             continue
         if paren_stack:
-            if block_stack and block_stack[-1][0] == "rule":
+            if _in_decl_scope():
                 decl_buf.append(ch)
             else:
                 header_buf.append(ch)
             i += 1
             continue
         if ch == "{":
-            if block_stack and block_stack[-1][0] == "rule":
-                # Nested rule inside a style rule (e.g. CSS nesting `& { ... }`).
+            if _in_decl_scope():
+                # Nested rule or grouping at-rule inside a rule / :root-scoped group.
                 raw_hdr = "".join(decl_buf).strip()
                 decl_buf.clear()
                 parent_in_root = block_stack[-1][1]
                 hdr_unq = _strip_css_quoted(raw_hdr)
-                is_group = bool(_CSS_GROUPING_AT_RULE_RE.match(hdr_unq))
-                if is_group:
-                    block_stack.append(("group", parent_in_root, False))
+                if _CSS_GROUPING_AT_RULE_RE.match(hdr_unq):
+                    scope_root = hdr_unq.lower().startswith("@scope") and bool(_ROOT_SELECTOR_RE.search(hdr_unq))
+                    block_stack.append(("group", parent_in_root or scope_root, False))
                 elif hdr_unq.startswith("@"):
                     block_stack.append(("other_at", False, False))
                 else:
@@ -2821,7 +2822,8 @@ def _has_root_mono_jetbrains_declaration(css_clean: str) -> bool:
                 header_buf.clear()
                 hdr_unq = _strip_css_quoted(raw_hdr)
                 if _CSS_GROUPING_AT_RULE_RE.match(hdr_unq):
-                    block_stack.append(("group", False, False))
+                    scope_root = hdr_unq.lower().startswith("@scope") and bool(_ROOT_SELECTOR_RE.search(hdr_unq))
+                    block_stack.append(("group", scope_root, False))
                 elif hdr_unq.startswith("@"):
                     block_stack.append(("other_at", False, False))
                 else:
@@ -2839,13 +2841,13 @@ def _has_root_mono_jetbrains_declaration(css_clean: str) -> bool:
             i += 1
             continue
         if ch == ";":
-            if block_stack and block_stack[-1][0] == "rule":
+            if _in_decl_scope():
                 _flush_decl()
             else:
                 header_buf.clear()
             i += 1
             continue
-        if block_stack and block_stack[-1][0] == "rule":
+        if _in_decl_scope():
             decl_buf.append(ch)
         else:
             header_buf.append(ch)
