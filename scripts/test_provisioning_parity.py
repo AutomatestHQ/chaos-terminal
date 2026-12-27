@@ -1583,6 +1583,7 @@ class ProvisioningParityTests(unittest.TestCase):
             (bt_dir / "lib").mkdir(parents=True)
             jar_path = bt_dir / "lib" / "apksigner.jar"
             jar_path.write_bytes(b"JAR")
+            real_jar_path = Path(os.path.realpath(jar_path))
             wrapper = bt_dir / "apksigner"
             wrapper.write_text("#!/bin/sh\nprintf 'WRAP %s\\n' \"$*\"\n", encoding="utf-8", newline="\n")
             os.chmod(wrapper, 0o700)
@@ -1596,6 +1597,7 @@ class ProvisioningParityTests(unittest.TestCase):
             sib_dir.mkdir()
             sib_jar = sib_dir / "apksigner.jar"
             sib_jar.write_bytes(b"JAR")
+            real_sib_jar = Path(os.path.realpath(sib_jar))
             sib_bin = sib_dir / "apksigner"
             sib_bin.write_text("#!/bin/sh\nprintf 'WRAP %s\\n' \"$*\"\n", encoding="utf-8", newline="\n")
             os.chmod(sib_bin, 0o700)
@@ -1610,61 +1612,65 @@ class ProvisioningParityTests(unittest.TestCase):
             wo_bin.write_text("#!/bin/sh\nprintf 'WRAP %s\\n' \"$*\"\n", encoding="utf-8", newline="\n")
             os.chmod(wo_bin, 0o700)
 
-            env = {
-                **os.environ,
-                "PATH": f"{tmp}{os.pathsep}{wrapper_only}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
-                "PYTHON_BIN": sys.executable,
-                "T_WRAPPER": str(wrapper),
-                "T_SYM": str(sym_bin),
-                "T_SIB": str(sib_bin),
-                "T_EVIL_CWD": str(cwd_evil),
-            }
-            env.pop("CHAOSTERM_BUILD_KS_PASS", None)
-            probe = (
-                "set -euo pipefail\n"
-                "to_host_path() { printf '%s\\n' \"$1\"; }\n"
-                "to_posix_path() { printf '%s\\n' \"$1\"; }\n"
-                + fn_body
-                + "\nAPKSIGNER=\"$T_WRAPPER\"\n"
-                + "CHAOSTERM_BUILD_KS_PASS=secret123 JDK_MAJOR=25 run_apksigner verify foo.apk\n"
-                + "JDK_MAJOR=24 run_apksigner verify foo.apk\n"
-                + "JDK_MAJOR=21 run_apksigner verify foo.apk\n"
-                + "APKSIGNER=\"$T_SYM\"\n"
-                + "JDK_MAJOR=25 run_apksigner verify foo.apk\n"
-                + "APKSIGNER=\"$T_SIB\"\n"
-                + "JDK_MAJOR=25 run_apksigner verify foo.apk\n"
-                + "cd \"$T_EVIL_CWD\" && APKSIGNER=apksigner JDK_MAJOR=25 run_apksigner sign foo.apk\n"
-            )
-            proc = subprocess.run([bash_exe, "-c", probe], env=env, capture_output=True, text=True, check=True)
-            lines = proc.stdout.strip().splitlines()
-            self.assertEqual(
-                lines[0],
-                f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {jar_path} verify foo.apk | PASS=secret123",
-            )
-            self.assertEqual(
-                lines[1],
-                f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {jar_path} verify foo.apk | PASS=",
-            )
-            self.assertEqual(lines[2], "WRAP verify foo.apk")
-            self.assertEqual(
-                lines[3],
-                f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {jar_path} verify foo.apk | PASS=",
-            )
-            self.assertEqual(
-                lines[4],
-                f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {sib_jar} verify foo.apk | PASS=",
-            )
-            self.assertEqual(lines[5], "WRAP -J-enable-native-access=ALL-UNNAMED sign foo.apk")
-
-            # #253: ambient CHAOSTERM_BUILD_KS_PASS must be isolated, backslash APKSIGNER normalized via to_posix_path,
-            # and IS_WINDOWS=1 without cygpath still resolves apksigner.jar when realpath returns backslashes.
             from unittest import mock
-            stub_win_py = tmp / "stub-win-py"
-            stub_win_py.write_text("#!/bin/sh\nprintf '%s\\n' \"$T_WIN_WRAP\"\n", encoding="utf-8", newline="\n")
-            os.chmod(stub_win_py, 0o700)
+
             with mock.patch.dict(os.environ, {"CHAOSTERM_BUILD_KS_PASS": "ambient-leak"}, clear=False):
-                iso_env = {**env, "PYTHON_BIN": str(stub_win_py)}
+                env = {
+                    **os.environ,
+                    "PATH": f"{tmp}{os.pathsep}{wrapper_only}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    "PYTHON_BIN": sys.executable,
+                    "T_WRAPPER": str(wrapper),
+                    "T_SYM": str(sym_bin),
+                    "T_SIB": str(sib_bin),
+                    "T_EVIL_CWD": str(cwd_evil),
+                }
+                env.pop("CHAOSTERM_BUILD_KS_PASS", None)
+                self.assertEqual(os.environ.get("CHAOSTERM_BUILD_KS_PASS"), "ambient-leak")
+                self.assertNotIn("CHAOSTERM_BUILD_KS_PASS", env)
+                probe = (
+                    "set -euo pipefail\n"
+                    "to_host_path() { printf '%s\\n' \"$1\"; }\n"
+                    "to_posix_path() { printf '%s\\n' \"$1\"; }\n"
+                    + fn_body
+                    + "\nAPKSIGNER=\"$T_WRAPPER\"\n"
+                    + "CHAOSTERM_BUILD_KS_PASS=secret123 JDK_MAJOR=25 run_apksigner verify foo.apk\n"
+                    + "JDK_MAJOR=24 run_apksigner verify foo.apk\n"
+                    + "JDK_MAJOR=21 run_apksigner verify foo.apk\n"
+                    + "APKSIGNER=\"$T_SYM\"\n"
+                    + "JDK_MAJOR=25 run_apksigner verify foo.apk\n"
+                    + "APKSIGNER=\"$T_SIB\"\n"
+                    + "JDK_MAJOR=25 run_apksigner verify foo.apk\n"
+                    + "cd \"$T_EVIL_CWD\" && APKSIGNER=apksigner JDK_MAJOR=25 run_apksigner sign foo.apk\n"
+                )
+                proc = subprocess.run([bash_exe, "-c", probe], env=env, capture_output=True, text=True, check=True)
+                lines = proc.stdout.strip().splitlines()
+                self.assertEqual(
+                    lines[0],
+                    f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {real_jar_path} verify foo.apk | PASS=secret123",
+                )
+                self.assertEqual(
+                    lines[1],
+                    f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {real_jar_path} verify foo.apk | PASS=",
+                )
+                self.assertEqual(lines[2], "WRAP verify foo.apk")
+                self.assertEqual(
+                    lines[3],
+                    f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {real_jar_path} verify foo.apk | PASS=",
+                )
+                self.assertEqual(
+                    lines[4],
+                    f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {real_sib_jar} verify foo.apk | PASS=",
+                )
+                self.assertEqual(lines[5], "WRAP -J-enable-native-access=ALL-UNNAMED sign foo.apk")
+
+                # #253/#258: ambient CHAOSTERM_BUILD_KS_PASS copied from os.environ and popped,
+                # backslash APKSIGNER normalized, and real to_posix_path falls back without cygpath.
+                stub_win_py = tmp / "stub-win-py"
+                stub_win_py.write_text("#!/bin/sh\nprintf '%s\\n' \"$T_WIN_WRAP\"\n", encoding="utf-8", newline="\n")
+                os.chmod(stub_win_py, 0o700)
+                iso_env = {**os.environ, "PATH": env["PATH"], "PYTHON_BIN": str(stub_win_py)}
                 iso_env.pop("CHAOSTERM_BUILD_KS_PASS", None)
+                self.assertNotIn("CHAOSTERM_BUILD_KS_PASS", iso_env)
                 win_env = {**iso_env, "T_WIN_WRAP": str(wrapper).replace("/", "\\")}
                 win_probe = (
                     "set -euo pipefail\n"
@@ -1680,6 +1686,19 @@ class ProvisioningParityTests(unittest.TestCase):
                     win_proc.stdout.strip(),
                     f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {jar_path} verify foo.apk | PASS=",
                 )
+
+                tp_start = script_text.index("to_posix_path() {")
+                tp_end = script_text.index("\n}\n", tp_start) + 3
+                tp_body = script_text[tp_start:tp_end]
+                tp_probe = (
+                    "set -euo pipefail\n"
+                    "IS_WINDOWS=1\n"
+                    "command() { if [ \"${1:-}\" = -v ] && [ \"${2:-}\" = cygpath ]; then return 1; fi; builtin command \"$@\"; }\n"
+                    + tp_body
+                    + "\nto_posix_path 'C:\\Android\\build-tools\\apksigner'\n"
+                )
+                tp_proc = subprocess.run([bash_exe, "-c", tp_probe], env=iso_env, capture_output=True, text=True, check=True)
+                self.assertEqual(tp_proc.stdout.strip(), "C:/Android/build-tools/apksigner")
 
 
 if __name__ == "__main__":

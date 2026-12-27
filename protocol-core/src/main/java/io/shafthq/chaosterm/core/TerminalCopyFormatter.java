@@ -822,26 +822,100 @@ public final class TerminalCopyFormatter {
                 || tok.equalsIgnoreCase("ssh:");
     }
 
+    private static boolean isEnvVarAssignment(String token) {
+        int eq = token.indexOf('=');
+        if (eq <= 0) {
+            return false;
+        }
+        char first = token.charAt(0);
+        if (!((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_')) {
+            return false;
+        }
+        for (int i = 1; i < eq; i++) {
+            char c = token.charAt(i);
+            if (!((c >= 'A' && c <= 'Z')
+                    || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || c == '_')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean bundledShortOptTakesValue(String opt, String valueFlags) {
+        if (opt.length() < 2 || opt.charAt(0) != '-' || opt.charAt(1) == '-') {
+            return false;
+        }
+        for (int i = 1; i < opt.length(); i++) {
+            if (valueFlags.indexOf(opt.charAt(i)) >= 0) {
+                return i == opt.length() - 1;
+            }
+        }
+        return false;
+    }
+
+    private static boolean sudoOptTakesValue(String opt) {
+        if ("--user".equals(opt) || "--group".equals(opt) || "--other-user".equals(opt)
+                || "--close-from".equals(opt) || "--chdir".equals(opt) || "--chroot".equals(opt)
+                || "--command-timeout".equals(opt) || "--host".equals(opt)
+                || "--prompt".equals(opt) || "--role".equals(opt) || "--type".equals(opt)) {
+            return true;
+        }
+        return bundledShortOptTakesValue(opt, "ugUCDRThprt");
+    }
+
+    private static boolean envOptTakesValue(String opt) {
+        if ("--unset".equals(opt) || "--chdir".equals(opt) || "--split-string".equals(opt)
+                || "--argv0".equals(opt)) {
+            return true;
+        }
+        return bundledShortOptTakesValue(opt, "uCSa");
+    }
+
     private static boolean isCommitOrEchoMessageLine(String stripped) {
         String[] toks = stripped.split("\\s+");
         int idx = 0;
         while (idx < toks.length) {
             String t = toks[idx];
             if ("sudo".equals(t) || "nohup".equals(t)) {
+                boolean isSudo = "sudo".equals(t);
                 idx++;
                 while (idx < toks.length && toks[idx].startsWith("-")) {
-                    idx++;
+                    String opt = toks[idx++];
+                    if ("--".equals(opt)) {
+                        break;
+                    }
+                    if (isSudo && sudoOptTakesValue(opt) && idx < toks.length) {
+                        idx++;
+                    }
                 }
                 continue;
             }
             if ("env".equals(t)) {
                 idx++;
-                while (idx < toks.length && (toks[idx].startsWith("-") || toks[idx].indexOf('=') > 0)) {
-                    idx++;
+                while (idx < toks.length) {
+                    String opt = toks[idx];
+                    if ("--".equals(opt)) {
+                        idx++;
+                        break;
+                    }
+                    if (opt.startsWith("-")) {
+                        idx++;
+                        if (envOptTakesValue(opt) && idx < toks.length) {
+                            idx++;
+                        }
+                        continue;
+                    }
+                    if (isEnvVarAssignment(opt)) {
+                        idx++;
+                        continue;
+                    }
+                    break;
                 }
                 continue;
             }
-            if (t.indexOf('=') > 0 && Character.isLetter(t.charAt(0))) {
+            if (isEnvVarAssignment(t)) {
                 idx++;
                 continue;
             }

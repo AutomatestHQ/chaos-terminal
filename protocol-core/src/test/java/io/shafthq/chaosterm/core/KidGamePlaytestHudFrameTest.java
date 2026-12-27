@@ -80,4 +80,61 @@ public class KidGamePlaytestHudFrameTest {
         Assert.assertTrue(rows[0].contains("SOL:OK PSE:OK"));
         Assert.assertTrue(rows[1].contains("LEFT:02:05"));
     }
+
+    @Test
+    public void masksUnknownUpperFlagBitsAndValidatesFrameBounds() {
+        KidGamePlaytestHudFrame base = new KidGamePlaytestHudFrame(
+                "a", 6, 8, 2, true, false, 60, 10, 4, 120
+        );
+        byte[] raw = base.encode();
+        // Minimum valid frame is HEADER_BYTES (7) + 19 = 26 bytes for a 1-byte slug
+        Assert.assertEquals(raw.length, 26);
+        Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> KidGamePlaytestHudFrame.decode(new byte[25]));
+
+        // Unknown upper flag bits (0xFC) must be masked off without affecting defined bits
+        int flagsOffset = 7 + 1 + 1 + 1 + 1 + 2;
+        byte[] withUpperFlags = raw.clone();
+        withUpperFlags[flagsOffset] = (byte) (0xFC | KidGamePlaytestHudFrame.FLAG_LEVEL_SOLVABLE);
+        KidGamePlaytestHudFrame decoded = KidGamePlaytestHudFrame.decode(withUpperFlags);
+        Assert.assertEquals(decoded, base);
+        Assert.assertTrue(decoded.levelSolvable());
+        Assert.assertFalse(decoded.psePass());
+
+        // Bad payloadLen header mismatch
+        byte[] badPayloadLen = raw.clone();
+        ByteBuffer.wrap(badPayloadLen).putShort(5, (short) (raw.length - 6));
+        Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> KidGamePlaytestHudFrame.decode(badPayloadLen));
+
+        // slugLen == 0
+        byte[] zeroSlug = raw.clone();
+        zeroSlug[7] = 0;
+        Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> KidGamePlaytestHudFrame.decode(zeroSlug));
+
+        // slugLen == 49 (> 48)
+        int longPayload = 1 + 49 + 17;
+        byte[] overSlug = new byte[7 + longPayload];
+        ByteBuffer.wrap(overSlug)
+                .putInt(KidGamePlaytestHudFrame.MAGIC)
+                .put(KidGamePlaytestHudFrame.VERSION)
+                .putShort((short) longPayload)
+                .put((byte) 49);
+        Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> KidGamePlaytestHudFrame.decode(overSlug));
+
+        // Invalid UTF-8 bytes in slug
+        byte[] badUtf8 = new KidGamePlaytestHudFrame(
+                "ab", 6, 8, 2, true, true, 60, 10, 4, 120).encode();
+        badUtf8[8] = (byte) 0xFF;
+        badUtf8[9] = (byte) 0xFE;
+        Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> KidGamePlaytestHudFrame.decode(badUtf8));
+    }
 }

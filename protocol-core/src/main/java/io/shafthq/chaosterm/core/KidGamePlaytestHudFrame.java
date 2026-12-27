@@ -123,7 +123,7 @@ public final class KidGamePlaytestHudFrame {
         if (raw.length > MAX_FRAME_BYTES) {
             throw new IllegalArgumentException("CTKG frame exceeds max cap of " + MAX_FRAME_BYTES + " bytes");
         }
-        if (raw.length < HEADER_BYTES + 18) {
+        if (raw.length < HEADER_BYTES + 19) {
             throw new IllegalArgumentException("CTKG frame truncated");
         }
         ByteBuffer buf = ByteBuffer.wrap(raw).order(ByteOrder.BIG_ENDIAN);
