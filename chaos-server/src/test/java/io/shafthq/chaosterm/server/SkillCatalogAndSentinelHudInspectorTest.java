@@ -53,6 +53,12 @@ public class SkillCatalogAndSentinelHudInspectorTest {
                 SkillCatalogAndSentinelHudInspector.isCaliberV2PaletteClean(
                         "color: rgb(0 85 150 / 50%);"));
         Assert.assertFalse(
+                SkillCatalogAndSentinelHudInspector.isCaliberV2PaletteClean(
+                        "color: rgb(0.0, 85.0, 150.0);"));
+        Assert.assertFalse(
+                SkillCatalogAndSentinelHudInspector.isCaliberV2PaletteClean(
+                        "color: rgba(0, 85, 150, /* long comment exceeding thirty two characters */ 0.5);"));
+        Assert.assertFalse(
                 SkillCatalogAndSentinelHudInspector.isCaliberV2PaletteClean("int c = 0x005596;"));
         Assert.assertFalse(
                 SkillCatalogAndSentinelHudInspector.isCaliberV2PaletteClean("int c = 0xFF005596;"));
@@ -72,7 +78,7 @@ public class SkillCatalogAndSentinelHudInspectorTest {
                                 + "\u001b]52;c;ZXZpbA==\u0007"
                                 + "\u001b]8;;https://evil\u0007X\u001b]8;;\u0007"
                                 + "\u001bc\u009b31m\u001bP1$r\u001b\\\u001b[0m"
-                                + "\u0080\u0085\u008f\u0091\u0097\u0099\u009a");
+                                + "\u001bOA\u008fB\u0080\u0085\u0091\u0097\u0099\u009a");
         Assert.assertEquals(out, "ALERTX");
     }
 
@@ -81,16 +87,23 @@ public class SkillCatalogAndSentinelHudInspectorTest {
         String out =
                 SkillCatalogAndSentinelHudInspector.sanitizeHudPayload(
                         "eyJabc\u001b]0;x\u0007.def123.ghi456 eyJa.b.c.d.e eyJa.b.c.d.e.tail6 "
+                                + "eyJ12345678.12345678.12345678.12345678.12345678.longtail6 "
+                                + "eyJ12345678..12345678.12345678.12345678.longtaildir "
+                                + "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxMjM0NTY3ODkwIn0. "
                                 + "eyJa..b.c.d eyJa..b.c.d.taildir "
                                 + "ghp_1234567890abcdef sk-proj-1234567890abcdef "
                                 + "Authorization: Bearer secret_token_12345 "
                                 + "{\"otp\":\"123456\"} OTP: 654321 "
                                 + "TOTP: 111 222 hotp=333-444 \\\"totp\\\":\\\"555 666\\\" "
+                                + "TOTP: 87654321 user_otp=246810 mfa_totp: 1357 9246 "
                                 + "code 3c77qc N8DCUB "
                                 + "3C\u001b[>0m77QC");
         Assert.assertFalse(out.contains("eyJabc"));
         Assert.assertFalse(out.contains(".d.e"));
         Assert.assertFalse(out.contains("tail6"));
+        Assert.assertFalse(out.contains("longtail6"));
+        Assert.assertFalse(out.contains("longtaildir"));
+        Assert.assertFalse(out.contains("eyJhbGciOiJub25lIn0"));
         Assert.assertFalse(out.contains("eyJa..b.c.d"));
         Assert.assertFalse(out.contains("taildir"));
         Assert.assertFalse(out.contains("ghp_"));
@@ -101,6 +114,9 @@ public class SkillCatalogAndSentinelHudInspectorTest {
         Assert.assertFalse(out.contains("111 222"));
         Assert.assertFalse(out.contains("333-444"));
         Assert.assertFalse(out.contains("555 666"));
+        Assert.assertFalse(out.contains("87654321"));
+        Assert.assertFalse(out.contains("246810"));
+        Assert.assertFalse(out.contains("1357 9246"));
         Assert.assertFalse(out.toLowerCase(java.util.Locale.ROOT).contains("3c77qc"));
         Assert.assertFalse(out.toLowerCase(java.util.Locale.ROOT).contains("n8dcub"));
 

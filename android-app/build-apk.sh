@@ -835,7 +835,7 @@ try:
     root = ET.parse(pom_path).getroot()
 except OSError:
     sys.exit(0)
-for elem in root.iter():
+for elem in root:
     tag = elem.tag.split("}", 1)[-1]
     if tag == "properties":
         for child in elem:
@@ -858,8 +858,10 @@ PY
       local raw_root=""
       for raw_root in "$@"; do
         local cand="${raw_root}/${version}/${prefix}-${version}.jar"
-        if [ -f "$cand" ]; then
-          to_host_path "$cand"
+        local cand_posix
+        cand_posix="$(to_posix_path "$cand")"
+        if [ -f "$cand_posix" ]; then
+          to_host_path "$cand_posix"
           return 0
         fi
       done

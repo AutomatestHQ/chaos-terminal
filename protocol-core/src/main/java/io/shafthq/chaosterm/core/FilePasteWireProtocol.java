@@ -255,7 +255,8 @@ public final class FilePasteWireProtocol {
     String clean = strip(path, false);
     if (clean.isEmpty()) return "";
     if (UNQUOTED_POSIX.matcher(clean).matches()) return "@" + clean;
-    return win ? ("@'" + clean.replace("'", "''") + "'") : ("@'" + clean.replace("'", "'\\''") + "'");
+    // On Windows (PowerShell), @' opens a here-string and fails parsing; quote the entire @path token instead.
+    return win ? ("'@" + clean.replace("'", "''") + "'") : ("@'" + clean.replace("'", "'\\''") + "'");
   }
 
   public static String formatBatchInjectionPayload(List<String> paths, boolean bracketed, boolean win) {

@@ -1255,6 +1255,9 @@ final class TerminalKeyDockController {
     }
 
     private void showFileAttachmentOptionsDialog() {
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
         SharedPreferences prefs =
                 activity.getSharedPreferences(AndroidRichFilePasteController.PREFS, Context.MODE_PRIVATE);
         String curMode = prefs.getString(AndroidRichFilePasteController.PREF_MODE, FilePasteWireProtocol.TARGET_STAGE);

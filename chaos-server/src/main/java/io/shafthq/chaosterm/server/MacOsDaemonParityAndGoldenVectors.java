@@ -36,7 +36,7 @@ public final class MacOsDaemonParityAndGoldenVectors {
             "/usr/bin/tmux");
 
     private static final Pattern ROUTE_IFACE_PATTERN =
-            Pattern.compile("^\\s*interface:\\s*([a-zA-Z0-9._-]+)\\s*$", Pattern.MULTILINE);
+            Pattern.compile("^[ \\t]*interface:[ \\t]*([a-zA-Z0-9._-]+)[ \\t]*\\r?$", Pattern.MULTILINE);
     private static final Pattern IPV4_PATTERN =
             Pattern.compile("^(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}$");
     private static final Pattern HEX64_PATTERN = Pattern.compile("^[0-9a-f]{64}$");

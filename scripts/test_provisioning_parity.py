@@ -1729,6 +1729,8 @@ class ProvisioningParityTests(unittest.TestCase):
                     "set -euo pipefail\n"
                     "IS_WINDOWS=0\n"
                     "to_host_path() { printf '%s\\n' \"$1\"; }\n"
+                    + tp_body
+                    + "\n"
                     + pom_helpers
                     + "\nPINNED=\"$(pick_pom_property testng.version)\"\n"
                     + "pick_pinned_jar testng \"$PINNED\" \"$M2_REPO/org/testng/testng\"\n"

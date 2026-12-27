@@ -187,21 +187,32 @@ public final class ForgeUndoDiffAndSwarmInspector {
                     boolean isJws3 = i + 2 < segs.length
                             && segs[i + 1].length() >= 8
                             && segs[i + 2].length() >= 8;
+                    boolean isUnsignedJws = i + 2 < segs.length
+                            && segs[i + 1].length() >= 8
+                            && segs[i + 2].isEmpty();
                     if (isJwe5) {
                         out.add(seg.substring(0, pos) + jwtTag);
-                        i += 5;
+                        int consume = 5;
+                        while (i + consume < segs.length && !segs[i + consume].isEmpty()) {
+                            consume++;
+                        }
+                        i += consume;
                         matched = true;
                         break;
                     }
                     if (isJws3) {
                         out.add(seg.substring(0, pos) + jwtTag);
                         int consume = 3;
-                        while (consume < 5
-                                && i + consume < segs.length
-                                && segs[i + consume].length() >= 8) {
+                        while (i + consume < segs.length && !segs[i + consume].isEmpty()) {
                             consume++;
                         }
                         i += consume;
+                        matched = true;
+                        break;
+                    }
+                    if (isUnsignedJws) {
+                        out.add(seg.substring(0, pos) + jwtTag);
+                        i += 3;
                         matched = true;
                         break;
                     }

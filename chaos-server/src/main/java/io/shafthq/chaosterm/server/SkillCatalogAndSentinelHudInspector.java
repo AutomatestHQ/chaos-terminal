@@ -27,10 +27,11 @@ public final class SkillCatalogAndSentinelHudInspector {
     private static final Pattern FORBIDDEN_SAPPHIRE = Pattern.compile(
             "(?i)(?:#(?:(?:[0-9a-f]{2})?005596|005596[0-9a-f]{2})(?![0-9a-f])"
                     + "|(?<![0-9a-f])0x(?:(?:[0-9a-f]{2})?005596|005596[0-9a-f]{2})(?![0-9a-f])"
-                    + "|\\brgba?\\s*\\(\\s*0+(?:\\s*,\\s*|\\s+)0*85(?:\\s*,\\s*|\\s+)0*150"
-                    + "(?:\\s*(?:,|/)\\s*[^)\\r\\n]{1,32})?\\s*\\))");
+                    + "|\\brgba?\\s*\\(\\s*0+(?:\\.0+)?(?:\\s*,\\s*|\\s+)0*85(?:\\.0+)?"
+                    + "(?:\\s*,\\s*|\\s+)0*150(?:\\.0+)?(?:\\s*(?:,|/)[^)\\r\\n]*)?\\s*\\))");
     private static final Pattern OTP_REDACT = Pattern.compile(
-            "(?i)\\b(?:t|h)?otp(?:\\\\?[\"'])?[ \\t]*[:= ][ \\t]*(?:\\\\?[\"'])?(?:\\d{6}|\\d{3}[ -]\\d{3})(?!\\d)");
+            "(?i)(?<![A-Za-z0-9])(?:t|h)?otp(?:\\\\?[\"'])?[ \\t]*[:= ][ \\t]*(?:\\\\?[\"'])?"
+                    + "(?:\\d{6,8}|\\d{3}[ -]\\d{3}|\\d{4}[ -]\\d{4})(?!\\d)");
     private static final Pattern REFERRAL_REDACT = Pattern.compile("(?i)(?:3C77QC|N8DCUB)");
 
     private SkillCatalogAndSentinelHudInspector() {}
@@ -82,6 +83,8 @@ public final class SkillCatalogAndSentinelHudInspector {
                     i = skipStringSequence(raw, i + 2, n, true);
                 } else if (next == 'P' || next == 'X' || next == '^' || next == '_') {
                     i = skipStringSequence(raw, i + 2, n, false);
+                } else if (next == 'N' || next == 'O') {
+                    i = skipSingleShift(raw, i + 2, n);
                 } else {
                     i = skipEscapeFinal(raw, i + 1, n);
                 }
@@ -97,6 +100,10 @@ public final class SkillCatalogAndSentinelHudInspector {
             }
             if (c == '\u0090' || c == '\u0098' || c == '\u009e' || c == '\u009f') {
                 i = skipStringSequence(raw, i + 1, n, false);
+                continue;
+            }
+            if (c == '\u008e' || c == '\u008f') {
+                i = skipSingleShift(raw, i + 1, n);
                 continue;
             }
             if (c >= '\u0080' && c <= '\u009f') {
@@ -142,6 +149,13 @@ public final class SkillCatalogAndSentinelHudInspector {
             i++;
         }
         return n;
+    }
+
+    private static int skipSingleShift(String s, int i, int n) {
+        if (i < n && s.charAt(i) >= 0x20 && s.charAt(i) <= 0x7E) {
+            return i + 1;
+        }
+        return i;
     }
 
     private static int skipEscapeFinal(String s, int i, int n) {
@@ -196,6 +210,9 @@ public final class SkillCatalogAndSentinelHudInspector {
                 boolean isStandardJwt = k + 2 < segs.length
                         && !segs[k + 1].isEmpty()
                         && !segs[k + 2].isEmpty();
+                boolean isUnsignedJwt = k + 2 < segs.length
+                        && !segs[k + 1].isEmpty()
+                        && segs[k + 2].isEmpty();
                 if (isDirJwe5) {
                     int consume = 5;
                     while (k + consume < segs.length && !segs[k + consume].isEmpty()) {
@@ -213,6 +230,11 @@ public final class SkillCatalogAndSentinelHudInspector {
                     }
                     out.append("[REDACTED]");
                     k += consume;
+                    continue;
+                }
+                if (isUnsignedJwt) {
+                    out.append("[REDACTED]");
+                    k += 3;
                     continue;
                 }
             }

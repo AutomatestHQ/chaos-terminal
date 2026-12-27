@@ -49,7 +49,7 @@ public final class SessionFileAttachmentRegressionTest {
 
     Assert.assertEquals(FilePasteWireProtocol.formatAgentAtPathToken("/tmp/a.png", false), "@/tmp/a.png");
     Assert.assertEquals(FilePasteWireProtocol.formatAgentAtPathToken("/tmp/my file's.png", false), "@'/tmp/my file'\\''s.png'");
-    Assert.assertEquals(FilePasteWireProtocol.formatAgentAtPathToken("C:\\tmp\\my file's.png", true), "@'C:\\tmp\\my file''s.png'");
+    Assert.assertEquals(FilePasteWireProtocol.formatAgentAtPathToken("C:\\tmp\\my file's.png", true), "'@C:\\tmp\\my file''s.png'");
 
     Assert.assertEquals(
         FilePasteWireProtocol.formatBatchInjectionPayload(List.of("/tmp/a.png", "/tmp/b c.txt"), false, false, FilePasteWireProtocol.FORMAT_AGENT_AT_PATH),
@@ -63,9 +63,22 @@ public final class SessionFileAttachmentRegressionTest {
   public void xdgStagingRootAndCwe023TraversalGuard() throws Exception {
     Path tmp = Files.createTempDirectory("ct-xdg-test");
     Path xdg = tmp.resolve("xdg-cache");
-    Path resolved = RemoteFilePasteStore.resolveDefaultStagingRoot(Map.of("XDG_CACHE_HOME", xdg.toString()));
+    Path resolved = RemoteFilePasteStore.resolveDefaultStagingRoot(Map.of("XDG_CACHE_HOME", xdg.toString()), false, true);
     Assert.assertEquals(resolved, xdg.resolve("chaos-terminal").resolve("attachments").toAbsolutePath().normalize());
     Assert.assertTrue(Files.isDirectory(resolved));
+
+    Path localApp = tmp.resolve("localappdata");
+    Path winResolved = RemoteFilePasteStore.resolveDefaultStagingRoot(
+        Map.of("XDG_CACHE_HOME", xdg.toString(), "LOCALAPPDATA", localApp.toString()), true, false);
+    Assert.assertEquals(winResolved, localApp.resolve("ChaosTerminal").resolve("paste").toAbsolutePath().normalize());
+
+    // Malformed XDG_CACHE_HOME (NUL byte) must fall back cleanly without uncaught InvalidPathException.
+    Path fallbackResolved = RemoteFilePasteStore.resolveDefaultStagingRoot(Map.of("XDG_CACHE_HOME", "/bad\0path"), false, true);
+    Assert.assertTrue(Files.isDirectory(fallbackResolved));
+
+    // safeTok must not collide distinct non-alnum session IDs like "s:1" vs "s/1".
+    Assert.assertNotEquals(RemoteFilePasteStore.safeTok("s:1"), RemoteFilePasteStore.safeTok("s/1"));
+    Assert.assertEquals(RemoteFilePasteStore.safeTok("s1"), "s1");
 
     Path inside = resolved.resolve("s1").resolve("file.txt");
     Assert.assertEquals(RemoteFilePasteStore.requireWithinRoot(resolved, inside), inside.toAbsolutePath().normalize());
@@ -112,6 +125,23 @@ public final class SessionFileAttachmentRegressionTest {
     store.purgeSessionStaging("s1");
     Assert.assertFalse(Files.exists(root.resolve("stage").resolve("s1")));
     Assert.assertTrue(Files.exists(root.resolve("stage").resolve("s2")));
+
+    // Mixed injectFormat within the same batchId must fail closed with BATCH_CONFLICT.
+    store.handleFrame("c1", WsEnvelope.filePaste("m1", "s2",
+        FilePasteWireProtocol.encodeBegin("txm0", "bmix", 0, 2, "a.txt", "text/plain", data.length,
+            FilePasteWireProtocol.TARGET_STAGE, true, FilePasteWireProtocol.FORMAT_SHELL_PATH), null));
+    store.handleFrame("c1", WsEnvelope.filePaste("m2", "s2",
+        FilePasteWireProtocol.encodeChunk("txm0", 0, data.length), Base64.getEncoder().encodeToString(data)));
+    store.handleFrame("c1", WsEnvelope.filePaste("m3", "s2",
+        FilePasteWireProtocol.encodeEnd("txm0", 1, data.length, sha), null));
+    store.handleFrame("c1", WsEnvelope.filePaste("m4", "s2",
+        FilePasteWireProtocol.encodeBegin("txm1", "bmix", 1, 2, "b.txt", "text/plain", data.length,
+            FilePasteWireProtocol.TARGET_STAGE, true, FilePasteWireProtocol.FORMAT_AGENT_AT_PATH), null));
+    store.handleFrame("c1", WsEnvelope.filePaste("m5", "s2",
+        FilePasteWireProtocol.encodeChunk("txm1", 0, data.length), Base64.getEncoder().encodeToString(data)));
+    WsEnvelope conflict = store.handleFrame("c1", WsEnvelope.filePaste("m6", "s2",
+        FilePasteWireProtocol.encodeEnd("txm1", 1, data.length, sha), null));
+    Assert.assertEquals(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(conflict.data()), "code"), "BATCH_CONFLICT");
   }
 
   @Test
