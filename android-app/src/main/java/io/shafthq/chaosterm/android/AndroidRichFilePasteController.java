@@ -297,13 +297,25 @@ final class AndroidRichFilePasteController {
     if (!FilePasteWireProtocol.OP_ACK.equals(op) || !FilePasteWireProtocol.PHASE_COMMITTED.equals(FilePasteWireProtocol.str(m, "phase"))) return;
     PendingAck ctx = pendingAcks.remove(tid);
     String shellArg = FilePasteWireProtocol.str(m, "formattedShellArg");
-    if (ctx != null && ctx.toComposer && !shellArg.isEmpty()
+    boolean stageOnly = ctx != null && ctx.stageOnly;
+    if (ctx != null && ctx.toComposer && !ctx.stageOnly && !shellArg.isEmpty()
         && Objects.equals(ctx.sid, host.activeSessionId())) {
       host.insertFormattedPathIntoComposer(shellArg + " ");
     }
-    String p = FilePasteWireProtocol.str(m, "remotePath");
+    showTransientPill(formatCommittedPillLabel(
+        FilePasteWireProtocol.str(m, "remotePath"),
+        FilePasteWireProtocol.bool(m, "fellBackFromCwd"),
+        stageOnly));
+  }
+
+  static String formatCommittedPillLabel(String remotePath, boolean fellBackFromCwd, boolean stageOnly) {
+    String p = remotePath == null ? "" : remotePath;
     int sl = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
-    showTransientPill("✓ Pasted " + (sl >= 0 ? p.substring(sl + 1) : p) + (FilePasteWireProtocol.bool(m, "fellBackFromCwd") ? " (staged)" : ""));
+    String fileName = sl >= 0 ? p.substring(sl + 1) : p;
+    if (stageOnly) {
+      return "✓ Staged " + fileName + (fellBackFromCwd ? " (staging cache)" : "");
+    }
+    return "✓ Pasted " + fileName + (fellBackFromCwd ? " (staged)" : "");
   }
 
   private static boolean isSupportedLocalUriScheme(Uri u) {
@@ -373,7 +385,8 @@ final class AndroidRichFilePasteController {
       Opened it = list.get(i);
       String tid = "fp_" + job.bid + "_" + i;
       job.tid = tid;
-      pendingAcks.put(tid, new PendingAck(job.bid, job.sid, toComp));
+      pendingAcks.put(tid, new PendingAck(
+          job.bid, job.sid, toComp, FilePasteWireProtocol.FORMAT_STAGE_ONLY.equals(injectFormat)));
       if (!wsClient.sendFilePasteFrameSync("b-" + tid, job.sid, FilePasteWireProtocol.encodeBegin(
           tid, job.bid, i, list.size(), it.name, it.mime, it.bytes, mode, toPty, injectFormat), null)) {
         pendingAcks.remove(tid); postFail(job, "✕ Disconnected during file paste"); return;
@@ -649,7 +662,7 @@ final class AndroidRichFilePasteController {
         : ("↑ " + pre + name + " · " + h + " · Tap to cancel");
   }
 
-  private record PendingAck(String bid, String sid, boolean toComposer) {}
+  private record PendingAck(String bid, String sid, boolean toComposer, boolean stageOnly) {}
   private static final class ActiveJob {
     final String sid, bid; final AtomicBoolean cancelled = new AtomicBoolean(false); volatile String tid = "";
     ActiveJob(String sid, String bid) { this.sid = sid; this.bid = bid; }

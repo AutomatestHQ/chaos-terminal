@@ -76,6 +76,56 @@ public final class AndroidRichFilePastePolicyTest {
     Assert.assertTrue(dock.contains("dispatchApprovedLineComposerDraft(sid, rawDraft, activeSession);"));
   }
 
+  @Test
+  public void normalizesTargetModeAndFormatsCommittedPillLabel() {
+    Assert.assertEquals(
+        TerminalKeyDockController.normalizeTargetMode(null),
+        FilePasteWireProtocol.TARGET_STAGE);
+    Assert.assertEquals(
+        TerminalKeyDockController.normalizeTargetMode(""),
+        FilePasteWireProtocol.TARGET_STAGE);
+    Assert.assertEquals(
+        TerminalKeyDockController.normalizeTargetMode("UNKNOWN"),
+        FilePasteWireProtocol.TARGET_STAGE);
+    Assert.assertEquals(
+        TerminalKeyDockController.normalizeTargetMode("cwd"),
+        FilePasteWireProtocol.TARGET_STAGE);
+    Assert.assertEquals(
+        TerminalKeyDockController.normalizeTargetMode("stage"),
+        FilePasteWireProtocol.TARGET_STAGE);
+    Assert.assertEquals(
+        TerminalKeyDockController.normalizeTargetMode(FilePasteWireProtocol.TARGET_STAGE),
+        FilePasteWireProtocol.TARGET_STAGE);
+    Assert.assertEquals(
+        TerminalKeyDockController.normalizeTargetMode(FilePasteWireProtocol.TARGET_CWD),
+        FilePasteWireProtocol.TARGET_CWD);
+
+    Assert.assertEquals(
+        AndroidRichFilePasteController.formatCommittedPillLabel("/tmp/staging/clip.png", false, true),
+        "✓ Staged clip.png");
+    Assert.assertEquals(
+        AndroidRichFilePasteController.formatCommittedPillLabel("/tmp/staging/clip.png", true, true),
+        "✓ Staged clip.png (staging cache)");
+    Assert.assertEquals(
+        AndroidRichFilePasteController.formatCommittedPillLabel("/home/user/doc.pdf", false, false),
+        "✓ Pasted doc.pdf");
+    Assert.assertEquals(
+        AndroidRichFilePasteController.formatCommittedPillLabel("/tmp/staging/doc.pdf", true, false),
+        "✓ Pasted doc.pdf (staged)");
+    Assert.assertEquals(
+        AndroidRichFilePasteController.formatCommittedPillLabel("C:\\Users\\a\\shot.jpg", false, true),
+        "✓ Staged shot.jpg");
+    Assert.assertEquals(
+        AndroidRichFilePasteController.formatCommittedPillLabel("C:\\Users\\a\\shot.jpg", true, false),
+        "✓ Pasted shot.jpg (staged)");
+    Assert.assertEquals(
+        AndroidRichFilePasteController.formatCommittedPillLabel(null, false, true),
+        "✓ Staged ");
+    Assert.assertEquals(
+        AndroidRichFilePasteController.formatCommittedPillLabel(null, true, false),
+        "✓ Pasted  (staged)");
+  }
+
   private static String read(String rel) throws Exception {
     Path p = Path.of("").toAbsolutePath().resolve(rel);
     if (!Files.isRegularFile(p)) p = Path.of("").toAbsolutePath().resolve("android-app").resolve(rel);

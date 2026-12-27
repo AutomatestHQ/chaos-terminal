@@ -17,7 +17,9 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 from typing import Any
+import zipfile
 
 MAJOR = 4
 FALLBACK_VERSION = "4.3.5"
@@ -27,6 +29,7 @@ MAX_INDEX_PER_DAY = 999
 MAX_DAYS_SINCE_EPOCH = 99_999
 MAX_ANDROID_VERSION_CODE = 2_100_000_000
 MAX_META_BYTES = 65_536
+EMBEDDED_META_JAR_ENTRY = "META-INF/chaos-terminal/release-meta.json"
 
 COMMIT_VERSION_RE = re.compile(r"^(?P<major>[1-9]\d*)\.(?P<date>\d{8})\.(?P<index>0|[1-9]\d*)$", re.ASCII)
 LEGACY_SEMVER_RE = re.compile(r"^(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)$", re.ASCII)
@@ -270,6 +273,61 @@ def verify_release_meta(meta_path: Path) -> dict[str, Any]:
     return meta
 
 
+def embed_release_meta_in_jar(jar_path: Path, meta_path: Path) -> dict[str, Any]:
+    meta = verify_release_meta(meta_path)
+    meta_bytes = _read_regular_file_nofollow(meta_path)
+    rechecked = _parse_json_object_no_duplicates(meta_bytes.decode("utf-8"))
+    if rechecked != meta:
+        raise ValueError(f"RELEASE_META changed while embedding: {meta_path}")
+    if jar_path.is_symlink() or not jar_path.is_file():
+        raise ValueError(f"Target JAR must be a regular non-symlink file: {jar_path}")
+    orig_mode = stat.S_IMODE(os.lstat(jar_path).st_mode)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=jar_path.parent,
+            delete=False,
+            prefix=".embed-meta-",
+            suffix=".jar",
+        ) as tmp_fh:
+            tmp_path = Path(tmp_fh.name)
+        with (
+            zipfile.ZipFile(jar_path, "r") as zin,
+            zipfile.ZipFile(tmp_path, "w") as zout,
+        ):
+            for info in zin.infolist():
+                if info.filename == EMBEDDED_META_JAR_ENTRY:
+                    continue
+                out_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                out_info.compress_type = info.compress_type
+                out_info.create_system = info.create_system
+                out_info.external_attr = info.external_attr
+                out_info.extra = info.extra
+                out_info.comment = info.comment
+                zout.writestr(out_info, zin.read(info))
+            meta_info = zipfile.ZipInfo(EMBEDDED_META_JAR_ENTRY, date_time=(1980, 1, 1, 0, 0, 0))
+            meta_info.compress_type = zipfile.ZIP_DEFLATED
+            meta_info.create_system = 0
+            meta_info.external_attr = 0o644 << 16
+            zout.writestr(meta_info, meta_bytes)
+        if os.name != "nt":
+            os.chmod(tmp_path, orig_mode)
+        os.replace(tmp_path, jar_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return {
+        "jar_path": str(jar_path),
+        "entry": EMBEDDED_META_JAR_ENTRY,
+        "version": meta["version"],
+        "date_time": "1980-01-01T00:00:00Z",
+    }
+
+
 def check_derived(repo_root: Path) -> dict[str, Any]:
     meta = derive_from_git(repo_root)
     vc = int(meta["android_version_code"])
@@ -287,6 +345,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--derive-from-git", action="store_true")
     mode.add_argument("--write-release-meta", type=Path)
     mode.add_argument("--verify-release-meta", type=Path)
+    mode.add_argument("--embed-in-jar", nargs=2, metavar=("JAR", "META"))
     mode.add_argument("--to-version-code", type=str)
     mode.add_argument("--from-version-code", type=int)
     mode.add_argument("--check", action="store_true")
@@ -299,6 +358,8 @@ def main(argv: list[str] | None = None) -> int:
             res = write_release_meta(repo_root, args.write_release_meta)
         elif args.verify_release_meta:
             res = verify_release_meta(args.verify_release_meta)
+        elif args.embed_in_jar:
+            res = embed_release_meta_in_jar(Path(args.embed_in_jar[0]), Path(args.embed_in_jar[1]))
         elif args.to_version_code is not None:
             res = {"version": args.to_version_code, "android_version_code": version_to_android_code(args.to_version_code)}
         elif args.check:

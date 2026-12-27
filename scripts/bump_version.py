@@ -89,6 +89,62 @@ def discover_git_semver_tags(repo_root: Path) -> list[str]:
     return tags
 
 
+def discover_git_calver_tags(repo_root: Path) -> list[str]:
+    git_dir = repo_root / ".git"
+    if not git_dir.exists():
+        return []
+    try:
+        proc = subprocess.run(
+            ["git", "tag", "-l", "v*"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return []
+    if proc.returncode != 0:
+        return []
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import ct_version  # noqa: PLC0415
+    tags: list[str] = []
+    for line in proc.stdout.splitlines():
+        cand = line.strip()
+        if cand.startswith("v"):
+            ver = cand[1:]
+            if CALVER_CORE_RE.fullmatch(ver) and ct_version.is_commit_version(ver):
+                tags.append(ver)
+    tags.sort(key=ct_version.version_to_android_code)
+    return tags
+
+
+def _is_full_git_checkout(repo_root: Path) -> bool:
+    if not (repo_root / ".git").exists():
+        return False
+    try:
+        shallow_proc = subprocess.run(
+            ["git", "rev-parse", "--is-shallow-repository"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if shallow_proc.returncode != 0 or shallow_proc.stdout.strip().lower() != "false":
+            return False
+        head_proc = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return head_proc.returncode == 0
+    except OSError:
+        return False
+
+
 def validate_release_history(
     history: list[dict[str, object]],
     expected_version: str,
@@ -374,6 +430,7 @@ def verify_release_tag(
     release_tag: str,
     *,
     allow_calver: bool = False,
+    match_head: bool | None = None,
 ) -> dict[str, object]:
     tag = release_tag.strip()
     if not tag.startswith("v"):
@@ -391,13 +448,37 @@ def verify_release_tag(
         if scripts_dir not in sys.path:
             sys.path.insert(0, scripts_dir)
         import ct_version  # noqa: PLC0415
+        major, _date_str, _idx = ct_version.parse_commit_version(tag_ver)
         vc = ct_version.version_to_android_code(tag_ver)
+        if major != ct_version.MAJOR:
+            raise ValueError(
+                f"CalVer release tag {tag!r} major {major} does not match expected major {ct_version.MAJOR}."
+            )
+        for gt in discover_git_calver_tags(repo_root):
+            if gt == tag_ver:
+                continue
+            if ct_version.version_to_android_code(gt) >= vc:
+                raise ValueError(
+                    f"CalVer release tag {tag!r} is not strictly newer than existing CalVer git tag 'v{gt}'."
+                )
+        full_git = _is_full_git_checkout(repo_root)
+        if match_head is True and not full_git:
+            raise ValueError("CalVer --match-head requires a full non-shallow git checkout.")
+        head_verified = False
+        if (match_head is True) or (match_head is None and full_git):
+            derived = ct_version.derive_from_git(repo_root)
+            if derived["version"] != tag_ver:
+                raise ValueError(
+                    f"CalVer release tag {tag!r} does not match HEAD-derived version 'v{derived['version']}'."
+                )
+            head_verified = True
         return {
             "ok": True,
             "release_tag": tag,
             "release_version": tag_ver,
             "android_version_code": vc,
             "version_scheme": "calver_commit_derived",
+            "head_verified": head_verified,
         }
 
     tag_tup = parse_semver_tuple(tag_ver)
@@ -488,6 +569,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Allow ChaosEngine <MAJOR>.<YYYYMMDD>.<INDEX> tags with --verify-release-tag (for release-daily.yml).",
     )
     p.add_argument(
+        "--match-head",
+        action="store_true",
+        default=None,
+        help="Require CalVer --verify-release-tag to match HEAD-derived version in a full non-shallow git checkout.",
+    )
+    p.add_argument(
         "--version-code",
         type=int,
         dest="version_code",
@@ -510,7 +597,12 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 res = ct_version.derive_from_git(repo_root)
         elif args.verify_tag:
-            res = verify_release_tag(repo_root, args.verify_tag, allow_calver=args.allow_calver)
+            res = verify_release_tag(
+                repo_root,
+                args.verify_tag,
+                allow_calver=args.allow_calver,
+                match_head=args.match_head,
+            )
         else:
             res = bump_repository_version(
                 repo_root,

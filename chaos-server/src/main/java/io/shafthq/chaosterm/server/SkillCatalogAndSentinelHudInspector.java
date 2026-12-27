@@ -31,7 +31,7 @@ public final class SkillCatalogAndSentinelHudInspector {
                     + "(?:\\s*,\\s*|\\s+)0*150(?:\\.0+)?|(?:0+(?:\\.0+)?|\\.0+)%(?:\\s*,\\s*|\\s+)"
                     + "0*33\\.3\\d*%(?:\\s*,\\s*|\\s+)0*58\\.8\\d*%)(?:\\s*(?:,|/)[^)]*)?\\s*\\))");
     private static final Pattern OTP_REDACT = Pattern.compile(
-            "(?i)(?<![A-Za-z0-9])(?:t|h)?otp(?:\\\\?[\"'])?[ \\t]*[:= ][ \\t]*(?:\\\\?[\"'])?"
+            "(?i)(?<![A-Za-z0-9])(?:t|h)?otp(?:\\\\*+[\"'])?[ \\t]*[:= ][ \\t]*(?:\\\\*+[\"'])?"
                     + "(?:\\d{6,8}|\\d{3}[ -]\\d{3}|\\d{4}[ -]\\d{4})(?!\\d)");
     private static final Pattern REFERRAL_REDACT = Pattern.compile("(?i)(?:3C77QC|N8DCUB)");
 
@@ -153,8 +153,11 @@ public final class SkillCatalogAndSentinelHudInspector {
     }
 
     private static int skipSingleShift(String s, int i, int n) {
-        if (i < n && s.charAt(i) >= 0x20 && s.charAt(i) <= 0x7E) {
-            return i + 1;
+        if (i < n) {
+            char ch = s.charAt(i);
+            if ((ch >= 0x20 && ch <= 0x7E) || (ch >= 0xA0 && ch <= 0xFF)) {
+                return i + 1;
+            }
         }
         return i;
     }
@@ -202,40 +205,31 @@ public final class SkillCatalogAndSentinelHudInspector {
                 out.append('.');
             }
             String seg = segs[k];
-            if (seg.length() > 3 && seg.startsWith("eyJ")) {
-                boolean isDirJwe5 = k + 4 < segs.length
-                        && segs[k + 1].isEmpty()
-                        && !segs[k + 2].isEmpty()
-                        && !segs[k + 3].isEmpty()
-                        && !segs[k + 4].isEmpty();
-                boolean isStandardJwt = k + 2 < segs.length
-                        && !segs[k + 1].isEmpty()
-                        && !segs[k + 2].isEmpty();
-                boolean isUnsignedJwt = k + 2 < segs.length
-                        && !segs[k + 1].isEmpty()
-                        && segs[k + 2].isEmpty();
-                if (isDirJwe5) {
-                    int consume = 5;
-                    while (k + consume < segs.length && !segs[k + consume].isEmpty()) {
-                        consume++;
+            boolean isDirJwe5 = k + 4 < segs.length
+                    && segs[k + 1].isEmpty()
+                    && !segs[k + 2].isEmpty()
+                    && !segs[k + 3].isEmpty()
+                    && !segs[k + 4].isEmpty();
+            boolean isStandardJwt = k + 2 < segs.length
+                    && !segs[k + 1].isEmpty()
+                    && !segs[k + 2].isEmpty();
+            boolean isUnsignedJwt = k + 2 < segs.length
+                    && !segs[k + 1].isEmpty()
+                    && segs[k + 2].isEmpty();
+            if (isDirJwe5 || isStandardJwt || isUnsignedJwt) {
+                int jwtStart = findJwtHeaderStart(seg);
+                if (jwtStart >= 0) {
+                    int consume = isDirJwe5 ? 5 : 3;
+                    if (isDirJwe5 || isStandardJwt) {
+                        while (k + consume < segs.length && !segs[k + consume].isEmpty()) {
+                            consume++;
+                        }
+                    }
+                    if (jwtStart > 0) {
+                        out.append(seg, 0, jwtStart);
                     }
                     out.append("[REDACTED]");
                     k += consume;
-                    continue;
-                }
-                if (isStandardJwt) {
-                    int consume = 3;
-                    while (k + consume < segs.length
-                            && !segs[k + consume].isEmpty()) {
-                        consume++;
-                    }
-                    out.append("[REDACTED]");
-                    k += consume;
-                    continue;
-                }
-                if (isUnsignedJwt) {
-                    out.append("[REDACTED]");
-                    k += 3;
                     continue;
                 }
             }
@@ -243,6 +237,22 @@ public final class SkillCatalogAndSentinelHudInspector {
             k++;
         }
         return out.toString();
+    }
+
+    private static int findJwtHeaderStart(String seg) {
+        int len = seg.length();
+        int from = 0;
+        while (len - from > 3) {
+            int pos = seg.indexOf("eyJ", from);
+            if (pos < 0 || len - pos <= 3) {
+                return -1;
+            }
+            if (pos == 0 || !isAsciiAlphaNum(seg.charAt(pos - 1))) {
+                return pos;
+            }
+            from = pos + 3;
+        }
+        return -1;
     }
 
     private static boolean isAsciiAlphaNum(char c) {

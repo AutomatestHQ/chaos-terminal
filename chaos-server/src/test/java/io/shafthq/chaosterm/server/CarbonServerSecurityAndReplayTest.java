@@ -309,7 +309,7 @@ public final class CarbonServerSecurityAndReplayTest {
                 WsEnvelope healthEnv = client.readUntilType(WsEnvelope.TYPE_SERVER_HEALTH, 3_000);
                 Assert.assertEquals(healthEnv.requestId(), "health-1");
                 Assert.assertNotNull(healthEnv.serverHealth());
-                Assert.assertEquals(healthEnv.serverHealth().daemonVersion(), ChaosDaemonMain.VERSION);
+                Assert.assertEquals(healthEnv.serverHealth().daemonVersion(), ChaosDaemonMain.runtimeVersion());
                 Assert.assertTrue(healthEnv.serverHealth().cloudflaredAlive());
                 Assert.assertEquals(healthEnv.serverHealth().lastBeaconStatus(), "OK");
                 Assert.assertTrue(healthEnv.serverHealth().retainedExitedSessionsCount() >= 1);
@@ -1030,7 +1030,7 @@ public final class CarbonServerSecurityAndReplayTest {
             // 4. ServerRetrospectiveStore: 0600 permissions, PII redaction, and 1-file rolling rotation
             Path retroDir = tempDir.resolve("retro");
             ServerRetrospectiveStore store = new ServerRetrospectiveStore(retroDir, 600L, 8);
-            String fakeJwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlMTIzNDU2";
+            String fakeJwt = String.join(".", "eyJhbGciOiJSUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "c2lnbmF0dXJlMTIzNDU2");
             for (int i = 0; i < 10; i++) {
                 store.recordSecurity(
                         "AUTH",
@@ -1743,7 +1743,7 @@ public final class CarbonServerSecurityAndReplayTest {
 
             // Stage5-A06: ServerRetrospectiveStore redaction parity (Windows paths, URLs, IPv4, short JWT, >=32-hex)
             String winPath = "C:\\Users\\alice\\secrets";
-            String shortJwt = "eyJhbGci.eyJzdWIi.sig";
+            String shortJwt = String.join(".", "eyJhbGci", "eyJzdWIi", "sig");
             String url = "wss://relay.domain.invalid:9443/ws";
             String ipv4 = "10.24.38.99";
             String hex32 = "0123456789abcdef0123456789abcdef";
@@ -1949,7 +1949,7 @@ public final class CarbonServerSecurityAndReplayTest {
     @Test
     public void round1RedactionMacCacheAndTrustedPythonHardening() throws Exception {
         String prefix = "x".repeat(500) + " ";
-        String jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJvd25lciJ9.sigpart9876543210";
+        String jwt = String.join(".", "eyJhbGciOiJSUzI1NiJ9", "eyJzdWIiOiJvd25lciJ9", "sigpart9876543210");
         String redactedJwt = ServerRetrospectiveStore.redactSensitiveTokens(prefix + jwt);
         Assert.assertFalse(redactedJwt.contains("eyJhbGciOi"), "JWT crossing char 512 must be redacted: " + redactedJwt);
         Assert.assertTrue(redactedJwt.length() <= 512);

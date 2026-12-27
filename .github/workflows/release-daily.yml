@@ -70,9 +70,27 @@ jobs:
           echo "target_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VC}" >> "$GITHUB_OUTPUT"
           echo "stage_meta=${STAGE_META}" >> "$GITHUB_OUTPUT"
-          python3 scripts/bump_version.py --verify-release-tag "$TAG" --allow-calver
+          python3 scripts/bump_version.py --verify-release-tag "$TAG" --allow-calver --match-head
+
+      - name: Check Existing Daily Release (Early Skip)
+        id: check_existing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if VIEW_ERR="$(gh release view "$TAG" 2>&1 >/dev/null)"; then
+            echo "already_exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release $TAG already exists; skipping heavy build and publish steps."
+            exit 0
+          elif ! printf '%s\n' "$VIEW_ERR" | grep -qi "release not found"; then
+            echo "Unexpected error checking existing release $TAG: $VIEW_ERR" >&2
+            exit 1
+          fi
+          echo "already_exists=false" >> "$GITHUB_OUTPUT"
 
       - name: Run Governance Gate & Build Artifacts
+        if: steps.check_existing.outputs.already_exists != 'true'
         env:
           DERIVED_VERSION: ${{ steps.ver.outputs.version }}
           RELEASE_TAG: ${{ steps.ver.outputs.tag }}
@@ -86,13 +104,11 @@ jobs:
           bash scripts/mvn_retry.sh -B -ntp org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom \
             -DoutputFormat=json -DoutputName=chaos-terminal-sbom
           rm -rf dist
-          mkdir -p dist "$RUNNER_TEMP/daily-release/jar-overlay/META-INF/chaos-terminal"
+          mkdir -p dist
           cp "$STAGE_META" dist/RELEASE_META.json
-          cp "$STAGE_META" "$RUNNER_TEMP/daily-release/jar-overlay/META-INF/chaos-terminal/release-meta.json"
           cp target/chaos-terminal-sbom.json "dist/chaos-terminal-${RELEASE_TAG}-sbom.cdx.json"
           cp chaos-server/target/chaos-terminal-daemon.jar "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar"
-          jar uf "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar" \
-            -C "$RUNNER_TEMP/daily-release/jar-overlay" META-INF/chaos-terminal/release-meta.json
+          python3 scripts/ct_version.py --embed-in-jar "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar" "$STAGE_META"
           java -jar "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar" --version | grep -F "ChaosTerminal server v${DERIVED_VERSION} "
           python3 - "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar" << 'EOF'
           import pathlib, sys, zipfile
@@ -120,11 +136,13 @@ jobs:
           )
 
       - name: Attest SLSA Build Provenance
+        if: steps.check_existing.outputs.already_exists != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: "dist/*"
 
       - name: Upload Daily Release Bundle
+        if: steps.check_existing.outputs.already_exists != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: chaos-terminal-${{ steps.ver.outputs.tag }}-daily-bundle
@@ -133,6 +151,7 @@ jobs:
           retention-days: 14
 
       - name: Publish Daily GitHub Release (idempotent)
+        if: steps.check_existing.outputs.already_exists != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.ver.outputs.tag }}

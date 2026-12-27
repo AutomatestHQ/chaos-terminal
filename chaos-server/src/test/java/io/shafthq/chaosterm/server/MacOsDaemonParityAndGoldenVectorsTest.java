@@ -65,12 +65,54 @@ public final class MacOsDaemonParityAndGoldenVectorsTest {
                 "/Users/operator/.config/chaos-terminal/chaosterm-lock.properties");
         Assert.assertTrue(plist.contains("<string>io.shafthq.chaosterm.daemon</string>"));
         Assert.assertTrue(plist.contains("<integer>63</integer>"));
+        String benignDotsPlist = MacOsDaemonParityAndGoldenVectors.renderLaunchAgentPlist(
+                "/usr/bin/java",
+                "/opt/app..v2/daemon.jar",
+                "/Users/operator/\uD83D\uDE80/chaosterm-lock.properties");
+        Assert.assertTrue(benignDotsPlist.contains("<string>/opt/app..v2/daemon.jar</string>"));
+        Assert.assertTrue(benignDotsPlist.contains("<string>/Users/operator/\uD83D\uDE80/chaosterm-lock.properties</string>"));
         Assert.expectThrows(IllegalArgumentException.class,
                 () -> MacOsDaemonParityAndGoldenVectors.renderLaunchAgentPlist(
                         "/usr/bin/java; touch /tmp/pwn", "/opt/daemon.jar", "/opt/cfg"));
         Assert.expectThrows(IllegalArgumentException.class,
                 () -> MacOsDaemonParityAndGoldenVectors.renderLaunchAgentPlist(
                         "/usr/bin/java\nfoo\nbar", "/opt/daemon.jar", "/opt/cfg"));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> MacOsDaemonParityAndGoldenVectors.renderLaunchAgentPlist(
+                        "/usr/bin/java\n", "/opt/daemon.jar", "/opt/cfg"));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> MacOsDaemonParityAndGoldenVectors.renderLaunchAgentPlist(
+                        "\u0007/usr/bin/java", "/opt/daemon.jar", "/opt/cfg"));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> MacOsDaemonParityAndGoldenVectors.renderLaunchAgentPlist(
+                        "/usr/bin/java\u007F", "/opt/daemon.jar", "/opt/cfg"));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> MacOsDaemonParityAndGoldenVectors.renderLaunchAgentPlist(
+                        "/usr/bin/java\u0085", "/opt/daemon.jar", "/opt/cfg"));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> MacOsDaemonParityAndGoldenVectors.renderLaunchAgentPlist(
+                        "\u009B/usr/bin/java", "/opt/daemon.jar", "/opt/cfg"));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> MacOsDaemonParityAndGoldenVectors.renderLaunchAgentPlist(
+                        "/usr/bin/\uD800", "/opt/daemon.jar", "/opt/cfg"));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> MacOsDaemonParityAndGoldenVectors.renderLaunchAgentPlist(
+                        "/usr/bin/\uDC00", "/opt/daemon.jar", "/opt/cfg"));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> MacOsDaemonParityAndGoldenVectors.renderLaunchAgentPlist(
+                        "/usr/bin/\uDC00\uD800", "/opt/daemon.jar", "/opt/cfg"));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> MacOsDaemonParityAndGoldenVectors.renderLaunchAgentPlist(
+                        "/usr/bin/\uFFFE", "/opt/daemon.jar", "/opt/cfg"));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> MacOsDaemonParityAndGoldenVectors.renderLaunchAgentPlist(
+                        "/usr/bin/\uFFFF", "/opt/daemon.jar", "/opt/cfg"));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> MacOsDaemonParityAndGoldenVectors.renderLaunchAgentPlist(
+                        "/opt/../etc/passwd", "/opt/daemon.jar", "/opt/cfg"));
+        Assert.expectThrows(IllegalArgumentException.class,
+                () -> MacOsDaemonParityAndGoldenVectors.renderLaunchAgentPlist(
+                        "/usr/bin/java", "/opt/..", "/opt/cfg"));
         Assert.expectThrows(IllegalArgumentException.class,
                 () -> MacOsDaemonParityAndGoldenVectors.renderLaunchAgentPlist(
                         "/usr/bin/java\"evil", "/opt/daemon.jar", "/opt/cfg"));
