@@ -1747,6 +1747,190 @@ class ProvisioningParityTests(unittest.TestCase):
                     f"Expected pinned 7.12.0 JAR, got: {pin_proc.stdout!r}",
                 )
 
+                # to_host_path must pass -- option terminator to cygpath -w.
+                th_start = script_text.index("to_host_path() {")
+                th_end = script_text.index("\n}\n", th_start) + 3
+                th_body = script_text[th_start:th_end]
+                th_probe = (
+                    "set -euo pipefail\n"
+                    "IS_WINDOWS=1\n"
+                    + th_body
+                    + "\nto_host_path '-dashpath'\n"
+                )
+                th_proc = subprocess.run([bash_exe, "-c", th_probe], env=iso_env, capture_output=True, text=True, check=True)
+                self.assertEqual(th_proc.stdout.strip(), "-w|--|-dashpath|")
+
+                # slf4j.version pinning (preferred over newer JAR + cold-cache fallback without mismatch).
+                pick_latest_start = script_text.index("    pick_latest_jar() {")
+                pick_latest_end = script_text.index("    PINNED_TESTNG_VERSION=", pick_latest_start)
+                jar_helpers = script_text[pick_latest_start:pick_latest_end]
+                slf4j_start = script_text.index("    PINNED_SLF4J_VERSION=")
+                slf4j_end = script_text.index("    JQUERY_JAR=", slf4j_start)
+                slf4j_block = script_text[slf4j_start:slf4j_end]
+
+                m2_pinned = tmp / "m2-slf4j-pinned"
+                for ver in ("2.0.20", "2.0.99"):
+                    for art in ("slf4j-api", "slf4j-simple"):
+                        d = m2_pinned / "org" / "slf4j" / art / ver
+                        d.mkdir(parents=True)
+                        (d / f"{art}-{ver}.jar").write_bytes(b"PK")
+                slf4j_probe = (
+                    "set -euo pipefail\n"
+                    "IS_WINDOWS=0\n"
+                    "to_host_path() { printf '%s\\n' \"$1\"; }\n"
+                    + tp_body
+                    + "\n"
+                    + jar_helpers
+                    + "\n"
+                    + slf4j_block
+                    + "\nprintf 'API=%s\\nSIMPLE=%s\\n' \"${SLF4J_API_JAR:-}\" \"${SLF4J_SIMPLE_JAR:-}\"\n"
+                )
+                slf4j_pinned_proc = subprocess.run(
+                    [bash_exe, "-c", slf4j_probe],
+                    env={**pin_env, "M2_REPO": m2_pinned.as_posix()},
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertIn("slf4j-api-2.0.20.jar", slf4j_pinned_proc.stdout)
+                self.assertIn("slf4j-simple-2.0.20.jar", slf4j_pinned_proc.stdout)
+
+                # Cold protocol-core-only cache: fallback api version != simple version must leave SLF4J_SIMPLE_JAR empty.
+                m2_cold = tmp / "m2-slf4j-cold"
+                (m2_cold / "org" / "slf4j" / "slf4j-api" / "2.0.17").mkdir(parents=True)
+                (m2_cold / "org" / "slf4j" / "slf4j-api" / "2.0.17" / "slf4j-api-2.0.17.jar").write_bytes(b"PK")
+                (m2_cold / "org" / "slf4j" / "slf4j-simple" / "2.0.19").mkdir(parents=True)
+                (m2_cold / "org" / "slf4j" / "slf4j-simple" / "2.0.19" / "slf4j-simple-2.0.19.jar").write_bytes(b"PK")
+                slf4j_cold_proc = subprocess.run(
+                    [bash_exe, "-c", slf4j_probe],
+                    env={**pin_env, "M2_REPO": m2_cold.as_posix()},
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                cold_lines = dict(ln.split("=", 1) for ln in slf4j_cold_proc.stdout.strip().splitlines())
+                self.assertTrue(cold_lines["API"].endswith("slf4j-api-2.0.17.jar"))
+                self.assertEqual(cold_lines["SIMPLE"], "")
+
+    def test_build_apk_release_meta_manifest_stamping(self) -> None:
+        bash_exe = shutil.which("bash")
+        if not bash_exe:
+            self.skipTest("bash not available on PATH")
+        repo_root = SCRIPTS_DIR.parent
+        build_apk = repo_root / "android-app" / "build-apk.sh"
+        script_text = build_apk.read_text(encoding="utf-8")
+        stage_start = script_text.index("# Stage 0600 AndroidManifest.merged.xml")
+        stage_end = script_text.index('\necho "[1/7]', stage_start)
+        stage_block = script_text[stage_start:stage_end]
+
+        import ct_version  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            src_manifest = repo_root / "android-app" / "src" / "main" / "AndroidManifest.xml"
+            dst_manifest = tmp / "AndroidManifest.merged.xml"
+            meta_valid = tmp / "RELEASE_META.json"
+            expected_vc = ct_version.version_to_android_code("4.20260115.2")
+            meta_valid.write_text(
+                json.dumps({"version": "4.20260115.2", "android_version_code": expected_vc}),
+                encoding="utf-8",
+            )
+            meta_tampered = tmp / "TAMPERED.json"
+            meta_tampered.write_text(
+                json.dumps({"version": "4.20260115.2", "android_version_code": expected_vc + 1}),
+                encoding="utf-8",
+            )
+
+            base_env = {
+                **os.environ,
+                "PYTHON_BIN": sys.executable,
+                "SCRIPT_DIR": str(repo_root / "android-app"),
+                "MERGED_MANIFEST": str(dst_manifest),
+                "IS_WINDOWS": "0",
+            }
+            base_env.pop("CHAOSTERM_DERIVED_VERSION", None)
+            base_env.pop("CHAOSTERM_RELEASE_META_PATH", None)
+            runner = "set -euo pipefail\nto_host_path() { printf '%s\\n' \"$1\"; }\n" + stage_block
+
+            # 1) Valid CHAOSTERM_RELEASE_META_PATH stamps versionName/versionCode.
+            subprocess.run(
+                [bash_exe, "-c", runner],
+                env={**base_env, "CHAOSTERM_RELEASE_META_PATH": str(meta_valid)},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            merged_xml = dst_manifest.read_text(encoding="utf-8")
+            self.assertIn(f'android:versionCode="{expected_vc}"', merged_xml)
+            self.assertIn('android:versionName="4.20260115.2"', merged_xml)
+
+            # 2) Valid CHAOSTERM_RELEASE_META_PATH + matching CHAOSTERM_DERIVED_VERSION succeeds.
+            subprocess.run(
+                [bash_exe, "-c", runner],
+                env={
+                    **base_env,
+                    "CHAOSTERM_RELEASE_META_PATH": str(meta_valid),
+                    "CHAOSTERM_DERIVED_VERSION": "v4.20260115.2",
+                },
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+
+            # 3) Conflicting CHAOSTERM_DERIVED_VERSION fails closed.
+            conflict = subprocess.run(
+                [bash_exe, "-c", runner],
+                env={
+                    **base_env,
+                    "CHAOSTERM_RELEASE_META_PATH": str(meta_valid),
+                    "CHAOSTERM_DERIVED_VERSION": "4.20260115.3",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(conflict.returncode, 0)
+            self.assertIn("conflicts with", conflict.stderr)
+
+            # 4) Tampered CHAOSTERM_RELEASE_META_PATH fails closed.
+            tampered = subprocess.run(
+                [bash_exe, "-c", runner],
+                env={**base_env, "CHAOSTERM_RELEASE_META_PATH": str(meta_tampered)},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(tampered.returncode, 0)
+            self.assertTrue(src_manifest.is_file())
+
+            # 5) Whitespace-only CHAOSTERM_RELEASE_META_PATH does not invoke to_host_path and keeps manifest default.
+            ws_runner = (
+                "set -euo pipefail\n"
+                'to_host_path() { case "$1" in [[:space:]]*|*[[:space:]]) echo "UNEXPECTED_WS_HOST_PATH" >&2; exit 99;; esac; printf \'%s\\n\' "$1"; }\n'
+                + stage_block
+            )
+            ws_proc = subprocess.run(
+                [bash_exe, "-c", ws_runner],
+                env={**base_env, "CHAOSTERM_RELEASE_META_PATH": "   "},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertNotIn("UNEXPECTED_WS_HOST_PATH", ws_proc.stderr)
+
+            # 6) Leading/trailing whitespace around CHAOSTERM_RELEASE_META_PATH is trimmed before to_host_path.
+            padded_proc = subprocess.run(
+                [bash_exe, "-c", ws_runner],
+                env={**base_env, "CHAOSTERM_RELEASE_META_PATH": f"  {meta_valid}  "},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertNotIn("UNEXPECTED_WS_HOST_PATH", padded_proc.stderr)
+            padded_xml = dst_manifest.read_text(encoding="utf-8")
+            self.assertIn(f'android:versionCode="{expected_vc}"', padded_xml)
+            self.assertIn('android:versionName="4.20260115.2"', padded_xml)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

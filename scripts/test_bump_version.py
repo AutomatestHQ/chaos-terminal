@@ -148,6 +148,37 @@ class BumpVersionTests(unittest.TestCase):
             self.assertIn('placeholder: "v4.4.0 (versionCode=29)"', (root / ".github/ISSUE_TEMPLATE/bug_report.yml").read_text(encoding="utf-8"))
             self.assertIn("`versionCode=29`", (root / "skills/chaos-terminal/SKILL.md").read_text(encoding="utf-8"))
 
+    def test_calver_major_and_monotonicity_enforcement(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            import subprocess
+            subprocess.run(["git", "init"], cwd=str(root), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=str(root), check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=str(root), check=True)
+            (root / "f.txt").write_text("x\n", encoding="utf-8")
+            subprocess.run(["git", "add", "f.txt"], cwd=str(root), check=True)
+            subprocess.run(
+                ["git", "commit", "-m", "c1"],
+                cwd=str(root),
+                check=True,
+                capture_output=True,
+                env={
+                    **__import__("os").environ,
+                    "GIT_AUTHOR_DATE": "2026-01-10T08:00:00Z",
+                    "GIT_COMMITTER_DATE": "2026-01-10T08:00:00Z",
+                },
+            )
+            subprocess.run(["git", "tag", "v4.20260110.0"], cwd=str(root), check=True)
+            self.assertEqual(bump_version.discover_git_calver_tags(root), ["4.20260110.0"])
+            ok = bump_version.verify_release_tag(root, "v4.20260110.0", allow_calver=True)
+            self.assertTrue(ok["ok"])
+            self.assertTrue(ok["head_verified"])
+            with self.assertRaises(ValueError):
+                bump_version.verify_release_tag(root, "v5.20260110.0", allow_calver=True)
+            subprocess.run(["git", "tag", "v4.20260111.0"], cwd=str(root), check=True)
+            with self.assertRaises(ValueError):
+                bump_version.verify_release_tag(root, "v4.20260110.0", allow_calver=True)
+
 
 if __name__ == "__main__":
     unittest.main()

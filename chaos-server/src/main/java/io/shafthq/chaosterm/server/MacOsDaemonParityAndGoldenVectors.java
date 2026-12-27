@@ -247,13 +247,31 @@ public final class MacOsDaemonParityAndGoldenVectors {
 
     private static String requireAbsoluteSafePath(String path, String name) {
         Objects.requireNonNull(path, name);
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 >= path.length() || !Character.isLowSurrogate(path.charAt(i + 1))) {
+                    throw new IllegalArgumentException("Unsafe path for " + name + ": " + path);
+                }
+                i++;
+                continue;
+            }
+            if (Character.isLowSurrogate(c)
+                    || c < 0x20
+                    || c == 0x7F
+                    || (c >= 0x80 && c <= 0x9F)
+                    || c == 0xFFFE
+                    || c == 0xFFFF
+                    || ";|&`$<>\"'".indexOf(c) >= 0) {
+                throw new IllegalArgumentException("Unsafe path for " + name + ": " + path);
+            }
+        }
         String trimmed = path.trim();
-        if (!trimmed.startsWith("/") || trimmed.contains("..")) {
+        if (!trimmed.startsWith("/")) {
             throw new IllegalArgumentException("Unsafe path for " + name + ": " + trimmed);
         }
-        for (int i = 0; i < trimmed.length(); i++) {
-            char c = trimmed.charAt(i);
-            if (c < 0x20 || c == 0x7F || ";|&`$<>\"'".indexOf(c) >= 0) {
+        for (String seg : trimmed.split("/", -1)) {
+            if ("..".equals(seg)) {
                 throw new IllegalArgumentException("Unsafe path for " + name + ": " + trimmed);
             }
         }

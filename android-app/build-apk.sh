@@ -56,7 +56,7 @@ resolve_sdk_bin() {
 to_host_path() {
   local p="$1"
   if [ "$IS_WINDOWS" -eq 1 ] && command -v cygpath >/dev/null 2>&1; then
-    cygpath -w "$p"
+    cygpath -w -- "$p"
   else
     printf '%s\n' "$p"
   fi
@@ -587,7 +587,14 @@ fi
 mkdir -p "$GEN_SRC_DIR" "$CLASSES_DIR" "$DEX_DIR"
 
 # Stage 0600 AndroidManifest.merged.xml inside $BUILD_DIR without mutating tracked src/main/AndroidManifest.xml.
-"$PYTHON_BIN" - "$(to_host_path "$SCRIPT_DIR/src/main/AndroidManifest.xml")" "$(to_host_path "$SCRIPT_DIR/src/main/assets/chaosterm-lock.properties")" "$(to_host_path "$MERGED_MANIFEST")" << 'PY'
+RELEASE_META_RAW="${CHAOSTERM_RELEASE_META_PATH:-}"
+RELEASE_META_TRIMMED="${RELEASE_META_RAW#"${RELEASE_META_RAW%%[![:space:]]*}"}"
+RELEASE_META_TRIMMED="${RELEASE_META_TRIMMED%"${RELEASE_META_TRIMMED##*[![:space:]]}"}"
+RELEASE_META_HOST_PATH=""
+if [ -n "$RELEASE_META_TRIMMED" ]; then
+  RELEASE_META_HOST_PATH="$(to_host_path "$RELEASE_META_TRIMMED")"
+fi
+"$PYTHON_BIN" - "$(to_host_path "$SCRIPT_DIR/src/main/AndroidManifest.xml")" "$(to_host_path "$SCRIPT_DIR/src/main/assets/chaosterm-lock.properties")" "$(to_host_path "$MERGED_MANIFEST")" "$RELEASE_META_HOST_PATH" << 'PY'
 import os, pathlib, re, sys
 
 src_manifest = pathlib.Path(sys.argv[1])
@@ -654,14 +661,28 @@ if 'android:scheme="http"' not in xml:
         1,
     )
 derived_ver = os.environ.get("CHAOSTERM_DERIVED_VERSION", "").strip()
-if derived_ver:
+release_meta_arg = sys.argv[4].strip() if len(sys.argv) > 4 else ""
+if release_meta_arg or derived_ver:
     repo_root = src_manifest.resolve().parents[3]
     scripts_dir = str(repo_root / "scripts")
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
     import ct_version  # noqa: E402
-    vc = ct_version.version_to_android_code(derived_ver)
-    norm_ver = derived_ver[1:] if derived_ver.startswith("v") else derived_ver
+    if release_meta_arg:
+        meta = ct_version.verify_release_meta(pathlib.Path(release_meta_arg))
+        norm_ver = str(meta["version"])
+        vc = int(meta["android_version_code"])
+        if derived_ver:
+            ct_version.version_to_android_code(derived_ver)
+            norm_derived = derived_ver[1:] if derived_ver.startswith("v") else derived_ver
+            if norm_derived != norm_ver:
+                raise SystemExit(
+                    f"ERROR: CHAOSTERM_DERIVED_VERSION ({derived_ver!r}) conflicts with "
+                    f"CHAOSTERM_RELEASE_META_PATH version ({norm_ver!r})."
+                )
+    else:
+        vc = ct_version.version_to_android_code(derived_ver)
+        norm_ver = derived_ver[1:] if derived_ver.startswith("v") else derived_ver
     xml, n_code = re.subn(r'android:versionCode="[^"]+"', f'android:versionCode="{vc}"', xml, count=1)
     xml, n_name = re.subn(r'android:versionName="[^"]+"', f'android:versionName="{norm_ver}"', xml, count=1)
     if n_code != 1 or n_name != 1:
@@ -908,8 +929,25 @@ PY
       exit 1
     fi
     JCOMMANDER_JAR="$(pick_latest_jar jcommander "$M2_REPO/org/jcommander/jcommander" "$M2_REPO/com/beust/jcommander" || true)"
-    SLF4J_API_JAR="$(pick_latest_jar slf4j-api "$M2_REPO/org/slf4j/slf4j-api" || true)"
-    SLF4J_SIMPLE_JAR="$(pick_latest_jar slf4j-simple "$M2_REPO/org/slf4j/slf4j-simple" || true)"
+    PINNED_SLF4J_VERSION="$(pick_pom_property slf4j.version || true)"
+    if [ -n "$PINNED_SLF4J_VERSION" ]; then
+      SLF4J_API_JAR="$(pick_pinned_jar slf4j-api "$PINNED_SLF4J_VERSION" "$M2_REPO/org/slf4j/slf4j-api" || true)"
+      SLF4J_SIMPLE_JAR="$(pick_pinned_jar slf4j-simple "$PINNED_SLF4J_VERSION" "$M2_REPO/org/slf4j/slf4j-simple" || true)"
+      if [ -z "$SLF4J_API_JAR" ]; then
+        SLF4J_API_JAR="$(pick_latest_jar slf4j-api "$M2_REPO/org/slf4j/slf4j-api" || true)"
+        if [ -n "$SLF4J_API_JAR" ]; then
+          SLF4J_API_BASENAME="$(basename "$(to_posix_path "$SLF4J_API_JAR")")"
+          SLF4J_FALLBACK_VER="${SLF4J_API_BASENAME#slf4j-api-}"
+          SLF4J_FALLBACK_VER="${SLF4J_FALLBACK_VER%.jar}"
+          SLF4J_SIMPLE_JAR="$(pick_pinned_jar slf4j-simple "$SLF4J_FALLBACK_VER" "$M2_REPO/org/slf4j/slf4j-simple" || true)"
+        else
+          SLF4J_SIMPLE_JAR=""
+        fi
+      fi
+    else
+      SLF4J_API_JAR="$(pick_latest_jar slf4j-api "$M2_REPO/org/slf4j/slf4j-api" || true)"
+      SLF4J_SIMPLE_JAR="$(pick_latest_jar slf4j-simple "$M2_REPO/org/slf4j/slf4j-simple" || true)"
+    fi
     JQUERY_JAR="$(pick_latest_jar jquery "$M2_REPO/org/webjars/jquery" || true)"
 
     TEST_CP="$(to_host_path "$CLASSES_DIR")${CP_SEP}$(to_host_path "$CHAOSTERM_CORE_CLASSES")${CP_SEP}$(to_host_path "$ANDROID_JAR")${CP_SEP}$(to_host_path "$TESTNG_JAR")"

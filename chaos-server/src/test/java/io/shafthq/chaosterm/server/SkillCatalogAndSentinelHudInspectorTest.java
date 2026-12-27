@@ -87,8 +87,9 @@ public class SkillCatalogAndSentinelHudInspectorTest {
                                 + "\u001b]52;c;ZXZpbA==\u0007"
                                 + "\u001b]8;;https://evil\u0007X\u001b]8;;\u0007"
                                 + "\u001bc\u009b31m\u001bP1$r\u001b\\\u001b[0m"
-                                + "\u001bOA\u008fB\u0080\u0085\u0091\u0097\u0099\u009a");
-        Assert.assertEquals(out, "ALERTX");
+                                + "\u001bOA\u008fB\u001bN\u00a0\u008e\u00ff\u001bO\u00e9Z"
+                                + "\u0080\u0085\u0091\u0097\u0099\u009a");
+        Assert.assertEquals(out, "ALERTXZ");
     }
 
     @Test
@@ -96,9 +97,9 @@ public class SkillCatalogAndSentinelHudInspectorTest {
         String out =
                 SkillCatalogAndSentinelHudInspector.sanitizeHudPayload(
                         "eyJabc\u001b]0;x\u0007.def123.ghi456 eyJa.b.c.d.e eyJa.b.c.d.e.tail6 "
-                                + "eyJ12345678.12345678.12345678.12345678.12345678.longtail6 "
-                                + "eyJ12345678..12345678.12345678.12345678.longtaildir "
-                                + "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxMjM0NTY3ODkwIn0. "
+                                + String.join(".", "eyJ12345678", "12345678", "12345678", "12345678", "12345678", "longtail6 ")
+                                + String.join(".", "eyJ12345678", "", "12345678", "12345678", "12345678", "longtaildir ")
+                                + String.join(".", "eyJhbGciOiJub25lIn0", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", " ")
                                 + "eyJa..b.c.d eyJa..b.c.d.taildir "
                                 + "ghp_1234567890abcdef sk-proj-1234567890abcdef "
                                 + "Authorization: Bearer secret_token_12345 "
@@ -140,6 +141,66 @@ public class SkillCatalogAndSentinelHudInspectorTest {
         long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
         Assert.assertEquals(hOut.length(), SkillCatalogAndSentinelHudInspector.MAX_PAYLOAD_BYTES);
         Assert.assertTrue(elapsedMs < 2_000L, "Expected linear scan, took " + elapsedMs + " ms");
+
+        // _eyJ and -eyJ prefixed JWTs preserve prefix and redact token; alnum-prefixed eyJ is untouched
+        String prefixed =
+                SkillCatalogAndSentinelHudInspector.sanitizeHudPayload(
+                        String.join(".", "tok_eyJabc", "def123", "ghi456") + " "
+                                + String.join(".", "tok-eyJa", "", "b", "c", "d") + " "
+                                + String.join(".", "notjwt_eyJ", "b", "c") + " "
+                                + String.join(".", "fooeyJabc", "def123", "ghi456") + " "
+                                + String.join(".", "fooeyJ_eyJabc", "def123", "ghi456"));
+        Assert.assertTrue(prefixed.contains("tok_[REDACTED]"));
+        Assert.assertTrue(prefixed.contains("tok-[REDACTED]"));
+        Assert.assertTrue(prefixed.contains(String.join(".", "notjwt_eyJ", "b", "c")));
+        Assert.assertTrue(prefixed.contains(String.join(".", "fooeyJabc", "def123", "ghi456")));
+        Assert.assertTrue(prefixed.contains("fooeyJ_[REDACTED]"));
+        Assert.assertFalse(prefixed.contains("tok_eyJabc"));
+        Assert.assertFalse(prefixed.contains("tok-eyJa"));
+
+        // Double-escaped and triple-escaped JSON OTP quotes + ReDoS linear-time guard
+        String escapedOtp =
+                SkillCatalogAndSentinelHudInspector.sanitizeHudPayload(
+                        "\\\\\"otp\\\\\":\\\\\"246813\\\\\" \\\\\\\"totp\\\\\\\":\\\\\\\"975310\\\\\\\"");
+        Assert.assertFalse(escapedOtp.contains("246813"));
+        Assert.assertFalse(escapedOtp.contains("975310"));
+        Assert.assertEquals(
+                escapedOtp,
+                "\\\\\"[REDACTED]\\\\\" \\\\\\\"[REDACTED]\\\\\\\"");
+
+        String redosOtp = "otp" + "\\".repeat(20_000) + "X";
+        long otpStartNs = System.nanoTime();
+        String redosOut = SkillCatalogAndSentinelHudInspector.sanitizeHudPayload(redosOtp);
+        long otpElapsedMs = (System.nanoTime() - otpStartNs) / 1_000_000L;
+        Assert.assertTrue(redosOut.startsWith("otp"));
+        Assert.assertTrue(otpElapsedMs < 2_000L, "Expected O(n) OTP regex, took " + otpElapsedMs + " ms");
+
+        // Space-separated OTP redaction + O(n) space-repeat ReDoS guard
+        Assert.assertEquals(
+                SkillCatalogAndSentinelHudInspector.sanitizeHudPayload("otp 123456"),
+                "[REDACTED]");
+        String spaceRedos = "otp" + " ".repeat(48_000) + "X";
+        long spaceStartNs = System.nanoTime();
+        String spaceRedosOut = SkillCatalogAndSentinelHudInspector.sanitizeHudPayload(spaceRedos);
+        long spaceElapsedMs = (System.nanoTime() - spaceStartNs) / 1_000_000L;
+        Assert.assertTrue(spaceRedosOut.startsWith("otp"));
+        Assert.assertTrue(spaceElapsedMs < 2_000L, "Expected O(n) space OTP regex, took " + spaceElapsedMs + " ms");
+
+        // Pathological repeated _eyJ / -eyJ linear-time scan
+        String underscoreJwtPathological = ("_eyJ".repeat(20_000)) + "-eyJ.b.c";
+        long uStartNs = System.nanoTime();
+        String uOut = SkillCatalogAndSentinelHudInspector.sanitizeHudPayload(underscoreJwtPathological);
+        long uElapsedMs = (System.nanoTime() - uStartNs) / 1_000_000L;
+        Assert.assertTrue(uOut.length() <= SkillCatalogAndSentinelHudInspector.MAX_PAYLOAD_BYTES);
+        Assert.assertTrue(uElapsedMs < 2_000L, "Expected linear _eyJ scan, took " + uElapsedMs + " ms");
+
+        // Pathological non-matching alnum-prefixed eyJ inside dotted run
+        String alnumEyjPathological = "aeyJ".repeat(15_000) + ".b.c";
+        long aStartNs = System.nanoTime();
+        String aOut = SkillCatalogAndSentinelHudInspector.sanitizeHudPayload(alnumEyjPathological);
+        long aElapsedMs = (System.nanoTime() - aStartNs) / 1_000_000L;
+        Assert.assertEquals(aOut.length(), SkillCatalogAndSentinelHudInspector.MAX_PAYLOAD_BYTES);
+        Assert.assertTrue(aElapsedMs < 2_000L, "Expected linear aeyJ scan, took " + aElapsedMs + " ms");
     }
 
     @Test

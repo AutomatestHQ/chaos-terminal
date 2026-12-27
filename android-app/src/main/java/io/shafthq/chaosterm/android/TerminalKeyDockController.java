@@ -1254,13 +1254,20 @@ final class TerminalKeyDockController {
         }
     }
 
+    static String normalizeTargetMode(String raw) {
+        return FilePasteWireProtocol.TARGET_CWD.equals(raw)
+                ? FilePasteWireProtocol.TARGET_CWD
+                : FilePasteWireProtocol.TARGET_STAGE;
+    }
+
     private void showFileAttachmentOptionsDialog() {
         if (activity.isFinishing() || activity.isDestroyed()) {
             return;
         }
         SharedPreferences prefs =
                 activity.getSharedPreferences(AndroidRichFilePasteController.PREFS, Context.MODE_PRIVATE);
-        String curMode = prefs.getString(AndroidRichFilePasteController.PREF_MODE, FilePasteWireProtocol.TARGET_STAGE);
+        String curMode = normalizeTargetMode(
+                prefs.getString(AndroidRichFilePasteController.PREF_MODE, FilePasteWireProtocol.TARGET_STAGE));
         String curFmt = FilePasteWireProtocol.normalizeInjectFormat(
                 prefs.getString(AndroidRichFilePasteController.PREF_INJECT_FORMAT, FilePasteWireProtocol.FORMAT_SHELL_PATH));
         final String[] labels = new String[] {
