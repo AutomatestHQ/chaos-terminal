@@ -270,6 +270,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                         sessionId,
                         finalWatermark);
             }
+            filePasteStore.purgeSessionStaging(sessionId);
         };
         this.sessionAlertBroadcastHook = alert -> {
             if (WsEnvelope.ALERT_SESSION_EXITED.equals(alert.alertKind()) && alert.sessionId() != null) {

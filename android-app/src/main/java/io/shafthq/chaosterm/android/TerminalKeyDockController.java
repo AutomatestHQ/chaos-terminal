@@ -1,9 +1,11 @@
 package io.shafthq.chaosterm.android;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
@@ -38,6 +40,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import io.shafthq.chaosterm.core.FilePasteWireProtocol;
 import io.shafthq.chaosterm.core.ModifierStateMachine;
 import io.shafthq.chaosterm.core.PasteSanitizer;
 import io.shafthq.chaosterm.core.TerminalKeyEncoder;
@@ -370,6 +373,7 @@ final class TerminalKeyDockController {
     private GradientDrawable inputModeToggleBg;
     private RawTerminalEditText commandEditText;
     private ImageView linePasteBtn;
+    private TextView lineAttachBtn;
     private LinearLayout lineHistoryStackLayout;
     private TextView lineHistoryUpBtn;
     private TextView lineHistoryDownBtn;
@@ -378,6 +382,7 @@ final class TerminalKeyDockController {
     private TextView rawLiveStatusView;
     private ImageView rawKbChip;
     private ImageView rawPasteChip;
+    private TextView rawAttachChip;
     private TextView rawEnterChip;
 
     private LinearLayout armedChordHudRow;
@@ -880,6 +885,28 @@ final class TerminalKeyDockController {
                     return true;
                 });
 
+        lineAttachBtn = new TextView(activity);
+        lineAttachBtn.setText("\uD83D\uDCCE");
+        lineAttachBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        lineAttachBtn.setTextColor(pal.textPrimary);
+        lineAttachBtn.setGravity(Gravity.CENTER);
+        lineAttachBtn.setMinimumWidth(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
+        lineAttachBtn.setMinimumHeight(targetH);
+        lineAttachBtn.setClickable(true);
+        lineAttachBtn.setFocusable(true);
+        lineAttachBtn.setContentDescription("Attach files to session");
+        lineAttachBtn.setOnClickListener(
+                v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    host.onPickFilesToPasteRequested();
+                });
+        lineAttachBtn.setOnLongClickListener(
+                v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    showFileAttachmentOptionsDialog();
+                    return true;
+                });
+
         lineHistoryStackLayout = new LinearLayout(activity);
         lineHistoryStackLayout.setOrientation(LinearLayout.HORIZONTAL);
         lineHistoryStackLayout.setGravity(Gravity.CENTER);
@@ -983,6 +1010,23 @@ final class TerminalKeyDockController {
                     return true;
                 });
         TerminalUiKit.addSpacedBarButton(rawModeControlsRow, rawPasteChip);
+
+        rawAttachChip = createCompactRawActionChip("\uD83D\uDCCE", "Attach files to session");
+        rawAttachChip.setTextColor(pal.textPrimary);
+        rawAttachChip.setMinimumWidth(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
+        rawAttachChip.setMinimumHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
+        rawAttachChip.setOnClickListener(
+                v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    host.onPickFilesToPasteRequested();
+                });
+        rawAttachChip.setOnLongClickListener(
+                v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    showFileAttachmentOptionsDialog();
+                    return true;
+                });
+        TerminalUiKit.addSpacedBarButton(rawModeControlsRow, rawAttachChip);
 
         rawEnterChip = createCompactRawActionChip("⏎ Enter", "Send Enter key to terminal");
         rawEnterChip.setTextColor(pal.accentCyan);
@@ -1137,6 +1181,7 @@ final class TerminalKeyDockController {
                 || composerInputRow == null
                 || inputModeToggleChip == null
                 || linePasteBtn == null
+                || lineAttachBtn == null
                 || lineHistoryStackLayout == null
                 || sendButton == null
                 || rawModeControlsRow == null) {
@@ -1166,6 +1211,8 @@ final class TerminalKeyDockController {
         LinearLayout.LayoutParams modeLp =
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, targetH);
         modeLp.gravity = gravity;
+        LinearLayout.LayoutParams attachLp = new LinearLayout.LayoutParams(targetH, targetH);
+        attachLp.gravity = gravity;
         LinearLayout.LayoutParams pasteLp = new LinearLayout.LayoutParams(pasteW, targetH);
         pasteLp.gravity = gravity;
         LinearLayout.LayoutParams histLp = new LinearLayout.LayoutParams(histW, histH);
@@ -1173,34 +1220,72 @@ final class TerminalKeyDockController {
 
         if (twoRowLine) {
             moveViewToParent(inputModeToggleChip, composerActionHeaderRow, 0, modeLp);
-            moveViewToParent(linePasteBtn, composerActionHeaderRow, 2, pasteLp);
+            moveViewToParent(lineAttachBtn, composerActionHeaderRow, 2, attachLp);
+            moveViewToParent(linePasteBtn, composerActionHeaderRow, 3, pasteLp);
             if (lineHistoryStackLayout.getParent() != composerActionHeaderRow) {
                 cancelActiveKeyRepeat();
             }
-            moveViewToParent(lineHistoryStackLayout, composerActionHeaderRow, 3, histLp);
+            moveViewToParent(lineHistoryStackLayout, composerActionHeaderRow, 4, histLp);
             composerActionHeaderRow.setVisibility(expandHeaderRow ? View.VISIBLE : View.GONE);
         } else {
             moveViewToParent(inputModeToggleChip, composerInputRow, 0, modeLp);
-            moveViewToParent(linePasteBtn, composerInputRow, 2, pasteLp);
+            moveViewToParent(lineAttachBtn, composerInputRow, 2, attachLp);
+            moveViewToParent(linePasteBtn, composerInputRow, 3, pasteLp);
             if (lineHistoryStackLayout.getParent() != composerInputRow) {
                 cancelActiveKeyRepeat();
             }
-            moveViewToParent(lineHistoryStackLayout, composerInputRow, 3, histLp);
+            moveViewToParent(lineHistoryStackLayout, composerInputRow, 4, histLp);
             composerActionHeaderRow.setVisibility(View.GONE);
         }
 
         if (rawInputMode) {
             cancelActiveKeyRepeat();
+            lineAttachBtn.setVisibility(View.GONE);
             linePasteBtn.setVisibility(View.GONE);
             lineHistoryStackLayout.setVisibility(View.GONE);
             sendButton.setVisibility(View.GONE);
             rawModeControlsRow.setVisibility(View.VISIBLE);
         } else {
             rawModeControlsRow.setVisibility(View.GONE);
+            lineAttachBtn.setVisibility(View.VISIBLE);
             linePasteBtn.setVisibility(View.VISIBLE);
             lineHistoryStackLayout.setVisibility(View.VISIBLE);
             sendButton.setVisibility(View.VISIBLE);
         }
+    }
+
+    private void showFileAttachmentOptionsDialog() {
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        SharedPreferences prefs =
+                activity.getSharedPreferences(AndroidRichFilePasteController.PREFS, Context.MODE_PRIVATE);
+        String curMode = prefs.getString(AndroidRichFilePasteController.PREF_MODE, FilePasteWireProtocol.TARGET_STAGE);
+        String curFmt = FilePasteWireProtocol.normalizeInjectFormat(
+                prefs.getString(AndroidRichFilePasteController.PREF_INJECT_FORMAT, FilePasteWireProtocol.FORMAT_SHELL_PATH));
+        final String[] labels = new String[] {
+            "Destination: Staging cache" + (FilePasteWireProtocol.TARGET_STAGE.equals(curMode) ? " [active]" : ""),
+            "Destination: Session CWD" + (FilePasteWireProtocol.TARGET_CWD.equals(curMode) ? " [active]" : ""),
+            "Injection: Shell path" + (FilePasteWireProtocol.FORMAT_SHELL_PATH.equals(curFmt) ? " [active]" : ""),
+            "Injection: @path (Agent CLI)" + (FilePasteWireProtocol.FORMAT_AGENT_AT_PATH.equals(curFmt) ? " [active]" : ""),
+            "Injection: Stage only" + (FilePasteWireProtocol.FORMAT_STAGE_ONLY.equals(curFmt) ? " [active]" : "")
+        };
+        new AlertDialog.Builder(activity)
+                .setTitle("Session File Attachment Options")
+                .setItems(labels, (dialog, which) -> {
+                    SharedPreferences.Editor ed = prefs.edit();
+                    switch (which) {
+                        case 0 -> ed.putString(AndroidRichFilePasteController.PREF_MODE, FilePasteWireProtocol.TARGET_STAGE);
+                        case 1 -> ed.putString(AndroidRichFilePasteController.PREF_MODE, FilePasteWireProtocol.TARGET_CWD);
+                        case 2 -> ed.putString(AndroidRichFilePasteController.PREF_INJECT_FORMAT, FilePasteWireProtocol.FORMAT_SHELL_PATH);
+                        case 3 -> ed.putString(AndroidRichFilePasteController.PREF_INJECT_FORMAT, FilePasteWireProtocol.FORMAT_AGENT_AT_PATH);
+                        case 4 -> ed.putString(AndroidRichFilePasteController.PREF_INJECT_FORMAT, FilePasteWireProtocol.FORMAT_STAGE_ONLY);
+                        default -> { return; }
+                    }
+                    ed.apply();
+                })
+                .setNegativeButton("Close", null)
+                .show();
     }
 
     private static void moveViewToParent(
@@ -2959,6 +3044,9 @@ final class TerminalKeyDockController {
             commandEditText.setTextColor(pal.textPrimary);
             commandEditText.setHintTextColor(pal.textMuted);
         }
+        if (lineAttachBtn != null) {
+            lineAttachBtn.setTextColor(pal.textPrimary);
+        }
         if (linePasteBtn != null) {
             linePasteBtn.setImageDrawable(
                     TerminalVectorIcons.createClipboardPasteDrawable(density, pal.textPrimary));
@@ -2995,6 +3083,7 @@ final class TerminalKeyDockController {
                 rawPasteChip,
                 pal,
                 TerminalVectorIcons.createClipboardPasteDrawable(density, pal.textPrimary));
+        restyleRawChip(rawAttachChip, pal, pal.textPrimary);
         restyleRawChip(rawEnterChip, pal, pal.accentCyan);
         if (armedChordHudRow != null) {
             armedChordHudRow.setBackground(

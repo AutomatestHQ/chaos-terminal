@@ -1663,8 +1663,13 @@ class ProvisioningParityTests(unittest.TestCase):
                 )
                 self.assertEqual(lines[5], "WRAP -J-enable-native-access=ALL-UNNAMED sign foo.apk")
 
-                # #253/#258: ambient CHAOSTERM_BUILD_KS_PASS copied from os.environ and popped,
-                # backslash APKSIGNER normalized, and real to_posix_path falls back without cygpath.
+                # #253/#258/#260: ambient CHAOSTERM_BUILD_KS_PASS copied from os.environ and popped,
+                # backslash APKSIGNER normalized, real to_posix_path spliced into win_probe (no-cygpath fallback),
+                # and cygpath -u -- -dashpath option-terminator guard verified.
+                tp_start = script_text.index("to_posix_path() {")
+                tp_end = script_text.index("\n}\n", tp_start) + 3
+                tp_body = script_text[tp_start:tp_end]
+
                 stub_win_py = tmp / "stub-win-py"
                 stub_win_py.write_text("#!/bin/sh\nprintf '%s\\n' \"$T_WIN_WRAP\"\n", encoding="utf-8", newline="\n")
                 os.chmod(stub_win_py, 0o700)
@@ -1675,8 +1680,10 @@ class ProvisioningParityTests(unittest.TestCase):
                 win_probe = (
                     "set -euo pipefail\n"
                     "IS_WINDOWS=1\n"
+                    "command() { if [ \"${1:-}\" = -v ] && [ \"${2:-}\" = cygpath ]; then return 1; fi; builtin command \"$@\"; }\n"
                     "to_host_path() { printf '%s\\n' \"$1\"; }\n"
-                    "to_posix_path() { printf '%s\\n' \"$1\"; }\n"
+                    + tp_body
+                    + "\n"
                     + fn_body
                     + "\nAPKSIGNER=\"$T_WIN_WRAP\"\n"
                     + "JDK_MAJOR=25 run_apksigner verify foo.apk\n"
@@ -1687,9 +1694,6 @@ class ProvisioningParityTests(unittest.TestCase):
                     f"JAVA -Xmx1024M --enable-native-access=ALL-UNNAMED -jar {jar_path} verify foo.apk | PASS=",
                 )
 
-                tp_start = script_text.index("to_posix_path() {")
-                tp_end = script_text.index("\n}\n", tp_start) + 3
-                tp_body = script_text[tp_start:tp_end]
                 tp_probe = (
                     "set -euo pipefail\n"
                     "IS_WINDOWS=1\n"
@@ -1699,6 +1703,49 @@ class ProvisioningParityTests(unittest.TestCase):
                 )
                 tp_proc = subprocess.run([bash_exe, "-c", tp_probe], env=iso_env, capture_output=True, text=True, check=True)
                 self.assertEqual(tp_proc.stdout.strip(), "C:/Android/build-tools/apksigner")
+
+                stub_cygpath = tmp / "cygpath"
+                stub_cygpath.write_text("#!/bin/sh\nprintf '%s|' \"$@\"\nprintf '\\n'\n", encoding="utf-8", newline="\n")
+                os.chmod(stub_cygpath, 0o700)
+                cyg_probe = (
+                    "set -euo pipefail\n"
+                    "IS_WINDOWS=1\n"
+                    + tp_body
+                    + "\nto_posix_path '-dashpath'\n"
+                )
+                cyg_proc = subprocess.run([bash_exe, "-c", cyg_probe], env=iso_env, capture_output=True, text=True, check=True)
+                self.assertEqual(cyg_proc.stdout.strip(), "-u|--|-dashpath|")
+
+                # #260: verify build-apk.sh pins TestNG JAR to pom.xml <testng.version> instead of dirty 7.13.0.
+                pom_prop_start = script_text.index("    pick_pom_property() {")
+                pom_prop_end = script_text.index("    PINNED_TESTNG_VERSION=", pom_prop_start)
+                pom_helpers = script_text[pom_prop_start:pom_prop_end]
+                m2_fake = tmp / "m2"
+                for ver in ("7.12.0", "7.13.0"):
+                    d = m2_fake / "org" / "testng" / "testng" / ver
+                    d.mkdir(parents=True)
+                    (d / f"testng-{ver}.jar").write_bytes(b"PK")
+                pin_probe = (
+                    "set -euo pipefail\n"
+                    "IS_WINDOWS=0\n"
+                    "to_host_path() { printf '%s\\n' \"$1\"; }\n"
+                    + tp_body
+                    + "\n"
+                    + pom_helpers
+                    + "\nPINNED=\"$(pick_pom_property testng.version)\"\n"
+                    + "pick_pinned_jar testng \"$PINNED\" \"$M2_REPO/org/testng/testng\"\n"
+                )
+                pin_env = {
+                    **env,
+                    "PYTHON_BIN": sys.executable,
+                    "REPO_ROOT": SCRIPTS_DIR.parent.as_posix(),
+                    "M2_REPO": m2_fake.as_posix(),
+                }
+                pin_proc = subprocess.run([bash_exe, "-c", pin_probe], env=pin_env, capture_output=True, text=True, check=True)
+                self.assertTrue(
+                    pin_proc.stdout.strip().replace("\\", "/").endswith("/org/testng/testng/7.12.0/testng-7.12.0.jar"),
+                    f"Expected pinned 7.12.0 JAR, got: {pin_proc.stdout!r}",
+                )
 
 
 if __name__ == "__main__":

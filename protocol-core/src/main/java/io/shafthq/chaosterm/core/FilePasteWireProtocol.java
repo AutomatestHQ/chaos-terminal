@@ -24,6 +24,7 @@ public final class FilePasteWireProtocol {
   public static final String OP_BEGIN = "BEGIN", OP_CHUNK = "CHUNK", OP_END = "END";
   public static final String OP_CANCEL = "CANCEL", OP_ACK = "ACK", OP_ERROR = "ERROR";
   public static final String TARGET_STAGE = "STAGE", TARGET_CWD = "CWD";
+  public static final String FORMAT_SHELL_PATH = "SHELL", FORMAT_AGENT_AT_PATH = "AGENT_AT", FORMAT_STAGE_ONLY = "STAGE_ONLY";
   public static final String PHASE_READY = "READY", PHASE_COMMITTED = "COMMITTED";
 
   private static final Pattern SAFE_ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
@@ -46,17 +47,32 @@ public final class FilePasteWireProtocol {
     return low;
   }
 
+  public static String normalizeInjectFormat(String raw) {
+    if (raw == null || raw.trim().isEmpty()) return FORMAT_SHELL_PATH;
+    String norm = raw.trim().toUpperCase(Locale.ROOT);
+    if (FORMAT_AGENT_AT_PATH.equals(norm)) return FORMAT_AGENT_AT_PATH;
+    if (FORMAT_STAGE_ONLY.equals(norm)) return FORMAT_STAGE_ONLY;
+    return FORMAT_SHELL_PATH;
+  }
+
   public static String encodeBegin(String tid, String bid, int bIdx, int bCnt,
       String name, String mime, long decl, String mode, boolean inject) {
+    return encodeBegin(tid, bid, bIdx, bCnt, name, mime, decl, mode, inject, FORMAT_SHELL_PATH);
+  }
+
+  public static String encodeBegin(String tid, String bid, int bIdx, int bCnt,
+      String name, String mime, long decl, String mode, boolean inject, String injectFormat) {
     if (bCnt < 1 || bCnt > MAX_BATCH_FILES || bIdx < 0 || bIdx >= bCnt || decl < -1L || decl > MAX_CONFIGURABLE_FILE_BYTES)
       throw new IllegalArgumentException("Bad BEGIN bounds");
+    String fmt = normalizeInjectFormat(injectFormat);
     Map<String, Object> m = base(OP_BEGIN, reqId(tid));
     m.put("batchId", reqId(bid)); m.put("batchIndex", bIdx); m.put("batchCount", bCnt);
     m.put("fileName", name == null ? "" : name);
     m.put("mimeType", mime == null ? "application/octet-stream" : mime);
     m.put("declaredBytes", decl);
     m.put("targetMode", TARGET_CWD.equals(mode) ? TARGET_CWD : TARGET_STAGE);
-    m.put("injectToPty", inject);
+    m.put("injectToPty", inject && !FORMAT_STAGE_ONLY.equals(fmt));
+    m.put("injectFormat", fmt);
     return toJson(m);
   }
 
@@ -234,11 +250,27 @@ public final class FilePasteWireProtocol {
     return win ? ("'" + clean.replace("'", "''") + "'") : ("'" + clean.replace("'", "'\\''") + "'");
   }
 
+  public static String formatAgentAtPathToken(String path, boolean win) {
+    if (path == null || path.isEmpty()) return "";
+    String clean = strip(path, false);
+    if (clean.isEmpty()) return "";
+    if (UNQUOTED_POSIX.matcher(clean).matches()) return "@" + clean;
+    // On Windows (PowerShell), @' opens a here-string and fails parsing; quote the entire @path token instead.
+    return win ? ("'@" + clean.replace("'", "''") + "'") : ("@'" + clean.replace("'", "'\\''") + "'");
+  }
+
   public static String formatBatchInjectionPayload(List<String> paths, boolean bracketed, boolean win) {
+    return formatBatchInjectionPayload(paths, bracketed, win, FORMAT_SHELL_PATH);
+  }
+
+  public static String formatBatchInjectionPayload(List<String> paths, boolean bracketed, boolean win, String injectFormat) {
     if (paths == null || paths.isEmpty()) return "";
+    String fmt = normalizeInjectFormat(injectFormat);
+    if (FORMAT_STAGE_ONLY.equals(fmt)) return "";
+    boolean agentAt = FORMAT_AGENT_AT_PATH.equals(fmt);
     StringBuilder sb = new StringBuilder();
     for (String p : paths) {
-      String tok = formatTerminalPathToken(p, win);
+      String tok = agentAt ? formatAgentAtPathToken(p, win) : formatTerminalPathToken(p, win);
       if (!tok.isEmpty()) {
         if (sb.length() > 0) sb.append(' ');
         sb.append(tok);
