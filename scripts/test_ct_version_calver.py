@@ -276,6 +276,13 @@ class TestCtVersionCalver(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         ct_version.embed_release_meta_in_jar(sym_jar, meta_path)
 
+            # Reject FIFO JAR target without blocking.
+            if hasattr(os, "mkfifo"):
+                fifo_jar = root / "fifo.jar"
+                os.mkfifo(fifo_jar)
+                with self.assertRaises(ValueError):
+                    ct_version.embed_release_meta_in_jar(fifo_jar, meta_path)
+
             # Verify CLI --embed-in-jar works end-to-end.
             jar_cli = root / "cli.jar"
             _make_base_jar(jar_cli)

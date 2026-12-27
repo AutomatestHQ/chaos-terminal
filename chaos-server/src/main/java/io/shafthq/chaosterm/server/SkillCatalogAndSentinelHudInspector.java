@@ -31,7 +31,7 @@ public final class SkillCatalogAndSentinelHudInspector {
                     + "(?:\\s*,\\s*|\\s+)0*150(?:\\.0+)?|(?:0+(?:\\.0+)?|\\.0+)%(?:\\s*,\\s*|\\s+)"
                     + "0*33\\.3\\d*%(?:\\s*,\\s*|\\s+)0*58\\.8\\d*%)(?:\\s*(?:,|/)[^)]*)?\\s*\\))");
     private static final Pattern OTP_REDACT = Pattern.compile(
-            "(?i)(?<![A-Za-z0-9])(?:t|h)?otp(?:\\\\*+[\"'])?[ \\t]*[:= ][ \\t]*(?:\\\\*+[\"'])?"
+            "(?i)(?<![A-Za-z0-9])(?:t|h)?otp(?:\\\\*+[\"'])?(?:[ \\t]*+[:=][ \\t]*+|[ \\t]++)(?:\\\\*+[\"'])?"
                     + "(?:\\d{6,8}|\\d{3}[ -]\\d{3}|\\d{4}[ -]\\d{4})(?!\\d)");
     private static final Pattern REFERRAL_REDACT = Pattern.compile("(?i)(?:3C77QC|N8DCUB)");
 

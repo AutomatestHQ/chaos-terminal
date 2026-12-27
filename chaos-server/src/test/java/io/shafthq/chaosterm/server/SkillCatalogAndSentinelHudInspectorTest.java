@@ -175,6 +175,17 @@ public class SkillCatalogAndSentinelHudInspectorTest {
         Assert.assertTrue(redosOut.startsWith("otp"));
         Assert.assertTrue(otpElapsedMs < 2_000L, "Expected O(n) OTP regex, took " + otpElapsedMs + " ms");
 
+        // Space-separated OTP redaction + O(n) space-repeat ReDoS guard
+        Assert.assertEquals(
+                SkillCatalogAndSentinelHudInspector.sanitizeHudPayload("otp 123456"),
+                "[REDACTED]");
+        String spaceRedos = "otp" + " ".repeat(48_000) + "X";
+        long spaceStartNs = System.nanoTime();
+        String spaceRedosOut = SkillCatalogAndSentinelHudInspector.sanitizeHudPayload(spaceRedos);
+        long spaceElapsedMs = (System.nanoTime() - spaceStartNs) / 1_000_000L;
+        Assert.assertTrue(spaceRedosOut.startsWith("otp"));
+        Assert.assertTrue(spaceElapsedMs < 2_000L, "Expected O(n) space OTP regex, took " + spaceElapsedMs + " ms");
+
         // Pathological repeated _eyJ / -eyJ linear-time scan
         String underscoreJwtPathological = ("_eyJ".repeat(20_000)) + "-eyJ.b.c";
         long uStartNs = System.nanoTime();

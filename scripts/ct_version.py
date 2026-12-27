@@ -256,7 +256,7 @@ def _parse_json_object_no_duplicates(raw_text: str) -> dict[str, Any]:
     return parsed
 
 
-def verify_release_meta(meta_path: Path) -> dict[str, Any]:
+def _read_and_verify_release_meta(meta_path: Path) -> tuple[dict[str, Any], bytes]:
     raw = _read_regular_file_nofollow(meta_path)
     meta = _parse_json_object_no_duplicates(raw.decode("utf-8"))
     ver = meta.get("version")
@@ -270,20 +270,34 @@ def verify_release_meta(meta_path: Path) -> dict[str, Any]:
         raise ValueError(f"RELEASE_META versionCode mismatch: {vc} != {expected_vc} for {ver}")
     if android_code_to_version(vc) != ver:
         raise ValueError(f"RELEASE_META bijection check failed for {ver} <-> {vc}")
+    return meta, raw
+
+
+def verify_release_meta(meta_path: Path) -> dict[str, Any]:
+    meta, _ = _read_and_verify_release_meta(meta_path)
     return meta
 
 
 def embed_release_meta_in_jar(jar_path: Path, meta_path: Path) -> dict[str, Any]:
-    meta = verify_release_meta(meta_path)
-    meta_bytes = _read_regular_file_nofollow(meta_path)
-    rechecked = _parse_json_object_no_duplicates(meta_bytes.decode("utf-8"))
-    if rechecked != meta:
-        raise ValueError(f"RELEASE_META changed while embedding: {meta_path}")
-    if jar_path.is_symlink() or not jar_path.is_file():
+    meta, meta_bytes = _read_and_verify_release_meta(meta_path)
+    if jar_path.is_symlink():
         raise ValueError(f"Target JAR must be a regular non-symlink file: {jar_path}")
-    orig_mode = stat.S_IMODE(os.lstat(jar_path).st_mode)
+    open_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        jar_fd = os.open(str(jar_path), open_flags)
+    except OSError as exc:
+        raise ValueError(f"Target JAR must be a regular non-symlink file: {jar_path}") from exc
     tmp_path: Path | None = None
     try:
+        st = os.fstat(jar_fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Target JAR must be a regular non-symlink file: {jar_path}")
+        orig_mode = stat.S_IMODE(st.st_mode)
         with tempfile.NamedTemporaryFile(
             dir=jar_path.parent,
             delete=False,
@@ -291,30 +305,34 @@ def embed_release_meta_in_jar(jar_path: Path, meta_path: Path) -> dict[str, Any]
             suffix=".jar",
         ) as tmp_fh:
             tmp_path = Path(tmp_fh.name)
-        with (
-            zipfile.ZipFile(jar_path, "r") as zin,
-            zipfile.ZipFile(tmp_path, "w") as zout,
-        ):
-            for info in zin.infolist():
-                if info.filename == EMBEDDED_META_JAR_ENTRY:
-                    continue
-                out_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
-                out_info.compress_type = info.compress_type
-                out_info.create_system = info.create_system
-                out_info.external_attr = info.external_attr
-                out_info.extra = info.extra
-                out_info.comment = info.comment
-                zout.writestr(out_info, zin.read(info))
-            meta_info = zipfile.ZipInfo(EMBEDDED_META_JAR_ENTRY, date_time=(1980, 1, 1, 0, 0, 0))
-            meta_info.compress_type = zipfile.ZIP_DEFLATED
-            meta_info.create_system = 0
-            meta_info.external_attr = 0o644 << 16
-            zout.writestr(meta_info, meta_bytes)
+        with os.fdopen(jar_fd, "rb") as jar_fh:
+            jar_fd = -1
+            with (
+                zipfile.ZipFile(jar_fh, "r") as zin,
+                zipfile.ZipFile(tmp_path, "w") as zout,
+            ):
+                for info in zin.infolist():
+                    if info.filename == EMBEDDED_META_JAR_ENTRY:
+                        continue
+                    out_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                    out_info.compress_type = info.compress_type
+                    out_info.create_system = info.create_system
+                    out_info.external_attr = info.external_attr
+                    out_info.extra = info.extra
+                    out_info.comment = info.comment
+                    zout.writestr(out_info, zin.read(info))
+                meta_info = zipfile.ZipInfo(EMBEDDED_META_JAR_ENTRY, date_time=(1980, 1, 1, 0, 0, 0))
+                meta_info.compress_type = zipfile.ZIP_DEFLATED
+                meta_info.create_system = 0
+                meta_info.external_attr = 0o644 << 16
+                zout.writestr(meta_info, meta_bytes)
         if os.name != "nt":
             os.chmod(tmp_path, orig_mode)
         os.replace(tmp_path, jar_path)
         tmp_path = None
     finally:
+        if jar_fd >= 0:
+            os.close(jar_fd)
         if tmp_path is not None:
             try:
                 tmp_path.unlink(missing_ok=True)

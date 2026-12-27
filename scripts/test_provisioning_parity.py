@@ -1828,7 +1828,6 @@ class ProvisioningParityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             src_manifest = repo_root / "android-app" / "src" / "main" / "AndroidManifest.xml"
-            lock_props = tmp / "no-lock.properties"
             dst_manifest = tmp / "AndroidManifest.merged.xml"
             meta_valid = tmp / "RELEASE_META.json"
             expected_vc = ct_version.version_to_android_code("4.20260115.2")
@@ -1903,7 +1902,21 @@ class ProvisioningParityTests(unittest.TestCase):
             )
             self.assertNotEqual(tampered.returncode, 0)
             self.assertTrue(src_manifest.is_file())
-            self.assertFalse(lock_props.exists())
+
+            # 5) Whitespace-only CHAOSTERM_RELEASE_META_PATH does not invoke to_host_path and keeps manifest default.
+            ws_runner = (
+                "set -euo pipefail\n"
+                'to_host_path() { if [ -z "${1//[[:space:]]/}" ]; then echo "UNEXPECTED_WS_HOST_PATH" >&2; exit 99; fi; printf \'%s\\n\' "$1"; }\n'
+                + stage_block
+            )
+            ws_proc = subprocess.run(
+                [bash_exe, "-c", ws_runner],
+                env={**base_env, "CHAOSTERM_RELEASE_META_PATH": "   "},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertNotIn("UNEXPECTED_WS_HOST_PATH", ws_proc.stderr)
 
 
 if __name__ == "__main__":

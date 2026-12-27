@@ -587,9 +587,10 @@ fi
 mkdir -p "$GEN_SRC_DIR" "$CLASSES_DIR" "$DEX_DIR"
 
 # Stage 0600 AndroidManifest.merged.xml inside $BUILD_DIR without mutating tracked src/main/AndroidManifest.xml.
+RELEASE_META_RAW="${CHAOSTERM_RELEASE_META_PATH:-}"
 RELEASE_META_HOST_PATH=""
-if [ -n "${CHAOSTERM_RELEASE_META_PATH:-}" ]; then
-  RELEASE_META_HOST_PATH="$(to_host_path "$CHAOSTERM_RELEASE_META_PATH")"
+if [ -n "${RELEASE_META_RAW//[[:space:]]/}" ]; then
+  RELEASE_META_HOST_PATH="$(to_host_path "$RELEASE_META_RAW")"
 fi
 "$PYTHON_BIN" - "$(to_host_path "$SCRIPT_DIR/src/main/AndroidManifest.xml")" "$(to_host_path "$SCRIPT_DIR/src/main/assets/chaosterm-lock.properties")" "$(to_host_path "$MERGED_MANIFEST")" "$RELEASE_META_HOST_PATH" << 'PY'
 import os, pathlib, re, sys
