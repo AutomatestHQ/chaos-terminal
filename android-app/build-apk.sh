@@ -653,6 +653,20 @@ if 'android:scheme="http"' not in xml:
         </intent>''',
         1,
     )
+derived_ver = os.environ.get("CHAOSTERM_DERIVED_VERSION", "").strip()
+if derived_ver:
+    repo_root = src_manifest.resolve().parents[3]
+    scripts_dir = str(repo_root / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import ct_version  # noqa: E402
+    vc = ct_version.version_to_android_code(derived_ver)
+    norm_ver = derived_ver[1:] if derived_ver.startswith("v") else derived_ver
+    xml, n_code = re.subn(r'android:versionCode="[^"]+"', f'android:versionCode="{vc}"', xml, count=1)
+    xml, n_name = re.subn(r'android:versionName="[^"]+"', f'android:versionName="{norm_ver}"', xml, count=1)
+    if n_code != 1 or n_name != 1:
+        raise SystemExit("ERROR: Expected android:versionCode and android:versionName attributes in AndroidManifest.xml")
+
 if 'android:host="review"' not in xml:
     activity_anchor = '''            <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

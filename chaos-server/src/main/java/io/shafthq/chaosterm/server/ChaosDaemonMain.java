@@ -64,6 +64,14 @@ import javax.net.ssl.SSLContext;
 public final class ChaosDaemonMain {
 
     public static final String VERSION = "4.3.5";
+
+    public static String runtimeVersion() {
+        return io.shafthq.chaosterm.core.ChaosTerminalVersion.resolveVersion(VERSION);
+    }
+
+    public static String runtimeVersion(Map<String, String> env) {
+        return io.shafthq.chaosterm.core.ChaosTerminalVersion.resolveVersion(env, null, VERSION);
+    }
     public static final int DEFAULT_PORT = RuntimeDaemonConfig.DEFAULT_PORT;
     public static final int DEFAULT_RELAY_PORT = RuntimeDaemonConfig.DEFAULT_RELAY_PORT;
 
@@ -310,13 +318,13 @@ public final class ChaosDaemonMain {
         }
 
         if (options.printVersion()) {
-            out.println("ChaosTerminal server v" + VERSION + " (Internet E2EE + LAN mTLS 1.3, Java "
+            out.println("ChaosTerminal server v" + runtimeVersion(safeEnv) + " (Internet E2EE + LAN mTLS 1.3, Java "
                     + Runtime.version() + ")");
             return EX_OK;
         }
 
         if (options.printHelp()) {
-            printUsage(out);
+            printUsage(out, runtimeVersion(safeEnv));
             return EX_OK;
         }
 
@@ -594,8 +602,8 @@ public final class ChaosDaemonMain {
         return port;
     }
 
-    private static void printUsage(PrintStream out) {
-        out.println("ChaosTerminal server v" + VERSION + " — Zero-Trust Workstation PTY Multiplexer (by Automatest)");
+    private static void printUsage(PrintStream out, String displayVersion) {
+        out.println("ChaosTerminal server v" + displayVersion + " — Zero-Trust Workstation PTY Multiplexer (by Automatest)");
         out.println("Usage: java -jar chaos-terminal-daemon.jar [options]");
         out.println("  --version, -v                     Print daemon version banner");
         out.println("  --help, -h                        Print this help message");
@@ -829,6 +837,7 @@ public final class ChaosDaemonMain {
         if (!options.doctorQuiet()) {
             if (options.doctorJson()) {
                 out.println(formatDoctorJson(
+                        runtimeVersion(env),
                         overallStatus,
                         finalExitCode,
                         options.doctorOffline(),
@@ -839,7 +848,7 @@ public final class ChaosDaemonMain {
                         doctorSudoSnap));
             } else {
                 PrintStream target = (finalExitCode == EX_OK) ? out : err;
-                target.println("=== ChaosTerminal server v" + VERSION + " Doctor ("
+                target.println("=== ChaosTerminal server v" + runtimeVersion(env) + " Doctor ("
                         + overallStatus + ", desktopGuiMode=" + desktopProbe.desktopGuiMode() + ") ===");
                 for (Map.Entry<String, DoctorGateResult> entry : gates.entrySet()) {
                     DoctorGateResult gr = entry.getValue();
@@ -900,7 +909,7 @@ public final class ChaosDaemonMain {
                 "{\"status\":\""
                         + status
                         + "\",\"version\":\""
-                        + VERSION
+                        + runtimeVersion(env)
                         + "\",\"mtlsListener\":\""
                         + listener
                         + "\",\"pinnedClientSpkiCount\":"
@@ -1351,9 +1360,31 @@ public final class ChaosDaemonMain {
             Map<String, DoctorGateResult> gates,
             List<SessionSummary> trackedSessions,
             HostSudoSupport.Snapshot sudoSnapshot) {
+        return formatDoctorJson(
+                runtimeVersion(),
+                overallStatus,
+                exitCode,
+                offline,
+                lockedBuild,
+                desktopGuiMode,
+                gates,
+                trackedSessions,
+                sudoSnapshot);
+    }
+
+    static String formatDoctorJson(
+            String displayVersion,
+            String overallStatus,
+            int exitCode,
+            boolean offline,
+            boolean lockedBuild,
+            String desktopGuiMode,
+            Map<String, DoctorGateResult> gates,
+            List<SessionSummary> trackedSessions,
+            HostSudoSupport.Snapshot sudoSnapshot) {
         StringBuilder sb = new StringBuilder(832);
         sb.append("{\"version\":");
-        StrictJson.appendEscapedString(sb, VERSION);
+        StrictJson.appendEscapedString(sb, displayVersion);
         sb.append(",\"healthy\":").append(exitCode == EX_OK);
         sb.append(",\"status\":");
         StrictJson.appendEscapedString(sb, overallStatus);
@@ -1606,7 +1637,7 @@ public final class ChaosDaemonMain {
                             : (runtimeConfig.internetTunnel() ? "HYBRID_MTLS_AND_TUNNEL" : "HYBRID_MTLS"));
             StringBuilder sb = new StringBuilder(480);
             sb.append("{\"version\":");
-            StrictJson.appendEscapedString(sb, VERSION);
+            StrictJson.appendEscapedString(sb, runtimeVersion());
             sb.append(",\"pid\":").append(ProcessHandle.current().pid());
             sb.append(",\"startedAtMs\":").append(startedAtMs);
             sb.append(",\"updatedAtMs\":").append(System.currentTimeMillis());

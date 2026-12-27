@@ -920,7 +920,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         HostSudoSupport.Snapshot sudoSnap = ptyManager.hostSudoSnapshot();
         String mode = (conn != null && conn.e2eeChannel != null) ? "INTERNET_E2EE" : "DIRECT_MTLS_1_3";
         return new WsEnvelope.ServerHealthSnapshot(
-                ChaosDaemonMain.VERSION,
+                ChaosDaemonMain.runtimeVersion(),
                 Math.max(0L, System.currentTimeMillis() - serverStartedAtMs),
                 mode,
                 authenticatedClients.size(),

@@ -21,7 +21,8 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
-SEMVER_CORE_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+SEMVER_CORE_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$", re.ASCII)
+CALVER_CORE_RE = re.compile(r"^[1-9]\d*\.\d{8}\.\d+$", re.ASCII)
 STAMP_LINE_RE = re.compile(r"^<!--\s*GOVERNANCE-CONTRACT-SHA256:\s*([0-9a-f]{64})\s*-->$")
 
 PROSE_HOST_SHIMS: tuple[str, ...] = (
@@ -78,8 +79,12 @@ def discover_git_semver_tags(repo_root: Path) -> list[str]:
     tags: list[str] = []
     for line in proc.stdout.splitlines():
         cand = line.strip()
-        if cand.startswith("v") and SEMVER_CORE_RE.fullmatch(cand[1:]):
-            tags.append(cand[1:])
+        if cand.startswith("v"):
+            ver = cand[1:]
+            if CALVER_CORE_RE.fullmatch(ver):
+                continue
+            if SEMVER_CORE_RE.fullmatch(ver):
+                tags.append(ver)
     tags.sort(key=parse_semver_tuple)
     return tags
 
@@ -222,7 +227,13 @@ def bump_repository_version(
     )
 
     if explicit_version is not None:
-        next_ver = explicit_version.lstrip("v").strip()
+        next_ver = explicit_version.strip()
+        if next_ver.startswith("v"):
+            next_ver = next_ver[1:]
+        if CALVER_CORE_RE.fullmatch(next_ver):
+            raise ValueError(
+                f"CalVer version {explicit_version!r} cannot be written with --set; use ct_version.py for derived CalVer."
+            )
         next_tup = parse_semver_tuple(next_ver)
     elif bump_part == "major":
         next_tup = (max_known_tup[0] + 1, 0, 0)
@@ -358,11 +369,37 @@ def bump_repository_version(
     }
 
 
-def verify_release_tag(repo_root: Path, release_tag: str) -> dict[str, object]:
+def verify_release_tag(
+    repo_root: Path,
+    release_tag: str,
+    *,
+    allow_calver: bool = False,
+) -> dict[str, object]:
     tag = release_tag.strip()
     if not tag.startswith("v"):
-        raise ValueError(f"Release tag {release_tag!r} must start with 'v' (e.g. v4.3.2).")
+        raise ValueError(f"Release tag {release_tag!r} must start with 'v' (e.g. v4.3.2 or v4.20261227.0).")
     tag_ver = tag[1:]
+
+    # Accept ChaosEngine commit-derived <MAJOR>.<YYYYMMDD>.<INDEX> tags only when explicitly enabled
+    # (prevents SemVer release.yml from publishing a CalVer tag with 4.3.5 artifacts).
+    if CALVER_CORE_RE.fullmatch(tag_ver):
+        if not allow_calver:
+            raise ValueError(
+                f"CalVer release tag {tag!r} requires --allow-calver (use release-daily.yml, not SemVer release.yml)."
+            )
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import ct_version  # noqa: PLC0415
+        vc = ct_version.version_to_android_code(tag_ver)
+        return {
+            "ok": True,
+            "release_tag": tag,
+            "release_version": tag_ver,
+            "android_version_code": vc,
+            "version_scheme": "calver_commit_derived",
+        }
+
     tag_tup = parse_semver_tuple(tag_ver)
 
     facts_path = repo_root / "docs" / "governance" / "canonical-facts.json"
@@ -432,7 +469,23 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--verify-release-tag",
         dest="verify_tag",
-        help="Fail-closed verification that vX.Y.Z matches canonical-facts.json, manifest, and monotonic ledger.",
+        help="Fail-closed verification that vX.Y.Z or v<MAJOR>.<YYYYMMDD>.<INDEX> matches repo invariants.",
+    )
+    mode.add_argument(
+        "--derive-from-git",
+        action="store_true",
+        help="Derive ChaosEngine <MAJOR>.<YYYYMMDD>.<INDEX> version and bijective versionCode from git history.",
+    )
+    mode.add_argument(
+        "--write-release-meta",
+        type=Path,
+        dest="write_release_meta",
+        help="Write derived RELEASE_META.json to the given path without dirtying tracked files.",
+    )
+    p.add_argument(
+        "--allow-calver",
+        action="store_true",
+        help="Allow ChaosEngine <MAJOR>.<YYYYMMDD>.<INDEX> tags with --verify-release-tag (for release-daily.yml).",
     )
     p.add_argument(
         "--version-code",
@@ -447,8 +500,17 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     repo_root = args.repo_root.expanduser().resolve()
     try:
-        if args.verify_tag:
-            res = verify_release_tag(repo_root, args.verify_tag)
+        if args.derive_from_git or args.write_release_meta:
+            scripts_dir = str(Path(__file__).resolve().parent)
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            import ct_version  # noqa: PLC0415
+            if args.write_release_meta:
+                res = ct_version.write_release_meta(repo_root, args.write_release_meta)
+            else:
+                res = ct_version.derive_from_git(repo_root)
+        elif args.verify_tag:
+            res = verify_release_tag(repo_root, args.verify_tag, allow_calver=args.allow_calver)
         else:
             res = bump_repository_version(
                 repo_root,
