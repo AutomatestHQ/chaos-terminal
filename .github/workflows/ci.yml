@@ -69,6 +69,8 @@ jobs:
             scripts/test_bridge_safety.py \
             scripts/bump_version.py \
             scripts/test_bump_version.py \
+            scripts/ct_version.py \
+            scripts/test_ct_version_calver.py \
             scripts/inference_mesh_probe.py \
             scripts/test_inference_mesh_probe.py \
             scripts/brain_corpus_probe.py \
@@ -97,6 +99,7 @@ jobs:
           python scripts/test_mvn_retry.py
           python scripts/test_bridge_safety.py
           python scripts/test_bump_version.py
+          python scripts/test_ct_version_calver.py
           python scripts/test_inference_mesh_probe.py
           python scripts/test_brain_corpus_probe.py
           python scripts/test_seqlock_probe_io.py
