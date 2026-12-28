@@ -28,6 +28,7 @@ public final class FleetMeshPeerHandoffFrame {
 
     private static final Pattern DEVICE_ID_RE = Pattern.compile("^dev-[a-z0-9]{1,47}-[0-9a-f]{12}$");
     private static final Pattern NICKNAME_RE = Pattern.compile("^[a-z0-9][a-z0-9_-]{1,31}$");
+    private static final Pattern HANDSET_MODEL_CODE_RE = Pattern.compile("^[a-z]\\d{2}(?:ultra|plus|fe|edge)?$");
     private static final Pattern HEX64_RE = Pattern.compile("^[0-9a-f]{64}$");
 
     public enum LinkTransport {
@@ -90,7 +91,8 @@ public final class FleetMeshPeerHandoffFrame {
         if (!DEVICE_ID_RE.matcher(this.deviceId).matches()) {
             throw new IllegalArgumentException("Malformed fleet deviceId");
         }
-        if ("s25".equals(this.nickname) || !NICKNAME_RE.matcher(this.nickname).matches()) {
+        if (HANDSET_MODEL_CODE_RE.matcher(this.nickname).matches()
+                || !NICKNAME_RE.matcher(this.nickname).matches()) {
             throw new IllegalArgumentException("Forbidden or invalid fleet nickname");
         }
         if (!HEX64_RE.matcher(this.leafSpkiSha256).matches()) {

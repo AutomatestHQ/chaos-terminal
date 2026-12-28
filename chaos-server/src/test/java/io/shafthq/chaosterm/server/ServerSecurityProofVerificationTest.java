@@ -39,7 +39,7 @@ import org.testng.annotations.Test;
  * Empirical security proof suite for {@code chaos-server}:
  * 1. TLS 1.3 protocol downgrade rejection (TLS 1.2 client rejected by real {@link MtlsWebSocketServer}).
  * 2. SPKI pinning MITM proof (mismatched server/client SPKI deterministically rejected even on loopback).
- * 3. Google OIDC JWT attack proof (alg=none, tampered signature, expired exp, wrong aud, wrong sub|email)
+ * 3. OIDC JWT attack proof (alg=none, tampered signature, expired exp, wrong aud, wrong sub|email)
  *    plus end-to-end AUTH_HELLO nonce replay rejection.
  * 4. Hardware-lock single-bit tamper proof (1-char tamper in MAC, machine-id, or DMI product name aborts).
  * 5. Hook signal channel hardening proof (path traversal, symlinks, >16 KiB bomb, malformed JSON, stale, future-skew).
@@ -48,7 +48,7 @@ public final class ServerSecurityProofVerificationTest {
 
     private static final String SALT_HEX =
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    private static final String OAUTH_CLIENT_ID = "123456789-secproof.apps.googleusercontent.com";
+    private static final String OAUTH_CLIENT_ID = "123456789-secproof.apps.example.invalid";
     private static final String OWNER_SUB = "100200300400500";
     private static final String OWNER_EMAIL = "dev@example.com";
     private static final String DEVICE_SEAL = "mobile-client-seal-proof-01";
@@ -90,18 +90,17 @@ public final class ServerSecurityProofVerificationTest {
                     SALT_HEX, HOST_MAC + "|" + HOST_MACHINE_ID + "|" + HOST_PRODUCT_NAME);
             String phoneMacHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, "11:22:33:44:55:66");
             String phoneDevHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, DEVICE_SEAL);
-            String googleHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, OWNER_SUB + "|" + OWNER_EMAIL);
+            String oidcHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, OWNER_SUB + "|" + OWNER_EMAIL);
 
             BuildLockConfig cfg = new BuildLockConfig(
-                    SALT_HEX, hostHash, phoneMacHash, phoneDevHash, googleHash,
+                    SALT_HEX, hostHash, phoneMacHash, phoneDevHash, oidcHash,
                     OAUTH_CLIENT_ID, clientSpki, serverKsPath.toString(), ksPass, false, true);
 
             KeyPairGenerator rsaGen = KeyPairGenerator.getInstance("RSA");
             rsaGen.initialize(2048, new SecureRandom());
             KeyPair oidcKp = rsaGen.generateKeyPair();
             String jwks = buildJwks("kid-proof-1", (RSAPublicKey) oidcKp.getPublic());
-            GoogleOidcVerifier oidcVerifier = new GoogleOidcVerifier(
-                    cfg, () -> new GoogleOidcVerifier.JwksResponse(jwks, Optional.of("max-age=600")), Clock.systemUTC());
+            OidcTokenVerifier oidcVerifier = new OidcTokenVerifier(cfg.withOidcEndpoints("https://idp.example.invalid", "https://idp.example.invalid/jwks"), () -> new OidcTokenVerifier.JwksResponse(jwks, Optional.of("max-age=600")), Clock.systemUTC());
 
             Path arpFile = tempDir.resolve("arp");
             Files.writeString(arpFile,
@@ -183,7 +182,7 @@ public final class ServerSecurityProofVerificationTest {
             // PROOF C: AUTH_HELLO nonce replay MUST be deterministically rejected on second connection
             long nowSec = Instant.now().getEpochSecond();
             String validJwt = signRsaJwt(oidcKp.getPrivate(), "kid-proof-1", OAUTH_CLIENT_ID,
-                    OWNER_SUB, OWNER_EMAIL, "https://accounts.google.com", true, nowSec + 1800);
+                    OWNER_SUB, OWNER_EMAIL, "https://idp.example.invalid", true, nowSec + 1800);
             long ts = System.currentTimeMillis();
             String fixedNonceHex = "deadbeefcafebabe0011223344556677";
             String transcript = "AUTH_HELLO|" + validJwt + "||" + phoneDevHash + "|" + ts + "|"
@@ -216,29 +215,28 @@ public final class ServerSecurityProofVerificationTest {
     }
 
     @Test
-    public void googleOidcJwtAttackProof() throws Exception {
+    public void oidcJwtAttackProof() throws Exception {
         KeyPairGenerator rsaGen = KeyPairGenerator.getInstance("RSA");
         rsaGen.initialize(2048, new SecureRandom());
         KeyPair kp = rsaGen.generateKeyPair();
         String jwks = buildJwks("kid-oidc-1", (RSAPublicKey) kp.getPublic());
 
-        String googleHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, OWNER_SUB + "|" + OWNER_EMAIL);
+        String oidcHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, OWNER_SUB + "|" + OWNER_EMAIL);
         BuildLockConfig cfg = new BuildLockConfig(
-                SALT_HEX, "aa".repeat(32), "bb".repeat(32), "cc".repeat(32), googleHash,
+                SALT_HEX, "aa".repeat(32), "bb".repeat(32), "cc".repeat(32), oidcHash,
                 OAUTH_CLIENT_ID, "dd".repeat(32), "/tmp/none.p12", "x".toCharArray(), false, true);
 
         Instant fixedNow = Instant.ofEpochSecond(1_800_000_000L);
         Clock fixedClock = Clock.fixed(fixedNow, java.time.ZoneOffset.UTC);
-        GoogleOidcVerifier verifier = new GoogleOidcVerifier(
-                cfg, () -> new GoogleOidcVerifier.JwksResponse(jwks, Optional.of("max-age=600")), fixedClock);
+        OidcTokenVerifier verifier = new OidcTokenVerifier(cfg.withOidcEndpoints("https://idp.example.invalid", "https://idp.example.invalid/jwks"), () -> new OidcTokenVerifier.JwksResponse(jwks, Optional.of("max-age=600")), fixedClock);
 
         long nowSec = fixedNow.getEpochSecond();
 
         // Baseline valid JWT passes
         String validJwt = signRsaJwt(kp.getPrivate(), "kid-oidc-1", OAUTH_CLIENT_ID,
-                OWNER_SUB, OWNER_EMAIL, "https://accounts.google.com", true, nowSec + 600);
-        GoogleOidcVerifier.VerificationResult ok = verifier.verify(validJwt);
-        Assert.assertTrue(ok instanceof GoogleOidcVerifier.VerificationResult.Verified,
+                OWNER_SUB, OWNER_EMAIL, "https://idp.example.invalid", true, nowSec + 600);
+        OidcTokenVerifier.VerificationResult ok = verifier.verify(validJwt);
+        Assert.assertTrue(ok instanceof OidcTokenVerifier.VerificationResult.Verified,
                 "Valid RS256 OIDC JWT must verify, got: " + ok);
 
         // Attack 1: alg=none unsigned JWT
@@ -257,26 +255,26 @@ public final class ServerSecurityProofVerificationTest {
 
         // Attack 3: Expired exp (beyond 30s clock skew)
         String expiredJwt = signRsaJwt(kp.getPrivate(), "kid-oidc-1", OAUTH_CLIENT_ID,
-                OWNER_SUB, OWNER_EMAIL, "https://accounts.google.com", true, nowSec - 120);
+                OWNER_SUB, OWNER_EMAIL, "https://idp.example.invalid", true, nowSec - 120);
         assertOidcRejected(verifier, expiredJwt, "expired exp");
 
         // Attack 4: Wrong aud
-        String wrongAudJwt = signRsaJwt(kp.getPrivate(), "kid-oidc-1", "999999-attacker.apps.googleusercontent.com",
-                OWNER_SUB, OWNER_EMAIL, "https://accounts.google.com", true, nowSec + 600);
+        String wrongAudJwt = signRsaJwt(kp.getPrivate(), "kid-oidc-1", "999999-attacker.apps.example.invalid",
+                OWNER_SUB, OWNER_EMAIL, "https://idp.example.invalid", true, nowSec + 600);
         assertOidcRejected(verifier, wrongAudJwt, "wrong aud");
 
         // Attack 5: Wrong sub|email (single-char tamper in sub and in email)
         String wrongSubJwt = signRsaJwt(kp.getPrivate(), "kid-oidc-1", OAUTH_CLIENT_ID,
-                "100200300400501", OWNER_EMAIL, "https://accounts.google.com", true, nowSec + 600);
+                "100200300400501", OWNER_EMAIL, "https://idp.example.invalid", true, nowSec + 600);
         assertOidcRejected(verifier, wrongSubJwt, "wrong sub");
 
         String wrongEmailJwt = signRsaJwt(kp.getPrivate(), "kid-oidc-1", OAUTH_CLIENT_ID,
-                OWNER_SUB, "attacker@example.com", "https://accounts.google.com", true, nowSec + 600);
+                OWNER_SUB, "attacker@example.com", "https://idp.example.invalid", true, nowSec + 600);
         assertOidcRejected(verifier, wrongEmailJwt, "wrong email");
 
         // Attack 6: email_verified=false
         String unverifiedEmailJwt = signRsaJwt(kp.getPrivate(), "kid-oidc-1", OAUTH_CLIENT_ID,
-                OWNER_SUB, OWNER_EMAIL, "https://accounts.google.com", false, nowSec + 600);
+                OWNER_SUB, OWNER_EMAIL, "https://idp.example.invalid", false, nowSec + 600);
         assertOidcRejected(verifier, unverifiedEmailJwt, "email_verified=false");
 
         // Attack 7: Wrong iss
@@ -392,9 +390,9 @@ public final class ServerSecurityProofVerificationTest {
         }
     }
 
-    private static void assertOidcRejected(GoogleOidcVerifier verifier, String jwt, String label) {
-        GoogleOidcVerifier.VerificationResult res = verifier.verify(jwt);
-        Assert.assertTrue(res instanceof GoogleOidcVerifier.VerificationResult.Rejected,
+    private static void assertOidcRejected(OidcTokenVerifier verifier, String jwt, String label) {
+        OidcTokenVerifier.VerificationResult res = verifier.verify(jwt);
+        Assert.assertTrue(res instanceof OidcTokenVerifier.VerificationResult.Rejected,
                 "OIDC attack [" + label + "] MUST be rejected, got: " + res);
     }
 

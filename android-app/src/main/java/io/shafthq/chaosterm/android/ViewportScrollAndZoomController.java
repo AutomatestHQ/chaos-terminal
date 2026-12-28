@@ -2079,16 +2079,42 @@ final class ViewportScrollAndZoomController {
         return inlinePartialReplay ? (base + " \u00B7 \u26A1 Tail replay") : base;
     }
 
-    private boolean isAltScreenScrollAllowed(TerminalSessionModel active) {
+    static boolean shouldRouteTouchScrollToTerminal(
+            boolean selectTextBypass,
+            boolean running,
+            boolean authenticated,
+            boolean quietWatchMode,
+            boolean inAltScreen,
+            int mouseTrackingMode,
+            boolean alternateScrollEnabled) {
         return !selectTextBypass
-                && active != null
-                && active.running()
-                && active.buffer().isInAltScreen()
-                && wsClient != null
-                && wsClient.isAuthenticated()
-                && !wsClient.isQuietWatchMode()
-                && (active.buffer().mouseTrackingMode() != 0
-                        || active.buffer().alternateScrollEnabled());
+                && running
+                && authenticated
+                && !quietWatchMode
+                && io.shafthq.chaosterm.core.AltScreenTouchScrollEngine
+                        .shouldRouteTouchScrollToTerminal(
+                                inAltScreen, mouseTrackingMode, alternateScrollEnabled);
+    }
+
+    private boolean isAltScreenScrollAllowed(TerminalSessionModel active) {
+        if (active == null) {
+            return false;
+        }
+        boolean localOrAuthed =
+                LocalDeviceShellSession.isLocalSessionId(active.sessionId())
+                        || (wsClient != null
+                                && wsClient.isAuthenticated()
+                                && !wsClient.isQuietWatchMode());
+        boolean quiet = wsClient != null && wsClient.isQuietWatchMode()
+                && !LocalDeviceShellSession.isLocalSessionId(active.sessionId());
+        return shouldRouteTouchScrollToTerminal(
+                selectTextBypass,
+                active.running(),
+                localOrAuthed,
+                quiet,
+                active.buffer().isInAltScreen(),
+                active.buffer().mouseTrackingMode(),
+                active.buffer().alternateScrollEnabled());
     }
 
     private void beginAltScreenTouchTracking(MotionEvent ev) {
@@ -2246,7 +2272,7 @@ final class ViewportScrollAndZoomController {
         String sid = host.activeSessionId();
         TerminalSessionModel active =
                 (wsClient != null && sid != null) ? wsClient.getSession(sid) : null;
-        if (active == null || !active.running() || !active.buffer().isInAltScreen()) {
+        if (!isAltScreenScrollAllowed(active)) {
             cancelAltScreenFling();
             altScrollEngine.resetGesture();
             latchedAltTouchCoords = null;

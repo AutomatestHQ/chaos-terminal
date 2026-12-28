@@ -34,7 +34,7 @@
     "GATE_1_LAN": "KernelArpMacGate",
     "GATE_2_MTLS": "PinnedMtlsFactory",
     "GATE_2_E2EE": "PinnedEcdhE2eeChannel",
-    "GATE_3_SERVER_OIDC": "GoogleOidcVerifier",
+    "GATE_3_SERVER_OIDC": "OidcTokenVerifier",
     "GATE_3_CLIENT_VAULT": "PhoneDeviceGuard",
     "PTY_MULTIPLEXER": "PtySessionManager",
     "DESKTOP_MIRROR": "DesktopConsoleMirrorServer",

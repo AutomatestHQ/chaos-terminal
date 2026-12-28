@@ -18,7 +18,7 @@ import java.util.Objects;
 import java.util.regex.Matcher;
 
 /**
- * Zero-config terminal session & AI CLI agent ({@code agy}, {@code claude}, {@code gemini},
+ * Zero-config terminal session & AI CLI agent ({@code agy}, {@code claude}, {@code codex},
  * {@code codex}, {@code grok}, {@code copilot}, {@code opencode}, {@code cursor}) activity
  * state machine combining kernel {@code /proc} snapshots, a lightweight shadow {@link AnsiTerminalBuffer},
  * standalone {@code BEL} storm-debounced signals, and {@code OSC 9 / 99 / 777} notifications.
@@ -71,7 +71,7 @@ public final class TerminalAgentStateDetector {
         NONE(""),
         AGY("agy"),
         CLAUDE("claude"),
-        GEMINI("gemini"),
+        CLI_AGENT("cli-agent"),
         CODEX("codex"),
         GROK("grok"),
         COPILOT("copilot"),
@@ -98,9 +98,6 @@ public final class TerminalAgentStateDetector {
             if (norm.startsWith("@github/copilot")) {
                 return COPILOT;
             }
-            if (norm.startsWith("@google/gemini-cli")) {
-                return GEMINI;
-            }
             if (norm.startsWith("@anthropic-ai/claude-code")) {
                 return CLAUDE;
             }
@@ -110,7 +107,7 @@ public final class TerminalAgentStateDetector {
             return switch (norm) {
                 case "agy", "agy-cli", "antigravity", "antigravity-cli" -> AGY;
                 case "claude", "claude-code" -> CLAUDE;
-                case "gemini", "gemini-cli" -> GEMINI;
+                case "cli-agent" -> CLI_AGENT;
                 case "codex", "codex-cli" -> CODEX;
                 case "grok", "grok-cli", "grok-build" -> GROK;
                 case "copilot", "gh-copilot", "github-copilot" -> COPILOT;
@@ -3194,7 +3191,7 @@ public final class TerminalAgentStateDetector {
         }
         if (effectiveAgent == AgentKind.AGY) return "agy";
         if (effectiveAgent == AgentKind.CLAUDE) return "claude";
-        if (effectiveAgent == AgentKind.GEMINI) return "gemini";
+        if (effectiveAgent == AgentKind.CLI_AGENT) return "cli-agent";
         if (effectiveAgent == AgentKind.CODEX) return "codex";
         if (effectiveAgent == AgentKind.GROK) return "grok";
         if (effectiveAgent == AgentKind.COPILOT) return "copilot";
@@ -3211,7 +3208,7 @@ public final class TerminalAgentStateDetector {
                 if (low.contains("copilot")) return "copilot";
                 if (low.contains("opencode")) return "opencode";
                 if (low.contains("cursor")) return "cursor";
-                if (low.contains("gemini")) return "gemini";
+                if (low.contains("cli-agent")) return "cli-agent";
             }
             return !isBlankString(proc.foregroundCommand()) ? proc.foregroundCommand() : "agent";
         }

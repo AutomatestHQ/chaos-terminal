@@ -26,7 +26,7 @@ import java.util.function.Consumer;
 
 /**
  * {@link ThemePalette}-aware controller for Hardware Keystore boot integrity verification,
- * {@code PERMISSION_DENIED} (Hardware/Keystore Lock), {@code UNAUTHENTICATED} (Google OAuth 2.0
+ * {@code PERMISSION_DENIED} (Hardware/Keystore Lock), {@code UNAUTHENTICATED} (OIDC OAuth 2.0
  * PKCE Sign-In + Dual LAN / Internet WSS Endpoint setup + PKCS#12 provisioning), and startup
  * diagnostic fallback rendering.
  */
@@ -43,8 +43,9 @@ final class AuthAndLockScreensController {
     private final Activity activity;
     private final AndroidLockConfig lockConfig;
     private final PhoneDeviceGuard deviceGuard;
-    private final GooglePkceAuthManager authManager;
+    private final OidcPkceAuthManager authManager;
     private final HostCallbacks host;
+    private ServerProfileStore serverProfileStore;
     private final ExecutorService bootIntegrityExecutor = Executors.newSingleThreadExecutor();
 
     private LinearLayout permissionOuterView;
@@ -82,13 +83,17 @@ final class AuthAndLockScreensController {
             Activity activity,
             AndroidLockConfig lockConfig,
             PhoneDeviceGuard deviceGuard,
-            GooglePkceAuthManager authManager,
+            OidcPkceAuthManager authManager,
             HostCallbacks host) {
         this.activity = activity;
         this.lockConfig = lockConfig;
         this.deviceGuard = deviceGuard;
         this.authManager = authManager;
         this.host = host;
+    }
+
+    void setServerProfileStore(ServerProfileStore store) {
+        this.serverProfileStore = store;
     }
 
     void shutdownCleanup() {
@@ -332,7 +337,7 @@ final class AuthAndLockScreensController {
 
         unauthDescView = new TextView(activity);
         unauthDescView.setText(
-                "Authenticate with your locked Google Account via RFC 8252 OAuth 2.0 PKCE (S256) "
+                "Authenticate with your locked OIDC account via RFC 8252 OAuth 2.0 PKCE (S256) "
                         + "to unlock the SPKI-pinned mTLS 1.3 & E2EE WebSocket multiplexer.");
         unauthDescView.setTextColor(pal.textMuted);
         unauthDescView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
@@ -341,11 +346,11 @@ final class AuthAndLockScreensController {
         unauthSignInBtn =
                 TerminalUiKit.createActionPillButton(
                         activity,
-                        "Sign in with Google (OAuth 2.0 PKCE)",
+                        "Sign in with OIDC",
                         pal.jumpPillFill,
                         pal.jumpPillText,
                         0);
-        unauthSignInBtn.setOnClickListener(v -> launchGooglePkceSignIn());
+        unauthSignInBtn.setOnClickListener(v -> launchOidcPkceSignIn());
         TerminalUiKit.addTopMarginView(unauthAuthCard, unauthSignInBtn, dp(18));
 
         container.addView(unauthAuthCard);
@@ -554,6 +559,46 @@ final class AuthAndLockScreensController {
 
     boolean applySingleQrPairingUri(String rawUri) {
         try {
+            if (io.shafthq.chaosterm.core.DeepLinkReviewUriValidator.isConnectUri(rawUri)) {
+                if (serverProfileStore != null) {
+                    ServerProfileStore.HostProfile added =
+                            serverProfileStore.upsertFromConnectUri(rawUri);
+                    deviceGuard.saveLanEndpoint(added.lanHost(), added.lanPort());
+                    if (!added.internetEndpoint().isEmpty()) {
+                        deviceGuard.saveInternetWssEndpoint(added.internetEndpoint());
+                    }
+                    refreshUnauthenticatedEndpointInputs();
+                    if (unauthPairingUriInput != null) {
+                        unauthPairingUriInput.setText(rawUri == null ? "" : rawUri.trim());
+                    }
+                    Toast.makeText(
+                                    activity,
+                                    "Added host profile: " + added.displayName(),
+                                    Toast.LENGTH_SHORT)
+                            .show();
+                    return true;
+                }
+            }
+            if (serverProfileStore != null) {
+                ServerProfileStore.HostProfile added =
+                        SingleQrPairingIntake.acceptMultiHostPayload(
+                                rawUri, serverProfileStore, null, null);
+                if (!added.lanHost().isEmpty()) {
+                    deviceGuard.saveLanEndpoint(added.lanHost(), added.lanPort());
+                }
+                refreshUnauthenticatedEndpointInputs();
+                if (unauthPairingUriInput != null) {
+                    unauthPairingUriInput.setText(rawUri == null ? "" : rawUri.trim());
+                }
+                Toast.makeText(
+                                activity,
+                                "Host profile saved ("
+                                        + serverProfileStore.listProfiles().size()
+                                        + " total)",
+                                Toast.LENGTH_SHORT)
+                        .show();
+                return true;
+            }
             io.shafthq.chaosterm.core.SingleQrPairingCodec.Payload payload =
                     SingleQrPairingIntake.acceptLivePayload(rawUri, lockConfig);
             String host =
@@ -703,7 +748,7 @@ final class AuthAndLockScreensController {
         et.setBackground(TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border));
     }
 
-    void launchGooglePkceSignIn() {
+    void launchOidcPkceSignIn() {
         saveDualEndpointsFromInputs(
                 deviceGuard,
                 lockConfig,
@@ -714,7 +759,7 @@ final class AuthAndLockScreensController {
             Intent browserIntent = authManager.prepareAuthorizationIntent(activity);
             if (browserIntent.getComponent() == null && browserIntent.getData() != null) {
                 android.content.ComponentName resolved =
-                        GooglePkceAuthManager.resolveBrowserComponent(
+                        OidcPkceAuthManager.resolveBrowserComponent(
                                 activity, browserIntent.getData());
                 if (resolved != null) {
                     browserIntent.setPackage(resolved.getPackageName());
@@ -724,7 +769,7 @@ final class AuthAndLockScreensController {
             if (browserIntent.getComponent() == null) {
                 Toast.makeText(
                                 activity,
-                                "No web browser available for Google OAuth PKCE",
+                                "No web browser available for OIDC PKCE sign-in",
                                 Toast.LENGTH_LONG)
                         .show();
                 return;
@@ -733,7 +778,7 @@ final class AuthAndLockScreensController {
         } catch (RuntimeException e) {
             Toast.makeText(
                             activity,
-                            "Unable to launch browser for Google OAuth PKCE: " + e.getMessage(),
+                            "Unable to launch browser for OIDC PKCE sign-in: " + e.getMessage(),
                             Toast.LENGTH_LONG)
                     .show();
         }

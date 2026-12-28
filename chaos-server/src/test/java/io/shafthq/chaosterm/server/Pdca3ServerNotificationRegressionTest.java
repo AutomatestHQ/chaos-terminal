@@ -322,7 +322,7 @@ public final class Pdca3ServerNotificationRegressionTest {
         private static final String PHONE_SEAL = "synthetic-seal-f7-0001";
         private static final String SUB = "100000000000000000317";
         private static final String EMAIL = "user@example.com";
-        private static final String CLIENT_ID = "0000000317-test.apps.googleusercontent.com";
+        private static final String CLIENT_ID = "0000000317-test.apps.example.invalid";
 
         final PtySessionManager ptyMgr;
         final MtlsWebSocketServer wsServer;
@@ -367,10 +367,10 @@ public final class Pdca3ServerNotificationRegressionTest {
             String hostHwHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, CHAOS_PREIMAGE);
             String phoneMacHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, PHONE_MAC);
             String phoneDevHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, PHONE_SEAL);
-            String googleHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, SUB + "|" + EMAIL);
+            String oidcHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, SUB + "|" + EMAIL);
 
             BuildLockConfig cfg = new BuildLockConfig(
-                    SALT_HEX, hostHwHash, phoneMacHash, phoneDevHash, googleHash,
+                    SALT_HEX, hostHwHash, phoneMacHash, phoneDevHash, oidcHash,
                     CLIENT_ID, cliId.spkiSha256Hex(), serverP12.toString(), pass, false, true);
 
             KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
@@ -381,9 +381,8 @@ public final class Pdca3ServerNotificationRegressionTest {
                     + "\"n\":\"" + b64UrlUnsigned(pub.getModulus()) + "\","
                     + "\"e\":\"" + b64UrlUnsigned(pub.getPublicExponent()) + "\"}]}";
 
-            GoogleOidcVerifier oidc = new GoogleOidcVerifier(
-                    cfg,
-                    () -> new GoogleOidcVerifier.JwksResponse(jwks, Optional.of("max-age=3600")),
+            OidcTokenVerifier oidc = new OidcTokenVerifier(cfg.withOidcEndpoints("https://idp.example.invalid", "https://idp.example.invalid/jwks"),
+                    () -> new OidcTokenVerifier.JwksResponse(jwks, Optional.of("max-age=3600")),
                     Clock.systemUTC());
             KernelArpMacGate arpGate = new KernelArpMacGate(
                     cfg,
@@ -556,7 +555,7 @@ public final class Pdca3ServerNotificationRegressionTest {
         long now = Instant.now().getEpochSecond();
         Base64.Encoder enc = Base64.getUrlEncoder().withoutPadding();
         String header = "{\"alg\":\"RS256\",\"typ\":\"JWT\",\"kid\":\"" + kid + "\"}";
-        String payload = "{\"iss\":\"https://accounts.google.com\",\"aud\":\"" + aud
+        String payload = "{\"iss\":\"https://idp.example.invalid\",\"aud\":\"" + aud
                 + "\",\"sub\":\"" + sub + "\",\"email\":\"" + email
                 + "\",\"email_verified\":true,\"iat\":" + (now - 2) + ",\"exp\":" + (now + 3600) + "}";
         String signingInput = enc.encodeToString(header.getBytes(StandardCharsets.UTF_8)) + "."

@@ -20,7 +20,7 @@ public final class TuiClickableItemResolverTest {
 
         Assert.assertEquals(
                 TerminalAgentStateDetector.inferAgentKindFromViewport(
-                        List.of("auto · Orchestrator · Gemini Neon"), ""),
+                        List.of("auto · Orchestrator · Agent"), ""),
                 AgentKind.AGY);
         Assert.assertEquals(
                 TerminalAgentStateDetector.inferAgentKindFromViewport(
@@ -28,8 +28,8 @@ public final class TuiClickableItemResolverTest {
                 AgentKind.CLAUDE);
         Assert.assertEquals(
                 TerminalAgentStateDetector.inferAgentKindFromViewport(
-                        List.of("Gemini CLI — GEMINI.md loaded"), ""),
-                AgentKind.GEMINI);
+                        List.of("CLI Agent — cli-agent loaded"), ""),
+                AgentKind.CLI_AGENT);
         Assert.assertEquals(
                 TerminalAgentStateDetector.inferAgentKindFromViewport(
                         List.of("82% context left"), ""),
@@ -66,7 +66,7 @@ public final class TuiClickableItemResolverTest {
                 "  • Agent(self: First Worker) · 12s",
                 "  • Agent(self: Second Worker) · 45s",
                 "  ↑ 10 more",
-                "auto · Orchestrator · Gemini Neon");
+                "auto · Orchestrator · Agent");
 
         // AGY raw C0 override even when kittyFlags == 3
         TuiShortcutPlan expand =
@@ -143,7 +143,7 @@ public final class TuiClickableItemResolverTest {
                 "/tasks\r");
         Assert.assertEquals(
                 TuiClickableItemResolver.resolveDoubleTap(
-                                overflow, 1, 3, AgentKind.GEMINI, PromptSafetyState.BUSY_TURN, false, 0, 0, false)
+                                overflow, 1, 3, AgentKind.CLI_AGENT, PromptSafetyState.BUSY_TURN, false, 0, 0, false)
                         .steps().get(0).wireBytes(),
                 "\u000C");
         Assert.assertEquals(
@@ -181,11 +181,11 @@ public final class TuiClickableItemResolverTest {
         Assert.assertEquals(ocDeny.steps().get(0).wireBytes(), "\033OC");
         Assert.assertEquals(ocDeny.steps().get(1).wireBytes(), "\r");
 
-        // GEMINI direct digit radio
+        // CLI_AGENT direct digit radio
         List<String> radio = List.of("1. Allow once", "2. Deny");
         Assert.assertEquals(
                 TuiClickableItemResolver.resolveDoubleTap(
-                                radio, 2, 4, AgentKind.GEMINI, PromptSafetyState.MODAL_OR_PICKER, false, 0, 0, false)
+                                radio, 2, 4, AgentKind.CLI_AGENT, PromptSafetyState.MODAL_OR_PICKER, false, 0, 0, false)
                         .steps().get(0).wireBytes(),
                 "2");
 
@@ -202,7 +202,7 @@ public final class TuiClickableItemResolverTest {
                 "\033[1;2B");
         Assert.assertEquals(
                 TuiClickableItemResolver.resolveDoubleTap(
-                                List.of("auto · Orchestrator · Gemini Neon"), 1, 3, AgentKind.AGY, PromptSafetyState.IDLE_EMPTY_PROMPT, false, 0, 0, false)
+                                List.of("auto · Orchestrator · Agent"), 1, 3, AgentKind.AGY, PromptSafetyState.IDLE_EMPTY_PROMPT, false, 0, 0, false)
                         .steps().get(0).wireBytes(),
                 "\033[Z");
     }
@@ -381,7 +381,7 @@ public final class TuiClickableItemResolverTest {
                                 numbered,
                                 1,
                                 4,
-                                AgentKind.GEMINI,
+                                AgentKind.CLI_AGENT,
                                 PromptSafetyState.NON_EMPTY_PROMPT,
                                 false,
                                 0,

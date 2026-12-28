@@ -98,7 +98,8 @@ public final class MainActivity extends Activity
     private TerminalWatchController watchController;
     private AndroidLockConfig lockConfig;
     private PhoneDeviceGuard deviceGuard;
-    private GooglePkceAuthManager authManager;
+    private OidcPkceAuthManager authManager;
+    private ServerProfileStore serverProfileStore;
     private MtlsWsClient wsClient;
     private TerminalSessionDiskCache diskCache;
     private TerminalSessionAdapter terminalAdapter;
@@ -238,9 +239,14 @@ public final class MainActivity extends Activity
 
             terminalAdapter = new TerminalSessionAdapter(this);
             chromeViews = new TerminalUiKit.WorkspaceChromeViews(this, this);
+            serverProfileStore =
+                    watchController != null
+                            ? watchController.serverProfileStore()
+                            : new ServerProfileStore(deviceGuard, lockConfig);
             authScreensController =
                     new AuthAndLockScreensController(
                             this, lockConfig, deviceGuard, authManager, this);
+            authScreensController.setServerProfileStore(serverProfileStore);
             viewportController =
                     new ViewportScrollAndZoomController(
                             this, wsClient, terminalAdapter, mainHandler, this);
@@ -420,6 +426,10 @@ public final class MainActivity extends Activity
             if (initialPairingUri != null) {
                 pendingPairingUri = initialPairingUri;
             }
+            DeepLinkReviewUriValidator.LocalLink initialLocalLink = extractLocalDeepLink(getIntent());
+            if (initialLocalLink != null) {
+                openLocalTerminalFromDeepLink(initialLocalLink);
+            }
             if (savedInstanceState == null && richFilePasteController != null) {
                 richFilePasteController.captureIncomingShareIntent(getIntent());
             }
@@ -506,6 +516,11 @@ public final class MainActivity extends Activity
             String pairingUri = extractPairingUri(intent);
             if (pairingUri != null) {
                 pendingPairingUri = pairingUri;
+            }
+            DeepLinkReviewUriValidator.LocalLink localLink = extractLocalDeepLink(intent);
+            if (localLink != null) {
+                openLocalTerminalFromDeepLink(localLink);
+                return;
             }
             if (richFilePasteController != null) richFilePasteController.captureIncomingShareIntent(intent);
             if (watchController != null
@@ -1696,6 +1711,11 @@ public final class MainActivity extends Activity
                     activeSessionId,
                     Collections.unmodifiableSet(unreadSessionIds),
                     SessionNameStore.loadAll(this));
+            if (serverProfileStore != null) {
+                verticalTabDrawer.renderHostProfiles(
+                        serverProfileStore.listGroupedByOs(),
+                        serverProfileStore.activeProfileId());
+            }
         }
     }
 
@@ -1826,6 +1846,52 @@ public final class MainActivity extends Activity
         recordMobileSessionSpawnRequest(title, headedSpawnMode, spawnCols, spawnRows);
         wsClient.startSession(
                 title, "~", "/bin/bash", "tmux", headedSpawnMode, spawnCols, spawnRows);
+    }
+
+    @Override
+    public void onNewLocalTerminal() {
+        openLocalTerminalFromDeepLink(new DeepLinkReviewUriValidator.LocalLink("", "Local Shell"));
+    }
+
+    @Override
+    public void onSelectHostProfile(ServerProfileStore.HostProfile profile) {
+        if (profile == null || serverProfileStore == null || wsClient == null) {
+            return;
+        }
+        serverProfileStore.setActiveProfile(profile.profileId());
+        wsClient.switchTargetHostProfile(profile);
+        refreshActiveSessionViewport(true, true);
+    }
+
+    private void openLocalTerminalFromDeepLink(DeepLinkReviewUriValidator.LocalLink link) {
+        if (wsClient == null) {
+            return;
+        }
+        int spawnCols =
+                (viewportController != null && viewportController.isViewportMeasured())
+                        ? viewportController.basePhoneCols()
+                        : 80;
+        int spawnRows =
+                (viewportController != null && viewportController.isViewportMeasured())
+                        ? viewportController.basePhoneRows()
+                        : 24;
+        String label = (link != null && !link.label().isEmpty()) ? link.label() : "Local Shell";
+        String cwd = (link != null) ? link.cwd() : "";
+        try {
+            LocalDeviceShellSession started =
+                    wsClient.startLocalDeviceSession(label, cwd, spawnCols, spawnRows);
+            activeSessionId = started.sessionId();
+            if (currentUiState != UiState.DEFAULT) {
+                transitionToState(UiState.DEFAULT);
+            }
+            refreshActiveSessionViewport(true, true);
+        } catch (java.io.IOException ex) {
+            Toast.makeText(
+                            this,
+                            "Unable to start local device shell: " + ex.getMessage(),
+                            Toast.LENGTH_LONG)
+                    .show();
+        }
     }
 
     @Override
@@ -2385,6 +2451,22 @@ public final class MainActivity extends Activity
     // Deep-Link Navigation & Theme Application
     // -------------------------------------------------------------------------
 
+    private static DeepLinkReviewUriValidator.LocalLink extractLocalDeepLink(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) {
+            return null;
+        }
+        Uri data = intent.getData();
+        if (data == null) {
+            return null;
+        }
+        String raw = data.toString();
+        if (DeepLinkReviewUriValidator.isLocalUri(raw)) {
+            intent.setData(null);
+            return DeepLinkReviewUriValidator.parseLocal(raw);
+        }
+        return null;
+    }
+
     private static String extractPairingUri(Intent intent) {
         if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) {
             return null;
@@ -2394,7 +2476,9 @@ public final class MainActivity extends Activity
             return null;
         }
         String raw = data.toString();
-        if (raw != null && raw.startsWith("chaosterm://pair/v1")) {
+        if (raw != null
+                && (raw.startsWith("chaosterm://pair/v1")
+                        || DeepLinkReviewUriValidator.isConnectUri(raw))) {
             intent.setData(null);
             return raw;
         }

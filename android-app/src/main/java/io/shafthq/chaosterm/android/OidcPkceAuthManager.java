@@ -32,11 +32,8 @@ import org.json.JSONObject;
  * RFC 8252 Native Android OAuth 2.0 Authorization Code Flow with PKCE (S256),
  * OIDC ID token claim & account-hash lock validation, Keystore persistence, and silent refresh.
  */
-public final class GooglePkceAuthManager {
+public final class OidcPkceAuthManager {
 
-    private static final String GOOGLE_AUTH_ENDPOINT =
-            "https://accounts.google.com/o/oauth2/v2/auth";
-    private static final String GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
     private static final String OAUTH_SCOPE = "openid email profile";
 
     private static final String EXTRA_CUSTOM_TABS_SESSION =
@@ -190,7 +187,7 @@ public final class GooglePkceAuthManager {
     private final SecureRandom secureRandom = new SecureRandom();
     private volatile String lastCompletedCallbackCode = null;
 
-    public GooglePkceAuthManager(AndroidLockConfig config, PhoneDeviceGuard deviceGuard) {
+    public OidcPkceAuthManager(AndroidLockConfig config, PhoneDeviceGuard deviceGuard) {
         this.config = config;
         this.deviceGuard = deviceGuard;
     }
@@ -231,7 +228,7 @@ public final class GooglePkceAuthManager {
                         String msg =
                                 e.getMessage() != null
                                         ? e.getMessage()
-                                        : "Google PKCE token exchange failed";
+                                        : "OIDC PKCE token exchange failed";
                         if (callback != null) {
                             callback.onComplete(null, msg);
                         }
@@ -280,10 +277,15 @@ public final class GooglePkceAuthManager {
             }
         }
 
+        String authEndpoint = config.oidcAuthEndpoint();
+        if (authEndpoint == null || !authEndpoint.startsWith("https://")) {
+            throw new IllegalStateException(
+                    "OIDC_AUTH_ENDPOINT is not configured in 0600 runtime config");
+        }
         Uri authUri =
-                Uri.parse(GOOGLE_AUTH_ENDPOINT)
+                Uri.parse(authEndpoint)
                         .buildUpon()
-                        .appendQueryParameter("client_id", config.googleOauthClientId())
+                        .appendQueryParameter("client_id", config.oidcClientId())
                         .appendQueryParameter("redirect_uri", config.redirectUri())
                         .appendQueryParameter("response_type", "code")
                         .appendQueryParameter("scope", OAUTH_SCOPE)
@@ -388,11 +390,11 @@ public final class GooglePkceAuthManager {
 
     /**
      * Validates OAuth redirect CSRF state, exchanges authorization code + PKCE verifier over HTTPS,
-     * verifies OIDC ID token claims and constant-time ALLOWED_GOOGLE_EMAIL_HASH, and stores session.
+     * verifies OIDC ID token claims and constant-time ALLOWED_OIDC_IDENTITY_HASH, and stores session.
      * Preserves PKCE state across transient IO failures while clearing it on HTTP completion or 4xx.
      */
     public AuthSession completeAuthorizationFromRedirect(Uri redirectUri) throws IOException {
-        final String oauthClientId = config.googleOauthClientId();
+        final String oauthClientId = config.oidcClientId();
         final String redirectUriValue = config.redirectUri();
         if (redirectUri == null) {
             throw new IOException("Missing OAuth redirect URI");
@@ -407,7 +409,7 @@ public final class GooglePkceAuthManager {
             if (oauthError != null && !oauthError.isEmpty()) {
                 clearPendingPkceState();
                 throw new OAuthPermanentException(
-                        400, oauthError, "Google OAuth rejected sign-in: " + oauthError);
+                        400, oauthError, "OIDC provider rejected sign-in: " + oauthError);
             }
 
             String returnedState = redirectUri.getQueryParameter("state");
@@ -469,7 +471,7 @@ public final class GooglePkceAuthManager {
         // Release EXCHANGE_LOCK across network I/O so signOut() / loadSavedSession() never block.
         final JSONObject tokenJson;
         try {
-            tokenJson = postTokenRequest(requestBody);
+            tokenJson = postTokenRequest(config.oidcTokenEndpoint(), requestBody);
         } catch (OAuthPermanentException permanentEx) {
             synchronized (EXCHANGE_LOCK) {
                 if (authEpoch == startEpoch && pendingPkceMatches(expectedState, codeVerifier)) {
@@ -541,7 +543,7 @@ public final class GooglePkceAuthManager {
                 current = loadSavedSession();
                 startEpoch = authEpoch;
                 if (current == null) {
-                    throw new OAuthPermanentException(401, "not_signed_in", "Not signed in with Google");
+                    throw new OAuthPermanentException(401, "not_signed_in", "Not signed in with OIDC");
                 }
                 if (!current.isExpiringSoon()) {
                     return current;
@@ -554,17 +556,17 @@ public final class GooglePkceAuthManager {
                     throw new OAuthPermanentException(
                             401,
                             "missing_refresh_token",
-                            "Google OIDC token expired; interactive PKCE sign-in required");
+                            "OIDC token expired; interactive PKCE sign-in required");
                 }
             }
             String refreshBody =
                     "client_id="
-                            + urlEncode(config.googleOauthClientId())
+                            + urlEncode(config.oidcClientId())
                             + "&grant_type=refresh_token"
                             + "&refresh_token="
                             + urlEncode(current.refreshToken());
             try {
-                JSONObject tokenJson = postTokenRequest(refreshBody);
+                JSONObject tokenJson = postTokenRequest(config.oidcTokenEndpoint(), refreshBody);
                 AuthSession refreshed = parseAndVerifyTokenResponse(tokenJson, current.refreshToken());
                 synchronized (EXCHANGE_LOCK) {
                     if (authEpoch != startEpoch) {
@@ -719,18 +721,17 @@ public final class GooglePkceAuthManager {
         }
 
         IdTokenClaims claims = parseIdTokenClaims(idToken);
-        if (!"https://accounts.google.com".equals(claims.iss)
-                && !"accounts.google.com".equals(claims.iss)) {
+        if (!matchesConfiguredIssuer(claims.iss, config.oidcIssuer())) {
             throw new OAuthPermanentException(
                     401, "invalid_issuer", "Rejected OIDC id_token with unexpected issuer");
         }
-        if (!config.googleOauthClientId().equals(claims.aud)) {
+        if (!config.oidcClientId().equals(claims.aud)) {
             throw new OAuthPermanentException(
                     401, "invalid_audience", "Rejected OIDC id_token with mismatched audience");
         }
         if (!claims.emailVerified || claims.email.isEmpty() || claims.sub.isEmpty()) {
             throw new OAuthPermanentException(
-                    403, "unverified_email", "Google Account email must be verified");
+                    403, "unverified_email", "OIDC account email must be verified");
         }
         long nowSec = System.currentTimeMillis() / 1000L;
         if (claims.exp + 30L <= nowSec) {
@@ -741,7 +742,7 @@ public final class GooglePkceAuthManager {
             throw new OAuthPermanentException(
                     403,
                     "account_lock_mismatch",
-                    "Account lock tripped: Google Account is not authorized for this APK");
+                    "Account lock tripped: OIDC account is not authorized for this APK");
         }
 
         return new AuthSession(
@@ -754,8 +755,36 @@ public final class GooglePkceAuthManager {
                 claims.exp);
     }
 
+    private static boolean matchesConfiguredIssuer(String claimIss, String configuredIssuerList) {
+        if (claimIss == null || claimIss.trim().isEmpty()
+                || configuredIssuerList == null || configuredIssuerList.trim().isEmpty()) {
+            return false;
+        }
+        String normClaim = claimIss.trim();
+        String[] allowed = configuredIssuerList.split(",");
+        for (int i = 0; i < allowed.length; i++) {
+            String cand = allowed[i].trim();
+            if (cand.isEmpty()) {
+                continue;
+            }
+            if (cand.equals(normClaim)) {
+                return true;
+            }
+            if (cand.startsWith("https://")) {
+                String bare = cand.substring("https://".length());
+                if (bare.endsWith("/")) {
+                    bare = bare.substring(0, bare.length() - 1);
+                }
+                if (!bare.isEmpty() && bare.equals(normClaim)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private boolean verifyAllowedAccountLock(String sub, String email) {
-        String expectedHash = config.allowedGoogleEmailHash();
+        String expectedHash = config.allowedOidcIdentityHash();
         if (config.lockedProductionBuild()
                 && (expectedHash == null || expectedHash.trim().isEmpty())) {
             return false;
@@ -794,13 +823,16 @@ public final class GooglePkceAuthManager {
         }
     }
 
-    private static JSONObject postTokenRequest(String formBody) throws IOException {
+    private static JSONObject postTokenRequest(String tokenEndpoint, String formBody) throws IOException {
+        if (tokenEndpoint == null || !tokenEndpoint.startsWith("https://")) {
+            throw new IOException("OIDC_TOKEN_ENDPOINT is not configured in 0600 runtime config");
+        }
         HttpsURLConnection conn = null;
         try {
-            // oauth2.googleapis.com uses Google Trust Services short-lived rotating GFE certs;
+            // OIDC provider token endpoints use short-lived rotating TLS certs;
             // leaf/intermediate pinning causes outages on rotation. Protected by system CAs, HTTPS
             // hostname verification, PKCE S256, and server-side OIDC RS256/ES256 JWKS verification.
-            java.net.URL url = new java.net.URL(GOOGLE_TOKEN_ENDPOINT);
+            java.net.URL url = new java.net.URL(tokenEndpoint);
             conn = (HttpsURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(HTTP_TIMEOUT_MS);
@@ -835,7 +867,7 @@ public final class GooglePkceAuthManager {
             }
             return new JSONObject(bodyText);
         } catch (JSONException e) {
-            throw new IOException("Malformed JSON from Google OAuth token endpoint", e);
+            throw new IOException("Malformed JSON from OIDC token endpoint", e);
         } finally {
             if (conn != null) {
                 conn.disconnect();

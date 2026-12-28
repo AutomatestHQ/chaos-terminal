@@ -16,6 +16,7 @@ import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -81,6 +82,26 @@ public final class PinnedMtlsFactory {
         } catch (RuntimeException ex) {
             return false;
         }
+    }
+
+    public static boolean verifySpkiPinConstantTime(
+            X509Certificate cert, Collection<String> expectedSpkiSha256HexSet) {
+        if (cert == null || expectedSpkiSha256HexSet == null || expectedSpkiSha256HexSet.isEmpty()) {
+            return false;
+        }
+        final String actual;
+        try {
+            actual = computeSpkiSha256Hex(cert);
+        } catch (RuntimeException ex) {
+            return false;
+        }
+        boolean matched = false;
+        for (String expected : expectedSpkiSha256HexSet) {
+            if (expected != null && LockHashEngine.constantTimeEqualsHex(actual, expected)) {
+                matched = true;
+            }
+        }
+        return matched;
     }
 
     public static SSLContext createPinnedSslContext(
@@ -165,6 +186,52 @@ public final class PinnedMtlsFactory {
         return createPinnedSslContext(kmf.getKeyManagers(), pinnedServerSpkiSha256Hex);
     }
 
+    public static SSLContext createPinnedSslContext(
+            KeyStore identityKeyStore,
+            char[] keyPassword,
+            Collection<String> expectedPeerSpkiSha256HexSet
+    ) {
+        if (identityKeyStore == null) {
+            throw new IllegalArgumentException("identityKeyStore must not be null");
+        }
+        if (keyPassword == null) {
+            throw new IllegalArgumentException("keyPassword must not be null");
+        }
+        if (expectedPeerSpkiSha256HexSet == null || expectedPeerSpkiSha256HexSet.isEmpty()) {
+            throw new IllegalArgumentException("expectedPeerSpkiSha256HexSet must not be null or empty");
+        }
+        List<byte[]> pinBytesList = new ArrayList<>(expectedPeerSpkiSha256HexSet.size());
+        for (String hex : expectedPeerSpkiSha256HexSet) {
+            if (hex == null || hex.trim().isEmpty()) {
+                continue;
+            }
+            byte[] decoded = LockHashEngine.decodeHex(hex.trim());
+            if (decoded.length != 32) {
+                throw new IllegalArgumentException(
+                        "expectedPeerSpkiSha256Hex must decode to 32 bytes (64 hex chars), got " + decoded.length
+                );
+            }
+            pinBytesList.add(decoded);
+        }
+        if (pinBytesList.isEmpty()) {
+            throw new IllegalArgumentException("expectedPeerSpkiSha256HexSet must contain at least one valid pin");
+        }
+        try {
+            KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            kmf.init(identityKeyStore, keyPassword);
+            KeyManager[] kms = kmf.getKeyManagers();
+            if (kms == null || kms.length == 0) {
+                throw new GeneralSecurityException("mTLS KeyManager[] must not be null or empty");
+            }
+            TrustManager pinnedTrustManager = new SpkiPinnedTrustManager(pinBytesList);
+            SSLContext sslContext = SSLContext.getInstance(TLS_PROTOCOL);
+            sslContext.init(kms, new TrustManager[]{pinnedTrustManager}, new SecureRandom());
+            return sslContext;
+        } catch (GeneralSecurityException ex) {
+            throw new IllegalStateException("Failed to initialize pinned TLSv1.3 SSLContext", ex);
+        }
+    }
+
     public static SSLContext createServerSslContext(
             KeyStore serverKeyStore,
             char[] keyPassword,
@@ -172,6 +239,21 @@ public final class PinnedMtlsFactory {
     ) throws GeneralSecurityException {
         try {
             return createPinnedSslContext(serverKeyStore, keyPassword, pinnedClientSpkiSha256Hex);
+        } catch (IllegalStateException ex) {
+            if (ex.getCause() instanceof GeneralSecurityException gse) {
+                throw gse;
+            }
+            throw ex;
+        }
+    }
+
+    public static SSLContext createServerSslContext(
+            KeyStore serverKeyStore,
+            char[] keyPassword,
+            Collection<String> pinnedClientSpkiSha256HexSet
+    ) throws GeneralSecurityException {
+        try {
+            return createPinnedSslContext(serverKeyStore, keyPassword, pinnedClientSpkiSha256HexSet);
         } catch (IllegalStateException ex) {
             if (ex.getCause() instanceof GeneralSecurityException gse) {
                 throw gse;
@@ -308,16 +390,27 @@ public final class PinnedMtlsFactory {
     }
 
     static final class SpkiPinnedTrustManager extends X509ExtendedTrustManager {
-        private final byte[] expectedSpkiSha256;
+        private final List<byte[]> expectedSpkiSha256List;
 
         SpkiPinnedTrustManager(byte[] expectedSpkiSha256) {
-            if (expectedSpkiSha256 == null || expectedSpkiSha256.length != 32) {
-                throw new IllegalArgumentException(
-                        "expectedSpkiSha256 must be 32 bytes (SHA-256), got "
-                                + (expectedSpkiSha256 == null ? "null" : expectedSpkiSha256.length)
-                );
+            this(Collections.singletonList(expectedSpkiSha256));
+        }
+
+        SpkiPinnedTrustManager(List<byte[]> expectedSpkiSha256List) {
+            if (expectedSpkiSha256List == null || expectedSpkiSha256List.isEmpty()) {
+                throw new IllegalArgumentException("expectedSpkiSha256List must not be null or empty");
             }
-            this.expectedSpkiSha256 = expectedSpkiSha256.clone();
+            List<byte[]> copy = new ArrayList<>(expectedSpkiSha256List.size());
+            for (byte[] pin : expectedSpkiSha256List) {
+                if (pin == null || pin.length != 32) {
+                    throw new IllegalArgumentException(
+                            "expectedSpkiSha256 must be 32 bytes (SHA-256), got "
+                                    + (pin == null ? "null" : pin.length)
+                    );
+                }
+                copy.add(pin.clone());
+            }
+            this.expectedSpkiSha256List = Collections.unmodifiableList(copy);
         }
 
         @Override
@@ -393,7 +486,13 @@ public final class PinnedMtlsFactory {
                 throw new CertificateException("Failed to compute peer leaf SPKI SHA-256", ex);
             }
             byte[] actualBytes = LockHashEngine.decodeHex(actualHex);
-            if (!MessageDigest.isEqual(actualBytes, expectedSpkiSha256)) {
+            boolean matched = false;
+            for (byte[] expected : expectedSpkiSha256List) {
+                if (MessageDigest.isEqual(actualBytes, expected)) {
+                    matched = true;
+                }
+            }
+            if (!matched) {
                 throw new CertificateException("Peer leaf SPKI SHA-256 does not match pinned fingerprint");
             }
         }

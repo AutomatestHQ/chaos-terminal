@@ -1,7 +1,7 @@
 package io.shafthq.chaosterm.core;
 
 /**
- * Zero-AAR Gemini Live companion contract: 48 KiB frame cap, surface-specific
+ * Zero-AAR Live companion contract: 48 KiB frame cap, surface-specific
  * {@code thinking_level} casing, ZDR resumption gate, and 7-class error scrub.
  * Android minSdk 29: no {@code isBlank}/{@code strip}/{@code List.of}/{@code Map.of}.
  */
@@ -13,7 +13,7 @@ public final class LiveCompanionConfig {
     public static final int KEEPALIVE_PCM_BYTES = 8_000;
     public static final String SURFACE_LIVE_INTERACTIONS = "LiveInteractions";
     public static final String SURFACE_BIDI_GENERATE_CONTENT = "BidiGenerateContent";
-    public static final String DEFAULT_MODEL = "models/gemini-2.0-flash-live-001";
+    public static final String DEFAULT_MODEL = "models/live-companion-v1";
     public static final String DEFAULT_THINKING_LEVEL = "minimal";
     public static final String AUDIO_PCM_MIME = "audio/pcm;rate=16000";
     public static final String VIDEO_JPEG_MIME = "image/jpeg";

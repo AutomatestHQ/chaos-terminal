@@ -11,7 +11,7 @@ import java.util.regex.Pattern;
 
 /**
  * Pure zero-Android-dependency 3-stage TUI clickable-item shortcut synthesizer covering {@code agy}
- * (Tier-0) and all 7 sibling interactive ChaosEngine providers ({@code claude}, {@code gemini},
+ * (Tier-0) and sibling interactive ChaosEngine providers ({@code claude}, {@code codex},
  * {@code codex}, {@code grok}, {@code copilot}, {@code opencode}, {@code cursor}).
  */
 public final class TuiClickableItemResolver {
@@ -119,7 +119,7 @@ public final class TuiClickableItemResolver {
             Pattern.compile("^\\s*(?:[❯›▸\\*]|\\(\\s*[*xX•]\\s*\\)|\\[\\s*[*xX•]\\s*\\])");
     private static final Pattern STATUS_MODE_BADGE_PATTERN =
             Pattern.compile(
-                    "(?i)(?:\\bauto\\s*[·•|]\\s*Orchestrator\\b|\\bOrchestrator\\s*[·•|]\\s*Gemini\\b|"
+                    "(?i)(?:\\bauto\\s*[·•|]\\s*Orchestrator\\b|\\bOrchestrator\\s*[·•|]\\s*Agent\\b|"
                             + "◉\\s*Plan\\b|\\bBuild\\s*[·•|]\\s*Plan\\b|\\bPlan\\s*[·•|]\\s*Build\\b|"
                             + "\\bbypass\\s+permissions\\b|\\baccept\\s+edits\\b|"
                             + "\\b(?:plan|act|auto|yolo)\\s+mode\\b|"
@@ -830,8 +830,8 @@ public final class TuiClickableItemResolver {
                 }
                 yield singleStep("tray_overflow_claude_down", down, false, "Focus tray (↓)");
             }
-            case GEMINI -> singleStep(
-                    "tray_overflow_gemini",
+            case CLI_AGENT -> singleStep(
+                    "tray_overflow_cli_agent",
                     encodeCtrl('l', provider, kittyFlags),
                     false,
                     "Ctrl+L");
@@ -913,8 +913,8 @@ public final class TuiClickableItemResolver {
                 }
                 yield new TuiShortcutPlan("tray_row_claude", steps, "Select subagent #" + k);
             }
-            case GEMINI -> singleStep(
-                    "tray_row_gemini", encodeCtrl('b', provider, kittyFlags), false, "Ctrl+B");
+            case CLI_AGENT -> singleStep(
+                    "tray_row_cli_agent", encodeCtrl('b', provider, kittyFlags), false, "Ctrl+B");
             case CODEX -> singleStep(
                     "tray_row_codex", encodeCtrl('t', provider, kittyFlags), false, "Ctrl+T");
             case GROK -> singleStep(
@@ -995,8 +995,8 @@ public final class TuiClickableItemResolver {
                 }
                 yield singleStep("confirm_row_claude_down", down, false, "Down");
             }
-            case GEMINI -> singleStep(
-                    "confirm_row_gemini",
+            case CLI_AGENT -> singleStep(
+                    "confirm_row_cli_agent",
                     encodeSpecial(SpecialKey.TAB, false, decckm, provider, kittyFlags),
                     false,
                     "Tab");
@@ -1043,7 +1043,7 @@ public final class TuiClickableItemResolver {
             int mouseTrackingMode,
             boolean sgrMouseEncoding) {
         return switch (provider) {
-            case AGY, CLAUDE, GEMINI, COPILOT -> singleStep(
+            case AGY, CLAUDE, CLI_AGENT, COPILOT -> singleStep(
                     "tool_expand_ctrl_o",
                     encodeCtrl('o', provider, kittyFlags),
                     false,
@@ -1098,7 +1098,7 @@ public final class TuiClickableItemResolver {
                 }
                 yield TuiShortcutPlan.EMPTY;
             }
-            case CLAUDE, GEMINI, GROK, CODEX -> singleStep(
+            case CLAUDE, CLI_AGENT, GROK, CODEX -> singleStep(
                     "todo_ctrl_t", encodeCtrl('t', provider, kittyFlags), false, "Ctrl+T");
             case COPILOT -> multiStep(
                     "todo_copilot",
@@ -1174,8 +1174,8 @@ public final class TuiClickableItemResolver {
         Matcher numM = MENU_ROW_NUMBERED_PATTERN.matcher(line);
         if (numM.find()) {
             String digit = numM.group(4);
-            if (provider == AgentKind.GEMINI) {
-                return singleStep("menu_gemini_digit_" + digit, digit, false, "Option " + digit);
+            if (provider == AgentKind.CLI_AGENT) {
+                return singleStep("menu_cli_agent_digit_" + digit, digit, false, "Option " + digit);
             }
             return buildVerticalMenuPlan(screenLines, rowIdx, decckm, provider, kittyFlags);
         }

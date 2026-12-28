@@ -54,6 +54,7 @@ jobs:
         run: |
           python -m py_compile \
             scripts/ci_governance_gate.py \
+            scripts/ci_neutrality_gate.py \
             scripts/test_ci_governance_gate.py \
             scripts/retro_ledger.py \
             scripts/test_retro_ledger.py \
@@ -111,6 +112,7 @@ jobs:
           python scripts/test_mobile_tap_task_reel_dispatcher.py
           python scripts/test_terminal_micro_motion_and_a11y_gate.py
           python scripts/ci_governance_gate.py --all
+          python scripts/ci_neutrality_gate.py
 
       - name: Execute Python + Java PBKDF2 / SPKI / TLSv1.3 mTLS Parity Suite
         run: |

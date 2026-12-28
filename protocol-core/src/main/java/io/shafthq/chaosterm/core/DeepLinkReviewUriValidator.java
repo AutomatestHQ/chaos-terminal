@@ -1,12 +1,15 @@
 package io.shafthq.chaosterm.core;
 
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Objects;
 
 /**
- * Fail-closed {@code chaosterm://review/<review_id>} validator. Rejects traversal, control chars,
- * homoglyphs, duplicate query keys, fragments, and oversized identifiers before any UI bind.
+ * Fail-closed {@code chaosterm://review/<review_id>}, {@code chaosterm://local}, and
+ * {@code chaosterm://connect?...} validator. Rejects traversal, control chars, homoglyphs,
+ * duplicate query keys, fragments, and oversized identifiers before any UI bind.
  */
 public final class DeepLinkReviewUriValidator {
 
@@ -15,6 +18,17 @@ public final class DeepLinkReviewUriValidator {
     public static final int MAX_REVIEW_ID_CHARS = 64;
 
     public record ReviewLink(String reviewId, String nonce, long expiresAtEpochMs) {}
+
+    public record LocalLink(String cwd, String label) {}
+
+    public record ConnectLink(
+            String host,
+            int port,
+            String serverSpkiSha256Hex,
+            String nextServerSpkiSha256Hex,
+            String internetEndpoint,
+            String displayName,
+            String osFamily) {}
 
     private DeepLinkReviewUriValidator() {}
 
@@ -99,6 +113,210 @@ public final class DeepLinkReviewUriValidator {
         } catch (RuntimeException ex) {
             return false;
         }
+    }
+
+    public static LocalLink parseLocal(String raw) {
+        Objects.requireNonNull(raw, "uri");
+        if (raw.length() > MAX_URI_CHARS) {
+            throw new IllegalArgumentException("local URI exceeds length cap");
+        }
+        rejectDangerousChars(raw);
+        URI uri;
+        try {
+            uri = URI.create(raw.trim());
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("local URI is malformed");
+        }
+        if (!"chaosterm".equalsIgnoreCase(uri.getScheme()) || !"local".equalsIgnoreCase(uri.getHost())) {
+            throw new IllegalArgumentException("local URI must be chaosterm://local");
+        }
+        if (uri.getRawFragment() != null) {
+            throw new IllegalArgumentException("local URI must not carry a fragment");
+        }
+        if (uri.getRawUserInfo() != null) {
+            throw new IllegalArgumentException("local URI must not carry userinfo");
+        }
+        String path = uri.getPath();
+        if (path != null && !path.isEmpty() && !"/".equals(path)) {
+            throw new IllegalArgumentException("local URI must not carry unexpected path segments");
+        }
+        String cwd = "";
+        String label = "";
+        String query = uri.getRawQuery();
+        if (query != null && !query.isEmpty()) {
+            boolean sawCwd = false;
+            boolean sawLabel = false;
+            String[] parts = query.split("&");
+            for (int i = 0; i < parts.length; i++) {
+                String part = parts[i];
+                int eq = part.indexOf('=');
+                String key = (eq < 0 ? part : part.substring(0, eq)).toLowerCase(Locale.ROOT);
+                String value = eq < 0 ? "" : decodeQueryValue(part.substring(eq + 1));
+                if ("cwd".equals(key)) {
+                    if (sawCwd) {
+                        throw new IllegalArgumentException("duplicate query key");
+                    }
+                    sawCwd = true;
+                    rejectDangerousChars(value);
+                    if (value.contains("..") || value.contains("\\") || value.length() > 256) {
+                        throw new IllegalArgumentException("unsafe local cwd parameter");
+                    }
+                    if (!value.isEmpty() && !value.startsWith("/")) {
+                        throw new IllegalArgumentException("local cwd must be an absolute path");
+                    }
+                    cwd = value;
+                } else if ("label".equals(key)) {
+                    if (sawLabel) {
+                        throw new IllegalArgumentException("duplicate query key");
+                    }
+                    sawLabel = true;
+                    rejectDangerousChars(value);
+                    if (value.length() > 48) {
+                        throw new IllegalArgumentException("local label exceeds 48 chars");
+                    }
+                    label = value.trim();
+                } else {
+                    throw new IllegalArgumentException("unsupported local query key");
+                }
+            }
+        }
+        return new LocalLink(cwd, label);
+    }
+
+    public static boolean isLocalUri(String raw) {
+        try {
+            parseLocal(raw);
+            return true;
+        } catch (RuntimeException ex) {
+            return false;
+        }
+    }
+
+    public static ConnectLink parseConnect(String raw) {
+        Objects.requireNonNull(raw, "uri");
+        if (raw.length() > MAX_URI_CHARS) {
+            throw new IllegalArgumentException("connect URI exceeds length cap");
+        }
+        rejectDangerousChars(raw);
+        URI uri;
+        try {
+            uri = URI.create(raw.trim());
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("connect URI is malformed");
+        }
+        if (!"chaosterm".equalsIgnoreCase(uri.getScheme()) || !"connect".equalsIgnoreCase(uri.getHost())) {
+            throw new IllegalArgumentException("connect URI must be chaosterm://connect?...");
+        }
+        if (uri.getRawFragment() != null) {
+            throw new IllegalArgumentException("connect URI must not carry a fragment");
+        }
+        if (uri.getRawUserInfo() != null) {
+            throw new IllegalArgumentException("connect URI must not carry userinfo");
+        }
+        String query = uri.getRawQuery();
+        if (query == null || query.isEmpty()) {
+            throw new IllegalArgumentException("connect URI requires query parameters");
+        }
+        String host = "";
+        int port = 9443;
+        String spki = "";
+        String nextSpki = "";
+        String wss = "";
+        String name = "";
+        String osFamily = "linux";
+        java.util.HashSet<String> seenKeys = new java.util.HashSet<>();
+        String[] parts = query.split("&");
+        for (int i = 0; i < parts.length; i++) {
+            String part = parts[i];
+            int eq = part.indexOf('=');
+            String key = (eq < 0 ? part : part.substring(0, eq)).toLowerCase(Locale.ROOT);
+            String value = eq < 0 ? "" : decodeQueryValue(part.substring(eq + 1)).trim();
+            if (!seenKeys.add(key)) {
+                throw new IllegalArgumentException("duplicate query key");
+            }
+            rejectDangerousChars(value);
+            switch (key) {
+                case "host":
+                    host = value;
+                    break;
+                case "port":
+                    try {
+                        port = Integer.parseInt(value);
+                    } catch (NumberFormatException ex) {
+                        throw new IllegalArgumentException("connect port must be numeric");
+                    }
+                    if (port < 1 || port > 65535) {
+                        throw new IllegalArgumentException("connect port out of range");
+                    }
+                    break;
+                case "spki":
+                    spki = validateHex64(value, "spki");
+                    break;
+                case "next_spki":
+                    nextSpki = value.isEmpty() ? "" : validateHex64(value, "next_spki");
+                    break;
+                case "wss":
+                    if (!value.isEmpty() && !value.startsWith("wss://")) {
+                        throw new IllegalArgumentException("connect wss endpoint must use wss://");
+                    }
+                    wss = value;
+                    break;
+                case "name":
+                    if (value.length() > 48) {
+                        throw new IllegalArgumentException("connect name exceeds 48 chars");
+                    }
+                    name = value;
+                    break;
+                case "os":
+                    String normOs = value.toLowerCase(Locale.ROOT);
+                    if (!"linux".equals(normOs) && !"macos".equals(normOs) && !"windows".equals(normOs)) {
+                        throw new IllegalArgumentException("unsupported connect os family");
+                    }
+                    osFamily = normOs;
+                    break;
+                default:
+                    throw new IllegalArgumentException("unsupported connect query key");
+            }
+        }
+        if (host.isEmpty() || SingleQrPairingCodec.isWildcardHost(host) || host.length() > 128) {
+            throw new IllegalArgumentException("connect host is required and must be valid");
+        }
+        if (spki.isEmpty()) {
+            throw new IllegalArgumentException("connect spki is required");
+        }
+        return new ConnectLink(host, port, spki, nextSpki, wss, name, osFamily);
+    }
+
+    public static boolean isConnectUri(String raw) {
+        try {
+            parseConnect(raw);
+            return true;
+        } catch (RuntimeException ex) {
+            return false;
+        }
+    }
+
+    private static String decodeQueryValue(String raw) {
+        try {
+            return URLDecoder.decode(raw, StandardCharsets.UTF_8.name());
+        } catch (Exception ex) {
+            throw new IllegalArgumentException("invalid percent encoding in query");
+        }
+    }
+
+    private static String validateHex64(String raw, String field) {
+        String lower = raw.toLowerCase(Locale.ROOT);
+        if (lower.length() != 64) {
+            throw new IllegalArgumentException(field + " must be 64 hex chars");
+        }
+        for (int i = 0; i < 64; i++) {
+            char c = lower.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            if (!hex) {
+                throw new IllegalArgumentException(field + " contains non-hex char");
+            }
+        }
+        return lower;
     }
 
     private static void rejectReviewId(String reviewId) {

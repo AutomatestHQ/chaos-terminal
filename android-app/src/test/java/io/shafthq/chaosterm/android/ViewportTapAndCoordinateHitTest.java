@@ -129,7 +129,7 @@ public final class ViewportTapAndCoordinateHitTest {
         Assert.assertEquals(model.resolvedAgentKind(), AgentKind.CLAUDE);
 
         // Specific viewport match overrides server agentKind (e.g. ssh/tmux running agy)
-        model.buffer().appendAnsi("auto · Orchestrator · Gemini Neon\r\n");
+        model.buffer().appendAnsi("auto · Orchestrator · Agent\r\n");
         Assert.assertEquals(model.resolvedAgentKind(), AgentKind.AGY);
 
         // Clearing server kind while staying on non-shell output retains sticky AGY

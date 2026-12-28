@@ -44,9 +44,9 @@ public final class AndroidClientWireCompatibilityTest {
     private static final String CHAOS_PREIMAGE = "a8:5e:45:aa:bb:cc|0123456789abcdef0123456789abcdef|dev-workstation";
     private static final String PHONE_WIFI_MAC = "24:fc:e5:11:22:33";
     private static final String PHONE_ENROLL_SEAL = "A1B2-C3D4-E5F6-0718";
-    private static final String GOOGLE_SUB = "100000000000000000000";
-    private static final String GOOGLE_EMAIL = "owner.host@example.com";
-    private static final String OAUTH_CLIENT_ID = "987654321-mobileclient.apps.googleusercontent.com";
+    private static final String OIDC_SUB = "100000000000000000000";
+    private static final String OIDC_EMAIL = "owner.host@example.com";
+    private static final String OAUTH_CLIENT_ID = "987654321-mobileclient.apps.example.invalid";
 
     @Test(groups = "posix-pty")
     public void verifyAndroidMtlsWsClientProtocolEndToEnd() throws Exception {
@@ -68,13 +68,13 @@ public final class AndroidClientWireCompatibilityTest {
         String hostHwHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, CHAOS_PREIMAGE);
         String phoneMacHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, PHONE_WIFI_MAC);
         String phoneDevHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, PHONE_ENROLL_SEAL);
-        String googleIdHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, GOOGLE_SUB + "|" + GOOGLE_EMAIL);
+        String oidcIdHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, OIDC_SUB + "|" + OIDC_EMAIL);
 
         BuildLockConfig serverCfg = new BuildLockConfig(
-                SALT_HEX, hostHwHash, phoneMacHash, phoneDevHash, googleIdHash,
+                SALT_HEX, hostHwHash, phoneMacHash, phoneDevHash, oidcIdHash,
                 OAUTH_CLIENT_ID, clientSpkiHex, serverP12.toString(), ksPass, false, true);
 
-        // Prepare RSA-2048 OIDC ID token & mock Google JWKS
+        // Prepare RSA-2048 OIDC ID token & mock OIDC JWKS
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
         kpg.initialize(2048);
         KeyPair oidcKp = kpg.generateKeyPair();
@@ -83,9 +83,9 @@ public final class AndroidClientWireCompatibilityTest {
                 + "\"kid\":\"gkey-1\",\"n\":\"" + b64UrlUnsigned(rsaPub.getModulus())
                 + "\",\"e\":\"" + b64UrlUnsigned(rsaPub.getPublicExponent()) + "\"}]}";
 
-        GoogleOidcVerifier oidcVerifier = new GoogleOidcVerifier(
-                serverCfg,
-                () -> new GoogleOidcVerifier.JwksResponse(jwksJson, Optional.of("max-age=3600")),
+        OidcTokenVerifier oidcVerifier = new OidcTokenVerifier(
+                serverCfg.withOidcEndpoints("https://idp.example.invalid", "https://idp.example.invalid/jwks"),
+                () -> new OidcTokenVerifier.JwksResponse(jwksJson, Optional.of("max-age=3600")),
                 Clock.systemUTC());
         KernelArpMacGate arpGate = new KernelArpMacGate(
                 serverCfg,
@@ -101,7 +101,7 @@ public final class AndroidClientWireCompatibilityTest {
             server.start();
             int port = server.boundPort();
 
-            String idToken = signRs256Jwt(oidcKp, "gkey-1", OAUTH_CLIENT_ID, GOOGLE_SUB, GOOGLE_EMAIL);
+            String idToken = signRs256Jwt(oidcKp, "gkey-1", OAUTH_CLIENT_ID, OIDC_SUB, OIDC_EMAIL);
 
             try (SSLSocket cliSock = PinnedMtlsFactory.connectPinnedTls13Socket(
                     cliSsl, "127.0.0.1", port, 5000, 5000)) {
@@ -177,7 +177,7 @@ public final class AndroidClientWireCompatibilityTest {
                 }
                 Assert.assertNotNull(newSessionId, "Expected createdSessionId from SESSION_START");
 
-                // 5. Send Gemini Chat Bubble command with 24-bit TrueColor ANSI Ion Blue (#2F7DFF = 47,125,255)
+                // 5. Send Agent Chat Bubble command with 24-bit TrueColor ANSI Ion Blue (#2F7DFF = 47,125,255)
                 String cmd = "printf '\\033[1;38;2;47;125;255mQUANTUM_MOBILE_OK\\033[0m\\n'\n";
                 String cmdB64 = Base64.getEncoder().encodeToString(cmd.getBytes(StandardCharsets.UTF_8));
                 writeMaskedText(out, "{\"type\":\"SESSION_INPUT\",\"sessionId\":\"" + newSessionId
@@ -233,10 +233,10 @@ public final class AndroidClientWireCompatibilityTest {
         String hostHwHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, CHAOS_PREIMAGE);
         String phoneMacHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, PHONE_WIFI_MAC);
         String phoneSerialHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, "TESTSERIAL999");
-        String googleIdHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, GOOGLE_SUB + "|" + GOOGLE_EMAIL);
+        String oidcIdHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, OIDC_SUB + "|" + OIDC_EMAIL);
 
         BuildLockConfig serverCfg = new BuildLockConfig(
-                SALT_HEX, hostHwHash, phoneMacHash, phoneSerialHash, googleIdHash,
+                SALT_HEX, hostHwHash, phoneMacHash, phoneSerialHash, oidcIdHash,
                 OAUTH_CLIENT_ID, cliId.spkiSha256Hex(), serverP12.toString(), ksPass, false, true);
 
         // Verify hybrid KernelArpMacGate admits public Internet WAN IP (e.g. 156.204.10.25 Egypt 5G) into crypto gate
@@ -266,9 +266,9 @@ public final class AndroidClientWireCompatibilityTest {
                 + "\"kid\":\"gkey-wan\",\"n\":\"" + b64UrlUnsigned(rsaPub.getModulus())
                 + "\",\"e\":\"" + b64UrlUnsigned(rsaPub.getPublicExponent()) + "\"}]}";
 
-        GoogleOidcVerifier oidcVerifier = new GoogleOidcVerifier(
-                serverCfg,
-                () -> new GoogleOidcVerifier.JwksResponse(jwksJson, Optional.of("max-age=3600")),
+        OidcTokenVerifier oidcVerifier = new OidcTokenVerifier(
+                serverCfg.withOidcEndpoints("https://idp.example.invalid", "https://idp.example.invalid/jwks"),
+                () -> new OidcTokenVerifier.JwksResponse(jwksJson, Optional.of("max-age=3600")),
                 Clock.systemUTC());
         SSLContext srvSsl = PinnedMtlsFactory.createServerSslContext(srvKs, ksPass, cliId.spkiSha256Hex());
 
@@ -305,7 +305,7 @@ public final class AndroidClientWireCompatibilityTest {
                 String replyJson = readUnmaskedText(in);
                 PinnedEcdhE2eeChannel e2ee = clientHs.completeWithServerReply(replyJson);
 
-                String idToken = signRs256Jwt(oidcKp, "gkey-wan", OAUTH_CLIENT_ID, GOOGLE_SUB, GOOGLE_EMAIL);
+                String idToken = signRs256Jwt(oidcKp, "gkey-wan", OAUTH_CLIENT_ID, OIDC_SUB, OIDC_EMAIL);
                 String clientNonceHex = "fedcba9876543210fedcba9876543210";
                 long ts = System.currentTimeMillis();
                 String clientAndroidIdHash = LockHashEngine.deriveHashHex(SALT_HEX, "aid-wan|mobile-client|DEV-PHONE-01");
@@ -411,7 +411,7 @@ public final class AndroidClientWireCompatibilityTest {
     private static String signRs256Jwt(KeyPair kp, String kid, String aud, String sub, String email) throws Exception {
         long now = Instant.now().getEpochSecond();
         String header = "{\"alg\":\"RS256\",\"typ\":\"JWT\",\"kid\":\"" + kid + "\"}";
-        String payload = "{\"iss\":\"https://accounts.google.com\",\"aud\":\"" + aud
+        String payload = "{\"iss\":\"https://idp.example.invalid\",\"aud\":\"" + aud
                 + "\",\"sub\":\"" + sub + "\",\"email\":\"" + email
                 + "\",\"email_verified\":true,\"iat\":" + now + ",\"exp\":" + (now + 3600) + "}";
         Base64.Encoder enc = Base64.getUrlEncoder().withoutPadding();
@@ -522,7 +522,7 @@ public final class AndroidClientWireCompatibilityTest {
     private static String signRsaJwt(java.security.PrivateKey priv, String kid, String aud, String sub, String email, long nowSec) throws Exception {
         java.util.Base64.Encoder enc = java.util.Base64.getUrlEncoder().withoutPadding();
         String h = enc.encodeToString(("{\"alg\":\"RS256\",\"kid\":\"" + kid + "\",\"typ\":\"JWT\"}").getBytes(StandardCharsets.UTF_8));
-        String p = enc.encodeToString(("{\"iss\":\"https://accounts.google.com\",\"aud\":\"" + aud
+        String p = enc.encodeToString(("{\"iss\":\"https://idp.example.invalid\",\"aud\":\"" + aud
                 + "\",\"sub\":\"" + sub + "\",\"email\":\"" + email + "\",\"email_verified\":true,\"iat\":"
                 + (nowSec - 5) + ",\"exp\":" + (nowSec + 3600) + "}").getBytes(StandardCharsets.UTF_8));
         java.security.Signature sig = java.security.Signature.getInstance("SHA256withRSA");
@@ -568,8 +568,8 @@ public final class AndroidClientWireCompatibilityTest {
         String hostLockHash = io.shafthq.chaosterm.core.LockHashEngine.computeSaltedHashHex(SALT_HEX, "host-hw-c3");
         String macHash = io.shafthq.chaosterm.core.LockHashEngine.computeSaltedHashHex(SALT_HEX, phoneMac);
         String devHash = io.shafthq.chaosterm.core.LockHashEngine.computeSaltedHashHex(SALT_HEX, "mobile-client-c3");
-        String clientId = "6602-c3.apps.googleusercontent.com";
-        String googleHash = io.shafthq.chaosterm.core.LockHashEngine.computeSaltedHashHex(SALT_HEX, "sub-c3|dev@example.com");
+        String clientId = "6602-c3.apps.example.invalid";
+        String oidcHash = io.shafthq.chaosterm.core.LockHashEngine.computeSaltedHashHex(SALT_HEX, "sub-c3|dev@example.com");
 
         Files.writeString(arpFile,
                 "IP address       HW type     Flags       HW address            Mask     Device\n"
@@ -577,7 +577,7 @@ public final class AndroidClientWireCompatibilityTest {
                 StandardCharsets.UTF_8);
 
         BuildLockConfig cfg = new BuildLockConfig(
-                SALT_HEX, hostLockHash, macHash, devHash, googleHash,
+                SALT_HEX, hostLockHash, macHash, devHash, oidcHash,
                 clientId, cliId.spkiSha256Hex(), srvP12.toString(), pass);
         javax.net.ssl.SSLContext srvSsl = io.shafthq.chaosterm.core.PinnedMtlsFactory.createServerSslContext(
                 srvKs, pass, cliId.spkiSha256Hex());
@@ -592,8 +592,7 @@ public final class AndroidClientWireCompatibilityTest {
         long nowSec = System.currentTimeMillis() / 1000L;
         String jwt = signRsaJwt(rsa.getPrivate(), "c3k", clientId, "sub-c3", "dev@example.com", nowSec);
 
-        GoogleOidcVerifier oidc = new GoogleOidcVerifier(
-                cfg, () -> new GoogleOidcVerifier.JwksResponse(jwks, java.util.Optional.of("max-age=600")), java.time.Clock.systemUTC());
+        OidcTokenVerifier oidc = new OidcTokenVerifier(cfg.withOidcEndpoints("https://idp.example.invalid", "https://idp.example.invalid/jwks"), () -> new OidcTokenVerifier.JwksResponse(jwks, java.util.Optional.of("max-age=600")), java.time.Clock.systemUTC());
         KernelArpMacGate arpGate = new KernelArpMacGate(cfg, arpFile, (a, t) -> java.util.Optional.empty(), false);
 
         try (PtySessionManager pty = new PtySessionManager(true, raceSock, "headless");
@@ -802,9 +801,9 @@ public final class AndroidClientWireCompatibilityTest {
             String hostHwHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, CHAOS_PREIMAGE);
             String phoneMacHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, PHONE_WIFI_MAC);
             String phoneSerialHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, "TESTSERIAL999");
-            String googleIdHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, GOOGLE_SUB + "|" + GOOGLE_EMAIL);
+            String oidcIdHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, OIDC_SUB + "|" + OIDC_EMAIL);
             BuildLockConfig serverCfg = new BuildLockConfig(
-                    SALT_HEX, hostHwHash, phoneMacHash, phoneSerialHash, googleIdHash,
+                    SALT_HEX, hostHwHash, phoneMacHash, phoneSerialHash, oidcIdHash,
                     OAUTH_CLIENT_ID, cliId.spkiSha256Hex(), serverP12.toString(), ksPass, false, true);
             KernelArpMacGate hybridGate = new KernelArpMacGate(
                     serverCfg, tmpDir.resolve("absent-arp"), (argv, t) -> Optional.empty(), false, false);
@@ -816,9 +815,9 @@ public final class AndroidClientWireCompatibilityTest {
             String jwksJson = "{\"keys\":[{\"kty\":\"RSA\",\"alg\":\"RS256\",\"use\":\"sig\","
                     + "\"kid\":\"gkey-wan\",\"n\":\"" + b64UrlUnsigned(rsaPub.getModulus())
                     + "\",\"e\":\"" + b64UrlUnsigned(rsaPub.getPublicExponent()) + "\"}]}";
-            GoogleOidcVerifier oidcVerifier = new GoogleOidcVerifier(
-                    serverCfg,
-                    () -> new GoogleOidcVerifier.JwksResponse(jwksJson, Optional.of("max-age=3600")),
+            OidcTokenVerifier oidcVerifier = new OidcTokenVerifier(
+                    serverCfg.withOidcEndpoints("https://idp.example.invalid", "https://idp.example.invalid/jwks"),
+                    () -> new OidcTokenVerifier.JwksResponse(jwksJson, Optional.of("max-age=3600")),
                     Clock.systemUTC());
             SSLContext srvSsl = PinnedMtlsFactory.createServerSslContext(srvKs, ksPass, cliId.spkiSha256Hex());
 
@@ -841,7 +840,7 @@ public final class AndroidClientWireCompatibilityTest {
                     String replyJson = readUnmaskedText(in);
                     PinnedEcdhE2eeChannel e2ee = clientHs.completeWithServerReply(replyJson);
 
-                    String idToken = signRs256Jwt(oidcKp, "gkey-wan", OAUTH_CLIENT_ID, GOOGLE_SUB, GOOGLE_EMAIL);
+                    String idToken = signRs256Jwt(oidcKp, "gkey-wan", OAUTH_CLIENT_ID, OIDC_SUB, OIDC_EMAIL);
                     String clientNonceHex = "0123456789abcdef0123456789abcdef";
                     long ts = System.currentTimeMillis();
                     String clientAndroidIdHash = LockHashEngine.deriveHashHex(SALT_HEX, "aid-wan|mobile-client|DEV-PHONE-01");
@@ -993,9 +992,9 @@ public final class AndroidClientWireCompatibilityTest {
             String hostHwHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, CHAOS_PREIMAGE);
             String phoneMacHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, PHONE_WIFI_MAC);
             String phoneSerialHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, "TESTSERIAL999");
-            String googleIdHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, GOOGLE_SUB + "|" + GOOGLE_EMAIL);
+            String oidcIdHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, OIDC_SUB + "|" + OIDC_EMAIL);
             BuildLockConfig serverCfg = new BuildLockConfig(
-                    SALT_HEX, hostHwHash, phoneMacHash, phoneSerialHash, googleIdHash,
+                    SALT_HEX, hostHwHash, phoneMacHash, phoneSerialHash, oidcIdHash,
                     OAUTH_CLIENT_ID, cliId.spkiSha256Hex(), serverP12.toString(), ksPass, false, true);
             KernelArpMacGate hybridGate = new KernelArpMacGate(
                     serverCfg, tmpDir.resolve("absent-arp"), (argv, t) -> Optional.empty(), false, false);
@@ -1007,9 +1006,9 @@ public final class AndroidClientWireCompatibilityTest {
             String jwksJson = "{\"keys\":[{\"kty\":\"RSA\",\"alg\":\"RS256\",\"use\":\"sig\","
                     + "\"kid\":\"gkey-2s\",\"n\":\"" + b64UrlUnsigned(rsaPub.getModulus())
                     + "\",\"e\":\"" + b64UrlUnsigned(rsaPub.getPublicExponent()) + "\"}]}";
-            GoogleOidcVerifier oidcVerifier = new GoogleOidcVerifier(
-                    serverCfg,
-                    () -> new GoogleOidcVerifier.JwksResponse(jwksJson, Optional.of("max-age=3600")),
+            OidcTokenVerifier oidcVerifier = new OidcTokenVerifier(
+                    serverCfg.withOidcEndpoints("https://idp.example.invalid", "https://idp.example.invalid/jwks"),
+                    () -> new OidcTokenVerifier.JwksResponse(jwksJson, Optional.of("max-age=3600")),
                     Clock.systemUTC());
             SSLContext srvSsl = PinnedMtlsFactory.createServerSslContext(srvKs, ksPass, cliId.spkiSha256Hex());
 
@@ -1031,7 +1030,7 @@ public final class AndroidClientWireCompatibilityTest {
                     writeMaskedText(out, clientHs.initFrameJson());
                     PinnedEcdhE2eeChannel e2ee = clientHs.completeWithServerReply(readUnmaskedText(in));
 
-                    String idToken = signRs256Jwt(oidcKp, "gkey-2s", OAUTH_CLIENT_ID, GOOGLE_SUB, GOOGLE_EMAIL);
+                    String idToken = signRs256Jwt(oidcKp, "gkey-2s", OAUTH_CLIENT_ID, OIDC_SUB, OIDC_EMAIL);
                     String clientNonceHex = "fedcba9876543210fedcba9876543210";
                     long ts = System.currentTimeMillis();
                     String clientAndroidIdHash = LockHashEngine.deriveHashHex(SALT_HEX, "aid-2s|mobile-client|DEV-PHONE-01");
@@ -1163,9 +1162,9 @@ public final class AndroidClientWireCompatibilityTest {
             String hostHwHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, CHAOS_PREIMAGE);
             String phoneMacHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, PHONE_WIFI_MAC);
             String phoneSerialHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, "TESTSERIAL999");
-            String googleIdHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, GOOGLE_SUB + "|" + GOOGLE_EMAIL);
+            String oidcIdHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, OIDC_SUB + "|" + OIDC_EMAIL);
             BuildLockConfig serverCfg = new BuildLockConfig(
-                    SALT_HEX, hostHwHash, phoneMacHash, phoneSerialHash, googleIdHash,
+                    SALT_HEX, hostHwHash, phoneMacHash, phoneSerialHash, oidcIdHash,
                     OAUTH_CLIENT_ID, cliId.spkiSha256Hex(), serverP12.toString(), ksPass, false, true);
             KernelArpMacGate hybridGate = new KernelArpMacGate(
                     serverCfg, tmpDir.resolve("absent-arp"), (argv, t) -> Optional.empty(), false, false);
@@ -1177,9 +1176,9 @@ public final class AndroidClientWireCompatibilityTest {
             String jwksJson = "{\"keys\":[{\"kty\":\"RSA\",\"alg\":\"RS256\",\"use\":\"sig\","
                     + "\"kid\":\"gkey-r2\",\"n\":\"" + b64UrlUnsigned(rsaPub.getModulus())
                     + "\",\"e\":\"" + b64UrlUnsigned(rsaPub.getPublicExponent()) + "\"}]}";
-            GoogleOidcVerifier oidcVerifier = new GoogleOidcVerifier(
-                    serverCfg,
-                    () -> new GoogleOidcVerifier.JwksResponse(jwksJson, Optional.of("max-age=3600")),
+            OidcTokenVerifier oidcVerifier = new OidcTokenVerifier(
+                    serverCfg.withOidcEndpoints("https://idp.example.invalid", "https://idp.example.invalid/jwks"),
+                    () -> new OidcTokenVerifier.JwksResponse(jwksJson, Optional.of("max-age=3600")),
                     Clock.systemUTC());
             SSLContext srvSsl = PinnedMtlsFactory.createServerSslContext(srvKs, ksPass, cliId.spkiSha256Hex());
 
@@ -1201,7 +1200,7 @@ public final class AndroidClientWireCompatibilityTest {
                     writeMaskedText(out, clientHs.initFrameJson());
                     PinnedEcdhE2eeChannel e2ee = clientHs.completeWithServerReply(readUnmaskedText(in));
 
-                    String idToken = signRs256Jwt(oidcKp, "gkey-r2", OAUTH_CLIENT_ID, GOOGLE_SUB, GOOGLE_EMAIL);
+                    String idToken = signRs256Jwt(oidcKp, "gkey-r2", OAUTH_CLIENT_ID, OIDC_SUB, OIDC_EMAIL);
                     String clientNonceHex = "0123456789abcdef0123456789abcdef";
                     long ts = System.currentTimeMillis();
                     String clientAndroidIdHash = LockHashEngine.deriveHashHex(SALT_HEX, "aid-r2|mobile-client|DEV-PHONE-01");

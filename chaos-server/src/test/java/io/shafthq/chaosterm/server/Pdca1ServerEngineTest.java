@@ -20,7 +20,7 @@ import org.testng.annotations.Test;
  * <ol>
  *   <li>{@link HookSignalReader}: valid JSON, sanitization, symlink rejection, 16 KiB size cap,
  *       10-minute age cap, malformed JSON rejection, and mtime cache invalidation.</li>
- *   <li>{@link LinuxProcTreeInspector}: delegated subagents ({@code claude -p}, {@code gemini}, {@code codex},
+ *   <li>{@link LinuxProcTreeInspector}: delegated subagents ({@code claude -p}, {@code cli-agent}, {@code codex},
  *       {@code agy}) and active commands ({@code mvn}, {@code docker}, {@code cargo}, {@code python3})
  *       remain active across 90s waits, while wrapper handoffs and persistent sidecars + 5-jiffy hysteresis hold.</li>
  *   <li>{@link PtySessionManager}: live end-to-end hook signal file fusion emitting {@code NEEDS_INPUT}
@@ -90,15 +90,15 @@ public final class Pdca1ServerEngineTest {
     public void linuxProcTreeInspector_delegatedSubagentsStayActiveAcross90sWhileSidecarsAndHysteresisHold() throws Exception {
         Path fakeProc = Files.createTempDirectory("chaosterm-pdca1-proc-");
         try {
-            // Root bash -> claude (native binary) -> delegated subagent claude -p + gemini + gitstatusd sidecar
+            // Root bash -> claude (native binary) -> delegated subagent claude -p + cli-agent + gitstatusd sidecar
             writeSyntheticProc(fakeProc, 100L, "bash", 'S', 1L, 100L, 200L, 10L, 5L,
                     List.of("/bin/bash", "-i"));
             writeSyntheticProc(fakeProc, 200L, "claude", 'S', 100L, 200L, 200L, 100L, 20L,
                     List.of("/home/user/.local/bin/claude"));
             writeSyntheticProc(fakeProc, 205L, "claude", 'S', 200L, 200L, 200L, 15L, 3L,
                     List.of("/home/user/.local/bin/claude", "-p", "audit protocol-core"));
-            writeSyntheticProc(fakeProc, 206L, "gemini", 'S', 200L, 200L, 200L, 12L, 2L,
-                    List.of("/usr/local/bin/gemini", "-p", "check tests"));
+            writeSyntheticProc(fakeProc, 206L, "cli-agent", 'S', 200L, 200L, 200L, 12L, 2L,
+                    List.of("/usr/local/bin/cli-agent", "-p", "check tests"));
             writeSyntheticProc(fakeProc, 207L, "gitstatusd", 'S', 200L, 200L, 200L, 5L, 1L,
                     List.of("/usr/bin/gitstatusd-linux-x86_64"));
             writeSyntheticProc(fakeProc, 208L, "mvn", 'R', 200L, 200L, 200L, 30L, 10L,
@@ -109,7 +109,7 @@ public final class Pdca1ServerEngineTest {
             ProcSnapshot t0 = inspector.inspectSessionTree("sess-sub", 100L, 1_000L);
             Assert.assertEquals(t0.agentKind(), AgentKind.CLAUDE);
             Assert.assertEquals(t0.activeToolChildCount(), 3,
-                    "Delegated claude -p + gemini + running mvn must all count (gitstatusd excluded)");
+                    "Delegated claude -p + cli-agent + running mvn must all count (gitstatusd excluded)");
 
             // Even after 90 seconds with 0 CPU delta (e.g. subagents waiting on LLM HTTP response),
             // spawned subagents and 'R' state mvn MUST NOT graduate to idle!
@@ -134,8 +134,8 @@ public final class Pdca1ServerEngineTest {
                     LinuxProcTreeInspector.classifyArgv("npx", List.of("npx", "-p", "@github/copilot", "copilot")).agentKind(),
                     AgentKind.COPILOT);
             Assert.assertEquals(
-                    LinuxProcTreeInspector.classifyArgv("gemini", List.of("gemini-cli")).agentKind(),
-                    AgentKind.GEMINI);
+                    LinuxProcTreeInspector.classifyArgv("cli-agent", List.of("cli-agent")).agentKind(),
+                    AgentKind.CLI_AGENT);
             Assert.assertEquals(
                     LinuxProcTreeInspector.classifyArgv("grok", List.of("grok-cli")).agentKind(),
                     AgentKind.GROK);

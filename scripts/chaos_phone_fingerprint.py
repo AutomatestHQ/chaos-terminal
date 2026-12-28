@@ -39,8 +39,8 @@ PBKDF2_MIN_ITERATIONS = 210_000
 PBKDF2_MAX_ITERATIONS = 2_000_000
 PBKDF2_DKLEN_BYTES = 32
 
-TEST_PLACEHOLDER_GOOGLE_EMAIL = "owner@example.com"
-TEST_PLACEHOLDER_GOOGLE_SUB = "100000000000000000000"
+TEST_PLACEHOLDER_OIDC_EMAIL = "owner@example.com"
+TEST_PLACEHOLDER_OIDC_SUB = "100000000000000000000"
 
 BUNDLE_BEGIN_MARKER = "=== CHAOSTERMINAL LOCK BUNDLE ==="
 BUNDLE_END_MARKER = "=== END CHAOSTERMINAL LOCK BUNDLE ==="
@@ -144,9 +144,9 @@ class NeighborEntry:
 @dataclass(frozen=True)
 class ReusedIdentitySeed:
     salt_hex: str
-    google_identity_hash_hex: str
+    oidc_identity_hash_hex: str
     pbkdf2_iterations: int | None
-    google_client_id: str
+    oidc_client_id: str
 
 
 @contextmanager
@@ -1109,7 +1109,7 @@ def resolve_phone_device_anchor(
 
 def load_reused_identity_seed(source_path: Path) -> ReusedIdentitySeed:
     """
-    Load `INSTALLATION_SALT_HEX` and `ALLOWED_GOOGLE_IDENTITY_HASH` from an existing
+    Load `INSTALLATION_SALT_HEX` and `ALLOWED_OIDC_IDENTITY_HASH` from an existing
     Lock Bundle JSON (raw or banner-wrapped) or sealed `chaosterm-lock.properties`.
     """
     if not source_path.is_file():
@@ -1144,35 +1144,35 @@ def load_reused_identity_seed(source_path: Path) -> ReusedIdentitySeed:
 
     salt = str(mapping.get("INSTALLATION_SALT_HEX", "")).strip().lower()
     gid_hash = str(
-        mapping.get("ALLOWED_GOOGLE_IDENTITY_HASH") or mapping.get("ALLOWED_GOOGLE_EMAIL_HASH") or ""
+        mapping.get("ALLOWED_OIDC_IDENTITY_HASH") or next((v for k, v in mapping.items() if k.endswith(("_IDENTITY_HASH", "_EMAIL_HASH")) and v), "")
     ).strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", salt):
         raise ValueError(f"{source_path} is missing a valid 64-hex INSTALLATION_SALT_HEX.")
     if not re.fullmatch(r"[0-9a-f]{64}", gid_hash):
-        raise ValueError(f"{source_path} is missing a valid 64-hex ALLOWED_GOOGLE_IDENTITY_HASH.")
+        raise ValueError(f"{source_path} is missing a valid 64-hex ALLOWED_OIDC_IDENTITY_HASH.")
 
     raw_iters = mapping.get("PBKDF2_ITERATIONS")
     parsed_iters = validate_pbkdf2_iterations(int(str(raw_iters))) if raw_iters is not None else None
-    client_app_id = str(mapping.get("GOOGLE_OAUTH_CLIENT_ID", "")).strip()
+    client_app_id = str(mapping.get("OIDC_CLIENT_ID", "")).strip()
     return ReusedIdentitySeed(
         salt_hex=salt,
-        google_identity_hash_hex=gid_hash,
+        oidc_identity_hash_hex=gid_hash,
         pbkdf2_iterations=parsed_iters,
-        google_client_id=client_app_id,
+        oidc_client_id=client_app_id,
     )
 
 
-def resolve_google_identity_inputs(
+def resolve_oidc_identity_inputs(
     *,
-    google_email_arg: str | None,
-    google_sub_arg: str | None,
+    oidc_email_arg: str | None,
+    oidc_sub_arg: str | None,
     reuse_identity_from: Path | None,
     test_placeholder_identity: bool,
     non_interactive: bool,
 ) -> tuple[str | None, str | None, ReusedIdentitySeed | None]:
     """
-    Prevent silent placeholder lockout (RETRO-CARBON-16): require explicit `--google-email` + `--google-sub`
-    (or `CHAOSTERM_OWNER_EMAIL` + `CHAOSTERM_OWNER_GOOGLE_SUB`), `--reuse-identity-from`, interactive TTY entry,
+    Prevent silent placeholder lockout (RETRO-CARBON-16): require explicit `--oidc-email` + `--oidc-sub`
+    (or `CHAOSTERM_OWNER_EMAIL` + `CHAOSTERM_OWNER_OIDC_SUB`), `--reuse-identity-from`, interactive TTY entry,
     or explicit `--test-placeholder-identity`.
     """
     if reuse_identity_from is not None:
@@ -1181,27 +1181,27 @@ def resolve_google_identity_inputs(
         return None, None, load_reused_identity_seed(reuse_identity_from)
 
     if test_placeholder_identity:
-        return TEST_PLACEHOLDER_GOOGLE_EMAIL, TEST_PLACEHOLDER_GOOGLE_SUB, None
+        return TEST_PLACEHOLDER_OIDC_EMAIL, TEST_PLACEHOLDER_OIDC_SUB, None
 
-    email = (google_email_arg or os.environ.get("CHAOSTERM_OWNER_EMAIL") or "").strip()
-    sub = (google_sub_arg or os.environ.get("CHAOSTERM_OWNER_GOOGLE_SUB") or "").strip()
+    email = (oidc_email_arg or os.environ.get("CHAOSTERM_OWNER_EMAIL") or "").strip()
+    sub = (oidc_sub_arg or os.environ.get("CHAOSTERM_OWNER_OIDC_SUB") or "").strip()
 
     if (not email or not sub) and not non_interactive and sys.stdin.isatty():
         if not email:
-            sys.stderr.write("Enter authorized Google account email: ")
+            sys.stderr.write("Enter authorized OIDC account email: ")
             sys.stderr.flush()
             email = sys.stdin.readline().strip()
         if not sub:
-            sys.stderr.write("Enter authorized Google OIDC numeric subject (`sub`): ")
+            sys.stderr.write("Enter authorized OIDC numeric subject (`sub`): ")
             sys.stderr.flush()
             sub = sys.stdin.readline().strip()
 
     if not email or not sub:
         raise RuntimeError(
-            "Missing authorized Google OIDC identity (--google-email and --google-sub). "
+            "Missing authorized OIDC identity (--oidc-email and --oidc-sub). "
             "Refusing to silently seal a placeholder identity that would lock you out. "
-            "Pass `--google-email <OWNER_EMAIL> --google-sub <OWNER_SUB>` (or set CHAOSTERM_OWNER_EMAIL / "
-            "CHAOSTERM_OWNER_GOOGLE_SUB), pass `--reuse-identity-from <OLD_BUNDLE_OR_LOCK_PROPS>` when rotating keys, "
+            "Pass `--oidc-email <OWNER_EMAIL> --oidc-sub <OWNER_SUB>` (or set CHAOSTERM_OWNER_EMAIL / "
+            "CHAOSTERM_OWNER_OIDC_SUB), pass `--reuse-identity-from <OLD_BUNDLE_OR_LOCK_PROPS>` when rotating keys, "
             "or pass `--test-placeholder-identity` strictly for offline synthetic testing."
         )
 
@@ -1220,13 +1220,13 @@ def build_lock_bundle(
     phone_mac: str,
     phone_device_payload: str,
     phone_binding_mode: str,
-    google_sub: str | None = None,
-    google_email: str | None = None,
-    google_client_id: str = "",
+    oidc_sub: str | None = None,
+    oidc_email: str | None = None,
+    oidc_client_id: str = "",
     internet_endpoint: str = "",
     salt_hex: str | None = None,
     iterations: int = PBKDF2_ITERATIONS,
-    precomputed_google_identity_hash: str | None = None,
+    precomputed_oidc_identity_hash: str | None = None,
 ) -> dict[str, object]:
     """
     Compute the 4 salted PBKDF2-HMAC-SHA256 hardware/identity locks and return a redacted
@@ -1245,32 +1245,32 @@ def build_lock_bundle(
         raise ValueError("product_name cannot be empty.")
 
     # Public RFC 8252 Android OAuth 2.0 Client ID (not a secret; contains no client_secret).
-    clean_google_client_id = google_client_id.strip()
-    if clean_google_client_id and not clean_google_client_id.endswith(".apps.googleusercontent.com"):
+    clean_oidc_client_id = oidc_client_id.strip()
+    if clean_oidc_client_id and (" " in clean_oidc_client_id or "/" in clean_oidc_client_id or len(clean_oidc_client_id) > 256):
         raise ValueError(
-            f"Invalid --oauth-client-id {clean_google_client_id!r}: must end with '.apps.googleusercontent.com'."
+            f"Invalid --oauth-client-id {clean_oidc_client_id!r}: must be a valid OIDC client ID."
         )
 
     effective_salt = salt_hex.strip().lower() if salt_hex else secrets.token_hex(32)
     if not re.fullmatch(r"[0-9a-f]{64}", effective_salt):
         raise ValueError("--salt-hex must be an exact 64-character (32-byte) hexadecimal string.")
 
-    if precomputed_google_identity_hash is not None:
-        clean_gid_hash = precomputed_google_identity_hash.strip().lower()
+    if precomputed_oidc_identity_hash is not None:
+        clean_gid_hash = precomputed_oidc_identity_hash.strip().lower()
         if not re.fullmatch(r"[0-9a-f]{64}", clean_gid_hash):
-            raise ValueError("precomputed_google_identity_hash must be an exact 64-character hex string.")
-        google_id_hash = clean_gid_hash
+            raise ValueError("precomputed_oidc_identity_hash must be an exact 64-character hex string.")
+        oidc_id_hash = clean_gid_hash
     else:
-        clean_sub = (google_sub or "").strip()
-        clean_email = (google_email or "").strip().lower()
+        clean_sub = (oidc_sub or "").strip()
+        clean_email = (oidc_email or "").strip().lower()
         if not re.fullmatch(r"\d{10,30}", clean_sub):
             raise ValueError(
-                f"Invalid Google OIDC subject `sub` {clean_sub!r}: expected numeric OIDC subject identifier."
+                f"Invalid OIDC subject `sub` {clean_sub!r}: expected numeric OIDC subject identifier."
             )
         if "@" not in clean_email or "." not in clean_email.split("@", 1)[1]:
-            raise ValueError(f"Invalid Google email address {google_email!r}.")
-        google_id_payload = f"{clean_sub}|{clean_email}"
-        google_id_hash = pbkdf2_sha256_hex(effective_salt, google_id_payload, checked_iters)
+            raise ValueError(f"Invalid OIDC email address {oidc_email!r}.")
+        oidc_id_payload = f"{clean_sub}|{clean_email}"
+        oidc_id_hash = pbkdf2_sha256_hex(effective_salt, oidc_id_payload, checked_iters)
 
     # Exact LockHashEngine.java canonical input payload:
     host_hw_payload = f"{normalized_host_mac}|{clean_machine_id}|{clean_product}"
@@ -1296,14 +1296,14 @@ def build_lock_bundle(
         "CHAOS_NIC_MEDIUM": host_medium,
         "PHONE_MAC_RANDOMIZED_LAA": is_locally_administered_mac(normalized_phone_mac),
         "PHONE_DEVICE_BINDING_MODE": phone_binding_mode,
-        "GOOGLE_OAUTH_CLIENT_ID": clean_google_client_id,
+        "OIDC_CLIENT_ID": clean_oidc_client_id,
         "PBKDF2_ALGORITHM": PBKDF2_ALGORITHM,
         "PBKDF2_ITERATIONS": checked_iters,
         "INSTALLATION_SALT_HEX": effective_salt,
         "CHAOS_HARDWARE_LOCK_HASH": host_hw_hash,
         "ALLOWED_PHONE_MAC_HASH": phone_mac_hash,
         "ALLOWED_PHONE_DEVICE_HASH": phone_dev_hash,
-        "ALLOWED_GOOGLE_IDENTITY_HASH": google_id_hash,
+        "ALLOWED_OIDC_IDENTITY_HASH": oidc_id_hash,
     }
 
 
@@ -1371,19 +1371,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="4-4-4-4 uppercase hex diagnostic code from PhoneDeviceGuard lock card (Android 8+ SSAID is scoped per APK signing keystore).",
     )
     parser.add_argument(
-        "--google-email",
+        "--oidc-email",
         default=None,
-        help="Authorized Google account email (or set CHAOSTERM_OWNER_EMAIL).",
+        help="Authorized OIDC account email (or set CHAOSTERM_OWNER_EMAIL).",
     )
     parser.add_argument(
-        "--google-sub",
+        "--oidc-sub",
         default=None,
-        help="Authorized Google OIDC immutable numeric subject `sub` (or set CHAOSTERM_OWNER_GOOGLE_SUB).",
+        help="Authorized OIDC immutable numeric subject `sub` (or set CHAOSTERM_OWNER_OIDC_SUB).",
     )
     parser.add_argument(
         "--reuse-identity-from",
         type=Path,
-        help="Reuse INSTALLATION_SALT_HEX + ALLOWED_GOOGLE_IDENTITY_HASH from an existing Lock Bundle or chaosterm-lock.properties.",
+        help="Reuse INSTALLATION_SALT_HEX + ALLOWED_OIDC_IDENTITY_HASH from an existing Lock Bundle or chaosterm-lock.properties.",
     )
     parser.add_argument(
         "--test-placeholder-identity",
@@ -1392,9 +1392,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--oauth-client-id",
-        dest="google_client_id",
+        dest="oidc_client_id",
         default="",
-        help="Optional Google Cloud Android OAuth 2.0 Client ID (<id>.apps.googleusercontent.com).",
+        help="Optional OIDC Client ID (<id>.apps.<provider-domain>).",
     )
     parser.add_argument(
         "--pbkdf2-iterations",
@@ -1442,9 +1442,9 @@ def main(argv: list[str] | None = None) -> int:
                 _render_neighbors_table(neighbors)
                 return 0
 
-            google_email, google_sub, reused_seed = resolve_google_identity_inputs(
-                google_email_arg=args.google_email,
-                google_sub_arg=args.google_sub,
+            oidc_email, oidc_sub, reused_seed = resolve_oidc_identity_inputs(
+                oidc_email_arg=args.oidc_email,
+                oidc_sub_arg=args.oidc_sub,
                 reuse_identity_from=args.reuse_identity_from,
                 test_placeholder_identity=args.test_placeholder_identity,
                 non_interactive=args.non_interactive,
@@ -1452,14 +1452,14 @@ def main(argv: list[str] | None = None) -> int:
 
             effective_salt = args.salt_hex
             effective_iters = args.pbkdf2_iterations if args.pbkdf2_iterations is not None else PBKDF2_ITERATIONS
-            effective_google_cid = args.google_client_id
+            effective_oidc_cid = args.oidc_client_id
             precomputed_gid_hash: str | None = None
 
             if reused_seed is not None:
                 if args.salt_hex and args.salt_hex.strip().lower() != reused_seed.salt_hex:
                     raise ValueError(
                         "Cannot combine --reuse-identity-from with a different --salt-hex because "
-                        "ALLOWED_GOOGLE_IDENTITY_HASH is cryptographically bound to INSTALLATION_SALT_HEX."
+                        "ALLOWED_OIDC_IDENTITY_HASH is cryptographically bound to INSTALLATION_SALT_HEX."
                     )
                 if (
                     args.pbkdf2_iterations is not None
@@ -1472,9 +1472,9 @@ def main(argv: list[str] | None = None) -> int:
                 effective_salt = reused_seed.salt_hex
                 if reused_seed.pbkdf2_iterations is not None:
                     effective_iters = reused_seed.pbkdf2_iterations
-                if not effective_google_cid and reused_seed.google_client_id:
-                    effective_google_cid = reused_seed.google_client_id
-                precomputed_gid_hash = reused_seed.google_identity_hash_hex
+                if not effective_oidc_cid and reused_seed.oidc_client_id:
+                    effective_oidc_cid = reused_seed.oidc_client_id
+                precomputed_gid_hash = reused_seed.oidc_identity_hash_hex
 
             machine_id = collect_machine_id(override=args.machine_id)
             product_name, board_name = collect_dmi_identity(
@@ -1518,13 +1518,13 @@ def main(argv: list[str] | None = None) -> int:
                 phone_mac=phone_mac,
                 phone_device_payload=phone_device_payload,
                 phone_binding_mode=binding_mode,
-                google_sub=google_sub,
-                google_email=google_email,
-                google_client_id=effective_google_cid,
+                oidc_sub=oidc_sub,
+                oidc_email=oidc_email,
+                oidc_client_id=effective_oidc_cid,
                 internet_endpoint=args.internet_endpoint,
                 salt_hex=effective_salt,
                 iterations=effective_iters,
-                precomputed_google_identity_hash=precomputed_gid_hash,
+                precomputed_oidc_identity_hash=precomputed_gid_hash,
             )
 
             formatted_json = json.dumps(bundle, indent=2)

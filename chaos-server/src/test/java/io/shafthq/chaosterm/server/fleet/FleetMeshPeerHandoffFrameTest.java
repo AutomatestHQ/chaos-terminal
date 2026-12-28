@@ -45,11 +45,11 @@ public final class FleetMeshPeerHandoffFrameTest {
     }
 
     @Test
-    public void blocksLegacyS25NicknameSpkiMismatchControlsAndBounds() {
-        IllegalArgumentException s25 = Assert.expectThrows(IllegalArgumentException.class,
+    public void blocksHandsetModelNicknameSpkiMismatchControlsAndBounds() {
+        IllegalArgumentException modelNick = Assert.expectThrows(IllegalArgumentException.class,
                 () -> new FleetMeshPeerHandoffFrame(
-                        SYNTH_DEV_ID, "s25", SYNTH_SPKI, LinkTransport.E2EE_BLIND_RELAY, 30, 1L));
-        Assert.assertTrue(s25.getMessage().contains("nickname"));
+                        SYNTH_DEV_ID, "p99", SYNTH_SPKI, LinkTransport.E2EE_BLIND_RELAY, 30, 1L));
+        Assert.assertTrue(modelNick.getMessage().contains("nickname"));
 
         IllegalArgumentException mismatch = Assert.expectThrows(IllegalArgumentException.class,
                 () -> new FleetMeshPeerHandoffFrame(

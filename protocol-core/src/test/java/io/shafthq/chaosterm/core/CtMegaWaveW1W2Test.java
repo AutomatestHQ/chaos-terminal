@@ -147,13 +147,13 @@ public final class CtMegaWaveW1W2Test {
                 PasteSanitizer.neutralizeAtPathTokens("see @Test and @/etc/passwd"),
                 "see @Test and @ /etc/passwd");
         Assert.assertEquals(
-                PasteSanitizer.sanitizeForAgent("@../secret", AgentKind.GEMINI).contains("@ "),
+                PasteSanitizer.sanitizeForAgent("@../secret", AgentKind.CLI_AGENT).contains("@ "),
                 true);
         Assert.assertEquals(PasteSanitizer.sanitizeForAgent("@../secret", AgentKind.CLAUDE), "@../secret");
     }
 
     @Test
-    public void crushOpenCodeGeminiCodexDetectorsAndSecurityScan() {
+    public void crushOpenCodeCliAgentCodexDetectorsAndSecurityScan() {
         Assert.assertEquals(AgentKind.fromWireName("crush"), AgentKind.CRUSH);
         Assert.assertEquals(
                 TerminalAgentStateDetector.inferAgentKindFromViewport(List.of("Crush ready"), "crush"),

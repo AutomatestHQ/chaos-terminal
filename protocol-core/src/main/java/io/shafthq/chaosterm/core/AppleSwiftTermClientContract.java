@@ -25,6 +25,11 @@ public final class AppleSwiftTermClientContract {
     public static final int IOS_BG_GRACE_BUDGET_SECONDS = 28;
     public static final int FOREGROUND_RECONNECT_SLA_MS = 200;
 
+    public static final String LOCAL_HOST_URI = "local://host";
+    public static final String LOCAL_DEEP_LINK_URI = "chaosterm://local";
+    public static final String LOCAL_SESSION_BADGE = "LOCAL";
+    public static final String LOCAL_IOS_OS_FAMILY = "ios";
+
     public static final String CALIBER_DARK_BG = "#0F172A";
     public static final String CALIBER_DARK_SURFACE = "#162033";
     public static final String CALIBER_DARK_GARNET = "#C4162A";
@@ -46,6 +51,61 @@ public final class AppleSwiftTermClientContract {
         KEEP_SOCKET_ALIVE_IN_GRACE_WINDOW,
         KEEP_SOCKET_ALIVE_VIA_PUBLIC_PIP_MONITOR,
         FLUSH_PAUSE_AND_RECONNECT_TMUX_ON_FOREGROUND
+    }
+
+    public record LocalHostTerminalDescriptor(
+            String endpointUri,
+            String deepLinkUri,
+            String badge,
+            String osFamily,
+            boolean offlineCapable,
+            boolean requiresRemoteAuth,
+            int defaultCols,
+            int defaultRows) {}
+
+    public static LocalHostTerminalDescriptor iosLocalHostDescriptor() {
+        return new LocalHostTerminalDescriptor(
+                LOCAL_HOST_URI,
+                LOCAL_DEEP_LINK_URI,
+                LOCAL_SESSION_BADGE,
+                LOCAL_IOS_OS_FAMILY,
+                true,
+                false,
+                80,
+                24);
+    }
+
+    public static boolean isLocalHostUri(String rawUri) {
+        if (rawUri == null) {
+            return false;
+        }
+        String trimmed = rawUri.trim();
+        if (LOCAL_HOST_URI.equalsIgnoreCase(trimmed)) {
+            return true;
+        }
+        return DeepLinkReviewUriValidator.isLocalUri(trimmed);
+    }
+
+    public static boolean validateLocalHostDescriptor(LocalHostTerminalDescriptor descriptor) {
+        if (descriptor == null) {
+            return false;
+        }
+        if (!LOCAL_HOST_URI.equals(descriptor.endpointUri())) {
+            return false;
+        }
+        if (!DeepLinkReviewUriValidator.isLocalUri(descriptor.deepLinkUri())) {
+            return false;
+        }
+        if (!LOCAL_SESSION_BADGE.equals(descriptor.badge())) {
+            return false;
+        }
+        if (!descriptor.offlineCapable() || descriptor.requiresRemoteAuth()) {
+            return false;
+        }
+        return descriptor.defaultCols() >= AnsiTerminalBuffer.MIN_TERMINAL_COLS
+                && descriptor.defaultCols() <= AnsiTerminalBuffer.MAX_TERMINAL_COLS
+                && descriptor.defaultRows() >= AnsiTerminalBuffer.MIN_TERMINAL_ROWS
+                && descriptor.defaultRows() <= AnsiTerminalBuffer.MAX_TERMINAL_ROWS;
     }
 
     public static boolean verifyLeafSpkiPinOnly(

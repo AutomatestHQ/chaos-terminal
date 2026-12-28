@@ -189,23 +189,23 @@ public final class CarbonAndroidPolicyAndStoreTest {
     public void testAndroidLockConfigRedirectSchemeAndPbkdf2Bounds() {
         // Construct synthetic client ID dynamically so zero literal OAuth patterns exist in repo
         String prefix = "123456" + "7890-abcdef123";
-        String suffix = ".apps.google" + "usercontent.com";
-        String reversePrefix = "com.google" + "usercontent.apps.";
+        String suffix = ".apps.exampleoidc.com";
+        String reversePrefix = "com.exampleoidc.apps.";
 
         String derived =
-                AndroidLockConfig.deriveGoogleRedirectScheme(
-                        prefix + suffix, AndroidLockConfig.GOOGLE_REDIRECT_SCHEME);
+                AndroidLockConfig.deriveReverseDnsRedirectScheme(
+                        prefix + suffix, AndroidLockConfig.OIDC_REDIRECT_SCHEME);
         Assert.assertEquals(derived, reversePrefix + prefix);
 
         Assert.assertEquals(
-                AndroidLockConfig.deriveGoogleRedirectScheme(
-                        AndroidLockConfig.GOOGLE_OAUTH_CLIENT_ID,
-                        AndroidLockConfig.GOOGLE_REDIRECT_SCHEME),
-                AndroidLockConfig.GOOGLE_REDIRECT_SCHEME);
+                AndroidLockConfig.deriveReverseDnsRedirectScheme(
+                        AndroidLockConfig.OIDC_CLIENT_ID,
+                        AndroidLockConfig.OIDC_REDIRECT_SCHEME),
+                AndroidLockConfig.OIDC_REDIRECT_SCHEME);
         Assert.assertEquals(
-                AndroidLockConfig.deriveGoogleRedirectScheme(
-                        "", AndroidLockConfig.GOOGLE_REDIRECT_SCHEME),
-                AndroidLockConfig.GOOGLE_REDIRECT_SCHEME);
+                AndroidLockConfig.deriveReverseDnsRedirectScheme(
+                        "", AndroidLockConfig.OIDC_REDIRECT_SCHEME),
+                AndroidLockConfig.OIDC_REDIRECT_SCHEME);
 
         Assert.assertEquals(
                 AndroidLockConfig.sanitizePbkdf2Iterations("50000"),
@@ -1312,7 +1312,7 @@ public final class CarbonAndroidPolicyAndStoreTest {
     @Test
     public void testPromptAndImeMultiChunk1200LineCsi3jRedrawNeverTransportsNearTopV403() {
         // -------------------------------------------------------------------------
-        // PART A: Prompt submission in a 1,200-line Gemini CLI session ("sample-automation-tests")
+        // PART A: Prompt submission in a 1,200-line Codex CLI session ("sample-automation-tests")
         // reproducing 1797236391633.jpeg (25 slow chunks over >600ms with 70ms cellular jitter
         // and brand-new StyledLine.lineNumber() IDs after CSI 2 J + CSI 3 J + CSI H).
         // -------------------------------------------------------------------------
@@ -1334,7 +1334,7 @@ public final class CarbonAndroidPolicyAndStoreTest {
             if (i > 0) {
                 initial1200.append("\r\n");
             }
-            initial1200.append(String.format("orig-line-%04d: gemini transcript row", i));
+            initial1200.append(String.format("orig-line-%04d: agent transcript row", i));
         }
         long tMs = 10_000L;
         model.feedLiveChunkAtForTest(
@@ -1362,7 +1362,7 @@ public final class CarbonAndroidPolicyAndStoreTest {
                 if (emittedLines > 0) {
                     chunkSb.append("\r\n");
                 }
-                chunkSb.append(String.format("rebuilt-line-%04d: updated gemini row", emittedLines));
+                chunkSb.append(String.format("rebuilt-line-%04d: updated agent row", emittedLines));
                 emittedLines++;
             }
             model.feedLiveChunkAtForTest(
@@ -1440,7 +1440,7 @@ public final class CarbonAndroidPolicyAndStoreTest {
                 if (emittedLines > 0) {
                     chunkSb.append("\r\n");
                 }
-                chunkSb.append(String.format("rebuilt-line-%04d: updated gemini row", emittedLines));
+                chunkSb.append(String.format("rebuilt-line-%04d: updated agent row", emittedLines));
                 emittedLines++;
             }
             model.feedLiveChunkAtForTest(

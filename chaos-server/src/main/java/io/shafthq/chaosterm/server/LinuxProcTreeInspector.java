@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
 
 /**
  * Bounded, zero-subprocess Linux {@code /proc} process-tree inspector resolving AI CLI agent
- * entrypoints ({@code agy}, {@code claude}, {@code gemini}, {@code codex}, {@code grok},
+ * entrypoints ({@code agy}, {@code claude}, {@code codex}, {@code grok},
  * {@code copilot}, {@code opencode}, {@code cursor}), manual {@code ?1049h} editors/pagers,
  * MCP/LSP persistent sidecars, multi-threaded {@code /proc/<pid>/task/<tid>/children} forks,
  * PID-reuse-safe {@code (pid, startTimeTicks)} CPU tracking (RETRO-CARBON-09), and 15-second
@@ -85,8 +85,8 @@ public final class LinuxProcTreeInspector {
             "(?i)(?:^|[/\\\\])(agy|antigravity)(?:-cli)?(?:[/\\\\]|$|\\.(?:js|mjs|cjs|py)$)");
     private static final Pattern CLAUDE_PATH_SEGMENT = Pattern.compile(
             "(?i)(?:@anthropic-ai/claude-code|(?:^|[/\\\\])(claude|claude-code)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$))");
-    private static final Pattern GEMINI_PATH_SEGMENT = Pattern.compile(
-            "(?i)(?:@google/gemini-cli|(?:^|[/\\\\])(gemini|gemini-cli)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$))");
+    private static final Pattern CLI_AGENT_PATH_SEGMENT = Pattern.compile(
+            "(?i)(?:^|[/\\\\])(cli-agent)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$)");
     private static final Pattern CODEX_PATH_SEGMENT = Pattern.compile(
             "(?i)(?:@openai/codex|(?:^|[/\\\\])(codex|codex-cli|codex-(?:[a-z0-9_]+-)*linux(?:-[a-z0-9_]+)*)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$))");
     private static final Pattern GROK_PATH_SEGMENT = Pattern.compile(
@@ -596,8 +596,8 @@ public final class LinuxProcTreeInspector {
                 if (commLow.equals("cursor-agent")) {
                     return new ClassifiedCommand(AgentKind.CURSOR, "cursor", false, false);
                 }
-                if (commLow.equals("gemini") || commLow.equals("gemini-cli")) {
-                    return new ClassifiedCommand(AgentKind.GEMINI, "gemini", false, false);
+                if (commLow.equals("cli-agent")) {
+                    return new ClassifiedCommand(AgentKind.CLI_AGENT, "cli-agent", false, false);
                 }
                 if (commLow.equals("grok") || commLow.equals("grok-cli") || commLow.equals("grok-build")) {
                     return new ClassifiedCommand(AgentKind.GROK, "grok", false, false);
@@ -627,9 +627,9 @@ public final class LinuxProcTreeInspector {
                 || (fullToken != null && CLAUDE_PATH_SEGMENT.matcher(fullToken).find())) {
             return new AgentMatch(AgentKind.CLAUDE, "claude");
         }
-        if ("gemini".equals(cleanBase) || "gemini-cli".equals(cleanBase)
-                || (fullToken != null && GEMINI_PATH_SEGMENT.matcher(fullToken).find())) {
-            return new AgentMatch(AgentKind.GEMINI, "gemini");
+        if ("cli-agent".equals(cleanBase)
+                || (fullToken != null && CLI_AGENT_PATH_SEGMENT.matcher(fullToken).find())) {
+            return new AgentMatch(AgentKind.CLI_AGENT, "cli-agent");
         }
         if (CODEX_BINARY_BASENAME.matcher(cleanBase).matches()
                 || (fullToken != null && CODEX_PATH_SEGMENT.matcher(fullToken).find())) {

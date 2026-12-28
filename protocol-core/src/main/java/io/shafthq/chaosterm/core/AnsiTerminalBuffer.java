@@ -2279,7 +2279,16 @@ public final class AnsiTerminalBuffer {
         return lastExplicitBlankRow;
     }
 
-public synchronized boolean isSyncOutputActive() { return syncOutputActive;}
+public synchronized boolean isSyncOutputActive() {
+        if (syncOutputActive && (currentNanos() - syncStartNanos) >= SYNC_OUTPUT_TIMEOUT_NANOS) {
+            syncOutputActive = false;
+            cachedSyncSnapshotWithCursor = null;
+            cachedSyncSnapshotNoCursor = null;
+            syncStartNanos = 0L;
+            bumpRevision();
+        }
+        return syncOutputActive;
+    }
 public synchronized boolean forceEndSyncOutput() {
 boolean w=syncOutputActive;syncOutputActive=false;cachedSyncSnapshotWithCursor=null;cachedSyncSnapshotNoCursor=null;syncStartNanos=0L;
 if (w) bumpRevision();return w;
@@ -3635,8 +3644,15 @@ if (f) sb.append('0');sb.append('m');
                 case 2027 -> graphemeClusteringMode = enable;
                 case 2026 -> {
                     if (enable) {
+                        long nowSync = currentNanos();
+                        if (syncOutputActive && (nowSync - syncStartNanos) >= SYNC_OUTPUT_TIMEOUT_NANOS) {
+                            syncOutputActive = false;
+                            cachedSyncSnapshotWithCursor = null;
+                            cachedSyncSnapshotNoCursor = null;
+                            syncStartNanos = 0L;
+                            bumpRevision();
+                        }
                         if (!syncOutputActive) {
-                            long nowSync = currentNanos();
                             boolean holdingShadow = (shadowPreEraseSnapshot != null && isHoldingShadowEraseFreeze(nowSync));
                             syncOutputActive = true;
                             cachedSyncSnapshotNoCursor = Collections.unmodifiableList(new ArrayList<>(buildLiveSnapshot(false)));
@@ -3653,6 +3669,7 @@ if (f) sb.append('0');sb.append('m');
                         syncOutputActive = false;
                         cachedSyncSnapshotWithCursor = null;
                         cachedSyncSnapshotNoCursor = null;
+                        syncStartNanos = 0L;
                         if (hadSync) {
                             bumpRevision();
                         }
@@ -3688,6 +3705,10 @@ if (f) sb.append('0');sb.append('m');
         alternateScrollEnabled = false;
         currentHyperlinkUri = "";
         focusReportingEnabled = false;
+        syncOutputActive = false;
+        cachedSyncSnapshotWithCursor = null;
+        cachedSyncSnapshotNoCursor = null;
+        syncStartNanos = 0L;
         if (inAltScreen) {
             altKittyFlags = 0;
             altKittyDepth = 0;
@@ -3877,6 +3898,9 @@ if (f) sb.append('0');sb.append('m');
         pendingWrap = false;
         switch (mode) {
             case 0 -> {
+                if (!inAltScreen && !syncOutputActive && cursorRow < findLastActiveScreenRow()) {
+                    maybeCaptureShadowPreEraseSnapshotLocked();
+                }
                 MutableLine cur = screen.get(cursorRow);
                 cur.setSoftWrapped(false);
                 if (cursorCol == 0) {

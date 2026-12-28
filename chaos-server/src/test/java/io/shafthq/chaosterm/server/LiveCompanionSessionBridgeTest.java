@@ -99,7 +99,7 @@ public final class LiveCompanionSessionBridgeTest {
     public void tokenSourceRejectsRawKeyAndReadsUnexpiredLedger() throws Exception {
         Assert.assertNull(LiveEphemeralTokenSource.acceptToken("AIzaSyDeadBeef"));
         Assert.assertNull(
-                LiveEphemeralTokenSource.readToken(Map.of("GEMINI_API_KEY", "AIzaSyDeadBeef"), 1_000L));
+                LiveEphemeralTokenSource.readToken(Map.of("LIVE_API_KEY", "AIzaSyDeadBeef"), 1_000L));
         Path dir = Files.createTempDirectory("chaosterm-live-ledger");
         Path ledger = dir.resolve("ledger.json");
         Files.writeString(

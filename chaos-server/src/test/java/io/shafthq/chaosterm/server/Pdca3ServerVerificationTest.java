@@ -61,7 +61,7 @@ public final class Pdca3ServerVerificationTest {
     private static final String SYNTHETIC_PHONE_SEAL = "synthetic-seal-pdca3-0001";
     private static final String SYNTHETIC_SUB = "100000000000000000310";
     private static final String SYNTHETIC_EMAIL = "user@example.com";
-    private static final String SYNTHETIC_CLIENT_ID = "0000000310-test.apps.googleusercontent.com";
+    private static final String SYNTHETIC_CLIENT_ID = "0000000310-test.apps.example.invalid";
 
     /**
      * Gate (a): 64 KB multi-line bracketed paste over 16 x 4 KiB E2EE WebSocket SESSION_INPUT frames
@@ -988,11 +988,11 @@ public final class Pdca3ServerVerificationTest {
         String hostHwHash = LockHashEngine.computeSaltedHashHex(SYNTHETIC_SALT_HEX, SYNTHETIC_CHAOS_PREIMAGE);
         String phoneMacHash = LockHashEngine.computeSaltedHashHex(SYNTHETIC_SALT_HEX, SYNTHETIC_PHONE_MAC);
         String phoneDevHash = LockHashEngine.computeSaltedHashHex(SYNTHETIC_SALT_HEX, SYNTHETIC_PHONE_SEAL);
-        String googleHash = LockHashEngine.computeSaltedHashHex(
+        String oidcHash = LockHashEngine.computeSaltedHashHex(
                 SYNTHETIC_SALT_HEX, SYNTHETIC_SUB + "|" + SYNTHETIC_EMAIL);
 
         BuildLockConfig cfg = new BuildLockConfig(
-                SYNTHETIC_SALT_HEX, hostHwHash, phoneMacHash, phoneDevHash, googleHash,
+                SYNTHETIC_SALT_HEX, hostHwHash, phoneMacHash, phoneDevHash, oidcHash,
                 SYNTHETIC_CLIENT_ID, cliId.spkiSha256Hex(), serverP12.toString(), pass, false, true);
 
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
@@ -1003,9 +1003,8 @@ public final class Pdca3ServerVerificationTest {
                 + "\"n\":\"" + b64UrlUnsigned(pub.getModulus()) + "\","
                 + "\"e\":\"" + b64UrlUnsigned(pub.getPublicExponent()) + "\"}]}";
 
-        GoogleOidcVerifier oidc = new GoogleOidcVerifier(
-                cfg,
-                () -> new GoogleOidcVerifier.JwksResponse(jwks, Optional.of("max-age=3600")),
+        OidcTokenVerifier oidc = new OidcTokenVerifier(cfg.withOidcEndpoints("https://idp.example.invalid", "https://idp.example.invalid/jwks"),
+                () -> new OidcTokenVerifier.JwksResponse(jwks, Optional.of("max-age=3600")),
                 Clock.systemUTC());
         KernelArpMacGate arpGate = new KernelArpMacGate(
                 cfg,
@@ -1083,7 +1082,7 @@ public final class Pdca3ServerVerificationTest {
         long now = Instant.now().getEpochSecond();
         Base64.Encoder enc = Base64.getUrlEncoder().withoutPadding();
         String header = "{\"alg\":\"RS256\",\"typ\":\"JWT\",\"kid\":\"" + kid + "\"}";
-        String payload = "{\"iss\":\"https://accounts.google.com\",\"aud\":\"" + aud
+        String payload = "{\"iss\":\"https://idp.example.invalid\",\"aud\":\"" + aud
                 + "\",\"sub\":\"" + sub + "\",\"email\":\"" + email
                 + "\",\"email_verified\":true,\"iat\":" + (now - 2) + ",\"exp\":" + (now + 3600) + "}";
         String signingInput = enc.encodeToString(header.getBytes(StandardCharsets.UTF_8)) + "."

@@ -140,6 +140,21 @@ public final class AltScreenTouchScrollEngine {
         return serverCols != phoneCols || serverRows != phoneRows;
     }
 
+    /**
+     * Returns {@code true} when touch drag and fling gestures should be routed to terminal mouse
+     * wheel / alternate-scroll events instead of local primary-scrollback scrolling: either the
+     * terminal is in alternate screen ({@code ?1049h}) with mouse tracking or {@code ?1007h}, OR a
+     * primary-screen inline TUI (Codex CLI, Claude Code) has enabled DEC mouse tracking
+     * ({@code ?1000h/?1002h/?1003h}).
+     */
+    public static boolean shouldRouteTouchScrollToTerminal(
+            boolean inAltScreen, int mouseTrackingMode, boolean alternateScrollEnabled) {
+        if (mouseTrackingMode != 0) {
+            return true;
+        }
+        return inAltScreen && alternateScrollEnabled;
+    }
+
     public static boolean containsSingleCellBoxOrBlockGlyph(CharSequence text) {
         if (text == null) {
             return false;

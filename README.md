@@ -12,7 +12,7 @@
 
 *by [Automatest](https://www.automatest.org/) ([GitHub @AutomatestHQ](https://github.com/AutomatestHQ) · [Docs Portal](https://docs.automatest.org/)) — Part of the Automatest Open-Source Engineering Suite alongside [SHAFT Engine](https://github.com/AutomatestHQ/shaft) ([Docs](https://docs.automatest.org/shaft/)), [Chaos Engine](https://github.com/AutomatestHQ/chaos-engine) ([Docs](https://docs.automatest.org/chaos/)), [Chaos Control](https://github.com/AutomatestHQ/chaos-control), and [Chaos Cut](https://github.com/AutomatestHQ/chaos-cut)*
 
-**Hardware-Locked, TLS 1.3 SPKI-Pinned mTLS + Google OIDC Mobile & Cross-OS Workstation Terminal Multiplexer**
+**Hardware-Locked, TLS 1.3 SPKI-Pinned mTLS + OIDC Mobile & Cross-OS Workstation Terminal Multiplexer**
 
 [![By Automatest](https://img.shields.io/badge/By-Automatest-0060A8?labelColor=00263F&style=flat-square)](https://www.automatest.org/)
 [![Docs Portal](https://img.shields.io/badge/Docs-docs.automatest.org-0060A8?labelColor=00263F&style=flat-square)](https://docs.automatest.org/)
@@ -35,7 +35,7 @@
 
 | Capability Pillar | Engineering Guarantee | Core Implementation |
 | :--- | :--- | :--- |
-| **4-Gate Zero-Trust Seal** | Host hardware lock (`>= 210,000` PBKDF2 rounds), cross-OS L2 ARP MAC gate, leaf-only `CA:FALSE` TLS 1.3 SPKI pin, and Google OIDC S256 PKCE | `HostHardwareGuard.java`, `KernelArpMacGate.java`, `PinnedMtlsFactory.java`, `GoogleOidcVerifier.java` |
+| **4-Gate Zero-Trust Seal** | Host hardware lock (`>= 210,000` PBKDF2 rounds), cross-OS L2 ARP MAC gate, leaf-only `CA:FALSE` TLS 1.3 SPKI pin, and OIDC S256 PKCE | `HostHardwareGuard.java`, `KernelArpMacGate.java`, `PinnedMtlsFactory.java`, `OidcTokenVerifier.java` |
 | **Opt-In Sudo Isolation** | **`Allow sudo (Linux / macOS)`** is **disabled (`false`) by default**; enforces Linux kernel `PR_SET_NO_NEW_PRIVS` + `0700` `bin-nosudo` guard per session until explicitly enabled in Settings | `HostSudoSupport.java`, `WorkspaceSettingsController.java`, `PtySessionManager.java`, `MtlsWsClient.java` |
 | **Instant Bottom-Pinned Viewport** | Frame-1 `stackFromBottom` latest-screen rendering (`0 px` history scroll), readable cached tabs during handshake, frozen replay catch-up + top-right sync pill (`0` `SIGWINCH`) | `MainActivity.java`, `ViewportScrollAndZoomController.java`, `TerminalSessionModel.java`, `TerminalSessionAdapter.java` |
 | **Always-Writable Live Sessions** | Dynamic active `#{pane_id}` resolution (supports `base-index 1` & multi-pane splits), automatic `tmux copy-mode -q` exit, `send-keys -H` pipe fallback, pre-attach `SESSION_INPUT` auto-subscribe, and `<= 5s` mobile reconnect input queue | `PtySessionManager.java`, `MtlsWebSocketServer.java`, `MtlsWsClient.java`, `RawTerminalEditText.java` |
@@ -63,7 +63,7 @@
 1. **Gate 0 — Workstation Hardware Seal (`HostHardwareGuard.java`)**: Verifies salted PBKDF2-HMAC-SHA256 host identity across physical NIC MACs, OS machine ID (`Linux` `/etc/machine-id`, `macOS` `IOPlatformUUID`, `Windows` `MachineGuid`), and board/product anchor before opening keystores or sockets.
 2. **Gate 1 — Layer-2 Neighbor Binding (`KernelArpMacGate.java`, `MacNormalizer.java`)**: Verifies LAN client IP-to-MAC neighbor table state across Linux, macOS BSD `arp -an`, and Windows `arp -a` in constant time (`MessageDigest.isEqual`) while routing WAN relay traffic strictly through end-to-end encrypted channels.
 3. **Gate 2 — TLS 1.3 Leaf SPKI Pinning & Relay E2EE (`PinnedMtlsFactory.java`, `PinnedEcdhE2eeChannel.java`)**: Enforces `TLSv1.3` only, `chain.length == 1`, `BasicConstraints CA:FALSE`, mutual leaf SPKI SHA-256 pinning on `/chaosterm/ws`, and HKDF-SHA256 AES-256-GCM over internet relays.
-4. **Gate 3 — Google OIDC PKCE & Hardware Keystore (`GooglePkceAuthManager.java`, `PhoneDeviceGuard.java`, `GoogleOidcVerifier.java`)**: Hardware-backed Android Keystore vault + RFC 8252 S256 PKCE (`com.googleusercontent.apps.<prefix>:/oauth2redirect` manifest overlay in `OAuthRedirectActivity.java`) + `+/- 30s` `ClockSkewValidator.java` replay cache.
+4. **Gate 3 — OIDC PKCE & Hardware Keystore (`OidcPkceAuthManager.java`, `PhoneDeviceGuard.java`, `OidcTokenVerifier.java`)**: Hardware-backed Android Keystore vault + RFC 8252 S256 PKCE (`<reverse-dns-client-scheme>:/oauth2redirect` manifest overlay in `OAuthRedirectActivity.java`) + `+/- 30s` `ClockSkewValidator.java` replay cache.
 
 ---
 

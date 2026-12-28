@@ -349,7 +349,7 @@ class TmuxRawBridgeSafetyTest(unittest.TestCase):
         self.assertFalse(called & forbidden, f"Unsafe calls in _handle_bridge_shutdown: {called & forbidden}")
         self.assertIn("os.write", called)
 
-    def test_default_bp_cmds_covers_all_8_providers(self):
+    def test_default_bp_cmds_covers_all_providers(self):
         tree = _parse_ast(TMUX_BRIDGE_PATH)
         assign = _extract_top_level_assign(tree, "default_bp_cmds")
         vals = set(ast.literal_eval(assign.value))
@@ -357,8 +357,9 @@ class TmuxRawBridgeSafetyTest(unittest.TestCase):
             "agy",
             "antigravity",
             "claude",
-            "gemini",
+            "claude-code",
             "codex",
+            "codex-cli",
             "grok",
             "grok-cli",
             "grok-build",
@@ -368,6 +369,7 @@ class TmuxRawBridgeSafetyTest(unittest.TestCase):
             "opencode-ai",
             "cursor",
             "cursor-agent",
+            "node",
         }
         self.assertTrue(expected.issubset(vals), f"Missing providers: {expected - vals}")
 
@@ -624,8 +626,10 @@ elif "attach-session" in args:
             "agy",
             "antigravity",
             "claude",
+            "claude-code",
             "codex",
-            "gemini",
+            "2.1.76",
+            "node",
             "grok",
             "copilot",
             "opencode",

@@ -162,7 +162,7 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
     (root / "SECURITY.md").write_text(
         "# Security\n\n"
         "Gates: `HostHardwareGuard.java`, `KernelArpMacGate.java`, `PinnedMtlsFactory.java`, "
-        "`PinnedEcdhE2eeChannel.java`, `GoogleOidcVerifier.java`, `PhoneDeviceGuard.java`.\n"
+        "`PinnedEcdhE2eeChannel.java`, `OidcTokenVerifier.java`, `PhoneDeviceGuard.java`.\n"
         "Contact placeholder: `owner@example.com`. Home dir example: `/home/user/.config`.\n"
         "See [docs/INDEX.md](docs/INDEX.md).\n",
         encoding="utf-8",
@@ -255,7 +255,7 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
             "GATE_1_LAN": "KernelArpMacGate",
             "GATE_2_MTLS": "PinnedMtlsFactory",
             "GATE_2_E2EE": "PinnedEcdhE2eeChannel",
-            "GATE_3_SERVER_OIDC": "GoogleOidcVerifier",
+            "GATE_3_SERVER_OIDC": "OidcTokenVerifier",
             "GATE_3_CLIENT_VAULT": "PhoneDeviceGuard",
             "PTY_MULTIPLEXER": "PtySessionManager",
         },
@@ -306,8 +306,8 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
         "public static final int INITIAL_TAIL_REPLAY_BYTES = 256 * 1024; }\n",
         encoding="utf-8",
     )
-    (srv_pkg / "GoogleOidcVerifier.java").write_text(
-        "public class GoogleOidcVerifier { public static final long CLOCK_SKEW_SECONDS = 30L; "
+    (srv_pkg / "OidcTokenVerifier.java").write_text(
+        "public class OidcTokenVerifier { public static final long CLOCK_SKEW_SECONDS = 30L; "
         "private static final long UNKNOWN_KID_REFRESH_COOLDOWN_SECONDS = 30L; }\n",
         encoding="utf-8",
     )
@@ -325,8 +325,8 @@ def _seed_valid_synthetic_repo(root: Path) -> None:
         encoding="utf-8",
     )
     (and_pkg / "PhoneDeviceGuard.java").write_text("public class PhoneDeviceGuard {}\n", encoding="utf-8")
-    (and_pkg / "GooglePkceAuthManager.java").write_text(
-        'public class GooglePkceAuthManager { private static final String OAUTH_SCOPE = "openid email profile"; }\n',
+    (and_pkg / "OidcPkceAuthManager.java").write_text(
+        'public class OidcPkceAuthManager { private static final String OAUTH_SCOPE = "openid email profile"; }\n',
         encoding="utf-8",
     )
 
@@ -411,7 +411,7 @@ class CiGovernanceGateTests(unittest.TestCase):
             extra_digest = frozenset({cgg.hash_denylist_token(synthetic_banned_marker)})
             synth_email = "leak" + "@" + "personalmail.io"
             synth_home = "/" + "home" + "/realperson/.ssh"
-            synth_rev_scheme = "com.googleusercontent.apps." + "123456789012-abcdef1234567890"
+            synth_rev_scheme = "com.exampleoidc.apps." + "123456789012-abcdef1234567890"
 
             (root / ".github/workflows/ci.yml").write_text(
                 "name: Bad\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n",
@@ -428,7 +428,7 @@ class CiGovernanceGateTests(unittest.TestCase):
 
             errs = cgg.check_hygiene(root, extra_denylist_digests=extra_digest)
             self.assertTrue(any("unpinned GitHub Action" in e for e in errs), errs)
-            self.assertTrue(any("Reverse-DNS Google OAuth" in e for e in errs), errs)
+            self.assertTrue(any("Reverse-DNS OIDC OAuth" in e for e in errs), errs)
             self.assertTrue(any("matched salted SHA-256" in e for e in errs), errs)
             self.assertTrue(any("Non-placeholder email" in e for e in errs), errs)
             self.assertTrue(any("/home/<username>" in e for e in errs), errs)
@@ -447,7 +447,7 @@ class CiGovernanceGateTests(unittest.TestCase):
             with zipfile.ZipFile(dirty_apk, "w") as zf:
                 zf.writestr("assets/certs/android-client-mtls.p12", b"secret")
                 zf.writestr("assets/chaosterm-lock.properties", "CLIENT_KEYSTORE_PASSWORD=abc\n")
-                axml_leak = ("com.googleusercontent.apps." + "987654321098-zyxwvut987654321").encode("utf-16le")
+                axml_leak = ("com.exampleoidc.apps." + "987654321098-zyxwvut987654321").encode("utf-16le")
                 zf.writestr("AndroidManifest.xml", b"\x03\x00\x08\x00" + axml_leak)
 
             errs = cgg.check_archive(dirty_apk)
@@ -1157,11 +1157,11 @@ class CiGovernanceGateTests(unittest.TestCase):
 class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
     def test_fingerprint_refuses_silent_placeholder_and_supports_route_metric_and_darwin_arp(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "Refusing to silently seal a placeholder identity"):
-            env_backup = {k: os.environ.pop(k, None) for k in ("CHAOSTERM_OWNER_EMAIL", "CHAOSTERM_OWNER_GOOGLE_SUB")}
+            env_backup = {k: os.environ.pop(k, None) for k in ("CHAOSTERM_OWNER_EMAIL", "CHAOSTERM_OWNER_OIDC_SUB")}
             try:
-                rpf.resolve_google_identity_inputs(
-                    google_email_arg=None,
-                    google_sub_arg=None,
+                rpf.resolve_oidc_identity_inputs(
+                    oidc_email_arg=None,
+                    oidc_sub_arg=None,
                     reuse_identity_from=None,
                     test_placeholder_identity=False,
                     non_interactive=True,
@@ -1171,9 +1171,9 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
                     if val is not None:
                         os.environ[k] = val
 
-        email, sub, reused = rpf.resolve_google_identity_inputs(
-            google_email_arg=None,
-            google_sub_arg=None,
+        email, sub, reused = rpf.resolve_oidc_identity_inputs(
+            oidc_email_arg=None,
+            oidc_sub_arg=None,
             reuse_identity_from=None,
             test_placeholder_identity=True,
             non_interactive=True,
@@ -1234,8 +1234,8 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
                 phone_mac="24:fc:e5:44:55:66",
                 phone_device_payload="strongbox-token-1234",
                 phone_binding_mode="phone_seal",
-                google_sub="100000000000000000000",
-                google_email="owner@example.com",
+                oidc_sub="100000000000000000000",
+                oidc_email="owner@example.com",
                 iterations=600_000,
             )
             self.assertEqual(bundle_600k["PBKDF2_ITERATIONS"], 600_000)
@@ -1246,7 +1246,7 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
 
             reused = rpf.load_reused_identity_seed(bundle_path)
             self.assertEqual(reused.pbkdf2_iterations, 600_000)
-            self.assertEqual(reused.google_identity_hash_hex, bundle_600k["ALLOWED_GOOGLE_IDENTITY_HASH"])
+            self.assertEqual(reused.oidc_identity_hash_hex, bundle_600k["ALLOWED_OIDC_IDENTITY_HASH"])
 
     def test_cross_os_autostart_rendering_and_0600_permissions(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1759,8 +1759,8 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
                 'class AuthAndLockScreensController { int c = ThemePalette.DARK.bgVoid; String s = "#005596FF"; }\n',
                 encoding="utf-8",
             )
-            (java_pkg / "GooglePkceAuthManager.java").write_text(
-                "class GooglePkceAuthManager { int c = 0xFF0F172A; }\n",
+            (java_pkg / "OidcPkceAuthManager.java").write_text(
+                "class OidcPkceAuthManager { int c = 0xFF0F172A; }\n",
                 encoding="utf-8",
             )
             (java_pkg / "OAuthRedirectActivity.java").write_text(

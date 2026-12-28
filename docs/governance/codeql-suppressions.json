@@ -43,11 +43,11 @@
       "alert_number": 64,
       "rule_id": "java/android/missing-certificate-pinning",
       "language": "java-kotlin",
-      "path": "android-app/src/main/java/io/shafthq/chaosterm/android/GooglePkceAuthManager.java",
+      "path": "android-app/src/main/java/io/shafthq/chaosterm/android/OidcPkceAuthManager.java",
       "symbol": "postTokenRequest",
       "disposition": "false_positive",
       "standard": "RFC 8252 + RFC 7636 PKCE S256",
-      "justification": "Google OAuth token endpoint (oauth2.googleapis.com) uses short-lived rotating Google Trust Services GFE certs; static pinning causes outages. Protected by Android system CA trust, HTTPS hostname verification, PKCE S256, and server-side RS256/ES256 JWKS verification."
+      "justification": "External OIDC token endpoints use short-lived rotating TLS certificates; static pinning causes outages. Protected by Android system CA trust, HTTPS hostname verification, PKCE S256, and server-side RS256/ES256 JWKS verification."
     },
     {
       "alert_number": 2,
@@ -56,8 +56,8 @@
       "path": "scripts/provision_and_lock.py",
       "symbol": "ensure_apk_release_keystore",
       "disposition": "false_positive",
-      "standard": "Google Cloud Android OAuth 2.0 Client ID Specification",
-      "justification": "Computes the public X.509 certificate SHA-1 fingerprint (alongside SHA-256) solely for Google Cloud Console Android OAuth Client ID registration; zero secret or password hashing uses SHA-1."
+      "standard": "Android OAuth 2.0 Native Client ID Specification",
+      "justification": "Computes the public X.509 certificate SHA-1 fingerprint (alongside SHA-256) solely for Android OIDC native client registration; zero secret or password hashing uses SHA-1."
     }
   ]
 }

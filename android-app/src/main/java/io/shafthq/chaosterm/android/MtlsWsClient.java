@@ -186,12 +186,15 @@ public final class MtlsWsClient implements AutoCloseable {
 
     private final AndroidLockConfig config;
     private final PhoneDeviceGuard deviceGuard;
-    private final GooglePkceAuthManager authManager;
+    private final OidcPkceAuthManager authManager;
     private final Listener listener;
+    private volatile ServerProfileStore.HostProfile activeHostProfile;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final SecureRandom secureRandom = new SecureRandom();
 
     private final Map<String, TerminalSessionModel> sessionsById =
+            Collections.synchronizedMap(new LinkedHashMap<>());
+    private final Map<String, LocalDeviceShellSession> localSessionsById =
             Collections.synchronizedMap(new LinkedHashMap<>());
     private final Set<String> pendingOfflineCatchupIds =
             Collections.synchronizedSet(new HashSet<>());
@@ -370,12 +373,44 @@ public final class MtlsWsClient implements AutoCloseable {
     public MtlsWsClient(
             AndroidLockConfig config,
             PhoneDeviceGuard deviceGuard,
-            GooglePkceAuthManager authManager,
+            OidcPkceAuthManager authManager,
             Listener listener) {
         this.config = config;
         this.deviceGuard = deviceGuard;
         this.authManager = authManager;
         this.listener = listener;
+    }
+
+    public void setActiveHostProfile(ServerProfileStore.HostProfile profile) {
+        this.activeHostProfile = profile;
+    }
+
+    public ServerProfileStore.HostProfile activeHostProfile() {
+        return activeHostProfile;
+    }
+
+    public void switchTargetHostProfile(ServerProfileStore.HostProfile profile) {
+        this.activeHostProfile = profile;
+        if (profile != null) {
+            if (!profile.lanHost().isEmpty()) {
+                deviceGuard.saveLanEndpoint(profile.lanHost(), profile.lanPort());
+            }
+            if (!profile.internetEndpoint().isEmpty()) {
+                deviceGuard.saveInternetWssEndpoint(profile.internetEndpoint());
+            }
+        }
+        if (desiredConnected.get()) {
+            disconnect();
+            connect();
+        }
+    }
+
+    private String effectiveServerSpkiSha256Hex() {
+        ServerProfileStore.HostProfile prof = this.activeHostProfile;
+        if (prof != null && !prof.serverSpkiSha256Hex().isEmpty()) {
+            return prof.serverSpkiSha256Hex();
+        }
+        return config.pinnedServerSpkiSha256Hex();
     }
 
     public void setCellularOnlyNetworkProbe(BooleanSupplier probe) {
@@ -1041,8 +1076,56 @@ public final class MtlsWsClient implements AutoCloseable {
         enqueueEnvelope(env);
     }
 
+    public LocalDeviceShellSession startLocalDeviceSession(
+            String title, String cwd, int cols, int rows) throws IOException {
+        LocalDeviceShellSession local =
+                new LocalDeviceShellSession(
+                        title,
+                        cwd,
+                        cols,
+                        rows,
+                        new LocalDeviceShellSession.OutputListener() {
+                            @Override
+                            public void onOutput(String sid) {
+                                scheduleCoalescedTerminalFrame();
+                            }
+
+                            @Override
+                            public void onExited(String sid, int exitCode) {
+                                notifySessionsUpdated(null);
+                                scheduleCoalescedTerminalFrame();
+                            }
+                        });
+        synchronized (sessionsById) {
+            localSessionsById.put(local.sessionId(), local);
+            sessionsById.put(local.sessionId(), local.model());
+        }
+        try {
+            local.start();
+        } catch (IOException ex) {
+            synchronized (sessionsById) {
+                localSessionsById.remove(local.sessionId());
+                sessionsById.remove(local.sessionId());
+            }
+            throw ex;
+        }
+        notifySessionsUpdated(local.sessionId());
+        scheduleCoalescedTerminalFrame();
+        return local;
+    }
+
     public void stopSession(String sessionId, boolean forceKill) {
         if (sessionId == null || sessionId.isEmpty()) {
+            return;
+        }
+        LocalDeviceShellSession local = localSessionsById.remove(sessionId);
+        if (local != null) {
+            local.close();
+            synchronized (sessionsById) {
+                sessionsById.remove(sessionId);
+            }
+            notifySessionsUpdated(null);
+            scheduleCoalescedTerminalFrame();
             return;
         }
         boolean removedOptimistically = false;
@@ -1152,6 +1235,15 @@ public final class MtlsWsClient implements AutoCloseable {
 
     public void sendInput(String sessionId, String data) {
         if (sessionId == null || sessionId.isEmpty() || data == null || data.isEmpty()) {
+            return;
+        }
+        LocalDeviceShellSession local = localSessionsById.get(sessionId);
+        if (local != null) {
+            try {
+                local.sendInput(data);
+            } catch (IOException ex) {
+                postProtocolError("Local shell write failed: " + ex.getMessage());
+            }
             return;
         }
         if (this.quietWatchMode) {
@@ -1370,6 +1462,12 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     public void resizeSession(String sessionId, int cols, int rows) {
+        LocalDeviceShellSession local = localSessionsById.get(sessionId);
+        if (local != null) {
+            local.resize(cols, rows);
+            scheduleCoalescedTerminalFrame();
+            return;
+        }
         resizeSessionAsync(sessionId, cols, rows, true);
     }
 
@@ -1425,6 +1523,11 @@ public final class MtlsWsClient implements AutoCloseable {
 
     public void sendSignal(String sessionId, String signalName) {
         if (sessionId == null || sessionId.isEmpty() || signalName == null) {
+            return;
+        }
+        LocalDeviceShellSession local = localSessionsById.get(sessionId);
+        if (local != null) {
+            local.sendSignal(signalName);
             return;
         }
         enqueueEnvelope(
@@ -1512,7 +1615,7 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     private String tryDiscoverLatestWssBeacon(boolean bypassCooldown) {
-        String srvSpki = config.pinnedServerSpkiSha256Hex();
+        String srvSpki = effectiveServerSpkiSha256Hex();
         String cliSpki = config.clientSpkiSha256Hex();
         String salt = config.installationSaltHex();
         if (srvSpki == null || srvSpki.isEmpty() || cliSpki == null || cliSpki.isEmpty()) {
@@ -1597,9 +1700,19 @@ public final class MtlsWsClient implements AutoCloseable {
         }
 
         // RETRO-CARBON-14: Dual saved LAN vs Internet WSS endpoints + cellular fast-path bypass.
-        final String savedLanHost = deviceGuard.loadLanHost().trim();
-        final int savedLanPort = deviceGuard.loadLanPort();
-        String savedWssEndpoint = deviceGuard.loadInternetWssEndpoint().trim();
+        final ServerProfileStore.HostProfile hostProf = this.activeHostProfile;
+        final String savedLanHost =
+                (hostProf != null && !hostProf.lanHost().isEmpty())
+                        ? hostProf.lanHost()
+                        : deviceGuard.loadLanHost().trim();
+        final int savedLanPort =
+                (hostProf != null && hostProf.lanPort() > 0)
+                        ? hostProf.lanPort()
+                        : deviceGuard.loadLanPort();
+        String savedWssEndpoint =
+                (hostProf != null && !hostProf.internetEndpoint().isEmpty())
+                        ? hostProf.internetEndpoint()
+                        : deviceGuard.loadInternetWssEndpoint().trim();
         final boolean cellularOnly = isCellularOnlyNetwork();
 
         boolean lanReachable = !cellularOnly && isFastLanReachable(savedLanHost, savedLanPort);
@@ -1645,7 +1758,7 @@ public final class MtlsWsClient implements AutoCloseable {
         Socket socket = null;
         PinnedEcdhE2eeChannel localE2ee = null;
         try {
-            GooglePkceAuthManager.AuthSession authSession = authManager.ensureFreshSession();
+            OidcPkceAuthManager.AuthSession authSession = authManager.ensureFreshSession();
             if (!isCurrentGeneration(gen)) {
                 return;
             }
@@ -1670,16 +1783,17 @@ public final class MtlsWsClient implements AutoCloseable {
                         throw new IOException(
                                 "Cellular network active and no Internet WSS tunnel configured");
                     }
+                    String targetServerSpki = effectiveServerSpkiSha256Hex();
                     SSLContext sslContext =
                             (clientKs != null)
                                     ? PinnedMtlsFactory.createPinnedSslContext(
                                             clientKs,
                                             pkcs12Chars,
-                                            config.pinnedServerSpkiSha256Hex())
+                                            targetServerSpki)
                                     : PinnedMtlsFactory.createPinnedSslContext(
                                             (InputStream) null,
                                             pkcs12Chars,
-                                            config.pinnedServerSpkiSha256Hex());
+                                            targetServerSpki);
                     int lanTimeout = canFallbackToWss ? 2_500 : CONNECT_TIMEOUT_MS;
                     socket =
                             PinnedMtlsFactory.connectPinnedTls13Socket(
@@ -1880,7 +1994,7 @@ public final class MtlsWsClient implements AutoCloseable {
             mainHandler.post(() -> listener.onConnected(displayHost, displayPort, current));
 
             readLoop(gen, in, out, localE2ee);
-        } catch (GooglePkceAuthManager.OAuthPermanentException oauthRevoked) {
+        } catch (OidcPkceAuthManager.OAuthPermanentException oauthRevoked) {
             abortWithSecurityAlert(gen, oauthRevoked.getMessage());
             return;
         } catch (SecurityAlertException sec) {
@@ -1953,7 +2067,7 @@ public final class MtlsWsClient implements AutoCloseable {
             throws IOException, GeneralSecurityException {
         PinnedEcdhE2eeChannel.ClientHandshakeState hsState =
                 PinnedEcdhE2eeChannel.initiateClientHandshake(
-                        clientId, config.pinnedServerSpkiSha256Hex(), hkdfContext);
+                        clientId, effectiveServerSpkiSha256Hex(), hkdfContext);
         writeMaskedFrameSync(
                 out,
                 OPCODE_TEXT,
@@ -2021,7 +2135,7 @@ public final class MtlsWsClient implements AutoCloseable {
 
     private void performMutualAuthHandshake(
             long gen,
-            GooglePkceAuthManager.AuthSession authSession,
+            OidcPkceAuthManager.AuthSession authSession,
             InputStream in,
             OutputStream out,
             PinnedEcdhE2eeChannel localE2ee)
@@ -2045,7 +2159,7 @@ public final class MtlsWsClient implements AutoCloseable {
                         + "|"
                         + clientNonceHex
                         + "|"
-                        + config.pinnedServerSpkiSha256Hex();
+                        + effectiveServerSpkiSha256Hex();
         String transcriptHmacHex =
                 LockHashEngine.hmacSha256Hex(
                         LockHashEngine.decodeHex(config.installationSaltHex()), transcript);
@@ -2122,7 +2236,7 @@ public final class MtlsWsClient implements AutoCloseable {
                                 + "|"
                                 + serverNonceHex
                                 + "|"
-                                + config.pinnedServerSpkiSha256Hex();
+                                + effectiveServerSpkiSha256Hex();
                 String expectedProof =
                         LockHashEngine.hmacSha256Hex(
                                 LockHashEngine.decodeHex(expectedHostMacKeyHex), macProofTranscript);

@@ -23,10 +23,12 @@ public final class AndroidLockConfig {
     public static final String EXPECTED_DEVICE_MODEL_HASH = "";
     public static final String EXPECTED_PHONE_SEAL_HASH = "";
     public static final String EXPECTED_ANDROID_ID_HASH = "";
-    public static final String ALLOWED_GOOGLE_EMAIL_HASH = "";
-    public static final String GOOGLE_OAUTH_CLIENT_ID =
-            "chaos-terminal-client.apps.googleusercontent.com";
-    public static final String GOOGLE_REDIRECT_SCHEME = "io.shafthq.chaosterm.android";
+    public static final String ALLOWED_OIDC_IDENTITY_HASH = "";
+    public static final String OIDC_CLIENT_ID = "unsealed-oidc-client.example.invalid";
+    public static final String OIDC_REDIRECT_SCHEME = "io.shafthq.chaosterm.android";
+    public static final String OIDC_ISSUER = "";
+    public static final String OIDC_AUTH_ENDPOINT = "";
+    public static final String OIDC_TOKEN_ENDPOINT = "";
     public static final String PINNED_CHAOS_SPKI_SHA256_HEX =
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     public static final String EXPECTED_CHAOS_MAC_PROOF_HASH = "";
@@ -42,9 +44,12 @@ public final class AndroidLockConfig {
     private final String expectedDeviceModelHash;
     private final String expectedPhoneSealHash;
     private final String expectedAndroidIdHash;
-    private final String allowedGoogleEmailHash;
-    private final String googleOauthClientId;
-    private final String googleRedirectScheme;
+    private final String allowedOidcIdentityHash;
+    private final String oidcClientId;
+    private final String oidcRedirectScheme;
+    private final String oidcIssuer;
+    private final String oidcAuthEndpoint;
+    private final String oidcTokenEndpoint;
     private final String pinnedServerSpkiSha256Hex;
     private final String clientSpkiSha256Hex;
     private final String expectedHostMacProofHash;
@@ -61,9 +66,12 @@ public final class AndroidLockConfig {
             String expectedDeviceModelHash,
             String expectedPhoneSealHash,
             String expectedAndroidIdHash,
-            String allowedGoogleEmailHash,
-            String googleOauthClientId,
-            String googleRedirectScheme,
+            String allowedOidcIdentityHash,
+            String oidcClientId,
+            String oidcRedirectScheme,
+            String oidcIssuer,
+            String oidcAuthEndpoint,
+            String oidcTokenEndpoint,
             String pinnedServerSpkiSha256Hex,
             String clientSpkiSha256Hex,
             String expectedHostMacProofHash,
@@ -78,9 +86,12 @@ public final class AndroidLockConfig {
         this.expectedDeviceModelHash = expectedDeviceModelHash;
         this.expectedPhoneSealHash = expectedPhoneSealHash;
         this.expectedAndroidIdHash = expectedAndroidIdHash;
-        this.allowedGoogleEmailHash = allowedGoogleEmailHash;
-        this.googleOauthClientId = googleOauthClientId;
-        this.googleRedirectScheme = googleRedirectScheme;
+        this.allowedOidcIdentityHash = allowedOidcIdentityHash;
+        this.oidcClientId = oidcClientId;
+        this.oidcRedirectScheme = oidcRedirectScheme;
+        this.oidcIssuer = oidcIssuer == null ? "" : oidcIssuer.trim();
+        this.oidcAuthEndpoint = oidcAuthEndpoint == null ? "" : oidcAuthEndpoint.trim();
+        this.oidcTokenEndpoint = oidcTokenEndpoint == null ? "" : oidcTokenEndpoint.trim();
         this.pinnedServerSpkiSha256Hex = pinnedServerSpkiSha256Hex;
         this.clientSpkiSha256Hex = clientSpkiSha256Hex == null ? "" : clientSpkiSha256Hex;
         this.expectedHostMacProofHash = expectedHostMacProofHash;
@@ -220,16 +231,27 @@ public final class AndroidLockConfig {
                                 safeProps.getProperty("LOCKED_PRODUCTION_BUILD", "false").trim());
 
         String clientId =
-                pick(
+                pickWithLegacySuffix(
                         safeProps,
-                        "GOOGLE_OAUTH_CLIENT_ID",
-                        "GOOGLE_OAUTH_CLIENT_ID",
-                        GOOGLE_OAUTH_CLIENT_ID);
-        String explicitScheme = safeProps.getProperty("GOOGLE_REDIRECT_SCHEME", "").trim();
+                        new String[] {"OIDC_CLIENT_ID", "oidcClientId"},
+                        new String[] {"_OAUTH_CLIENT_ID", "OauthClientId"},
+                        OIDC_CLIENT_ID);
+        String explicitScheme =
+                pickWithLegacySuffix(
+                        safeProps,
+                        new String[] {"OIDC_REDIRECT_SCHEME", "oidcRedirectScheme"},
+                        new String[] {"_REDIRECT_SCHEME"},
+                        "");
         String derivedScheme =
                 !explicitScheme.isEmpty()
                         ? explicitScheme
-                        : deriveGoogleRedirectScheme(clientId, GOOGLE_REDIRECT_SCHEME);
+                        : deriveReverseDnsRedirectScheme(clientId, OIDC_REDIRECT_SCHEME);
+        String allowedIdentityHash =
+                pickWithLegacySuffix(
+                        safeProps,
+                        new String[] {"ALLOWED_OIDC_IDENTITY_HASH", "OIDC_IDENTITY_HASH"},
+                        new String[] {"_IDENTITY_HASH", "_EMAIL_HASH"},
+                        ALLOWED_OIDC_IDENTITY_HASH);
 
         return new AndroidLockConfig(
                 pick(
@@ -252,13 +274,12 @@ public final class AndroidLockConfig {
                         "EXPECTED_ANDROID_ID_HASH",
                         "EXPECTED_ANDROID_ID_HASH",
                         EXPECTED_ANDROID_ID_HASH),
-                pick(
-                        safeProps,
-                        "ALLOWED_GOOGLE_EMAIL_HASH",
-                        "ALLOWED_GOOGLE_IDENTITY_HASH",
-                        ALLOWED_GOOGLE_EMAIL_HASH),
+                allowedIdentityHash,
                 clientId,
                 derivedScheme,
+                pick(safeProps, "OIDC_ISSUER", "oidcIssuer", OIDC_ISSUER),
+                pick(safeProps, "OIDC_AUTH_ENDPOINT", "oidcAuthEndpoint", OIDC_AUTH_ENDPOINT),
+                pick(safeProps, "OIDC_TOKEN_ENDPOINT", "oidcTokenEndpoint", OIDC_TOKEN_ENDPOINT),
                 pick(
                         safeProps,
                         "PINNED_CHAOS_SPKI_SHA256_HEX",
@@ -309,19 +330,39 @@ public final class AndroidLockConfig {
         return Math.max(MIN_PBKDF2_ITERATIONS, Math.min(MAX_PBKDF2_ITERATIONS, iterations));
     }
 
-    public static String deriveGoogleRedirectScheme(String oauthClientId, String fallbackScheme) {
-        String suffix = ".apps.googleusercontent.com";
-        if (oauthClientId != null
-                && oauthClientId.endsWith(suffix)
-                && !oauthClientId.startsWith("chaosterm-")
-                && !oauthClientId.startsWith("unsealed-")
-                && !oauthClientId.startsWith("chaos-terminal-")) {
-            String prefix = oauthClientId.substring(0, oauthClientId.length() - suffix.length());
-            if (!prefix.isEmpty()) {
-                return "com.googleusercontent.apps." + prefix;
-            }
+    /**
+     * Pure RFC 8252 §7.1 reverse-DNS redirect scheme derivation for domain-qualified OIDC client
+     * IDs (e.g. {@code <id>.apps.<domain>.<tld>} -> {@code <tld>.<domain>.apps.<id>}) without
+     * hardcoding any provider name or domain.
+     */
+    public static String deriveReverseDnsRedirectScheme(String oauthClientId, String fallbackScheme) {
+        if (oauthClientId == null) {
+            return fallbackScheme;
         }
-        return fallbackScheme;
+        String trimmed = oauthClientId.trim();
+        if (trimmed.isEmpty()
+                || trimmed.startsWith("chaosterm-")
+                || trimmed.startsWith("unsealed-")
+                || trimmed.startsWith("chaos-terminal-")
+                || trimmed.endsWith(".example.invalid")) {
+            return fallbackScheme;
+        }
+        String[] labels = trimmed.split("\\.");
+        if (labels.length < 4) {
+            return fallbackScheme;
+        }
+        StringBuilder reversed = new StringBuilder(trimmed.length());
+        for (int i = labels.length - 1; i >= 0; i--) {
+            String lbl = labels[i];
+            if (lbl.isEmpty()) {
+                return fallbackScheme;
+            }
+            if (reversed.length() > 0) {
+                reversed.append('.');
+            }
+            reversed.append(lbl);
+        }
+        return reversed.toString();
     }
 
     public static AndroidLockConfig compileTimeDefaults() {
@@ -330,9 +371,12 @@ public final class AndroidLockConfig {
                 EXPECTED_DEVICE_MODEL_HASH,
                 EXPECTED_PHONE_SEAL_HASH,
                 EXPECTED_ANDROID_ID_HASH,
-                ALLOWED_GOOGLE_EMAIL_HASH,
-                GOOGLE_OAUTH_CLIENT_ID,
-                GOOGLE_REDIRECT_SCHEME,
+                ALLOWED_OIDC_IDENTITY_HASH,
+                OIDC_CLIENT_ID,
+                OIDC_REDIRECT_SCHEME,
+                OIDC_ISSUER,
+                OIDC_AUTH_ENDPOINT,
+                OIDC_TOKEN_ENDPOINT,
                 PINNED_CHAOS_SPKI_SHA256_HEX,
                 "",
                 EXPECTED_CHAOS_MAC_PROOF_HASH,
@@ -343,6 +387,27 @@ public final class AndroidLockConfig {
                 "",
                 DEFAULT_PBKDF2_ITERATIONS,
                 LOCKED_PRODUCTION_BUILD);
+    }
+
+    private static String pickWithLegacySuffix(
+            Properties props, String[] primaryKeys, String[] legacySuffixes, String fallback) {
+        for (String key : primaryKeys) {
+            String val = props.getProperty(key);
+            if (val != null && !val.trim().isEmpty()) {
+                return val.trim();
+            }
+        }
+        for (String key : props.stringPropertyNames()) {
+            for (String suffix : legacySuffixes) {
+                if (key.endsWith(suffix)) {
+                    String val = props.getProperty(key);
+                    if (val != null && !val.trim().isEmpty()) {
+                        return val.trim();
+                    }
+                }
+            }
+        }
+        return fallback;
     }
 
     private static String pick(
@@ -374,20 +439,32 @@ public final class AndroidLockConfig {
         return expectedAndroidIdHash;
     }
 
-    public String allowedGoogleEmailHash() {
-        return allowedGoogleEmailHash;
+    public String allowedOidcIdentityHash() {
+        return allowedOidcIdentityHash;
     }
 
-    public String googleOauthClientId() {
-        return googleOauthClientId;
+    public String oidcClientId() {
+        return oidcClientId;
     }
 
-    public String googleRedirectScheme() {
-        return googleRedirectScheme;
+    public String oidcRedirectScheme() {
+        return oidcRedirectScheme;
+    }
+
+    public String oidcIssuer() {
+        return oidcIssuer;
+    }
+
+    public String oidcAuthEndpoint() {
+        return oidcAuthEndpoint;
+    }
+
+    public String oidcTokenEndpoint() {
+        return oidcTokenEndpoint;
     }
 
     public String redirectUri() {
-        return googleRedirectScheme + ":/oauth2redirect";
+        return oidcRedirectScheme + ":/oauth2redirect";
     }
 
     public String pinnedServerSpkiSha256Hex() {

@@ -440,7 +440,7 @@ public final class Pdca3NotificationRegressionTest {
     public void videoProducerScreenshot45575_subagentTrayBelowPromptStaysWorkingUntilSubagentCompletes() {
         AnsiTerminalBuffer buf = new AnsiTerminalBuffer(96, 36, 64);
         TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
-        // Simulate Gemini CLI / Orchestrator running inside node/shell where subagent runs in-process (0 child PIDs)
+        // Simulate CLI Agent / Orchestrator running inside node/shell where subagent runs in-process (0 child PIDs)
         ProcSnapshot orchestratorNoChild = new ProcSnapshot(
                 700L, 700L, "node", AgentKind.NONE, "", 0, "", false, 1_000L);
 
@@ -460,7 +460,7 @@ public final class Pdca3NotificationRegressionTest {
                         + "────────────────────────────────────────────────────────────────────\r\n"
                         + "  ● Agent(research: Video Editing Specialist)  BGM l... · 7m35s\r\n"
                         + "────────────────────────────────────────────────────────────────────\r\n"
-                        + "? for shortcuts      auto · Orchestrator · Gemini 4 Neon · high";
+                        + "? for shortcuts      auto · Orchestrator · Claude Sonnet · high";
         det.onPtyOutput(screenWithSubagentTray, 2_500L);
 
         // Must recognize Orchestrator / shortcuts chrome as agent and hold WORKING
@@ -499,7 +499,7 @@ public final class Pdca3NotificationRegressionTest {
                         + "────────────────────────────────────────────────────────────────────\r\n"
                         + "> \r\n"
                         + "────────────────────────────────────────────────────────────────────\r\n"
-                        + "? for shortcuts      auto · Orchestrator · Gemini 4 Neon · high";
+                        + "? for shortcuts      auto · Orchestrator · Claude Sonnet · high";
         det.onPtyOutput(finalScreen, 310_000L);
 
         // Before 6s settle window: still WORKING, zero premature alert
