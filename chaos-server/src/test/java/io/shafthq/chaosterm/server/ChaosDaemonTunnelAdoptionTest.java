@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class ChaosDaemonTunnelAdoptionTest {
@@ -48,12 +48,12 @@ public final class ChaosDaemonTunnelAdoptionTest {
 
             Optional<ChaosDaemonMain.PersistedTunnelState> loaded =
                     ChaosDaemonMain.readPersistedTunnelStateQuietly(stateDir);
-            Assert.assertTrue(loaded.isPresent());
-            Assert.assertEquals(loaded.get().pid(), selfPid);
-            Assert.assertEquals(loaded.get().relayPort(), 9444);
-            Assert.assertEquals(loaded.get().metricsPort(), metricsPort);
-            Assert.assertFalse(loaded.get().hasToken());
-            Assert.assertEquals(loaded.get().wssUrl(), wss);
+            Assertions.assertThat(loaded.isPresent()).isTrue();
+            Assertions.assertThat(loaded.get().pid()).isEqualTo(selfPid);
+            Assertions.assertThat(loaded.get().relayPort()).isEqualTo(9444);
+            Assertions.assertThat(loaded.get().metricsPort()).isEqualTo(metricsPort);
+            Assertions.assertThat(loaded.get().hasToken()).isFalse();
+            Assertions.assertThat(loaded.get().wssUrl()).isEqualTo(wss);
 
             HttpClient client =
                     HttpClient.newBuilder()
@@ -65,24 +65,21 @@ public final class ChaosDaemonTunnelAdoptionTest {
             Optional<ChaosDaemonMain.AdoptedCloudflaredTunnel> adopted =
                     ChaosDaemonMain.tryAdoptPersistedCloudflaredTunnel(
                             stateDir, 9444, false, client, cmd -> true);
-            Assert.assertTrue(adopted.isPresent());
-            Assert.assertEquals(adopted.get().handle().pid(), selfPid);
-            Assert.assertEquals(adopted.get().state().wssUrl(), wss);
+            Assertions.assertThat(adopted.isPresent()).isTrue();
+            Assertions.assertThat(adopted.get().handle().pid()).isEqualTo(selfPid);
+            Assertions.assertThat(adopted.get().state().wssUrl()).isEqualTo(wss);
 
             // Mismatched relayPort or command predicate or unhealthy /ready (503) is rejected
-            Assert.assertTrue(
-                    ChaosDaemonMain.tryAdoptPersistedCloudflaredTunnel(
+            Assertions.assertThat(ChaosDaemonMain.tryAdoptPersistedCloudflaredTunnel(
                                     stateDir, 9445, false, client, cmd -> true)
-                            .isEmpty());
-            Assert.assertTrue(
-                    ChaosDaemonMain.tryAdoptPersistedCloudflaredTunnel(
+                            .isEmpty()).isTrue();
+            Assertions.assertThat(ChaosDaemonMain.tryAdoptPersistedCloudflaredTunnel(
                                     stateDir, 9444, false, client, cmd -> false)
-                            .isEmpty());
+                            .isEmpty()).isTrue();
             readyStatus.set(503);
-            Assert.assertTrue(
-                    ChaosDaemonMain.tryAdoptPersistedCloudflaredTunnel(
+            Assertions.assertThat(ChaosDaemonMain.tryAdoptPersistedCloudflaredTunnel(
                                     stateDir, 9444, false, client, cmd -> true)
-                            .isEmpty());
+                            .isEmpty()).isTrue();
 
             // Readiness gate polls /ready until the second probe flips 503 -> 200
             flipAfterCalls.set(2);
@@ -94,7 +91,7 @@ public final class ChaosDaemonTunnelAdoptionTest {
                             ProcessHandle.current(),
                             new AtomicBoolean(false),
                             3_000L);
-            Assert.assertTrue(ready);
+            Assertions.assertThat(ready).isTrue();
         } finally {
             metricsSrv.stop(0);
         }
@@ -112,18 +109,16 @@ public final class ChaosDaemonTunnelAdoptionTest {
                         + "INF |  https://shark-connect-facing-harry.trycloud",
                 StandardCharsets.UTF_8);
         long off1 = ChaosDaemonMain.drainNewTunnelLogLines(logFile, 0L, partial, lines::add);
-        Assert.assertEquals(lines.size(), 1);
+        Assertions.assertThat(lines.size()).isEqualTo(1);
 
         Files.writeString(
                 logFile,
                 Files.readString(logFile, StandardCharsets.UTF_8) + "flare.com  |\n",
                 StandardCharsets.UTF_8);
         long off2 = ChaosDaemonMain.drainNewTunnelLogLines(logFile, off1, partial, lines::add);
-        Assert.assertTrue(off2 > off1);
-        Assert.assertEquals(lines.size(), 2);
-        Assert.assertEquals(
-                ChaosDaemonMain.extractQuickTunnelWssUrl(lines.get(1)).orElse(""),
-                "wss://shark-connect-facing-harry.trycloudflare.com");
+        Assertions.assertThat(off2 > off1).isTrue();
+        Assertions.assertThat(lines.size()).isEqualTo(2);
+        Assertions.assertThat(ChaosDaemonMain.extractQuickTunnelWssUrl(lines.get(1)).orElse("")).isEqualTo("wss://shark-connect-facing-harry.trycloudflare.com");
     }
 
     private static String resolveWindowsCmdExe() {
@@ -156,7 +151,7 @@ public final class ChaosDaemonTunnelAdoptionTest {
                 : new ProcessBuilder("/bin/sh", "-c", "cat; echo tunnel-ok");
         ChaosDaemonMain.configureDetachedTunnelIo(pb, log);
         Process proc = pb.start();
-        org.testng.Assert.assertEquals(proc.waitFor(), 0);
-        org.testng.Assert.assertTrue(Files.readString(log, StandardCharsets.UTF_8).contains("tunnel-ok"));
+        Assertions.assertThat(proc.waitFor()).isEqualTo(0);
+        Assertions.assertThat(Files.readString(log, StandardCharsets.UTF_8).contains("tunnel-ok")).isTrue();
     }
 }

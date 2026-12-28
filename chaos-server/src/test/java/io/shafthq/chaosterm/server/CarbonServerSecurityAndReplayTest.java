@@ -55,7 +55,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -110,8 +110,8 @@ public final class CarbonServerSecurityAndReplayTest {
             String unsignedHello = WsEnvelopeCodec.encode(
                     WsEnvelope.authHello("req-unsigned", validJwt, DEVICE_SEAL));
             WsEnvelope unsignedResp = sendSingleFrameAndReadFirstResponse(fx.clientSsl, port, unsignedHello);
-            Assert.assertEquals(unsignedResp.type(), WsEnvelope.TYPE_AUTH_ERROR);
-            Assert.assertEquals(unsignedResp.code(), "MISSING_TRANSCRIPT_HMAC");
+            Assertions.assertThat(unsignedResp.type()).isEqualTo(WsEnvelope.TYPE_AUTH_ERROR);
+            Assertions.assertThat(unsignedResp.code()).isEqualTo("MISSING_TRANSCRIPT_HMAC");
 
             // 2. Locked build MUST reject short < 32-hex nonceHex even with valid HMAC
             long nowMs = System.currentTimeMillis();
@@ -125,8 +125,8 @@ public final class CarbonServerSecurityAndReplayTest {
                     fx.serverSpki,
                     null);
             WsEnvelope shortNonceResp = sendSingleFrameAndReadFirstResponse(fx.clientSsl, port, shortHello);
-            Assert.assertEquals(shortNonceResp.type(), WsEnvelope.TYPE_AUTH_ERROR);
-            Assert.assertEquals(shortNonceResp.code(), "INVALID_NONCE");
+            Assertions.assertThat(shortNonceResp.type()).isEqualTo(WsEnvelope.TYPE_AUTH_ERROR);
+            Assertions.assertThat(shortNonceResp.code()).isEqualTo("INVALID_NONCE");
 
             // 3. Overflow-safe ClockSkewValidator MUST reject timestampMs = Long.MIN_VALUE
             String validNonce1 = "aabbccddeeff00112233445566778899";
@@ -139,8 +139,8 @@ public final class CarbonServerSecurityAndReplayTest {
                     fx.serverSpki,
                     null);
             WsEnvelope minTsResp = sendSingleFrameAndReadFirstResponse(fx.clientSsl, port, minTsHello);
-            Assert.assertEquals(minTsResp.type(), WsEnvelope.TYPE_AUTH_ERROR);
-            Assert.assertEquals(minTsResp.code(), "CLOCK_SKEW");
+            Assertions.assertThat(minTsResp.type()).isEqualTo(WsEnvelope.TYPE_AUTH_ERROR);
+            Assertions.assertThat(minTsResp.code()).isEqualTo("CLOCK_SKEW");
 
             // 4. Valid signed AUTH_HELLO succeeds, stamps serverTimestampMs on AUTH_OK & PONG, and blocks replay
             long validTs = System.currentTimeMillis();
@@ -157,24 +157,24 @@ public final class CarbonServerSecurityAndReplayTest {
             try (TestWsClient client = TestWsClient.connect(fx.clientSsl, port)) {
                 client.sendText(validHello);
                 WsEnvelope authOk = client.readNextEnvelope(3_000);
-                Assert.assertEquals(authOk.type(), WsEnvelope.TYPE_AUTH_OK);
-                Assert.assertNotNull(authOk.serverTimestampMs(), "AUTH_OK must stamp serverTimestampMs");
-                Assert.assertTrue(authOk.serverTimestampMs() > 0L);
+                Assertions.assertThat(authOk.type()).isEqualTo(WsEnvelope.TYPE_AUTH_OK);
+                Assertions.assertThat(authOk.serverTimestampMs()).as("%s", "AUTH_OK must stamp serverTimestampMs").isNotNull();
+                Assertions.assertThat(authOk.serverTimestampMs() > 0L).isTrue();
 
                 WsEnvelope initialList = client.readNextEnvelope(3_000);
-                Assert.assertEquals(initialList.type(), WsEnvelope.TYPE_SESSION_LIST);
+                Assertions.assertThat(initialList.type()).isEqualTo(WsEnvelope.TYPE_SESSION_LIST);
 
                 client.sendText(WsEnvelopeCodec.encode(WsEnvelope.ping("ping-1")));
                 WsEnvelope pong = client.readUntilType(WsEnvelope.TYPE_PONG, 3_000);
-                Assert.assertEquals(pong.requestId(), "ping-1");
-                Assert.assertNotNull(pong.serverTimestampMs(), "PONG must stamp serverTimestampMs");
-                Assert.assertTrue(pong.serverTimestampMs() > 0L);
+                Assertions.assertThat(pong.requestId()).isEqualTo("ping-1");
+                Assertions.assertThat(pong.serverTimestampMs()).as("%s", "PONG must stamp serverTimestampMs").isNotNull();
+                Assertions.assertThat(pong.serverTimestampMs() > 0L).isTrue();
             }
 
             // 5. Replaying exact same valid AUTH_HELLO MUST return NONCE_REPLAY
             WsEnvelope replayResp = sendSingleFrameAndReadFirstResponse(fx.clientSsl, port, validHello);
-            Assert.assertEquals(replayResp.type(), WsEnvelope.TYPE_AUTH_ERROR);
-            Assert.assertEquals(replayResp.code(), "NONCE_REPLAY");
+            Assertions.assertThat(replayResp.type()).isEqualTo(WsEnvelope.TYPE_AUTH_ERROR);
+            Assertions.assertThat(replayResp.code()).isEqualTo("NONCE_REPLAY");
         } finally {
             if (server != null) server.close();
             if (ptyManager != null) ptyManager.close();
@@ -256,8 +256,8 @@ public final class CarbonServerSecurityAndReplayTest {
                     }
                     bufferedBeforeUnpause.add(env);
                 }
-                Assert.assertNotNull(fastPong, "ADV1-09: PONG must not block behind paused session output queue");
-                Assert.assertEquals(fastPong.requestId(), "priority-ping");
+                Assertions.assertThat(fastPong).as("%s", "ADV1-09: PONG must not block behind paused session output queue").isNotNull();
+                Assertions.assertThat(fastPong.requestId()).isEqualTo("priority-ping");
 
                 // Unpause output writer and verify FINAL_LINE arrives strictly BEFORE SESSION_EXITED(42)
                 server.setPauseOutputWriterForTesting(false);
@@ -272,7 +272,7 @@ public final class CarbonServerSecurityAndReplayTest {
                         sawExited = true;
                     }
                 }
-                Assert.assertTrue(sawExited, "Must receive SESSION_EXITED for rapid script");
+                Assertions.assertThat(sawExited).as("%s", "Must receive SESSION_EXITED for rapid script").isTrue();
 
                 int startListCount = 0;
                 int finalLineIndex = -1;
@@ -296,23 +296,21 @@ public final class CarbonServerSecurityAndReplayTest {
                         exitedCode = env.exitCode() == null ? -1 : env.exitCode();
                     }
                 }
-                Assert.assertEquals(startListCount, 1, "SESSION_START must emit exactly 1 request-tagged SESSION_LIST");
-                Assert.assertTrue(finalLineIndex >= 0, "SESSION_OUTPUT must deliver FINAL_LINE before exit, got: " + outputAccum);
-                Assert.assertEquals(exitedCode, 42);
-                Assert.assertTrue(
-                        finalLineIndex < exitedIndex,
-                        "Causal ordering violated: FINAL_LINE arrived at frame #" + finalLineIndex
-                                + " vs SESSION_EXITED at frame #" + exitedIndex);
+                Assertions.assertThat(startListCount).as("%s", "SESSION_START must emit exactly 1 request-tagged SESSION_LIST").isEqualTo(1);
+                Assertions.assertThat(finalLineIndex >= 0).as("%s", "SESSION_OUTPUT must deliver FINAL_LINE before exit, got: " + outputAccum).isTrue();
+                Assertions.assertThat(exitedCode).isEqualTo(42);
+                Assertions.assertThat(finalLineIndex < exitedIndex).as("%s", "Causal ordering violated: FINAL_LINE arrived at frame #" + finalLineIndex
+                                + " vs SESSION_EXITED at frame #" + exitedIndex).isTrue();
 
                 // Verify SERVER_HEALTH_REQUEST -> SERVER_HEALTH telemetry snapshot
                 client.sendText(WsEnvelopeCodec.encode(WsEnvelope.serverHealthRequest("health-1")));
                 WsEnvelope healthEnv = client.readUntilType(WsEnvelope.TYPE_SERVER_HEALTH, 3_000);
-                Assert.assertEquals(healthEnv.requestId(), "health-1");
-                Assert.assertNotNull(healthEnv.serverHealth());
-                Assert.assertEquals(healthEnv.serverHealth().daemonVersion(), ChaosDaemonMain.runtimeVersion());
-                Assert.assertTrue(healthEnv.serverHealth().cloudflaredAlive());
-                Assert.assertEquals(healthEnv.serverHealth().lastBeaconStatus(), "OK");
-                Assert.assertTrue(healthEnv.serverHealth().retainedExitedSessionsCount() >= 1);
+                Assertions.assertThat(healthEnv.requestId()).isEqualTo("health-1");
+                Assertions.assertThat(healthEnv.serverHealth()).isNotNull();
+                Assertions.assertThat(healthEnv.serverHealth().daemonVersion()).isEqualTo(ChaosDaemonMain.runtimeVersion());
+                Assertions.assertThat(healthEnv.serverHealth().cloudflaredAlive()).isTrue();
+                Assertions.assertThat(healthEnv.serverHealth().lastBeaconStatus()).isEqualTo("OK");
+                Assertions.assertThat(healthEnv.serverHealth().retainedExitedSessionsCount() >= 1).isTrue();
             }
 
             // Start a persistent interactive shell session to test SESSION_RENAME & resumeWatermarks catch-up
@@ -337,7 +335,7 @@ public final class CarbonServerSecurityAndReplayTest {
 
             // Wait until BOOT_MARK is written into scrollback
             long bootWatermark = awaitScrollbackContains(ptyManager, liveSid, "BOOT_MARK", 4_000L);
-            Assert.assertTrue(bootWatermark > 0L);
+            Assertions.assertThat(bootWatermark > 0L).isTrue();
 
             // Reconnect #1 with exact watermark == currentTotal -> 0 SESSION_OUTPUT frames + SESSION_REPLAY_COMPLETE
             try (TestWsClient c1 = connectAuthenticated(
@@ -348,10 +346,10 @@ public final class CarbonServerSecurityAndReplayTest {
                                 && liveSid.equals(e.sessionId())
                                 && !Boolean.TRUE.equals(e.replayComplete()))
                         .count();
-                Assert.assertEquals(dataFrames, 0L, "Unchanged watermark reconnect must emit 0 SESSION_OUTPUT frames");
+                Assertions.assertThat(dataFrames).as("%s", "Unchanged watermark reconnect must emit 0 SESSION_OUTPUT frames").isEqualTo(0L);
                 WsEnvelope complete = untilComplete.get(untilComplete.size() - 1);
-                Assert.assertEquals(complete.endOffset(), Long.valueOf(bootWatermark));
-                Assert.assertFalse(Boolean.TRUE.equals(complete.partialReplay()));
+                Assertions.assertThat(complete.endOffset()).isEqualTo(Long.valueOf(bootWatermark));
+                Assertions.assertThat(Boolean.TRUE.equals(complete.partialReplay())).isFalse();
 
                 // Test SESSION_RENAME customTitleLocked persistence
                 c1.sendText(WsEnvelopeCodec.encode(WsEnvelope.sessionRename("ren-1", liveSid, "Custom Build Tab")));
@@ -360,13 +358,13 @@ public final class CarbonServerSecurityAndReplayTest {
                         .filter(s -> liveSid.equals(s.sessionId()))
                         .findFirst()
                         .orElseThrow();
-                Assert.assertTrue(matched.customTitleLocked(), "Renamed tab must set customTitleLocked=true");
+                Assertions.assertThat(matched.customTitleLocked()).as("%s", "Renamed tab must set customTitleLocked=true").isTrue();
             }
 
             // Produce delta output while client is offline, then reconnect #2 with bootWatermark -> exact delta only
             ptyManager.sendInput(liveSid, "DELTA_PAYLOAD_123\n".getBytes(StandardCharsets.UTF_8));
             long postDeltaWatermark = awaitScrollbackContains(ptyManager, liveSid, "ECHO:DELTA_PAYLOAD_123", 4_000L);
-            Assert.assertTrue(postDeltaWatermark > bootWatermark);
+            Assertions.assertThat(postDeltaWatermark > bootWatermark).isTrue();
 
             try (TestWsClient c2 = connectAuthenticated(
                     fx, port, jwt, "20010002000300040005000600070008", Map.of(liveSid, bootWatermark))) {
@@ -376,16 +374,14 @@ public final class CarbonServerSecurityAndReplayTest {
                     if (WsEnvelope.TYPE_SESSION_OUTPUT.equals(env.type())
                             && liveSid.equals(env.sessionId())
                             && !Boolean.TRUE.equals(env.replayComplete())) {
-                        Assert.assertNotNull(env.startOffset());
-                        Assert.assertTrue(env.startOffset() >= bootWatermark);
+                        Assertions.assertThat(env.startOffset()).isNotNull();
+                        Assertions.assertThat(env.startOffset() >= bootWatermark).isTrue();
                         deltaText.append(new String(
                                 Base64.getDecoder().decode(env.dataBase64()), StandardCharsets.UTF_8));
                     }
                 }
-                Assert.assertTrue(deltaText.toString().contains("ECHO:DELTA_PAYLOAD_123"));
-                Assert.assertFalse(
-                        deltaText.toString().contains("BOOT_MARK"),
-                        "Delta catch-up must not re-stream bytes prior to bootWatermark");
+                Assertions.assertThat(deltaText.toString().contains("ECHO:DELTA_PAYLOAD_123")).isTrue();
+                Assertions.assertThat(deltaText.toString().contains("BOOT_MARK")).as("%s", "Delta catch-up must not re-stream bytes prior to bootWatermark").isFalse();
             }
 
             // Now exit session while client is offline; reconnect #3 with postDeltaWatermark must deliver
@@ -396,7 +392,7 @@ public final class CarbonServerSecurityAndReplayTest {
                     && exitWaitDeadlineNs - System.nanoTime() > 0L) {
                 parkMsWithInterrupt(25L);
             }
-            Assert.assertNotNull(ptyManager.getRecentExitedScrollback(liveSid, System.currentTimeMillis()));
+            Assertions.assertThat(ptyManager.getRecentExitedScrollback(liveSid, System.currentTimeMillis())).isNotNull();
 
             try (TestWsClient c3 = TestWsClient.connect(fx.clientSsl, port)) {
                 String hello3 = buildSignedAuthHelloJson(
@@ -409,7 +405,7 @@ public final class CarbonServerSecurityAndReplayTest {
                         Map.of(liveSid, postDeltaWatermark));
                 c3.sendText(hello3);
                 WsEnvelope authOk3 = c3.readNextEnvelope(4_000);
-                Assert.assertEquals(authOk3.type(), WsEnvelope.TYPE_AUTH_OK);
+                Assertions.assertThat(authOk3.type()).isEqualTo(WsEnvelope.TYPE_AUTH_OK);
 
                 // Stage5-A01: SESSION_OUTPUT + SESSION_REPLAY_COMPLETE + SESSION_EXITED(7) MUST arrive
                 // strictly BEFORE the initial SESSION_LIST so the client never evicts liveSid prematurely!
@@ -437,14 +433,12 @@ public final class CarbonServerSecurityAndReplayTest {
                         listIdx = seqIdx;
                     }
                 }
-                Assert.assertNotNull(offlineExited, "Offline-exited session in resumeWatermarks must emit SESSION_EXITED");
-                Assert.assertNotNull(deferredInitList, "Deferred initial SESSION_LIST must arrive after offline catch-up");
-                Assert.assertEquals(offlineExited.exitCode(), Integer.valueOf(7));
-                Assert.assertTrue(offlineTail.toString().contains("OFFLINE_GOODBYE"));
-                Assert.assertTrue(
-                        outputIdx > 0 && exitedIdx > outputIdx && listIdx > exitedIdx,
-                        "Stage5-A01 ordering violation: expected SESSION_OUTPUT(" + outputIdx
-                                + ") < SESSION_EXITED(" + exitedIdx + ") < SESSION_LIST(" + listIdx + ")");
+                Assertions.assertThat(offlineExited).as("%s", "Offline-exited session in resumeWatermarks must emit SESSION_EXITED").isNotNull();
+                Assertions.assertThat(deferredInitList).as("%s", "Deferred initial SESSION_LIST must arrive after offline catch-up").isNotNull();
+                Assertions.assertThat(offlineExited.exitCode()).isEqualTo(Integer.valueOf(7));
+                Assertions.assertThat(offlineTail.toString().contains("OFFLINE_GOODBYE")).isTrue();
+                Assertions.assertThat(outputIdx > 0 && exitedIdx > outputIdx && listIdx > exitedIdx).as("%s", "Stage5-A01 ordering violation: expected SESSION_OUTPUT(" + outputIdx
+                                + ") < SESSION_EXITED(" + exitedIdx + ") < SESSION_LIST(" + listIdx + ")").isTrue();
             }
 
             // Proactive server PING + dead-peer eviction test (50ms ping, 80ms pong timeout)
@@ -453,13 +447,13 @@ public final class CarbonServerSecurityAndReplayTest {
                     fx, port, jwt, "40010002000300040005000600070008", null);
             try {
                 boolean sawServerPing = silentPeer.awaitRawPingOpcode(1_500L);
-                Assert.assertTrue(sawServerPing, "Server must emit proactive RFC 6455 PING frame on idle socket");
+                Assertions.assertThat(sawServerPing).as("%s", "Server must emit proactive RFC 6455 PING frame on idle socket").isTrue();
                 // Do NOT reply with PONG; verify server evicts dead peer cleanly
                 long evictDeadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2_500L);
                 while (server.activeClientCount() > 0 && evictDeadlineNs - System.nanoTime() > 0L) {
                     parkMsWithInterrupt(40L);
                 }
-                Assert.assertEquals(server.activeClientCount(), 0, "Unresponsive peer must be evicted after pong timeout");
+                Assertions.assertThat(server.activeClientCount()).as("%s", "Unresponsive peer must be evicted after pong timeout").isEqualTo(0);
             } finally {
                 silentPeer.close();
             }
@@ -507,15 +501,13 @@ public final class CarbonServerSecurityAndReplayTest {
             LinuxProcTreeInspector inspector = new LinuxProcTreeInspector(fakeProc);
             long t0 = 50_000L;
             ProcSnapshot snap1 = inspector.inspectSessionTree("sid-mt", 100L, t0);
-            Assert.assertEquals(snap1.agentKind(), AgentKind.CODEX);
-            Assert.assertTrue(
-                    snap1.activeToolChildCount() >= 1,
-                    "Worker-thread child /proc/200/task/205/children -> PID 300 MUST be discovered");
+            Assertions.assertThat(snap1.agentKind()).isEqualTo(AgentKind.CODEX);
+            Assertions.assertThat(snap1.activeToolChildCount() >= 1).as("%s", "Worker-thread child /proc/200/task/205/children -> PID 300 MUST be discovered").isTrue();
 
             // Advance beyond TOOL_CHILD_IDLE_GRADUATION_MS (120s) with zero CPU change -> PID 300 graduates to idle (0 active)
             long tGraduated = t0 + LinuxProcTreeInspector.TOOL_CHILD_IDLE_GRADUATION_MS + 5_000L;
             ProcSnapshot snapIdle = inspector.inspectSessionTree("sid-mt", 100L, tGraduated);
-            Assert.assertEquals(snapIdle.activeToolChildCount(), 0, "Stalled child with 0 jiffies should graduate idle");
+            Assertions.assertThat(snapIdle.activeToolChildCount()).as("%s", "Stalled child with 0 jiffies should graduate idle").isEqualTo(0);
 
             // Now simulate OS PID reuse of PID 300 with IDENTICAL 25 total CPU ticks (20+5) but NEW startTimeTicks (9_500L)!
             writeFakeProcProcess(
@@ -532,17 +524,11 @@ public final class CarbonServerSecurityAndReplayTest {
                     List.of("cargo", "test"),
                     Map.of(300, ""));
             ProcSnapshot snapReused = inspector.inspectSessionTree("sid-mt", 100L, tGraduated + 500L);
-            Assert.assertEquals(
-                    snapReused.activeToolChildCount(),
-                    1,
-                    "Reused PID with new startTimeTicks MUST reset ChildCpuState and count as active!");
+            Assertions.assertThat(snapReused.activeToolChildCount()).as("%s", "Reused PID with new startTimeTicks MUST reset ChildCpuState and count as active!").isEqualTo(1);
 
             // Overflow guard on parsePositiveLong
-            Assert.assertEquals(LinuxProcTreeInspector.parsePositiveLong("9223372036854775807"), Long.MAX_VALUE);
-            Assert.assertEquals(
-                    LinuxProcTreeInspector.parsePositiveLong("9223372036854775808"),
-                    -1L,
-                    "Overflowing 64-bit integer in /proc stat must return -1 rather than wrapping negative");
+            Assertions.assertThat(LinuxProcTreeInspector.parsePositiveLong("9223372036854775807")).isEqualTo(Long.MAX_VALUE);
+            Assertions.assertThat(LinuxProcTreeInspector.parsePositiveLong("9223372036854775808")).as("%s", "Overflowing 64-bit integer in /proc stat must return -1 rather than wrapping negative").isEqualTo(-1L);
         } finally {
             deleteRecursively(fakeProc);
         }
@@ -568,9 +554,9 @@ public final class CarbonServerSecurityAndReplayTest {
             Files.setLastModifiedTime(sigFile, frozenMtime);
 
             HookSignal firstRead = reader.readSignal("sess-1", fixedNowMs);
-            Assert.assertTrue(firstRead.isPresent(), "10-digit epoch-second hook timestamp must be normalized and accepted");
-            Assert.assertEquals(firstRead.state(), "finished");
-            Assert.assertEquals(firstRead.timestampMs(), (fixedNowSec - 2) * 1000L);
+            Assertions.assertThat(firstRead.isPresent()).as("%s", "10-digit epoch-second hook timestamp must be normalized and accepted").isTrue();
+            Assertions.assertThat(firstRead.state()).isEqualTo("finished");
+            Assertions.assertThat(firstRead.timestampMs()).isEqualTo((fixedNowSec - 2) * 1000L);
 
             // 2. Same-millisecond mtime write with different byte size MUST invalidate (fileKey, mtime, size) cache!
             String payloadLonger =
@@ -580,24 +566,21 @@ public final class CarbonServerSecurityAndReplayTest {
             Files.setLastModifiedTime(sigFile, frozenMtime);
 
             HookSignal secondRead = reader.readSignal("sess-1", fixedNowMs);
-            Assert.assertTrue(secondRead.isPresent());
-            Assert.assertEquals(
-                    secondRead.state(),
-                    "waiting_input",
-                    "Same-mtime hook update with changed byte length must bust cache and return fresh signal");
+            Assertions.assertThat(secondRead.isPresent()).isTrue();
+            Assertions.assertThat(secondRead.state()).as("%s", "Same-mtime hook update with changed byte length must bust cache and return fresh signal").isEqualTo("waiting_input");
 
             // 3. Symlink signal file MUST be rejected via O_NOFOLLOW
             Path targetOutside = tempDir.resolve("outside.json");
             Files.writeString(targetOutside, payloadShort, StandardCharsets.UTF_8);
             Path symlinkSignal = reader.resolveSignalFile("sess-symlink");
             Files.createSymbolicLink(symlinkSignal, targetOutside);
-            Assert.assertFalse(reader.readSignal("sess-symlink", fixedNowMs).isPresent(), "Symlink signal file must be rejected");
+            Assertions.assertThat(reader.readSignal("sess-symlink", fixedNowMs).isPresent()).as("%s", "Symlink signal file must be rejected").isFalse();
 
             // 4. Symlink signals directory MUST be rejected
             Path symlinkDir = tempDir.resolve("signals-link");
             Files.createSymbolicLink(symlinkDir, realDir);
             HookSignalReader symlinkDirReader = new HookSignalReader(symlinkDir);
-            Assert.assertFalse(symlinkDirReader.readSignal("sess-1", fixedNowMs).isPresent(), "Symlink signalsDir must be rejected");
+            Assertions.assertThat(symlinkDirReader.readSignal("sess-1", fixedNowMs).isPresent()).as("%s", "Symlink signalsDir must be rejected").isFalse();
         } finally {
             deleteRecursively(tempDir);
         }
@@ -659,8 +642,8 @@ public final class CarbonServerSecurityAndReplayTest {
 
         // 1. > 16 KiB oversized JWT rejected immediately before JSON/JCA parsing
         String oversizedJwt = "a".repeat(OidcTokenVerifier.MAX_JWT_CHARS + 1);
-        Assert.assertTrue(verifier.verify(oversizedJwt) instanceof OidcTokenVerifier.VerificationResult.Rejected);
-        Assert.assertEquals(fetchCalls.get(), 0, "Oversized JWT must be rejected before fetching JWKS");
+        Assertions.assertThat(verifier.verify(oversizedJwt) instanceof OidcTokenVerifier.VerificationResult.Rejected).isTrue();
+        Assertions.assertThat(fetchCalls.get()).as("%s", "Oversized JWT must be rejected before fetching JWKS").isEqualTo(0);
 
         // 2. Valid JWT populates JWKS cache
         long now = epochSec.get();
@@ -673,8 +656,8 @@ public final class CarbonServerSecurityAndReplayTest {
                 OWNER_EMAIL,
                 now - 10,
                 now + 3600);
-        Assert.assertTrue(verifier.verify(validJwt) instanceof OidcTokenVerifier.VerificationResult.Verified);
-        Assert.assertEquals(fetchCalls.get(), 1);
+        Assertions.assertThat(verifier.verify(validJwt) instanceof OidcTokenVerifier.VerificationResult.Verified).isTrue();
+        Assertions.assertThat(fetchCalls.get()).isEqualTo(1);
 
         // 3. Mismatched azp claim MUST be rejected even when aud matches!
         String wrongAzpJwt = signRsaJwt(
@@ -687,7 +670,7 @@ public final class CarbonServerSecurityAndReplayTest {
                 now - 10,
                 now + 3600);
         OidcTokenVerifier.VerificationResult azpRes = verifier.verify(wrongAzpJwt);
-        Assert.assertTrue(azpRes instanceof OidcTokenVerifier.VerificationResult.Rejected);
+        Assertions.assertThat(azpRes instanceof OidcTokenVerifier.VerificationResult.Rejected).isTrue();
 
         // 4. Future iat beyond clock skew tolerance MUST be rejected
         String futureIatJwt = signRsaJwt(
@@ -699,7 +682,7 @@ public final class CarbonServerSecurityAndReplayTest {
                 OWNER_EMAIL,
                 now + OidcTokenVerifier.CLOCK_SKEW_SECONDS + 45L,
                 now + 3600);
-        Assert.assertTrue(verifier.verify(futureIatJwt) instanceof OidcTokenVerifier.VerificationResult.Rejected);
+        Assertions.assertThat(verifier.verify(futureIatJwt) instanceof OidcTokenVerifier.VerificationResult.Rejected).isTrue();
 
         // 5. Lock-free single-flight refresh + stale-if-error: expire max-age (60s -> +120s), stall refresh #2,
         // and verify concurrent threads neither stampede nor fail while pinned kid is within 24h stale-if-error!
@@ -718,21 +701,17 @@ public final class CarbonServerSecurityAndReplayTest {
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             Future<OidcTokenVerifier.VerificationResult> slowRefresh = pool.submit(() -> verifier.verify(validJwt2));
-            Assert.assertTrue(fetchEntered.await(5, TimeUnit.SECONDS));
+            Assertions.assertThat(fetchEntered.await(5, TimeUnit.SECONDS)).isTrue();
 
             // Concurrent thread verifying cached kid while refreshFetchLock is busy returns immediately via stale-if-error!
             Future<OidcTokenVerifier.VerificationResult> fastConcurrent = pool.submit(() -> verifier.verify(validJwt2));
             OidcTokenVerifier.VerificationResult fastRes = fastConcurrent.get(5, TimeUnit.SECONDS);
-            Assert.assertTrue(
-                    fastRes instanceof OidcTokenVerifier.VerificationResult.Verified,
-                    "Concurrent verify must succeed lock-free using pinned kid while background fetch is in flight");
+            Assertions.assertThat(fastRes instanceof OidcTokenVerifier.VerificationResult.Verified).as("%s", "Concurrent verify must succeed lock-free using pinned kid while background fetch is in flight").isTrue();
 
-            Assert.assertFalse(
-                    slowRefresh.isDone(),
-                    "fastConcurrent must finish while slowRefresh is still blocked in JWKS fetch");
+            Assertions.assertThat(slowRefresh.isDone()).as("%s", "fastConcurrent must finish while slowRefresh is still blocked in JWKS fetch").isFalse();
             allowFetchReturn.countDown();
-            Assert.assertTrue(slowRefresh.get(5, TimeUnit.SECONDS) instanceof OidcTokenVerifier.VerificationResult.Verified);
-            Assert.assertEquals(fetchCalls.get(), 2, "Single-flight lock must prevent duplicate JWKS fetches");
+            Assertions.assertThat(slowRefresh.get(5, TimeUnit.SECONDS) instanceof OidcTokenVerifier.VerificationResult.Verified).isTrue();
+            Assertions.assertThat(fetchCalls.get()).as("%s", "Single-flight lock must prevent duplicate JWKS fetches").isEqualTo(2);
         } finally {
             // assert-justified: remove accidental duplicate assertion from finally cleanup (kept before countDown above)
             allowFetchReturn.countDown();
@@ -752,19 +731,17 @@ public final class CarbonServerSecurityAndReplayTest {
                 OWNER_EMAIL,
                 now3 - 5,
                 now3 + 3600);
-        Assert.assertTrue(verifier.verify(validJwt3) instanceof OidcTokenVerifier.VerificationResult.Verified);
+        Assertions.assertThat(verifier.verify(validJwt3) instanceof OidcTokenVerifier.VerificationResult.Verified).isTrue();
         int callsAfterFirstFailure = fetchCalls.get();
         epochSec.addAndGet(5L); // Within 15s failure backoff window -> zero extra network call
-        Assert.assertTrue(verifier.verify(validJwt3) instanceof OidcTokenVerifier.VerificationResult.Verified);
-        Assert.assertEquals(fetchCalls.get(), callsAfterFirstFailure, "15s failure backoff must suppress retry storm");
+        Assertions.assertThat(verifier.verify(validJwt3) instanceof OidcTokenVerifier.VerificationResult.Verified).isTrue();
+        Assertions.assertThat(fetchCalls.get()).as("%s", "15s failure backoff must suppress retry storm").isEqualTo(callsAfterFirstFailure);
 
         // 7. Bounded JWKS stream rejects > 256 KiB payload
         byte[] oversizedJwks = new byte[OidcTokenVerifier.MAX_JWKS_BYTES + 16];
         Arrays.fill(oversizedJwks, (byte) ' ');
-        Assert.expectThrows(
-                IOException.class,
-                () -> OidcTokenVerifier.HttpOidcJwksProvider.readBoundedUtf8(
-                        new ByteArrayInputStream(oversizedJwks), OidcTokenVerifier.MAX_JWKS_BYTES));
+        Assertions.assertThatExceptionOfType(IOException.class).isThrownBy(() -> OidcTokenVerifier.HttpOidcJwksProvider.readBoundedUtf8(
+                        new ByteArrayInputStream(oversizedJwks), OidcTokenVerifier.MAX_JWKS_BYTES)).actual();
     }
 
     @Test
@@ -779,23 +756,21 @@ public final class CarbonServerSecurityAndReplayTest {
                     List.of(PtySessionManager.resolvePython3BinaryPath(), "-c", "import sys; sys.stdout.write('X' * 163840)"),
                     10_000L,
                     65_536);
-            Assert.assertTrue(bigOut.isPresent());
-            Assert.assertTrue(
-                    bigOut.get().isSuccess(),
-                    "bigOut failed: exitCode=" + bigOut.get().exitCode()
+            Assertions.assertThat(bigOut.isPresent()).isTrue();
+            Assertions.assertThat(bigOut.get().isSuccess()).as("%s", "bigOut failed: exitCode=" + bigOut.get().exitCode()
                             + ", timedOut=" + bigOut.get().timedOut()
                             + ", truncated=" + bigOut.get().truncated()
-                            + ", stdoutLen=" + bigOut.get().stdout().length());
-            Assert.assertTrue(bigOut.get().truncated());
-            Assert.assertEquals(bigOut.get().stdout().length(), 65_536);
+                            + ", stdoutLen=" + bigOut.get().stdout().length()).isTrue();
+            Assertions.assertThat(bigOut.get().truncated()).isTrue();
+            Assertions.assertThat(bigOut.get().stdout().length()).isEqualTo(65_536);
 
             // Timeout destruction test
             Optional<BoundedProcessRunner.ProcessResult> timedOut = BoundedProcessRunner.run(
                     List.of(PtySessionManager.resolvePython3BinaryPath(), "-c", "import time; time.sleep(10)"),
                     150L,
                     4096);
-            Assert.assertTrue(timedOut.isPresent());
-            Assert.assertTrue(timedOut.get().timedOut());
+            Assertions.assertThat(timedOut.isPresent()).isTrue();
+            Assertions.assertThat(timedOut.get().timedOut()).isTrue();
 
             // 2. Metric-sorted /proc/net/route default gateway parser
             List<String> routeLines = List.of(
@@ -803,12 +778,8 @@ public final class CarbonServerSecurityAndReplayTest {
                     "eth0\t00000000\t0102A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0",
                     "wlan0\t00000000\tFE01A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0");
             // FE01A8C0 little-endian hex = 192.168.1.254 (metric 100 beats metric 600!)
-            Assert.assertEquals(
-                    KernelArpMacGate.parseLinuxDefaultGatewayFromRouteLines(routeLines, ""),
-                    Optional.of("192.168.1.254"));
-            Assert.assertEquals(
-                    KernelArpMacGate.parseLinuxDefaultGatewayFromRouteLines(routeLines, "eth0"),
-                    Optional.of("192.168.2.1"));
+            Assertions.assertThat(KernelArpMacGate.parseLinuxDefaultGatewayFromRouteLines(routeLines, "")).isEqualTo(Optional.of("192.168.1.254"));
+            Assertions.assertThat(KernelArpMacGate.parseLinuxDefaultGatewayFromRouteLines(routeLines, "eth0")).isEqualTo(Optional.of("192.168.2.1"));
 
             // 3. KernelArpMacGate: CHAOS_NIC_INTERFACE enforcement + IPv6 link-local & ULA neighbor verification
             String phoneMacHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, CLIENT_MAC);
@@ -855,49 +826,38 @@ public final class CarbonServerSecurityAndReplayTest {
                     false);
 
             // Wrong interface (eth0 != wlan0) rejected even with matching MAC
-            Assert.assertTrue(
-                    hybridGate.evaluate(InetAddress.getByName("10.0.0.50")) instanceof KernelArpMacGate.GateDecision.Rejected);
+            Assertions.assertThat(hybridGate.evaluate(InetAddress.getByName("10.0.0.50")) instanceof KernelArpMacGate.GateDecision.Rejected).isTrue();
             // Matching interface (wlan0) allowed
-            Assert.assertTrue(
-                    hybridGate.evaluate(InetAddress.getByName("10.0.0.51")) instanceof KernelArpMacGate.GateDecision.Allowed);
+            Assertions.assertThat(hybridGate.evaluate(InetAddress.getByName("10.0.0.51")) instanceof KernelArpMacGate.GateDecision.Allowed).isTrue();
             // IPv6 link-local fe80::1234 checked via ip -6 neigh on wlan0 (NOT bypassed as IPv6-WAN!)
             Inet6Address linkLocalV6 = (Inet6Address) InetAddress.getByName("fe80::1234");
-            Assert.assertTrue(KernelArpMacGate.isLocalLanIpv6(linkLocalV6));
-            Assert.assertTrue(
-                    hybridGate.evaluate(linkLocalV6) instanceof KernelArpMacGate.GateDecision.Allowed);
+            Assertions.assertThat(KernelArpMacGate.isLocalLanIpv6(linkLocalV6)).isTrue();
+            Assertions.assertThat(hybridGate.evaluate(linkLocalV6) instanceof KernelArpMacGate.GateDecision.Allowed).isTrue();
             // IPv6 ULA fd12:3456::9 on wrong interface eth0 rejected (proving ULA is treated as local LAN, not WAN!)
             Inet6Address ulaV6 = (Inet6Address) InetAddress.getByName("fd12:3456::9");
-            Assert.assertTrue(KernelArpMacGate.isLocalLanIpv6(ulaV6));
-            Assert.assertTrue(
-                    hybridGate.evaluate(ulaV6) instanceof KernelArpMacGate.GateDecision.Rejected);
+            Assertions.assertThat(KernelArpMacGate.isLocalLanIpv6(ulaV6)).isTrue();
+            Assertions.assertThat(hybridGate.evaluate(ulaV6) instanceof KernelArpMacGate.GateDecision.Rejected).isTrue();
             // Global unicast IPv6 (2001:4860:4860::8888) in hybrid mode -> AllowedInternetCryptoBound
-            Assert.assertTrue(
-                    hybridGate.evaluate(InetAddress.getByName("2001:4860:4860::8888"))
-                            instanceof KernelArpMacGate.GateDecision.AllowedInternetCryptoBound);
+            Assertions.assertThat(hybridGate.evaluate(InetAddress.getByName("2001:4860:4860::8888"))
+                            instanceof KernelArpMacGate.GateDecision.AllowedInternetCryptoBound).isTrue();
 
             // 4. HostHardwareGuard: 18 virtual prefixes, Windows reg/Darwin parsers, redacted diagnostics, 0600 dock seal
-            Assert.assertEquals(HostHardwareGuard.IGNORED_IFACE_PREFIXES.size(), 18);
+            Assertions.assertThat(HostHardwareGuard.IGNORED_IFACE_PREFIXES.size()).isEqualTo(18);
             for (String sampleIface : List.of("lo", "docker0", "veth9a", "tailscale0", "utun3", "awdl0", "llw0", "bridge0")) {
-                Assert.assertTrue(HostHardwareGuard.isIgnoredInterfaceName(sampleIface), "Must ignore " + sampleIface);
+                Assertions.assertThat(HostHardwareGuard.isIgnoredInterfaceName(sampleIface)).as("%s", "Must ignore " + sampleIface).isTrue();
             }
-            Assert.assertFalse(HostHardwareGuard.isIgnoredInterfaceName("en0"));
-            Assert.assertFalse(HostHardwareGuard.isIgnoredInterfaceName("wlp2s0"));
+            Assertions.assertThat(HostHardwareGuard.isIgnoredInterfaceName("en0")).isFalse();
+            Assertions.assertThat(HostHardwareGuard.isIgnoredInterfaceName("wlp2s0")).isFalse();
 
             String winRegSample = "\r\nHKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\BIOS\r\n"
                     + "    SystemProductName    REG_SZ    Workstation-Pro-X1\r\n";
-            Assert.assertEquals(
-                    HostHardwareGuard.parseWindowsRegQueryValue(winRegSample, "SystemProductName"),
-                    "Workstation-Pro-X1");
+            Assertions.assertThat(HostHardwareGuard.parseWindowsRegQueryValue(winRegSample, "SystemProductName")).isEqualTo("Workstation-Pro-X1");
 
             String darwinIoregSample = "+-o Root  <class IORegistryEntry>\n"
                     + "    \"IOPlatformUUID\" = \"550E8400-E29B-41D4-A716-446655440000\"\n"
                     + "    \"model\" = <\"WorkstationMac15,6\">\n";
-            Assert.assertEquals(
-                    HostHardwareGuard.parseDarwinIoregField(darwinIoregSample, "IOPlatformUUID"),
-                    "550E8400-E29B-41D4-A716-446655440000");
-            Assert.assertEquals(
-                    HostHardwareGuard.parseDarwinIoregField(darwinIoregSample, "model"),
-                    "WorkstationMac15,6");
+            Assertions.assertThat(HostHardwareGuard.parseDarwinIoregField(darwinIoregSample, "IOPlatformUUID")).isEqualTo("550E8400-E29B-41D4-A716-446655440000");
+            Assertions.assertThat(HostHardwareGuard.parseDarwinIoregField(darwinIoregSample, "model")).isEqualTo("WorkstationMac15,6");
 
             String darwinIfconfigSample =
                     "lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384\n"
@@ -908,9 +868,9 @@ public final class CarbonServerSecurityAndReplayTest {
                             + "\tether de:ad:be:ef:00:11\n";
             List<HostHardwareGuard.NicEntry> macNics =
                     HostHardwareGuard.parseMacOsIfconfigNics(darwinIfconfigSample);
-            Assert.assertEquals(macNics.size(), 1);
-            Assert.assertEquals(macNics.get(0).interfaceName(), "en0");
-            Assert.assertEquals(macNics.get(0).normalizedMac(), HOST_MAC);
+            Assertions.assertThat(macNics.size()).isEqualTo(1);
+            Assertions.assertThat(macNics.get(0).interfaceName()).isEqualTo("en0");
+            Assertions.assertThat(macNics.get(0).normalizedMac()).isEqualTo(HOST_MAC);
 
             // Redacted diagnostics must NOT contain raw MAC or raw machine-id
             String hostLockHash = LockHashEngine.computeSaltedHashHex(
@@ -934,15 +894,15 @@ public final class CarbonServerSecurityAndReplayTest {
                 });
                 HostHardwareGuard.FingerprintReport report = guard.verifyStrictOrAbort();
                 String diag = report.formatDiagnostics(SALT_HEX);
-                Assert.assertFalse(diag.contains(HOST_MAC), "--probe diagnostics must redact raw hardware MAC");
-                Assert.assertFalse(diag.contains(HOST_MACHINE_ID), "--probe diagnostics must redact raw machine-id");
-                Assert.assertTrue(diag.contains("enp3s0"));
+                Assertions.assertThat(diag.contains(HOST_MAC)).as("%s", "--probe diagnostics must redact raw hardware MAC").isFalse();
+                Assertions.assertThat(diag.contains(HOST_MACHINE_ID)).as("%s", "--probe diagnostics must redact raw machine-id").isFalse();
+                Assertions.assertThat(diag.contains("enp3s0")).isTrue();
 
                 Path dockSeal = fakeHome.resolve(".config").resolve("chaos-terminal").resolve("host-dock-seal.hmac");
-                Assert.assertTrue(Files.exists(dockSeal, LinkOption.NOFOLLOW_LINKS));
+                Assertions.assertThat(Files.exists(dockSeal, LinkOption.NOFOLLOW_LINKS)).isTrue();
                 if (dockSeal.getFileSystem().supportedFileAttributeViews().contains("posix")) {
                     Set<PosixFilePermission> perms = Files.getPosixFilePermissions(dockSeal, LinkOption.NOFOLLOW_LINKS);
-                    Assert.assertEquals(perms, PosixFilePermissions.fromString("rw-------"));
+                    Assertions.assertThat(perms).isEqualTo(PosixFilePermissions.fromString("rw-------"));
                 }
             } finally {
                 if (prevHome != null) {
@@ -969,9 +929,7 @@ public final class CarbonServerSecurityAndReplayTest {
 
             writeSampleLockProperties(insecureProps, tempDir.resolve("missing.p12"), sealedHostHash);
             Files.setPosixFilePermissions(insecureProps, PosixFilePermissions.fromString("rw-r--r--"));
-            Assert.expectThrows(
-                    SecurityException.class,
-                    () -> BuildLockConfig.loadWithPrecedence(insecureProps, Map.of()));
+            Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> BuildLockConfig.loadWithPrecedence(insecureProps, Map.of())).actual();
 
             char[] ksPass = "doctor-test-pass".toCharArray();
             Path serverKsPath = tempDir.resolve("sealed-server.p12");
@@ -983,9 +941,9 @@ public final class CarbonServerSecurityAndReplayTest {
             Files.setPosixFilePermissions(secureProps, PosixFilePermissions.fromString("rw-------"));
 
             BuildLockConfig loadedCfg = BuildLockConfig.loadWithPrecedence(null, Map.of("CHAOSTERM_CONFIG", secureProps.toString()));
-            Assert.assertEquals(loadedCfg.pbkdf2Iterations(), 250_000);
-            Assert.assertEquals(loadedCfg.hostNicInterface(), "enp4s0");
-            Assert.assertEquals(loadedCfg.serverKeystorePath(), Optional.of(serverKsPath.toAbsolutePath().normalize()));
+            Assertions.assertThat(loadedCfg.pbkdf2Iterations()).isEqualTo(250_000);
+            Assertions.assertThat(loadedCfg.hostNicInterface()).isEqualTo("enp4s0");
+            Assertions.assertThat(loadedCfg.serverKeystorePath()).isEqualTo(Optional.of(serverKsPath.toAbsolutePath().normalize()));
 
             // 2. RuntimeDaemonConfig precedence: defaults < 0600 daemon.properties < CHAOSTERM_* env < CLI flags
             Path daemonProps = tempDir.resolve("daemon.properties");
@@ -1004,26 +962,22 @@ public final class CarbonServerSecurityAndReplayTest {
             });
             cliOpts.runtimeOverrides().applyTo(rtBuilder);
             RuntimeDaemonConfig merged = rtBuilder.build();
-            Assert.assertEquals(merged.port(), 9660, "CLI flag must override daemon.properties");
-            Assert.assertFalse(merged.beaconEnabled(), "CHAOSTERM_* env must override daemon.properties");
-            Assert.assertEquals(merged.maxSessions(), RuntimeDaemonConfig.MAX_MAX_SESSIONS, "Clamped CLI override must win");
-            Assert.assertEquals(merged.scrollbackBytes(), 1_048_576, "daemon.properties must override default");
+            Assertions.assertThat(merged.port()).as("%s", "CLI flag must override daemon.properties").isEqualTo(9660);
+            Assertions.assertThat(merged.beaconEnabled()).as("%s", "CHAOSTERM_* env must override daemon.properties").isFalse();
+            Assertions.assertThat(merged.maxSessions()).as("%s", "Clamped CLI override must win").isEqualTo(RuntimeDaemonConfig.MAX_MAX_SESSIONS);
+            Assertions.assertThat(merged.scrollbackBytes()).as("%s", "daemon.properties must override default").isEqualTo(1_048_576);
 
             // 3. Extracted 0500 SHA-256 verified Python PTY bridges
             try (PtySessionManager mgr = new PtySessionManager(
                     new RuntimeDaemonConfig.Builder(Map.of()).stateDir(tempDir.resolve("rt-state")).tmuxDiscovery(false).tmuxSocket(newIsolatedTestTmuxSocket()).build())) {
                 Path posixBridge = mgr.materializedPosixBridgePath();
                 Path tmuxBridge = mgr.materializedTmuxBridgePath();
-                Assert.assertTrue(Files.isRegularFile(posixBridge, LinkOption.NOFOLLOW_LINKS));
-                Assert.assertTrue(Files.isRegularFile(tmuxBridge, LinkOption.NOFOLLOW_LINKS));
-                Assert.assertEquals(
-                        Files.getPosixFilePermissions(posixBridge, LinkOption.NOFOLLOW_LINKS),
-                        PosixFilePermissions.fromString("r-x------"));
-                Assert.assertEquals(PtySessionManager.posixBridgeResourceSha256().length(), 64);
-                Assert.assertEquals(PtySessionManager.tmuxBridgeResourceSha256().length(), 64);
-                Assert.assertEquals(
-                        PtySessionManager.parseUidFromProcSelfStatus("Name:\tjava\nUid:\t1000\t1000\t1000\t1000\n"),
-                        "1000");
+                Assertions.assertThat(Files.isRegularFile(posixBridge, LinkOption.NOFOLLOW_LINKS)).isTrue();
+                Assertions.assertThat(Files.isRegularFile(tmuxBridge, LinkOption.NOFOLLOW_LINKS)).isTrue();
+                Assertions.assertThat(Files.getPosixFilePermissions(posixBridge, LinkOption.NOFOLLOW_LINKS)).isEqualTo(PosixFilePermissions.fromString("r-x------"));
+                Assertions.assertThat(PtySessionManager.posixBridgeResourceSha256().length()).isEqualTo(64);
+                Assertions.assertThat(PtySessionManager.tmuxBridgeResourceSha256().length()).isEqualTo(64);
+                Assertions.assertThat(PtySessionManager.parseUidFromProcSelfStatus("Name:\tjava\nUid:\t1000\t1000\t1000\t1000\n")).isEqualTo("1000");
             }
 
             // 4. ServerRetrospectiveStore: 0600 permissions, PII redaction, and 1-file rolling rotation
@@ -1036,21 +990,19 @@ public final class CarbonServerSecurityAndReplayTest {
                         "TEST_ROTATE_" + i,
                         "Blocked user@example.org mac aa:bb:cc:11:22:33 path /home/alice/secret jwt " + fakeJwt);
             }
-            Assert.assertTrue(Files.exists(store.activeLogPath(), LinkOption.NOFOLLOW_LINKS));
-            Assert.assertTrue(Files.exists(store.rotatedLogPath(), LinkOption.NOFOLLOW_LINKS));
-            Assert.assertEquals(
-                    Files.getPosixFilePermissions(store.activeLogPath(), LinkOption.NOFOLLOW_LINKS),
-                    PosixFilePermissions.fromString("rw-------"));
+            Assertions.assertThat(Files.exists(store.activeLogPath(), LinkOption.NOFOLLOW_LINKS)).isTrue();
+            Assertions.assertThat(Files.exists(store.rotatedLogPath(), LinkOption.NOFOLLOW_LINKS)).isTrue();
+            Assertions.assertThat(Files.getPosixFilePermissions(store.activeLogPath(), LinkOption.NOFOLLOW_LINKS)).isEqualTo(PosixFilePermissions.fromString("rw-------"));
             String ndjsonSample = Files.readString(store.activeLogPath(), StandardCharsets.UTF_8);
-            Assert.assertFalse(ndjsonSample.contains("user@example.org"));
-            Assert.assertFalse(ndjsonSample.contains("aa:bb:cc:11:22:33"));
-            Assert.assertFalse(ndjsonSample.contains("/home/alice"));
-            Assert.assertFalse(ndjsonSample.contains("eyJhbGciOiJSUzI1NiJ9"));
+            Assertions.assertThat(ndjsonSample.contains("user@example.org")).isFalse();
+            Assertions.assertThat(ndjsonSample.contains("aa:bb:cc:11:22:33")).isFalse();
+            Assertions.assertThat(ndjsonSample.contains("/home/alice")).isFalse();
+            Assertions.assertThat(ndjsonSample.contains("eyJhbGciOiJSUzI1NiJ9")).isFalse();
 
             // 5. Zero-argv cloudflared command (token passed strictly via TUNNEL_TOKEN env, never in argv!)
             List<String> cfCmd = ChaosDaemonMain.buildCloudflaredCommand(9444, 45123, true);
-            Assert.assertFalse(cfCmd.contains("--token"), "Cloudflare token flag MUST NOT appear in process argv");
-            Assert.assertTrue(cfCmd.contains("--metrics"));
+            Assertions.assertThat(cfCmd.contains("--token")).as("%s", "Cloudflare token flag MUST NOT appear in process argv").isFalse();
+            Assertions.assertThat(cfCmd.contains("--metrics")).isTrue();
 
             // 6. CLI --version banner & --doctor --json --offline exit codes (78 unsealed vs 0 valid test config)
             ByteArrayOutputStream verOut = new ByteArrayOutputStream();
@@ -1059,10 +1011,8 @@ public final class CarbonServerSecurityAndReplayTest {
                     Map.of(),
                     new PrintStream(verOut, true, StandardCharsets.UTF_8),
                     new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
-            Assert.assertEquals(verCode, ChaosDaemonMain.EX_OK);
-            Assert.assertTrue(
-                    verOut.toString(StandardCharsets.UTF_8).trim().startsWith("ChaosTerminal server v" + ChaosDaemonMain.VERSION),
-                    "Unexpected --version output: " + verOut.toString(StandardCharsets.UTF_8));
+            Assertions.assertThat(verCode).isEqualTo(ChaosDaemonMain.EX_OK);
+            Assertions.assertThat(verOut.toString(StandardCharsets.UTF_8).trim().startsWith("ChaosTerminal server v" + ChaosDaemonMain.VERSION)).as("%s", "Unexpected --version output: " + verOut.toString(StandardCharsets.UTF_8)).isTrue();
 
             // Unsealed template config -> exit 78 (EX_CONFIG)
             Path unsealedProps = tempDir.resolve("unsealed-lock.properties");
@@ -1088,7 +1038,7 @@ public final class CarbonServerSecurityAndReplayTest {
                     new PrintStream(docUnsealedOut, true, StandardCharsets.UTF_8),
                     new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
             // Verify invalid port 0 returned EX_USAGE, then run with valid unused port 59443
-            Assert.assertEquals(docUnsealedExit, ChaosDaemonMain.EX_USAGE);
+            Assertions.assertThat(docUnsealedExit).isEqualTo(ChaosDaemonMain.EX_USAGE);
 
             docUnsealedOut.reset();
             int docUnsealedValidPortExit = ChaosDaemonMain.executeCli(
@@ -1096,11 +1046,11 @@ public final class CarbonServerSecurityAndReplayTest {
                     Map.of(),
                     new PrintStream(docUnsealedOut, true, StandardCharsets.UTF_8),
                     new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
-            Assert.assertEquals(docUnsealedValidPortExit, ChaosDaemonMain.EX_CONFIG);
+            Assertions.assertThat(docUnsealedValidPortExit).isEqualTo(ChaosDaemonMain.EX_CONFIG);
             Map<String, Object> unsealedJson = StrictJson.parseObject(
                     docUnsealedOut.toString(StandardCharsets.UTF_8), 65_536, 16);
-            Assert.assertEquals(StrictJson.optBool(unsealedJson, "healthy"), Boolean.FALSE);
-            Assert.assertEquals(StrictJson.optIntOrDefault(unsealedJson, "exitCode", -1), ChaosDaemonMain.EX_CONFIG);
+            Assertions.assertThat(StrictJson.optBool(unsealedJson, "healthy")).isEqualTo(Boolean.FALSE);
+            Assertions.assertThat(StrictJson.optIntOrDefault(unsealedJson, "exitCode", -1)).isEqualTo(ChaosDaemonMain.EX_CONFIG);
 
             // Sealed config with valid 0600 PKCS#12 leaf cert -> exit 0 (EX_OK, 7/7 gates green)
             HostHardwareGuard.HardwareProbe doctorProbe = new HostHardwareGuard.HardwareProbe() {
@@ -1133,36 +1083,29 @@ public final class CarbonServerSecurityAndReplayTest {
                     System.setProperty("user.home", prevHome);
                 }
             }
-            Assert.assertEquals(
-                    docOkExit,
-                    ChaosDaemonMain.EX_OK,
-                    "Expected doctor EX_OK on valid test config, got JSON: " + docOkOut.toString(StandardCharsets.UTF_8));
+            Assertions.assertThat(docOkExit).as("%s", "Expected doctor EX_OK on valid test config, got JSON: " + docOkOut.toString(StandardCharsets.UTF_8)).isEqualTo(ChaosDaemonMain.EX_OK);
             Map<String, Object> okJson = StrictJson.parseObject(
                     docOkOut.toString(StandardCharsets.UTF_8), 65_536, 16);
-            Assert.assertEquals(StrictJson.optBool(okJson, "healthy"), Boolean.TRUE);
-            Assert.assertEquals(StrictJson.reqString(okJson, "version"), ChaosDaemonMain.VERSION);
+            Assertions.assertThat(StrictJson.optBool(okJson, "healthy")).isEqualTo(Boolean.TRUE);
+            Assertions.assertThat(StrictJson.reqString(okJson, "version")).isEqualTo(ChaosDaemonMain.VERSION);
             String okGuiMode = StrictJson.reqString(okJson, "desktopGuiMode");
-            Assert.assertTrue(
-                    Set.of(
+            Assertions.assertThat(Set.of(
                             DesktopTerminalLauncher.MODE_LINUX_X11_WAYLAND,
                             DesktopTerminalLauncher.MODE_WINDOWS_WT,
                             DesktopTerminalLauncher.MODE_WINDOWS_CONHOST,
                             DesktopTerminalLauncher.MODE_MACOS_OSASCRIPT,
-                            DesktopTerminalLauncher.MODE_HEADLESS_ONLY).contains(okGuiMode),
-                    "Unexpected --doctor --json desktopGuiMode: " + okGuiMode);
-            Assert.assertTrue(
-                    docOkOut.toString(StandardCharsets.UTF_8).contains("desktopGui=" + okGuiMode),
-                    "pty_and_tmux gate detail must report desktopGui=" + okGuiMode);
+                            DesktopTerminalLauncher.MODE_HEADLESS_ONLY).contains(okGuiMode)).as("%s", "Unexpected --doctor --json desktopGuiMode: " + okGuiMode).isTrue();
+            Assertions.assertThat(docOkOut.toString(StandardCharsets.UTF_8).contains("desktopGui=" + okGuiMode)).as("%s", "pty_and_tmux gate detail must report desktopGui=" + okGuiMode).isTrue();
 
             // 7. RETRO-CARBON-17: CHAOS_DESKTOP_TERMINAL / desktop.terminal precedence & headless --doctor probe
-            Assert.assertEquals(RuntimeDaemonConfig.defaults().desktopTerminal(), "");
-            Assert.assertEquals(RuntimeDaemonConfig.defaults().desktopTerminalOverride(), "");
+            Assertions.assertThat(RuntimeDaemonConfig.defaults().desktopTerminal()).isEqualTo("");
+            Assertions.assertThat(RuntimeDaemonConfig.defaults().desktopTerminalOverride()).isEqualTo("");
             RuntimeDaemonConfig legacy23 = new RuntimeDaemonConfig(
                     9443, "0.0.0.0", false, false, false, 9444, "",
                     true, "https://relay.example.com", 90, 32, 2_097_152, 262_144,
                     900, 24, 120_000, 8_000L, 25_000L, true, "", 1_200L,
                     tempDir.resolve("legacy-hooks"), tempDir.resolve("legacy-state"));
-            Assert.assertEquals(legacy23.desktopTerminal(), "");
+            Assertions.assertThat(legacy23.desktopTerminal()).isEqualTo("");
 
             Path dtProps = tempDir.resolve("desktop-daemon.properties");
             Files.writeString(dtProps, "desktop.terminal=conhost\n", StandardCharsets.UTF_8);
@@ -1170,29 +1113,27 @@ public final class CarbonServerSecurityAndReplayTest {
 
             RuntimeDaemonConfig fromPropOnly =
                     RuntimeDaemonConfig.builderWithFileAndEnv(dtProps, Map.of()).build();
-            Assert.assertEquals(fromPropOnly.desktopTerminal(), "conhost");
-            Assert.assertEquals(fromPropOnly.desktopTerminalOverride(), "conhost");
+            Assertions.assertThat(fromPropOnly.desktopTerminal()).isEqualTo("conhost");
+            Assertions.assertThat(fromPropOnly.desktopTerminalOverride()).isEqualTo("conhost");
 
             RuntimeDaemonConfig fromHostEnv = RuntimeDaemonConfig.builderWithFileAndEnv(
                     dtProps, Map.of("CHAOS_DESKTOP_TERMINAL", "wt")).build();
-            Assert.assertEquals(fromHostEnv.desktopTerminal(), "wt");
+            Assertions.assertThat(fromHostEnv.desktopTerminal()).isEqualTo("wt");
 
             RuntimeDaemonConfig.Builder cliOverrideBuilder = RuntimeDaemonConfig.builderWithFileAndEnv(
                     dtProps, Map.of("CHAOS_DESKTOP_TERMINAL", "wt"));
             ChaosDaemonMain.parseArgs(new String[]{"--desktop-terminal", "headless"})
                     .runtimeOverrides()
                     .applyTo(cliOverrideBuilder);
-            Assert.assertEquals(cliOverrideBuilder.build().desktopTerminal(), "headless");
+            Assertions.assertThat(cliOverrideBuilder.build().desktopTerminal()).isEqualTo("headless");
 
-            Assert.expectThrows(
-                    IllegalArgumentException.class,
-                    () -> new RuntimeDaemonConfig.Builder(Map.of()).desktopTerminal("wt; echo unsafe"));
+            Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> new RuntimeDaemonConfig.Builder(Map.of()).desktopTerminal("wt; echo unsafe")).actual();
             int badDesktopCliExit = ChaosDaemonMain.executeCli(
                     new String[]{"--desktop-terminal", "wt;bad", "--version"},
                     Map.of(),
                     new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
                     new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
-            Assert.assertEquals(badDesktopCliExit, ChaosDaemonMain.EX_USAGE);
+            Assertions.assertThat(badDesktopCliExit).isEqualTo(ChaosDaemonMain.EX_USAGE);
 
             ByteArrayOutputStream headlessJsonOut = new ByteArrayOutputStream();
             ByteArrayOutputStream headlessHumanOut = new ByteArrayOutputStream();
@@ -1211,7 +1152,7 @@ public final class CarbonServerSecurityAndReplayTest {
                         doctorProbe,
                         new PrintStream(headlessJsonOut, true, StandardCharsets.UTF_8),
                         new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
-                Assert.assertEquals(hlJsonExit, ChaosDaemonMain.EX_OK);
+                Assertions.assertThat(hlJsonExit).isEqualTo(ChaosDaemonMain.EX_OK);
 
                 int hlTextExit = ChaosDaemonMain.executeCli(
                         new String[]{
@@ -1225,7 +1166,7 @@ public final class CarbonServerSecurityAndReplayTest {
                         doctorProbe,
                         new PrintStream(headlessHumanOut, true, StandardCharsets.UTF_8),
                         new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
-                Assert.assertEquals(hlTextExit, ChaosDaemonMain.EX_OK);
+                Assertions.assertThat(hlTextExit).isEqualTo(ChaosDaemonMain.EX_OK);
             } finally {
                 if (prevHome2 != null) {
                     System.setProperty("user.home", prevHome2);
@@ -1233,13 +1174,9 @@ public final class CarbonServerSecurityAndReplayTest {
             }
             Map<String, Object> hlJson = StrictJson.parseObject(
                     headlessJsonOut.toString(StandardCharsets.UTF_8), 65_536, 16);
-            Assert.assertEquals(
-                    StrictJson.reqString(hlJson, "desktopGuiMode"),
-                    DesktopTerminalLauncher.MODE_HEADLESS_ONLY);
-            Assert.assertTrue(
-                    headlessHumanOut.toString(StandardCharsets.UTF_8).contains("desktopGuiMode=headless-only"));
-            Assert.assertTrue(
-                    headlessHumanOut.toString(StandardCharsets.UTF_8).contains("desktopGui=headless-only"));
+            Assertions.assertThat(StrictJson.reqString(hlJson, "desktopGuiMode")).isEqualTo(DesktopTerminalLauncher.MODE_HEADLESS_ONLY);
+            Assertions.assertThat(headlessHumanOut.toString(StandardCharsets.UTF_8).contains("desktopGuiMode=headless-only")).isTrue();
+            Assertions.assertThat(headlessHumanOut.toString(StandardCharsets.UTF_8).contains("desktopGui=headless-only")).isTrue();
         } finally {
             deleteRecursively(tempDir);
         }
@@ -1335,9 +1272,9 @@ public final class CarbonServerSecurityAndReplayTest {
                 resumeWatermarks);
         client.sendText(helloJson);
         WsEnvelope authOk = client.readNextEnvelope(4_000);
-        Assert.assertEquals(authOk.type(), WsEnvelope.TYPE_AUTH_OK, "Expected AUTH_OK but got: " + authOk);
+        Assertions.assertThat(authOk.type()).as("%s", "Expected AUTH_OK but got: " + authOk).isEqualTo(WsEnvelope.TYPE_AUTH_OK);
         WsEnvelope initList = client.readNextEnvelope(4_000);
-        Assert.assertEquals(initList.type(), WsEnvelope.TYPE_SESSION_LIST);
+        Assertions.assertThat(initList.type()).isEqualTo(WsEnvelope.TYPE_SESSION_LIST);
         return client;
     }
 
@@ -1389,7 +1326,7 @@ public final class CarbonServerSecurityAndReplayTest {
             }
             parkMsWithInterrupt(25L);
         }
-        Assert.fail("Timed out waiting for scrollback of " + sessionId + " to contain: " + needle);
+        Assertions.fail("Timed out waiting for scrollback of " + sessionId + " to contain: " + needle);
         return 0L;
     }
 
@@ -1519,7 +1456,7 @@ public final class CarbonServerSecurityAndReplayTest {
                 else state = (b == '\r') ? 1 : 0;
             }
             String respHdr = hdr.toString(StandardCharsets.US_ASCII);
-            Assert.assertTrue(respHdr.startsWith("HTTP/1.1 101"), "Expected HTTP 101 upgrade, got: " + respHdr);
+            Assertions.assertThat(respHdr.startsWith("HTTP/1.1 101")).as("%s", "Expected HTTP 101 upgrade, got: " + respHdr).isTrue();
             return new TestWsClient(sock, in, out);
         }
 
@@ -1698,7 +1635,7 @@ public final class CarbonServerSecurityAndReplayTest {
             SessionSummary silentSummary = ptyManager.startSession(
                     "zero-byte-tab", tempDir.toString(), 80, 24, silentScript.toString());
             String silentSid = silentSummary.sessionId();
-            Assert.assertEquals(ptyManager.currentOutputWatermark(silentSid), 0L);
+            Assertions.assertThat(ptyManager.currentOutputWatermark(silentSid)).isEqualTo(0L);
 
             // Stage5-A05: subscribeIfAbsentWithTailReplayOutcome must subscribe once and return subscribed=false on duplicate call
             AtomicInteger replayCallbacks = new AtomicInteger(0);
@@ -1708,9 +1645,9 @@ public final class CarbonServerSecurityAndReplayTest {
                     ptyManager.subscribeIfAbsentWithTailReplayOutcome(silentSid, 65536, probeListener);
             PtySessionManager.SubscribeReplayOutcome duplicateSub =
                     ptyManager.subscribeIfAbsentWithTailReplayOutcome(silentSid, 65536, probeListener);
-            Assert.assertTrue(firstSub.subscribed(), "First subscribeIfAbsent must subscribe");
-            Assert.assertEquals(firstSub.endOffset(), 0L);
-            Assert.assertFalse(duplicateSub.subscribed(), "Stage5-A05: Duplicate subscribeIfAbsent must be a no-op");
+            Assertions.assertThat(firstSub.subscribed()).as("%s", "First subscribeIfAbsent must subscribe").isTrue();
+            Assertions.assertThat(firstSub.endOffset()).isEqualTo(0L);
+            Assertions.assertThat(duplicateSub.subscribed()).as("%s", "Stage5-A05: Duplicate subscribeIfAbsent must be a no-op").isFalse();
 
             long nowSec = Instant.now().getEpochSecond();
             String jwt = signRsaJwt(
@@ -1728,15 +1665,11 @@ public final class CarbonServerSecurityAndReplayTest {
                     fx, port, jwt, "99010002000300040005000600070008", Map.of(silentSid, 512L))) {
                 List<WsEnvelope> replayFrames = client.readFramesUntilReplayComplete(silentSid, 3_000L);
                 WsEnvelope completeEnv = replayFrames.get(replayFrames.size() - 1);
-                Assert.assertTrue(
-                        WsEnvelope.TYPE_SESSION_REPLAY_COMPLETE.equals(completeEnv.type())
+                Assertions.assertThat(WsEnvelope.TYPE_SESSION_REPLAY_COMPLETE.equals(completeEnv.type())
                                 || (WsEnvelope.TYPE_SESSION_OUTPUT.equals(completeEnv.type())
-                                        && Boolean.TRUE.equals(completeEnv.replayComplete())),
-                        "Expected replay-complete envelope, got: " + completeEnv);
-                Assert.assertNotNull(
-                        completeEnv.endOffset(),
-                        "Stage5-A02: Zero-byte session replay-complete marker must preserve endOffset=0L on wire");
-                Assert.assertEquals(completeEnv.endOffset().longValue(), 0L);
+                                        && Boolean.TRUE.equals(completeEnv.replayComplete()))).as("%s", "Expected replay-complete envelope, got: " + completeEnv).isTrue();
+                Assertions.assertThat(completeEnv.endOffset()).as("%s", "Stage5-A02: Zero-byte session replay-complete marker must preserve endOffset=0L on wire").isNotNull();
+                Assertions.assertThat(completeEnv.endOffset().longValue()).isEqualTo(0L);
             }
 
             // Stage5-A06: ServerRetrospectiveStore redaction parity (Windows paths, URLs, IPv4, short JWT, >=32-hex)
@@ -1747,11 +1680,11 @@ public final class CarbonServerSecurityAndReplayTest {
             String hex32 = "0123456789abcdef0123456789abcdef";
             String redacted = ServerRetrospectiveStore.redactSensitiveTokens(
                     "path=" + winPath + " jwt=" + shortJwt + " url=" + url + " ip=" + ipv4 + " h=" + hex32);
-            Assert.assertFalse(redacted.contains("alice"), "Windows user path must be redacted: " + redacted);
-            Assert.assertFalse(redacted.contains("eyJhbGci"), "Short-segment JWT must be redacted: " + redacted);
-            Assert.assertFalse(redacted.contains("relay.domain.invalid"), "WSS URL must be redacted: " + redacted);
-            Assert.assertFalse(redacted.contains(ipv4), "IPv4 literal must be redacted: " + redacted);
-            Assert.assertFalse(redacted.contains(hex32), ">=32-char hex token must be redacted: " + redacted);
+            Assertions.assertThat(redacted.contains("alice")).as("%s", "Windows user path must be redacted: " + redacted).isFalse();
+            Assertions.assertThat(redacted.contains("eyJhbGci")).as("%s", "Short-segment JWT must be redacted: " + redacted).isFalse();
+            Assertions.assertThat(redacted.contains("relay.domain.invalid")).as("%s", "WSS URL must be redacted: " + redacted).isFalse();
+            Assertions.assertThat(redacted.contains(ipv4)).as("%s", "IPv4 literal must be redacted: " + redacted).isFalse();
+            Assertions.assertThat(redacted.contains(hex32)).as("%s", ">=32-char hex token must be redacted: " + redacted).isFalse();
         } finally {
             if (server != null) server.close();
             if (ptyManager != null) ptyManager.close();
@@ -1886,16 +1819,16 @@ public final class CarbonServerSecurityAndReplayTest {
                     .tmuxSocket(isoSock)
                     .build();
             try (PtySessionManager mgr = new PtySessionManager(rt)) {
-                Assert.assertEquals(mgr.configuredTmuxSocketName(), isoSock);
-                Assert.assertTrue(mgr.configuredTmuxSocketName().startsWith("chaosterm-test-"));
+                Assertions.assertThat(mgr.configuredTmuxSocketName()).isEqualTo(isoSock);
+                Assertions.assertThat(mgr.configuredTmuxSocketName().startsWith("chaosterm-test-")).isTrue();
             }
 
             List<io.shafthq.chaosterm.core.SessionSummary> sampleSessions = List.of(
                     new io.shafthq.chaosterm.core.SessionSummary(
                             "tmux:build", "build", "/work", 120, 36, "tmux", true, 0, "", 1700000000000L, "IDLE", "/bin/bash"));
             String startupBanner = PtySessionManager.formatStartupDiscoverySummary(sampleSessions);
-            Assert.assertTrue(startupBanner.contains("count=1"));
-            Assert.assertTrue(startupBanner.contains("tmux:build (build)"));
+            Assertions.assertThat(startupBanner.contains("count=1")).isTrue();
+            Assertions.assertThat(startupBanner.contains("tmux:build (build)")).isTrue();
 
             ChaosDaemonMain.writeRuntimeStatusFileQuietly(
                     tempDir,
@@ -1910,15 +1843,15 @@ public final class CarbonServerSecurityAndReplayTest {
                     sampleSessions);
             String statusJson = Files.readString(tempDir.resolve("runtime-status.json"), StandardCharsets.UTF_8);
             Map<String, Object> parsedStatus = io.shafthq.chaosterm.core.StrictJson.parseObject(statusJson);
-            Assert.assertEquals(io.shafthq.chaosterm.core.StrictJson.optIntOrDefault(parsedStatus, "trackedSessionsCount", -1), 1);
+            Assertions.assertThat(io.shafthq.chaosterm.core.StrictJson.optIntOrDefault(parsedStatus, "trackedSessionsCount", -1)).isEqualTo(1);
             List<?> trackedArr = io.shafthq.chaosterm.core.StrictJson.optList(parsedStatus, "trackedSessions");
-            Assert.assertEquals(trackedArr.size(), 1);
+            Assertions.assertThat(trackedArr.size()).isEqualTo(1);
             @SuppressWarnings("unchecked")
             Map<String, Object> firstEntry = (Map<String, Object>) trackedArr.get(0);
-            Assert.assertEquals(io.shafthq.chaosterm.core.StrictJson.reqString(firstEntry, "sessionId"), "tmux:build");
-            Assert.assertEquals(io.shafthq.chaosterm.core.StrictJson.reqString(firstEntry, "backend"), "tmux");
-            Assert.assertEquals(io.shafthq.chaosterm.core.StrictJson.optIntOrDefault(firstEntry, "cols", 0), 120);
-            Assert.assertEquals(io.shafthq.chaosterm.core.StrictJson.optIntOrDefault(firstEntry, "rows", 0), 36);
+            Assertions.assertThat(io.shafthq.chaosterm.core.StrictJson.reqString(firstEntry, "sessionId")).isEqualTo("tmux:build");
+            Assertions.assertThat(io.shafthq.chaosterm.core.StrictJson.reqString(firstEntry, "backend")).isEqualTo("tmux");
+            Assertions.assertThat(io.shafthq.chaosterm.core.StrictJson.optIntOrDefault(firstEntry, "cols", 0)).isEqualTo(120);
+            Assertions.assertThat(io.shafthq.chaosterm.core.StrictJson.optIntOrDefault(firstEntry, "rows", 0)).isEqualTo(36);
 
             ByteArrayOutputStream docOut = new ByteArrayOutputStream();
             ByteArrayOutputStream docErr = new ByteArrayOutputStream();
@@ -1929,9 +1862,9 @@ public final class CarbonServerSecurityAndReplayTest {
                     new PrintStream(docErr, true, StandardCharsets.UTF_8));
             Map<String, Object> parsedDoc =
                     io.shafthq.chaosterm.core.StrictJson.parseObject(docOut.toString(StandardCharsets.UTF_8));
-            Assert.assertEquals(io.shafthq.chaosterm.core.StrictJson.reqString(parsedDoc, "version"), ChaosDaemonMain.VERSION);
-            Assert.assertTrue(parsedDoc.containsKey("trackedSessionsCount"));
-            Assert.assertNotNull(io.shafthq.chaosterm.core.StrictJson.optList(parsedDoc, "trackedSessions"));
+            Assertions.assertThat(io.shafthq.chaosterm.core.StrictJson.reqString(parsedDoc, "version")).isEqualTo(ChaosDaemonMain.VERSION);
+            Assertions.assertThat(parsedDoc.containsKey("trackedSessionsCount")).isTrue();
+            Assertions.assertThat(io.shafthq.chaosterm.core.StrictJson.optList(parsedDoc, "trackedSessions")).isNotNull();
         } finally {
             Files.walk(tempDir)
                     .sorted(java.util.Comparator.reverseOrder())
@@ -1949,12 +1882,12 @@ public final class CarbonServerSecurityAndReplayTest {
         String prefix = "x".repeat(500) + " ";
         String jwt = String.join(".", "eyJhbGciOiJSUzI1NiJ9", "eyJzdWIiOiJvd25lciJ9", "sigpart9876543210");
         String redactedJwt = ServerRetrospectiveStore.redactSensitiveTokens(prefix + jwt);
-        Assert.assertFalse(redactedJwt.contains("eyJhbGciOi"), "JWT crossing char 512 must be redacted: " + redactedJwt);
-        Assert.assertTrue(redactedJwt.length() <= 512);
+        Assertions.assertThat(redactedJwt.contains("eyJhbGciOi")).as("%s", "JWT crossing char 512 must be redacted: " + redactedJwt).isFalse();
+        Assertions.assertThat(redactedJwt.length() <= 512).isTrue();
 
         String longHex = "ab".repeat(24);
         String redactedHex = ServerRetrospectiveStore.redactSensitiveTokens(prefix + longHex);
-        Assert.assertFalse(redactedHex.contains("abababab"), "Long hex crossing char 512 must be redacted: " + redactedHex);
+        Assertions.assertThat(redactedHex.contains("abababab")).as("%s", "Long hex crossing char 512 must be redacted: " + redactedHex).isFalse();
 
         // Unified SensitiveTokenRedactor parity: Bearer, secret-kv, IPv6, escaped Windows path, preserve timestamps
         String r3Raw = "Authorization: Bearer tok_srv_123 TUNNEL_TOKEN=cf_srv_456 client_secret=\"cs_srv\" "
@@ -1962,18 +1895,16 @@ public final class CarbonServerSecurityAndReplayTest {
                 + "v6=fe80::1ff:fe23:4567:890a%eth0 win=\"C:\\\\Users\\\\eve\\\\k\" ts=12:34:56";
         String r3Redacted = ServerRetrospectiveStore.redactSensitiveTokens(r3Raw);
         for (String leak : new String[]{"tok_srv_123", "cf_srv_456", "cs_srv", "rt_srv", "id_srv", "pw_srv", "fe80::", "eve"}) {
-            Assert.assertFalse(r3Redacted.contains(leak), "Server redaction leaked " + leak + ": " + r3Redacted);
+            Assertions.assertThat(r3Redacted.contains(leak)).as("%s", "Server redaction leaked " + leak + ": " + r3Redacted).isFalse();
         }
-        Assert.assertTrue(r3Redacted.contains("ts=12:34:56"), "Timestamp must not be redacted: " + r3Redacted);
+        Assertions.assertThat(r3Redacted.contains("ts=12:34:56")).as("%s", "Timestamp must not be redacted: " + r3Redacted).isTrue();
 
         // Regression for secret spanning 8192-char pre-redaction cap after earlier URL replacement shrinks length
         String crossing8192 = "https://" + "a".repeat(8155) + " 0123456789abcdef0123456789abcdef";
         String redacted8192 = ServerRetrospectiveStore.redactSensitiveTokens(crossing8192);
-        Assert.assertFalse(
-                redacted8192.contains("0123456789abcdef"),
-                "Long hex crossing 8192-char cap must not leak partial secret: " + redacted8192);
-        Assert.assertTrue(redacted8192.contains("<truncated>"));
-        Assert.assertTrue(redacted8192.length() <= 512);
+        Assertions.assertThat(redacted8192.contains("0123456789abcdef")).as("%s", "Long hex crossing 8192-char cap must not leak partial secret: " + redacted8192).isFalse();
+        Assertions.assertThat(redacted8192.contains("<truncated>")).isTrue();
+        Assertions.assertThat(redacted8192.length() <= 512).isTrue();
 
         for (String redosProbe : new String[]{
             "a".repeat(8192),
@@ -1983,13 +1914,13 @@ public final class CarbonServerSecurityAndReplayTest {
             long startNs = System.nanoTime();
             String redactedProbe = ServerRetrospectiveStore.redactSensitiveTokens(redosProbe);
             long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
-            Assert.assertTrue(elapsedMs < 500L, "Redaction took too long: " + elapsedMs + " ms");
-            Assert.assertTrue(redactedProbe.length() <= 512);
+            Assertions.assertThat(elapsedMs < 500L).as("%s", "Redaction took too long: " + elapsedMs + " ms").isTrue();
+            Assertions.assertThat(redactedProbe.length() <= 512).isTrue();
         }
 
         String trustedPy = HostSudoSupport.resolveTrustedPython3BinaryPath();
         if (trustedPy != null && !trustedPy.isEmpty()) {
-            Assert.assertEquals(PtySessionManager.resolvePython3BinaryPath(), trustedPy);
+            Assertions.assertThat(PtySessionManager.resolvePython3BinaryPath()).isEqualTo(trustedPy);
         }
 
         String macHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, CLIENT_MAC);
@@ -2018,16 +1949,14 @@ public final class CarbonServerSecurityAndReplayTest {
             }
             Files.writeString(arpFile, arp.toString(), StandardCharsets.UTF_8);
             KernelArpMacGate gate = new KernelArpMacGate(macCfg, arpFile, (argv, t) -> Optional.empty(), false, true);
-            Assert.assertTrue(gate.evaluate(java.net.InetAddress.getByName("192.168.10.10"))
-                    instanceof KernelArpMacGate.GateDecision.Allowed);
-            Assert.assertTrue(gate.isVerifiedMacCachedForTest(CLIENT_MAC));
+            Assertions.assertThat(gate.evaluate(java.net.InetAddress.getByName("192.168.10.10"))
+                    instanceof KernelArpMacGate.GateDecision.Allowed).isTrue();
+            Assertions.assertThat(gate.isVerifiedMacCachedForTest(CLIENT_MAC)).isTrue();
             for (int i = 1; i <= 70; i++) {
-                Assert.assertTrue(gate.evaluate(java.net.InetAddress.getByName("192.168.10." + (100 + i)))
-                        instanceof KernelArpMacGate.GateDecision.Rejected);
+                Assertions.assertThat(gate.evaluate(java.net.InetAddress.getByName("192.168.10." + (100 + i)))
+                        instanceof KernelArpMacGate.GateDecision.Rejected).isTrue();
             }
-            Assert.assertTrue(
-                    gate.isVerifiedMacCachedForTest(CLIENT_MAC),
-                    "Spoofed MAC flood must not evict owner MAC from verified cache");
+            Assertions.assertThat(gate.isVerifiedMacCachedForTest(CLIENT_MAC)).as("%s", "Spoofed MAC flood must not evict owner MAC from verified cache").isTrue();
         } finally {
             Files.deleteIfExists(tempDir.resolve("arp"));
             Files.deleteIfExists(tempDir);
@@ -2077,8 +2006,8 @@ public final class CarbonServerSecurityAndReplayTest {
                         .build();
                 c.sendText(WsEnvelopeCodec.encode(unboundHello));
                 WsEnvelope resp = c.readNextEnvelope(4_000);
-                Assert.assertEquals(resp.type(), WsEnvelope.TYPE_AUTH_ERROR);
-                Assert.assertEquals(resp.code(), "DEVICE_LOCK_REJECTED");
+                Assertions.assertThat(resp.type()).isEqualTo(WsEnvelope.TYPE_AUTH_ERROR);
+                Assertions.assertThat(resp.code()).isEqualTo("DEVICE_LOCK_REJECTED");
             }
 
             // Null/blank sessionId on input/resize/signal/stop MUST return BAD_REQUEST and keep connection alive
@@ -2093,14 +2022,14 @@ public final class CarbonServerSecurityAndReplayTest {
                 for (int i = 0; i < payloads.length; i++) {
                     c.sendText(payloads[i]);
                     WsEnvelope err = c.readNextEnvelope(4_000);
-                    Assert.assertEquals(err.type(), WsEnvelope.TYPE_ERROR, "payload=" + payloads[i]);
-                    Assert.assertEquals(err.code(), "BAD_REQUEST", "payload=" + payloads[i]);
-                    Assert.assertEquals(err.requestId(), expectedIds[i]);
+                    Assertions.assertThat(err.type()).as("%s", "payload=" + payloads[i]).isEqualTo(WsEnvelope.TYPE_ERROR);
+                    Assertions.assertThat(err.code()).as("%s", "payload=" + payloads[i]).isEqualTo("BAD_REQUEST");
+                    Assertions.assertThat(err.requestId()).isEqualTo(expectedIds[i]);
                 }
                 c.sendText(WsEnvelopeCodec.encode(WsEnvelope.ping("ping-alive")));
                 WsEnvelope pong = c.readNextEnvelope(4_000);
-                Assert.assertEquals(pong.type(), WsEnvelope.TYPE_PONG);
-                Assert.assertEquals(pong.requestId(), "ping-alive");
+                Assertions.assertThat(pong.type()).isEqualTo(WsEnvelope.TYPE_PONG);
+                Assertions.assertThat(pong.requestId()).isEqualTo("ping-alive");
             }
         } finally {
             srv.close();
@@ -2131,13 +2060,13 @@ public final class CarbonServerSecurityAndReplayTest {
         q.addLast(data2);
 
         MtlsWebSocketServer.PendingOutputChunk evicted1 = MtlsWebSocketServer.pollOldestEvictable(q);
-        Assert.assertSame(evicted1, data1);
-        Assert.assertTrue(q.contains(marker), "replayComplete marker must survive fallback eviction");
+        Assertions.assertThat(evicted1).isSameAs(data1);
+        Assertions.assertThat(q.contains(marker)).as("%s", "replayComplete marker must survive fallback eviction").isTrue();
         MtlsWebSocketServer.PendingOutputChunk evicted2 = MtlsWebSocketServer.pollOldestEvictable(q);
-        Assert.assertSame(evicted2, data2);
-        Assert.assertNull(MtlsWebSocketServer.pollOldestEvictable(q), "Only replayComplete marker left; must not evict");
-        Assert.assertEquals(q.size(), 1);
-        Assert.assertSame(q.peekFirst(), marker);
+        Assertions.assertThat(evicted2).isSameAs(data2);
+        Assertions.assertThat(MtlsWebSocketServer.pollOldestEvictable(q)).as("%s", "Only replayComplete marker left; must not evict").isNull();
+        Assertions.assertThat(q.size()).isEqualTo(1);
+        Assertions.assertThat(q.peekFirst()).isSameAs(marker);
 
         // 2. Client-sent frame carrying replayComplete:true must not echo fake replayComplete back.
         Path tempDir = Files.createTempDirectory("chaosterm-replay-inject-");
@@ -2167,9 +2096,9 @@ public final class CarbonServerSecurityAndReplayTest {
             try (TestWsClient c = connectAuthenticated(fx, port, jwt, "cc11dd22ee33ff440011223344556677", null)) {
                 c.sendText("{\"type\":\"PING\",\"requestId\":\"p-rc\",\"replayComplete\":true}");
                 WsEnvelope resp = c.readNextEnvelope(4_000);
-                Assert.assertEquals(resp.type(), WsEnvelope.TYPE_PONG);
-                Assert.assertEquals(resp.requestId(), "p-rc");
-                Assert.assertNotEquals(resp.replayComplete(), Boolean.TRUE);
+                Assertions.assertThat(resp.type()).isEqualTo(WsEnvelope.TYPE_PONG);
+                Assertions.assertThat(resp.requestId()).isEqualTo("p-rc");
+                Assertions.assertThat(resp.replayComplete()).isNotEqualTo(Boolean.TRUE);
             }
         } finally {
             srv.close();

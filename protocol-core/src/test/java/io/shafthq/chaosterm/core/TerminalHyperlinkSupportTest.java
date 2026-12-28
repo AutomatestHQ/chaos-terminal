@@ -1,24 +1,22 @@
 package io.shafthq.chaosterm.core;
 
 import java.util.List;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class TerminalHyperlinkSupportTest {
 
     @Test
     public void osc8AndPlainUrlsAllowOnlyHttpSchemes() {
-        Assert.assertEquals(
-                TerminalHyperlinkSupport.sanitizeOsc8Uri("https://example.test/a"),
-                "https://example.test/a");
-        Assert.assertEquals(TerminalHyperlinkSupport.sanitizeOsc8Uri("javascript:alert(1)"), "");
-        Assert.assertEquals(TerminalHyperlinkSupport.sanitizeOsc8Uri("file:///etc/passwd"), "");
-        Assert.assertFalse(TerminalHyperlinkSupport.isAllowedHttpUri("intent://scan"));
+        Assertions.assertThat(TerminalHyperlinkSupport.sanitizeOsc8Uri("https://example.test/a")).isEqualTo("https://example.test/a");
+        Assertions.assertThat(TerminalHyperlinkSupport.sanitizeOsc8Uri("javascript:alert(1)")).isEqualTo("");
+        Assertions.assertThat(TerminalHyperlinkSupport.sanitizeOsc8Uri("file:///etc/passwd")).isEqualTo("");
+        Assertions.assertThat(TerminalHyperlinkSupport.isAllowedHttpUri("intent://scan")).isFalse();
         TerminalHyperlinkSupport.UrlHit hit =
                 TerminalHyperlinkSupport.findHttpUrlAt("see https://example.test/docs).", 8);
-        Assert.assertNotNull(hit);
-        Assert.assertEquals(hit.uri(), "https://example.test/docs");
-        Assert.assertNull(TerminalHyperlinkSupport.findHttpUrlAt("javascript:alert(1)", 3));
+        Assertions.assertThat(hit).isNotNull();
+        Assertions.assertThat(hit.uri()).isEqualTo("https://example.test/docs");
+        Assertions.assertThat(TerminalHyperlinkSupport.findHttpUrlAt("javascript:alert(1)", 3)).isNull();
     }
 
     @Test
@@ -26,37 +24,36 @@ public final class TerminalHyperlinkSupportTest {
         TerminalHyperlinkSupport.UrlHit hit =
                 TerminalHyperlinkSupport.findHttpUrlAcrossWrap(
                         List.of("open https://example.test/very", "long/path now"), 1, 10);
-        Assert.assertNotNull(hit);
-        Assert.assertEquals(hit.uri(), "https://example.test/verylong/path");
+        Assertions.assertThat(hit).isNotNull();
+        Assertions.assertThat(hit.uri()).isEqualTo("https://example.test/verylong/path");
         TerminalHyperlinkSupport.UrlHit secondLine =
                 TerminalHyperlinkSupport.findHttpUrlAcrossWrap(
                         List.of("open https://example.test/very", "long/path now"), 2, 3);
-        Assert.assertNotNull(secondLine);
-        Assert.assertEquals(secondLine.uri(), "https://example.test/verylong/path");
+        Assertions.assertThat(secondLine).isNotNull();
+        Assertions.assertThat(secondLine.uri()).isEqualTo("https://example.test/verylong/path");
     }
 
     @Test
     public void ansiBufferRecordsOsc8HyperlinkAndResets() {
         AnsiTerminalBuffer buf = new AnsiTerminalBuffer(40, 6, 16);
         buf.appendAnsi("\u001B]8;;https://example.test/osc8\u0007link\u001B]8;;\u0007 plain");
-        Assert.assertEquals(buf.hyperlinkUriAt(1, 1), "https://example.test/osc8");
-        Assert.assertEquals(buf.hyperlinkUriAt(1, 6), "");
+        Assertions.assertThat(buf.hyperlinkUriAt(1, 1)).isEqualTo("https://example.test/osc8");
+        Assertions.assertThat(buf.hyperlinkUriAt(1, 6)).isEqualTo("");
         buf.appendAnsi("\u001B]8;;javascript:alert(1)\u0007bad");
-        Assert.assertEquals(buf.currentHyperlinkUri(), "");
+        Assertions.assertThat(buf.currentHyperlinkUri()).isEqualTo("");
     }
 
     @Test
     public void mouseWheelEncodingUsesSgrButtons64And65() {
-        Assert.assertEquals(TerminalKeyEncoder.encodeMouseWheel(4, 9, true, true), "\033[<64;4;9M");
-        Assert.assertEquals(TerminalKeyEncoder.encodeMouseWheel(4, 9, false, true), "\033[<65;4;9M");
-        Assert.assertEquals(TerminalKeyEncoder.encodeMouseWheel(0, 1, true, true), "");
+        Assertions.assertThat(TerminalKeyEncoder.encodeMouseWheel(4, 9, true, true)).isEqualTo("\033[<64;4;9M");
+        Assertions.assertThat(TerminalKeyEncoder.encodeMouseWheel(4, 9, false, true)).isEqualTo("\033[<65;4;9M");
+        Assertions.assertThat(TerminalKeyEncoder.encodeMouseWheel(0, 1, true, true)).isEqualTo("");
     }
 
     @Test
     public void grokChromeFallsBackWhenMouseTrackingIsOff() {
         List<String> lines = List.of("Resume  [Dashboard]", "Ctrl+x:stop", "[unified]");
-        Assert.assertEquals(
-                TuiClickableItemResolver.resolveSingleTapDirectTarget(
+        Assertions.assertThat(TuiClickableItemResolver.resolveSingleTapDirectTarget(
                                 lines,
                                 1,
                                 12,
@@ -68,10 +65,8 @@ public final class TerminalHyperlinkSupportTest {
                                 false)
                         .steps()
                         .get(0)
-                        .wireBytes(),
-                "\u001c");
-        Assert.assertEquals(
-                TuiClickableItemResolver.resolveDoubleTap(
+                        .wireBytes()).isEqualTo("\u001c");
+        Assertions.assertThat(TuiClickableItemResolver.resolveDoubleTap(
                                 lines,
                                 2,
                                 3,
@@ -83,10 +78,8 @@ public final class TerminalHyperlinkSupportTest {
                                 false)
                         .steps()
                         .get(0)
-                        .wireBytes(),
-                "\u0003");
-        Assert.assertTrue(
-                TuiClickableItemResolver.resolveSingleTapDirectTarget(
+                        .wireBytes()).isEqualTo("\u0003");
+        Assertions.assertThat(TuiClickableItemResolver.resolveSingleTapDirectTarget(
                                 lines,
                                 3,
                                 2,
@@ -96,7 +89,7 @@ public final class TerminalHyperlinkSupportTest {
                                 0,
                                 0,
                                 false)
-                        .isEmpty());
+                        .isEmpty()).isTrue();
     }
 
     @Test
@@ -110,50 +103,38 @@ public final class TerminalHyperlinkSupportTest {
         TerminalHyperlinkSupport.PathHit fromSecond =
                 TerminalHyperlinkSupport.findPosixPathAcrossWrap(wrapped, 2, 5);
         String expected = "/tmp/sample-ws/.chaos-engine-state/failure-report-20261222T120000Z-abcdef.txt";
-        Assert.assertNotNull(fromFirst);
-        Assert.assertNotNull(fromSecond);
-        Assert.assertEquals(fromFirst.posixPath(), expected);
-        Assert.assertEquals(fromSecond.posixPath(), expected);
-        Assert.assertEquals(
-                TerminalHyperlinkSupport.classifyForOpen(expected),
-                TerminalHyperlinkSupport.OpenDecision.BLOCK_RELATIVE);
+        Assertions.assertThat(fromFirst).isNotNull();
+        Assertions.assertThat(fromSecond).isNotNull();
+        Assertions.assertThat(fromFirst.posixPath()).isEqualTo(expected);
+        Assertions.assertThat(fromSecond.posixPath()).isEqualTo(expected);
+        Assertions.assertThat(TerminalHyperlinkSupport.classifyForOpen(expected)).isEqualTo(TerminalHyperlinkSupport.OpenDecision.BLOCK_RELATIVE);
 
         TerminalHyperlinkSupport.PathHit prefixed =
                 TerminalHyperlinkSupport.findPosixPathAt("see error:/tmp/sample-ws/a.log.", 12);
-        Assert.assertEquals(prefixed.posixPath(), "/tmp/sample-ws/a.log");
-        Assert.assertEquals(prefixed.startCol0(), 10);
-        Assert.assertEquals(prefixed.endCol0(), 30);
-        Assert.assertEquals(
-                TerminalHyperlinkSupport.findPosixPathAt("open ~/logs/out.txt", 8).posixPath(),
-                "~/logs/out.txt");
-        Assert.assertEquals(
-                TerminalHyperlinkSupport.findPosixPathAt("run ./scripts/check.sh", 8).posixPath(),
-                "./scripts/check.sh");
-        Assert.assertEquals(
-                TerminalHyperlinkSupport.findPosixPathAt("log /tmp/report..v2.log", 8).posixPath(),
-                "/tmp/report..v2.log");
+        Assertions.assertThat(prefixed.posixPath()).isEqualTo("/tmp/sample-ws/a.log");
+        Assertions.assertThat(prefixed.startCol0()).isEqualTo(10);
+        Assertions.assertThat(prefixed.endCol0()).isEqualTo(30);
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("open ~/logs/out.txt", 8).posixPath()).isEqualTo("~/logs/out.txt");
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("run ./scripts/check.sh", 8).posixPath()).isEqualTo("./scripts/check.sh");
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("log /tmp/report..v2.log", 8).posixPath()).isEqualTo("/tmp/report..v2.log");
 
         // 3-line wrapped path resolves cleanly from every row.
         List<String> threeLines = List.of("/tmp/sample-ws/", "nested-dir/failure-", "report-v3.log, ok");
-        Assert.assertEquals(
-                TerminalHyperlinkSupport.findPosixPathAcrossWrap(threeLines, 1, 2).posixPath(),
-                "/tmp/sample-ws/nested-dir/failure-report-v3.log");
-        Assert.assertEquals(
-                TerminalHyperlinkSupport.findPosixPathAcrossWrap(threeLines, 3, 2).posixPath(),
-                "/tmp/sample-ws/nested-dir/failure-report-v3.log");
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAcrossWrap(threeLines, 1, 2).posixPath()).isEqualTo("/tmp/sample-ws/nested-dir/failure-report-v3.log");
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAcrossWrap(threeLines, 3, 2).posixPath()).isEqualTo("/tmp/sample-ws/nested-dir/failure-report-v3.log");
 
-        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("/tmp/sample-ws/../etc/passwd", 5));
-        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("file:///etc/passwd", 5));
-        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("file:/etc/passwd", 5));
-        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("http:/etc/passwd", 5));
-        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("C:/Windows/System32", 5));
-        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("user@host:/etc/passwd", 12));
-        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("foo:file:/etc/passwd", 12));
-        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("https://example.test/a/b", 5));
-        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("http://example.test/a/b", 5));
-        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("//evil.test/share", 5));
-        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("/tmp/safe\u202Etxt.sh", 5));
-        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("/tmp/safe\u200B/a.log", 5));
-        Assert.assertNull(TerminalHyperlinkSupport.findPosixPathAt("/a", 1));
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("/tmp/sample-ws/../etc/passwd", 5)).isNull();
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("file:///etc/passwd", 5)).isNull();
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("file:/etc/passwd", 5)).isNull();
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("http:/etc/passwd", 5)).isNull();
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("C:/Windows/System32", 5)).isNull();
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("user@host:/etc/passwd", 12)).isNull();
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("foo:file:/etc/passwd", 12)).isNull();
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("https://example.test/a/b", 5)).isNull();
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("http://example.test/a/b", 5)).isNull();
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("//evil.test/share", 5)).isNull();
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("/tmp/safe\u202Etxt.sh", 5)).isNull();
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("/tmp/safe\u200B/a.log", 5)).isNull();
+        Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("/a", 1)).isNull();
     }
 }

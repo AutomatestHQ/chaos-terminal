@@ -1,7 +1,7 @@
 package io.shafthq.chaosterm.core;
 
 import java.util.concurrent.atomic.AtomicLong;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class VoicePttAndEmergencyStopTest {
@@ -10,26 +10,22 @@ public final class VoicePttAndEmergencyStopTest {
     public void voiceFramesRoundTripAndIdleEmitsZeroAudio() {
         VoicePttFrames.Frame start =
                 new VoicePttFrames.Frame(VoicePttFrames.TYPE_START, "sid-1", 1L, new byte[0], null);
-        Assert.assertEquals(VoicePttFrames.decode(VoicePttFrames.encode(start)).type(), VoicePttFrames.TYPE_START);
+        Assertions.assertThat(VoicePttFrames.decode(VoicePttFrames.encode(start)).type()).isEqualTo(VoicePttFrames.TYPE_START);
         VoicePttFrames.Frame chunk =
                 new VoicePttFrames.Frame(VoicePttFrames.TYPE_CHUNK, "sid-1", 2L, new byte[] {1, 2, 3, 4}, null);
-        Assert.assertEquals(VoicePttFrames.decode(VoicePttFrames.encode(chunk)).opus().length, 4);
-        Assert.assertEquals(VoicePttFrames.idleAudioFramesEmitted(false, 9), 0);
-        Assert.assertEquals(VoicePttFrames.idleAudioFramesEmitted(true, 2), 2);
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> VoicePttFrames.encode(
+        Assertions.assertThat(VoicePttFrames.decode(VoicePttFrames.encode(chunk)).opus().length).isEqualTo(4);
+        Assertions.assertThat(VoicePttFrames.idleAudioFramesEmitted(false, 9)).isEqualTo(0);
+        Assertions.assertThat(VoicePttFrames.idleAudioFramesEmitted(true, 2)).isEqualTo(2);
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> VoicePttFrames.encode(
                         new VoicePttFrames.Frame(VoicePttFrames.TYPE_CHUNK, "sid-1", 3L, new byte[0], null)));
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> VoicePttFrames.encode(
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> VoicePttFrames.encode(
                         new VoicePttFrames.Frame(
                                 VoicePttFrames.TYPE_CHUNK,
                                 "sid-1",
                                 3L,
                                 new byte[VoicePttFrames.MAX_OPUS_CHUNK_BYTES + 1],
                                 null)));
-        Assert.assertThrows(IllegalArgumentException.class, () -> VoicePttFrames.decode("{\"type\":\"NOPE\"}"));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> VoicePttFrames.decode("{\"type\":\"NOPE\"}"));
         String status = VoicePttFrames.encode(
                 new VoicePttFrames.Frame(
                         VoicePttFrames.TYPE_STATUS,
@@ -37,12 +33,12 @@ public final class VoicePttAndEmergencyStopTest {
                         4L,
                         new byte[0],
                         "Authorization: Bearer tok_live_123"));
-        Assert.assertFalse(status.contains("tok_live_123"));
+        Assertions.assertThat(status.contains("tok_live_123")).isFalse();
 
         String staged = VoicePttFrames.sanitizeStagedTranscript("git status\r\nrm -rf /\nAuthorization: Bearer tok_secret_9");
-        Assert.assertFalse(staged.contains("\n"));
-        Assert.assertFalse(staged.contains("\r"));
-        Assert.assertFalse(staged.contains("tok_secret_9"));
+        Assertions.assertThat(staged.contains("\n")).isFalse();
+        Assertions.assertThat(staged.contains("\r")).isFalse();
+        Assertions.assertThat(staged.contains("tok_secret_9")).isFalse();
         String previewJson = VoicePttFrames.encode(
                 new VoicePttFrames.Frame(
                         VoicePttFrames.TYPE_TRANSCRIPT_PREVIEW,
@@ -51,17 +47,15 @@ public final class VoicePttAndEmergencyStopTest {
                         new byte[0],
                         "echo hello\nwhoami"));
         VoicePttFrames.Frame decodedPreview = VoicePttFrames.decode(previewJson);
-        Assert.assertEquals(decodedPreview.type(), VoicePttFrames.TYPE_TRANSCRIPT_PREVIEW);
-        Assert.assertEquals(decodedPreview.statusText(), "echo hello whoami");
-        Assert.assertFalse(decodedPreview.statusText().contains("\n"));
+        Assertions.assertThat(decodedPreview.type()).isEqualTo(VoicePttFrames.TYPE_TRANSCRIPT_PREVIEW);
+        Assertions.assertThat(decodedPreview.statusText()).isEqualTo("echo hello whoami");
+        Assertions.assertThat(decodedPreview.statusText().contains("\n")).isFalse();
 
         // P1-4: Strip controls/ANSI/C1/Bidi BEFORE redaction so split/control-injected secrets are caught
-        Assert.assertFalse(VoicePttFrames.sanitizeStagedTranscript("Bearer\ntok_secret_9").contains("tok_secret_9"));
-        Assert.assertFalse(VoicePttFrames.sanitizeStagedTranscript("password=\nsupersecret").contains("supersecret"));
-        Assert.assertFalse(VoicePttFrames.sanitizeStagedTranscript("pa\u0007ssword=supersecret").contains("supersecret"));
-        Assert.assertEquals(
-                VoicePttFrames.sanitizeStagedTranscript("hello \u001B[31mred\u001B[0m \u009B31mcsi\u0020\u202Ebidi\u2066\u0085next\u2028line\u2029end"),
-                "hello red csi bidi next line end");
+        Assertions.assertThat(VoicePttFrames.sanitizeStagedTranscript("Bearer\ntok_secret_9").contains("tok_secret_9")).isFalse();
+        Assertions.assertThat(VoicePttFrames.sanitizeStagedTranscript("password=\nsupersecret").contains("supersecret")).isFalse();
+        Assertions.assertThat(VoicePttFrames.sanitizeStagedTranscript("pa\u0007ssword=supersecret").contains("supersecret")).isFalse();
+        Assertions.assertThat(VoicePttFrames.sanitizeStagedTranscript("hello \u001B[31mred\u001B[0m \u009B31mcsi\u0020\u202Ebidi\u2066\u0085next\u2028line\u2029end")).isEqualTo("hello red csi bidi next line end");
         // UTF-16 surrogate boundary safety at MAX_TRANSCRIPT_CHARS
         StringBuilder surrogateOverflow = new StringBuilder(VoicePttFrames.MAX_TRANSCRIPT_CHARS + 4);
         for (int i = 0; i < VoicePttFrames.MAX_TRANSCRIPT_CHARS - 1; i++) {
@@ -69,21 +63,21 @@ public final class VoicePttAndEmergencyStopTest {
         }
         surrogateOverflow.append("\uD83D\uDE80"); // 2-char surrogate pair straddling cap
         String clamped = VoicePttFrames.sanitizeStagedTranscript(surrogateOverflow.toString());
-        Assert.assertTrue(clamped.length() <= VoicePttFrames.MAX_TRANSCRIPT_CHARS);
-        Assert.assertFalse(Character.isHighSurrogate(clamped.charAt(clamped.length() - 1)));
+        Assertions.assertThat(clamped.length() <= VoicePttFrames.MAX_TRANSCRIPT_CHARS).isTrue();
+        Assertions.assertThat(Character.isHighSurrogate(clamped.charAt(clamped.length() - 1))).isFalse();
     }
 
     @Test
     public void emergencyStopBumpsEpochAndAckRoundTrips() {
         AtomicLong epoch = new AtomicLong(7L);
         long next = EmergencyStopFrames.bumpGeneration(epoch);
-        Assert.assertEquals(next, 8L);
+        Assertions.assertThat(next).isEqualTo(8L);
         EmergencyStopFrames.Stop stop = new EmergencyStopFrames.Stop("req-1", "nonce-stop-1", next);
         EmergencyStopFrames.Stop decoded = EmergencyStopFrames.decodeStop(EmergencyStopFrames.encodeStop(stop));
-        Assert.assertEquals(decoded.generationEpoch(), 8L);
+        Assertions.assertThat(decoded.generationEpoch()).isEqualTo(8L);
         EmergencyStopFrames.Ack ack = new EmergencyStopFrames.Ack("req-1", "nonce-stop-1", next, 4L, "abcd");
-        Assert.assertEquals(EmergencyStopFrames.decodeAck(EmergencyStopFrames.encodeAck(ack)).latencyMs(), 4L);
-        Assert.assertTrue(EmergencyStopFrames.isPriorityControlType(EmergencyStopFrames.TYPE_STOP));
-        Assert.assertTrue(EmergencyStopFrames.MAX_ACK_LATENCY_MS <= 12L);
+        Assertions.assertThat(EmergencyStopFrames.decodeAck(EmergencyStopFrames.encodeAck(ack)).latencyMs()).isEqualTo(4L);
+        Assertions.assertThat(EmergencyStopFrames.isPriorityControlType(EmergencyStopFrames.TYPE_STOP)).isTrue();
+        Assertions.assertThat(EmergencyStopFrames.MAX_ACK_LATENCY_MS <= 12L).isTrue();
     }
 }

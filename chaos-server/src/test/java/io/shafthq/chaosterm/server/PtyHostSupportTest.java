@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Stream;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -24,128 +24,105 @@ public final class PtyHostSupportTest {
     @Test
     public void parsePosixSignalNumberMatchesLinuxAndDarwinTablesAndRejectsInvalid() {
         // Linux table (18/19/20)
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGHUP", false), 1);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGINT", false), 2);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGQUIT", false), 3);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGKILL", false), 9);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGTERM", false), 15);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGCONT", false), 18);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGSTOP", false), 19);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGTSTP", false), 20);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGWINCH", false), 28);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGHUP", false)).isEqualTo(1);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGINT", false)).isEqualTo(2);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGQUIT", false)).isEqualTo(3);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGKILL", false)).isEqualTo(9);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGTERM", false)).isEqualTo(15);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGCONT", false)).isEqualTo(18);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGSTOP", false)).isEqualTo(19);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGTSTP", false)).isEqualTo(20);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGWINCH", false)).isEqualTo(28);
 
         // Darwin table (19/17/18)
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGHUP", true), 1);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGINT", true), 2);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGQUIT", true), 3);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGKILL", true), 9);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGTERM", true), 15);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGCONT", true), 19);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGSTOP", true), 17);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGTSTP", true), 18);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGWINCH", true), 28);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGHUP", true)).isEqualTo(1);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGINT", true)).isEqualTo(2);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGQUIT", true)).isEqualTo(3);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGKILL", true)).isEqualTo(9);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGTERM", true)).isEqualTo(15);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGCONT", true)).isEqualTo(19);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGSTOP", true)).isEqualTo(17);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGTSTP", true)).isEqualTo(18);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGWINCH", true)).isEqualTo(28);
 
         // Prefix, whitespace, and case normalization
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("  cont ", false), 18);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("stop", true), 17);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SigTstp", true), 18);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("int", false), 2);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("  cont ", false)).isEqualTo(18);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("stop", true)).isEqualTo(17);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SigTstp", true)).isEqualTo(18);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("int", false)).isEqualTo(2);
 
         // Host-OS single-arg overload matches detectHostOsFamily
         boolean hostIsMac = HostSudoSupport.OS_MACOS.equals(
                 HostSudoSupport.detectHostOsFamily(System.getProperty("os.name", "Linux")));
-        Assert.assertEquals(
-                PtyHostSupport.parsePosixSignalNumber("SIGCONT"),
-                hostIsMac ? 19 : 18);
-        Assert.assertEquals(
-                PtyHostSupport.parsePosixSignalNumber("SIGSTOP"),
-                hostIsMac ? 17 : 19);
-        Assert.assertEquals(
-                PtyHostSupport.parsePosixSignalNumber("SIGTSTP"),
-                hostIsMac ? 18 : 20);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGCONT")).isEqualTo(hostIsMac ? 19 : 18);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGSTOP")).isEqualTo(hostIsMac ? 17 : 19);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGTSTP")).isEqualTo(hostIsMac ? 18 : 20);
 
         // Invalid signal names
         for (String bad : new String[]{null, "", "   ", "SIGFOO", "SIGUSR1", "9", "SIG", "SIGTERM2"}) {
-            Assert.expectThrows(
-                    IllegalArgumentException.class,
-                    () -> PtyHostSupport.parsePosixSignalNumber(bad, false));
-            Assert.expectThrows(
-                    IllegalArgumentException.class,
-                    () -> PtyHostSupport.parsePosixSignalNumber(bad, true));
+            Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> PtyHostSupport.parsePosixSignalNumber(bad, false)).actual();
+            Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> PtyHostSupport.parsePosixSignalNumber(bad, true)).actual();
         }
     }
 
     @Test
     public void clampDimensionAndPathHelpersHandleBoundaries() {
-        Assert.assertEquals(PtyHostSupport.clampDimension(0, 80, 500), 80);
-        Assert.assertEquals(PtyHostSupport.clampDimension(-10, 80, 500), 80);
-        Assert.assertEquals(PtyHostSupport.clampDimension(Integer.MIN_VALUE, 24, 200), 24);
-        Assert.assertEquals(PtyHostSupport.clampDimension(1, 80, 500), 1);
-        Assert.assertEquals(PtyHostSupport.clampDimension(120, 80, 500), 120);
-        Assert.assertEquals(PtyHostSupport.clampDimension(500, 80, 500), 500);
-        Assert.assertEquals(PtyHostSupport.clampDimension(999, 80, 500), 500);
+        Assertions.assertThat(PtyHostSupport.clampDimension(0, 80, 500)).isEqualTo(80);
+        Assertions.assertThat(PtyHostSupport.clampDimension(-10, 80, 500)).isEqualTo(80);
+        Assertions.assertThat(PtyHostSupport.clampDimension(Integer.MIN_VALUE, 24, 200)).isEqualTo(24);
+        Assertions.assertThat(PtyHostSupport.clampDimension(1, 80, 500)).isEqualTo(1);
+        Assertions.assertThat(PtyHostSupport.clampDimension(120, 80, 500)).isEqualTo(120);
+        Assertions.assertThat(PtyHostSupport.clampDimension(500, 80, 500)).isEqualTo(500);
+        Assertions.assertThat(PtyHostSupport.clampDimension(999, 80, 500)).isEqualTo(500);
 
-        Assert.assertEquals(PtyHostSupport.reQuotePathSep(), File.pathSeparator);
+        Assertions.assertThat(PtyHostSupport.reQuotePathSep()).isEqualTo(File.pathSeparator);
 
         String defaultStd = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
-        Assert.assertEquals(PtyHostSupport.ensureStandardPosixPath(null), defaultStd);
-        Assert.assertEquals(PtyHostSupport.ensureStandardPosixPath("   "), defaultStd);
-        Assert.assertEquals(
-                PtyHostSupport.ensureStandardPosixPath("/opt/custom/bin"),
-                "/opt/custom/bin:" + defaultStd);
-        Assert.assertEquals(
-                PtyHostSupport.ensureStandardPosixPath(" /usr/bin :/opt/custom/bin: /bin "),
-                "/usr/bin :/opt/custom/bin: /bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin");
-        Assert.assertEquals(PtyHostSupport.ensureStandardPosixPath(defaultStd), defaultStd);
+        Assertions.assertThat(PtyHostSupport.ensureStandardPosixPath(null)).isEqualTo(defaultStd);
+        Assertions.assertThat(PtyHostSupport.ensureStandardPosixPath("   ")).isEqualTo(defaultStd);
+        Assertions.assertThat(PtyHostSupport.ensureStandardPosixPath("/opt/custom/bin")).isEqualTo("/opt/custom/bin:" + defaultStd);
+        Assertions.assertThat(PtyHostSupport.ensureStandardPosixPath(" /usr/bin :/opt/custom/bin: /bin ")).isEqualTo("/usr/bin :/opt/custom/bin: /bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin");
+        Assertions.assertThat(PtyHostSupport.ensureStandardPosixPath(defaultStd)).isEqualTo(defaultStd);
     }
 
     @Test
     public void wslStubDetectionAndGitBashResolutionHandleAllLocations() throws Exception {
-        Assert.assertFalse(PtyHostSupport.isWindowsWslBashStubPath(null));
-        Assert.assertFalse(PtyHostSupport.isWindowsWslBashStubPath("   "));
-        Assert.assertTrue(PtyHostSupport.isWindowsWslBashStubPath("C:\\Windows\\System32\\bash.exe"));
-        Assert.assertTrue(PtyHostSupport.isWindowsWslBashStubPath("C:/windows/system32/bash.exe"));
-        Assert.assertTrue(PtyHostSupport.isWindowsWslBashStubPath("C:\\Windows\\SysWOW64\\bash.exe"));
-        Assert.assertTrue(
-                PtyHostSupport.isWindowsWslBashStubPath("C:\\Users\\dev\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe"));
-        Assert.assertFalse(PtyHostSupport.isWindowsWslBashStubPath("C:\\Program Files\\Git\\bin\\bash.exe"));
-        Assert.assertFalse(PtyHostSupport.isWindowsWslBashStubPath("/bin/bash"));
-        Assert.assertFalse(PtyHostSupport.isWindowsWslBashStubPath("bash.exe"));
+        Assertions.assertThat(PtyHostSupport.isWindowsWslBashStubPath(null)).isFalse();
+        Assertions.assertThat(PtyHostSupport.isWindowsWslBashStubPath("   ")).isFalse();
+        Assertions.assertThat(PtyHostSupport.isWindowsWslBashStubPath("C:\\Windows\\System32\\bash.exe")).isTrue();
+        Assertions.assertThat(PtyHostSupport.isWindowsWslBashStubPath("C:/windows/system32/bash.exe")).isTrue();
+        Assertions.assertThat(PtyHostSupport.isWindowsWslBashStubPath("C:\\Windows\\SysWOW64\\bash.exe")).isTrue();
+        Assertions.assertThat(PtyHostSupport.isWindowsWslBashStubPath("C:\\Users\\dev\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe")).isTrue();
+        Assertions.assertThat(PtyHostSupport.isWindowsWslBashStubPath("C:\\Program Files\\Git\\bin\\bash.exe")).isFalse();
+        Assertions.assertThat(PtyHostSupport.isWindowsWslBashStubPath("/bin/bash")).isFalse();
+        Assertions.assertThat(PtyHostSupport.isWindowsWslBashStubPath("bash.exe")).isFalse();
 
         Path tmp = Files.createTempDirectory("chaosterm-pty-host-");
         try {
-            Assert.assertNull(PtyHostSupport.resolveWindowsGitBashExecutable(null, null));
-            Assert.assertNull(PtyHostSupport.resolveWindowsGitBashExecutable("  ; ; ", Map.of()));
+            Assertions.assertThat(PtyHostSupport.resolveWindowsGitBashExecutable(null, null)).isNull();
+            Assertions.assertThat(PtyHostSupport.resolveWindowsGitBashExecutable("  ; ; ", Map.of())).isNull();
 
             // WSL stub directory on PATH must be skipped even when bash.exe exists there.
             Path wslStub = touchFile(tmp.resolve("Windows").resolve("System32").resolve("bash.exe"));
-            Assert.assertNull(PtyHostSupport.resolveWindowsGitBashExecutable(wslStub.getParent().toString(), Map.of()));
+            Assertions.assertThat(PtyHostSupport.resolveWindowsGitBashExecutable(wslStub.getParent().toString(), Map.of())).isNull();
 
             // Real bash.exe on PATH wins after skipping WSL stub.
             Path pathBash = touchFile(tmp.resolve("git-on-path").resolve("bash.exe"));
             String pathEnv = wslStub.getParent() + ";" + pathBash.getParent();
-            Assert.assertEquals(
-                    PtyHostSupport.resolveWindowsGitBashExecutable(pathEnv, Map.of()),
-                    pathBash.toString());
+            Assertions.assertThat(PtyHostSupport.resolveWindowsGitBashExecutable(pathEnv, Map.of())).isEqualTo(pathBash.toString());
 
             // Fallback through ProgramFiles, ProgramW6432, and LOCALAPPDATA
             Path pf = tmp.resolve("pf");
             Path pfBash = touchFile(pf.resolve("Git").resolve("usr").resolve("bin").resolve("bash.exe"));
-            Assert.assertEquals(
-                    PtyHostSupport.resolveWindowsGitBashExecutable("", Map.of("ProgramFiles", pf.toString())),
-                    pfBash.toString());
+            Assertions.assertThat(PtyHostSupport.resolveWindowsGitBashExecutable("", Map.of("ProgramFiles", pf.toString()))).isEqualTo(pfBash.toString());
 
             Path pf64 = tmp.resolve("pf64");
             Path pf64Bash = touchFile(pf64.resolve("Git").resolve("bin").resolve("bash.exe"));
-            Assert.assertEquals(
-                    PtyHostSupport.resolveWindowsGitBashExecutable("", Map.of("ProgramW6432", pf64.toString())),
-                    pf64Bash.toString());
+            Assertions.assertThat(PtyHostSupport.resolveWindowsGitBashExecutable("", Map.of("ProgramW6432", pf64.toString()))).isEqualTo(pf64Bash.toString());
 
             Path localApp = tmp.resolve("local");
             Path localBash = touchFile(localApp.resolve("Programs").resolve("Git").resolve("bin").resolve("bash.exe"));
-            Assert.assertEquals(
-                    PtyHostSupport.resolveWindowsGitBashExecutable("", Map.of("LOCALAPPDATA", localApp.toString())),
-                    localBash.toString());
+            Assertions.assertThat(PtyHostSupport.resolveWindowsGitBashExecutable("", Map.of("LOCALAPPDATA", localApp.toString()))).isEqualTo(localBash.toString());
         } finally {
             deleteRecursively(tmp);
         }
@@ -153,45 +130,43 @@ public final class PtyHostSupportTest {
 
     @Test
     public void resolveShellCommandAndPowerShellSmokeStayPlatformSafe() {
-        Assert.assertEquals(PtyHostSupport.resolveShellCommand(null, true), List.of("cmd.exe"));
-        Assert.assertEquals(PtyHostSupport.resolveShellCommand("  ", true), List.of("cmd.exe"));
-        Assert.assertEquals(PtyHostSupport.resolveShellCommand("/bin/zsh", true), List.of("cmd.exe"));
-        Assert.assertEquals(PtyHostSupport.resolveShellCommand("powershell.exe", true), List.of("powershell.exe"));
+        Assertions.assertThat(PtyHostSupport.resolveShellCommand(null, true)).isEqualTo(List.of("cmd.exe"));
+        Assertions.assertThat(PtyHostSupport.resolveShellCommand("  ", true)).isEqualTo(List.of("cmd.exe"));
+        Assertions.assertThat(PtyHostSupport.resolveShellCommand("/bin/zsh", true)).isEqualTo(List.of("cmd.exe"));
+        Assertions.assertThat(PtyHostSupport.resolveShellCommand("powershell.exe", true)).isEqualTo(List.of("powershell.exe"));
 
         for (String bashReq : new String[]{"bash", "bash.exe", "C:\\Windows\\System32\\bash.exe"}) {
             List<String> resolved = PtyHostSupport.resolveShellCommand(bashReq, true);
-            Assert.assertEquals(resolved.size(), 1);
+            Assertions.assertThat(resolved.size()).isEqualTo(1);
             String exe = resolved.get(0);
-            Assert.assertTrue(
-                    "cmd.exe".equals(exe)
+            Assertions.assertThat("cmd.exe".equals(exe)
                             || (exe.toLowerCase(Locale.ROOT).endsWith("bash.exe")
-                                    && !PtyHostSupport.isWindowsWslBashStubPath(exe)),
-                    "Unexpected Windows bash resolution: " + exe);
+                                    && !PtyHostSupport.isWindowsWslBashStubPath(exe))).as("%s", "Unexpected Windows bash resolution: " + exe).isTrue();
         }
 
-        Assert.assertEquals(PtyHostSupport.resolveShellCommand("fish", false), List.of("fish"));
+        Assertions.assertThat(PtyHostSupport.resolveShellCommand("fish", false)).isEqualTo(List.of("fish"));
         List<String> missingAbs = PtyHostSupport.resolveShellCommand("/nonexistent/chaosterm-no-shell", false);
-        Assert.assertFalse(missingAbs.isEmpty());
-        Assert.assertTrue(missingAbs.get(0).startsWith("/"));
+        Assertions.assertThat(missingAbs.isEmpty()).isFalse();
+        Assertions.assertThat(missingAbs.get(0).startsWith("/")).isTrue();
 
         List<String> defaultPosix = PtyHostSupport.resolveShellCommand(null, false);
-        Assert.assertFalse(defaultPosix.isEmpty());
-        Assert.assertTrue(defaultPosix.get(0).startsWith("/"));
+        Assertions.assertThat(defaultPosix.isEmpty()).isFalse();
+        Assertions.assertThat(defaultPosix.get(0).startsWith("/")).isTrue();
 
         if (Files.isExecutable(Path.of("/bin/sh"))) {
-            Assert.assertEquals(PtyHostSupport.resolveShellCommand("/bin/sh", false), List.of("/bin/sh"));
+            Assertions.assertThat(PtyHostSupport.resolveShellCommand("/bin/sh", false)).isEqualTo(List.of("/bin/sh"));
         }
 
         String ps = PtyHostSupport.resolveWindowsPowerShellExecutable();
         if (ps != null) {
-            Assert.assertTrue(Files.isRegularFile(Path.of(ps)), "Resolved PowerShell missing: " + ps);
+            Assertions.assertThat(Files.isRegularFile(Path.of(ps))).as("%s", "Resolved PowerShell missing: " + ps).isTrue();
         }
     }
 
     @Test
     public void normalizeWindowsPipeInputConvertsCrAndStripsBracketedPasteOnly() {
-        Assert.assertEquals(PtyHostSupport.normalizeWindowsPipeInput(null).length, 0);
-        Assert.assertEquals(PtyHostSupport.normalizeWindowsPipeInput(new byte[0]).length, 0);
+        Assertions.assertThat(PtyHostSupport.normalizeWindowsPipeInput(null).length).isEqualTo(0);
+        Assertions.assertThat(PtyHostSupport.normalizeWindowsPipeInput(new byte[0]).length).isEqualTo(0);
 
         assertBytesUtf8(PtyHostSupport.normalizeWindowsPipeInput(utf8("echo hi")), "echo hi");
         assertBytesUtf8(PtyHostSupport.normalizeWindowsPipeInput(utf8("a\rb")), "a\r\nb");
@@ -218,37 +193,31 @@ public final class PtyHostSupportTest {
                 " C:\\Windows\\system32 ; %ProgramFiles(x86)%\\Tool ; %SPECIAL% ",
                 " c:\\tools\\alpha ; %UNKNOWN_VAR%\\bin ",
                 env);
-        Assert.assertEquals(
-                merged,
-                "C:\\Windows\\System32;C:\\Tools\\Alpha;C:\\Program Files (x86)\\Tool;C:\\Tools\\$1\\bin;%UNKNOWN_VAR%\\bin");
+        Assertions.assertThat(merged).isEqualTo("C:\\Windows\\System32;C:\\Tools\\Alpha;C:\\Program Files (x86)\\Tool;C:\\Tools\\$1\\bin;%UNKNOWN_VAR%\\bin");
 
-        Assert.assertEquals(PtyHostSupport.mergeWindowsPathEntries(null, "", "  ", null), "");
+        Assertions.assertThat(PtyHostSupport.mergeWindowsPathEntries(null, "", "  ", null)).isEqualTo("");
     }
 
     @Test
     public void resolveUserHomeAndWorkingDirectoryHandleValidAndFallbackPaths() throws Exception {
         String home = PtyHostSupport.resolveUserHomeDirectory();
-        Assert.assertNotNull(home);
-        Assert.assertFalse(home.isBlank());
-        Assert.assertTrue(Files.isDirectory(Path.of(home)), "Home directory does not exist: " + home);
+        Assertions.assertThat(home).isNotNull();
+        Assertions.assertThat(home.isBlank()).isFalse();
+        Assertions.assertThat(Files.isDirectory(Path.of(home))).as("%s", "Home directory does not exist: " + home).isTrue();
 
-        Assert.assertEquals(PtyHostSupport.resolveWorkingDirectory(null), home);
-        Assert.assertEquals(PtyHostSupport.resolveWorkingDirectory("   "), home);
-        Assert.assertEquals(PtyHostSupport.resolveWorkingDirectory("~"), home);
-        Assert.assertEquals(PtyHostSupport.resolveWorkingDirectory("~/"), home);
-        Assert.assertEquals(PtyHostSupport.resolveWorkingDirectory("~\\"), home);
-        Assert.assertEquals(PtyHostSupport.resolveWorkingDirectory("~/nonexistent-chaosterm-dir-xyz"), home);
+        Assertions.assertThat(PtyHostSupport.resolveWorkingDirectory(null)).isEqualTo(home);
+        Assertions.assertThat(PtyHostSupport.resolveWorkingDirectory("   ")).isEqualTo(home);
+        Assertions.assertThat(PtyHostSupport.resolveWorkingDirectory("~")).isEqualTo(home);
+        Assertions.assertThat(PtyHostSupport.resolveWorkingDirectory("~/")).isEqualTo(home);
+        Assertions.assertThat(PtyHostSupport.resolveWorkingDirectory("~\\")).isEqualTo(home);
+        Assertions.assertThat(PtyHostSupport.resolveWorkingDirectory("~/nonexistent-chaosterm-dir-xyz")).isEqualTo(home);
 
         Path tmp = Files.createTempDirectory("chaosterm-pty-cwd-");
         try {
-            Assert.assertEquals(
-                    PtyHostSupport.resolveWorkingDirectory(tmp.toString()),
-                    tmp.toAbsolutePath().normalize().toString());
+            Assertions.assertThat(PtyHostSupport.resolveWorkingDirectory(tmp.toString())).isEqualTo(tmp.toAbsolutePath().normalize().toString());
             Path regularFile = touchFile(tmp.resolve("not-a-dir.txt"));
-            Assert.assertEquals(PtyHostSupport.resolveWorkingDirectory(regularFile.toString()), home);
-            Assert.assertEquals(
-                    PtyHostSupport.resolveWorkingDirectory(tmp.resolve("missing").toString()),
-                    home);
+            Assertions.assertThat(PtyHostSupport.resolveWorkingDirectory(regularFile.toString())).isEqualTo(home);
+            Assertions.assertThat(PtyHostSupport.resolveWorkingDirectory(tmp.resolve("missing").toString())).isEqualTo(home);
         } finally {
             deleteRecursively(tmp);
         }
@@ -266,7 +235,7 @@ public final class PtyHostSupportTest {
     }
 
     private static void assertBytesUtf8(byte[] actual, String expected) {
-        Assert.assertEquals(new String(actual, StandardCharsets.UTF_8), expected);
+        Assertions.assertThat(new String(actual, StandardCharsets.UTF_8)).isEqualTo(expected);
     }
 
     private static void deleteRecursively(Path root) throws IOException {

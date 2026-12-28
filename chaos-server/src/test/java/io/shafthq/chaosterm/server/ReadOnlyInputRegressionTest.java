@@ -9,7 +9,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class ReadOnlyInputRegressionTest {
@@ -21,9 +21,9 @@ public final class ReadOnlyInputRegressionTest {
                         + "%12\t1\t0\t0\t\n"
                         + "%15\t1\t1\t1\tcopy-mode\n";
         String selected = PtySessionManager.selectActivePaneFromTmuxList(listing);
-        Assert.assertEquals(selected, "%15");
-        Assert.assertTrue(PtySessionManager.isPaneInCopyModeFromTmuxList(listing, "%15"));
-        Assert.assertFalse(PtySessionManager.isPaneInCopyModeFromTmuxList(listing, "%11"));
+        Assertions.assertThat(selected).isEqualTo("%15");
+        Assertions.assertThat(PtySessionManager.isPaneInCopyModeFromTmuxList(listing, "%15")).isTrue();
+        Assertions.assertThat(PtySessionManager.isPaneInCopyModeFromTmuxList(listing, "%11")).isFalse();
     }
 
     @Test(groups = "posix-pty")
@@ -43,13 +43,11 @@ public final class ReadOnlyInputRegressionTest {
                                     markerSeen.countDown();
                                 }
                             });
-            Assert.assertTrue(subOk);
+            Assertions.assertThat(subOk).isTrue();
             mgr.sendInput(
                     started.sessionId(),
                     "echo PREATTACH_OK_17\n".getBytes(StandardCharsets.UTF_8));
-            Assert.assertTrue(
-                    markerSeen.await(5, TimeUnit.SECONDS),
-                    "Expected live output auto-subscription before SESSION_ATTACH");
+            Assertions.assertThat(markerSeen.await(5, TimeUnit.SECONDS)).as("%s", "Expected live output auto-subscription before SESSION_ATTACH").isTrue();
         }
     }
 
@@ -104,7 +102,7 @@ public final class ReadOnlyInputRegressionTest {
                                     4_096)
                             .orElse("")
                             .trim();
-            Assert.assertTrue(activeBefore.startsWith("%"));
+            Assertions.assertThat(activeBefore.startsWith("%")).isTrue();
             BoundedProcessRunner.run(
                     List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "copy-mode", "-t", activeBefore),
                     1_500L,
@@ -112,7 +110,7 @@ public final class ReadOnlyInputRegressionTest {
 
             try (PtySessionManager mgr = new PtySessionManager(true, sock, "headless")) {
                 String prepped = mgr.resolveAndPrepareActiveTmuxPaneForInput(sessName);
-                Assert.assertEquals(prepped, activeBefore);
+                Assertions.assertThat(prepped).isEqualTo(activeBefore);
 
                 String modeAfter =
                         BoundedProcessRunner.runForSuccessStdout(
@@ -129,8 +127,7 @@ public final class ReadOnlyInputRegressionTest {
                                         4_096)
                                 .orElse("")
                                 .trim();
-                Assert.assertNotEquals(
-                        modeAfter, "copy-mode", "copy-mode must auto-exit before mobile input");
+                Assertions.assertThat(modeAfter).as("%s", "copy-mode must auto-exit before mobile input").isNotEqualTo("copy-mode");
 
                 byte[] cmdBytes =
                         ("echo FALLBACK_OK_17 > " + outMarker + "\n")
@@ -138,7 +135,7 @@ public final class ReadOnlyInputRegressionTest {
                 boolean injected =
                         mgr.injectDirectTmuxSendKeysFallback(
                                 sessName, cmdBytes, 0, cmdBytes.length);
-                Assert.assertTrue(injected);
+                Assertions.assertThat(injected).isTrue();
 
                 long deadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(4_000L);
                 String fileContent = "";
@@ -151,7 +148,7 @@ public final class ReadOnlyInputRegressionTest {
                     }
                     parkMsWithInterrupt(50L);
                 }
-                Assert.assertEquals(fileContent, "FALLBACK_OK_17");
+                Assertions.assertThat(fileContent).isEqualTo("FALLBACK_OK_17");
             }
         } finally {
             BoundedProcessRunner.run(List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server"), 1_500L, 4_096);

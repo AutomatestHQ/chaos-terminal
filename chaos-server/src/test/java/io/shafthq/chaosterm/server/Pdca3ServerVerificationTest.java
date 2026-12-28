@@ -44,7 +44,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLContext;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -173,7 +173,7 @@ public final class Pdca3ServerVerificationTest {
                         }
                     }
                 }
-                Assert.assertNotNull(tmuxSid, "Discovered tmux session must appear over E2EE");
+                Assertions.assertThat(tmuxSid).as("%s", "Discovered tmux session must appear over E2EE").isNotNull();
 
                 // Drain initial replay and verify ADV2-SRV-01 initial tmux attach preserved ?2004h, ?1049h, ?1h, ?25l!
                 AnsiTerminalBuffer client1Buf = new AnsiTerminalBuffer(120, 36, 500);
@@ -193,15 +193,11 @@ public final class Pdca3ServerVerificationTest {
                         unexpectedAlerts.add(ev);
                     }
                 }
-                Assert.assertTrue(sawReplayComplete, "Expected initial SESSION_REPLAY_COMPLETE");
-                Assert.assertTrue(client1Buf.bracketedPasteMode(),
-                        "ADV2-SRV-01: Discovered tmux session must preserve ?2004h bracketed paste ON");
-                Assert.assertTrue(client1Buf.isInAltScreen(),
-                        "ADV2-SRV-01: Discovered tmux session must preserve ?1049h alt-screen ON");
-                Assert.assertTrue(client1Buf.applicationCursorKeys(),
-                        "ADV2-SRV-01: Discovered tmux session must preserve ?1h DECCKM ON");
-                Assert.assertFalse(client1Buf.cursorVisible(),
-                        "ADV2-SRV-01: Discovered tmux session must preserve ?25l hidden cursor");
+                Assertions.assertThat(sawReplayComplete).as("%s", "Expected initial SESSION_REPLAY_COMPLETE").isTrue();
+                Assertions.assertThat(client1Buf.bracketedPasteMode()).as("%s", "ADV2-SRV-01: Discovered tmux session must preserve ?2004h bracketed paste ON").isTrue();
+                Assertions.assertThat(client1Buf.isInAltScreen()).as("%s", "ADV2-SRV-01: Discovered tmux session must preserve ?1049h alt-screen ON").isTrue();
+                Assertions.assertThat(client1Buf.applicationCursorKeys()).as("%s", "ADV2-SRV-01: Discovered tmux session must preserve ?1h DECCKM ON").isTrue();
+                Assertions.assertThat(client1Buf.cursorVisible()).as("%s", "ADV2-SRV-01: Discovered tmux session must preserve ?25l hidden cursor").isFalse();
 
                 // Build exact 64 KB (65,536 bytes) multi-line UTF-8 payload
                 byte[] body64k = buildDeterministicMultiLinePayload(65_536);
@@ -222,7 +218,7 @@ public final class Pdca3ServerVerificationTest {
                             + "\",\"dataBase64\":\"" + b64 + "\"}");
                     frameCount++;
                 }
-                Assert.assertTrue(frameCount >= 16, "Must transmit >= 16 x 4 KiB E2EE SESSION_INPUT frames");
+                Assertions.assertThat(frameCount >= 16).as("%s", "Must transmit >= 16 x 4 KiB E2EE SESSION_INPUT frames").isTrue();
 
                 // Wait for TUI to verify all 65,536 bytes & emit > 280 KiB output while checking 0 false alerts
                 boolean sawPasteVerified = false;
@@ -245,13 +241,10 @@ public final class Pdca3ServerVerificationTest {
                         unexpectedAlerts.add(ev);
                     }
                 }
-                Assert.assertTrue(Files.exists(resultFile), "TUI must write paste verification digest");
-                Assert.assertEquals(Files.readString(resultFile, StandardCharsets.UTF_8).trim(),
-                        "65536:" + expectedSha256,
-                        "64 KB multi-line bracketed paste over 16 x 4 KiB E2EE frames must arrive 100% byte-exact");
-                Assert.assertTrue(sawPasteVerified, "Client must receive PASTE_VERIFIED confirmation over E2EE");
-                Assert.assertTrue(unexpectedAlerts.isEmpty(),
-                        "Zero false alerts allowed during 64 KB bracketed paste, got: " + unexpectedAlerts);
+                Assertions.assertThat(Files.exists(resultFile)).as("%s", "TUI must write paste verification digest").isTrue();
+                Assertions.assertThat(Files.readString(resultFile, StandardCharsets.UTF_8).trim()).as("%s", "64 KB multi-line bracketed paste over 16 x 4 KiB E2EE frames must arrive 100% byte-exact").isEqualTo("65536:" + expectedSha256);
+                Assertions.assertThat(sawPasteVerified).as("%s", "Client must receive PASTE_VERIFIED confirmation over E2EE").isTrue();
+                Assertions.assertThat(unexpectedAlerts.isEmpty()).as("%s", "Zero false alerts allowed during 64 KB bracketed paste, got: " + unexpectedAlerts).isTrue();
 
                 // Connect a SECOND E2EE client now that scrollback > 280 KiB (> 256 KiB INITIAL_TAIL_REPLAY_BYTES)
                 try (E2eeClient c2 = harness.connectE2eeClient()) {
@@ -273,16 +266,11 @@ public final class Pdca3ServerVerificationTest {
                             }
                         }
                     }
-                    Assert.assertTrue(c2ReplayDone && c2MarkedPartial,
-                            "Second client attach after > 256 KiB output must perform partial tail replay");
-                    Assert.assertTrue(client2Buf.bracketedPasteMode(),
-                            "ADV2-SRV-01: ?2004h MUST be healed across > 256 KiB truncated tail replay!");
-                    Assert.assertTrue(client2Buf.isInAltScreen(),
-                            "ADV2-SRV-01: ?1049h MUST be healed across > 256 KiB truncated tail replay!");
-                    Assert.assertTrue(client2Buf.applicationCursorKeys(),
-                            "ADV2-SRV-01: ?1h MUST be healed across > 256 KiB truncated tail replay!");
-                    Assert.assertFalse(client2Buf.cursorVisible(),
-                            "ADV2-SRV-01: ?25l MUST be healed across > 256 KiB truncated tail replay!");
+                    Assertions.assertThat(c2ReplayDone && c2MarkedPartial).as("%s", "Second client attach after > 256 KiB output must perform partial tail replay").isTrue();
+                    Assertions.assertThat(client2Buf.bracketedPasteMode()).as("%s", "ADV2-SRV-01: ?2004h MUST be healed across > 256 KiB truncated tail replay!").isTrue();
+                    Assertions.assertThat(client2Buf.isInAltScreen()).as("%s", "ADV2-SRV-01: ?1049h MUST be healed across > 256 KiB truncated tail replay!").isTrue();
+                    Assertions.assertThat(client2Buf.applicationCursorKeys()).as("%s", "ADV2-SRV-01: ?1h MUST be healed across > 256 KiB truncated tail replay!").isTrue();
+                    Assertions.assertThat(client2Buf.cursorVisible()).as("%s", "ADV2-SRV-01: ?25l MUST be healed across > 256 KiB truncated tail replay!").isFalse();
                 }
             }
         } finally {
@@ -355,17 +343,14 @@ public final class Pdca3ServerVerificationTest {
             long tSend0 = System.currentTimeMillis();
             mgr.sendInput(s.sessionId(), withNewline);
             long sendCallElapsedMs = System.currentTimeMillis() - tSend0;
-            Assert.assertTrue(sendCallElapsedMs < 1_500L,
-                    "ADV2-SRV-02/07: Non-blocking stdin_to_pty must drain 32 KB without stalling Java caller");
+            Assertions.assertThat(sendCallElapsedMs < 1_500L).as("%s", "ADV2-SRV-02/07: Non-blocking stdin_to_pty must drain 32 KB without stalling Java caller").isTrue();
 
             TestWaitHelper.awaitConditionOrFail(
                     () -> Files.exists(icanonResult),
                     10_000L,
                     40L,
                     "ADV2-SRV-02: 32 KB single-paragraph paste into ICANON PTY must NOT deadlock at 11,776 bytes");
-            Assert.assertEquals(Files.readString(icanonResult, StandardCharsets.UTF_8).trim(),
-                    "32768:" + expectedSha256,
-                    "ADV2-SRV-02: All 32,768 bytes (> 4096 and > 11776) must arrive intact with zero truncation");
+            Assertions.assertThat(Files.readString(icanonResult, StandardCharsets.UTF_8).trim()).as("%s", "ADV2-SRV-02: All 32,768 bytes (> 4096 and > 11776) must arrive intact with zero truncation").isEqualTo("32768:" + expectedSha256);
 
             // Also verify instant Ctrl+C abort of a huge queued paste when foreground job isn't draining stdin
             SessionSummary sAbort = mgr.startSession("paste-abort", tmpDir.toString(), 80, 24,
@@ -415,7 +400,7 @@ public final class Pdca3ServerVerificationTest {
                     },
                     4_000L,
                     40L);
-            Assert.assertTrue(sawRecovery, "Ctrl+C must immediately abort pending 128 KB paste queue");
+            Assertions.assertThat(sawRecovery).as("%s", "Ctrl+C must immediately abort pending 128 KB paste queue").isTrue();
         }
     }
 
@@ -483,15 +468,13 @@ public final class Pdca3ServerVerificationTest {
                 // Verify split pane closed immediately (NOT stuck as "Pane is dead") and only 1 pane remains
                 String panesOut = lastPanesOut.get();
                 String[] paneLines = panesOut.trim().split("\\R");
-                Assert.assertTrue(splitClosed && paneLines.length == 1,
-                        "ADV2-SRV-03: Split pane must NOT inherit remain-on-exit on, got panes: " + panesOut);
-                Assert.assertTrue(paneLines[0].endsWith(":0"), "Primary pane must still be alive: " + panesOut);
+                Assertions.assertThat(splitClosed && paneLines.length == 1).as("%s", "ADV2-SRV-03: Split pane must NOT inherit remain-on-exit on, got panes: " + panesOut).isTrue();
+                Assertions.assertThat(paneLines[0].endsWith(":0")).as("%s", "Primary pane must still be alive: " + panesOut).isTrue();
 
                 // Now exit primary pane with status 42 -> must report 42, NOT 77!
                 mgr.sendInput(mainSess.sessionId(), "exit 42\n".getBytes(StandardCharsets.UTF_8));
-                Assert.assertTrue(exitLatch.await(5, TimeUnit.SECONDS), "Primary tmux session must report exit");
-                Assert.assertEquals(capturedExitCode.get(), 42,
-                        "ADV2-SRV-03: Primary pane exit code must be 42 (never poisoned by split pane's 77)");
+                Assertions.assertThat(exitLatch.await(5, TimeUnit.SECONDS)).as("%s", "Primary tmux session must report exit").isTrue();
+                Assertions.assertThat(capturedExitCode.get()).as("%s", "ADV2-SRV-03: Primary pane exit code must be 42 (never poisoned by split pane's 77)").isEqualTo(42);
             }
 
             // 2. Daemon shutdown / close() cleanup test: live external session must revert remain-on-exit off
@@ -500,7 +483,7 @@ public final class Pdca3ServerVerificationTest {
                     "-s", "desktop-live", "-x", "120", "-y", "36", "/bin/sh");
             try (PtySessionManager mgr2 = new PtySessionManager(true, tmuxSock, "headless")) {
                 List<SessionSummary> d2 = mgr2.listSessions(true);
-                Assert.assertTrue(d2.stream().anyMatch(s -> s.title().startsWith("desktop-live")));
+                Assertions.assertThat(d2.stream().anyMatch(s -> s.title().startsWith("desktop-live"))).isTrue();
                 TestWaitHelper.awaitConditionOrFail(
                         () -> {
                             try {
@@ -520,12 +503,10 @@ public final class Pdca3ServerVerificationTest {
 
             String roeAfterClose = runBoundedCommandOutput(
                     5_000L, tmuxBin, "-L", tmuxSock, "show-options", "-p", "-v", "-t", "desktop-live", "remain-on-exit").trim();
-            Assert.assertFalse("on".equalsIgnoreCase(roeAfterClose),
-                    "ADV2-SRV-03: Pane remain-on-exit MUST be unset after daemon close(), got: " + roeAfterClose);
+            Assertions.assertThat("on".equalsIgnoreCase(roeAfterClose)).as("%s", "ADV2-SRV-03: Pane remain-on-exit MUST be unset after daemon close(), got: " + roeAfterClose).isFalse();
             String hooksAfterClose = runBoundedCommandOutput(
                     5_000L, tmuxBin, "-L", tmuxSock, "show-hooks", "-t", "desktop-live").trim();
-            Assert.assertFalse(hooksAfterClose.contains("pane-died"),
-                    "ADV2-SRV-03: pane-died hook MUST be unset after daemon close(), got: " + hooksAfterClose);
+            Assertions.assertThat(hooksAfterClose.contains("pane-died")).as("%s", "ADV2-SRV-03: pane-died hook MUST be unset after daemon close(), got: " + hooksAfterClose).isFalse();
 
             // Typing `exit` on desktop after daemon shutdown must close session in < 250ms (never "Pane is dead")
             runBoundedCommand(5_000L, tmuxBin, "-L", tmuxSock, "send-keys", "-t", "desktop-live", "exit", "Enter");
@@ -550,7 +531,7 @@ public final class Pdca3ServerVerificationTest {
                     },
                     1_000L,
                     20L);
-            Assert.assertTrue(closedFast, "Desktop tmux session must close cleanly on exit without 'Pane is dead'");
+            Assertions.assertThat(closedFast).as("%s", "Desktop tmux session must close cleanly on exit without 'Pane is dead'").isTrue();
         } finally {
             runBoundedCommandQuietly(2_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "kill-server");
         }
@@ -578,10 +559,10 @@ public final class Pdca3ServerVerificationTest {
                     ring,
                     subs,
                     det,
-                    (raw, ts) -> Assert.fail("Fallback live consumer must never be called on partial \\0 header"));
-            Assert.assertFalse(cont, "Partial \\0CHAOST EOF header must return false");
-            Assert.assertEquals(ring.size(), 0, "Zero bytes may leak into scrollback on partial \\0 header");
-            Assert.assertTrue(subChunks.isEmpty(), "Zero chunks may leak to subscribers on partial \\0 header");
+                    (raw, ts) -> Assertions.fail("Fallback live consumer must never be called on partial \\0 header"));
+            Assertions.assertThat(cont).as("%s", "Partial \\0CHAOST EOF header must return false").isFalse();
+            Assertions.assertThat(ring.size()).as("%s", "Zero bytes may leak into scrollback on partial \\0 header").isEqualTo(0);
+            Assertions.assertThat(subChunks.isEmpty()).as("%s", "Zero chunks may leak to subscribers on partial \\0 header").isTrue();
         }
 
         // 2. 5 MiB (> 4 MiB) \0CHAOST\0 payload followed by live bytes: full drain, <= 16 KiB chunks, 0 desync
@@ -607,9 +588,8 @@ public final class Pdca3ServerVerificationTest {
                     new PtySessionManager.ByteRingBuffer(PtySessionManager.SCROLLBACK_BUFFER_BYTES);
             List<byte[]> replayChunks = new ArrayList<>();
             List<PtySessionManager.SessionOutputListener> subs = List.of((sid, chunk, replay) -> {
-                Assert.assertTrue(replay, "Bootstrap chunks must be marked isReplay=true");
-                Assert.assertTrue(chunk.length <= PtySessionManager.BOOTSTRAP_DRAIN_CHUNK_BYTES,
-                        "ADV2-SRV-04: Bootstrap chunk size " + chunk.length + " must be <= 16 KiB");
+                Assertions.assertThat(replay).as("%s", "Bootstrap chunks must be marked isReplay=true").isTrue();
+                Assertions.assertThat(chunk.length <= PtySessionManager.BOOTSTRAP_DRAIN_CHUNK_BYTES).as("%s", "ADV2-SRV-04: Bootstrap chunk size " + chunk.length + " must be <= 16 KiB").isTrue();
                 replayChunks.add(chunk);
             });
             AnsiTerminalBuffer shadow = new AnsiTerminalBuffer(80, 24, 64);
@@ -617,20 +597,20 @@ public final class Pdca3ServerVerificationTest {
 
             boolean ok = PtySessionManager.consumeTmuxBootstrapStream(
                     in, "s-5mb", new Object(), ring, subs, det, null);
-            Assert.assertTrue(ok);
-            Assert.assertFalse(replayChunks.isEmpty());
-            Assert.assertTrue(shadow.bracketedPasteMode(), "Leading ?2004h must survive > 4 MiB bootstrap cap");
-            Assert.assertTrue(shadow.isInAltScreen(), "Leading ?1049h must survive > 4 MiB bootstrap cap");
-            Assert.assertTrue(shadow.applicationCursorKeys(), "Leading ?1h must survive > 4 MiB bootstrap cap");
+            Assertions.assertThat(ok).isTrue();
+            Assertions.assertThat(replayChunks.isEmpty()).isFalse();
+            Assertions.assertThat(shadow.bracketedPasteMode()).as("%s", "Leading ?2004h must survive > 4 MiB bootstrap cap").isTrue();
+            Assertions.assertThat(shadow.isInAltScreen()).as("%s", "Leading ?1049h must survive > 4 MiB bootstrap cap").isTrue();
+            Assertions.assertThat(shadow.applicationCursorKeys()).as("%s", "Leading ?1h must survive > 4 MiB bootstrap cap").isTrue();
 
             // Next read from `in` MUST yield exact liveFollowup with zero leftover bootstrap bytes!
             byte[] remainingLive = in.readAllBytes();
-            Assert.assertEquals(new String(remainingLive, StandardCharsets.US_ASCII), "LIVE_STREAM_INTACT\r\n");
+            Assertions.assertThat(new String(remainingLive, StandardCharsets.US_ASCII)).isEqualTo("LIVE_STREAM_INTACT\r\n");
 
             // Historical prompt inside 5 MiB bootstrap must NOT fire false startup NEEDS_INPUT alert
             TerminalAgentStateDetector.StepEvaluation ev = det.evaluate(
                     TerminalAgentStateDetector.ProcSnapshot.empty(5_000L), 5_000L);
-            Assert.assertNull(ev.alert(), "5 MiB bootstrap must be seeded as history, firing 0 startup alerts");
+            Assertions.assertThat(ev.alert()).as("%s", "5 MiB bootstrap must be seeded as history, firing 0 startup alerts").isNull();
         }
     }
 
@@ -671,7 +651,7 @@ public final class Pdca3ServerVerificationTest {
                     quietAcked = true;
                 }
             }
-            Assert.assertTrue(quietAcked);
+            Assertions.assertThat(quietAcked).isTrue();
 
             // Trigger fatal crash stack trace & immediate process exit (code 1) WHILE quietWatchMode == true
             harness.ptyMgr.sendInput(sid,
@@ -685,18 +665,17 @@ public final class Pdca3ServerVerificationTest {
             while (!(sawExitAlert && sawSessionExited) && System.currentTimeMillis() < exitDeadline) {
                 WsEnvelope ev = client.readNextEnvelope(2_000L);
                 if (ev == null) continue;
-                Assert.assertNotEquals(ev.type(), WsEnvelope.TYPE_SESSION_OUTPUT,
-                        "SESSION_OUTPUT must remain suppressed while quietWatchMode == true");
+                Assertions.assertThat(ev.type()).as("%s", "SESSION_OUTPUT must remain suppressed while quietWatchMode == true").isNotEqualTo(WsEnvelope.TYPE_SESSION_OUTPUT);
                 if (WsEnvelope.TYPE_SESSION_ALERT.equals(ev.type())
                         && sid.equals(ev.sessionId())
                         && WsEnvelope.ALERT_SESSION_EXITED.equals(ev.alertKind())) {
                     sawExitAlert = true;
                 } else if (WsEnvelope.TYPE_SESSION_EXITED.equals(ev.type()) && sid.equals(ev.sessionId())) {
-                    Assert.assertEquals(ev.exitCode(), Integer.valueOf(1));
+                    Assertions.assertThat(ev.exitCode()).isEqualTo(Integer.valueOf(1));
                     sawSessionExited = true;
                 }
             }
-            Assert.assertTrue(sawExitAlert && sawSessionExited, "Must receive SESSION_ALERT + SESSION_EXITED while quiet");
+            Assertions.assertThat(sawExitAlert && sawSessionExited).as("%s", "Must receive SESSION_ALERT + SESSION_EXITED while quiet").isTrue();
 
             // Now wake from Quiet Watch Mode (quiet = false): pre-exit crash stack trace MUST be delivered!
             client.sendEnvelopeJson("{\"type\":\"WATCH_MODE_SET\",\"requestId\":\"q-off\",\"quiet\":false}");
@@ -714,33 +693,28 @@ public final class Pdca3ServerVerificationTest {
                     }
                 }
             }
-            Assert.assertTrue(sawCatchupReplayComplete,
-                    "ADV2-SRV-06: Recently exited session must emit SESSION_REPLAY_COMPLETE on quiet wake");
-            Assert.assertTrue(recoveredCrashOutput.toString().contains("FATAL_STACK_LINE_1"),
-                    "ADV2-SRV-06: Pre-exit crash stack trace line 1 must be recovered, got: " + recoveredCrashOutput);
-            Assert.assertTrue(recoveredCrashOutput.toString().contains("FATAL_STACK_LINE_2"),
-                    "ADV2-SRV-06: Pre-exit crash stack trace line 2 must be recovered, got: " + recoveredCrashOutput);
+            Assertions.assertThat(sawCatchupReplayComplete).as("%s", "ADV2-SRV-06: Recently exited session must emit SESSION_REPLAY_COMPLETE on quiet wake").isTrue();
+            Assertions.assertThat(recoveredCrashOutput.toString().contains("FATAL_STACK_LINE_1")).as("%s", "ADV2-SRV-06: Pre-exit crash stack trace line 1 must be recovered, got: " + recoveredCrashOutput).isTrue();
+            Assertions.assertThat(recoveredCrashOutput.toString().contains("FATAL_STACK_LINE_2")).as("%s", "ADV2-SRV-06: Pre-exit crash stack trace line 2 must be recovered, got: " + recoveredCrashOutput).isTrue();
 
             // Verify ClientConnection internal maps contain zero leaked entries for exited sid
             Field clientsF = MtlsWebSocketServer.class.getDeclaredField("authenticatedClients");
             clientsF.setAccessible(true);
             Set<?> authClients = (Set<?>) clientsF.get(harness.wsServer);
-            Assert.assertEquals(authClients.size(), 1);
+            Assertions.assertThat(authClients.size()).isEqualTo(1);
             Object cc = authClients.iterator().next();
             for (String mapField : List.of(
                     "perSessionQueuedBytes", "quietWatermarksBySession", "lastQuietDeliveredStateSignature")) {
                 Field f = cc.getClass().getDeclaredField(mapField);
                 f.setAccessible(true);
                 Map<?, ?> m = (Map<?, ?>) f.get(cc);
-                Assert.assertFalse(m.containsKey(sid),
-                        "ADV2-SRV-06: Exited sessionId must be cleaned from ClientConnection." + mapField);
+                Assertions.assertThat(m.containsKey(sid)).as("%s", "ADV2-SRV-06: Exited sessionId must be cleaned from ClientConnection." + mapField).isFalse();
             }
             for (String setField : List.of("sessionsNeedingSelfHeal", "quietGatedSessions")) {
                 Field f = cc.getClass().getDeclaredField(setField);
                 f.setAccessible(true);
                 Set<?> st = (Set<?>) f.get(cc);
-                Assert.assertFalse(st.contains(sid),
-                        "ADV2-SRV-06: Exited sessionId must be cleaned from ClientConnection." + setField);
+                Assertions.assertThat(st.contains(sid)).as("%s", "ADV2-SRV-06: Exited sessionId must be cleaned from ClientConnection." + setField).isFalse();
             }
         } finally {
             harness.close();
@@ -760,7 +734,7 @@ public final class Pdca3ServerVerificationTest {
             sessionsF.setAccessible(true);
             ConcurrentHashMap<?, ?> map = (ConcurrentHashMap<?, ?>) sessionsF.get(mgr);
             Object managed = map.get(s.sessionId());
-            Assert.assertNotNull(managed);
+            Assertions.assertThat(managed).isNotNull();
 
             Field stateF = managed.getClass().getDeclaredField("activityState");
             Field lastWalkF = managed.getClass().getDeclaredField("lastProcWalkMillis");
@@ -782,15 +756,13 @@ public final class Pdca3ServerVerificationTest {
             // Simulate 16 synchronous multi-OSC ticks within < 200ms while WORKING
             for (int step = 0; step < 16; step++) {
                 evalTickM.invoke(managed, 50_000L + step * 10L); // 50_000..50_150 (< 50_200)
-                Assert.assertEquals(lastWalkF.getLong(managed), 50_000L,
-                        "ADV2-SRV-08: Must reuse cachedProcSnapshot within 200ms window at step " + step);
-                Assert.assertSame(cachedSnapF.get(managed), sentinelSnap);
+                Assertions.assertThat(lastWalkF.getLong(managed)).as("%s", "ADV2-SRV-08: Must reuse cachedProcSnapshot within 200ms window at step " + step).isEqualTo(50_000L);
+                Assertions.assertThat(cachedSnapF.get(managed)).isSameAs(sentinelSnap);
             }
 
             // At +250ms (>= 200ms), /proc inspection executes and updates lastProcWalkMillis
             evalTickM.invoke(managed, 50_250L);
-            Assert.assertEquals(lastWalkF.getLong(managed), 50_250L,
-                    "ADV2-SRV-08: /proc inspection must refresh once >= 200ms has elapsed");
+            Assertions.assertThat(lastWalkF.getLong(managed)).as("%s", "ADV2-SRV-08: /proc inspection must refresh once >= 200ms has elapsed").isEqualTo(50_250L);
         }
     }
 
@@ -913,7 +885,7 @@ public final class Pdca3ServerVerificationTest {
                     + "\"transcriptHmacHex\":\"" + hmac + "\"}";
             writeMaskedText(out, ch.sealUtf8Frame(helloJson));
             WsEnvelope authOk = WsEnvelopeCodec.decode(ch.openUtf8Frame(readUnmaskedText(in)));
-            Assert.assertEquals(authOk.type(), WsEnvelope.TYPE_AUTH_OK);
+            Assertions.assertThat(authOk.type()).isEqualTo(WsEnvelope.TYPE_AUTH_OK);
             E2eeClient c = new E2eeClient(sock, in, out, ch, authOk);
             openClients.add(c);
             return c;
@@ -1051,7 +1023,7 @@ public final class Pdca3ServerVerificationTest {
                 default -> 0;
             };
         }
-        Assert.assertTrue(buf.toString(StandardCharsets.US_ASCII).startsWith("HTTP/1.1 101"));
+        Assertions.assertThat(buf.toString(StandardCharsets.US_ASCII).startsWith("HTTP/1.1 101")).isTrue();
     }
 
     private static void genEcP12(Path path, String alias, String pass) throws Exception {
@@ -1147,15 +1119,15 @@ public final class Pdca3ServerVerificationTest {
 
     @Test
     public void parsePosixSignalNumberUsesPlatformValuesTest() {
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGCONT", false), 18);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGSTOP", false), 19);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGTSTP", false), 20);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("CONT", true), 19);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("STOP", true), 17);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("TSTP", true), 18);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGTERM", false), 15);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGTERM", true), 15);
-        Assert.assertEquals(PtyHostSupport.parsePosixSignalNumber("SIGWINCH", true), 28);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGCONT", false)).isEqualTo(18);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGSTOP", false)).isEqualTo(19);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGTSTP", false)).isEqualTo(20);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("CONT", true)).isEqualTo(19);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("STOP", true)).isEqualTo(17);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("TSTP", true)).isEqualTo(18);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGTERM", false)).isEqualTo(15);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGTERM", true)).isEqualTo(15);
+        Assertions.assertThat(PtyHostSupport.parsePosixSignalNumber("SIGWINCH", true)).isEqualTo(28);
     }
 
     private static final java.util.Set<String> TRACKED_TEST_TMUX_SOCKETS =

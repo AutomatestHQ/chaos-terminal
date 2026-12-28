@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
@@ -45,32 +45,32 @@ public final class HostSudoSupportTest {
             Path statusZero = writeText(tmp.resolve("proc-status"), "Name:\tjava\nNoNewPrivs:\t0\n", PERMS_0600);
 
             HostSudoSupport linux = new HostSudoSupport(tmp.resolve("linux"), "Linux", List.of(stubSudo), statusZero);
-            Assert.assertEquals(linux.hostOsFamily(), HostSudoSupport.OS_LINUX);
-            Assert.assertTrue(linux.isSudoSupported());
-            Assert.assertFalse(linux.isAllowSudo());
+            Assertions.assertThat(linux.hostOsFamily()).isEqualTo(HostSudoSupport.OS_LINUX);
+            Assertions.assertThat(linux.isSudoSupported()).isTrue();
+            Assertions.assertThat(linux.isAllowSudo()).isFalse();
 
             HostSudoSupport macos = new HostSudoSupport(tmp.resolve("macos"), "Mac OS X", List.of(stubSudo), statusZero);
-            Assert.assertEquals(macos.hostOsFamily(), HostSudoSupport.OS_MACOS);
-            Assert.assertTrue(macos.isSudoSupported());
-            Assert.assertFalse(macos.isAllowSudo());
+            Assertions.assertThat(macos.hostOsFamily()).isEqualTo(HostSudoSupport.OS_MACOS);
+            Assertions.assertThat(macos.isSudoSupported()).isTrue();
+            Assertions.assertThat(macos.isAllowSudo()).isFalse();
 
             HostSudoSupport windows = new HostSudoSupport(tmp.resolve("win"), "Windows 11", List.of(stubSudo), statusZero);
-            Assert.assertEquals(windows.hostOsFamily(), HostSudoSupport.OS_WINDOWS);
-            Assert.assertFalse(windows.isSudoSupported());
-            Assert.assertFalse(windows.isAllowSudo());
-            Assert.assertFalse(windows.updateAllowSudo(true).allowSudo());
+            Assertions.assertThat(windows.hostOsFamily()).isEqualTo(HostSudoSupport.OS_WINDOWS);
+            Assertions.assertThat(windows.isSudoSupported()).isFalse();
+            Assertions.assertThat(windows.isAllowSudo()).isFalse();
+            Assertions.assertThat(windows.updateAllowSudo(true).allowSudo()).isFalse();
 
             HostSudoSupport missingCandidate = new HostSudoSupport(
                     tmp.resolve("missing-bin"), "Linux", List.of(tmp.resolve("does-not-exist-sudo")), statusZero);
-            Assert.assertFalse(missingCandidate.isSudoSupported());
-            Assert.assertFalse(missingCandidate.isAllowSudo());
+            Assertions.assertThat(missingCandidate.isSudoSupported()).isFalse();
+            Assertions.assertThat(missingCandidate.isAllowSudo()).isFalse();
 
             if (isPosix(tmp)) {
                 Path nonExec = writeText(tmp.resolve("non-exec-sudo"), "#!/bin/sh\nexit 0\n", PERMS_0600);
                 HostSudoSupport nonExecCandidate = new HostSudoSupport(
                         tmp.resolve("non-exec-home"), "Linux", List.of(nonExec), statusZero);
-                Assert.assertFalse(nonExecCandidate.isSudoSupported());
-                Assert.assertFalse(nonExecCandidate.isAllowSudo());
+                Assertions.assertThat(nonExecCandidate.isSudoSupported()).isFalse();
+                Assertions.assertThat(nonExecCandidate.isAllowSudo()).isFalse();
             }
         } finally {
             deleteRecursively(tmp);
@@ -138,7 +138,7 @@ public final class HostSudoSupportTest {
             writeText(home.resolve("host-settings.json"), jsonContent, perms);
 
             HostSudoSupport support = new HostSudoSupport(home, "Linux", List.of(stubSudo), statusZero);
-            Assert.assertEquals(support.isAllowSudo(), expectedAllowed, "Java allowSudo mismatch for " + caseName);
+            Assertions.assertThat(support.isAllowSudo()).as("%s", "Java allowSudo mismatch for " + caseName).isEqualTo(expectedAllowed);
 
             assertShimMatches(support, expectedAllowed, caseName);
         } finally {
@@ -155,7 +155,7 @@ public final class HostSudoSupportTest {
 
             Path missingHome = tmp.resolve("missing-home");
             HostSudoSupport missingSupport = new HostSudoSupport(missingHome, "Linux", List.of(stubSudo), statusZero);
-            Assert.assertFalse(missingSupport.isAllowSudo());
+            Assertions.assertThat(missingSupport.isAllowSudo()).isFalse();
             Files.deleteIfExists(missingSupport.snapshot().hostSettingsPath());
             assertShimMatches(missingSupport, false, "missing_host_settings");
 
@@ -167,8 +167,8 @@ public final class HostSudoSupportTest {
                 Files.createSymbolicLink(symlinkPath, realTarget);
 
                 HostSudoSupport symlinkSupport = new HostSudoSupport(symlinkHome, "Linux", List.of(stubSudo), statusZero);
-                Assert.assertFalse(symlinkSupport.isAllowSudo());
-                Assert.assertTrue(Files.isSymbolicLink(symlinkPath));
+                Assertions.assertThat(symlinkSupport.isAllowSudo()).isFalse();
+                Assertions.assertThat(Files.isSymbolicLink(symlinkPath)).isTrue();
                 assertShimMatches(symlinkSupport, false, "symlink_host_settings");
 
                 Path hardlinkHome = tmp.resolve("hardlink-home");
@@ -177,7 +177,7 @@ public final class HostSudoSupportTest {
                 Files.createLink(hardlinkPath, realTarget);
 
                 HostSudoSupport hardlinkSupport = new HostSudoSupport(hardlinkHome, "Linux", List.of(stubSudo), statusZero);
-                Assert.assertFalse(hardlinkSupport.isAllowSudo());
+                Assertions.assertThat(hardlinkSupport.isAllowSudo()).isFalse();
                 assertShimMatches(hardlinkSupport, false, "hardlink_host_settings");
             }
         } finally {
@@ -193,17 +193,17 @@ public final class HostSudoSupportTest {
             Path statusZero = writeText(tmp.resolve("proc-status"), "NoNewPrivs:\t0\n", PERMS_0600);
             HostSudoSupport support = new HostSudoSupport(tmp.resolve("home"), "Linux", List.of(stubSudo), statusZero);
 
-            Assert.assertFalse(support.isAllowSudo());
+            Assertions.assertThat(support.isAllowSudo()).isFalse();
             assertShimMatches(support, false, "initial_default_off");
 
             HostSudoSupport.Snapshot enabled = support.updateAllowSudo(true);
-            Assert.assertTrue(enabled.allowSudo());
-            Assert.assertTrue(support.isAllowSudo());
+            Assertions.assertThat(enabled.allowSudo()).isTrue();
+            Assertions.assertThat(support.isAllowSudo()).isTrue();
             assertShimMatches(support, true, "toggled_on");
 
             HostSudoSupport.Snapshot disabled = support.updateAllowSudo(false);
-            Assert.assertFalse(disabled.allowSudo());
-            Assert.assertFalse(support.isAllowSudo());
+            Assertions.assertThat(disabled.allowSudo()).isFalse();
+            Assertions.assertThat(support.isAllowSudo()).isFalse();
             assertShimMatches(support, false, "toggled_off");
         } finally {
             deleteRecursively(tmp);
@@ -212,11 +212,11 @@ public final class HostSudoSupportTest {
 
     @Test
     public void parseLinuxProcNoNewPrivsLockedHandlesExpectedInputs() {
-        Assert.assertTrue(HostSudoSupport.parseLinuxProcNoNewPrivsLocked("Name:\tbash\nNoNewPrivs:\t1\n"));
-        Assert.assertFalse(HostSudoSupport.parseLinuxProcNoNewPrivsLocked("Name:\tbash\nNoNewPrivs:\t0\n"));
-        Assert.assertFalse(HostSudoSupport.parseLinuxProcNoNewPrivsLocked(null));
-        Assert.assertFalse(HostSudoSupport.parseLinuxProcNoNewPrivsLocked(""));
-        Assert.assertFalse(HostSudoSupport.parseLinuxProcNoNewPrivsLocked("   \n\t  "));
+        Assertions.assertThat(HostSudoSupport.parseLinuxProcNoNewPrivsLocked("Name:\tbash\nNoNewPrivs:\t1\n")).isTrue();
+        Assertions.assertThat(HostSudoSupport.parseLinuxProcNoNewPrivsLocked("Name:\tbash\nNoNewPrivs:\t0\n")).isFalse();
+        Assertions.assertThat(HostSudoSupport.parseLinuxProcNoNewPrivsLocked(null)).isFalse();
+        Assertions.assertThat(HostSudoSupport.parseLinuxProcNoNewPrivsLocked("")).isFalse();
+        Assertions.assertThat(HostSudoSupport.parseLinuxProcNoNewPrivsLocked("   \n\t  ")).isFalse();
     }
 
     @Test
@@ -229,68 +229,62 @@ public final class HostSudoSupportTest {
             // Absent / untrusted interpreter paths must emit fail-closed #!/bin/sh exit 126 stub.
             for (String badPy : new String[]{"", "python3", "/tmp/bad\npath", "/tmp/bad\"path"}) {
                 String stub = HostSudoSupport.renderNnpExecPythonScript(binDir, badPy);
-                Assert.assertTrue(stub.startsWith("#!/bin/sh\n"), "Expected #!/bin/sh fail-closed stub for: " + badPy);
-                Assert.assertFalse(stub.contains("/usr/bin/env python3"));
-                Assert.assertTrue(stub.contains("exit 126"));
+                Assertions.assertThat(stub.startsWith("#!/bin/sh\n")).as("%s", "Expected #!/bin/sh fail-closed stub for: " + badPy).isTrue();
+                Assertions.assertThat(stub.contains("/usr/bin/env python3")).isFalse();
+                Assertions.assertThat(stub.contains("exit 126")).isTrue();
                 if (Files.isExecutable(Path.of("/bin/sh"))) {
                     Path script = writeText(tmp.resolve("fail-closed.sh"), stub, PERMS_0700);
                     Process p = new ProcessBuilder("/bin/sh", script.toString(), "/bin/true")
                             .redirectErrorStream(true)
                             .start();
-                    Assert.assertTrue(p.waitFor(5, TimeUnit.SECONDS));
-                    Assert.assertEquals(p.exitValue(), 126);
+                    Assertions.assertThat(p.waitFor(5, TimeUnit.SECONDS)).isTrue();
+                    Assertions.assertThat(p.exitValue()).isEqualTo(126);
                 }
             }
 
             // Null path and >127-byte Linux BINPRM_BUF_SIZE shebang (including " -IS\n") fail closed.
-            Assert.assertTrue(HostSudoSupport.renderNnpExecPythonScript(binDir, null).startsWith("#!/bin/sh\n"));
+            Assertions.assertThat(HostSudoSupport.renderNnpExecPythonScript(binDir, null).startsWith("#!/bin/sh\n")).isTrue();
             String overlongPy = "/" + "a".repeat(120); // "#!" + 121 chars + " -IS\n" = 128 bytes > 127
-            Assert.assertTrue(
-                    HostSudoSupport.renderNnpExecPythonScript(binDir, overlongPy).startsWith("#!/bin/sh\n"),
-                    "Overlong >127-byte shebang must fail closed");
+            Assertions.assertThat(HostSudoSupport.renderNnpExecPythonScript(binDir, overlongPy).startsWith("#!/bin/sh\n")).as("%s", "Overlong >127-byte shebang must fail closed").isTrue();
             String exact127Py = "/" + "a".repeat(119); // "#!" + 120 chars + " -IS\n" = 127 bytes <= 127
-            Assert.assertTrue(HostSudoSupport.renderNnpExecPythonScript(binDir, exact127Py)
-                    .startsWith("#!" + exact127Py + " -IS\n"));
+            Assertions.assertThat(HostSudoSupport.renderNnpExecPythonScript(binDir, exact127Py)
+                    .startsWith("#!" + exact127Py + " -IS\n")).isTrue();
 
             // Python double-quoted string escaping neutralizes newlines, CR, NUL, quotes, and backslashes cross-platform.
-            Assert.assertEquals(
-                    HostSudoSupport.pythonDoubleQuotedString("/tmp/ct\nline\rnext\0nul\"q\\s"),
-                    "/tmp/ct\\nline\\rnext\\x00nul\\\"q\\\\s");
+            Assertions.assertThat(HostSudoSupport.pythonDoubleQuotedString("/tmp/ct\nline\rnext\0nul\"q\\s")).isEqualTo("/tmp/ct\\nline\\rnext\\x00nul\\\"q\\\\s");
             String realPy = HostSudoSupport.resolveTrustedPython3BinaryPath();
             String escapedTarget = !realPy.isEmpty() ? realPy : "/usr/bin/python3";
             if (!HostSudoSupport.OS_WINDOWS.equals(
                     HostSudoSupport.detectHostOsFamily(System.getProperty("os.name", "")))) {
                 Path weirdDir = Path.of("/tmp/ct\nline\rnext\"q\\s");
                 String escapedScript = HostSudoSupport.renderNnpExecPythonScript(weirdDir, escapedTarget);
-                Assert.assertTrue(
-                        escapedScript.contains("_NOSUDO_BIN = \"/tmp/ct\\nline\\rnext\\\"q\\\\s\""),
-                        "Expected fully escaped Python string literal: " + escapedScript);
+                Assertions.assertThat(escapedScript.contains("_NOSUDO_BIN = \"/tmp/ct\\nline\\rnext\\\"q\\\\s\"")).as("%s", "Expected fully escaped Python string literal: " + escapedScript).isTrue();
             } else {
                 Path winSafeDir = tmp.resolve("bin-nosudo");
                 String winScript = HostSudoSupport.renderNnpExecPythonScript(winSafeDir, escapedTarget);
                 String expectedEsc = HostSudoSupport.pythonDoubleQuotedString(winSafeDir.toString());
-                Assert.assertTrue(winScript.contains("_NOSUDO_BIN = \"" + expectedEsc + "\""));
+                Assertions.assertThat(winScript.contains("_NOSUDO_BIN = \"" + expectedEsc + "\"")).isTrue();
             }
 
             // Non-empty absolute pinned interpreter emits pinned -IS shebang & runtime availability exit 126 check.
             String missingAbsPy = "/nonexistent/chaosterm-missing-python3";
             String missingPinnedScript = HostSudoSupport.renderNnpExecPythonScript(binDir, missingAbsPy);
-            Assert.assertTrue(missingPinnedScript.startsWith("#!" + missingAbsPy + " -IS\n"));
-            Assert.assertFalse(missingPinnedScript.contains("/usr/bin/env python3"));
-            Assert.assertTrue(missingPinnedScript.contains("os._exit(126)"));
+            Assertions.assertThat(missingPinnedScript.startsWith("#!" + missingAbsPy + " -IS\n")).isTrue();
+            Assertions.assertThat(missingPinnedScript.contains("/usr/bin/env python3")).isFalse();
+            Assertions.assertThat(missingPinnedScript.contains("os._exit(126)")).isTrue();
 
             if (!realPy.isEmpty() && Files.isExecutable(Path.of(realPy))) {
                 Path pyScript = writeText(tmp.resolve("missing-pin.py"), missingPinnedScript, PERMS_0700);
                 Process p = new ProcessBuilder(realPy, "-I", "-S", pyScript.toString(), "/bin/true")
                         .redirectErrorStream(true)
                         .start();
-                Assert.assertTrue(p.waitFor(5, TimeUnit.SECONDS));
-                Assert.assertEquals(p.exitValue(), 126);
+                Assertions.assertThat(p.waitFor(5, TimeUnit.SECONDS)).isTrue();
+                Assertions.assertThat(p.exitValue()).isEqualTo(126);
 
                 String validPinnedScript = HostSudoSupport.renderNnpExecPythonScript(binDir, realPy);
-                Assert.assertTrue(validPinnedScript.startsWith("#!" + realPy + " -IS\n"));
-                Assert.assertFalse(validPinnedScript.contains("/usr/bin/env python3"));
-                Assert.assertTrue(validPinnedScript.contains("prctl(38, 1, 0, 0, 0)"));
+                Assertions.assertThat(validPinnedScript.startsWith("#!" + realPy + " -IS\n")).isTrue();
+                Assertions.assertThat(validPinnedScript.contains("/usr/bin/env python3")).isFalse();
+                Assertions.assertThat(validPinnedScript.contains("prctl(38, 1, 0, 0, 0)")).isTrue();
             }
 
             // Written guard files from HostSudoSupport must reflect pinned -IS nnp-exec and macOS '+' ACL glob.
@@ -298,19 +292,17 @@ public final class HostSudoSupportTest {
             Path statusZero = writeText(tmp.resolve("proc-status"), "NoNewPrivs:\t0\n", PERMS_0600);
             HostSudoSupport support = new HostSudoSupport(tmp.resolve("home"), "Linux", List.of(stubSudo), statusZero);
             String writtenNnp = Files.readString(support.snapshot().nnpExecHelperPath(), StandardCharsets.UTF_8);
-            Assert.assertFalse(writtenNnp.contains("/usr/bin/env python3"));
+            Assertions.assertThat(writtenNnp.contains("/usr/bin/env python3")).isFalse();
             if (!realPy.isEmpty()) {
-                Assert.assertTrue(writtenNnp.startsWith("#!" + realPy + " -IS\n"));
+                Assertions.assertThat(writtenNnp.startsWith("#!" + realPy + " -IS\n")).isTrue();
             } else {
-                Assert.assertTrue(writtenNnp.startsWith("#!/bin/sh\n"));
+                Assertions.assertThat(writtenNnp.startsWith("#!/bin/sh\n")).isTrue();
             }
 
             // preparePosixShellCommand must isolate python3 with -I -S (or fall back to /bin/sh exit-126 stub).
             List<String> wrappedCmd = support.preparePosixShellCommand(List.of("/bin/true"), realPy, true);
             if (!realPy.isEmpty()) {
-                Assert.assertEquals(
-                        wrappedCmd,
-                        List.of(realPy, "-I", "-S", support.snapshot().nnpExecHelperPath().toString(), "/bin/true"));
+                Assertions.assertThat(wrappedCmd).isEqualTo(List.of(realPy, "-I", "-S", support.snapshot().nnpExecHelperPath().toString(), "/bin/true"));
                 // Happy-path Linux execution enforces kernel NoNewPrivs=1 via prctl(38, 1, 0, 0, 0).
                 if (HostSudoSupport.OS_LINUX.equals(HostSudoSupport.detectHostOsFamily(System.getProperty("os.name", "")))
                         && Files.isReadable(Path.of("/proc/self/status"))) {
@@ -323,13 +315,11 @@ public final class HostSudoSupportTest {
                             .start();
                     if (!nnpProc.waitFor(5, TimeUnit.SECONDS)) {
                         nnpProc.destroyForcibly();
-                        Assert.fail("nnp-exec probe timed out");
+                        Assertions.fail("nnp-exec probe timed out");
                     }
                     String statusOut = Files.readString(nnpOut, StandardCharsets.UTF_8);
-                    Assert.assertEquals(nnpProc.exitValue(), 0, "nnp-exec failed: " + statusOut);
-                    Assert.assertTrue(
-                            HostSudoSupport.parseLinuxProcNoNewPrivsLocked(statusOut),
-                            "Expected NoNewPrivs: 1 under nnp-exec: " + statusOut);
+                    Assertions.assertThat(nnpProc.exitValue()).as("%s", "nnp-exec failed: " + statusOut).isEqualTo(0);
+                    Assertions.assertThat(HostSudoSupport.parseLinuxProcNoNewPrivsLocked(statusOut)).as("%s", "Expected NoNewPrivs: 1 under nnp-exec: " + statusOut).isTrue();
 
                     // Direct shebang execution (-IS) must also enforce NoNewPrivs=1 and isolated/no-site flags.
                     Path directOut = Files.createTempFile(tmp, "chaosterm-nnp-direct-", ".log");
@@ -342,13 +332,11 @@ public final class HostSudoSupportTest {
                             .start();
                     if (!directProc.waitFor(5, TimeUnit.SECONDS)) {
                         directProc.destroyForcibly();
-                        Assert.fail("direct nnp-exec shebang probe timed out");
+                        Assertions.fail("direct nnp-exec shebang probe timed out");
                     }
                     String directStatus = Files.readString(directOut, StandardCharsets.UTF_8);
-                    Assert.assertEquals(directProc.exitValue(), 0, "direct nnp-exec failed: " + directStatus);
-                    Assert.assertTrue(
-                            HostSudoSupport.parseLinuxProcNoNewPrivsLocked(directStatus),
-                            "Expected NoNewPrivs: 1 under direct -IS shebang: " + directStatus);
+                    Assertions.assertThat(directProc.exitValue()).as("%s", "direct nnp-exec failed: " + directStatus).isEqualTo(0);
+                    Assertions.assertThat(HostSudoSupport.parseLinuxProcNoNewPrivsLocked(directStatus)).as("%s", "Expected NoNewPrivs: 1 under direct -IS shebang: " + directStatus).isTrue();
 
                     Path flagsScript = writeText(
                             tmp.resolve("check-is-flags.py"),
@@ -361,36 +349,34 @@ public final class HostSudoSupportTest {
                             .start();
                     if (!flagsProc.waitFor(5, TimeUnit.SECONDS)) {
                         flagsProc.destroyForcibly();
-                        Assert.fail("shebang -IS flag probe timed out");
+                        Assertions.fail("shebang -IS flag probe timed out");
                     }
                     String flagsText = Files.readString(flagsOut, StandardCharsets.UTF_8).trim();
-                    Assert.assertEquals(flagsProc.exitValue(), 0, "shebang -IS probe failed: " + flagsText);
-                    Assert.assertEquals(flagsText, "1 1", "Expected isolated=1 and no_site=1 under -IS shebang");
+                    Assertions.assertThat(flagsProc.exitValue()).as("%s", "shebang -IS probe failed: " + flagsText).isEqualTo(0);
+                    Assertions.assertThat(flagsText).as("%s", "Expected isolated=1 and no_site=1 under -IS shebang").isEqualTo("1 1");
                 }
             } else {
-                Assert.assertEquals(
-                        wrappedCmd,
-                        List.of("/bin/sh", support.snapshot().nnpExecHelperPath().toString(), "/bin/true"));
+                Assertions.assertThat(wrappedCmd).isEqualTo(List.of("/bin/sh", support.snapshot().nnpExecHelperPath().toString(), "/bin/true"));
             }
 
             String writtenShim = Files.readString(support.snapshot().noSudoBinDir().resolve("sudo"), StandardCharsets.UTF_8);
-            Assert.assertTrue(writtenShim.contains("-r[w-]-------\\ *|-r[w-]-------.\\ *|-r[w-]-------@\\ *|-r[w-]-------+\\ *"));
-            Assert.assertTrue(writtenShim.contains("(0o600,0o400)"));
+            Assertions.assertThat(writtenShim.contains("-r[w-]-------\\ *|-r[w-]-------.\\ *|-r[w-]-------@\\ *|-r[w-]-------+\\ *")).isTrue();
+            Assertions.assertThat(writtenShim.contains("(0o600,0o400)")).isTrue();
 
             // Java mode-output helper matches shim ACL indicator parity (space required after . / @ / +).
-            Assert.assertTrue(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------  1 u g 20 file"));
-            Assert.assertTrue(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------. 1 u g 20 file"));
-            Assert.assertTrue(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------@ 1 u g 20 file"));
-            Assert.assertTrue(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------+ 1 u g 20 file"));
-            Assert.assertTrue(HostSudoSupport.hasStrictPosixLsModeOutput("-r--------+ 1 u g 20 file"));
-            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------+x 1 u g 20 file"));
-            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------.x 1 u g 20 file"));
-            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------@x 1 u g 20 file"));
-            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-r-----+ 1 u g 20 file"));
-            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rwx-------+ 1 u g 20 file"));
-            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------* 1 u g 20 file"));
-            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("-rw----r--  1 u g 20 file"));
-            Assert.assertFalse(HostSudoSupport.hasStrictPosixLsModeOutput("lrw-------  1 u g 20 file"));
+            Assertions.assertThat(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------  1 u g 20 file")).isTrue();
+            Assertions.assertThat(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------. 1 u g 20 file")).isTrue();
+            Assertions.assertThat(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------@ 1 u g 20 file")).isTrue();
+            Assertions.assertThat(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------+ 1 u g 20 file")).isTrue();
+            Assertions.assertThat(HostSudoSupport.hasStrictPosixLsModeOutput("-r--------+ 1 u g 20 file")).isTrue();
+            Assertions.assertThat(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------+x 1 u g 20 file")).isFalse();
+            Assertions.assertThat(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------.x 1 u g 20 file")).isFalse();
+            Assertions.assertThat(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------@x 1 u g 20 file")).isFalse();
+            Assertions.assertThat(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-r-----+ 1 u g 20 file")).isFalse();
+            Assertions.assertThat(HostSudoSupport.hasStrictPosixLsModeOutput("-rwx-------+ 1 u g 20 file")).isFalse();
+            Assertions.assertThat(HostSudoSupport.hasStrictPosixLsModeOutput("-rw-------* 1 u g 20 file")).isFalse();
+            Assertions.assertThat(HostSudoSupport.hasStrictPosixLsModeOutput("-rw----r--  1 u g 20 file")).isFalse();
+            Assertions.assertThat(HostSudoSupport.hasStrictPosixLsModeOutput("lrw-------  1 u g 20 file")).isFalse();
         } finally {
             deleteRecursively(tmp);
         }
@@ -410,7 +396,7 @@ public final class HostSudoSupportTest {
             return;
         }
         Path shimPath = support.snapshot().noSudoBinDir().resolve("sudo");
-        Assert.assertTrue(Files.isRegularFile(shimPath, LinkOption.NOFOLLOW_LINKS), "Missing sudo shim for " + caseName);
+        Assertions.assertThat(Files.isRegularFile(shimPath, LinkOption.NOFOLLOW_LINKS)).as("%s", "Missing sudo shim for " + caseName).isTrue();
 
         Path outFile = Files.createTempFile("chaosterm-shim-out-", ".log");
         try {
@@ -420,16 +406,16 @@ public final class HostSudoSupportTest {
             Process proc = pb.start();
             if (!proc.waitFor(5, TimeUnit.SECONDS)) {
                 proc.destroyForcibly();
-                Assert.fail("sudo shim timed out for " + caseName);
+                Assertions.fail("sudo shim timed out for " + caseName);
             }
             String output = Files.readString(outFile, StandardCharsets.UTF_8);
             int exit = proc.exitValue();
             if (expectedAllowed) {
-                Assert.assertEquals(exit, 0, "Expected shim exit 0 for " + caseName + ", output=" + output);
-                Assert.assertTrue(output.contains(STUB_MARKER), "Expected stub marker for " + caseName + ", output=" + output);
+                Assertions.assertThat(exit).as("%s", "Expected shim exit 0 for " + caseName + ", output=" + output).isEqualTo(0);
+                Assertions.assertThat(output.contains(STUB_MARKER)).as("%s", "Expected stub marker for " + caseName + ", output=" + output).isTrue();
             } else {
-                Assert.assertEquals(exit, 126, "Expected shim exit 126 for " + caseName + ", output=" + output);
-                Assert.assertFalse(output.contains(STUB_MARKER), "Stub must not run for " + caseName + ", output=" + output);
+                Assertions.assertThat(exit).as("%s", "Expected shim exit 126 for " + caseName + ", output=" + output).isEqualTo(126);
+                Assertions.assertThat(output.contains(STUB_MARKER)).as("%s", "Stub must not run for " + caseName + ", output=" + output).isFalse();
             }
         } finally {
             Files.deleteIfExists(outFile);
@@ -463,25 +449,25 @@ public final class HostSudoSupportTest {
             Files.createSymbolicLink(symlinkExe, realExe);
 
             // Relative path fails closed.
-            Assert.assertNull(HostSudoSupport.validateTrustedPosixExecutable(Path.of("sudo-stub"), fileUid));
+            Assertions.assertThat(HostSudoSupport.validateTrustedPosixExecutable(Path.of("sudo-stub"), fileUid)).isNull();
             // Matching owner UID passes for both direct executable and symlink.
-            Assert.assertEquals(HostSudoSupport.validateTrustedPosixExecutable(realExe, fileUid), realExe.toRealPath());
-            Assert.assertEquals(HostSudoSupport.validateTrustedPosixExecutable(symlinkExe, fileUid), realExe.toRealPath());
+            Assertions.assertThat(HostSudoSupport.validateTrustedPosixExecutable(realExe, fileUid)).isEqualTo(realExe.toRealPath());
+            Assertions.assertThat(HostSudoSupport.validateTrustedPosixExecutable(symlinkExe, fileUid)).isEqualTo(realExe.toRealPath());
             // Null euid fails closed on non-root files and symlinks.
             if (fileUid != 0L) {
-                Assert.assertNull(HostSudoSupport.validateTrustedPosixExecutable(realExe, null));
-                Assert.assertNull(HostSudoSupport.validateTrustedPosixExecutable(symlinkExe, null));
+                Assertions.assertThat(HostSudoSupport.validateTrustedPosixExecutable(realExe, null)).isNull();
+                Assertions.assertThat(HostSudoSupport.validateTrustedPosixExecutable(symlinkExe, null)).isNull();
                 // Mismatched symlink UID and target UID both fail closed.
-                Assert.assertNull(HostSudoSupport.validateTrustedPosixExecutable(realExe, mismatchedUid));
-                Assert.assertNull(HostSudoSupport.validateTrustedPosixExecutable(symlinkExe, mismatchedUid));
+                Assertions.assertThat(HostSudoSupport.validateTrustedPosixExecutable(realExe, mismatchedUid)).isNull();
+                Assertions.assertThat(HostSudoSupport.validateTrustedPosixExecutable(symlinkExe, mismatchedUid)).isNull();
             }
             // Group/world-writable target fails closed even when owned by euid.
             Path writableExe = createStubSudoBinary(tmp.resolve("writable"));
             Files.setPosixFilePermissions(writableExe, PosixFilePermissions.fromString("rwxrwxr-x"));
             Path writableLink = tmp.resolve("writable-link");
             Files.createSymbolicLink(writableLink, writableExe);
-            Assert.assertNull(HostSudoSupport.validateTrustedPosixExecutable(writableExe, fileUid));
-            Assert.assertNull(HostSudoSupport.validateTrustedPosixExecutable(writableLink, fileUid));
+            Assertions.assertThat(HostSudoSupport.validateTrustedPosixExecutable(writableExe, fileUid)).isNull();
+            Assertions.assertThat(HostSudoSupport.validateTrustedPosixExecutable(writableLink, fileUid)).isNull();
         } finally {
             deleteRecursively(tmp);
         }

@@ -7,7 +7,7 @@ import io.shafthq.chaosterm.core.TerminalAgentStateDetector.ProcSnapshot;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector.StepEvaluation;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -34,7 +34,7 @@ public final class Pdca3CoreDetectorVerificationTest {
             TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
             det.onUserInput("run verification\r".getBytes(StandardCharsets.UTF_8), 1_000L);
             det.onPtyOutput("✻ Thinking... (esc to interrupt)\r\n", 1_100L);
-            Assert.assertEquals(det.evaluate(claudeProc, 1_200L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(claudeProc, 1_200L).currentState()).isEqualTo(ActivityState.WORKING);
 
             det.onPtyOutput(
                     "\u001B[2J\u001B[HVerification summary:\r\n"
@@ -47,22 +47,20 @@ public final class Pdca3CoreDetectorVerificationTest {
                     3_000L);
 
             StepEvaluation evAt3700 = det.evaluate(claudeProc, 3_700L);
-            Assert.assertEquals(evAt3700.currentState(), ActivityState.WORKING);
+            Assertions.assertThat(evAt3700.currentState()).isEqualTo(ActivityState.WORKING);
 
             StepEvaluation evAt6500 = det.evaluate(claudeProc, 6_500L);
-            Assert.assertEquals(evAt6500.currentState(), ActivityState.WORKING,
-                    "Must still wait for 6s AGENT_TURN_END_SETTLE_MS at 3.5s");
-            Assert.assertNull(evAt6500.alert());
+            Assertions.assertThat(evAt6500.currentState()).as("%s", "Must still wait for 6s AGENT_TURN_END_SETTLE_MS at 3.5s").isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(evAt6500.alert()).isNull();
 
             StepEvaluation evAt9500 = det.evaluate(claudeProc, 9_500L);
-            Assert.assertEquals(evAt9500.currentState(), ActivityState.TASK_FINISHED,
-                    "Static prose verbs above complete boxed idle prompt must finish after 6s settle");
-            Assert.assertNotNull(evAt9500.alert(), "TASK_FINISHED alert must fire after 6s settle");
-            Assert.assertEquals(evAt9500.alert().alertKind(), AlertKind.TASK_FINISHED);
+            Assertions.assertThat(evAt9500.currentState()).as("%s", "Static prose verbs above complete boxed idle prompt must finish after 6s settle").isEqualTo(ActivityState.TASK_FINISHED);
+            Assertions.assertThat(evAt9500.alert()).as("%s", "TASK_FINISHED alert must fire after 6s settle").isNotNull();
+            Assertions.assertThat(evAt9500.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
 
             StepEvaluation evAt1Hour = det.evaluate(claudeProc, 3_600_000L);
-            Assert.assertEquals(evAt1Hour.currentState(), ActivityState.TASK_FINISHED);
-            Assert.assertNull(evAt1Hour.alert());
+            Assertions.assertThat(evAt1Hour.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+            Assertions.assertThat(evAt1Hour.alert()).isNull();
         }
 
         // 2. Bare idle prompt without box: unbulleted prose "Planning... (2s)" expires cleanly via 12s W2 TTL
@@ -71,16 +69,15 @@ public final class Pdca3CoreDetectorVerificationTest {
             TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
             det.onUserInput("summarize plan\r".getBytes(StandardCharsets.UTF_8), 1_000L);
             det.onPtyOutput("✻ Thinking...\r\n", 1_100L);
-            Assert.assertEquals(det.evaluate(claudeProc, 1_200L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(claudeProc, 1_200L).currentState()).isEqualTo(ActivityState.WORKING);
 
             det.onPtyOutput("\u001B[2J\u001B[HPhase breakdown:\r\n  Planning... (2s)\r\n> ", 3_000L);
             // After 12s screen-only W2 TTL + 3s finish quiescence, session MUST exit WORKING cleanly
             StepEvaluation evAfterTtl = det.evaluate(claudeProc, 16_500L);
-            Assert.assertEquals(evAfterTtl.currentState(), ActivityState.TASK_FINISHED,
-                    "Screen-only W2 working chrome must expire once silent > 12s");
-            Assert.assertNotNull(evAfterTtl.alert());
-            Assert.assertEquals(evAfterTtl.alert().alertKind(), AlertKind.TASK_FINISHED);
-            Assert.assertEquals(det.evaluate(claudeProc, 3_600_000L).currentState(), ActivityState.TASK_FINISHED);
+            Assertions.assertThat(evAfterTtl.currentState()).as("%s", "Screen-only W2 working chrome must expire once silent > 12s").isEqualTo(ActivityState.TASK_FINISHED);
+            Assertions.assertThat(evAfterTtl.alert()).isNotNull();
+            Assertions.assertThat(evAfterTtl.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
+            Assertions.assertThat(det.evaluate(claudeProc, 3_600_000L).currentState()).isEqualTo(ActivityState.TASK_FINISHED);
         }
 
         // 3. Genuine active TUI with `esc to interrupt` redrawing within 12s stays WORKING
@@ -93,7 +90,7 @@ public final class Pdca3CoreDetectorVerificationTest {
                             + "│ >                                            │\r\n"
                             + "╰──────────────────────────────────────────────╯\r\n",
                     1_000L);
-            Assert.assertEquals(det.evaluate(claudeProc, 5_000L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(claudeProc, 5_000L).currentState()).isEqualTo(ActivityState.WORKING);
         }
     }
 
@@ -111,14 +108,13 @@ public final class Pdca3CoreDetectorVerificationTest {
                         + "esc to cancel",
                 1_000L);
         StepEvaluation initial = det.evaluate(claudeProc, 1_700L);
-        Assert.assertEquals(initial.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(initial.alert());
-        Assert.assertEquals(initial.alert().alertKind(), AlertKind.NEEDS_INPUT);
+        Assertions.assertThat(initial.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(initial.alert()).isNotNull();
+        Assertions.assertThat(initial.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
 
         // Navigate menu with CSI Down Arrow (\x1b[B), SS3 Up Arrow (\x1bOA), CSI Down Arrow (\x1b[B)
         det.onUserInput("\u001B[B".getBytes(StandardCharsets.US_ASCII), 2_000L);
-        Assert.assertEquals(det.currentState(), ActivityState.NEEDS_INPUT,
-                "CSI Down Arrow must NOT flip NEEDS_INPUT -> WORKING");
+        Assertions.assertThat(det.currentState()).as("%s", "CSI Down Arrow must NOT flip NEEDS_INPUT -> WORKING").isEqualTo(ActivityState.NEEDS_INPUT);
         det.onPtyOutput(
                 "\u001B[2J\u001B[HDo you want to proceed?\r\n"
                         + "  1. Yes\r\n"
@@ -126,23 +122,22 @@ public final class Pdca3CoreDetectorVerificationTest {
                         + "esc to cancel",
                 2_020L);
         StepEvaluation afterDown = det.evaluate(claudeProc, 2_700L);
-        Assert.assertEquals(afterDown.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNull(afterDown.alert(), "Menu cursor redraw after Down Arrow must NOT fire duplicate NEEDS_INPUT");
+        Assertions.assertThat(afterDown.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(afterDown.alert()).as("%s", "Menu cursor redraw after Down Arrow must NOT fire duplicate NEEDS_INPUT").isNull();
 
         det.onUserInput("\u001BOA".getBytes(StandardCharsets.US_ASCII), 2_800L);
-        Assert.assertEquals(det.currentState(), ActivityState.NEEDS_INPUT,
-                "SS3 Up Arrow must NOT flip NEEDS_INPUT -> WORKING");
+        Assertions.assertThat(det.currentState()).as("%s", "SS3 Up Arrow must NOT flip NEEDS_INPUT -> WORKING").isEqualTo(ActivityState.NEEDS_INPUT);
         StepEvaluation afterUp = det.evaluate(claudeProc, 3_500L);
-        Assert.assertEquals(afterUp.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNull(afterUp.alert());
+        Assertions.assertThat(afterUp.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(afterUp.alert()).isNull();
 
         // Multi-character unsubmitted word must not prematurely flip NEEDS_INPUT -> WORKING
         det.onUserInput("yes please".getBytes(StandardCharsets.US_ASCII), 3_600L);
-        Assert.assertEquals(det.currentState(), ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(det.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
 
         // Pressing standalone '1' (or Enter) legitimately submits the choice and flips NEEDS_INPUT -> WORKING
         det.onUserInput("1".getBytes(StandardCharsets.US_ASCII), 4_000L);
-        Assert.assertEquals(det.currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.currentState()).isEqualTo(ActivityState.WORKING);
     }
 
     @Test
@@ -175,9 +170,8 @@ public final class Pdca3CoreDetectorVerificationTest {
             // Simulate TUI echoing pasted lines back onto PTY stdout
             det.onPtyOutput("│ pasted line preview chunk " + offset + "\r\n", ts + 20L);
             StepEvaluation step = det.evaluate(agyProc, ts + 30L);
-            Assert.assertEquals(step.currentState(), ActivityState.IDLE,
-                    "Session must stay IDLE during multi-chunk 128 KB bracketed paste at offset " + offset);
-            Assert.assertNull(step.alert(), "Zero alerts permitted during bracketed paste");
+            Assertions.assertThat(step.currentState()).as("%s", "Session must stay IDLE during multi-chunk 128 KB bracketed paste at offset " + offset).isEqualTo(ActivityState.IDLE);
+            Assertions.assertThat(step.alert()).as("%s", "Zero alerts permitted during bracketed paste").isNull();
             offset = end;
         }
 
@@ -188,19 +182,18 @@ public final class Pdca3CoreDetectorVerificationTest {
 
         // User pauses for 5 full seconds reviewing pasted prompt before pressing Enter
         StepEvaluation duringReview = det.evaluate(agyProc, ts + 5_000L);
-        Assert.assertEquals(duringReview.currentState(), ActivityState.IDLE,
-                "Pasted prompt awaiting Enter must NEVER trigger WORKING or TASK_FINISHED");
-        Assert.assertNull(duringReview.alert());
+        Assertions.assertThat(duringReview.currentState()).as("%s", "Pasted prompt awaiting Enter must NEVER trigger WORKING or TASK_FINISHED").isEqualTo(ActivityState.IDLE);
+        Assertions.assertThat(duringReview.alert()).isNull();
 
         // Now user actually presses Enter outside bracketed paste and agent executes work
         long submitTs = ts + 5_500L;
         det.onUserInput("\r".getBytes(StandardCharsets.US_ASCII), submitTs);
         det.onPtyOutput("✻ Thinking... (esc to interrupt)\r\n", submitTs + 100L);
-        Assert.assertEquals(det.evaluate(agyProc, submitTs + 200L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(agyProc, submitTs + 200L).currentState()).isEqualTo(ActivityState.WORKING);
         det.onPtyOutput("\u001B[2J\u001B[HCompleted paste analysis.\r\n> ", submitTs + 2_200L);
         StepEvaluation finished = det.evaluate(agyProc, submitTs + 15_500L);
-        Assert.assertEquals(finished.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(finished.alert());
-        Assert.assertEquals(finished.alert().alertKind(), AlertKind.TASK_FINISHED);
+        Assertions.assertThat(finished.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(finished.alert()).isNotNull();
+        Assertions.assertThat(finished.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
     }
 }

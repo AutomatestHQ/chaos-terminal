@@ -21,7 +21,7 @@ import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import javax.net.ssl.SSLEngine;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
 import org.testng.annotations.Test;
@@ -118,23 +118,12 @@ public class PinnedMtlsTrustManagerTest {
             );
             notYetValidLeafPin = LockHashEngine.decodeHex(PinnedMtlsFactory.computeSpkiSha256Hex(notYetValidLeafCert));
 
-            Assert.assertEquals(validLeafCert.getBasicConstraints(), -1, "Leaf fixture must be CA:FALSE");
-            Assert.assertNotEquals(caCert.getBasicConstraints(), -1, "CA fixture must be CA:TRUE");
-            Assert.assertEquals(
-                    caPathLenZeroCert.getBasicConstraints(),
-                    0,
-                    "CA pathlen:0 fixture must report BasicConstraints 0"
-            );
-            Assert.assertEquals(
-                    keyCertSignLeafCert.getBasicConstraints(),
-                    -1,
-                    "keyCertSign leaf fixture must be CA:FALSE"
-            );
+            Assertions.assertThat(validLeafCert.getBasicConstraints()).as("%s", "Leaf fixture must be CA:FALSE").isEqualTo(-1);
+            Assertions.assertThat(caCert.getBasicConstraints()).as("%s", "CA fixture must be CA:TRUE").isNotEqualTo(-1);
+            Assertions.assertThat(caPathLenZeroCert.getBasicConstraints()).as("%s", "CA pathlen:0 fixture must report BasicConstraints 0").isEqualTo(0);
+            Assertions.assertThat(keyCertSignLeafCert.getBasicConstraints()).as("%s", "keyCertSign leaf fixture must be CA:FALSE").isEqualTo(-1);
             boolean[] keyUsage = keyCertSignLeafCert.getKeyUsage();
-            Assert.assertTrue(
-                    keyUsage != null && keyUsage.length > 5 && keyUsage[5],
-                    "keyCertSign leaf fixture must assert KeyUsage keyCertSign"
-            );
+            Assertions.assertThat(keyUsage != null && keyUsage.length > 5 && keyUsage[5]).as("%s", "keyCertSign leaf fixture must assert KeyUsage keyCertSign").isTrue();
             caCert.checkValidity();
             caPathLenZeroCert.checkValidity();
             keyCertSignLeafCert.checkValidity();
@@ -153,10 +142,10 @@ public class PinnedMtlsTrustManagerTest {
 
     @Test
     public void constructorRejectsNullAndWrongLengthPin() {
-        Assert.assertNotNull(captureConstructorFailure(null, "null pin"));
-        Assert.assertNotNull(captureConstructorFailure(new byte[0], "empty pin"));
-        Assert.assertNotNull(captureConstructorFailure(new byte[31], "31-byte pin"));
-        Assert.assertNotNull(captureConstructorFailure(new byte[33], "33-byte pin"));
+        Assertions.assertThat(captureConstructorFailure(null, "null pin")).isNotNull();
+        Assertions.assertThat(captureConstructorFailure(new byte[0], "empty pin")).isNotNull();
+        Assertions.assertThat(captureConstructorFailure(new byte[31], "31-byte pin")).isNotNull();
+        Assertions.assertThat(captureConstructorFailure(new byte[33], "33-byte pin")).isNotNull();
     }
 
     @Test
@@ -164,149 +153,110 @@ public class PinnedMtlsTrustManagerTest {
         byte[] callerPin = validLeafPin.clone();
         SpkiPinnedTrustManager tm = new SpkiPinnedTrustManager(callerPin);
         Arrays.fill(callerPin, (byte) 0);
-        Assert.assertEquals(
-                verifyAcceptedAllOverloads(tm, new X509Certificate[]{validLeafCert}, AUTH_TYPE),
-                TRUST_MANAGER_OVERLOAD_COUNT
-        );
+        Assertions.assertThat(verifyAcceptedAllOverloads(tm, new X509Certificate[]{validLeafCert}, AUTH_TYPE)).isEqualTo(TRUST_MANAGER_OVERLOAD_COUNT);
     }
 
     @Test
     public void acceptsValidSingleLeafCaFalseAcrossAllSixOverloads() throws Exception {
         SpkiPinnedTrustManager tm = new SpkiPinnedTrustManager(validLeafPin);
-        Assert.assertEquals(tm.getAcceptedIssuers().length, 0);
-        Assert.assertEquals(
-                verifyAcceptedAllOverloads(tm, new X509Certificate[]{validLeafCert}, AUTH_TYPE),
-                TRUST_MANAGER_OVERLOAD_COUNT
-        );
+        Assertions.assertThat(tm.getAcceptedIssuers().length).isEqualTo(0);
+        Assertions.assertThat(verifyAcceptedAllOverloads(tm, new X509Certificate[]{validLeafCert}, AUTH_TYPE)).isEqualTo(TRUST_MANAGER_OVERLOAD_COUNT);
     }
 
     @Test
     public void rejectsCaTrueCertEvenWhenPinMatchesAndCertValid() {
         SpkiPinnedTrustManager tm = new SpkiPinnedTrustManager(caPin);
-        Assert.assertEquals(
-                verifyRejectedAllOverloads(
+        Assertions.assertThat(verifyRejectedAllOverloads(
                         tm,
                         new X509Certificate[]{caCert},
                         AUTH_TYPE,
                         CertificateException.class,
                         "CA:FALSE"
-                ),
-                TRUST_MANAGER_OVERLOAD_COUNT
-        );
+                )).isEqualTo(TRUST_MANAGER_OVERLOAD_COUNT);
     }
 
     @Test
     public void rejectsCaTruePathLenZeroCertEvenWhenPinMatchesAndCertValid() {
         SpkiPinnedTrustManager tm = new SpkiPinnedTrustManager(caPathLenZeroPin);
-        Assert.assertEquals(
-                verifyRejectedAllOverloads(
+        Assertions.assertThat(verifyRejectedAllOverloads(
                         tm,
                         new X509Certificate[]{caPathLenZeroCert},
                         AUTH_TYPE,
                         CertificateException.class,
                         "CA:FALSE"
-                ),
-                TRUST_MANAGER_OVERLOAD_COUNT
-        );
+                )).isEqualTo(TRUST_MANAGER_OVERLOAD_COUNT);
     }
 
     @Test
     public void rejectsKeyCertSignLeafEvenWhenPinMatchesAndCaFalse() {
         SpkiPinnedTrustManager tm = new SpkiPinnedTrustManager(keyCertSignLeafPin);
-        Assert.assertEquals(
-                verifyRejectedAllOverloads(
+        Assertions.assertThat(verifyRejectedAllOverloads(
                         tm,
                         new X509Certificate[]{keyCertSignLeafCert},
                         AUTH_TYPE,
                         CertificateException.class,
                         "keyCertSign"
-                ),
-                TRUST_MANAGER_OVERLOAD_COUNT
-        );
+                )).isEqualTo(TRUST_MANAGER_OVERLOAD_COUNT);
     }
 
     @Test
     public void rejectsMultiCertChainsEvenWhenLeafMatchesPinAndIsCaFalse() {
         SpkiPinnedTrustManager tm = new SpkiPinnedTrustManager(validLeafPin);
-        Assert.assertEquals(
-                verifyRejectedAllOverloads(
+        Assertions.assertThat(verifyRejectedAllOverloads(
                         tm,
                         new X509Certificate[]{validLeafCert, validLeafCert},
                         AUTH_TYPE,
                         CertificateException.class,
                         "chain.length == 1"
-                ),
-                TRUST_MANAGER_OVERLOAD_COUNT
-        );
-        Assert.assertEquals(
-                verifyRejectedAllOverloads(
+                )).isEqualTo(TRUST_MANAGER_OVERLOAD_COUNT);
+        Assertions.assertThat(verifyRejectedAllOverloads(
                         tm,
                         new X509Certificate[]{validLeafCert, caCert},
                         AUTH_TYPE,
                         CertificateException.class,
                         "chain.length == 1"
-                ),
-                TRUST_MANAGER_OVERLOAD_COUNT
-        );
+                )).isEqualTo(TRUST_MANAGER_OVERLOAD_COUNT);
     }
 
     @Test
     public void rejectsNullEmptyMalformedChainAndAuthType() {
         SpkiPinnedTrustManager tm = new SpkiPinnedTrustManager(validLeafPin);
-        Assert.assertEquals(
-                verifyRejectedAllOverloads(tm, null, AUTH_TYPE, CertificateException.class, "non-empty"),
-                TRUST_MANAGER_OVERLOAD_COUNT
-        );
-        Assert.assertEquals(
-                verifyRejectedAllOverloads(
+        Assertions.assertThat(verifyRejectedAllOverloads(tm, null, AUTH_TYPE, CertificateException.class, "non-empty")).isEqualTo(TRUST_MANAGER_OVERLOAD_COUNT);
+        Assertions.assertThat(verifyRejectedAllOverloads(
                         tm,
                         new X509Certificate[0],
                         AUTH_TYPE,
                         CertificateException.class,
                         "non-empty"
-                ),
-                TRUST_MANAGER_OVERLOAD_COUNT
-        );
-        Assert.assertEquals(
-                verifyRejectedAllOverloads(
+                )).isEqualTo(TRUST_MANAGER_OVERLOAD_COUNT);
+        Assertions.assertThat(verifyRejectedAllOverloads(
                         tm,
                         new X509Certificate[]{null},
                         AUTH_TYPE,
                         CertificateException.class,
                         "null"
-                ),
-                TRUST_MANAGER_OVERLOAD_COUNT
-        );
-        Assert.assertEquals(
-                verifyRejectedAllOverloads(
+                )).isEqualTo(TRUST_MANAGER_OVERLOAD_COUNT);
+        Assertions.assertThat(verifyRejectedAllOverloads(
                         tm,
                         new X509Certificate[]{validLeafCert},
                         null,
                         CertificateException.class,
                         "authType"
-                ),
-                TRUST_MANAGER_OVERLOAD_COUNT
-        );
-        Assert.assertEquals(
-                verifyRejectedAllOverloads(
+                )).isEqualTo(TRUST_MANAGER_OVERLOAD_COUNT);
+        Assertions.assertThat(verifyRejectedAllOverloads(
                         tm,
                         new X509Certificate[]{validLeafCert},
                         "",
                         CertificateException.class,
                         "authType"
-                ),
-                TRUST_MANAGER_OVERLOAD_COUNT
-        );
-        Assert.assertEquals(
-                verifyRejectedAllOverloads(
+                )).isEqualTo(TRUST_MANAGER_OVERLOAD_COUNT);
+        Assertions.assertThat(verifyRejectedAllOverloads(
                         tm,
                         new X509Certificate[]{validLeafCert},
                         "   ",
                         CertificateException.class,
                         "authType"
-                ),
-                TRUST_MANAGER_OVERLOAD_COUNT
-        );
+                )).isEqualTo(TRUST_MANAGER_OVERLOAD_COUNT);
     }
 
     @Test
@@ -314,52 +264,43 @@ public class PinnedMtlsTrustManagerTest {
         byte[] wrongPin = validLeafPin.clone();
         wrongPin[0] ^= (byte) 0xFF;
         SpkiPinnedTrustManager tm = new SpkiPinnedTrustManager(wrongPin);
-        Assert.assertEquals(
-                verifyRejectedAllOverloads(
+        Assertions.assertThat(verifyRejectedAllOverloads(
                         tm,
                         new X509Certificate[]{validLeafCert},
                         AUTH_TYPE,
                         CertificateException.class,
                         "SPKI"
-                ),
-                TRUST_MANAGER_OVERLOAD_COUNT
-        );
+                )).isEqualTo(TRUST_MANAGER_OVERLOAD_COUNT);
     }
 
     @Test
     public void rejectsExpiredCertEvenWhenPinMatches() {
         SpkiPinnedTrustManager tm = new SpkiPinnedTrustManager(expiredLeafPin);
-        Assert.assertEquals(
-                verifyRejectedAllOverloads(
+        Assertions.assertThat(verifyRejectedAllOverloads(
                         tm,
                         new X509Certificate[]{expiredLeafCert},
                         AUTH_TYPE,
                         CertificateExpiredException.class,
                         null
-                ),
-                TRUST_MANAGER_OVERLOAD_COUNT
-        );
+                )).isEqualTo(TRUST_MANAGER_OVERLOAD_COUNT);
     }
 
     @Test
     public void rejectsNotYetValidCertEvenWhenPinMatches() {
         SpkiPinnedTrustManager tm = new SpkiPinnedTrustManager(notYetValidLeafPin);
-        Assert.assertEquals(
-                verifyRejectedAllOverloads(
+        Assertions.assertThat(verifyRejectedAllOverloads(
                         tm,
                         new X509Certificate[]{notYetValidLeafCert},
                         AUTH_TYPE,
                         CertificateNotYetValidException.class,
                         null
-                ),
-                TRUST_MANAGER_OVERLOAD_COUNT
-        );
+                )).isEqualTo(TRUST_MANAGER_OVERLOAD_COUNT);
     }
 
     private static String captureConstructorFailure(byte[] pin, String label) {
         try {
             new SpkiPinnedTrustManager(pin);
-            Assert.fail("Expected IllegalArgumentException for " + label);
+            Assertions.fail("Expected IllegalArgumentException for " + label);
             return null;
         } catch (IllegalArgumentException expected) {
             return expected.getMessage();
@@ -424,18 +365,12 @@ public class PinnedMtlsTrustManagerTest {
     ) {
         try {
             check.run();
-            Assert.fail("Expected " + expectedType.getSimpleName() + " from " + overload);
+            Assertions.fail("Expected " + expectedType.getSimpleName() + " from " + overload);
         } catch (CertificateException ex) {
-            Assert.assertTrue(
-                    expectedType.isInstance(ex),
-                    overload + " threw " + ex.getClass().getName() + ", expected " + expectedType.getName()
-            );
+            Assertions.assertThat(expectedType.isInstance(ex)).as("%s", overload + " threw " + ex.getClass().getName() + ", expected " + expectedType.getName()).isTrue();
             if (expectedMessagePart != null) {
-                Assert.assertNotNull(ex.getMessage(), overload + " exception message must not be null");
-                Assert.assertTrue(
-                        ex.getMessage().contains(expectedMessagePart),
-                        overload + " message '" + ex.getMessage() + "' did not contain '" + expectedMessagePart + "'"
-                );
+                Assertions.assertThat(ex.getMessage()).as("%s", overload + " exception message must not be null").isNotNull();
+                Assertions.assertThat(ex.getMessage().contains(expectedMessagePart)).as("%s", overload + " message '" + ex.getMessage() + "' did not contain '" + expectedMessagePart + "'").isTrue();
             }
         }
     }

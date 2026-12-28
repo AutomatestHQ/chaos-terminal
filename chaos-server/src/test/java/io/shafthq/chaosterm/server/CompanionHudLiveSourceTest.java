@@ -8,7 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class CompanionHudLiveSourceTest {
@@ -24,39 +24,36 @@ public final class CompanionHudLiveSourceTest {
                                 "true",
                                 CompanionHudLiveSource.ENV_BROWSER_GUARD,
                                 "{\"domain_blocks\":3,\"secret_taint_active\":true,\"orphan_reaps\":2}"));
-        Assert.assertEquals(snap.mcpPolicyAlert(), CompanionHudAlerts.ALERT_COPYLEFT);
-        Assert.assertTrue(snap.lspHeapAlert());
-        Assert.assertEquals(snap.browserGuard().domainBlocks(), 3);
-        Assert.assertTrue(snap.browserGuard().secretTaintActive());
-        Assert.assertEquals(snap.browserGuard().orphanReaps(), 2);
+        Assertions.assertThat(snap.mcpPolicyAlert()).isEqualTo(CompanionHudAlerts.ALERT_COPYLEFT);
+        Assertions.assertThat(snap.lspHeapAlert()).isTrue();
+        Assertions.assertThat(snap.browserGuard().domainBlocks()).isEqualTo(3);
+        Assertions.assertThat(snap.browserGuard().secretTaintActive()).isTrue();
+        Assertions.assertThat(snap.browserGuard().orphanReaps()).isEqualTo(2);
         String json = CompanionHudAlerts.toJson(snap);
-        Assert.assertFalse(json.contains("/home/"));
-        Assert.assertFalse(json.contains("cmdline"));
+        Assertions.assertThat(json.contains("/home/")).isFalse();
+        Assertions.assertThat(json.contains("cmdline")).isFalse();
     }
 
     @Test
     public void keepAliveTreatsMissingUrlAsHealthyAndNeverLocksOut() {
         TransportRetryPolicy policy = new TransportRetryPolicy();
         policy.onDrop();
-        Assert.assertTrue(CompanionHudLiveSource.pingKeepAlive(Map.of(), policy, 5_000L));
-        Assert.assertFalse(policy.permanentlyLockedOut());
+        Assertions.assertThat(CompanionHudLiveSource.pingKeepAlive(Map.of(), policy, 5_000L)).isTrue();
+        Assertions.assertThat(policy.permanentlyLockedOut()).isFalse();
     }
 
     @Test
     public void keepAliveRejectsNonLoopbackTargetsWithoutFetching() {
         TransportRetryPolicy policy = new TransportRetryPolicy();
-        Assert.assertFalse(
-                CompanionHudLiveSource.pingKeepAlive(
+        Assertions.assertThat(CompanionHudLiveSource.pingKeepAlive(
                         Map.of(CompanionHudLiveSource.ENV_KEEPALIVE_URL, "http://example.test/mcp"),
                         policy,
-                        5_000L));
-        Assert.assertFalse(
-                CompanionHudLiveSource.isLoopbackKeepAliveTarget(
-                        java.net.URI.create("https://169.254.169.254/latest")));
-        Assert.assertTrue(
-                CompanionHudLiveSource.isLoopbackKeepAliveTarget(
-                        java.net.URI.create("http://127.0.0.1:9/health")));
-        Assert.assertEquals(policy.attempts(), 1);
+                        5_000L)).isFalse();
+        Assertions.assertThat(CompanionHudLiveSource.isLoopbackKeepAliveTarget(
+                        java.net.URI.create("https://169.254.169.254/latest"))).isFalse();
+        Assertions.assertThat(CompanionHudLiveSource.isLoopbackKeepAliveTarget(
+                        java.net.URI.create("http://127.0.0.1:9/health"))).isTrue();
+        Assertions.assertThat(policy.attempts()).isEqualTo(1);
     }
 
     @Test
@@ -74,7 +71,7 @@ public final class CompanionHudLiveSourceTest {
                                 root.toAbsolutePath().toString(),
                                 CompanionHudLiveSource.ENV_STATUS_FILE,
                                 outside.toAbsolutePath().toString()));
-        Assert.assertNull(snap.mcpPolicyAlert());
+        Assertions.assertThat(snap.mcpPolicyAlert()).isNull();
         Path inside = root.resolve("companion-status.json");
         Files.writeString(
                 inside,
@@ -87,7 +84,7 @@ public final class CompanionHudLiveSourceTest {
                                 root.toAbsolutePath().toString(),
                                 CompanionHudLiveSource.ENV_STATUS_FILE,
                                 inside.toAbsolutePath().toString()));
-        Assert.assertEquals(allowed.mcpPolicyAlert(), CompanionHudAlerts.ALERT_COPYLEFT);
+        Assertions.assertThat(allowed.mcpPolicyAlert()).isEqualTo(CompanionHudAlerts.ALERT_COPYLEFT);
     }
 
     @Test
@@ -103,22 +100,22 @@ public final class CompanionHudLiveSourceTest {
         CompanionHudAlerts.Snapshot snap =
                 CompanionHudLiveSource.read(
                         isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, status.toAbsolutePath().toString()));
-        Assert.assertEquals(snap.kernelSandbox().violations(), 2);
-        Assert.assertTrue(snap.stuckDetector().visible());
-        Assert.assertEquals(snap.isolationTier(), "sandbox");
+        Assertions.assertThat(snap.kernelSandbox().violations()).isEqualTo(2);
+        Assertions.assertThat(snap.stuckDetector().visible()).isTrue();
+        Assertions.assertThat(snap.isolationTier()).isEqualTo("sandbox");
         String bar = CompanionHudAlerts.formatPillBar(snap);
-        Assert.assertTrue(bar.contains("SBX-BLK:2"), bar);
-        Assert.assertTrue(bar.contains("STUCK:plan.loop"), bar);
-        Assert.assertTrue(bar.contains("TIER:SANDBOX"), bar);
+        Assertions.assertThat(bar.contains("SBX-BLK:2")).as("%s", bar).isTrue();
+        Assertions.assertThat(bar.contains("STUCK:plan.loop")).as("%s", bar).isTrue();
+        Assertions.assertThat(bar.contains("TIER:SANDBOX")).as("%s", bar).isTrue();
 
         Path link = dir.resolve("hud-link.json");
         Files.createSymbolicLink(link, status);
         CompanionHudAlerts.Snapshot blocked =
                 CompanionHudLiveSource.read(
                         isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, link.toAbsolutePath().toString()));
-        Assert.assertEquals(blocked.kernelSandbox().violations(), 0);
-        Assert.assertFalse(blocked.stuckDetector().visible());
-        Assert.assertTrue(blocked.isolationTier().isEmpty());
+        Assertions.assertThat(blocked.kernelSandbox().violations()).isEqualTo(0);
+        Assertions.assertThat(blocked.stuckDetector().visible()).isFalse();
+        Assertions.assertThat(blocked.isolationTier().isEmpty()).isTrue();
 
         Files.writeString(
                 status,
@@ -129,10 +126,10 @@ public final class CompanionHudLiveSourceTest {
         CompanionHudAlerts.Snapshot unsampled =
                 CompanionHudLiveSource.read(
                         isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, status.toAbsolutePath().toString()));
-        Assert.assertFalse(unsampled.cwvLast().sampled());
+        Assertions.assertThat(unsampled.cwvLast().sampled()).isFalse();
         String unsampledBar = CompanionHudAlerts.formatPillBar(unsampled);
-        Assert.assertFalse(unsampledBar.contains("CLS:"), unsampledBar);
-        Assert.assertTrue(unsampledBar.contains("TIER:KERNEL_SANDBOX"), unsampledBar);
+        Assertions.assertThat(unsampledBar.contains("CLS:")).as("%s", unsampledBar).isFalse();
+        Assertions.assertThat(unsampledBar.contains("TIER:KERNEL_SANDBOX")).as("%s", unsampledBar).isTrue();
     }
 
     @Test
@@ -154,8 +151,8 @@ public final class CompanionHudLiveSourceTest {
                                 companion.toAbsolutePath().toString(),
                                 CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE,
                                 control.toAbsolutePath().toString()));
-        Assert.assertEquals(malformed.mcpPolicyAlert(), CompanionHudAlerts.ALERT_COPYLEFT);
-        Assert.assertEquals(malformed.kernelSandbox().violations(), 4);
+        Assertions.assertThat(malformed.mcpPolicyAlert()).isEqualTo(CompanionHudAlerts.ALERT_COPYLEFT);
+        Assertions.assertThat(malformed.kernelSandbox().violations()).isEqualTo(4);
 
         Files.writeString(control, "{}", StandardCharsets.UTF_8);
         CompanionHudAlerts.Snapshot empty =
@@ -167,8 +164,8 @@ public final class CompanionHudLiveSourceTest {
                                 companion.toAbsolutePath().toString(),
                                 CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE,
                                 control.toAbsolutePath().toString()));
-        Assert.assertEquals(empty.mcpPolicyAlert(), CompanionHudAlerts.ALERT_COPYLEFT);
-        Assert.assertEquals(empty.kernelSandbox().violations(), 4);
+        Assertions.assertThat(empty.mcpPolicyAlert()).isEqualTo(CompanionHudAlerts.ALERT_COPYLEFT);
+        Assertions.assertThat(empty.kernelSandbox().violations()).isEqualTo(4);
     }
 
     @Test
@@ -182,7 +179,7 @@ public final class CompanionHudLiveSourceTest {
         MobileOverlayInspectors.Snapshot hidden =
                 CompanionHudLiveSource.readOverlay(
                         isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, status.toAbsolutePath().toString()));
-        Assert.assertFalse(hidden.visible());
+        Assertions.assertThat(hidden.visible()).isFalse();
 
         Files.writeString(
                 status,
@@ -193,18 +190,18 @@ public final class CompanionHudLiveSourceTest {
         MobileOverlayInspectors.Snapshot shown =
                 CompanionHudLiveSource.readOverlay(
                         isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, status.toAbsolutePath().toString()));
-        Assert.assertTrue(shown.visible());
+        Assertions.assertThat(shown.visible()).isTrue();
         String bar = MobileOverlayInspectors.formatPillBar(shown);
-        Assert.assertTrue(bar.contains("DIFF:+1/~0/-0"), bar);
-        Assert.assertTrue(bar.contains("MEMFS:10/100"), bar);
-        Assert.assertTrue(bar.contains("LOOP"), bar);
+        Assertions.assertThat(bar.contains("DIFF:+1/~0/-0")).as("%s", bar).isTrue();
+        Assertions.assertThat(bar.contains("MEMFS:10/100")).as("%s", bar).isTrue();
+        Assertions.assertThat(bar.contains("LOOP")).as("%s", bar).isTrue();
 
         Path link = dir.resolve("overlay-link.json");
         Files.createSymbolicLink(link, status);
         MobileOverlayInspectors.Snapshot blocked =
                 CompanionHudLiveSource.readOverlay(
                         isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, link.toAbsolutePath().toString()));
-        Assert.assertFalse(blocked.visible());
+        Assertions.assertThat(blocked.visible()).isFalse();
 
         Files.writeString(
                 status,
@@ -216,8 +213,8 @@ public final class CompanionHudLiveSourceTest {
                         isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, status.toAbsolutePath().toString()));
         String echoed =
                 MobileOverlayInspectors.includePublishedDiffState("{\"status\":\"HEALTHY\"}", published);
-        Assert.assertTrue(echoed.contains("\"diff_state\""), echoed);
-        Assert.assertFalse(MobileOverlayInspectors.parseStatusJson(echoed).diffState().visible());
+        Assertions.assertThat(echoed.contains("\"diff_state\"")).as("%s", echoed).isTrue();
+        Assertions.assertThat(MobileOverlayInspectors.parseStatusJson(echoed).diffState().visible()).isFalse();
     }
 
     @Test
@@ -233,13 +230,13 @@ public final class CompanionHudLiveSourceTest {
                 status,
                 java.nio.file.attribute.FileTime.fromMillis(
                         nowMs - CompanionHudLiveSource.DEFAULT_CONTROL_HUD_MAX_AGE_MS - 5_000L));
-        Assert.assertFalse(CompanionHudLiveSource.isFreshControlHudFile(status, false, nowMs));
-        Assert.assertTrue(CompanionHudLiveSource.isFreshControlHudFile(status, true, nowMs));
+        Assertions.assertThat(CompanionHudLiveSource.isFreshControlHudFile(status, false, nowMs)).isFalse();
+        Assertions.assertThat(CompanionHudLiveSource.isFreshControlHudFile(status, true, nowMs)).isTrue();
         Files.setLastModifiedTime(
                 status,
                 java.nio.file.attribute.FileTime.fromMillis(nowMs - 5_000L));
-        Assert.assertTrue(CompanionHudLiveSource.isFreshControlHudFile(status, false, nowMs));
-        Assert.assertNull(CompanionHudLiveSource.controlHudPath(Map.of()));
+        Assertions.assertThat(CompanionHudLiveSource.isFreshControlHudFile(status, false, nowMs)).isTrue();
+        Assertions.assertThat(CompanionHudLiveSource.controlHudPath(Map.of())).isNull();
     }
 
     @Test
@@ -255,12 +252,12 @@ public final class CompanionHudLiveSourceTest {
         MobileOverlayInspectors.Snapshot snap =
                 CompanionHudLiveSource.readOverlay(
                         isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, status.toAbsolutePath().toString()));
-        Assert.assertTrue(snap.cacheEpoch().visible());
-        Assert.assertTrue(snap.cacheEpoch().isAlert());
-        Assert.assertEquals(snap.cacheEpoch().compactionEpoch(), "CE-EPOCH-0123abcd");
-        Assert.assertEquals(snap.cacheEpoch().tokenBudgetMode(), "ultra-lean");
-        Assert.assertEquals(snap.cacheEpoch().pendingSweepBytes(), 512L);
-        Assert.assertFalse(snap.cacheEpoch().compactionResetUnverified());
+        Assertions.assertThat(snap.cacheEpoch().visible()).isTrue();
+        Assertions.assertThat(snap.cacheEpoch().isAlert()).isTrue();
+        Assertions.assertThat(snap.cacheEpoch().compactionEpoch()).isEqualTo("CE-EPOCH-0123abcd");
+        Assertions.assertThat(snap.cacheEpoch().tokenBudgetMode()).isEqualTo("ultra-lean");
+        Assertions.assertThat(snap.cacheEpoch().pendingSweepBytes()).isEqualTo(512L);
+        Assertions.assertThat(snap.cacheEpoch().compactionResetUnverified()).isFalse();
 
         // O_NOFOLLOW blocks symlink
         Path link = dir.resolve("wave6-link.json");
@@ -268,7 +265,7 @@ public final class CompanionHudLiveSourceTest {
         MobileOverlayInspectors.Snapshot blocked =
                 CompanionHudLiveSource.readOverlay(
                         isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, link.toAbsolutePath().toString()));
-        Assert.assertFalse(blocked.cacheEpoch().visible());
+        Assertions.assertThat(blocked.cacheEpoch().visible()).isFalse();
 
         // Duplicate JSON keys rejected fail-closed
         Files.writeString(
@@ -278,7 +275,7 @@ public final class CompanionHudLiveSourceTest {
         MobileOverlayInspectors.Snapshot dup =
                 CompanionHudLiveSource.readOverlay(
                         isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, status.toAbsolutePath().toString()));
-        Assert.assertFalse(dup.visible());
+        Assertions.assertThat(dup.visible()).isFalse();
     }
 
     @Test
@@ -292,14 +289,14 @@ public final class CompanionHudLiveSourceTest {
         CompanionHudAlerts.Snapshot fromFile =
                 CompanionHudLiveSource.read(
                         isolated(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, status.toAbsolutePath().toString()));
-        Assert.assertTrue(fromFile.usageBudget().quotaExhausted());
-        Assert.assertTrue(CompanionHudAlerts.formatPillBar(fromFile).contains("QUOTA-32003"));
+        Assertions.assertThat(fromFile.usageBudget().quotaExhausted()).isTrue();
+        Assertions.assertThat(CompanionHudAlerts.formatPillBar(fromFile).contains("QUOTA-32003")).isTrue();
 
         CompanionHudAlerts.Snapshot fromEnv =
                 CompanionHudLiveSource.read(
                         isolated(CompanionHudLiveSource.ENV_ACP_ERROR_CODE, "-32003"));
-        Assert.assertTrue(fromEnv.usageBudget().quotaExhausted());
-        Assert.assertEquals(CompanionHudAlerts.dominantTone(fromEnv), "amber");
+        Assertions.assertThat(fromEnv.usageBudget().quotaExhausted()).isTrue();
+        Assertions.assertThat(CompanionHudAlerts.dominantTone(fromEnv)).isEqualTo("amber");
 
         // Explicit ENV_ACP_ERROR_CODE="0" clears a file-sourced -32003
         CompanionHudAlerts.Snapshot cleared =
@@ -309,8 +306,8 @@ public final class CompanionHudLiveSourceTest {
                                 status.toAbsolutePath().toString(),
                                 CompanionHudLiveSource.ENV_ACP_ERROR_CODE,
                                 "0"));
-        Assert.assertFalse(cleared.usageBudget().quotaExhausted());
-        Assert.assertEquals(cleared.usageBudget().pct(), 80);
+        Assertions.assertThat(cleared.usageBudget().quotaExhausted()).isFalse();
+        Assertions.assertThat(cleared.usageBudget().pct()).isEqualTo(80);
 
         // Control HUD without usage_budget must NOT wipe companion status file's usage_budget
         Path companion = dir.resolve("companion-status.json");
@@ -332,9 +329,9 @@ public final class CompanionHudLiveSourceTest {
                                 companion.toAbsolutePath().toString(),
                                 CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE,
                                 controlOnlyTier.toAbsolutePath().toString()));
-        Assert.assertEquals(preserved.isolationTier(), "sandbox");
-        Assert.assertEquals(preserved.usageBudget().pct(), 75);
-        Assert.assertTrue(preserved.usageBudget().quotaExhausted());
+        Assertions.assertThat(preserved.isolationTier()).isEqualTo("sandbox");
+        Assertions.assertThat(preserved.usageBudget().pct()).isEqualTo(75);
+        Assertions.assertThat(preserved.usageBudget().quotaExhausted()).isTrue();
     }
 
     private static Map<String, String> isolated(String... kv) {

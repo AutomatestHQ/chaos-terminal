@@ -3,7 +3,7 @@ package io.shafthq.chaosterm.core;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
 import io.shafthq.chaosterm.core.TerminalCopyFormatter.Mode;
 import java.util.List;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class TerminalCopyFormatterTest {
@@ -35,12 +35,8 @@ public final class TerminalCopyFormatterTest {
                         + "│     resume\"                                                              │\n"
                         + "╰──────────────────────────────────────────────────────────────────────────╯\n";
 
-        Assert.assertEquals(
-                TerminalCopyFormatter.format(tuiBoxWrapped, Mode.SINGLE_LINE),
-                EXPECTED_REFLECTION_COMMAND);
-        Assert.assertEquals(
-                TerminalCopyFormatter.format(tuiBoxWrapped, Mode.SMART_MULTILINE),
-                EXPECTED_REFLECTION_COMMAND);
+        Assertions.assertThat(TerminalCopyFormatter.format(tuiBoxWrapped, Mode.SINGLE_LINE)).isEqualTo(EXPECTED_REFLECTION_COMMAND);
+        Assertions.assertThat(TerminalCopyFormatter.format(tuiBoxWrapped, Mode.SMART_MULTILINE)).isEqualTo(EXPECTED_REFLECTION_COMMAND);
     }
 
     @Test
@@ -55,12 +51,8 @@ public final class TerminalCopyFormatterTest {
                         + "    --proof \"edit_file applies on BrowserActions.java\" \\\n"
                         + "    --outcome \"Pending resume\"   \n";
 
-        Assert.assertEquals(
-                TerminalCopyFormatter.format(backslashContinued, Mode.SINGLE_LINE),
-                EXPECTED_REFLECTION_COMMAND);
-        Assert.assertEquals(
-                TerminalCopyFormatter.format(backslashContinued, Mode.SMART_MULTILINE),
-                EXPECTED_REFLECTION_COMMAND);
+        Assertions.assertThat(TerminalCopyFormatter.format(backslashContinued, Mode.SINGLE_LINE)).isEqualTo(EXPECTED_REFLECTION_COMMAND);
+        Assertions.assertThat(TerminalCopyFormatter.format(backslashContinued, Mode.SMART_MULTILINE)).isEqualTo(EXPECTED_REFLECTION_COMMAND);
     }
 
     @Test
@@ -89,11 +81,9 @@ public final class TerminalCopyFormatterTest {
                                 false));
 
         int[] range = TerminalCopyFormatter.findCommandBlockRange(lines, 2, 72);
-        Assert.assertEquals(range[0], 0);
-        Assert.assertEquals(range[1], 5);
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(lines, range[0], range[1], 72, Mode.SINGLE_LINE),
-                EXPECTED_REFLECTION_COMMAND);
+        Assertions.assertThat(range[0]).isEqualTo(0);
+        Assertions.assertThat(range[1]).isEqualTo(5);
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(lines, range[0], range[1], 72, Mode.SINGLE_LINE)).isEqualTo(EXPECTED_REFLECTION_COMMAND);
     }
 
     @Test
@@ -102,32 +92,26 @@ public final class TerminalCopyFormatterTest {
                 "┌──────────────────────────────────────────────┐\n"
                         + "│  cat server.log | grep -E \"WARN|ERR\" | wc -l │\n"
                         + "└──────────────────────────────────────────────┘";
-        Assert.assertEquals(
-                TerminalCopyFormatter.format(raw, Mode.SINGLE_LINE),
-                "cat server.log | grep -E \"WARN|ERR\" | wc -l");
+        Assertions.assertThat(TerminalCopyFormatter.format(raw, Mode.SINGLE_LINE)).isEqualTo("cat server.log | grep -E \"WARN|ERR\" | wc -l");
     }
 
     @Test
     public void testEscapedTrailingDoubleBackslashIsPreservedAndPreserveBreaksKeepsNewlines() {
         String raw = "│ echo literal\\\\ │\n│ echo second │";
-        Assert.assertFalse(TerminalCopyFormatter.hasUnescapedTrailingBackslash("echo literal\\\\"));
-        Assert.assertTrue(TerminalCopyFormatter.hasUnescapedTrailingBackslash("echo cont \\"));
-        Assert.assertEquals(
-                TerminalCopyFormatter.format(raw, Mode.PRESERVE_LINE_BREAKS),
-                "echo literal\\\\\necho second");
+        Assertions.assertThat(TerminalCopyFormatter.hasUnescapedTrailingBackslash("echo literal\\\\")).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.hasUnescapedTrailingBackslash("echo cont \\")).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.format(raw, Mode.PRESERVE_LINE_BREAKS)).isEqualTo("echo literal\\\\\necho second");
     }
 
     @Test
     public void testBackslashParityAndCurlContinuationJoinCleanly() {
-        Assert.assertTrue(TerminalCopyFormatter.hasUnescapedTrailingBackslash("echo a\\"));
-        Assert.assertFalse(TerminalCopyFormatter.hasUnescapedTrailingBackslash("echo a\\\\"));
-        Assert.assertTrue(TerminalCopyFormatter.hasUnescapedTrailingBackslash("echo a\\\\\\"));
-        Assert.assertFalse(TerminalCopyFormatter.hasUnescapedTrailingBackslash("echo a\\\\\\\\"));
+        Assertions.assertThat(TerminalCopyFormatter.hasUnescapedTrailingBackslash("echo a\\")).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.hasUnescapedTrailingBackslash("echo a\\\\")).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.hasUnescapedTrailingBackslash("echo a\\\\\\")).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.hasUnescapedTrailingBackslash("echo a\\\\\\\\")).isFalse();
 
         String raw = "curl -s \\\n  https://example.com/api/\\\n  v1/health";
-        Assert.assertEquals(
-                TerminalCopyFormatter.format(raw, Mode.SMART_MULTILINE),
-                "curl -s https://example.com/api/ v1/health");
+        Assertions.assertThat(TerminalCopyFormatter.format(raw, Mode.SMART_MULTILINE)).isEqualTo("curl -s https://example.com/api/ v1/health");
     }
 
     @Test
@@ -140,18 +124,16 @@ public final class TerminalCopyFormatterTest {
                                 2L, "sha256-0123456789abcdef0123456789abcdef", true),
                         TerminalCopyFormatter.plainStyledLine(
                                 3L, "0123456789abcdef0123456789abcdef", false));
-        Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(wrapped, 1, 80), new int[] {0, 2});
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(wrapped, 0, 2, 80, Mode.SMART_MULTILINE),
-                "https://example.com/releases/v3.5.0/sha256-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+        Assertions.assertThat(TerminalCopyFormatter.findCommandBlockRange(wrapped, 1, 80)).isEqualTo(new int[] {0, 2});
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(wrapped, 0, 2, 80, Mode.SMART_MULTILINE)).isEqualTo("https://example.com/releases/v3.5.0/sha256-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
 
-        Assert.assertEquals(TerminalCopyFormatter.displayColumnWidth("A\u4E2D\u6587"), 5);
-        Assert.assertEquals(TerminalCopyFormatter.displayColumnWidth("\uD83D\uDE80"), 2);
-        Assert.assertEquals(TerminalCopyFormatter.displayColumnWidth("e\u0301"), 1);
-        Assert.assertEquals(TerminalCopyFormatter.stripTrailingWhitespace("abc \t\u2003"), "abc");
-        Assert.assertEquals(TerminalCopyFormatter.stripWhitespace(" \t abc \u2003 "), "abc");
-        Assert.assertEquals(TerminalCopyFormatter.stripTrailingWhitespace(null), "");
-        Assert.assertEquals(TerminalCopyFormatter.stripWhitespace(null), "");
+        Assertions.assertThat(TerminalCopyFormatter.displayColumnWidth("A\u4E2D\u6587")).isEqualTo(5);
+        Assertions.assertThat(TerminalCopyFormatter.displayColumnWidth("\uD83D\uDE80")).isEqualTo(2);
+        Assertions.assertThat(TerminalCopyFormatter.displayColumnWidth("e\u0301")).isEqualTo(1);
+        Assertions.assertThat(TerminalCopyFormatter.stripTrailingWhitespace("abc \t\u2003")).isEqualTo("abc");
+        Assertions.assertThat(TerminalCopyFormatter.stripWhitespace(" \t abc \u2003 ")).isEqualTo("abc");
+        Assertions.assertThat(TerminalCopyFormatter.stripTrailingWhitespace(null)).isEqualTo("");
+        Assertions.assertThat(TerminalCopyFormatter.stripWhitespace(null)).isEqualTo("");
     }
 
     @Test
@@ -175,9 +157,7 @@ public final class TerminalCopyFormatterTest {
         String expected =
                 "python3 /home/dev/.local/share/chaos-engine/current/tool.py"
                         + " delegation mode single --root /media/dev/Data";
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(agyLines, 0, 3, 80, Mode.SINGLE_LINE),
-                expected);
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(agyLines, 0, 3, 80, Mode.SINGLE_LINE)).isEqualTo(expected);
 
         List<StyledLine> stageWrap =
                 List.of(
@@ -189,12 +169,8 @@ public final class TerminalCopyFormatterTest {
                                 11L,
                                 "  2.0-stage/payload/upgrade-desktop.sh   ",
                                 false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(stageWrap, 0, 1, 80, Mode.SINGLE_LINE),
-                "Command to authorize: bash /tmp/chaos-control-v3.2.0-stage/payload/upgrade-desktop.sh");
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(stageWrap, 0, 1, 80, Mode.SMART_MULTILINE),
-                "Command to authorize: bash /tmp/chaos-control-v3.2.0-stage/payload/upgrade-desktop.sh");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(stageWrap, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("Command to authorize: bash /tmp/chaos-control-v3.2.0-stage/payload/upgrade-desktop.sh");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(stageWrap, 0, 1, 80, Mode.SMART_MULTILINE)).isEqualTo("Command to authorize: bash /tmp/chaos-control-v3.2.0-stage/payload/upgrade-desktop.sh");
 
         List<StyledLine> flagBoundary =
                 List.of(
@@ -206,9 +182,7 @@ public final class TerminalCopyFormatterTest {
                                 21L,
                                 "  /media/dev/Data",
                                 false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(flagBoundary, 0, 1, 80, Mode.SINGLE_LINE),
-                "python3 script.py delegation mode single --target /media/dev/Data");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(flagBoundary, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("python3 script.py delegation mode single --target /media/dev/Data");
     }
 
     @Test
@@ -218,19 +192,19 @@ public final class TerminalCopyFormatterTest {
                         TerminalCopyFormatter.plainStyledLine(1L, "echo first", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "────────────────────", false),
                         TerminalCopyFormatter.plainStyledLine(3L, "echo second", false));
-        Assert.assertFalse(TerminalCopyFormatter.isLogicalContinuation(boxed.get(0), boxed.get(1), 80));
-        Assert.assertFalse(TerminalCopyFormatter.isLogicalContinuation(boxed.get(1), boxed.get(2), 80));
-        Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(boxed, 0, 80), new int[]{0, 0});
-        Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(boxed, 2, 80), new int[]{2, 2});
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(boxed.get(0), boxed.get(1), 80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(boxed.get(1), boxed.get(2), 80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.findCommandBlockRange(boxed, 0, 80)).isEqualTo(new int[]{0, 0});
+        Assertions.assertThat(TerminalCopyFormatter.findCommandBlockRange(boxed, 2, 80)).isEqualTo(new int[]{2, 2});
 
         List<StyledLine> gutteredBox =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(4L, "│ echo 1 │", false),
                         TerminalCopyFormatter.plainStyledLine(5L, "├────────┤", false),
                         TerminalCopyFormatter.plainStyledLine(6L, "│ echo 2 │", false));
-        Assert.assertFalse(TerminalCopyFormatter.isLogicalContinuation(gutteredBox.get(0), gutteredBox.get(1), 80));
-        Assert.assertFalse(TerminalCopyFormatter.isLogicalContinuation(gutteredBox.get(1), gutteredBox.get(2), 80));
-        Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(gutteredBox, 0, 80), new int[]{0, 0});
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(gutteredBox.get(0), gutteredBox.get(1), 80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(gutteredBox.get(1), gutteredBox.get(2), 80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.findCommandBlockRange(gutteredBox, 0, 80)).isEqualTo(new int[]{0, 0});
     }
 
     @Test
@@ -255,16 +229,14 @@ public final class TerminalCopyFormatterTest {
                                 9L, "3. Verify clean status:", false));
 
         int[] rangeFromHead = TerminalCopyFormatter.findCommandBlockRange(lines, 1, 48);
-        Assert.assertEquals(rangeFromHead, new int[] {1, 7});
+        Assertions.assertThat(rangeFromHead).isEqualTo(new int[] {1, 7});
         int[] rangeFromMiddle = TerminalCopyFormatter.findCommandBlockRange(lines, 5, 48);
-        Assert.assertEquals(rangeFromMiddle, new int[] {1, 7});
+        Assertions.assertThat(rangeFromMiddle).isEqualTo(new int[] {1, 7});
 
         String singleLine =
                 TerminalCopyFormatter.formatLines(
                         lines, rangeFromHead[0], rangeFromHead[1], 48, Mode.SINGLE_LINE);
-        Assert.assertEquals(
-                singleLine,
-                "git -C /home/dev/projects/docs-brain worktree remove --force "
+        Assertions.assertThat(singleLine).isEqualTo("git -C /home/dev/projects/docs-brain worktree remove --force "
                         + "/tmp/cal3-wt-brain /tmp/cal3-wt-brain-2 "
                         + "caliber/brand-v1-1-20261226-g6 && git -C "
                         + "/home/dev/projects/chaos-engine worktree prune");
@@ -288,146 +260,121 @@ public final class TerminalCopyFormatterTest {
                         TerminalCopyFormatter.plainStyledLine(7L, "2. Next item:", false));
 
         int[] range = TerminalCopyFormatter.findCommandBlockRange(lines, 2, 48);
-        Assert.assertEquals(range, new int[] {1, 5});
+        Assertions.assertThat(range).isEqualTo(new int[] {1, 5});
     }
 
     @Test
     public void explicitShellOperatorsAndFreshBlockGuardsWorkWithoutFalseMerging() {
-        Assert.assertTrue(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("echo a &&"));
-        Assert.assertTrue(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("echo a ||"));
-        Assert.assertTrue(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("cat f |"));
-        Assert.assertFalse(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("# comment &&"));
-        Assert.assertFalse(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("| col1 | col2 |"));
-        Assert.assertFalse(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("flags |="));
-        Assert.assertFalse(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("|"));
+        Assertions.assertThat(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("echo a &&")).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("echo a ||")).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("cat f |")).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("# comment &&")).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("| col1 | col2 |")).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("flags |=")).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.hasExplicitShellOperatorContinuation("|")).isFalse();
 
         List<StyledLine> ops =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(1L, "echo first &&", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "echo second |", false),
                         TerminalCopyFormatter.plainStyledLine(3L, "wc -l", false));
-        Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(ops, 0, 80), new int[] {0, 2});
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(ops, 0, 2, 80, Mode.SMART_MULTILINE),
-                "echo first && echo second | wc -l");
+        Assertions.assertThat(TerminalCopyFormatter.findCommandBlockRange(ops, 0, 80)).isEqualTo(new int[] {0, 2});
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(ops, 0, 2, 80, Mode.SMART_MULTILINE)).isEqualTo("echo first && echo second | wc -l");
 
         List<StyledLine> separateCmds =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(1L, "   git status", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   git diff", false));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
-                        separateCmds.get(0), separateCmds.get(1), 80));
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
+                        separateCmds.get(0), separateCmds.get(1), 80)).isFalse();
 
         List<StyledLine> pyLines =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(1L, "  def run():", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "  return 1", false));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(pyLines.get(0), pyLines.get(1), 80));
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(pyLines.get(0), pyLines.get(1), 80)).isFalse();
 
         // R1 regression: SMART_MULTILINE respects fresh-block boundaries after trailing shell ops.
         List<StyledLine> opThenBoundary =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(1L, "echo a &&", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "# comment", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(opThenBoundary, 0, 1, 80, Mode.SMART_MULTILINE),
-                "echo a &&\n# comment");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(opThenBoundary, 0, 1, 80, Mode.SMART_MULTILINE)).isEqualTo("echo a &&\n# comment");
         List<StyledLine> pipeThenTable =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(1L, "echo a |", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "| col1 | col2 |", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(pipeThenTable, 0, 1, 80, Mode.SMART_MULTILINE),
-                "echo a |\n| col1 | col2 |");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(pipeThenTable, 0, 1, 80, Mode.SMART_MULTILINE)).isEqualTo("echo a |\n| col1 | col2 |");
 
         // R1/R2 regressions: flag-ending cmd + unlisted cmd, flag/path lists, Python/YAML,
         // path/flag + listed/structured lines, and mid-token path+ref widest-row case.
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "   git diff --stat", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   uv run check", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "   git diff --stat", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   return True", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "   --all", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   image: ghcr.io/org/app:v1", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "   /etc/hosts", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   status: ok", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "   --force", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   pytest tests/", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "   /etc/hosts", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   git status --short", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "   /tmp/wt-brain", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   python3 scripts/check.py", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "   --verbose", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   echo ok && echo done", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "   /var/log/syslog", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   cat f | wc -l", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "   --all", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   --cached", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "   /etc/passwd", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   /etc/shadow", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "  if very_long_condition_expression_here:", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "  return True", false),
-                        48));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        48)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "  image: ghcr.io/org/service-name:v1.2.3", false),
                         TerminalCopyFormatter.plainStyledLine(
                                 2L, "  command: [\"/bin/sh\", \"-c\", \"start\"]", false),
-                        48));
+                        48)).isFalse();
         List<StyledLine> widestPathRefPair =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "   /tmp/cal3-wt-brain /tmp/cal3-wt-brain-2", false),
                         TerminalCopyFormatter.plainStyledLine(
                                 2L, "   caliber/fix && git status", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(widestPathRefPair, 0, 1, 48, Mode.SINGLE_LINE),
-                "/tmp/cal3-wt-brain /tmp/cal3-wt-brain-2 caliber/fix && git status");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(widestPathRefPair, 0, 1, 48, Mode.SINGLE_LINE)).isEqualTo("/tmp/cal3-wt-brain /tmp/cal3-wt-brain-2 caliber/fix && git status");
         List<StyledLine> pathDotSlashPair =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(1L, "   /tmp/wt-2", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   ./script.sh", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(pathDotSlashPair, 0, 1, 48, Mode.SINGLE_LINE),
-                "/tmp/wt-2 ./script.sh");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(pathDotSlashPair, 0, 1, 48, Mode.SINGLE_LINE)).isEqualTo("/tmp/wt-2 ./script.sh");
     }
 
     @Test
@@ -439,161 +386,129 @@ public final class TerminalCopyFormatterTest {
                         TerminalCopyFormatter.plainStyledLine(
                                 3L, "   /home/dev/projects/chaos-engine", false),
                         TerminalCopyFormatter.plainStyledLine(4L, "   status", false));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
-                        proseThenGit.get(0), proseThenGit.get(1), 48));
-        Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(proseThenGit, 0, 48), new int[] {0, 0});
-        Assert.assertEquals(TerminalCopyFormatter.findCommandBlockRange(proseThenGit, 1, 48), new int[] {1, 3});
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(proseThenGit, 0, 3, 48, Mode.SMART_MULTILINE),
-                "fourth\ngit -C /home/dev/projects/chaos-engine status");
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
+                        proseThenGit.get(0), proseThenGit.get(1), 48)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.findCommandBlockRange(proseThenGit, 0, 48)).isEqualTo(new int[] {0, 0});
+        Assertions.assertThat(TerminalCopyFormatter.findCommandBlockRange(proseThenGit, 1, 48)).isEqualTo(new int[] {1, 3});
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(proseThenGit, 0, 3, 48, Mode.SMART_MULTILINE)).isEqualTo("fourth\ngit -C /home/dev/projects/chaos-engine status");
 
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "   fourth", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "     git -C /home/dev/repo", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "│ fourth │", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "│    git -C /home/dev/repo │", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "│ fourth │", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "│ git -C /home/dev/repo │", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "make sure you clean up", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   git -C /home/dev/repo status", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "find the stale worktrees", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   git worktree prune", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "go ahead and run", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   pytest tests/", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "Run with --dry-run first", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   git -C /home/dev/repo status", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "Check A | B", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   git status", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "fourth", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   uv run pytest", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "fourth", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   FOO=1 ./run.sh", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "fourth", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   helm list", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "fourth", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   my-tool -f foo", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "Run this:", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   uv run pytest", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "Run this:", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   FOO=1 ./run.sh", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "--verbose", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "  echo ok && echo done", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "fourth", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   pytest tests/", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "Run this:", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   ./script.sh --check", false),
-                        80));
+                        80)).isFalse();
         // Positive guards: genuine wrapper/env/command continuations, wrapped prose, bullets, and PTY soft-wrap stay intact.
-        Assert.assertTrue(
-                TerminalCopyFormatter.isLogicalContinuation(
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "  git -C", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "    /home/dev/repo", false),
-                        80));
-        Assert.assertTrue(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "  xargs -I{}", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "    git -C {} status", false),
-                        80));
-        Assert.assertTrue(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "  nohup", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "    python3 server.py", false),
-                        80));
-        Assert.assertTrue(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "  time", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "    cargo test", false),
-                        80));
-        Assert.assertTrue(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "  watch -n 1", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "    git status", false),
-                        80));
-        Assert.assertTrue(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "  uv run", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "    pytest tests/", false),
-                        80));
-        Assert.assertTrue(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "  LANG=C", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "    sort input.txt", false),
-                        80));
-        Assert.assertTrue(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "  podman run alpine", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "    sh -c id", false),
-                        80));
-        Assert.assertTrue(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "- Update the script to run", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "    pytest tests/", false),
-                        80));
-        Assert.assertTrue(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "Remember to always", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "  find the right commit before pushing.", false),
-                        80));
-        Assert.assertTrue(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "We should", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "  go back and review the diff.", false),
-                        80));
-        Assert.assertTrue(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "fourth", true),
                         TerminalCopyFormatter.plainStyledLine(2L, "   git -C", false),
-                        80));
+                        80)).isTrue();
 
         // R2 P1/P2 regressions: guttered padded path+arg, wrappers/disambiguated cmds, colon remote/volume vs labels.
         List<StyledLine> gutteredGit =
@@ -602,18 +517,14 @@ public final class TerminalCopyFormatterTest {
                         TerminalCopyFormatter.plainStyledLine(
                                 2L, "│    /home/dev/projects/chaos-engine │", false),
                         TerminalCopyFormatter.plainStyledLine(3L, "│    status │", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(gutteredGit, 0, 2, 48, Mode.SINGLE_LINE),
-                "git -C /home/dev/projects/chaos-engine status");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(gutteredGit, 0, 2, 48, Mode.SINGLE_LINE)).isEqualTo("git -C /home/dev/projects/chaos-engine status");
         List<StyledLine> gutteredWidestPathRef =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "│   /tmp/cal3-wt-brain /tmp/cal3-wt-brain-2   │", false),
                         TerminalCopyFormatter.plainStyledLine(
                                 2L, "│   caliber/fix && git status                 │", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(gutteredWidestPathRef, 0, 1, 48, Mode.SINGLE_LINE),
-                "/tmp/cal3-wt-brain /tmp/cal3-wt-brain-2 caliber/fix && git status");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(gutteredWidestPathRef, 0, 1, 48, Mode.SINGLE_LINE)).isEqualTo("/tmp/cal3-wt-brain /tmp/cal3-wt-brain-2 caliber/fix && git status");
 
         for (String cmd :
                 new String[] {
@@ -628,70 +539,58 @@ public final class TerminalCopyFormatterTest {
                     "   env FOO=1 ./run.sh",
                     "   timeout 30 pytest tests/"
                 }) {
-            Assert.assertFalse(
-                    TerminalCopyFormatter.isLogicalContinuation(
+            Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                             TerminalCopyFormatter.plainStyledLine(1L, "fourth", false),
                             TerminalCopyFormatter.plainStyledLine(2L, cmd, false),
-                            80),
-                    "Should not fuse prose into: " + cmd);
+                            80)).as("%s", "Should not fuse prose into: " + cmd).isFalse();
         }
 
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "time to run", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   git status", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "watch this output", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   pytest tests/", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "nice work, now run", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   cargo test", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "env setup done", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   uv run pytest", false),
-                        80));
+                        80)).isFalse();
 
         // Equal-indent guttered bullet/numbered colon labels stay separate from commands.
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "│ 1. Run this: │", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "│ pytest tests/ │", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "│ - Check status: │", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "│ git status │", false),
-                        80));
+                        80)).isFalse();
 
         // Remote/volume shell commands ending in ':' still continue; prose/setup labels do not.
-        Assert.assertTrue(
-                TerminalCopyFormatter.isLogicalContinuation(
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "  scp file.txt user@host:", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "    /var/www/html/", false),
-                        80));
-        Assert.assertTrue(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "  rclone copy /tmp/backup remote:", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "    /backups/daily", false),
-                        80));
-        Assert.assertTrue(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "  docker run -v /host/dir:", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "    /container/dir alpine", false),
-                        80));
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
+                        80)).isTrue();
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
                         TerminalCopyFormatter.plainStyledLine(1L, "  docker setup:", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "    install docker first", false),
-                        80));
+                        80)).isFalse();
 
         // Dotfile & prose-word mid-token splice guards (non-softWrapped, below terminalCols - 2)
         List<StyledLine> pathDotfile =
@@ -699,51 +598,38 @@ public final class TerminalCopyFormatterTest {
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "   git -C /home/dev/projects/chaos-engine", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   .gitignore", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(pathDotfile, 0, 1, 80, Mode.SINGLE_LINE),
-                "git -C /home/dev/projects/chaos-engine .gitignore");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(pathDotfile, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("git -C /home/dev/projects/chaos-engine .gitignore");
 
         List<StyledLine> pathDotEnv =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "   git -C /home/dev/projects/chaos-engine", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   .env", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(pathDotEnv, 0, 1, 80, Mode.SINGLE_LINE),
-                "git -C /home/dev/projects/chaos-engine .env");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(pathDotEnv, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("git -C /home/dev/projects/chaos-engine .env");
 
         List<StyledLine> proseDotfile =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "   Check ignore configuration files", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   .gitignore", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(proseDotfile, 0, 1, 80, Mode.SINGLE_LINE),
-                "Check ignore configuration files .gitignore");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(proseDotfile, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("Check ignore configuration files .gitignore");
 
         List<StyledLine> proseFileDotEnv =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "   Update the production config file", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   .env", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(proseFileDotEnv, 0, 1, 80, Mode.SINGLE_LINE),
-                "Update the production config file .env");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(proseFileDotEnv, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("Update the production config file .env");
 
         List<StyledLine> proseWordPath =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "   Check the latest build output under", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   scripts/check.py", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(proseWordPath, 0, 1, 80, Mode.SINGLE_LINE),
-                "Check the latest build output under scripts/check.py");
-        Assert.assertFalse(
-                TerminalCopyFormatter.isLogicalContinuation(
-                        proseWordPath.get(0), proseWordPath.get(1), 80));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(proseWordPath, 0, 1, 80, Mode.SMART_MULTILINE),
-                "Check the latest build output under\nscripts/check.py");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(proseWordPath, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("Check the latest build output under scripts/check.py");
+        Assertions.assertThat(TerminalCopyFormatter.isLogicalContinuation(
+                        proseWordPath.get(0), proseWordPath.get(1), 80)).isFalse();
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(proseWordPath, 0, 1, 80, Mode.SMART_MULTILINE)).isEqualTo("Check the latest build output under\nscripts/check.py");
 
         for (String prep : new String[] {"in", "on", "at", "to", "for", "of", "by", "as", "or"}) {
             List<StyledLine> prepPath =
@@ -751,10 +637,7 @@ public final class TerminalCopyFormatterTest {
                             TerminalCopyFormatter.plainStyledLine(
                                     1L, "   Inspect the generated output stored " + prep, false),
                             TerminalCopyFormatter.plainStyledLine(2L, "   scripts/check.py", false));
-            Assert.assertEquals(
-                    TerminalCopyFormatter.formatLines(prepPath, 0, 1, 80, Mode.SINGLE_LINE),
-                    "Inspect the generated output stored " + prep + " scripts/check.py",
-                    "Should not fuse preposition: " + prep);
+            Assertions.assertThat(TerminalCopyFormatter.formatLines(prepPath, 0, 1, 80, Mode.SINGLE_LINE)).as("%s", "Should not fuse preposition: " + prep).isEqualTo("Inspect the generated output stored " + prep + " scripts/check.py");
         }
 
         List<StyledLine> proseUpperWordPath =
@@ -762,36 +645,28 @@ public final class TerminalCopyFormatterTest {
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "   CHECK THE LATEST BUILD OUTPUT UNDER", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   scripts/check.py", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(proseUpperWordPath, 0, 1, 80, Mode.SINGLE_LINE),
-                "CHECK THE LATEST BUILD OUTPUT UNDER scripts/check.py");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(proseUpperWordPath, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("CHECK THE LATEST BUILD OUTPUT UNDER scripts/check.py");
 
         List<StyledLine> proseWordExtFile =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "   Inspect generated output from", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   report.json", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(proseWordExtFile, 0, 1, 80, Mode.SINGLE_LINE),
-                "Inspect generated output from report.json");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(proseWordExtFile, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("Inspect generated output from report.json");
 
         List<StyledLine> proseWordDotEnv =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "   Update secret keys inside your", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   .env", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(proseWordDotEnv, 0, 1, 80, Mode.SINGLE_LINE),
-                "Update secret keys inside your .env");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(proseWordDotEnv, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("Update secret keys inside your .env");
 
         List<StyledLine> prosePunctDotfile =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "   Update ignore rules inside (your", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   .env), please", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(prosePunctDotfile, 0, 1, 80, Mode.SINGLE_LINE),
-                "Update ignore rules inside (your .env), please");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(prosePunctDotfile, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("Update ignore rules inside (your .env), please");
 
         // Positive guards: split dot-extension at wrap width, flush guttered TUI border wraps
         // (including unlisted extensions & compound suffixes), trailing slash, and soft-wrap.
@@ -800,9 +675,7 @@ public final class TerminalCopyFormatterTest {
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "   /home/dev/projects/my-service-app", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   .py", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(splitDotExtAtWrap, 0, 1, 38, Mode.SINGLE_LINE),
-                "/home/dev/projects/my-service-app.py");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(splitDotExtAtWrap, 0, 1, 38, Mode.SINGLE_LINE)).isEqualTo("/home/dev/projects/my-service-app.py");
 
         List<StyledLine> gutteredHardWrapTf =
                 List.of(
@@ -810,9 +683,7 @@ public final class TerminalCopyFormatterTest {
                                 1L, "│   kubectl apply -f cluster-bootstrap│", false),
                         TerminalCopyFormatter.plainStyledLine(
                                 2L, "│   .tf                               │", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(gutteredHardWrapTf, 0, 1, 80, Mode.SINGLE_LINE),
-                "kubectl apply -f cluster-bootstrap.tf");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(gutteredHardWrapTf, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("kubectl apply -f cluster-bootstrap.tf");
 
         List<StyledLine> gutteredHardWrapEnvLocal =
                 List.of(
@@ -820,28 +691,22 @@ public final class TerminalCopyFormatterTest {
                                 1L, "│   cat /srv/app/config/production-api│", false),
                         TerminalCopyFormatter.plainStyledLine(
                                 2L, "│   .env.local                        │", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(
-                        gutteredHardWrapEnvLocal, 0, 1, 80, Mode.SINGLE_LINE),
-                "cat /srv/app/config/production-api.env.local");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(
+                        gutteredHardWrapEnvLocal, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("cat /srv/app/config/production-api.env.local");
 
         List<StyledLine> slashDotfile =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "   cat /home/dev/projects/chaos-engine/", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   .gitignore", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(slashDotfile, 0, 1, 80, Mode.SINGLE_LINE),
-                "cat /home/dev/projects/chaos-engine/.gitignore");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(slashDotfile, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("cat /home/dev/projects/chaos-engine/.gitignore");
 
         List<StyledLine> softWrapDotfile =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "/home/dev/projects/chaos-engine", true),
                         TerminalCopyFormatter.plainStyledLine(2L, ".gitignore", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(softWrapDotfile, 0, 1, 80, Mode.SINGLE_LINE),
-                "/home/dev/projects/chaos-engine.gitignore");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(softWrapDotfile, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("/home/dev/projects/chaos-engine.gitignore");
 
         // Soft-wrap with indented continuation bypasses line 671 fast-path and exercises strongWrapEvidence.
         List<StyledLine> softWrapIndentedDotfile =
@@ -849,10 +714,8 @@ public final class TerminalCopyFormatterTest {
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "   /home/dev/projects/chaos-engine", true),
                         TerminalCopyFormatter.plainStyledLine(2L, "   .gitignore", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(
-                        softWrapIndentedDotfile, 0, 1, 80, Mode.SINGLE_LINE),
-                "/home/dev/projects/chaos-engine.gitignore");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(
+                        softWrapIndentedDotfile, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("/home/dev/projects/chaos-engine.gitignore");
 
         // Leading-only gutter (no right border) must NOT set strongWrapEvidence.
         String[][] leftOnlyCases = {
@@ -866,10 +729,7 @@ public final class TerminalCopyFormatterTest {
                     List.of(
                             TerminalCopyFormatter.plainStyledLine(1L, pair[0], false),
                             TerminalCopyFormatter.plainStyledLine(2L, pair[1], false));
-            Assert.assertEquals(
-                    TerminalCopyFormatter.formatLines(rows, 0, 1, 80, Mode.SINGLE_LINE),
-                    pair[2],
-                    "Left-only gutter must not falsely splice: " + pair[0]);
+            Assertions.assertThat(TerminalCopyFormatter.formatLines(rows, 0, 1, 80, Mode.SINGLE_LINE)).as("%s", "Left-only gutter must not falsely splice: " + pair[0]).isEqualTo(pair[2]);
         }
 
         // Unlisted prose words and prose colons below wrap width must keep space.
@@ -886,10 +746,7 @@ public final class TerminalCopyFormatterTest {
                     List.of(
                             TerminalCopyFormatter.plainStyledLine(1L, pair[0], false),
                             TerminalCopyFormatter.plainStyledLine(2L, pair[1], false));
-            Assert.assertEquals(
-                    TerminalCopyFormatter.formatLines(rows, 0, 1, 80, Mode.SINGLE_LINE),
-                    pair[2],
-                    "Prose/colon row must not falsely splice: " + pair[0]);
+            Assertions.assertThat(TerminalCopyFormatter.formatLines(rows, 0, 1, 80, Mode.SINGLE_LINE)).as("%s", "Prose/colon row must not falsely splice: " + pair[0]).isEqualTo(pair[2]);
         }
 
         List<StyledLine> dirTokenNotBlocked =
@@ -897,9 +754,7 @@ public final class TerminalCopyFormatterTest {
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "   copy the build artifact from src", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "   /main.java", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(dirTokenNotBlocked, 0, 1, 80, Mode.SINGLE_LINE),
-                "copy the build artifact from src/main.java");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(dirTokenNotBlocked, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("copy the build artifact from src/main.java");
     }
 
     @Test
@@ -910,27 +765,21 @@ public final class TerminalCopyFormatterTest {
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "/home/dev/Android/Sdk/build-tools/37", false),
                         TerminalCopyFormatter.plainStyledLine(2L, ".0.0", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(buildToolsVersion, 0, 1, 80, Mode.SINGLE_LINE),
-                "/home/dev/Android/Sdk/build-tools/37.0.0");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(buildToolsVersion, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("/home/dev/Android/Sdk/build-tools/37.0.0");
 
         List<StyledLine> buildToolsSubpath =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "/home/dev/Android/Sdk/build-tools/37", false),
                         TerminalCopyFormatter.plainStyledLine(2L, ".0.0/apksigner", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(buildToolsSubpath, 0, 1, 80, Mode.SINGLE_LINE),
-                "/home/dev/Android/Sdk/build-tools/37.0.0/apksigner");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(buildToolsSubpath, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("/home/dev/Android/Sdk/build-tools/37.0.0/apksigner");
 
         List<StyledLine> platformHyphenPath =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "/home/dev/Android/Sdk/platforms/android", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "-37.2/android.jar", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(platformHyphenPath, 0, 1, 80, Mode.SINGLE_LINE),
-                "/home/dev/Android/Sdk/platforms/android-37.2/android.jar");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(platformHyphenPath, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("/home/dev/Android/Sdk/platforms/android-37.2/android.jar");
 
         List<StyledLine> quotedHexNonSoftWrap =
                 List.of(
@@ -939,9 +788,7 @@ public final class TerminalCopyFormatterTest {
                                 "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f",
                                 false),
                         TerminalCopyFormatter.plainStyledLine(2L, "96\"", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(quotedHexNonSoftWrap, 0, 1, 80, Mode.SINGLE_LINE),
-                "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f96\"");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(quotedHexNonSoftWrap, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f96\"");
 
         List<StyledLine> quotedHexSoftWrap =
                 List.of(
@@ -950,9 +797,7 @@ public final class TerminalCopyFormatterTest {
                                 "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f",
                                 true),
                         TerminalCopyFormatter.plainStyledLine(2L, "96\"", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(quotedHexSoftWrap, 0, 1, 80, Mode.SINGLE_LINE),
-                "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f96\"");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(quotedHexSoftWrap, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f96\"");
 
         // Negative guards: standalone dotfiles, numeric flags, short non-digest tokens, and
         // snug right-bordered prose box (#211 residual) stay space-separated.
@@ -960,35 +805,27 @@ public final class TerminalCopyFormatterTest {
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(1L, "ls", false),
                         TerminalCopyFormatter.plainStyledLine(2L, ".env", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(lsDotEnv, 0, 1, 80, Mode.SINGLE_LINE),
-                "ls .env");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(lsDotEnv, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("ls .env");
 
         List<StyledLine> pathNumericFlag =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "tail /home/dev/Android/Sdk/build.log", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "-10", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(pathNumericFlag, 0, 1, 80, Mode.SINGLE_LINE),
-                "tail /home/dev/Android/Sdk/build.log -10");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(pathNumericFlag, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("tail /home/dev/Android/Sdk/build.log -10");
 
         List<StyledLine> nonHexAfterLongHex =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(
                                 1L, "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "zz\"", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(nonHexAfterLongHex, 0, 1, 80, Mode.SINGLE_LINE),
-                "grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90 zz\"");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(nonHexAfterLongHex, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("grep -qi \"a1b2c3d4e5f60718293a4b5c6d7e8f90 zz\"");
 
         List<StyledLine> shortWordHexLookalike =
                 List.of(
                         TerminalCopyFormatter.plainStyledLine(1L, "echo some prefix word deadbeef", false),
                         TerminalCopyFormatter.plainStyledLine(2L, "12", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(shortWordHexLookalike, 0, 1, 80, Mode.SINGLE_LINE),
-                "echo some prefix word deadbeef 12");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(shortWordHexLookalike, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("echo some prefix word deadbeef 12");
 
         List<StyledLine> snugProseBoxDotEnv =
                 List.of(
@@ -996,9 +833,7 @@ public final class TerminalCopyFormatterTest {
                                 1L, "│   Check the config file inside│", false),
                         TerminalCopyFormatter.plainStyledLine(
                                 2L, "│   .env                        │", false));
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(snugProseBoxDotEnv, 0, 1, 80, Mode.SINGLE_LINE),
-                "Check the config file inside .env");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(snugProseBoxDotEnv, 0, 1, 80, Mode.SINGLE_LINE)).isEqualTo("Check the config file inside .env");
 
         // Adv R1 regressions: snug boxes (sentence stop, hyphen/underscore prose), negative float
         // args on file paths, pure 20+ digit decimals, sha256:/SHA256-/UUID digests, trailing '/',
@@ -1020,10 +855,7 @@ public final class TerminalCopyFormatterTest {
                     List.of(
                             TerminalCopyFormatter.plainStyledLine(1L, c[0], false),
                             TerminalCopyFormatter.plainStyledLine(2L, c[1], false));
-            Assert.assertEquals(
-                    TerminalCopyFormatter.formatLines(rows, 0, 1, 80, Mode.SINGLE_LINE),
-                    c[2],
-                    "Must keep space for: " + c[0] + " + " + c[1]);
+            Assertions.assertThat(TerminalCopyFormatter.formatLines(rows, 0, 1, 80, Mode.SINGLE_LINE)).as("%s", "Must keep space for: " + c[0] + " + " + c[1]).isEqualTo(c[2]);
         }
 
         String[][] r1SpliceCases = {
@@ -1043,10 +875,7 @@ public final class TerminalCopyFormatterTest {
                     List.of(
                             TerminalCopyFormatter.plainStyledLine(1L, c[0], false),
                             TerminalCopyFormatter.plainStyledLine(2L, c[1], false));
-            Assert.assertEquals(
-                    TerminalCopyFormatter.formatLines(rows, 0, 1, 80, Mode.SINGLE_LINE),
-                    c[2],
-                    "Must splice: " + c[0] + " + " + c[1]);
+            Assertions.assertThat(TerminalCopyFormatter.formatLines(rows, 0, 1, 80, Mode.SINGLE_LINE)).as("%s", "Must splice: " + c[0] + " + " + c[1]).isEqualTo(c[2]);
         }
 
         // #253 regressions: trailing-space explicit delims, capitalized sentence starters after '.',
@@ -1098,14 +927,10 @@ public final class TerminalCopyFormatterTest {
                     List.of(
                             TerminalCopyFormatter.plainStyledLine(1L, c[0], false),
                             TerminalCopyFormatter.plainStyledLine(2L, c[1], false));
-            Assert.assertEquals(
-                    TerminalCopyFormatter.formatLines(rows, 0, 1, 80, Mode.SINGLE_LINE),
-                    c[2],
-                    "Must keep space for #253: " + c[0] + " + " + c[1]);
+            Assertions.assertThat(TerminalCopyFormatter.formatLines(rows, 0, 1, 80, Mode.SINGLE_LINE)).as("%s", "Must keep space for #253: " + c[0] + " + " + c[1]).isEqualTo(c[2]);
         }
         // Positive #253 Adv R1 regressions: trailing-space pure version path wrap & CamelCase class after package dot.
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(
                         List.of(
                                 TerminalCopyFormatter.plainStyledLine(
                                         1L, "/home/dev/Android/Sdk/build-tools/37. ", false),
@@ -1113,10 +938,8 @@ public final class TerminalCopyFormatterTest {
                         0,
                         1,
                         80,
-                        Mode.SINGLE_LINE),
-                "/home/dev/Android/Sdk/build-tools/37.0.0");
-        Assert.assertEquals(
-                TerminalCopyFormatter.formatLines(
+                        Mode.SINGLE_LINE)).isEqualTo("/home/dev/Android/Sdk/build-tools/37.0.0");
+        Assertions.assertThat(TerminalCopyFormatter.formatLines(
                         List.of(
                                 TerminalCopyFormatter.plainStyledLine(
                                         1L, "Inspect io.shafthq.chaosterm.core.", false),
@@ -1125,7 +948,6 @@ public final class TerminalCopyFormatterTest {
                         0,
                         1,
                         80,
-                        Mode.SINGLE_LINE),
-                "Inspect io.shafthq.chaosterm.core.TerminalCopyFormatter");
+                        Mode.SINGLE_LINE)).isEqualTo("Inspect io.shafthq.chaosterm.core.TerminalCopyFormatter");
     }
 }

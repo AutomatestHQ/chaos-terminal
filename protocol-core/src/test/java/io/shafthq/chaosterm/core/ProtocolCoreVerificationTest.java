@@ -1,5 +1,6 @@
 package io.shafthq.chaosterm.core;
 
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
@@ -973,27 +974,27 @@ public final class ProtocolCoreVerificationTest {
         // ADV3-02: WsEnvelopeCodec must serialize partialReplay independently from isReplay (defaulting to false)
         WsEnvelope smallReplay = WsEnvelope.sessionOutput("s1", "dev$ ".getBytes(StandardCharsets.UTF_8), true, false);
         WsEnvelope decodedSmall = WsEnvelopeCodec.decode(WsEnvelopeCodec.encode(smallReplay));
-        org.testng.Assert.assertTrue(Boolean.TRUE.equals(decodedSmall.isReplay()), "isReplay must remain true");
-        org.testng.Assert.assertFalse(decodedSmall.isPartialReplay(), "Uncapped <=256 KiB replay must have partialReplay=false");
+        Assertions.assertThat(Boolean.TRUE.equals(decodedSmall.isReplay())).as("%s", "isReplay must remain true").isTrue();
+        Assertions.assertThat(decodedSmall.isPartialReplay()).as("%s", "Uncapped <=256 KiB replay must have partialReplay=false").isFalse();
 
         WsEnvelope truncatedReplay = WsEnvelope.sessionOutput("s1", "tail".getBytes(StandardCharsets.UTF_8), true, true);
         WsEnvelope decodedTrunc = WsEnvelopeCodec.decode(WsEnvelopeCodec.encode(truncatedReplay));
-        org.testng.Assert.assertTrue(decodedTrunc.isPartialReplay(), "Tail-capped >256 KiB replay must have partialReplay=true");
+        Assertions.assertThat(decodedTrunc.isPartialReplay()).as("%s", "Tail-capped >256 KiB replay must have partialReplay=true").isTrue();
 
         WsEnvelope completeFull = WsEnvelope.sessionReplayComplete("s1", false);
         WsEnvelope decodedCompleteFull = WsEnvelopeCodec.decode(WsEnvelopeCodec.encode(completeFull));
-        org.testng.Assert.assertTrue(Boolean.TRUE.equals(decodedCompleteFull.replayComplete()), "replayComplete must be true");
-        org.testng.Assert.assertFalse(decodedCompleteFull.isPartialReplay(), "Full SESSION_ATTACH replayComplete must clear partialReplay");
+        Assertions.assertThat(Boolean.TRUE.equals(decodedCompleteFull.replayComplete())).as("%s", "replayComplete must be true").isTrue();
+        Assertions.assertThat(decodedCompleteFull.isPartialReplay()).as("%s", "Full SESSION_ATTACH replayComplete must clear partialReplay").isFalse();
 
         // ADV3-04a: ?2026h synchronized output frame must hide cursor throughout sync frame until ?2026l
         AnsiTerminalBuffer syncBuf = new AnsiTerminalBuffer(54, 24, 20_000);
         syncBuf.appendAnsi("dev$ ");
         List<AnsiTerminalBuffer.StyledLine> beforeSync = syncBuf.snapshotLines(true);
-        org.testng.Assert.assertEquals(beforeSync.get(beforeSync.size() - 1).cursorCol(), 5, "Cursor visible before ?2026h");
+        Assertions.assertThat(beforeSync.get(beforeSync.size() - 1).cursorCol()).as("%s", "Cursor visible before ?2026h").isEqualTo(5);
 
         syncBuf.appendAnsi("\u001B[?2026h\u001B[1;20r\u001B[2J\u001B[1;1HPartial Frame...");
         for (AnsiTerminalBuffer.StyledLine sl : syncBuf.snapshotLines(true)) {
-            org.testng.Assert.assertEquals(sl.cursorCol(), -1, "ADV3-04a: Cursor MUST be hidden during ?2026h synchronized frame");
+            Assertions.assertThat(sl.cursorCol()).as("%s", "ADV3-04a: Cursor MUST be hidden during ?2026h synchronized frame").isEqualTo(-1);
         }
 
         syncBuf.appendAnsi("\u001B[20;1HACTIVE_PROMPT> \u001B[?2026l");
@@ -1003,32 +1004,34 @@ public final class ProtocolCoreVerificationTest {
                 restoredCursor = sl.cursorCol();
             }
         }
-        org.testng.Assert.assertEquals(restoredCursor, 15, "ADV3-04a: Cursor restored cleanly after ?2026l");
+        Assertions.assertThat(restoredCursor).as("%s", "ADV3-04a: Cursor restored cleanly after ?2026l").isEqualTo(15);
 
         // ADV3-04b: Regional Indicator flag pair ("🇪🇬abc") & Arabic ZWJ ("ب\u200DتX") cursor cluster resolution
         AnsiTerminalBuffer flagBuf = new AnsiTerminalBuffer(54, 24, 20_000);
         flagBuf.appendAnsi("🇪🇬abc");
         AnsiTerminalBuffer.StyledLine flagLine = flagBuf.snapshotLines(true).get(0);
-        org.testng.Assert.assertEquals(flagLine.cursorCol(), 5);
+        Assertions.assertThat(flagLine.cursorCol()).isEqualTo(5);
         AnsiTerminalBuffer.CursorClusterHit endHit =
                 AnsiTerminalBuffer.resolveCursorCluster(flagLine.plainText(), flagLine.cursorCol());
-        org.testng.Assert.assertFalse(endHit.matched(), "End-of-line cursor after '🇪🇬abc' should append trailing cursor cell");
-        org.testng.Assert.assertEquals(flagLine.plainText().length() + endHit.padSpaces(), 7,
-                "ADV3-04b: End-of-line cursor after '🇪🇬abc' must land on char index 7");
+        Assertions.assertThat(endHit.matched()).as("%s", "End-of-line cursor after '🇪🇬abc' should append trailing cursor cell").isFalse();
+        Assertions.assertThat(flagLine.plainText().length() + endHit.padSpaces())
+                .as("%s", "ADV3-04b: End-of-line cursor after '🇪🇬abc' must land on char index 7")
+                .isEqualTo(7);
         AnsiTerminalBuffer.CursorClusterHit flagCellHit =
                 AnsiTerminalBuffer.resolveCursorCluster(flagLine.plainText(), 0);
-        org.testng.Assert.assertTrue(flagCellHit.matched());
-        org.testng.Assert.assertEquals(flagCellHit.start(), 0);
-        org.testng.Assert.assertEquals(flagCellHit.end(), 4, "Flag cluster spans both Regional Indicator codepoints");
+        Assertions.assertThat(flagCellHit.matched()).isTrue();
+        Assertions.assertThat(flagCellHit.start()).isEqualTo(0);
+        Assertions.assertThat(flagCellHit.end()).as("%s", "Flag cluster spans both Regional Indicator codepoints").isEqualTo(4);
 
         AnsiTerminalBuffer arabBuf = new AnsiTerminalBuffer(54, 24, 20_000);
         arabBuf.appendAnsi("ب\u200DتX\b");
         AnsiTerminalBuffer.StyledLine arabLine = arabBuf.snapshotLines(true).get(0);
         AnsiTerminalBuffer.CursorClusterHit arabHit =
                 AnsiTerminalBuffer.resolveCursorCluster(arabLine.plainText(), arabLine.cursorCol());
-        org.testng.Assert.assertTrue(arabHit.matched());
-        org.testng.Assert.assertEquals(arabLine.plainText().charAt(arabHit.start()), 'X',
-                "ADV3-04b: Non-emoji Arabic ZWJ must not widen or shift cursor off 'X'");
+        Assertions.assertThat(arabHit.matched()).isTrue();
+        Assertions.assertThat(arabLine.plainText().charAt(arabHit.start()))
+                .as("%s", "ADV3-04b: Non-emoji Arabic ZWJ must not widen or shift cursor off 'X'")
+                .isEqualTo('X');
     }
 
     @Test

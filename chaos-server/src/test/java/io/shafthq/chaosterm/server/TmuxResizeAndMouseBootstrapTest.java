@@ -6,7 +6,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -26,49 +26,33 @@ public final class TmuxResizeAndMouseBootstrapTest {
                 : Path.of("chaos-server/src/main/resources/bridges/tmux_raw_bridge.py");
         String src = Files.readString(p, StandardCharsets.UTF_8);
 
-        Assert.assertTrue(src.contains("#{mouse_any_flag}"), "tmux_raw_bridge.py must query mouse_any_flag");
-        Assert.assertTrue(src.contains("#{mouse_sgr_flag}"), "tmux_raw_bridge.py must query mouse_sgr_flag");
-        Assert.assertTrue(src.contains("seq_1002h"), "tmux_raw_bridge.py must emit ?1002h");
-        Assert.assertTrue(src.contains("seq_1006h"), "tmux_raw_bridge.py must emit ?1006h");
-        Assert.assertTrue(src.contains("seq_1049h"), "tmux_raw_bridge.py must emit ?1049h");
-        Assert.assertTrue(src.contains("seq_1h"), "tmux_raw_bridge.py must emit ?1h");
-        Assert.assertTrue(src.contains("seq_2004h"), "tmux_raw_bridge.py must emit ?2004h");
-        Assert.assertTrue(src.contains("seq_25l"), "tmux_raw_bridge.py must emit ?25l");
-        Assert.assertTrue(
-                src.contains("_is_non_exiting_copy_mode_scroll_input"),
-                "tmux_raw_bridge.py must preserve copy-mode on scroll/nav inputs");
-        Assert.assertTrue(
-                src.contains("preserve_copy_mode"),
-                "prepare_active_pane_for_mobile_input must honor preserve_copy_mode");
-        Assert.assertTrue(
-                src.contains("\"window-size\", \"latest\""),
-                "tmux_raw_bridge.py must set window-size latest to prevent multi-client shrink clamping");
-        Assert.assertTrue(
-                src.contains("_SEMVER_BIN_RE"),
-                "tmux_raw_bridge.py must match semver binary names for bracketed paste");
-        Assert.assertTrue(
-                src.contains("_state=[0.0, \"\", False]")
-                        && src.contains("(preserve_copy_mode or not prev_preserved)"),
-                "prepare_active_pane_for_mobile_input must bypass 120ms cache when transitioning scroll -> typing");
-        Assert.assertTrue(
-                src.contains("if size_changed:\n                        tw_after, th_after = query_tmux_window_size()"),
-                "op == 2 fallback resize-window must only fire when size_changed is True");
+        Assertions.assertThat(src.contains("#{mouse_any_flag}")).as("%s", "tmux_raw_bridge.py must query mouse_any_flag").isTrue();
+        Assertions.assertThat(src.contains("#{mouse_sgr_flag}")).as("%s", "tmux_raw_bridge.py must query mouse_sgr_flag").isTrue();
+        Assertions.assertThat(src.contains("seq_1002h")).as("%s", "tmux_raw_bridge.py must emit ?1002h").isTrue();
+        Assertions.assertThat(src.contains("seq_1006h")).as("%s", "tmux_raw_bridge.py must emit ?1006h").isTrue();
+        Assertions.assertThat(src.contains("seq_1049h")).as("%s", "tmux_raw_bridge.py must emit ?1049h").isTrue();
+        Assertions.assertThat(src.contains("seq_1h")).as("%s", "tmux_raw_bridge.py must emit ?1h").isTrue();
+        Assertions.assertThat(src.contains("seq_2004h")).as("%s", "tmux_raw_bridge.py must emit ?2004h").isTrue();
+        Assertions.assertThat(src.contains("seq_25l")).as("%s", "tmux_raw_bridge.py must emit ?25l").isTrue();
+        Assertions.assertThat(src.contains("_is_non_exiting_copy_mode_scroll_input")).as("%s", "tmux_raw_bridge.py must preserve copy-mode on scroll/nav inputs").isTrue();
+        Assertions.assertThat(src.contains("preserve_copy_mode")).as("%s", "prepare_active_pane_for_mobile_input must honor preserve_copy_mode").isTrue();
+        Assertions.assertThat(src.contains("\"window-size\", \"latest\"")).as("%s", "tmux_raw_bridge.py must set window-size latest to prevent multi-client shrink clamping").isTrue();
+        Assertions.assertThat(src.contains("_SEMVER_BIN_RE")).as("%s", "tmux_raw_bridge.py must match semver binary names for bracketed paste").isTrue();
+        Assertions.assertThat(src.contains("_state=[0.0, \"\", False]")
+                        && src.contains("(preserve_copy_mode or not prev_preserved)")).as("%s", "prepare_active_pane_for_mobile_input must bypass 120ms cache when transitioning scroll -> typing").isTrue();
+        Assertions.assertThat(src.contains("if size_changed:\n                        tw_after, th_after = query_tmux_window_size()")).as("%s", "op == 2 fallback resize-window must only fire when size_changed is True").isTrue();
     }
 
     @Test
     public void multiClientResizePolicyAllowsForceRedrawAndBlocksPassiveShrink() {
         // Co-attached desktop viewer blocks passive shrink
-        Assert.assertFalse(
-                TmuxScrollAndResizeProtocol.shouldAllowClientPtyResize(true, false, 140, 42, 60, 24));
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.shouldAllowClientPtyResize(true, false, 140, 42, 60, 24)).isFalse();
         // Explicit user-initiated forceRedraw ALWAYS wins over co-attached desktop viewer
-        Assert.assertTrue(
-                TmuxScrollAndResizeProtocol.shouldAllowClientPtyResize(true, true, 140, 42, 60, 24));
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.shouldAllowClientPtyResize(true, true, 140, 42, 60, 24)).isTrue();
         // Solo mobile viewer is always allowed to resize
-        Assert.assertTrue(
-                TmuxScrollAndResizeProtocol.shouldAllowClientPtyResize(false, false, 140, 42, 60, 24));
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.shouldAllowClientPtyResize(false, false, 140, 42, 60, 24)).isTrue();
         // Growing dimensions allowed even passively
-        Assert.assertTrue(
-                TmuxScrollAndResizeProtocol.shouldAllowClientPtyResize(true, false, 80, 24, 120, 36));
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.shouldAllowClientPtyResize(true, false, 80, 24, 120, 36)).isTrue();
     }
 
     @Test
@@ -80,12 +64,12 @@ public final class TmuxResizeAndMouseBootstrapTest {
         byte[] ctrlU = new byte[] {0x15};
         byte[] typing = "ls\r".getBytes(StandardCharsets.US_ASCII);
 
-        Assert.assertTrue(TmuxScrollAndResizeProtocol.isNonExitingCopyModeScrollInput(sgrWheelUp, 0, sgrWheelUp.length));
-        Assert.assertTrue(TmuxScrollAndResizeProtocol.isNonExitingCopyModeScrollInput(sgrWheelDown, 0, sgrWheelDown.length));
-        Assert.assertTrue(TmuxScrollAndResizeProtocol.isNonExitingCopyModeScrollInput(x10WheelUp, 0, x10WheelUp.length));
-        Assert.assertTrue(TmuxScrollAndResizeProtocol.isNonExitingCopyModeScrollInput(pgUp, 0, pgUp.length));
-        Assert.assertTrue(TmuxScrollAndResizeProtocol.isNonExitingCopyModeScrollInput(ctrlU, 0, ctrlU.length));
-        Assert.assertFalse(TmuxScrollAndResizeProtocol.isNonExitingCopyModeScrollInput(typing, 0, typing.length));
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.isNonExitingCopyModeScrollInput(sgrWheelUp, 0, sgrWheelUp.length)).isTrue();
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.isNonExitingCopyModeScrollInput(sgrWheelDown, 0, sgrWheelDown.length)).isTrue();
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.isNonExitingCopyModeScrollInput(x10WheelUp, 0, x10WheelUp.length)).isTrue();
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.isNonExitingCopyModeScrollInput(pgUp, 0, pgUp.length)).isTrue();
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.isNonExitingCopyModeScrollInput(ctrlU, 0, ctrlU.length)).isTrue();
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.isNonExitingCopyModeScrollInput(typing, 0, typing.length)).isFalse();
     }
 
     @Test
@@ -94,16 +78,16 @@ public final class TmuxResizeAndMouseBootstrapTest {
         // Primary-screen inline Codex/Claude TUI with SGR mouse tracking + hidden cursor
         byte[] seed = TmuxScrollAndResizeProtocol.synthesizeTmuxModeBootstrapAnsi("0\t1\t1\t0\t0\tcodex", shadow);
         String ansi = new String(seed, StandardCharsets.US_ASCII);
-        Assert.assertFalse(ansi.contains("\u001B[?1049h"));
-        Assert.assertTrue(ansi.contains("\u001B[?1002h"));
-        Assert.assertTrue(ansi.contains("\u001B[?1006h"));
-        Assert.assertTrue(ansi.contains("\u001B[?2004h"));
-        Assert.assertTrue(ansi.contains("\u001B[?25l"));
+        Assertions.assertThat(ansi.contains("\u001B[?1049h")).isFalse();
+        Assertions.assertThat(ansi.contains("\u001B[?1002h")).isTrue();
+        Assertions.assertThat(ansi.contains("\u001B[?1006h")).isTrue();
+        Assertions.assertThat(ansi.contains("\u001B[?2004h")).isTrue();
+        Assertions.assertThat(ansi.contains("\u001B[?25l")).isTrue();
 
         shadow.appendAnsi(ansi);
-        Assert.assertEquals(shadow.mouseTrackingMode(), 1002);
-        Assert.assertTrue(shadow.sgrMouseEncoding());
-        Assert.assertTrue(shadow.bracketedPasteMode());
-        Assert.assertFalse(shadow.cursorVisible());
+        Assertions.assertThat(shadow.mouseTrackingMode()).isEqualTo(1002);
+        Assertions.assertThat(shadow.sgrMouseEncoding()).isTrue();
+        Assertions.assertThat(shadow.bracketedPasteMode()).isTrue();
+        Assertions.assertThat(shadow.cursorVisible()).isFalse();
     }
 }

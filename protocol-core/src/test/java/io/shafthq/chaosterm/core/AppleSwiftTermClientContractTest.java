@@ -5,7 +5,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class AppleSwiftTermClientContractTest {
@@ -14,153 +14,115 @@ public final class AppleSwiftTermClientContractTest {
     public void enforcesTls13LeafSpkiAndDualPinRotation() {
         String cur = "1".repeat(64);
         String next = "2".repeat(64);
-        Assert.assertTrue(AppleSwiftTermClientContract.verifyLeafSpkiPinOnly(
-                "TLSv1.3", 1, false, cur, cur, next));
-        Assert.assertTrue(AppleSwiftTermClientContract.verifyLeafSpkiPinOnly(
-                "TLSv1.3", 1, false, next, cur, next));
-        Assert.assertTrue(AppleSwiftTermClientContract.verifyLeafSpkiPinOnly(
-                "TLSv1.3", 1, false, cur.toUpperCase(java.util.Locale.ROOT), cur, null));
-        Assert.assertFalse(AppleSwiftTermClientContract.verifyLeafSpkiPinOnly(
-                "TLSv1.2", 1, false, cur, cur, next));
-        Assert.assertFalse(AppleSwiftTermClientContract.verifyLeafSpkiPinOnly(
-                "TLSv1.3", 2, false, cur, cur, next));
-        Assert.assertFalse(AppleSwiftTermClientContract.verifyLeafSpkiPinOnly(
-                "TLSv1.3", 1, true, cur, cur, next));
-        Assert.assertFalse(AppleSwiftTermClientContract.verifyLeafSpkiPinOnly(
-                "TLSv1.3", 1, false, "3".repeat(64), cur, next));
-        Assert.assertFalse(AppleSwiftTermClientContract.verifyLeafSpkiPinOnly(
-                "TLSv1.3", 1, false, "not-hex", cur, next));
+        Assertions.assertThat(AppleSwiftTermClientContract.verifyLeafSpkiPinOnly(
+                "TLSv1.3", 1, false, cur, cur, next)).isTrue();
+        Assertions.assertThat(AppleSwiftTermClientContract.verifyLeafSpkiPinOnly(
+                "TLSv1.3", 1, false, next, cur, next)).isTrue();
+        Assertions.assertThat(AppleSwiftTermClientContract.verifyLeafSpkiPinOnly(
+                "TLSv1.3", 1, false, cur.toUpperCase(java.util.Locale.ROOT), cur, null)).isTrue();
+        Assertions.assertThat(AppleSwiftTermClientContract.verifyLeafSpkiPinOnly(
+                "TLSv1.2", 1, false, cur, cur, next)).isFalse();
+        Assertions.assertThat(AppleSwiftTermClientContract.verifyLeafSpkiPinOnly(
+                "TLSv1.3", 2, false, cur, cur, next)).isFalse();
+        Assertions.assertThat(AppleSwiftTermClientContract.verifyLeafSpkiPinOnly(
+                "TLSv1.3", 1, true, cur, cur, next)).isFalse();
+        Assertions.assertThat(AppleSwiftTermClientContract.verifyLeafSpkiPinOnly(
+                "TLSv1.3", 1, false, "3".repeat(64), cur, next)).isFalse();
+        Assertions.assertThat(AppleSwiftTermClientContract.verifyLeafSpkiPinOnly(
+                "TLSv1.3", 1, false, "not-hex", cur, next)).isFalse();
     }
 
     @Test
     public void rejectsAppStore254KeepAliveHacksAndHandlesTmuxResume() {
-        Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.resolveIosBackgroundTransition(
-                        Collections.singleton("location"), 5, false));
-        Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.resolveIosBackgroundTransition(
-                        Collections.singleton("audio"), 5, false));
-        Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.resolveIosBackgroundTransition(
-                        Collections.singleton("voip"), 5, false));
-        Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.resolveIosBackgroundTransition(
-                        Collections.emptySet(), -1, false));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.resolveIosBackgroundTransition(
+                        Collections.singleton("location"), 5, false)).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.resolveIosBackgroundTransition(
+                        Collections.singleton("audio"), 5, false)).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.resolveIosBackgroundTransition(
+                        Collections.singleton("voip"), 5, false)).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.resolveIosBackgroundTransition(
+                        Collections.emptySet(), -1, false)).actual();
         Set<String> withNull = new HashSet<>();
         withNull.add(null);
-        Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.resolveIosBackgroundTransition(withNull, 5, false));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.resolveIosBackgroundTransition(withNull, 5, false)).actual();
 
-        Assert.assertEquals(
-                AppleSwiftTermClientContract.resolveIosBackgroundTransition(Collections.emptySet(), 12, false),
-                AppleLifecycleAction.KEEP_SOCKET_ALIVE_IN_GRACE_WINDOW);
-        Assert.assertEquals(
-                AppleSwiftTermClientContract.resolveIosBackgroundTransition(Collections.emptySet(), 28, false),
-                AppleLifecycleAction.FLUSH_PAUSE_AND_RECONNECT_TMUX_ON_FOREGROUND);
-        Assert.assertEquals(
-                AppleSwiftTermClientContract.resolveIosBackgroundTransition(Collections.emptySet(), 45, false),
-                AppleLifecycleAction.FLUSH_PAUSE_AND_RECONNECT_TMUX_ON_FOREGROUND);
-        Assert.assertEquals(
-                AppleSwiftTermClientContract.resolveIosBackgroundTransition(Collections.emptySet(), 120, true),
-                AppleLifecycleAction.KEEP_SOCKET_ALIVE_VIA_PUBLIC_PIP_MONITOR);
+        Assertions.assertThat(AppleSwiftTermClientContract.resolveIosBackgroundTransition(Collections.emptySet(), 12, false)).isEqualTo(AppleLifecycleAction.KEEP_SOCKET_ALIVE_IN_GRACE_WINDOW);
+        Assertions.assertThat(AppleSwiftTermClientContract.resolveIosBackgroundTransition(Collections.emptySet(), 28, false)).isEqualTo(AppleLifecycleAction.FLUSH_PAUSE_AND_RECONNECT_TMUX_ON_FOREGROUND);
+        Assertions.assertThat(AppleSwiftTermClientContract.resolveIosBackgroundTransition(Collections.emptySet(), 45, false)).isEqualTo(AppleLifecycleAction.FLUSH_PAUSE_AND_RECONNECT_TMUX_ON_FOREGROUND);
+        Assertions.assertThat(AppleSwiftTermClientContract.resolveIosBackgroundTransition(Collections.emptySet(), 120, true)).isEqualTo(AppleLifecycleAction.KEEP_SOCKET_ALIVE_VIA_PUBLIC_PIP_MONITOR);
     }
 
     @Test
     public void routesAltScreenKineticScrollAndSelectBypass() {
-        Assert.assertEquals(
-                AppleSwiftTermClientContract.routeTouchDragInAltScreen(true, true, false, 3),
-                "EMIT_SGR_WHEEL_UP_64");
-        Assert.assertEquals(
-                AppleSwiftTermClientContract.routeTouchDragInAltScreen(true, false, false, -2),
-                "EMIT_SGR_WHEEL_DOWN_65");
-        Assert.assertEquals(
-                AppleSwiftTermClientContract.routeTouchDragInAltScreen(true, true, false, 0),
-                "NOOP");
-        Assert.assertEquals(
-                AppleSwiftTermClientContract.routeTouchDragInAltScreen(true, true, true, 3),
-                "LOCAL_SOFT_WRAP_TEXT_SELECTION");
-        Assert.assertEquals(
-                AppleSwiftTermClientContract.routeTouchDragInAltScreen(false, false, false, 3),
-                "SCROLL_PRIMARY_BUFFER");
+        Assertions.assertThat(AppleSwiftTermClientContract.routeTouchDragInAltScreen(true, true, false, 3)).isEqualTo("EMIT_SGR_WHEEL_UP_64");
+        Assertions.assertThat(AppleSwiftTermClientContract.routeTouchDragInAltScreen(true, false, false, -2)).isEqualTo("EMIT_SGR_WHEEL_DOWN_65");
+        Assertions.assertThat(AppleSwiftTermClientContract.routeTouchDragInAltScreen(true, true, false, 0)).isEqualTo("NOOP");
+        Assertions.assertThat(AppleSwiftTermClientContract.routeTouchDragInAltScreen(true, true, true, 3)).isEqualTo("LOCAL_SOFT_WRAP_TEXT_SELECTION");
+        Assertions.assertThat(AppleSwiftTermClientContract.routeTouchDragInAltScreen(false, false, false, 3)).isEqualTo("SCROLL_PRIMARY_BUFFER");
     }
 
     @Test
     public void validates48PtZeroSigwinchDockAndCwe023SafeAttach() {
         String token = AppleSwiftTermClientContract.formatAttachInjectionPayload(
                 48, false, "STAGE", "AGENT_AT", "/var/tmp/chaos-terminal/attachments/spec.pdf");
-        Assert.assertEquals(token, "@/var/tmp/chaos-terminal/attachments/spec.pdf ");
+        Assertions.assertThat(token).isEqualTo("@/var/tmp/chaos-terminal/attachments/spec.pdf ");
 
         String doubleDotName = AppleSwiftTermClientContract.formatAttachInjectionPayload(
                 48, false, "STAGE", "AGENT_AT", "/var/tmp/chaos-terminal/report..v2.pdf");
-        Assert.assertEquals(doubleDotName, "@/var/tmp/chaos-terminal/report..v2.pdf ");
+        Assertions.assertThat(doubleDotName).isEqualTo("@/var/tmp/chaos-terminal/report..v2.pdf ");
 
         String quotedAt = AppleSwiftTermClientContract.formatAttachInjectionPayload(
                 48, false, "STAGE", "AGENT_AT", "/var/tmp/chaos-terminal/my spec.pdf");
-        Assert.assertEquals(quotedAt, "@'/var/tmp/chaos-terminal/my spec.pdf' ");
+        Assertions.assertThat(quotedAt).isEqualTo("@'/var/tmp/chaos-terminal/my spec.pdf' ");
 
         String shellTok = AppleSwiftTermClientContract.formatAttachInjectionPayload(
                 48, false, "CWD", "SHELL", "/tmp/o'reilly.txt");
-        Assert.assertEquals(shellTok, "'/tmp/o'\\''reilly.txt' ");
+        Assertions.assertThat(shellTok).isEqualTo("'/tmp/o'\\''reilly.txt' ");
 
-        Assert.assertEquals(
-                AppleSwiftTermClientContract.formatAttachInjectionPayload(
-                        48, false, "STAGE", "STAGE_ONLY", "/tmp/a.txt"),
-                "");
+        Assertions.assertThat(AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "STAGE_ONLY", "/tmp/a.txt")).isEqualTo("");
 
-        Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
-                        44, false, "STAGE", "AGENT_AT", "/tmp/a.txt"));
-        Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
-                        48, true, "STAGE", "AGENT_AT", "/tmp/a.txt"));
-        Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
-                        48, false, "STAGE", "AGENT_AT", "/tmp/../etc/shadow"));
-        Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
-                        48, false, "STAGE", "AGENT_AT", "/tmp/./a.txt"));
-        Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
-                        48, false, "STAGE", "AGENT_AT", "//etc/passwd"));
-        Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
-                        48, false, "STAGE", "AGENT_AT", "/."));
-        Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
-                        48, false, "STAGE", "AGENT_AT", "/tmp/evil\u0000.txt"));
-        Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
-                        48, false, "STAGE", "AGENT_AT", "/tmp/a.txt\u0000"));
-        Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
-                        48, false, "STAGE", "AGENT_AT", "/tmp/a.txt\n"));
-        Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
-                        48, false, "STAGE", "AGENT_AT", "/tmp/a.txt\u001B"));
-        IllegalArgumentException ctrlEx = Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
-                        48, false, "STAGE", "AGENT_AT", "/tmp/evil\nrm -rf /"));
-        Assert.assertFalse(ctrlEx.getMessage().contains("\n"), "Exception must not echo raw control chars");
-        Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
-                        48, false, "STAGE", "AGENT_AT", "/tmp/evil\u2028line.txt"));
-        Assert.expectThrows(IllegalArgumentException.class,
-                () -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
-                        48, false, "STAGE", "AGENT_AT", "relative/path.txt"));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        44, false, "STAGE", "AGENT_AT", "/tmp/a.txt")).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, true, "STAGE", "AGENT_AT", "/tmp/a.txt")).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "/tmp/../etc/shadow")).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "/tmp/./a.txt")).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "//etc/passwd")).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "/.")).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "/tmp/evil\u0000.txt")).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "/tmp/a.txt\u0000")).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "/tmp/a.txt\n")).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "/tmp/a.txt\u001B")).actual();
+        IllegalArgumentException ctrlEx = Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "/tmp/evil\nrm -rf /")).actual();
+        Assertions.assertThat(ctrlEx.getMessage().contains("\n")).as("%s", "Exception must not echo raw control chars").isFalse();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "/tmp/evil\u2028line.txt")).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AppleSwiftTermClientContract.formatAttachInjectionPayload(
+                        48, false, "STAGE", "AGENT_AT", "relative/path.txt")).actual();
     }
 
     @Test
     public void emitsCaliberV2DrawerTokensWithZeroLegacySapphire() {
         Map<String, String> dark = AppleSwiftTermClientContract.sessionDrawerTokens(true);
-        Assert.assertEquals(dark.get("bg"), "#0F172A");
-        Assert.assertEquals(dark.get("activeTabSurface"), "#162033");
-        Assert.assertEquals(dark.get("ctaAccent"), "#C4162A");
-        Assert.assertFalse(dark.values().contains("#" + "005596"));
+        Assertions.assertThat(dark.get("bg")).isEqualTo("#0F172A");
+        Assertions.assertThat(dark.get("activeTabSurface")).isEqualTo("#162033");
+        Assertions.assertThat(dark.get("ctaAccent")).isEqualTo("#C4162A");
+        Assertions.assertThat(dark.values().contains("#" + "005596")).isFalse();
 
         Map<String, String> light = AppleSwiftTermClientContract.sessionDrawerTokens(false);
-        Assert.assertEquals(light.get("bg"), "#F2F7FC");
-        Assert.assertEquals(light.get("activeTabInk"), "#181D27");
-        Assert.assertEquals(light.get("ctaAccent"), "#C4162A");
-        Assert.assertFalse(light.values().contains("#" + "005596"));
+        Assertions.assertThat(light.get("bg")).isEqualTo("#F2F7FC");
+        Assertions.assertThat(light.get("activeTabInk")).isEqualTo("#181D27");
+        Assertions.assertThat(light.get("ctaAccent")).isEqualTo("#C4162A");
+        Assertions.assertThat(light.values().contains("#" + "005596")).isFalse();
     }
 }

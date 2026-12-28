@@ -8,7 +8,7 @@ import io.shafthq.chaosterm.core.ModifierStateMachine.State;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -20,109 +20,99 @@ public final class CoreBoundaryUnitsTest {
     @Test
     public void clockSkewValidator_asymmetricBoundsOverflowAndNonceCacheEdges() {
         // Negative bounds fail closed
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> ClockSkewValidator.isWithinWindow(1_000L, 1_000L, -1L, 0L));
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> ClockSkewValidator.isWithinWindow(1_000L, 1_000L, 0L, -1L));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> ClockSkewValidator.isWithinWindow(1_000L, 1_000L, -1L, 0L)).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> ClockSkewValidator.isWithinWindow(1_000L, 1_000L, 0L, -1L)).actual();
 
         // Asymmetric inclusive boundaries
-        Assert.assertTrue(ClockSkewValidator.isWithinWindow(1_000L, 900L, 100L, 50L));
-        Assert.assertFalse(ClockSkewValidator.isWithinWindow(1_000L, 899L, 100L, 50L));
-        Assert.assertTrue(ClockSkewValidator.isWithinWindow(1_000L, 1_050L, 100L, 50L));
-        Assert.assertFalse(ClockSkewValidator.isWithinWindow(1_000L, 1_051L, 100L, 50L));
+        Assertions.assertThat(ClockSkewValidator.isWithinWindow(1_000L, 900L, 100L, 50L)).isTrue();
+        Assertions.assertThat(ClockSkewValidator.isWithinWindow(1_000L, 899L, 100L, 50L)).isFalse();
+        Assertions.assertThat(ClockSkewValidator.isWithinWindow(1_000L, 1_050L, 100L, 50L)).isTrue();
+        Assertions.assertThat(ClockSkewValidator.isWithinWindow(1_000L, 1_051L, 100L, 50L)).isFalse();
 
         // Clamping at Long.MIN_VALUE and Long.MAX_VALUE without signed wraparound
-        Assert.assertTrue(ClockSkewValidator.isWithinWindow(Long.MIN_VALUE, Long.MIN_VALUE, 10_000L, 0L));
-        Assert.assertFalse(ClockSkewValidator.isWithinWindow(Long.MIN_VALUE, Long.MIN_VALUE + 1L, 10_000L, 0L));
-        Assert.assertTrue(ClockSkewValidator.isWithinWindow(Long.MAX_VALUE, Long.MAX_VALUE, 0L, 10_000L));
-        Assert.assertFalse(ClockSkewValidator.isWithinWindow(Long.MAX_VALUE, Long.MAX_VALUE - 1L, 0L, 10_000L));
+        Assertions.assertThat(ClockSkewValidator.isWithinWindow(Long.MIN_VALUE, Long.MIN_VALUE, 10_000L, 0L)).isTrue();
+        Assertions.assertThat(ClockSkewValidator.isWithinWindow(Long.MIN_VALUE, Long.MIN_VALUE + 1L, 10_000L, 0L)).isFalse();
+        Assertions.assertThat(ClockSkewValidator.isWithinWindow(Long.MAX_VALUE, Long.MAX_VALUE, 0L, 10_000L)).isTrue();
+        Assertions.assertThat(ClockSkewValidator.isWithinWindow(Long.MAX_VALUE, Long.MAX_VALUE - 1L, 0L, 10_000L)).isFalse();
 
         // NonceReplayCache constructor bounds
-        Assert.expectThrows(IllegalArgumentException.class, () -> new NonceReplayCache(0, 1_000L));
-        Assert.expectThrows(IllegalArgumentException.class, () -> new NonceReplayCache(-5, 1_000L));
-        Assert.expectThrows(IllegalArgumentException.class, () -> new NonceReplayCache(4, 0L));
-        Assert.expectThrows(IllegalArgumentException.class, () -> new NonceReplayCache(4, -10L));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> new NonceReplayCache(0, 1_000L)).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> new NonceReplayCache(-5, 1_000L)).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> new NonceReplayCache(4, 0L)).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> new NonceReplayCache(4, -10L)).actual();
 
         // Validation, minHexChars floor, exact expiry boundary, Long.MAX_VALUE clamp, and clear()
         NonceReplayCache cache = new NonceReplayCache(2, 5_000L);
-        Assert.assertEquals(cache.recordIfFresh(null, 1_000L, 1), Verdict.INVALID_NONCE);
-        Assert.assertEquals(cache.recordIfFresh("   ", 1_000L, 1), Verdict.INVALID_NONCE);
-        Assert.assertEquals(cache.recordIfFresh("a".repeat(513), 1_000L, 1), Verdict.INVALID_NONCE);
-        Assert.assertEquals(cache.recordIfFresh("0g", 1_000L, 1), Verdict.INVALID_NONCE);
+        Assertions.assertThat(cache.recordIfFresh(null, 1_000L, 1)).isEqualTo(Verdict.INVALID_NONCE);
+        Assertions.assertThat(cache.recordIfFresh("   ", 1_000L, 1)).isEqualTo(Verdict.INVALID_NONCE);
+        Assertions.assertThat(cache.recordIfFresh("a".repeat(513), 1_000L, 1)).isEqualTo(Verdict.INVALID_NONCE);
+        Assertions.assertThat(cache.recordIfFresh("0g", 1_000L, 1)).isEqualTo(Verdict.INVALID_NONCE);
 
-        Assert.assertEquals(cache.recordIfFresh("  AB  ", 1_000L, 0), Verdict.ACCEPTED);
-        Assert.assertEquals(cache.recordIfFresh("ab", 5_999L, 2), Verdict.REPLAYED);
+        Assertions.assertThat(cache.recordIfFresh("  AB  ", 1_000L, 0)).isEqualTo(Verdict.ACCEPTED);
+        Assertions.assertThat(cache.recordIfFresh("ab", 5_999L, 2)).isEqualTo(Verdict.REPLAYED);
         // Exact expiry (expiry == nowMs) allows reuse
-        Assert.assertEquals(cache.recordIfFresh("ab", 6_000L, 2), Verdict.ACCEPTED);
+        Assertions.assertThat(cache.recordIfFresh("ab", 6_000L, 2)).isEqualTo(Verdict.ACCEPTED);
 
         // Overflow clamp on expiry computation near Long.MAX_VALUE
-        Assert.assertEquals(cache.recordIfFresh("cd", Long.MAX_VALUE - 10L, 2), Verdict.ACCEPTED);
-        Assert.assertEquals(cache.size(), 2);
+        Assertions.assertThat(cache.recordIfFresh("cd", Long.MAX_VALUE - 10L, 2)).isEqualTo(Verdict.ACCEPTED);
+        Assertions.assertThat(cache.size()).isEqualTo(2);
         // CACHE_FULL when maxTrackedNonces live entries have not expired
-        Assert.assertEquals(cache.recordIfFresh("ef", 6_500L, 2), Verdict.CACHE_FULL);
+        Assertions.assertThat(cache.recordIfFresh("ef", 6_500L, 2)).isEqualTo(Verdict.CACHE_FULL);
         // Next lookup at full capacity lazily prunes expired "ab" before checking "cd"
-        Assert.assertEquals(cache.recordIfFresh("cd", Long.MAX_VALUE - 1L, 2), Verdict.REPLAYED);
-        Assert.assertEquals(cache.size(), 1);
+        Assertions.assertThat(cache.recordIfFresh("cd", Long.MAX_VALUE - 1L, 2)).isEqualTo(Verdict.REPLAYED);
+        Assertions.assertThat(cache.size()).isEqualTo(1);
 
         cache.clear();
-        Assert.assertEquals(cache.size(), 0);
-        Assert.assertEquals(cache.recordIfFresh("cd", Long.MAX_VALUE - 1L, 2), Verdict.ACCEPTED);
+        Assertions.assertThat(cache.size()).isEqualTo(0);
+        Assertions.assertThat(cache.recordIfFresh("cd", Long.MAX_VALUE - 1L, 2)).isEqualTo(Verdict.ACCEPTED);
     }
 
     @Test
     public void macNormalizer_bareBsdBytesAndReservedHelperBoundaries() {
         // normalize(String) accepts standard uniform colon/hyphen and bare 12-hex, rejects mixed separators
-        Assert.assertEquals(MacNormalizer.normalize("A4B1C2D3E4F5"), "a4:b1:c2:d3:e4:f5");
-        Assert.assertEquals(MacNormalizer.normalize("  A4-B1-C2-D3-E4-F5 "), "a4:b1:c2:d3:e4:f5");
+        Assertions.assertThat(MacNormalizer.normalize("A4B1C2D3E4F5")).isEqualTo("a4:b1:c2:d3:e4:f5");
+        Assertions.assertThat(MacNormalizer.normalize("  A4-B1-C2-D3-E4-F5 ")).isEqualTo("a4:b1:c2:d3:e4:f5");
         for (String bad : List.of("", "a4:b1-c2:d3-e4:f5", "a4b1c2d3e4", "a4b1c2d3e4f500", "g4b1c2d3e4f5", "000000000000", "ffffffffffff", "020000000000")) {
-            Assert.expectThrows(IllegalArgumentException.class, () -> MacNormalizer.normalize(bad));
+            Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> MacNormalizer.normalize(bad)).actual();
         }
-        Assert.expectThrows(IllegalArgumentException.class, () -> MacNormalizer.normalize(null));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> MacNormalizer.normalize(null)).actual();
 
         // normalizeBsdOrStandard(String)
-        Assert.assertEquals(MacNormalizer.normalizeBsdOrStandard("24:fc:e5:4:5:6"), "24:fc:e5:04:05:06");
-        Assert.assertEquals(MacNormalizer.normalizeBsdOrStandard("24-FC-E5-A-B-c"), "24:fc:e5:0a:0b:0c");
-        Assert.assertEquals(MacNormalizer.normalizeBsdOrStandard("24:fc:e5:04:05:06"), "24:fc:e5:04:05:06");
+        Assertions.assertThat(MacNormalizer.normalizeBsdOrStandard("24:fc:e5:4:5:6")).isEqualTo("24:fc:e5:04:05:06");
+        Assertions.assertThat(MacNormalizer.normalizeBsdOrStandard("24-FC-E5-A-B-c")).isEqualTo("24:fc:e5:0a:0b:0c");
+        Assertions.assertThat(MacNormalizer.normalizeBsdOrStandard("24:fc:e5:04:05:06")).isEqualTo("24:fc:e5:04:05:06");
         for (String bad : List.of("", "   ", "24fce5040506", "24:fc-e5:4:5:6", "24:fc:e5:4:5", "24:fc:e5:4:5:6:7", "24:fc:e5:123:5:6", "24:fc:e5::5:6", "24:fc:e5:z:5:6", "0:0:0:0:0:0", "ff:ff:ff:ff:ff:ff", "2:0:0:0:0:0")) {
-            Assert.expectThrows(IllegalArgumentException.class, () -> MacNormalizer.normalizeBsdOrStandard(bad));
+            Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> MacNormalizer.normalizeBsdOrStandard(bad)).actual();
         }
-        Assert.expectThrows(IllegalArgumentException.class, () -> MacNormalizer.normalizeBsdOrStandard(null));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> MacNormalizer.normalizeBsdOrStandard(null)).actual();
 
         // normalizeBytes(byte[])
-        Assert.assertEquals(
-                MacNormalizer.normalizeBytes(new byte[]{(byte) 0xA4, 0x0B, (byte) 0xC2, 0x00, 0x11, (byte) 0xFF}),
-                "a4:0b:c2:00:11:ff");
-        Assert.expectThrows(IllegalArgumentException.class, () -> MacNormalizer.normalizeBytes(null));
-        Assert.expectThrows(IllegalArgumentException.class, () -> MacNormalizer.normalizeBytes(new byte[5]));
-        Assert.expectThrows(IllegalArgumentException.class, () -> MacNormalizer.normalizeBytes(new byte[7]));
-        Assert.expectThrows(IllegalArgumentException.class, () -> MacNormalizer.normalizeBytes(new byte[6]));
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> MacNormalizer.normalizeBytes(new byte[]{-1, -1, -1, -1, -1, -1}));
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> MacNormalizer.normalizeBytes(new byte[]{0x02, 0, 0, 0, 0, 0}));
+        Assertions.assertThat(MacNormalizer.normalizeBytes(new byte[]{(byte) 0xA4, 0x0B, (byte) 0xC2, 0x00, 0x11, (byte) 0xFF})).isEqualTo("a4:0b:c2:00:11:ff");
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> MacNormalizer.normalizeBytes(null)).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> MacNormalizer.normalizeBytes(new byte[5])).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> MacNormalizer.normalizeBytes(new byte[7])).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> MacNormalizer.normalizeBytes(new byte[6])).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> MacNormalizer.normalizeBytes(new byte[]{-1, -1, -1, -1, -1, -1})).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> MacNormalizer.normalizeBytes(new byte[]{0x02, 0, 0, 0, 0, 0})).actual();
 
         // isZeroOrBroadcast(String)
-        Assert.assertTrue(MacNormalizer.isZeroOrBroadcast(null));
-        Assert.assertTrue(MacNormalizer.isZeroOrBroadcast("00-00-00-00-00-00"));
-        Assert.assertTrue(MacNormalizer.isZeroOrBroadcast("  FF:FF:FF:FF:FF:FF "));
-        Assert.assertTrue(MacNormalizer.isZeroOrBroadcast("02-00-00-00-00-00"));
-        Assert.assertFalse(MacNormalizer.isZeroOrBroadcast("a4:b1:c2:d3:e4:f5"));
+        Assertions.assertThat(MacNormalizer.isZeroOrBroadcast(null)).isTrue();
+        Assertions.assertThat(MacNormalizer.isZeroOrBroadcast("00-00-00-00-00-00")).isTrue();
+        Assertions.assertThat(MacNormalizer.isZeroOrBroadcast("  FF:FF:FF:FF:FF:FF ")).isTrue();
+        Assertions.assertThat(MacNormalizer.isZeroOrBroadcast("02-00-00-00-00-00")).isTrue();
+        Assertions.assertThat(MacNormalizer.isZeroOrBroadcast("a4:b1:c2:d3:e4:f5")).isFalse();
     }
 
     @Test
     public void modifierStateMachine_nullGuardsClockJumpListenerSuppressionAndChordParams() {
-        Assert.assertEquals(ModifierStateMachine.DOUBLE_TAP_LOCK_WINDOW_MS, 320L);
-        Assert.assertEquals(ModifierStateMachine.LONG_PRESS_LOCK_THRESHOLD_MS, 350L);
+        Assertions.assertThat(ModifierStateMachine.DOUBLE_TAP_LOCK_WINDOW_MS).isEqualTo(320L);
+        Assertions.assertThat(ModifierStateMachine.LONG_PRESS_LOCK_THRESHOLD_MS).isEqualTo(350L);
 
         // Null clock falls back cleanly to monotonic system clock
         ModifierStateMachine fallback = new ModifierStateMachine(null);
-        Assert.assertEquals(fallback.onTap(Modifier.CTRL), State.LATCHED);
+        Assertions.assertThat(fallback.onTap(Modifier.CTRL)).isEqualTo(State.LATCHED);
         fallback.clearAll();
-        Assert.assertFalse(fallback.hasAnyActive());
+        Assertions.assertThat(fallback.hasAnyActive()).isFalse();
 
         AtomicLong clock = new AtomicLong(5_000L);
         ModifierStateMachine sm = new ModifierStateMachine(clock::get);
@@ -130,46 +120,46 @@ public final class CoreBoundaryUnitsTest {
         sm.setListener((c, a, s) -> notifications.incrementAndGet());
 
         // Null modifier arguments fail fast
-        Assert.expectThrows(NullPointerException.class, () -> sm.stateOf(null));
-        Assert.expectThrows(NullPointerException.class, () -> sm.onTap(null));
-        Assert.expectThrows(NullPointerException.class, () -> sm.onLongPress(null));
+        Assertions.assertThatExceptionOfType(NullPointerException.class).isThrownBy(() -> sm.stateOf(null)).actual();
+        Assertions.assertThatExceptionOfType(NullPointerException.class).isThrownBy(() -> sm.onTap(null)).actual();
+        Assertions.assertThatExceptionOfType(NullPointerException.class).isThrownBy(() -> sm.onLongPress(null)).actual();
 
         // No-op clears must not fire listener
         sm.clearLatchedOnly();
         sm.clearAll();
-        Assert.assertEquals(notifications.get(), 0);
+        Assertions.assertThat(notifications.get()).isEqualTo(0);
 
         // Backward clock jump (elapsed < 0) unlatches to OFF instead of erroneously locking
-        Assert.assertEquals(sm.onTap(Modifier.CTRL), State.LATCHED);
+        Assertions.assertThat(sm.onTap(Modifier.CTRL)).isEqualTo(State.LATCHED);
         clock.set(4_999L);
-        Assert.assertEquals(sm.onTap(Modifier.CTRL), State.OFF);
-        Assert.assertEquals(notifications.get(), 2);
+        Assertions.assertThat(sm.onTap(Modifier.CTRL)).isEqualTo(State.OFF);
+        Assertions.assertThat(notifications.get()).isEqualTo(2);
 
         // Clearing listener stops further callbacks
         sm.setListener(null);
-        Assert.assertEquals(sm.onTap(Modifier.ALT), State.LATCHED);
-        Assert.assertEquals(notifications.get(), 2);
+        Assertions.assertThat(sm.onTap(Modifier.ALT)).isEqualTo(State.LATCHED);
+        Assertions.assertThat(notifications.get()).isEqualTo(2);
 
         // Exact 320ms inclusive double-tap lock boundary vs 321ms unlock boundary
         sm.clearAll();
         clock.set(10_000L);
-        Assert.assertEquals(sm.onTap(Modifier.CTRL), State.LATCHED);
+        Assertions.assertThat(sm.onTap(Modifier.CTRL)).isEqualTo(State.LATCHED);
         clock.set(10_320L);
-        Assert.assertEquals(sm.onTap(Modifier.CTRL), State.LOCKED);
-        Assert.assertEquals(sm.onTap(Modifier.CTRL), State.OFF);
+        Assertions.assertThat(sm.onTap(Modifier.CTRL)).isEqualTo(State.LOCKED);
+        Assertions.assertThat(sm.onTap(Modifier.CTRL)).isEqualTo(State.OFF);
 
         clock.set(11_000L);
-        Assert.assertEquals(sm.onTap(Modifier.SHIFT), State.LATCHED);
+        Assertions.assertThat(sm.onTap(Modifier.SHIFT)).isEqualTo(State.LATCHED);
         clock.set(11_321L);
-        Assert.assertEquals(sm.onTap(Modifier.SHIFT), State.OFF);
+        Assertions.assertThat(sm.onTap(Modifier.SHIFT)).isEqualTo(State.OFF);
 
         // onLongPress locks immediately and survives consumeForKeyDispatch while latched ALT clears
-        Assert.assertEquals(sm.onLongPress(Modifier.CTRL), State.LOCKED);
-        Assert.assertEquals(sm.onTap(Modifier.ALT), State.LATCHED);
+        Assertions.assertThat(sm.onLongPress(Modifier.CTRL)).isEqualTo(State.LOCKED);
+        Assertions.assertThat(sm.onTap(Modifier.ALT)).isEqualTo(State.LATCHED);
         Chord dispatched = sm.consumeForKeyDispatch();
-        Assert.assertEquals(dispatched, new Chord(true, true, false));
-        Assert.assertEquals(sm.stateOf(Modifier.CTRL), State.LOCKED);
-        Assert.assertEquals(sm.stateOf(Modifier.ALT), State.OFF);
+        Assertions.assertThat(dispatched).isEqualTo(new Chord(true, true, false));
+        Assertions.assertThat(sm.stateOf(Modifier.CTRL)).isEqualTo(State.LOCKED);
+        Assertions.assertThat(sm.stateOf(Modifier.ALT)).isEqualTo(State.OFF);
 
         // Exhaustive Chord helper flags & xterm modifier parameter (1..8)
         for (int mask = 0; mask < 8; mask++) {
@@ -177,24 +167,24 @@ public final class CoreBoundaryUnitsTest {
             boolean alt = (mask & 2) != 0;
             boolean ctrl = (mask & 4) != 0;
             Chord ch = new Chord(ctrl, alt, shift);
-            Assert.assertEquals(ch.anyActive(), mask != 0);
-            Assert.assertEquals(ch.ctrlOrAltActive(), ctrl || alt);
-            Assert.assertEquals(ch.xtermModParam(), 1 + mask);
+            Assertions.assertThat(ch.anyActive()).isEqualTo(mask != 0);
+            Assertions.assertThat(ch.ctrlOrAltActive()).isEqualTo(ctrl || alt);
+            Assertions.assertThat(ch.xtermModParam()).isEqualTo(1 + mask);
         }
     }
 
     @Test
     public void terminalAgentPatterns_stripAnsiAndContractionGuard() {
         String raw = "\u001B[31mHello\u001B[0m \u001B]0;title\u0007World\u001BP1$r\u001B\\!\u009B1m";
-        Assert.assertEquals(TerminalAgentPatterns.stripAnsiSequences(raw), "Hello World!");
-        Assert.assertEquals(TerminalAgentPatterns.stripAnsiSequences(null), "");
-        Assert.assertEquals(TerminalAgentPatterns.stripAnsiSequences(""), "");
+        Assertions.assertThat(TerminalAgentPatterns.stripAnsiSequences(raw)).isEqualTo("Hello World!");
+        Assertions.assertThat(TerminalAgentPatterns.stripAnsiSequences(null)).isEqualTo("");
+        Assertions.assertThat(TerminalAgentPatterns.stripAnsiSequences("")).isEqualTo("");
         // Plain text fast path returns identical value
         String plain = "don't stop 'quoted'";
-        Assert.assertSame(TerminalAgentPatterns.stripAnsiSequences(plain), plain);
+        Assertions.assertThat(TerminalAgentPatterns.stripAnsiSequences(plain)).isSameAs(plain);
         // RETRO-CARBON-03: Contraction preserved while standalone single-quoted span stripped
         String cleaned =
                 TerminalAgentPatterns.INLINE_CODE_OR_DOUBLE_QUOTED_SPAN.matcher(plain).replaceAll("");
-        Assert.assertEquals(cleaned, "don't stop ");
+        Assertions.assertThat(cleaned).isEqualTo("don't stop ");
     }
 }

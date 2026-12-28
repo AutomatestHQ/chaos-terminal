@@ -13,7 +13,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class SessionFileAttachmentRegressionTest {
@@ -31,32 +31,28 @@ public final class SessionFileAttachmentRegressionTest {
 
   @Test
   public void injectFormatCodecAndAtPathFormatting() {
-    Assert.assertEquals(FilePasteWireProtocol.normalizeInjectFormat(null), FilePasteWireProtocol.FORMAT_SHELL_PATH);
-    Assert.assertEquals(FilePasteWireProtocol.normalizeInjectFormat("UNKNOWN"), FilePasteWireProtocol.FORMAT_SHELL_PATH);
-    Assert.assertEquals(FilePasteWireProtocol.normalizeInjectFormat("agent_at"), FilePasteWireProtocol.FORMAT_AGENT_AT_PATH);
-    Assert.assertEquals(FilePasteWireProtocol.normalizeInjectFormat("stage_only"), FilePasteWireProtocol.FORMAT_STAGE_ONLY);
+    Assertions.assertThat(FilePasteWireProtocol.normalizeInjectFormat(null)).isEqualTo(FilePasteWireProtocol.FORMAT_SHELL_PATH);
+    Assertions.assertThat(FilePasteWireProtocol.normalizeInjectFormat("UNKNOWN")).isEqualTo(FilePasteWireProtocol.FORMAT_SHELL_PATH);
+    Assertions.assertThat(FilePasteWireProtocol.normalizeInjectFormat("agent_at")).isEqualTo(FilePasteWireProtocol.FORMAT_AGENT_AT_PATH);
+    Assertions.assertThat(FilePasteWireProtocol.normalizeInjectFormat("stage_only")).isEqualTo(FilePasteWireProtocol.FORMAT_STAGE_ONLY);
 
     String legacyJson = FilePasteWireProtocol.encodeBegin("t1", "b1", 0, 1, "a.txt", "text/plain", 4L, FilePasteWireProtocol.TARGET_STAGE, true);
     Map<String, Object> decLegacy = FilePasteWireProtocol.decodeControl(legacyJson);
-    Assert.assertEquals(FilePasteWireProtocol.str(decLegacy, "injectFormat"), FilePasteWireProtocol.FORMAT_SHELL_PATH);
-    Assert.assertTrue(FilePasteWireProtocol.bool(decLegacy, "injectToPty"));
+    Assertions.assertThat(FilePasteWireProtocol.str(decLegacy, "injectFormat")).isEqualTo(FilePasteWireProtocol.FORMAT_SHELL_PATH);
+    Assertions.assertThat(FilePasteWireProtocol.bool(decLegacy, "injectToPty")).isTrue();
 
     String stageJson = FilePasteWireProtocol.encodeBegin("t2", "b1", 0, 1, "a.txt", "text/plain", 4L,
         FilePasteWireProtocol.TARGET_STAGE, true, FilePasteWireProtocol.FORMAT_STAGE_ONLY);
     Map<String, Object> decStage = FilePasteWireProtocol.decodeControl(stageJson);
-    Assert.assertEquals(FilePasteWireProtocol.str(decStage, "injectFormat"), FilePasteWireProtocol.FORMAT_STAGE_ONLY);
-    Assert.assertFalse(FilePasteWireProtocol.bool(decStage, "injectToPty"));
+    Assertions.assertThat(FilePasteWireProtocol.str(decStage, "injectFormat")).isEqualTo(FilePasteWireProtocol.FORMAT_STAGE_ONLY);
+    Assertions.assertThat(FilePasteWireProtocol.bool(decStage, "injectToPty")).isFalse();
 
-    Assert.assertEquals(FilePasteWireProtocol.formatAgentAtPathToken("/tmp/a.png", false), "@/tmp/a.png");
-    Assert.assertEquals(FilePasteWireProtocol.formatAgentAtPathToken("/tmp/my file's.png", false), "@'/tmp/my file'\\''s.png'");
-    Assert.assertEquals(FilePasteWireProtocol.formatAgentAtPathToken("C:\\tmp\\my file's.png", true), "'@C:\\tmp\\my file''s.png'");
+    Assertions.assertThat(FilePasteWireProtocol.formatAgentAtPathToken("/tmp/a.png", false)).isEqualTo("@/tmp/a.png");
+    Assertions.assertThat(FilePasteWireProtocol.formatAgentAtPathToken("/tmp/my file's.png", false)).isEqualTo("@'/tmp/my file'\\''s.png'");
+    Assertions.assertThat(FilePasteWireProtocol.formatAgentAtPathToken("C:\\tmp\\my file's.png", true)).isEqualTo("'@C:\\tmp\\my file''s.png'");
 
-    Assert.assertEquals(
-        FilePasteWireProtocol.formatBatchInjectionPayload(List.of("/tmp/a.png", "/tmp/b c.txt"), false, false, FilePasteWireProtocol.FORMAT_AGENT_AT_PATH),
-        "@/tmp/a.png @'/tmp/b c.txt' ");
-    Assert.assertEquals(
-        FilePasteWireProtocol.formatBatchInjectionPayload(List.of("/tmp/a.png"), true, false, FilePasteWireProtocol.FORMAT_STAGE_ONLY),
-        "");
+    Assertions.assertThat(FilePasteWireProtocol.formatBatchInjectionPayload(List.of("/tmp/a.png", "/tmp/b c.txt"), false, false, FilePasteWireProtocol.FORMAT_AGENT_AT_PATH)).isEqualTo("@/tmp/a.png @'/tmp/b c.txt' ");
+    Assertions.assertThat(FilePasteWireProtocol.formatBatchInjectionPayload(List.of("/tmp/a.png"), true, false, FilePasteWireProtocol.FORMAT_STAGE_ONLY)).isEqualTo("");
   }
 
   @Test
@@ -64,30 +60,28 @@ public final class SessionFileAttachmentRegressionTest {
     Path tmp = Files.createTempDirectory("ct-xdg-test");
     Path xdg = tmp.resolve("xdg-cache");
     Path resolved = RemoteFilePasteStore.resolveDefaultStagingRoot(Map.of("XDG_CACHE_HOME", xdg.toString()), false, true);
-    Assert.assertEquals(resolved, xdg.resolve("chaos-terminal").resolve("attachments").toAbsolutePath().normalize());
-    Assert.assertTrue(Files.isDirectory(resolved));
+    Assertions.assertThat(resolved).isEqualTo(xdg.resolve("chaos-terminal").resolve("attachments").toAbsolutePath().normalize());
+    Assertions.assertThat(Files.isDirectory(resolved)).isTrue();
 
     Path localApp = tmp.resolve("localappdata");
     Path winResolved = RemoteFilePasteStore.resolveDefaultStagingRoot(
         Map.of("XDG_CACHE_HOME", xdg.toString(), "LOCALAPPDATA", localApp.toString()), true, false);
-    Assert.assertEquals(winResolved, localApp.resolve("ChaosTerminal").resolve("paste").toAbsolutePath().normalize());
+    Assertions.assertThat(winResolved).isEqualTo(localApp.resolve("ChaosTerminal").resolve("paste").toAbsolutePath().normalize());
 
     // Malformed XDG_CACHE_HOME (NUL byte) must fall back cleanly without uncaught InvalidPathException.
     Path fallbackResolved = RemoteFilePasteStore.resolveDefaultStagingRoot(Map.of("XDG_CACHE_HOME", "/bad\0path"), false, true);
-    Assert.assertTrue(Files.isDirectory(fallbackResolved));
+    Assertions.assertThat(Files.isDirectory(fallbackResolved)).isTrue();
 
     // safeTok must not collide distinct non-alnum session IDs like "s:1" vs "s/1" and must bound length <= NAME_MAX.
-    Assert.assertNotEquals(RemoteFilePasteStore.safeTok("s:1"), RemoteFilePasteStore.safeTok("s/1"));
-    Assert.assertEquals(RemoteFilePasteStore.safeTok("s1"), "s1");
-    Assert.assertTrue(RemoteFilePasteStore.safeTok("a".repeat(250) + ":").length() <= 100);
+    Assertions.assertThat(RemoteFilePasteStore.safeTok("s:1")).isNotEqualTo(RemoteFilePasteStore.safeTok("s/1"));
+    Assertions.assertThat(RemoteFilePasteStore.safeTok("s1")).isEqualTo("s1");
+    Assertions.assertThat(RemoteFilePasteStore.safeTok("a".repeat(250) + ":").length() <= 100).isTrue();
 
     Path inside = resolved.resolve("s1").resolve("file.txt");
-    Assert.assertEquals(
-        RemoteFilePasteStore.requireWithinRoot(resolved, inside),
-        Path.of(inside.toFile().getCanonicalPath()));
-    Assert.assertThrows(IOException.class, () ->
+    Assertions.assertThat(RemoteFilePasteStore.requireWithinRoot(resolved, inside)).isEqualTo(Path.of(inside.toFile().getCanonicalPath()));
+    Assertions.assertThatExceptionOfType(IOException.class).isThrownBy(() ->
         RemoteFilePasteStore.requireWithinRoot(resolved, resolved.resolve("..").resolve("escape.txt")));
-    Assert.assertThrows(IOException.class, () ->
+    Assertions.assertThatExceptionOfType(IOException.class).isThrownBy(() ->
         RemoteFilePasteStore.requireWithinRoot(resolved, Path.of(resolved.toString() + "-sibling").resolve("x.txt")));
   }
 
@@ -107,9 +101,9 @@ public final class SessionFileAttachmentRegressionTest {
     WsEnvelope ack1 = store.handleFrame("c1", WsEnvelope.filePaste("r3", "s1",
         FilePasteWireProtocol.encodeEnd("tx1", 1, data.length, sha), null));
     Map<String, Object> m1 = FilePasteWireProtocol.decodeControl(ack1.data());
-    Assert.assertTrue(FilePasteWireProtocol.bool(m1, "injectedToPty"));
-    Assert.assertTrue(FilePasteWireProtocol.str(m1, "formattedShellArg").startsWith("@"));
-    Assert.assertTrue(gw.injected.toString(StandardCharsets.UTF_8).startsWith("@"));
+    Assertions.assertThat(FilePasteWireProtocol.bool(m1, "injectedToPty")).isTrue();
+    Assertions.assertThat(FilePasteWireProtocol.str(m1, "formattedShellArg").startsWith("@")).isTrue();
+    Assertions.assertThat(gw.injected.toString(StandardCharsets.UTF_8).startsWith("@")).isTrue();
 
     gw.injected.reset();
     store.handleFrame("c1", WsEnvelope.filePaste("r4", "s2",
@@ -120,14 +114,14 @@ public final class SessionFileAttachmentRegressionTest {
     WsEnvelope ack2 = store.handleFrame("c1", WsEnvelope.filePaste("r6", "s2",
         FilePasteWireProtocol.encodeEnd("tx2", 1, data.length, sha), null));
     Map<String, Object> m2 = FilePasteWireProtocol.decodeControl(ack2.data());
-    Assert.assertFalse(FilePasteWireProtocol.bool(m2, "injectedToPty"));
-    Assert.assertEquals(gw.injected.size(), 0);
+    Assertions.assertThat(FilePasteWireProtocol.bool(m2, "injectedToPty")).isFalse();
+    Assertions.assertThat(gw.injected.size()).isEqualTo(0);
 
-    Assert.assertTrue(Files.exists(root.resolve("stage").resolve("s1")));
-    Assert.assertTrue(Files.exists(root.resolve("stage").resolve("s2")));
+    Assertions.assertThat(Files.exists(root.resolve("stage").resolve("s1"))).isTrue();
+    Assertions.assertThat(Files.exists(root.resolve("stage").resolve("s2"))).isTrue();
     store.purgeSessionStaging("s1");
-    Assert.assertFalse(Files.exists(root.resolve("stage").resolve("s1")));
-    Assert.assertTrue(Files.exists(root.resolve("stage").resolve("s2")));
+    Assertions.assertThat(Files.exists(root.resolve("stage").resolve("s1"))).isFalse();
+    Assertions.assertThat(Files.exists(root.resolve("stage").resolve("s2"))).isTrue();
 
     // Mixed injectFormat within the same batchId must fail closed with BATCH_CONFLICT.
     store.handleFrame("c1", WsEnvelope.filePaste("m1", "s2",
@@ -144,7 +138,7 @@ public final class SessionFileAttachmentRegressionTest {
         FilePasteWireProtocol.encodeChunk("txm1", 0, data.length), Base64.getEncoder().encodeToString(data)));
     WsEnvelope conflict = store.handleFrame("c1", WsEnvelope.filePaste("m6", "s2",
         FilePasteWireProtocol.encodeEnd("txm1", 1, data.length, sha), null));
-    Assert.assertEquals(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(conflict.data()), "code"), "BATCH_CONFLICT");
+    Assertions.assertThat(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(conflict.data()), "code")).isEqualTo("BATCH_CONFLICT");
 
     // STAGE_ONLY slot 0 followed by SHELL slot 1 in same batchId must also fail closed with BATCH_CONFLICT.
     store.handleFrame("c1", WsEnvelope.filePaste("m7", "s2",
@@ -161,7 +155,7 @@ public final class SessionFileAttachmentRegressionTest {
         FilePasteWireProtocol.encodeChunk("txs1", 0, data.length), Base64.getEncoder().encodeToString(data)));
     WsEnvelope conflict2 = store.handleFrame("c1", WsEnvelope.filePaste("m12", "s2",
         FilePasteWireProtocol.encodeEnd("txs1", 1, data.length, sha), null));
-    Assert.assertEquals(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(conflict2.data()), "code"), "BATCH_CONFLICT");
+    Assertions.assertThat(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(conflict2.data()), "code")).isEqualTo("BATCH_CONFLICT");
   }
 
   @Test
@@ -172,14 +166,14 @@ public final class SessionFileAttachmentRegressionTest {
     Path paste = repoRoot.resolve("android-app/src/main/java/io/shafthq/chaosterm/android/AndroidRichFilePasteController.java");
     String dockSrc = Files.readString(dock, StandardCharsets.UTF_8);
     String pasteSrc = Files.readString(paste, StandardCharsets.UTF_8);
-    Assert.assertTrue(dockSrc.contains("lineAttachBtn"));
-    Assert.assertTrue(dockSrc.contains("rawAttachChip"));
-    Assert.assertTrue(dockSrc.contains("Attach files to session"));
-    Assert.assertTrue(dockSrc.contains("showFileAttachmentOptionsDialog"));
-    Assert.assertTrue(pasteSrc.contains("PREF_INJECT_FORMAT"));
-    Assert.assertFalse(dockSrc.toLowerCase(Locale.ROOT).contains("#005596"));
-    Assert.assertFalse(pasteSrc.toLowerCase(Locale.ROOT).contains("#005596"));
-    Assert.assertFalse(dockSrc.contains("\u2014"));
-    Assert.assertFalse(pasteSrc.contains("\u2014"));
+    Assertions.assertThat(dockSrc.contains("lineAttachBtn")).isTrue();
+    Assertions.assertThat(dockSrc.contains("rawAttachChip")).isTrue();
+    Assertions.assertThat(dockSrc.contains("Attach files to session")).isTrue();
+    Assertions.assertThat(dockSrc.contains("showFileAttachmentOptionsDialog")).isTrue();
+    Assertions.assertThat(pasteSrc.contains("PREF_INJECT_FORMAT")).isTrue();
+    Assertions.assertThat(dockSrc.toLowerCase(Locale.ROOT).contains("#005596")).isFalse();
+    Assertions.assertThat(pasteSrc.toLowerCase(Locale.ROOT).contains("#005596")).isFalse();
+    Assertions.assertThat(dockSrc.contains("\u2014")).isFalse();
+    Assertions.assertThat(pasteSrc.contains("\u2014")).isFalse();
   }
 }

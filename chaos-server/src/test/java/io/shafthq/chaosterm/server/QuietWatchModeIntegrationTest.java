@@ -36,7 +36,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
 import org.testng.annotations.Test;
@@ -152,7 +152,7 @@ public final class QuietWatchModeIntegrationTest {
                 WsEnvelope armedList = client.awaitMatching(
                         f -> WsEnvelope.TYPE_SESSION_LIST.equals(f.type()) && "watch-on-12".equals(f.requestId()),
                         4_000L);
-                Assert.assertNotNull(armedList);
+                Assertions.assertThat(armedList).isNotNull();
 
                 Path promptScript = tempDir.resolve("emit_40k_prompt.py");
                 Files.writeString(promptScript,
@@ -177,11 +177,10 @@ public final class QuietWatchModeIntegrationTest {
                         },
                         8_000L);
 
-                Assert.assertTrue(leakedOutputs.isEmpty(),
-                        "ZERO SESSION_OUTPUT frames may be sent while quiet=true, got " + leakedOutputs.size());
-                Assert.assertEquals(alert.alertKind(), WsEnvelope.ALERT_NEEDS_INPUT);
-                Assert.assertTrue(alert.alertSeq() != null && alert.alertSeq() >= 1L);
-                Assert.assertTrue(alert.message().contains("[Y/n]"), "Unexpected alert preview: " + alert.message());
+                Assertions.assertThat(leakedOutputs.isEmpty()).as("%s", "ZERO SESSION_OUTPUT frames may be sent while quiet=true, got " + leakedOutputs.size()).isTrue();
+                Assertions.assertThat(alert.alertKind()).isEqualTo(WsEnvelope.ALERT_NEEDS_INPUT);
+                Assertions.assertThat(alert.alertSeq() != null && alert.alertSeq() >= 1L).isTrue();
+                Assertions.assertThat(alert.message().contains("[Y/n]")).as("%s", "Unexpected alert preview: " + alert.message()).isTrue();
 
                 client.send(WsEnvelope.watchModeSet("watch-off-12", false, List.of("*")));
                 ByteArrayOutputStream deltaBytes = new ByteArrayOutputStream();
@@ -189,33 +188,29 @@ public final class QuietWatchModeIntegrationTest {
                 long deadline = System.currentTimeMillis() + 6_000L;
                 while (System.currentTimeMillis() < deadline && !sawReplayComplete) {
                     WsEnvelope f = client.readNext(3_000L);
-                    Assert.assertNotNull(f);
+                    Assertions.assertThat(f).isNotNull();
                     if (WsEnvelope.TYPE_SESSION_OUTPUT.equals(f.type()) && sid.equals(f.sessionId())) {
                         if (Boolean.TRUE.equals(f.replayComplete())) {
-                            Assert.assertFalse(f.isPartialReplay(), "40 KiB delta <= 256 KiB must have partialReplay=false");
+                            Assertions.assertThat(f.isPartialReplay()).as("%s", "40 KiB delta <= 256 KiB must have partialReplay=false").isFalse();
                             sawReplayComplete = true;
                         } else {
-                            Assert.assertFalse(Boolean.TRUE.equals(f.isReplay()),
-                                    "Contiguous <= 256 KiB delta catch-up MUST use isReplay=false");
-                            Assert.assertFalse(f.isPartialReplay(),
-                                    "Contiguous <= 256 KiB delta catch-up MUST use partialReplay=false");
+                            Assertions.assertThat(Boolean.TRUE.equals(f.isReplay())).as("%s", "Contiguous <= 256 KiB delta catch-up MUST use isReplay=false").isFalse();
+                            Assertions.assertThat(f.isPartialReplay()).as("%s", "Contiguous <= 256 KiB delta catch-up MUST use partialReplay=false").isFalse();
                             deltaBytes.write(f.decodeDataBytes());
                         }
                     }
                 }
-                Assert.assertTrue(sawReplayComplete, "Expected replayComplete marker on quiet=false resume");
+                Assertions.assertThat(sawReplayComplete).as("%s", "Expected replayComplete marker on quiet=false resume").isTrue();
 
                 String deltaText = deltaBytes.toString(StandardCharsets.UTF_8);
-                Assert.assertFalse(deltaText.contains("PRE_QUIET_MARKER_100"),
-                        "Pre-quiet output MUST NOT be duplicated in [W, C) delta!");
+                Assertions.assertThat(deltaText.contains("PRE_QUIET_MARKER_100")).as("%s", "Pre-quiet output MUST NOT be duplicated in [W, C) delta!").isFalse();
                 for (int i = 0; i < 800; i++) {
                     String expectedToken = String.format("DELTA_LINE_%04d_", i);
                     int firstIdx = deltaText.indexOf(expectedToken);
-                    Assert.assertTrue(firstIdx >= 0, "Missing delta line: " + expectedToken);
-                    Assert.assertEquals(deltaText.indexOf(expectedToken, firstIdx + 1), -1,
-                            "Duplicate delta line detected: " + expectedToken);
+                    Assertions.assertThat(firstIdx >= 0).as("%s", "Missing delta line: " + expectedToken).isTrue();
+                    Assertions.assertThat(deltaText.indexOf(expectedToken, firstIdx + 1)).as("%s", "Duplicate delta line detected: " + expectedToken).isEqualTo(-1);
                 }
-                Assert.assertTrue(deltaText.contains("Deploy release v3.1.0 now? [Y/n]"));
+                Assertions.assertThat(deltaText.contains("Deploy release v3.1.0 now? [Y/n]")).isTrue();
             } finally {
                 ptyManager.stopSession(sid, true);
             }
@@ -266,15 +261,13 @@ public final class QuietWatchModeIntegrationTest {
                 long deadline = System.currentTimeMillis() + 8_000L;
                 while (System.currentTimeMillis() < deadline && !sawPartialComplete) {
                     WsEnvelope f = client.readNext(3_000L);
-                    Assert.assertNotNull(f);
+                    Assertions.assertThat(f).isNotNull();
                     if (WsEnvelope.TYPE_SESSION_OUTPUT.equals(f.type()) && sid.equals(f.sessionId())) {
                         if (Boolean.TRUE.equals(f.replayComplete())) {
-                            Assert.assertTrue(f.isPartialReplay(),
-                                    "> 256 KiB catch-up replayComplete MUST carry partialReplay=true");
+                            Assertions.assertThat(f.isPartialReplay()).as("%s", "> 256 KiB catch-up replayComplete MUST carry partialReplay=true").isTrue();
                             sawPartialComplete = true;
                         } else if (Boolean.TRUE.equals(f.isReplay())) {
-                            Assert.assertTrue(f.isPartialReplay(),
-                                    "> 256 KiB catch-up chunk MUST carry partialReplay=true");
+                            Assertions.assertThat(f.isPartialReplay()).as("%s", "> 256 KiB catch-up chunk MUST carry partialReplay=true").isTrue();
                             byte[] raw = f.decodeDataBytes();
                             replayPayload.write(raw);
                             verifyTerminal.feedBytes(raw);
@@ -283,13 +276,11 @@ public final class QuietWatchModeIntegrationTest {
                     }
                 }
 
-                Assert.assertTrue(sawPartialComplete && replayChunkCount > 0);
-                Assert.assertTrue(replayPayload.size() <= PtySessionManager.INITIAL_TAIL_REPLAY_BYTES,
-                        "Tail replay exceeded 256 KiB cap: " + replayPayload.size());
+                Assertions.assertThat(sawPartialComplete && replayChunkCount > 0).isTrue();
+                Assertions.assertThat(replayPayload.size() <= PtySessionManager.INITIAL_TAIL_REPLAY_BYTES).as("%s", "Tail replay exceeded 256 KiB cap: " + replayPayload.size()).isTrue();
                 String decodedTail = replayPayload.toString(StandardCharsets.UTF_8);
-                Assert.assertTrue(decodedTail.contains("OVERFLOW_DONE_MARKER_600K"));
-                Assert.assertEquals(decodedTail.indexOf('\uFFFD'), -1,
-                        "UTF-8 continuation-byte alignment failed: found U+FFFD replacement character at boundary!");
+                Assertions.assertThat(decodedTail.contains("OVERFLOW_DONE_MARKER_600K")).isTrue();
+                Assertions.assertThat(decodedTail.indexOf('\uFFFD')).as("%s", "UTF-8 continuation-byte alignment failed: found U+FFFD replacement character at boundary!").isEqualTo(-1);
             } finally {
                 ptyManager.stopSession(sid, true);
             }
@@ -344,7 +335,7 @@ public final class QuietWatchModeIntegrationTest {
                 long deadline = System.currentTimeMillis() + 5_000L;
                 while (System.currentTimeMillis() < deadline) {
                     WsEnvelope f = client.readNext(2_500L);
-                    Assert.assertNotNull(f);
+                    Assertions.assertThat(f).isNotNull();
                     if (WsEnvelope.TYPE_SESSION_OUTPUT.equals(f.type()) && sid.equals(f.sessionId())) {
                         if (Boolean.TRUE.equals(f.replayComplete())) {
                             break;
@@ -353,10 +344,8 @@ public final class QuietWatchModeIntegrationTest {
                     }
                 }
                 String text = resumed.toString(StandardCharsets.UTF_8);
-                Assert.assertTrue(text.contains("UNSENT_PRE_QUIET_ALPHA_777"),
-                        "Unsent pre-quiet bytes were dropped during queue clear! Got:\n" + text);
-                Assert.assertTrue(text.contains("DURING_QUIET_BETA_888"),
-                        "Quiet-window bytes missing! Got:\n" + text);
+                Assertions.assertThat(text.contains("UNSENT_PRE_QUIET_ALPHA_777")).as("%s", "Unsent pre-quiet bytes were dropped during queue clear! Got:\n" + text).isTrue();
+                Assertions.assertThat(text.contains("DURING_QUIET_BETA_888")).as("%s", "Quiet-window bytes missing! Got:\n" + text).isTrue();
             } finally {
                 wsServer.setPauseOutputWriterForTesting(false);
                 ptyManager.stopSession(sid, true);
@@ -368,9 +357,8 @@ public final class QuietWatchModeIntegrationTest {
     // SESSION_LIST updates, and validates 45s PING vs 120,000ms POST_AUTH_READ_TIMEOUT_MS invariant.
     @Test(groups = "posix-pty")
     public void quietWatchSuppressesTitleSpinnerSessionListChurnAndSurvives45sKeepalive() throws Exception {
-        Assert.assertEquals(MtlsWebSocketServer.POST_AUTH_READ_TIMEOUT_MS, 120_000);
-        Assert.assertTrue(2 * 45_000 < MtlsWebSocketServer.POST_AUTH_READ_TIMEOUT_MS,
-                "2 * 45s Quiet Watch PING must fit strictly inside 120s server read timeout");
+        Assertions.assertThat(MtlsWebSocketServer.POST_AUTH_READ_TIMEOUT_MS).isEqualTo(120_000);
+        Assertions.assertThat(2 * 45_000 < MtlsWebSocketServer.POST_AUTH_READ_TIMEOUT_MS).as("%s", "2 * 45s Quiet Watch PING must fit strictly inside 120s server read timeout").isTrue();
 
         try (MaskedMtlsWsClient client = connectAndAuthenticate()) {
             String sid = startBashSession(client, "q-churn");
@@ -398,9 +386,8 @@ public final class QuietWatchModeIntegrationTest {
                             }
                         },
                         4_000L);
-                Assert.assertNotNull(pong);
-                Assert.assertEquals(intermediateBroadcastLists.size(), 0,
-                        "Title-only mutations MUST NOT wake backgrounded Quiet Watch client with SESSION_LIST churn");
+                Assertions.assertThat(pong).isNotNull();
+                Assertions.assertThat(intermediateBroadcastLists.size()).as("%s", "Title-only mutations MUST NOT wake backgrounded Quiet Watch client with SESSION_LIST churn").isEqualTo(0);
 
                 ptyManager.forceActivityStateTransitionForTesting(sid, SessionSummary.STATE_WORKING, "claude");
                 WsEnvelope workingList = client.awaitMatching(
@@ -414,7 +401,7 @@ public final class QuietWatchModeIntegrationTest {
                         .filter(s -> sid.equals(s.sessionId()))
                         .findFirst()
                         .orElseThrow();
-                Assert.assertEquals(workingSummary.activityState(), SessionSummary.STATE_WORKING);
+                Assertions.assertThat(workingSummary.activityState()).isEqualTo(SessionSummary.STATE_WORKING);
 
                 ptyManager.forceActivityStateTransitionForTesting(sid, SessionSummary.STATE_TASK_FINISHED, "claude");
                 WsEnvelope finishedList = client.awaitMatching(
@@ -428,7 +415,7 @@ public final class QuietWatchModeIntegrationTest {
                         .filter(s -> sid.equals(s.sessionId()))
                         .findFirst()
                         .orElseThrow();
-                Assert.assertEquals(finishedSummary.activityState(), SessionSummary.STATE_TASK_FINISHED);
+                Assertions.assertThat(finishedSummary.activityState()).isEqualTo(SessionSummary.STATE_TASK_FINISHED);
             } finally {
                 ptyManager.stopSession(sid, true);
             }
@@ -473,8 +460,7 @@ public final class QuietWatchModeIntegrationTest {
             out.write(masked);
             out.flush();
             int firstRespByte = in.read();
-            Assert.assertTrue(firstRespByte == -1 || (firstRespByte & 0x0F) == 0x08,
-                    "Expected WS CLOSE (0x8) or EOF on pre-auth deep JSON DoS, got byte=" + firstRespByte);
+            Assertions.assertThat(firstRespByte == -1 || (firstRespByte & 0x0F) == 0x08).as("%s", "Expected WS CLOSE (0x8) or EOF on pre-auth deep JSON DoS, got byte=" + firstRespByte).isTrue();
         }
     }
 
@@ -524,8 +510,7 @@ public final class QuietWatchModeIntegrationTest {
                             }
                         },
                         4_000L);
-                Assert.assertTrue(mutedAlerts.isEmpty(),
-                        "Explicit empty watchedSessionIds=[] MUST mute all SESSION_ALERT frames, got: " + mutedAlerts);
+                Assertions.assertThat(mutedAlerts.isEmpty()).as("%s", "Explicit empty watchedSessionIds=[] MUST mute all SESSION_ALERT frames, got: " + mutedAlerts).isTrue();
 
                 // Emit >500 KiB with ?1049h on s2 so truncated catch-up prepends self-heal + ?1049h.
                 // Split S2_ALT_END so PTY echo never matches before python3 actually writes >256 KiB.
@@ -585,19 +570,15 @@ public final class QuietWatchModeIntegrationTest {
                 }
 
                 String s1All = s1Stream.toString(StandardCharsets.UTF_8);
-                Assert.assertTrue(s1All.contains("REENTRANT_SECRET_ALPHA_999"),
-                        "Re-entrant quiet=true clobbered watermark!");
+                Assertions.assertThat(s1All.contains("REENTRANT_SECRET_ALPHA_999")).as("%s", "Re-entrant quiet=true clobbered watermark!").isTrue();
                 for (int i = 1; i <= 200; i++) {
                     String tok = String.format("P2TOK_%04d", i);
-                    Assert.assertTrue(s1All.contains(tok + "\r\n") || s1All.contains(tok + "\n"),
-                            "Dropped token across quiet=false transition: " + tok);
+                    Assertions.assertThat(s1All.contains(tok + "\r\n") || s1All.contains(tok + "\n")).as("%s", "Dropped token across quiet=false transition: " + tok).isTrue();
                 }
 
                 String s2All = s2Stream.toString(StandardCharsets.UTF_8);
-                Assert.assertTrue(s2All.startsWith("\u001B\\\u001B[0m"),
-                        "Truncated >256KiB catch-up must start with PARSER_SELF_HEAL_SYNC");
-                Assert.assertTrue(s2All.contains("\u001B[?1049h"),
-                        "Truncated >256KiB catch-up must preserve active ?1049h alt-screen mode");
+                Assertions.assertThat(s2All.startsWith("\u001B\\\u001B[0m")).as("%s", "Truncated >256KiB catch-up must start with PARSER_SELF_HEAL_SYNC").isTrue();
+                Assertions.assertThat(s2All.contains("\u001B[?1049h")).as("%s", "Truncated >256KiB catch-up must preserve active ?1049h alt-screen mode").isTrue();
 
                 // Concurrent flood + rapid WATCH_MODE_SET toggling must NEVER trigger ThreadMXBean deadlock
                 java.lang.management.ThreadMXBean mx = java.lang.management.ManagementFactory.getThreadMXBean();
@@ -608,7 +589,7 @@ public final class QuietWatchModeIntegrationTest {
                                 .getBytes(StandardCharsets.UTF_8)));
                 for (int iter = 0; iter < 24; iter++) {
                     client.send(WsEnvelope.watchModeSet("dl-" + iter, (iter % 2 == 0), List.of("*")));
-                    Assert.assertNull(mx.findDeadlockedThreads(), "AB-BA deadlock detected at iter=" + iter);
+                    Assertions.assertThat(mx.findDeadlockedThreads()).as("%s", "AB-BA deadlock detected at iter=" + iter).isNull();
                 }
                 client.send(WsEnvelope.watchModeSet("dl-end", false, List.of("*")));
                 client.awaitMatching(
@@ -631,8 +612,7 @@ public final class QuietWatchModeIntegrationTest {
                         sawExitedFrame0 = true;
                     }
                 }
-                Assert.assertTrue(sawExitAlert0 && sawExitedFrame0,
-                        "Clean exit 0 must emit both SESSION_ALERT and SESSION_EXITED");
+                Assertions.assertThat(sawExitAlert0 && sawExitedFrame0).as("%s", "Clean exit 0 must emit both SESSION_ALERT and SESSION_EXITED").isTrue();
             } finally {
                 ptyManager.stopSession(s1, true);
                 ptyManager.stopSession(s2, true);
@@ -680,7 +660,7 @@ public final class QuietWatchModeIntegrationTest {
                     tmuxPty.addSessionExitListener((id, code) -> tmuxExits.add(id + ":" + code));
 
                     List<SessionSummary> disc = tmuxPty.listSessions(true);
-                    Assert.assertEquals(disc.size(), 1);
+                    Assertions.assertThat(disc.size()).isEqualTo(1);
                     // Measured negative non-occurrence window verifying idle tmux scrollback emits no startup alert.
                     TestWaitHelper.holdWhile(
                             () -> {
@@ -692,8 +672,7 @@ public final class QuietWatchModeIntegrationTest {
                             () -> "Pre-existing idle tmux scrollback must not fire startup alert: "
                                     + tmuxAlerts);
                     tmuxPty.evaluateAllSessionsDetectorsSafe();
-                    Assert.assertTrue(tmuxAlerts.isEmpty(),
-                            "Pre-existing idle tmux scrollback must not fire startup alert: " + tmuxAlerts);
+                    Assertions.assertThat(tmuxAlerts.isEmpty()).as("%s", "Pre-existing idle tmux scrollback must not fire startup alert: " + tmuxAlerts).isTrue();
 
                     Process resizeProc = new ProcessBuilder(
                             PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "resize-window", "-t", "hist-yn", "-x", "110", "-y", "18")
@@ -702,9 +681,9 @@ public final class QuietWatchModeIntegrationTest {
                             .start();
                     if (!resizeProc.waitFor(2, TimeUnit.SECONDS)) {
                         resizeProc.destroyForcibly();
-                        Assert.fail("tmux resize-window timed out");
+                        Assertions.fail("tmux resize-window timed out");
                     }
-                    Assert.assertEquals(resizeProc.exitValue(), 0, "tmux resize-window must succeed");
+                    Assertions.assertThat(resizeProc.exitValue()).as("%s", "tmux resize-window must succeed").isEqualTo(0);
                     java.util.concurrent.atomic.AtomicReference<List<SessionSummary>> afterResizeRef =
                             new java.util.concurrent.atomic.AtomicReference<>(tmuxPty.listSessions(true));
                     TestWaitHelper.awaitConditionOrFail(
@@ -717,8 +696,8 @@ public final class QuietWatchModeIntegrationTest {
                             50L,
                             "Expected active tmux session resized to 18 rows");
                     List<SessionSummary> afterResize = afterResizeRef.get();
-                    Assert.assertFalse(afterResize.isEmpty(), "Expected active tmux session after resize-window");
-                    Assert.assertEquals(afterResize.get(0).rows(), 18);
+                    Assertions.assertThat(afterResize.isEmpty()).as("%s", "Expected active tmux session after resize-window").isFalse();
+                    Assertions.assertThat(afterResize.get(0).rows()).isEqualTo(18);
 
                     SessionSummary failSess = tmuxPty.startSession("tmux-42", tempDir.toString(), 80, 24, "/bin/bash", "tmux", false);
                     tmuxPty.sendInput(failSess.sessionId(), "echo READY_TMUX_\"\"42\n".getBytes(StandardCharsets.UTF_8));
@@ -734,13 +713,11 @@ public final class QuietWatchModeIntegrationTest {
                             4_000L,
                             50L,
                             "Timed out waiting for tmux exit event for " + failSess.sessionId());
-                    Assert.assertTrue(tmuxExits.contains(failSess.sessionId() + ":42"),
-                            "Expected tmux exitCode 42, got: " + tmuxExits);
-                    Assert.assertTrue(tmuxAlerts.stream().anyMatch(a ->
+                    Assertions.assertThat(tmuxExits.contains(failSess.sessionId() + ":42")).as("%s", "Expected tmux exitCode 42, got: " + tmuxExits).isTrue();
+                    Assertions.assertThat(tmuxAlerts.stream().anyMatch(a ->
                                     failSess.sessionId().equals(a.sessionId())
                                             && WsEnvelope.ALERT_SESSION_EXITED.equals(a.alertKind())
-                                            && Integer.valueOf(42).equals(a.exitCode())),
-                            "Expected SESSION_ALERT(SESSION_EXITED, exitCode=42), got: " + tmuxAlerts);
+                                            && Integer.valueOf(42).equals(a.exitCode()))).as("%s", "Expected SESSION_ALERT(SESSION_EXITED, exitCode=42), got: " + tmuxAlerts).isTrue();
                 }
             }
         } finally {
@@ -815,7 +792,7 @@ public final class QuietWatchModeIntegrationTest {
                                             }
                                         },
                                         4_000L);
-                                Assert.assertNotNull(pong);
+                                Assertions.assertThat(pong).isNotNull();
                             } catch (IOException ioe) {
                                 throw new java.io.UncheckedIOException(ioe);
                             }
@@ -825,8 +802,7 @@ public final class QuietWatchModeIntegrationTest {
                         50L,
                         () -> "Omitting watchedSessionIds in WATCH_MODE_SET must preserve client mute, got: "
                                 + leakedAlerts);
-                Assert.assertTrue(leakedAlerts.isEmpty(),
-                        "Omitting watchedSessionIds in WATCH_MODE_SET must preserve client mute, got: " + leakedAlerts);
+                Assertions.assertThat(leakedAlerts.isEmpty()).as("%s", "Omitting watchedSessionIds in WATCH_MODE_SET must preserve client mute, got: " + leakedAlerts).isTrue();
             } finally {
                 ptyManager.stopSession(sid, true);
             }
@@ -837,7 +813,7 @@ public final class QuietWatchModeIntegrationTest {
         MaskedMtlsWsClient client = MaskedMtlsWsClient.connect(clientSslCtx, "127.0.0.1", serverPort);
         client.send(WsEnvelope.authHello("auth-q", validIdToken, SYNTHETIC_DEVICE_SEAL));
         WsEnvelope ok = client.awaitMatching(f -> WsEnvelope.TYPE_AUTH_OK.equals(f.type()), 5_000L);
-        Assert.assertEquals(ok.code(), "OK");
+        Assertions.assertThat(ok.code()).isEqualTo("OK");
         return client;
     }
 
@@ -898,9 +874,9 @@ public final class QuietWatchModeIntegrationTest {
                 .start();
         if (!proc.waitFor(10, TimeUnit.SECONDS)) {
             proc.destroyForcibly();
-            Assert.fail("keytool timed out generating " + ksPath);
+            Assertions.fail("keytool timed out generating " + ksPath);
         }
-        Assert.assertEquals(proc.exitValue(), 0, "keytool failed generating " + ksPath);
+        Assertions.assertThat(proc.exitValue()).as("%s", "keytool failed generating " + ksPath).isEqualTo(0);
     }
 
     private static KeyStore loadPkcs12(Path path, char[] password) throws Exception {

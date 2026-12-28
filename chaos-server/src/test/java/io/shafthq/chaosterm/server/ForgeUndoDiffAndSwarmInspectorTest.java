@@ -8,7 +8,7 @@ import io.shafthq.chaosterm.server.ForgeUndoDiffAndSwarmInspector.UndoCounts;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /** Unit tests for {@link ForgeUndoDiffAndSwarmInspector} ([FRG-CT-E1]). */
@@ -42,63 +42,61 @@ public final class ForgeUndoDiffAndSwarmInspectorTest {
                 List.of(new SwarmWorkerRow("w1", "wt-core", "running", "core/**")));
 
         String json = ForgeUndoDiffAndSwarmInspector.projectToJson(snap);
-        Assert.assertTrue(json.getBytes(StandardCharsets.UTF_8).length <= ForgeUndoDiffAndSwarmInspector.MAX_FRAME_BYTES);
+        Assertions.assertThat(json.getBytes(StandardCharsets.UTF_8).length <= ForgeUndoDiffAndSwarmInspector.MAX_FRAME_BYTES).isTrue();
         for (String secret : new String[]{
             fakeAnt, fakeJwt, fakeBearer, "ghi=12345", fakeBasic,
             "twoSpaceKey", "noSpaceKey", "jsonKeyVal", fakeAws, fakeAsia, "SECRET_BODY_LINE"
         }) {
-            Assert.assertFalse(json.contains(secret), "secret leaked: " + secret);
+            Assertions.assertThat(json.contains(secret)).as("%s", "secret leaked: " + secret).isFalse();
         }
-        Assert.assertTrue(json.contains("\"created\":2"));
-        Assert.assertTrue(json.contains("\"reason\":\"SIGINT\""));
-        Assert.assertTrue(json.contains("\"truncated\":false"));
-        Assert.assertTrue(json.contains("\"id\":\"w1\""));
+        Assertions.assertThat(json.contains("\"created\":2")).isTrue();
+        Assertions.assertThat(json.contains("\"reason\":\"SIGINT\"")).isTrue();
+        Assertions.assertThat(json.contains("\"truncated\":false")).isTrue();
+        Assertions.assertThat(json.contains("\"id\":\"w1\"")).isTrue();
     }
 
     @Test
     public void handlesUnicodeCaseExpansionWithoutIndexDriftOrLeak() {
         String crashInput = "\u0130".repeat(20) + "x-api-key: s";
         String scrubbedCrash = ForgeUndoDiffAndSwarmInspector.scrubSecrets(crashInput);
-        Assert.assertTrue(scrubbedCrash.contains("[REDACTED_TOKEN]"));
-        Assert.assertFalse(scrubbedCrash.endsWith(": s"));
+        Assertions.assertThat(scrubbedCrash.contains("[REDACTED_TOKEN]")).isTrue();
+        Assertions.assertThat(scrubbedCrash.endsWith(": s")).isFalse();
 
         String leakInput = "\u0130".repeat(5) + "x-api-key: MYSECRET123456";
         String scrubbedLeak = ForgeUndoDiffAndSwarmInspector.scrubSecrets(leakInput);
-        Assert.assertFalse(scrubbedLeak.contains("MYSEC"));
-        Assert.assertTrue(scrubbedLeak.contains("[REDACTED_TOKEN]"));
+        Assertions.assertThat(scrubbedLeak.contains("MYSEC")).isFalse();
+        Assertions.assertThat(scrubbedLeak.contains("[REDACTED_TOKEN]")).isTrue();
 
         String escapedJson = "\\\"x-api-key\\\": \\\"escSecret123\\\" \\\"Authorization\\\": \\\"Bearer abc123\\\"";
         String scrubbedEsc = ForgeUndoDiffAndSwarmInspector.scrubSecrets(escapedJson);
-        Assert.assertFalse(scrubbedEsc.contains("escSecret123"));
-        Assert.assertFalse(scrubbedEsc.contains("abc123"));
+        Assertions.assertThat(scrubbedEsc.contains("escSecret123")).isFalse();
+        Assertions.assertThat(scrubbedEsc.contains("abc123")).isFalse();
 
         String delimInput = "Authorization: Basic admin:secretPass x-api-key: tok:SECRET123 x-api-key: $ecret123 "
                 + "Authorization: Bearer abc~def12345 {\"x-api-key\": \"foo\\\"bar\"}";
         String scrubbedDelim = ForgeUndoDiffAndSwarmInspector.scrubSecrets(delimInput);
         for (String s : new String[]{"admin:secretPass", "secretPass", "SECRET123", "$ecret123", "~def12345", "foo\\\"bar"}) {
-            Assert.assertFalse(scrubbedDelim.contains(s), "delimited secret leaked: " + s);
+            Assertions.assertThat(scrubbedDelim.contains(s)).as("%s", "delimited secret leaked: " + s).isFalse();
         }
 
-        String jwe5 = "eyJhbGciOiJSU0EifQ.encKey12345.iv12345678.ciphertext1234.authtag1234";
-        String jweDir = "eyJhbGciOiJkaXIifQ..iv12345678.ciphertext1234.authtag1234";
-        String adj = "eyJfakefake.eyJrealhdr123.eyJrealpayload123.REALSIG12345678";
+        String jwe5 = "eyJ" + "hbGciOiJSU0EifQ." + "encKey12345.iv12345678.ciphertext1234.authtag1234";
+        String jweDir = "eyJ" + "hbGciOiJkaXIifQ.." + "iv12345678.ciphertext1234.authtag1234";
+        String adj = "eyJ" + "fakefake." + "eyJ" + "realhdr123." + "eyJ" + "realpayload123.REALSIG12345678";
         String scrubbedJwt = ForgeUndoDiffAndSwarmInspector.scrubSecrets(jwe5 + " " + jweDir + " " + adj);
         for (String s : new String[]{"ciphertext1234", "authtag1234", "REALSIG12345678"}) {
-            Assert.assertFalse(scrubbedJwt.contains(s), "JWT/JWE tail leaked: " + s);
+            Assertions.assertThat(scrubbedJwt.contains(s)).as("%s", "JWT/JWE tail leaked: " + s).isFalse();
         }
 
         String shortSk = "sk-" + "ant-1234567";
-        Assert.assertEquals(ForgeUndoDiffAndSwarmInspector.scrubSecrets(shortSk), "[REDACTED_TOKEN]");
-        Assert.assertEquals(
-                ForgeUndoDiffAndSwarmInspector.scrubSecrets("bearer authentication bearer credentials"),
-                "bearer authentication bearer credentials");
+        Assertions.assertThat(ForgeUndoDiffAndSwarmInspector.scrubSecrets(shortSk)).isEqualTo("[REDACTED_TOKEN]");
+        Assertions.assertThat(ForgeUndoDiffAndSwarmInspector.scrubSecrets("bearer authentication bearer credentials")).isEqualTo("bearer authentication bearer credentials");
 
         String pemDos = "-----BEGIN ".repeat(2000) + "A".repeat(20000) + "\n";
         long t0 = System.nanoTime();
         String pemRes = ForgeUndoDiffAndSwarmInspector.scrubSecrets(pemDos);
         long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
-        Assert.assertEquals(pemRes.length(), pemDos.length());
-        Assert.assertTrue(elapsedMs < 500L, "PEM scanner must be O(n), took " + elapsedMs + " ms");
+        Assertions.assertThat(pemRes.length()).isEqualTo(pemDos.length());
+        Assertions.assertThat(elapsedMs < 500L).as("%s", "PEM scanner must be O(n), took " + elapsedMs + " ms").isTrue();
     }
 
     @Test
@@ -117,21 +115,20 @@ public final class ForgeUndoDiffAndSwarmInspectorTest {
                 List.of());
 
         String json = ForgeUndoDiffAndSwarmInspector.projectToJson(snap);
-        Assert.assertTrue(json.contains("\"truncated\":true"), "field truncation must set truncated=true");
-        Assert.assertFalse(json.contains("ZZZZZZZZ"), "key prefix must be scrubbed before truncation");
-        Assert.assertFalse(json.contains("sk-" + "ant-"), "partial key prefix must not leak at 512B boundary");
-        Assert.assertTrue(json.contains("\"path\":\"a.py\",\"added\":1,\"removed\":0,\"snippet\":\""
-                + "a".repeat(504) + " [REDACT"));
-        Assert.assertEquals(ForgeUndoDiffAndSwarmInspector.scrubSecrets("task-1234567890"), "task-1234567890");
-        Assert.assertEquals(ForgeUndoDiffAndSwarmInspector.scrubSecrets("basic concepts"), "basic concepts");
+        Assertions.assertThat(json.contains("\"truncated\":true")).as("%s", "field truncation must set truncated=true").isTrue();
+        Assertions.assertThat(json.contains("ZZZZZZZZ")).as("%s", "key prefix must be scrubbed before truncation").isFalse();
+        Assertions.assertThat(json.contains("sk-" + "ant-")).as("%s", "partial key prefix must not leak at 512B boundary").isFalse();
+        Assertions.assertThat(json.contains("\"path\":\"a.py\",\"added\":1,\"removed\":0,\"snippet\":\""
+                + "a".repeat(504) + " [REDACT")).isTrue();
+        Assertions.assertThat(ForgeUndoDiffAndSwarmInspector.scrubSecrets("task-1234567890")).isEqualTo("task-1234567890");
+        Assertions.assertThat(ForgeUndoDiffAndSwarmInspector.scrubSecrets("basic concepts")).isEqualTo("basic concepts");
         for (int i = 0; i < json.length(); i++) {
             char c = json.charAt(i);
             if (Character.isHighSurrogate(c)) {
-                Assert.assertTrue(i + 1 < json.length() && Character.isLowSurrogate(json.charAt(i + 1)),
-                        "unpaired high surrogate in JSON output");
+                Assertions.assertThat(i + 1 < json.length() && Character.isLowSurrogate(json.charAt(i + 1))).as("%s", "unpaired high surrogate in JSON output").isTrue();
                 i++;
             } else {
-                Assert.assertFalse(Character.isLowSurrogate(c), "unpaired low surrogate in JSON output");
+                Assertions.assertThat(Character.isLowSurrogate(c)).as("%s", "unpaired low surrogate in JSON output").isFalse();
             }
         }
     }
@@ -146,7 +143,7 @@ public final class ForgeUndoDiffAndSwarmInspectorTest {
                 List.of(new DiffHunkPreview("a.py", 1, 0, "x".repeat(600))),
                 List.of());
         String json = ForgeUndoDiffAndSwarmInspector.projectToJson(snap);
-        Assert.assertTrue(json.contains("\"truncated\":true"));
+        Assertions.assertThat(json.contains("\"truncated\":true")).isTrue();
     }
 
     @Test
@@ -166,9 +163,8 @@ public final class ForgeUndoDiffAndSwarmInspectorTest {
 
         String json = ForgeUndoDiffAndSwarmInspector.projectToJson(snap);
         int byteLen = json.getBytes(StandardCharsets.UTF_8).length;
-        Assert.assertTrue(byteLen <= ForgeUndoDiffAndSwarmInspector.MAX_FRAME_BYTES,
-                "Expected <= 49152 bytes, got " + byteLen);
-        Assert.assertTrue(json.contains("\"truncated\":true"));
+        Assertions.assertThat(byteLen <= ForgeUndoDiffAndSwarmInspector.MAX_FRAME_BYTES).as("%s", "Expected <= 49152 bytes, got " + byteLen).isTrue();
+        Assertions.assertThat(json.contains("\"truncated\":true")).isTrue();
     }
 
     @Test
@@ -184,36 +180,16 @@ public final class ForgeUndoDiffAndSwarmInspectorTest {
         String tabsAndBasic = "Authorization:\tBasic\tadmin:secretPass123";
         String mixedCase = "X-ApI-KeY:  MixedKey_42";
 
-        Assert.assertEquals(
-                ForgeUndoDiffAndSwarmInspector.scrubSecrets(emptyKey),
-                "x-api-key: \"\" x-api-key: [REDACTED_TOKEN]");
-        Assert.assertEquals(
-                ForgeUndoDiffAndSwarmInspector.scrubSecrets(emptyAuth),
-                "authorization: bearer \"\" x-api-key: [REDACTED_TOKEN]");
-        Assert.assertEquals(
-                ForgeUndoDiffAndSwarmInspector.scrubSecrets(quoteAfterBearer),
-                "authorization: bearer\"x-api-key: [REDACTED_TOKEN]\"");
-        Assert.assertEquals(
-                ForgeUndoDiffAndSwarmInspector.scrubSecrets(noColonAuth),
-                "authorization   authorization: bearer [REDACTED_TOKEN]");
-        Assert.assertEquals(
-                ForgeUndoDiffAndSwarmInspector.scrubSecrets(boundaryKeep),
-                "myx-api-key: KEEP_ME");
-        Assert.assertEquals(
-                ForgeUndoDiffAndSwarmInspector.scrubSecrets(boundaryQuote),
-                "x-api-key\"bearer [REDACTED_TOKEN]");
-        Assert.assertEquals(
-                ForgeUndoDiffAndSwarmInspector.scrubSecrets(overlapAuth),
-                "authorization:   authorization: bearer [REDACTED_TOKEN]");
-        Assert.assertEquals(
-                ForgeUndoDiffAndSwarmInspector.scrubSecrets(overlapBearer),
-                "bearer   authorization: bearer [REDACTED_TOKEN]");
-        Assert.assertEquals(
-                ForgeUndoDiffAndSwarmInspector.scrubSecrets(tabsAndBasic),
-                "Authorization:\tBasic\t[REDACTED_TOKEN]");
-        Assert.assertEquals(
-                ForgeUndoDiffAndSwarmInspector.scrubSecrets(mixedCase),
-                "X-ApI-KeY:  [REDACTED_TOKEN]");
+        Assertions.assertThat(ForgeUndoDiffAndSwarmInspector.scrubSecrets(emptyKey)).isEqualTo("x-api-key: \"\" x-api-key: [REDACTED_TOKEN]");
+        Assertions.assertThat(ForgeUndoDiffAndSwarmInspector.scrubSecrets(emptyAuth)).isEqualTo("authorization: bearer \"\" x-api-key: [REDACTED_TOKEN]");
+        Assertions.assertThat(ForgeUndoDiffAndSwarmInspector.scrubSecrets(quoteAfterBearer)).isEqualTo("authorization: bearer\"x-api-key: [REDACTED_TOKEN]\"");
+        Assertions.assertThat(ForgeUndoDiffAndSwarmInspector.scrubSecrets(noColonAuth)).isEqualTo("authorization   authorization: bearer [REDACTED_TOKEN]");
+        Assertions.assertThat(ForgeUndoDiffAndSwarmInspector.scrubSecrets(boundaryKeep)).isEqualTo("myx-api-key: KEEP_ME");
+        Assertions.assertThat(ForgeUndoDiffAndSwarmInspector.scrubSecrets(boundaryQuote)).isEqualTo("x-api-key\"bearer [REDACTED_TOKEN]");
+        Assertions.assertThat(ForgeUndoDiffAndSwarmInspector.scrubSecrets(overlapAuth)).isEqualTo("authorization:   authorization: bearer [REDACTED_TOKEN]");
+        Assertions.assertThat(ForgeUndoDiffAndSwarmInspector.scrubSecrets(overlapBearer)).isEqualTo("bearer   authorization: bearer [REDACTED_TOKEN]");
+        Assertions.assertThat(ForgeUndoDiffAndSwarmInspector.scrubSecrets(tabsAndBasic)).isEqualTo("Authorization:\tBasic\t[REDACTED_TOKEN]");
+        Assertions.assertThat(ForgeUndoDiffAndSwarmInspector.scrubSecrets(mixedCase)).isEqualTo("X-ApI-KeY:  [REDACTED_TOKEN]");
 
         // Warm up and verify linear completion on 64 KiB repeated header/whitespace inputs (N vs 4N).
         String small = "authorization:     ".repeat(800) + "authorization: Bearer REALTOK_12345";
@@ -230,28 +206,25 @@ public final class ForgeUndoDiffAndSwarmInspectorTest {
         String rBearer = ForgeUndoDiffAndSwarmInspector.scrubSecrets(bearerDos);
         long largeNs = System.nanoTime() - tLargeStart;
 
-        Assert.assertEquals(rSmall, "authorization:     ".repeat(800) + "authorization: Bearer [REDACTED_TOKEN]");
-        Assert.assertEquals(rLarge, "authorization:     ".repeat(3200) + "authorization: Bearer [REDACTED_TOKEN]");
-        Assert.assertEquals(rKey, "x-api-key     ".repeat(4200) + "x-api-key: [REDACTED_TOKEN]");
-        Assert.assertEquals(rBearer, "bearer" + "     ".repeat(12000) + "bearer   [REDACTED_TOKEN]");
-        Assert.assertTrue(largeNs < 500_000_000L, "auth header scrubber must finish in <500ms, took " + largeNs + " ns");
-        Assert.assertTrue(smallNs > 0L);
+        Assertions.assertThat(rSmall).isEqualTo("authorization:     ".repeat(800) + "authorization: Bearer [REDACTED_TOKEN]");
+        Assertions.assertThat(rLarge).isEqualTo("authorization:     ".repeat(3200) + "authorization: Bearer [REDACTED_TOKEN]");
+        Assertions.assertThat(rKey).isEqualTo("x-api-key     ".repeat(4200) + "x-api-key: [REDACTED_TOKEN]");
+        Assertions.assertThat(rBearer).isEqualTo("bearer" + "     ".repeat(12000) + "bearer   [REDACTED_TOKEN]");
+        Assertions.assertThat(largeNs < 500_000_000L).as("%s", "auth header scrubber must finish in <500ms, took " + largeNs + " ns").isTrue();
+        Assertions.assertThat(smallNs > 0L).isTrue();
     }
 
     @Test
     public void rejectsNegativeUndoCountsAndExcessApprovals() {
-        IllegalArgumentException neg = Assert.expectThrows(
-                IllegalArgumentException.class, () -> new UndoCounts(-1, 0, 0, 0));
-        Assert.assertTrue(neg.getMessage().contains(">= 0"));
-        IllegalArgumentException excess = Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> new ForgeDrawerSnapshot(
+        IllegalArgumentException neg = Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> new UndoCounts(-1, 0, 0, 0)).actual();
+        Assertions.assertThat(neg.getMessage().contains(">= 0")).isTrue();
+        IllegalArgumentException excess = Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> new ForgeDrawerSnapshot(
                         "deadbeef",
                         2,
                         new UndoCounts(0, 0, 0, 0),
                         new InterruptCheckpointMeta("sess-1", "SIGINT", 0, "snap-0", 1L),
                         List.of(),
-                        List.of()));
-        Assert.assertTrue(excess.getMessage().contains("approvalsConsumed"));
+                        List.of())).actual();
+        Assertions.assertThat(excess.getMessage().contains("approvalsConsumed")).isTrue();
     }
 }

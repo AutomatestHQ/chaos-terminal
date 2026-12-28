@@ -1,6 +1,6 @@
 package io.shafthq.chaosterm.android;
 
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -11,31 +11,27 @@ public final class AndroidPureHelpersTest {
     @Test
     public void testIsDefinitiveOAuthRejection() {
         // Non-4xx, timeouts, rate-limits, and 5xx are always transient.
-        Assert.assertFalse(OidcPkceAuthManager.isDefinitiveOAuthRejection(200, "invalid_grant"));
-        Assert.assertFalse(OidcPkceAuthManager.isDefinitiveOAuthRejection(302, "invalid_client"));
-        Assert.assertFalse(OidcPkceAuthManager.isDefinitiveOAuthRejection(408, "invalid_grant"));
-        Assert.assertFalse(OidcPkceAuthManager.isDefinitiveOAuthRejection(429, "invalid_grant"));
-        Assert.assertFalse(OidcPkceAuthManager.isDefinitiveOAuthRejection(500, "invalid_grant"));
-        Assert.assertFalse(OidcPkceAuthManager.isDefinitiveOAuthRejection(503, ""));
+        Assertions.assertThat(OidcPkceAuthManager.isDefinitiveOAuthRejection(200, "invalid_grant")).isFalse();
+        Assertions.assertThat(OidcPkceAuthManager.isDefinitiveOAuthRejection(302, "invalid_client")).isFalse();
+        Assertions.assertThat(OidcPkceAuthManager.isDefinitiveOAuthRejection(408, "invalid_grant")).isFalse();
+        Assertions.assertThat(OidcPkceAuthManager.isDefinitiveOAuthRejection(429, "invalid_grant")).isFalse();
+        Assertions.assertThat(OidcPkceAuthManager.isDefinitiveOAuthRejection(500, "invalid_grant")).isFalse();
+        Assertions.assertThat(OidcPkceAuthManager.isDefinitiveOAuthRejection(503, "")).isFalse();
 
         // Empty/null error codes treat 400/401/403 as definitive, other 4xx as non-definitive.
-        Assert.assertTrue(OidcPkceAuthManager.isDefinitiveOAuthRejection(400, null));
-        Assert.assertTrue(OidcPkceAuthManager.isDefinitiveOAuthRejection(401, ""));
-        Assert.assertTrue(OidcPkceAuthManager.isDefinitiveOAuthRejection(403, ""));
-        Assert.assertFalse(OidcPkceAuthManager.isDefinitiveOAuthRejection(404, null));
+        Assertions.assertThat(OidcPkceAuthManager.isDefinitiveOAuthRejection(400, null)).isTrue();
+        Assertions.assertThat(OidcPkceAuthManager.isDefinitiveOAuthRejection(401, "")).isTrue();
+        Assertions.assertThat(OidcPkceAuthManager.isDefinitiveOAuthRejection(403, "")).isTrue();
+        Assertions.assertThat(OidcPkceAuthManager.isDefinitiveOAuthRejection(404, null)).isFalse();
 
         // Explicit OAuth error codes normalize whitespace and case.
-        Assert.assertTrue(OidcPkceAuthManager.isDefinitiveOAuthRejection(400, "invalid_grant"));
-        Assert.assertTrue(
-                OidcPkceAuthManager.isDefinitiveOAuthRejection(401, "  INVALID_CLIENT  "));
-        Assert.assertTrue(
-                OidcPkceAuthManager.isDefinitiveOAuthRejection(403, "unauthorized_client"));
-        Assert.assertTrue(OidcPkceAuthManager.isDefinitiveOAuthRejection(400, "invalid_request"));
-        Assert.assertTrue(
-                OidcPkceAuthManager.isDefinitiveOAuthRejection(400, "unsupported_grant_type"));
+        Assertions.assertThat(OidcPkceAuthManager.isDefinitiveOAuthRejection(400, "invalid_grant")).isTrue();
+        Assertions.assertThat(OidcPkceAuthManager.isDefinitiveOAuthRejection(401, "  INVALID_CLIENT  ")).isTrue();
+        Assertions.assertThat(OidcPkceAuthManager.isDefinitiveOAuthRejection(403, "unauthorized_client")).isTrue();
+        Assertions.assertThat(OidcPkceAuthManager.isDefinitiveOAuthRejection(400, "invalid_request")).isTrue();
+        Assertions.assertThat(OidcPkceAuthManager.isDefinitiveOAuthRejection(400, "unsupported_grant_type")).isTrue();
 
-        Assert.assertFalse(
-                OidcPkceAuthManager.isDefinitiveOAuthRejection(400, "temporarily_unavailable"));
-        Assert.assertFalse(OidcPkceAuthManager.isDefinitiveOAuthRejection(401, "server_error"));
+        Assertions.assertThat(OidcPkceAuthManager.isDefinitiveOAuthRejection(400, "temporarily_unavailable")).isFalse();
+        Assertions.assertThat(OidcPkceAuthManager.isDefinitiveOAuthRejection(401, "server_error")).isFalse();
     }
 }

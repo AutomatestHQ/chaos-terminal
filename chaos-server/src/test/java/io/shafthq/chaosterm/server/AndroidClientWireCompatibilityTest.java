@@ -30,7 +30,7 @@ import java.util.List;
 import java.util.Optional;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -121,7 +121,7 @@ public final class AndroidClientWireCompatibilityTest {
                 out.write(req.getBytes(StandardCharsets.US_ASCII));
                 out.flush();
                 String upgradeResp = readHttpHeaders(in);
-                Assert.assertTrue(upgradeResp.startsWith("HTTP/1.1 101"), "Expected 101 upgrade");
+                Assertions.assertThat(upgradeResp.startsWith("HTTP/1.1 101")).as("%s", "Expected 101 upgrade").isTrue();
 
                 // 2. Send Android MtlsWsClient AUTH_HELLO with transcriptHmacHex & clientDeviceSealHash
                 String clientNonceHex = "0102030405060708090a0b0c0d0e0f10";
@@ -146,21 +146,19 @@ public final class AndroidClientWireCompatibilityTest {
 
                 // 3. Verify AUTH_OK mutual CHAOS MAC proof HMAC identically to Android MtlsWsClient!
                 WsEnvelope authOk = WsEnvelopeCodec.decode(readUnmaskedText(in));
-                Assert.assertEquals(authOk.type(), "AUTH_OK");
-                Assert.assertNotNull(authOk.serverNonceHex());
-                Assert.assertNotNull(authOk.hostMacProofHmacHex());
+                Assertions.assertThat(authOk.type()).isEqualTo("AUTH_OK");
+                Assertions.assertThat(authOk.serverNonceHex()).isNotNull();
+                Assertions.assertThat(authOk.hostMacProofHmacHex()).isNotNull();
 
                 String expectedProofTranscript = "AUTH_OK|" + clientNonceHex + "|"
                         + authOk.serverNonceHex() + "|" + serverSpkiHex;
                 String expectedProof = LockHashEngine.hmacSha256Hex(
                         LockHashEngine.decodeHex(hostHwHash), expectedProofTranscript);
-                Assert.assertTrue(
-                        LockHashEngine.constantTimeEqualsHex(expectedProof, authOk.hostMacProofHmacHex()),
-                        "Mutual CHAOS MAC proof HMAC must match!");
+                Assertions.assertThat(LockHashEngine.constantTimeEqualsHex(expectedProof, authOk.hostMacProofHmacHex())).as("%s", "Mutual CHAOS MAC proof HMAC must match!").isTrue();
 
                 // Drain initial SESSION_LIST
                 WsEnvelope initialList = WsEnvelopeCodec.decode(readUnmaskedText(in));
-                Assert.assertEquals(initialList.type(), "SESSION_LIST");
+                Assertions.assertThat(initialList.type()).isEqualTo("SESSION_LIST");
 
                 // 4. Spawn a new PTY terminal from Android
                 writeMaskedText(out, "{\"type\":\"SESSION_START\",\"title\":\"Mobile-Tab-1\",\"cwd\":\"/tmp\",\"cols\":96,\"rows\":36,\"shell\":\"/bin/bash\"}");
@@ -175,7 +173,7 @@ public final class AndroidClientWireCompatibilityTest {
                                 : ev.sessions().get(0).sessionId();
                     }
                 }
-                Assert.assertNotNull(newSessionId, "Expected createdSessionId from SESSION_START");
+                Assertions.assertThat(newSessionId).as("%s", "Expected createdSessionId from SESSION_START").isNotNull();
 
                 // 5. Send Agent Chat Bubble command with 24-bit TrueColor ANSI Ion Blue (#2F7DFF = 47,125,255)
                 String cmd = "printf '\\033[1;38;2;47;125;255mQUANTUM_MOBILE_OK\\033[0m\\n'\n";
@@ -201,7 +199,7 @@ public final class AndroidClientWireCompatibilityTest {
                         }
                     }
                 }
-                Assert.assertTrue(sawTrueColorSpan, "Android AnsiTerminalBuffer parsed bold 24-bit TrueColor Ion Blue output from live CHAOS PTY!");
+                Assertions.assertThat(sawTrueColorSpan).as("%s", "Android AnsiTerminalBuffer parsed bold 24-bit TrueColor Ion Blue output from live CHAOS PTY!").isTrue();
 
                 // 6. Stop session from Android vertical tab close button
                 writeMaskedText(out, "{\"type\":\"SESSION_STOP\",\"sessionId\":\"" + newSessionId + "\",\"force\":true}");
@@ -249,14 +247,10 @@ public final class AndroidClientWireCompatibilityTest {
                         : Optional.empty(),
                 false,
                 false);
-        Assert.assertTrue(
-                hybridGate.evaluate(InetAddress.getByName("156.204.10.25"))
-                        instanceof KernelArpMacGate.GateDecision.AllowedInternetCryptoBound,
-                "Public 5G WAN IP must enter cryptographic E2EE/mTLS gate");
-        Assert.assertTrue(
-                hybridGate.evaluate(InetAddress.getByName("192.168.100.99"))
-                        instanceof KernelArpMacGate.GateDecision.Rejected,
-                "Same-subnet LAN peer with unapproved L2 MAC must STILL be rejected immediately!");
+        Assertions.assertThat(hybridGate.evaluate(InetAddress.getByName("156.204.10.25"))
+                        instanceof KernelArpMacGate.GateDecision.AllowedInternetCryptoBound).as("%s", "Public 5G WAN IP must enter cryptographic E2EE/mTLS gate").isTrue();
+        Assertions.assertThat(hybridGate.evaluate(InetAddress.getByName("192.168.100.99"))
+                        instanceof KernelArpMacGate.GateDecision.Rejected).as("%s", "Same-subnet LAN peer with unapproved L2 MAC must STILL be rejected immediately!").isTrue();
 
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
         kpg.initialize(2048);
@@ -289,7 +283,7 @@ public final class AndroidClientWireCompatibilityTest {
                         PinnedEcdhE2eeChannel.initiateClientHandshake(rogueId, srvId.spkiSha256Hex(), hkdfCtx);
                 writeMaskedText(rOut, rogueHs.initFrameJson());
                 int eofOrClose = rIn.read();
-                Assert.assertTrue(eofOrClose == -1 || eofOrClose == 0x88, "Rogue Internet client must be disconnected immediately!");
+                Assertions.assertThat(eofOrClose == -1 || eofOrClose == 0x88).as("%s", "Rogue Internet client must be disconnected immediately!").isTrue();
             }
 
             // Positive Test: Enrolled phone over Internet WSS Relay with full AES-256-GCM E2EE!
@@ -326,11 +320,11 @@ public final class AndroidClientWireCompatibilityTest {
                         + "}";
                 // Every byte over the Internet tunnel is AES-256-GCM ciphertext!
                 String sealedHello = e2ee.sealUtf8Frame(plainHello);
-                Assert.assertFalse(sealedHello.contains(idToken), "OIDC JWT must never appear in cleartext over Internet relay!");
+                Assertions.assertThat(sealedHello.contains(idToken)).as("%s", "OIDC JWT must never appear in cleartext over Internet relay!").isFalse();
                 writeMaskedText(out, sealedHello);
 
                 WsEnvelope authOk = WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in)));
-                Assert.assertEquals(authOk.type(), "AUTH_OK");
+                Assertions.assertThat(authOk.type()).isEqualTo("AUTH_OK");
 
                 // Drain SESSION_LIST & run a real command over Internet E2EE!
                 WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in)));
@@ -345,7 +339,7 @@ public final class AndroidClientWireCompatibilityTest {
                         wanSessionId = ev.createdSessionId();
                     }
                 }
-                Assert.assertNotNull(wanSessionId);
+                Assertions.assertThat(wanSessionId).isNotNull();
 
                 String cmdB64 = Base64.getEncoder().encodeToString("echo INTERNET_5G_E2EE_OK\n".getBytes(StandardCharsets.UTF_8));
                 writeMaskedText(out, e2ee.sealUtf8Frame(
@@ -359,7 +353,7 @@ public final class AndroidClientWireCompatibilityTest {
                         outAcc.append(new String(Base64.getDecoder().decode(ev.dataBase64()), StandardCharsets.UTF_8));
                     }
                 }
-                Assert.assertTrue(outAcc.toString().contains("INTERNET_5G_E2EE_OK"));
+                Assertions.assertThat(outAcc.toString().contains("INTERNET_5G_E2EE_OK")).isTrue();
                 writeMaskedText(out, e2ee.sealUtf8Frame("{\"type\":\"SESSION_STOP\",\"sessionId\":\"" + wanSessionId + "\",\"force\":true}"));
             }
         }
@@ -377,7 +371,7 @@ public final class AndroidClientWireCompatibilityTest {
                 + "Sec-WebSocket-Version: 13\r\n\r\n";
         out.write(req.getBytes(StandardCharsets.US_ASCII));
         out.flush();
-        Assert.assertTrue(readHttpHeaders(in).startsWith("HTTP/1.1 101"));
+        Assertions.assertThat(readHttpHeaders(in).startsWith("HTTP/1.1 101")).isTrue();
     }
 
     private static void genEcP12(Path path, String alias, String pass) throws Exception {
@@ -387,7 +381,7 @@ public final class AndroidClientWireCompatibilityTest {
                 "-keyalg", "EC", "-groupname", "secp256r1", "-sigalg", "SHA256withECDSA",
                 "-validity", "30", "-dname", "CN=" + alias + ", O=Automatest"
         ).start();
-        Assert.assertEquals(p.waitFor(), 0);
+        Assertions.assertThat(p.waitFor()).isEqualTo(0);
     }
 
     private static KeyStore loadP12(Path path, char[] pass) throws Exception {
@@ -503,20 +497,18 @@ public final class AndroidClientWireCompatibilityTest {
         String sealed = EncryptedRendezvousBeacon.sealBeacon(
                 wssUrl, now, SALT_HEX, srvId, cliId.spkiSha256Hex());
 
-        Assert.assertFalse(sealed.contains("trycloudflare"), "Encrypted beacon must contain zero plaintext URL bytes!");
+        Assertions.assertThat(sealed.contains("trycloudflare")).as("%s", "Encrypted beacon must contain zero plaintext URL bytes!").isFalse();
 
         EncryptedRendezvousBeacon.VerifiedBeacon opened = EncryptedRendezvousBeacon.openAndVerifyBeacon(
                 sealed, SALT_HEX, srvId.spkiSha256Hex(), cliId.spkiSha256Hex(), now);
-        Assert.assertEquals(opened.wssUrl(), wssUrl);
-        Assert.assertEquals(opened.timestampMs(), now);
+        Assertions.assertThat(opened.wssUrl()).isEqualTo(wssUrl);
+        Assertions.assertThat(opened.timestampMs()).isEqualTo(now);
 
         // Rogue server signature MUST fail SPKI pin check before decryption!
         String rogueSealed = EncryptedRendezvousBeacon.sealBeacon(
                 "wss://evil-mitm.trycloudflare.com", now, SALT_HEX, rogueId, cliId.spkiSha256Hex());
-        Assert.expectThrows(
-                java.security.GeneralSecurityException.class,
-                () -> EncryptedRendezvousBeacon.openAndVerifyBeacon(
-                        rogueSealed, SALT_HEX, srvId.spkiSha256Hex(), cliId.spkiSha256Hex(), now));
+        Assertions.assertThatExceptionOfType(java.security.GeneralSecurityException.class).isThrownBy(() -> EncryptedRendezvousBeacon.openAndVerifyBeacon(
+                        rogueSealed, SALT_HEX, srvId.spkiSha256Hex(), cliId.spkiSha256Hex(), now)).actual();
     }
 
     private static String signRsaJwt(java.security.PrivateKey priv, String kid, String aud, String sub, String email, long nowSec) throws Exception {
@@ -634,10 +626,8 @@ public final class AndroidClientWireCompatibilityTest {
 
                 io.shafthq.chaosterm.core.WsEnvelope frame0 =
                         io.shafthq.chaosterm.core.WsEnvelopeCodec.decode(ch.openUtf8Frame(readUnmaskedText(in)));
-                Assert.assertEquals(frame0.type(), "AUTH_OK",
-                        "TC-ADV2-04a: AUTH_OK MUST strictly be frame #0 even when new tmux session is discovered on connect!");
-                Assert.assertFalse(frame0.sessions().isEmpty(),
-                        "TC-ADV2-04a: AUTH_OK must carry discovered initial sessions");
+                Assertions.assertThat(frame0.type()).as("%s", "TC-ADV2-04a: AUTH_OK MUST strictly be frame #0 even when new tmux session is discovered on connect!").isEqualTo("AUTH_OK");
+                Assertions.assertThat(frame0.sessions().isEmpty()).as("%s", "TC-ADV2-04a: AUTH_OK must carry discovered initial sessions").isFalse();
             }
 
             // TC-ADV2-04b & TC-ADV2-11: Reflection audit on ClientConnection fair 4-tab replay & cross-session self-heal
@@ -672,7 +662,7 @@ public final class AndroidClientWireCompatibilityTest {
             }
             for (String t : tabs) {
                 int cnt = tabCounts.getOrDefault(t, 0);
-                Assert.assertTrue(cnt >= 14, "TC-ADV2-04b: Tab " + t + " must keep fair ~1 MiB replay quota (>=14 chunks), got " + cnt);
+                Assertions.assertThat(cnt >= 14).as("%s", "TC-ADV2-04b: Tab " + t + " must keep fair ~1 MiB replay quota (>=14 chunks), got " + cnt).isTrue();
             }
 
             // Cross-session eviction self-heal check (TC-ADV2-11)
@@ -689,7 +679,7 @@ public final class AndroidClientWireCompatibilityTest {
                     }
                 }
             }
-            Assert.assertTrue(sawVictimHeal, "TC-ADV2-11: Cross-session eviction must emit PARSER_SELF_HEAL_SYNC on victim's next chunk");
+            Assertions.assertThat(sawVictimHeal).as("%s", "TC-ADV2-11: Cross-session eviction must emit PARSER_SELF_HEAL_SYNC on victim's next chunk").isTrue();
         } finally {
             new ProcessBuilder(resolveSystemBinary("tmux"), "-L", raceSock, "kill-server").start().waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
         }
@@ -704,8 +694,7 @@ public final class AndroidClientWireCompatibilityTest {
                     .start().waitFor();
             if (rc == 0) {
                 java.util.List<io.shafthq.chaosterm.core.SessionSummary> forced = pty.listSessions(true);
-                Assert.assertFalse(forced.isEmpty(),
-                        "ADV3-01: listSessions(true) must bypass 350ms cooldown and discover newly opened tmux session");
+                Assertions.assertThat(forced.isEmpty()).as("%s", "ADV3-01: listSessions(true) must bypass 350ms cooldown and discover newly opened tmux session").isFalse();
 
                 // ADV3-05: Detached chaos-desk-* orphan (0 external GUI clients attached at startup) must be reaped automatically!
                 boolean reaped = TestWaitHelper.awaitCondition(() -> {
@@ -726,8 +715,7 @@ public final class AndroidClientWireCompatibilityTest {
                         return false;
                     }
                 }, 2_500L, 60L);
-                Assert.assertTrue(reaped,
-                        "ADV3-05: Pre-existing detached chaos-desk-* orphan must be reaped immediately on daemon attach");
+                Assertions.assertThat(reaped).as("%s", "ADV3-05: Pre-existing detached chaos-desk-* orphan must be reaped immediately on daemon attach").isTrue();
             }
 
             // ADV3-02: Verify subscribeWithTailReplayOutcome sets truncated=false for <=256 KiB and truncated=true for >256 KiB
@@ -755,9 +743,9 @@ public final class AndroidClientWireCompatibilityTest {
                             }
                         }
                     });
-            Assert.assertTrue(smallOut.subscribed());
-            Assert.assertFalse(smallOut.truncated(), "ADV3-02: Small <=256 KiB history must NOT be marked truncated");
-            Assert.assertFalse(smallPartialFlag.get(), "ADV3-02: Small replay chunk must carry partialReplay=false");
+            Assertions.assertThat(smallOut.subscribed()).isTrue();
+            Assertions.assertThat(smallOut.truncated()).as("%s", "ADV3-02: Small <=256 KiB history must NOT be marked truncated").isFalse();
+            Assertions.assertThat(smallPartialFlag.get()).as("%s", "ADV3-02: Small replay chunk must carry partialReplay=false").isFalse();
 
             java.util.concurrent.atomic.AtomicBoolean cappedPartialFlag = new java.util.concurrent.atomic.AtomicBoolean(false);
             PtySessionManager.SubscribeReplayOutcome cappedOut = pty.subscribeWithTailReplayOutcome(
@@ -774,8 +762,8 @@ public final class AndroidClientWireCompatibilityTest {
                             }
                         }
                     });
-            Assert.assertTrue(cappedOut.truncated(), "ADV3-02: Capped history > maxReplayBytes MUST be marked truncated");
-            Assert.assertTrue(cappedPartialFlag.get(), "ADV3-02: Capped replay chunk must carry partialReplay=true");
+            Assertions.assertThat(cappedOut.truncated()).as("%s", "ADV3-02: Capped history > maxReplayBytes MUST be marked truncated").isTrue();
+            Assertions.assertThat(cappedPartialFlag.get()).as("%s", "ADV3-02: Capped replay chunk must carry partialReplay=true").isTrue();
         } finally {
             new ProcessBuilder(resolveSystemBinary("tmux"), "-L", sock, "kill-server").start().waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
         }
@@ -860,9 +848,9 @@ public final class AndroidClientWireCompatibilityTest {
                                     .build());
                     writeMaskedText(out, e2ee.sealUtf8Frame(plainHello));
                     WsEnvelope authOk = WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in)));
-                    Assert.assertEquals(authOk.type(), WsEnvelope.TYPE_AUTH_OK);
+                    Assertions.assertThat(authOk.type()).isEqualTo(WsEnvelope.TYPE_AUTH_OK);
                     WsEnvelope initList = WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in)));
-                    Assert.assertEquals(initList.type(), WsEnvelope.TYPE_SESSION_LIST);
+                    Assertions.assertThat(initList.type()).isEqualTo(WsEnvelope.TYPE_SESSION_LIST);
 
                     WsEnvelope startEnv = WsEnvelope.builder(WsEnvelope.TYPE_SESSION_START)
                             .requestId("start-bp")
@@ -883,7 +871,7 @@ public final class AndroidClientWireCompatibilityTest {
                             startedSid = ev.createdSessionId();
                         }
                     }
-                    Assert.assertNotNull(startedSid);
+                    Assertions.assertThat(startedSid).isNotNull();
 
                     // Pause output drain to simulate Cloudflare tunnel backpressure, emit 70 KB output,
                     // then send raw WS_OP_PING + SERVER_HEALTH_REQUEST + SESSION_STOP.
@@ -908,14 +896,14 @@ public final class AndroidClientWireCompatibilityTest {
                     while (System.currentTimeMillis() < ctrlDeadline && (!gotPong || !gotHealth || !gotStopList)) {
                         RawFrameForTest rf = readRawFrameForTest(in);
                         if (rf.opcode == 0xA) {
-                            Assert.assertEquals(rf.payload, pingPayload);
+                            Assertions.assertThat(rf.payload).isEqualTo(pingPayload);
                             gotPong = true;
                         } else if (rf.opcode == 0x1) {
                             WsEnvelope ev = WsEnvelopeCodec.decode(
                                     e2ee.openUtf8Frame(new String(rf.payload, StandardCharsets.UTF_8)));
                             if (WsEnvelope.TYPE_SERVER_HEALTH.equals(ev.type())
                                     && "health-bp-1".equals(ev.requestId())) {
-                                Assert.assertEquals(ev.serverHealth().transportMode(), "INTERNET_E2EE");
+                                Assertions.assertThat(ev.serverHealth().transportMode()).isEqualTo("INTERNET_E2EE");
                                 gotHealth = true;
                             } else if (WsEnvelope.TYPE_SESSION_LIST.equals(ev.type())
                                     && "stop-bp-1".equals(ev.requestId())) {
@@ -923,10 +911,10 @@ public final class AndroidClientWireCompatibilityTest {
                             }
                         }
                     }
-                    Assert.assertTrue(gotPong, "Raw WS_OP_PONG must preempt paused output without reader deadlock");
-                    Assert.assertTrue(gotHealth, "SERVER_HEALTH must preempt paused output");
-                    Assert.assertTrue(gotStopList, "SESSION_STOP must execute without blocking behind output");
-                    Assert.assertEquals(ptyMgr.activeSessionsCount(), 0);
+                    Assertions.assertThat(gotPong).as("%s", "Raw WS_OP_PONG must preempt paused output without reader deadlock").isTrue();
+                    Assertions.assertThat(gotHealth).as("%s", "SERVER_HEALTH must preempt paused output").isTrue();
+                    Assertions.assertThat(gotStopList).as("%s", "SESSION_STOP must execute without blocking behind output").isTrue();
+                    Assertions.assertThat(ptyMgr.activeSessionsCount()).isEqualTo(0);
 
                     server.setPauseOutputWriterForTesting(false);
                     writeMaskedText(
@@ -942,9 +930,7 @@ public final class AndroidClientWireCompatibilityTest {
                             if (WsEnvelope.TYPE_SESSION_OUTPUT.equals(ev.type())) {
                                 byte[] raw = ev.decodeDataBytes();
                                 if (raw != null) {
-                                    Assert.assertTrue(
-                                            raw.length <= 16 * 1024 + 16,
-                                            "Relay chunk exceeded 16 KiB slice cap: " + raw.length);
+                                    Assertions.assertThat(raw.length <= 16 * 1024 + 16).as("%s", "Relay chunk exceeded 16 KiB slice cap: " + raw.length).isTrue();
                                 }
                             } else if (WsEnvelope.TYPE_PONG.equals(ev.type())
                                     && "barrier-drain-1".equals(ev.requestId())) {
@@ -952,7 +938,7 @@ public final class AndroidClientWireCompatibilityTest {
                             }
                         }
                     }
-                    Assert.assertTrue(sawBarrier);
+                    Assertions.assertThat(sawBarrier).isTrue();
                 } finally {
                     server.setPauseOutputWriterForTesting(false);
                 }
@@ -1048,8 +1034,8 @@ public final class AndroidClientWireCompatibilityTest {
                                     .nonceHex(clientNonceHex)
                                     .transcriptHmacHex(transcriptHmacHex)
                                     .build())));
-                    Assert.assertEquals(WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in))).type(), WsEnvelope.TYPE_AUTH_OK);
-                    Assert.assertEquals(WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in))).type(), WsEnvelope.TYPE_SESSION_LIST);
+                    Assertions.assertThat(WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in))).type()).isEqualTo(WsEnvelope.TYPE_AUTH_OK);
+                    Assertions.assertThat(WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in))).type()).isEqualTo(WsEnvelope.TYPE_SESSION_LIST);
 
                     String[] sids = new String[2];
                     for (int idx = 0; idx < 2; idx++) {
@@ -1072,7 +1058,7 @@ public final class AndroidClientWireCompatibilityTest {
                                 sids[idx] = ev.createdSessionId();
                             }
                         }
-                        Assert.assertNotNull(sids[idx]);
+                        Assertions.assertThat(sids[idx]).isNotNull();
                     }
 
                     // Pause drain and blast >320 KiB from BOTH sessions concurrently so fair eviction crosses A<->B.
@@ -1088,10 +1074,8 @@ public final class AndroidClientWireCompatibilityTest {
                         }
                         java.util.concurrent.locks.LockSupport.parkNanos(25_000_000L);
                     }
-                    Assert.assertTrue(
-                            ptyMgr.currentOutputWatermark(sids[0]) >= 200_000L
-                                    && ptyMgr.currentOutputWatermark(sids[1]) >= 200_000L,
-                            "Both PTY pumps must complete bursts without cross-session AB-BA deadlock");
+                    Assertions.assertThat(ptyMgr.currentOutputWatermark(sids[0]) >= 200_000L
+                                    && ptyMgr.currentOutputWatermark(sids[1]) >= 200_000L).as("%s", "Both PTY pumps must complete bursts without cross-session AB-BA deadlock").isTrue();
 
                     // Resume drain and verify authoritative heal snapshots arrive for both sessions with <=16 KiB slices.
                     server.setPauseOutputWriterForTesting(false);
@@ -1105,8 +1089,7 @@ public final class AndroidClientWireCompatibilityTest {
                             if (WsEnvelope.TYPE_SESSION_OUTPUT.equals(ev.type())) {
                                 byte[] raw = ev.decodeDataBytes();
                                 if (raw != null) {
-                                    Assert.assertTrue(raw.length <= 16 * 1024 + 16,
-                                            "Relay chunk exceeded 16 KiB slice cap: " + raw.length);
+                                    Assertions.assertThat(raw.length <= 16 * 1024 + 16).as("%s", "Relay chunk exceeded 16 KiB slice cap: " + raw.length).isTrue();
                                 }
                                 if (Boolean.TRUE.equals(ev.isReplay()) && ev.isPartialReplay() && ev.sessionId() != null) {
                                     healedSessions.add(ev.sessionId());
@@ -1118,7 +1101,7 @@ public final class AndroidClientWireCompatibilityTest {
                             }
                         }
                     }
-                    Assert.assertEquals(healedSessions.size(), 2, "Both evicted sessions must receive authoritative heal snapshots: " + healedSessions);
+                    Assertions.assertThat(healedSessions.size()).as("%s", "Both evicted sessions must receive authoritative heal snapshots: " + healedSessions).isEqualTo(2);
 
                     // Clean up sessions
                     ptyMgr.stopSession(sids[0], true);
@@ -1218,8 +1201,8 @@ public final class AndroidClientWireCompatibilityTest {
                                     .nonceHex(clientNonceHex)
                                     .transcriptHmacHex(transcriptHmacHex)
                                     .build())));
-                    Assert.assertEquals(WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in))).type(), WsEnvelope.TYPE_AUTH_OK);
-                    Assert.assertEquals(WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in))).type(), WsEnvelope.TYPE_SESSION_LIST);
+                    Assertions.assertThat(WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in))).type()).isEqualTo(WsEnvelope.TYPE_AUTH_OK);
+                    Assertions.assertThat(WsEnvelopeCodec.decode(e2ee.openUtf8Frame(readUnmaskedText(in))).type()).isEqualTo(WsEnvelope.TYPE_SESSION_LIST);
 
                     // 1) P1-1: 5 sessions burst concurrently > 256 KiB relay cap; every healed snapshot's chunk 0 must keep its header intact.
                     String[] sids = new String[5];
@@ -1243,7 +1226,7 @@ public final class AndroidClientWireCompatibilityTest {
                                 sids[idx] = ev.createdSessionId();
                             }
                         }
-                        Assert.assertNotNull(sids[idx]);
+                        Assertions.assertThat(sids[idx]).isNotNull();
                     }
 
                     server.setPauseOutputWriterForTesting(true);
@@ -1268,7 +1251,7 @@ public final class AndroidClientWireCompatibilityTest {
                         }
                         java.util.concurrent.locks.LockSupport.parkNanos(25_000_000L);
                     }
-                    Assert.assertTrue(allBurstDone, "All 5 sessions must finish 150KB burst before drain");
+                    Assertions.assertThat(allBurstDone).as("%s", "All 5 sessions must finish 150KB burst before drain").isTrue();
 
                     server.setPauseOutputWriterForTesting(false);
                     String expectedHdr = "\033\\\033[0m\033[?2026l";
@@ -1286,7 +1269,7 @@ public final class AndroidClientWireCompatibilityTest {
                                         && ev.isPartialReplay()
                                         && ev.sessionId() != null) {
                                     byte[] raw = ev.decodeDataBytes();
-                                    Assert.assertTrue(raw.length <= 16 * 1024 + 16);
+                                    Assertions.assertThat(raw.length <= 16 * 1024 + 16).isTrue();
                                     firstReplayHeaderOk.putIfAbsent(
                                             ev.sessionId(),
                                             new String(raw, StandardCharsets.UTF_8).startsWith(expectedHdr));
@@ -1300,13 +1283,12 @@ public final class AndroidClientWireCompatibilityTest {
                             }
                         }
                     } catch (java.net.SocketTimeoutException ste) {
-                        Assert.fail("Timeout waiting for 5 heals: completed=" + completedHeals.size()
+                        Assertions.fail("Timeout waiting for 5 heals: completed=" + completedHeals.size()
                                 + " headers=" + firstReplayHeaderOk, ste);
                     }
-                    Assert.assertEquals(completedHeals.size(), 5, "All 5 sessions must complete heals: " + completedHeals);
+                    Assertions.assertThat(completedHeals.size()).as("%s", "All 5 sessions must complete heals: " + completedHeals).isEqualTo(5);
                     for (String s : sids) {
-                        Assert.assertEquals(firstReplayHeaderOk.get(s), Boolean.TRUE,
-                                "Heal chunk 0 header decapitated for session " + s);
+                        Assertions.assertThat(firstReplayHeaderOk.get(s)).as("%s", "Heal chunk 0 header decapitated for session " + s).isEqualTo(Boolean.TRUE);
                     }
 
                     // Stop the 5 burst sessions before P1-2 & P2-1 test.
@@ -1334,7 +1316,7 @@ public final class AndroidClientWireCompatibilityTest {
                             p12Sid = ev.createdSessionId();
                         }
                     }
-                    Assert.assertNotNull(p12Sid);
+                    Assertions.assertThat(p12Sid).isNotNull();
 
                     ptyMgr.sendInput(
                             p12Sid,
@@ -1344,7 +1326,7 @@ public final class AndroidClientWireCompatibilityTest {
                     while (System.currentTimeMillis() < readyDl && ptyMgr.currentOutputWatermark(p12Sid) < 35_000L) {
                         java.util.concurrent.locks.LockSupport.parkNanos(25_000_000L);
                     }
-                    Assert.assertTrue(ptyMgr.currentOutputWatermark(p12Sid) >= 35_000L);
+                    Assertions.assertThat(ptyMgr.currentOutputWatermark(p12Sid) >= 35_000L).isTrue();
 
                     // Pause automatically right after chunk 0 of SESSION_ATTACH replay is sent so inFlightReplaySessions contains p12Sid.
                     server.setPauseAfterFirstReplayChunkForTesting(true);
@@ -1365,7 +1347,7 @@ public final class AndroidClientWireCompatibilityTest {
                             }
                         }
                     }
-                    Assert.assertTrue(sawChunk0, "Expected chunk 0 of SESSION_ATTACH replay");
+                    Assertions.assertThat(sawChunk0).as("%s", "Expected chunk 0 of SESSION_ATTACH replay").isTrue();
 
                     // Interrupt in-flight replay with forceRedraw=true (fresh session -> no prior cooldown).
                     writeMaskedText(out, e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(
@@ -1383,7 +1365,7 @@ public final class AndroidClientWireCompatibilityTest {
                             }
                         }
                     }
-                    Assert.assertTrue(armedPong);
+                    Assertions.assertThat(armedPong).isTrue();
 
                     // Resume drain: first frame for p12Sid MUST be closing SESSION_REPLAY_COMPLETE before replacement snapshot chunk 0.
                     server.setPauseOutputWriterForTesting(false);
@@ -1407,18 +1389,16 @@ public final class AndroidClientWireCompatibilityTest {
                                     sawReplacementComplete = true;
                                 }
                             } else if (WsEnvelope.TYPE_SESSION_OUTPUT.equals(ev.type()) && Boolean.TRUE.equals(ev.isReplay())) {
-                                Assert.assertTrue(sawClosingCompleteBeforeSnapshot,
-                                        "P1-2: Replacement snapshot chunk arrived without closing interrupted replay stream first");
+                                Assertions.assertThat(sawClosingCompleteBeforeSnapshot).as("%s", "P1-2: Replacement snapshot chunk arrived without closing interrupted replay stream first").isTrue();
                                 if (!sawReplacementHeader) {
                                     String txt = new String(ev.decodeDataBytes(), StandardCharsets.UTF_8);
-                                    Assert.assertTrue(txt.startsWith(expectedHdr),
-                                            "Replacement snapshot chunk 0 missing authoritative header");
+                                    Assertions.assertThat(txt.startsWith(expectedHdr)).as("%s", "Replacement snapshot chunk 0 missing authoritative header").isTrue();
                                     sawReplacementHeader = true;
                                 }
                             }
                         }
                     }
-                    Assert.assertTrue(sawClosingCompleteBeforeSnapshot && sawReplacementHeader && sawReplacementComplete);
+                    Assertions.assertThat(sawClosingCompleteBeforeSnapshot && sawReplacementHeader && sawReplacementComplete).isTrue();
 
                     // 3) P2-1: WATCH_MODE_SET toggle immediately after forceRedraw must NOT clear lastAuthHealNs cooldown.
                     writeMaskedText(out, e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(
@@ -1449,9 +1429,8 @@ public final class AndroidClientWireCompatibilityTest {
                             }
                         }
                     }
-                    Assert.assertTrue(sawWatchOffList && sawP21Barrier);
-                    Assert.assertEquals(replayChunksAfterWatchOff, 0,
-                            "P2-1: WATCH_MODE_SET toggle must not reset lastAuthHealNs cooldown for forceRedraw");
+                    Assertions.assertThat(sawWatchOffList && sawP21Barrier).isTrue();
+                    Assertions.assertThat(replayChunksAfterWatchOff).as("%s", "P2-1: WATCH_MODE_SET toggle must not reset lastAuthHealNs cooldown for forceRedraw").isEqualTo(0);
 
                     ptyMgr.stopSession(p12Sid, true);
                 } finally {

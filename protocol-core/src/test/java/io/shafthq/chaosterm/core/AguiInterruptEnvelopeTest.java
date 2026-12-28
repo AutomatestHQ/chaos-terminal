@@ -6,7 +6,7 @@ import java.security.Signature;
 import java.security.spec.ECGenParameterSpec;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class AguiInterruptEnvelopeTest {
@@ -19,8 +19,8 @@ public final class AguiInterruptEnvelopeTest {
         Map<String, Object> b = new LinkedHashMap<>();
         b.put("a", Integer.valueOf(1));
         b.put("z", "last");
-        Assert.assertEquals(AguiCanonicalJson.canonicalize(a), "{\"a\":1,\"z\":\"last\"}");
-        Assert.assertEquals(AguiCanonicalJson.canonicalize(a), AguiCanonicalJson.canonicalize(b));
+        Assertions.assertThat(AguiCanonicalJson.canonicalize(a)).isEqualTo("{\"a\":1,\"z\":\"last\"}");
+        Assertions.assertThat(AguiCanonicalJson.canonicalize(a)).isEqualTo(AguiCanonicalJson.canonicalize(b));
     }
 
     @Test
@@ -34,12 +34,12 @@ public final class AguiInterruptEnvelopeTest {
                         + "}";
         AguiInterruptEnvelope.Interrupt interrupt = AguiInterruptEnvelope.parseSseOrNdjson(
                 "event: RUN_FINISHED\ndata: " + json + "\n");
-        Assert.assertEquals(interrupt.payloadSha256().length(), 64);
+        Assertions.assertThat(interrupt.payloadSha256().length()).isEqualTo(64);
         AguiInterruptEnvelope.Resume resume =
                 AguiInterruptEnvelope.unsignedResume(interrupt, "approve");
         AguiInterruptEnvelope.ApprovalLedger ledger = new AguiInterruptEnvelope.ApprovalLedger();
         ledger.consume(interrupt, resume, System.currentTimeMillis());
-        Assert.assertThrows(IllegalArgumentException.class, () -> ledger.consume(interrupt, resume, System.currentTimeMillis()));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> ledger.consume(interrupt, resume, System.currentTimeMillis()));
 
         AguiInterruptEnvelope.Resume crossRun = new AguiInterruptEnvelope.Resume(
                 interrupt.tenantId(),
@@ -52,17 +52,11 @@ public final class AguiInterruptEnvelopeTest {
                 interrupt.expiresAtEpochMs(),
                 "ES256",
                 "");
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> AguiInterruptEnvelope.assertBinding(interrupt, crossRun, System.currentTimeMillis()));
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> AguiInterruptEnvelope.assertBinding(interrupt, resume, exp + 1L));
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> AguiInterruptEnvelope.parseSseOrNdjson("{\"outcome\":\"interrupt\"}"));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AguiInterruptEnvelope.assertBinding(interrupt, crossRun, System.currentTimeMillis()));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AguiInterruptEnvelope.assertBinding(interrupt, resume, exp + 1L));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AguiInterruptEnvelope.parseSseOrNdjson("{\"outcome\":\"interrupt\"}"));
         String oversized = "x".repeat(AguiInterruptEnvelope.MAX_PAYLOAD_CHARS + 8);
-        Assert.assertThrows(IllegalArgumentException.class, () -> AguiInterruptEnvelope.parseSseOrNdjson(oversized));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AguiInterruptEnvelope.parseSseOrNdjson(oversized));
     }
 
     @Test
@@ -81,7 +75,7 @@ public final class AguiInterruptEnvelopeTest {
         signer.initSign(kp.getPrivate());
         signer.update(AguiInterruptEnvelope.signingBytes(unsigned));
         byte[] p1363 = AguiSignatureVerifier.p1363FromDer(signer.sign());
-        Assert.assertEquals(p1363.length, 64);
+        Assertions.assertThat(p1363.length).isEqualTo(64);
         AguiInterruptEnvelope.Resume signed = new AguiInterruptEnvelope.Resume(
                 unsigned.tenantId(),
                 unsigned.runId(),
@@ -93,9 +87,8 @@ public final class AguiInterruptEnvelopeTest {
                 unsigned.expiresAtEpochMs(),
                 "ES256",
                 AguiSignatureVerifier.bytesToHex(p1363));
-        Assert.assertTrue(
-                AguiSignatureVerifier.verifyResume(
-                        interrupt, signed, kp.getPublic().getEncoded(), System.currentTimeMillis()));
+        Assertions.assertThat(AguiSignatureVerifier.verifyResume(
+                        interrupt, signed, kp.getPublic().getEncoded(), System.currentTimeMillis())).isTrue();
         AguiInterruptEnvelope.Resume tampered = new AguiInterruptEnvelope.Resume(
                 signed.tenantId(),
                 signed.runId(),
@@ -107,21 +100,16 @@ public final class AguiInterruptEnvelopeTest {
                 signed.expiresAtEpochMs(),
                 "ES256",
                 signed.signatureP1363Hex());
-        Assert.assertFalse(
-                AguiSignatureVerifier.verifyResume(
-                        interrupt, tampered, kp.getPublic().getEncoded(), System.currentTimeMillis()));
+        Assertions.assertThat(AguiSignatureVerifier.verifyResume(
+                        interrupt, tampered, kp.getPublic().getEncoded(), System.currentTimeMillis())).isFalse();
         String wire = AguiInterruptEnvelope.wireResumeJson(signed);
-        Assert.assertTrue(wire.contains("\"signature\":\"" + signed.signatureP1363Hex() + "\""));
-        Assert.assertFalse(AguiInterruptEnvelope.canonicalResumeJson(signed).contains("signature"));
+        Assertions.assertThat(wire.contains("\"signature\":\"" + signed.signatureP1363Hex() + "\"")).isTrue();
+        Assertions.assertThat(AguiInterruptEnvelope.canonicalResumeJson(signed).contains("signature")).isFalse();
         AguiInterruptEnvelope.Resume parsed = AguiInterruptEnvelope.parseResume(wire);
-        Assert.assertEquals(parsed.signatureP1363Hex(), signed.signatureP1363Hex());
-        Assert.assertTrue(
-                AguiSignatureVerifier.verifyResume(
-                        interrupt, parsed, kp.getPublic().getEncoded(), System.currentTimeMillis()));
-        Assert.assertThrows(
-                IllegalArgumentException.class, () -> AguiInterruptEnvelope.wireResumeJson(unsigned));
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> AguiInterruptEnvelope.parseResume(AguiInterruptEnvelope.canonicalResumeJson(signed)));
+        Assertions.assertThat(parsed.signatureP1363Hex()).isEqualTo(signed.signatureP1363Hex());
+        Assertions.assertThat(AguiSignatureVerifier.verifyResume(
+                        interrupt, parsed, kp.getPublic().getEncoded(), System.currentTimeMillis())).isTrue();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AguiInterruptEnvelope.wireResumeJson(unsigned));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> AguiInterruptEnvelope.parseResume(AguiInterruptEnvelope.canonicalResumeJson(signed)));
     }
 }

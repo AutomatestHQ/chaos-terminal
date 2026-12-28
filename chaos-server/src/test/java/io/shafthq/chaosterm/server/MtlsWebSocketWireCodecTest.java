@@ -12,7 +12,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -27,11 +27,8 @@ public final class MtlsWebSocketWireCodecTest {
 
     @Test
     public void rfc6455AcceptHashMatchesOfficialVectorAndUpgradeResponse() throws Exception {
-        Assert.assertEquals(
-                MtlsWebSocketServer.RFC6455_ACCEPT_GUID, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-        Assert.assertEquals(
-                MtlsWebSocketServer.computeSecWebSocketAccept(RFC6455_SAMPLE_KEY),
-                RFC6455_SAMPLE_ACCEPT);
+        Assertions.assertThat(MtlsWebSocketServer.RFC6455_ACCEPT_GUID).isEqualTo("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+        Assertions.assertThat(MtlsWebSocketServer.computeSecWebSocketAccept(RFC6455_SAMPLE_KEY)).isEqualTo(RFC6455_SAMPLE_ACCEPT);
 
         String req = "GET /ws HTTP/1.1\r\n"
                 + "Host: example.com\r\n"
@@ -45,9 +42,7 @@ public final class MtlsWebSocketWireCodecTest {
         MtlsWebSocketWireCodec.performHttpWebSocketUpgrade(
                 asciiStream(req), out, 4096, 1024, MtlsWebSocketServer::computeSecWebSocketAccept);
         String resp = out.toString(StandardCharsets.US_ASCII);
-        Assert.assertEquals(
-                resp,
-                "HTTP/1.1 101 Switching Protocols\r\n"
+        Assertions.assertThat(resp).isEqualTo("HTTP/1.1 101 Switching Protocols\r\n"
                         + "Upgrade: websocket\r\n"
                         + "Connection: Upgrade\r\n"
                         + "Sec-WebSocket-Accept: " + RFC6455_SAMPLE_ACCEPT + "\r\n\r\n");
@@ -55,25 +50,23 @@ public final class MtlsWebSocketWireCodecTest {
 
     @Test
     public void hexAndSecWebSocketKeyValidatorsCheckBoundaries() {
-        Assert.assertFalse(MtlsWebSocketWireCodec.isValidHexAtLeast(null, 4));
-        Assert.assertFalse(MtlsWebSocketWireCodec.isValidHexAtLeast("", 2));
-        Assert.assertTrue(MtlsWebSocketWireCodec.isValidHexAtLeast("", 0));
-        Assert.assertFalse(MtlsWebSocketWireCodec.isValidHexAtLeast("abc", 2));
-        Assert.assertFalse(MtlsWebSocketWireCodec.isValidHexAtLeast("ab", 4));
-        Assert.assertFalse(MtlsWebSocketWireCodec.isValidHexAtLeast("abcdgh", 4));
-        Assert.assertFalse(MtlsWebSocketWireCodec.isValidHexAtLeast("ab cd", 4));
-        Assert.assertTrue(MtlsWebSocketWireCodec.isValidHexAtLeast("  09aBfF  ", 6));
-        Assert.assertTrue(MtlsWebSocketWireCodec.isValidHexAtLeast("00", 2));
+        Assertions.assertThat(MtlsWebSocketWireCodec.isValidHexAtLeast(null, 4)).isFalse();
+        Assertions.assertThat(MtlsWebSocketWireCodec.isValidHexAtLeast("", 2)).isFalse();
+        Assertions.assertThat(MtlsWebSocketWireCodec.isValidHexAtLeast("", 0)).isTrue();
+        Assertions.assertThat(MtlsWebSocketWireCodec.isValidHexAtLeast("abc", 2)).isFalse();
+        Assertions.assertThat(MtlsWebSocketWireCodec.isValidHexAtLeast("ab", 4)).isFalse();
+        Assertions.assertThat(MtlsWebSocketWireCodec.isValidHexAtLeast("abcdgh", 4)).isFalse();
+        Assertions.assertThat(MtlsWebSocketWireCodec.isValidHexAtLeast("ab cd", 4)).isFalse();
+        Assertions.assertThat(MtlsWebSocketWireCodec.isValidHexAtLeast("  09aBfF  ", 6)).isTrue();
+        Assertions.assertThat(MtlsWebSocketWireCodec.isValidHexAtLeast("00", 2)).isTrue();
 
-        Assert.assertFalse(MtlsWebSocketWireCodec.isValidSecWebSocketKey(null));
-        Assert.assertFalse(MtlsWebSocketWireCodec.isValidSecWebSocketKey("   "));
-        Assert.assertFalse(MtlsWebSocketWireCodec.isValidSecWebSocketKey("not!base64"));
-        Assert.assertFalse(
-                MtlsWebSocketWireCodec.isValidSecWebSocketKey(Base64.getEncoder().encodeToString(new byte[15])));
-        Assert.assertFalse(
-                MtlsWebSocketWireCodec.isValidSecWebSocketKey(Base64.getEncoder().encodeToString(new byte[17])));
-        Assert.assertTrue(MtlsWebSocketWireCodec.isValidSecWebSocketKey(RFC6455_SAMPLE_KEY));
-        Assert.assertTrue(MtlsWebSocketWireCodec.isValidSecWebSocketKey("  " + RFC6455_SAMPLE_KEY + " "));
+        Assertions.assertThat(MtlsWebSocketWireCodec.isValidSecWebSocketKey(null)).isFalse();
+        Assertions.assertThat(MtlsWebSocketWireCodec.isValidSecWebSocketKey("   ")).isFalse();
+        Assertions.assertThat(MtlsWebSocketWireCodec.isValidSecWebSocketKey("not!base64")).isFalse();
+        Assertions.assertThat(MtlsWebSocketWireCodec.isValidSecWebSocketKey(Base64.getEncoder().encodeToString(new byte[15]))).isFalse();
+        Assertions.assertThat(MtlsWebSocketWireCodec.isValidSecWebSocketKey(Base64.getEncoder().encodeToString(new byte[17]))).isFalse();
+        Assertions.assertThat(MtlsWebSocketWireCodec.isValidSecWebSocketKey(RFC6455_SAMPLE_KEY)).isTrue();
+        Assertions.assertThat(MtlsWebSocketWireCodec.isValidSecWebSocketKey("  " + RFC6455_SAMPLE_KEY + " ")).isTrue();
     }
 
     @Test
@@ -86,31 +79,25 @@ public final class MtlsWebSocketWireCodecTest {
 
         ByteArrayInputStream in = new ByteArrayInputStream(combined.toByteArray());
         byte[] read = MtlsWebSocketWireCodec.readHttpHeadersBounded(in, headers.length(), "GET / HTTP/1.1".length());
-        Assert.assertEquals(new String(read, StandardCharsets.US_ASCII), headers);
-        Assert.assertEquals(in.readAllBytes(), trailing);
+        Assertions.assertThat(new String(read, StandardCharsets.US_ASCII)).isEqualTo(headers);
+        Assertions.assertThat(in.readAllBytes()).isEqualTo(trailing);
 
         // State machine edge: repeated CR before CRLFCRLF
         String repeatedCr = "A: B\r\r\n\r\r\n\r\n";
         byte[] readCr = MtlsWebSocketWireCodec.readHttpHeadersBounded(asciiStream(repeatedCr), 64, 32);
-        Assert.assertEquals(new String(readCr, StandardCharsets.US_ASCII), repeatedCr);
+        Assertions.assertThat(new String(readCr, StandardCharsets.US_ASCII)).isEqualTo(repeatedCr);
 
         // Total byte cap exceeded
-        Assert.expectThrows(
-                IOException.class,
-                () -> MtlsWebSocketWireCodec.readHttpHeadersBounded(
-                        asciiStream(headers), headers.length() - 1, 64));
+        Assertions.assertThatExceptionOfType(IOException.class).isThrownBy(() -> MtlsWebSocketWireCodec.readHttpHeadersBounded(
+                        asciiStream(headers), headers.length() - 1, 64)).actual();
 
         // Single line cap exceeded
-        Assert.expectThrows(
-                IOException.class,
-                () -> MtlsWebSocketWireCodec.readHttpHeadersBounded(
-                        asciiStream(headers), 128, "GET / HTTP/1.1".length() - 1));
+        Assertions.assertThatExceptionOfType(IOException.class).isThrownBy(() -> MtlsWebSocketWireCodec.readHttpHeadersBounded(
+                        asciiStream(headers), 128, "GET / HTTP/1.1".length() - 1)).actual();
 
         // EOF before terminator
-        Assert.expectThrows(
-                EOFException.class,
-                () -> MtlsWebSocketWireCodec.readHttpHeadersBounded(
-                        asciiStream("GET / HTTP/1.1\r\nHost: a\r\n"), 128, 64));
+        Assertions.assertThatExceptionOfType(EOFException.class).isThrownBy(() -> MtlsWebSocketWireCodec.readHttpHeadersBounded(
+                        asciiStream("GET / HTTP/1.1\r\nHost: a\r\n"), 128, 64)).actual();
     }
 
     @Test
@@ -125,13 +112,9 @@ public final class MtlsWebSocketWireCodecTest {
         };
         for (String bad : badRequests) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
-            Assert.expectThrows(
-                    IOException.class,
-                    () -> MtlsWebSocketWireCodec.performHttpWebSocketUpgrade(
-                            asciiStream(bad), out, 4096, 1024, MtlsWebSocketServer::computeSecWebSocketAccept));
-            Assert.assertTrue(
-                    out.toString(StandardCharsets.US_ASCII).startsWith("HTTP/1.1 400 Bad Request\r\n"),
-                    "Expected 400 response for: " + bad);
+            Assertions.assertThatExceptionOfType(IOException.class).isThrownBy(() -> MtlsWebSocketWireCodec.performHttpWebSocketUpgrade(
+                            asciiStream(bad), out, 4096, 1024, MtlsWebSocketServer::computeSecWebSocketAccept)).actual();
+            Assertions.assertThat(out.toString(StandardCharsets.US_ASCII).startsWith("HTTP/1.1 400 Bad Request\r\n")).as("%s", "Expected 400 response for: " + bad).isTrue();
         }
     }
 
@@ -143,43 +126,43 @@ public final class MtlsWebSocketWireCodecTest {
             MtlsWebSocketWireCodec.writeRawServerFrame(out, MtlsWebSocketWireCodec.WS_OP_BINARY, payload);
             byte[] wire = out.toByteArray();
 
-            Assert.assertEquals(wire[0] & 0xFF, 0x82); // FIN=1, RSV=0, BINARY=2
-            Assert.assertEquals(wire[1] & 0x80, 0); // server frame unmasked
+            Assertions.assertThat(wire[0] & 0xFF).isEqualTo(0x82); // FIN=1, RSV=0, BINARY=2
+            Assertions.assertThat(wire[1] & 0x80).isEqualTo(0); // server frame unmasked
             int headerLen;
             if (len <= 125) {
-                Assert.assertEquals(wire[1] & 0x7F, len);
+                Assertions.assertThat(wire[1] & 0x7F).isEqualTo(len);
                 headerLen = 2;
             } else if (len <= 0xFFFF) {
-                Assert.assertEquals(wire[1] & 0x7F, 126);
-                Assert.assertEquals(((wire[2] & 0xFF) << 8) | (wire[3] & 0xFF), len);
+                Assertions.assertThat(wire[1] & 0x7F).isEqualTo(126);
+                Assertions.assertThat(((wire[2] & 0xFF) << 8) | (wire[3] & 0xFF)).isEqualTo(len);
                 headerLen = 4;
             } else {
-                Assert.assertEquals(wire[1] & 0x7F, 127);
+                Assertions.assertThat(wire[1] & 0x7F).isEqualTo(127);
                 long decodedLen = 0L;
                 for (int i = 0; i < 8; i++) {
                     decodedLen = (decodedLen << 8) | (wire[2 + i] & 0xFFL);
                 }
-                Assert.assertEquals(decodedLen, len);
+                Assertions.assertThat(decodedLen).isEqualTo(len);
                 headerLen = 10;
             }
-            Assert.assertEquals(wire.length, headerLen + len);
-            Assert.assertEquals(Arrays.copyOfRange(wire, headerLen, wire.length), payload);
+            Assertions.assertThat(wire.length).isEqualTo(headerLen + len);
+            Assertions.assertThat(Arrays.copyOfRange(wire, headerLen, wire.length)).isEqualTo(payload);
         }
     }
 
     @Test
     public void readSingleRfc6455FrameDecodesMasked7Bit16BitAnd64BitPayloads() throws Exception {
-        Assert.assertNull(MtlsWebSocketWireCodec.readSingleRfc6455Frame(new ByteArrayInputStream(new byte[0]), 128));
+        Assertions.assertThat(MtlsWebSocketWireCodec.readSingleRfc6455Frame(new ByteArrayInputStream(new byte[0]), 128)).isNull();
 
         for (int len : new int[]{0, 1, 125, 126, 65_535, 65_536}) {
             byte[] payload = patternedBytes(len);
             byte[] encoded = encodeClientFrame(true, 0, MtlsWebSocketWireCodec.WS_OP_TEXT, true, SAMPLE_MASK, payload);
             MtlsWebSocketWireCodec.RawWsFrame frame =
                     MtlsWebSocketWireCodec.readSingleRfc6455Frame(new ByteArrayInputStream(encoded), 1_048_576);
-            Assert.assertNotNull(frame);
-            Assert.assertTrue(frame.fin());
-            Assert.assertEquals(frame.opcode(), MtlsWebSocketWireCodec.WS_OP_TEXT);
-            Assert.assertEquals(frame.payload(), payload);
+            Assertions.assertThat(frame).isNotNull();
+            Assertions.assertThat(frame.fin()).isTrue();
+            Assertions.assertThat(frame.opcode()).isEqualTo(MtlsWebSocketWireCodec.WS_OP_TEXT);
+            Assertions.assertThat(frame.payload()).isEqualTo(payload);
         }
 
         // Non-FIN data frame preserved
@@ -187,19 +170,19 @@ public final class MtlsWebSocketWireCodecTest {
                 false, 0, MtlsWebSocketWireCodec.WS_OP_BINARY, true, SAMPLE_MASK, new byte[]{1, 2, 3});
         MtlsWebSocketWireCodec.RawWsFrame fragFrame =
                 MtlsWebSocketWireCodec.readSingleRfc6455Frame(new ByteArrayInputStream(frag), 128);
-        Assert.assertNotNull(fragFrame);
-        Assert.assertFalse(fragFrame.fin());
-        Assert.assertEquals(fragFrame.opcode(), MtlsWebSocketWireCodec.WS_OP_BINARY);
-        Assert.assertEquals(fragFrame.payload(), new byte[]{1, 2, 3});
+        Assertions.assertThat(fragFrame).isNotNull();
+        Assertions.assertThat(fragFrame.fin()).isFalse();
+        Assertions.assertThat(fragFrame.opcode()).isEqualTo(MtlsWebSocketWireCodec.WS_OP_BINARY);
+        Assertions.assertThat(fragFrame.payload()).isEqualTo(new byte[]{1, 2, 3});
 
         // Max valid control frame (125 bytes, FIN=1)
         byte[] maxPing = patternedBytes(125);
         byte[] pingWire = encodeClientFrame(true, 0, MtlsWebSocketWireCodec.WS_OP_PING, true, SAMPLE_MASK, maxPing);
         MtlsWebSocketWireCodec.RawWsFrame pingFrame =
                 MtlsWebSocketWireCodec.readSingleRfc6455Frame(new ByteArrayInputStream(pingWire), 1024);
-        Assert.assertNotNull(pingFrame);
-        Assert.assertEquals(pingFrame.opcode(), MtlsWebSocketWireCodec.WS_OP_PING);
-        Assert.assertEquals(pingFrame.payload(), maxPing);
+        Assertions.assertThat(pingFrame).isNotNull();
+        Assertions.assertThat(pingFrame.opcode()).isEqualTo(MtlsWebSocketWireCodec.WS_OP_PING);
+        Assertions.assertThat(pingFrame.payload()).isEqualTo(maxPing);
     }
 
     @Test
@@ -207,15 +190,11 @@ public final class MtlsWebSocketWireCodecTest {
         // Non-zero RSV bits
         for (int rsv : new int[]{0x10, 0x20, 0x40}) {
             byte[] wire = encodeClientFrame(true, rsv, MtlsWebSocketWireCodec.WS_OP_TEXT, true, SAMPLE_MASK, new byte[]{1});
-            Assert.assertEquals(
-                    wireCloseCodeForInvalidFrame(wire, 1024),
-                    MtlsWebSocketWireCodec.WS_CLOSE_PROTOCOL_ERROR);
+            Assertions.assertThat(wireCloseCodeForInvalidFrame(wire, 1024)).isEqualTo(MtlsWebSocketWireCodec.WS_CLOSE_PROTOCOL_ERROR);
         }
         // Unmasked client frame
         byte[] unmasked = encodeClientFrame(true, 0, MtlsWebSocketWireCodec.WS_OP_TEXT, false, SAMPLE_MASK, new byte[]{1});
-        Assert.assertEquals(
-                wireCloseCodeForInvalidFrame(unmasked, 1024),
-                MtlsWebSocketWireCodec.WS_CLOSE_PROTOCOL_ERROR);
+        Assertions.assertThat(wireCloseCodeForInvalidFrame(unmasked, 1024)).isEqualTo(MtlsWebSocketWireCodec.WS_CLOSE_PROTOCOL_ERROR);
 
         // Fragmented and oversized control frames
         for (int op : new int[]{
@@ -223,27 +202,19 @@ public final class MtlsWebSocketWireCodecTest {
                 MtlsWebSocketWireCodec.WS_OP_PING,
                 MtlsWebSocketWireCodec.WS_OP_PONG}) {
             byte[] wire = encodeClientFrame(false, 0, op, true, SAMPLE_MASK, new byte[]{1});
-            Assert.assertEquals(
-                    wireCloseCodeForInvalidFrame(wire, 1024),
-                    MtlsWebSocketWireCodec.WS_CLOSE_PROTOCOL_ERROR);
+            Assertions.assertThat(wireCloseCodeForInvalidFrame(wire, 1024)).isEqualTo(MtlsWebSocketWireCodec.WS_CLOSE_PROTOCOL_ERROR);
 
             byte[] oversizedCtrl = encodeClientFrame(true, 0, op, true, SAMPLE_MASK, new byte[126]);
-            Assert.assertEquals(
-                    wireCloseCodeForInvalidFrame(oversizedCtrl, 1024),
-                    MtlsWebSocketWireCodec.WS_CLOSE_PROTOCOL_ERROR);
+            Assertions.assertThat(wireCloseCodeForInvalidFrame(oversizedCtrl, 1024)).isEqualTo(MtlsWebSocketWireCodec.WS_CLOSE_PROTOCOL_ERROR);
         }
 
         // Negative 64-bit payload length (high bit set)
         byte[] neg64 = new byte[]{(byte) 0x82, (byte) 0xFF, (byte) 0x80, 0, 0, 0, 0, 0, 0, 1};
-        Assert.assertEquals(
-                wireCloseCodeForInvalidFrame(neg64, 1_048_576),
-                MtlsWebSocketWireCodec.WS_CLOSE_PROTOCOL_ERROR);
+        Assertions.assertThat(wireCloseCodeForInvalidFrame(neg64, 1_048_576)).isEqualTo(MtlsWebSocketWireCodec.WS_CLOSE_PROTOCOL_ERROR);
 
         // Payload exceeding maxPayloadBytes
         byte[] tooBig = encodeClientFrame(true, 0, MtlsWebSocketWireCodec.WS_OP_BINARY, true, SAMPLE_MASK, new byte[17]);
-        Assert.assertEquals(
-                wireCloseCodeForInvalidFrame(tooBig, 16),
-                MtlsWebSocketWireCodec.WS_CLOSE_MESSAGE_TOO_BIG);
+        Assertions.assertThat(wireCloseCodeForInvalidFrame(tooBig, 16)).isEqualTo(MtlsWebSocketWireCodec.WS_CLOSE_MESSAGE_TOO_BIG);
 
         // Truncated frames at every boundary
         byte[][] truncated = new byte[][]{
@@ -254,24 +225,16 @@ public final class MtlsWebSocketWireCodecTest {
                 new byte[]{(byte) 0x81, (byte) 0x84, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06} // truncated payload
         };
         for (byte[] bad : truncated) {
-            Assert.expectThrows(
-                    EOFException.class,
-                    () -> MtlsWebSocketWireCodec.readSingleRfc6455Frame(new ByteArrayInputStream(bad), 1024));
+            Assertions.assertThatExceptionOfType(EOFException.class).isThrownBy(() -> MtlsWebSocketWireCodec.readSingleRfc6455Frame(new ByteArrayInputStream(bad), 1024)).actual();
         }
     }
 
     @Test
     public void readRequiredByteAndReadExactBytesHandleChunkedStreamsAndEof() throws Exception {
-        Assert.assertEquals(
-                MtlsWebSocketWireCodec.readRequiredByte(new ByteArrayInputStream(new byte[]{(byte) 0xFF})),
-                0xFF);
-        Assert.assertThrows(
-                EOFException.class,
-                () -> MtlsWebSocketWireCodec.readRequiredByte(new ByteArrayInputStream(new byte[0])));
+        Assertions.assertThat(MtlsWebSocketWireCodec.readRequiredByte(new ByteArrayInputStream(new byte[]{(byte) 0xFF}))).isEqualTo(0xFF);
+        Assertions.assertThatExceptionOfType(EOFException.class).isThrownBy(() -> MtlsWebSocketWireCodec.readRequiredByte(new ByteArrayInputStream(new byte[0])));
 
-        Assert.assertEquals(
-                MtlsWebSocketWireCodec.readExactBytes(new ByteArrayInputStream(new byte[0]), 0).length,
-                0);
+        Assertions.assertThat(MtlsWebSocketWireCodec.readExactBytes(new ByteArrayInputStream(new byte[0]), 0).length).isEqualTo(0);
 
         byte[] expected = new byte[]{10, 20, 30, 40, 50};
         InputStream oneByteAtATime = new ByteArrayInputStream(expected) {
@@ -280,32 +243,30 @@ public final class MtlsWebSocketWireCodecTest {
                 return super.read(b, off, Math.min(1, len));
             }
         };
-        Assert.assertEquals(MtlsWebSocketWireCodec.readExactBytes(oneByteAtATime, expected.length), expected);
+        Assertions.assertThat(MtlsWebSocketWireCodec.readExactBytes(oneByteAtATime, expected.length)).isEqualTo(expected);
 
-        Assert.expectThrows(
-                EOFException.class,
-                () -> MtlsWebSocketWireCodec.readExactBytes(new ByteArrayInputStream(new byte[]{1, 2}), 3));
+        Assertions.assertThatExceptionOfType(EOFException.class).isThrownBy(() -> MtlsWebSocketWireCodec.readExactBytes(new ByteArrayInputStream(new byte[]{1, 2}), 3)).actual();
     }
 
     @Test
     public void closePayloadBuildAndParseRespectRfc6455Limit() {
-        Assert.assertEquals(MtlsWebSocketWireCodec.parseCloseCode(null), MtlsWebSocketWireCodec.WS_CLOSE_NORMAL);
-        Assert.assertEquals(MtlsWebSocketWireCodec.parseCloseCode(new byte[0]), MtlsWebSocketWireCodec.WS_CLOSE_NORMAL);
-        Assert.assertEquals(MtlsWebSocketWireCodec.parseCloseCode(new byte[]{0x03}), MtlsWebSocketWireCodec.WS_CLOSE_NORMAL);
-        Assert.assertEquals(MtlsWebSocketWireCodec.parseCloseCode(new byte[]{0x03, (byte) 0xEA}), 1002);
+        Assertions.assertThat(MtlsWebSocketWireCodec.parseCloseCode(null)).isEqualTo(MtlsWebSocketWireCodec.WS_CLOSE_NORMAL);
+        Assertions.assertThat(MtlsWebSocketWireCodec.parseCloseCode(new byte[0])).isEqualTo(MtlsWebSocketWireCodec.WS_CLOSE_NORMAL);
+        Assertions.assertThat(MtlsWebSocketWireCodec.parseCloseCode(new byte[]{0x03})).isEqualTo(MtlsWebSocketWireCodec.WS_CLOSE_NORMAL);
+        Assertions.assertThat(MtlsWebSocketWireCodec.parseCloseCode(new byte[]{0x03, (byte) 0xEA})).isEqualTo(1002);
 
         byte[] emptyReason = MtlsWebSocketWireCodec.buildClosePayload(MtlsWebSocketWireCodec.WS_CLOSE_POLICY_VIOLATION, null);
-        Assert.assertEquals(emptyReason.length, 2);
-        Assert.assertEquals(MtlsWebSocketWireCodec.parseCloseCode(emptyReason), 1008);
+        Assertions.assertThat(emptyReason.length).isEqualTo(2);
+        Assertions.assertThat(MtlsWebSocketWireCodec.parseCloseCode(emptyReason)).isEqualTo(1008);
 
         byte[] shortReason = MtlsWebSocketWireCodec.buildClosePayload(MtlsWebSocketWireCodec.WS_CLOSE_MESSAGE_TOO_BIG, "big");
-        Assert.assertEquals(shortReason.length, 5);
-        Assert.assertEquals(MtlsWebSocketWireCodec.parseCloseCode(shortReason), 1009);
-        Assert.assertEquals(new String(shortReason, 2, 3, StandardCharsets.UTF_8), "big");
+        Assertions.assertThat(shortReason.length).isEqualTo(5);
+        Assertions.assertThat(MtlsWebSocketWireCodec.parseCloseCode(shortReason)).isEqualTo(1009);
+        Assertions.assertThat(new String(shortReason, 2, 3, StandardCharsets.UTF_8)).isEqualTo("big");
 
         byte[] capped = MtlsWebSocketWireCodec.buildClosePayload(4001, "x".repeat(200));
-        Assert.assertEquals(capped.length, 125);
-        Assert.assertEquals(MtlsWebSocketWireCodec.parseCloseCode(capped), 4001);
+        Assertions.assertThat(capped.length).isEqualTo(125);
+        Assertions.assertThat(MtlsWebSocketWireCodec.parseCloseCode(capped)).isEqualTo(4001);
     }
 
     @Test
@@ -325,68 +286,58 @@ public final class MtlsWebSocketWireCodecTest {
         ByteArrayInputStream in = new ByteArrayInputStream(stream.toByteArray());
 
         byte[] msg = MtlsWebSocketWireCodec.readNextPayload(in, socket, 0L, 1024, cb);
-        Assert.assertEquals(new String(msg, StandardCharsets.UTF_8), "hello ws");
-        Assert.assertEquals(cb.activities, 5);
-        Assert.assertEquals(cb.pings.size(), 1);
-        Assert.assertEquals(new String(cb.pings.get(0), StandardCharsets.UTF_8), "p");
-        Assert.assertEquals(cb.pongs, 1);
-        Assert.assertEquals(socket.lastTimeoutMs, -1);
+        Assertions.assertThat(new String(msg, StandardCharsets.UTF_8)).isEqualTo("hello ws");
+        Assertions.assertThat(cb.activities).isEqualTo(5);
+        Assertions.assertThat(cb.pings.size()).isEqualTo(1);
+        Assertions.assertThat(new String(cb.pings.get(0), StandardCharsets.UTF_8)).isEqualTo("p");
+        Assertions.assertThat(cb.pongs).isEqualTo(1);
+        Assertions.assertThat(socket.lastTimeoutMs).isEqualTo(-1);
 
-        Assert.assertNull(MtlsWebSocketWireCodec.readNextPayload(in, socket, 0L, 1024, cb));
-        Assert.assertEquals(cb.closes.size(), 1);
-        Assert.assertEquals(MtlsWebSocketWireCodec.parseCloseCode(cb.closes.get(0)), 1000);
+        Assertions.assertThat(MtlsWebSocketWireCodec.readNextPayload(in, socket, 0L, 1024, cb)).isNull();
+        Assertions.assertThat(cb.closes.size()).isEqualTo(1);
+        Assertions.assertThat(MtlsWebSocketWireCodec.parseCloseCode(cb.closes.get(0))).isEqualTo(1000);
         // EOF after CLOSE
-        Assert.assertNull(MtlsWebSocketWireCodec.readNextPayload(in, socket, 0L, 1024, cb));
+        Assertions.assertThat(MtlsWebSocketWireCodec.readNextPayload(in, socket, 0L, 1024, cb)).isNull();
 
         // New data frame before FIN
         ByteArrayOutputStream overlap = new ByteArrayOutputStream();
         overlap.write(encodeClientFrame(false, 0, MtlsWebSocketWireCodec.WS_OP_TEXT, true, SAMPLE_MASK, utf8("a")));
         overlap.write(encodeClientFrame(true, 0, MtlsWebSocketWireCodec.WS_OP_TEXT, true, SAMPLE_MASK, utf8("b")));
-        MtlsWebSocketWireCodec.WireProtocolException exOverlap = Assert.expectThrows(
-                MtlsWebSocketWireCodec.WireProtocolException.class,
-                () -> MtlsWebSocketWireCodec.readNextPayload(
-                        new ByteArrayInputStream(overlap.toByteArray()), socket, 0L, 1024, new RecordingCallbacks()));
-        Assert.assertEquals(exOverlap.closeCode, MtlsWebSocketWireCodec.WS_CLOSE_PROTOCOL_ERROR);
+        MtlsWebSocketWireCodec.WireProtocolException exOverlap = Assertions.assertThatExceptionOfType(MtlsWebSocketWireCodec.WireProtocolException.class).isThrownBy(() -> MtlsWebSocketWireCodec.readNextPayload(
+                        new ByteArrayInputStream(overlap.toByteArray()), socket, 0L, 1024, new RecordingCallbacks())).actual();
+        Assertions.assertThat(exOverlap.closeCode).isEqualTo(MtlsWebSocketWireCodec.WS_CLOSE_PROTOCOL_ERROR);
 
         // Unexpected continuation
         byte[] orphanCont = encodeClientFrame(true, 0, MtlsWebSocketWireCodec.WS_OP_CONTINUATION, true, SAMPLE_MASK, utf8("x"));
-        MtlsWebSocketWireCodec.WireProtocolException exCont = Assert.expectThrows(
-                MtlsWebSocketWireCodec.WireProtocolException.class,
-                () -> MtlsWebSocketWireCodec.readNextPayload(
-                        new ByteArrayInputStream(orphanCont), socket, 0L, 1024, new RecordingCallbacks()));
-        Assert.assertEquals(exCont.closeCode, MtlsWebSocketWireCodec.WS_CLOSE_PROTOCOL_ERROR);
+        MtlsWebSocketWireCodec.WireProtocolException exCont = Assertions.assertThatExceptionOfType(MtlsWebSocketWireCodec.WireProtocolException.class).isThrownBy(() -> MtlsWebSocketWireCodec.readNextPayload(
+                        new ByteArrayInputStream(orphanCont), socket, 0L, 1024, new RecordingCallbacks())).actual();
+        Assertions.assertThat(exCont.closeCode).isEqualTo(MtlsWebSocketWireCodec.WS_CLOSE_PROTOCOL_ERROR);
 
         // Fragmented message exceeding maxPayloadBytes
         ByteArrayOutputStream fragTooBig = new ByteArrayOutputStream();
         fragTooBig.write(encodeClientFrame(false, 0, MtlsWebSocketWireCodec.WS_OP_BINARY, true, SAMPLE_MASK, new byte[6]));
         fragTooBig.write(encodeClientFrame(true, 0, MtlsWebSocketWireCodec.WS_OP_CONTINUATION, true, SAMPLE_MASK, new byte[5]));
-        MtlsWebSocketWireCodec.WireProtocolException exBig = Assert.expectThrows(
-                MtlsWebSocketWireCodec.WireProtocolException.class,
-                () -> MtlsWebSocketWireCodec.readNextPayload(
-                        new ByteArrayInputStream(fragTooBig.toByteArray()), socket, 0L, 10, new RecordingCallbacks()));
-        Assert.assertEquals(exBig.closeCode, MtlsWebSocketWireCodec.WS_CLOSE_MESSAGE_TOO_BIG);
+        MtlsWebSocketWireCodec.WireProtocolException exBig = Assertions.assertThatExceptionOfType(MtlsWebSocketWireCodec.WireProtocolException.class).isThrownBy(() -> MtlsWebSocketWireCodec.readNextPayload(
+                        new ByteArrayInputStream(fragTooBig.toByteArray()), socket, 0L, 10, new RecordingCallbacks())).actual();
+        Assertions.assertThat(exBig.closeCode).isEqualTo(MtlsWebSocketWireCodec.WS_CLOSE_MESSAGE_TOO_BIG);
 
         // Unsupported opcode
         byte[] badOp = encodeClientFrame(true, 0, 0x3, true, SAMPLE_MASK, new byte[]{1});
-        MtlsWebSocketWireCodec.WireProtocolException exOp = Assert.expectThrows(
-                MtlsWebSocketWireCodec.WireProtocolException.class,
-                () -> MtlsWebSocketWireCodec.readNextPayload(
-                        new ByteArrayInputStream(badOp), socket, 0L, 1024, new RecordingCallbacks()));
-        Assert.assertEquals(exOp.closeCode, MtlsWebSocketWireCodec.WS_CLOSE_PROTOCOL_ERROR);
+        MtlsWebSocketWireCodec.WireProtocolException exOp = Assertions.assertThatExceptionOfType(MtlsWebSocketWireCodec.WireProtocolException.class).isThrownBy(() -> MtlsWebSocketWireCodec.readNextPayload(
+                        new ByteArrayInputStream(badOp), socket, 0L, 1024, new RecordingCallbacks())).actual();
+        Assertions.assertThat(exOp.closeCode).isEqualTo(MtlsWebSocketWireCodec.WS_CLOSE_PROTOCOL_ERROR);
     }
 
     @Test
     public void applyRemainingDeadlineTimeoutEnforcesDeadlineAndClampsTimeout() throws Exception {
         StubSocket socket = new StubSocket();
-        Assert.expectThrows(
-                SocketTimeoutException.class,
-                () -> MtlsWebSocketWireCodec.applyRemainingDeadlineTimeout(socket, System.nanoTime() - 5_000_000L));
+        Assertions.assertThatExceptionOfType(SocketTimeoutException.class).isThrownBy(() -> MtlsWebSocketWireCodec.applyRemainingDeadlineTimeout(socket, System.nanoTime() - 5_000_000L)).actual();
 
         MtlsWebSocketWireCodec.applyRemainingDeadlineTimeout(socket, System.nanoTime() + 5_000_000_000L);
-        Assert.assertTrue(socket.lastTimeoutMs >= 1 && socket.lastTimeoutMs <= 5_000);
+        Assertions.assertThat(socket.lastTimeoutMs >= 1 && socket.lastTimeoutMs <= 5_000).isTrue();
 
         MtlsWebSocketWireCodec.applyRemainingDeadlineTimeout(socket, System.nanoTime() + Long.MAX_VALUE / 4L);
-        Assert.assertEquals(socket.lastTimeoutMs, Integer.MAX_VALUE);
+        Assertions.assertThat(socket.lastTimeoutMs).isEqualTo(Integer.MAX_VALUE);
 
         // readNextPayload applies deadline when optionalDeadlineNanos > 0
         byte[] textFrame = encodeClientFrame(true, 0, MtlsWebSocketWireCodec.WS_OP_TEXT, true, SAMPLE_MASK, utf8("ok"));
@@ -396,14 +347,12 @@ public final class MtlsWebSocketWireCodecTest {
                 System.nanoTime() + 2_000_000_000L,
                 128,
                 new RecordingCallbacks());
-        Assert.assertEquals(new String(out, StandardCharsets.UTF_8), "ok");
-        Assert.assertTrue(socket.lastTimeoutMs >= 1 && socket.lastTimeoutMs <= 2_000);
+        Assertions.assertThat(new String(out, StandardCharsets.UTF_8)).isEqualTo("ok");
+        Assertions.assertThat(socket.lastTimeoutMs >= 1 && socket.lastTimeoutMs <= 2_000).isTrue();
     }
 
     private static int wireCloseCodeForInvalidFrame(byte[] wire, int maxPayloadBytes) {
-        MtlsWebSocketWireCodec.WireProtocolException ex = Assert.expectThrows(
-                MtlsWebSocketWireCodec.WireProtocolException.class,
-                () -> MtlsWebSocketWireCodec.readSingleRfc6455Frame(new ByteArrayInputStream(wire), maxPayloadBytes));
+        MtlsWebSocketWireCodec.WireProtocolException ex = Assertions.assertThatExceptionOfType(MtlsWebSocketWireCodec.WireProtocolException.class).isThrownBy(() -> MtlsWebSocketWireCodec.readSingleRfc6455Frame(new ByteArrayInputStream(wire), maxPayloadBytes)).actual();
         return ex.closeCode;
     }
 

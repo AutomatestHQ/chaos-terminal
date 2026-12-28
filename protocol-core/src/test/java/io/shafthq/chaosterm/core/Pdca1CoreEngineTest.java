@@ -7,7 +7,7 @@ import io.shafthq.chaosterm.core.TerminalAgentStateDetector.HookSignal;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector.ProcSnapshot;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector.StepEvaluation;
 import java.nio.charset.StandardCharsets;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -45,8 +45,8 @@ public final class Pdca1CoreEngineTest {
         det.onPtyOutput(screen.toString(), 1_200L);
 
         StepEvaluation s0 = det.evaluate(agyProc, 1_500L);
-        Assert.assertEquals(s0.currentState(), ActivityState.WORKING);
-        Assert.assertNull(s0.alert());
+        Assertions.assertThat(s0.currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(s0.alert()).isNull();
 
         // While the live braille spinner animates 14+ lines above the always-visible input box for 90 seconds:
         char[] spinnerFrames = new char[]{'⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'};
@@ -55,9 +55,8 @@ public final class Pdca1CoreEngineTest {
             char glyph = spinnerFrames[++frameIdx % spinnerFrames.length];
             det.onPtyOutput("\u001B[1;1H" + glyph + " Running tool: mvn -o test -pl protocol-core,chaos-server", t - 500L);
             StepEvaluation mid = det.evaluate(agyProc, t);
-            Assert.assertEquals(mid.currentState(), ActivityState.WORKING,
-                    "Active spinner 14 lines above bottom ❯ input box MUST keep session WORKING at t=" + t);
-            Assert.assertNull(mid.alert(), "ZERO TASK_FINISHED allowed while spinner sits 14 lines above ❯");
+            Assertions.assertThat(mid.currentState()).as("%s", "Active spinner 14 lines above bottom ❯ input box MUST keep session WORKING at t=" + t).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(mid.alert()).as("%s", "ZERO TASK_FINISHED allowed while spinner sits 14 lines above ❯").isNull();
         }
 
         // Now the tool finishes and the viewport updates to a clean idle state:
@@ -70,12 +69,12 @@ public final class Pdca1CoreEngineTest {
                         + "  ? for shortcuts · 89% context left\r\n",
                 100_000L);
 
-        Assert.assertNull(det.evaluate(agyProc, 105_999L).alert());
+        Assertions.assertThat(det.evaluate(agyProc, 105_999L).alert()).isNull();
         StepEvaluation fin = det.evaluate(agyProc, 106_000L);
-        Assert.assertEquals(fin.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(fin.alert());
-        Assert.assertEquals(fin.alert().alertKind(), AlertKind.TASK_FINISHED);
-        Assert.assertTrue(fin.alert().message().contains("Completed full audit: all 66 tests passed."));
+        Assertions.assertThat(fin.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(fin.alert()).isNotNull();
+        Assertions.assertThat(fin.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
+        Assertions.assertThat(fin.alert().message().contains("Completed full audit: all 66 tests passed.")).isTrue();
     }
 
     @Test
@@ -104,16 +103,13 @@ public final class Pdca1CoreEngineTest {
             frame.append("? for shortcuts · 85% context left\r\n");
             det.onPtyOutput(frame.toString(), 1_200L);
 
-            Assert.assertEquals(det.evaluate(claudeProc, 1_500L).currentState(), ActivityState.WORKING,
-                    "Must enter WORKING for: " + statusLine);
+            Assertions.assertThat(det.evaluate(claudeProc, 1_500L).currentState()).as("%s", "Must enter WORKING for: " + statusLine).isEqualTo(ActivityState.WORKING);
 
             // Silent for 90 full seconds
             for (long t = 10_000L; t <= 92_000L; t += 10_000L) {
                 StepEvaluation mid = det.evaluate(claudeProc, t);
-                Assert.assertEquals(mid.currentState(), ActivityState.WORKING,
-                        "Silent 90s delegated subagent MUST stay WORKING for: " + statusLine + " at t=" + t);
-                Assert.assertNull(mid.alert(),
-                        "ZERO TASK_FINISHED allowed during 90s silent subagent wait for: " + statusLine);
+                Assertions.assertThat(mid.currentState()).as("%s", "Silent 90s delegated subagent MUST stay WORKING for: " + statusLine + " at t=" + t).isEqualTo(ActivityState.WORKING);
+                Assertions.assertThat(mid.alert()).as("%s", "ZERO TASK_FINISHED allowed during 90s silent subagent wait for: " + statusLine).isNull();
             }
         }
     }
@@ -126,7 +122,7 @@ public final class Pdca1CoreEngineTest {
 
         det.onUserInput("deploy staging\r".getBytes(StandardCharsets.UTF_8), 1_000L);
         det.onPtyOutput("\u001B[2J\u001B[H⠋ Running background subagent...\r\nesc to cancel · 1 task(s)\r\n", 1_100L);
-        Assert.assertEquals(det.evaluate(agyProc, 1_300L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(agyProc, 1_300L).currentState()).isEqualTo(ActivityState.WORKING);
 
         // Agent shows an interactive approval picker while background spinner & esc to cancel remain visible!
         det.onPtyOutput(
@@ -141,19 +137,19 @@ public final class Pdca1CoreEngineTest {
                 2_000L);
 
         // Debounce: at 500ms (< 600ms), must not fire yet
-        Assert.assertNull(det.evaluate(agyProc, 2_500L).alert());
+        Assertions.assertThat(det.evaluate(agyProc, 2_500L).alert()).isNull();
 
         // At 600ms quiescence: MUST preempt WORKING -> NEEDS_INPUT and fire ONCE
         StepEvaluation ni = det.evaluate(agyProc, 2_600L);
-        Assert.assertEquals(ni.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(ni.alert(), "Interactive approval menu MUST preempt WORKING");
-        Assert.assertEquals(ni.alert().alertKind(), AlertKind.NEEDS_INPUT);
-        Assert.assertTrue(ni.alert().message().contains("How would you like to proceed?"));
-        Assert.assertFalse(ni.alert().message().contains("esc to cancel"));
-        Assert.assertFalse(ni.alert().message().contains("Use arrow keys"));
+        Assertions.assertThat(ni.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(ni.alert()).as("%s", "Interactive approval menu MUST preempt WORKING").isNotNull();
+        Assertions.assertThat(ni.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
+        Assertions.assertThat(ni.alert().message().contains("How would you like to proceed?")).isTrue();
+        Assertions.assertThat(ni.alert().message().contains("esc to cancel")).isFalse();
+        Assertions.assertThat(ni.alert().message().contains("Use arrow keys")).isFalse();
 
         // Repeated evaluations & arrow-key cursor move must NOT fire a duplicate NEEDS_INPUT alert
-        Assert.assertNull(det.evaluate(agyProc, 4_000L).alert());
+        Assertions.assertThat(det.evaluate(agyProc, 4_000L).alert()).isNull();
         det.onUserInput("\u001B[B".getBytes(StandardCharsets.US_ASCII), 4_500L);
         det.onPtyOutput(
                 "\u001B[2J\u001B[H"
@@ -165,8 +161,8 @@ public final class Pdca1CoreEngineTest {
                         + "  Deny\r\n"
                         + "Use arrow keys · Enter to select · esc to cancel · 1 task(s)\r\n",
                 4_550L);
-        Assert.assertEquals(det.evaluate(agyProc, 5_300L).currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNull(det.evaluate(agyProc, 5_300L).alert(), "Duplicate NEEDS_INPUT must NOT fire");
+        Assertions.assertThat(det.evaluate(agyProc, 5_300L).currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(det.evaluate(agyProc, 5_300L).alert()).as("%s", "Duplicate NEEDS_INPUT must NOT fire").isNull();
     }
 
     @Test
@@ -178,25 +174,25 @@ public final class Pdca1CoreEngineTest {
 
         // OSC 133;C signals deterministic command start
         det.onPtyOutput("\u001B]133;C\u0007Applying patch to core engine...\r\n", 1_000L);
-        Assert.assertNotNull(buf.latestOscShellMark());
-        Assert.assertEquals(buf.latestOscShellMark().marker(), 'C');
-        Assert.assertEquals(det.evaluate(shellProc, 1_100L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(buf.latestOscShellMark()).isNotNull();
+        Assertions.assertThat(buf.latestOscShellMark().marker()).isEqualTo('C');
+        Assertions.assertThat(det.evaluate(shellProc, 1_100L).currentState()).isEqualTo(ActivityState.WORKING);
 
         // Silent for 10 seconds while OSC 133;C is active -> MUST stay WORKING
-        Assert.assertEquals(det.evaluate(shellProc, 11_000L).currentState(), ActivityState.WORKING);
-        Assert.assertNull(det.evaluate(shellProc, 11_000L).alert());
+        Assertions.assertThat(det.evaluate(shellProc, 11_000L).currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(shellProc, 11_000L).alert()).isNull();
 
         // OSC 133;D;0 signals deterministic command end
         det.onPtyOutput("Patched 3 files cleanly.\r\n\u001B]133;D;0\u0007$ ", 12_000L);
-        Assert.assertEquals(buf.latestOscShellMark().marker(), 'D');
-        Assert.assertEquals(buf.latestOscShellMark().exitCode(), 0);
+        Assertions.assertThat(buf.latestOscShellMark().marker()).isEqualTo('D');
+        Assertions.assertThat(buf.latestOscShellMark().exitCode()).isEqualTo(0);
 
-        Assert.assertNull(det.evaluate(shellProc, 12_999L).alert());
+        Assertions.assertThat(det.evaluate(shellProc, 12_999L).alert()).isNull();
         StepEvaluation fin = det.evaluate(shellProc, 13_000L);
-        Assert.assertEquals(fin.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(fin.alert());
-        Assert.assertEquals(fin.alert().alertKind(), AlertKind.TASK_FINISHED);
-        Assert.assertTrue(fin.alert().message().contains("Patched 3 files cleanly."));
+        Assertions.assertThat(fin.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(fin.alert()).isNotNull();
+        Assertions.assertThat(fin.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
+        Assertions.assertThat(fin.alert().message().contains("Patched 3 files cleanly.")).isTrue();
     }
 
     @Test
@@ -216,35 +212,34 @@ public final class Pdca1CoreEngineTest {
                 subagentActive = new HookSignal("working", 1, "Waiting on worker", 50_000L);
             }
             StepEvaluation mid = det.evaluate(claudeProc, subagentActive, t);
-            Assert.assertEquals(mid.currentState(), ActivityState.WORKING,
-                    "activeSubagents=1 MUST block TASK_FINISHED at t=" + t);
-            Assert.assertNull(mid.alert());
+            Assertions.assertThat(mid.currentState()).as("%s", "activeSubagents=1 MUST block TASK_FINISHED at t=" + t).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(mid.alert()).isNull();
         }
 
         // Hook signals needs_input -> fires NEEDS_INPUT immediately with clean preview
         HookSignal needsInputHook = new HookSignal(
                 "needs_input", 1, "│ Approve git push to main? │ · esc to cancel", 93_000L);
         StepEvaluation ni = det.evaluate(claudeProc, needsInputHook, 93_100L);
-        Assert.assertEquals(ni.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(ni.alert());
-        Assert.assertEquals(ni.alert().alertKind(), AlertKind.NEEDS_INPUT);
-        Assert.assertEquals(ni.alert().message(), "Approve git push to main?");
+        Assertions.assertThat(ni.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(ni.alert()).isNotNull();
+        Assertions.assertThat(ni.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
+        Assertions.assertThat(ni.alert().message()).isEqualTo("Approve git push to main?");
 
         // Re-reading the same hook timestamp does NOT emit duplicate NEEDS_INPUT
-        Assert.assertNull(det.evaluate(claudeProc, needsInputHook, 93_600L).alert());
+        Assertions.assertThat(det.evaluate(claudeProc, needsInputHook, 93_600L).alert()).isNull();
 
         // User approves, subagents finish, hook writes turn_complete with activeSubagents = 0 -> fires TASK_FINISHED once
         det.onUserInput("y\r".getBytes(StandardCharsets.UTF_8), 94_000L);
         HookSignal doneHook = new HookSignal(
                 "turn_complete", 0, "│ Deployed release v3.4.0 cleanly │ · ? for shortcuts · 14.2k tokens", 98_000L);
         StepEvaluation fin = det.evaluate(claudeProc, doneHook, 98_100L);
-        Assert.assertEquals(fin.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(fin.alert());
-        Assert.assertEquals(fin.alert().alertKind(), AlertKind.TASK_FINISHED);
-        Assert.assertEquals(fin.alert().message(), "Deployed release v3.4.0 cleanly");
+        Assertions.assertThat(fin.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(fin.alert()).isNotNull();
+        Assertions.assertThat(fin.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
+        Assertions.assertThat(fin.alert().message()).isEqualTo("Deployed release v3.4.0 cleanly");
 
         // Re-evaluating the exact same hook signal must NOT fire duplicate TASK_FINISHED
-        Assert.assertNull(det.evaluate(claudeProc, doneHook, 99_000L).alert());
+        Assertions.assertThat(det.evaluate(claudeProc, doneHook, 99_000L).alert()).isNull();
     }
 
     @Test
@@ -255,7 +250,7 @@ public final class Pdca1CoreEngineTest {
 
         det.onUserInput("summarize\r".getBytes(StandardCharsets.UTF_8), 1_000L);
         det.onPtyOutput("✻ Thinking... (esc to interrupt)\r\n", 1_100L);
-        Assert.assertEquals(det.evaluate(agyProc, 1_200L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(agyProc, 1_200L).currentState()).isEqualTo(ActivityState.WORKING);
 
         det.onPtyOutput(
                 "\u001B[2J\u001B[H"
@@ -269,14 +264,14 @@ public final class Pdca1CoreEngineTest {
                 3_000L);
 
         StepEvaluation fin = det.evaluate(agyProc, 9_500L);
-        Assert.assertEquals(fin.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(fin.alert());
+        Assertions.assertThat(fin.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(fin.alert()).isNotNull();
         String msg = fin.alert().message();
-        Assert.assertEquals(msg, "Refactored detector & verified 100% pass rate.");
-        Assert.assertFalse(msg.contains("│"));
-        Assert.assertFalse(msg.contains("╭"));
-        Assert.assertFalse(msg.contains("? for shortcuts"));
-        Assert.assertFalse(msg.contains("tokens"));
-        Assert.assertFalse(msg.contains("esc to cancel"));
+        Assertions.assertThat(msg).isEqualTo("Refactored detector & verified 100% pass rate.");
+        Assertions.assertThat(msg.contains("│")).isFalse();
+        Assertions.assertThat(msg.contains("╭")).isFalse();
+        Assertions.assertThat(msg.contains("? for shortcuts")).isFalse();
+        Assertions.assertThat(msg.contains("tokens")).isFalse();
+        Assertions.assertThat(msg.contains("esc to cancel")).isFalse();
     }
 }

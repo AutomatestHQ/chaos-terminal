@@ -7,7 +7,7 @@ import io.shafthq.chaosterm.core.TerminalAgentStateDetector.HookSignal;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector.ProcSnapshot;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector.StepEvaluation;
 import java.nio.charset.StandardCharsets;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -29,7 +29,7 @@ public final class Pdca3NotificationRegressionTest {
             TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
             det.onUserInput("run audit\r".getBytes(StandardCharsets.UTF_8), 1_000L);
             det.onPtyOutput("⠋ Running initial scan...\r\n", 1_100L);
-            Assert.assertEquals(det.evaluate(claudeIdle, 1_200L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(claudeIdle, 1_200L).currentState()).isEqualTo(ActivityState.WORKING);
             StringBuilder sb = new StringBuilder("\u001B[2J\u001B[H");
             sb.append("⠋ Running initial scan...\r\n");
             for (int i = 1; i <= 15; i++) {
@@ -40,14 +40,13 @@ public final class Pdca3NotificationRegressionTest {
             sb.append("? for shortcuts · 90% context left\r\n");
             det.onPtyOutput(sb.toString(), 3_500L);
 
-            Assert.assertEquals(det.evaluate(claudeIdle, 4_000L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(claudeIdle, 4_000L).currentState()).isEqualTo(ActivityState.WORKING);
 
             // After W2 TTL (12s) + 6s settle, frozen upper Braille spinner must expire and fire TASK_FINISHED
             StepEvaluation after60s = det.evaluate(claudeIdle, 60_000L);
-            Assert.assertEquals(after60s.currentState(), ActivityState.TASK_FINISHED,
-                    "F1: Frozen Braille spinner 15 lines above finished prose must NOT trap WORKING at 60s");
-            Assert.assertNotNull(after60s.alert());
-            Assert.assertEquals(after60s.alert().alertKind(), AlertKind.TASK_FINISHED);
+            Assertions.assertThat(after60s.currentState()).as("%s", "F1: Frozen Braille spinner 15 lines above finished prose must NOT trap WORKING at 60s").isEqualTo(ActivityState.TASK_FINISHED);
+            Assertions.assertThat(after60s.alert()).isNotNull();
+            Assertions.assertThat(after60s.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
         }
 
         // 1A-hook: Deterministic turn_complete hook must NOT be blocked by frozen upper Braille spinner
@@ -62,14 +61,13 @@ public final class Pdca3NotificationRegressionTest {
             }
             sb.append("❯ \r\n");
             det.onPtyOutput(sb.toString(), 1_200L);
-            Assert.assertEquals(det.evaluate(claudeIdle, 1_500L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(claudeIdle, 1_500L).currentState()).isEqualTo(ActivityState.WORKING);
 
             HookSignal done = new HookSignal("turn_complete", 0, "Audit finished cleanly", 20_000L);
             StepEvaluation ev = det.evaluate(claudeIdle, done, 20_100L);
-            Assert.assertEquals(ev.currentState(), ActivityState.TASK_FINISHED,
-                    "F1: Stale upper Braille spinner must NOT block deterministic turn_complete hook");
-            Assert.assertNotNull(ev.alert());
-            Assert.assertEquals(ev.alert().alertKind(), AlertKind.TASK_FINISHED);
+            Assertions.assertThat(ev.currentState()).as("%s", "F1: Stale upper Braille spinner must NOT block deterministic turn_complete hook").isEqualTo(ActivityState.TASK_FINISHED);
+            Assertions.assertThat(ev.alert()).isNotNull();
+            Assertions.assertThat(ev.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
         }
 
         // 1B: Completed / past-tense summary prose must NEVER match ACTIVE_BACKGROUND_TASKS_PATTERN
@@ -85,16 +83,15 @@ public final class Pdca3NotificationRegressionTest {
             TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
             det.onUserInput("summarize\r".getBytes(StandardCharsets.UTF_8), 1_000L);
             det.onPtyOutput("✻ Thinking... (esc to interrupt)\r\n", 1_100L);
-            Assert.assertEquals(det.evaluate(claudeIdle, 1_200L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(claudeIdle, 1_200L).currentState()).isEqualTo(ActivityState.WORKING);
 
             det.onPtyOutput(
                     "\u001B[2J\u001B[H" + prose + "\r\n❯ \r\n? for shortcuts · 91% context left\r\n",
                     3_000L);
             StepEvaluation fin = det.evaluate(claudeIdle, 20_000L);
-            Assert.assertEquals(fin.currentState(), ActivityState.TASK_FINISHED,
-                    "F1: Completed prose must NOT trap WORKING: " + prose);
-            Assert.assertNotNull(fin.alert(), "F1: Must fire TASK_FINISHED for prose: " + prose);
-            Assert.assertEquals(fin.alert().alertKind(), AlertKind.TASK_FINISHED);
+            Assertions.assertThat(fin.currentState()).as("%s", "F1: Completed prose must NOT trap WORKING: " + prose).isEqualTo(ActivityState.TASK_FINISHED);
+            Assertions.assertThat(fin.alert()).as("%s", "F1: Must fire TASK_FINISHED for prose: " + prose).isNotNull();
+            Assertions.assertThat(fin.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
         }
 
         // 1C: Scrolled-up historical footer (`esc to interrupt` / `esc to cancel`) above finished prose
@@ -103,7 +100,7 @@ public final class Pdca3NotificationRegressionTest {
             TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
             det.onUserInput("fix bug\r".getBytes(StandardCharsets.UTF_8), 1_000L);
             det.onPtyOutput("✻ Thinking... (esc to interrupt)\r\n", 1_100L);
-            Assert.assertEquals(det.evaluate(claudeIdle, 1_200L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(claudeIdle, 1_200L).currentState()).isEqualTo(ActivityState.WORKING);
 
             det.onPtyOutput(
                     "\u001B[2J\u001B[H"
@@ -114,10 +111,9 @@ public final class Pdca3NotificationRegressionTest {
                             + "? for shortcuts · 88% context left\r\n",
                     3_000L);
             StepEvaluation fin = det.evaluate(claudeIdle, 16_000L);
-            Assert.assertEquals(fin.currentState(), ActivityState.TASK_FINISHED,
-                    "F1: Scrolled-up footer above finished prose must NOT trap WORKING");
-            Assert.assertNotNull(fin.alert());
-            Assert.assertEquals(fin.alert().alertKind(), AlertKind.TASK_FINISHED);
+            Assertions.assertThat(fin.currentState()).as("%s", "F1: Scrolled-up footer above finished prose must NOT trap WORKING").isEqualTo(ActivityState.TASK_FINISHED);
+            Assertions.assertThat(fin.alert()).isNotNull();
+            Assertions.assertThat(fin.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
         }
 
         // 1D: Live animating Braille spinner 14 lines above always-visible ❯ STILL stays WORKING
@@ -132,16 +128,15 @@ public final class Pdca3NotificationRegressionTest {
             }
             sb.append("❯ \r\n? for shortcuts\r\n");
             det.onPtyOutput(sb.toString(), 1_200L);
-            Assert.assertEquals(det.evaluate(claudeIdle, 1_500L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(claudeIdle, 1_500L).currentState()).isEqualTo(ActivityState.WORKING);
 
             char[] frames = new char[]{'⠙', '⠹', '⠸', '⠼', '⠴'};
             for (int k = 0; k < frames.length; k++) {
                 long t = 5_000L + k * 8_000L;
                 det.onPtyOutput("\u001B[1;1H" + frames[k] + " Running tool: mvn test", t - 500L);
                 StepEvaluation step = det.evaluate(claudeIdle, t);
-                Assert.assertEquals(step.currentState(), ActivityState.WORKING,
-                        "F1: Live animating spinner 14 lines above ❯ must stay WORKING at t=" + t);
-                Assert.assertNull(step.alert());
+                Assertions.assertThat(step.currentState()).as("%s", "F1: Live animating spinner 14 lines above ❯ must stay WORKING at t=" + t).isEqualTo(ActivityState.WORKING);
+                Assertions.assertThat(step.alert()).isNull();
             }
         }
     }
@@ -159,7 +154,7 @@ public final class Pdca3NotificationRegressionTest {
 
         det.onUserInput("run diagnostics\r".getBytes(StandardCharsets.UTF_8), 1_000L);
         det.onPtyOutput("✻ Running bash tool...\r\n\u001B]133;C\u0007", 1_100L);
-        Assert.assertEquals(det.evaluate(claudeWorking, 1_500L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(claudeWorking, 1_500L).currentState()).isEqualTo(ActivityState.WORKING);
 
         // Sub-command finishes and emits OSC 133;D;0 with NO idle agent prompt yet
         det.onPtyOutput("\u001B[2J\u001B[Hdiagnostic output ok\r\n\u001B]133;D;0\u0007", 4_000L);
@@ -167,20 +162,18 @@ public final class Pdca3NotificationRegressionTest {
         // At +1.1s, +3s, +10s with NO idle prompt: MUST stay WORKING with zero premature TASK_FINISHED
         for (long t : new long[]{5_100L, 7_000L, 14_000L}) {
             StepEvaluation mid = det.evaluate(claudeNoChild, t);
-            Assert.assertEquals(mid.currentState(), ActivityState.WORKING,
-                    "F2: Mid-turn OSC 133;D without idle prompt must NOT finish agent turn at t=" + t);
-            Assert.assertNull(mid.alert());
+            Assertions.assertThat(mid.currentState()).as("%s", "F2: Mid-turn OSC 133;D without idle prompt must NOT finish agent turn at t=" + t).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(mid.alert()).isNull();
         }
 
         // Even when an idle prompt appears, OSC 133;D must NOT slash settle to 1s (must wait 6s)
         det.onPtyOutput("Diagnostics complete.\r\n❯ ", 15_000L);
-        Assert.assertNull(det.evaluate(claudeNoChild, 16_500L).alert(),
-                "F2: OSC 133;D must NOT slash agent settle window to 1s");
-        Assert.assertNull(det.evaluate(claudeNoChild, 20_999L).alert());
+        Assertions.assertThat(det.evaluate(claudeNoChild, 16_500L).alert()).as("%s", "F2: OSC 133;D must NOT slash agent settle window to 1s").isNull();
+        Assertions.assertThat(det.evaluate(claudeNoChild, 20_999L).alert()).isNull();
         StepEvaluation fin = det.evaluate(claudeNoChild, 21_000L);
-        Assert.assertEquals(fin.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(fin.alert());
-        Assert.assertEquals(fin.alert().alertKind(), AlertKind.TASK_FINISHED);
+        Assertions.assertThat(fin.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(fin.alert()).isNotNull();
+        Assertions.assertThat(fin.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
     }
 
     // F3: Stale Turn-1 hooks must be ignored in Turn 2, active working chrome blocks premature turn_complete hooks,
@@ -198,28 +191,25 @@ public final class Pdca3NotificationRegressionTest {
             // Turn 2 user submit at T2 = 10_000L invalidates any hook <= 10_000L
             det.onUserInput("start turn 2\r".getBytes(StandardCharsets.UTF_8), 10_000L);
             det.onPtyOutput("✻ Thinking... (esc to interrupt)\r\n", 10_100L);
-            Assert.assertEquals(det.evaluate(claudeIdle, 10_200L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(claudeIdle, 10_200L).currentState()).isEqualTo(ActivityState.WORKING);
 
             // Stale Turn-1 turn_complete hook (ts = 5_000L < 10_000L)
             HookSignal staleTurn1Done = new HookSignal("turn_complete", 0, "Turn 1 done", 5_000L);
             StepEvaluation ev1 = det.evaluate(claudeIdle, staleTurn1Done, 10_500L);
-            Assert.assertEquals(ev1.currentState(), ActivityState.WORKING,
-                    "F3: Stale Turn-1 turn_complete hook must be ignored in Turn 2");
-            Assert.assertNull(ev1.alert());
+            Assertions.assertThat(ev1.currentState()).as("%s", "F3: Stale Turn-1 turn_complete hook must be ignored in Turn 2").isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(ev1.alert()).isNull();
 
             // Stale Turn-1 needs_input hook (ts = 8_000L < 10_000L)
             HookSignal staleTurn1Input = new HookSignal("needs_input", 0, "Old Turn 1 prompt", 8_000L);
             StepEvaluation ev2 = det.evaluate(claudeIdle, staleTurn1Input, 10_600L);
-            Assert.assertEquals(ev2.currentState(), ActivityState.WORKING,
-                    "F3: Stale Turn-1 needs_input hook must be ignored in Turn 2");
-            Assert.assertNull(ev2.alert());
+            Assertions.assertThat(ev2.currentState()).as("%s", "F3: Stale Turn-1 needs_input hook must be ignored in Turn 2").isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(ev2.alert()).isNull();
 
             // Even a fresh-timestamp premature turn_complete hook while Thinking... is live on screen must be blocked
             HookSignal prematureDone = new HookSignal("turn_complete", 0, "Premature", 10_700L);
             StepEvaluation ev3 = det.evaluate(claudeIdle, prematureDone, 10_800L);
-            Assert.assertEquals(ev3.currentState(), ActivityState.WORKING,
-                    "F3: Premature turn_complete hook must be blocked while w2.hardWorkingChrome is live");
-            Assert.assertNull(ev3.alert());
+            Assertions.assertThat(ev3.currentState()).as("%s", "F3: Premature turn_complete hook must be blocked while w2.hardWorkingChrome is live").isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(ev3.alert()).isNull();
         }
 
         // 3B: Crashed activeSubagents=1 cleared immediately on Ctrl+C
@@ -230,14 +220,13 @@ public final class Pdca3NotificationRegressionTest {
             det.onPtyOutput("\u001B[2J\u001B[H❯ \r\n", 1_200L);
 
             HookSignal crashedSub = new HookSignal("working", 1, "Worker running", 2_000L);
-            Assert.assertEquals(det.evaluate(claudeIdle, crashedSub, 2_500L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(claudeIdle, crashedSub, 2_500L).currentState()).isEqualTo(ActivityState.WORKING);
 
             // User presses Ctrl+C at t=5_000L
             det.onUserInput(new byte[]{0x03}, 5_000L);
             StepEvaluation afterCtrlC = det.evaluate(claudeIdle, crashedSub, 5_500L);
-            Assert.assertEquals(afterCtrlC.currentState(), ActivityState.IDLE,
-                    "F3: Ctrl+C must invalidate crashed activeSubagents=1 hook immediately");
-            Assert.assertNull(afterCtrlC.alert());
+            Assertions.assertThat(afterCtrlC.currentState()).as("%s", "F3: Ctrl+C must invalidate crashed activeSubagents=1 hook immediately").isEqualTo(ActivityState.IDLE);
+            Assertions.assertThat(afterCtrlC.alert()).isNull();
         }
 
         // 3C: Crashed activeSubagents=1 without Ctrl+C expires after ~60s of clean-prompt silence
@@ -248,14 +237,13 @@ public final class Pdca3NotificationRegressionTest {
             det.onPtyOutput("\u001B[2J\u001B[HWorker started.\r\n❯ \r\n", 1_200L);
 
             HookSignal crashedSub = new HookSignal("working", 1, "Worker running", 2_000L);
-            Assert.assertEquals(det.evaluate(claudeIdle, crashedSub, 30_000L).currentState(), ActivityState.WORKING);
-            Assert.assertEquals(det.evaluate(claudeIdle, crashedSub, 61_000L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(claudeIdle, crashedSub, 30_000L).currentState()).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(claudeIdle, crashedSub, 61_000L).currentState()).isEqualTo(ActivityState.WORKING);
 
             // At t=62_500L (>= 60s after hook ts=2_000L & output ts=1_200L), crashed subagent lock expires
             // and detector transitions out of permanent WORKING lock cleanly (no 10-minute hang!)
             StepEvaluation unlocked = det.evaluate(claudeIdle, crashedSub, 75_000L);
-            Assert.assertNotEquals(unlocked.currentState(), ActivityState.WORKING,
-                    "F3: Crashed activeSubagents=1 must NOT lock session in WORKING for 10 minutes");
+            Assertions.assertThat(unlocked.currentState()).as("%s", "F3: Crashed activeSubagents=1 must NOT lock session in WORKING for 10 minutes").isNotEqualTo(ActivityState.WORKING);
         }
     }
 
@@ -278,9 +266,8 @@ public final class Pdca3NotificationRegressionTest {
             TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
             det.onPtyOutput("\u001B[2J\u001B[H" + screen, 1_000L);
             StepEvaluation ev = det.evaluate(claudeIdle, 1_700L);
-            Assert.assertEquals(ev.currentState(), ActivityState.WORKING,
-                    "F4: Prose/code during active Thinking... must NOT preempt WORKING: " + screen);
-            Assert.assertNull(ev.alert());
+            Assertions.assertThat(ev.currentState()).as("%s", "F4: Prose/code during active Thinking... must NOT preempt WORKING: " + screen).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(ev.alert()).isNull();
         }
 
         // 4B: Open Markdown fenced code block suppresses matchNeedsInputTail even without Thinking...
@@ -291,9 +278,8 @@ public final class Pdca3NotificationRegressionTest {
                     "\u001B[2J\u001B[HExample script:\r\n```bash\r\nread -p 'Continue? [y/N] '\r\nDo you want to proceed? [Y/n]\r\n",
                     1_000L);
             StepEvaluation ev = det.evaluate(claudeIdle, 1_800L);
-            Assert.assertNotEquals(ev.currentState(), ActivityState.NEEDS_INPUT,
-                    "F4: Open Markdown code fence must suppress NEEDS_INPUT");
-            Assert.assertNull(ev.alert());
+            Assertions.assertThat(ev.currentState()).as("%s", "F4: Open Markdown code fence must suppress NEEDS_INPUT").isNotEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(ev.alert()).isNull();
         }
 
         // 4C: Single-quoted 'Allow once' is stripped by stripInlineCodeAndDoubleQuotes
@@ -302,9 +288,8 @@ public final class Pdca3NotificationRegressionTest {
             TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
             det.onPtyOutput("Click 'Allow once' or 'Do you want to proceed?' in the UI.\r\n", 1_000L);
             StepEvaluation ev = det.evaluate(claudeIdle, 1_800L);
-            Assert.assertNotEquals(ev.currentState(), ActivityState.NEEDS_INPUT,
-                    "F4: Single-quoted approval text must be stripped and never fire NEEDS_INPUT");
-            Assert.assertNull(ev.alert());
+            Assertions.assertThat(ev.currentState()).as("%s", "F4: Single-quoted approval text must be stripped and never fire NEEDS_INPUT").isNotEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(ev.alert()).isNull();
         }
 
         // 4D: Bare Markdown blockquote `> 1. Option A\n2. Option B` above clean `❯` must NOT fire NEEDS_INPUT
@@ -315,9 +300,8 @@ public final class Pdca3NotificationRegressionTest {
                     "\u001B[2J\u001B[HHere are the quoted items:\r\n> 1. Option A\r\n2. Option B\r\n❯ \r\n",
                     1_000L);
             StepEvaluation ev = det.evaluate(claudeIdle, 1_800L);
-            Assert.assertNotEquals(ev.currentState(), ActivityState.NEEDS_INPUT,
-                    "F4: Markdown blockquote above idle ❯ must NOT fire NEEDS_INPUT");
-            Assert.assertNull(ev.alert());
+            Assertions.assertThat(ev.currentState()).as("%s", "F4: Markdown blockquote above idle ❯ must NOT fire NEEDS_INPUT").isNotEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(ev.alert()).isNull();
         }
 
         // 4E: Genuine cursor-focused picker STILL preempts active working chrome
@@ -328,10 +312,9 @@ public final class Pdca3NotificationRegressionTest {
                     "\u001B[2J\u001B[H⠋ Running subagent\r\nDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n",
                     1_000L);
             StepEvaluation ev = det.evaluate(claudeIdle, 1_700L);
-            Assert.assertEquals(ev.currentState(), ActivityState.NEEDS_INPUT,
-                    "F4: Genuine ❯ cursor-focused picker must STILL preempt WORKING");
-            Assert.assertNotNull(ev.alert());
-            Assert.assertEquals(ev.alert().alertKind(), AlertKind.NEEDS_INPUT);
+            Assertions.assertThat(ev.currentState()).as("%s", "F4: Genuine ❯ cursor-focused picker must STILL preempt WORKING").isEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(ev.alert()).isNotNull();
+            Assertions.assertThat(ev.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
         }
     }
 
@@ -348,36 +331,35 @@ public final class Pdca3NotificationRegressionTest {
                 "\u001B[2J\u001B[HDo you want to run `rm -rf build`?\r\n❯ 1. Yes\r\n  2. No\r\n",
                 1_000L);
         StepEvaluation p1 = det.evaluate(agyIdle, 1_700L);
-        Assert.assertEquals(p1.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(p1.alert());
-        Assert.assertEquals(p1.alert().alertKind(), AlertKind.NEEDS_INPUT);
+        Assertions.assertThat(p1.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(p1.alert()).isNotNull();
+        Assertions.assertThat(p1.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
 
         // User approves Prompt #1 at t=2_000L
         det.onUserInput("1\r".getBytes(StandardCharsets.UTF_8), 2_000L);
-        Assert.assertEquals(det.currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.currentState()).isEqualTo(ActivityState.WORKING);
 
         // 500ms and 1_500ms later, TUI has NOT erased Prompt #1 yet -> MUST stay WORKING with ZERO duplicate alert!
         StepEvaluation after500ms = det.evaluate(agyIdle, 2_500L);
-        Assert.assertEquals(after500ms.currentState(), ActivityState.WORKING,
-                "F6: Must NOT bounce back to NEEDS_INPUT 500ms after user approval before TUI redraw");
-        Assert.assertNull(after500ms.alert(), "F6: Duplicate NEEDS_INPUT must NOT fire before TUI redraw");
+        Assertions.assertThat(after500ms.currentState()).as("%s", "F6: Must NOT bounce back to NEEDS_INPUT 500ms after user approval before TUI redraw").isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(after500ms.alert()).as("%s", "F6: Duplicate NEEDS_INPUT must NOT fire before TUI redraw").isNull();
 
         StepEvaluation after1500ms = det.evaluate(agyIdle, 3_500L);
-        Assert.assertEquals(after1500ms.currentState(), ActivityState.WORKING);
-        Assert.assertNull(after1500ms.alert());
+        Assertions.assertThat(after1500ms.currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(after1500ms.alert()).isNull();
 
         // Now TUI actually erases Prompt #1 and prints live work
         det.onPtyOutput("\u001B[2J\u001B[H✻ Cleaning build directory... (esc to interrupt)\r\n", 3_800L);
-        Assert.assertEquals(det.evaluate(agyIdle, 4_000L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(agyIdle, 4_000L).currentState()).isEqualTo(ActivityState.WORKING);
 
         // Later a genuinely new Prompt #2 with identical text appears -> MUST fire NEEDS_INPUT!
         det.onPtyOutput(
                 "\u001B[2J\u001B[HDo you want to run `rm -rf build`?\r\n❯ 1. Yes\r\n  2. No\r\n",
                 5_000L);
         StepEvaluation p2 = det.evaluate(agyIdle, 5_700L);
-        Assert.assertEquals(p2.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(p2.alert(), "F6: Genuine new Prompt #2 after redraw must still fire NEEDS_INPUT");
-        Assert.assertEquals(p2.alert().alertKind(), AlertKind.NEEDS_INPUT);
+        Assertions.assertThat(p2.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(p2.alert()).as("%s", "F6: Genuine new Prompt #2 after redraw must still fire NEEDS_INPUT").isNotNull();
+        Assertions.assertThat(p2.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
     }
 
     // F8: Persistent always-visible bottom `❯` + `? for shortcuts` TUI must NOT fire premature
@@ -402,24 +384,22 @@ public final class Pdca3NotificationRegressionTest {
                         + "╰──────────────────────────────────────────────╯\r\n"
                         + "  ? for shortcuts · 92% context left\r\n",
                 1_200L);
-        Assert.assertEquals(det.evaluate(claudeTool1, 2_000L).currentState(), ActivityState.WORKING);
-        Assert.assertEquals(det.evaluate(claudeTool1, 4_000L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(claudeTool1, 2_000L).currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(claudeTool1, 4_000L).currentState()).isEqualTo(ActivityState.WORKING);
 
         // Tool 1 exits at t=4_500L; LLM silently thinks for 9 seconds with persistent `❯` still on screen
         for (long t = 5_000L; t <= 13_500L; t += 1_000L) {
             StepEvaluation mid = det.evaluate(claudeNoChild, t);
-            Assert.assertEquals(mid.currentState(), ActivityState.WORKING,
-                    "F8: Persistent bottom ❯ TUI must stay WORKING during 9s silent LLM think at t=" + t);
-            Assert.assertNull(mid.alert(),
-                    "F8: Zero premature TASK_FINISHED allowed during 9s silent LLM think at t=" + t);
+            Assertions.assertThat(mid.currentState()).as("%s", "F8: Persistent bottom ❯ TUI must stay WORKING during 9s silent LLM think at t=" + t).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(mid.alert()).as("%s", "F8: Zero premature TASK_FINISHED allowed during 9s silent LLM think at t=" + t).isNull();
         }
 
         // Tool 2 starts at t=14_000L
-        Assert.assertEquals(det.evaluate(claudeTool2, 14_000L).currentState(), ActivityState.WORKING);
-        Assert.assertEquals(det.currentTurnId(), 1L);
+        Assertions.assertThat(det.evaluate(claudeTool2, 14_000L).currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(det.currentTurnId()).isEqualTo(1L);
 
         // Tool 2 finishes at t=16_000L and agent prints substantive final assistant summary at t=16_500L
-        Assert.assertEquals(det.evaluate(claudeNoChild, 16_000L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(claudeNoChild, 16_000L).currentState()).isEqualTo(ActivityState.WORKING);
         det.onPtyOutput(
                 "\u001B[2J\u001B[HAll 9 audit fixes applied and verified.\r\n"
                         + "╭──────────────────────────────────────────────╮\r\n"
@@ -427,13 +407,12 @@ public final class Pdca3NotificationRegressionTest {
                         + "╰──────────────────────────────────────────────╯\r\n"
                         + "  ? for shortcuts · 89% context left\r\n",
                 16_500L);
-        Assert.assertNull(det.evaluate(claudeNoChild, 22_499L).alert());
+        Assertions.assertThat(det.evaluate(claudeNoChild, 22_499L).alert()).isNull();
         StepEvaluation fin = det.evaluate(claudeNoChild, 22_500L);
-        Assert.assertEquals(fin.currentState(), ActivityState.TASK_FINISHED,
-                "F8: Genuine completion with substantive new assistant output must finish cleanly after 6s");
-        Assert.assertNotNull(fin.alert());
-        Assert.assertEquals(fin.alert().alertKind(), AlertKind.TASK_FINISHED);
-        Assert.assertTrue(fin.alert().message().contains("All 9 audit fixes applied and verified."));
+        Assertions.assertThat(fin.currentState()).as("%s", "F8: Genuine completion with substantive new assistant output must finish cleanly after 6s").isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(fin.alert()).isNotNull();
+        Assertions.assertThat(fin.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
+        Assertions.assertThat(fin.alert().message().contains("All 9 audit fixes applied and verified.")).isTrue();
     }
 
     @Test
@@ -465,30 +444,27 @@ public final class Pdca3NotificationRegressionTest {
 
         // Must recognize Orchestrator / shortcuts chrome as agent and hold WORKING
         StepEvaluation ev0 = det.evaluate(orchestratorNoChild, 3_000L);
-        Assert.assertEquals(ev0.currentState(), ActivityState.WORKING);
-        Assert.assertNull(ev0.alert());
+        Assertions.assertThat(ev0.currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(ev0.alert()).isNull();
 
         // Premature OSC 9 "Turn complete" while subagent is in bottom tray MUST be suppressed
         det.onPtyOutput("\u001B]9;Turn complete\u0007", 4_000L);
         StepEvaluation evOsc = det.evaluate(orchestratorNoChild, 4_050L);
-        Assert.assertEquals(evOsc.currentState(), ActivityState.WORKING,
-                "Premature OSC Turn complete must NOT mark session done while subagent tray is active");
-        Assert.assertNull(evOsc.alert());
+        Assertions.assertThat(evOsc.currentState()).as("%s", "Premature OSC Turn complete must NOT mark session done while subagent tray is active").isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(evOsc.alert()).isNull();
 
         // Premature parent Stop hook (activeSubagents=0 from a naive parent-only stop hook) MUST be suppressed
         HookSignal prematureParentStop = new HookSignal("stop", 0, "Orchestrator yielded", 5_000L);
         StepEvaluation evHook = det.evaluate(orchestratorNoChild, prematureParentStop, 5_100L);
-        Assert.assertEquals(evHook.currentState(), ActivityState.WORKING,
-                "Premature parent Stop hook must NOT mark session done while subagent tray is active");
-        Assert.assertNull(evHook.alert());
+        Assertions.assertThat(evHook.currentState()).as("%s", "Premature parent Stop hook must NOT mark session done while subagent tray is active").isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(evHook.alert()).isNull();
 
         // Across 10s, 30s, 90s, and 300s of silent subagent LLM reasoning (even without timer redraws),
         // session MUST remain WORKING (never TASK_FINISHED and never NEEDS_INPUT on numbered deliverable list!)
         for (long t : new long[]{12_000L, 30_000L, 90_000L, 300_000L}) {
             StepEvaluation mid = det.evaluate(orchestratorNoChild, prematureParentStop, t);
-            Assert.assertEquals(mid.currentState(), ActivityState.WORKING,
-                    "Session must stay WORKING while subagent tray is present at t=" + t);
-            Assert.assertNull(mid.alert(), "Must emit ZERO push notifications while subagent works at t=" + t);
+            Assertions.assertThat(mid.currentState()).as("%s", "Session must stay WORKING while subagent tray is present at t=" + t).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(mid.alert()).as("%s", "Must emit ZERO push notifications while subagent works at t=" + t).isNull();
         }
 
         // Now subagent finishes, tray clears, final summary prints above `> `, while upper `● ManageSubagents(list) (ctrl+o to expand)` remains in scrollback
@@ -503,15 +479,14 @@ public final class Pdca3NotificationRegressionTest {
         det.onPtyOutput(finalScreen, 310_000L);
 
         // Before 6s settle window: still WORKING, zero premature alert
-        Assert.assertNull(det.evaluate(orchestratorNoChild, 315_900L).alert());
+        Assertions.assertThat(det.evaluate(orchestratorNoChild, 315_900L).alert()).isNull();
 
         // At +6,000ms continuous idle-prompt stability with zero active tasks/subagents: fires TASK_FINISHED once!
         StepEvaluation done = det.evaluate(orchestratorNoChild, 316_000L);
-        Assert.assertEquals(done.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(done.alert());
-        Assert.assertEquals(done.alert().alertKind(), AlertKind.TASK_FINISHED);
-        Assert.assertTrue(done.alert().message().contains("All three deliverables completed"),
-                "Unexpected preview: " + done.alert().message());
+        Assertions.assertThat(done.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(done.alert()).isNotNull();
+        Assertions.assertThat(done.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
+        Assertions.assertThat(done.alert().message().contains("All three deliverables completed")).as("%s", "Unexpected preview: " + done.alert().message()).isTrue();
     }
 
     @Test
@@ -531,9 +506,8 @@ public final class Pdca3NotificationRegressionTest {
                 2_000L);
         for (long t : new long[]{2_800L, 10_000L, 25_000L}) {
             StepEvaluation step = det.evaluate(claudeNoChild, t);
-            Assert.assertEquals(step.currentState(), ActivityState.WORKING,
-                    "Active `2 bashes` in status bar must hold WORKING at t=" + t);
-            Assert.assertNull(step.alert());
+            Assertions.assertThat(step.currentState()).as("%s", "Active `2 bashes` in status bar must hold WORKING at t=" + t).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(step.alert()).isNull();
         }
 
         // Genuine cursor-focused approval picker (`❯ 1. Yes / 2. No`) while subagent paused for permission MUST notify NEEDS_INPUT
@@ -546,8 +520,8 @@ public final class Pdca3NotificationRegressionTest {
                         + "Enter to confirm · Esc to cancel",
                 30_000L);
         StepEvaluation approval = det.evaluate(claudeNoChild, 30_700L);
-        Assert.assertEquals(approval.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(approval.alert());
-        Assert.assertEquals(approval.alert().alertKind(), AlertKind.NEEDS_INPUT);
+        Assertions.assertThat(approval.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(approval.alert()).isNotNull();
+        Assertions.assertThat(approval.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
     }
 }

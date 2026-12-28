@@ -12,7 +12,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.Test;
 
@@ -56,18 +56,13 @@ public class NewTerminalSystemdSpawnRegressionTest {
     @Test
     public void verifyTildeWorkingDirectoryExpansionAndPosixShellFallback() throws Exception {
         String resolvedHome = PtySessionManager.resolveUserHomeDirectory();
-        Assert.assertFalse(resolvedHome.isBlank());
-        Assert.assertEquals(
-                PtySessionManager.resolveWorkingDirectory("~"),
-                resolvedHome,
-                "`~` from Android `+ New Terminal` must expand to user home directory");
+        Assertions.assertThat(resolvedHome.isBlank()).isFalse();
+        Assertions.assertThat(PtySessionManager.resolveWorkingDirectory("~")).as("%s", "`~` from Android `+ New Terminal` must expand to user home directory").isEqualTo(resolvedHome);
 
         Path tempSub = Files.createTempDirectory(Path.of(resolvedHome), ".ct-tilde-test-");
         try {
             String relName = tempSub.getFileName().toString();
-            Assert.assertEquals(
-                    PtySessionManager.resolveWorkingDirectory("~/" + relName),
-                    tempSub.toAbsolutePath().normalize().toString());
+            Assertions.assertThat(PtySessionManager.resolveWorkingDirectory("~/" + relName)).isEqualTo(tempSub.toAbsolutePath().normalize().toString());
         } finally {
             Files.deleteIfExists(tempSub);
         }
@@ -75,15 +70,13 @@ public class NewTerminalSystemdSpawnRegressionTest {
         if (PtySessionManager.isWindowsHost()) {
             List<String> winFallback =
                     PtySessionManager.resolveShellCommand("/nonexistent/path/to/bash", true);
-            Assert.assertEquals(winFallback, List.of("cmd.exe"));
+            Assertions.assertThat(winFallback).isEqualTo(List.of("cmd.exe"));
         } else {
             List<String> nonExistentBash =
                     PtySessionManager.resolveShellCommand("/nonexistent/path/to/bash", false);
-            Assert.assertFalse(nonExistentBash.isEmpty());
-            Assert.assertTrue(
-                    Files.isExecutable(Path.of(nonExistentBash.get(0))),
-                    "Fallback POSIX shell must resolve to an existing executable: "
-                            + nonExistentBash);
+            Assertions.assertThat(nonExistentBash.isEmpty()).isFalse();
+            Assertions.assertThat(Files.isExecutable(Path.of(nonExistentBash.get(0)))).as("%s", "Fallback POSIX shell must resolve to an existing executable: "
+                            + nonExistentBash).isTrue();
         }
     }
 
@@ -95,7 +88,7 @@ public class NewTerminalSystemdSpawnRegressionTest {
             return;
         }
         Path hookPath = resolveRepoHookScript();
-        Assert.assertTrue(Files.isRegularFile(hookPath), "Missing hook script: " + hookPath);
+        Assertions.assertThat(Files.isRegularFile(hookPath)).as("%s", "Missing hook script: " + hookPath).isTrue();
 
         Path wrapperDir = Files.createTempDirectory("ct-hooked-shell-");
         Path rcFile = wrapperDir.resolve("bashrc_with_hook.sh");
@@ -157,19 +150,18 @@ public class NewTerminalSystemdSpawnRegressionTest {
                                 shellWrapper.toAbsolutePath().toString(),
                                 "tmux",
                                 Boolean.FALSE);
-                Assert.assertNotNull(bgSession);
-                Assert.assertEquals(bgSession.backend(), "headless");
-                Assert.assertEquals(bgSession.cwd(), PtySessionManager.resolveUserHomeDirectory());
+                Assertions.assertThat(bgSession).isNotNull();
+                Assertions.assertThat(bgSession.backend()).isEqualTo("headless");
+                Assertions.assertThat(bgSession.cwd()).isEqualTo(PtySessionManager.resolveUserHomeDirectory());
 
                 ByteArrayOutputStream bgOut = new ByteArrayOutputStream();
-                Assert.assertTrue(
-                        mgr.subscribeWithReplay(
+                Assertions.assertThat(mgr.subscribeWithReplay(
                                 bgSession.sessionId(),
                                 (sid, chunk, isReplay) -> {
                                     synchronized (bgOut) {
                                         bgOut.writeBytes(chunk);
                                     }
-                                }));
+                                })).isTrue();
 
                 mgr.sendInput(
                         bgSession.sessionId(),
@@ -181,10 +173,7 @@ public class NewTerminalSystemdSpawnRegressionTest {
                         "echo READY_TURN_2\n".getBytes(StandardCharsets.UTF_8));
                 waitForOutputSubstring(bgOut, "READY_TURN_2", 5_000L);
 
-                Assert.assertEquals(
-                        mgr.retainedExitedSessionsCount(),
-                        0,
-                        "Background `+ New Terminal` must NOT exit into retained sessions");
+                Assertions.assertThat(mgr.retainedExitedSessionsCount()).as("%s", "Background `+ New Terminal` must NOT exit into retained sessions").isEqualTo(0);
 
                 // 2) `headed = true` (`Desktop Window`) with simulated transient failing GUI client (< 2.0s)
                 SessionSummary headedSession =
@@ -196,17 +185,16 @@ public class NewTerminalSystemdSpawnRegressionTest {
                                 shellWrapper.toAbsolutePath().toString(),
                                 "tmux",
                                 Boolean.TRUE);
-                Assert.assertEquals(headedSession.backend(), "headed");
+                Assertions.assertThat(headedSession.backend()).isEqualTo("headed");
 
                 ByteArrayOutputStream headedOut = new ByteArrayOutputStream();
-                Assert.assertTrue(
-                        mgr.subscribeWithReplay(
+                Assertions.assertThat(mgr.subscribeWithReplay(
                                 headedSession.sessionId(),
                                 (sid, chunk, isReplay) -> {
                                     synchronized (headedOut) {
                                         headedOut.writeBytes(chunk);
                                     }
-                                }));
+                                })).isTrue();
 
                 // Find the `headed-term-3-*` tmux session name on the isolated socket
                 Process lsProc =
@@ -229,7 +217,7 @@ public class NewTerminalSystemdSpawnRegressionTest {
                         break;
                     }
                 }
-                Assert.assertNotNull(headedTmuxName, "Expected headed-* tmux session in: " + lsStdout);
+                Assertions.assertThat(headedTmuxName).as("%s", "Expected headed-* tmux session in: " + lsStdout).isNotNull();
 
                 // Attach a transient external PTY client for 450ms and exit (simulating locked-screen GUI failure)
                 String transientGuiPy =
@@ -255,15 +243,13 @@ public class NewTerminalSystemdSpawnRegressionTest {
                                         headedTmuxName),
                                 15_000L,
                                 4_096);
-                Assert.assertTrue(transientGuiRes.isPresent(), "Failed to spawn transient GUI client");
-                Assert.assertTrue(
-                        transientGuiRes.get().isSuccess(),
-                        "transient GUI client failed (exit="
+                Assertions.assertThat(transientGuiRes.isPresent()).as("%s", "Failed to spawn transient GUI client").isTrue();
+                Assertions.assertThat(transientGuiRes.get().isSuccess()).as("%s", "transient GUI client failed (exit="
                                 + transientGuiRes.get().exitCode()
                                 + ", timedOut="
                                 + transientGuiRes.get().timedOut()
                                 + "): "
-                                + transientGuiRes.get().stdout());
+                                + transientGuiRes.get().stdout()).isTrue();
 
                 // Measured negative non-occurrence window (> 4 watchdog ticks after transient client exit):
                 // verify the mobile-spawned headed session stays alive without being falsely reaped.
@@ -279,15 +265,9 @@ public class NewTerminalSystemdSpawnRegressionTest {
                                 + ", events="
                                 + retro.recentEventSummaries(10));
                 List<SessionSummary> activeNow = mgr.listSessions(true);
-                Assert.assertEquals(
-                        activeNow.size(),
-                        2,
-                        "Transient failing GUI client must NOT kill mobile-spawned headed session: "
-                                + activeNow);
-                Assert.assertEquals(
-                        mgr.retainedExitedSessionsCount(),
-                        0,
-                        "Zero sessions should have died into retained: " + retro.recentEventSummaries(10));
+                Assertions.assertThat(activeNow.size()).as("%s", "Transient failing GUI client must NOT kill mobile-spawned headed session: "
+                                + activeNow).isEqualTo(2);
+                Assertions.assertThat(mgr.retainedExitedSessionsCount()).as("%s", "Zero sessions should have died into retained: " + retro.recentEventSummaries(10)).isEqualTo(0);
 
                 mgr.sendInput(
                         headedSession.sessionId(),
@@ -295,13 +275,11 @@ public class NewTerminalSystemdSpawnRegressionTest {
                 waitForOutputSubstring(headedOut, "READY_HEADED_SURVIVED", 5_000L);
 
                 List<String> recentBreadcrumbs = retro.recentEventSummaries(10);
-                Assert.assertTrue(
-                        recentBreadcrumbs.stream().anyMatch(e -> e.contains("SESSION_CREATED")),
-                        "Expected SESSION_CREATED breadcrumb in daemon health events: "
-                                + recentBreadcrumbs);
+                Assertions.assertThat(recentBreadcrumbs.stream().anyMatch(e -> e.contains("SESSION_CREATED"))).as("%s", "Expected SESSION_CREATED breadcrumb in daemon health events: "
+                                + recentBreadcrumbs).isTrue();
 
-                Assert.assertTrue(mgr.stopSession(bgSession.sessionId(), true));
-                Assert.assertTrue(mgr.stopSession(headedSession.sessionId(), true));
+                Assertions.assertThat(mgr.stopSession(bgSession.sessionId(), true)).isTrue();
+                Assertions.assertThat(mgr.stopSession(headedSession.sessionId(), true)).isTrue();
             }
         } finally {
             System.setIn(prevIn);
@@ -325,9 +303,9 @@ public class NewTerminalSystemdSpawnRegressionTest {
             return;
         }
         // Unit check for P1-SRV-01 rapid-exit 0-byte retention filter
-        Assert.assertFalse(PtySessionManager.shouldRetainExitedSessionScrollback(150L, 0, 0L));
-        Assert.assertTrue(PtySessionManager.shouldRetainExitedSessionScrollback(150L, 12, 12L));
-        Assert.assertTrue(PtySessionManager.shouldRetainExitedSessionScrollback(3_000L, 0, 0L));
+        Assertions.assertThat(PtySessionManager.shouldRetainExitedSessionScrollback(150L, 0, 0L)).isFalse();
+        Assertions.assertThat(PtySessionManager.shouldRetainExitedSessionScrollback(150L, 12, 12L)).isTrue();
+        Assertions.assertThat(PtySessionManager.shouldRetainExitedSessionScrollback(3_000L, 0, 0L)).isTrue();
 
         Path tmpDir = Files.createTempDirectory("ct-p1-srv-audit-");
         String emptySock = newIsolatedSocket();
@@ -359,11 +337,8 @@ public class NewTerminalSystemdSpawnRegressionTest {
                         emptyRetro.recentEventSummaries(20).stream()
                                 .filter(s -> s.contains("TMUX/STARTUP_DISCOVERY"))
                                 .count();
-                Assert.assertEquals(
-                        discoveryLogs,
-                        1L,
-                        "P1-SRV-02: No-server startup discovery must emit exactly 1 TMUX/STARTUP_DISCOVERY event: "
-                                + emptyRetro.recentEventSummaries(20));
+                Assertions.assertThat(discoveryLogs).as("%s", "P1-SRV-02: No-server startup discovery must emit exactly 1 TMUX/STARTUP_DISCOVERY event: "
+                                + emptyRetro.recentEventSummaries(20)).isEqualTo(1L);
             }
 
             // 2) Pre-existing tmux session -> success path must emit TMUX/STARTUP_DISCOVERY with discovered=1, reattached=1
@@ -380,7 +355,7 @@ public class NewTerminalSystemdSpawnRegressionTest {
                                     bashBin)
                             .redirectErrorStream(true)
                             .start();
-            Assert.assertTrue(seedTmux.waitFor(5, TimeUnit.SECONDS));
+            Assertions.assertThat(seedTmux.waitFor(5, TimeUnit.SECONDS)).isTrue();
 
             ServerRetrospectiveStore popRetro = ServerRetrospectiveStore.inMemory();
             try (PtySessionManager popMgr =
@@ -400,20 +375,15 @@ public class NewTerminalSystemdSpawnRegressionTest {
                             new LinuxProcTreeInspector(),
                             new HookSignalReader(tmpDir.resolve("sig-pop")))) {
                 List<SessionSummary> found = popMgr.listSessions(true);
-                Assert.assertEquals(found.size(), 1);
+                Assertions.assertThat(found.size()).isEqualTo(1);
                 List<String> events = popRetro.recentEventSummaries(20);
                 List<String> disc =
                         events.stream()
                                 .filter(s -> s.contains("TMUX/STARTUP_DISCOVERY"))
                                 .toList();
-                Assert.assertEquals(
-                        disc.size(),
-                        1,
-                        "P1-SRV-02: Populated startup discovery must emit exactly 1 TMUX/STARTUP_DISCOVERY event: "
-                                + events);
-                Assert.assertTrue(
-                        disc.get(0).contains("discovered=1") && disc.get(0).contains("reattached=1"),
-                        "Expected discovered=1 and reattached=1 in: " + disc.get(0));
+                Assertions.assertThat(disc.size()).as("%s", "P1-SRV-02: Populated startup discovery must emit exactly 1 TMUX/STARTUP_DISCOVERY event: "
+                                + events).isEqualTo(1);
+                Assertions.assertThat(disc.get(0).contains("discovered=1") && disc.get(0).contains("reattached=1")).as("%s", "Expected discovered=1 and reattached=1 in: " + disc.get(0)).isTrue();
 
                 // 3) P1-SRV-01: 0-byte <2.5s rapid exit must NOT pollute retainedExitedSessionsCount()
                 Path silentFailScript = tmpDir.resolve("silent-fail.sh");
@@ -435,10 +405,7 @@ public class NewTerminalSystemdSpawnRegressionTest {
                         25L,
                         "P1-SRV-01: rapid-zero session did not exit within 3s");
                 parkMsWithInterrupt(80L);
-                Assert.assertEquals(
-                        popMgr.retainedExitedSessionsCount(),
-                        0,
-                        "P1-SRV-01: 0-byte <2.5s rapid exit must not pollute retained scrollbacks");
+                Assertions.assertThat(popMgr.retainedExitedSessionsCount()).as("%s", "P1-SRV-01: 0-byte <2.5s rapid exit must not pollute retained scrollbacks").isEqualTo(0);
 
                 // 4) Non-empty exited session IS retained, and retainedExitedSessionsCountAt(future) prunes expired entries
                 Path noisyExitScript = tmpDir.resolve("noisy-exit.sh");
@@ -461,11 +428,8 @@ public class NewTerminalSystemdSpawnRegressionTest {
                         3_000L,
                         25L,
                         "P1-SRV-01: noisy-exit scrollback was not retained within 3s");
-                Assert.assertEquals(popMgr.retainedExitedSessionsCount(), 1);
-                Assert.assertEquals(
-                        popMgr.retainedExitedSessionsCountAt(System.currentTimeMillis() + 5_000L),
-                        0,
-                        "P1-SRV-01: retainedExitedSessionsCount must prune expired TTL entries");
+                Assertions.assertThat(popMgr.retainedExitedSessionsCount()).isEqualTo(1);
+                Assertions.assertThat(popMgr.retainedExitedSessionsCountAt(System.currentTimeMillis() + 5_000L)).as("%s", "P1-SRV-01: retainedExitedSessionsCount must prune expired TTL entries").isEqualTo(0);
             }
         } finally {
             try (var walk = Files.walk(tmpDir)) {
@@ -532,7 +496,7 @@ public class NewTerminalSystemdSpawnRegressionTest {
             synchronized (out) {
                 finalOut = out.toString(StandardCharsets.UTF_8);
             }
-            Assert.fail("Timed out waiting for '" + expected + "' in PTY output: " + finalOut);
+            Assertions.fail("Timed out waiting for '" + expected + "' in PTY output: " + finalOut);
         }
     }
 

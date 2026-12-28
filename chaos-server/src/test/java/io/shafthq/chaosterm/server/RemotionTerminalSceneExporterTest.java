@@ -2,7 +2,7 @@ package io.shafthq.chaosterm.server;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public class RemotionTerminalSceneExporterTest {
@@ -25,30 +25,30 @@ public class RemotionTerminalSceneExporterTest {
                 )
         );
         var dark = exporter.export(beats, 30, 24, 2, true);
-        Assert.assertEquals(dark.theme().canvasBg(), "#0F172A");
-        Assert.assertEquals(dark.theme().accentColor(), "#C4162A");
-        Assert.assertNotEquals(dark.theme().accentColor(), "#005596");
-        Assert.assertTrue(dark.frames().get(0).cursorVisible());
-        Assert.assertFalse(dark.frames().get(1).cursorVisible());
+        Assertions.assertThat(dark.theme().canvasBg()).isEqualTo("#0F172A");
+        Assertions.assertThat(dark.theme().accentColor()).isEqualTo("#C4162A");
+        Assertions.assertThat(dark.theme().accentColor()).isNotEqualTo("#005596");
+        Assertions.assertThat(dark.frames().get(0).cursorVisible()).isTrue();
+        Assertions.assertThat(dark.frames().get(1).cursorVisible()).isFalse();
         String firstText = dark.frames().get(0).text();
-        Assert.assertFalse(firstText.contains("secret123"));
-        Assert.assertFalse(firstText.contains("cookiesecret88"));
-        Assert.assertFalse(firstText.contains("supersecret"));
-        Assert.assertFalse(firstText.contains(fakeBasic));
-        Assert.assertFalse(firstText.contains("plainwordsecret"));
-        Assert.assertFalse(firstText.contains("secret_line2"));
-        Assert.assertFalse(firstText.contains("escsecret77"));
-        Assert.assertFalse(firstText.contains("ansisecret66"));
-        Assert.assertFalse(firstText.contains("sessval99"));
-        Assert.assertFalse(firstText.contains(fakeGhToken));
-        Assert.assertFalse(firstText.contains(fakeJwt));
-        Assert.assertFalse(firstText.contains(fakeApiKey));
-        Assert.assertTrue(dark.frames().get(1).translateY() < 0);
+        Assertions.assertThat(firstText.contains("secret123")).isFalse();
+        Assertions.assertThat(firstText.contains("cookiesecret88")).isFalse();
+        Assertions.assertThat(firstText.contains("supersecret")).isFalse();
+        Assertions.assertThat(firstText.contains(fakeBasic)).isFalse();
+        Assertions.assertThat(firstText.contains("plainwordsecret")).isFalse();
+        Assertions.assertThat(firstText.contains("secret_line2")).isFalse();
+        Assertions.assertThat(firstText.contains("escsecret77")).isFalse();
+        Assertions.assertThat(firstText.contains("ansisecret66")).isFalse();
+        Assertions.assertThat(firstText.contains("sessval99")).isFalse();
+        Assertions.assertThat(firstText.contains(fakeGhToken)).isFalse();
+        Assertions.assertThat(firstText.contains(fakeJwt)).isFalse();
+        Assertions.assertThat(firstText.contains(fakeApiKey)).isFalse();
+        Assertions.assertThat(dark.frames().get(1).translateY() < 0).isTrue();
 
         var light = exporter.export(beats, 30, 24, 2, false);
-        Assert.assertEquals(light.theme().canvasBg(), "#F2F7FC");
-        Assert.assertEquals(light.theme().accentColor(), "#00335C");
-        Assert.assertNotEquals(light.theme().accentColor(), "#005596");
+        Assertions.assertThat(light.theme().canvasBg()).isEqualTo("#F2F7FC");
+        Assertions.assertThat(light.theme().accentColor()).isEqualTo("#00335C");
+        Assertions.assertThat(light.theme().accentColor()).isNotEqualTo("#005596");
     }
 
     @Test
@@ -57,10 +57,10 @@ public class RemotionTerminalSceneExporterTest {
         String capped = RemotionTerminalSceneExporter.truncateUtf8Safe(
                 repeated, RemotionTerminalSceneExporter.MAX_FRAME_UTF8_BYTES
         );
-        Assert.assertEquals(capped.length(), 48 * 1024 - 2);
-        Assert.assertTrue(capped.getBytes(StandardCharsets.UTF_8).length
-                <= RemotionTerminalSceneExporter.MAX_FRAME_UTF8_BYTES);
-        Assert.assertFalse(capped.endsWith("\uD83D"));
+        Assertions.assertThat(capped.length()).isEqualTo(48 * 1024 - 2);
+        Assertions.assertThat(capped.getBytes(StandardCharsets.UTF_8).length
+                <= RemotionTerminalSceneExporter.MAX_FRAME_UTF8_BYTES).isTrue();
+        Assertions.assertThat(capped.endsWith("\uD83D")).isFalse();
 
         var exporter = new RemotionTerminalSceneExporter();
         String bigOut = "B".repeat(40_000);
@@ -69,16 +69,16 @@ public class RemotionTerminalSceneExporterTest {
                 new RemotionTerminalSceneExporter.PtyBeat(30, 30, "step2", bigOut),
                 new RemotionTerminalSceneExporter.PtyBeat(60, 30, "step3", bigOut)
         ), 30, 20, 2, true);
-        Assert.assertTrue(res.frames().get(0).utf8Bytes() <= RemotionTerminalSceneExporter.MAX_FRAME_UTF8_BYTES);
-        Assert.assertEquals(res.frames().get(1).utf8Bytes(), RemotionTerminalSceneExporter.MAX_FRAME_UTF8_BYTES);
-        Assert.assertEquals(res.frames().get(2).text(), res.frames().get(1).text());
-        Assert.assertTrue(res.frames().get(2).translateY() < res.frames().get(1).translateY());
+        Assertions.assertThat(res.frames().get(0).utf8Bytes() <= RemotionTerminalSceneExporter.MAX_FRAME_UTF8_BYTES).isTrue();
+        Assertions.assertThat(res.frames().get(1).utf8Bytes()).isEqualTo(RemotionTerminalSceneExporter.MAX_FRAME_UTF8_BYTES);
+        Assertions.assertThat(res.frames().get(2).text()).isEqualTo(res.frames().get(1).text());
+        Assertions.assertThat(res.frames().get(2).translateY() < res.frames().get(1).translateY()).isTrue();
 
         var loneSurrogate = exporter.export(List.of(
                 new RemotionTerminalSceneExporter.PtyBeat(0, 30, "hi\uD800world", ""),
                 new RemotionTerminalSceneExporter.PtyBeat(30, 30, "after", "ok")
         ), 30, Integer.MAX_VALUE, 1, true);
-        Assert.assertTrue(loneSurrogate.frames().get(1).text().contains("after"));
-        Assert.assertEquals(loneSurrogate.frames().get(1).translateY(), Integer.MIN_VALUE);
+        Assertions.assertThat(loneSurrogate.frames().get(1).text().contains("after")).isTrue();
+        Assertions.assertThat(loneSurrogate.frames().get(1).translateY()).isEqualTo(Integer.MIN_VALUE);
     }
 }

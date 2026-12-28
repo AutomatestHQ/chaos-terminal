@@ -1,7 +1,6 @@
 package io.shafthq.chaosterm.core;
 
-import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertTrue;
+import org.assertj.core.api.Assertions;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -38,8 +37,8 @@ public final class CaliberDefaultsRegressionTest {
 
     @Test
     public void defaultCanvasConstantsMatchCaliberV2() {
-        assertEquals(AnsiTerminalBuffer.DEFAULT_BG_ARGB, 0xFF0F172A, "DEFAULT_BG_ARGB must be Caliber Stealth Obsidian");
-        assertEquals(AnsiTerminalBuffer.DEFAULT_FG_ARGB, 0xFFFFFFFF, "DEFAULT_FG_ARGB must be Caliber Calm Canvas white");
+        Assertions.assertThat(AnsiTerminalBuffer.DEFAULT_BG_ARGB).as("%s", "DEFAULT_BG_ARGB must be Caliber Stealth Obsidian").isEqualTo(0xFF0F172A);
+        Assertions.assertThat(AnsiTerminalBuffer.DEFAULT_FG_ARGB).as("%s", "DEFAULT_FG_ARGB must be Caliber Calm Canvas white").isEqualTo(0xFFFFFFFF);
     }
 
     @Test
@@ -48,7 +47,7 @@ public final class CaliberDefaultsRegressionTest {
         Path mainSrc = Files.isDirectory(base.resolve("src/main/java"))
                 ? base.resolve("src/main/java")
                 : base.resolve("protocol-core/src/main/java");
-        assertTrue(Files.isDirectory(mainSrc), "Could not locate protocol-core/src/main/java from " + base);
+        Assertions.assertThat(Files.isDirectory(mainSrc)).as("%s", "Could not locate protocol-core/src/main/java from " + base).isTrue();
 
         List<String> hits = new ArrayList<>();
         try (Stream<Path> walk = Files.walk(mainSrc)) {
@@ -61,6 +60,6 @@ public final class CaliberDefaultsRegressionTest {
                 }
             }
         }
-        assertTrue(hits.isEmpty(), "Banned legacy hex literals found in protocol-core/src/main/java: " + hits);
+        Assertions.assertThat(hits.isEmpty()).as("%s", "Banned legacy hex literals found in protocol-core/src/main/java: " + hits).isTrue();
     }
 }

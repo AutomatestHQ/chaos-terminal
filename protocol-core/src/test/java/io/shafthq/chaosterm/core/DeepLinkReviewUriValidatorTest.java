@@ -1,6 +1,6 @@
 package io.shafthq.chaosterm.core;
 
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class DeepLinkReviewUriValidatorTest {
@@ -9,7 +9,7 @@ public final class DeepLinkReviewUriValidatorTest {
     public void acceptsCanonicalReviewUri() {
         DeepLinkReviewUriValidator.ReviewLink link =
                 DeepLinkReviewUriValidator.parse("chaosterm://review/review_id-01");
-        Assert.assertEquals(link.reviewId(), "review_id-01");
+        Assertions.assertThat(link.reviewId()).isEqualTo("review_id-01");
     }
 
     @Test
@@ -31,10 +31,8 @@ public final class DeepLinkReviewUriValidatorTest {
             "chaosterm://review/" + "a".repeat(80)
         };
         for (int i = 0; i < bad.length; i++) {
-            Assert.assertFalse(DeepLinkReviewUriValidator.isSafe(bad[i]), bad[i]);
+            Assertions.assertThat(DeepLinkReviewUriValidator.isSafe(bad[i])).as("%s", bad[i]).isFalse();
         }
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> DeepLinkReviewUriValidator.parse("chaosterm://review/review_id-01?expires_at=1", 2L));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> DeepLinkReviewUriValidator.parse("chaosterm://review/review_id-01?expires_at=1", 2L));
     }
 }

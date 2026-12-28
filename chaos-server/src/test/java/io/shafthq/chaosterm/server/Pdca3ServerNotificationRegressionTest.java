@@ -35,7 +35,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLContext;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -84,7 +84,7 @@ public final class Pdca3ServerNotificationRegressionTest {
                     }
                 }
             }
-            Assert.assertTrue(sawLiveMarker, "Live shell output must arrive before mute toggle");
+            Assertions.assertThat(sawLiveMarker).as("%s", "Live shell output must arrive before mute toggle").isTrue();
 
             // Send WATCH_MODE_SET(quiet=false, watchedSessionIds=[]) while ALREADY in foreground
             client.sendEnvelopeJson(
@@ -104,10 +104,9 @@ public final class Pdca3ServerNotificationRegressionTest {
                     sawMuteAck = true;
                 }
             }
-            Assert.assertTrue(sawMuteAck, "F7: Foreground WATCH_MODE_SET(quiet=false) must return SESSION_LIST ack");
-            Assert.assertTrue(replayFrames.isEmpty(),
-                    "F7: Foreground WATCH_MODE_SET(quiet=false) must NOT trigger redundant scrollback replay, got: "
-                            + replayFrames);
+            Assertions.assertThat(sawMuteAck).as("%s", "F7: Foreground WATCH_MODE_SET(quiet=false) must return SESSION_LIST ack").isTrue();
+            Assertions.assertThat(replayFrames.isEmpty()).as("%s", "F7: Foreground WATCH_MODE_SET(quiet=false) must NOT trigger redundant scrollback replay, got: "
+                            + replayFrames).isTrue();
 
             // Toggle back to watchedSessionIds=["*"] while still in foreground -> still ZERO replay
             client.sendEnvelopeJson(
@@ -126,9 +125,8 @@ public final class Pdca3ServerNotificationRegressionTest {
                     sawUnmuteAck = true;
                 }
             }
-            Assert.assertTrue(sawUnmuteAck);
-            Assert.assertTrue(replayFrames.isEmpty(),
-                    "F7: Foreground unmute WATCH_MODE_SET(quiet=false) must NOT trigger scrollback replay");
+            Assertions.assertThat(sawUnmuteAck).isTrue();
+            Assertions.assertThat(replayFrames.isEmpty()).as("%s", "F7: Foreground unmute WATCH_MODE_SET(quiet=false) must NOT trigger scrollback replay").isTrue();
 
             // Now genuinely arm quiet=true, emit output, then wake with quiet=false -> catch-up replay MUST still work!
             client.sendEnvelopeJson("{\"type\":\"WATCH_MODE_SET\",\"requestId\":\"q-on\",\"quiet\":true}");
@@ -140,7 +138,7 @@ public final class Pdca3ServerNotificationRegressionTest {
                     sawQOn = true;
                 }
             }
-            Assert.assertTrue(sawQOn);
+            Assertions.assertThat(sawQOn).isTrue();
 
             // Split marker so PTY input echo cannot satisfy scrollback polling before bash executes.
             harness.ptyMgr.sendInput(sid, "echo F7_QUIET_\"\"CATCHUP_OK\n".getBytes(StandardCharsets.UTF_8));
@@ -168,9 +166,8 @@ public final class Pdca3ServerNotificationRegressionTest {
                     }
                 }
             }
-            Assert.assertTrue(sawCatchupDone, "Waking from quiet=true must still emit replayComplete");
-            Assert.assertTrue(catchup.toString().contains("F7_QUIET_CATCHUP_OK"),
-                    "Waking from quiet=true must still deliver missed output, got: " + catchup);
+            Assertions.assertThat(sawCatchupDone).as("%s", "Waking from quiet=true must still emit replayComplete").isTrue();
+            Assertions.assertThat(catchup.toString().contains("F7_QUIET_CATCHUP_OK")).as("%s", "Waking from quiet=true must still deliver missed output, got: " + catchup).isTrue();
         } finally {
             harness.close();
             deleteRecursively(tmpDir);
@@ -207,23 +204,19 @@ public final class Pdca3ServerNotificationRegressionTest {
 
             // At t=1_000: 1 custom-daemon + 3 tool children = 4 (gitstatusd excluded immediately)
             ProcSnapshot s0 = inspector.inspectSessionTree("f9-sess", 100L, 1_000L);
-            Assert.assertEquals(s0.agentKind(), AgentKind.CLAUDE);
-            Assert.assertEquals(s0.activeToolChildCount(), 4);
+            Assertions.assertThat(s0.agentKind()).isEqualTo(AgentKind.CLAUDE);
+            Assertions.assertThat(s0.activeToolChildCount()).isEqualTo(4);
 
             // At t=16_000 (+15s): custom-daemon graduates, but python3, curl, node ALL remain active (count=3)!
             ProcSnapshot s15 = inspector.inspectSessionTree("f9-sess", 100L, 16_000L);
-            Assert.assertEquals(s15.activeToolChildCount(), 3,
-                    "F9: Silent network-bound python3/curl/node tool children must NOT graduate at 15s");
+            Assertions.assertThat(s15.activeToolChildCount()).as("%s", "F9: Silent network-bound python3/curl/node tool children must NOT graduate at 15s").isEqualTo(3);
 
             // At t=61_000 (+60s) and t=120_999 (+119.999s): still 3 active tool children!
-            Assert.assertEquals(inspector.inspectSessionTree("f9-sess", 100L, 61_000L).activeToolChildCount(), 3,
-                    "F9: Tool children waiting 60s on silent network I/O must remain active");
-            Assert.assertEquals(inspector.inspectSessionTree("f9-sess", 100L, 120_999L).activeToolChildCount(), 3,
-                    "F9: Tool children must remain active up to 120s");
+            Assertions.assertThat(inspector.inspectSessionTree("f9-sess", 100L, 61_000L).activeToolChildCount()).as("%s", "F9: Tool children waiting 60s on silent network I/O must remain active").isEqualTo(3);
+            Assertions.assertThat(inspector.inspectSessionTree("f9-sess", 100L, 120_999L).activeToolChildCount()).as("%s", "F9: Tool children must remain active up to 120s").isEqualTo(3);
 
             // At t=121_000 (+120s): fallback graduation kicks in to prevent permanent leaked child lock
-            Assert.assertEquals(inspector.inspectSessionTree("f9-sess", 100L, 121_000L).activeToolChildCount(), 0,
-                    "F9: 120s fallback graduation must clear leaked silent children");
+            Assertions.assertThat(inspector.inspectSessionTree("f9-sess", 100L, 121_000L).activeToolChildCount()).as("%s", "F9: 120s fallback graduation must clear leaked silent children").isEqualTo(0);
         } finally {
             deleteRecursively(fakeProc);
         }
@@ -246,8 +239,7 @@ public final class Pdca3ServerNotificationRegressionTest {
                             + (now + 60_001L) + "}",
                     StandardCharsets.UTF_8);
             HookSignal futureSig = reader.readSignal("sess-future", now);
-            Assert.assertFalse(futureSig.isPresent(),
-                    "F10: Hook timestamp > 60s in the future must be rejected");
+            Assertions.assertThat(futureSig.isPresent()).as("%s", "F10: Hook timestamp > 60s in the future must be rejected").isFalse();
 
             // 2. +30,000 ms in the future (within 60s skew tolerance) -> accepted
             Path slightSkewFile = signalsDir.resolve("sess-skew-ok.json");
@@ -257,9 +249,8 @@ public final class Pdca3ServerNotificationRegressionTest {
                             + (now + 30_000L) + "}",
                     StandardCharsets.UTF_8);
             HookSignal skewOkSig = reader.readSignal("sess-skew-ok", now);
-            Assert.assertTrue(skewOkSig.isPresent(),
-                    "F10: Hook timestamp within +60s clock skew must be accepted");
-            Assert.assertEquals(skewOkSig.state(), "turn_complete");
+            Assertions.assertThat(skewOkSig.isPresent()).as("%s", "F10: Hook timestamp within +60s clock skew must be accepted").isTrue();
+            Assertions.assertThat(skewOkSig.state()).isEqualTo("turn_complete");
 
             // 3. Expired past MAX_SIGNAL_AGE_MS -> still rejected
             Path expiredFile = signalsDir.resolve("sess-expired.json");
@@ -268,8 +259,7 @@ public final class Pdca3ServerNotificationRegressionTest {
                     "{\"state\":\"turn_complete\",\"activeSubagents\":0,\"preview\":\"Old\",\"timestampMs\":"
                             + (now - HookSignalReader.MAX_SIGNAL_AGE_MS - 1L) + "}",
                     StandardCharsets.UTF_8);
-            Assert.assertFalse(reader.readSignal("sess-expired", now).isPresent(),
-                    "F10: Expired hook signal must remain rejected");
+            Assertions.assertThat(reader.readSignal("sess-expired", now).isPresent()).as("%s", "F10: Expired hook signal must remain rejected").isFalse();
         } finally {
             deleteRecursively(signalsDir);
         }
@@ -431,7 +421,7 @@ public final class Pdca3ServerNotificationRegressionTest {
                     + "\"transcriptHmacHex\":\"" + hmac + "\"}";
             writeMaskedText(out, ch.sealUtf8Frame(helloJson));
             WsEnvelope authOk = WsEnvelopeCodec.decode(ch.openUtf8Frame(readUnmaskedText(in)));
-            Assert.assertEquals(authOk.type(), WsEnvelope.TYPE_AUTH_OK);
+            Assertions.assertThat(authOk.type()).isEqualTo(WsEnvelope.TYPE_AUTH_OK);
             TestE2eeClient c = new TestE2eeClient(sock, in, out, ch);
             openClients.add(c);
             return c;
@@ -520,7 +510,7 @@ public final class Pdca3ServerNotificationRegressionTest {
                 default -> 0;
             };
         }
-        Assert.assertTrue(buf.toString(StandardCharsets.US_ASCII).startsWith("HTTP/1.1 101"));
+        Assertions.assertThat(buf.toString(StandardCharsets.US_ASCII).startsWith("HTTP/1.1 101")).isTrue();
     }
 
     private static void genEcP12(Path path, String alias, String pass) throws Exception {
@@ -531,8 +521,8 @@ public final class Pdca3ServerNotificationRegressionTest {
                 "-validity", "30", "-dname", "CN=" + alias + ", O=ExampleTest")
                 .redirectErrorStream(true)
                 .start();
-        Assert.assertTrue(p.waitFor(10_000L, TimeUnit.MILLISECONDS), "keytool timed out");
-        Assert.assertEquals(p.exitValue(), 0, "keytool failed: " + new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+        Assertions.assertThat(p.waitFor(10_000L, TimeUnit.MILLISECONDS)).as("%s", "keytool timed out").isTrue();
+        Assertions.assertThat(p.exitValue()).as("%s", "keytool failed: " + new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8)).isEqualTo(0);
     }
 
     private static KeyStore loadP12(Path path, char[] pass) throws Exception {

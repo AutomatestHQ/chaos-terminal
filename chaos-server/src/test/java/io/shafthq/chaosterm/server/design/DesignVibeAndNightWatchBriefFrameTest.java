@@ -3,7 +3,7 @@ package io.shafthq.chaosterm.server.design;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public class DesignVibeAndNightWatchBriefFrameTest {
@@ -27,13 +27,11 @@ public class DesignVibeAndNightWatchBriefFrameTest {
                 1798300000000L,
                 List.of("REM-INV2-01", "REM-KEBAB-02"));
         byte[] wire = frame.encode();
-        Assert.assertTrue(wire.length <= DesignVibeAndNightWatchBriefFrame.MAX_WIRE_BYTES);
+        Assertions.assertThat(wire.length <= DesignVibeAndNightWatchBriefFrame.MAX_WIRE_BYTES).isTrue();
         var decoded = DesignVibeAndNightWatchBriefFrame.decode(wire);
-        Assert.assertEquals(decoded.runId(), "nw-vibe-20261226");
-        Assert.assertEquals(decoded.openRemedyIds(), List.of("REM-INV2-01", "REM-KEBAB-02"));
-        Assert.assertEquals(
-                decoded.resolveDrawerBadge(),
-                DesignVibeAndNightWatchBriefFrame.DrawerBadge.ACTIVE_BRIGHT_GREEN);
+        Assertions.assertThat(decoded.runId()).isEqualTo("nw-vibe-20261226");
+        Assertions.assertThat(decoded.openRemedyIds()).isEqualTo(List.of("REM-INV2-01", "REM-KEBAB-02"));
+        Assertions.assertThat(decoded.resolveDrawerBadge()).isEqualTo(DesignVibeAndNightWatchBriefFrame.DrawerBadge.ACTIVE_BRIGHT_GREEN);
     }
 
     @Test
@@ -52,10 +50,8 @@ public class DesignVibeAndNightWatchBriefFrameTest {
                 0,
                 1798300000000L,
                 List.of("REM-DEC29-01"));
-        Assert.assertEquals(
-                escalated.resolveDrawerBadge(),
-                DesignVibeAndNightWatchBriefFrame.DrawerBadge.ALERT_RED);
-        Assert.assertEquals(escalated.resolveDrawerBadge().hexColor(), "#C4162A");
+        Assertions.assertThat(escalated.resolveDrawerBadge()).isEqualTo(DesignVibeAndNightWatchBriefFrame.DrawerBadge.ALERT_RED);
+        Assertions.assertThat(escalated.resolveDrawerBadge().hexColor()).isEqualTo("#C4162A");
 
         var blank = new DesignVibeAndNightWatchBriefFrame(
                 "vibe-blank",
@@ -71,7 +67,7 @@ public class DesignVibeAndNightWatchBriefFrameTest {
                 0,
                 100L,
                 List.of());
-        Assert.assertEquals(blank.resolveDrawerBadge(), DesignVibeAndNightWatchBriefFrame.DrawerBadge.ALERT_RED);
+        Assertions.assertThat(blank.resolveDrawerBadge()).isEqualTo(DesignVibeAndNightWatchBriefFrame.DrawerBadge.ALERT_RED);
     }
 
     @Test
@@ -90,9 +86,7 @@ public class DesignVibeAndNightWatchBriefFrameTest {
                 1,
                 1798300000000L,
                 List.of("REM-CHK17"));
-        Assert.assertEquals(
-                gen1.resolveDrawerBadge(),
-                DesignVibeAndNightWatchBriefFrame.DrawerBadge.ATTENTION_AMBER);
+        Assertions.assertThat(gen1.resolveDrawerBadge()).isEqualTo(DesignVibeAndNightWatchBriefFrame.DrawerBadge.ATTENTION_AMBER);
 
         var escaped = new DesignVibeAndNightWatchBriefFrame(
                 "pr-escape",
@@ -108,7 +102,7 @@ public class DesignVibeAndNightWatchBriefFrameTest {
                 0,
                 100L,
                 List.of());
-        Assert.assertEquals(escaped.resolveDrawerBadge(), DesignVibeAndNightWatchBriefFrame.DrawerBadge.ATTENTION_AMBER);
+        Assertions.assertThat(escaped.resolveDrawerBadge()).isEqualTo(DesignVibeAndNightWatchBriefFrame.DrawerBadge.ATTENTION_AMBER);
     }
 
     @Test
@@ -127,9 +121,7 @@ public class DesignVibeAndNightWatchBriefFrameTest {
                 0,
                 1798300000000L,
                 List.of());
-        Assert.assertEquals(
-                parked.resolveDrawerBadge(),
-                DesignVibeAndNightWatchBriefFrame.DrawerBadge.INACTIVE_DIM_PARKED);
+        Assertions.assertThat(parked.resolveDrawerBadge()).isEqualTo(DesignVibeAndNightWatchBriefFrame.DrawerBadge.INACTIVE_DIM_PARKED);
     }
 
     @Test
@@ -152,21 +144,19 @@ public class DesignVibeAndNightWatchBriefFrameTest {
         try {
             Locale.setDefault(Locale.GERMANY);
             String hud = frame.formatZeroPiiHudLine();
-            Assert.assertTrue(hud.length() <= 160);
-            Assert.assertTrue(hud.contains("DEC:1.60"));
-            Assert.assertTrue(hud.contains("TOK:98.0%"));
-            Assert.assertTrue(hud.contains("BADGE:ACTIVE_BRIGHT_GREEN"));
+            Assertions.assertThat(hud.length() <= 160).isTrue();
+            Assertions.assertThat(hud.contains("DEC:1.60")).isTrue();
+            Assertions.assertThat(hud.contains("TOK:98.0%")).isTrue();
+            Assertions.assertThat(hud.contains("BADGE:ACTIVE_BRIGHT_GREEN")).isTrue();
             for (int i = 0; i < hud.length(); i++) {
-                Assert.assertTrue(hud.charAt(i) >= 0x20 && hud.charAt(i) <= 0x7E);
+                Assertions.assertThat(hud.charAt(i) >= 0x20 && hud.charAt(i) <= 0x7E).isTrue();
             }
         } finally {
             Locale.setDefault(previous);
         }
 
         for (String unsafe : List.of("user@example.com", "run..bad", "", "a".repeat(65))) {
-            Assert.assertThrows(
-                    IllegalArgumentException.class,
-                    () -> new DesignVibeAndNightWatchBriefFrame(
+            Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> new DesignVibeAndNightWatchBriefFrame(
                             unsafe,
                             DesignVibeAndNightWatchBriefFrame.NightWatchRole.PM,
                             1, 0, 0, 0, 1600, 980, 0, 0, 0, 100L, List.of()));
@@ -183,33 +173,33 @@ public class DesignVibeAndNightWatchBriefFrameTest {
 
         byte[] badMagic = Arrays.copyOf(valid, valid.length);
         badMagic[0] ^= 0x01;
-        Assert.assertThrows(IllegalArgumentException.class, () -> DesignVibeAndNightWatchBriefFrame.decode(badMagic));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> DesignVibeAndNightWatchBriefFrame.decode(badMagic));
 
         byte[] badVersion = Arrays.copyOf(valid, valid.length);
         badVersion[4] = 2;
-        Assert.assertThrows(IllegalArgumentException.class, () -> DesignVibeAndNightWatchBriefFrame.decode(badVersion));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> DesignVibeAndNightWatchBriefFrame.decode(badVersion));
 
         byte[] badReserved = Arrays.copyOf(valid, valid.length);
         badReserved[7] = 1;
-        Assert.assertThrows(IllegalArgumentException.class, () -> DesignVibeAndNightWatchBriefFrame.decode(badReserved));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> DesignVibeAndNightWatchBriefFrame.decode(badReserved));
 
         byte[] trailing = Arrays.copyOf(valid, valid.length + 1);
-        Assert.assertThrows(IllegalArgumentException.class, () -> DesignVibeAndNightWatchBriefFrame.decode(trailing));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> DesignVibeAndNightWatchBriefFrame.decode(trailing));
 
         byte[] invalidUtf8 = Arrays.copyOf(valid, valid.length);
         invalidUtf8[50] = (byte) 0xFF;
-        Assert.assertThrows(IllegalArgumentException.class, () -> DesignVibeAndNightWatchBriefFrame.decode(invalidUtf8));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> DesignVibeAndNightWatchBriefFrame.decode(invalidUtf8));
 
-        Assert.assertThrows(IllegalArgumentException.class, () -> DesignVibeAndNightWatchBriefFrame.decode(new byte[52]));
-        Assert.assertThrows(IllegalArgumentException.class, () -> DesignVibeAndNightWatchBriefFrame.decode(new byte[4097]));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> DesignVibeAndNightWatchBriefFrame.decode(new byte[52]));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> DesignVibeAndNightWatchBriefFrame.decode(new byte[4097]));
     }
 
     @Test
     public void frozenVersionAndZeroSapphireInvariantsHold() {
-        Assert.assertEquals(DesignVibeAndNightWatchBriefFrame.FROZEN_VERSION_NAME, "4.3.5");
-        Assert.assertEquals(DesignVibeAndNightWatchBriefFrame.FROZEN_VERSION_CODE, 31);
+        Assertions.assertThat(DesignVibeAndNightWatchBriefFrame.FROZEN_VERSION_NAME).isEqualTo("4.3.5");
+        Assertions.assertThat(DesignVibeAndNightWatchBriefFrame.FROZEN_VERSION_CODE).isEqualTo(31);
         for (var badge : DesignVibeAndNightWatchBriefFrame.DrawerBadge.values()) {
-            Assert.assertNotEquals(badge.hexColor().toUpperCase(Locale.ROOT), FORBIDDEN_SAPPHIRE);
+            Assertions.assertThat(badge.hexColor().toUpperCase(Locale.ROOT)).isNotEqualTo(FORBIDDEN_SAPPHIRE);
         }
     }
 }

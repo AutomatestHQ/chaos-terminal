@@ -4,7 +4,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 
 /**
  * Shared monotonic-deadline polling helper for deterministic {@code chaos-server} TestNG suites.
@@ -42,7 +42,7 @@ final class TestWaitHelper {
     static void awaitConditionOrFail(
             BooleanSupplier condition, long timeoutMs, long pollMs, String failureMessage)
             throws InterruptedException {
-        Assert.assertTrue(awaitCondition(condition, timeoutMs, pollMs), failureMessage);
+        Assertions.assertThat(awaitCondition(condition, timeoutMs, pollMs)).as("%s", failureMessage).isTrue();
     }
 
     static void holdWhile(
@@ -56,7 +56,7 @@ final class TestWaitHelper {
         long pollNs = TimeUnit.MILLISECONDS.toNanos(Math.max(1L, pollMs));
         while (true) {
             if (!invariant.getAsBoolean()) {
-                Assert.fail(failureMessage.get());
+                Assertions.fail(failureMessage.get());
             }
             long elapsedNs = System.nanoTime() - startNs;
             long remainingNs = durationNs - elapsedNs;

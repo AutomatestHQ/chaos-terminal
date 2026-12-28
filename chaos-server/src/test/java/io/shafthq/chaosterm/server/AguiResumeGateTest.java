@@ -10,7 +10,7 @@ import java.security.KeyPairGenerator;
 import java.security.Signature;
 import java.security.spec.ECGenParameterSpec;
 import java.util.Base64;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class AguiResumeGateTest {
@@ -46,21 +46,13 @@ public final class AguiResumeGateTest {
                         sig);
 
         AguiResumeGate gate = new AguiResumeGate();
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> gate.acceptResume(AguiInterruptEnvelope.wireResumeJson(signed), System.currentTimeMillis()));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> gate.acceptResume(AguiInterruptEnvelope.wireResumeJson(signed), System.currentTimeMillis()));
         gate.rememberInterrupt(interruptJson);
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> gate.acceptResume(AguiInterruptEnvelope.wireResumeJson(signed), System.currentTimeMillis()));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> gate.acceptResume(AguiInterruptEnvelope.wireResumeJson(signed), System.currentTimeMillis()));
         gate.pinApprovalKey(Base64.getEncoder().encodeToString(kp.getPublic().getEncoded()));
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> gate.acceptResume(AguiInterruptEnvelope.canonicalResumeJson(signed), System.currentTimeMillis()));
-        Assert.assertEquals(gate.acceptResume(AguiInterruptEnvelope.wireResumeJson(signed), System.currentTimeMillis()).decision(), "approve");
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> gate.acceptResume(AguiInterruptEnvelope.wireResumeJson(signed), System.currentTimeMillis()));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> gate.acceptResume(AguiInterruptEnvelope.canonicalResumeJson(signed), System.currentTimeMillis()));
+        Assertions.assertThat(gate.acceptResume(AguiInterruptEnvelope.wireResumeJson(signed), System.currentTimeMillis()).decision()).isEqualTo("approve");
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> gate.acceptResume(AguiInterruptEnvelope.wireResumeJson(signed), System.currentTimeMillis()));
     }
 
     @Test
@@ -72,13 +64,9 @@ public final class AguiResumeGateTest {
         AguiResumeGate gate = new AguiResumeGate();
         gate.pinApprovalKey(Base64.getEncoder().encodeToString(first.getPublic().getEncoded()), "phone-a");
         gate.pinApprovalKey(Base64.getEncoder().encodeToString(first.getPublic().getEncoded()), "phone-a");
-        Assert.assertEquals(gate.pinnedClientId(), "phone-a");
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> gate.pinApprovalKey(Base64.getEncoder().encodeToString(second.getPublic().getEncoded()), "phone-b"));
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> gate.pinApprovalKey(Base64.getEncoder().encodeToString(first.getPublic().getEncoded()), "phone-b"));
+        Assertions.assertThat(gate.pinnedClientId()).isEqualTo("phone-a");
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> gate.pinApprovalKey(Base64.getEncoder().encodeToString(second.getPublic().getEncoded()), "phone-b"));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> gate.pinApprovalKey(Base64.getEncoder().encodeToString(first.getPublic().getEncoded()), "phone-b"));
     }
 
     @Test
@@ -118,13 +106,9 @@ public final class AguiResumeGateTest {
         String wire = AguiInterruptEnvelope.wireResumeJson(signed);
         AguiResumeGate gate = new AguiResumeGate();
         gate.pinApprovalKey(Base64.getEncoder().encodeToString(kp.getPublic().getEncoded()), "phone-a");
-        Assert.assertEquals(gate.acceptReviewConfirm(wire, "phone-a", System.currentTimeMillis()).contains("signature"), true);
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> gate.acceptReviewConfirm(wire, "phone-a", System.currentTimeMillis()));
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> gate.acceptReviewConfirm(wire, "phone-b", System.currentTimeMillis()));
+        Assertions.assertThat(gate.acceptReviewConfirm(wire, "phone-a", System.currentTimeMillis()).contains("signature")).isEqualTo(true);
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> gate.acceptReviewConfirm(wire, "phone-a", System.currentTimeMillis()));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> gate.acceptReviewConfirm(wire, "phone-b", System.currentTimeMillis()));
     }
 
     @Test
@@ -172,8 +156,8 @@ public final class AguiResumeGateTest {
                         replayCache);
 
         String lanLeafSpkiHex = LockHashEngine.sha256Hex(phoneAKp.getPublic().getEncoded());
-        Assert.assertEquals(srv1.channel().peerSpkiSha256Hex(), lanLeafSpkiHex);
-        Assert.assertEquals(srv2.channel().peerSpkiSha256Hex(), lanLeafSpkiHex);
+        Assertions.assertThat(srv1.channel().peerSpkiSha256Hex()).isEqualTo(lanLeafSpkiHex);
+        Assertions.assertThat(srv2.channel().peerSpkiSha256Hex()).isEqualTo(lanLeafSpkiHex);
 
         String approvalSpkiB64 =
                 Base64.getEncoder().encodeToString(approvalKp.getPublic().getEncoded());
@@ -183,11 +167,9 @@ public final class AguiResumeGateTest {
         gate.pinApprovalKey(approvalSpkiB64, srv2.channel().peerSpkiSha256Hex());
         // Handing off between LAN mTLS leaf SPKI and Internet E2EE static SPKI must also match
         gate.pinApprovalKey(approvalSpkiB64, lanLeafSpkiHex);
-        Assert.assertEquals(gate.pinnedClientId(), lanLeafSpkiHex);
+        Assertions.assertThat(gate.pinnedClientId()).isEqualTo(lanLeafSpkiHex);
 
         String rogueSpkiHex = LockHashEngine.sha256Hex(phoneBKp.getPublic().getEncoded());
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> gate.pinApprovalKey(approvalSpkiB64, rogueSpkiHex));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> gate.pinApprovalKey(approvalSpkiB64, rogueSpkiHex));
     }
 }

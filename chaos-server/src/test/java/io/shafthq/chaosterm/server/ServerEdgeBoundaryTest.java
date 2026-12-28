@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -107,31 +107,25 @@ public final class ServerEdgeBoundaryTest {
             Path outsideFile = tmp.resolve("outside.ndjson");
             Files.writeString(outsideFile, "do-not-touch\n", StandardCharsets.UTF_8);
             if (tryCreateSymlink(symDir, realDir)) {
-                Assert.expectThrows(SecurityException.class, () -> new ServerRetrospectiveStore(symDir));
+                Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> new ServerRetrospectiveStore(symDir)).actual();
 
                 // 2. Symlink active log file rejected
                 Path activeDir = tmp.resolve("active-sym-state");
                 ServerRetrospectiveStore activeSymStore = new ServerRetrospectiveStore(activeDir);
                 Files.createSymbolicLink(activeSymStore.activeLogPath(), outsideFile);
-                Assert.expectThrows(
-                        SecurityException.class,
-                        () -> activeSymStore.record("INFO", "CAT", "CODE", "detail", 1_765_000_000_000L));
-                Assert.assertEquals(Files.readString(outsideFile, StandardCharsets.UTF_8), "do-not-touch\n");
+                Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> activeSymStore.record("INFO", "CAT", "CODE", "detail", 1_765_000_000_000L)).actual();
+                Assertions.assertThat(Files.readString(outsideFile, StandardCharsets.UTF_8)).isEqualTo("do-not-touch\n");
 
                 // 3. Symlink rotated log file rejected
                 Path rotDir = tmp.resolve("rot-sym-state");
                 ServerRetrospectiveStore rotSymStore = new ServerRetrospectiveStore(rotDir, 512L, 8);
                 Files.createSymbolicLink(rotSymStore.rotatedLogPath(), outsideFile);
-                Assert.expectThrows(
-                        SecurityException.class,
-                        () -> rotSymStore.record("INFO", "CAT", "CODE", "detail", 1_765_000_000_000L));
+                Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> rotSymStore.record("INFO", "CAT", "CODE", "detail", 1_765_000_000_000L)).actual();
 
                 // 4. writeAtomicOwnerOnlyText rejects symlink target
                 Path symTarget = tmp.resolve("atomic-link.txt");
                 Files.createSymbolicLink(symTarget, outsideFile);
-                Assert.expectThrows(
-                        SecurityException.class,
-                        () -> ServerRetrospectiveStore.writeAtomicOwnerOnlyText(symTarget, "overwrite"));
+                Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> ServerRetrospectiveStore.writeAtomicOwnerOnlyText(symTarget, "overwrite")).actual();
             }
 
             // 5. Oversized token & detail truncation + redaction + rotation
@@ -144,31 +138,25 @@ public final class ServerEdgeBoundaryTest {
             store.record(longLevel, longCategory, longCode, hugeDetail, 1_765_000_001_000L);
 
             List<String> lines = Files.readAllLines(store.activeLogPath(), StandardCharsets.UTF_8);
-            Assert.assertEquals(lines.size(), 1);
+            Assertions.assertThat(lines.size()).isEqualTo(1);
             Map<String, Object> parsed = StrictJson.parseObject(lines.get(0), 16_384, 8);
-            Assert.assertEquals(((String) parsed.get("level")).length(), 48);
-            Assert.assertEquals(((String) parsed.get("category")).length(), 48);
-            Assert.assertEquals(((String) parsed.get("code")).length(), 48);
+            Assertions.assertThat(((String) parsed.get("level")).length()).isEqualTo(48);
+            Assertions.assertThat(((String) parsed.get("category")).length()).isEqualTo(48);
+            Assertions.assertThat(((String) parsed.get("code")).length()).isEqualTo(48);
             String savedDetail = (String) parsed.get("detail");
-            Assert.assertTrue(
-                    savedDetail.length() <= SensitiveTokenRedactor.DEFAULT_MAX_OUTPUT_CHARS,
-                    "Detail must stay capped at " + SensitiveTokenRedactor.DEFAULT_MAX_OUTPUT_CHARS);
-            Assert.assertTrue(savedDetail.contains("<truncated>"), "Oversized detail must carry <truncated>");
-            Assert.assertFalse(savedDetail.contains("synthetic-secret-value-123456"));
+            Assertions.assertThat(savedDetail.length() <= SensitiveTokenRedactor.DEFAULT_MAX_OUTPUT_CHARS).as("%s", "Detail must stay capped at " + SensitiveTokenRedactor.DEFAULT_MAX_OUTPUT_CHARS).isTrue();
+            Assertions.assertThat(savedDetail.contains("<truncated>")).as("%s", "Oversized detail must carry <truncated>").isTrue();
+            Assertions.assertThat(savedDetail.contains("synthetic-secret-value-123456")).isFalse();
 
             // Force rotation (> 512 bytes)
             for (int i = 0; i < 6; i++) {
                 store.record("INFO", "ROT", "EV" + i, "payload-" + "p".repeat(120), 1_765_000_002_000L + i);
             }
-            Assert.assertTrue(Files.isRegularFile(store.rotatedLogPath()), "Expected rotated .1 log file");
-            Assert.assertEquals(store.recentEventSummaries(10).size(), 4, "Memory ring must cap at 4");
+            Assertions.assertThat(Files.isRegularFile(store.rotatedLogPath())).as("%s", "Expected rotated .1 log file").isTrue();
+            Assertions.assertThat(store.recentEventSummaries(10).size()).as("%s", "Memory ring must cap at 4").isEqualTo(4);
             if (supportsPosix()) {
-                Assert.assertEquals(
-                        PosixFilePermissions.toString(Files.getPosixFilePermissions(store.activeLogPath())),
-                        "rw-------");
-                Assert.assertEquals(
-                        PosixFilePermissions.toString(Files.getPosixFilePermissions(store.rotatedLogPath())),
-                        "rw-------");
+                Assertions.assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(store.activeLogPath()))).isEqualTo("rw-------");
+                Assertions.assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(store.rotatedLogPath()))).isEqualTo("rw-------");
             }
         } finally {
             deleteRecursively(tmp);
@@ -180,20 +168,20 @@ public final class ServerEdgeBoundaryTest {
         // 1. Clean return
         Optional<BoundedProcessRunner.ProcessResult> clean =
                 BoundedProcessRunner.run(childJavaArgv("echo"), 10_000L, 4_096);
-        Assert.assertTrue(clean.isPresent());
-        Assert.assertTrue(clean.get().isSuccess());
-        Assert.assertEquals(clean.get().exitCode(), 0);
-        Assert.assertEquals(clean.get().stdout(), "CLEAN_CHILD_OK");
-        Assert.assertFalse(clean.get().timedOut());
-        Assert.assertFalse(clean.get().truncated());
+        Assertions.assertThat(clean.isPresent()).isTrue();
+        Assertions.assertThat(clean.get().isSuccess()).isTrue();
+        Assertions.assertThat(clean.get().exitCode()).isEqualTo(0);
+        Assertions.assertThat(clean.get().stdout()).isEqualTo("CLEAN_CHILD_OK");
+        Assertions.assertThat(clean.get().timedOut()).isFalse();
+        Assertions.assertThat(clean.get().truncated()).isFalse();
 
         // 2. Output truncation cap (minimum effective cap is 256 bytes)
         Optional<BoundedProcessRunner.ProcessResult> flood =
                 BoundedProcessRunner.run(childJavaArgv("flood"), 10_000L, 256);
-        Assert.assertTrue(flood.isPresent());
-        Assert.assertTrue(flood.get().isSuccess());
-        Assert.assertTrue(flood.get().truncated());
-        Assert.assertEquals(flood.get().stdout().length(), 256);
+        Assertions.assertThat(flood.isPresent()).isTrue();
+        Assertions.assertThat(flood.get().isSuccess()).isTrue();
+        Assertions.assertThat(flood.get().truncated()).isTrue();
+        Assertions.assertThat(flood.get().stdout().length()).isEqualTo(256);
 
         // 3. Thread-interrupt destroys child and preserves interrupt flag
         Path tmp = Files.createTempDirectory("chaosterm-runner-int-");
@@ -242,10 +230,10 @@ public final class ServerEdgeBoundaryTest {
             runnerThread.join(10_000L);
             long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
 
-            Assert.assertFalse(runnerThread.isAlive(), "Interrupted runner thread must exit promptly");
-            Assert.assertTrue(elapsedMs < 10_000L, "Expected fast termination on interrupt, took " + elapsedMs + "ms");
-            Assert.assertEquals(resultRef.get(), Optional.empty());
-            Assert.assertTrue(interruptedFlag.get(), "Interrupted status must be preserved on return");
+            Assertions.assertThat(runnerThread.isAlive()).as("%s", "Interrupted runner thread must exit promptly").isFalse();
+            Assertions.assertThat(elapsedMs < 10_000L).as("%s", "Expected fast termination on interrupt, took " + elapsedMs + "ms").isTrue();
+            Assertions.assertThat(resultRef.get()).isEqualTo(Optional.empty());
+            Assertions.assertThat(interruptedFlag.get()).as("%s", "Interrupted status must be preserved on return").isTrue();
             TestWaitHelper.awaitConditionOrFail(
                     () -> ProcessHandle.of(childPid).map(ph -> !ph.isAlive()).orElse(true),
                     5_000L,
@@ -257,10 +245,10 @@ public final class ServerEdgeBoundaryTest {
             Optional<BoundedProcessRunner.ProcessResult> timedOut =
                     BoundedProcessRunner.run(
                             childJavaArgv("wait", timeoutSentinel.toString()), 200L, 1_024);
-            Assert.assertTrue(timedOut.isPresent());
-            Assert.assertTrue(timedOut.get().timedOut());
-            Assert.assertFalse(timedOut.get().isSuccess());
-            Assert.assertEquals(timedOut.get().exitCode(), -1);
+            Assertions.assertThat(timedOut.isPresent()).isTrue();
+            Assertions.assertThat(timedOut.get().timedOut()).isTrue();
+            Assertions.assertThat(timedOut.get().isSuccess()).isFalse();
+            Assertions.assertThat(timedOut.get().exitCode()).isEqualTo(-1);
         } finally {
             deleteRecursively(tmp);
         }
@@ -273,43 +261,35 @@ public final class ServerEdgeBoundaryTest {
             HookSignalReader reader = new HookSignalReader(tmp);
 
             // 1. 10-digit epoch normalization boundaries
-            Assert.assertEquals(HookSignalReader.normalizeEpochTimestampToMillis(999_999_999L), 999_999_999L);
-            Assert.assertEquals(HookSignalReader.normalizeEpochTimestampToMillis(1_000_000_000L), 1_000_000_000_000L);
-            Assert.assertEquals(HookSignalReader.normalizeEpochTimestampToMillis(9_999_999_999L), 9_999_999_999_000L);
-            Assert.assertEquals(HookSignalReader.normalizeEpochTimestampToMillis(10_000_000_000L), 10_000_000_000L);
+            Assertions.assertThat(HookSignalReader.normalizeEpochTimestampToMillis(999_999_999L)).isEqualTo(999_999_999L);
+            Assertions.assertThat(HookSignalReader.normalizeEpochTimestampToMillis(1_000_000_000L)).isEqualTo(1_000_000_000_000L);
+            Assertions.assertThat(HookSignalReader.normalizeEpochTimestampToMillis(9_999_999_999L)).isEqualTo(9_999_999_999_000L);
+            Assertions.assertThat(HookSignalReader.normalizeEpochTimestampToMillis(10_000_000_000L)).isEqualTo(10_000_000_000L);
 
             long secTs = 1_765_000_000L;
             HookSignal fromTimestampMs = HookSignalReader.parseStrictJson(
                     "{\"state\":\"working\",\"timestampMs\":" + secTs + "}");
-            Assert.assertEquals(fromTimestampMs.timestampMs(), secTs * 1000L);
-            Assert.assertFalse(HookSignalReader.parseStrictJson("{\"state\":\"working\",\"timestampMs\":0}").isPresent());
+            Assertions.assertThat(fromTimestampMs.timestampMs()).isEqualTo(secTs * 1000L);
+            Assertions.assertThat(HookSignalReader.parseStrictJson("{\"state\":\"working\",\"timestampMs\":0}").isPresent()).isFalse();
 
             // 2. Field validation errors
-            Assert.expectThrows(
-                    IllegalArgumentException.class,
-                    () -> HookSignalReader.parseStrictJson("{\"state\":123,\"timestampMs\":1765000000000}"));
-            Assert.expectThrows(
-                    IllegalArgumentException.class,
-                    () -> HookSignalReader.parseStrictJson("{\"state\":\"working\",\"activeSubagents\":-1,\"timestampMs\":1765000000000}"));
-            Assert.expectThrows(
-                    IllegalArgumentException.class,
-                    () -> HookSignalReader.parseStrictJson("{\"state\":\"working\",\"activeSubagents\":10001,\"timestampMs\":1765000000000}"));
-            Assert.expectThrows(
-                    IllegalArgumentException.class,
-                    () -> HookSignalReader.parseStrictJson("{\"state\":\"working\",\"activeSubagents\":1.5,\"timestampMs\":1765000000000}"));
+            Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> HookSignalReader.parseStrictJson("{\"state\":123,\"timestampMs\":1765000000000}")).actual();
+            Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> HookSignalReader.parseStrictJson("{\"state\":\"working\",\"activeSubagents\":-1,\"timestampMs\":1765000000000}")).actual();
+            Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> HookSignalReader.parseStrictJson("{\"state\":\"working\",\"activeSubagents\":10001,\"timestampMs\":1765000000000}")).actual();
+            Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> HookSignalReader.parseStrictJson("{\"state\":\"working\",\"activeSubagents\":1.5,\"timestampMs\":1765000000000}")).actual();
 
             // 3. Session ID sanitization edge cases
-            Assert.assertEquals(HookSignalReader.sanitizeSessionId(null), "");
-            Assert.assertEquals(HookSignalReader.sanitizeSessionId("   "), "");
-            Assert.assertEquals(HookSignalReader.sanitizeSessionId("."), "");
-            Assert.assertEquals(HookSignalReader.sanitizeSessionId(".."), "");
-            Assert.assertEquals(HookSignalReader.sanitizeSessionId("a..b"), "");
+            Assertions.assertThat(HookSignalReader.sanitizeSessionId(null)).isEqualTo("");
+            Assertions.assertThat(HookSignalReader.sanitizeSessionId("   ")).isEqualTo("");
+            Assertions.assertThat(HookSignalReader.sanitizeSessionId(".")).isEqualTo("");
+            Assertions.assertThat(HookSignalReader.sanitizeSessionId("..")).isEqualTo("");
+            Assertions.assertThat(HookSignalReader.sanitizeSessionId("a..b")).isEqualTo("");
 
             // 4. Empty file and directory collision rejected
             Files.write(tmp.resolve("empty.json"), new byte[0]);
-            Assert.assertFalse(reader.readSignal("empty", secTs * 1000L).isPresent());
+            Assertions.assertThat(reader.readSignal("empty", secTs * 1000L).isPresent()).isFalse();
             Files.createDirectories(tmp.resolve("dir-sess.json"));
-            Assert.assertFalse(reader.readSignal("dir-sess", secTs * 1000L).isPresent());
+            Assertions.assertThat(reader.readSignal("dir-sess", secTs * 1000L).isPresent()).isFalse();
 
             // 5. Transient malformed write inside grace window (<50ms) MUST NOT poison negative cache
             long nowMs = System.currentTimeMillis();
@@ -317,38 +297,34 @@ public final class ServerEdgeBoundaryTest {
             String validSameLen =
                     "{\"state\":\"working\",\"timestampMs\":" + nowMs + "}";
             String badSameLen = "{" + " ".repeat(validSameLen.length() - 1);
-            Assert.assertEquals(badSameLen.length(), validSameLen.length());
+            Assertions.assertThat(badSameLen.length()).isEqualTo(validSameLen.length());
             FileTime freshMtime = FileTime.fromMillis(nowMs);
             Files.writeString(transientFile, badSameLen, StandardCharsets.UTF_8);
             Files.setLastModifiedTime(transientFile, freshMtime);
-            Assert.assertFalse(reader.readSignal("transient", nowMs).isPresent());
+            Assertions.assertThat(reader.readSignal("transient", nowMs).isPresent()).isFalse();
 
             Files.writeString(transientFile, validSameLen, StandardCharsets.UTF_8);
             Files.setLastModifiedTime(transientFile, freshMtime);
             HookSignal recovered = reader.readSignal("transient", nowMs);
-            Assert.assertTrue(recovered.isPresent(), "Fresh malformed write must not poison negative cache");
-            Assert.assertEquals(recovered.state(), "working");
+            Assertions.assertThat(recovered.isPresent()).as("%s", "Fresh malformed write must not poison negative cache").isTrue();
+            Assertions.assertThat(recovered.state()).isEqualTo("working");
 
             // 6. Stale malformed write (>50ms old) IS negatively cached until forgetSession or metadata change
             long staleNow = nowMs - 5_000L;
             Path staleFile = tmp.resolve("stale-bad.json");
             String validStale = "{\"state\":\"working\",\"timestampMs\":" + staleNow + "}";
             String badStale = "{" + " ".repeat(validStale.length() - 1);
-            Assert.assertEquals(badStale.length(), validStale.length());
+            Assertions.assertThat(badStale.length()).isEqualTo(validStale.length());
             FileTime staleMtime = FileTime.fromMillis(staleNow);
             Files.writeString(staleFile, badStale, StandardCharsets.UTF_8);
             Files.setLastModifiedTime(staleFile, staleMtime);
-            Assert.assertFalse(reader.readSignal("stale-bad", nowMs).isPresent());
+            Assertions.assertThat(reader.readSignal("stale-bad", nowMs).isPresent()).isFalse();
 
             Files.writeString(staleFile, validStale, StandardCharsets.UTF_8);
             Files.setLastModifiedTime(staleFile, staleMtime);
-            Assert.assertFalse(
-                    reader.readSignal("stale-bad", nowMs).isPresent(),
-                    "Stale malformed write with unchanged (fileKey, mtime, size) should remain negatively cached");
+            Assertions.assertThat(reader.readSignal("stale-bad", nowMs).isPresent()).as("%s", "Stale malformed write with unchanged (fileKey, mtime, size) should remain negatively cached").isFalse();
             reader.forgetSession("stale-bad");
-            Assert.assertTrue(
-                    reader.readSignal("stale-bad", nowMs).isPresent(),
-                    "forgetSession must clear negative cache entry");
+            Assertions.assertThat(reader.readSignal("stale-bad", nowMs).isPresent()).as("%s", "forgetSession must clear negative cache entry").isTrue();
 
             // 7. Unreadable POSIX 0000 file returns none (skipped if running as root)
             if (supportsPosix()) {
@@ -357,7 +333,7 @@ public final class ServerEdgeBoundaryTest {
                 Files.setPosixFilePermissions(unreadable, PosixFilePermissions.fromString("---------"));
                 try {
                     if (!Files.isReadable(unreadable)) {
-                        Assert.assertFalse(reader.readSignal("unreadable", nowMs).isPresent());
+                        Assertions.assertThat(reader.readSignal("unreadable", nowMs).isPresent()).isFalse();
                     }
                 } finally {
                     Files.setPosixFilePermissions(unreadable, PosixFilePermissions.fromString("rw-------"));

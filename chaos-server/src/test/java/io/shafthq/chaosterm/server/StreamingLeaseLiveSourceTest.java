@@ -1,15 +1,12 @@
 package io.shafthq.chaosterm.server;
 
 import java.io.IOException;
-import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertFalse;
-import static org.testng.Assert.assertTrue;
+import org.assertj.core.api.Assertions;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
-import org.testng.Assert;
 import org.testng.annotations.Test;
 
 public final class StreamingLeaseLiveSourceTest {
@@ -32,9 +29,9 @@ public final class StreamingLeaseLiveSourceTest {
                                 StreamingLeaseLiveSource.ENV_STATUS_FILE, status.toString(),
                                 StreamingLeaseLiveSource.ENV_AUDIT_PATH, audit.toString()),
                         1_000L);
-        Assert.assertEquals(snap.remainingTtlMs(), 4_000L);
-        Assert.assertEquals(snap.denialLayer(), "CONTENT_SCANNER");
-        Assert.assertTrue(snap.visible());
+        Assertions.assertThat(snap.remainingTtlMs()).isEqualTo(4_000L);
+        Assertions.assertThat(snap.denialLayer()).isEqualTo("CONTENT_SCANNER");
+        Assertions.assertThat(snap.visible()).isTrue();
     }
 
     @Test
@@ -59,10 +56,10 @@ public final class StreamingLeaseLiveSourceTest {
                                 StreamingLeaseLiveSource.ENV_STATUS_FILE, status.toString(),
                                 StreamingLeaseLiveSource.ENV_AUDIT_PATH, audit.toString()),
                         2_000L);
-        Assert.assertEquals(snap.remainingTtlMs(), 3_000L);
-        Assert.assertEquals(snap.denialLayer(), "PERIMETER_TRANSPORT");
-        Assert.assertFalse(snap.toString().contains("must-not-leak"));
-        Assert.assertFalse(snap.toString().contains("secret-jti"));
+        Assertions.assertThat(snap.remainingTtlMs()).isEqualTo(3_000L);
+        Assertions.assertThat(snap.denialLayer()).isEqualTo("PERIMETER_TRANSPORT");
+        Assertions.assertThat(snap.toString().contains("must-not-leak")).isFalse();
+        Assertions.assertThat(snap.toString().contains("secret-jti")).isFalse();
 
         Files.writeString(
                 status,
@@ -74,9 +71,9 @@ public final class StreamingLeaseLiveSourceTest {
                                 StreamingLeaseLiveSource.ENV_STATUS_FILE, status.toString(),
                                 StreamingLeaseLiveSource.ENV_AUDIT_PATH, audit.toString()),
                         2_000L);
-        Assert.assertEquals(published.remainingTtlMs(), 7_000L);
-        Assert.assertEquals(published.denialLayer(), "LEASE_POLICY");
-        Assert.assertTrue(published.visible());
+        Assertions.assertThat(published.remainingTtlMs()).isEqualTo(7_000L);
+        Assertions.assertThat(published.denialLayer()).isEqualTo("LEASE_POLICY");
+        Assertions.assertThat(published.visible()).isTrue();
     }
 
     @Test
@@ -89,9 +86,9 @@ public final class StreamingLeaseLiveSourceTest {
                                 StreamingLeaseLiveSource.ENV_STATUS_FILE, missing.toString(),
                                 StreamingLeaseLiveSource.ENV_AUDIT_PATH, missing.toString()),
                         1L);
-        Assert.assertEquals(empty.remainingTtlMs(), 0L);
-        Assert.assertEquals(empty.denialLayer(), "");
-        Assert.assertFalse(empty.visible());
+        Assertions.assertThat(empty.remainingTtlMs()).isEqualTo(0L);
+        Assertions.assertThat(empty.denialLayer()).isEqualTo("");
+        Assertions.assertThat(empty.visible()).isFalse();
 
         Path real = dir.resolve("real-status.json");
         Path link = dir.resolve("status-link.json");
@@ -100,7 +97,7 @@ public final class StreamingLeaseLiveSourceTest {
             Files.createSymbolicLink(link, real);
         } catch (java.io.IOException | UnsupportedOperationException ignored) {
             if (!System.getProperty("os.name", "").toLowerCase().contains("win")) {
-                Assert.fail("symlink create must succeed on this host");
+                Assertions.fail("symlink create must succeed on this host");
             }
             return;
         }
@@ -110,8 +107,8 @@ public final class StreamingLeaseLiveSourceTest {
                                 StreamingLeaseLiveSource.ENV_STATUS_FILE, link.toString(),
                                 StreamingLeaseLiveSource.ENV_AUDIT_PATH, missing.toString()),
                         1L);
-        Assert.assertEquals(symlink.remainingTtlMs(), 0L);
-        Assert.assertFalse(symlink.visible());
+        Assertions.assertThat(symlink.remainingTtlMs()).isEqualTo(0L);
+        Assertions.assertThat(symlink.visible()).isFalse();
     }
 
     @Test
@@ -130,9 +127,9 @@ public final class StreamingLeaseLiveSourceTest {
                                 StreamingLeaseLiveSource.ENV_STATUS_FILE, status.toString(),
                                 StreamingLeaseLiveSource.ENV_AUDIT_PATH, audit.toString()),
                         20_000L);
-        Assert.assertEquals(stale.remainingTtlMs(), 0L);
-        Assert.assertEquals(stale.denialLayer(), "");
-        Assert.assertFalse(stale.visible());
+        Assertions.assertThat(stale.remainingTtlMs()).isEqualTo(0L);
+        Assertions.assertThat(stale.denialLayer()).isEqualTo("");
+        Assertions.assertThat(stale.visible()).isFalse();
 
         Files.writeString(
                 audit,
@@ -141,25 +138,25 @@ public final class StreamingLeaseLiveSourceTest {
         StreamingLeaseLiveSource.Snapshot missingTs =
                 StreamingLeaseLiveSource.read(
                         Map.of(StreamingLeaseLiveSource.ENV_AUDIT_PATH, audit.toString()), 2_000L);
-        Assert.assertEquals(missingTs.denialLayer(), "");
-        Assert.assertFalse(missingTs.visible());
+        Assertions.assertThat(missingTs.denialLayer()).isEqualTo("");
+        Assertions.assertThat(missingTs.visible()).isFalse();
     }
 
     @Test
     public void unsetOrBlankAuditEnvDoesNotPollSharedTmp() {
         Path expectedSuffix = Path.of("chaos-control-relay", "access.jsonl");
-        assertTrue(StreamingLeaseLiveSource.defaultAuditPath().endsWith(expectedSuffix));
+        Assertions.assertThat(StreamingLeaseLiveSource.defaultAuditPath().endsWith(expectedSuffix)).isTrue();
 
         StreamingLeaseLiveSource.Snapshot unset = StreamingLeaseLiveSource.read(Map.of(), 2_000L);
-        assertFalse(unset.visible());
-        assertEquals(unset.remainingTtlMs(), 0L);
-        assertEquals(unset.denialLayer(), "");
+        Assertions.assertThat(unset.visible()).isFalse();
+        Assertions.assertThat(unset.remainingTtlMs()).isEqualTo(0L);
+        Assertions.assertThat(unset.denialLayer()).isEqualTo("");
 
         StreamingLeaseLiveSource.Snapshot blank =
                 StreamingLeaseLiveSource.read(Map.of(StreamingLeaseLiveSource.ENV_AUDIT_PATH, "   "), 2_000L);
-        assertFalse(blank.visible());
-        assertEquals(blank.remainingTtlMs(), 0L);
-        assertEquals(blank.denialLayer(), "");
+        Assertions.assertThat(blank.visible()).isFalse();
+        Assertions.assertThat(blank.remainingTtlMs()).isEqualTo(0L);
+        Assertions.assertThat(blank.denialLayer()).isEqualTo("");
     }
 
     @Test
@@ -173,13 +170,13 @@ public final class StreamingLeaseLiveSourceTest {
             Map<String, String> env = Map.of(StreamingLeaseLiveSource.ENV_STATUS_FILE, statusFile.toString());
 
             StreamingLeaseLiveSource.Snapshot freshDenial = StreamingLeaseLiveSource.read(env, 6_000L);
-            assertEquals(freshDenial.remainingTtlMs(), 0L);
-            assertEquals(freshDenial.denialLayer(), "PERIMETER_TRANSPORT");
+            Assertions.assertThat(freshDenial.remainingTtlMs()).isEqualTo(0L);
+            Assertions.assertThat(freshDenial.denialLayer()).isEqualTo("PERIMETER_TRANSPORT");
 
             StreamingLeaseLiveSource.Snapshot agedOut = StreamingLeaseLiveSource.read(env, 21_000L);
-            assertFalse(agedOut.visible());
-            assertEquals(agedOut.remainingTtlMs(), 0L);
-            assertEquals(agedOut.denialLayer(), "");
+            Assertions.assertThat(agedOut.visible()).isFalse();
+            Assertions.assertThat(agedOut.remainingTtlMs()).isEqualTo(0L);
+            Assertions.assertThat(agedOut.denialLayer()).isEqualTo("");
         } finally {
             Files.deleteIfExists(statusFile);
             Files.deleteIfExists(dir);

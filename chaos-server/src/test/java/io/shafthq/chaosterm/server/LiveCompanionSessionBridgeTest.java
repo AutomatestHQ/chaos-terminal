@@ -9,7 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class LiveCompanionSessionBridgeTest {
@@ -23,40 +23,40 @@ public final class LiveCompanionSessionBridgeTest {
                 new LiveCompanionSessionBridge(
                         transport, mods, "LiveInteractions", "", "high", true);
         bridge.connect(LiveCompanionSessionBridge.DEFAULT_WS_URL, "auth_tokens/live-1");
-        Assert.assertTrue(transport.texts.get(0).contains("\"thinking_level\":\"high\""), transport.texts.get(0));
-        Assert.assertTrue(transport.texts.get(0).contains("\"speech_config\":["), transport.texts.get(0));
-        Assert.assertFalse(transport.texts.get(0).contains("sessionResumption"), transport.texts.get(0));
-        Assert.assertFalse(transport.lastToken.startsWith("AIza"));
+        Assertions.assertThat(transport.texts.get(0).contains("\"thinking_level\":\"high\"")).as("%s", transport.texts.get(0)).isTrue();
+        Assertions.assertThat(transport.texts.get(0).contains("\"speech_config\":[")).as("%s", transport.texts.get(0)).isTrue();
+        Assertions.assertThat(transport.texts.get(0).contains("sessionResumption")).as("%s", transport.texts.get(0)).isFalse();
+        Assertions.assertThat(transport.lastToken.startsWith("AIza")).isFalse();
 
         bridge.enqueuePlayback(new byte[] {0, 0, 9, 8, 7});
-        Assert.assertEquals(bridge.playbackDepth(), 1);
+        Assertions.assertThat(bridge.playbackDepth()).isEqualTo(1);
         bridge.handleText("{\"serverContent\":{\"output.interrupted\":true}}");
-        Assert.assertEquals(bridge.playbackDepth(), 0);
+        Assertions.assertThat(bridge.playbackDepth()).isEqualTo(0);
 
         byte[] huge = new byte[LiveCompanionConfig.MAX_FRAME_BYTES + 1];
-        Assert.assertFalse(bridge.offerScreenshot(huge));
-        Assert.assertTrue(bridge.offerScreenshot(new byte[] {1, 2, 3}));
+        Assertions.assertThat(bridge.offerScreenshot(huge)).isFalse();
+        Assertions.assertThat(bridge.offerScreenshot(new byte[] {1, 2, 3})).isTrue();
         String shot = transport.texts.get(transport.texts.size() - 1);
-        Assert.assertTrue(shot.contains("\"realtimeInput\""), shot);
-        Assert.assertTrue(shot.contains("\"mimeType\":\"image/jpeg\""), shot);
-        Assert.assertTrue(transport.binaries.isEmpty());
+        Assertions.assertThat(shot.contains("\"realtimeInput\"")).as("%s", shot).isTrue();
+        Assertions.assertThat(shot.contains("\"mimeType\":\"image/jpeg\"")).as("%s", shot).isTrue();
+        Assertions.assertThat(transport.binaries.isEmpty()).isTrue();
 
         bridge.rememberResumption("resume-secret");
-        Assert.assertEquals(bridge.resumptionHandle(), "");
+        Assertions.assertThat(bridge.resumptionHandle()).isEqualTo("");
         bridge.handleText("{\"interaction\":{\"requires_reconnection\":true}}");
-        Assert.assertEquals(bridge.resumptionHandle(), "");
-        Assert.assertEquals(transport.connectCount, 2);
-        Assert.assertFalse(bridge.completed());
+        Assertions.assertThat(bridge.resumptionHandle()).isEqualTo("");
+        Assertions.assertThat(transport.connectCount).isEqualTo(2);
+        Assertions.assertThat(bridge.completed()).isFalse();
         String zdrSetup = transport.texts.get(transport.texts.size() - 1);
-        Assert.assertTrue(zdrSetup.contains("\"setup\""), zdrSetup);
-        Assert.assertFalse(zdrSetup.contains("sessionResumption"), zdrSetup);
-        Assert.assertFalse(zdrSetup.contains("resume-secret"), zdrSetup);
+        Assertions.assertThat(zdrSetup.contains("\"setup\"")).as("%s", zdrSetup).isTrue();
+        Assertions.assertThat(zdrSetup.contains("sessionResumption")).as("%s", zdrSetup).isFalse();
+        Assertions.assertThat(zdrSetup.contains("resume-secret")).as("%s", zdrSetup).isFalse();
 
         bridge.onClientDisconnect();
-        Assert.assertTrue(bridge.completed());
-        Assert.assertFalse(bridge.mediaActive());
-        Assert.assertFalse(mods.hasAnyActive());
-        Assert.assertTrue(transport.closed);
+        Assertions.assertThat(bridge.completed()).isTrue();
+        Assertions.assertThat(bridge.mediaActive()).isFalse();
+        Assertions.assertThat(mods.hasAnyActive()).isFalse();
+        Assertions.assertThat(transport.closed).isTrue();
     }
 
     @Test
@@ -71,35 +71,34 @@ public final class LiveCompanionSessionBridgeTest {
                         "low",
                         false);
         bridge.connect(LiveCompanionSessionBridge.DEFAULT_WS_URL, "auth_tokens/live-2");
-        Assert.assertTrue(transport.texts.get(0).contains("\"thinking_level\":\"LOW\""), transport.texts.get(0));
-        Assert.assertTrue(transport.texts.get(0).contains("\"sessionResumption\":{}"), transport.texts.get(0));
+        Assertions.assertThat(transport.texts.get(0).contains("\"thinking_level\":\"LOW\"")).as("%s", transport.texts.get(0)).isTrue();
+        Assertions.assertThat(transport.texts.get(0).contains("\"sessionResumption\":{}")).as("%s", transport.texts.get(0)).isTrue();
         bridge.handleText("{\"sessionResumptionUpdate\":{\"newHandle\":\"keep-me\",\"resumable\":true}}");
-        Assert.assertEquals(bridge.resumptionHandle(), "keep-me");
+        Assertions.assertThat(bridge.resumptionHandle()).isEqualTo("keep-me");
         bridge.enqueuePlayback(new byte[] {1, 2, 3, 4});
         transport.failNextSend = true;
         bridge.pumpKeepalive(1_000L);
         String keepalive = transport.texts.get(transport.texts.size() - 1);
-        Assert.assertTrue(keepalive.contains("\"realtimeInput\""), keepalive);
-        Assert.assertTrue(keepalive.contains("\"mimeType\":\"audio/pcm;rate=16000\""), keepalive);
-        Assert.assertTrue(transport.binaries.isEmpty());
-        Assert.assertFalse(bridge.lastSendError().isEmpty());
+        Assertions.assertThat(keepalive.contains("\"realtimeInput\"")).as("%s", keepalive).isTrue();
+        Assertions.assertThat(keepalive.contains("\"mimeType\":\"audio/pcm;rate=16000\"")).as("%s", keepalive).isTrue();
+        Assertions.assertThat(transport.binaries.isEmpty()).isTrue();
+        Assertions.assertThat(bridge.lastSendError().isEmpty()).isFalse();
         bridge.handleText("{\"tool_call_cancellation\":{\"id\":\"call-9\"}}");
-        Assert.assertTrue(transport.texts.get(transport.texts.size() - 1).contains("call-9"));
+        Assertions.assertThat(transport.texts.get(transport.texts.size() - 1).contains("call-9")).isTrue();
         bridge.handleText("{\"goAway\":{\"timeLeft\":\"5s\"}}");
-        Assert.assertEquals(transport.connectCount, 2);
-        Assert.assertFalse(bridge.completed());
+        Assertions.assertThat(transport.connectCount).isEqualTo(2);
+        Assertions.assertThat(bridge.completed()).isFalse();
         String resumed = transport.texts.get(transport.texts.size() - 1);
-        Assert.assertTrue(resumed.contains("\"setup\""), resumed);
-        Assert.assertTrue(resumed.contains("\"handle\":\"keep-me\""), resumed);
+        Assertions.assertThat(resumed.contains("\"setup\"")).as("%s", resumed).isTrue();
+        Assertions.assertThat(resumed.contains("\"handle\":\"keep-me\"")).as("%s", resumed).isTrue();
         bridge.complete();
-        Assert.assertTrue(bridge.completed());
+        Assertions.assertThat(bridge.completed()).isTrue();
     }
 
     @Test
     public void tokenSourceRejectsRawKeyAndReadsUnexpiredLedger() throws Exception {
-        Assert.assertNull(LiveEphemeralTokenSource.acceptToken("AIzaSyDeadBeef"));
-        Assert.assertNull(
-                LiveEphemeralTokenSource.readToken(Map.of("LIVE_API_KEY", "AIzaSyDeadBeef"), 1_000L));
+        Assertions.assertThat(LiveEphemeralTokenSource.acceptToken("AIzaSyDeadBeef")).isNull();
+        Assertions.assertThat(LiveEphemeralTokenSource.readToken(Map.of("LIVE_API_KEY", "AIzaSyDeadBeef"), 1_000L)).isNull();
         Path dir = Files.createTempDirectory("chaosterm-live-ledger");
         Path ledger = dir.resolve("ledger.json");
         Files.writeString(
@@ -111,22 +110,20 @@ public final class LiveCompanionSessionBridgeTest {
         String token =
                 LiveEphemeralTokenSource.readToken(
                         Map.of(LiveEphemeralTokenSource.ENV_LEDGER, ledger.toString()), 1_000L);
-        Assert.assertEquals(token, "auth_tokens/ok");
-        Assert.assertNull(
-                LiveEphemeralTokenSource.readToken(
-                        Map.of(LiveEphemeralTokenSource.ENV_TOKEN, "AIzaSyDeadBeef"), 1_000L));
+        Assertions.assertThat(token).isEqualTo("auth_tokens/ok");
+        Assertions.assertThat(LiveEphemeralTokenSource.readToken(
+                        Map.of(LiveEphemeralTokenSource.ENV_TOKEN, "AIzaSyDeadBeef"), 1_000L)).isNull();
         Path link = dir.resolve("ledger.link");
         try {
             Files.createSymbolicLink(link, ledger);
         } catch (java.io.IOException | UnsupportedOperationException ignored) {
             if (!System.getProperty("os.name", "").toLowerCase().contains("win")) {
-                Assert.fail("symlink create must succeed on this host");
+                Assertions.fail("symlink create must succeed on this host");
             }
             return;
         }
-        Assert.assertNull(
-                LiveEphemeralTokenSource.readToken(
-                        Map.of(LiveEphemeralTokenSource.ENV_LEDGER, link.toString()), 1_000L));
+        Assertions.assertThat(LiveEphemeralTokenSource.readToken(
+                        Map.of(LiveEphemeralTokenSource.ENV_LEDGER, link.toString()), 1_000L)).isNull();
     }
 
     static final class MockTransport implements LiveCompanionSessionBridge.Transport {
