@@ -373,7 +373,12 @@ public final class OntologyRcaHypothesisHudInspector {
 
     private static int skipCsi(String s, int i, int n) {
         while (i < n) {
-            char cc = s.charAt(i++);
+            char cc = s.charAt(i);
+            if (cc == '\u001B' || cc == '\u0090' || cc == '\u0098'
+                    || cc == '\u009B' || cc == '\u009D' || cc == '\u009E' || cc == '\u009F') {
+                return i;
+            }
+            i++;
             if (cc >= 0x40 && cc <= 0x7E) {
                 break;
             }
