@@ -13,7 +13,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -24,31 +24,31 @@ public final class ThemePaletteTest {
 
     @Test
     public void testThemeModeLabelsAndParsing() {
-        Assert.assertEquals(ThemeMode.SYSTEM.displayLabel(), "System Default");
-        Assert.assertEquals(ThemeMode.DARK.displayLabel(), "Dark Mode");
-        Assert.assertEquals(ThemeMode.LIGHT.displayLabel(), "Light Mode");
+        Assertions.assertThat(ThemeMode.SYSTEM.displayLabel()).isEqualTo("System Default");
+        Assertions.assertThat(ThemeMode.DARK.displayLabel()).isEqualTo("Dark Mode");
+        Assertions.assertThat(ThemeMode.LIGHT.displayLabel()).isEqualTo("Light Mode");
 
-        Assert.assertEquals(ThemeMode.fromString(null), ThemeMode.SYSTEM);
-        Assert.assertEquals(ThemeMode.fromString(""), ThemeMode.SYSTEM);
-        Assert.assertEquals(ThemeMode.fromString("   "), ThemeMode.SYSTEM);
-        Assert.assertEquals(ThemeMode.fromString("dark"), ThemeMode.DARK);
-        Assert.assertEquals(ThemeMode.fromString("  LiGhT  "), ThemeMode.LIGHT);
-        Assert.assertEquals(ThemeMode.fromString("system"), ThemeMode.SYSTEM);
-        Assert.assertEquals(ThemeMode.fromString("invalid-mode"), ThemeMode.SYSTEM);
+        Assertions.assertThat(ThemeMode.fromString(null)).isEqualTo(ThemeMode.SYSTEM);
+        Assertions.assertThat(ThemeMode.fromString("")).isEqualTo(ThemeMode.SYSTEM);
+        Assertions.assertThat(ThemeMode.fromString("   ")).isEqualTo(ThemeMode.SYSTEM);
+        Assertions.assertThat(ThemeMode.fromString("dark")).isEqualTo(ThemeMode.DARK);
+        Assertions.assertThat(ThemeMode.fromString("  LiGhT  ")).isEqualTo(ThemeMode.LIGHT);
+        Assertions.assertThat(ThemeMode.fromString("system")).isEqualTo(ThemeMode.SYSTEM);
+        Assertions.assertThat(ThemeMode.fromString("invalid-mode")).isEqualTo(ThemeMode.SYSTEM);
     }
 
     @Test
     public void testResolveAndNullSafeContextGuards() {
-        Assert.assertSame(ThemePalette.resolve((Configuration) null, ThemeMode.LIGHT), ThemePalette.LIGHT);
-        Assert.assertSame(ThemePalette.resolve((Configuration) null, ThemeMode.DARK), ThemePalette.DARK);
-        Assert.assertSame(ThemePalette.resolve((Configuration) null, ThemeMode.SYSTEM), ThemePalette.DARK);
-        Assert.assertSame(ThemePalette.resolve((Context) null, ThemeMode.LIGHT), ThemePalette.LIGHT);
-        Assert.assertSame(ThemePalette.resolve((Context) null, ThemeMode.DARK), ThemePalette.DARK);
-        Assert.assertSame(ThemePalette.resolve((Context) null, ThemeMode.SYSTEM), ThemePalette.DARK);
+        Assertions.assertThat(ThemePalette.resolve((Configuration) null, ThemeMode.LIGHT)).isSameAs(ThemePalette.LIGHT);
+        Assertions.assertThat(ThemePalette.resolve((Configuration) null, ThemeMode.DARK)).isSameAs(ThemePalette.DARK);
+        Assertions.assertThat(ThemePalette.resolve((Configuration) null, ThemeMode.SYSTEM)).isSameAs(ThemePalette.DARK);
+        Assertions.assertThat(ThemePalette.resolve((Context) null, ThemeMode.LIGHT)).isSameAs(ThemePalette.LIGHT);
+        Assertions.assertThat(ThemePalette.resolve((Context) null, ThemeMode.DARK)).isSameAs(ThemePalette.DARK);
+        Assertions.assertThat(ThemePalette.resolve((Context) null, ThemeMode.SYSTEM)).isSameAs(ThemePalette.DARK);
 
-        Assert.assertEquals(ThemePalette.loadThemeMode(null), ThemeMode.SYSTEM);
+        Assertions.assertThat(ThemePalette.loadThemeMode(null)).isEqualTo(ThemeMode.SYSTEM);
         ThemePalette.saveThemeMode(null, ThemeMode.DARK);
-        Assert.assertTrue(ThemePalette.loadNotificationsEnabled(null));
+        Assertions.assertThat(ThemePalette.loadNotificationsEnabled(null)).isTrue();
         ThemePalette.saveNotificationsEnabled(null, false);
         ThemePalette.DARK.applySystemBars(null);
         ThemePalette.LIGHT.applySystemBars(null);
@@ -56,42 +56,40 @@ public final class ThemePaletteTest {
 
     @Test
     public void testPaletteOpacityAndWcagContrastInvariants() {
-        Assert.assertFalse(ThemePalette.DARK.isLight);
-        Assert.assertTrue(ThemePalette.LIGHT.isLight);
+        Assertions.assertThat(ThemePalette.DARK.isLight).isFalse();
+        Assertions.assertThat(ThemePalette.LIGHT.isLight).isTrue();
 
         for (ThemePalette pal : new ThemePalette[] {ThemePalette.DARK, ThemePalette.LIGHT}) {
-            Assert.assertEquals(pal.bgVoid >>> 24, 0xFF);
-            Assert.assertEquals(pal.bgCarbon >>> 24, 0xFF);
-            Assert.assertEquals(pal.bgElevated >>> 24, 0xFF);
-            Assert.assertEquals(pal.textPrimary >>> 24, 0xFF);
-            Assert.assertEquals(pal.textMuted >>> 24, 0xFF);
-            Assert.assertEquals(pal.terminalBg >>> 24, 0xFF);
-            Assert.assertEquals(pal.terminalFg >>> 24, 0xFF);
-            Assert.assertEquals(pal.cursorBg >>> 24, 0xFF);
-            Assert.assertEquals(pal.cursorFg >>> 24, 0xFF);
-            Assert.assertEquals(pal.jumpPillFill >>> 24, 0xFF);
-            Assert.assertEquals(pal.jumpPillText >>> 24, 0xFF);
+            Assertions.assertThat(pal.bgVoid >>> 24).isEqualTo(0xFF);
+            Assertions.assertThat(pal.bgCarbon >>> 24).isEqualTo(0xFF);
+            Assertions.assertThat(pal.bgElevated >>> 24).isEqualTo(0xFF);
+            Assertions.assertThat(pal.textPrimary >>> 24).isEqualTo(0xFF);
+            Assertions.assertThat(pal.textMuted >>> 24).isEqualTo(0xFF);
+            Assertions.assertThat(pal.terminalBg >>> 24).isEqualTo(0xFF);
+            Assertions.assertThat(pal.terminalFg >>> 24).isEqualTo(0xFF);
+            Assertions.assertThat(pal.cursorBg >>> 24).isEqualTo(0xFF);
+            Assertions.assertThat(pal.cursorFg >>> 24).isEqualTo(0xFF);
+            Assertions.assertThat(pal.jumpPillFill >>> 24).isEqualTo(0xFF);
+            Assertions.assertThat(pal.jumpPillText >>> 24).isEqualTo(0xFF);
             int scrimAlpha = pal.scrim >>> 24;
-            Assert.assertTrue(scrimAlpha > 0 && scrimAlpha < 0xFF);
+            Assertions.assertThat(scrimAlpha > 0 && scrimAlpha < 0xFF).isTrue();
 
-            Assert.assertTrue(contrastRatio(pal.textPrimary, pal.bgVoid) >= 4.5);
-            Assert.assertTrue(contrastRatio(pal.textPrimary, pal.bgCarbon) >= 4.5);
-            Assert.assertTrue(contrastRatio(pal.textMuted, pal.bgCarbon) >= 4.5);
-            Assert.assertTrue(contrastRatio(pal.terminalFg, pal.terminalBg) >= 4.5);
-            Assert.assertTrue(contrastRatio(pal.jumpPillText, pal.jumpPillFill) >= 4.5);
-            Assert.assertTrue(contrastRatio(pal.cmdBubbleFg, pal.cmdBubbleBg) >= 4.5);
+            Assertions.assertThat(contrastRatio(pal.textPrimary, pal.bgVoid) >= 4.5).isTrue();
+            Assertions.assertThat(contrastRatio(pal.textPrimary, pal.bgCarbon) >= 4.5).isTrue();
+            Assertions.assertThat(contrastRatio(pal.textMuted, pal.bgCarbon) >= 4.5).isTrue();
+            Assertions.assertThat(contrastRatio(pal.terminalFg, pal.terminalBg) >= 4.5).isTrue();
+            Assertions.assertThat(contrastRatio(pal.jumpPillText, pal.jumpPillFill) >= 4.5).isTrue();
+            Assertions.assertThat(contrastRatio(pal.cmdBubbleFg, pal.cmdBubbleBg) >= 4.5).isTrue();
         }
     }
 
     @Test
     public void testMapTerminalBg() {
-        Assert.assertEquals(ThemePalette.DARK.mapTerminalBg(0x00112233), 0x00000000);
-        Assert.assertEquals(
-                ThemePalette.DARK.mapTerminalBg(AnsiTerminalBuffer.DEFAULT_BG_ARGB), 0x00000000);
-        Assert.assertEquals(ThemePalette.DARK.mapTerminalBg(0xFF123456), 0xFF123456);
-        Assert.assertEquals(
-                ThemePalette.LIGHT.mapTerminalBg(AnsiTerminalBuffer.DEFAULT_BG_ARGB), 0x00000000);
-        Assert.assertEquals(ThemePalette.LIGHT.mapTerminalBg(0xFFABCDEF), 0xFFABCDEF);
+        Assertions.assertThat(ThemePalette.DARK.mapTerminalBg(0x00112233)).isEqualTo(0x00000000);
+        Assertions.assertThat(ThemePalette.DARK.mapTerminalBg(AnsiTerminalBuffer.DEFAULT_BG_ARGB)).isEqualTo(0x00000000);
+        Assertions.assertThat(ThemePalette.DARK.mapTerminalBg(0xFF123456)).isEqualTo(0xFF123456);
+        Assertions.assertThat(ThemePalette.LIGHT.mapTerminalBg(AnsiTerminalBuffer.DEFAULT_BG_ARGB)).isEqualTo(0x00000000);
+        Assertions.assertThat(ThemePalette.LIGHT.mapTerminalBg(0xFFABCDEF)).isEqualTo(0xFFABCDEF);
     }
 
     @Test
@@ -100,50 +98,34 @@ public final class ThemePaletteTest {
         int rawDark = 0xFF1E293B;
 
         // Dark palette preserves explicit foreground verbatim.
-        Assert.assertEquals(
-                ThemePalette.DARK.mapTerminalFg(rawWhite, AnsiTerminalBuffer.DEFAULT_BG_ARGB),
-                rawWhite);
-        Assert.assertEquals(ThemePalette.DARK.mapTerminalFg(rawDark, 0xFF000000), rawDark);
+        Assertions.assertThat(ThemePalette.DARK.mapTerminalFg(rawWhite, AnsiTerminalBuffer.DEFAULT_BG_ARGB)).isEqualTo(rawWhite);
+        Assertions.assertThat(ThemePalette.DARK.mapTerminalFg(rawDark, 0xFF000000)).isEqualTo(rawDark);
 
         // Light palette with default background maps default FG, preserves dark FG, and darkens
         // near-neutral bright whites/grays and chromatic bright FG via pure-Java HSV helpers.
-        Assert.assertEquals(
-                ThemePalette.LIGHT.mapTerminalFg(
-                        AnsiTerminalBuffer.DEFAULT_FG_ARGB, AnsiTerminalBuffer.DEFAULT_BG_ARGB),
-                ThemePalette.LIGHT.terminalFg);
-        Assert.assertEquals(
-                ThemePalette.LIGHT.mapTerminalFg(rawDark, AnsiTerminalBuffer.DEFAULT_BG_ARGB),
-                rawDark);
+        Assertions.assertThat(ThemePalette.LIGHT.mapTerminalFg(
+                        AnsiTerminalBuffer.DEFAULT_FG_ARGB, AnsiTerminalBuffer.DEFAULT_BG_ARGB)).isEqualTo(ThemePalette.LIGHT.terminalFg);
+        Assertions.assertThat(ThemePalette.LIGHT.mapTerminalFg(rawDark, AnsiTerminalBuffer.DEFAULT_BG_ARGB)).isEqualTo(rawDark);
         int mappedNeutral =
                 ThemePalette.LIGHT.mapTerminalFg(0xFFF0F0F0, AnsiTerminalBuffer.DEFAULT_BG_ARGB);
-        Assert.assertEquals(mappedNeutral >>> 24, 0xFF);
-        Assert.assertTrue(contrastRatio(mappedNeutral, ThemePalette.LIGHT.terminalBg) >= 4.5);
+        Assertions.assertThat(mappedNeutral >>> 24).isEqualTo(0xFF);
+        Assertions.assertThat(contrastRatio(mappedNeutral, ThemePalette.LIGHT.terminalBg) >= 4.5).isTrue();
         int mappedBrightYellow =
                 ThemePalette.LIGHT.mapTerminalFg(0xFFFFFF00, AnsiTerminalBuffer.DEFAULT_BG_ARGB);
-        Assert.assertEquals(mappedBrightYellow >>> 24, 0xFF);
-        Assert.assertTrue(contrastRatio(mappedBrightYellow, ThemePalette.LIGHT.terminalBg) >= 4.5);
+        Assertions.assertThat(mappedBrightYellow >>> 24).isEqualTo(0xFF);
+        Assertions.assertThat(contrastRatio(mappedBrightYellow, ThemePalette.LIGHT.terminalBg) >= 4.5).isTrue();
         int mappedBrightCyan =
                 ThemePalette.LIGHT.mapTerminalFg(0xFF00FFFF, AnsiTerminalBuffer.DEFAULT_BG_ARGB);
-        Assert.assertEquals(mappedBrightCyan >>> 24, 0xFF);
-        Assert.assertTrue(contrastRatio(mappedBrightCyan, ThemePalette.LIGHT.terminalBg) >= 4.5);
-        Assert.assertEquals(
-                ThemePalette.DARK.mapTerminalFg(0x00000000, AnsiTerminalBuffer.DEFAULT_BG_ARGB),
-                0x00000000);
-        Assert.assertEquals(
-                ThemePalette.DARK.mapTerminalFg(0x80CD0000, AnsiTerminalBuffer.DEFAULT_BG_ARGB) >>> 24,
-                0x80);
-        Assert.assertEquals(
-                ThemePalette.LIGHT.mapTerminalFg(0x00FFFFFF, AnsiTerminalBuffer.DEFAULT_BG_ARGB),
-                0x00FFFFFF);
+        Assertions.assertThat(mappedBrightCyan >>> 24).isEqualTo(0xFF);
+        Assertions.assertThat(contrastRatio(mappedBrightCyan, ThemePalette.LIGHT.terminalBg) >= 4.5).isTrue();
+        Assertions.assertThat(ThemePalette.DARK.mapTerminalFg(0x00000000, AnsiTerminalBuffer.DEFAULT_BG_ARGB)).isEqualTo(0x00000000);
+        Assertions.assertThat(ThemePalette.DARK.mapTerminalFg(0x80CD0000, AnsiTerminalBuffer.DEFAULT_BG_ARGB) >>> 24).isEqualTo(0x80);
+        Assertions.assertThat(ThemePalette.LIGHT.mapTerminalFg(0x00FFFFFF, AnsiTerminalBuffer.DEFAULT_BG_ARGB)).isEqualTo(0x00FFFFFF);
 
         // Light palette with explicit non-default background flips default FG for readability.
-        Assert.assertEquals(
-                ThemePalette.LIGHT.mapTerminalFg(AnsiTerminalBuffer.DEFAULT_FG_ARGB, 0xFFFFFFFF),
-                ThemePalette.LIGHT.terminalFg);
-        Assert.assertEquals(
-                ThemePalette.LIGHT.mapTerminalFg(AnsiTerminalBuffer.DEFAULT_FG_ARGB, 0xFF111827),
-                0xFFF8FAFC);
-        Assert.assertEquals(ThemePalette.LIGHT.mapTerminalFg(0xFF22C55E, 0xFF111827), 0xFF22C55E);
+        Assertions.assertThat(ThemePalette.LIGHT.mapTerminalFg(AnsiTerminalBuffer.DEFAULT_FG_ARGB, 0xFFFFFFFF)).isEqualTo(ThemePalette.LIGHT.terminalFg);
+        Assertions.assertThat(ThemePalette.LIGHT.mapTerminalFg(AnsiTerminalBuffer.DEFAULT_FG_ARGB, 0xFF111827)).isEqualTo(0xFFF8FAFC);
+        Assertions.assertThat(ThemePalette.LIGHT.mapTerminalFg(0xFF22C55E, 0xFF111827)).isEqualTo(0xFF22C55E);
     }
 
     @Test
@@ -153,14 +135,13 @@ public final class ThemePaletteTest {
         int expectedR = Math.round(0xFF * 0.45f + ((ThemePalette.DARK.terminalBg >>> 16) & 0xFF) * 0.55f);
         int expectedG = Math.round(0xFF * 0.45f + ((ThemePalette.DARK.terminalBg >>> 8) & 0xFF) * 0.55f);
         int expectedB = Math.round(0xFF * 0.45f + (ThemePalette.DARK.terminalBg & 0xFF) * 0.55f);
-        Assert.assertEquals(
-                defaultBlend, 0xFF000000 | (expectedR << 16) | (expectedG << 8) | expectedB);
+        Assertions.assertThat(defaultBlend).isEqualTo(0xFF000000 | (expectedR << 16) | (expectedG << 8) | expectedB);
 
         int explicitBlend = ThemePalette.LIGHT.applyDimColor(0xFF000000, 0xFFFFFFFF);
-        Assert.assertEquals(explicitBlend, 0xFF8C8C8C);
+        Assertions.assertThat(explicitBlend).isEqualTo(0xFF8C8C8C);
 
         int sameBlend = ThemePalette.LIGHT.applyDimColor(0xFF123456, 0xFF123456);
-        Assert.assertEquals(sameBlend, 0xFF123456);
+        Assertions.assertThat(sameBlend).isEqualTo(0xFF123456);
     }
 
     @Test
@@ -172,80 +153,66 @@ public final class ThemePaletteTest {
             0xFF5C5CFF, 0xFFFF00FF, 0xFF00FFFF, 0xFFFFFFFF
         };
         int bg = ThemePalette.DARK.terminalBg;
-        Assert.assertEquals(bg, 0xFF0F172A);
+        Assertions.assertThat(bg).isEqualTo(0xFF0F172A);
 
         int mappedBlue =
                 ThemePalette.DARK.mapTerminalFg(0xFF0000EE, AnsiTerminalBuffer.DEFAULT_BG_ARGB);
-        Assert.assertEquals(mappedBlue, 0xFF93C5FD);
-        Assert.assertTrue(contrastRatio(mappedBlue, bg) >= 7.5);
+        Assertions.assertThat(mappedBlue).isEqualTo(0xFF93C5FD);
+        Assertions.assertThat(contrastRatio(mappedBlue, bg) >= 7.5).isTrue();
 
         for (int i = 0; i < palette.length; i++) {
             int mapped =
                     ThemePalette.DARK.mapTerminalFg(palette[i], AnsiTerminalBuffer.DEFAULT_BG_ARGB);
             double ratio = contrastRatio(mapped, bg);
-            Assert.assertTrue(
-                    ratio >= 4.5,
-                    "Dark mode ANSI palette[" + i + "] contrast " + ratio + " < 4.5");
+            Assertions.assertThat(ratio >= 4.5).as("%s", "Dark mode ANSI palette[" + i + "] contrast " + ratio + " < 4.5").isTrue();
         }
 
         int[] edges = {0xFF5C5CFF, 0xFF000080, 0xFF5500AA, 0xFF0000FF, 0xFF200040, 0xFFCD0000, 0xFF00001C};
         for (int edge : edges) {
             int mapped = ThemePalette.DARK.mapTerminalFg(edge, AnsiTerminalBuffer.DEFAULT_BG_ARGB);
             double ratio = contrastRatio(mapped, bg);
-            Assert.assertTrue(
-                    ratio >= 4.5,
-                    String.format("Dark mode edge 0x%08X -> 0x%08X contrast %.2f < 4.5", edge, mapped, ratio));
+            Assertions.assertThat(ratio >= 4.5).as("%s", String.format("Dark mode edge 0x%08X -> 0x%08X contrast %.2f < 4.5", edge, mapped, ratio)).isTrue();
             // Explicit non-default background must stay untouched.
-            Assert.assertEquals(ThemePalette.DARK.mapTerminalFg(edge, 0xFF1E293B), edge);
+            Assertions.assertThat(ThemePalette.DARK.mapTerminalFg(edge, 0xFF1E293B)).isEqualTo(edge);
         }
     }
 
     @Test
     public void testResolveUiModeForSystemAndOverrides() {
-        Assert.assertSame(
-                ThemePalette.resolveUiMode(Configuration.UI_MODE_NIGHT_NO, ThemeMode.SYSTEM),
-                ThemePalette.LIGHT);
-        Assert.assertSame(
-                ThemePalette.resolveUiMode(Configuration.UI_MODE_NIGHT_YES, ThemeMode.SYSTEM),
-                ThemePalette.DARK);
-        Assert.assertSame(
-                ThemePalette.resolveUiMode(Configuration.UI_MODE_NIGHT_UNDEFINED, ThemeMode.SYSTEM),
-                ThemePalette.DARK);
-        Assert.assertSame(ThemePalette.resolveUiMode(0, ThemeMode.SYSTEM), ThemePalette.DARK);
+        Assertions.assertThat(ThemePalette.resolveUiMode(Configuration.UI_MODE_NIGHT_NO, ThemeMode.SYSTEM)).isSameAs(ThemePalette.LIGHT);
+        Assertions.assertThat(ThemePalette.resolveUiMode(Configuration.UI_MODE_NIGHT_YES, ThemeMode.SYSTEM)).isSameAs(ThemePalette.DARK);
+        Assertions.assertThat(ThemePalette.resolveUiMode(Configuration.UI_MODE_NIGHT_UNDEFINED, ThemeMode.SYSTEM)).isSameAs(ThemePalette.DARK);
+        Assertions.assertThat(ThemePalette.resolveUiMode(0, ThemeMode.SYSTEM)).isSameAs(ThemePalette.DARK);
 
-        Assert.assertSame(
-                ThemePalette.resolveUiMode(Configuration.UI_MODE_NIGHT_YES, ThemeMode.LIGHT),
-                ThemePalette.LIGHT);
-        Assert.assertSame(
-                ThemePalette.resolveUiMode(Configuration.UI_MODE_NIGHT_NO, ThemeMode.DARK),
-                ThemePalette.DARK);
-        Assert.assertEquals(ThemePalette.loadThemeMode(null), ThemeMode.SYSTEM);
+        Assertions.assertThat(ThemePalette.resolveUiMode(Configuration.UI_MODE_NIGHT_YES, ThemeMode.LIGHT)).isSameAs(ThemePalette.LIGHT);
+        Assertions.assertThat(ThemePalette.resolveUiMode(Configuration.UI_MODE_NIGHT_NO, ThemeMode.DARK)).isSameAs(ThemePalette.DARK);
+        Assertions.assertThat(ThemePalette.loadThemeMode(null)).isEqualTo(ThemeMode.SYSTEM);
     }
 
     @Test
     public void testCaliberTokensZeroForbiddenHexesAndExtendedContrast() throws Exception {
-        Assert.assertEquals(ThemePalette.DARK.bgVoid, 0xFF0F172A);
-        Assert.assertEquals(ThemePalette.DARK.terminalBg, 0xFF0F172A);
-        Assert.assertEquals(ThemePalette.DARK.border, 0xFF64748B);
-        Assert.assertEquals(ThemePalette.DARK.modOffBorder, 0xFF64748B);
-        Assert.assertTrue(contrastRatio(ThemePalette.DARK.border, ThemePalette.DARK.bgVoid) >= 3.0);
-        Assert.assertTrue(contrastRatio(ThemePalette.DARK.border, ThemePalette.DARK.bgElevated) >= 3.0);
-        Assert.assertTrue(contrastRatio(ThemePalette.DARK.border, ThemePalette.DARK.rawCyanTint) >= 3.0);
-        Assert.assertTrue(contrastRatio(ThemePalette.DARK.modOffBorder, ThemePalette.DARK.bgVoid) >= 3.0);
-        Assert.assertTrue(contrastRatio(ThemePalette.DARK.modOffBorder, ThemePalette.DARK.bgElevated) >= 3.0);
-        Assert.assertTrue(contrastRatio(ThemePalette.DARK.modOffBorder, ThemePalette.DARK.rawCyanTint) >= 3.0);
-        Assert.assertEquals(ThemePalette.DARK.jumpPillFill, 0xFFC4162A);
-        Assert.assertEquals(ThemePalette.DARK.accentBlue, 0xFFC4162A);
-        Assert.assertEquals(ThemePalette.DARK.textPrimary, 0xFFFFFFFF);
+        Assertions.assertThat(ThemePalette.DARK.bgVoid).isEqualTo(0xFF0F172A);
+        Assertions.assertThat(ThemePalette.DARK.terminalBg).isEqualTo(0xFF0F172A);
+        Assertions.assertThat(ThemePalette.DARK.border).isEqualTo(0xFF64748B);
+        Assertions.assertThat(ThemePalette.DARK.modOffBorder).isEqualTo(0xFF64748B);
+        Assertions.assertThat(contrastRatio(ThemePalette.DARK.border, ThemePalette.DARK.bgVoid) >= 3.0).isTrue();
+        Assertions.assertThat(contrastRatio(ThemePalette.DARK.border, ThemePalette.DARK.bgElevated) >= 3.0).isTrue();
+        Assertions.assertThat(contrastRatio(ThemePalette.DARK.border, ThemePalette.DARK.rawCyanTint) >= 3.0).isTrue();
+        Assertions.assertThat(contrastRatio(ThemePalette.DARK.modOffBorder, ThemePalette.DARK.bgVoid) >= 3.0).isTrue();
+        Assertions.assertThat(contrastRatio(ThemePalette.DARK.modOffBorder, ThemePalette.DARK.bgElevated) >= 3.0).isTrue();
+        Assertions.assertThat(contrastRatio(ThemePalette.DARK.modOffBorder, ThemePalette.DARK.rawCyanTint) >= 3.0).isTrue();
+        Assertions.assertThat(ThemePalette.DARK.jumpPillFill).isEqualTo(0xFFC4162A);
+        Assertions.assertThat(ThemePalette.DARK.accentBlue).isEqualTo(0xFFC4162A);
+        Assertions.assertThat(ThemePalette.DARK.textPrimary).isEqualTo(0xFFFFFFFF);
 
-        Assert.assertEquals(ThemePalette.LIGHT.bgVoid, 0xFFFFFFFF);
-        Assert.assertEquals(ThemePalette.LIGHT.terminalBg, 0xFFFFFFFF);
-        Assert.assertEquals(ThemePalette.LIGHT.textPrimary, 0xFF181D27);
-        Assert.assertEquals(ThemePalette.LIGHT.accentCyan, 0xFF00335C);
-        Assert.assertEquals(ThemePalette.LIGHT.cmdBubbleFg, 0xFF00335C);
-        Assert.assertEquals(ThemePalette.LIGHT.modOffBorder, 0xFF526378);
-        Assert.assertEquals(ThemePalette.LIGHT.jumpPillFill, 0xFFC4162A);
-        Assert.assertEquals(ThemePalette.LIGHT.red, 0xFFC4162A);
+        Assertions.assertThat(ThemePalette.LIGHT.bgVoid).isEqualTo(0xFFFFFFFF);
+        Assertions.assertThat(ThemePalette.LIGHT.terminalBg).isEqualTo(0xFFFFFFFF);
+        Assertions.assertThat(ThemePalette.LIGHT.textPrimary).isEqualTo(0xFF181D27);
+        Assertions.assertThat(ThemePalette.LIGHT.accentCyan).isEqualTo(0xFF00335C);
+        Assertions.assertThat(ThemePalette.LIGHT.cmdBubbleFg).isEqualTo(0xFF00335C);
+        Assertions.assertThat(ThemePalette.LIGHT.modOffBorder).isEqualTo(0xFF526378);
+        Assertions.assertThat(ThemePalette.LIGHT.jumpPillFill).isEqualTo(0xFFC4162A);
+        Assertions.assertThat(ThemePalette.LIGHT.red).isEqualTo(0xFFC4162A);
 
         Set<Integer> forbiddenRgb =
                 Set.of(0x005596, 0x06080D, 0x10141C, 0xFF3B4D, 0x2F7DFF, 0x61D4FF, 0xF2F7FF);
@@ -253,21 +220,19 @@ public final class ThemePaletteTest {
             for (Field field : ThemePalette.class.getFields()) {
                 if (field.getType() == int.class && !java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
                     int rgb = field.getInt(pal) & 0x00FFFFFF;
-                    Assert.assertFalse(
-                            forbiddenRgb.contains(rgb),
-                            String.format("Forbidden hex #%06X in ThemePalette.%s", rgb, field.getName()));
+                    Assertions.assertThat(forbiddenRgb.contains(rgb)).as("%s", String.format("Forbidden hex #%06X in ThemePalette.%s", rgb, field.getName())).isFalse();
                 }
             }
-            Assert.assertTrue(contrastRatio(pal.textMuted, pal.bgElevated) >= 4.5);
-            Assert.assertTrue(contrastRatio(pal.accentCyan, pal.bgVoid) >= 4.5);
-            Assert.assertTrue(contrastRatio(pal.accentCyan, pal.deepIonTint) >= 4.5);
-            Assert.assertTrue(contrastRatio(pal.emerald, pal.emeraldTint) >= 4.5);
-            Assert.assertTrue(contrastRatio(pal.amber, pal.amberTint) >= 4.5);
-            Assert.assertTrue(contrastRatio(pal.red, pal.redTint) >= 4.5);
-            Assert.assertTrue(contrastRatio(pal.red, pal.bgVoid) >= 4.5);
+            Assertions.assertThat(contrastRatio(pal.textMuted, pal.bgElevated) >= 4.5).isTrue();
+            Assertions.assertThat(contrastRatio(pal.accentCyan, pal.bgVoid) >= 4.5).isTrue();
+            Assertions.assertThat(contrastRatio(pal.accentCyan, pal.deepIonTint) >= 4.5).isTrue();
+            Assertions.assertThat(contrastRatio(pal.emerald, pal.emeraldTint) >= 4.5).isTrue();
+            Assertions.assertThat(contrastRatio(pal.amber, pal.amberTint) >= 4.5).isTrue();
+            Assertions.assertThat(contrastRatio(pal.red, pal.redTint) >= 4.5).isTrue();
+            Assertions.assertThat(contrastRatio(pal.red, pal.bgVoid) >= 4.5).isTrue();
         }
-        Assert.assertTrue(contrastRatio(ThemePalette.LIGHT.accentBlue, ThemePalette.LIGHT.bgVoid) >= 4.5);
-        Assert.assertTrue(contrastRatio(ThemePalette.LIGHT.modOffBorder, ThemePalette.LIGHT.bgVoid) >= 4.5);
+        Assertions.assertThat(contrastRatio(ThemePalette.LIGHT.accentBlue, ThemePalette.LIGHT.bgVoid) >= 4.5).isTrue();
+        Assertions.assertThat(contrastRatio(ThemePalette.LIGHT.modOffBorder, ThemePalette.LIGHT.bgVoid) >= 4.5).isTrue();
     }
 
     @Test
@@ -289,7 +254,7 @@ public final class ThemePaletteTest {
         Matcher cm = colorDef.matcher(colorsXml);
         while (cm.find()) {
             String hex = cm.group(2).trim().toUpperCase(Locale.ROOT);
-            Assert.assertTrue(hex.matches("#[0-9A-F]{6}"), "Expected #RRGGBB for " + cm.group(1));
+            Assertions.assertThat(hex.matches("#[0-9A-F]{6}")).as("%s", "Expected #RRGGBB for " + cm.group(1)).isTrue();
             colors.put(cm.group(1), 0xFF000000 | Integer.parseInt(hex.substring(1), 16));
         }
 
@@ -300,11 +265,11 @@ public final class ThemePaletteTest {
             Matcher hm = anyHex.matcher(xml);
             while (hm.find()) {
                 String rgb = hm.group(1).toUpperCase(Locale.ROOT);
-                Assert.assertFalse(forbiddenHexes.contains(rgb), "Forbidden hex #" + rgb);
+                Assertions.assertThat(forbiddenHexes.contains(rgb)).as("%s", "Forbidden hex #" + rgb).isFalse();
             }
         }
 
-        Assert.assertTrue(lightStylesXml.contains("parent=\"@android:style/Theme.Material.Light.NoActionBar\""));
+        Assertions.assertThat(lightStylesXml.contains("parent=\"@android:style/Theme.Material.Light.NoActionBar\"")).isTrue();
         assertStyleItem(lightStylesXml, "android:windowBackground", "@color/caliber_white");
         assertStyleItem(lightStylesXml, "android:colorBackground", "@color/caliber_white");
         assertStyleItem(lightStylesXml, "android:colorPrimary", "@color/caliber_garnet");
@@ -317,7 +282,7 @@ public final class ThemePaletteTest {
         assertStyleItem(lightStylesXml, "android:windowLightNavigationBar", "true");
         assertStyleItem(lightStylesXml, "android:enforceNavigationBarContrast", "false");
 
-        Assert.assertTrue(darkStylesXml.contains("parent=\"@android:style/Theme.Material.NoActionBar\""));
+        Assertions.assertThat(darkStylesXml.contains("parent=\"@android:style/Theme.Material.NoActionBar\"")).isTrue();
         assertStyleItem(darkStylesXml, "android:windowBackground", "@color/caliber_obsidian");
         assertStyleItem(darkStylesXml, "android:colorBackground", "@color/caliber_obsidian");
         assertStyleItem(darkStylesXml, "android:colorPrimary", "@color/caliber_garnet");
@@ -334,62 +299,57 @@ public final class ThemePaletteTest {
         for (String styleXml : new String[] {lightStylesXml, darkStylesXml}) {
             Matcher rm = colorRef.matcher(styleXml);
             while (rm.find()) {
-                Assert.assertTrue(
-                        colors.containsKey(rm.group(1)),
-                        "Missing color resource @" + rm.group(1) + " in colors.xml");
+                Assertions.assertThat(colors.containsKey(rm.group(1))).as("%s", "Missing color resource @" + rm.group(1) + " in colors.xml").isTrue();
             }
         }
 
         int white = colors.get("caliber_white");
         int obsidian = colors.get("caliber_obsidian");
         int ink = colors.get("caliber_ink");
-        Assert.assertTrue(contrastRatio(ink, white) >= 4.5);
-        Assert.assertTrue(contrastRatio(obsidian, white) >= 4.5);
-        Assert.assertTrue(contrastRatio(colors.get("caliber_muted_light"), white) >= 4.5);
-        Assert.assertTrue(contrastRatio(colors.get("caliber_navy"), white) >= 4.5);
-        Assert.assertTrue(contrastRatio(colors.get("caliber_garnet"), white) >= 4.5);
-        Assert.assertTrue(contrastRatio(white, obsidian) >= 4.5);
-        Assert.assertTrue(contrastRatio(colors.get("caliber_muted"), obsidian) >= 4.5);
-        Assert.assertTrue(contrastRatio(white, colors.get("caliber_garnet")) >= 4.5);
+        Assertions.assertThat(contrastRatio(ink, white) >= 4.5).isTrue();
+        Assertions.assertThat(contrastRatio(obsidian, white) >= 4.5).isTrue();
+        Assertions.assertThat(contrastRatio(colors.get("caliber_muted_light"), white) >= 4.5).isTrue();
+        Assertions.assertThat(contrastRatio(colors.get("caliber_navy"), white) >= 4.5).isTrue();
+        Assertions.assertThat(contrastRatio(colors.get("caliber_garnet"), white) >= 4.5).isTrue();
+        Assertions.assertThat(contrastRatio(white, obsidian) >= 4.5).isTrue();
+        Assertions.assertThat(contrastRatio(colors.get("caliber_muted"), obsidian) >= 4.5).isTrue();
+        Assertions.assertThat(contrastRatio(white, colors.get("caliber_garnet")) >= 4.5).isTrue();
 
-        Assert.assertTrue(manifestXml.contains("android:theme=\"@style/Theme.ChaosTerm.Caliber\""));
+        Assertions.assertThat(manifestXml.contains("android:theme=\"@style/Theme.ChaosTerm.Caliber\"")).isTrue();
         Matcher mainActMatcher =
                 Pattern.compile(
                                 "<activity\\b[^>]*android:name=\"\\.MainActivity\"[^>]*>",
                                 Pattern.DOTALL)
                         .matcher(manifestXml);
-        Assert.assertTrue(mainActMatcher.find(), "MainActivity entry missing from manifest");
-        Assert.assertTrue(
-                Pattern.compile("android:configChanges=\"[^\"]*\\buiMode\\b[^\"]*\"")
+        Assertions.assertThat(mainActMatcher.find()).as("%s", "MainActivity entry missing from manifest").isTrue();
+        Assertions.assertThat(Pattern.compile("android:configChanges=\"[^\"]*\\buiMode\\b[^\"]*\"")
                         .matcher(mainActMatcher.group())
-                        .find(),
-                "MainActivity must handle uiMode configChanges");
+                        .find()).as("%s", "MainActivity must handle uiMode configChanges").isTrue();
 
         String cfgBody = extractBracedBlock(mainActivitySrc, "public void onConfigurationChanged(Configuration newConfig)");
-        Assert.assertTrue(
-                cfgBody.contains("ThemePalette resolved = ThemePalette.resolve(newConfig, themeMode);"));
-        Assert.assertTrue(cfgBody.contains("if (resolved != activePalette)"));
-        Assert.assertTrue(cfgBody.contains("applyThemeToAllViews();"));
+        Assertions.assertThat(cfgBody.contains("ThemePalette resolved = ThemePalette.resolve(newConfig, themeMode);")).isTrue();
+        Assertions.assertThat(cfgBody.contains("if (resolved != activePalette)")).isTrue();
+        Assertions.assertThat(cfgBody.contains("applyThemeToAllViews();")).isTrue();
 
         String applyBody = extractBracedBlock(mainActivitySrc, "private void applyThemeToAllViews()");
-        Assert.assertTrue(applyBody.contains("settingsController.notifyWatchRefresh();"));
+        Assertions.assertThat(applyBody.contains("settingsController.notifyWatchRefresh();")).isTrue();
 
         String pillBody =
                 extractBracedBlock(
                         mainActivitySrc,
                         "else if (BrowserGuardPillMapper.TONE_BLUE.equals(lastCompanionTone))");
-        Assert.assertTrue(pillBody.contains("fg = pal.accentCyan;"));
-        Assert.assertTrue(pillBody.contains("bg = pal.deepIonTint;"));
+        Assertions.assertThat(pillBody.contains("fg = pal.accentCyan;")).isTrue();
+        Assertions.assertThat(pillBody.contains("bg = pal.deepIonTint;")).isTrue();
 
-        Assert.assertTrue(settingsSrc.contains("restyleEditText(pairingUriField, pal);"));
-        Assert.assertTrue(settingsSrc.contains("applyPairingBtn.setTextColor(pal.textPrimary);"));
+        Assertions.assertThat(settingsSrc.contains("restyleEditText(pairingUriField, pal);")).isTrue();
+        Assertions.assertThat(settingsSrc.contains("applyPairingBtn.setTextColor(pal.textPrimary);")).isTrue();
     }
 
     private static String extractBracedBlock(String src, String header) {
         int start = src.indexOf(header);
-        Assert.assertTrue(start >= 0, "Missing block header: " + header);
+        Assertions.assertThat(start >= 0).as("%s", "Missing block header: " + header).isTrue();
         int open = src.indexOf('{', start + header.length());
-        Assert.assertTrue(open >= 0, "Missing opening brace for: " + header);
+        Assertions.assertThat(open >= 0).as("%s", "Missing opening brace for: " + header).isTrue();
         int depth = 0;
         for (int i = open; i < src.length(); i++) {
             char c = src.charAt(i);
@@ -402,7 +362,7 @@ public final class ThemePaletteTest {
                 }
             }
         }
-        Assert.fail("Unclosed brace for: " + header);
+        Assertions.fail("Unclosed brace for: " + header);
         return "";
     }
 
@@ -413,7 +373,7 @@ public final class ThemePaletteTest {
 
     private static void assertStyleItem(String xml, String name, String expectedValue) {
         String needle = "<item name=\"" + name + "\">" + expectedValue + "</item>";
-        Assert.assertTrue(xml.contains(needle), "Missing style item: " + needle);
+        Assertions.assertThat(xml.contains(needle)).as("%s", "Missing style item: " + needle).isTrue();
     }
 
     private static double contrastRatio(int argb1, int argb2) {

@@ -5,7 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class AguiIpcStoreTest {
@@ -25,13 +25,13 @@ public final class AguiIpcStoreTest {
         AguiIpcStore store = new AguiIpcStore(inbox, outbox);
         AguiIpcStore.writeInboxInterrupt(inbox, "{\"interrupt_id\":\"i1\"}");
         List<String> drained = store.drainInbox();
-        Assert.assertEquals(drained.size(), 1);
-        Assert.assertTrue(drained.get(0).contains("i1"));
-        Assert.assertTrue(store.drainInbox().isEmpty());
+        Assertions.assertThat(drained.size()).isEqualTo(1);
+        Assertions.assertThat(drained.get(0).contains("i1")).isTrue();
+        Assertions.assertThat(store.drainInbox().isEmpty()).isTrue();
         Path resume = store.writeResume("{\"decision\":\"approve\"}");
         Path review = store.writeReviewConfirm("{\"signature\":\"abcd\"}");
-        Assert.assertTrue(Files.isRegularFile(resume));
-        Assert.assertTrue(Files.isRegularFile(review));
-        Assert.assertEquals(resume.getParent(), outbox);
+        Assertions.assertThat(Files.isRegularFile(resume)).isTrue();
+        Assertions.assertThat(Files.isRegularFile(review)).isTrue();
+        Assertions.assertThat(resume.getParent()).isEqualTo(outbox);
     }
 }

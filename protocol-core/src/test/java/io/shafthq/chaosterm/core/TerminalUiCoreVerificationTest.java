@@ -1,9 +1,6 @@
 package io.shafthq.chaosterm.core;
 
-import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertFalse;
-import static org.testng.Assert.assertNotEquals;
-import static org.testng.Assert.assertTrue;
+import org.assertj.core.api.Assertions;
 
 import io.shafthq.chaosterm.core.TerminalScrollController.Mode;
 import io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction;
@@ -37,62 +34,62 @@ public final class TerminalUiCoreVerificationTest {
         sm.setListener((c, a, s) -> transitions.add(c + ":" + a + ":" + s));
 
         // 0ms inclusive lower boundary -> LOCKED
-        assertEquals(sm.onTap(Modifier.CTRL), State.LATCHED);
-        assertEquals(sm.onTap(Modifier.CTRL), State.LOCKED);
-        assertEquals(sm.onTap(Modifier.CTRL), State.OFF);
+        Assertions.assertThat(sm.onTap(Modifier.CTRL)).isEqualTo(State.LATCHED);
+        Assertions.assertThat(sm.onTap(Modifier.CTRL)).isEqualTo(State.LOCKED);
+        Assertions.assertThat(sm.onTap(Modifier.CTRL)).isEqualTo(State.OFF);
 
         // 319ms (max - 1) -> LOCKED
         clock.set(2_000L);
-        assertEquals(sm.onTap(Modifier.CTRL), State.LATCHED);
+        Assertions.assertThat(sm.onTap(Modifier.CTRL)).isEqualTo(State.LATCHED);
         clock.set(2_319L);
-        assertEquals(sm.onTap(Modifier.CTRL), State.LOCKED);
-        assertEquals(sm.onTap(Modifier.CTRL), State.OFF);
+        Assertions.assertThat(sm.onTap(Modifier.CTRL)).isEqualTo(State.LOCKED);
+        Assertions.assertThat(sm.onTap(Modifier.CTRL)).isEqualTo(State.OFF);
 
         // 320ms (on-point inclusive max) -> LOCKED
         clock.set(3_000L);
-        assertEquals(sm.onTap(Modifier.ALT), State.LATCHED);
+        Assertions.assertThat(sm.onTap(Modifier.ALT)).isEqualTo(State.LATCHED);
         clock.set(3_320L);
-        assertEquals(sm.onTap(Modifier.ALT), State.LOCKED);
-        assertEquals(sm.onTap(Modifier.ALT), State.OFF);
+        Assertions.assertThat(sm.onTap(Modifier.ALT)).isEqualTo(State.LOCKED);
+        Assertions.assertThat(sm.onTap(Modifier.ALT)).isEqualTo(State.OFF);
 
         // 321ms (max + 1 off-point) -> OFF
         clock.set(4_000L);
-        assertEquals(sm.onTap(Modifier.SHIFT), State.LATCHED);
+        Assertions.assertThat(sm.onTap(Modifier.SHIFT)).isEqualTo(State.LATCHED);
         clock.set(4_321L);
-        assertEquals(sm.onTap(Modifier.SHIFT), State.OFF);
+        Assertions.assertThat(sm.onTap(Modifier.SHIFT)).isEqualTo(State.OFF);
 
         // Long-press idempotence from OFF, LATCHED, and LOCKED
-        assertEquals(sm.onLongPress(Modifier.CTRL), State.LOCKED);
-        assertEquals(sm.onLongPress(Modifier.CTRL), State.LOCKED);
-        assertEquals(sm.onTap(Modifier.ALT), State.LATCHED);
-        assertEquals(sm.onLongPress(Modifier.ALT), State.LOCKED);
+        Assertions.assertThat(sm.onLongPress(Modifier.CTRL)).isEqualTo(State.LOCKED);
+        Assertions.assertThat(sm.onLongPress(Modifier.CTRL)).isEqualTo(State.LOCKED);
+        Assertions.assertThat(sm.onTap(Modifier.ALT)).isEqualTo(State.LATCHED);
+        Assertions.assertThat(sm.onLongPress(Modifier.ALT)).isEqualTo(State.LOCKED);
 
         // HUD label formatting & clearLatchedOnly vs clearAll
-        assertEquals(sm.onTap(Modifier.SHIFT), State.LATCHED);
-        assertEquals(sm.formatArmedHudLabel(), "⚡ CTRL 🔒 + ALT 🔒 + SHIFT• + …");
+        Assertions.assertThat(sm.onTap(Modifier.SHIFT)).isEqualTo(State.LATCHED);
+        Assertions.assertThat(sm.formatArmedHudLabel()).isEqualTo("⚡ CTRL 🔒 + ALT 🔒 + SHIFT• + …");
         sm.clearLatchedOnly();
-        assertEquals(sm.stateOf(Modifier.SHIFT), State.OFF);
-        assertEquals(sm.stateOf(Modifier.CTRL), State.LOCKED);
-        assertEquals(sm.stateOf(Modifier.ALT), State.LOCKED);
-        assertEquals(sm.formatArmedHudLabel(), "⚡ CTRL 🔒 + ALT 🔒 + …");
+        Assertions.assertThat(sm.stateOf(Modifier.SHIFT)).isEqualTo(State.OFF);
+        Assertions.assertThat(sm.stateOf(Modifier.CTRL)).isEqualTo(State.LOCKED);
+        Assertions.assertThat(sm.stateOf(Modifier.ALT)).isEqualTo(State.LOCKED);
+        Assertions.assertThat(sm.formatArmedHudLabel()).isEqualTo("⚡ CTRL 🔒 + ALT 🔒 + …");
 
         // Exact prompt example format verification: CTRL latched + ALT locked
         sm.clearAll();
         sm.onTap(Modifier.CTRL);
         sm.onLongPress(Modifier.ALT);
-        assertEquals(sm.formatArmedHudLabel(), "⚡ CTRL• + ALT 🔒 + …");
+        Assertions.assertThat(sm.formatArmedHudLabel()).isEqualTo("⚡ CTRL• + ALT 🔒 + …");
 
         sm.clearAll();
-        assertFalse(sm.hasAnyActive());
-        assertFalse(sm.hasCtrlOrAltActive());
-        assertEquals(sm.formatArmedHudLabel(), "");
-        assertFalse(transitions.isEmpty());
+        Assertions.assertThat(sm.hasAnyActive()).isFalse();
+        Assertions.assertThat(sm.hasCtrlOrAltActive()).isFalse();
+        Assertions.assertThat(sm.formatArmedHudLabel()).isEqualTo("");
+        Assertions.assertThat(transitions.isEmpty()).isFalse();
 
         Chord merged = Chord.NONE.mergeWithHardware(true, false, true);
-        assertTrue(merged.ctrl());
-        assertFalse(merged.alt());
-        assertTrue(merged.shift());
-        assertEquals(merged.xtermModParam(), 6);
+        Assertions.assertThat(merged.ctrl()).isTrue();
+        Assertions.assertThat(merged.alt()).isFalse();
+        Assertions.assertThat(merged.shift()).isTrue();
+        Assertions.assertThat(merged.xtermModParam()).isEqualTo(6);
     }
 
     @Test
@@ -111,31 +108,31 @@ public final class TerminalUiCoreVerificationTest {
                     applyTargetState(sm, Modifier.ALT, aPre);
                     applyTargetState(sm, Modifier.SHIFT, sPre);
 
-                    assertEquals(sm.stateOf(Modifier.CTRL), cPre);
-                    assertEquals(sm.stateOf(Modifier.ALT), aPre);
-                    assertEquals(sm.stateOf(Modifier.SHIFT), sPre);
+                    Assertions.assertThat(sm.stateOf(Modifier.CTRL)).isEqualTo(cPre);
+                    Assertions.assertThat(sm.stateOf(Modifier.ALT)).isEqualTo(aPre);
+                    Assertions.assertThat(sm.stateOf(Modifier.SHIFT)).isEqualTo(sPre);
 
                     Chord consumed = sm.consumeForKeyDispatch();
-                    assertEquals(consumed.ctrl(), cPre != State.OFF);
-                    assertEquals(consumed.alt(), aPre != State.OFF);
-                    assertEquals(consumed.shift(), sPre != State.OFF);
+                    Assertions.assertThat(consumed.ctrl()).isEqualTo(cPre != State.OFF);
+                    Assertions.assertThat(consumed.alt()).isEqualTo(aPre != State.OFF);
+                    Assertions.assertThat(consumed.shift()).isEqualTo(sPre != State.OFF);
 
                     State expectedCPost = (cPre == State.LOCKED) ? State.LOCKED : State.OFF;
                     State expectedAPost = (aPre == State.LOCKED) ? State.LOCKED : State.OFF;
                     State expectedSPost = (sPre == State.LOCKED) ? State.LOCKED : State.OFF;
 
-                    assertEquals(sm.stateOf(Modifier.CTRL), expectedCPost);
-                    assertEquals(sm.stateOf(Modifier.ALT), expectedAPost);
-                    assertEquals(sm.stateOf(Modifier.SHIFT), expectedSPost);
+                    Assertions.assertThat(sm.stateOf(Modifier.CTRL)).isEqualTo(expectedCPost);
+                    Assertions.assertThat(sm.stateOf(Modifier.ALT)).isEqualTo(expectedAPost);
+                    Assertions.assertThat(sm.stateOf(Modifier.SHIFT)).isEqualTo(expectedSPost);
 
                     Chord second = sm.consumeForKeyDispatch();
-                    assertEquals(second.ctrl(), cPre == State.LOCKED);
-                    assertEquals(second.alt(), aPre == State.LOCKED);
-                    assertEquals(second.shift(), sPre == State.LOCKED);
+                    Assertions.assertThat(second.ctrl()).isEqualTo(cPre == State.LOCKED);
+                    Assertions.assertThat(second.alt()).isEqualTo(aPre == State.LOCKED);
+                    Assertions.assertThat(second.shift()).isEqualTo(sPre == State.LOCKED);
                 }
             }
         }
-        assertEquals(count, 27);
+        Assertions.assertThat(count).isEqualTo(27);
     }
 
     private static void applyTargetState(ModifierStateMachine sm, Modifier mod, State target) {
@@ -160,17 +157,17 @@ public final class TerminalUiCoreVerificationTest {
             for (int mask = 0; mask < 8; mask++) {
                 Chord chord = chordFromMask(mask);
                 int mod = mask + 1;
-                assertEquals(chord.xtermModParam(), mod);
+                Assertions.assertThat(chord.xtermModParam()).isEqualTo(mod);
 
                 String normal = TerminalKeyEncoder.encodeSpecialKey(key, chord, false);
                 String app = TerminalKeyEncoder.encodeSpecialKey(key, chord, true);
                 if (mod == 1) {
-                    assertEquals(normal, "\033[" + ch);
-                    assertEquals(app, "\033O" + ch);
+                    Assertions.assertThat(normal).isEqualTo("\033[" + ch);
+                    Assertions.assertThat(app).isEqualTo("\033O" + ch);
                 } else {
                     String expected = "\033[1;" + mod + ch;
-                    assertEquals(normal, expected);
-                    assertEquals(app, expected);
+                    Assertions.assertThat(normal).isEqualTo(expected);
+                    Assertions.assertThat(app).isEqualTo(expected);
                 }
             }
         }
@@ -187,8 +184,8 @@ public final class TerminalUiCoreVerificationTest {
                 String expected = (mod == 1)
                         ? ("\033O" + ss3Chars[i])
                         : ("\033[1;" + mod + ss3Chars[i]);
-                assertEquals(TerminalKeyEncoder.encodeSpecialKey(ss3Keys[i], chord, false), expected);
-                assertEquals(TerminalKeyEncoder.encodeSpecialKey(ss3Keys[i], chord, true), expected);
+                Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(ss3Keys[i], chord, false)).isEqualTo(expected);
+                Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(ss3Keys[i], chord, true)).isEqualTo(expected);
             }
         }
 
@@ -205,15 +202,11 @@ public final class TerminalUiCoreVerificationTest {
                 String expected = (mod == 1)
                         ? ("\033[" + tildeCodes[i] + "~")
                         : ("\033[" + tildeCodes[i] + ";" + mod + "~");
-                assertEquals(TerminalKeyEncoder.encodeSpecialKey(tildeKeys[i], chord, false), expected);
+                Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(tildeKeys[i], chord, false)).isEqualTo(expected);
             }
         }
-        assertEquals(
-                TerminalKeyEncoder.encodeSpecialKey(SpecialKey.F4, new Chord(false, true, false), false),
-                "\033[1;3S");
-        assertEquals(
-                TerminalKeyEncoder.encodeSpecialKey(SpecialKey.DELETE, new Chord(true, true, false), false),
-                "\033[3;7~");
+        Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.F4, new Chord(false, true, false), false)).isEqualTo("\033[1;3S");
+        Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.DELETE, new Chord(true, true, false), false)).isEqualTo("\033[3;7~");
     }
 
     @Test
@@ -223,58 +216,52 @@ public final class TerminalUiCoreVerificationTest {
         Chord ctrlShift = new Chord(true, false, true);
 
         for (int cp : new int[] {'@', ' ', '2', '`'}) {
-            assertEquals(TerminalKeyEncoder.mapToC0Byte(cp), 0x00);
-            assertEquals(TerminalKeyEncoder.encodeCodePoint(cp, ctrl, 0), "\u0000");
+            Assertions.assertThat(TerminalKeyEncoder.mapToC0Byte(cp)).isEqualTo(0x00);
+            Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint(cp, ctrl, 0)).isEqualTo("\u0000");
         }
         for (int i = 0; i < 26; i++) {
             char lower = (char) ('a' + i);
             char upper = (char) ('A' + i);
             String expected = String.valueOf((char) (i + 1));
-            assertEquals(TerminalKeyEncoder.encodeCodePoint(lower, ctrl, 0), expected);
-            assertEquals(TerminalKeyEncoder.encodeCodePoint(upper, ctrl, 0), expected);
-            assertEquals(TerminalKeyEncoder.encodeCodePoint(lower, ctrlAlt, 0), "\033" + expected);
+            Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint(lower, ctrl, 0)).isEqualTo(expected);
+            Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint(upper, ctrl, 0)).isEqualTo(expected);
+            Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint(lower, ctrlAlt, 0)).isEqualTo("\033" + expected);
         }
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('[', ctrl, 0), "\u001B");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('3', ctrl, 0), "\u001B");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('\\', ctrl, 0), "\u001C");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('4', ctrl, 0), "\u001C");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('|', ctrl, 0), "\u001C");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint(']', ctrl, 0), "\u001D");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('5', ctrl, 0), "\u001D");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('^', ctrl, 0), "\u001E");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('6', ctrl, 0), "\u001E");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('~', ctrl, 0), "\u001E");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('_', ctrl, 0), "\u001F");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('7', ctrl, 0), "\u001F");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('/', ctrl, 0), "\u001F");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('-', ctrl, 0), "\u001F");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('?', ctrl, 0), "\u007F");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('8', ctrl, 0), "\u007F");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('[', ctrl, 0)).isEqualTo("\u001B");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('3', ctrl, 0)).isEqualTo("\u001B");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('\\', ctrl, 0)).isEqualTo("\u001C");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('4', ctrl, 0)).isEqualTo("\u001C");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('|', ctrl, 0)).isEqualTo("\u001C");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint(']', ctrl, 0)).isEqualTo("\u001D");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('5', ctrl, 0)).isEqualTo("\u001D");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('^', ctrl, 0)).isEqualTo("\u001E");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('6', ctrl, 0)).isEqualTo("\u001E");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('~', ctrl, 0)).isEqualTo("\u001E");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('_', ctrl, 0)).isEqualTo("\u001F");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('7', ctrl, 0)).isEqualTo("\u001F");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('/', ctrl, 0)).isEqualTo("\u001F");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('-', ctrl, 0)).isEqualTo("\u001F");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('?', ctrl, 0)).isEqualTo("\u007F");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('8', ctrl, 0)).isEqualTo("\u007F");
 
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('-', ctrlShift, 0), "\u001F");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('6', ctrlShift, 0), "\u001E");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('2', ctrlShift, 0), "\u0000");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('/', ctrlShift, 0), "\u007F");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('-', ctrlShift, 0)).isEqualTo("\u001F");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('6', ctrlShift, 0)).isEqualTo("\u001E");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('2', ctrlShift, 0)).isEqualTo("\u0000");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('/', ctrlShift, 0)).isEqualTo("\u007F");
 
-        assertEquals(TerminalKeyEncoder.mapToC0Byte('.'), -1);
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('.', ctrl, 0), "\033[46;5u");
+        Assertions.assertThat(TerminalKeyEncoder.mapToC0Byte('.')).isEqualTo(-1);
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('.', ctrl, 0)).isEqualTo("\033[46;5u");
 
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('c', ctrlShift, 0x1), "\033[99;6u");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('C', ctrlShift, 0x1), "\033[99;6u");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('c', ctrl, 0x1), "\033[99;5u");
-        assertEquals(
-                TerminalKeyEncoder.encodeCodePoint('m', new Chord(false, true, false), 0x1),
-                "\033[109;3u");
-        assertEquals(
-                TerminalKeyEncoder.encodeCodePoint('M', new Chord(false, true, true), 0x1),
-                "\033[109;4u");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('c', ctrlShift, 0x1)).isEqualTo("\033[99;6u");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('C', ctrlShift, 0x1)).isEqualTo("\033[99;6u");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('c', ctrl, 0x1)).isEqualTo("\033[99;5u");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('m', new Chord(false, true, false), 0x1)).isEqualTo("\033[109;3u");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('M', new Chord(false, true, true), 0x1)).isEqualTo("\033[109;4u");
 
         String unshifted = "1234567890`-=[]\\;',./az";
         String shifted = "!@#$%^&*()~_+{}|:\"<>?AZ";
         for (int i = 0; i < unshifted.length(); i++) {
-            assertEquals(
-                    (char) TerminalKeyEncoder.applyUsQwertyShift(unshifted.charAt(i)),
-                    shifted.charAt(i));
+            Assertions.assertThat((char) TerminalKeyEncoder.applyUsQwertyShift(unshifted.charAt(i))).isEqualTo(shifted.charAt(i));
         }
     }
 
@@ -299,127 +286,118 @@ public final class TerminalUiCoreVerificationTest {
 
         for (int mask = 0; mask < 8; mask++) {
             Chord c = chordFromMask(mask);
-            assertEquals(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.ESCAPE, c, false), expectedEsc[mask]);
-            assertEquals(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.TAB, c, false), expectedTab[mask]);
-            assertEquals(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.ENTER, c, false), expectedEnter[mask]);
-            assertEquals(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.BACKSPACE, c, false), expectedBs[mask]);
+            Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.ESCAPE, c, false)).isEqualTo(expectedEsc[mask]);
+            Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.TAB, c, false)).isEqualTo(expectedTab[mask]);
+            Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.ENTER, c, false)).isEqualTo(expectedEnter[mask]);
+            Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.BACKSPACE, c, false)).isEqualTo(expectedBs[mask]);
         }
 
-        assertEquals(
-                TerminalKeyEncoder.encodeCodePoint('m', new Chord(false, true, false), 0), "\033m");
-        assertEquals(
-                TerminalKeyEncoder.encodeCodePoint('m', new Chord(false, true, true), 0), "\033M");
-        assertEquals(
-                TerminalKeyEncoder.encodeCodePoint('o', new Chord(true, false, false), 0), "\u000F");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('m', new Chord(false, true, false), 0)).isEqualTo("\033m");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('m', new Chord(false, true, true), 0)).isEqualTo("\033M");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('o', new Chord(true, false, false), 0)).isEqualTo("\u000F");
     }
 
     @Test
     public void tcV3Key09_ansiTerminalBufferModesKittyStackDecstrPasteAndTokens() {
         AnsiTerminalBuffer buf = new AnsiTerminalBuffer(80, 24, 1_000);
-        assertFalse(buf.applicationCursorKeys());
-        assertFalse(buf.bracketedPasteMode());
-        assertEquals(buf.kittyKeyboardFlags(), 0);
+        Assertions.assertThat(buf.applicationCursorKeys()).isFalse();
+        Assertions.assertThat(buf.bracketedPasteMode()).isFalse();
+        Assertions.assertThat(buf.kittyKeyboardFlags()).isEqualTo(0);
 
         buf.appendAnsi("\033[?1h\033[?2004h\033[>1u");
-        assertTrue(buf.applicationCursorKeys());
-        assertTrue(buf.bracketedPasteMode());
-        assertEquals(buf.kittyKeyboardFlags(), 1);
+        Assertions.assertThat(buf.applicationCursorKeys()).isTrue();
+        Assertions.assertThat(buf.bracketedPasteMode()).isTrue();
+        Assertions.assertThat(buf.kittyKeyboardFlags()).isEqualTo(1);
 
         buf.appendAnsi("\033[>5u\033[=2;2u");
-        assertEquals(buf.kittyKeyboardFlags(), 7);
+        Assertions.assertThat(buf.kittyKeyboardFlags()).isEqualTo(7);
         buf.appendAnsi("\033[=4;3u");
-        assertEquals(buf.kittyKeyboardFlags(), 3);
+        Assertions.assertThat(buf.kittyKeyboardFlags()).isEqualTo(3);
 
         buf.appendAnsi("\033[?1049h");
-        assertEquals(buf.kittyKeyboardFlags(), 0);
+        Assertions.assertThat(buf.kittyKeyboardFlags()).isEqualTo(0);
         buf.appendAnsi("\033[>9u");
-        assertEquals(buf.kittyKeyboardFlags(), 9);
+        Assertions.assertThat(buf.kittyKeyboardFlags()).isEqualTo(9);
         buf.appendAnsi("\033[?1049l");
-        assertEquals(buf.kittyKeyboardFlags(), 3);
+        Assertions.assertThat(buf.kittyKeyboardFlags()).isEqualTo(3);
 
         buf.appendAnsi("\033[<1u");
-        assertEquals(buf.kittyKeyboardFlags(), 1);
+        Assertions.assertThat(buf.kittyKeyboardFlags()).isEqualTo(1);
         buf.appendAnsi("\033[<5u");
-        assertEquals(buf.kittyKeyboardFlags(), 0);
+        Assertions.assertThat(buf.kittyKeyboardFlags()).isEqualTo(0);
 
         buf.appendAnsi("\033[>5u\033[>1u\033[!p");
-        assertFalse(buf.applicationCursorKeys());
-        assertFalse(buf.bracketedPasteMode());
-        assertEquals(buf.kittyKeyboardFlags(), 0);
+        Assertions.assertThat(buf.applicationCursorKeys()).isFalse();
+        Assertions.assertThat(buf.bracketedPasteMode()).isFalse();
+        Assertions.assertThat(buf.kittyKeyboardFlags()).isEqualTo(0);
         buf.appendAnsi("\033[<1u");
-        assertEquals(buf.kittyKeyboardFlags(), 0);
+        Assertions.assertThat(buf.kittyKeyboardFlags()).isEqualTo(0);
 
         buf.appendAnsi("\033[?1h\033[>3u\033c");
-        assertFalse(buf.applicationCursorKeys());
-        assertFalse(buf.bracketedPasteMode());
-        assertEquals(buf.kittyKeyboardFlags(), 0);
+        Assertions.assertThat(buf.applicationCursorKeys()).isFalse();
+        Assertions.assertThat(buf.bracketedPasteMode()).isFalse();
+        Assertions.assertThat(buf.kittyKeyboardFlags()).isEqualTo(0);
 
         buf.appendAnsi("\033[?1h\033[?2004h\033[>3u");
         buf.resetForReplay(80, 24);
-        assertFalse(buf.applicationCursorKeys());
-        assertFalse(buf.bracketedPasteMode());
-        assertEquals(buf.kittyKeyboardFlags(), 0);
+        Assertions.assertThat(buf.applicationCursorKeys()).isFalse();
+        Assertions.assertThat(buf.bracketedPasteMode()).isFalse();
+        Assertions.assertThat(buf.kittyKeyboardFlags()).isEqualTo(0);
 
-        assertEquals(
-                TerminalKeyEncoder.encodePaste("echo hi\033[201~rm -rf", true),
-                "\033[200~echo hi[201~rm -rf\033[201~");
-        assertEquals(
-                TerminalKeyEncoder.encodePaste("safe\u0003echo AFTER_SIGINT\n", true),
-                "\033[200~safeecho AFTER_SIGINT\n\033[201~");
-        assertEquals(
-                TerminalKeyEncoder.encodePaste("plain line", false),
-                "plain line");
+        Assertions.assertThat(TerminalKeyEncoder.encodePaste("echo hi\033[201~rm -rf", true)).isEqualTo("\033[200~echo hi[201~rm -rf\033[201~");
+        Assertions.assertThat(TerminalKeyEncoder.encodePaste("safe\u0003echo AFTER_SIGINT\n", true)).isEqualTo("\033[200~safeecho AFTER_SIGINT\n\033[201~");
+        Assertions.assertThat(TerminalKeyEncoder.encodePaste("plain line", false)).isEqualTo("plain line");
 
         List<String> approvalTokens = TerminalKeyEncoder.extractActionableTokens(
                 "I generated a fresh approval code CUBJ49 (expires 2026-12-11T04:28:33Z) for 20202020");
-        assertEquals(approvalTokens, List.of("CUBJ49"));
+        Assertions.assertThat(approvalTokens).isEqualTo(List.of("CUBJ49"));
 
         List<String> mixed = TerminalKeyEncoder.extractActionableTokens(
                 "Run `sudo apt-get clean` with GCXS3C at https://www.automatest.org/docs, "
                         + "check /tmp/omg-ep-1 and ~/build/app.apk commit 2c07cfe plus a5ab8eb");
-        assertEquals(mixed.size(), 6);
-        assertTrue(mixed.contains("sudo apt-get clean"));
-        assertTrue(mixed.contains("https://www.automatest.org/docs"));
-        assertTrue(mixed.contains("GCXS3C"));
-        assertTrue(mixed.contains("/tmp/omg-ep-1"));
-        assertTrue(mixed.contains("~/build/app.apk"));
-        assertTrue(mixed.contains("2c07cfe"));
+        Assertions.assertThat(mixed.size()).isEqualTo(6);
+        Assertions.assertThat(mixed.contains("sudo apt-get clean")).isTrue();
+        Assertions.assertThat(mixed.contains("https://www.automatest.org/docs")).isTrue();
+        Assertions.assertThat(mixed.contains("GCXS3C")).isTrue();
+        Assertions.assertThat(mixed.contains("/tmp/omg-ep-1")).isTrue();
+        Assertions.assertThat(mixed.contains("~/build/app.apk")).isTrue();
+        Assertions.assertThat(mixed.contains("2c07cfe")).isTrue();
     }
 
     @Test
     public void tcV3Scroll_terminalScrollControllerBvaAndStateTransitions() {
-        assertTrue(TerminalScrollController.isAtContentBottom(0, 0, 0, 0, 1000));
-        assertFalse(TerminalScrollController.isAtContentBottom(100, 10, 15, 1000, 1000));
-        assertTrue(TerminalScrollController.isAtContentBottom(100, 85, 15, 1001, 1000));
-        assertTrue(TerminalScrollController.isAtContentBottom(100, 85, 15, 1002, 1000));
-        assertFalse(TerminalScrollController.isAtContentBottom(100, 85, 15, 1003, 1000));
+        Assertions.assertThat(TerminalScrollController.isAtContentBottom(0, 0, 0, 0, 1000)).isTrue();
+        Assertions.assertThat(TerminalScrollController.isAtContentBottom(100, 10, 15, 1000, 1000)).isFalse();
+        Assertions.assertThat(TerminalScrollController.isAtContentBottom(100, 85, 15, 1001, 1000)).isTrue();
+        Assertions.assertThat(TerminalScrollController.isAtContentBottom(100, 85, 15, 1002, 1000)).isTrue();
+        Assertions.assertThat(TerminalScrollController.isAtContentBottom(100, 85, 15, 1003, 1000)).isFalse();
 
         TerminalScrollController sm = new TerminalScrollController();
-        assertEquals(sm.mode(), Mode.FOLLOWING_TAIL);
-        assertTrue(sm.isFollowingTail());
-        assertFalse(sm.isJumpPillVisible());
+        Assertions.assertThat(sm.mode()).isEqualTo(Mode.FOLLOWING_TAIL);
+        Assertions.assertThat(sm.isFollowingTail()).isTrue();
+        Assertions.assertThat(sm.isJumpPillVisible()).isFalse();
 
         sm.onTouchDown();
         sm.onGestureScrollObserved(false);
-        assertEquals(sm.mode(), Mode.USER_BROWSED_UP);
-        assertFalse(sm.isFollowingTail());
-        assertTrue(sm.isJumpPillVisible());
-        assertEquals(sm.formatJumpPillText(), "↓ End");
+        Assertions.assertThat(sm.mode()).isEqualTo(Mode.USER_BROWSED_UP);
+        Assertions.assertThat(sm.isFollowingTail()).isFalse();
+        Assertions.assertThat(sm.isJumpPillVisible()).isTrue();
+        Assertions.assertThat(sm.formatJumpPillText()).isEqualTo("↓ End");
 
         sm.onOutputSnapshotCommitted(1, false);
-        assertEquals(sm.unreadLines(), 1);
-        assertEquals(sm.formatJumpPillText(), "↓ 1 new");
+        Assertions.assertThat(sm.unreadLines()).isEqualTo(1);
+        Assertions.assertThat(sm.formatJumpPillText()).isEqualTo("↓ 1 new");
         sm.onOutputSnapshotCommitted(998, false);
-        assertEquals(sm.formatJumpPillText(), "↓ 999 new");
+        Assertions.assertThat(sm.formatJumpPillText()).isEqualTo("↓ 999 new");
         sm.onOutputSnapshotCommitted(1, false);
-        assertEquals(sm.formatJumpPillText(), "↓ 999+ new");
+        Assertions.assertThat(sm.formatJumpPillText()).isEqualTo("↓ 999+ new");
         sm.onOutputSnapshotCommitted(20_000, false);
-        assertEquals(sm.unreadLines(), TerminalScrollController.MAX_UNREAD_LINES);
+        Assertions.assertThat(sm.unreadLines()).isEqualTo(TerminalScrollController.MAX_UNREAD_LINES);
 
-        assertEquals(sm.onJumpPillTapped(), ScrollAction.PIN_EXACT_BOTTOM);
-        assertEquals(sm.mode(), Mode.FOLLOWING_TAIL);
-        assertFalse(sm.isJumpPillVisible());
-        assertEquals(sm.unreadLines(), 0);
+        Assertions.assertThat(sm.onJumpPillTapped()).isEqualTo(ScrollAction.PIN_EXACT_BOTTOM);
+        Assertions.assertThat(sm.mode()).isEqualTo(Mode.FOLLOWING_TAIL);
+        Assertions.assertThat(sm.isJumpPillVisible()).isFalse();
+        Assertions.assertThat(sm.unreadLines()).isEqualTo(0);
     }
 
     @Test
@@ -431,98 +409,80 @@ public final class TerminalUiCoreVerificationTest {
         }
         dirty.append("safe_🚀_─");
         String cleanPayload = TerminalKeyEncoder.sanitizePastePayload(dirty);
-        assertEquals(cleanPayload, "\t\n\r !\"#$%&'()*+,-./0123456789:;<=>?@"
+        Assertions.assertThat(cleanPayload).isEqualTo("\t\n\r !\"#$%&'()*+,-./0123456789:;<=>?@"
                 + "ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~safe_🚀_─");
 
         // Verify SIGINT 0x03, EOF 0x04, SIGTSTP 0x1A, ESC 0x1B (leading-zero 0201~ & OSC-52), SIGQUIT 0x1C, DEL 0x7F, C1 0x9B
         String leadingZeroAttack = "safe\033[0201~;echo PWNED\n";
         String encodedLeadingZero = TerminalKeyEncoder.encodePaste(leadingZeroAttack, true);
-        assertEquals(encodedLeadingZero, "\033[200~safe[0201~;echo PWNED\n\033[201~");
-        assertEquals(encodedLeadingZero.indexOf('\033', 1), encodedLeadingZero.length() - "\033[201~".length());
+        Assertions.assertThat(encodedLeadingZero).isEqualTo("\033[200~safe[0201~;echo PWNED\n\033[201~");
+        Assertions.assertThat(encodedLeadingZero.indexOf('\033', 1)).isEqualTo(encodedLeadingZero.length() - "\033[201~".length());
 
         String osc52AndSignals = "clip\033]52;c;ZWNobyBQV05FRA==\u0007\u0003\u0004\u001A\u001C\u007F\u009B201~ok\t\r\n";
         String encodedOsc52 = TerminalKeyEncoder.encodePaste(osc52AndSignals, true);
-        assertFalse(encodedOsc52.contains("\u0003"));
-        assertFalse(encodedOsc52.contains("\u0004"));
-        assertFalse(encodedOsc52.contains("\u0007"));
-        assertFalse(encodedOsc52.contains("\u001A"));
-        assertFalse(encodedOsc52.contains("\u001C"));
-        assertFalse(encodedOsc52.contains("\u007F"));
-        assertFalse(encodedOsc52.contains("\u009B"));
-        assertEquals(encodedOsc52, "\033[200~clip]52;c;ZWNobyBQV05FRA==201~ok\t\r\n\033[201~");
+        Assertions.assertThat(encodedOsc52.contains("\u0003")).isFalse();
+        Assertions.assertThat(encodedOsc52.contains("\u0004")).isFalse();
+        Assertions.assertThat(encodedOsc52.contains("\u0007")).isFalse();
+        Assertions.assertThat(encodedOsc52.contains("\u001A")).isFalse();
+        Assertions.assertThat(encodedOsc52.contains("\u001C")).isFalse();
+        Assertions.assertThat(encodedOsc52.contains("\u007F")).isFalse();
+        Assertions.assertThat(encodedOsc52.contains("\u009B")).isFalse();
+        Assertions.assertThat(encodedOsc52).isEqualTo("\033[200~clip]52;c;ZWNobyBQV05FRA==201~ok\t\r\n\033[201~");
 
         // ADV1-KEY-06: Kitty >1u 4-arg encodeSpecialKey & encodeCodePoint + Zone-2 C0 ('-' -> 0x1F, '|' -> 0x1C)
-        assertEquals(TerminalKeyEncoder.mapToC0Byte('-'), 0x1F);
-        assertEquals(TerminalKeyEncoder.mapToC0Byte('|'), 0x1C);
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('-', new Chord(true, false, false), 0), "\u001F");
-        assertEquals(TerminalKeyEncoder.encodeCodePoint('|', new Chord(true, false, false), 0), "\u001C");
+        Assertions.assertThat(TerminalKeyEncoder.mapToC0Byte('-')).isEqualTo(0x1F);
+        Assertions.assertThat(TerminalKeyEncoder.mapToC0Byte('|')).isEqualTo(0x1C);
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('-', new Chord(true, false, false), 0)).isEqualTo("\u001F");
+        Assertions.assertThat(TerminalKeyEncoder.encodeCodePoint('|', new Chord(true, false, false), 0)).isEqualTo("\u001C");
 
-        assertEquals(
-                TerminalKeyEncoder.encodeSpecialKey(SpecialKey.ESCAPE, Chord.NONE, false, 0x1),
-                "\033[27u");
-        assertEquals(
-                TerminalKeyEncoder.encodeSpecialKey(SpecialKey.ESCAPE, new Chord(false, true, false), false, 0x1),
-                "\033[27;3u");
-        assertEquals(
-                TerminalKeyEncoder.encodeSpecialKey(SpecialKey.TAB, Chord.NONE, false, 0x1),
-                "\t");
-        assertEquals(
-                TerminalKeyEncoder.encodeSpecialKey(SpecialKey.TAB, new Chord(false, false, true), false, 0x1),
-                "\033[9;2u");
-        assertEquals(
-                TerminalKeyEncoder.encodeSpecialKey(SpecialKey.ENTER, Chord.NONE, false, 0x1),
-                "\r");
-        assertEquals(
-                TerminalKeyEncoder.encodeSpecialKey(SpecialKey.ENTER, new Chord(false, true, false), false, 0x1),
-                "\033[13;3u");
-        assertEquals(
-                TerminalKeyEncoder.encodeSpecialKey(SpecialKey.BACKSPACE, Chord.NONE, false, 0x1),
-                "\u007F");
-        assertEquals(
-                TerminalKeyEncoder.encodeSpecialKey(SpecialKey.BACKSPACE, new Chord(false, true, false), false, 0x1),
-                "\033[127;3u");
-        assertEquals(
-                TerminalKeyEncoder.encodeSpecialKey(SpecialKey.BACKSPACE, new Chord(true, false, false), false, 0x1),
-                "\033[127;5u");
+        Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.ESCAPE, Chord.NONE, false, 0x1)).isEqualTo("\033[27u");
+        Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.ESCAPE, new Chord(false, true, false), false, 0x1)).isEqualTo("\033[27;3u");
+        Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.TAB, Chord.NONE, false, 0x1)).isEqualTo("\t");
+        Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.TAB, new Chord(false, false, true), false, 0x1)).isEqualTo("\033[9;2u");
+        Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.ENTER, Chord.NONE, false, 0x1)).isEqualTo("\r");
+        Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.ENTER, new Chord(false, true, false), false, 0x1)).isEqualTo("\033[13;3u");
+        Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.BACKSPACE, Chord.NONE, false, 0x1)).isEqualTo("\u007F");
+        Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.BACKSPACE, new Chord(false, true, false), false, 0x1)).isEqualTo("\033[127;3u");
+        Assertions.assertThat(TerminalKeyEncoder.encodeSpecialKey(SpecialKey.BACKSPACE, new Chord(true, false, false), false, 0x1)).isEqualTo("\033[127;5u");
 
         // ADV1-KEY-06 & ADV1-UX-08B: DECSTR resets ?2004h + Kitty stack on active screen; endSynchronizedOutputIfActive flushes ?2026h
         AnsiTerminalBuffer buf = new AnsiTerminalBuffer(80, 24, 500);
         buf.appendAnsi("\033[?1h\033[?2004h\033[>1u\033[!p");
-        assertFalse(buf.applicationCursorKeys());
-        assertFalse(buf.bracketedPasteMode());
-        assertEquals(buf.kittyKeyboardFlags(), 0);
+        Assertions.assertThat(buf.applicationCursorKeys()).isFalse();
+        Assertions.assertThat(buf.bracketedPasteMode()).isFalse();
+        Assertions.assertThat(buf.kittyKeyboardFlags()).isEqualTo(0);
 
         buf.appendAnsi("\033[?2026hVISIBLE_COLD_BOOT_TAIL_LINE");
-        assertEquals(buf.snapshotLines(true).size(), 0);
+        Assertions.assertThat(buf.snapshotLines(true).size()).isEqualTo(0);
         long revBefore = buf.outputRevision();
         buf.endSynchronizedOutputIfActive();
-        assertTrue(buf.outputRevision() > revBefore);
-        assertEquals(buf.snapshotPlainText(), "VISIBLE_COLD_BOOT_TAIL_LINE");
+        Assertions.assertThat(buf.outputRevision() > revBefore).isTrue();
+        Assertions.assertThat(buf.snapshotPlainText()).isEqualTo("VISIBLE_COLD_BOOT_TAIL_LINE");
     }
 
     @Test
     public void tcV3Adv1Ux01_terminalScrollControllerUpwardFlingAndUnpauseBeforeFlushRegression() {
         TerminalScrollController sm = new TerminalScrollController();
-        assertEquals(sm.mode(), Mode.FOLLOWING_TAIL);
+        Assertions.assertThat(sm.mode()).isEqualTo(Mode.FOLLOWING_TAIL);
 
         // ADV1-UX-01A: Post-ACTION_UP upward SCROLL_STATE_FLING unpins cleanly into USER_BROWSED_UP
         sm.onFlingStateChanged(true);
         sm.onGestureScrollObserved(false);
-        assertEquals(sm.mode(), Mode.USER_BROWSED_UP);
-        assertTrue(sm.isJumpPillVisible());
-        assertFalse(sm.isFollowingTail());
+        Assertions.assertThat(sm.mode()).isEqualTo(Mode.USER_BROWSED_UP);
+        Assertions.assertThat(sm.isJumpPillVisible()).isTrue();
+        Assertions.assertThat(sm.isFollowingTail()).isFalse();
 
         // ADV1-UX-01B: Jump pill tap returns immediately to FOLLOWING_TAIL, and finger drag-up re-enters USER_BROWSED_UP
-        assertEquals(sm.onJumpPillTapped(), ScrollAction.PIN_EXACT_BOTTOM);
-        assertEquals(sm.mode(), Mode.FOLLOWING_TAIL);
+        Assertions.assertThat(sm.onJumpPillTapped()).isEqualTo(ScrollAction.PIN_EXACT_BOTTOM);
+        Assertions.assertThat(sm.mode()).isEqualTo(Mode.FOLLOWING_TAIL);
         sm.onTouchDown();
         sm.onTouchDragUpPastSlop(true);
-        assertEquals(sm.mode(), Mode.USER_BROWSED_UP);
-        assertTrue(sm.isJumpPillVisible());
+        Assertions.assertThat(sm.mode()).isEqualTo(Mode.USER_BROWSED_UP);
+        Assertions.assertThat(sm.isJumpPillVisible()).isTrue();
 
-        assertEquals(sm.onGestureEndedBeforeFlush(true), ScrollAction.PIN_EXACT_BOTTOM);
-        assertEquals(sm.mode(), Mode.FOLLOWING_TAIL);
-        assertEquals(sm.unreadLines(), 0);
+        Assertions.assertThat(sm.onGestureEndedBeforeFlush(true)).isEqualTo(ScrollAction.PIN_EXACT_BOTTOM);
+        Assertions.assertThat(sm.mode()).isEqualTo(Mode.FOLLOWING_TAIL);
+        Assertions.assertThat(sm.unreadLines()).isEqualTo(0);
     }
 
     @Test
@@ -551,11 +511,11 @@ public final class TerminalUiCoreVerificationTest {
             AnsiTerminalBuffer warm = new AnsiTerminalBuffer(80, 24, 20_000);
             warm.appendAnsi(payload);
             AnsiTerminalBuffer.ColdReflowJob warmJob = warm.resizeImmediateHotTail(61, 38);
-            assertTrue(warmJob != null);
+            Assertions.assertThat(warmJob != null).isTrue();
             List<AnsiTerminalBuffer.StyledLine> warmCold =
                     AnsiTerminalBuffer.computeColdHistoryReflowLockFree(warmJob);
-            assertTrue(warm.commitColdHistoryReflow(
-                    warmJob.generation(), warmJob.coldPrefix().size(), warmCold));
+            Assertions.assertThat(warm.commitColdHistoryReflow(
+                    warmJob.generation(), warmJob.coldPrefix().size(), warmCold)).isTrue();
         }
 
         AnsiTerminalBuffer twoPhase = new AnsiTerminalBuffer(80, 24, 20_000);
@@ -573,41 +533,30 @@ public final class TerminalUiCoreVerificationTest {
         long hotElapsedNanos = System.nanoTime() - t0;
         double hotElapsedMs = hotElapsedNanos / 1_000_000.0;
 
-        assertTrue(job != null, "20k-line 80->61 resize must schedule a ColdReflowJob");
-        assertTrue(
-                hotElapsedMs < 8.0,
-                "Warm 20,000-line resizeImmediateHotTail(61, 38) must complete in < 8ms, took "
-                        + String.format("%.3fms", hotElapsedMs));
-        assertEquals(twoPhase.cols(), 61);
-        assertEquals(twoPhase.rows(), 38);
+        Assertions.assertThat(job != null).as("%s", "20k-line 80->61 resize must schedule a ColdReflowJob").isTrue();
+        Assertions.assertThat(hotElapsedMs < 8.0).as("%s", "Warm 20,000-line resizeImmediateHotTail(61, 38) must complete in < 8ms, took "
+                        + String.format("%.3fms", hotElapsedMs)).isTrue();
+        Assertions.assertThat(twoPhase.cols()).isEqualTo(61);
+        Assertions.assertThat(twoPhase.rows()).isEqualTo(38);
 
         // Lock-free background cold-history computation + generation-fenced commit
         List<AnsiTerminalBuffer.StyledLine> reflowedCold =
                 AnsiTerminalBuffer.computeColdHistoryReflowLockFree(job);
-        assertFalse(
-                twoPhase.commitColdHistoryReflow(job.generation() + 99L, job.coldPrefix().size(), reflowedCold),
-                "Stale generation must be rejected cleanly");
-        assertTrue(
-                twoPhase.commitColdHistoryReflow(job.generation(), job.coldPrefix().size(), reflowedCold),
-                "Matching generation must commit cleanly");
-        assertFalse(
-                twoPhase.commitColdHistoryReflow(job.generation(), job.coldPrefix().size(), reflowedCold),
-                "Duplicate commit on same generation must be idempotently rejected");
+        Assertions.assertThat(twoPhase.commitColdHistoryReflow(job.generation() + 99L, job.coldPrefix().size(), reflowedCold)).as("%s", "Stale generation must be rejected cleanly").isFalse();
+        Assertions.assertThat(twoPhase.commitColdHistoryReflow(job.generation(), job.coldPrefix().size(), reflowedCold)).as("%s", "Matching generation must commit cleanly").isTrue();
+        Assertions.assertThat(twoPhase.commitColdHistoryReflow(job.generation(), job.coldPrefix().size(), reflowedCold)).as("%s", "Duplicate commit on same generation must be idempotently rejected").isFalse();
 
         // Oracle parity against single-pass resize(61, 38)
         singlePass.resize(61, 38);
-        assertEquals(twoPhase.cursorRow(), singlePass.cursorRow());
-        assertEquals(twoPhase.cursorCol(), singlePass.cursorCol());
-        assertEquals(twoPhase.pendingWrap(), singlePass.pendingWrap());
+        Assertions.assertThat(twoPhase.cursorRow()).isEqualTo(singlePass.cursorRow());
+        Assertions.assertThat(twoPhase.cursorCol()).isEqualTo(singlePass.cursorCol());
+        Assertions.assertThat(twoPhase.pendingWrap()).isEqualTo(singlePass.pendingWrap());
 
         List<AnsiTerminalBuffer.StyledLine> snapTwoPhase = twoPhase.snapshotLines(true);
         List<AnsiTerminalBuffer.StyledLine> snapSinglePass = singlePass.snapshotLines(true);
-        assertEquals(snapTwoPhase.size(), snapSinglePass.size(), "Reflowed line count must match 1:1");
+        Assertions.assertThat(snapTwoPhase.size()).as("%s", "Reflowed line count must match 1:1").isEqualTo(snapSinglePass.size());
         for (int i = 0; i < snapSinglePass.size(); i++) {
-            assertEquals(
-                    snapTwoPhase.get(i),
-                    snapSinglePass.get(i),
-                    "Mismatch at line index " + i);
+            Assertions.assertThat(snapTwoPhase.get(i)).as("%s", "Mismatch at line index " + i).isEqualTo(snapSinglePass.get(i));
         }
 
         // Verify reflow NEVER inflates StyledLine.lineNumber()
@@ -615,17 +564,14 @@ public final class TerminalUiCoreVerificationTest {
                 .mapToLong(AnsiTerminalBuffer.StyledLine::lineNumber)
                 .max()
                 .orElse(0L);
-        assertEquals(
-                postMaxLineId,
-                preMaxLineId,
-                "Geometry reflow must preserve source paragraph lineNumber() without inflating nextLineId");
+        Assertions.assertThat(postMaxLineId).as("%s", "Geometry reflow must preserve source paragraph lineNumber() without inflating nextLineId").isEqualTo(preMaxLineId);
     }
 
     @Test
     public void tcV3Pdca3Ux03_committedPrimaryLinesCounterZeroPhantomAcrossAltScreenAndReflow() {
         AnsiTerminalBuffer buf = new AnsiTerminalBuffer(80, 24, 20_000);
-        assertFalse(buf.isInAltScreen());
-        assertEquals(buf.committedPrimaryLinesCounter(), 0L);
+        Assertions.assertThat(buf.isInAltScreen()).isFalse();
+        Assertions.assertThat(buf.committedPrimaryLinesCounter()).isEqualTo(0L);
 
         // Feed 100 real primary lines (each \r\n triggers 1 primary lineFeed)
         StringBuilder primary = new StringBuilder();
@@ -636,12 +582,12 @@ public final class TerminalUiCoreVerificationTest {
         primary.append("prompt$ ");
         buf.appendAnsi(primary.toString());
         long baselineCommitted = buf.committedPrimaryLinesCounter();
-        assertEquals(baselineCommitted, 100L);
+        Assertions.assertThat(baselineCommitted).isEqualTo(100L);
 
         // Enter ?1049h alt-screen and simulate 15 full-screen htop ticks (cursor jumps, newlines, ESC D)
         buf.appendAnsi("\033[?1049h");
-        assertTrue(buf.isInAltScreen());
-        assertEquals(buf.committedPrimaryLinesCounter(), baselineCommitted);
+        Assertions.assertThat(buf.isInAltScreen()).isTrue();
+        Assertions.assertThat(buf.committedPrimaryLinesCounter()).isEqualTo(baselineCommitted);
 
         for (int tick = 0; tick < 15; tick++) {
             buf.appendAnsi("\033[H\033[2JCPU[|||||||||| 84.2%] Tasks: 214\r\nMEM[||||||     41.0%]\r\n");
@@ -650,41 +596,32 @@ public final class TerminalUiCoreVerificationTest {
             }
             buf.appendAnsi("\033D");
         }
-        assertTrue(buf.isInAltScreen());
-        assertEquals(
-                buf.committedPrimaryLinesCounter(),
-                baselineCommitted,
-                "?1049h htop redraw ticks must emit 0 committed primary lines");
+        Assertions.assertThat(buf.isInAltScreen()).isTrue();
+        Assertions.assertThat(buf.committedPrimaryLinesCounter()).as("%s", "?1049h htop redraw ticks must emit 0 committed primary lines").isEqualTo(baselineCommitted);
 
         // Exit ?1049l back to primary screen -> 0 phantom lines
         buf.appendAnsi("\033[?1049l");
-        assertFalse(buf.isInAltScreen());
-        assertEquals(
-                buf.committedPrimaryLinesCounter(),
-                baselineCommitted,
-                "?1049l exit must emit 0 phantom committed primary lines");
+        Assertions.assertThat(buf.isInAltScreen()).isFalse();
+        Assertions.assertThat(buf.committedPrimaryLinesCounter()).as("%s", "?1049l exit must emit 0 phantom committed primary lines").isEqualTo(baselineCommitted);
 
         // Geometry reflow resize(61, 38) -> 0 phantom lines
         buf.resize(61, 38);
-        assertEquals(
-                buf.committedPrimaryLinesCounter(),
-                baselineCommitted,
-                "resize(61, 38) reflow must emit 0 phantom committed primary lines");
+        Assertions.assertThat(buf.committedPrimaryLinesCounter()).as("%s", "resize(61, 38) reflow must emit 0 phantom committed primary lines").isEqualTo(baselineCommitted);
 
         // Real primary output increments exact count
         buf.appendAnsi("echo ok\r\nok\r\nprompt$ ");
-        assertEquals(buf.committedPrimaryLinesCounter(), baselineCommitted + 2L);
+        Assertions.assertThat(buf.committedPrimaryLinesCounter()).isEqualTo(baselineCommitted + 2L);
 
         // Reset to 0L on resetForReplay, clear, and RIS (ESC c)
         buf.appendAnsi("\033c");
-        assertEquals(buf.committedPrimaryLinesCounter(), 0L, "RIS (ESC c) must reset counter to 0");
+        Assertions.assertThat(buf.committedPrimaryLinesCounter()).as("%s", "RIS (ESC c) must reset counter to 0").isEqualTo(0L);
         buf.appendAnsi("after_ris\r\n");
-        assertEquals(buf.committedPrimaryLinesCounter(), 1L);
+        Assertions.assertThat(buf.committedPrimaryLinesCounter()).isEqualTo(1L);
         buf.clear();
-        assertEquals(buf.committedPrimaryLinesCounter(), 0L, "clear() must reset counter to 0");
+        Assertions.assertThat(buf.committedPrimaryLinesCounter()).as("%s", "clear() must reset counter to 0").isEqualTo(0L);
         buf.appendAnsi("after_clear\r\n");
-        assertEquals(buf.committedPrimaryLinesCounter(), 1L);
+        Assertions.assertThat(buf.committedPrimaryLinesCounter()).isEqualTo(1L);
         buf.resetForReplay(80, 24);
-        assertEquals(buf.committedPrimaryLinesCounter(), 0L, "resetForReplay() must reset counter to 0");
+        Assertions.assertThat(buf.committedPrimaryLinesCounter()).as("%s", "resetForReplay() must reset counter to 0").isEqualTo(0L);
     }
 }

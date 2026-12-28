@@ -10,7 +10,7 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -66,44 +66,40 @@ public final class ServerProfileStoreAndLocalShellTest {
                         + "&name=Windows+Lab&os=windows";
         ServerProfileStore.HostProfile p3 = store.upsertFromConnectUri(connectUriWin);
 
-        Assert.assertEquals(store.listProfiles().size(), 3);
-        Assert.assertNotNull(store.findById(p1.profileId()));
-        Assert.assertNotNull(store.findById(p2.profileId()));
-        Assert.assertNotNull(store.findById(p3.profileId()));
-        Assert.assertEquals(p2.internetEndpoint(), "wss://mac.example.invalid/ws");
+        Assertions.assertThat(store.listProfiles().size()).isEqualTo(3);
+        Assertions.assertThat(store.findById(p1.profileId())).isNotNull();
+        Assertions.assertThat(store.findById(p2.profileId())).isNotNull();
+        Assertions.assertThat(store.findById(p3.profileId())).isNotNull();
+        Assertions.assertThat(p2.internetEndpoint()).isEqualTo("wss://mac.example.invalid/ws");
 
         Map<String, List<ServerProfileStore.HostProfile>> grouped = store.listGroupedByOs();
-        Assert.assertEquals(grouped.get("Linux").size(), 1);
-        Assert.assertEquals(grouped.get("macOS").size(), 1);
-        Assert.assertEquals(grouped.get("Windows").size(), 1);
+        Assertions.assertThat(grouped.get("Linux").size()).isEqualTo(1);
+        Assertions.assertThat(grouped.get("macOS").size()).isEqualTo(1);
+        Assertions.assertThat(grouped.get("Windows").size()).isEqualTo(1);
 
         // Reload from backing preserves all 3 hosts and active profile
         ServerProfileStore reloaded = new ServerProfileStore(backing, null);
-        Assert.assertEquals(reloaded.listProfiles().size(), 3);
-        Assert.assertEquals(reloaded.activeProfileId(), p3.profileId());
+        Assertions.assertThat(reloaded.listProfiles().size()).isEqualTo(3);
+        Assertions.assertThat(reloaded.activeProfileId()).isEqualTo(p3.profileId());
 
         // Pin mismatch when updating an existing host fails closed for BOTH pair/v1 and connect URIs (P1 #1)
         String spoofUri =
                 SingleQrPairingCodec.encode(
                         new SingleQrPairingCodec.Payload(
                                 "ff".repeat(32), "", CLIENT_SPKI, "chaosterm", "192.168.10.10", 9443));
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> SingleQrPairingIntake.acceptMultiHostPayload(spoofUri, reloaded, null, null));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> SingleQrPairingIntake.acceptMultiHostPayload(spoofUri, reloaded, null, null)).actual();
 
         String spoofConnectUri =
                 "chaosterm://connect?host=192.168.10.20&port=9443&spki="
                         + "ee".repeat(32)
                         + "&name=Hijack+Mac&os=macos";
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> reloaded.upsertFromConnectUri(spoofConnectUri));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> reloaded.upsertFromConnectUri(spoofConnectUri)).actual();
 
         // Confirmation preview describes target host without mutating store
         String preview = SingleQrPairingIntake.describePendingUriForConfirmation(connectUriMac);
-        Assert.assertTrue(preview.contains("192.168.10.20:9443"));
-        Assert.assertTrue(preview.contains("macOS"));
-        Assert.assertTrue(preview.contains(SPKI_2.substring(0, 8)));
+        Assertions.assertThat(preview.contains("192.168.10.20:9443")).isTrue();
+        Assertions.assertThat(preview.contains("macOS")).isTrue();
+        Assertions.assertThat(preview.contains(SPKI_2.substring(0, 8))).isTrue();
 
         // P2 #5: DeepLinkReviewUriValidator rejects malformed/userinfo/fragment/oversized wss endpoints
         for (String badWss : new String[] {
@@ -118,18 +114,14 @@ public final class ServerProfileStoreAndLocalShellTest {
                             + SPKI_1
                             + "&wss="
                             + java.net.URLEncoder.encode(badWss, java.nio.charset.StandardCharsets.UTF_8);
-            Assert.expectThrows(
-                    IllegalArgumentException.class,
-                    () -> io.shafthq.chaosterm.core.DeepLinkReviewUriValidator.parseConnect(badUri));
+            Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> io.shafthq.chaosterm.core.DeepLinkReviewUriValidator.parseConnect(badUri)).actual();
         }
 
         // OIDC issuer check rejects bare hostnames without https://
-        Assert.assertTrue(
-                OidcPkceAuthManager.matchesConfiguredIssuer(
-                        "https://idp.example.invalid/", "https://idp.example.invalid"));
-        Assert.assertFalse(
-                OidcPkceAuthManager.matchesConfiguredIssuer(
-                        "idp.example.invalid", "https://idp.example.invalid"));
+        Assertions.assertThat(OidcPkceAuthManager.matchesConfiguredIssuer(
+                        "https://idp.example.invalid/", "https://idp.example.invalid")).isTrue();
+        Assertions.assertThat(OidcPkceAuthManager.matchesConfiguredIssuer(
+                        "idp.example.invalid", "https://idp.example.invalid")).isFalse();
     }
 
     @Test
@@ -147,8 +139,8 @@ public final class ServerProfileStoreAndLocalShellTest {
                         + existingNext
                         + "&name=Primary+Box&os=linux";
         ServerProfileStore.HostProfile seeded = store.upsertFromConnectUri(initialConnect);
-        Assert.assertEquals(seeded.serverSpkiSha256Hex(), existingPrimary);
-        Assert.assertEquals(seeded.nextServerSpkiSha256Hex(), existingNext);
+        Assertions.assertThat(seeded.serverSpkiSha256Hex()).isEqualTo(existingPrimary);
+        Assertions.assertThat(seeded.nextServerSpkiSha256Hex()).isEqualTo(existingNext);
 
         // Attack 1: connect URI places attacker in primary `spki` and victim's primary in `next_spki`
         String hijackPrimaryConnect =
@@ -156,9 +148,7 @@ public final class ServerProfileStoreAndLocalShellTest {
                         + attackerSpki
                         + "&next_spki="
                         + existingPrimary;
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> store.upsertFromConnectUri(hijackPrimaryConnect));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> store.upsertFromConnectUri(hijackPrimaryConnect)).actual();
 
         // Attack 2: connect URI places attacker in primary `spki` and victim's pre-pinned next in `next_spki`
         String hijackNextConnect =
@@ -166,30 +156,23 @@ public final class ServerProfileStoreAndLocalShellTest {
                         + attackerSpki
                         + "&next_spki="
                         + existingNext;
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> store.upsertFromConnectUri(hijackNextConnect));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> store.upsertFromConnectUri(hijackNextConnect)).actual();
 
         // Attack 3 & 4: identical attacks via chaosterm://pair/v1 intake
         String hijackPrimaryPair =
                 SingleQrPairingCodec.encode(
                         new SingleQrPairingCodec.Payload(
                                 attackerSpki, existingPrimary, CLIENT_SPKI, "chaosterm", "192.168.10.50", 9443));
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> SingleQrPairingIntake.acceptMultiHostPayload(hijackPrimaryPair, store, null, null));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> SingleQrPairingIntake.acceptMultiHostPayload(hijackPrimaryPair, store, null, null)).actual();
 
         String hijackNextPair =
                 SingleQrPairingCodec.encode(
                         new SingleQrPairingCodec.Payload(
                                 attackerSpki, existingNext, CLIENT_SPKI, "chaosterm", "192.168.10.50", 9443));
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> SingleQrPairingIntake.acceptMultiHostPayload(hijackNextPair, store, null, null));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> SingleQrPairingIntake.acceptMultiHostPayload(hijackNextPair, store, null, null)).actual();
 
         // Stored primary pin must remain intact after all hijack attempts
-        Assert.assertEquals(
-                store.findById(seeded.profileId()).serverSpkiSha256Hex(), existingPrimary);
+        Assertions.assertThat(store.findById(seeded.profileId()).serverSpkiSha256Hex()).isEqualTo(existingPrimary);
 
         // Legitimate update 1: keep existing primary while updating pre-pinned next SPKI
         String keepPrimaryConnect =
@@ -198,8 +181,8 @@ public final class ServerProfileStoreAndLocalShellTest {
                         + "&next_spki="
                         + SPKI_3;
         ServerProfileStore.HostProfile keptPrimary = store.upsertFromConnectUri(keepPrimaryConnect);
-        Assert.assertEquals(keptPrimary.serverSpkiSha256Hex(), existingPrimary);
-        Assert.assertEquals(keptPrimary.nextServerSpkiSha256Hex(), SPKI_3);
+        Assertions.assertThat(keptPrimary.serverSpkiSha256Hex()).isEqualTo(existingPrimary);
+        Assertions.assertThat(keptPrimary.nextServerSpkiSha256Hex()).isEqualTo(SPKI_3);
 
         // Legitimate update 2: promote pre-pinned next SPKI (SPKI_3) to primary via pair/v1
         String promoteNextPair =
@@ -208,8 +191,8 @@ public final class ServerProfileStoreAndLocalShellTest {
                                 SPKI_3, "", CLIENT_SPKI, "chaosterm", "192.168.10.50", 9443));
         ServerProfileStore.HostProfile promoted =
                 SingleQrPairingIntake.acceptMultiHostPayload(promoteNextPair, store, null, null);
-        Assert.assertEquals(promoted.serverSpkiSha256Hex(), SPKI_3);
-        Assert.assertEquals(promoted.nextServerSpkiSha256Hex(), "");
+        Assertions.assertThat(promoted.serverSpkiSha256Hex()).isEqualTo(SPKI_3);
+        Assertions.assertThat(promoted.nextServerSpkiSha256Hex()).isEqualTo("");
     }
 
     @Test
@@ -247,15 +230,15 @@ public final class ServerProfileStoreAndLocalShellTest {
                                 exitLatch.countDown();
                             }
                         });
-        Assert.assertTrue(LocalDeviceShellSession.isLocalSessionId(local.sessionId()));
-        Assert.assertEquals(local.model().backend(), "LOCAL");
+        Assertions.assertThat(LocalDeviceShellSession.isLocalSessionId(local.sessionId())).isTrue();
+        Assertions.assertThat(local.model().backend()).isEqualTo("LOCAL");
 
         local.start();
         try {
-            Assert.assertTrue(local.isRunning());
+            Assertions.assertThat(local.isRunning()).isTrue();
             local.resize(100, 32);
-            Assert.assertEquals(local.cols(), 100);
-            Assert.assertEquals(local.rows(), 32);
+            Assertions.assertThat(local.cols()).isEqualTo(100);
+            Assertions.assertThat(local.rows()).isEqualTo(32);
             local.sendInput("printf 'LOCAL_UTF8_✓_OK\\n'\n");
             long deadline = System.currentTimeMillis() + 3_000L;
             boolean sawToken = false;
@@ -271,32 +254,27 @@ public final class ServerProfileStoreAndLocalShellTest {
                 }
                 Thread.yield();
             }
-            Assert.assertTrue(sawToken, "Local shell must stream UTF-8 output into AnsiTerminalBuffer");
+            Assertions.assertThat(sawToken).as("%s", "Local shell must stream UTF-8 output into AnsiTerminalBuffer").isTrue();
             local.sendInterrupt();
             local.sendInput("\nexit 0\n");
-            Assert.assertTrue(exitLatch.await(3, TimeUnit.SECONDS), "Local shell must exit cleanly");
+            Assertions.assertThat(exitLatch.await(3, TimeUnit.SECONDS)).as("%s", "Local shell must exit cleanly").isTrue();
         } finally {
             local.close();
-            Assert.assertFalse(local.isRunning());
+            Assertions.assertThat(local.isRunning()).isFalse();
         }
     }
 
     @Test
     public void viewportTouchRoutingCoversPrimaryScreenMouseTrackingAndAltScreen() {
-        Assert.assertTrue(
-                ViewportScrollAndZoomController.shouldRouteTouchScrollToTerminal(
-                        false, true, true, false, false, 1002, false));
-        Assert.assertTrue(
-                ViewportScrollAndZoomController.shouldRouteTouchScrollToTerminal(
-                        false, true, true, false, true, 0, true));
-        Assert.assertFalse(
-                ViewportScrollAndZoomController.shouldRouteTouchScrollToTerminal(
-                        false, true, true, false, false, 0, true));
-        Assert.assertFalse(
-                ViewportScrollAndZoomController.shouldRouteTouchScrollToTerminal(
-                        true, true, true, false, true, 1002, true));
-        Assert.assertTrue(
-                AltScreenTouchScrollEngine.shouldRouteTouchScrollToTerminal(false, 1000, false));
+        Assertions.assertThat(ViewportScrollAndZoomController.shouldRouteTouchScrollToTerminal(
+                        false, true, true, false, false, 1002, false)).isTrue();
+        Assertions.assertThat(ViewportScrollAndZoomController.shouldRouteTouchScrollToTerminal(
+                        false, true, true, false, true, 0, true)).isTrue();
+        Assertions.assertThat(ViewportScrollAndZoomController.shouldRouteTouchScrollToTerminal(
+                        false, true, true, false, false, 0, true)).isFalse();
+        Assertions.assertThat(ViewportScrollAndZoomController.shouldRouteTouchScrollToTerminal(
+                        true, true, true, false, true, 1002, true)).isFalse();
+        Assertions.assertThat(AltScreenTouchScrollEngine.shouldRouteTouchScrollToTerminal(false, 1000, false)).isTrue();
     }
 
     @Test
@@ -351,32 +329,32 @@ public final class ServerProfileStoreAndLocalShellTest {
                         },
                         failingShizuku,
                         launcher);
-        Assert.assertEquals(session.backendKind(), LocalDeviceShellSession.BackendKind.SHIZUKU_UID2000);
+        Assertions.assertThat(session.backendKind()).isEqualTo(LocalDeviceShellSession.BackendKind.SHIZUKU_UID2000);
         session.start(failingShizuku);
         try {
-            Assert.assertEquals(launchAttempts.get(), 2, "Must fall back to system shell on rish IOException");
-            Assert.assertEquals(session.backendKind(), LocalDeviceShellSession.BackendKind.SYSTEM_SH);
-            Assert.assertTrue(session.isRunning());
+            Assertions.assertThat(launchAttempts.get()).as("%s", "Must fall back to system shell on rish IOException").isEqualTo(2);
+            Assertions.assertThat(session.backendKind()).isEqualTo(LocalDeviceShellSession.BackendKind.SYSTEM_SH);
+            Assertions.assertThat(session.isRunning()).isTrue();
             session.sendInput("exit 0\n");
-            Assert.assertTrue(exitLatch.await(3, TimeUnit.SECONDS));
+            Assertions.assertThat(exitLatch.await(3, TimeUnit.SECONDS)).isTrue();
         } finally {
             session.close();
         }
-        Assert.assertEquals(exitCallbacks.get(), 1, "onExited must fire exactly once");
+        Assertions.assertThat(exitCallbacks.get()).as("%s", "onExited must fire exactly once").isEqualTo(1);
 
         // Verify source invariants for P1 #3, P2 #1, P2 #2, P3 #4
         java.nio.file.Path mainPath = resolveAndroidSource("MainActivity.java");
         String mainSrc = java.nio.file.Files.readString(mainPath);
-        Assert.assertTrue(mainSrc.contains("pendingLocalLink = initialLocalLink;"));
-        Assert.assertTrue(mainSrc.contains("localShellLaunchExecutor.execute("));
-        Assert.assertTrue(mainSrc.contains("confirmAndApplyExternalPairingUri("));
+        Assertions.assertThat(mainSrc.contains("pendingLocalLink = initialLocalLink;")).isTrue();
+        Assertions.assertThat(mainSrc.contains("localShellLaunchExecutor.execute(")).isTrue();
+        Assertions.assertThat(mainSrc.contains("confirmAndApplyExternalPairingUri(")).isTrue();
 
         String wsSrc = java.nio.file.Files.readString(resolveAndroidSource("MtlsWsClient.java"));
-        Assert.assertTrue(wsSrc.contains("localsToClose.addAll(localSessionsById.values());"));
-        Assert.assertTrue(wsSrc.contains("(hostProf != null)\n                        ? hostProf.internetEndpoint().trim()"));
+        Assertions.assertThat(wsSrc.contains("localsToClose.addAll(localSessionsById.values());")).isTrue();
+        Assertions.assertThat(wsSrc.contains("(hostProf != null)\n                        ? hostProf.internetEndpoint().trim()")).isTrue();
 
         String drawerSrc = java.nio.file.Files.readString(resolveAndroidSource("VerticalTabDrawerView.java"));
-        Assert.assertTrue(drawerSrc.contains("\"+ Open Local Shell · LOCAL\""));
+        Assertions.assertThat(drawerSrc.contains("\"+ Open Local Shell · LOCAL\"")).isTrue();
     }
 
     private static java.nio.file.Path resolveAndroidSource(String fileName) {

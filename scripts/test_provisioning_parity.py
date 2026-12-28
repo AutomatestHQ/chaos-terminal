@@ -1716,15 +1716,31 @@ class ProvisioningParityTests(unittest.TestCase):
                 cyg_proc = subprocess.run([bash_exe, "-c", cyg_probe], env=iso_env, capture_output=True, text=True, check=True)
                 self.assertEqual(cyg_proc.stdout.strip(), "-u|--|-dashpath|")
 
-                # #260: verify build-apk.sh pins TestNG JAR to pom.xml <testng.version> instead of dirty 7.13.0.
+                # #260: verify build-apk.sh pins TestNG and AssertJ JARs to pom.xml properties instead of dirty newer versions.
+                import xml.etree.ElementTree as ET  # noqa: PLC0415
+
+                pom_root = ET.parse(SCRIPTS_DIR.parent / "pom.xml").getroot()
+                pom_props: dict[str, str] = {}
+                for elem in pom_root:
+                    if elem.tag.split("}", 1)[-1] == "properties":
+                        for child in elem:
+                            if child.text and child.text.strip():
+                                pom_props[child.tag.split("}", 1)[-1]] = child.text.strip()
+                expected_testng_ver = pom_props["testng.version"]
+                expected_assertj_ver = pom_props["assertj.version"]
+
                 pom_prop_start = script_text.index("    pick_pom_property() {")
                 pom_prop_end = script_text.index("    PINNED_TESTNG_VERSION=", pom_prop_start)
                 pom_helpers = script_text[pom_prop_start:pom_prop_end]
                 m2_fake = tmp / "m2"
-                for ver in ("7.12.0", "7.13.0"):
+                for ver in (expected_testng_ver, "9.99.99"):
                     d = m2_fake / "org" / "testng" / "testng" / ver
                     d.mkdir(parents=True)
                     (d / f"testng-{ver}.jar").write_bytes(b"PK")
+                for ver in (expected_assertj_ver, "9.99.99"):
+                    d = m2_fake / "org" / "assertj" / "assertj-core" / ver
+                    d.mkdir(parents=True)
+                    (d / f"assertj-core-{ver}.jar").write_bytes(b"PK")
                 pin_probe = (
                     "set -euo pipefail\n"
                     "IS_WINDOWS=0\n"
@@ -1733,7 +1749,9 @@ class ProvisioningParityTests(unittest.TestCase):
                     + "\n"
                     + pom_helpers
                     + "\nPINNED=\"$(pick_pom_property testng.version)\"\n"
-                    + "pick_pinned_jar testng \"$PINNED\" \"$M2_REPO/org/testng/testng\"\n"
+                    + "PINNED_AJ=\"$(pick_pom_property assertj.version)\"\n"
+                    + "printf 'TESTNG=%s\\n' \"$(pick_pinned_jar testng \"$PINNED\" \"$M2_REPO/org/testng/testng\")\"\n"
+                    + "printf 'ASSERTJ=%s\\n' \"$(pick_pinned_jar assertj-core \"$PINNED_AJ\" \"$M2_REPO/org/assertj/assertj-core\")\"\n"
                 )
                 pin_env = {
                     **env,
@@ -1742,9 +1760,14 @@ class ProvisioningParityTests(unittest.TestCase):
                     "M2_REPO": m2_fake.as_posix(),
                 }
                 pin_proc = subprocess.run([bash_exe, "-c", pin_probe], env=pin_env, capture_output=True, text=True, check=True)
+                pin_lines = dict(ln.split("=", 1) for ln in pin_proc.stdout.strip().splitlines())
                 self.assertTrue(
-                    pin_proc.stdout.strip().replace("\\", "/").endswith("/org/testng/testng/7.12.0/testng-7.12.0.jar"),
-                    f"Expected pinned 7.12.0 JAR, got: {pin_proc.stdout!r}",
+                    pin_lines["TESTNG"].replace("\\", "/").endswith(f"/org/testng/testng/{expected_testng_ver}/testng-{expected_testng_ver}.jar"),
+                    f"Expected pinned {expected_testng_ver} JAR, got: {pin_proc.stdout!r}",
+                )
+                self.assertTrue(
+                    pin_lines["ASSERTJ"].replace("\\", "/").endswith(f"/org/assertj/assertj-core/{expected_assertj_ver}/assertj-core-{expected_assertj_ver}.jar"),
+                    f"Expected pinned {expected_assertj_ver} JAR, got: {pin_proc.stdout!r}",
                 )
 
                 # to_host_path must pass -- option terminator to cygpath -w.

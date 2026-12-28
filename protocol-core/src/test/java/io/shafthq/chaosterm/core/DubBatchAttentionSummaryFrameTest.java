@@ -3,7 +3,7 @@ package io.shafthq.chaosterm.core;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class DubBatchAttentionSummaryFrameTest {
@@ -21,46 +21,34 @@ public final class DubBatchAttentionSummaryFrameTest {
                 List.of(29, 30),
                 1798286181729L);
         byte[] wire = DubBatchAttentionSummaryFrame.encode(input);
-        Assert.assertTrue(wire.length <= DubBatchAttentionSummaryFrame.MAX_WIRE_BYTES);
-        Assert.assertTrue(wire.length < DubBatchAttentionSummaryFrame.TRANSPORT_CEILING_BYTES);
+        Assertions.assertThat(wire.length <= DubBatchAttentionSummaryFrame.MAX_WIRE_BYTES).isTrue();
+        Assertions.assertThat(wire.length < DubBatchAttentionSummaryFrame.TRANSPORT_CEILING_BYTES).isTrue();
 
         DubBatchAttentionSummaryFrame.Summary decoded = DubBatchAttentionSummaryFrame.decode(wire);
-        Assert.assertEquals(decoded, input);
-        Assert.assertEquals(decoded.drawerBadge(), DubBatchAttentionSummaryFrame.DrawerBadge.ATTENTION_AMBER);
+        Assertions.assertThat(decoded).isEqualTo(input);
+        Assertions.assertThat(decoded.drawerBadge()).isEqualTo(DubBatchAttentionSummaryFrame.DrawerBadge.ATTENTION_AMBER);
     }
 
     @Test
     public void mapsAllStatusesAndTerminationReasonsToFourColorBadges() {
-        Assert.assertEquals(
-                DubBatchAttentionSummaryFrame.mapDrawerBadge(
+        Assertions.assertThat(DubBatchAttentionSummaryFrame.mapDrawerBadge(
                         DubBatchAttentionSummaryFrame.Status.READY_CLEAN,
-                        DubBatchAttentionSummaryFrame.TerminationReason.OFFLINE_CACHE_READY_5008),
-                DubBatchAttentionSummaryFrame.DrawerBadge.ACTIVE_BRIGHT_GREEN);
-        Assert.assertEquals(
-                DubBatchAttentionSummaryFrame.mapDrawerBadge(
+                        DubBatchAttentionSummaryFrame.TerminationReason.OFFLINE_CACHE_READY_5008)).isEqualTo(DubBatchAttentionSummaryFrame.DrawerBadge.ACTIVE_BRIGHT_GREEN);
+        Assertions.assertThat(DubBatchAttentionSummaryFrame.mapDrawerBadge(
                         DubBatchAttentionSummaryFrame.Status.INTERRUPTED_RESUMABLE,
-                        DubBatchAttentionSummaryFrame.TerminationReason.NONE),
-                DubBatchAttentionSummaryFrame.DrawerBadge.ATTENTION_AMBER);
-        Assert.assertEquals(
-                DubBatchAttentionSummaryFrame.mapDrawerBadge(
+                        DubBatchAttentionSummaryFrame.TerminationReason.NONE)).isEqualTo(DubBatchAttentionSummaryFrame.DrawerBadge.ATTENTION_AMBER);
+        Assertions.assertThat(DubBatchAttentionSummaryFrame.mapDrawerBadge(
                         DubBatchAttentionSummaryFrame.Status.PARKED_VRAM_FREED,
-                        DubBatchAttentionSummaryFrame.TerminationReason.NONE),
-                DubBatchAttentionSummaryFrame.DrawerBadge.INACTIVE_DIM_PARKED);
-        Assert.assertEquals(
-                DubBatchAttentionSummaryFrame.mapDrawerBadge(
+                        DubBatchAttentionSummaryFrame.TerminationReason.NONE)).isEqualTo(DubBatchAttentionSummaryFrame.DrawerBadge.INACTIVE_DIM_PARKED);
+        Assertions.assertThat(DubBatchAttentionSummaryFrame.mapDrawerBadge(
                         DubBatchAttentionSummaryFrame.Status.ENGINE_TERMINATED,
-                        DubBatchAttentionSummaryFrame.TerminationReason.ENGINE_OOM),
-                DubBatchAttentionSummaryFrame.DrawerBadge.ALERT_RED);
-        Assert.assertEquals(
-                DubBatchAttentionSummaryFrame.mapDrawerBadge(
+                        DubBatchAttentionSummaryFrame.TerminationReason.ENGINE_OOM)).isEqualTo(DubBatchAttentionSummaryFrame.DrawerBadge.ALERT_RED);
+        Assertions.assertThat(DubBatchAttentionSummaryFrame.mapDrawerBadge(
                         DubBatchAttentionSummaryFrame.Status.ENGINE_TERMINATED,
-                        DubBatchAttentionSummaryFrame.TerminationReason.ENGINE_CRASH),
-                DubBatchAttentionSummaryFrame.DrawerBadge.ALERT_RED);
-        Assert.assertEquals(
-                DubBatchAttentionSummaryFrame.mapDrawerBadge(
+                        DubBatchAttentionSummaryFrame.TerminationReason.ENGINE_CRASH)).isEqualTo(DubBatchAttentionSummaryFrame.DrawerBadge.ALERT_RED);
+        Assertions.assertThat(DubBatchAttentionSummaryFrame.mapDrawerBadge(
                         DubBatchAttentionSummaryFrame.Status.NEEDS_ATTENTION,
-                        DubBatchAttentionSummaryFrame.TerminationReason.PRE_LOAD_DEADLINE_ABORTED_4987),
-                DubBatchAttentionSummaryFrame.DrawerBadge.ALERT_RED);
+                        DubBatchAttentionSummaryFrame.TerminationReason.PRE_LOAD_DEADLINE_ABORTED_4987)).isEqualTo(DubBatchAttentionSummaryFrame.DrawerBadge.ALERT_RED);
     }
 
     @Test
@@ -77,16 +65,14 @@ public final class DubBatchAttentionSummaryFrameTest {
                 1798286181729L);
         String rawSecret = "Confidential spoken sentence: password is 991122";
         String line = DubBatchAttentionSummaryFrame.formatZeroPiiTelemetryLine(s, rawSecret);
-        Assert.assertFalse(line.contains("Confidential"));
-        Assert.assertFalse(line.contains("991122"));
-        Assert.assertTrue(line.contains("scrubbedTranscriptChars=" + rawSecret.length()));
+        Assertions.assertThat(line.contains("Confidential")).isFalse();
+        Assertions.assertThat(line.contains("991122")).isFalse();
+        Assertions.assertThat(line.contains("scrubbedTranscriptChars=" + rawSecret.length())).isTrue();
     }
 
     @Test
     public void rejectsUnsafeIdentifiersAndOversizedPayloads() {
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> new DubBatchAttentionSummaryFrame.Summary(
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> new DubBatchAttentionSummaryFrame.Summary(
                         "bad id with transcript spaces",
                         "engine",
                         DubBatchAttentionSummaryFrame.Status.READY_CLEAN,
@@ -96,9 +82,7 @@ public final class DubBatchAttentionSummaryFrameTest {
                         List.of(),
                         List.of(),
                         1L));
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> new DubBatchAttentionSummaryFrame.Summary(
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> new DubBatchAttentionSummaryFrame.Summary(
                         " leading-space",
                         "engine",
                         DubBatchAttentionSummaryFrame.Status.READY_CLEAN,
@@ -108,9 +92,7 @@ public final class DubBatchAttentionSummaryFrameTest {
                         List.of(),
                         List.of(),
                         1L));
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> new DubBatchAttentionSummaryFrame.Summary(
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> new DubBatchAttentionSummaryFrame.Summary(
                         "dub-ok",
                         "engine",
                         DubBatchAttentionSummaryFrame.Status.READY_CLEAN,
@@ -120,9 +102,7 @@ public final class DubBatchAttentionSummaryFrameTest {
                         List.of(),
                         List.of(),
                         1L));
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> new DubBatchAttentionSummaryFrame.Summary(
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> new DubBatchAttentionSummaryFrame.Summary(
                         "dub-ok",
                         "engine",
                         DubBatchAttentionSummaryFrame.Status.READY_CLEAN,
@@ -134,9 +114,7 @@ public final class DubBatchAttentionSummaryFrameTest {
                         -1L));
 
         byte[] oversized = new byte[DubBatchAttentionSummaryFrame.MAX_WIRE_BYTES + 1];
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> DubBatchAttentionSummaryFrame.decode(oversized));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> DubBatchAttentionSummaryFrame.decode(oversized));
     }
 
     @Test
@@ -155,22 +133,22 @@ public final class DubBatchAttentionSummaryFrameTest {
 
         byte[] badMagic = valid.clone();
         badMagic[0] = 0x00;
-        Assert.assertThrows(IllegalArgumentException.class, () -> DubBatchAttentionSummaryFrame.decode(badMagic));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> DubBatchAttentionSummaryFrame.decode(badMagic));
 
         byte[] badSchema = valid.clone();
         badSchema[4] = 99;
-        Assert.assertThrows(IllegalArgumentException.class, () -> DubBatchAttentionSummaryFrame.decode(badSchema));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> DubBatchAttentionSummaryFrame.decode(badSchema));
 
         byte[] invalidUtf8 = valid.clone();
         invalidUtf8[7] = (byte) 0xFF;
-        Assert.assertThrows(IllegalArgumentException.class, () -> DubBatchAttentionSummaryFrame.decode(invalidUtf8));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> DubBatchAttentionSummaryFrame.decode(invalidUtf8));
 
         byte[] truncated = Arrays.copyOf(valid, valid.length - 1);
-        Assert.assertThrows(IllegalArgumentException.class, () -> DubBatchAttentionSummaryFrame.decode(truncated));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> DubBatchAttentionSummaryFrame.decode(truncated));
 
         byte[] trailing = new byte[valid.length + 1];
         System.arraycopy(valid, 0, trailing, 0, valid.length);
-        Assert.assertThrows(IllegalArgumentException.class, () -> DubBatchAttentionSummaryFrame.decode(trailing));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> DubBatchAttentionSummaryFrame.decode(trailing));
     }
 
     @Test
@@ -191,7 +169,7 @@ public final class DubBatchAttentionSummaryFrameTest {
                 full,
                 1798286181729L);
         byte[] wire = DubBatchAttentionSummaryFrame.encode(maxSummary);
-        Assert.assertTrue(wire.length <= DubBatchAttentionSummaryFrame.MAX_WIRE_BYTES);
-        Assert.assertEquals(DubBatchAttentionSummaryFrame.decode(wire), maxSummary);
+        Assertions.assertThat(wire.length <= DubBatchAttentionSummaryFrame.MAX_WIRE_BYTES).isTrue();
+        Assertions.assertThat(DubBatchAttentionSummaryFrame.decode(wire)).isEqualTo(maxSummary);
     }
 }

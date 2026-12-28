@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.SplittableRandom;
 import java.util.concurrent.atomic.AtomicLong;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -141,7 +141,7 @@ public final class TerminalScrollControllerFuzzTest {
         int involuntaryTailDrops = 0;
         int anchorDriftViolations = 0;
 
-        Assert.assertEquals(ctrl.onColdLaunch(false), ScrollAction.PIN_EXACT_BOTTOM);
+        Assertions.assertThat(ctrl.onColdLaunch(false)).isEqualTo(ScrollAction.PIN_EXACT_BOTTOM);
         StringBuilder initSb = new StringBuilder();
         for (int i = 0; i < 80; i++) {
             initSb.append("seed-row-").append(logicalSeq++).append("-payload\r\n");
@@ -214,9 +214,7 @@ public final class TerminalScrollControllerFuzzTest {
                         }
                         buffer.feedBytes(csb.toString().getBytes(StandardCharsets.UTF_8));
                         if (c < chunks - 1 && preSnap.size() > 2) {
-                            Assert.assertTrue(
-                                    buffer.snapshotLines(true).size() >= preSnap.size(),
-                                    "Shadow freeze dropped mid-redraw at step " + step);
+                            Assertions.assertThat(buffer.snapshotLines(true).size() >= preSnap.size()).as("%s", "Shadow freeze dropped mid-redraw at step " + step).isTrue();
                         }
                     }
                     nanoClock.addAndGet(25_000_000L);
@@ -232,17 +230,14 @@ public final class TerminalScrollControllerFuzzTest {
                 buffer.feedBytes(
                         ("\u001B[?2026hSyncFrame-" + (logicalSeq++) + "\r\nSyncLineB\r\n")
                                 .getBytes(StandardCharsets.UTF_8));
-                Assert.assertEquals(
-                        buffer.snapshotLines(true).size(),
-                        beforeSync.size(),
-                        "?2026h must hold pre-sync frame before ?2026l");
+                Assertions.assertThat(buffer.snapshotLines(true).size()).as("%s", "?2026h must hold pre-sync frame before ?2026l").isEqualTo(beforeSync.size());
                 if ((step & 3) == 0) {
                     nanoClock.addAndGet(AnsiTerminalBuffer.SYNC_OUTPUT_TIMEOUT_NANOS + 5_000_000L);
-                    Assert.assertTrue(buffer.expirePendingFreezeIfDue(nanoClock.get()));
+                    Assertions.assertThat(buffer.expirePendingFreezeIfDue(nanoClock.get())).isTrue();
                 } else {
                     long revBeforeExit = buffer.outputRevision();
                     buffer.feedBytes("\u001B[?2026l".getBytes(StandardCharsets.UTF_8));
-                    Assert.assertTrue(buffer.outputRevision() > revBeforeExit);
+                    Assertions.assertThat(buffer.outputRevision() > revBeforeExit).isTrue();
                 }
                 commitSnapshotStep(buffer, ctrl, lv, lastCommittedCounter);
                 lastCommittedCounter = buffer.committedPrimaryLinesCounter();
@@ -262,7 +257,7 @@ public final class TerminalScrollControllerFuzzTest {
                     ctrl.setScrollAnchor(
                             TerminalScrollController.captureAnchor(lv.committedLines, lv.firstVis, lv.topOffsetPx));
                     ScrollAction endAct = ctrl.onGestureEndedBeforeFlush(false);
-                    Assert.assertEquals(endAct, ScrollAction.RESTORE_ANCHOR);
+                    Assertions.assertThat(endAct).isEqualTo(ScrollAction.RESTORE_ANCHOR);
                     flushPausedIfAny(ctrl, lv);
                 }
             } else if (op < 64) {
@@ -279,14 +274,14 @@ public final class TerminalScrollControllerFuzzTest {
                     if (flingToBottom) {
                         lv.pinToExactBottom();
                         boolean atBottomBeforeFlush = lv.computeAtContentBottom();
-                        Assert.assertTrue(atBottomBeforeFlush);
+                        Assertions.assertThat(atBottomBeforeFlush).isTrue();
                         ScrollAction preFlush = ctrl.onGestureEndedBeforeFlush(atBottomBeforeFlush);
-                        Assert.assertEquals(preFlush, ScrollAction.PIN_EXACT_BOTTOM);
-                        Assert.assertEquals(ctrl.mode(), Mode.FOLLOWING_TAIL);
-                        Assert.assertEquals(ctrl.unreadLines(), 0);
+                        Assertions.assertThat(preFlush).isEqualTo(ScrollAction.PIN_EXACT_BOTTOM);
+                        Assertions.assertThat(ctrl.mode()).isEqualTo(Mode.FOLLOWING_TAIL);
+                        Assertions.assertThat(ctrl.unreadLines()).isEqualTo(0);
                         flushPausedIfAny(ctrl, lv);
-                        Assert.assertEquals(ctrl.mode(), Mode.FOLLOWING_TAIL);
-                        Assert.assertTrue(lv.computeAtContentBottom());
+                        Assertions.assertThat(ctrl.mode()).isEqualTo(Mode.FOLLOWING_TAIL);
+                        Assertions.assertThat(lv.computeAtContentBottom()).isTrue();
                     } else {
                         intentionalUserUnpin = true;
                         int targetIdx = Math.max(1, lv.committedLines.size() / 2);
@@ -296,17 +291,17 @@ public final class TerminalScrollControllerFuzzTest {
                         ctrl.setScrollAnchor(
                                 TerminalScrollController.captureAnchor(lv.committedLines, lv.firstVis, lv.topOffsetPx));
                         ScrollAction preFlush = ctrl.onGestureEndedBeforeFlush(false);
-                        Assert.assertEquals(preFlush, ScrollAction.RESTORE_ANCHOR);
+                        Assertions.assertThat(preFlush).isEqualTo(ScrollAction.RESTORE_ANCHOR);
                         flushPausedIfAny(ctrl, lv);
-                        Assert.assertEquals(ctrl.mode(), Mode.USER_BROWSED_UP);
+                        Assertions.assertThat(ctrl.mode()).isEqualTo(Mode.USER_BROWSED_UP);
                     }
                     lastCommittedCounter = buffer.committedPrimaryLinesCounter();
                 }
             } else if (op < 70) {
                 ScrollAction act = ctrl.onJumpPillTapped();
-                Assert.assertEquals(act, ScrollAction.PIN_EXACT_BOTTOM);
-                Assert.assertEquals(ctrl.mode(), Mode.FOLLOWING_TAIL);
-                Assert.assertEquals(ctrl.unreadLines(), 0);
+                Assertions.assertThat(act).isEqualTo(ScrollAction.PIN_EXACT_BOTTOM);
+                Assertions.assertThat(ctrl.mode()).isEqualTo(Mode.FOLLOWING_TAIL);
+                Assertions.assertThat(ctrl.unreadLines()).isEqualTo(0);
                 lv.pinToExactBottom();
             } else if (op < 78) {
                 boolean toggleAuto = (rng.nextInt(4) == 0);
@@ -319,7 +314,7 @@ public final class TerminalScrollControllerFuzzTest {
                 }
                 if (!ctrl.inAltScreen()) {
                     ScrollAction act = ctrl.onUserPromptSubmitted();
-                    Assert.assertEquals(act, ScrollAction.PIN_EXACT_BOTTOM);
+                    Assertions.assertThat(act).isEqualTo(ScrollAction.PIN_EXACT_BOTTOM);
                     lv.pinToExactBottom();
                     buffer.appendCommandBubble("cmd-" + step, "16:35");
                     buffer.feedBytes(("reply-" + (logicalSeq++) + "\r\n").getBytes(StandardCharsets.UTF_8));
@@ -379,7 +374,7 @@ public final class TerminalScrollControllerFuzzTest {
                 if (!buffer.isInAltScreen()) {
                     buffer.feedBytes("\u001B[?1049hAltTUI Frame\r\nStatus OK".getBytes(StandardCharsets.UTF_8));
                     ctrl.onAltScreenChanged(true);
-                    Assert.assertFalse(ctrl.isJumpPillVisible());
+                    Assertions.assertThat(ctrl.isJumpPillVisible()).isFalse();
                 } else {
                     buffer.feedBytes("\u001B[?1049l".getBytes(StandardCharsets.UTF_8));
                     ctrl.onAltScreenChanged(false);
@@ -398,10 +393,10 @@ public final class TerminalScrollControllerFuzzTest {
                 ScrollAction act = rng.nextBoolean()
                         ? ctrl.onTabSelected(replayInFlight)
                         : ctrl.onForegroundResume(replayInFlight);
-                Assert.assertEquals(act, ScrollAction.PIN_EXACT_BOTTOM);
+                Assertions.assertThat(act).isEqualTo(ScrollAction.PIN_EXACT_BOTTOM);
                 lv.pinToExactBottom();
                 if (replayInFlight) {
-                    Assert.assertEquals(ctrl.onReplaySettled(), ScrollAction.PIN_EXACT_BOTTOM);
+                    Assertions.assertThat(ctrl.onReplaySettled()).isEqualTo(ScrollAction.PIN_EXACT_BOTTOM);
                     lv.pinToExactBottom();
                 }
             }
@@ -411,24 +406,24 @@ public final class TerminalScrollControllerFuzzTest {
                     && !intentionalUserUnpin
                     && ctrl.mode() != Mode.FOLLOWING_TAIL) {
                 involuntaryTailDrops++;
-                Assert.fail("Involuntary FOLLOWING_TAIL -> USER_BROWSED_UP drop at step " + step + " (op=" + op + ")");
+                Assertions.fail("Involuntary FOLLOWING_TAIL -> USER_BROWSED_UP drop at step " + step + " (op=" + op + ")");
             }
 
             if (ctrl.mode() == Mode.FOLLOWING_TAIL && ctrl.globalAutoFollow()) {
-                Assert.assertEquals(ctrl.unreadLines(), 0, "Non-zero unreadLines in FOLLOWING_TAIL at step " + step);
-                Assert.assertFalse(ctrl.isJumpPillVisible(), "Jump pill visible in FOLLOWING_TAIL at step " + step);
+                Assertions.assertThat(ctrl.unreadLines()).as("%s", "Non-zero unreadLines in FOLLOWING_TAIL at step " + step).isEqualTo(0);
+                Assertions.assertThat(ctrl.isJumpPillVisible()).as("%s", "Jump pill visible in FOLLOWING_TAIL at step " + step).isFalse();
             }
 
             if (ctrl.mode() == Mode.USER_BROWSED_UP && !lv.committedLines.isEmpty()) {
                 if (lv.firstVis < 0 || lv.firstVis >= lv.committedLines.size()) {
                     anchorDriftViolations++;
-                    Assert.fail("Out-of-bounds anchor index " + lv.firstVis + " at step " + step);
+                    Assertions.fail("Out-of-bounds anchor index " + lv.firstVis + " at step " + step);
                 }
             }
         }
 
-        Assert.assertEquals(involuntaryTailDrops, 0);
-        Assert.assertEquals(anchorDriftViolations, 0);
+        Assertions.assertThat(involuntaryTailDrops).isEqualTo(0);
+        Assertions.assertThat(anchorDriftViolations).isEqualTo(0);
     }
 
     private static void flushPausedIfAny(TerminalScrollController ctrl, SimulatedListView lv) {
@@ -488,7 +483,7 @@ public final class TerminalScrollControllerFuzzTest {
                 }
             }
             if (exactIdx >= 0) {
-                Assert.assertEquals(resolved, exactIdx, "Anchor drifted from exact lineId!");
+                Assertions.assertThat(resolved).as("%s", "Anchor drifted from exact lineId!").isEqualTo(exactIdx);
             }
             lv.pinnedAtBottom = false;
             lv.setSelectionFromTop(resolved, preAnchor.topOffsetPx());
@@ -506,9 +501,7 @@ public final class TerminalScrollControllerFuzzTest {
             if (id > 0L) {
                 boolean prevWrappedSamePara = (i > 0 && lines.get(i - 1).lineId() == id && lines.get(i - 1).softWrapped());
                 if (!prevWrappedSamePara && id != prevId) {
-                    Assert.assertTrue(
-                            seenHardParagraphIds.add(id),
-                            "Duplicate non-contiguous positive lineId " + id + " at step " + step);
+                    Assertions.assertThat(seenHardParagraphIds.add(id)).as("%s", "Duplicate non-contiguous positive lineId " + id + " at step " + step).isTrue();
                 }
                 prevId = id;
             }
@@ -525,15 +518,15 @@ public final class TerminalScrollControllerFuzzTest {
         ctrl.setScrollAnchor(anchor);
         ctrl.onGestureEndedBeforeFlush(false);
         ctrl.onOutputSnapshotCommitted(12, false);
-        Assert.assertEquals(ctrl.mode(), Mode.USER_BROWSED_UP);
-        Assert.assertEquals(ctrl.unreadLines(), 12);
-        Assert.assertFalse(ctrl.isInteractionHold());
+        Assertions.assertThat(ctrl.mode()).isEqualTo(Mode.USER_BROWSED_UP);
+        Assertions.assertThat(ctrl.unreadLines()).isEqualTo(12);
+        Assertions.assertThat(ctrl.isInteractionHold()).isFalse();
 
         // Passive layout/reflow/erase tick reporting atBottom=true while !isInteractionHold must NOT repin.
         ctrl.onGestureScrollObserved(true);
-        Assert.assertEquals(ctrl.mode(), Mode.USER_BROWSED_UP);
-        Assert.assertEquals(ctrl.unreadLines(), 12);
-        Assert.assertNotNull(ctrl.scrollAnchor());
+        Assertions.assertThat(ctrl.mode()).isEqualTo(Mode.USER_BROWSED_UP);
+        Assertions.assertThat(ctrl.unreadLines()).isEqualTo(12);
+        Assertions.assertThat(ctrl.scrollAnchor()).isNotNull();
     }
 
     @Test
@@ -543,21 +536,21 @@ public final class TerminalScrollControllerFuzzTest {
         // Clear screen + scrollback and draw only 1 sparse footer row.
         buf.feedBytes("\u001B[2J\u001B[3J\u001B[HFooter row 0".getBytes(StandardCharsets.UTF_8));
         long t0 = System.nanoTime();
-        Assert.assertTrue(buf.isHoldingShadowEraseFreeze(t0));
+        Assertions.assertThat(buf.isHoldingShadowEraseFreeze(t0)).isTrue();
         // Past 80ms quiet window (200ms) sparse single-row redraw must still hold pre-erase snapshot.
-        Assert.assertTrue(buf.isHoldingShadowEraseFreeze(t0 + 200_000_000L));
-        Assert.assertTrue(buf.nextPendingFreezeExpiryDelayMs(t0 + 200_000_000L) > 0L);
+        Assertions.assertThat(buf.isHoldingShadowEraseFreeze(t0 + 200_000_000L)).isTrue();
+        Assertions.assertThat(buf.nextPendingFreezeExpiryDelayMs(t0 + 200_000_000L) > 0L).isTrue();
 
         // Once >= 2 rows repaint and 80ms quiet elapses, freeze releases cleanly.
         buf.feedBytes("\r\nline2 repainted".getBytes(StandardCharsets.UTF_8));
         long tRepaint = System.nanoTime();
-        Assert.assertFalse(buf.isHoldingShadowEraseFreeze(tRepaint + 120_000_000L));
+        Assertions.assertThat(buf.isHoldingShadowEraseFreeze(tRepaint + 120_000_000L)).isFalse();
 
         // Explicit clear with 0/1 row still releases cleanly once 800ms max hold elapses.
         buf.feedBytes("\r\nline3\r\nline4\r\n".getBytes(StandardCharsets.UTF_8));
         buf.feedBytes("\u001B[2J\u001B[3J\u001B[H".getBytes(StandardCharsets.UTF_8));
         long tClear = System.nanoTime();
-        Assert.assertTrue(buf.isHoldingShadowEraseFreeze(tClear + 200_000_000L));
-        Assert.assertFalse(buf.isHoldingShadowEraseFreeze(tClear + 850_000_000L));
+        Assertions.assertThat(buf.isHoldingShadowEraseFreeze(tClear + 200_000_000L)).isTrue();
+        Assertions.assertThat(buf.isHoldingShadowEraseFreeze(tClear + 850_000_000L)).isFalse();
     }
 }

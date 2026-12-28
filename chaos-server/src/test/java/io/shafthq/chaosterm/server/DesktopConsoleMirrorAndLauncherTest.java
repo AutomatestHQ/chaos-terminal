@@ -1,10 +1,6 @@
 package io.shafthq.chaosterm.server;
 
-import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertFalse;
-import static org.testng.Assert.assertNotNull;
-import static org.testng.Assert.assertTrue;
-import static org.testng.Assert.expectThrows;
+import org.assertj.core.api.Assertions;
 
 import io.shafthq.chaosterm.core.SessionSummary;
 import java.io.ByteArrayOutputStream;
@@ -101,13 +97,13 @@ public final class DesktopConsoleMirrorAndLauncherTest {
             ServerRetrospectiveStore retro = ServerRetrospectiveStore.inMemory();
             try (DesktopConsoleMirrorServer server =
                     new DesktopConsoleMirrorServer(host, tempDir.resolve("tokens"), 65_536, 8, retro)) {
-                assertTrue(server.boundLoopbackPort() > 0);
+                Assertions.assertThat(server.boundLoopbackPort() > 0).isTrue();
 
                 DesktopConsoleMirrorServer.AttachGrant grant = server.createAttachGrant("sess-1", true);
-                assertTrue(Files.isRegularFile(grant.tokenFile()));
+                Assertions.assertThat(Files.isRegularFile(grant.tokenFile())).isTrue();
                 if (grant.tokenFile().getFileSystem().supportedFileAttributeViews().contains("posix")) {
                     Set<PosixFilePermission> perms = Files.getPosixFilePermissions(grant.tokenFile());
-                    assertEquals(perms, Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+                    Assertions.assertThat(perms).isEqualTo(Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
                 }
                 UserPrincipal dummyPrincipal = new UserPrincipal() {
                     @Override
@@ -116,10 +112,10 @@ public final class DesktopConsoleMirrorAndLauncherTest {
                     }
                 };
                 AclEntry acl = DesktopConsoleMirrorServer.buildOwnerOnlyAclEntry(dummyPrincipal, false);
-                assertEquals(acl.principal().getName(), "WORKSTATION\\Owner");
+                Assertions.assertThat(acl.principal().getName()).isEqualTo("WORKSTATION\\Owner");
 
                 String tokenHex = Files.readString(grant.tokenFile(), StandardCharsets.US_ASCII).trim();
-                assertEquals(tokenHex.length(), 64);
+                Assertions.assertThat(tokenHex.length()).isEqualTo(64);
 
                 // Wrong token must be rejected without consuming the valid grant
                 try (Socket badSock = new Socket("127.0.0.1", server.boundLoopbackPort())) {
@@ -132,8 +128,8 @@ public final class DesktopConsoleMirrorAndLauncherTest {
                     badOut.flush();
                     byte[] ack = new byte[10];
                     badIn.readFully(ack);
-                    assertEquals(new String(ack, 0, 8, StandardCharsets.US_ASCII), "CHAOSDOK");
-                    assertEquals(ack[8], (byte) 0x01);
+                    Assertions.assertThat(new String(ack, 0, 8, StandardCharsets.US_ASCII)).isEqualTo("CHAOSDOK");
+                    Assertions.assertThat(ack[8]).isEqualTo((byte) 0x01);
                 }
 
                 // Valid handshake succeeds and deletes token file on server side too
@@ -148,9 +144,9 @@ public final class DesktopConsoleMirrorAndLauncherTest {
 
                     byte[] ack = new byte[10];
                     in.readFully(ack);
-                    assertEquals(new String(ack, 0, 8, StandardCharsets.US_ASCII), "CHAOSDOK");
-                    assertEquals(ack[8], (byte) 0x00);
-                    assertFalse(Files.exists(grant.tokenFile()), "Consumed token file must be deleted");
+                    Assertions.assertThat(new String(ack, 0, 8, StandardCharsets.US_ASCII)).isEqualTo("CHAOSDOK");
+                    Assertions.assertThat(ack[8]).isEqualTo((byte) 0x00);
+                    Assertions.assertThat(Files.exists(grant.tokenFile())).as("%s", "Consumed token file must be deleted").isFalse();
 
                     // Replay attempt with the same token must be rejected
                     try (Socket replaySock = new Socket("127.0.0.1", server.boundLoopbackPort())) {
@@ -163,15 +159,15 @@ public final class DesktopConsoleMirrorAndLauncherTest {
                         rOut.flush();
                         byte[] rAck = new byte[10];
                         rIn.readFully(rAck);
-                        assertEquals(rAck[8], (byte) 0x01);
+                        Assertions.assertThat(rAck[8]).isEqualTo((byte) 0x01);
                     }
 
                     // Read initial scrollback OP_DATA
-                    assertEquals(in.readByte(), DesktopConsoleMirrorServer.OP_DATA);
+                    Assertions.assertThat(in.readByte()).isEqualTo(DesktopConsoleMirrorServer.OP_DATA);
                     int rLen = in.readInt();
                     byte[] rBuf = new byte[rLen];
                     in.readFully(rBuf);
-                    assertEquals(new String(rBuf, StandardCharsets.UTF_8), "INITIAL_SCROLLBACK\r\n");
+                    Assertions.assertThat(new String(rBuf, StandardCharsets.UTF_8)).isEqualTo("INITIAL_SCROLLBACK\r\n");
 
                     // Send client input & clamped resize + ping
                     byte[] kb = "echo hello\r".getBytes(StandardCharsets.UTF_8);
@@ -189,35 +185,35 @@ public final class DesktopConsoleMirrorAndLauncherTest {
                     out.write(new byte[]{1, 2, 3, 4});
                     out.flush();
 
-                    assertTrue(host.inputLatch.await(3, TimeUnit.SECONDS));
-                    assertTrue(host.resizeLatch.await(3, TimeUnit.SECONDS));
-                    assertEquals(host.receivedInput.toString(StandardCharsets.UTF_8), "echo hello\r");
-                    assertEquals(host.lastCols.get(), 240);
-                    assertEquals(host.lastRows.get(), 5);
+                    Assertions.assertThat(host.inputLatch.await(3, TimeUnit.SECONDS)).isTrue();
+                    Assertions.assertThat(host.resizeLatch.await(3, TimeUnit.SECONDS)).isTrue();
+                    Assertions.assertThat(host.receivedInput.toString(StandardCharsets.UTF_8)).isEqualTo("echo hello\r");
+                    Assertions.assertThat(host.lastCols.get()).isEqualTo(240);
+                    Assertions.assertThat(host.lastRows.get()).isEqualTo(5);
 
-                    assertEquals(in.readByte(), DesktopConsoleMirrorServer.OP_PONG);
-                    assertEquals(in.readInt(), 4);
+                    Assertions.assertThat(in.readByte()).isEqualTo(DesktopConsoleMirrorServer.OP_PONG);
+                    Assertions.assertThat(in.readInt()).isEqualTo(4);
                     byte[] pongPayload = new byte[4];
                     in.readFully(pongPayload);
-                    assertEquals(pongPayload, new byte[]{1, 2, 3, 4});
+                    Assertions.assertThat(pongPayload).isEqualTo(new byte[]{1, 2, 3, 4});
 
                     // Live output followed by server-side exit(42) must NOT trigger onDesktopWindowClosed
                     host.emitLiveChunk("LIVE_LINE\r\n");
                     server.notifySessionExited("sess-1", 42);
 
-                    assertEquals(in.readByte(), DesktopConsoleMirrorServer.OP_DATA);
+                    Assertions.assertThat(in.readByte()).isEqualTo(DesktopConsoleMirrorServer.OP_DATA);
                     int liveLen = in.readInt();
                     byte[] liveBytes = new byte[liveLen];
                     in.readFully(liveBytes);
-                    assertEquals(new String(liveBytes, StandardCharsets.UTF_8), "LIVE_LINE\r\n");
+                    Assertions.assertThat(new String(liveBytes, StandardCharsets.UTF_8)).isEqualTo("LIVE_LINE\r\n");
 
-                    assertEquals(in.readByte(), DesktopConsoleMirrorServer.OP_EXIT);
-                    assertEquals(in.readInt(), 4);
-                    assertEquals(in.readInt(), 42);
+                    Assertions.assertThat(in.readByte()).isEqualTo(DesktopConsoleMirrorServer.OP_EXIT);
+                    Assertions.assertThat(in.readInt()).isEqualTo(4);
+                    Assertions.assertThat(in.readInt()).isEqualTo(42);
                 }
 
-                assertFalse(host.windowClosedLatch.await(150, TimeUnit.MILLISECONDS));
-                assertEquals(host.closedWindowSession.get(), "");
+                Assertions.assertThat(host.windowClosedLatch.await(150, TimeUnit.MILLISECONDS)).isFalse();
+                Assertions.assertThat(host.closedWindowSession.get()).isEqualTo("");
             }
         } finally {
             deleteRecursivelyQuietly(tempDir);
@@ -244,23 +240,23 @@ public final class DesktopConsoleMirrorAndLauncherTest {
                     out.flush();
                     byte[] ack = new byte[10];
                     in.readFully(ack);
-                    assertEquals(ack[8], (byte) 0x00);
+                    Assertions.assertThat(ack[8]).isEqualTo((byte) 0x00);
 
                     out.writeByte(DesktopConsoleMirrorServer.OP_WINDOW_CLOSED);
                     out.writeInt(0);
                     out.flush();
                 }
-                assertTrue(host.windowClosedLatch.await(3, TimeUnit.SECONDS));
-                assertEquals(host.closedWindowSession.get(), "sess-1");
+                Assertions.assertThat(host.windowClosedLatch.await(3, TimeUnit.SECONDS)).isTrue();
+                Assertions.assertThat(host.closedWindowSession.get()).isEqualTo("sess-1");
 
                 Path attachPy = tempDir.resolve("posix_desktop_attach.py");
                 try (var inRes = PtySessionManager.class.getResourceAsStream(
                         PtySessionManager.POSIX_DESKTOP_ATTACH_RESOURCE)) {
-                    assertNotNull(inRes);
+                    Assertions.assertThat(inRes).isNotNull();
                     Files.write(attachPy, inRes.readAllBytes());
                 }
                 DesktopConsoleMirrorServer.AttachGrant g2 = server.createAttachGrant("sess-1", false);
-                assertTrue(Files.exists(g2.tokenFile()));
+                Assertions.assertThat(Files.exists(g2.tokenFile())).isTrue();
 
                 ProcessBuilder pb = new ProcessBuilder(
                         PtySessionManager.resolvePython3BinaryPath(),
@@ -282,10 +278,10 @@ public final class DesktopConsoleMirrorAndLauncherTest {
                             20L,
                             "posix_desktop_attach.py must complete CHAOSDM1 handshake and subscribe");
                     server.notifySessionExited("sess-1", 42);
-                    assertTrue(proc.waitFor(4, TimeUnit.SECONDS));
-                    assertEquals(proc.exitValue(), 42);
+                    Assertions.assertThat(proc.waitFor(4, TimeUnit.SECONDS)).isTrue();
+                    Assertions.assertThat(proc.exitValue()).isEqualTo(42);
                     String stdout = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-                    assertTrue(stdout.contains("INITIAL_SCROLLBACK"));
+                    Assertions.assertThat(stdout.contains("INITIAL_SCROLLBACK")).isTrue();
                 } finally {
                     proc.destroyForcibly();
                 }
@@ -300,8 +296,8 @@ public final class DesktopConsoleMirrorAndLauncherTest {
             try (PtySessionManager mgr = new PtySessionManager(rt)) {
                 SessionSummary summary = mgr.startSession(
                         "mirror-live", tempDir.toString(), 80, 24, "/bin/sh", "pty", true);
-                assertNotNull(summary.sessionId());
-                assertTrue(mgr.stopSession(summary.sessionId(), true));
+                Assertions.assertThat(summary.sessionId()).isNotNull();
+                Assertions.assertThat(mgr.stopSession(summary.sessionId(), true)).isTrue();
             }
         } finally {
             deleteRecursivelyQuietly(tempDir);
@@ -312,29 +308,25 @@ public final class DesktopConsoleMirrorAndLauncherTest {
     public void testLauncherSanitizationWindowsSession0AndCrossOsArgvVectors() throws Exception {
         String hostile = "--flag & alpha | beta ; `gamma` $delta \"quote\" 'sq' %VAR% ^! (p) <t> \\ /\r\n";
         String safeTitle = DesktopTerminalLauncher.sanitizeWindowTitle(hostile);
-        assertTrue(safeTitle.endsWith(DesktopTerminalLauncher.TITLE_SUFFIX));
-        assertFalse(safeTitle.startsWith("-"));
+        Assertions.assertThat(safeTitle.endsWith(DesktopTerminalLauncher.TITLE_SUFFIX)).isTrue();
+        Assertions.assertThat(safeTitle.startsWith("-")).isFalse();
         for (char bad : "&|;^%!\"'`$<>()\\/\r\n".toCharArray()) {
-            assertEquals(safeTitle.indexOf(bad), -1, "Metacharacter leaked into title: " + bad);
+            Assertions.assertThat(safeTitle.indexOf(bad)).as("%s", "Metacharacter leaked into title: " + bad).isEqualTo(-1);
         }
 
-        expectThrows(
-                IllegalArgumentException.class,
-                () -> DesktopTerminalLauncher.validateConfiguredDesktopTerminal("wt & custom"));
-        expectThrows(
-                IllegalArgumentException.class,
-                () -> DesktopTerminalLauncher.validateConfiguredDesktopTerminal("--flag-injection"));
-        assertEquals(DesktopTerminalLauncher.validateConfiguredDesktopTerminal("WT.EXE"), "wt");
-        assertEquals(DesktopTerminalLauncher.validateConfiguredDesktopTerminal("headless"), "headless");
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> DesktopTerminalLauncher.validateConfiguredDesktopTerminal("wt & custom")).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> DesktopTerminalLauncher.validateConfiguredDesktopTerminal("--flag-injection")).actual();
+        Assertions.assertThat(DesktopTerminalLauncher.validateConfiguredDesktopTerminal("WT.EXE")).isEqualTo("wt");
+        Assertions.assertThat(DesktopTerminalLauncher.validateConfiguredDesktopTerminal("headless")).isEqualTo("headless");
 
-        assertTrue(DesktopTerminalLauncher.isWindowsNonInteractiveSession0(
-                Map.of("SESSIONNAME", "Services", "USERNAME", "svc")));
-        assertTrue(DesktopTerminalLauncher.isWindowsNonInteractiveSession0(
-                Map.of("USERNAME", "SYSTEM", "USERDOMAIN", "NT AUTHORITY")));
-        assertFalse(DesktopTerminalLauncher.isWindowsNonInteractiveSession0(
-                Map.of("SESSIONNAME", "Console", "USERNAME", "Developer")));
-        assertFalse(DesktopTerminalLauncher.isWindowsNonInteractiveSession0(
-                Map.of("SESSIONNAME", "RDP-Tcp#2", "USERNAME", "Developer")));
+        Assertions.assertThat(DesktopTerminalLauncher.isWindowsNonInteractiveSession0(
+                Map.of("SESSIONNAME", "Services", "USERNAME", "svc"))).isTrue();
+        Assertions.assertThat(DesktopTerminalLauncher.isWindowsNonInteractiveSession0(
+                Map.of("USERNAME", "SYSTEM", "USERDOMAIN", "NT AUTHORITY"))).isTrue();
+        Assertions.assertThat(DesktopTerminalLauncher.isWindowsNonInteractiveSession0(
+                Map.of("SESSIONNAME", "Console", "USERNAME", "Developer"))).isFalse();
+        Assertions.assertThat(DesktopTerminalLauncher.isWindowsNonInteractiveSession0(
+                Map.of("SESSIONNAME", "RDP-Tcp#2", "USERNAME", "Developer"))).isFalse();
 
         Path s0Dir = Files.createTempDirectory("chaosterm-s0-retro-");
         try {
@@ -347,36 +339,26 @@ public final class DesktopConsoleMirrorAndLauncherTest {
                     "",
                     Map.of("SESSIONNAME", "Services"),
                     retro);
-            assertTrue(Files.readString(retro.activeLogPath(), StandardCharsets.UTF_8).contains("WIN_SESSION0_HEADLESS"));
+            Assertions.assertThat(Files.readString(retro.activeLogPath(), StandardCharsets.UTF_8).contains("WIN_SESSION0_HEADLESS")).isTrue();
         } finally {
             deleteRecursivelyQuietly(s0Dir);
         }
 
-        assertEquals(
-                DesktopTerminalLauncher.probeCapability(
+        Assertions.assertThat(DesktopTerminalLauncher.probeCapability(
                                 "", "Windows 11", Map.of("SESSIONNAME", "Services"))
-                        .desktopGuiMode(),
-                DesktopTerminalLauncher.MODE_HEADLESS_ONLY);
-        assertEquals(
-                DesktopTerminalLauncher.probeCapability(
+                        .desktopGuiMode()).isEqualTo(DesktopTerminalLauncher.MODE_HEADLESS_ONLY);
+        Assertions.assertThat(DesktopTerminalLauncher.probeCapability(
                                 "wt", "Windows 11", Map.of("SESSIONNAME", "Console"))
-                        .desktopGuiMode(),
-                DesktopTerminalLauncher.MODE_WINDOWS_WT);
-        assertEquals(
-                DesktopTerminalLauncher.probeCapability(
+                        .desktopGuiMode()).isEqualTo(DesktopTerminalLauncher.MODE_WINDOWS_WT);
+        Assertions.assertThat(DesktopTerminalLauncher.probeCapability(
                                 "conhost", "Windows 11", Map.of("SESSIONNAME", "Console"))
-                        .desktopGuiMode(),
-                DesktopTerminalLauncher.MODE_WINDOWS_CONHOST);
-        assertEquals(
-                DesktopTerminalLauncher.probeCapability(
+                        .desktopGuiMode()).isEqualTo(DesktopTerminalLauncher.MODE_WINDOWS_CONHOST);
+        Assertions.assertThat(DesktopTerminalLauncher.probeCapability(
                                 "", "Mac OS X", Map.of("TERM_PROGRAM", "Apple_Terminal"))
-                        .desktopGuiMode(),
-                DesktopTerminalLauncher.MODE_MACOS_OSASCRIPT);
-        assertEquals(
-                DesktopTerminalLauncher.probeCapability(
+                        .desktopGuiMode()).isEqualTo(DesktopTerminalLauncher.MODE_MACOS_OSASCRIPT);
+        Assertions.assertThat(DesktopTerminalLauncher.probeCapability(
                                 "headless", "Linux", Map.of("DISPLAY", ":0"))
-                        .desktopGuiMode(),
-                DesktopTerminalLauncher.MODE_HEADLESS_ONLY);
+                        .desktopGuiMode()).isEqualTo(DesktopTerminalLauncher.MODE_HEADLESS_ONLY);
 
         Path fakePs1 = Path.of("C:\\state\\bridges\\windows_desktop_attach.ps1");
         List<List<String>> winCmds = DesktopTerminalLauncher.buildWindowsLaunchCandidates(
@@ -386,119 +368,85 @@ public final class DesktopConsoleMirrorAndLauncherTest {
                 54321,
                 "wt",
                 Map.of("SESSIONNAME", "Console"));
-        assertFalse(winCmds.isEmpty());
-        assertEquals(winCmds.get(0).get(0), "wt.exe");
+        Assertions.assertThat(winCmds.isEmpty()).isFalse();
+        Assertions.assertThat(winCmds.get(0).get(0)).isEqualTo("wt.exe");
         for (List<String> argv : winCmds) {
             String joined = String.join(" ", argv);
-            assertFalse(joined.contains("CHAOS_DESKTOP_ATTACH_TOKEN_FILE"));
-            assertFalse(joined.contains(".tok"));
+            Assertions.assertThat(joined.contains("CHAOS_DESKTOP_ATTACH_TOKEN_FILE")).isFalse();
+            Assertions.assertThat(joined.contains(".tok")).isFalse();
         }
 
         Path macScript = Path.of("/tmp/macos-launch-1.sh");
         List<String> osaTerm = DesktopTerminalLauncher.buildMacOsOsascriptCommand(false, macScript);
-        assertEquals(osaTerm.get(0), "/usr/bin/osascript");
-        assertTrue(osaTerm.contains("on run argv"));
-        assertEquals(osaTerm.get(osaTerm.size() - 2), "--");
-        assertEquals(osaTerm.get(osaTerm.size() - 1), macScript.toString());
+        Assertions.assertThat(osaTerm.get(0)).isEqualTo("/usr/bin/osascript");
+        Assertions.assertThat(osaTerm.contains("on run argv")).isTrue();
+        Assertions.assertThat(osaTerm.get(osaTerm.size() - 2)).isEqualTo("--");
+        Assertions.assertThat(osaTerm.get(osaTerm.size() - 1)).isEqualTo(macScript.toString());
 
-        assertEquals(PtySessionManager.windowsConptyBridgeResourceSha256().length(), 64);
-        assertEquals(PtySessionManager.windowsDesktopAttachResourceSha256().length(), 64);
-        assertEquals(PtySessionManager.posixDesktopAttachResourceSha256().length(), 64);
+        Assertions.assertThat(PtySessionManager.windowsConptyBridgeResourceSha256().length()).isEqualTo(64);
+        Assertions.assertThat(PtySessionManager.windowsDesktopAttachResourceSha256().length()).isEqualTo(64);
+        Assertions.assertThat(PtySessionManager.posixDesktopAttachResourceSha256().length()).isEqualTo(64);
     }
 
     @Test
     public void testMirrorZeroInlineJsCspAndBytePinnedAssets() {
-        assertTrue(DesktopConsoleMirrorServer.STRICT_MIRROR_CSP.contains("script-src 'self'"));
-        assertFalse(DesktopConsoleMirrorServer.STRICT_MIRROR_CSP.contains("unsafe-inline"));
-        assertFalse(DesktopConsoleMirrorServer.STRICT_MIRROR_CSP.contains("unsafe-eval"));
-        assertEquals(
-                DesktopConsoleMirrorServer.STRICT_MIRROR_SECURITY_HEADERS.get("Content-Security-Policy"),
-                DesktopConsoleMirrorServer.STRICT_MIRROR_CSP);
-        assertEquals(
-                DesktopConsoleMirrorServer.STRICT_MIRROR_SECURITY_HEADERS.get("X-Content-Type-Options"),
-                "nosniff");
+        Assertions.assertThat(DesktopConsoleMirrorServer.STRICT_MIRROR_CSP.contains("script-src 'self'")).isTrue();
+        Assertions.assertThat(DesktopConsoleMirrorServer.STRICT_MIRROR_CSP.contains("unsafe-inline")).isFalse();
+        Assertions.assertThat(DesktopConsoleMirrorServer.STRICT_MIRROR_CSP.contains("unsafe-eval")).isFalse();
+        Assertions.assertThat(DesktopConsoleMirrorServer.STRICT_MIRROR_SECURITY_HEADERS.get("Content-Security-Policy")).isEqualTo(DesktopConsoleMirrorServer.STRICT_MIRROR_CSP);
+        Assertions.assertThat(DesktopConsoleMirrorServer.STRICT_MIRROR_SECURITY_HEADERS.get("X-Content-Type-Options")).isEqualTo("nosniff");
 
         // Clean external-only HTML passes
         DesktopConsoleMirrorServer.assertZeroInlineJsHtml(
                 "<!doctype html><html><head><script src=\"/assets/mirror.js\"></script></head><body>OK</body></html>");
 
         // Inline script, on* attribute, quoted '>' bypass, entity/tab obfuscation, srcdoc, script body fail closed
-        expectThrows(
-                SecurityException.class,
-                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<script>alert(1)</script>"));
-        expectThrows(
-                SecurityException.class,
-                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<script src=\"/m.js\">alert(1)</script>"));
-        expectThrows(
-                SecurityException.class,
-                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<button onclick=\"run()\">Go</button>"));
-        expectThrows(
-                SecurityException.class,
-                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<img alt=\">\" onclick=\"alert(1)\">"));
-        expectThrows(
-                SecurityException.class,
-                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<a href=\"javascript:void(0)\">x</a>"));
-        expectThrows(
-                SecurityException.class,
-                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<a href=\"&#106;ava&#x09;script:alert(1)\">x</a>"));
-        expectThrows(
-                SecurityException.class,
-                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<iframe srcdoc=\"&lt;script&gt;1&lt;/script&gt;\"></iframe>"));
-        expectThrows(
-                SecurityException.class,
-                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<button formaction=\"vbscript:msgbox(1)\">x</button>"));
-        expectThrows(
-                SecurityException.class,
-                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<!--><script>alert(1)</script><!-- -->"));
-        expectThrows(
-                SecurityException.class,
-                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<!---><script>alert(1)</script><!-- -->"));
-        expectThrows(
-                SecurityException.class,
-                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<!-- x --!><script>alert(1)</script><!-- -->"));
-        expectThrows(
-                SecurityException.class,
-                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<a href=\"&#00000000000106;avascript:alert(1)\">x</a>"));
-        expectThrows(
-                SecurityException.class,
-                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<script src=\"/a.js\"/>alert(1)</script>"));
-        expectThrows(
-                SecurityException.class,
-                () -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<script src=\"\" src=\"/safe.js\">alert(1)</script>"));
+        Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<script>alert(1)</script>")).actual();
+        Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<script src=\"/m.js\">alert(1)</script>")).actual();
+        Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<button onclick=\"run()\">Go</button>")).actual();
+        Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<img alt=\">\" onclick=\"alert(1)\">")).actual();
+        Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<a href=\"javascript:void(0)\">x</a>")).actual();
+        Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<a href=\"&#106;ava&#x09;script:alert(1)\">x</a>")).actual();
+        Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<iframe srcdoc=\"&lt;script&gt;1&lt;/script&gt;\"></iframe>")).actual();
+        Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<button formaction=\"vbscript:msgbox(1)\">x</button>")).actual();
+        Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<!--><script>alert(1)</script><!-- -->")).actual();
+        Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<!---><script>alert(1)</script><!-- -->")).actual();
+        Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<!-- x --!><script>alert(1)</script><!-- -->")).actual();
+        Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<a href=\"&#00000000000106;avascript:alert(1)\">x</a>")).actual();
+        Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<script src=\"/a.js\"/>alert(1)</script>")).actual();
+        Assertions.assertThatExceptionOfType(SecurityException.class).isThrownBy(() -> DesktopConsoleMirrorServer.assertZeroInlineJsHtml("<script src=\"\" src=\"/safe.js\">alert(1)</script>")).actual();
 
         // Constant-time byte-pinned asset verification
         byte[] asset = "console.log('pinned');".getBytes(StandardCharsets.UTF_8);
         String pin = DesktopConsoleMirrorServer.sha256PinAsset(asset);
-        assertEquals(pin.length(), 64);
-        assertTrue(DesktopConsoleMirrorServer.verifyBytePinnedAsset(asset, pin));
-        assertFalse(DesktopConsoleMirrorServer.verifyBytePinnedAsset("tampered".getBytes(StandardCharsets.UTF_8), pin));
-        assertFalse(DesktopConsoleMirrorServer.verifyBytePinnedAsset(asset, "not-a-sha"));
+        Assertions.assertThat(pin.length()).isEqualTo(64);
+        Assertions.assertThat(DesktopConsoleMirrorServer.verifyBytePinnedAsset(asset, pin)).isTrue();
+        Assertions.assertThat(DesktopConsoleMirrorServer.verifyBytePinnedAsset("tampered".getBytes(StandardCharsets.UTF_8), pin)).isFalse();
+        Assertions.assertThat(DesktopConsoleMirrorServer.verifyBytePinnedAsset(asset, "not-a-sha")).isFalse();
     }
 
 
     @Test
     public void testQuickTunnelExtractorIgnoresApiTrycloudflareAndGuiLauncherPreventsSigpipe() throws Exception {
-        assertTrue(ChaosDaemonMain.extractQuickTunnelWssUrl(
-                "2026-12-15T15:22:30Z INF Requesting new quick Tunnel on https://api.trycloudflare.com").isEmpty());
-        assertTrue(ChaosDaemonMain.extractQuickTunnelWssUrl(
-                "2026-12-15T15:22:36Z ERR failed to request quick Tunnel: Post \"https://api.trycloudflare.com/tunnel\": context deadline exceeded").isEmpty());
-        assertEquals(
-                ChaosDaemonMain.extractQuickTunnelWssUrl(
-                        "2026-12-15T15:56:11Z INF |  https://link-revolutionary-knee-waters.trycloudflare.com  |").orElse(""),
-                "wss://link-revolutionary-knee-waters.trycloudflare.com");
+        Assertions.assertThat(ChaosDaemonMain.extractQuickTunnelWssUrl(
+                "2026-12-15T15:22:30Z INF Requesting new quick Tunnel on https://api.trycloudflare.com").isEmpty()).isTrue();
+        Assertions.assertThat(ChaosDaemonMain.extractQuickTunnelWssUrl(
+                "2026-12-15T15:22:36Z ERR failed to request quick Tunnel: Post \"https://api.trycloudflare.com/tunnel\": context deadline exceeded").isEmpty()).isTrue();
+        Assertions.assertThat(ChaosDaemonMain.extractQuickTunnelWssUrl(
+                        "2026-12-15T15:56:11Z INF |  https://link-revolutionary-knee-waters.trycloudflare.com  |").orElse("")).isEqualTo("wss://link-revolutionary-knee-waters.trycloudflare.com");
 
         Map<String, String> parsedEnv = DesktopTerminalLauncher.parseSystemdShowEnvironmentOutput(
                 "DISPLAY=:0\nDBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus\nXAUTHORITY=/home/dev/.Xauthority\nUNSAFE=ignored\n");
-        assertEquals(parsedEnv.get("DISPLAY"), ":0");
-        assertEquals(parsedEnv.get("DBUS_SESSION_BUS_ADDRESS"), "unix:path=/run/user/1000/bus");
-        assertEquals(parsedEnv.get("XAUTHORITY"), "/home/dev/.Xauthority");
-        assertFalse(parsedEnv.containsKey("UNSAFE"));
+        Assertions.assertThat(parsedEnv.get("DISPLAY")).isEqualTo(":0");
+        Assertions.assertThat(parsedEnv.get("DBUS_SESSION_BUS_ADDRESS")).isEqualTo("unix:path=/run/user/1000/bus");
+        Assertions.assertThat(parsedEnv.get("XAUTHORITY")).isEqualTo("/home/dev/.Xauthority");
+        Assertions.assertThat(parsedEnv.containsKey("UNSAFE")).isFalse();
 
         ProcessBuilder pbCheck = new ProcessBuilder("echo", "ok");
         DesktopTerminalLauncher.configureDetachedGuiProcessIo(pbCheck, PtySessionManager.isWindowsHost());
-        assertEquals(pbCheck.redirectOutput(), ProcessBuilder.Redirect.DISCARD);
-        assertEquals(pbCheck.redirectError(), ProcessBuilder.Redirect.DISCARD);
-        assertFalse(pbCheck.redirectErrorStream());
+        Assertions.assertThat(pbCheck.redirectOutput()).isEqualTo(ProcessBuilder.Redirect.DISCARD);
+        Assertions.assertThat(pbCheck.redirectError()).isEqualTo(ProcessBuilder.Redirect.DISCARD);
+        Assertions.assertThat(pbCheck.redirectErrorStream()).isFalse();
 
         if (!PtySessionManager.isWindowsHost()) {
             Path markerDir = Files.createTempDirectory("chaosterm-sigpipe-detach-");
@@ -516,9 +464,9 @@ public final class DesktopConsoleMirrorAndLauncherTest {
                 ProcessBuilder pb = new ProcessBuilder(detachedCmd);
                 DesktopTerminalLauncher.configureDetachedGuiProcessIo(pb, false);
                 Process child = pb.start();
-                assertTrue(child.waitFor(5, TimeUnit.SECONDS));
-                assertEquals(child.exitValue(), 0);
-                assertEquals(Files.readString(markerFile, StandardCharsets.UTF_8), "OK");
+                Assertions.assertThat(child.waitFor(5, TimeUnit.SECONDS)).isTrue();
+                Assertions.assertThat(child.exitValue()).isEqualTo(0);
+                Assertions.assertThat(Files.readString(markerFile, StandardCharsets.UTF_8)).isEqualTo("OK");
             } finally {
                 deleteRecursivelyQuietly(markerDir);
             }

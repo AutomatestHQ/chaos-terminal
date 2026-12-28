@@ -2,7 +2,7 @@ package io.shafthq.chaosterm.core;
 
 import java.util.List;
 import java.util.Map;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -18,8 +18,8 @@ public final class StrictJsonDuplicateKeyTest {
                         "{\"allowSudo\":true,\"a\":{\"x\":1},\"b\":{\"x\":2},\"arr\":[{\"k\":1},{\"k\":2}]}",
                         4096,
                         8);
-        Assert.assertEquals(StrictJson.optBool(parsed, "allowSudo"), Boolean.TRUE);
-        Assert.assertEquals(((List<?>) parsed.get("arr")).size(), 2);
+        Assertions.assertThat(StrictJson.optBool(parsed, "allowSudo")).isEqualTo(Boolean.TRUE);
+        Assertions.assertThat(((List<?>) parsed.get("arr")).size()).isEqualTo(2);
     }
 
     @Test
@@ -38,58 +38,39 @@ public final class StrictJsonDuplicateKeyTest {
                 "{\"\\uD83D\\uDE00\":1,\"\uD83D\uDE00\":2}"
         };
         for (String input : duplicateInputs) {
-            IllegalArgumentException ex = Assert.expectThrows(
-                    IllegalArgumentException.class,
-                    () -> StrictJson.parseObjectRejectingDuplicateKeys(input, 4096, 8));
+            IllegalArgumentException ex = Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> StrictJson.parseObjectRejectingDuplicateKeys(input, 4096, 8)).actual();
             String msg = ex.getMessage();
-            Assert.assertTrue(
-                    msg != null && msg.matches("Duplicate JSON object key at offset \\d+"),
-                    "Expected exact non-echoing duplicate-key message for: " + input + " (got: " + msg + ")");
-            Assert.assertFalse(
-                    msg.contains("allowSudo") || msg.contains("\"k\"") || msg.contains("\uD83D\uDE00"),
-                    "Duplicate-key error message must not echo key names");
+            Assertions.assertThat(msg != null && msg.matches("Duplicate JSON object key at offset \\d+")).as("%s", "Expected exact non-echoing duplicate-key message for: " + input + " (got: " + msg + ")").isTrue();
+            Assertions.assertThat(msg.contains("allowSudo") || msg.contains("\"k\"") || msg.contains("\uD83D\uDE00")).as("%s", "Duplicate-key error message must not echo key names").isFalse();
         }
-        IllegalArgumentException rootEx = Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> StrictJson.parseObjectRejectingDuplicateKeys("[{\"k\":1}]", 4096, 8));
-        Assert.assertTrue(rootEx.getMessage() != null && rootEx.getMessage().contains("object"));
-        Assert.assertEquals(((List<?>) StrictJson.parseRejectingDuplicateKeys("[1,{\"a\":2}]", 4096, 8)).size(), 2);
-        IllegalArgumentException nestedDupEx = Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> StrictJson.parseRejectingDuplicateKeys("[{\"k\":1,\"k\":2}]", 4096, 8));
-        Assert.assertTrue(
-                nestedDupEx.getMessage() != null
-                        && nestedDupEx.getMessage().matches("Duplicate JSON object key at offset \\d+"));
-        IllegalArgumentException trailEx = Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> StrictJson.parseObjectRejectingDuplicateKeys("{\"a\":1}x", 4096, 8));
-        Assert.assertTrue(trailEx.getMessage() != null && trailEx.getMessage().contains("trailing"));
-        IllegalArgumentException capEx = Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> StrictJson.parseObjectRejectingDuplicateKeys("{\"a\":1}", 4, 8));
-        Assert.assertTrue(capEx.getMessage() != null && capEx.getMessage().contains("exceeds"));
-        IllegalArgumentException depthEx = Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> StrictJson.parseObjectRejectingDuplicateKeys("{\"a\":{\"b\":1}}", 4096, 1));
-        Assert.assertTrue(depthEx.getMessage() != null && depthEx.getMessage().contains("depth"));
+        IllegalArgumentException rootEx = Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> StrictJson.parseObjectRejectingDuplicateKeys("[{\"k\":1}]", 4096, 8)).actual();
+        Assertions.assertThat(rootEx.getMessage() != null && rootEx.getMessage().contains("object")).isTrue();
+        Assertions.assertThat(((List<?>) StrictJson.parseRejectingDuplicateKeys("[1,{\"a\":2}]", 4096, 8)).size()).isEqualTo(2);
+        IllegalArgumentException nestedDupEx = Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> StrictJson.parseRejectingDuplicateKeys("[{\"k\":1,\"k\":2}]", 4096, 8)).actual();
+        Assertions.assertThat(nestedDupEx.getMessage() != null
+                        && nestedDupEx.getMessage().matches("Duplicate JSON object key at offset \\d+")).isTrue();
+        IllegalArgumentException trailEx = Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> StrictJson.parseObjectRejectingDuplicateKeys("{\"a\":1}x", 4096, 8)).actual();
+        Assertions.assertThat(trailEx.getMessage() != null && trailEx.getMessage().contains("trailing")).isTrue();
+        IllegalArgumentException capEx = Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> StrictJson.parseObjectRejectingDuplicateKeys("{\"a\":1}", 4, 8)).actual();
+        Assertions.assertThat(capEx.getMessage() != null && capEx.getMessage().contains("exceeds")).isTrue();
+        IllegalArgumentException depthEx = Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> StrictJson.parseObjectRejectingDuplicateKeys("{\"a\":{\"b\":1}}", 4096, 1)).actual();
+        Assertions.assertThat(depthEx.getMessage() != null && depthEx.getMessage().contains("depth")).isTrue();
     }
 
     @Test
     public void defaultParseObjectRetainsLastWriteWinsCompatibility() {
         Map<String, Object> parsed =
                 StrictJson.parseObject("{\"allowSudo\":true,\"allowSudo\":false}", 4096, 8);
-        Assert.assertEquals(StrictJson.optBool(parsed, "allowSudo"), Boolean.FALSE);
+        Assertions.assertThat(StrictJson.optBool(parsed, "allowSudo")).isEqualTo(Boolean.FALSE);
     }
 
     @Test
     public void loneUtf16SurrogatesMatchPythonJsonLoadsParity() {
         Map<String, Object> high = StrictJson.parseObject("{\"s\":\"\\uD800\"}", 4096, 8);
         Map<String, Object> low = StrictJson.parseObject("{\"s\":\"\\uDC00\"}", 4096, 8);
-        Assert.assertEquals(high.get("s"), "\uD800");
-        Assert.assertEquals(low.get("s"), "\uDC00");
+        Assertions.assertThat(high.get("s")).isEqualTo("\uD800");
+        Assertions.assertThat(low.get("s")).isEqualTo("\uDC00");
         // Duplicate-key rejection still treats escaped and literal lone surrogates as equal keys.
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> StrictJson.parseObjectRejectingDuplicateKeys("{\"\\uD800\":1,\"\uD800\":2}", 4096, 8));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> StrictJson.parseObjectRejectingDuplicateKeys("{\"\\uD800\":1,\"\uD800\":2}", 4096, 8)).actual();
     }
 }

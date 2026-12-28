@@ -5,7 +5,7 @@ import io.shafthq.chaosterm.core.TerminalCopyFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -36,23 +36,23 @@ public final class MultiLineCopySnapshotAlignmentTest {
         TerminalCopySheetController.ViewportAlignedSnapshot snap =
                 TerminalCopySheetController.resolveAlignedSnapshot(
                         "sid-1", "sid-1", committed, live, "   git -C", 2214);
-        Assert.assertEquals(snap.sessionId, "sid-1");
-        Assert.assertEquals(snap.totalCount(), 2352);
-        Assert.assertEquals(snap.resolvedAnchor, 2214);
-        Assert.assertEquals(snap.lines.get(2214).plainText(), "   git -C");
+        Assertions.assertThat(snap.sessionId).isEqualTo("sid-1");
+        Assertions.assertThat(snap.totalCount()).isEqualTo(2352);
+        Assertions.assertThat(snap.resolvedAnchor).isEqualTo(2214);
+        Assertions.assertThat(snap.lines.get(2214).plainText()).isEqualTo("   git -C");
 
         // Falls back to live buffer if committed session ID differs or committed list is empty.
         TerminalCopySheetController.ViewportAlignedSnapshot switched =
                 TerminalCopySheetController.resolveAlignedSnapshot(
                         "sid-2", "sid-1", committed, live, "   SSO/SAML/OIDC, SSH/Sigstore commit signing,", 2214);
-        Assert.assertEquals(switched.totalCount(), 2285);
-        Assert.assertEquals(switched.resolvedAnchor, 2214);
+        Assertions.assertThat(switched.totalCount()).isEqualTo(2285);
+        Assertions.assertThat(switched.resolvedAnchor).isEqualTo(2214);
 
         TerminalCopySheetController.ViewportAlignedSnapshot emptyCommitted =
                 TerminalCopySheetController.resolveAlignedSnapshot(
                         "sid-1", "sid-1", Collections.emptyList(), live, null, -1);
-        Assert.assertEquals(emptyCommitted.totalCount(), 2285);
-        Assert.assertEquals(emptyCommitted.resolvedAnchor, -1);
+        Assertions.assertThat(emptyCommitted.totalCount()).isEqualTo(2285);
+        Assertions.assertThat(emptyCommitted.resolvedAnchor).isEqualTo(-1);
     }
 
     @Test
@@ -65,19 +65,11 @@ public final class MultiLineCopySnapshotAlignmentTest {
                 2147,
                 line(2148L, "\u001B[36m\u009B31m\u001B]8;;https://example.com\u0007   git -C\u001B]8;;\u0007\u001B[0m"));
 
-        Assert.assertEquals(
-                TerminalCopySheetController.reanchorByExpectedText(shifted, 2214, "   git -C"),
-                2147);
-        Assert.assertEquals(
-                TerminalCopySheetController.reanchorByExpectedText(shifted, 2214, "not-present"),
-                2214);
-        Assert.assertEquals(
-                TerminalCopySheetController.reanchorByExpectedText(shifted, 99999, "   "),
-                2284);
-        Assert.assertEquals(
-                TerminalCopySheetController.reanchorByExpectedText(
-                        Collections.emptyList(), 5, "git"),
-                -1);
+        Assertions.assertThat(TerminalCopySheetController.reanchorByExpectedText(shifted, 2214, "   git -C")).isEqualTo(2147);
+        Assertions.assertThat(TerminalCopySheetController.reanchorByExpectedText(shifted, 2214, "not-present")).isEqualTo(2214);
+        Assertions.assertThat(TerminalCopySheetController.reanchorByExpectedText(shifted, 99999, "   ")).isEqualTo(2284);
+        Assertions.assertThat(TerminalCopySheetController.reanchorByExpectedText(
+                        Collections.emptyList(), 5, "git")).isEqualTo(-1);
     }
 
     @Test
@@ -95,27 +87,21 @@ public final class MultiLineCopySnapshotAlignmentTest {
         int[] scrolledUpRange =
                 TerminalCopySheetController.resolveInitialMultiLineRange(
                         lines, -1, 80, true, 1, 3);
-        Assert.assertEquals(scrolledUpRange, new int[] {1, 3});
+        Assertions.assertThat(scrolledUpRange).isEqualTo(new int[] {1, 3});
 
         int[] atBottomRange =
                 TerminalCopySheetController.resolveInitialMultiLineRange(
                         lines, -1, 80, false, 1, 3);
-        Assert.assertEquals(atBottomRange, new int[] {4, 6});
+        Assertions.assertThat(atBottomRange).isEqualTo(new int[] {4, 6});
     }
 
     @Test
     public void primaryCtaLabelMatchesEveryCopyMode() {
-        Assert.assertEquals(
-                TerminalCopySheetController.primaryCtaLabelForMode(
-                        TerminalCopyFormatter.Mode.SINGLE_LINE),
-                "📋 Copy without line breaks");
-        Assert.assertEquals(
-                TerminalCopySheetController.primaryCtaLabelForMode(
-                        TerminalCopyFormatter.Mode.SMART_MULTILINE),
-                "📋 Copy smart multiline");
-        Assert.assertEquals(
-                TerminalCopySheetController.primaryCtaLabelForMode(
-                        TerminalCopyFormatter.Mode.PRESERVE_LINE_BREAKS),
-                "📋 Copy preserving line breaks");
+        Assertions.assertThat(TerminalCopySheetController.primaryCtaLabelForMode(
+                        TerminalCopyFormatter.Mode.SINGLE_LINE)).isEqualTo("📋 Copy without line breaks");
+        Assertions.assertThat(TerminalCopySheetController.primaryCtaLabelForMode(
+                        TerminalCopyFormatter.Mode.SMART_MULTILINE)).isEqualTo("📋 Copy smart multiline");
+        Assertions.assertThat(TerminalCopySheetController.primaryCtaLabelForMode(
+                        TerminalCopyFormatter.Mode.PRESERVE_LINE_BREAKS)).isEqualTo("📋 Copy preserving line breaks");
     }
 }

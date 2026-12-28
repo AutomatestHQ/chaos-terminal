@@ -2,107 +2,101 @@ package io.shafthq.chaosterm.android;
 
 import android.view.MotionEvent;
 import io.shafthq.chaosterm.core.VoicePttFrames;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class Wave34ApprovalAndVoiceTest {
 
     @Test
     public void obscuredTouchesAreRejectedAndPalettesStayPaired() {
-        Assert.assertTrue(PhysicalTouchApprovalGuard.acceptTouchFlags(0));
-        Assert.assertFalse(
-                PhysicalTouchApprovalGuard.acceptTouchFlags(MotionEvent.FLAG_WINDOW_IS_OBSCURED));
-        Assert.assertFalse(PhysicalTouchApprovalGuard.acceptTouchFlags(0x2));
-        Assert.assertTrue(AguiInterruptApprovalSheet.usesSecureFlag());
-        Assert.assertFalse(AguiInterruptApprovalSheet.paletteFor(false).isLight);
-        Assert.assertTrue(AguiInterruptApprovalSheet.paletteFor(true).isLight);
-        Assert.assertEquals(ReviewConfirmSheet.remainingMs(1_000L, 1_000L), ReviewConfirmSheet.COUNTDOWN_MS);
-        Assert.assertEquals(ReviewConfirmSheet.remainingMs(1_000L, 1_000L + ReviewConfirmSheet.COUNTDOWN_MS), 0L);
-        Assert.assertTrue(
-                ViewportMetricsCalculator.computeFixedRowHeightPx(36f, 3f, true)
-                        < ViewportMetricsCalculator.computeFixedRowHeightPx(36f, 3f, false));
-        Assert.assertTrue(ViewportMetricsCalculator.computeRowsForFixedHeight(720, 24f) >= 5);
+        Assertions.assertThat(PhysicalTouchApprovalGuard.acceptTouchFlags(0)).isTrue();
+        Assertions.assertThat(PhysicalTouchApprovalGuard.acceptTouchFlags(MotionEvent.FLAG_WINDOW_IS_OBSCURED)).isFalse();
+        Assertions.assertThat(PhysicalTouchApprovalGuard.acceptTouchFlags(0x2)).isFalse();
+        Assertions.assertThat(AguiInterruptApprovalSheet.usesSecureFlag()).isTrue();
+        Assertions.assertThat(AguiInterruptApprovalSheet.paletteFor(false).isLight).isFalse();
+        Assertions.assertThat(AguiInterruptApprovalSheet.paletteFor(true).isLight).isTrue();
+        Assertions.assertThat(ReviewConfirmSheet.remainingMs(1_000L, 1_000L)).isEqualTo(ReviewConfirmSheet.COUNTDOWN_MS);
+        Assertions.assertThat(ReviewConfirmSheet.remainingMs(1_000L, 1_000L + ReviewConfirmSheet.COUNTDOWN_MS)).isEqualTo(0L);
+        Assertions.assertThat(ViewportMetricsCalculator.computeFixedRowHeightPx(36f, 3f, true)
+                        < ViewportMetricsCalculator.computeFixedRowHeightPx(36f, 3f, false)).isTrue();
+        Assertions.assertThat(ViewportMetricsCalculator.computeRowsForFixedHeight(720, 24f) >= 5).isTrue();
     }
 
     @Test
     public void voicePttIdleVadAndBargeInUseFakeClock() {
         final long[] now = new long[] {1_000L};
         VoicePttController denied = new VoicePttController(() -> false, () -> now[0]);
-        Assert.assertFalse(denied.press("sid"));
-        Assert.assertEquals(denied.audioChunkCount(), 0);
+        Assertions.assertThat(denied.press("sid")).isFalse();
+        Assertions.assertThat(denied.audioChunkCount()).isEqualTo(0);
 
         VoicePttController ptt = new VoicePttController(() -> true, () -> now[0]);
-        Assert.assertTrue(ptt.press("sid"));
-        Assert.assertTrue(ptt.offerOpus("sid", new byte[] {9, 9}));
-        Assert.assertEquals(ptt.audioChunkCount(), 1);
+        Assertions.assertThat(ptt.press("sid")).isTrue();
+        Assertions.assertThat(ptt.offerOpus("sid", new byte[] {9, 9})).isTrue();
+        Assertions.assertThat(ptt.audioChunkCount()).isEqualTo(1);
         ptt.release("sid");
-        Assert.assertFalse(ptt.offerOpus("sid", new byte[] {1}));
-        Assert.assertEquals(ptt.audioChunkCount(), 1);
+        Assertions.assertThat(ptt.offerOpus("sid", new byte[] {1})).isFalse();
+        Assertions.assertThat(ptt.audioChunkCount()).isEqualTo(1);
 
-        Assert.assertTrue(ptt.press("sid"));
+        Assertions.assertThat(ptt.press("sid")).isTrue();
         now[0] += VoicePttController.VAD_SILENCE_CUTOFF_MS;
         ptt.tick();
-        Assert.assertEquals(ptt.state(), VoicePttController.State.CUTOFF);
-        Assert.assertFalse(ptt.offerOpus("sid", new byte[] {2, 2}));
+        Assertions.assertThat(ptt.state()).isEqualTo(VoicePttController.State.CUTOFF);
+        Assertions.assertThat(ptt.offerOpus("sid", new byte[] {2, 2})).isFalse();
 
         VoicePttController barge = new VoicePttController(() -> true, () -> now[0]);
-        Assert.assertTrue(barge.press("sid"));
-        Assert.assertTrue(barge.bargeIn("sid"));
-        Assert.assertEquals(barge.state(), VoicePttController.State.IDLE);
+        Assertions.assertThat(barge.press("sid")).isTrue();
+        Assertions.assertThat(barge.bargeIn("sid")).isTrue();
+        Assertions.assertThat(barge.state()).isEqualTo(VoicePttController.State.IDLE);
 
         // Fail-close abort on ACTION_CANCEL and onPause: emits VOICE_BARGE_IN_ABORT & clears staged transcript
         VoicePttController staged = new VoicePttController(() -> true, () -> now[0]);
-        Assert.assertTrue(staged.press("sid-a"));
+        Assertions.assertThat(staged.press("sid-a")).isTrue();
         staged.stageTranscriptPreview("sid-a", "git status\r\nwhoami");
         staged.cancel("sid-a");
-        Assert.assertEquals(staged.state(), VoicePttController.State.IDLE);
-        Assert.assertEquals(staged.stagedTranscript(), "");
-        Assert.assertEquals(
-                VoicePttFrames.decode(staged.lastEmittedFrame()).type(),
-                VoicePttFrames.TYPE_BARGE_IN);
+        Assertions.assertThat(staged.state()).isEqualTo(VoicePttController.State.IDLE);
+        Assertions.assertThat(staged.stagedTranscript()).isEqualTo("");
+        Assertions.assertThat(VoicePttFrames.decode(staged.lastEmittedFrame()).type()).isEqualTo(VoicePttFrames.TYPE_BARGE_IN);
 
-        Assert.assertTrue(staged.press("sid-a"));
+        Assertions.assertThat(staged.press("sid-a")).isTrue();
         staged.stageTranscriptPreview("sid-a", "echo staged");
         staged.onPause("sid-a");
-        Assert.assertEquals(staged.state(), VoicePttController.State.IDLE);
-        Assert.assertEquals(staged.stagedTranscript(), "");
-        Assert.assertEquals(
-                VoicePttFrames.decode(staged.lastEmittedFrame()).type(),
-                VoicePttFrames.TYPE_BARGE_IN);
+        Assertions.assertThat(staged.state()).isEqualTo(VoicePttController.State.IDLE);
+        Assertions.assertThat(staged.stagedTranscript()).isEqualTo("");
+        Assertions.assertThat(VoicePttFrames.decode(staged.lastEmittedFrame()).type()).isEqualTo(VoicePttFrames.TYPE_BARGE_IN);
 
         // Session-bound preview staging rejects cross-session consumption and prevents auto-Enter
         String preview = staged.stageTranscriptPreview("sid-a", "git status\r\nwhoami");
-        Assert.assertEquals(preview, "git status whoami");
-        Assert.assertFalse(preview.contains("\n"));
-        Assert.assertEquals(staged.consumeStagedTranscript("sid-other", true), "");
-        Assert.assertEquals(staged.stagedTranscript(), "");
+        Assertions.assertThat(preview).isEqualTo("git status whoami");
+        Assertions.assertThat(preview.contains("\n")).isFalse();
+        Assertions.assertThat(staged.consumeStagedTranscript("sid-other", true)).isEqualTo("");
+        Assertions.assertThat(staged.stagedTranscript()).isEqualTo("");
 
         staged.stageTranscriptPreview("sid-a", "git status");
-        Assert.assertEquals(staged.consumeStagedTranscript("sid-a", false), "git status");
-        Assert.assertEquals(staged.stagedTranscript(), "");
+        Assertions.assertThat(staged.consumeStagedTranscript("sid-a", false)).isEqualTo("git status");
+        Assertions.assertThat(staged.stagedTranscript()).isEqualTo("");
         staged.stageTranscriptPreview("sid-a", "mvn test");
-        Assert.assertEquals(staged.consumeStagedTranscript("sid-a", true), "mvn test\n");
+        Assertions.assertThat(staged.consumeStagedTranscript("sid-a", true)).isEqualTo("mvn test\n");
         // Unbound empty sessionId must NOT be consumed by a non-empty target session
         staged.stageTranscriptPreview("", "echo unbound");
-        Assert.assertEquals(staged.consumeStagedTranscript("sid-a", true), "");
-        Assert.assertEquals(staged.stagedTranscript(), "");
+        Assertions.assertThat(staged.consumeStagedTranscript("sid-a", true)).isEqualTo("");
+        Assertions.assertThat(staged.stagedTranscript()).isEqualTo("");
 
         // Emitted frame history stays bounded at MAX_EMITTED_FRAMES while emittedCount increments monotonically
         VoicePttController bounded = new VoicePttController(() -> true, () -> now[0]);
-        Assert.assertTrue(bounded.press("sid-b"));
+        Assertions.assertThat(bounded.press("sid-b")).isTrue();
         for (int i = 0; i < VoicePttController.MAX_EMITTED_FRAMES + 10; i++) {
-            Assert.assertTrue(bounded.offerOpus("sid-b", new byte[] {1, 2}));
+            Assertions.assertThat(bounded.offerOpus("sid-b", new byte[] {1, 2})).isTrue();
         }
-        Assert.assertEquals(bounded.emittedFrames().size(), VoicePttController.MAX_EMITTED_FRAMES);
-        Assert.assertEquals(bounded.emittedCount(), VoicePttController.MAX_EMITTED_FRAMES + 11L);
+        Assertions.assertThat(bounded.emittedFrames().size()).isEqualTo(VoicePttController.MAX_EMITTED_FRAMES);
+        Assertions.assertThat(bounded.emittedCount()).isEqualTo(VoicePttController.MAX_EMITTED_FRAMES + 11L);
     }
 
     @Test
     public void statusPillRedactsSecretsAndNeverEmitsSigwinch() {
-        Assert.assertFalse(StatusPillOverlay.formatLabel("Authorization: Bearer tok_live_123").contains("tok_live_123"));
-        Assert.assertEquals(StatusPillOverlay.formatLabel(null), "");
-        Assert.assertEquals(StatusPillOverlay.formatQuotaBadge(-32003), "QUOTA-32003");
-        Assert.assertEquals(StatusPillOverlay.formatQuotaBadge(0), "");
-        Assert.assertFalse(AguiInterruptApprovalSheet.emitsSigwinch());
+        Assertions.assertThat(StatusPillOverlay.formatLabel("Authorization: Bearer tok_live_123").contains("tok_live_123")).isFalse();
+        Assertions.assertThat(StatusPillOverlay.formatLabel(null)).isEqualTo("");
+        Assertions.assertThat(StatusPillOverlay.formatQuotaBadge(-32003)).isEqualTo("QUOTA-32003");
+        Assertions.assertThat(StatusPillOverlay.formatQuotaBadge(0)).isEqualTo("");
+        Assertions.assertThat(AguiInterruptApprovalSheet.emitsSigwinch()).isFalse();
     }
 }

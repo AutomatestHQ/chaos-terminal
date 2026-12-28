@@ -32,7 +32,7 @@ import java.util.Optional;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -84,7 +84,7 @@ public final class ServerSecurityProofVerificationTest {
                     (X509Certificate) clientKs.getCertificate("client"));
             String rogueServerSpki = PinnedMtlsFactory.computeSpkiSha256Hex(
                     (X509Certificate) rogueServerKs.getCertificate("rogue-server"));
-            Assert.assertNotEquals(serverSpki, rogueServerSpki, "Rogue cert must have distinct SPKI");
+            Assertions.assertThat(serverSpki).as("%s", "Rogue cert must have distinct SPKI").isNotEqualTo(rogueServerSpki);
 
             String hostHash = LockHashEngine.computeSaltedHashHex(
                     SALT_HEX, HOST_MAC + "|" + HOST_MACHINE_ID + "|" + HOST_PRODUCT_NAME);
@@ -132,7 +132,7 @@ public final class ServerSecurityProofVerificationTest {
             } catch (IOException expected) {
                 tls12Rejected = true;
             }
-            Assert.assertTrue(tls12Rejected, "TLS 1.2 downgrade attempt MUST be deterministically rejected");
+            Assertions.assertThat(tls12Rejected).as("%s", "TLS 1.2 downgrade attempt MUST be deterministically rejected").isTrue();
 
             // PROOF B1: Rogue client with mismatched SPKI MUST be rejected by server even on loopback
             boolean rogueClientRejected = false;
@@ -148,8 +148,7 @@ public final class ServerSecurityProofVerificationTest {
             } catch (IOException expected) {
                 rogueClientRejected = true;
             }
-            Assert.assertTrue(rogueClientRejected,
-                    "Rogue client cert with mismatched SPKI MUST be rejected on loopback");
+            Assertions.assertThat(rogueClientRejected).as("%s", "Rogue client cert with mismatched SPKI MUST be rejected on loopback").isTrue();
 
             // PROOF B2: Rogue MITM server presenting mismatched self-signed cert MUST be rejected by pinned client
             SSLContext rogueServerSslCtx = PinnedMtlsFactory.createServerSslContext(rogueServerKs, ksPass, clientSpki);
@@ -175,8 +174,7 @@ public final class ServerSecurityProofVerificationTest {
                 } catch (IOException expected) {
                     mitmRejected = true;
                 }
-                Assert.assertTrue(mitmRejected,
-                        "Pinned client MUST reject rogue MITM server cert with mismatched SPKI on loopback");
+                Assertions.assertThat(mitmRejected).as("%s", "Pinned client MUST reject rogue MITM server cert with mismatched SPKI on loopback").isTrue();
             }
 
             // PROOF C: AUTH_HELLO nonce replay MUST be deterministically rejected on second connection
@@ -198,15 +196,12 @@ public final class ServerSecurityProofVerificationTest {
 
             // First connection with fresh nonce succeeds
             WsEnvelope firstResp = sendSingleAuthHello(validClientSslCtx, port, authHelloJson);
-            Assert.assertEquals(firstResp.type(), WsEnvelope.TYPE_AUTH_OK,
-                    "Fresh AUTH_HELLO nonce must authenticate cleanly, got: " + firstResp);
+            Assertions.assertThat(firstResp.type()).as("%s", "Fresh AUTH_HELLO nonce must authenticate cleanly, got: " + firstResp).isEqualTo(WsEnvelope.TYPE_AUTH_OK);
 
             // Second connection replaying the exact same nonce MUST be rejected with NONCE_REPLAY
             WsEnvelope replayResp = sendSingleAuthHello(validClientSslCtx, port, authHelloJson);
-            Assert.assertEquals(replayResp.type(), WsEnvelope.TYPE_AUTH_ERROR,
-                    "Replayed AUTH_HELLO nonce must return AUTH_ERROR, got: " + replayResp);
-            Assert.assertEquals(replayResp.code(), "NONCE_REPLAY",
-                    "Replayed AUTH_HELLO nonce must return errorCode=NONCE_REPLAY");
+            Assertions.assertThat(replayResp.type()).as("%s", "Replayed AUTH_HELLO nonce must return AUTH_ERROR, got: " + replayResp).isEqualTo(WsEnvelope.TYPE_AUTH_ERROR);
+            Assertions.assertThat(replayResp.code()).as("%s", "Replayed AUTH_HELLO nonce must return errorCode=NONCE_REPLAY").isEqualTo("NONCE_REPLAY");
         } finally {
             if (server != null) server.close();
             if (ptyManager != null) ptyManager.close();
@@ -236,8 +231,7 @@ public final class ServerSecurityProofVerificationTest {
         String validJwt = signRsaJwt(kp.getPrivate(), "kid-oidc-1", OAUTH_CLIENT_ID,
                 OWNER_SUB, OWNER_EMAIL, "https://idp.example.invalid", true, nowSec + 600);
         OidcTokenVerifier.VerificationResult ok = verifier.verify(validJwt);
-        Assert.assertTrue(ok instanceof OidcTokenVerifier.VerificationResult.Verified,
-                "Valid RS256 OIDC JWT must verify, got: " + ok);
+        Assertions.assertThat(ok instanceof OidcTokenVerifier.VerificationResult.Verified).as("%s", "Valid RS256 OIDC JWT must verify, got: " + ok).isTrue();
 
         // Attack 1: alg=none unsigned JWT
         String algNoneHeader = base64Url("{\"alg\":\"none\",\"typ\":\"JWT\",\"kid\":\"kid-oidc-1\"}");
@@ -335,31 +329,28 @@ public final class ServerSecurityProofVerificationTest {
                     + "\"preview\":\"Approve? [Y/n]\",\"timestampMs\":" + (nowMs - 5_000L) + "}";
             Files.writeString(signalsDir.resolve("sess-ok.json"), validJson, StandardCharsets.UTF_8);
             TerminalAgentStateDetector.HookSignal ok = reader.readSignal("sess-ok", nowMs);
-            Assert.assertTrue(ok.isPresent(), "Valid fresh hook signal must be accepted");
-            Assert.assertEquals(ok.state(), "needs_input");
+            Assertions.assertThat(ok.isPresent()).as("%s", "Valid fresh hook signal must be accepted").isTrue();
+            Assertions.assertThat(ok.state()).isEqualTo("needs_input");
 
             // 2. Path traversal attempts MUST be rejected
             Files.writeString(tempRoot.resolve("escape.json"), validJson, StandardCharsets.UTF_8);
-            Assert.assertNull(reader.resolveSignalFile("../escape"), "../escape must resolve to null");
-            Assert.assertNull(reader.resolveSignalFile(".."), ".. must resolve to null");
-            Assert.assertNull(reader.resolveSignalFile("a/../../escape"), "a/../../escape must resolve to null");
-            Assert.assertFalse(reader.readSignal("../escape", nowMs).isPresent(),
-                    "Path traversal readSignal must return absent");
+            Assertions.assertThat(reader.resolveSignalFile("../escape")).as("%s", "../escape must resolve to null").isNull();
+            Assertions.assertThat(reader.resolveSignalFile("..")).as("%s", ".. must resolve to null").isNull();
+            Assertions.assertThat(reader.resolveSignalFile("a/../../escape")).as("%s", "a/../../escape must resolve to null").isNull();
+            Assertions.assertThat(reader.readSignal("../escape", nowMs).isPresent()).as("%s", "Path traversal readSignal must return absent").isFalse();
 
             // 3. Symlink signal file MUST be rejected
             Path externalTarget = tempRoot.resolve("external-valid.json");
             Files.writeString(externalTarget, validJson, StandardCharsets.UTF_8);
             Path symlinkFile = signalsDir.resolve("sess-symlink.json");
             Files.createSymbolicLink(symlinkFile, externalTarget);
-            Assert.assertFalse(reader.readSignal("sess-symlink", nowMs).isPresent(),
-                    "Symlink signal file MUST be rejected");
+            Assertions.assertThat(reader.readSignal("sess-symlink", nowMs).isPresent()).as("%s", "Symlink signal file MUST be rejected").isFalse();
 
             // 4. >16 KiB payload bomb MUST be rejected
             String bombPadding = "A".repeat((int) HookSignalReader.MAX_SIGNAL_FILE_BYTES + 128);
             String bombJson = "{\"state\":\"running\",\"preview\":\"" + bombPadding + "\",\"timestampMs\":" + nowMs + "}";
             Files.writeString(signalsDir.resolve("sess-bomb.json"), bombJson, StandardCharsets.UTF_8);
-            Assert.assertFalse(reader.readSignal("sess-bomb", nowMs).isPresent(),
-                    ">16 KiB payload bomb MUST be rejected");
+            Assertions.assertThat(reader.readSignal("sess-bomb", nowMs).isPresent()).as("%s", ">16 KiB payload bomb MUST be rejected").isFalse();
 
             // 5. Malformed JSON MUST be rejected
             Files.writeString(signalsDir.resolve("sess-bad1.json"), "{\"state\":\"running\"", StandardCharsets.UTF_8);
@@ -368,23 +359,21 @@ public final class ServerSecurityProofVerificationTest {
             Files.writeString(signalsDir.resolve("sess-bad3.json"),
                     "{\"state\":\"running\",\"x\":" + "[".repeat(64) + "]".repeat(64) + ",\"timestampMs\":" + nowMs + "}",
                     StandardCharsets.UTF_8);
-            Assert.assertFalse(reader.readSignal("sess-bad1", nowMs).isPresent(), "Truncated JSON must be rejected");
-            Assert.assertFalse(reader.readSignal("sess-bad2", nowMs).isPresent(), "Trailing garbage JSON must be rejected");
-            Assert.assertFalse(reader.readSignal("sess-bad3", nowMs).isPresent(), "Deeply nested JSON must be rejected");
+            Assertions.assertThat(reader.readSignal("sess-bad1", nowMs).isPresent()).as("%s", "Truncated JSON must be rejected").isFalse();
+            Assertions.assertThat(reader.readSignal("sess-bad2", nowMs).isPresent()).as("%s", "Trailing garbage JSON must be rejected").isFalse();
+            Assertions.assertThat(reader.readSignal("sess-bad3", nowMs).isPresent()).as("%s", "Deeply nested JSON must be rejected").isFalse();
 
             // 6. Stale signal (>10 min old) MUST be rejected
             long staleTs = nowMs - HookSignalReader.MAX_SIGNAL_AGE_MS - 1_000L;
             String staleJson = "{\"state\":\"needs_input\",\"timestampMs\":" + staleTs + "}";
             Files.writeString(signalsDir.resolve("sess-stale.json"), staleJson, StandardCharsets.UTF_8);
-            Assert.assertFalse(reader.readSignal("sess-stale", nowMs).isPresent(),
-                    "Stale (>10 min) signal MUST be rejected");
+            Assertions.assertThat(reader.readSignal("sess-stale", nowMs).isPresent()).as("%s", "Stale (>10 min) signal MUST be rejected").isFalse();
 
             // 7. Future-skew signal (>60s in the future) MUST be rejected
             long futureTs = nowMs + HookSignalReader.MAX_SIGNAL_FUTURE_SKEW_MS + 1_000L;
             String futureJson = "{\"state\":\"needs_input\",\"timestampMs\":" + futureTs + "}";
             Files.writeString(signalsDir.resolve("sess-future.json"), futureJson, StandardCharsets.UTF_8);
-            Assert.assertFalse(reader.readSignal("sess-future", nowMs).isPresent(),
-                    "Future-skew (>60s) signal MUST be rejected");
+            Assertions.assertThat(reader.readSignal("sess-future", nowMs).isPresent()).as("%s", "Future-skew (>60s) signal MUST be rejected").isFalse();
         } finally {
             deleteRecursively(tempRoot);
         }
@@ -392,14 +381,13 @@ public final class ServerSecurityProofVerificationTest {
 
     private static void assertOidcRejected(OidcTokenVerifier verifier, String jwt, String label) {
         OidcTokenVerifier.VerificationResult res = verifier.verify(jwt);
-        Assert.assertTrue(res instanceof OidcTokenVerifier.VerificationResult.Rejected,
-                "OIDC attack [" + label + "] MUST be rejected, got: " + res);
+        Assertions.assertThat(res instanceof OidcTokenVerifier.VerificationResult.Rejected).as("%s", "OIDC attack [" + label + "] MUST be rejected, got: " + res).isTrue();
     }
 
     private static void assertThrowsSecurityException(Runnable action, String message) {
         try {
             action.run();
-            Assert.fail(message);
+            Assertions.fail(message);
         } catch (SecurityException expected) {
             // verified
         }

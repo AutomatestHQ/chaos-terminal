@@ -1,7 +1,7 @@
 package io.shafthq.chaosterm.server;
 
 import java.nio.charset.StandardCharsets;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /** TestNG verification suite for {@link WatchtowerSecurityBriefInspector} ([CVE-CT-E1]). */
@@ -11,16 +11,14 @@ public final class WatchtowerSecurityBriefInspectorTest {
     public void enforcesReadOnlyOpAllowlistAndNeverTriggersExecution() {
         var frame = WatchtowerSecurityBriefInspector.buildInspectionFrame(
                 "sec.watch_brief", "NEW_KEV", "CVE-2026-0001 summary", true);
-        Assert.assertEquals(frame.op(), "sec.watch_brief");
-        Assert.assertFalse(frame.toolExecutionTriggered(), "must never trigger tool execution");
-        Assert.assertTrue(WatchtowerSecurityBriefInspector.isAllowedOp("sec.triage_summary"));
-        Assert.assertTrue(WatchtowerSecurityBriefInspector.isAllowedOp("sec.manifest_verify"));
-        Assert.assertFalse(WatchtowerSecurityBriefInspector.isAllowedOp(null));
+        Assertions.assertThat(frame.op()).isEqualTo("sec.watch_brief");
+        Assertions.assertThat(frame.toolExecutionTriggered()).as("%s", "must never trigger tool execution").isFalse();
+        Assertions.assertThat(WatchtowerSecurityBriefInspector.isAllowedOp("sec.triage_summary")).isTrue();
+        Assertions.assertThat(WatchtowerSecurityBriefInspector.isAllowedOp("sec.manifest_verify")).isTrue();
+        Assertions.assertThat(WatchtowerSecurityBriefInspector.isAllowedOp(null)).isFalse();
 
-        IllegalArgumentException badOp = Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> WatchtowerSecurityBriefInspector.buildInspectionFrame("sec.exec", "Act", "rm -rf /", true));
-        Assert.assertTrue(badOp.getMessage().contains("OP_NOT_ALLOWED_READ_ONLY"));
+        IllegalArgumentException badOp = Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> WatchtowerSecurityBriefInspector.buildInspectionFrame("sec.exec", "Act", "rm -rf /", true)).actual();
+        Assertions.assertThat(badOp.getMessage().contains("OP_NOT_ALLOWED_READ_ONLY")).isTrue();
     }
 
     @Test
@@ -31,13 +29,13 @@ public final class WatchtowerSecurityBriefInspectorTest {
         var trackStar = WatchtowerSecurityBriefInspector.resolveStatusBadge("Track*", true);
         var resolved = WatchtowerSecurityBriefInspector.resolveStatusBadge("RESOLVED", false);
 
-        Assert.assertEquals(act.colorHex(), "#C4162A");
-        Assert.assertEquals(newKev.colorHex(), "#C4162A");
-        Assert.assertEquals(attend.colorHex(), "#D97706");
-        Assert.assertEquals(trackStar.colorHex(), "#64748B");
-        Assert.assertEquals(resolved.colorHex(), "#059669");
-        Assert.assertFalse(act.backgroundHex().equalsIgnoreCase("#005596"));
-        Assert.assertFalse(newKev.backgroundHex().equalsIgnoreCase("#005596"));
+        Assertions.assertThat(act.colorHex()).isEqualTo("#C4162A");
+        Assertions.assertThat(newKev.colorHex()).isEqualTo("#C4162A");
+        Assertions.assertThat(attend.colorHex()).isEqualTo("#D97706");
+        Assertions.assertThat(trackStar.colorHex()).isEqualTo("#64748B");
+        Assertions.assertThat(resolved.colorHex()).isEqualTo("#059669");
+        Assertions.assertThat(act.backgroundHex().equalsIgnoreCase("#005596")).isFalse();
+        Assertions.assertThat(newKev.backgroundHex().equalsIgnoreCase("#005596")).isFalse();
     }
 
     @Test
@@ -67,37 +65,31 @@ public final class WatchtowerSecurityBriefInspectorTest {
             fakeAnt, fakeProj, fakeGhp, "_suffix", fakePat, fakeAkia, fakeAsia,
             fakeJwt, "MIIEvQIBADANBgkqhkiG", "twoSpaceSec"
         }) {
-            Assert.assertFalse(frame.payloadUtf8().contains(secret), "secret leaked: " + secret);
+            Assertions.assertThat(frame.payloadUtf8().contains(secret)).as("%s", "secret leaked: " + secret).isFalse();
         }
-        Assert.assertTrue(frame.payloadUtf8().contains("[REDACTED"));
+        Assertions.assertThat(frame.payloadUtf8().contains("[REDACTED")).isTrue();
     }
 
     @Test
     public void truncatesUtf8SafelyWithEnvelopeReserveAndHandlesNull() {
-        Assert.assertEquals(WatchtowerSecurityBriefInspector.truncateUtf8Safe(null, 64).length, 0);
+        Assertions.assertThat(WatchtowerSecurityBriefInspector.truncateUtf8Safe(null, 64).length).isEqualTo(0);
         String emoji = "\uD83D\uDEE1"; // 4 bytes in UTF-8
         String big = emoji.repeat(13_000); // 52,000 UTF-8 bytes > 49,152 B
         var frame = WatchtowerSecurityBriefInspector.buildInspectionFrame(
                 "sec.manifest_verify", "Track*", big, false);
-        Assert.assertTrue(frame.truncated());
-        Assert.assertTrue(frame.byteLength() <= WatchtowerSecurityBriefInspector.MAX_PAYLOAD_BYTES,
-                "must reserve envelope headroom inside 48 KiB wire cap");
-        Assert.assertTrue(
-                frame.byteLength() + WatchtowerSecurityBriefInspector.ENVELOPE_RESERVE_BYTES
-                        <= WatchtowerSecurityBriefInspector.MAX_FRAME_BYTES);
-        Assert.assertEquals(frame.byteLength() % 4, 0, "must not split 4-byte UTF-8 sequence");
-        Assert.assertEquals(
-                frame.payloadUtf8().getBytes(StandardCharsets.UTF_8).length,
-                frame.byteLength());
+        Assertions.assertThat(frame.truncated()).isTrue();
+        Assertions.assertThat(frame.byteLength() <= WatchtowerSecurityBriefInspector.MAX_PAYLOAD_BYTES).as("%s", "must reserve envelope headroom inside 48 KiB wire cap").isTrue();
+        Assertions.assertThat(frame.byteLength() + WatchtowerSecurityBriefInspector.ENVELOPE_RESERVE_BYTES
+                        <= WatchtowerSecurityBriefInspector.MAX_FRAME_BYTES).isTrue();
+        Assertions.assertThat(frame.byteLength() % 4).as("%s", "must not split 4-byte UTF-8 sequence").isEqualTo(0);
+        Assertions.assertThat(frame.payloadUtf8().getBytes(StandardCharsets.UTF_8).length).isEqualTo(frame.byteLength());
 
         for (String worst : new String[]{"\"".repeat(48_640), "\u0000".repeat(48_640), "CVE\n".repeat(12_160)}) {
             var wf = WatchtowerSecurityBriefInspector.buildInspectionFrame(
                     "sec.watch_brief", "Act", worst, true);
-            Assert.assertTrue(wf.truncated(), "JSON-escaped payload > 48,640 B must truncate");
-            Assert.assertTrue(
-                    WatchtowerSecurityBriefInspector.jsonEscapedUtf8Length(wf.payloadUtf8())
-                            <= WatchtowerSecurityBriefInspector.MAX_PAYLOAD_BYTES,
-                    "JSON-escaped length must fit within MAX_PAYLOAD_BYTES");
+            Assertions.assertThat(wf.truncated()).as("%s", "JSON-escaped payload > 48,640 B must truncate").isTrue();
+            Assertions.assertThat(WatchtowerSecurityBriefInspector.jsonEscapedUtf8Length(wf.payloadUtf8())
+                            <= WatchtowerSecurityBriefInspector.MAX_PAYLOAD_BYTES).as("%s", "JSON-escaped length must fit within MAX_PAYLOAD_BYTES").isTrue();
         }
     }
 }

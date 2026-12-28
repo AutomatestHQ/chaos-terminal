@@ -12,7 +12,7 @@ import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -43,19 +43,19 @@ public final class Pdca1ServerEngineTest {
                     "{\"state\":\"working\",\"activeSubagents\":2,\"preview\":\"Running audit\",\"timestampMs\":" + now + "}",
                     StandardCharsets.UTF_8);
             HookSignal s1 = reader.readSignal("sess-abc_1", now + 5_000L);
-            Assert.assertTrue(s1.isPresent());
-            Assert.assertEquals(s1.state(), "working");
-            Assert.assertEquals(s1.activeSubagents(), 2);
-            Assert.assertEquals(s1.preview(), "Running audit");
-            Assert.assertEquals(s1.timestampMs(), now);
+            Assertions.assertThat(s1.isPresent()).isTrue();
+            Assertions.assertThat(s1.state()).isEqualTo("working");
+            Assertions.assertThat(s1.activeSubagents()).isEqualTo(2);
+            Assertions.assertThat(s1.preview()).isEqualTo("Running audit");
+            Assertions.assertThat(s1.timestampMs()).isEqualTo(now);
 
             // 2. Age cap (> 10 minutes expired -> none)
             HookSignal expired = reader.readSignal("sess-abc_1", now + HookSignalReader.MAX_SIGNAL_AGE_MS + 1L);
-            Assert.assertFalse(expired.isPresent(), "Expired hook signal must be ignored");
+            Assertions.assertThat(expired.isPresent()).as("%s", "Expired hook signal must be ignored").isFalse();
 
             // 3. Path traversal sanitization rejected
-            Assert.assertEquals(HookSignalReader.sanitizeSessionId("../../etc/passwd"), "");
-            Assert.assertFalse(reader.readSignal("../../etc/passwd", now).isPresent());
+            Assertions.assertThat(HookSignalReader.sanitizeSessionId("../../etc/passwd")).isEqualTo("");
+            Assertions.assertThat(reader.readSignal("../../etc/passwd", now).isPresent()).isFalse();
 
             // 4. Symlink rejection
             Path target = Files.createTempFile(tmpDir, "target-", ".json");
@@ -65,22 +65,19 @@ public final class Pdca1ServerEngineTest {
                     StandardCharsets.UTF_8);
             Path symlink = tmpDir.resolve("sym-sess.json");
             Files.createSymbolicLink(symlink, target);
-            Assert.assertFalse(reader.readSignal("sym-sess", now + 100L).isPresent(),
-                    "Symlink signal files must be rejected");
+            Assertions.assertThat(reader.readSignal("sym-sess", now + 100L).isPresent()).as("%s", "Symlink signal files must be rejected").isFalse();
 
             // 5. Oversized (> 16 KiB) rejection
             Path bigFile = tmpDir.resolve("big-sess.json");
             String huge = "{\"state\":\"working\",\"activeSubagents\":1,\"preview\":\""
                     + "A".repeat(20_000) + "\",\"timestampMs\":" + now + "}";
             Files.writeString(bigFile, huge, StandardCharsets.UTF_8);
-            Assert.assertFalse(reader.readSignal("big-sess", now + 100L).isPresent(),
-                    "Oversized signal file (>16 KiB) must be rejected");
+            Assertions.assertThat(reader.readSignal("big-sess", now + 100L).isPresent()).as("%s", "Oversized signal file (>16 KiB) must be rejected").isFalse();
 
             // 6. Malformed JSON rejection
             Path badFile = tmpDir.resolve("bad-sess.json");
             Files.writeString(badFile, "{\"state\":\"working\", INVALID}", StandardCharsets.UTF_8);
-            Assert.assertFalse(reader.readSignal("bad-sess", now + 100L).isPresent(),
-                    "Malformed JSON must be rejected");
+            Assertions.assertThat(reader.readSignal("bad-sess", now + 100L).isPresent()).as("%s", "Malformed JSON must be rejected").isFalse();
         } finally {
             deleteRecursively(tmpDir);
         }
@@ -107,61 +104,33 @@ public final class Pdca1ServerEngineTest {
             LinuxProcTreeInspector inspector = new LinuxProcTreeInspector(fakeProc);
 
             ProcSnapshot t0 = inspector.inspectSessionTree("sess-sub", 100L, 1_000L);
-            Assert.assertEquals(t0.agentKind(), AgentKind.CLAUDE);
-            Assert.assertEquals(t0.activeToolChildCount(), 3,
-                    "Delegated claude -p + cli-agent + running mvn must all count (gitstatusd excluded)");
+            Assertions.assertThat(t0.agentKind()).isEqualTo(AgentKind.CLAUDE);
+            Assertions.assertThat(t0.activeToolChildCount()).as("%s", "Delegated claude -p + cli-agent + running mvn must all count (gitstatusd excluded)").isEqualTo(3);
 
             // Even after 90 seconds with 0 CPU delta (e.g. subagents waiting on LLM HTTP response),
             // spawned subagents and 'R' state mvn MUST NOT graduate to idle!
             ProcSnapshot t90 = inspector.inspectSessionTree("sess-sub", 100L, 91_000L);
-            Assert.assertEquals(t90.activeToolChildCount(), 3,
-                    "Delegated subagents & actively running mvn must stay active across 90s silent waits");
+            Assertions.assertThat(t90.activeToolChildCount()).as("%s", "Delegated subagents & actively running mvn must stay active across 90s silent waits").isEqualTo(3);
 
             // Verify all ChaosEngine interactive providers classify as first-class AgentKind values
-            Assert.assertEquals(
-                    LinuxProcTreeInspector.classifyArgv("cursor-agent", List.of("cursor-agent")).agentKind(),
-                    AgentKind.CURSOR);
-            Assert.assertEquals(
-                    LinuxProcTreeInspector.classifyArgv("agent", List.of("/home/dev/.cursor/agent")).agentKind(),
-                    AgentKind.CURSOR);
-            Assert.assertEquals(
-                    LinuxProcTreeInspector.classifyArgv("copilot", List.of("copilot")).agentKind(),
-                    AgentKind.COPILOT);
-            Assert.assertEquals(
-                    LinuxProcTreeInspector.classifyArgv("gh-copilot", List.of("gh-copilot")).agentKind(),
-                    AgentKind.COPILOT);
-            Assert.assertEquals(
-                    LinuxProcTreeInspector.classifyArgv("npx", List.of("npx", "-p", "@github/copilot", "copilot")).agentKind(),
-                    AgentKind.COPILOT);
-            Assert.assertEquals(
-                    LinuxProcTreeInspector.classifyArgv("cli-agent", List.of("cli-agent")).agentKind(),
-                    AgentKind.CLI_AGENT);
-            Assert.assertEquals(
-                    LinuxProcTreeInspector.classifyArgv("grok", List.of("grok-cli")).agentKind(),
-                    AgentKind.GROK);
-            Assert.assertEquals(
-                    LinuxProcTreeInspector.classifyArgv("grok-build", List.of("grok-build")).agentKind(),
-                    AgentKind.GROK);
-            Assert.assertEquals(
-                    LinuxProcTreeInspector.classifyArgv("opencode-ai", List.of("opencode-ai")).agentKind(),
-                    AgentKind.OPENCODE);
+            Assertions.assertThat(LinuxProcTreeInspector.classifyArgv("cursor-agent", List.of("cursor-agent")).agentKind()).isEqualTo(AgentKind.CURSOR);
+            Assertions.assertThat(LinuxProcTreeInspector.classifyArgv("agent", List.of("/home/dev/.cursor/agent")).agentKind()).isEqualTo(AgentKind.CURSOR);
+            Assertions.assertThat(LinuxProcTreeInspector.classifyArgv("copilot", List.of("copilot")).agentKind()).isEqualTo(AgentKind.COPILOT);
+            Assertions.assertThat(LinuxProcTreeInspector.classifyArgv("gh-copilot", List.of("gh-copilot")).agentKind()).isEqualTo(AgentKind.COPILOT);
+            Assertions.assertThat(LinuxProcTreeInspector.classifyArgv("npx", List.of("npx", "-p", "@github/copilot", "copilot")).agentKind()).isEqualTo(AgentKind.COPILOT);
+            Assertions.assertThat(LinuxProcTreeInspector.classifyArgv("cli-agent", List.of("cli-agent")).agentKind()).isEqualTo(AgentKind.CLI_AGENT);
+            Assertions.assertThat(LinuxProcTreeInspector.classifyArgv("grok", List.of("grok-cli")).agentKind()).isEqualTo(AgentKind.GROK);
+            Assertions.assertThat(LinuxProcTreeInspector.classifyArgv("grok-build", List.of("grok-build")).agentKind()).isEqualTo(AgentKind.GROK);
+            Assertions.assertThat(LinuxProcTreeInspector.classifyArgv("opencode-ai", List.of("opencode-ai")).agentKind()).isEqualTo(AgentKind.OPENCODE);
             // Language-server helper must stay classified as persistent sidecar, not interactive COPILOT
-            Assert.assertEquals(
-                    LinuxProcTreeInspector.classifyArgv("copilot-language-server", List.of("copilot-language-server")).agentKind(),
-                    AgentKind.NONE);
+            Assertions.assertThat(LinuxProcTreeInspector.classifyArgv("copilot-language-server", List.of("copilot-language-server")).agentKind()).isEqualTo(AgentKind.NONE);
             // HookSignalReader reads optional host/provider/agentKind
-            Assert.assertEquals(
-                    HookSignalReader.parseStrictJson("{\"state\":\"working\",\"host\":\"antigravity\",\"timestampMs\":1700000000000}")
-                            .resolvedAgentKind(),
-                    AgentKind.AGY);
-            Assert.assertEquals(
-                    HookSignalReader.parseStrictJson("{\"state\":\"working\",\"agentKind\":\"grok-cli\",\"timestampMs\":1700000000000}")
-                            .resolvedAgentKind(),
-                    AgentKind.GROK);
-            Assert.assertEquals(
-                    HookSignalReader.parseStrictJson("{\"state\":\"working\",\"provider\":\"opencode-ai\",\"timestampMs\":1700000000000}")
-                            .resolvedAgentKind(),
-                    AgentKind.OPENCODE);
+            Assertions.assertThat(HookSignalReader.parseStrictJson("{\"state\":\"working\",\"host\":\"antigravity\",\"timestampMs\":1700000000000}")
+                            .resolvedAgentKind()).isEqualTo(AgentKind.AGY);
+            Assertions.assertThat(HookSignalReader.parseStrictJson("{\"state\":\"working\",\"agentKind\":\"grok-cli\",\"timestampMs\":1700000000000}")
+                            .resolvedAgentKind()).isEqualTo(AgentKind.GROK);
+            Assertions.assertThat(HookSignalReader.parseStrictJson("{\"state\":\"working\",\"provider\":\"opencode-ai\",\"timestampMs\":1700000000000}")
+                            .resolvedAgentKind()).isEqualTo(AgentKind.OPENCODE);
         } finally {
             deleteRecursively(fakeProc);
         }
@@ -200,8 +169,8 @@ public final class Pdca1ServerEngineTest {
                     .filter(s -> s.sessionId().equals(sid))
                     .findFirst()
                     .orElseThrow();
-            Assert.assertEquals(afterWork.activityState(), SessionSummary.STATE_WORKING);
-            Assert.assertTrue(alerts.isEmpty(), "No alert while activeSubagents=1");
+            Assertions.assertThat(afterWork.activityState()).isEqualTo(SessionSummary.STATE_WORKING);
+            Assertions.assertThat(alerts.isEmpty()).as("%s", "No alert while activeSubagents=1").isTrue();
 
             // 2. Write needs_input -> fires NEEDS_INPUT alert immediately with clean preview
             long t1 = t0 + 1_000L;
@@ -210,9 +179,9 @@ public final class Pdca1ServerEngineTest {
                     "{\"state\":\"needs_input\",\"activeSubagents\":1,\"preview\":\"│ Allow deploy? │ · esc to cancel\",\"timestampMs\":" + t1 + "}",
                     StandardCharsets.UTF_8);
             mgr.evaluateAllSessionsDetectorsSafe();
-            Assert.assertEquals(alerts.size(), 1);
-            Assert.assertEquals(alerts.get(0).alertKind(), WsEnvelope.ALERT_NEEDS_INPUT);
-            Assert.assertEquals(alerts.get(0).message(), "Allow deploy?");
+            Assertions.assertThat(alerts.size()).isEqualTo(1);
+            Assertions.assertThat(alerts.get(0).alertKind()).isEqualTo(WsEnvelope.ALERT_NEEDS_INPUT);
+            Assertions.assertThat(alerts.get(0).message()).isEqualTo("Allow deploy?");
 
             // 3. Write turn_complete with activeSubagents=0 -> fires TASK_FINISHED once with clean preview
             long t2 = t1 + 1_000L;
@@ -221,13 +190,13 @@ public final class Pdca1ServerEngineTest {
                     "{\"state\":\"turn_complete\",\"activeSubagents\":0,\"preview\":\"│ All suites green │ · ? for shortcuts\",\"timestampMs\":" + t2 + "}",
                     StandardCharsets.UTF_8);
             mgr.evaluateAllSessionsDetectorsSafe();
-            Assert.assertEquals(alerts.size(), 2);
-            Assert.assertEquals(alerts.get(1).alertKind(), WsEnvelope.ALERT_TASK_FINISHED);
-            Assert.assertEquals(alerts.get(1).message(), "All suites green");
+            Assertions.assertThat(alerts.size()).isEqualTo(2);
+            Assertions.assertThat(alerts.get(1).alertKind()).isEqualTo(WsEnvelope.ALERT_TASK_FINISHED);
+            Assertions.assertThat(alerts.get(1).message()).isEqualTo("All suites green");
 
             // 4. Subsequent tick with same signal file must NOT duplicate TASK_FINISHED
             mgr.evaluateAllSessionsDetectorsSafe();
-            Assert.assertEquals(alerts.size(), 2, "Duplicate TASK_FINISHED must not fire");
+            Assertions.assertThat(alerts.size()).as("%s", "Duplicate TASK_FINISHED must not fire").isEqualTo(2);
 
             mgr.stopSession(sid, true);
         } finally {
@@ -261,9 +230,9 @@ public final class Pdca1ServerEngineTest {
                     "{\"state\":\"working\",\"activeSubagents\":1,\"preview\":\"Step 1\",\"timestampMs\":" + now + "}",
                     StandardCharsets.UTF_8);
             HookSignal first = reader.readSignal(sid, now);
-            Assert.assertTrue(first.isPresent());
-            Assert.assertEquals(first.state(), "working");
-            Assert.assertEquals(first.preview(), "Step 1");
+            Assertions.assertThat(first.isPresent()).isTrue();
+            Assertions.assertThat(first.state()).isEqualTo("working");
+            Assertions.assertThat(first.preview()).isEqualTo("Step 1");
 
             // 2. Atomic replace with different size/inode invalidates cache immediately.
             Path staged = tmpDir.resolve(sid + ".json.tmp");
@@ -274,9 +243,9 @@ public final class Pdca1ServerEngineTest {
             Files.move(staged, sigFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             Files.setLastModifiedTime(sigFile, java.nio.file.attribute.FileTime.fromMillis(now + 2_000L));
             HookSignal second = reader.readSignal(sid, now + 2_000L);
-            Assert.assertTrue(second.isPresent());
-            Assert.assertEquals(second.state(), "needs_input");
-            Assert.assertEquals(second.preview(), "Confirm action?");
+            Assertions.assertThat(second.isPresent()).isTrue();
+            Assertions.assertThat(second.state()).isEqualTo("needs_input");
+            Assertions.assertThat(second.preview()).isEqualTo("Confirm action?");
 
             // 3. Same file rewritten with new mtime and IDENTICAL size invalidates cache.
             String sameLenV1 =
@@ -285,42 +254,42 @@ public final class Pdca1ServerEngineTest {
             Files.setLastModifiedTime(sigFile, java.nio.file.attribute.FileTime.fromMillis(now + 4_000L));
             long sizeBefore = Files.size(sigFile);
             HookSignal thirdA = reader.readSignal(sid, now + 4_000L);
-            Assert.assertTrue(thirdA.isPresent());
-            Assert.assertEquals(thirdA.preview(), "Step 2");
+            Assertions.assertThat(thirdA.isPresent()).isTrue();
+            Assertions.assertThat(thirdA.preview()).isEqualTo("Step 2");
 
             String sameLenV2 =
                     "{\"state\":\"working\",\"activeSubagents\":0,\"preview\":\"Step 3\",\"timestampMs\":" + (now + 5_000L) + "}";
             Files.writeString(sigFile, sameLenV2, StandardCharsets.UTF_8);
             Files.setLastModifiedTime(sigFile, java.nio.file.attribute.FileTime.fromMillis(now + 5_000L));
-            Assert.assertEquals(Files.size(sigFile), sizeBefore, "Same-size rewrite must keep exact byte size");
+            Assertions.assertThat(Files.size(sigFile)).as("%s", "Same-size rewrite must keep exact byte size").isEqualTo(sizeBefore);
             HookSignal thirdB = reader.readSignal(sid, now + 5_000L);
-            Assert.assertTrue(thirdB.isPresent());
-            Assert.assertEquals(thirdB.preview(), "Step 3");
+            Assertions.assertThat(thirdB.isPresent()).isTrue();
+            Assertions.assertThat(thirdB.preview()).isEqualTo("Step 3");
 
             // 4. Malformed file past transient grace populates error cache; replacing it recovers cleanly.
             Files.writeString(sigFile, "{not-valid-json", StandardCharsets.UTF_8);
             Files.setLastModifiedTime(sigFile, java.nio.file.attribute.FileTime.fromMillis(now - 5_000L));
-            Assert.assertFalse(reader.readSignal(sid, now + 6_000L).isPresent());
+            Assertions.assertThat(reader.readSignal(sid, now + 6_000L).isPresent()).isFalse();
             Files.writeString(
                     sigFile,
                     "{\"state\":\"turn_complete\",\"activeSubagents\":0,\"preview\":\"Recovered\",\"timestampMs\":" + (now + 7_000L) + "}",
                     StandardCharsets.UTF_8);
             Files.setLastModifiedTime(sigFile, java.nio.file.attribute.FileTime.fromMillis(now + 7_000L));
             HookSignal recovered = reader.readSignal(sid, now + 7_000L);
-            Assert.assertTrue(recovered.isPresent());
-            Assert.assertEquals(recovered.state(), "turn_complete");
+            Assertions.assertThat(recovered.isPresent()).isTrue();
+            Assertions.assertThat(recovered.state()).isEqualTo("turn_complete");
 
             // 5. Deleted file returns none; recreated signal file reads fresh payload cleanly.
             Files.delete(sigFile);
-            Assert.assertFalse(reader.readSignal(sid, now + 8_000L).isPresent());
+            Assertions.assertThat(reader.readSignal(sid, now + 8_000L).isPresent()).isFalse();
             Files.writeString(
                     sigFile,
                     "{\"state\":\"needs_input\",\"activeSubagents\":0,\"preview\":\"AfterDelete\",\"timestampMs\":" + (now + 9_000L) + "}",
                     StandardCharsets.UTF_8);
             Files.setLastModifiedTime(sigFile, java.nio.file.attribute.FileTime.fromMillis(now + 9_000L));
             HookSignal afterDelete = reader.readSignal(sid, now + 9_000L);
-            Assert.assertTrue(afterDelete.isPresent());
-            Assert.assertEquals(afterDelete.preview(), "AfterDelete");
+            Assertions.assertThat(afterDelete.isPresent()).isTrue();
+            Assertions.assertThat(afterDelete.preview()).isEqualTo("AfterDelete");
         } finally {
             deleteRecursively(tmpDir);
         }
@@ -355,7 +324,7 @@ public final class Pdca1ServerEngineTest {
                 java.util.concurrent.locks.LockSupport.parkNanos(
                         java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(25));
             }
-            Assert.assertTrue(reaped, "Expected session to exit/reap promptly after shell stdout EOF");
+            Assertions.assertThat(reaped).as("%s", "Expected session to exit/reap promptly after shell stdout EOF").isTrue();
         } finally {
             try {
                 new ProcessBuilder(
@@ -385,26 +354,26 @@ public final class Pdca1ServerEngineTest {
             SessionSummary sA = mgr.startSession("wt-a", wtA.toString(), 80, 24, "/bin/sh");
             SessionSummary sA2 = mgr.startSession("wt-a2", wtA2.toString(), 80, 24, "/bin/sh");
             SessionSummary sB = mgr.startSession("wt-b", wtB.toString(), 80, 24, "/bin/sh");
-            Assert.assertEquals(mgr.sessionWorktreeRoot(sA.sessionId()), wtA.toRealPath());
+            Assertions.assertThat(mgr.sessionWorktreeRoot(sA.sessionId())).isEqualTo(wtA.toRealPath());
 
             // Filesystem root, $HOME, /tmp, and /home must fail closed and dispose nothing
-            Assert.assertTrue(mgr.disposeWorktreeSessions(Path.of("/"), 200L).isEmpty());
-            Assert.assertTrue(mgr.disposeWorktreeSessions(Path.of("/tmp"), 200L).isEmpty());
+            Assertions.assertThat(mgr.disposeWorktreeSessions(Path.of("/"), 200L).isEmpty()).isTrue();
+            Assertions.assertThat(mgr.disposeWorktreeSessions(Path.of("/tmp"), 200L).isEmpty()).isTrue();
             String userHome = System.getProperty("user.home", "");
             if (!userHome.isBlank()) {
-                Assert.assertTrue(mgr.disposeWorktreeSessions(Path.of(userHome), 200L).isEmpty());
+                Assertions.assertThat(mgr.disposeWorktreeSessions(Path.of(userHome), 200L).isEmpty()).isTrue();
             }
 
             // Explicit worktreeRoot tag mismatch must NOT fall through to cwd
             Path otherTag = Files.createDirectories(root.resolve("explicit-other"));
-            Assert.assertTrue(mgr.tagSessionWorktree(sB.sessionId(), otherTag));
-            Assert.assertTrue(mgr.disposeWorktreeSessions(wtB, 200L).isEmpty());
+            Assertions.assertThat(mgr.tagSessionWorktree(sB.sessionId(), otherTag)).isTrue();
+            Assertions.assertThat(mgr.disposeWorktreeSessions(wtB, 200L).isEmpty()).isTrue();
 
             // Independent nested git worktree inside wtA must NOT be disposed when wtA is disposed
             Path nestedWt = Files.createDirectories(wtA.resolve("nested-sub-wt"));
             Files.writeString(nestedWt.resolve(".git"), "gitdir: ../fake\n", StandardCharsets.UTF_8);
             SessionSummary sNested = mgr.startSession("wt-nested", nestedWt.toString(), 80, 24, "/bin/sh");
-            Assert.assertEquals(mgr.sessionWorktreeRoot(sNested.sessionId()), nestedWt.toRealPath());
+            Assertions.assertThat(mgr.sessionWorktreeRoot(sNested.sessionId())).isEqualTo(nestedWt.toRealPath());
 
             // Deleted worktree under a symlinked parent dir must still canonicalize and dispose
             Path realParent = Files.createDirectories(root.resolve("real-parent"));
@@ -414,20 +383,20 @@ public final class Pdca1ServerEngineTest {
             SessionSummary sDel = mgr.startSession("wt-del", wtDeleted.toString(), 80, 24, "/bin/sh");
             Files.delete(wtDeleted);
             List<String> disposedDeleted = mgr.disposeWorktreeSessions(linkParent.resolve("wt-del"), 400L);
-            Assert.assertEquals(disposedDeleted, List.of(sDel.sessionId()));
+            Assertions.assertThat(disposedDeleted).isEqualTo(List.of(sDel.sessionId()));
 
             // Stubborn child ignoring SIGTERM must be reaped via SIGKILL after gracefulWaitMs
             mgr.sendInput(sA.sessionId(), "trap '' TERM; sleep 30 &\n".getBytes(StandardCharsets.UTF_8));
             java.util.concurrent.locks.LockSupport.parkNanos(java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(120L));
 
             List<String> disposed = mgr.disposeWorktreeSessions(wtA, 250L);
-            Assert.assertEquals(disposed, List.of(sA.sessionId()));
+            Assertions.assertThat(disposed).isEqualTo(List.of(sA.sessionId()));
 
             List<String> remainingIds = mgr.listSessions().stream().map(SessionSummary::sessionId).toList();
-            Assert.assertFalse(remainingIds.contains(sA.sessionId()), "Target worktree session must be disposed");
-            Assert.assertTrue(remainingIds.contains(sA2.sessionId()), "Prefix-neighbor /wt2 must stay alive");
-            Assert.assertTrue(remainingIds.contains(sB.sessionId()), "Sibling worktree session must stay alive");
-            Assert.assertTrue(remainingIds.contains(sNested.sessionId()), "Independent nested git worktree must stay alive");
+            Assertions.assertThat(remainingIds.contains(sA.sessionId())).as("%s", "Target worktree session must be disposed").isFalse();
+            Assertions.assertThat(remainingIds.contains(sA2.sessionId())).as("%s", "Prefix-neighbor /wt2 must stay alive").isTrue();
+            Assertions.assertThat(remainingIds.contains(sB.sessionId())).as("%s", "Sibling worktree session must stay alive").isTrue();
+            Assertions.assertThat(remainingIds.contains(sNested.sessionId())).as("%s", "Independent nested git worktree must stay alive").isTrue();
         } finally {
             deleteRecursively(root);
         }
@@ -437,13 +406,13 @@ public final class Pdca1ServerEngineTest {
     public void linuxProcTreeInspector_recognizesOpencodeNativeAndCollectsConfinedPgid() throws Exception {
         LinuxProcTreeInspector.ClassifiedCommand ocNative = LinuxProcTreeInspector.classifyArgv(
                 "opencode-native", List.of("/usr/local/bin/opencode-native", "--tui"));
-        Assert.assertEquals(ocNative.agentKind(), AgentKind.OPENCODE);
-        Assert.assertEquals(ocNative.normalizedName(), "opencode");
+        Assertions.assertThat(ocNative.agentKind()).isEqualTo(AgentKind.OPENCODE);
+        Assertions.assertThat(ocNative.normalizedName()).isEqualTo("opencode");
 
         LinuxProcTreeInspector.ClassifiedCommand ocPlatform = LinuxProcTreeInspector.classifyArgv(
                 "opencode-native-linux-x64", List.of("/opt/bin/opencode-native-linux-x64"));
-        Assert.assertEquals(ocPlatform.agentKind(), AgentKind.OPENCODE);
-        Assert.assertEquals(ocPlatform.normalizedName(), "opencode");
+        Assertions.assertThat(ocPlatform.agentKind()).isEqualTo(AgentKind.OPENCODE);
+        Assertions.assertThat(ocPlatform.normalizedName()).isEqualTo("opencode");
 
         Path fakeProc = Files.createTempDirectory("chaosterm-pgid-proc-");
         try {
@@ -455,19 +424,19 @@ public final class Pdca1ServerEngineTest {
             writeSyntheticProc(fakeProc, 400L, "bash", 'S', 1L, 400L, 400L, 10L, 5L, List.of("/bin/bash"));
             LinuxProcTreeInspector inspector = new LinuxProcTreeInspector(fakeProc);
             java.util.Map<Long, Long> tracked = inspector.collectProcessGroupStartTicks(300L);
-            Assert.assertTrue(tracked.containsKey(300L));
-            Assert.assertTrue(tracked.containsKey(301L));
-            Assert.assertTrue(tracked.containsKey(302L), "PGID leader scan includes same-PGID member when selfStat is known");
-            Assert.assertFalse(tracked.containsKey(400L), "Sibling PGID must never be collected");
+            Assertions.assertThat(tracked.containsKey(300L)).isTrue();
+            Assertions.assertThat(tracked.containsKey(301L)).isTrue();
+            Assertions.assertThat(tracked.containsKey(302L)).as("%s", "PGID leader scan includes same-PGID member when selfStat is known").isTrue();
+            Assertions.assertThat(tracked.containsKey(400L)).as("%s", "Sibling PGID must never be collected").isFalse();
 
             // Non-leader root (pgrp != pid) must NOT pull unrelated same-PGID siblings
             java.util.Map<Long, Long> nonLeader = inspector.collectProcessGroupStartTicks(301L);
-            Assert.assertTrue(nonLeader.containsKey(301L));
-            Assert.assertFalse(nonLeader.containsKey(302L));
+            Assertions.assertThat(nonLeader.containsKey(301L)).isTrue();
+            Assertions.assertThat(nonLeader.containsKey(302L)).isFalse();
 
             // PID reuse defense: startTimeTicks mismatch fails closed
-            Assert.assertTrue(inspector.matchesStartTimeTicks(301L, 100L));
-            Assert.assertFalse(inspector.matchesStartTimeTicks(301L, 999L));
+            Assertions.assertThat(inspector.matchesStartTimeTicks(301L, 100L)).isTrue();
+            Assertions.assertThat(inspector.matchesStartTimeTicks(301L, 999L)).isFalse();
         } finally {
             deleteRecursively(fakeProc);
         }

@@ -6,7 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -19,181 +19,118 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
 
     @Test
     public void testSemanticRunningAndScrollbarTokensMeetWcagContrast() {
-        Assert.assertEquals(ThemePalette.DARK.statusRunningFg(), 0xFF38BDF8);
-        Assert.assertEquals(ThemePalette.LIGHT.statusRunningFg(), 0xFF0369A1);
-        Assert.assertEquals(ThemePalette.DARK.statusRunningStroke(), 0xFF0284C7);
-        Assert.assertEquals(ThemePalette.LIGHT.statusRunningStroke(), 0xFF0369A1);
+        Assertions.assertThat(ThemePalette.DARK.statusRunningFg()).isEqualTo(0xFF38BDF8);
+        Assertions.assertThat(ThemePalette.LIGHT.statusRunningFg()).isEqualTo(0xFF0369A1);
+        Assertions.assertThat(ThemePalette.DARK.statusRunningStroke()).isEqualTo(0xFF0284C7);
+        Assertions.assertThat(ThemePalette.LIGHT.statusRunningStroke()).isEqualTo(0xFF0369A1);
 
-        Assert.assertTrue(
-                contrastRatio(ThemePalette.DARK.statusRunningFg(), ThemePalette.DARK.bgVoid) >= 7.0);
-        Assert.assertTrue(
-                contrastRatio(ThemePalette.DARK.statusRunningFg(), ThemePalette.DARK.rawCyanTint)
-                        >= 6.5);
-        Assert.assertTrue(
-                contrastRatio(ThemePalette.DARK.statusRunningStroke(), ThemePalette.DARK.bgVoid)
-                        >= 3.0);
-        Assert.assertTrue(
-                contrastRatio(ThemePalette.LIGHT.statusRunningFg(), ThemePalette.LIGHT.bgVoid)
-                        >= 4.5);
-        Assert.assertTrue(
-                contrastRatio(
+        Assertions.assertThat(contrastRatio(ThemePalette.DARK.statusRunningFg(), ThemePalette.DARK.bgVoid) >= 7.0).isTrue();
+        Assertions.assertThat(contrastRatio(ThemePalette.DARK.statusRunningFg(), ThemePalette.DARK.rawCyanTint)
+                        >= 6.5).isTrue();
+        Assertions.assertThat(contrastRatio(ThemePalette.DARK.statusRunningStroke(), ThemePalette.DARK.bgVoid)
+                        >= 3.0).isTrue();
+        Assertions.assertThat(contrastRatio(ThemePalette.LIGHT.statusRunningFg(), ThemePalette.LIGHT.bgVoid)
+                        >= 4.5).isTrue();
+        Assertions.assertThat(contrastRatio(
                                 ThemePalette.LIGHT.statusRunningFg(),
                                 ThemePalette.LIGHT.rawCyanTint)
-                        >= 4.5);
+                        >= 4.5).isTrue();
 
         int darkThumbAlpha = ThemePalette.DARK.scrollbarThumbArgb() >>> 24;
         int lightThumbAlpha = ThemePalette.LIGHT.scrollbarThumbArgb() >>> 24;
-        Assert.assertTrue(darkThumbAlpha > 0 && darkThumbAlpha < 0xFF);
-        Assert.assertTrue(lightThumbAlpha > 0 && lightThumbAlpha < 0xFF);
+        Assertions.assertThat(darkThumbAlpha > 0 && darkThumbAlpha < 0xFF).isTrue();
+        Assertions.assertThat(lightThumbAlpha > 0 && lightThumbAlpha < 0xFF).isTrue();
     }
 
     @Test
     public void testUsableWidthReserveAndFallbackBoxGlyphAdvanceMath() {
         // 4dp ROW_HORIZ_PAD_DP * 2 + 4dp SCROLLBAR_RESERVE_DP = 12dp reserved at density 2.0f -> 24px
-        Assert.assertEquals(ViewportMetricsCalculator.computeUsableRowWidthPx(1000, 0, 2.0f), 976);
-        Assert.assertEquals(ViewportMetricsCalculator.computeUsableRowWidthPx(1000, 10, 2.0f), 966);
+        Assertions.assertThat(ViewportMetricsCalculator.computeUsableRowWidthPx(1000, 0, 2.0f)).isEqualTo(976);
+        Assertions.assertThat(ViewportMetricsCalculator.computeUsableRowWidthPx(1000, 10, 2.0f)).isEqualTo(966);
 
-        Assert.assertEquals(ViewportMetricsCalculator.SAMPLE_64_BOX_LIGHT.length(), 64);
-        Assert.assertEquals(ViewportMetricsCalculator.SAMPLE_64_BOX_HEAVY.length(), 64);
+        Assertions.assertThat(ViewportMetricsCalculator.SAMPLE_64_BOX_LIGHT.length()).isEqualTo(64);
+        Assertions.assertThat(ViewportMetricsCalculator.SAMPLE_64_BOX_HEAVY.length()).isEqualTo(64);
         // 1.136x fallback U+2500 advance (One UI / Noto Symbols) is preserved verbatim (<= 1.25x cap)
-        Assert.assertEquals(
-                ViewportMetricsCalculator.clampFallbackBoxGlyphAdvance(18.02f, 20.48f),
-                20.48f,
-                0.001f);
+        Assertions.assertThat(ViewportMetricsCalculator.clampFallbackBoxGlyphAdvance(18.02f, 20.48f)).isCloseTo(20.48f, Assertions.within(0.001f));
         // Pathological 2-cell CJK substitution is capped at 1.25x ASCII pitch
-        Assert.assertEquals(
-                ViewportMetricsCalculator.clampFallbackBoxGlyphAdvance(18.0f, 36.0f),
-                22.5f,
-                0.001f);
-        Assert.assertEquals(
-                ViewportMetricsCalculator.clampFallbackBoxGlyphAdvance(18.0f, 16.0f),
-                18.0f,
-                0.001f);
+        Assertions.assertThat(ViewportMetricsCalculator.clampFallbackBoxGlyphAdvance(18.0f, 36.0f)).isCloseTo(22.5f, Assertions.within(0.001f));
+        Assertions.assertThat(ViewportMetricsCalculator.clampFallbackBoxGlyphAdvance(18.0f, 16.0f)).isCloseTo(18.0f, Assertions.within(0.001f));
         // Non-finite or non-positive base/candidate handling never leaks NaN or Infinity
-        Assert.assertEquals(
-                ViewportMetricsCalculator.clampFallbackBoxGlyphAdvance(0f, Float.NaN), 0f, 0.001f);
-        Assert.assertEquals(
-                ViewportMetricsCalculator.clampFallbackBoxGlyphAdvance(0f, Float.POSITIVE_INFINITY),
-                0f,
-                0.001f);
-        Assert.assertEquals(
-                ViewportMetricsCalculator.clampFallbackBoxGlyphAdvance(-1f, -5f), 0f, 0.001f);
-        Assert.assertEquals(
-                ViewportMetricsCalculator.clampFallbackBoxGlyphAdvance(18.0f, Float.NaN),
-                18.0f,
-                0.001f);
+        Assertions.assertThat(ViewportMetricsCalculator.clampFallbackBoxGlyphAdvance(0f, Float.NaN)).isCloseTo(0f, Assertions.within(0.001f));
+        Assertions.assertThat(ViewportMetricsCalculator.clampFallbackBoxGlyphAdvance(0f, Float.POSITIVE_INFINITY)).isCloseTo(0f, Assertions.within(0.001f));
+        Assertions.assertThat(ViewportMetricsCalculator.clampFallbackBoxGlyphAdvance(-1f, -5f)).isCloseTo(0f, Assertions.within(0.001f));
+        Assertions.assertThat(ViewportMetricsCalculator.clampFallbackBoxGlyphAdvance(18.0f, Float.NaN)).isCloseTo(18.0f, Assertions.within(0.001f));
     }
 
     @Test
     public void testTopHudBannerReThemingAndFocalGarnetZeroWhiteStrokeHygiene() throws Exception {
         String tpalSrc = readMainSource("ThemePalette.java");
-        Assert.assertTrue(
-                tpalSrc.contains("window.setBackgroundDrawable(new ColorDrawable(bgCarbon));"),
-                "applySystemBars must override XML windowBackground across DayNight overrides");
+        Assertions.assertThat(tpalSrc.contains("window.setBackgroundDrawable(new ColorDrawable(bgCarbon));")).as("%s", "applySystemBars must override XML windowBackground across DayNight overrides").isTrue();
 
         String uiKitSrc = readMainSource("TerminalUiKit.java");
         String applyBlock =
                 extractBracedBlockRegex(
                         uiKitSrc,
                         "void\\s+applyTheme\\s*\\(\\s*ThemePalette\\s+pal\\s*,\\s*TerminalSessionModel\\s+active\\s*,\\s*boolean\\s+wsAuthenticated\\s*\\)");
-        Assert.assertTrue(
-                applyBlock.contains("topHudHeaderSlot.setBackgroundColor(pal.bgCarbon);"),
-                "ChromeViews.applyTheme must re-theme topHudHeaderSlot to eliminate #FFFFFF banner frame bleed");
-        Assert.assertTrue(
-                applyBlock.contains("foregroundAlertOpenQuestionSheet")
+        Assertions.assertThat(applyBlock.contains("topHudHeaderSlot.setBackgroundColor(pal.bgCarbon);")).as("%s", "ChromeViews.applyTheme must re-theme topHudHeaderSlot to eliminate #FFFFFF banner frame bleed").isTrue();
+        Assertions.assertThat(applyBlock.contains("foregroundAlertOpenQuestionSheet")
                         && applyBlock.contains("pal.amberTint")
                         && applyBlock.contains("pal.emeraldTint")
                         && applyBlock.contains("pal.red")
-                        && applyBlock.contains("foregroundAlertHudChip.setBackground(foregroundAlertHudBg);"),
-                "ChromeViews.applyTheme must preserve Turn Done (emerald) vs NEEDS_INPUT (amber/red) alert semantics");
-        Assert.assertTrue(
-                applyBlock.contains("lastAnyUnreadNeedsInput ? pal.amber : pal.statusRunningFg()"),
-                "ChromeViews.applyTheme must preserve lastAnyUnreadNeedsInput polarity on unread dot");
-        Assert.assertTrue(
-                applyBlock.contains("roundedSurface(pal.rawCyanTint, d(12), d(1), pal.border)"),
-                "applyTheme must keep partialReplayBannerView unified at d(12)");
-        Assert.assertFalse(
-                Pattern.compile("roundedSurface\\s*\\(\\s*pal\\.rawCyanTint\\s*,\\s*d\\(8\\)")
+                        && applyBlock.contains("foregroundAlertHudChip.setBackground(foregroundAlertHudBg);")).as("%s", "ChromeViews.applyTheme must preserve Turn Done (emerald) vs NEEDS_INPUT (amber/red) alert semantics").isTrue();
+        Assertions.assertThat(applyBlock.contains("lastAnyUnreadNeedsInput ? pal.amber : pal.statusRunningFg()")).as("%s", "ChromeViews.applyTheme must preserve lastAnyUnreadNeedsInput polarity on unread dot").isTrue();
+        Assertions.assertThat(applyBlock.contains("roundedSurface(pal.rawCyanTint, d(12), d(1), pal.border)")).as("%s", "applyTheme must keep partialReplayBannerView unified at d(12)").isTrue();
+        Assertions.assertThat(Pattern.compile("roundedSurface\\s*\\(\\s*pal\\.rawCyanTint\\s*,\\s*d\\(8\\)")
                         .matcher(uiKitSrc)
-                        .find(),
-                "partialReplayBannerView corner radius must stay unified at d(12)");
+                        .find()).as("%s", "partialReplayBannerView corner radius must stay unified at d(12)").isFalse();
 
         String headerBlock =
                 extractBracedBlockRegex(
                         uiKitSrc,
                         "void\\s+bindActiveSessionHeader\\s*\\([^)]*\\)");
-        Assert.assertTrue(
-                headerBlock.contains("pillTextColor = pal.statusRunningFg();")
-                        && headerBlock.contains("pillStrokeColor = pal.statusRunningStroke();"),
-                "bindActiveSessionHeader must use semantic running tokens instead of silver-white accentCyan");
-        Assert.assertTrue(
-                Pattern.compile(
+        Assertions.assertThat(headerBlock.contains("pillTextColor = pal.statusRunningFg();")
+                        && headerBlock.contains("pillStrokeColor = pal.statusRunningStroke();")).as("%s", "bindActiveSessionHeader must use semantic running tokens instead of silver-white accentCyan").isTrue();
+        Assertions.assertThat(Pattern.compile(
                                 "String\\s+pillKey\\s*=[^;]*\\bpillTextColor\\b[^;]*\\bpillStrokeColor\\b[^;]*\\bpillFillColor\\b[^;]*;")
                         .matcher(headerBlock)
-                        .find(),
-                "pillKey must include pill colors so state-pill styling cannot go stale");
+                        .find()).as("%s", "pillKey must include pill colors so state-pill styling cannot go stale").isTrue();
 
         String settingsSrc = readMainSource("WorkspaceSettingsController.java");
-        Assert.assertTrue(
-                settingsSrc.contains("DiagnosticRetrospectiveStore.resolveAppVersionFooter(activity)"),
-                "Settings dialog footer must render versionName (versionCode)");
+        Assertions.assertThat(settingsSrc.contains("DiagnosticRetrospectiveStore.resolveAppVersionFooter(activity)")).as("%s", "Settings dialog footer must render versionName (versionCode)").isTrue();
 
         // All Cyber Garnet CTAs must have zero border stroke
-        Assert.assertFalse(
-                Pattern.compile("roundedSurface\\s*\\(\\s*pal\\.jumpPillFill\\s*,\\s*d\\(\\d+\\)\\s*,\\s*d\\(1\\)")
+        Assertions.assertThat(Pattern.compile("roundedSurface\\s*\\(\\s*pal\\.jumpPillFill\\s*,\\s*d\\(\\d+\\)\\s*,\\s*d\\(1\\)")
                         .matcher(uiKitSrc)
-                        .find(),
-                "Cyber Garnet CTAs must not carry a 1dp accentCyan/border stroke");
-        Assert.assertEquals(
-                countMatches(uiKitSrc, "roundedSurface\\s*\\(\\s*pal\\.jumpPillFill\\s*,\\s*d\\(12\\)\\s*,\\s*0\\s*,\\s*0\\s*\\)"),
-                4,
-                "offlineRetryBtn (build + applyTheme) and agentQuestionAnswerBtn (build + applyTheme) must use 0,0 stroke");
+                        .find()).as("%s", "Cyber Garnet CTAs must not carry a 1dp accentCyan/border stroke").isFalse();
+        Assertions.assertThat(countMatches(uiKitSrc, "roundedSurface\\s*\\(\\s*pal\\.jumpPillFill\\s*,\\s*d\\(12\\)\\s*,\\s*0\\s*,\\s*0\\s*\\)")).as("%s", "offlineRetryBtn (build + applyTheme) and agentQuestionAnswerBtn (build + applyTheme) must use 0,0 stroke").isEqualTo(4);
 
         String dockSrc = readMainSource("TerminalKeyDockController.java");
-        Assert.assertFalse(
-                Pattern.compile("sendCircle\\.setStroke\\s*\\(\\s*dp\\(1\\)").matcher(dockSrc).find(),
-                "Cyber Garnet composer send FAB must not draw a white accentCyan ring");
-        Assert.assertEquals(
-                countMatches(dockSrc, "sendCircle\\.setStroke\\s*\\(\\s*0\\s*,\\s*0\\s*\\)\\s*;"),
-                2,
-                "Both sendCircle build and applyTheme sites must strip stroke to 0,0");
-        Assert.assertTrue(
-                dockSrc.contains("primaryKeyStripScroll.setHorizontalFadingEdgeEnabled(false);")
+        Assertions.assertThat(Pattern.compile("sendCircle\\.setStroke\\s*\\(\\s*dp\\(1\\)").matcher(dockSrc).find()).as("%s", "Cyber Garnet composer send FAB must not draw a white accentCyan ring").isFalse();
+        Assertions.assertThat(countMatches(dockSrc, "sendCircle\\.setStroke\\s*\\(\\s*0\\s*,\\s*0\\s*\\)\\s*;")).as("%s", "Both sendCircle build and applyTheme sites must strip stroke to 0,0").isEqualTo(2);
+        Assertions.assertThat(dockSrc.contains("primaryKeyStripScroll.setHorizontalFadingEdgeEnabled(false);")
                         && dockSrc.contains("primaryKeyStripScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);")
                         && dockSrc.contains("primaryKeyStripScroll.setBackgroundColor(0x00000000);")
                         && dockSrc.contains("primaryKeyStripScroll.setPadding(0, 0, 0, 0);")
-                        && dockSrc.contains("fnLp.setMarginStart(dp(6));"));
+                        && dockSrc.contains("fnLp.setMarginStart(dp(6));")).isTrue();
 
         String drawerSrc = readMainSource("VerticalTabDrawerView.java");
-        Assert.assertTrue(drawerSrc.contains("theme.statusRunningFg()"));
-        Assert.assertTrue(drawerSrc.contains("theme.statusRunningStroke()"));
-        Assert.assertFalse(
-                Pattern.compile("working\\s*\\?\\s*theme\\.accentCyan").matcher(drawerSrc).find(),
-                "Drawer running dotColor must use semantic statusRunningFg instead of silver-white accentCyan");
+        Assertions.assertThat(drawerSrc.contains("theme.statusRunningFg()")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("theme.statusRunningStroke()")).isTrue();
+        Assertions.assertThat(Pattern.compile("working\\s*\\?\\s*theme\\.accentCyan").matcher(drawerSrc).find()).as("%s", "Drawer running dotColor must use semantic statusRunningFg instead of silver-white accentCyan").isFalse();
 
         String copySheetSrc = readMainSource("TerminalCopySheetController.java");
-        Assert.assertFalse(
-                Pattern.compile(
+        Assertions.assertThat(Pattern.compile(
                                 "roundedSurface\\s*\\(\\s*pal\\.jumpPillFill\\s*,\\s*dp\\(\\d+\\)\\s*,\\s*dp\\(1\\)")
                         .matcher(copySheetSrc)
-                        .find(),
-                "copyUnbrokenBtn Cyber Garnet CTA must not carry a 1dp stroke");
-        Assert.assertTrue(
-                copySheetSrc.contains(
-                        "TerminalUiKit.roundedSurface(pal.jumpPillFill, dp(14), 0, 0)"),
-                "copyUnbrokenBtn must use 0,0 stroke on Cyber Garnet fill");
-        Assert.assertTrue(
-                uiKitSrc.contains(
-                        "int strokeWidthPx = (strokeArgb >>> 24) == 0 ? 0 : dp(context, 1);"),
-                "createActionPillButton must strip border stroke width to 0 for transparent strokeArgb");
-        Assert.assertTrue(
-                uiKitSrc.contains(
-                        "int strokeWidthPx = (borderArgb >>> 24) == 0 ? 0 : dp(context, 1);"),
-                "createCompactBannerButton must strip border stroke width to 0 for transparent borderArgb");
-        Assert.assertTrue(
-                uiKitSrc.contains(
-                        "if (strokeWidthPx > 0 && (strokeArgb >>> 24) != 0)"),
-                "roundedSurface must ignore strokeWidthPx when strokeArgb alpha is 0");
+                        .find()).as("%s", "copyUnbrokenBtn Cyber Garnet CTA must not carry a 1dp stroke").isFalse();
+        Assertions.assertThat(copySheetSrc.contains(
+                        "TerminalUiKit.roundedSurface(pal.jumpPillFill, dp(14), 0, 0)")).as("%s", "copyUnbrokenBtn must use 0,0 stroke on Cyber Garnet fill").isTrue();
+        Assertions.assertThat(uiKitSrc.contains(
+                        "int strokeWidthPx = (strokeArgb >>> 24) == 0 ? 0 : dp(context, 1);")).as("%s", "createActionPillButton must strip border stroke width to 0 for transparent strokeArgb").isTrue();
+        Assertions.assertThat(uiKitSrc.contains(
+                        "int strokeWidthPx = (borderArgb >>> 24) == 0 ? 0 : dp(context, 1);")).as("%s", "createCompactBannerButton must strip border stroke width to 0 for transparent borderArgb").isTrue();
+        Assertions.assertThat(uiKitSrc.contains(
+                        "if (strokeWidthPx > 0 && (strokeArgb >>> 24) != 0)")).as("%s", "roundedSurface must ignore strokeWidthPx when strokeArgb alpha is 0").isTrue();
         assertZeroGarnetCtaStroke(
                 "selfTest-action-bad",
                 "createActionPillButton(a, \"x\", pal.jumpPillFill, 0xFFFFFFFF, pal.accentCyan);",
@@ -226,73 +163,47 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
                         mainDir.relativize(javaFile).toString(), Files.readString(javaFile), false);
             }
         }
-        Assert.assertEquals(
-                countMatches(
+        Assertions.assertThat(countMatches(
                         copySheetSrc,
-                        "pal\\.jumpPillFill\\s*,\\s*pal\\.jumpPillText\\s*,\\s*0\\s*\\)"),
-                3,
-                "pasteIntoBoxBtn, pasteAndSubmitBtn, and customReplyBtn must pass 0 stroke");
-        Assert.assertEquals(
-                countMatches(
+                        "pal\\.jumpPillFill\\s*,\\s*pal\\.jumpPillText\\s*,\\s*0\\s*\\)")).as("%s", "pasteIntoBoxBtn, pasteAndSubmitBtn, and customReplyBtn must pass 0 stroke").isEqualTo(3);
+        Assertions.assertThat(countMatches(
                         authSrc,
-                        "pal\\.jumpPillFill\\s*,\\s*pal\\.jumpPillText\\s*,\\s*0\\s*\\)"),
-                2,
-                "permissionSerialBtn and unauthSignInBtn must pass 0 stroke on build");
-        Assert.assertEquals(
-                countMatches(
+                        "pal\\.jumpPillFill\\s*,\\s*pal\\.jumpPillText\\s*,\\s*0\\s*\\)")).as("%s", "permissionSerialBtn and unauthSignInBtn must pass 0 stroke on build").isEqualTo(2);
+        Assertions.assertThat(countMatches(
                         authSrc,
-                        "TerminalUiKit\\.roundedSurface\\(\\s*pal\\.jumpPillFill\\s*,\\s*dp\\(24\\)\\s*,\\s*0\\s*,\\s*0\\s*\\)"),
-                2,
-                "permissionSerialBtn and unauthSignInBtn must use 0,0 stroke on restyle");
-        Assert.assertEquals(
-                countMatches(
+                        "TerminalUiKit\\.roundedSurface\\(\\s*pal\\.jumpPillFill\\s*,\\s*dp\\(24\\)\\s*,\\s*0\\s*,\\s*0\\s*\\)")).as("%s", "permissionSerialBtn and unauthSignInBtn must use 0,0 stroke on restyle").isEqualTo(2);
+        Assertions.assertThat(countMatches(
                         settingsSrc,
-                        "pal\\.jumpPillFill\\s*,\\s*pal\\.jumpPillText\\s*,\\s*0\\s*\\)"),
-                1,
-                "Diagnostics copyBtn must pass 0 stroke");
-        Assert.assertEquals(
-                countMatches(
+                        "pal\\.jumpPillFill\\s*,\\s*pal\\.jumpPillText\\s*,\\s*0\\s*\\)")).as("%s", "Diagnostics copyBtn must pass 0 stroke").isEqualTo(1);
+        Assertions.assertThat(countMatches(
                         settingsSrc,
-                        "TerminalUiKit\\.roundedSurface\\(\\s*pal\\.jumpPillFill\\s*,\\s*dp\\(10\\)\\s*,\\s*0\\s*,\\s*0\\s*\\)"),
-                1,
-                "saveReconnectBtn must use 0,0 stroke on restyle");
-        Assert.assertTrue(
-                copySheetSrc.contains("copyWithBreaksBtnRef[0] = copyWithBreaksBtn;"),
-                "copyWithBreaksBtnRef must bind copyWithBreaksBtn so refreshCopyUi toggles visibility");
-        Assert.assertTrue(
-                Pattern.compile(
+                        "TerminalUiKit\\.roundedSurface\\(\\s*pal\\.jumpPillFill\\s*,\\s*dp\\(10\\)\\s*,\\s*0\\s*,\\s*0\\s*\\)")).as("%s", "saveReconnectBtn must use 0,0 stroke on restyle").isEqualTo(1);
+        Assertions.assertThat(copySheetSrc.contains("copyWithBreaksBtnRef[0] = copyWithBreaksBtn;")).as("%s", "copyWithBreaksBtnRef must bind copyWithBreaksBtn so refreshCopyUi toggles visibility").isTrue();
+        Assertions.assertThat(Pattern.compile(
                                 "copyWithBreaksBtnRef\\[0\\]\\.setVisibility\\(\\s*"
                                         + "preserveBreaks\\s*\\?\\s*View\\.GONE\\s*:\\s*View\\.VISIBLE\\s*\\)\\s*;")
                         .matcher(copySheetSrc)
-                        .find(),
-                "copyWithBreaksBtn must hide on PRESERVE_LINE_BREAKS and restore View.VISIBLE otherwise");
+                        .find()).as("%s", "copyWithBreaksBtn must hide on PRESERVE_LINE_BREAKS and restore View.VISIBLE otherwise").isTrue();
     }
 
     @Test
     public void testOverlayScrollbarTopPaddingClipAndHeightPinGuards() throws Exception {
         String vszSrc = readMainSource("ViewportScrollAndZoomController.java");
-        Assert.assertTrue(vszSrc.contains("terminalListView.setClipToPadding(true);"));
-        Assert.assertTrue(
-                vszSrc.contains("terminalListView.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);"));
-        Assert.assertTrue(vszSrc.contains("terminalListView.setScrollbarFadingEnabled(true);"));
-        Assert.assertTrue(vszSrc.contains("terminalListView.setScrollBarDefaultDelayBeforeFade(900);"));
-        Assert.assertTrue(vszSrc.contains("terminalListView.setScrollBarFadeDuration(250);"));
-        Assert.assertFalse(
-                vszSrc.contains("terminalListView.setFastScrollEnabled(wantFastScroll);"),
-                "Legacy un-themed Material FastScroller slab must stay disabled");
-        Assert.assertTrue(vszSrc.contains("Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q"));
-        Assert.assertTrue(vszSrc.contains("applyThemedScrollbarDrawables(pal);"));
-        Assert.assertTrue(
-                Pattern.compile(
+        Assertions.assertThat(vszSrc.contains("terminalListView.setClipToPadding(true);")).isTrue();
+        Assertions.assertThat(vszSrc.contains("terminalListView.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);")).isTrue();
+        Assertions.assertThat(vszSrc.contains("terminalListView.setScrollbarFadingEnabled(true);")).isTrue();
+        Assertions.assertThat(vszSrc.contains("terminalListView.setScrollBarDefaultDelayBeforeFade(900);")).isTrue();
+        Assertions.assertThat(vszSrc.contains("terminalListView.setScrollBarFadeDuration(250);")).isTrue();
+        Assertions.assertThat(vszSrc.contains("terminalListView.setFastScrollEnabled(wantFastScroll);")).as("%s", "Legacy un-themed Material FastScroller slab must stay disabled").isFalse();
+        Assertions.assertThat(vszSrc.contains("Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q")).isTrue();
+        Assertions.assertThat(vszSrc.contains("applyThemedScrollbarDrawables(pal);")).isTrue();
+        Assertions.assertThat(Pattern.compile(
                                 "if\\s*\\(\\s*listHeightChangedNow\\s*\\)\\s*\\{\\s*if\\s*\\(\\s*!activeListTouchDown\\s*&&\\s*!userTouchGestureArmedFling\\s*&&\\s*ctrl\\.isFollowingTail\\(\\)\\s*\\)\\s*\\{\\s*applyScrollAction\\(ctrl\\.onViewportHeightOrFontChanged\\(\\)\\);")
                         .matcher(vszSrc)
-                        .find(),
-                "listHeightChangedNow must re-pin only when following tail without active touch/fling");
+                        .find()).as("%s", "listHeightChangedNow must re-pin only when following tail without active touch/fling").isTrue();
         int inLayoutIdx = vszSrc.indexOf("boolean inLayout = terminalListView.isInLayout();");
         int smoothStopIdx = vszSrc.indexOf("terminalListView.smoothScrollBy(0, 0);", inLayoutIdx);
-        Assert.assertTrue(
-                inLayoutIdx > 0 && smoothStopIdx > inLayoutIdx,
-                "smoothScrollBy(0, 0) must run after the inLayout guard in pinActiveListToExactBottom");
+        Assertions.assertThat(inLayoutIdx > 0 && smoothStopIdx > inLayoutIdx).as("%s", "smoothScrollBy(0, 0) must run after the inLayout guard in pinActiveListToExactBottom").isTrue();
     }
 
     private static final Pattern JUMP_PILL_FILL_REF_RE =
@@ -326,10 +237,9 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
             }
         }
         if (expectViolation) {
-            Assert.assertNotNull(found, fileName + " expected violation but none found");
+            Assertions.assertThat(found).as("%s", fileName + " expected violation but none found").isNotNull();
         } else {
-            Assert.assertNull(
-                    found, fileName + " must pass 0 stroke on Cyber Garnet CTAs, got: " + found);
+            Assertions.assertThat(found).as("%s", fileName + " must pass 0 stroke on Cyber Garnet CTAs, got: " + found).isNull();
         }
     }
 
@@ -423,9 +333,9 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
 
     private static String extractBracedBlockRegex(String src, String headerRegex) {
         Matcher m = Pattern.compile(headerRegex).matcher(src);
-        Assert.assertTrue(m.find(), "Missing block matching: " + headerRegex);
+        Assertions.assertThat(m.find()).as("%s", "Missing block matching: " + headerRegex).isTrue();
         int open = src.indexOf('{', m.end());
-        Assert.assertTrue(open >= 0, "Missing opening brace for: " + headerRegex);
+        Assertions.assertThat(open >= 0).as("%s", "Missing opening brace for: " + headerRegex).isTrue();
         int depth = 0;
         for (int i = open; i < src.length(); i++) {
             char c = src.charAt(i);
@@ -438,7 +348,7 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
                 }
             }
         }
-        Assert.fail("Unclosed brace for: " + headerRegex);
+        Assertions.fail("Unclosed brace for: " + headerRegex);
         return "";
     }
 

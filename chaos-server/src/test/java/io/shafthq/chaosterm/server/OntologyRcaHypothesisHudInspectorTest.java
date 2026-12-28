@@ -8,7 +8,7 @@ import io.shafthq.chaosterm.server.OntologyRcaHypothesisHudInspector.FlywheelFee
 import io.shafthq.chaosterm.server.OntologyRcaHypothesisHudInspector.HudHypothesisCard;
 import java.util.ArrayList;
 import java.util.List;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public class OntologyRcaHypothesisHudInspectorTest {
@@ -31,13 +31,13 @@ public class OntologyRcaHypothesisHudInspectorTest {
         );
         EncodedHudFrame frame = OntologyRcaHypothesisHudInspector.encodeHudFrame(
                 1_766_700_000_000L, "1.0.0", List.of(card));
-        Assert.assertTrue(frame.utf8Bytes() <= OntologyRcaHypothesisHudInspector.MAX_FRAME_UTF8_BYTES);
-        Assert.assertFalse(frame.truncated());
-        Assert.assertFalse(frame.jsonPayload().contains("\u001b"));
-        Assert.assertFalse(frame.jsonPayload().contains("\u009b"));
-        Assert.assertFalse(frame.jsonPayload().contains("[31m"));
-        Assert.assertTrue(frame.jsonPayload().contains("ev-1"));
-        Assert.assertFalse(frame.jsonPayload().contains("ev-fake"));
+        Assertions.assertThat(frame.utf8Bytes() <= OntologyRcaHypothesisHudInspector.MAX_FRAME_UTF8_BYTES).isTrue();
+        Assertions.assertThat(frame.truncated()).isFalse();
+        Assertions.assertThat(frame.jsonPayload().contains("\u001b")).isFalse();
+        Assertions.assertThat(frame.jsonPayload().contains("\u009b")).isFalse();
+        Assertions.assertThat(frame.jsonPayload().contains("[31m")).isFalse();
+        Assertions.assertThat(frame.jsonPayload().contains("ev-1")).isTrue();
+        Assertions.assertThat(frame.jsonPayload().contains("ev-fake")).isFalse();
     }
 
     @Test
@@ -52,15 +52,15 @@ public class OntologyRcaHypothesisHudInspectorTest {
         }
         EncodedHudFrame frame = OntologyRcaHypothesisHudInspector.encodeHudFrame(
                 1_766_700_000_000L, "1.0.0", cards);
-        Assert.assertTrue(frame.truncated());
-        Assert.assertTrue(frame.utf8Bytes() <= 49152);
-        Assert.assertTrue(frame.jsonPayload().contains("\"truncated\":true"));
-        Assert.assertTrue(frame.jsonPayload().endsWith("]}"));
+        Assertions.assertThat(frame.truncated()).isTrue();
+        Assertions.assertThat(frame.utf8Bytes() <= 49152).isTrue();
+        Assertions.assertThat(frame.jsonPayload().contains("\"truncated\":true")).isTrue();
+        Assertions.assertThat(frame.jsonPayload().endsWith("]}")).isTrue();
 
         EncodedHudFrame giantSemVer = OntologyRcaHypothesisHudInspector.encodeHudFrame(
                 1_766_700_000_000L, "v".repeat(60_000), List.of());
-        Assert.assertTrue(giantSemVer.truncated());
-        Assert.assertTrue(giantSemVer.utf8Bytes() <= 49152);
+        Assertions.assertThat(giantSemVer.truncated()).isTrue();
+        Assertions.assertThat(giantSemVer.utf8Bytes() <= 49152).isTrue();
     }
 
     @Test
@@ -78,26 +78,26 @@ public class OntologyRcaHypothesisHudInspectorTest {
                 + fakeJsonAuth + " Bearer ... nextWord alice@example.com. node@20.11 ok";
         String scrubbed = OntologyRcaHypothesisHudInspector.scrubSecrets(raw);
         String twice = OntologyRcaHypothesisHudInspector.scrubSecrets(scrubbed);
-        Assert.assertEquals(twice, scrubbed);
-        Assert.assertFalse(scrubbed.contains("tok12345"));
-        Assert.assertFalse(scrubbed.contains("[[REDACTED]]"));
-        Assert.assertFalse(scrubbed.contains("secret999"));
-        Assert.assertFalse(scrubbed.contains("sk-abcd"));
-        Assert.assertFalse(scrubbed.contains("ghp_1234"));
-        Assert.assertFalse(scrubbed.contains("c12345"));
-        Assert.assertFalse(scrubbed.contains("0123456789ab"));
-        Assert.assertFalse(scrubbed.contains("hbGciOiJIUzI1NiJ9"));
-        Assert.assertFalse(scrubbed.contains("sessVal999"));
-        Assert.assertFalse(scrubbed.contains("hdrTok77"));
-        Assert.assertTrue(scrubbed.contains("{\\\"authorization\\\":\\\"Bearer [REDACTED]\\\"}"));
-        Assert.assertTrue(scrubbed.contains("nextWord"));
-        Assert.assertFalse(scrubbed.contains("alice@example.com"));
-        Assert.assertTrue(scrubbed.contains("node@20.11"));
-        Assert.assertFalse(scrubbed.contains("\u001b"));
-        Assert.assertFalse(scrubbed.contains("\u009d"));
-        Assert.assertFalse(scrubbed.contains("P1;2|q"));
-        Assert.assertTrue(scrubbed.contains("[REDACTED]"));
-        Assert.assertTrue(scrubbed.contains("[EMAIL_REDACTED]"));
+        Assertions.assertThat(twice).isEqualTo(scrubbed);
+        Assertions.assertThat(scrubbed.contains("tok12345")).isFalse();
+        Assertions.assertThat(scrubbed.contains("[[REDACTED]]")).isFalse();
+        Assertions.assertThat(scrubbed.contains("secret999")).isFalse();
+        Assertions.assertThat(scrubbed.contains("sk-abcd")).isFalse();
+        Assertions.assertThat(scrubbed.contains("ghp_1234")).isFalse();
+        Assertions.assertThat(scrubbed.contains("c12345")).isFalse();
+        Assertions.assertThat(scrubbed.contains("0123456789ab")).isFalse();
+        Assertions.assertThat(scrubbed.contains("hbGciOiJIUzI1NiJ9")).isFalse();
+        Assertions.assertThat(scrubbed.contains("sessVal999")).isFalse();
+        Assertions.assertThat(scrubbed.contains("hdrTok77")).isFalse();
+        Assertions.assertThat(scrubbed.contains("{\\\"authorization\\\":\\\"Bearer [REDACTED]\\\"}")).isTrue();
+        Assertions.assertThat(scrubbed.contains("nextWord")).isTrue();
+        Assertions.assertThat(scrubbed.contains("alice@example.com")).isFalse();
+        Assertions.assertThat(scrubbed.contains("node@20.11")).isTrue();
+        Assertions.assertThat(scrubbed.contains("\u001b")).isFalse();
+        Assertions.assertThat(scrubbed.contains("\u009d")).isFalse();
+        Assertions.assertThat(scrubbed.contains("P1;2|q")).isFalse();
+        Assertions.assertThat(scrubbed.contains("[REDACTED]")).isTrue();
+        Assertions.assertThat(scrubbed.contains("[EMAIL_REDACTED]")).isTrue();
     }
 
     @Test
@@ -110,20 +110,18 @@ public class OntologyRcaHypothesisHudInspectorTest {
                 "line1\nfalse \"alarm\"\tby ops@example.com");
         String encoded = OntologyRcaHypothesisHudInspector.encodeFlywheelFeedback(orig);
         FlywheelFeedbackPayload decoded = OntologyRcaHypothesisHudInspector.decodeFlywheelFeedback(encoded);
-        Assert.assertEquals(decoded.action(), FlywheelAction.REJECT_HYPOTHESIS);
-        Assert.assertEquals(decoded.hypothesisId(), "hyp:auth:FAST_10M");
-        Assert.assertEquals(decoded.targetId(), "auth-svc");
-        Assert.assertEquals(decoded.decidedEpochMs(), 1_766_700_123_000L);
-        Assert.assertEquals(decoded.operatorNote(), "line1\nfalse \"alarm\"\tby [EMAIL_REDACTED]");
+        Assertions.assertThat(decoded.action()).isEqualTo(FlywheelAction.REJECT_HYPOTHESIS);
+        Assertions.assertThat(decoded.hypothesisId()).isEqualTo("hyp:auth:FAST_10M");
+        Assertions.assertThat(decoded.targetId()).isEqualTo("auth-svc");
+        Assertions.assertThat(decoded.decidedEpochMs()).isEqualTo(1_766_700_123_000L);
+        Assertions.assertThat(decoded.operatorNote()).isEqualTo("line1\nfalse \"alarm\"\tby [EMAIL_REDACTED]");
     }
 
     @Test
     public void rejectsMalformedSpoofedOrTrailingFlywheelJson() {
         String spoofed = "{\"note\":\"\\\"action\\\":\\\"APPROVE_HYPOTHESIS\\\"\",\"type\":\"ODO_FLYWHEEL_FEEDBACK\","
                 + "\"action\":\"REJECT_HYPOTHESIS\",\"hypothesisId\":\"h1\",\"targetId\":\"t1\",\"decidedEpochMs\":1}";
-        Assert.assertEquals(
-                OntologyRcaHypothesisHudInspector.decodeFlywheelFeedback(spoofed).action(),
-                FlywheelAction.REJECT_HYPOTHESIS);
+        Assertions.assertThat(OntologyRcaHypothesisHudInspector.decodeFlywheelFeedback(spoofed).action()).isEqualTo(FlywheelAction.REJECT_HYPOTHESIS);
 
         for (String bad : List.of(
                 "{}",
@@ -137,9 +135,7 @@ public class OntologyRcaHypothesisHudInspectorTest {
                 "{\"type\":\"WRONG\",\"action\":\"REJECT_HYPOTHESIS\",\"hypothesisId\":\"h\",\"targetId\":\"t\",\"decidedEpochMs\":1,\"note\":\"n\"}",
                 "{\"action\":\"REJECT_HYPOTHESIS\",\"hypothesisId\":\"h\",\"targetId\":\"t\",\"decidedEpochMs\":1,\"note\":\"n\",\"extra\":1}"
         )) {
-            Assert.assertThrows(
-                    IllegalArgumentException.class,
-                    () -> OntologyRcaHypothesisHudInspector.decodeFlywheelFeedback(bad));
+            Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> OntologyRcaHypothesisHudInspector.decodeFlywheelFeedback(bad));
         }
     }
 
@@ -147,11 +143,11 @@ public class OntologyRcaHypothesisHudInspectorTest {
     public void usesCaliberV2TokensWithZeroSapphire() {
         EncodedHudFrame frame = OntologyRcaHypothesisHudInspector.encodeHudFrame(
                 1_766_700_000_000L, "1.0.0", List.of());
-        Assert.assertTrue(frame.jsonPayload().contains("#0F172A"));
-        Assert.assertTrue(frame.jsonPayload().contains("#C4162A"));
-        Assert.assertTrue(frame.jsonPayload().contains("#F2F7FC"));
-        Assert.assertFalse(frame.jsonPayload().toUpperCase(java.util.Locale.ROOT).contains(FORBIDDEN_SAPPHIRE));
-        Assert.assertEquals(OntologyRcaHypothesisHudInspector.FROZEN_VERSION_CODE, 31);
-        Assert.assertEquals(OntologyRcaHypothesisHudInspector.FROZEN_APP_VERSION, "4.3.5");
+        Assertions.assertThat(frame.jsonPayload().contains("#0F172A")).isTrue();
+        Assertions.assertThat(frame.jsonPayload().contains("#C4162A")).isTrue();
+        Assertions.assertThat(frame.jsonPayload().contains("#F2F7FC")).isTrue();
+        Assertions.assertThat(frame.jsonPayload().toUpperCase(java.util.Locale.ROOT).contains(FORBIDDEN_SAPPHIRE)).isFalse();
+        Assertions.assertThat(OntologyRcaHypothesisHudInspector.FROZEN_VERSION_CODE).isEqualTo(31);
+        Assertions.assertThat(OntologyRcaHypothesisHudInspector.FROZEN_APP_VERSION).isEqualTo("4.3.5");
     }
 }

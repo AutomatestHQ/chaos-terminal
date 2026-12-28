@@ -7,7 +7,7 @@ import io.shafthq.chaosterm.core.TerminalScrollController.ScrollAnchor;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -26,26 +26,21 @@ public final class CodexAndClaudeCodeDisplayScrollTest {
         buf.appendAnsi("Initial line 1\r\nInitial line 2\r\n");
 
         buf.appendAnsi("\u001B[?2026h\u001B[2J\u001B[HPartial frame...");
-        Assert.assertTrue(buf.isSyncOutputActive());
+        Assertions.assertThat(buf.isSyncOutputActive()).isTrue();
         List<StyledLine> frozen = buf.snapshotLines(true);
-        Assert.assertTrue(
-                frozen.stream().anyMatch(l -> l.plainText().contains("Initial line 1")),
-                "Active ?2026h must serve frozen pre-sync frame");
+        Assertions.assertThat(frozen.stream().anyMatch(l -> l.plainText().contains("Initial line 1"))).as("%s", "Active ?2026h must serve frozen pre-sync frame").isTrue();
 
         // Advance past bounded SYNC_OUTPUT_TIMEOUT_NANOS without ?2026l
         clockNs.addAndGet(AnsiTerminalBuffer.SYNC_OUTPUT_TIMEOUT_NANOS + 5_000_000L);
-        Assert.assertFalse(buf.isSyncOutputActive(), "?2026h must auto-expire after timeout");
+        Assertions.assertThat(buf.isSyncOutputActive()).as("%s", "?2026h must auto-expire after timeout").isFalse();
         List<StyledLine> unfrozen = buf.snapshotLines(true);
-        Assert.assertTrue(
-                unfrozen.stream().anyMatch(l -> l.plainText().contains("Partial frame...")),
-                "Timed-out ?2026h must reveal updated live screen");
+        Assertions.assertThat(unfrozen.stream().anyMatch(l -> l.plainText().contains("Partial frame..."))).as("%s", "Timed-out ?2026h must reveal updated live screen").isTrue();
 
         // Fresh ?2026h after timeout snapshots current state and commits cleanly on ?2026l
         buf.appendAnsi("\u001B[?2026h\r\nCommitted Claude Code turn\u001B[?2026l");
-        Assert.assertFalse(buf.isSyncOutputActive());
+        Assertions.assertThat(buf.isSyncOutputActive()).isFalse();
         List<StyledLine> committed = buf.snapshotLines(true);
-        Assert.assertTrue(
-                committed.stream().anyMatch(l -> l.plainText().contains("Committed Claude Code turn")));
+        Assertions.assertThat(committed.stream().anyMatch(l -> l.plainText().contains("Committed Claude Code turn"))).isTrue();
     }
 
     @Test
@@ -69,7 +64,7 @@ public final class CodexAndClaudeCodeDisplayScrollTest {
 
         List<StyledLine> before = buf.snapshotLines(true);
         int historyBefore = countLinesContaining(before, "LOG-LINE-10");
-        Assert.assertEquals(historyBefore, 1);
+        Assertions.assertThat(historyBefore).isEqualTo(1);
 
         // User scrolls up to read LOG-LINE-10
         TerminalScrollController ctrl = new TerminalScrollController();
@@ -77,10 +72,10 @@ public final class CodexAndClaudeCodeDisplayScrollTest {
         ctrl.onTouchDragUpPastSlop(true);
         ctrl.onGestureScrollObserved(false);
         ctrl.onGestureEndedBeforeFlush(false);
-        Assert.assertEquals(ctrl.mode(), Mode.USER_BROWSED_UP);
+        Assertions.assertThat(ctrl.mode()).isEqualTo(Mode.USER_BROWSED_UP);
 
         int anchorPos = findLineIndexContaining(before, "LOG-LINE-10");
-        Assert.assertTrue(anchorPos >= 0);
+        Assertions.assertThat(anchorPos >= 0).isTrue();
         ScrollAnchor anchor = TerminalScrollController.captureAnchor(before, anchorPos, -4);
         ctrl.setScrollAnchor(anchor);
 
@@ -98,24 +93,13 @@ public final class CodexAndClaudeCodeDisplayScrollTest {
             List<StyledLine> after = buf.snapshotLines(true);
             int netAdded = after.size() - before.size();
             ScrollAction action = ctrl.onOutputSnapshotCommitted(netAdded, false);
-            Assert.assertEquals(
-                    action,
-                    ScrollAction.RESTORE_ANCHOR,
-                    "Inline primary redraw must never jump USER_BROWSED_UP viewport to bottom");
-            Assert.assertEquals(ctrl.mode(), Mode.USER_BROWSED_UP);
+            Assertions.assertThat(action).as("%s", "Inline primary redraw must never jump USER_BROWSED_UP viewport to bottom").isEqualTo(ScrollAction.RESTORE_ANCHOR);
+            Assertions.assertThat(ctrl.mode()).isEqualTo(Mode.USER_BROWSED_UP);
 
             int resolvedIdx = TerminalScrollController.resolveAnchoredIndex(after, anchor);
-            Assert.assertTrue(
-                    after.get(resolvedIdx).plainText().contains("LOG-LINE-10"),
-                    "Scroll anchor must remain locked on LOG-LINE-10 during inline redraw tick " + tick);
-            Assert.assertEquals(
-                    countLinesContaining(after, "LOG-LINE-10"),
-                    1,
-                    "Inline redraw must not duplicate scrollback lines");
-            Assert.assertEquals(
-                    countLinesContaining(after, "Codex CLI · Working"),
-                    1,
-                    "Inline status panel must redraw in place without duplicating into scrollback");
+            Assertions.assertThat(after.get(resolvedIdx).plainText().contains("LOG-LINE-10")).as("%s", "Scroll anchor must remain locked on LOG-LINE-10 during inline redraw tick " + tick).isTrue();
+            Assertions.assertThat(countLinesContaining(after, "LOG-LINE-10")).as("%s", "Inline redraw must not duplicate scrollback lines").isEqualTo(1);
+            Assertions.assertThat(countLinesContaining(after, "Codex CLI · Working")).as("%s", "Inline status panel must redraw in place without duplicating into scrollback").isEqualTo(1);
         }
     }
 
@@ -125,61 +109,61 @@ public final class CodexAndClaudeCodeDisplayScrollTest {
         AnsiTerminalBuffer empty = new AnsiTerminalBuffer(500);
         byte[] bootstrap = TmuxScrollAndResizeProtocol.synthesizeTmuxModeBootstrapAnsi(tmuxOut, empty);
         String ansi = new String(bootstrap, StandardCharsets.US_ASCII);
-        Assert.assertTrue(ansi.contains("\u001B[?1049h"), ansi);
-        Assert.assertTrue(ansi.contains("\u001B[?1002h"), ansi);
-        Assert.assertTrue(ansi.contains("\u001B[?1006h"), ansi);
-        Assert.assertTrue(ansi.contains("\u001B[?1h"), ansi);
-        Assert.assertTrue(ansi.contains("\u001B[?2004h"), ansi);
-        Assert.assertTrue(ansi.contains("\u001B[?25l"), ansi);
+        Assertions.assertThat(ansi.contains("\u001B[?1049h")).as("%s", ansi).isTrue();
+        Assertions.assertThat(ansi.contains("\u001B[?1002h")).as("%s", ansi).isTrue();
+        Assertions.assertThat(ansi.contains("\u001B[?1006h")).as("%s", ansi).isTrue();
+        Assertions.assertThat(ansi.contains("\u001B[?1h")).as("%s", ansi).isTrue();
+        Assertions.assertThat(ansi.contains("\u001B[?2004h")).as("%s", ansi).isTrue();
+        Assertions.assertThat(ansi.contains("\u001B[?25l")).as("%s", ansi).isTrue();
 
         // Apply bootstrap to buffer -> second call must be idempotent (0 bytes)
         empty.appendAnsi(ansi);
-        Assert.assertTrue(empty.isInAltScreen());
-        Assert.assertEquals(empty.mouseTrackingMode(), 1002);
-        Assert.assertTrue(empty.sgrMouseEncoding());
-        Assert.assertTrue(empty.applicationCursorKeys());
-        Assert.assertTrue(empty.bracketedPasteMode());
-        Assert.assertFalse(empty.cursorVisible());
+        Assertions.assertThat(empty.isInAltScreen()).isTrue();
+        Assertions.assertThat(empty.mouseTrackingMode()).isEqualTo(1002);
+        Assertions.assertThat(empty.sgrMouseEncoding()).isTrue();
+        Assertions.assertThat(empty.applicationCursorKeys()).isTrue();
+        Assertions.assertThat(empty.bracketedPasteMode()).isTrue();
+        Assertions.assertThat(empty.cursorVisible()).isFalse();
 
         byte[] second = TmuxScrollAndResizeProtocol.synthesizeTmuxModeBootstrapAnsi(tmuxOut, empty);
-        Assert.assertEquals(second.length, 0, "Bootstrap must be idempotent once modes are active");
+        Assertions.assertThat(second.length).as("%s", "Bootstrap must be idempotent once modes are active").isEqualTo(0);
     }
 
     @Test
     public void bracketedPasteMatcherCoversCodexClaudeNodeAndSemverBinaries() {
-        Assert.assertTrue(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("codex"));
-        Assert.assertTrue(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("codex-cli"));
-        Assert.assertTrue(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("claude"));
-        Assert.assertTrue(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("claude-code"));
-        Assert.assertTrue(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("node"));
-        Assert.assertTrue(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("/usr/local/bin/2.1.76"));
-        Assert.assertTrue(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("1.0.33-beta.1"));
-        Assert.assertFalse(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("copilot-language-server"));
-        Assert.assertFalse(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("cat"));
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("codex")).isTrue();
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("codex-cli")).isTrue();
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("claude")).isTrue();
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("claude-code")).isTrue();
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("node")).isTrue();
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("/usr/local/bin/2.1.76")).isTrue();
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("1.0.33-beta.1")).isTrue();
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("copilot-language-server")).isFalse();
+        Assertions.assertThat(TmuxScrollAndResizeProtocol.isBracketedPasteCandidateCommand("cat")).isFalse();
     }
 
     @Test
     public void touchScrollRoutingCoversPrimaryScreenMouseTrackingAndAltScreen() {
         // Primary-screen inline TUI with DEC mouse tracking enabled -> route to SGR/X10 wheel
-        Assert.assertTrue(AltScreenTouchScrollEngine.shouldRouteTouchScrollToTerminal(false, 1002, false));
-        Assert.assertTrue(AltScreenTouchScrollEngine.shouldRouteTouchScrollToTerminal(false, 1000, false));
+        Assertions.assertThat(AltScreenTouchScrollEngine.shouldRouteTouchScrollToTerminal(false, 1002, false)).isTrue();
+        Assertions.assertThat(AltScreenTouchScrollEngine.shouldRouteTouchScrollToTerminal(false, 1000, false)).isTrue();
         // Alt-screen with mouse tracking or ?1007h alternate scroll -> route to terminal
-        Assert.assertTrue(AltScreenTouchScrollEngine.shouldRouteTouchScrollToTerminal(true, 1002, false));
-        Assert.assertTrue(AltScreenTouchScrollEngine.shouldRouteTouchScrollToTerminal(true, 0, true));
+        Assertions.assertThat(AltScreenTouchScrollEngine.shouldRouteTouchScrollToTerminal(true, 1002, false)).isTrue();
+        Assertions.assertThat(AltScreenTouchScrollEngine.shouldRouteTouchScrollToTerminal(true, 0, true)).isTrue();
         // Plain primary shell without mouse tracking -> native scrollback ListView
-        Assert.assertFalse(AltScreenTouchScrollEngine.shouldRouteTouchScrollToTerminal(false, 0, false));
-        Assert.assertFalse(AltScreenTouchScrollEngine.shouldRouteTouchScrollToTerminal(false, 0, true));
+        Assertions.assertThat(AltScreenTouchScrollEngine.shouldRouteTouchScrollToTerminal(false, 0, false)).isFalse();
+        Assertions.assertThat(AltScreenTouchScrollEngine.shouldRouteTouchScrollToTerminal(false, 0, true)).isFalse();
     }
 
     @Test
     public void localAndConnectDeepLinksAndIosLocalDescriptorValidateFailClosed() {
         DeepLinkReviewUriValidator.LocalLink local =
                 DeepLinkReviewUriValidator.parseLocal("chaosterm://local?cwd=/tmp&label=Shell");
-        Assert.assertEquals(local.cwd(), "/tmp");
-        Assert.assertEquals(local.label(), "Shell");
-        Assert.assertTrue(DeepLinkReviewUriValidator.isLocalUri("chaosterm://local"));
-        Assert.assertFalse(DeepLinkReviewUriValidator.isLocalUri("chaosterm://local?cwd=/tmp/../etc"));
-        Assert.assertFalse(DeepLinkReviewUriValidator.isLocalUri("chaosterm://local#frag"));
+        Assertions.assertThat(local.cwd()).isEqualTo("/tmp");
+        Assertions.assertThat(local.label()).isEqualTo("Shell");
+        Assertions.assertThat(DeepLinkReviewUriValidator.isLocalUri("chaosterm://local")).isTrue();
+        Assertions.assertThat(DeepLinkReviewUriValidator.isLocalUri("chaosterm://local?cwd=/tmp/../etc")).isFalse();
+        Assertions.assertThat(DeepLinkReviewUriValidator.isLocalUri("chaosterm://local#frag")).isFalse();
 
         String spki = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         DeepLinkReviewUriValidator.ConnectLink connect =
@@ -187,23 +171,22 @@ public final class CodexAndClaudeCodeDisplayScrollTest {
                         "chaosterm://connect?host=192.168.1.42&port=9443&spki="
                                 + spki
                                 + "&name=Workstation&os=linux");
-        Assert.assertEquals(connect.host(), "192.168.1.42");
-        Assert.assertEquals(connect.port(), 9443);
-        Assert.assertEquals(connect.serverSpkiSha256Hex(), spki);
-        Assert.assertEquals(connect.osFamily(), "linux");
-        Assert.assertFalse(
-                DeepLinkReviewUriValidator.isConnectUri("chaosterm://connect?host=0.0.0.0&spki=" + spki));
+        Assertions.assertThat(connect.host()).isEqualTo("192.168.1.42");
+        Assertions.assertThat(connect.port()).isEqualTo(9443);
+        Assertions.assertThat(connect.serverSpkiSha256Hex()).isEqualTo(spki);
+        Assertions.assertThat(connect.osFamily()).isEqualTo("linux");
+        Assertions.assertThat(DeepLinkReviewUriValidator.isConnectUri("chaosterm://connect?host=0.0.0.0&spki=" + spki)).isFalse();
 
         AppleSwiftTermClientContract.LocalHostTerminalDescriptor iosLocal =
                 AppleSwiftTermClientContract.iosLocalHostDescriptor();
-        Assert.assertTrue(AppleSwiftTermClientContract.validateLocalHostDescriptor(iosLocal));
-        Assert.assertEquals(iosLocal.endpointUri(), "local://host");
-        Assert.assertEquals(iosLocal.deepLinkUri(), "chaosterm://local");
-        Assert.assertEquals(iosLocal.badge(), "LOCAL");
-        Assert.assertTrue(iosLocal.offlineCapable());
-        Assert.assertFalse(iosLocal.requiresRemoteAuth());
-        Assert.assertTrue(AppleSwiftTermClientContract.isLocalHostUri("local://host"));
-        Assert.assertTrue(AppleSwiftTermClientContract.isLocalHostUri("chaosterm://local"));
+        Assertions.assertThat(AppleSwiftTermClientContract.validateLocalHostDescriptor(iosLocal)).isTrue();
+        Assertions.assertThat(iosLocal.endpointUri()).isEqualTo("local://host");
+        Assertions.assertThat(iosLocal.deepLinkUri()).isEqualTo("chaosterm://local");
+        Assertions.assertThat(iosLocal.badge()).isEqualTo("LOCAL");
+        Assertions.assertThat(iosLocal.offlineCapable()).isTrue();
+        Assertions.assertThat(iosLocal.requiresRemoteAuth()).isFalse();
+        Assertions.assertThat(AppleSwiftTermClientContract.isLocalHostUri("local://host")).isTrue();
+        Assertions.assertThat(AppleSwiftTermClientContract.isLocalHostUri("chaosterm://local")).isTrue();
     }
 
     private static int countLinesContaining(List<StyledLine> lines, String needle) {

@@ -6,7 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public class OcrReviewDigestFrameExporterTest {
@@ -22,17 +22,17 @@ public class OcrReviewDigestFrameExporterTest {
         String darkJson = OcrReviewDigestFrameExporter.exportDigestJsonFrame("camp-ocr-ct", true, stats, items);
         String lightJson = OcrReviewDigestFrameExporter.exportDigestJsonFrame("camp-ocr-ct", false, stats, items);
 
-        Assert.assertTrue(darkJson.contains("\"complete\":true"));
-        Assert.assertTrue(darkJson.contains("\"readOnly\":true"));
-        Assert.assertTrue(darkJson.contains("\"sigwinchCount\":0"));
-        Assert.assertTrue(darkJson.contains("\"#C4162A\""));
-        Assert.assertTrue(lightJson.contains("\"#F2F7FC\""));
-        Assert.assertFalse(darkJson.contains("\u001b"));
-        Assert.assertFalse(darkJson.contains("\u009b"));
-        Assert.assertFalse(darkJson.contains("\\u001b"));
-        Assert.assertFalse(darkJson.contains("\\u009b"));
-        Assert.assertFalse(darkJson.toUpperCase(Locale.ROOT).contains(FORBIDDEN_SAPPHIRE));
-        Assert.assertFalse(lightJson.toUpperCase(Locale.ROOT).contains(FORBIDDEN_SAPPHIRE));
+        Assertions.assertThat(darkJson.contains("\"complete\":true")).isTrue();
+        Assertions.assertThat(darkJson.contains("\"readOnly\":true")).isTrue();
+        Assertions.assertThat(darkJson.contains("\"sigwinchCount\":0")).isTrue();
+        Assertions.assertThat(darkJson.contains("\"#C4162A\"")).isTrue();
+        Assertions.assertThat(lightJson.contains("\"#F2F7FC\"")).isTrue();
+        Assertions.assertThat(darkJson.contains("\u001b")).isFalse();
+        Assertions.assertThat(darkJson.contains("\u009b")).isFalse();
+        Assertions.assertThat(darkJson.contains("\\u001b")).isFalse();
+        Assertions.assertThat(darkJson.contains("\\u009b")).isFalse();
+        Assertions.assertThat(darkJson.toUpperCase(Locale.ROOT).contains(FORBIDDEN_SAPPHIRE)).isFalse();
+        Assertions.assertThat(lightJson.toUpperCase(Locale.ROOT).contains(FORBIDDEN_SAPPHIRE)).isFalse();
     }
 
     @Test
@@ -53,14 +53,14 @@ public class OcrReviewDigestFrameExporterTest {
                 stats,
                 List.of(new DigestItem("src/" + fakePat + ".java", 0, "CRITICAL", "SEC-1", secretText)));
 
-        Assert.assertFalse(frame.contains("0123456789abcdef"));
-        Assert.assertFalse(frame.contains("fedcba987654"));
-        Assert.assertFalse(frame.contains("1234567"));
-        Assert.assertFalse(frame.contains("mySecretTokenVal"));
-        Assert.assertFalse(frame.contains("cookieVal99"));
-        Assert.assertFalse(frame.contains("hbGciOiJIUzI1NiJ9"));
-        Assert.assertTrue(frame.contains("\"line\":1"));
-        Assert.assertTrue(frame.contains("[REDACTED_SECRET]"));
+        Assertions.assertThat(frame.contains("0123456789abcdef")).isFalse();
+        Assertions.assertThat(frame.contains("fedcba987654")).isFalse();
+        Assertions.assertThat(frame.contains("1234567")).isFalse();
+        Assertions.assertThat(frame.contains("mySecretTokenVal")).isFalse();
+        Assertions.assertThat(frame.contains("cookieVal99")).isFalse();
+        Assertions.assertThat(frame.contains("hbGciOiJIUzI1NiJ9")).isFalse();
+        Assertions.assertThat(frame.contains("\"line\":1")).isTrue();
+        Assertions.assertThat(frame.contains("[REDACTED_SECRET]")).isTrue();
     }
 
     @Test
@@ -78,37 +78,35 @@ public class OcrReviewDigestFrameExporterTest {
         }
         String frame = OcrReviewDigestFrameExporter.exportDigestJsonFrame("camp-cap", true, stats, huge);
         int utf8Len = frame.getBytes(StandardCharsets.UTF_8).length;
-        Assert.assertTrue(utf8Len <= OcrReviewDigestFrameExporter.MAX_FRAME_UTF8_BYTES);
-        Assert.assertTrue(frame.contains("\"truncated\":true"));
-        Assert.assertTrue(frame.endsWith("]}"));
-        Assert.assertThrows(
-                IllegalStateException.class,
-                () -> OcrReviewDigestFrameExporter.exportDigestJsonFrame("c".repeat(50_000), true, stats, List.of()));
+        Assertions.assertThat(utf8Len <= OcrReviewDigestFrameExporter.MAX_FRAME_UTF8_BYTES).isTrue();
+        Assertions.assertThat(frame.contains("\"truncated\":true")).isTrue();
+        Assertions.assertThat(frame.endsWith("]}")).isTrue();
+        Assertions.assertThatExceptionOfType(IllegalStateException.class).isThrownBy(() -> OcrReviewDigestFrameExporter.exportDigestJsonFrame("c".repeat(50_000), true, stats, List.of()));
     }
 
     @Test
     public void utf8CodepointSafeTruncationNeverSplitsSurrogatePairsOrArabicChars() {
         String sample = "AB\u0645\u0631\uD83D\uDE80CD";
         String cut7 = OcrReviewDigestFrameExporter.truncateUtf8CodepointSafe(sample, 7);
-        Assert.assertEquals(cut7, "AB\u0645\u0631");
-        Assert.assertTrue(cut7.getBytes(StandardCharsets.UTF_8).length <= 7);
-        Assert.assertEquals(OcrReviewDigestFrameExporter.truncateUtf8CodepointSafe(sample, 0), "");
-        Assert.assertEquals(OcrReviewDigestFrameExporter.truncateUtf8CodepointSafe(null, 10), "");
+        Assertions.assertThat(cut7).isEqualTo("AB\u0645\u0631");
+        Assertions.assertThat(cut7.getBytes(StandardCharsets.UTF_8).length <= 7).isTrue();
+        Assertions.assertThat(OcrReviewDigestFrameExporter.truncateUtf8CodepointSafe(sample, 0)).isEqualTo("");
+        Assertions.assertThat(OcrReviewDigestFrameExporter.truncateUtf8CodepointSafe(null, 10)).isEqualTo("");
         String lone = "A\uD800B";
         String cutLone = OcrReviewDigestFrameExporter.truncateUtf8CodepointSafe(lone, 4);
-        Assert.assertTrue(cutLone.getBytes(StandardCharsets.UTF_8).length <= 4);
+        Assertions.assertThat(cutLone.getBytes(StandardCharsets.UTF_8).length <= 4).isTrue();
     }
 
     @Test
     public void incompleteCoverageAndOverflowReportFalse() {
         CoverageStats incomplete = new CoverageStats(10, 7, 1, 0, 0, 0);
         String frame = OcrReviewDigestFrameExporter.exportDigestJsonFrame("camp-inc", false, incomplete, List.of());
-        Assert.assertTrue(frame.contains("\"complete\":false"));
-        Assert.assertTrue(frame.contains("\"#00335C\""));
+        Assertions.assertThat(frame.contains("\"complete\":false")).isTrue();
+        Assertions.assertThat(frame.contains("\"#00335C\"")).isTrue();
         CoverageStats overflow = new CoverageStats(Integer.MAX_VALUE, Integer.MAX_VALUE, 1, 0, 0, 0);
-        Assert.assertFalse(overflow.coverageComplete());
-        Assert.assertThrows(IllegalArgumentException.class, () -> new CoverageStats(1, 1, 0, -1, 0, 0));
-        Assert.assertThrows(IllegalArgumentException.class, () -> new CoverageStats(1, 1, 0, 0, -1, 0));
-        Assert.assertThrows(IllegalArgumentException.class, () -> new CoverageStats(1, 1, 0, 0, 0, -1));
+        Assertions.assertThat(overflow.coverageComplete()).isFalse();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> new CoverageStats(1, 1, 0, -1, 0, 0));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> new CoverageStats(1, 1, 0, 0, -1, 0));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> new CoverageStats(1, 1, 0, 0, 0, -1));
     }
 }

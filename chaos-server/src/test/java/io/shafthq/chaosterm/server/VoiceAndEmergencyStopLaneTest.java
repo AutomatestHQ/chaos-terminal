@@ -9,7 +9,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.attribute.UserPrincipal;
 import java.util.Set;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class VoiceAndEmergencyStopLaneTest {
@@ -25,19 +25,19 @@ public final class VoiceAndEmergencyStopLaneTest {
             VoiceIpcForwarder forwarder = new VoiceIpcForwarder(dir);
             forwarder.requireSecureDirectory();
             Path missing = dir.resolve("missing-voice-ipc");
-            Assert.assertThrows(Exception.class, () -> new VoiceIpcForwarder(missing).requireSecureDirectory());
+            Assertions.assertThatExceptionOfType(Exception.class).isThrownBy(() -> new VoiceIpcForwarder(missing).requireSecureDirectory());
             String frame = VoicePttFrames.encode(
                     new VoicePttFrames.Frame(VoicePttFrames.TYPE_START, "sid", 1L, new byte[0], null));
             for (int i = 0; i < VoiceIpcForwarder.MAX_QUEUE + 3; i++) {
-                Assert.assertTrue(forwarder.offer(frame));
+                Assertions.assertThat(forwarder.offer(frame)).isTrue();
             }
-            Assert.assertEquals(forwarder.queuedCount(), VoiceIpcForwarder.MAX_QUEUE);
-            Assert.assertTrue(forwarder.droppedCount() >= 3);
+            Assertions.assertThat(forwarder.queuedCount()).isEqualTo(VoiceIpcForwarder.MAX_QUEUE);
+            Assertions.assertThat(forwarder.droppedCount() >= 3).isTrue();
             forwarder.clear();
-            Assert.assertEquals(forwarder.queuedCount(), 0);
+            Assertions.assertThat(forwarder.queuedCount()).isEqualTo(0);
             if (posix) {
                 Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwxr-xr-x"));
-                Assert.assertThrows(Exception.class, forwarder::requireSecureDirectory);
+                Assertions.assertThatExceptionOfType(Exception.class).isThrownBy(forwarder::requireSecureDirectory);
             }
         } finally {
             Files.walk(dir)
@@ -61,16 +61,16 @@ public final class VoiceAndEmergencyStopLaneTest {
             Path sharedFallback = Path.of(System.getProperty("java.io.tmpdir"), "chaosterm-voice-ipc-fallback")
                     .toAbsolutePath()
                     .normalize();
-            Assert.assertNotEquals(normalized, sharedFallback);
-            Assert.assertTrue(normalized.getFileName().toString().startsWith("chaosterm-voice-ipc-"));
-            Assert.assertFalse(normalized.getFileName().toString().equals("chaosterm-voice-ipc-fallback"));
+            Assertions.assertThat(normalized).isNotEqualTo(sharedFallback);
+            Assertions.assertThat(normalized.getFileName().toString().startsWith("chaosterm-voice-ipc-")).isTrue();
+            Assertions.assertThat(normalized.getFileName().toString().equals("chaosterm-voice-ipc-fallback")).isFalse();
             UserPrincipal owner = Files.getOwner(dir);
-            Assert.assertTrue(VoiceIpcForwarder.sameUser(owner.getName(), System.getProperty("user.name")));
+            Assertions.assertThat(VoiceIpcForwarder.sameUser(owner.getName(), System.getProperty("user.name"))).isTrue();
             VoiceIpcForwarder forwarder = new VoiceIpcForwarder(dir);
             forwarder.requireSecureDirectory();
             if (posix) {
                 Set<PosixFilePermission> perms = Files.getPosixFilePermissions(dir);
-                Assert.assertEquals(perms, PosixFilePermissions.fromString("rwx------"));
+                Assertions.assertThat(perms).isEqualTo(PosixFilePermissions.fromString("rwx------"));
             }
         } finally {
             Files.walk(dir)
@@ -91,34 +91,30 @@ public final class VoiceAndEmergencyStopLaneTest {
         long started = System.nanoTime();
         EmergencyStopFrames.Stop stop = new EmergencyStopFrames.Stop("req-stop", "nonce-stop", 0L);
         EmergencyStopFrames.Ack ack = lane.accept(stop, started, System.nanoTime());
-        Assert.assertEquals(ack.generationEpoch(), 1L);
-        Assert.assertTrue(ack.latencyMs() <= EmergencyStopFrames.MAX_ACK_LATENCY_MS);
-        Assert.assertEquals(lane.generationEpoch(), 1L);
+        Assertions.assertThat(ack.generationEpoch()).isEqualTo(1L);
+        Assertions.assertThat(ack.latencyMs() <= EmergencyStopFrames.MAX_ACK_LATENCY_MS).isTrue();
+        Assertions.assertThat(lane.generationEpoch()).isEqualTo(1L);
         // Synthetic PTY flood stand-in: many encode/decode cycles must not block epoch bump.
         for (int i = 0; i < 200; i++) {
             EmergencyStopFrames.decodeStop(EmergencyStopFrames.encodeStop(stop));
         }
         EmergencyStopFrames.Ack second = lane.accept(stop, System.nanoTime(), System.nanoTime());
-        Assert.assertEquals(second.generationEpoch(), 2L);
+        Assertions.assertThat(second.generationEpoch()).isEqualTo(2L);
     }
 
     @Test
     public void cpuOnlyZeroVramSttStagesPreviewWithoutNewlinesAndFirewallsMoonshine() throws Exception {
-        Assert.assertTrue(VoiceIpcForwarder.isAllowedCpuSttDescriptor(VoiceIpcForwarder.DEFAULT_CPU_ENGINE));
-        Assert.assertFalse(
-                VoiceIpcForwarder.isAllowedCpuSttDescriptor(
-                        new VoiceIpcForwarder.SttEngineDescriptor("silero-vad-v6.2", "moonshine-base", 0)));
-        Assert.assertFalse(
-                VoiceIpcForwarder.isAllowedCpuSttDescriptor(
-                        new VoiceIpcForwarder.SttEngineDescriptor("silero-vad-v6.2", "parakeet-tdt-0.6b-v3", 512)));
+        Assertions.assertThat(VoiceIpcForwarder.isAllowedCpuSttDescriptor(VoiceIpcForwarder.DEFAULT_CPU_ENGINE)).isTrue();
+        Assertions.assertThat(VoiceIpcForwarder.isAllowedCpuSttDescriptor(
+                        new VoiceIpcForwarder.SttEngineDescriptor("silero-vad-v6.2", "moonshine-base", 0))).isFalse();
+        Assertions.assertThat(VoiceIpcForwarder.isAllowedCpuSttDescriptor(
+                        new VoiceIpcForwarder.SttEngineDescriptor("silero-vad-v6.2", "parakeet-tdt-0.6b-v3", 512))).isFalse();
 
         Path dir = VoiceIpcForwarder.createPrivateIpcDirectory();
         boolean posix = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
         try {
             VoiceIpcForwarder forwarder = new VoiceIpcForwarder(dir);
-            Assert.assertThrows(
-                    IllegalArgumentException.class,
-                    () -> forwarder.attachSttProvider(
+            Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> forwarder.attachSttProvider(
                             new VoiceIpcForwarder.SttEngineDescriptor("silero-vad-v6.2", "moonshine-tiny", 0),
                             (sid, pcm) -> "bad"));
             forwarder.attachSttProvider(
@@ -126,25 +122,21 @@ public final class VoiceAndEmergencyStopLaneTest {
                     (sid, pcm) -> "git diff --stat\r\nrm -rf /");
             String previewFrame = forwarder.transcribeToPreviewFrame("sid-ptt", new byte[] {1, 2, 3, 4}, 7L);
             VoicePttFrames.Frame decoded = VoicePttFrames.decode(previewFrame);
-            Assert.assertEquals(decoded.type(), VoicePttFrames.TYPE_TRANSCRIPT_PREVIEW);
-            Assert.assertEquals(decoded.statusText(), "git diff --stat rm -rf /");
-            Assert.assertFalse(decoded.statusText().contains("\n"));
-            Assert.assertFalse(decoded.statusText().contains("\r"));
+            Assertions.assertThat(decoded.type()).isEqualTo(VoicePttFrames.TYPE_TRANSCRIPT_PREVIEW);
+            Assertions.assertThat(decoded.statusText()).isEqualTo("git diff --stat rm -rf /");
+            Assertions.assertThat(decoded.statusText().contains("\n")).isFalse();
+            Assertions.assertThat(decoded.statusText().contains("\r")).isFalse();
 
             Path stagedFile = dir.resolve("voice-transcript-preview.json");
-            Assert.assertTrue(Files.isRegularFile(stagedFile));
+            Assertions.assertThat(Files.isRegularFile(stagedFile)).isTrue();
             if (posix) {
-                Assert.assertEquals(
-                        Files.getPosixFilePermissions(stagedFile),
-                        PosixFilePermissions.fromString("rw-------"));
+                Assertions.assertThat(Files.getPosixFilePermissions(stagedFile)).isEqualTo(PosixFilePermissions.fromString("rw-------"));
             }
             Files.deleteIfExists(stagedFile);
             Path target = dir.resolve("other.json");
             Files.writeString(target, "{}");
             Files.createSymbolicLink(stagedFile, target);
-            Assert.assertThrows(
-                    Exception.class,
-                    () -> forwarder.stageTranscriptPreviewFile(previewFrame));
+            Assertions.assertThatExceptionOfType(Exception.class).isThrownBy(() -> forwarder.stageTranscriptPreviewFile(previewFrame));
         } finally {
             Files.walk(dir)
                     .sorted((a, b) -> b.compareTo(a))

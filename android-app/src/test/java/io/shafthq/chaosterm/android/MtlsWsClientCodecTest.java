@@ -10,7 +10,7 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -58,57 +58,54 @@ public final class MtlsWsClientCodecTest {
 
     @Test
     public void testIsEphemeralQuickTunnelHost() {
-        Assert.assertFalse(MtlsWsClientCodec.isEphemeralQuickTunnelHost(null));
-        Assert.assertFalse(MtlsWsClientCodec.isEphemeralQuickTunnelHost(""));
-        Assert.assertFalse(MtlsWsClientCodec.isEphemeralQuickTunnelHost("trycloudflare.com"));
-        Assert.assertFalse(MtlsWsClientCodec.isEphemeralQuickTunnelHost("chaos.example.invalid"));
-        Assert.assertTrue(
-                MtlsWsClientCodec.isEphemeralQuickTunnelHost("alpha-beta.trycloudflare.com"));
-        Assert.assertTrue(
-                MtlsWsClientCodec.isEphemeralQuickTunnelHost("  ALPHA-BETA.TRYCLOUDFLARE.COM  "));
+        Assertions.assertThat(MtlsWsClientCodec.isEphemeralQuickTunnelHost(null)).isFalse();
+        Assertions.assertThat(MtlsWsClientCodec.isEphemeralQuickTunnelHost("")).isFalse();
+        Assertions.assertThat(MtlsWsClientCodec.isEphemeralQuickTunnelHost("trycloudflare.com")).isFalse();
+        Assertions.assertThat(MtlsWsClientCodec.isEphemeralQuickTunnelHost("chaos.example.invalid")).isFalse();
+        Assertions.assertThat(MtlsWsClientCodec.isEphemeralQuickTunnelHost("alpha-beta.trycloudflare.com")).isTrue();
+        Assertions.assertThat(MtlsWsClientCodec.isEphemeralQuickTunnelHost("  ALPHA-BETA.TRYCLOUDFLARE.COM  ")).isTrue();
     }
 
     @Test
     public void testParseWssTarget() {
         MtlsWsClientCodec.ParsedWssTarget def =
                 MtlsWsClientCodec.parseWssTarget("wss://term.example.invalid");
-        Assert.assertNotNull(def);
-        Assert.assertEquals(def.host, "term.example.invalid");
-        Assert.assertEquals(def.port, 443);
-        Assert.assertEquals(def.path, MtlsWsClientCodec.WS_PATH);
+        Assertions.assertThat(def).isNotNull();
+        Assertions.assertThat(def.host).isEqualTo("term.example.invalid");
+        Assertions.assertThat(def.port).isEqualTo(443);
+        Assertions.assertThat(def.path).isEqualTo(MtlsWsClientCodec.WS_PATH);
 
         MtlsWsClientCodec.ParsedWssTarget custom =
                 MtlsWsClientCodec.parseWssTarget("https://term.example.invalid:8443/custom/ws");
-        Assert.assertNotNull(custom);
-        Assert.assertEquals(custom.host, "term.example.invalid");
-        Assert.assertEquals(custom.port, 8443);
-        Assert.assertEquals(custom.path, "/custom/ws");
+        Assertions.assertThat(custom).isNotNull();
+        Assertions.assertThat(custom.host).isEqualTo("term.example.invalid");
+        Assertions.assertThat(custom.port).isEqualTo(8443);
+        Assertions.assertThat(custom.path).isEqualTo("/custom/ws");
 
         MtlsWsClientCodec.ParsedWssTarget schemeRelative =
                 MtlsWsClientCodec.parseWssTarget("//alpha-beta.trycloudflare.com/chaosterm/ws");
-        Assert.assertNotNull(schemeRelative);
-        Assert.assertEquals(schemeRelative.host, "alpha-beta.trycloudflare.com");
-        Assert.assertEquals(schemeRelative.port, 443);
-        Assert.assertEquals(schemeRelative.path, "/chaosterm/ws");
+        Assertions.assertThat(schemeRelative).isNotNull();
+        Assertions.assertThat(schemeRelative.host).isEqualTo("alpha-beta.trycloudflare.com");
+        Assertions.assertThat(schemeRelative.port).isEqualTo(443);
+        Assertions.assertThat(schemeRelative.path).isEqualTo("/chaosterm/ws");
 
-        Assert.assertNull(MtlsWsClientCodec.parseWssTarget(null));
-        Assert.assertNull(MtlsWsClientCodec.parseWssTarget("   "));
-        Assert.assertNull(MtlsWsClientCodec.parseWssTarget("ws://term.example.invalid/ws"));
-        Assert.assertNull(MtlsWsClientCodec.parseWssTarget("http://term.example.invalid/ws"));
-        Assert.assertNull(MtlsWsClientCodec.parseWssTarget("wss://api.trycloudflare.com/ws"));
-        Assert.assertNull(MtlsWsClientCodec.parseWssTarget("wss://bad host/ws"));
+        Assertions.assertThat(MtlsWsClientCodec.parseWssTarget(null)).isNull();
+        Assertions.assertThat(MtlsWsClientCodec.parseWssTarget("   ")).isNull();
+        Assertions.assertThat(MtlsWsClientCodec.parseWssTarget("ws://term.example.invalid/ws")).isNull();
+        Assertions.assertThat(MtlsWsClientCodec.parseWssTarget("http://term.example.invalid/ws")).isNull();
+        Assertions.assertThat(MtlsWsClientCodec.parseWssTarget("wss://api.trycloudflare.com/ws")).isNull();
+        Assertions.assertThat(MtlsWsClientCodec.parseWssTarget("wss://bad host/ws")).isNull();
     }
 
     @Test
     public void testSplitUtf8CodepointSafeChunks() {
-        Assert.assertTrue(MtlsWsClientCodec.splitUtf8CodepointSafeChunks(null, 8).isEmpty());
-        Assert.assertTrue(
-                MtlsWsClientCodec.splitUtf8CodepointSafeChunks(new byte[0], 8).isEmpty());
+        Assertions.assertThat(MtlsWsClientCodec.splitUtf8CodepointSafeChunks(null, 8).isEmpty()).isTrue();
+        Assertions.assertThat(MtlsWsClientCodec.splitUtf8CodepointSafeChunks(new byte[0], 8).isEmpty()).isTrue();
 
         byte[] small = "abc".getBytes(StandardCharsets.UTF_8);
         List<byte[]> single = MtlsWsClientCodec.splitUtf8CodepointSafeChunks(small, 16);
-        Assert.assertEquals(single.size(), 1);
-        Assert.assertEquals(single.get(0), small);
+        Assertions.assertThat(single.size()).isEqualTo(1);
+        Assertions.assertThat(single.get(0)).isEqualTo(small);
 
         // Mix 1-byte ASCII, 2-byte Arabic/Latin, 3-byte CJK, and 4-byte emoji.
         String mixed = "aéم中😀b🚀ع漢";
@@ -118,12 +115,12 @@ public final class MtlsWsClientCodecTest {
             int effectiveCap = Math.max(4, cap);
             ByteArrayOutputStream reassembled = new ByteArrayOutputStream();
             for (byte[] chunk : chunks) {
-                Assert.assertTrue(chunk.length > 0 && chunk.length <= effectiveCap);
+                Assertions.assertThat(chunk.length > 0 && chunk.length <= effectiveCap).isTrue();
                 String decoded = new String(chunk, StandardCharsets.UTF_8);
-                Assert.assertFalse(decoded.contains("\uFFFD"), "Split UTF-8 codepoint for cap=" + cap);
+                Assertions.assertThat(decoded.contains("\uFFFD")).as("%s", "Split UTF-8 codepoint for cap=" + cap).isFalse();
                 reassembled.write(chunk, 0, chunk.length);
             }
-            Assert.assertEquals(reassembled.toByteArray(), utf8);
+            Assertions.assertThat(reassembled.toByteArray()).isEqualTo(utf8);
         }
     }
 
@@ -131,22 +128,21 @@ public final class MtlsWsClientCodecTest {
     public void testBuildUpgradeRequest() {
         String defaultPathReq =
                 MtlsWsClientCodec.buildUpgradeRequest("host.invalid", 443, null, "dGhlIHNhbXBsZQ==");
-        Assert.assertTrue(defaultPathReq.startsWith("GET /chaosterm/ws HTTP/1.1\r\n"));
-        Assert.assertTrue(defaultPathReq.contains("Host: host.invalid:443\r\n"));
-        Assert.assertTrue(defaultPathReq.contains("Upgrade: websocket\r\n"));
-        Assert.assertTrue(defaultPathReq.contains("Connection: Upgrade\r\n"));
-        Assert.assertTrue(defaultPathReq.contains("Sec-WebSocket-Key: dGhlIHNhbXBsZQ==\r\n"));
-        Assert.assertTrue(defaultPathReq.contains("Sec-WebSocket-Version: 13\r\n"));
-        Assert.assertTrue(
-                defaultPathReq.endsWith("Origin: https://chaos-terminal.automatest.org\r\n\r\n"));
+        Assertions.assertThat(defaultPathReq.startsWith("GET /chaosterm/ws HTTP/1.1\r\n")).isTrue();
+        Assertions.assertThat(defaultPathReq.contains("Host: host.invalid:443\r\n")).isTrue();
+        Assertions.assertThat(defaultPathReq.contains("Upgrade: websocket\r\n")).isTrue();
+        Assertions.assertThat(defaultPathReq.contains("Connection: Upgrade\r\n")).isTrue();
+        Assertions.assertThat(defaultPathReq.contains("Sec-WebSocket-Key: dGhlIHNhbXBsZQ==\r\n")).isTrue();
+        Assertions.assertThat(defaultPathReq.contains("Sec-WebSocket-Version: 13\r\n")).isTrue();
+        Assertions.assertThat(defaultPathReq.endsWith("Origin: https://chaos-terminal.automatest.org\r\n\r\n")).isTrue();
 
         String emptyPathReq =
                 MtlsWsClientCodec.buildUpgradeRequest("host.invalid", 8443, "", "key==");
-        Assert.assertTrue(emptyPathReq.startsWith("GET /chaosterm/ws HTTP/1.1\r\n"));
+        Assertions.assertThat(emptyPathReq.startsWith("GET /chaosterm/ws HTTP/1.1\r\n")).isTrue();
 
         String customReq =
                 MtlsWsClientCodec.buildUpgradeRequest("host.invalid", 8443, "/alt/ws", "key==");
-        Assert.assertTrue(customReq.startsWith("GET /alt/ws HTTP/1.1\r\n"));
+        Assertions.assertThat(customReq.startsWith("GET /alt/ws HTTP/1.1\r\n")).isTrue();
     }
 
     @Test
@@ -156,31 +152,23 @@ public final class MtlsWsClientCodecTest {
                         + "Upgrade: websocket\r\n"
                         + "sec-websocket-accept:  s3pPLMBiTxaQ9kYGzzhZRbK+xOo=  \r\n"
                         + "\r\n";
-        Assert.assertEquals(
-                MtlsWsClientCodec.readUpgradeAcceptHeader(asciiStream(ok)),
-                "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+        Assertions.assertThat(MtlsWsClientCodec.readUpgradeAcceptHeader(asciiStream(ok))).isEqualTo("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
 
         String missing =
                 "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n";
-        Assert.assertNull(MtlsWsClientCodec.readUpgradeAcceptHeader(asciiStream(missing)));
+        Assertions.assertThat(MtlsWsClientCodec.readUpgradeAcceptHeader(asciiStream(missing))).isNull();
 
-        Assert.assertThrows(
-                IOException.class,
-                () ->
+        Assertions.assertThatExceptionOfType(IOException.class).isThrownBy(() ->
                         MtlsWsClientCodec.readUpgradeAcceptHeader(
                                 asciiStream("HTTP/1.1 403 Forbidden\r\n\r\n")));
         try {
             MtlsWsClientCodec.readUpgradeAcceptHeader(
                     asciiStream("HTTP/1.1 202 Accepted\r\n\r\n"));
-            Assert.fail("HTTP 202 keep-alive must not complete a WebSocket upgrade");
+            Assertions.fail("HTTP 202 keep-alive must not complete a WebSocket upgrade");
         } catch (IOException expected) {
-            Assert.assertTrue(
-                    expected.getMessage() != null && expected.getMessage().contains("202"),
-                    expected.getMessage());
+            Assertions.assertThat(expected.getMessage() != null && expected.getMessage().contains("202")).as("%s", expected.getMessage()).isTrue();
         }
-        Assert.assertThrows(
-                IOException.class,
-                () -> MtlsWsClientCodec.readUpgradeAcceptHeader(new ByteArrayInputStream(new byte[0])));
+        Assertions.assertThatExceptionOfType(IOException.class).isThrownBy(() -> MtlsWsClientCodec.readUpgradeAcceptHeader(new ByteArrayInputStream(new byte[0])));
 
         StringBuilder oversized = new StringBuilder("HTTP/1.1 101 Switching Protocols\r\n");
         String chunk = "a".repeat(6_000);
@@ -188,31 +176,20 @@ public final class MtlsWsClientCodecTest {
             oversized.append("X-Pad-").append(i).append(": ").append(chunk).append("\r\n");
         }
         oversized.append("\r\n");
-        Assert.assertThrows(
-                IOException.class,
-                () -> MtlsWsClientCodec.readUpgradeAcceptHeader(asciiStream(oversized.toString())));
+        Assertions.assertThatExceptionOfType(IOException.class).isThrownBy(() -> MtlsWsClientCodec.readUpgradeAcceptHeader(asciiStream(oversized.toString())));
     }
 
     @Test
     public void testReadHttpHeaderLineAndStreamHelpers() throws IOException {
-        Assert.assertNull(MtlsWsClientCodec.readHttpHeaderLine(new ByteArrayInputStream(new byte[0])));
-        Assert.assertEquals(
-                MtlsWsClientCodec.readHttpHeaderLine(asciiStream("Header: value\r\nNext")),
-                "Header: value");
-        Assert.assertEquals(
-                MtlsWsClientCodec.readHttpHeaderLine(asciiStream("partial-eof")), "partial-eof");
+        Assertions.assertThat(MtlsWsClientCodec.readHttpHeaderLine(new ByteArrayInputStream(new byte[0]))).isNull();
+        Assertions.assertThat(MtlsWsClientCodec.readHttpHeaderLine(asciiStream("Header: value\r\nNext"))).isEqualTo("Header: value");
+        Assertions.assertThat(MtlsWsClientCodec.readHttpHeaderLine(asciiStream("partial-eof"))).isEqualTo("partial-eof");
 
         String tooLong = "X-Long: " + "a".repeat(MtlsWsClientCodec.MAX_HTTP_HEADER_LINE_BYTES + 1);
-        Assert.assertThrows(
-                IOException.class,
-                () -> MtlsWsClientCodec.readHttpHeaderLine(asciiStream(tooLong)));
+        Assertions.assertThatExceptionOfType(IOException.class).isThrownBy(() -> MtlsWsClientCodec.readHttpHeaderLine(asciiStream(tooLong)));
 
-        Assert.assertEquals(
-                MtlsWsClientCodec.readByteStrict(new ByteArrayInputStream(new byte[] {(byte) 0xFE})),
-                0xFE);
-        Assert.assertThrows(
-                EOFException.class,
-                () -> MtlsWsClientCodec.readByteStrict(new ByteArrayInputStream(new byte[0])));
+        Assertions.assertThat(MtlsWsClientCodec.readByteStrict(new ByteArrayInputStream(new byte[] {(byte) 0xFE}))).isEqualTo(0xFE);
+        Assertions.assertThatExceptionOfType(EOFException.class).isThrownBy(() -> MtlsWsClientCodec.readByteStrict(new ByteArrayInputStream(new byte[0])));
 
         byte[] target = new byte[5];
         InputStream trickle =
@@ -237,10 +214,8 @@ public final class MtlsWsClientCodecTest {
                     }
                 };
         MtlsWsClientCodec.readFully(trickle, target);
-        Assert.assertEquals(target, new byte[] {10, 20, 30, 40, 50});
-        Assert.assertThrows(
-                EOFException.class,
-                () ->
+        Assertions.assertThat(target).isEqualTo(new byte[] {10, 20, 30, 40, 50});
+        Assertions.assertThatExceptionOfType(EOFException.class).isThrownBy(() ->
                         MtlsWsClientCodec.readFully(
                                 new ByteArrayInputStream(new byte[] {1, 2}), new byte[4]));
     }
@@ -256,15 +231,15 @@ public final class MtlsWsClientCodecTest {
         MtlsWsClientCodec.writeMaskedFrame(
                 nullOut, MtlsWsClientCodec.OPCODE_TEXT, null, rng, maskKeyScratch, maskScratch);
         byte[] nullFrame = nullOut.toByteArray();
-        Assert.assertEquals(nullFrame[0] & 0xFF, 0x81);
-        Assert.assertEquals(nullFrame[1] & 0xFF, 0x80);
+        Assertions.assertThat(nullFrame[0] & 0xFF).isEqualTo(0x81);
+        Assertions.assertThat(nullFrame[1] & 0xFF).isEqualTo(0x80);
         RecordingControlListener listener = new RecordingControlListener();
         MtlsWsClientCodec.WsFrame decodedNull =
                 MtlsWsClientCodec.readNextCompleteMessage(
                         new ByteArrayInputStream(nullFrame), listener);
-        Assert.assertNotNull(decodedNull);
-        Assert.assertEquals(decodedNull.opcode, MtlsWsClientCodec.OPCODE_TEXT);
-        Assert.assertEquals(decodedNull.payload.length, 0);
+        Assertions.assertThat(decodedNull).isNotNull();
+        Assertions.assertThat(decodedNull.opcode).isEqualTo(MtlsWsClientCodec.OPCODE_TEXT);
+        Assertions.assertThat(decodedNull.payload.length).isEqualTo(0);
 
         // Exercise 7-bit (125), 16-bit (126, 65535), and 64-bit (65536) length headers + scratch wrapping.
         for (int len : new int[] {0, 125, 126, 65_535, 65_536}) {
@@ -276,31 +251,29 @@ public final class MtlsWsClientCodecTest {
             MtlsWsClientCodec.writeMaskedFrame(
                     out, MtlsWsClientCodec.OPCODE_BINARY, payload, rng, maskKeyScratch, maskScratch);
             byte[] wire = out.toByteArray();
-            Assert.assertEquals(wire[0] & 0xFF, 0x82);
+            Assertions.assertThat(wire[0] & 0xFF).isEqualTo(0x82);
             int expectedLenCode = len <= 125 ? len : (len <= 65_535 ? 126 : 127);
-            Assert.assertEquals(wire[1] & 0xFF, 0x80 | expectedLenCode);
+            Assertions.assertThat(wire[1] & 0xFF).isEqualTo(0x80 | expectedLenCode);
 
             MtlsWsClientCodec.WsFrame frame =
                     MtlsWsClientCodec.readNextCompleteMessage(
                             new ByteArrayInputStream(wire), new RecordingControlListener());
-            Assert.assertNotNull(frame);
-            Assert.assertEquals(frame.opcode, MtlsWsClientCodec.OPCODE_BINARY);
-            Assert.assertEquals(frame.payload, payload);
+            Assertions.assertThat(frame).isNotNull();
+            Assertions.assertThat(frame.opcode).isEqualTo(MtlsWsClientCodec.OPCODE_BINARY);
+            Assertions.assertThat(frame.payload).isEqualTo(payload);
         }
     }
 
     @Test
     public void testReadNextCompleteMessageControlAndFragmentation() throws IOException {
         RecordingControlListener listener = new RecordingControlListener();
-        Assert.assertNull(
-                MtlsWsClientCodec.readNextCompleteMessage(
-                        new ByteArrayInputStream(new byte[0]), listener));
+        Assertions.assertThat(MtlsWsClientCodec.readNextCompleteMessage(
+                        new ByteArrayInputStream(new byte[0]), listener)).isNull();
 
         ByteArrayOutputStream closeStream = new ByteArrayOutputStream();
         writeServerFrame(closeStream, true, MtlsWsClientCodec.OPCODE_CLOSE, new byte[0]);
-        Assert.assertNull(
-                MtlsWsClientCodec.readNextCompleteMessage(
-                        new ByteArrayInputStream(closeStream.toByteArray()), listener));
+        Assertions.assertThat(MtlsWsClientCodec.readNextCompleteMessage(
+                        new ByteArrayInputStream(closeStream.toByteArray()), listener)).isNull();
 
         // Fragmented text message interleaved with PING and PONG control frames.
         ByteArrayOutputStream stream = new ByteArrayOutputStream();
@@ -325,20 +298,18 @@ public final class MtlsWsClientCodecTest {
         MtlsWsClientCodec.WsFrame msg =
                 MtlsWsClientCodec.readNextCompleteMessage(
                         new ByteArrayInputStream(stream.toByteArray()), fragListener);
-        Assert.assertNotNull(msg);
-        Assert.assertEquals(msg.opcode, MtlsWsClientCodec.OPCODE_TEXT);
-        Assert.assertEquals(new String(msg.payload, StandardCharsets.UTF_8), "Hello World");
-        Assert.assertEquals(fragListener.pings.size(), 1);
-        Assert.assertEquals(new String(fragListener.pings.get(0), StandardCharsets.UTF_8), "hb");
-        Assert.assertEquals(fragListener.pongCount, 1);
-        Assert.assertEquals(fragListener.inboundActivityCount, 8);
+        Assertions.assertThat(msg).isNotNull();
+        Assertions.assertThat(msg.opcode).isEqualTo(MtlsWsClientCodec.OPCODE_TEXT);
+        Assertions.assertThat(new String(msg.payload, StandardCharsets.UTF_8)).isEqualTo("Hello World");
+        Assertions.assertThat(fragListener.pings.size()).isEqualTo(1);
+        Assertions.assertThat(new String(fragListener.pings.get(0), StandardCharsets.UTF_8)).isEqualTo("hb");
+        Assertions.assertThat(fragListener.pongCount).isEqualTo(1);
+        Assertions.assertThat(fragListener.inboundActivityCount).isEqualTo(8);
 
         // Unexpected continuation frame.
         ByteArrayOutputStream orphanCont = new ByteArrayOutputStream();
         writeServerFrame(orphanCont, true, MtlsWsClientCodec.OPCODE_CONTINUATION, new byte[] {1});
-        Assert.assertThrows(
-                IOException.class,
-                () ->
+        Assertions.assertThatExceptionOfType(IOException.class).isThrownBy(() ->
                         MtlsWsClientCodec.readNextCompleteMessage(
                                 new ByteArrayInputStream(orphanCont.toByteArray()),
                                 new RecordingControlListener()));
@@ -347,26 +318,20 @@ public final class MtlsWsClientCodecTest {
         ByteArrayOutputStream interleavedData = new ByteArrayOutputStream();
         writeServerFrame(interleavedData, false, MtlsWsClientCodec.OPCODE_TEXT, new byte[] {'a'});
         writeServerFrame(interleavedData, true, MtlsWsClientCodec.OPCODE_TEXT, new byte[] {'b'});
-        Assert.assertThrows(
-                IOException.class,
-                () ->
+        Assertions.assertThatExceptionOfType(IOException.class).isThrownBy(() ->
                         MtlsWsClientCodec.readNextCompleteMessage(
                                 new ByteArrayInputStream(interleavedData.toByteArray()),
                                 new RecordingControlListener()));
 
         // Single frame exceeding 4 MiB cap and negative 64-bit length.
         byte[] overCap = new byte[] {(byte) 0x82, 127, 0, 0, 0, 0, 0, 0x40, 0, 0x01};
-        Assert.assertThrows(
-                IOException.class,
-                () ->
+        Assertions.assertThatExceptionOfType(IOException.class).isThrownBy(() ->
                         MtlsWsClientCodec.readNextCompleteMessage(
                                 new ByteArrayInputStream(overCap), new RecordingControlListener()));
 
         byte[] negativeLen =
                 new byte[] {(byte) 0x82, 127, (byte) 0x80, 0, 0, 0, 0, 0, 0, 0x01};
-        Assert.assertThrows(
-                IOException.class,
-                () ->
+        Assertions.assertThatExceptionOfType(IOException.class).isThrownBy(() ->
                         MtlsWsClientCodec.readNextCompleteMessage(
                                 new ByteArrayInputStream(negativeLen),
                                 new RecordingControlListener()));
@@ -378,9 +343,7 @@ public final class MtlsWsClientCodecTest {
         Arrays.fill(maxFramePayload, (byte) 2);
         writeServerFrame(
                 fragOverCap, true, MtlsWsClientCodec.OPCODE_CONTINUATION, maxFramePayload);
-        Assert.assertThrows(
-                IOException.class,
-                () ->
+        Assertions.assertThatExceptionOfType(IOException.class).isThrownBy(() ->
                         MtlsWsClientCodec.readNextCompleteMessage(
                                 new ByteArrayInputStream(fragOverCap.toByteArray()),
                                 new RecordingControlListener()));

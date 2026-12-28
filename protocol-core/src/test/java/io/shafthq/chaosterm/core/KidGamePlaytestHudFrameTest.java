@@ -1,6 +1,6 @@
 package io.shafthq.chaosterm.core;
 
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 import java.nio.ByteBuffer;
@@ -13,11 +13,11 @@ public class KidGamePlaytestHudFrameTest {
                 "kgs-math-island-01", 6, 8, 12, true, true, 60, 240, 18, 905
         );
         byte[] encoded = frame.encode();
-        Assert.assertTrue(encoded.length <= KidGamePlaytestHudFrame.MAX_FRAME_BYTES);
+        Assertions.assertThat(encoded.length <= KidGamePlaytestHudFrame.MAX_FRAME_BYTES).isTrue();
         KidGamePlaytestHudFrame decoded = KidGamePlaytestHudFrame.decode(encoded);
-        Assert.assertEquals(decoded, frame);
-        Assert.assertTrue(decoded.levelSolvable());
-        Assert.assertTrue(decoded.psePass());
+        Assertions.assertThat(decoded).isEqualTo(frame);
+        Assertions.assertThat(decoded.levelSolvable()).isTrue();
+        Assertions.assertThat(decoded.psePass()).isTrue();
     }
 
     // assert-justified: TestNG expectedExceptions asserts IllegalArgumentException is thrown
@@ -52,18 +52,12 @@ public class KidGamePlaytestHudFrameTest {
     // assert-justified: TestNG expectedExceptions asserts IllegalArgumentException is thrown
     @Test(expectedExceptions = IllegalArgumentException.class)
     public void rejectsNegativeParticlesOrPiiSlug() {
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> new KidGamePlaytestHudFrame("kgs-valid-01", 6, 8, 2, true, true, 60, -1, 4, 120));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> new KidGamePlaytestHudFrame("kgs-valid-01", 6, 8, 2, true, true, 60, -1, 4, 120)).actual();
         byte[] valid =
                 new KidGamePlaytestHudFrame("kgs-valid-01", 6, 8, 2, true, true, 60, 10, 4, 120).encode();
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> KidGamePlaytestHudFrame.decode(java.util.Arrays.copyOf(valid, valid.length - 1)));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> KidGamePlaytestHudFrame.decode(java.util.Arrays.copyOf(valid, valid.length - 1))).actual();
         byte[] trailing = java.util.Arrays.copyOf(valid, valid.length + 1);
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> KidGamePlaytestHudFrame.decode(trailing));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> KidGamePlaytestHudFrame.decode(trailing)).actual();
         new KidGamePlaytestHudFrame(
                 "kid@example.com", 6, 8, 2, true, true, 60, 10, 4, 120
         );
@@ -76,9 +70,9 @@ public class KidGamePlaytestHudFrameTest {
         );
         String hud = frame.formatTwoRowHud();
         String[] rows = hud.split("\n");
-        Assert.assertEquals(rows.length, 2);
-        Assert.assertTrue(rows[0].contains("SOL:OK PSE:OK"));
-        Assert.assertTrue(rows[1].contains("LEFT:02:05"));
+        Assertions.assertThat(rows.length).isEqualTo(2);
+        Assertions.assertThat(rows[0].contains("SOL:OK PSE:OK")).isTrue();
+        Assertions.assertThat(rows[1].contains("LEFT:02:05")).isTrue();
     }
 
     @Test
@@ -88,33 +82,27 @@ public class KidGamePlaytestHudFrameTest {
         );
         byte[] raw = base.encode();
         // Minimum valid frame is HEADER_BYTES (7) + 19 = 26 bytes for a 1-byte slug
-        Assert.assertEquals(raw.length, 26);
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> KidGamePlaytestHudFrame.decode(new byte[25]));
+        Assertions.assertThat(raw.length).isEqualTo(26);
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> KidGamePlaytestHudFrame.decode(new byte[25])).actual();
 
         // Unknown upper flag bits (0xFC) must be masked off without affecting defined bits
         int flagsOffset = 7 + 1 + 1 + 1 + 1 + 2;
         byte[] withUpperFlags = raw.clone();
         withUpperFlags[flagsOffset] = (byte) (0xFC | KidGamePlaytestHudFrame.FLAG_LEVEL_SOLVABLE);
         KidGamePlaytestHudFrame decoded = KidGamePlaytestHudFrame.decode(withUpperFlags);
-        Assert.assertEquals(decoded, base);
-        Assert.assertTrue(decoded.levelSolvable());
-        Assert.assertFalse(decoded.psePass());
+        Assertions.assertThat(decoded).isEqualTo(base);
+        Assertions.assertThat(decoded.levelSolvable()).isTrue();
+        Assertions.assertThat(decoded.psePass()).isFalse();
 
         // Bad payloadLen header mismatch
         byte[] badPayloadLen = raw.clone();
         ByteBuffer.wrap(badPayloadLen).putShort(5, (short) (raw.length - 6));
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> KidGamePlaytestHudFrame.decode(badPayloadLen));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> KidGamePlaytestHudFrame.decode(badPayloadLen)).actual();
 
         // slugLen == 0
         byte[] zeroSlug = raw.clone();
         zeroSlug[7] = 0;
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> KidGamePlaytestHudFrame.decode(zeroSlug));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> KidGamePlaytestHudFrame.decode(zeroSlug)).actual();
 
         // slugLen == 49 (> 48)
         int longPayload = 1 + 49 + 17;
@@ -124,17 +112,13 @@ public class KidGamePlaytestHudFrameTest {
                 .put(KidGamePlaytestHudFrame.VERSION)
                 .putShort((short) longPayload)
                 .put((byte) 49);
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> KidGamePlaytestHudFrame.decode(overSlug));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> KidGamePlaytestHudFrame.decode(overSlug)).actual();
 
         // Invalid UTF-8 bytes in slug
         byte[] badUtf8 = new KidGamePlaytestHudFrame(
                 "ab", 6, 8, 2, true, true, 60, 10, 4, 120).encode();
         badUtf8[8] = (byte) 0xFF;
         badUtf8[9] = (byte) 0xFE;
-        Assert.expectThrows(
-                IllegalArgumentException.class,
-                () -> KidGamePlaytestHudFrame.decode(badUtf8));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> KidGamePlaytestHudFrame.decode(badUtf8)).actual();
     }
 }

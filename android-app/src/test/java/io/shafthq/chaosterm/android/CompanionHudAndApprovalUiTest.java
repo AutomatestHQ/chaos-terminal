@@ -6,7 +6,7 @@ import io.shafthq.chaosterm.core.MobileOverlayInspectors;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class CompanionHudAndApprovalUiTest {
@@ -23,79 +23,79 @@ public final class CompanionHudAndApprovalUiTest {
                 java.util.regex.Pattern.compile("\"android_version_code\"\\s*:\\s*(\\d+)").matcher(factsJson);
         java.util.regex.Matcher verMatcher =
                 java.util.regex.Pattern.compile("\"release_version\"\\s*:\\s*\"([^\"]+)\"").matcher(factsJson);
-        Assert.assertTrue(vcMatcher.find(), "Missing android_version_code in canonical-facts.json");
-        Assert.assertTrue(verMatcher.find(), "Missing release_version in canonical-facts.json");
+        Assertions.assertThat(vcMatcher.find()).as("%s", "Missing android_version_code in canonical-facts.json").isTrue();
+        Assertions.assertThat(verMatcher.find()).as("%s", "Missing release_version in canonical-facts.json").isTrue();
         int expectedVc = Integer.parseInt(vcMatcher.group(1));
-        Assert.assertTrue(expectedVc >= 28, "Expected monotonic versionCode >= 28, got " + expectedVc);
-        Assert.assertTrue(manifest.contains("android:versionCode=\"" + expectedVc + "\""), manifest);
-        Assert.assertTrue(manifest.contains("android:versionName=\"" + verMatcher.group(1) + "\""), manifest);
-        Assert.assertFalse(CompanionHudAlerts.emitsSigwinch());
-        Assert.assertFalse(LeaseStepSummaryFormatter.emitsSigwinch());
+        Assertions.assertThat(expectedVc >= 28).as("%s", "Expected monotonic versionCode >= 28, got " + expectedVc).isTrue();
+        Assertions.assertThat(manifest.contains("android:versionCode=\"" + expectedVc + "\"")).as("%s", manifest).isTrue();
+        Assertions.assertThat(manifest.contains("android:versionName=\"" + verMatcher.group(1) + "\"")).as("%s", manifest).isTrue();
+        Assertions.assertThat(CompanionHudAlerts.emitsSigwinch()).isFalse();
+        Assertions.assertThat(LeaseStepSummaryFormatter.emitsSigwinch()).isFalse();
     }
 
     @Test
     public void liveHudAndApprovalSheetCallTheHelpers() throws Exception {
         String main = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
-        Assert.assertTrue(main.contains("onCompanionHud"));
-        Assert.assertTrue(main.contains("onMobileOverlay"));
-        Assert.assertTrue(main.contains("CompanionHudAlerts.formatPillBar"));
-        Assert.assertTrue(main.contains("MobileOverlayInspectors.formatPillBar"));
-        Assert.assertTrue(main.contains("MobileOverlayInspectors.formatInspectorSheet"));
-        Assert.assertTrue(main.contains("OverlayInspectorSheet.show"));
-        Assert.assertTrue(main.contains("maybeOpenOverlayInspector"));
-        Assert.assertTrue(main.contains("OverlayPillComposer.compose"));
-        Assert.assertTrue(main.contains("statusPillOverlay.show"));
-        Assert.assertFalse(main.contains("leasePillVisible = false;\n        companionPillVisible = true"));
+        Assertions.assertThat(main.contains("onCompanionHud")).isTrue();
+        Assertions.assertThat(main.contains("onMobileOverlay")).isTrue();
+        Assertions.assertThat(main.contains("CompanionHudAlerts.formatPillBar")).isTrue();
+        Assertions.assertThat(main.contains("MobileOverlayInspectors.formatPillBar")).isTrue();
+        Assertions.assertThat(main.contains("MobileOverlayInspectors.formatInspectorSheet")).isTrue();
+        Assertions.assertThat(main.contains("OverlayInspectorSheet.show")).isTrue();
+        Assertions.assertThat(main.contains("maybeOpenOverlayInspector")).isTrue();
+        Assertions.assertThat(main.contains("OverlayPillComposer.compose")).isTrue();
+        Assertions.assertThat(main.contains("statusPillOverlay.show")).isTrue();
+        Assertions.assertThat(main.contains("leasePillVisible = false;\n        companionPillVisible = true")).isFalse();
         String approvalSheet =
                 readAndroidSource("src/main/java/io/shafthq/chaosterm/android/AguiInterruptApprovalSheet.java");
-        Assert.assertTrue(approvalSheet.contains("LeaseStepSummaryFormatter.fromInterrupt"));
-        Assert.assertTrue(approvalSheet.contains("Show full argv"));
-        Assert.assertTrue(approvalSheet.contains("Hide full argv"));
-        Assert.assertTrue(approvalSheet.contains("dismissOpen();"));
-        Assert.assertTrue(approvalSheet.contains("interrupt.payloadSha256()"));
-        Assert.assertTrue(approvalSheet.contains("Typeface.MONOSPACE"));
-        Assert.assertTrue(approvalSheet.contains("verifyInterruptDigest"));
-        Assert.assertTrue(approvalSheet.contains("emitsSigwinch()"));
-        Assert.assertFalse(approvalSheet.contains("new ScrollView("));
-        Assert.assertFalse(approvalSheet.contains("MAX_COMMAND_ECHO_SUMMARY_CHARS"));
-        Assert.assertFalse(AguiInterruptApprovalSheet.emitsSigwinch());
-        Assert.assertEquals(StatusPillOverlay.formatQuotaBadge(-32003), CompanionHudAlerts.PILL_ACP_QUOTA);
+        Assertions.assertThat(approvalSheet.contains("LeaseStepSummaryFormatter.fromInterrupt")).isTrue();
+        Assertions.assertThat(approvalSheet.contains("Show full argv")).isTrue();
+        Assertions.assertThat(approvalSheet.contains("Hide full argv")).isTrue();
+        Assertions.assertThat(approvalSheet.contains("dismissOpen();")).isTrue();
+        Assertions.assertThat(approvalSheet.contains("interrupt.payloadSha256()")).isTrue();
+        Assertions.assertThat(approvalSheet.contains("Typeface.MONOSPACE")).isTrue();
+        Assertions.assertThat(approvalSheet.contains("verifyInterruptDigest")).isTrue();
+        Assertions.assertThat(approvalSheet.contains("emitsSigwinch()")).isTrue();
+        Assertions.assertThat(approvalSheet.contains("new ScrollView(")).isFalse();
+        Assertions.assertThat(approvalSheet.contains("MAX_COMMAND_ECHO_SUMMARY_CHARS")).isFalse();
+        Assertions.assertThat(AguiInterruptApprovalSheet.emitsSigwinch()).isFalse();
+        Assertions.assertThat(StatusPillOverlay.formatQuotaBadge(-32003)).isEqualTo(CompanionHudAlerts.PILL_ACP_QUOTA);
         String client = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MtlsWsClient.java");
-        Assert.assertTrue(client.contains("TYPE_COMPANION_HUD"));
-        Assert.assertTrue(client.contains("CompanionHudAlerts.parseStatusJson"));
-        Assert.assertTrue(client.contains("MobileOverlayInspectors.parseStatusJson"));
-        Assert.assertFalse(MobileOverlayInspectors.emitsSigwinch());
-        Assert.assertTrue(client.contains("transportRetry.onHealthy"));
+        Assertions.assertThat(client.contains("TYPE_COMPANION_HUD")).isTrue();
+        Assertions.assertThat(client.contains("CompanionHudAlerts.parseStatusJson")).isTrue();
+        Assertions.assertThat(client.contains("MobileOverlayInspectors.parseStatusJson")).isTrue();
+        Assertions.assertThat(MobileOverlayInspectors.emitsSigwinch()).isFalse();
+        Assertions.assertThat(client.contains("transportRetry.onHealthy")).isTrue();
         String overlay =
                 readAndroidSource("src/main/java/io/shafthq/chaosterm/android/StatusPillOverlay.java");
-        Assert.assertTrue(overlay.contains("emitsSigwinch()"));
-        Assert.assertTrue(overlay.contains("return false;"));
+        Assertions.assertThat(overlay.contains("emitsSigwinch()")).isTrue();
+        Assertions.assertThat(overlay.contains("return false;")).isTrue();
         String inspectorSheet =
                 readAndroidSource("src/main/java/io/shafthq/chaosterm/android/OverlayInspectorSheet.java");
-        Assert.assertTrue(inspectorSheet.contains("MobileOverlayInspectors.formatInspectorSheet"));
-        Assert.assertTrue(inspectorSheet.contains("wrapBottomSheetCardInScrollView"));
-        Assert.assertTrue(inspectorSheet.contains("styleBottomSheetWindow"));
-        Assert.assertTrue(inspectorSheet.contains("emitsSigwinch()"));
-        Assert.assertTrue(inspectorSheet.contains("overlayActionsDispatch"));
-        Assert.assertTrue(inspectorSheet.contains("failClosedActionNote"));
-        Assert.assertTrue(inspectorSheet.contains("overlayOpSentNote"));
-        Assert.assertTrue(inspectorSheet.contains("sendOverlayOp"));
-        Assert.assertTrue(inspectorSheet.contains("CHILD-STOP"));
-        Assert.assertTrue(inspectorSheet.contains("SHADOW-RESTORE"));
-        Assert.assertTrue(inspectorSheet.contains("RECOMPILE"));
-        Assert.assertTrue(inspectorSheet.contains("LOOP-HALT"));
-        Assert.assertFalse(inspectorSheet.contains("sheet.show()"));
-        Assert.assertFalse(OverlayInspectorSheet.emitsSigwinch());
-        Assert.assertEquals(MobileOverlayInspectors.formatInspectorSheet(null), "");
-        Assert.assertTrue(MobileOverlayInspectors.overlayActionsDispatch());
-        Assert.assertTrue(main.contains("sendOverlayOp"));
-        Assert.assertTrue(main.contains("onOverlayOpResult"));
-        Assert.assertTrue(inspectorSheet.contains("applyOpResult"));
-        Assert.assertTrue(inspectorSheet.contains("public static boolean refresh"));
-        Assert.assertFalse(main.contains("subordinate.cancel"));
-        Assert.assertFalse(main.contains("workspace.shadow_restore"));
-        Assert.assertTrue(client.contains("TYPE_OVERLAY_OP"));
-        Assert.assertTrue(client.contains("sendOverlayOp"));
+        Assertions.assertThat(inspectorSheet.contains("MobileOverlayInspectors.formatInspectorSheet")).isTrue();
+        Assertions.assertThat(inspectorSheet.contains("wrapBottomSheetCardInScrollView")).isTrue();
+        Assertions.assertThat(inspectorSheet.contains("styleBottomSheetWindow")).isTrue();
+        Assertions.assertThat(inspectorSheet.contains("emitsSigwinch()")).isTrue();
+        Assertions.assertThat(inspectorSheet.contains("overlayActionsDispatch")).isTrue();
+        Assertions.assertThat(inspectorSheet.contains("failClosedActionNote")).isTrue();
+        Assertions.assertThat(inspectorSheet.contains("overlayOpSentNote")).isTrue();
+        Assertions.assertThat(inspectorSheet.contains("sendOverlayOp")).isTrue();
+        Assertions.assertThat(inspectorSheet.contains("CHILD-STOP")).isTrue();
+        Assertions.assertThat(inspectorSheet.contains("SHADOW-RESTORE")).isTrue();
+        Assertions.assertThat(inspectorSheet.contains("RECOMPILE")).isTrue();
+        Assertions.assertThat(inspectorSheet.contains("LOOP-HALT")).isTrue();
+        Assertions.assertThat(inspectorSheet.contains("sheet.show()")).isFalse();
+        Assertions.assertThat(OverlayInspectorSheet.emitsSigwinch()).isFalse();
+        Assertions.assertThat(MobileOverlayInspectors.formatInspectorSheet(null)).isEqualTo("");
+        Assertions.assertThat(MobileOverlayInspectors.overlayActionsDispatch()).isTrue();
+        Assertions.assertThat(main.contains("sendOverlayOp")).isTrue();
+        Assertions.assertThat(main.contains("onOverlayOpResult")).isTrue();
+        Assertions.assertThat(inspectorSheet.contains("applyOpResult")).isTrue();
+        Assertions.assertThat(inspectorSheet.contains("public static boolean refresh")).isTrue();
+        Assertions.assertThat(main.contains("subordinate.cancel")).isFalse();
+        Assertions.assertThat(main.contains("workspace.shadow_restore")).isFalse();
+        Assertions.assertThat(client.contains("TYPE_OVERLAY_OP")).isTrue();
+        Assertions.assertThat(client.contains("sendOverlayOp")).isTrue();
     }
 
     @Test
@@ -103,45 +103,44 @@ public final class CompanionHudAndApprovalUiTest {
         String main = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
         int start = main.indexOf("public void onMobileOverlay");
         int end = main.indexOf("private void maybeOpenOverlayInspector");
-        Assert.assertTrue(start >= 0 && end > start, main);
+        Assertions.assertThat(start >= 0 && end > start).as("%s", main).isTrue();
         String onMobileOverlay = main.substring(start, end);
-        Assert.assertTrue(onMobileOverlay.contains("OverlayInspectorSheet.refresh"));
-        Assert.assertFalse(onMobileOverlay.contains("maybeOpenOverlayInspector"));
-        Assert.assertFalse(onMobileOverlay.contains("dismissOverlayInspectorIfShown();\n            maybeOpenOverlayInspector"));
+        Assertions.assertThat(onMobileOverlay.contains("OverlayInspectorSheet.refresh")).isTrue();
+        Assertions.assertThat(onMobileOverlay.contains("maybeOpenOverlayInspector")).isFalse();
+        Assertions.assertThat(onMobileOverlay.contains("dismissOverlayInspectorIfShown();\n            maybeOpenOverlayInspector")).isFalse();
         String inspectorSheet =
                 readAndroidSource("src/main/java/io/shafthq/chaosterm/android/OverlayInspectorSheet.java");
-        Assert.assertTrue(inspectorSheet.contains("public static boolean refresh"));
-        Assert.assertTrue(inspectorSheet.contains("liveActionNote"));
-        Assert.assertTrue(inspectorSheet.contains("bindChips"));
-        Assert.assertFalse(OverlayInspectorSheet.emitsSigwinch());
+        Assertions.assertThat(inspectorSheet.contains("public static boolean refresh")).isTrue();
+        Assertions.assertThat(inspectorSheet.contains("liveActionNote")).isTrue();
+        Assertions.assertThat(inspectorSheet.contains("bindChips")).isTrue();
+        Assertions.assertThat(OverlayInspectorSheet.emitsSigwinch()).isFalse();
     }
 
     @Test
     public void overlaysClearOnDisconnectAndNeverFloatRawPttOrStopOverChrome() throws Exception {
         String main = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
-        Assert.assertTrue(main.contains("clearTransientRemoteHudOverlays();"));
-        Assert.assertFalse(main.contains("pttLp.bottomMargin = 160;"));
+        Assertions.assertThat(main.contains("clearTransientRemoteHudOverlays();")).isTrue();
+        Assertions.assertThat(main.contains("pttLp.bottomMargin = 160;")).isFalse();
         int offlineStart = main.indexOf("public void onOfflineReconnecting");
         int offlineEnd = main.indexOf("public void onProtocolError");
-        Assert.assertTrue(offlineStart >= 0 && offlineEnd > offlineStart);
-        Assert.assertTrue(
-                main.substring(offlineStart, offlineEnd).contains("clearTransientRemoteHudOverlays();"));
+        Assertions.assertThat(offlineStart >= 0 && offlineEnd > offlineStart).isTrue();
+        Assertions.assertThat(main.substring(offlineStart, offlineEnd).contains("clearTransientRemoteHudOverlays();")).isTrue();
 
         String overlay =
                 readAndroidSource("src/main/java/io/shafthq/chaosterm/android/StatusPillOverlay.java");
-        Assert.assertTrue(overlay.contains("pill.setSingleLine(true);"));
-        Assert.assertTrue(overlay.contains("TextUtils.TruncateAt.END"));
-        Assert.assertTrue(overlay.contains("TOP_BAR_CLEARANCE_DP"));
+        Assertions.assertThat(overlay.contains("pill.setSingleLine(true);")).isTrue();
+        Assertions.assertThat(overlay.contains("TextUtils.TruncateAt.END")).isTrue();
+        Assertions.assertThat(overlay.contains("TOP_BAR_CLEARANCE_DP")).isTrue();
 
         String estop =
                 readAndroidSource("src/main/java/io/shafthq/chaosterm/android/EmergencyStopController.java");
-        Assert.assertTrue(estop.contains("pill.setVisibility(View.GONE);"));
-        Assert.assertTrue(estop.contains("TOP_BAR_CLEARANCE_DP"));
+        Assertions.assertThat(estop.contains("pill.setVisibility(View.GONE);")).isTrue();
+        Assertions.assertThat(estop.contains("TOP_BAR_CLEARANCE_DP")).isTrue();
 
         String client =
                 readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MtlsWsClient.java");
-        Assert.assertTrue(client.contains("manualReconnectRequested = true;"));
-        Assert.assertTrue(client.contains("tryDiscoverLatestWssBeacon(ephemeralReconnect);"));
+        Assertions.assertThat(client.contains("manualReconnectRequested = true;")).isTrue();
+        Assertions.assertThat(client.contains("tryDiscoverLatestWssBeacon(ephemeralReconnect);")).isTrue();
     }
 
     @Test
@@ -149,37 +148,35 @@ public final class CompanionHudAndApprovalUiTest {
         String icons =
                 readAndroidSource(
                         "src/main/java/io/shafthq/chaosterm/android/TerminalVectorIcons.java");
-        Assert.assertTrue(icons.contains("createKeyboardDrawable("));
-        Assert.assertTrue(icons.contains("createClipboardPasteDrawable("));
-        Assert.assertTrue(icons.contains("createComposerModeDrawable("));
+        Assertions.assertThat(icons.contains("createKeyboardDrawable(")).isTrue();
+        Assertions.assertThat(icons.contains("createClipboardPasteDrawable(")).isTrue();
+        Assertions.assertThat(icons.contains("createComposerModeDrawable(")).isTrue();
 
         String dock =
                 readAndroidSource(
                         "src/main/java/io/shafthq/chaosterm/android/TerminalKeyDockController.java");
-        Assert.assertTrue(dock.contains("TerminalVectorIcons.createKeyboardDrawable("));
-        Assert.assertTrue(dock.contains("TerminalVectorIcons.createClipboardPasteDrawable("));
-        Assert.assertTrue(dock.contains("TerminalVectorIcons.createComposerModeDrawable("));
-        Assert.assertFalse(dock.contains("imeToggleBtn.setText("));
-        Assert.assertFalse(dock.contains("linePasteBtn.setText("));
-        Assert.assertFalse(dock.contains("inputModeToggleChip.setText("));
+        Assertions.assertThat(dock.contains("TerminalVectorIcons.createKeyboardDrawable(")).isTrue();
+        Assertions.assertThat(dock.contains("TerminalVectorIcons.createClipboardPasteDrawable(")).isTrue();
+        Assertions.assertThat(dock.contains("TerminalVectorIcons.createComposerModeDrawable(")).isTrue();
+        Assertions.assertThat(dock.contains("imeToggleBtn.setText(")).isFalse();
+        Assertions.assertThat(dock.contains("linePasteBtn.setText(")).isFalse();
+        Assertions.assertThat(dock.contains("inputModeToggleChip.setText(")).isFalse();
 
         String client =
                 readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MtlsWsClient.java");
-        Assert.assertTrue(client.contains("networkaddress.cache.negative.ttl"));
-        Assert.assertTrue(client.contains("freshTarget.host.equalsIgnoreCase(effectiveHost)"));
+        Assertions.assertThat(client.contains("networkaddress.cache.negative.ttl")).isTrue();
+        Assertions.assertThat(client.contains("freshTarget.host.equalsIgnoreCase(effectiveHost)")).isTrue();
     }
 
     @Test
     public void wave6CacheEpochAlertUsesToneRedZeroSigwinchAndWcagContrast() throws Exception {
         String main = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
-        Assert.assertTrue(main.contains("lastOverlaySnapshot.cacheEpoch().isAlert()"), main);
-        Assert.assertTrue(main.contains("CompanionHudAlerts.TONE_RED"), main);
-        Assert.assertFalse(MobileOverlayInspectors.emitsSigwinch());
+        Assertions.assertThat(main.contains("lastOverlaySnapshot.cacheEpoch().isAlert()")).as("%s", main).isTrue();
+        Assertions.assertThat(main.contains("CompanionHudAlerts.TONE_RED")).as("%s", main).isTrue();
+        Assertions.assertThat(MobileOverlayInspectors.emitsSigwinch()).isFalse();
         for (ThemePalette pal : new ThemePalette[] {ThemePalette.DARK, ThemePalette.LIGHT}) {
             double ratio = contrastRatio(pal.red, pal.redTint);
-            Assert.assertTrue(
-                    ratio >= 4.5,
-                    "TONE_RED pill contrast " + ratio + " < 4.5 in " + (pal.isLight ? "LIGHT" : "DARK"));
+            Assertions.assertThat(ratio >= 4.5).as("%s", "TONE_RED pill contrast " + ratio + " < 4.5 in " + (pal.isLight ? "LIGHT" : "DARK")).isTrue();
         }
     }
 

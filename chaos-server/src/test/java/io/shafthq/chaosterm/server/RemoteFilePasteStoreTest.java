@@ -12,7 +12,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Map;
 import java.util.Random;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class RemoteFilePasteStoreTest {
@@ -36,27 +36,27 @@ public final class RemoteFilePasteStoreTest {
     String sha = LockHashEngine.encodeHex(MessageDigest.getInstance("SHA-256").digest(png));
     WsEnvelope rdy = store.handleFrame("c1", WsEnvelope.filePaste("r1", "s1",
         FilePasteWireProtocol.encodeBegin("tx1", "b01", 0, 1, "Screenshot.png", "image/png", -1L, FilePasteWireProtocol.TARGET_STAGE, true), null));
-    Assert.assertEquals(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(rdy.data()), "phase"), FilePasteWireProtocol.PHASE_READY);
+    Assertions.assertThat(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(rdy.data()), "phase")).isEqualTo(FilePasteWireProtocol.PHASE_READY);
     int seq = 0;
     for (int off = 0; off < png.length; off += FilePasteWireProtocol.DEFAULT_CHUNK_BYTES) {
       byte[] sl = Arrays.copyOfRange(png, off, Math.min(png.length, off + FilePasteWireProtocol.DEFAULT_CHUNK_BYTES));
-      Assert.assertNull(store.handleFrame("c1", WsEnvelope.filePaste("rc", "s1",
-          FilePasteWireProtocol.encodeChunk("tx1", seq++, sl.length), Base64.getEncoder().encodeToString(sl))));
+      Assertions.assertThat(store.handleFrame("c1", WsEnvelope.filePaste("rc", "s1",
+          FilePasteWireProtocol.encodeChunk("tx1", seq++, sl.length), Base64.getEncoder().encodeToString(sl)))).isNull();
     }
     WsEnvelope commit = store.handleFrame("c1", WsEnvelope.filePaste("re", "s1", FilePasteWireProtocol.encodeEnd("tx1", seq, png.length, sha), null));
     Map<String, Object> ack = FilePasteWireProtocol.decodeControl(commit.data());
-    Assert.assertTrue(FilePasteWireProtocol.bool(ack, "injectedToPty"));
+    Assertions.assertThat(FilePasteWireProtocol.bool(ack, "injectedToPty")).isTrue();
     Path committed = Path.of(FilePasteWireProtocol.str(ack, "remotePath"));
-    Assert.assertEquals(Files.readAllBytes(committed), png);
-    Assert.assertEquals(gw.injected.toString(StandardCharsets.UTF_8), "\u001B[200~" + FilePasteWireProtocol.formatTerminalPathToken(committed.toAbsolutePath().toString(), false) + " \u001B[201~");
+    Assertions.assertThat(Files.readAllBytes(committed)).isEqualTo(png);
+    Assertions.assertThat(gw.injected.toString(StandardCharsets.UTF_8)).isEqualTo("\u001B[200~" + FilePasteWireProtocol.formatTerminalPathToken(committed.toAbsolutePath().toString(), false) + " \u001B[201~");
 
     gw.injected.reset();
     byte[] bad = "corrupt".getBytes(StandardCharsets.UTF_8);
     store.handleFrame("c1", WsEnvelope.filePaste("b1", "s1", FilePasteWireProtocol.encodeBegin("tx_b", "b2", 0, 1, "x.bin", "application/octet-stream", bad.length, "STAGE", true), null));
     store.handleFrame("c1", WsEnvelope.filePaste("b2", "s1", FilePasteWireProtocol.encodeChunk("tx_b", 0, bad.length), Base64.getEncoder().encodeToString(bad)));
     WsEnvelope err = store.handleFrame("c1", WsEnvelope.filePaste("b3", "s1", FilePasteWireProtocol.encodeEnd("tx_b", 1, bad.length, "0".repeat(64)), null));
-    Assert.assertEquals(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(err.data()), "code"), "CHECKSUM_MISMATCH");
-    Assert.assertEquals(gw.injected.size(), 0);
+    Assertions.assertThat(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(err.data()), "code")).isEqualTo("CHECKSUM_MISMATCH");
+    Assertions.assertThat(gw.injected.size()).isEqualTo(0);
   }
 
   @Test
@@ -75,9 +75,9 @@ public final class RemoteFilePasteStoreTest {
       store.handleFrame("c1", WsEnvelope.filePaste("r", "s1", FilePasteWireProtocol.encodeChunk(tid, 0, p.length), Base64.getEncoder().encodeToString(p)));
       store.handleFrame("c1", WsEnvelope.filePaste("r", "s1", FilePasteWireProtocol.encodeEnd(tid, 1, p.length, idx == 0 ? s0 : s1), null));
     }
-    Assert.assertEquals(Files.readString(cwd.resolve("report.pdf")), "keep-existing");
-    Assert.assertEquals(Files.readAllBytes(cwd.resolve("report-1.pdf")), f0);
-    Assert.assertEquals(gw.injected.toString(StandardCharsets.UTF_8), "\u001B[200~./report-1.pdf './notes 2.txt' \u001B[201~");
+    Assertions.assertThat(Files.readString(cwd.resolve("report.pdf"))).isEqualTo("keep-existing");
+    Assertions.assertThat(Files.readAllBytes(cwd.resolve("report-1.pdf"))).isEqualTo(f0);
+    Assertions.assertThat(gw.injected.toString(StandardCharsets.UTF_8)).isEqualTo("\u001B[200~./report-1.pdf './notes 2.txt' \u001B[201~");
   }
 
   @Test
@@ -93,22 +93,22 @@ public final class RemoteFilePasteStoreTest {
     String sha = LockHashEngine.encodeHex(MessageDigest.getInstance("SHA-256").digest(payload));
     WsEnvelope rdy = store.handleFrame("dev#conn-2", WsEnvelope.filePaste("r1", "s1",
         FilePasteWireProtocol.encodeBegin(longTid, "b_long", 0, 1, longName, "image/png", payload.length, "STAGE", false), null));
-    Assert.assertEquals(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(rdy.data()), "phase"), FilePasteWireProtocol.PHASE_READY);
+    Assertions.assertThat(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(rdy.data()), "phase")).isEqualTo(FilePasteWireProtocol.PHASE_READY);
 
     // 2. Old connection disconnect (dev#conn-1) must not abort active dev#conn-2 transfer.
     store.abortClientTransfers("dev#conn-1");
-    Assert.assertNull(store.handleFrame("dev#conn-2", WsEnvelope.filePaste("r2", "s1",
-        FilePasteWireProtocol.encodeChunk(longTid, 0, payload.length), Base64.getEncoder().encodeToString(payload))));
+    Assertions.assertThat(store.handleFrame("dev#conn-2", WsEnvelope.filePaste("r2", "s1",
+        FilePasteWireProtocol.encodeChunk(longTid, 0, payload.length), Base64.getEncoder().encodeToString(payload)))).isNull();
     WsEnvelope end = store.handleFrame("dev#conn-2", WsEnvelope.filePaste("r3", "s1",
         FilePasteWireProtocol.encodeEnd(longTid, 1, payload.length, sha), null));
-    Assert.assertEquals(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(end.data()), "phase"), FilePasteWireProtocol.PHASE_COMMITTED);
+    Assertions.assertThat(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(end.data()), "phase")).isEqualTo(FilePasteWireProtocol.PHASE_COMMITTED);
 
     // 3. Missing dataBase64 in CHUNK must fail closed with BAD_BASE64 (not fall back to control JSON).
     store.handleFrame("c2", WsEnvelope.filePaste("b1", "s1",
         FilePasteWireProtocol.encodeBegin("tx_nb", "b_nb", 0, 1, "a.bin", "application/octet-stream", 10, "STAGE", false), null));
     WsEnvelope badChunk = store.handleFrame("c2", WsEnvelope.filePaste("b2", "s1",
         FilePasteWireProtocol.encodeChunk("tx_nb", 0, 10), null));
-    Assert.assertEquals(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(badChunk.data()), "code"), "BAD_BASE64");
+    Assertions.assertThat(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(badChunk.data()), "code")).isEqualTo("BAD_BASE64");
 
     // 4. Committed file containing ".part." must still expire under TTL pruning, and empty subdir removed.
     Path oldDir = store.stagingRoot().resolve("s1").resolve("oldbatch");
@@ -118,7 +118,7 @@ public final class RemoteFilePasteStoreTest {
     Files.setLastModifiedTime(dotPartCommitted, java.nio.file.attribute.FileTime.fromMillis(
         System.currentTimeMillis() - RemoteFilePasteStore.STAGING_RETENTION_TTL_MS - 60_000L));
     store.pruneExpiredQuietly();
-    Assert.assertFalse(Files.exists(dotPartCommitted));
-    Assert.assertFalse(Files.exists(oldDir));
+    Assertions.assertThat(Files.exists(dotPartCommitted)).isFalse();
+    Assertions.assertThat(Files.exists(oldDir)).isFalse();
   }
 }

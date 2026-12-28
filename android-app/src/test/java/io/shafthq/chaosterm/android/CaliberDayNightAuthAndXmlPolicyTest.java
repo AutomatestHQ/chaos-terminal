@@ -11,7 +11,7 @@ import java.util.Map;
 import java.util.regex.Pattern;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -128,28 +128,28 @@ public final class CaliberDayNightAuthAndXmlPolicyTest {
         String nightRaw = readUtf8(root.resolve("android-app/src/main/res/values-night/styles.xml"));
 
         Map<String, String> colors = parseColors(parseXmlStrict(colorsRaw));
-        Assert.assertEquals(colors.get("caliber_canvas"), "#FFFFFF");
-        Assert.assertEquals(colors.get("caliber_wash"), "#F2F7FC");
-        Assert.assertEquals(colors.get("caliber_elevated_light"), "#F8FAFC");
-        Assert.assertEquals(colors.get("caliber_keyline"), "#CBD5E1");
-        Assert.assertEquals(colors.get("caliber_ink"), "#181D27");
+        Assertions.assertThat(colors.get("caliber_canvas")).isEqualTo("#FFFFFF");
+        Assertions.assertThat(colors.get("caliber_wash")).isEqualTo("#F2F7FC");
+        Assertions.assertThat(colors.get("caliber_elevated_light")).isEqualTo("#F8FAFC");
+        Assertions.assertThat(colors.get("caliber_keyline")).isEqualTo("#CBD5E1");
+        Assertions.assertThat(colors.get("caliber_ink")).isEqualTo("#181D27");
 
         Map<String, String> lightItems = parseStyleItems(parseXmlStrict(lightRaw), "Theme.ChaosTerm.Caliber");
-        Assert.assertEquals(lightItems.get("android:textColorPrimary"), "@color/caliber_ink");
-        Assert.assertEquals(lightItems.get("android:textColorSecondary"), "@color/caliber_muted_light");
-        Assert.assertEquals(lightItems.get("android:windowLightStatusBar"), "true");
-        Assert.assertEquals(lightItems.get("android:windowLightNavigationBar"), "true");
+        Assertions.assertThat(lightItems.get("android:textColorPrimary")).isEqualTo("@color/caliber_ink");
+        Assertions.assertThat(lightItems.get("android:textColorSecondary")).isEqualTo("@color/caliber_muted_light");
+        Assertions.assertThat(lightItems.get("android:windowLightStatusBar")).isEqualTo("true");
+        Assertions.assertThat(lightItems.get("android:windowLightNavigationBar")).isEqualTo("true");
 
         Map<String, String> nightItems = parseStyleItems(parseXmlStrict(nightRaw), "Theme.ChaosTerm.Caliber");
-        Assert.assertEquals(nightItems.get("android:textColorPrimary"), "@color/caliber_white");
-        Assert.assertEquals(nightItems.get("android:textColorSecondary"), "@color/caliber_muted");
-        Assert.assertEquals(nightItems.get("android:windowLightStatusBar"), "false");
-        Assert.assertEquals(nightItems.get("android:windowLightNavigationBar"), "false");
+        Assertions.assertThat(nightItems.get("android:textColorPrimary")).isEqualTo("@color/caliber_white");
+        Assertions.assertThat(nightItems.get("android:textColorSecondary")).isEqualTo("@color/caliber_muted");
+        Assertions.assertThat(nightItems.get("android:windowLightStatusBar")).isEqualTo("false");
+        Assertions.assertThat(nightItems.get("android:windowLightNavigationBar")).isEqualTo("false");
 
         for (String bad : FORBIDDEN_HEXES) {
-            Assert.assertFalse(colors.values().stream().anyMatch(v -> v.toUpperCase(Locale.ROOT).contains(bad)));
-            Assert.assertFalse(lightItems.values().stream().anyMatch(v -> v.toUpperCase(Locale.ROOT).contains(bad)));
-            Assert.assertFalse(nightItems.values().stream().anyMatch(v -> v.toUpperCase(Locale.ROOT).contains(bad)));
+            Assertions.assertThat(colors.values().stream().anyMatch(v -> v.toUpperCase(Locale.ROOT).contains(bad))).isFalse();
+            Assertions.assertThat(lightItems.values().stream().anyMatch(v -> v.toUpperCase(Locale.ROOT).contains(bad))).isFalse();
+            Assertions.assertThat(nightItems.values().stream().anyMatch(v -> v.toUpperCase(Locale.ROOT).contains(bad))).isFalse();
         }
 
         int ink = parseRgb(colors.get("caliber_ink"));
@@ -161,22 +161,15 @@ public final class CaliberDayNightAuthAndXmlPolicyTest {
         int mutedDark = parseRgb(colors.get("caliber_muted"));
         int titanium = parseRgb(colors.get("caliber_titanium"));
 
-        Assert.assertTrue(contrast(ink, canvas) >= 16.0);
-        Assert.assertTrue(contrast(ink, wash) >= 15.0);
-        Assert.assertTrue(contrast(mutedLight, canvas) >= 7.0);
-        Assert.assertTrue(contrast(white, obsidian) >= 16.0);
-        Assert.assertTrue(contrast(mutedDark, obsidian) >= 4.5);
-        Assert.assertTrue(contrast(titanium, canvas) >= 3.0);
-        Assert.assertEquals(
-                ThemePalette.LIGHT.textPrimary,
-                0xFF000000 | ink,
-                "ThemePalette.LIGHT.textPrimary must match @color/caliber_ink");
-        Assert.assertTrue(
-                contrast(ThemePalette.DARK.border, ThemePalette.DARK.bgVoid) >= 3.0,
-                "ThemePalette.DARK.border must meet WCAG 2.2 SC 1.4.11 >= 3.0:1 on bgVoid");
-        Assert.assertTrue(
-                contrast(ThemePalette.DARK.border, ThemePalette.DARK.bgElevated) >= 3.0,
-                "ThemePalette.DARK.border must meet WCAG 2.2 SC 1.4.11 >= 3.0:1 on bgElevated");
+        Assertions.assertThat(contrast(ink, canvas) >= 16.0).isTrue();
+        Assertions.assertThat(contrast(ink, wash) >= 15.0).isTrue();
+        Assertions.assertThat(contrast(mutedLight, canvas) >= 7.0).isTrue();
+        Assertions.assertThat(contrast(white, obsidian) >= 16.0).isTrue();
+        Assertions.assertThat(contrast(mutedDark, obsidian) >= 4.5).isTrue();
+        Assertions.assertThat(contrast(titanium, canvas) >= 3.0).isTrue();
+        Assertions.assertThat(ThemePalette.LIGHT.textPrimary).as("%s", "ThemePalette.LIGHT.textPrimary must match @color/caliber_ink").isEqualTo(0xFF000000 | ink);
+        Assertions.assertThat(contrast(ThemePalette.DARK.border, ThemePalette.DARK.bgVoid) >= 3.0).as("%s", "ThemePalette.DARK.border must meet WCAG 2.2 SC 1.4.11 >= 3.0:1 on bgVoid").isTrue();
+        Assertions.assertThat(contrast(ThemePalette.DARK.border, ThemePalette.DARK.bgElevated) >= 3.0).as("%s", "ThemePalette.DARK.border must meet WCAG 2.2 SC 1.4.11 >= 3.0:1 on bgElevated").isTrue();
     }
 
     @Test
@@ -185,28 +178,27 @@ public final class CaliberDayNightAuthAndXmlPolicyTest {
         Path pkg = root.resolve("android-app/src/main/java/io/shafthq/chaosterm/android");
 
         String oauth = stripComments(readUtf8(pkg.resolve("OAuthRedirectActivity.java")));
-        Assert.assertTrue(oauth.contains("public void onConfigurationChanged(Configuration newConfig)"));
-        Assert.assertTrue(oauth.contains("applyThemePalette(newConfig);"));
-        Assert.assertTrue(oauth.contains("spinnerView.setIndeterminateTintList("));
-        Assert.assertTrue(oauth.contains("palette.applySystemBars(getWindow());"));
-        Assert.assertFalse(Pattern.compile("\\brecreate\\s*\\(").matcher(oauth).find());
+        Assertions.assertThat(oauth.contains("public void onConfigurationChanged(Configuration newConfig)")).isTrue();
+        Assertions.assertThat(oauth.contains("applyThemePalette(newConfig);")).isTrue();
+        Assertions.assertThat(oauth.contains("spinnerView.setIndeterminateTintList(")).isTrue();
+        Assertions.assertThat(oauth.contains("palette.applySystemBars(getWindow());")).isTrue();
+        Assertions.assertThat(Pattern.compile("\\brecreate\\s*\\(").matcher(oauth).find()).isFalse();
 
         String auth = stripComments(readUtf8(pkg.resolve("AuthAndLockScreensController.java")));
-        Assert.assertFalse(auth.contains("ThemePalette.DARK"));
-        Assert.assertTrue(auth.contains("ThemePalette.resolve(activity, ThemePalette.loadThemeMode(activity))"));
-        Assert.assertTrue(auth.contains("catch (Throwable"));
-        Assert.assertTrue(auth.contains("applySystemBars("));
+        Assertions.assertThat(auth.contains("ThemePalette.DARK")).isFalse();
+        Assertions.assertThat(auth.contains("ThemePalette.resolve(activity, ThemePalette.loadThemeMode(activity))")).isTrue();
+        Assertions.assertThat(auth.contains("catch (Throwable")).isTrue();
+        Assertions.assertThat(auth.contains("applySystemBars(")).isTrue();
 
         String pkce = stripComments(readUtf8(pkg.resolve("OidcPkceAuthManager.java")));
-        Assert.assertFalse(Pattern.compile("\\b0[xX][0-9A-Fa-f]{2}0[fF]172[aA]\\b").matcher(pkce).find());
-        Assert.assertTrue(pkce.contains("tabPal.bgCarbon"));
-        Assert.assertTrue(pkce.contains("androidx.browser.customtabs.extra.COLOR_SCHEME"));
-        Assert.assertTrue(Pattern.compile("CUSTOM_TABS_COLOR_SCHEME_LIGHT\\s*=\\s*1\\s*;").matcher(pkce).find());
-        Assert.assertTrue(Pattern.compile("CUSTOM_TABS_COLOR_SCHEME_DARK\\s*=\\s*2\\s*;").matcher(pkce).find());
-        Assert.assertTrue(
-                Pattern.compile(
+        Assertions.assertThat(Pattern.compile("\\b0[xX][0-9A-Fa-f]{2}0[fF]172[aA]\\b").matcher(pkce).find()).isFalse();
+        Assertions.assertThat(pkce.contains("tabPal.bgCarbon")).isTrue();
+        Assertions.assertThat(pkce.contains("androidx.browser.customtabs.extra.COLOR_SCHEME")).isTrue();
+        Assertions.assertThat(Pattern.compile("CUSTOM_TABS_COLOR_SCHEME_LIGHT\\s*=\\s*1\\s*;").matcher(pkce).find()).isTrue();
+        Assertions.assertThat(Pattern.compile("CUSTOM_TABS_COLOR_SCHEME_DARK\\s*=\\s*2\\s*;").matcher(pkce).find()).isTrue();
+        Assertions.assertThat(Pattern.compile(
                                 "tabPal\\.isLight\\s*\\?\\s*CUSTOM_TABS_COLOR_SCHEME_LIGHT\\s*:\\s*CUSTOM_TABS_COLOR_SCHEME_DARK")
                         .matcher(pkce)
-                        .find());
+                        .find()).isTrue();
     }
 }

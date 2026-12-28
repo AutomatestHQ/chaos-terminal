@@ -1,8 +1,6 @@
 package io.shafthq.chaosterm.server;
 
-import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertNotNull;
-import static org.testng.Assert.assertTrue;
+import org.assertj.core.api.Assertions;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -14,7 +12,6 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.testng.Assert;
 import org.testng.SkipException;
 import org.testng.annotations.Test;
 
@@ -25,7 +22,7 @@ public final class BridgeSafetyRegressionTest {
 
     private static String readBridgeResource(String resourcePath) throws IOException {
         try (InputStream in = BridgeSafetyRegressionTest.class.getResourceAsStream(resourcePath)) {
-            assertNotNull(in, "Missing bridge resource: " + resourcePath);
+            Assertions.assertThat(in).as("%s", "Missing bridge resource: " + resourcePath).isNotNull();
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
     }
@@ -63,32 +60,32 @@ public final class BridgeSafetyRegressionTest {
     @Test
     public void windowsConPtyBridgeGuardsResizeCloseSignalCodesHandlesAndDrain() throws IOException {
         String ps = readBridgeResource(PtySessionManager.WINDOWS_CONPTY_BRIDGE_RESOURCE);
-        assertTrue(ps.contains("object pcLock = new object();"));
-        assertTrue(ps.contains("bool pcClosed = false;"));
-        assertTrue(ps.contains("if (!pcClosed && hPC != IntPtr.Zero)"));
-        assertTrue(ps.contains("ResizePseudoConsole(hPC, rz);"));
-        assertTrue(ps.contains("ClosePseudoConsole(pcToClose);"));
-        assertTrue(ps.contains("object procLock = new object();"));
-        assertTrue(ps.contains("bool procClosed = false;"));
-        assertTrue(ps.contains("if (!procClosed && pi.hProcess != IntPtr.Zero)"));
-        assertTrue(ps.contains("TerminateProcess(pi.hProcess, (uint)(128 + sig));"));
-        assertTrue(!ps.contains("TerminateProcess(hProcCopy, 130);"));
-        assertTrue(!ps.contains("hProcCopy"));
-        assertTrue(ps.contains("if (!SetHandleInformation(ptyInWrite, HANDLE_FLAG_INHERIT, 0)) return 71;"));
-        assertTrue(ps.contains("if (!SetHandleInformation(ptyOutRead, HANDLE_FLAG_INHERIT, 0)) return 71;"));
-        assertTrue(ps.contains("if (hr != 0) {\n                hPC = IntPtr.Zero;")
-                || ps.contains("if (hr != 0) {\r\n                hPC = IntPtr.Zero;"));
-        assertTrue(ps.contains("if (lpSize == IntPtr.Zero || lpSize.ToInt64() <= 0) return 71;"));
-        assertTrue(ps.contains("Marshal.FreeHGlobal(attrList);"));
-        assertTrue(ps.contains("using System.Diagnostics;"));
-        assertTrue(ps.contains("Stopwatch.GetTimestamp()"));
-        assertTrue(ps.contains("Stopwatch.Frequency"));
-        assertTrue(!ps.contains("DateTime.UtcNow.Ticks"));
-        assertTrue(ps.contains("outProgressTs"));
-        assertTrue(ps.contains("Interlocked.Exchange(ref outProgressTs"));
-        assertTrue(ps.contains("idleCapTs"));
-        assertTrue(ps.contains("totalCapTs"));
-        assertTrue(!ps.contains("outPump.Join(400);"));
+        Assertions.assertThat(ps.contains("object pcLock = new object();")).isTrue();
+        Assertions.assertThat(ps.contains("bool pcClosed = false;")).isTrue();
+        Assertions.assertThat(ps.contains("if (!pcClosed && hPC != IntPtr.Zero)")).isTrue();
+        Assertions.assertThat(ps.contains("ResizePseudoConsole(hPC, rz);")).isTrue();
+        Assertions.assertThat(ps.contains("ClosePseudoConsole(pcToClose);")).isTrue();
+        Assertions.assertThat(ps.contains("object procLock = new object();")).isTrue();
+        Assertions.assertThat(ps.contains("bool procClosed = false;")).isTrue();
+        Assertions.assertThat(ps.contains("if (!procClosed && pi.hProcess != IntPtr.Zero)")).isTrue();
+        Assertions.assertThat(ps.contains("TerminateProcess(pi.hProcess, (uint)(128 + sig));")).isTrue();
+        Assertions.assertThat(!ps.contains("TerminateProcess(hProcCopy, 130);")).isTrue();
+        Assertions.assertThat(!ps.contains("hProcCopy")).isTrue();
+        Assertions.assertThat(ps.contains("if (!SetHandleInformation(ptyInWrite, HANDLE_FLAG_INHERIT, 0)) return 71;")).isTrue();
+        Assertions.assertThat(ps.contains("if (!SetHandleInformation(ptyOutRead, HANDLE_FLAG_INHERIT, 0)) return 71;")).isTrue();
+        Assertions.assertThat(ps.contains("if (hr != 0) {\n                hPC = IntPtr.Zero;")
+                || ps.contains("if (hr != 0) {\r\n                hPC = IntPtr.Zero;")).isTrue();
+        Assertions.assertThat(ps.contains("if (lpSize == IntPtr.Zero || lpSize.ToInt64() <= 0) return 71;")).isTrue();
+        Assertions.assertThat(ps.contains("Marshal.FreeHGlobal(attrList);")).isTrue();
+        Assertions.assertThat(ps.contains("using System.Diagnostics;")).isTrue();
+        Assertions.assertThat(ps.contains("Stopwatch.GetTimestamp()")).isTrue();
+        Assertions.assertThat(ps.contains("Stopwatch.Frequency")).isTrue();
+        Assertions.assertThat(!ps.contains("DateTime.UtcNow.Ticks")).isTrue();
+        Assertions.assertThat(ps.contains("outProgressTs")).isTrue();
+        Assertions.assertThat(ps.contains("Interlocked.Exchange(ref outProgressTs")).isTrue();
+        Assertions.assertThat(ps.contains("idleCapTs")).isTrue();
+        Assertions.assertThat(ps.contains("totalCapTs")).isTrue();
+        Assertions.assertThat(!ps.contains("outPump.Join(400);")).isTrue();
     }
 
     @Test
@@ -97,38 +94,38 @@ public final class BridgeSafetyRegressionTest {
         int reparseIdx = ps.indexOf("FileAttributes]::ReparsePoint");
         int ancestorIdx = ps.indexOf("$tokCheckDir");
         int readCallIdx = ps.indexOf("ReadAndConsumeTokenFile($tokFile)");
-        assertTrue(reparseIdx > 0, "Missing ReparsePoint check");
-        assertTrue(ancestorIdx > reparseIdx, "Missing ancestor directory reparse point walk");
-        assertTrue(ancestorIdx < readCallIdx, "ReparsePoint checks must precede ReadAndConsumeTokenFile");
-        assertTrue(ps.contains("FILE_FLAG_OPEN_REPARSE_POINT"));
-        assertTrue(ps.contains("GetFileInformationByHandle"));
-        assertTrue(ps.contains("FILE_ATTRIBUTE_REPARSE_POINT"));
-        assertTrue(ps.contains("SetFileInformationByHandle"));
-        assertTrue(ps.contains("FileDispositionInfo"));
-        assertTrue(ps.contains("MAX_TOKEN_FILE_BYTES = 256;"));
-        assertTrue(ps.contains("new byte[MAX_TOKEN_FILE_BYTES + 1]"));
-        assertTrue(ps.contains("private static volatile TcpClient sClient;"));
-        assertTrue(ps.contains("private static volatile Stream sStream;"));
-        assertTrue(ps.contains("BeginConnect(\"127.0.0.1\", port, null, null)"));
-        assertTrue(ps.contains("WaitHandle wh = ar.AsyncWaitHandle;"));
-        assertTrue(ps.contains("wh.WaitOne(CONNECT_TIMEOUT_MS, false)"));
+        Assertions.assertThat(reparseIdx > 0).as("%s", "Missing ReparsePoint check").isTrue();
+        Assertions.assertThat(ancestorIdx > reparseIdx).as("%s", "Missing ancestor directory reparse point walk").isTrue();
+        Assertions.assertThat(ancestorIdx < readCallIdx).as("%s", "ReparsePoint checks must precede ReadAndConsumeTokenFile").isTrue();
+        Assertions.assertThat(ps.contains("FILE_FLAG_OPEN_REPARSE_POINT")).isTrue();
+        Assertions.assertThat(ps.contains("GetFileInformationByHandle")).isTrue();
+        Assertions.assertThat(ps.contains("FILE_ATTRIBUTE_REPARSE_POINT")).isTrue();
+        Assertions.assertThat(ps.contains("SetFileInformationByHandle")).isTrue();
+        Assertions.assertThat(ps.contains("FileDispositionInfo")).isTrue();
+        Assertions.assertThat(ps.contains("MAX_TOKEN_FILE_BYTES = 256;")).isTrue();
+        Assertions.assertThat(ps.contains("new byte[MAX_TOKEN_FILE_BYTES + 1]")).isTrue();
+        Assertions.assertThat(ps.contains("private static volatile TcpClient sClient;")).isTrue();
+        Assertions.assertThat(ps.contains("private static volatile Stream sStream;")).isTrue();
+        Assertions.assertThat(ps.contains("BeginConnect(\"127.0.0.1\", port, null, null)")).isTrue();
+        Assertions.assertThat(ps.contains("WaitHandle wh = ar.AsyncWaitHandle;")).isTrue();
+        Assertions.assertThat(ps.contains("wh.WaitOne(CONNECT_TIMEOUT_MS, false)")).isTrue();
         int closeBeforeWh = ps.indexOf("sClient.Close();", ps.indexOf("wh.WaitOne"));
         int whClose = ps.indexOf("wh.Close();");
-        assertTrue(closeBeforeWh > 0 && closeBeforeWh < whClose, "sClient.Close() must precede wh.Close() on timeout");
-        assertTrue(ps.contains("catch (SocketException)"));
-        assertTrue(ps.contains("sStream.ReadTimeout = HANDSHAKE_TIMEOUT_MS;"));
-        assertTrue(ps.contains("sStream.WriteTimeout = WRITE_TIMEOUT_MS;"));
-        assertTrue(ps.contains("sStream.ReadTimeout = READ_IDLE_TIMEOUT_MS;"));
-        assertTrue(ps.contains("sClient.ReceiveTimeout = READ_IDLE_TIMEOUT_MS;"));
-        assertTrue(ps.contains("sClient.SendTimeout = WRITE_TIMEOUT_MS;"));
-        assertTrue(ps.contains("Monitor.TryEnter(sWriteLock, lockTimeoutMs, ref lockTaken);"));
-        assertTrue(ps.contains("TrySendFrame(OP_WINDOW_CLOSED, null, 0, CTRL_CLOSE_LOCK_TIMEOUT_MS);"));
-        assertTrue(ps.contains("[ValidateRange(1, 65535)]"));
-        assertTrue(ps.contains("FILE_TYPE_DISK"));
-        assertTrue(ps.contains("info.nNumberOfLinks != 1"));
-        assertTrue(ps.contains("GC.KeepAlive(sfh);"));
-        assertTrue(ps.contains("catch (ObjectDisposedException)"));
-        assertTrue(ps.contains("bool markedDelete = SetFileInformationByHandle("));
+        Assertions.assertThat(closeBeforeWh > 0 && closeBeforeWh < whClose).as("%s", "sClient.Close() must precede wh.Close() on timeout").isTrue();
+        Assertions.assertThat(ps.contains("catch (SocketException)")).isTrue();
+        Assertions.assertThat(ps.contains("sStream.ReadTimeout = HANDSHAKE_TIMEOUT_MS;")).isTrue();
+        Assertions.assertThat(ps.contains("sStream.WriteTimeout = WRITE_TIMEOUT_MS;")).isTrue();
+        Assertions.assertThat(ps.contains("sStream.ReadTimeout = READ_IDLE_TIMEOUT_MS;")).isTrue();
+        Assertions.assertThat(ps.contains("sClient.ReceiveTimeout = READ_IDLE_TIMEOUT_MS;")).isTrue();
+        Assertions.assertThat(ps.contains("sClient.SendTimeout = WRITE_TIMEOUT_MS;")).isTrue();
+        Assertions.assertThat(ps.contains("Monitor.TryEnter(sWriteLock, lockTimeoutMs, ref lockTaken);")).isTrue();
+        Assertions.assertThat(ps.contains("TrySendFrame(OP_WINDOW_CLOSED, null, 0, CTRL_CLOSE_LOCK_TIMEOUT_MS);")).isTrue();
+        Assertions.assertThat(ps.contains("[ValidateRange(1, 65535)]")).isTrue();
+        Assertions.assertThat(ps.contains("FILE_TYPE_DISK")).isTrue();
+        Assertions.assertThat(ps.contains("info.nNumberOfLinks != 1")).isTrue();
+        Assertions.assertThat(ps.contains("GC.KeepAlive(sfh);")).isTrue();
+        Assertions.assertThat(ps.contains("catch (ObjectDisposedException)")).isTrue();
+        Assertions.assertThat(ps.contains("bool markedDelete = SetFileInformationByHandle(")).isTrue();
     }
 
     @Test
@@ -143,7 +140,7 @@ public final class BridgeSafetyRegressionTest {
         String ps = readBridgeResource(PtySessionManager.WINDOWS_DESKTOP_ATTACH_RESOURCE);
         Matcher m = Pattern.compile("(?s)Add-Type -Language CSharp -TypeDefinition @\"\\r?\\n(.*?)\\r?\\n\"@")
                 .matcher(ps);
-        assertTrue(m.find(), "Could not extract C# definition from windows_desktop_attach.ps1");
+        Assertions.assertThat(m.find()).as("%s", "Could not extract C# definition from windows_desktop_attach.ps1").isTrue();
 
         Path tmpDir = Files.createTempDirectory("chaosterm-win-tok-test-");
         try {
@@ -184,11 +181,11 @@ public final class BridgeSafetyRegressionTest {
                     .start();
             if (!p.waitFor(20, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
-                Assert.fail("pwsh ReadAndConsumeTokenFile runtime test timed out");
+                Assertions.fail("pwsh ReadAndConsumeTokenFile runtime test timed out");
             }
             String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            assertEquals(p.exitValue(), 0, "pwsh failed: " + out);
-            assertTrue(out.contains("WIN_TOK_CONSUME_OK"), "Missing OK marker: " + out);
+            Assertions.assertThat(p.exitValue()).as("%s", "pwsh failed: " + out).isEqualTo(0);
+            Assertions.assertThat(out.contains("WIN_TOK_CONSUME_OK")).as("%s", "Missing OK marker: " + out).isTrue();
         } finally {
             deleteRecursively(tmpDir);
         }
@@ -203,7 +200,7 @@ public final class BridgeSafetyRegressionTest {
         String ps = readBridgeResource(PtySessionManager.WINDOWS_CONPTY_BRIDGE_RESOURCE);
         Matcher m = Pattern.compile("(?s)Add-Type -Language CSharp -TypeDefinition @\"\\r?\\n(.*?)\\r?\\n\"@")
                 .matcher(ps);
-        assertTrue(m.find(), "Could not extract C# definition from windows_conpty_bridge.ps1");
+        Assertions.assertThat(m.find()).as("%s", "Could not extract C# definition from windows_conpty_bridge.ps1").isTrue();
 
         Path tmpDir = Files.createTempDirectory("chaosterm-conpty-filter-test-");
         try {
@@ -271,11 +268,11 @@ public final class BridgeSafetyRegressionTest {
                     .start();
             if (!p.waitFor(20, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
-                Assert.fail("pwsh FilterConPtyPrivateModes test timed out");
+                Assertions.fail("pwsh FilterConPtyPrivateModes test timed out");
             }
             String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            assertEquals(p.exitValue(), 0, "pwsh failed: " + out);
-            assertTrue(out.contains("CONPTY_FILTER_OK"), "Missing OK marker: " + out);
+            Assertions.assertThat(p.exitValue()).as("%s", "pwsh failed: " + out).isEqualTo(0);
+            Assertions.assertThat(out.contains("CONPTY_FILTER_OK")).as("%s", "Missing OK marker: " + out).isTrue();
         } finally {
             deleteRecursively(tmpDir);
         }
@@ -289,7 +286,7 @@ public final class BridgeSafetyRegressionTest {
         }
         String ps = readBridgeResource(PtySessionManager.WINDOWS_DESKTOP_ATTACH_RESOURCE);
         int stopIdx = ps.indexOf("Add-Type -Language CSharp");
-        assertTrue(stopIdx > 0, "Could not locate Add-Type boundary");
+        Assertions.assertThat(stopIdx > 0).as("%s", "Could not locate Add-Type boundary").isTrue();
         String prefix = ps.substring(0, stopIdx);
 
         Path tmpDir = Files.createTempDirectory("chaosterm-win-reparse-test-");
@@ -316,12 +313,12 @@ public final class BridgeSafetyRegressionTest {
             Process p = pb.start();
             if (!p.waitFor(15, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
-                Assert.fail("pwsh ReparsePoint guard test timed out");
+                Assertions.fail("pwsh ReparsePoint guard test timed out");
             }
             String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            assertEquals(p.exitValue(), 78, "Expected exit 78 for symlink token file; out=" + out);
-            assertTrue(Files.isSymbolicLink(link), "Rejected symlink must NOT be deleted");
-            assertTrue(Files.exists(target), "Target of rejected symlink must NOT be deleted");
+            Assertions.assertThat(p.exitValue()).as("%s", "Expected exit 78 for symlink token file; out=" + out).isEqualTo(78);
+            Assertions.assertThat(Files.isSymbolicLink(link)).as("%s", "Rejected symlink must NOT be deleted").isTrue();
+            Assertions.assertThat(Files.exists(target)).as("%s", "Target of rejected symlink must NOT be deleted").isTrue();
         } finally {
             deleteRecursively(tmpDir);
         }
@@ -333,7 +330,7 @@ public final class BridgeSafetyRegressionTest {
         if (!Files.isRegularFile(script)) {
             script = Path.of("scripts", "test_bridge_safety.py");
         }
-        assertTrue(Files.isRegularFile(script), "Missing scripts/test_bridge_safety.py");
+        Assertions.assertThat(Files.isRegularFile(script)).as("%s", "Missing scripts/test_bridge_safety.py").isTrue();
         Process p = new ProcessBuilder(
                         PtySessionManager.resolvePython3BinaryPath(),
                         "-u",
@@ -342,10 +339,10 @@ public final class BridgeSafetyRegressionTest {
                 .start();
         if (!p.waitFor(120, TimeUnit.SECONDS)) {
             p.destroyForcibly();
-            Assert.fail("scripts/test_bridge_safety.py timed out");
+            Assertions.fail("scripts/test_bridge_safety.py timed out");
         }
         String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertEquals(p.exitValue(), 0, "Python bridge safety suite failed:\n" + out);
+        Assertions.assertThat(p.exitValue()).as("%s", "Python bridge safety suite failed:\n" + out).isEqualTo(0);
     }
 
     private static void deleteRecursively(Path root) {

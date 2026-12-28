@@ -5,7 +5,7 @@ import io.shafthq.chaosterm.core.TerminalAgentStateDetector.SubagentInfo;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -15,36 +15,30 @@ public final class TerminalAgentLineClassifierTest {
 
     @Test
     public void hiddenCountAndNonEmptyCollectionHandleEdgeCases() {
-        Assert.assertEquals(TerminalAgentLineClassifier.extractHiddenMoreCount("↓ 3 more subagents"), 3);
-        Assert.assertEquals(TerminalAgentLineClassifier.extractHiddenMoreCount("... and 3 more"), -1);
-        Assert.assertEquals(TerminalAgentLineClassifier.extractHiddenMoreCount(""), -1);
-        Assert.assertEquals(TerminalAgentLineClassifier.extractHiddenMoreCount(null), -1);
-        Assert.assertEquals(
-                TerminalAgentLineClassifier.collectNonEmptyLines(Arrays.asList("a", "   ", null, "b")),
-                Arrays.asList("a", "b"));
+        Assertions.assertThat(TerminalAgentLineClassifier.extractHiddenMoreCount("↓ 3 more subagents")).isEqualTo(3);
+        Assertions.assertThat(TerminalAgentLineClassifier.extractHiddenMoreCount("... and 3 more")).isEqualTo(-1);
+        Assertions.assertThat(TerminalAgentLineClassifier.extractHiddenMoreCount("")).isEqualTo(-1);
+        Assertions.assertThat(TerminalAgentLineClassifier.extractHiddenMoreCount(null)).isEqualTo(-1);
+        Assertions.assertThat(TerminalAgentLineClassifier.collectNonEmptyLines(Arrays.asList("a", "   ", null, "b"))).isEqualTo(Arrays.asList("a", "b"));
     }
 
     @Test
     public void stripSelfPrefixAndParseActiveTraySubagentExtractFields() {
-        Assert.assertEquals(TerminalAgentLineClassifier.stripSelfPrefix(null), "");
-        Assert.assertEquals(
-                TerminalAgentLineClassifier.stripSelfPrefix("self: reviewer"),
-                "reviewer");
-        Assert.assertEquals(
-                TerminalAgentLineClassifier.stripSelfPrefix("self: impl: Builder"),
-                "Builder (impl)");
+        Assertions.assertThat(TerminalAgentLineClassifier.stripSelfPrefix(null)).isEqualTo("");
+        Assertions.assertThat(TerminalAgentLineClassifier.stripSelfPrefix("self: reviewer")).isEqualTo("reviewer");
+        Assertions.assertThat(TerminalAgentLineClassifier.stripSelfPrefix("self: impl: Builder")).isEqualTo("Builder (impl)");
 
         SubagentInfo info = TerminalAgentLineClassifier.parseActiveTraySubagent(
                 "Builder", " · Claude 3.7 Sonnet · Running tests · 12s");
-        Assert.assertEquals(info.name(), "Builder");
-        Assert.assertEquals(info.model(), "Claude 3.7 Sonnet");
-        Assert.assertEquals(info.status(), "Running tests");
-        Assert.assertEquals(info.elapsed(), "12s");
-        Assert.assertTrue(info.active());
+        Assertions.assertThat(info.name()).isEqualTo("Builder");
+        Assertions.assertThat(info.model()).isEqualTo("Claude 3.7 Sonnet");
+        Assertions.assertThat(info.status()).isEqualTo("Running tests");
+        Assertions.assertThat(info.elapsed()).isEqualTo("12s");
+        Assertions.assertThat(info.active()).isTrue();
 
-        Assert.assertEquals(TerminalAgentLineClassifier.findSeparatorIndex("a · b"), 2);
-        Assert.assertEquals(TerminalAgentLineClassifier.findSeparatorIndex("a | b"), 2);
-        Assert.assertEquals(TerminalAgentLineClassifier.findSeparatorIndex("plain"), -1);
+        Assertions.assertThat(TerminalAgentLineClassifier.findSeparatorIndex("a · b")).isEqualTo(2);
+        Assertions.assertThat(TerminalAgentLineClassifier.findSeparatorIndex("a | b")).isEqualTo(2);
+        Assertions.assertThat(TerminalAgentLineClassifier.findSeparatorIndex("plain")).isEqualTo(-1);
     }
 
     @Test
@@ -55,45 +49,35 @@ public final class TerminalAgentLineClassifierTest {
                 "• Agent(self: Reviewer) · running",
                 "↓ 2 more");
         int promptIdx = TerminalAgentLineClassifier.findBottomIdlePromptIndex(lines);
-        Assert.assertEquals(promptIdx, 1);
-        Assert.assertTrue(TerminalAgentLineClassifier.hasPositiveIdleAgentPrompt(lines));
-        Assert.assertTrue(TerminalAgentLineClassifier.isActiveSubagentOrTaskTrayLine(lines.get(2), true));
-        Assert.assertTrue(TerminalAgentLineClassifier.isWrappedSubagentContinuationLine("checking diffs · 4s"));
-        Assert.assertFalse(TerminalAgentLineClassifier.isWrappedSubagentContinuationLine("❯"));
+        Assertions.assertThat(promptIdx).isEqualTo(1);
+        Assertions.assertThat(TerminalAgentLineClassifier.hasPositiveIdleAgentPrompt(lines)).isTrue();
+        Assertions.assertThat(TerminalAgentLineClassifier.isActiveSubagentOrTaskTrayLine(lines.get(2), true)).isTrue();
+        Assertions.assertThat(TerminalAgentLineClassifier.isWrappedSubagentContinuationLine("checking diffs · 4s")).isTrue();
+        Assertions.assertThat(TerminalAgentLineClassifier.isWrappedSubagentContinuationLine("❯")).isFalse();
         List<String> wrappedLines = Arrays.asList(
                 "• Agent(self: Reviewer) · running",
                 "checking diffs · 4s");
-        Assert.assertEquals(
-                TerminalAgentLineClassifier.peekWrappedSubagentContinuation(wrappedLines, 1, true),
-                "checking diffs · 4s");
+        Assertions.assertThat(TerminalAgentLineClassifier.peekWrappedSubagentContinuation(wrappedLines, 1, true)).isEqualTo("checking diffs · 4s");
 
         String fp = TerminalAgentLineClassifier.computeSubstantiveViewportFingerprint(lines);
-        Assert.assertTrue(fp.contains("done summary."));
-        Assert.assertFalse(fp.contains("2 more"));
+        Assertions.assertThat(fp.contains("done summary.")).isTrue();
+        Assertions.assertThat(fp.contains("2 more")).isFalse();
 
-        Assert.assertTrue(TerminalAgentLineClassifier.isIdlePromptLineForTray("❯"));
-        Assert.assertTrue(TerminalAgentLineClassifier.isRawIdleShellPromptLine("user@host:~$"));
-        Assert.assertFalse(TerminalAgentLineClassifier.isRawIdleShellPromptLine("plain prose"));
-        Assert.assertTrue(TerminalAgentLineClassifier.isPassiveTuiFooterOrChromeLine("────────"));
-        Assert.assertTrue(TerminalAgentLineClassifier.isCompletedToolHintLine("Read(file) (ctrl+o to expand)"));
+        Assertions.assertThat(TerminalAgentLineClassifier.isIdlePromptLineForTray("❯")).isTrue();
+        Assertions.assertThat(TerminalAgentLineClassifier.isRawIdleShellPromptLine("user@host:~$")).isTrue();
+        Assertions.assertThat(TerminalAgentLineClassifier.isRawIdleShellPromptLine("plain prose")).isFalse();
+        Assertions.assertThat(TerminalAgentLineClassifier.isPassiveTuiFooterOrChromeLine("────────")).isTrue();
+        Assertions.assertThat(TerminalAgentLineClassifier.isCompletedToolHintLine("Read(file) (ctrl+o to expand)")).isTrue();
     }
 
     @Test
     public void inferAgentKindDetectsTitleAndViewportChrome() {
-        Assert.assertEquals(
-                TerminalAgentLineClassifier.inferAgentKindFromViewport(Collections.emptyList(), "claude-code"),
-                AgentKind.CLAUDE);
-        Assert.assertEquals(
-                TerminalAgentLineClassifier.inferAgentKindFromViewport(
-                        Collections.singletonList("GitHub Copilot CLI ready"), ""),
-                AgentKind.COPILOT);
-        Assert.assertEquals(
-                TerminalAgentLineClassifier.inferAgentKindFromViewport(
-                        Collections.singletonList("OpenAI Codex · 90% context left"), ""),
-                AgentKind.CODEX);
-        Assert.assertEquals(
-                TerminalAgentLineClassifier.inferAgentKindFromViewport(
-                        Collections.singletonList("plain bash output"), "bash"),
-                AgentKind.NONE);
+        Assertions.assertThat(TerminalAgentLineClassifier.inferAgentKindFromViewport(Collections.emptyList(), "claude-code")).isEqualTo(AgentKind.CLAUDE);
+        Assertions.assertThat(TerminalAgentLineClassifier.inferAgentKindFromViewport(
+                        Collections.singletonList("GitHub Copilot CLI ready"), "")).isEqualTo(AgentKind.COPILOT);
+        Assertions.assertThat(TerminalAgentLineClassifier.inferAgentKindFromViewport(
+                        Collections.singletonList("OpenAI Codex · 90% context left"), "")).isEqualTo(AgentKind.CODEX);
+        Assertions.assertThat(TerminalAgentLineClassifier.inferAgentKindFromViewport(
+                        Collections.singletonList("plain bash output"), "bash")).isEqualTo(AgentKind.NONE);
     }
 }

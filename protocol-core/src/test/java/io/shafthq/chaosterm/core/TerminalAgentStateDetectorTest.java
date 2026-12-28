@@ -7,7 +7,7 @@ import io.shafthq.chaosterm.core.TerminalAgentStateDetector.ProcSnapshot;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector.StepEvaluation;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -26,32 +26,32 @@ public final class TerminalAgentStateDetectorTest {
         ProcSnapshot idleBash = new ProcSnapshot(1000L, 1000L, "bash", AgentKind.NONE, "", 0, "", false, 14_999L);
 
         StepEvaluation s0 = detA.evaluate(fgJob, 10_000L);
-        Assert.assertEquals(s0.currentState(), ActivityState.WORKING);
-        Assert.assertNull(s0.alert());
+        Assertions.assertThat(s0.currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(s0.alert()).isNull();
 
         StepEvaluation sEndA = detA.evaluate(idleBash, 14_999L);
-        Assert.assertNull(sEndA.alert());
+        Assertions.assertThat(sEndA.alert()).isNull();
 
         StepEvaluation sQuietA = detA.evaluate(idleBash, 17_999L);
-        Assert.assertEquals(sQuietA.currentState(), ActivityState.IDLE);
-        Assert.assertNull(sQuietA.alert(), "4,999ms shell run MUST NOT emit TASK_FINISHED");
+        Assertions.assertThat(sQuietA.currentState()).isEqualTo(ActivityState.IDLE);
+        Assertions.assertThat(sQuietA.alert()).as("%s", "4,999ms shell run MUST NOT emit TASK_FINISHED").isNull();
 
         AnsiTerminalBuffer bufB = new AnsiTerminalBuffer(80, 24, 64);
         TerminalAgentStateDetector detB = new TerminalAgentStateDetector(bufB);
         detB.onPtyOutput("BUILD SUCCESS\r\nuser@host-host:~$ ", 10_000L);
         detB.evaluate(fgJob, 10_000L);
 
-        Assert.assertNull(detB.evaluate(idleBash, 15_000L).alert());
+        Assertions.assertThat(detB.evaluate(idleBash, 15_000L).alert()).isNull();
 
         StepEvaluation s2999 = detB.evaluate(idleBash, 17_999L);
-        Assert.assertEquals(s2999.currentState(), ActivityState.WORKING);
-        Assert.assertNull(s2999.alert(), "2,999ms silence MUST NOT fire TASK_FINISHED prematurely");
+        Assertions.assertThat(s2999.currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(s2999.alert()).as("%s", "2,999ms silence MUST NOT fire TASK_FINISHED prematurely").isNull();
 
         StepEvaluation s3000 = detB.evaluate(idleBash, 18_000L);
-        Assert.assertEquals(s3000.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(s3000.alert());
-        Assert.assertEquals(s3000.alert().alertKind(), AlertKind.TASK_FINISHED);
-        Assert.assertTrue(s3000.alert().message().contains("BUILD SUCCESS"));
+        Assertions.assertThat(s3000.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(s3000.alert()).isNotNull();
+        Assertions.assertThat(s3000.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
+        Assertions.assertThat(s3000.alert().message().contains("BUILD SUCCESS")).isTrue();
     }
 
     // T02: Shell fast blocker under 5s ([sudo] password redaction & [Y/n] prompt at 599ms vs 600ms)
@@ -65,22 +65,22 @@ public final class TerminalAgentStateDetectorTest {
         det.onPtyOutput("[sudo] password for devuser: ", 1_080L);
 
         StepEvaluation at599 = det.evaluate(sudoProc, 1_679L);
-        Assert.assertNull(at599.alert(), "Must not fire NEEDS_INPUT at 599ms without BEL");
+        Assertions.assertThat(at599.alert()).as("%s", "Must not fire NEEDS_INPUT at 599ms without BEL").isNull();
 
         StepEvaluation at600 = det.evaluate(sudoProc, 1_680L);
-        Assert.assertEquals(at600.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(at600.alert());
-        Assert.assertEquals(at600.alert().alertKind(), AlertKind.NEEDS_INPUT);
-        Assert.assertEquals(at600.alert().message(), "Authentication prompt waiting for input");
+        Assertions.assertThat(at600.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(at600.alert()).isNotNull();
+        Assertions.assertThat(at600.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
+        Assertions.assertThat(at600.alert().message()).isEqualTo("Authentication prompt waiting for input");
 
         AnsiTerminalBuffer buf2 = new AnsiTerminalBuffer(80, 24, 64);
         TerminalAgentStateDetector det2 = new TerminalAgentStateDetector(buf2);
         det2.onPtyOutput("After this operation, 42 MB will be used.\r\nDo you want to continue? [Y/n] ", 2_000L);
-        Assert.assertNull(det2.evaluate(sudoProc, 2_599L).alert());
+        Assertions.assertThat(det2.evaluate(sudoProc, 2_599L).alert()).isNull();
         StepEvaluation yn600 = det2.evaluate(sudoProc, 2_600L);
-        Assert.assertEquals(yn600.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(yn600.alert());
-        Assert.assertTrue(yn600.alert().message().contains("[Y/n]"));
+        Assertions.assertThat(yn600.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(yn600.alert()).isNotNull();
+        Assertions.assertThat(yn600.alert().message().contains("[Y/n]")).isTrue();
     }
 
     // T03: Claude Code spinner + 12,000 ms silent `mvn test` child tool + dedup across idle ticks
@@ -93,28 +93,28 @@ public final class TerminalAgentStateDetectorTest {
         ProcSnapshot claudeWithMvn = new ProcSnapshot(500L, 600L, "claude", AgentKind.CLAUDE, "claude", 1, "mvn", false, 0L);
 
         det.onPtyOutput("✳ Thinking... (esc to interrupt)\r\n", 1_000L);
-        Assert.assertEquals(det.evaluate(claudeIdle, 1_000L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(claudeIdle, 1_000L).currentState()).isEqualTo(ActivityState.WORKING);
 
         det.onPtyOutput("\u001B[2J\u001B[1;1HRunning verification suite\r\n", 1_800L);
         for (long t = 2_000L; t <= 13_800L; t += 1_000L) {
             StepEvaluation mid = det.evaluate(claudeWithMvn, t);
-            Assert.assertEquals(mid.currentState(), ActivityState.WORKING, "Must stay WORKING at t=" + t);
-            Assert.assertNull(mid.alert(), "Must NOT premature-alert during silent /proc child tool at t=" + t);
+            Assertions.assertThat(mid.currentState()).as("%s", "Must stay WORKING at t=" + t).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(mid.alert()).as("%s", "Must NOT premature-alert during silent /proc child tool at t=" + t).isNull();
         }
 
         det.onPtyOutput("All 48 tests passed cleanly.\r\n> ", 14_000L);
-        Assert.assertEquals(det.evaluate(claudeIdle, 14_000L).currentState(), ActivityState.WORKING);
-        Assert.assertNull(det.evaluate(claudeIdle, 19_999L).alert());
+        Assertions.assertThat(det.evaluate(claudeIdle, 14_000L).currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(claudeIdle, 19_999L).alert()).isNull();
 
         StepEvaluation fin = det.evaluate(claudeIdle, 20_000L);
-        Assert.assertEquals(fin.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(fin.alert());
-        Assert.assertEquals(fin.alert().alertKind(), AlertKind.TASK_FINISHED);
-        Assert.assertEquals(fin.alert().activeCommand(), "claude");
-        Assert.assertTrue(fin.alert().message().contains("All 48 tests passed cleanly."));
+        Assertions.assertThat(fin.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(fin.alert()).isNotNull();
+        Assertions.assertThat(fin.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
+        Assertions.assertThat(fin.alert().activeCommand()).isEqualTo("claude");
+        Assertions.assertThat(fin.alert().message().contains("All 48 tests passed cleanly.")).isTrue();
 
-        Assert.assertNull(det.evaluate(claudeIdle, 23_000L).alert());
-        Assert.assertNull(det.evaluate(claudeIdle, 32_000L).alert());
+        Assertions.assertThat(det.evaluate(claudeIdle, 23_000L).alert()).isNull();
+        Assertions.assertThat(det.evaluate(claudeIdle, 32_000L).alert()).isNull();
     }
 
     // T04: Antigravity (agy) multi-step tool approval menu within a single turn + dedup
@@ -126,36 +126,36 @@ public final class TerminalAgentStateDetectorTest {
 
         det.onPtyOutput("Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel", 1_000L);
         StepEvaluation ni1 = det.evaluate(agyProc, 1_600L);
-        Assert.assertEquals(ni1.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(ni1.alert());
-        Assert.assertEquals(ni1.alert().alertKind(), AlertKind.NEEDS_INPUT);
-        Assert.assertEquals(ni1.alert().turnId(), 1L);
+        Assertions.assertThat(ni1.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(ni1.alert()).isNotNull();
+        Assertions.assertThat(ni1.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
+        Assertions.assertThat(ni1.alert().turnId()).isEqualTo(1L);
 
         det.onPtyOutput("\u001B[?25l\u001B[?25h", 2_600L);
-        Assert.assertNull(det.evaluate(agyProc, 3_300L).alert());
+        Assertions.assertThat(det.evaluate(agyProc, 3_300L).alert()).isNull();
 
         det.onUserInput("1\r".getBytes(StandardCharsets.UTF_8), 3_500L);
-        Assert.assertEquals(det.currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.currentState()).isEqualTo(ActivityState.WORKING);
 
         det.onPtyOutput("\u001B[2J\u001B[1;1HGenerating...\r\n", 3_700L);
-        Assert.assertEquals(det.evaluate(agyProc, 4_700L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(agyProc, 4_700L).currentState()).isEqualTo(ActivityState.WORKING);
 
         det.onPtyOutput("\u001B[2J\u001B[1;1HAllow command mvn deploy? (y/n)", 5_700L);
         StepEvaluation ni2 = det.evaluate(agyProc, 6_300L);
-        Assert.assertEquals(ni2.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(ni2.alert(), "Second approval prompt in same turn MUST emit NEEDS_INPUT");
-        Assert.assertEquals(ni2.alert().turnId(), 1L);
+        Assertions.assertThat(ni2.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(ni2.alert()).as("%s", "Second approval prompt in same turn MUST emit NEEDS_INPUT").isNotNull();
+        Assertions.assertThat(ni2.alert().turnId()).isEqualTo(1L);
 
         det.onUserInput("y\r".getBytes(StandardCharsets.UTF_8), 6_500L);
         det.onPtyOutput("\u001B[2J\u001B[1;1HGenerating...\r\n", 6_600L);
         det.evaluate(agyProc, 7_000L);
         det.onPtyOutput("\u001B[2J\u001B[1;1HDeployment completed.\r\n❯ ", 8_600L);
-        Assert.assertNull(det.evaluate(agyProc, 14_599L).alert());
+        Assertions.assertThat(det.evaluate(agyProc, 14_599L).alert()).isNull();
         StepEvaluation done = det.evaluate(agyProc, 14_600L);
-        Assert.assertEquals(done.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(done.alert());
-        Assert.assertEquals(done.alert().alertKind(), AlertKind.TASK_FINISHED);
-        Assert.assertEquals(done.alert().turnId(), 1L);
+        Assertions.assertThat(done.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(done.alert()).isNotNull();
+        Assertions.assertThat(done.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
+        Assertions.assertThat(done.alert().turnId()).isEqualTo(1L);
     }
 
     // T05: Codex ?1049h Alt-Screen vs `vim CLAUDE.md` ?1049h Alt-Screen Disambiguation
@@ -166,26 +166,26 @@ public final class TerminalAgentStateDetectorTest {
         ProcSnapshot codexProc = new ProcSnapshot(100L, 200L, "codex", AgentKind.CODEX, "codex", 0, "", false, 0L);
 
         codexDet.onPtyOutput("\u001B[?1049h\u001B[1;1HOpenAI Codex\r\nWorking... esc to interrupt", 1_000L);
-        Assert.assertTrue(codexBuf.isInAltScreen());
-        Assert.assertEquals(codexDet.evaluate(codexProc, 1_000L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(codexBuf.isInAltScreen()).isTrue();
+        Assertions.assertThat(codexDet.evaluate(codexProc, 1_000L).currentState()).isEqualTo(ActivityState.WORKING);
 
         codexDet.onPtyOutput("\u001B[2J\u001B[1;1HOpenAI Codex\r\nRefactored module.\r\n› ", 4_000L);
-        Assert.assertNull(codexDet.evaluate(codexProc, 9_999L).alert());
+        Assertions.assertThat(codexDet.evaluate(codexProc, 9_999L).alert()).isNull();
         StepEvaluation codexFin = codexDet.evaluate(codexProc, 10_000L);
-        Assert.assertEquals(codexFin.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(codexFin.alert());
-        Assert.assertEquals(codexFin.alert().alertKind(), AlertKind.TASK_FINISHED);
+        Assertions.assertThat(codexFin.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(codexFin.alert()).isNotNull();
+        Assertions.assertThat(codexFin.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
 
         AnsiTerminalBuffer vimBuf = new AnsiTerminalBuffer(100, 30, 64);
         TerminalAgentStateDetector vimDet = new TerminalAgentStateDetector(vimBuf);
         ProcSnapshot vimProc = new ProcSnapshot(100L, 300L, "vim", AgentKind.NONE, "", 1, "vim", true, 0L);
 
         vimDet.onPtyOutput("\u001B[?1049h\u001B[1;1H# CLAUDE.md\r\nDo you want to proceed? [Y/n]", 1_000L);
-        Assert.assertTrue(vimBuf.isInAltScreen());
+        Assertions.assertThat(vimBuf.isInAltScreen()).isTrue();
         for (long t = 1_500L; t <= 12_000L; t += 1_500L) {
             StepEvaluation vimStep = vimDet.evaluate(vimProc, t);
-            Assert.assertEquals(vimStep.currentState(), ActivityState.IDLE);
-            Assert.assertNull(vimStep.alert(), "vim CLAUDE.md in ?1049h MUST NEVER emit false alerts");
+            Assertions.assertThat(vimStep.currentState()).isEqualTo(ActivityState.IDLE);
+            Assertions.assertThat(vimStep.alert()).as("%s", "vim CLAUDE.md in ?1049h MUST NEVER emit false alerts").isNull();
         }
     }
 
@@ -198,9 +198,9 @@ public final class TerminalAgentStateDetectorTest {
                 100L, 450L, "nvim", AgentKind.CLAUDE, "claude", 1, "nvim", true, 0L);
 
         det.onPtyOutput("\u001B[?1049h\u001B[1;1Hfeat: release v3.1.0\r\n-- INSERT --", 1_000L);
-        Assert.assertNull(det.evaluate(claudeInNvim, 2_000L).alert());
-        Assert.assertNull(det.evaluate(claudeInNvim, 6_500L).alert());
-        Assert.assertEquals(det.currentState(), ActivityState.IDLE);
+        Assertions.assertThat(det.evaluate(claudeInNvim, 2_000L).alert()).isNull();
+        Assertions.assertThat(det.evaluate(claudeInNvim, 6_500L).alert()).isNull();
+        Assertions.assertThat(det.currentState()).isEqualTo(ActivityState.IDLE);
     }
 
     // T07: OSC 0 BEL terminator vs standalone BEL, 250ms echo guard, BEL storm guard, and 150ms fast-track
@@ -213,22 +213,22 @@ public final class TerminalAgentStateDetectorTest {
         for (int i = 0; i < 10; i++) {
             det.onPtyOutput("\u001B]0;claude - repo (" + i + ")\u0007", 1_000L + i * 20L);
         }
-        Assert.assertEquals(buf.standaloneBellCount(), 0L, "OSC 0 BEL terminators must NEVER increment standaloneBellCount");
+        Assertions.assertThat(buf.standaloneBellCount()).as("%s", "OSC 0 BEL terminators must NEVER increment standaloneBellCount").isEqualTo(0L);
 
         det.onUserInput(new byte[]{0x7F}, 2_000L);
         det.onPtyOutput("\u0007Continue? [y/N] ", 2_200L);
-        Assert.assertEquals(buf.standaloneBellCount(), 1L);
-        Assert.assertNull(det.evaluate(shellProc, 2_360L).alert(), "Echo BEL within 250ms must not fast-track");
+        Assertions.assertThat(buf.standaloneBellCount()).isEqualTo(1L);
+        Assertions.assertThat(det.evaluate(shellProc, 2_360L).alert()).as("%s", "Echo BEL within 250ms must not fast-track").isNull();
 
         String noise6k = "X".repeat(6144) + "\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007";
         det.onPtyOutput(noise6k + "\r\nProceed? [y/N] ", 4_000L);
-        Assert.assertNull(det.evaluate(shellProc, 4_200L).alert(), "BEL storm must suppress 150ms fast-track");
+        Assertions.assertThat(det.evaluate(shellProc, 4_200L).alert()).as("%s", "BEL storm must suppress 150ms fast-track").isNull();
 
         det.onPtyOutput("\r\nApply migration now? [y/N] \u0007", 8_000L);
-        Assert.assertNull(det.evaluate(shellProc, 8_149L).alert(), "149ms < 150ms must wait");
+        Assertions.assertThat(det.evaluate(shellProc, 8_149L).alert()).as("%s", "149ms < 150ms must wait").isNull();
         StepEvaluation fast = det.evaluate(shellProc, 8_150L);
-        Assert.assertEquals(fast.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(fast.alert(), "Clean standalone BEL after storm recovery must fast-track NEEDS_INPUT at 150ms");
+        Assertions.assertThat(fast.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(fast.alert()).as("%s", "Clean standalone BEL after storm recovery must fast-track NEEDS_INPUT at 150ms").isNotNull();
     }
 
     // T08: OSC 9;4 progress bar vs OSC 9 desktop notification & OSC 777
@@ -239,33 +239,33 @@ public final class TerminalAgentStateDetectorTest {
         ProcSnapshot codexProc = new ProcSnapshot(100L, 200L, "codex", AgentKind.CODEX, "codex", 0, "", false, 0L);
 
         det.onPtyOutput("\u001B]9;4;1;45\u0007", 1_000L);
-        Assert.assertNull(buf.latestOscNotification(), "OSC 9;4 progress must not be parsed as OscNotification");
-        Assert.assertNotNull(buf.latestOscProgressState());
-        Assert.assertEquals(buf.latestOscProgressState().state(), 1);
-        Assert.assertEquals(buf.latestOscProgressState().percent(), 45);
-        Assert.assertEquals(buf.snapshotPlainText().trim(), "", "OSC 9;4 (BEL) must not leak into scrollback/copy buffer");
+        Assertions.assertThat(buf.latestOscNotification()).as("%s", "OSC 9;4 progress must not be parsed as OscNotification").isNull();
+        Assertions.assertThat(buf.latestOscProgressState()).isNotNull();
+        Assertions.assertThat(buf.latestOscProgressState().state()).isEqualTo(1);
+        Assertions.assertThat(buf.latestOscProgressState().percent()).isEqualTo(45);
+        Assertions.assertThat(buf.snapshotPlainText().trim()).as("%s", "OSC 9;4 (BEL) must not leak into scrollback/copy buffer").isEqualTo("");
         StepEvaluation progStep = det.evaluate(codexProc, 1_000L);
-        Assert.assertEquals(progStep.currentState(), ActivityState.WORKING);
-        Assert.assertNull(progStep.alert());
+        Assertions.assertThat(progStep.currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(progStep.alert()).isNull();
         det.onPtyOutput("\u001B]9;4;3\u001B\\\u001B]9;4;0\u0007", 1_050L);
-        Assert.assertEquals(buf.latestOscProgressState().state(), 0);
-        Assert.assertEquals(buf.snapshotPlainText().trim(), "", "OSC 9;4 (ST/clear) must not leak into scrollback/copy buffer");
+        Assertions.assertThat(buf.latestOscProgressState().state()).isEqualTo(0);
+        Assertions.assertThat(buf.snapshotPlainText().trim()).as("%s", "OSC 9;4 (ST/clear) must not leak into scrollback/copy buffer").isEqualTo("");
 
         det.onPtyOutput("\u001B]9;Approval needed: run bash\u0007", 1_100L);
         StepEvaluation oscInput = det.evaluate(codexProc, 1_100L);
-        Assert.assertEquals(oscInput.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(oscInput.alert());
-        Assert.assertEquals(oscInput.alert().alertKind(), AlertKind.NEEDS_INPUT);
-        Assert.assertTrue(oscInput.alert().message().contains("Approval needed"));
+        Assertions.assertThat(oscInput.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(oscInput.alert()).isNotNull();
+        Assertions.assertThat(oscInput.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
+        Assertions.assertThat(oscInput.alert().message().contains("Approval needed")).isTrue();
 
         det.onUserInput("y\r".getBytes(StandardCharsets.UTF_8), 1_200L);
-        Assert.assertEquals(det.currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.currentState()).isEqualTo(ActivityState.WORKING);
         det.onPtyOutput("\u001B]777;notify;Codex;Task finished\u0007", 3_000L);
         StepEvaluation oscDone = det.evaluate(codexProc, 3_000L);
-        Assert.assertEquals(oscDone.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(oscDone.alert());
-        Assert.assertEquals(oscDone.alert().alertKind(), AlertKind.TASK_FINISHED);
-        Assert.assertTrue(oscDone.alert().message().length() <= TerminalAgentStateDetector.MAX_ALERT_PREVIEW_CHARS);
+        Assertions.assertThat(oscDone.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(oscDone.alert()).isNotNull();
+        Assertions.assertThat(oscDone.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
+        Assertions.assertThat(oscDone.alert().message().length() <= TerminalAgentStateDetector.MAX_ALERT_PREVIEW_CHARS).isTrue();
     }
 
     // T09: Desktop keyboard turn start (TASK_FINISHED -> WORKING -> TASK_FINISHED) without mobile onUserInput
@@ -280,20 +280,20 @@ public final class TerminalAgentStateDetectorTest {
         det.evaluate(claudeWorking, 1_000L);
         det.onPtyOutput("Turn 1 complete.\r\n> ", 3_000L);
         StepEvaluation fin1 = det.evaluate(claudeIdle, 9_000L);
-        Assert.assertEquals(fin1.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(fin1.alert());
-        Assert.assertEquals(fin1.alert().turnId(), 1L);
+        Assertions.assertThat(fin1.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(fin1.alert()).isNotNull();
+        Assertions.assertThat(fin1.alert().turnId()).isEqualTo(1L);
 
         det.onPtyOutput("✳ Generating... (esc to interrupt)\r\n", 18_000L);
         StepEvaluation work2 = det.evaluate(claudeWorking, 18_000L);
-        Assert.assertEquals(work2.currentState(), ActivityState.WORKING);
-        Assert.assertEquals(det.currentTurnId(), 2L);
+        Assertions.assertThat(work2.currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(det.currentTurnId()).isEqualTo(2L);
 
         det.onPtyOutput("Turn 2 desktop task complete.\r\n> ", 20_500L);
         StepEvaluation fin2 = det.evaluate(claudeIdle, 26_500L);
-        Assert.assertEquals(fin2.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(fin2.alert(), "Desktop-initiated Turn 2 must emit fresh TASK_FINISHED");
-        Assert.assertEquals(fin2.alert().turnId(), 2L);
+        Assertions.assertThat(fin2.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(fin2.alert()).as("%s", "Desktop-initiated Turn 2 must emit fresh TASK_FINISHED").isNotNull();
+        Assertions.assertThat(fin2.alert().turnId()).isEqualTo(2L);
     }
 
     // T11: WsEnvelopeCodec & SessionSummary v3.1.0 Round-Trip + Legacy v3.0.0 Backward Compatibility
@@ -302,10 +302,10 @@ public final class TerminalAgentStateDetectorTest {
         WsEnvelope watchOn = WsEnvelope.watchModeSet("watch-1700", true, List.of("host-1", "host-3"));
         String watchJson = WsEnvelopeCodec.encode(watchOn);
         WsEnvelope watchDecoded = WsEnvelopeCodec.decode(watchJson);
-        Assert.assertEquals(watchDecoded.type(), WsEnvelope.TYPE_WATCH_MODE_SET);
-        Assert.assertEquals(watchDecoded.requestId(), "watch-1700");
-        Assert.assertTrue(watchDecoded.isQuiet());
-        Assert.assertEquals(watchDecoded.watchedSessionIds(), List.of("host-1", "host-3"));
+        Assertions.assertThat(watchDecoded.type()).isEqualTo(WsEnvelope.TYPE_WATCH_MODE_SET);
+        Assertions.assertThat(watchDecoded.requestId()).isEqualTo("watch-1700");
+        Assertions.assertThat(watchDecoded.isQuiet()).isTrue();
+        Assertions.assertThat(watchDecoded.watchedSessionIds()).isEqualTo(List.of("host-1", "host-3"));
 
         WsEnvelope alert = WsEnvelope.sessionAlert(
                 "host-3",
@@ -319,37 +319,37 @@ public final class TerminalAgentStateDetectorTest {
                 0);
         String alertJson = WsEnvelopeCodec.encode(alert);
         WsEnvelope alertDecoded = WsEnvelopeCodec.decode(alertJson);
-        Assert.assertEquals(alertDecoded.type(), WsEnvelope.TYPE_SESSION_ALERT);
-        Assert.assertEquals(alertDecoded.requestId(), "alert-host-3-42");
-        Assert.assertEquals(alertDecoded.sessionId(), "host-3");
-        Assert.assertEquals(alertDecoded.alertKind(), WsEnvelope.ALERT_NEEDS_INPUT);
-        Assert.assertEquals(alertDecoded.alertSeq(), Long.valueOf(42L));
-        Assert.assertEquals(alertDecoded.activityState(), SessionSummary.STATE_NEEDS_INPUT);
-        Assert.assertEquals(alertDecoded.activeCommand(), "agy");
-        Assert.assertEquals(alertDecoded.exitCode(), Integer.valueOf(0));
+        Assertions.assertThat(alertDecoded.type()).isEqualTo(WsEnvelope.TYPE_SESSION_ALERT);
+        Assertions.assertThat(alertDecoded.requestId()).isEqualTo("alert-host-3-42");
+        Assertions.assertThat(alertDecoded.sessionId()).isEqualTo("host-3");
+        Assertions.assertThat(alertDecoded.alertKind()).isEqualTo(WsEnvelope.ALERT_NEEDS_INPUT);
+        Assertions.assertThat(alertDecoded.alertSeq()).isEqualTo(Long.valueOf(42L));
+        Assertions.assertThat(alertDecoded.activityState()).isEqualTo(SessionSummary.STATE_NEEDS_INPUT);
+        Assertions.assertThat(alertDecoded.activeCommand()).isEqualTo("agy");
+        Assertions.assertThat(alertDecoded.exitCode()).isEqualTo(Integer.valueOf(0));
 
         SessionSummary s12 = new SessionSummary(
                 "host-3", "desk #1 · claude", "/workspace", 120, 36, "desk",
                 true, 0, "All tests green", 1700000000L, SessionSummary.STATE_WORKING, "claude");
         WsEnvelope listDecoded = WsEnvelopeCodec.decode(
                 WsEnvelopeCodec.encode(WsEnvelope.sessionList("req-l1", List.of(s12))));
-        Assert.assertEquals(listDecoded.sessions().size(), 1);
-        Assert.assertEquals(listDecoded.sessions().get(0), s12);
-        Assert.assertEquals(listDecoded.sessions().get(0).activityState(), SessionSummary.STATE_WORKING);
-        Assert.assertEquals(listDecoded.sessions().get(0).activeCommand(), "claude");
+        Assertions.assertThat(listDecoded.sessions().size()).isEqualTo(1);
+        Assertions.assertThat(listDecoded.sessions().get(0)).isEqualTo(s12);
+        Assertions.assertThat(listDecoded.sessions().get(0).activityState()).isEqualTo(SessionSummary.STATE_WORKING);
+        Assertions.assertThat(listDecoded.sessions().get(0).activeCommand()).isEqualTo("claude");
 
         SessionSummary s8 = new SessionSummary("host-legacy", "bash", "/tmp", 80, 24, "PTY", true, 12345L);
-        Assert.assertEquals(s8.activityState(), SessionSummary.STATE_IDLE);
-        Assert.assertEquals(s8.activeCommand(), "");
+        Assertions.assertThat(s8.activityState()).isEqualTo(SessionSummary.STATE_IDLE);
+        Assertions.assertThat(s8.activeCommand()).isEqualTo("");
 
         String legacyV300Json = "{\"type\":\"SESSION_LIST\",\"requestId\":\"old-1\",\"sessions\":[{"
                 + "\"sessionId\":\"s-old\",\"title\":\"bash\",\"cwd\":\"/tmp\",\"cols\":80,\"rows\":24,"
                 + "\"backend\":\"PTY\",\"alive\":true,\"exitCode\":0,\"lastLine\":\"$\",\"createdEpochMillis\":99}]}";
         WsEnvelope legacyDecoded = WsEnvelopeCodec.decode(legacyV300Json);
-        Assert.assertEquals(legacyDecoded.watchedSessionIds(), List.of());
-        Assert.assertNull(legacyDecoded.quiet());
-        Assert.assertEquals(legacyDecoded.sessions().get(0).activityState(), SessionSummary.STATE_IDLE);
-        Assert.assertEquals(legacyDecoded.sessions().get(0).activeCommand(), "");
+        Assertions.assertThat(legacyDecoded.watchedSessionIds()).isEqualTo(List.of());
+        Assertions.assertThat(legacyDecoded.quiet()).isNull();
+        Assertions.assertThat(legacyDecoded.sessions().get(0).activityState()).isEqualTo(SessionSummary.STATE_IDLE);
+        Assertions.assertThat(legacyDecoded.sessions().get(0).activeCommand()).isEqualTo("");
     }
 
     @Test
@@ -363,12 +363,12 @@ public final class TerminalAgentStateDetectorTest {
             TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
             det.onUserInput("refactor auth\r".getBytes(StandardCharsets.UTF_8), 1_000L);
             det.onPtyOutput("\u001B[2J\u001B[H✻ Generating... (esc to cancel)\r\n", 1_100L);
-            Assert.assertEquals(det.evaluate(agyProc, 1_200L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(agyProc, 1_200L).currentState()).isEqualTo(ActivityState.WORKING);
             det.onPtyOutput("────────────────────────────────────────\r\n> ", 2_800L);
-            Assert.assertEquals(det.evaluate(agyProc, 3_000L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(agyProc, 3_000L).currentState()).isEqualTo(ActivityState.WORKING);
             StepEvaluation e3 = det.evaluate(agyProc, 5_900L);
-            Assert.assertEquals(e3.currentState(), ActivityState.WORKING);
-            Assert.assertNull(e3.alert(), "Must NOT premature-alert TASK_FINISHED while Generating... + esc to cancel remain active");
+            Assertions.assertThat(e3.currentState()).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(e3.alert()).as("%s", "Must NOT premature-alert TASK_FINISHED while Generating... + esc to cancel remain active").isNull();
         }
 
         // 2B: Inline approval menu right above persistent bottom `> ` prompt
@@ -377,9 +377,9 @@ public final class TerminalAgentStateDetectorTest {
             TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
             det.onPtyOutput("Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nesc to cancel\r\n> ", 1_000L);
             StepEvaluation ev = det.evaluate(agyProc, 2_000L);
-            Assert.assertEquals(ev.currentState(), ActivityState.NEEDS_INPUT);
-            Assert.assertNotNull(ev.alert());
-            Assert.assertEquals(ev.alert().alertKind(), AlertKind.NEEDS_INPUT);
+            Assertions.assertThat(ev.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(ev.alert()).isNotNull();
+            Assertions.assertThat(ev.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
         }
 
         // 2C: Approval menu with `ctrl+c to cancel` soft hint
@@ -388,9 +388,9 @@ public final class TerminalAgentStateDetectorTest {
             TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
             det.onPtyOutput("Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nesc to cancel · ctrl+c to cancel", 1_000L);
             StepEvaluation ev = det.evaluate(claudeProc, 2_000L);
-            Assert.assertEquals(ev.currentState(), ActivityState.NEEDS_INPUT);
-            Assert.assertNotNull(ev.alert());
-            Assert.assertEquals(ev.alert().alertKind(), AlertKind.NEEDS_INPUT);
+            Assertions.assertThat(ev.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(ev.alert()).isNotNull();
+            Assertions.assertThat(ev.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
         }
 
         // 2D: Option 3 selected (`❯ 3. No`) above 3-line TUI footer chrome
@@ -407,9 +407,9 @@ public final class TerminalAgentStateDetectorTest {
                             + "? for shortcuts · 91% context left",
                     1_000L);
             StepEvaluation ev = det.evaluate(claudeProc, 2_000L);
-            Assert.assertEquals(ev.currentState(), ActivityState.NEEDS_INPUT);
-            Assert.assertNotNull(ev.alert());
-            Assert.assertEquals(ev.alert().alertKind(), AlertKind.NEEDS_INPUT);
+            Assertions.assertThat(ev.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(ev.alert()).isNotNull();
+            Assertions.assertThat(ev.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
         }
 
         // 2E: Backtick-quoted `(y/n)` markdown prose above boxed idle prompt + status bar must NOT fire NEEDS_INPUT
@@ -428,12 +428,12 @@ public final class TerminalAgentStateDetectorTest {
                             + "  ? for shortcuts            94% context left",
                     3_000L);
             StepEvaluation evAt3700 = det.evaluate(claudeProc, 3_700L);
-            Assert.assertEquals(evAt3700.currentState(), ActivityState.WORKING);
-            Assert.assertNull(evAt3700.alert(), "Quoted markdown above boxed idle prompt must NOT emit NEEDS_INPUT");
+            Assertions.assertThat(evAt3700.currentState()).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(evAt3700.alert()).as("%s", "Quoted markdown above boxed idle prompt must NOT emit NEEDS_INPUT").isNull();
             StepEvaluation evAt9500 = det.evaluate(claudeProc, 9_500L);
-            Assert.assertEquals(evAt9500.currentState(), ActivityState.TASK_FINISHED);
-            Assert.assertNotNull(evAt9500.alert());
-            Assert.assertEquals(evAt9500.alert().alertKind(), AlertKind.TASK_FINISHED);
+            Assertions.assertThat(evAt9500.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+            Assertions.assertThat(evAt9500.alert()).isNotNull();
+            Assertions.assertThat(evAt9500.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
         }
 
         // 2F: Single >=128-char streaming burst from IDLE must exit WORKING cleanly without livelock
@@ -443,10 +443,10 @@ public final class TerminalAgentStateDetectorTest {
             String burst = "Claude completed your request and summarized all 5 architecture invariants cleanly across modules.\r\n"
                     + "All unit tests pass with zero warnings.\r\n> ";
             det.onPtyOutput(burst, 1_000L);
-            Assert.assertEquals(det.evaluate(claudeProc, 1_500L).currentState(), ActivityState.WORKING);
-            Assert.assertEquals(det.evaluate(claudeProc, 7_000L).currentState(), ActivityState.IDLE);
-            Assert.assertEquals(det.evaluate(claudeProc, 60_000L).currentState(), ActivityState.IDLE);
-            Assert.assertEquals(det.evaluate(claudeProc, 3_600_000L).currentState(), ActivityState.IDLE);
+            Assertions.assertThat(det.evaluate(claudeProc, 1_500L).currentState()).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(claudeProc, 7_000L).currentState()).isEqualTo(ActivityState.IDLE);
+            Assertions.assertThat(det.evaluate(claudeProc, 60_000L).currentState()).isEqualTo(ActivityState.IDLE);
+            Assertions.assertThat(det.evaluate(claudeProc, 3_600_000L).currentState()).isEqualTo(ActivityState.IDLE);
         }
 
         // 3B: seedHistoricalBootstrapBytes seeds shadowBuffer & baseline prompt without false NEEDS_INPUT alert
@@ -456,8 +456,8 @@ public final class TerminalAgentStateDetectorTest {
             det.seedHistoricalBootstrapBytes(
                     "Old package log\r\nContinue installation? [Y/n] ".getBytes(StandardCharsets.UTF_8));
             StepEvaluation bootEv = det.evaluate(ProcSnapshot.empty(2_000L), 2_000L);
-            Assert.assertEquals(bootEv.currentState(), ActivityState.IDLE);
-            Assert.assertNull(bootEv.alert(), "Historical tmux bootstrap must never fire startup NEEDS_INPUT");
+            Assertions.assertThat(bootEv.currentState()).isEqualTo(ActivityState.IDLE);
+            Assertions.assertThat(bootEv.alert()).as("%s", "Historical tmux bootstrap must never fire startup NEEDS_INPUT").isNull();
         }
 
         // 7A: Bounded 16-slot OSC queue preserves NEEDS_INPUT when followed by benign OSC in same chunk
@@ -469,9 +469,9 @@ public final class TerminalAgentStateDetectorTest {
                             + "\u001B]777;notify;Claude;Context synced\u0007",
                     1_000L);
             StepEvaluation ev = det.evaluate(claudeProc, 1_000L);
-            Assert.assertEquals(ev.currentState(), ActivityState.NEEDS_INPUT);
-            Assert.assertNotNull(ev.alert());
-            Assert.assertEquals(ev.alert().alertKind(), AlertKind.NEEDS_INPUT);
+            Assertions.assertThat(ev.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(ev.alert()).isNotNull();
+            Assertions.assertThat(ev.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
         }
     }
 
@@ -479,41 +479,41 @@ public final class TerminalAgentStateDetectorTest {
     public void pdca2WsEnvelopeCodecHardeningRegressions() {
         String deepJson = "{\"type\":\"AUTH_HELLO\",\"watchedSessionIds\":"
                 + "[".repeat(40) + "]".repeat(40) + "}";
-        Assert.expectThrows(IllegalArgumentException.class, () -> WsEnvelopeCodec.decode(deepJson));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> WsEnvelopeCodec.decode(deepJson)).actual();
 
-        Assert.expectThrows(IllegalArgumentException.class, () ->
-                WsEnvelopeCodec.decode("{\"type\":\"SESSION_RESIZE\",\"cols\":4294967296,\"rows\":24}"));
-        Assert.expectThrows(IllegalArgumentException.class, () ->
-                WsEnvelopeCodec.decode("{\"type\":\"SESSION_RESIZE\",\"cols\":80,\"rows\":-2147483649}"));
-        Assert.expectThrows(IllegalArgumentException.class, () ->
-                WsEnvelopeCodec.decode("{\"type\":\"PING\",\"message\":\"\\u+041\"}"));
-        Assert.expectThrows(IllegalArgumentException.class, () ->
-                WsEnvelopeCodec.decode("{\"type\":\"PING\",\"message\":\"\\u-001\"}"));
-        Assert.expectThrows(IllegalArgumentException.class, () ->
-                WsEnvelopeCodec.decode("{\"type\":\"PING\",\"message\":\"\u0001\"}"));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() ->
+                WsEnvelopeCodec.decode("{\"type\":\"SESSION_RESIZE\",\"cols\":4294967296,\"rows\":24}")).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() ->
+                WsEnvelopeCodec.decode("{\"type\":\"SESSION_RESIZE\",\"cols\":80,\"rows\":-2147483649}")).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() ->
+                WsEnvelopeCodec.decode("{\"type\":\"PING\",\"message\":\"\\u+041\"}")).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() ->
+                WsEnvelopeCodec.decode("{\"type\":\"PING\",\"message\":\"\\u-001\"}")).actual();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() ->
+                WsEnvelopeCodec.decode("{\"type\":\"PING\",\"message\":\"\u0001\"}")).actual();
 
         List<SessionSummary> withNull = new java.util.ArrayList<>();
         withNull.add(null);
         WsEnvelope envWithNull = WsEnvelope.sessionList("r-null", withNull);
-        Assert.assertTrue(envWithNull.sessions().isEmpty());
-        Assert.assertTrue(WsEnvelopeCodec.encode(envWithNull).contains("\"sessions\":[]"));
+        Assertions.assertThat(envWithNull.sessions().isEmpty()).isTrue();
+        Assertions.assertThat(WsEnvelopeCodec.encode(envWithNull).contains("\"sessions\":[]")).isTrue();
 
         WsEnvelope hugeAlert = WsEnvelope.sessionAlert(
                 "s1", "title", WsEnvelope.ALERT_NEEDS_INPUT, "M".repeat(20_000),
                 1L, 1L, SessionSummary.STATE_NEEDS_INPUT, "claude", null);
-        Assert.assertTrue(hugeAlert.message().length() <= WsEnvelope.MAX_SESSION_ALERT_MESSAGE_CHARS);
+        Assertions.assertThat(hugeAlert.message().length() <= WsEnvelope.MAX_SESSION_ALERT_MESSAGE_CHARS).isTrue();
 
         WsEnvelope explicitEmpty = WsEnvelopeCodec.decode(
                 "{\"type\":\"WATCH_MODE_SET\",\"quiet\":true,\"watchedSessionIds\":[]}");
-        Assert.assertTrue(explicitEmpty.hasExplicitWatchedSessionIds());
-        Assert.assertEquals(explicitEmpty.watchedSessionIds(), List.of());
+        Assertions.assertThat(explicitEmpty.hasExplicitWatchedSessionIds()).isTrue();
+        Assertions.assertThat(explicitEmpty.watchedSessionIds()).isEqualTo(List.of());
         WsEnvelope roundTripEmpty = WsEnvelopeCodec.decode(WsEnvelopeCodec.encode(explicitEmpty));
-        Assert.assertTrue(roundTripEmpty.hasExplicitWatchedSessionIds());
+        Assertions.assertThat(roundTripEmpty.hasExplicitWatchedSessionIds()).isTrue();
 
         WsEnvelope omittedWatched = WsEnvelopeCodec.decode(
                 "{\"type\":\"WATCH_MODE_SET\",\"quiet\":true}");
-        Assert.assertFalse(omittedWatched.hasExplicitWatchedSessionIds());
-        Assert.assertEquals(omittedWatched.watchedSessionIds(), List.of());
+        Assertions.assertThat(omittedWatched.hasExplicitWatchedSessionIds()).isFalse();
+        Assertions.assertThat(omittedWatched.watchedSessionIds()).isEqualTo(List.of());
     }
 
     @Test
@@ -527,28 +527,26 @@ public final class TerminalAgentStateDetectorTest {
                 "\u001B[2J\u001B[HWorking on refactor\r\nesc to cancel auto · Claude Sonnet 4 · high · 1 task(s) · /tasks\r\n",
                 1_200L);
         StepEvaluation e1 = det.evaluate(agyProc, 1_500L);
-        Assert.assertEquals(e1.currentState(), ActivityState.WORKING);
-        Assert.assertNull(e1.alert());
+        Assertions.assertThat(e1.currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(e1.alert()).isNull();
 
         // 90 seconds of silent LLM thinking (> W2_SCREEN_CHROME_TTL_MS=12s) with esc to cancel still on screen
         StepEvaluation e2 = det.evaluate(agyProc, 91_500L);
-        Assert.assertEquals(e2.currentState(), ActivityState.WORKING,
-                "Live agy esc to cancel footer must never expire after 12s while /proc confirms agy is alive");
-        Assert.assertNull(e2.alert(), "Must NOT emit false TASK_FINISHED during long reasoning pause");
+        Assertions.assertThat(e2.currentState()).as("%s", "Live agy esc to cancel footer must never expire after 12s while /proc confirms agy is alive").isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(e2.alert()).as("%s", "Must NOT emit false TASK_FINISHED during long reasoning pause").isNull();
 
         // Now agy actually finishes: footer switches to ? for shortcuts with no active task(s)
         det.onPtyOutput(
                 "\u001B[2J\u001B[HAll fixes applied cleanly.\r\n? for shortcuts auto · Claude Sonnet 4 · high\r\n",
                 95_000L);
         StepEvaluation e3 = det.evaluate(agyProc, 95_500L);
-        Assert.assertEquals(e3.currentState(), ActivityState.WORKING);
-        Assert.assertNull(det.evaluate(agyProc, 100_999L).alert());
+        Assertions.assertThat(e3.currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(agyProc, 100_999L).alert()).isNull();
         StepEvaluation e4 = det.evaluate(agyProc, 101_000L);
-        Assert.assertEquals(e4.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(e4.alert());
-        Assert.assertEquals(e4.alert().alertKind(), AlertKind.TASK_FINISHED);
-        Assert.assertTrue(e4.alert().message().contains("All fixes applied cleanly."),
-                "Preview should pick real final message, got: " + e4.alert().message());
+        Assertions.assertThat(e4.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(e4.alert()).isNotNull();
+        Assertions.assertThat(e4.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
+        Assertions.assertThat(e4.alert().message().contains("All fixes applied cleanly.")).as("%s", "Preview should pick real final message, got: " + e4.alert().message()).isTrue();
     }
 
     @Test
@@ -562,22 +560,21 @@ public final class TerminalAgentStateDetectorTest {
                 "\u001B[2J\u001B[HDispatched 2 subagents\r\n? for shortcuts auto · Claude Sonnet 4 · high · 2 task(s) · /tasks\r\n",
                 1_200L);
         StepEvaluation e1 = det.evaluate(agyProc, 1_500L);
-        Assert.assertEquals(e1.currentState(), ActivityState.WORKING);
+        Assertions.assertThat(e1.currentState()).isEqualTo(ActivityState.WORKING);
 
         // Even 90s later, 2 task(s) · /tasks is still in the footer -> MUST stay WORKING
         StepEvaluation e2 = det.evaluate(agyProc, 92_000L);
-        Assert.assertEquals(e2.currentState(), ActivityState.WORKING,
-                "Active '2 task(s) · /tasks' footer must keep session WORKING");
-        Assert.assertNull(e2.alert(), "Must NOT fire false TASK_FINISHED while background tasks are running");
+        Assertions.assertThat(e2.currentState()).as("%s", "Active '2 task(s) · /tasks' footer must keep session WORKING").isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(e2.alert()).as("%s", "Must NOT fire false TASK_FINISHED while background tasks are running").isNull();
 
         // Approval prompt while background tasks are running must STILL trigger NEEDS_INPUT
         det.onPtyOutput(
                 "\u001B[2J\u001B[HDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n? for shortcuts auto · Claude Sonnet 4 · high · 2 task(s) · /tasks\r\n",
                 95_000L);
         StepEvaluation ePrompt = det.evaluate(agyProc, 96_000L);
-        Assert.assertEquals(ePrompt.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(ePrompt.alert());
-        Assert.assertEquals(ePrompt.alert().alertKind(), AlertKind.NEEDS_INPUT);
+        Assertions.assertThat(ePrompt.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(ePrompt.alert()).isNotNull();
+        Assertions.assertThat(ePrompt.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
 
         // Once 0 task(s) or task counter disappears, session finishes cleanly
         det.onUserInput("1\r".getBytes(java.nio.charset.StandardCharsets.UTF_8), 97_000L);
@@ -585,11 +582,11 @@ public final class TerminalAgentStateDetectorTest {
                 "\u001B[2J\u001B[HSubagents completed.\r\n? for shortcuts auto · Claude Sonnet 4 · high · 0 task(s) · /tasks\r\n",
                 100_000L);
         det.evaluate(agyProc, 100_500L);
-        Assert.assertNull(det.evaluate(agyProc, 105_999L).alert());
+        Assertions.assertThat(det.evaluate(agyProc, 105_999L).alert()).isNull();
         StepEvaluation eDone = det.evaluate(agyProc, 106_000L);
-        Assert.assertEquals(eDone.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(eDone.alert());
-        Assert.assertEquals(eDone.alert().alertKind(), AlertKind.TASK_FINISHED);
+        Assertions.assertThat(eDone.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(eDone.alert()).isNotNull();
+        Assertions.assertThat(eDone.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
     }
 
     @Test
@@ -611,13 +608,11 @@ public final class TerminalAgentStateDetectorTest {
             TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
             det.onPtyOutput(modernPrompts[i], 1_000L);
             StepEvaluation ev1 = det.evaluate(idleShell, 1_800L);
-            Assert.assertEquals(ev1.currentState(), ActivityState.IDLE,
-                    "Idle shell prompt case " + i + " must stay IDLE");
-            Assert.assertNull(ev1.alert(),
-                    "Idle shell prompt case " + i + " must NEVER emit alert");
+            Assertions.assertThat(ev1.currentState()).as("%s", "Idle shell prompt case " + i + " must stay IDLE").isEqualTo(ActivityState.IDLE);
+            Assertions.assertThat(ev1.alert()).as("%s", "Idle shell prompt case " + i + " must NEVER emit alert").isNull();
             StepEvaluation ev2 = det.evaluate(idleShell, 8_000L);
-            Assert.assertEquals(ev2.currentState(), ActivityState.IDLE);
-            Assert.assertNull(ev2.alert());
+            Assertions.assertThat(ev2.currentState()).isEqualTo(ActivityState.IDLE);
+            Assertions.assertThat(ev2.alert()).isNull();
         }
     }
 
@@ -641,10 +636,8 @@ public final class TerminalAgentStateDetectorTest {
                 100L, 200L, "claude", AgentKind.CLAUDE, "claude", 0, "", false, 17_000L);
         det.evaluate(claudeIdle, 17_000L);
         StepEvaluation afterQuiet = det.evaluate(claudeIdle, 23_000L);
-        Assert.assertEquals(afterQuiet.currentState(), ActivityState.IDLE,
-                "Bootstrapped sidecar graduation with zero live output must settle cleanly to IDLE");
-        Assert.assertNull(afterQuiet.alert(),
-                "Bootstrapped sidecar graduation must NOT emit false TASK_FINISHED");
+        Assertions.assertThat(afterQuiet.currentState()).as("%s", "Bootstrapped sidecar graduation with zero live output must settle cleanly to IDLE").isEqualTo(ActivityState.IDLE);
+        Assertions.assertThat(afterQuiet.alert()).as("%s", "Bootstrapped sidecar graduation must NOT emit false TASK_FINISHED").isNull();
     }
 
     @Test
@@ -656,7 +649,7 @@ public final class TerminalAgentStateDetectorTest {
 
         det.seedHistoricalBootstrapBytes(
                 "Welcome to Claude Code\r\n> ".getBytes(StandardCharsets.UTF_8), 1_000L);
-        Assert.assertEquals(det.evaluate(claudeIdle, 3_000L).currentState(), ActivityState.IDLE);
+        Assertions.assertThat(det.evaluate(claudeIdle, 3_000L).currentState()).isEqualTo(ActivityState.IDLE);
 
         // Client resizes terminal; tmux/TUI emits a >200-char full-screen repaint
         det.onResize(120, 40, 5_000L);
@@ -667,13 +660,12 @@ public final class TerminalAgentStateDetectorTest {
                 5_200L);
 
         StepEvaluation evDuring = det.evaluate(claudeIdle, 5_500L);
-        Assert.assertEquals(evDuring.currentState(), ActivityState.IDLE,
-                "SIGWINCH redraw on idle agent must NOT enter WORKING");
-        Assert.assertNull(evDuring.alert());
+        Assertions.assertThat(evDuring.currentState()).as("%s", "SIGWINCH redraw on idle agent must NOT enter WORKING").isEqualTo(ActivityState.IDLE);
+        Assertions.assertThat(evDuring.alert()).isNull();
 
         StepEvaluation evAfter = det.evaluate(claudeIdle, 10_000L);
-        Assert.assertEquals(evAfter.currentState(), ActivityState.IDLE);
-        Assert.assertNull(evAfter.alert(), "Resize redraw must NEVER trigger false TASK_FINISHED");
+        Assertions.assertThat(evAfter.currentState()).isEqualTo(ActivityState.IDLE);
+        Assertions.assertThat(evAfter.alert()).as("%s", "Resize redraw must NEVER trigger false TASK_FINISHED").isNull();
     }
 
     @Test
@@ -686,7 +678,7 @@ public final class TerminalAgentStateDetectorTest {
         det.seedHistoricalBootstrapBytes(
                 "Previous answer completed.\r\n> \r\n? for shortcuts · 12:00:00 · 10.0k tokens".getBytes(StandardCharsets.UTF_8),
                 1_000L);
-        Assert.assertEquals(det.evaluate(claudeIdle, 3_000L).currentState(), ActivityState.IDLE);
+        Assertions.assertThat(det.evaluate(claudeIdle, 3_000L).currentState()).isEqualTo(ActivityState.IDLE);
 
         // 6 periodic status-bar footer ticks spaced 1s apart (>200 cumulative printable chars, zero substantive change)
         for (int i = 1; i <= 6; i++) {
@@ -695,15 +687,14 @@ public final class TerminalAgentStateDetectorTest {
                     "\u001B[3;1H\u001B[2K? for shortcuts · 12:00:0" + i + " · 10." + i + "k tokens · 94% context left",
                     ts);
             StepEvaluation ev = det.evaluate(claudeIdle, ts + 200L);
-            Assert.assertEquals(ev.currentState(), ActivityState.IDLE,
-                    "Periodic status-bar tick #" + i + " must NOT promote IDLE -> WORKING");
-            Assert.assertNull(ev.alert());
+            Assertions.assertThat(ev.currentState()).as("%s", "Periodic status-bar tick #" + i + " must NOT promote IDLE -> WORKING").isEqualTo(ActivityState.IDLE);
+            Assertions.assertThat(ev.alert()).isNull();
         }
 
         // Wait well past quiet hold -> still IDLE, zero false TASK_FINISHED
         StepEvaluation finalEv = det.evaluate(claudeIdle, 16_000L);
-        Assert.assertEquals(finalEv.currentState(), ActivityState.IDLE);
-        Assert.assertNull(finalEv.alert());
+        Assertions.assertThat(finalEv.currentState()).isEqualTo(ActivityState.IDLE);
+        Assertions.assertThat(finalEv.alert()).isNull();
     }
 
     @Test
@@ -720,14 +711,13 @@ public final class TerminalAgentStateDetectorTest {
                         + "~/repo (main) · Claude 3.7 Sonnet · 12.4k tokens\r\n",
                 1_200L);
         StepEvaluation e1 = det.evaluate(remoteProc, 1_500L);
-        Assert.assertEquals(e1.currentState(), ActivityState.WORKING);
-        Assert.assertNull(e1.alert());
+        Assertions.assertThat(e1.currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(e1.alert()).isNull();
 
         // 45s silent reasoning pause (> W2 12s TTL) with unrecognized status footer below active chrome
         StepEvaluation e2 = det.evaluate(remoteProc, 46_500L);
-        Assert.assertEquals(e2.currentState(), ActivityState.WORKING,
-                "Active ctrl-c / running tasks above status footer must stay WORKING past 12s");
-        Assert.assertNull(e2.alert(), "Must NOT emit premature TASK_FINISHED");
+        Assertions.assertThat(e2.currentState()).as("%s", "Active ctrl-c / running tasks above status footer must stay WORKING past 12s").isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(e2.alert()).as("%s", "Must NOT emit premature TASK_FINISHED").isNull();
 
         // Now work genuinely finishes
         det.onPtyOutput(
@@ -735,11 +725,11 @@ public final class TerminalAgentStateDetectorTest {
                         + "? for shortcuts · ~/repo (main) · Claude 3.7 Sonnet · 15.1k tokens\r\n",
                 50_000L);
         det.evaluate(remoteProc, 50_500L);
-        Assert.assertNull(det.evaluate(remoteProc, 55_999L).alert());
+        Assertions.assertThat(det.evaluate(remoteProc, 55_999L).alert()).isNull();
         StepEvaluation eDone = det.evaluate(remoteProc, 56_000L);
-        Assert.assertEquals(eDone.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(eDone.alert(), "Genuine completion must emit TASK_FINISHED");
-        Assert.assertEquals(eDone.alert().alertKind(), AlertKind.TASK_FINISHED);
+        Assertions.assertThat(eDone.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(eDone.alert()).as("%s", "Genuine completion must emit TASK_FINISHED").isNotNull();
+        Assertions.assertThat(eDone.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
     }
 
     @Test
@@ -754,32 +744,32 @@ public final class TerminalAgentStateDetectorTest {
         // Turn 1: genuine work -> TASK_FINISHED at t=9_600L (3_600 + 6_000 settle)
         det.onUserInput("build project\r".getBytes(StandardCharsets.UTF_8), 1_000L);
         det.onPtyOutput("Building module A...\r\n", 1_500L);
-        Assert.assertEquals(det.evaluate(claudeWorking, 2_000L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(claudeWorking, 2_000L).currentState()).isEqualTo(ActivityState.WORKING);
         det.onPtyOutput("Build succeeded.\r\n> ", 3_600L);
         det.evaluate(claudeIdle, 3_800L);
         StepEvaluation fin1 = det.evaluate(claudeIdle, 9_600L);
-        Assert.assertEquals(fin1.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(fin1.alert(), "First genuine TASK_FINISHED must fire");
+        Assertions.assertThat(fin1.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(fin1.alert()).as("%s", "First genuine TASK_FINISHED must fire").isNotNull();
 
         // Rapid unprompted second flap finishing at t=17_400L (work=1.5s >= 1.5s, 7.8s < 8s cooldown, no user input)
         det.onPtyOutput("Background re-check...\r\n", 9_700L);
-        Assert.assertEquals(det.evaluate(claudeWorking, 9_800L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(claudeWorking, 9_800L).currentState()).isEqualTo(ActivityState.WORKING);
         det.onPtyOutput("Background re-check done.\r\n> ", 11_400L);
         det.evaluate(claudeIdle, 11_400L);
         StepEvaluation fin2 = det.evaluate(claudeIdle, 17_400L);
-        Assert.assertEquals(fin2.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNull(fin2.alert(), "Rapid flapping TASK_FINISHED within 8s cooldown must be suppressed");
+        Assertions.assertThat(fin2.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(fin2.alert()).as("%s", "Rapid flapping TASK_FINISHED within 8s cooldown must be suppressed").isNull();
 
         // User submits a new prompt at t=18_000L -> resets cooldown -> finishes at t=26_600L -> MUST fire
         det.onUserInput("run tests\r".getBytes(StandardCharsets.UTF_8), 18_000L);
         det.onPtyOutput("Running tests...\r\n", 18_500L);
-        Assert.assertEquals(det.evaluate(claudeWorking, 19_000L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(claudeWorking, 19_000L).currentState()).isEqualTo(ActivityState.WORKING);
         det.onPtyOutput("All 42 tests passed.\r\n> ", 20_600L);
         det.evaluate(claudeIdle, 20_700L);
         StepEvaluation fin3 = det.evaluate(claudeIdle, 26_600L);
-        Assert.assertEquals(fin3.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(fin3.alert(), "User-submitted turn must reset cooldown and fire TASK_FINISHED");
-        Assert.assertEquals(fin3.alert().alertKind(), AlertKind.TASK_FINISHED);
+        Assertions.assertThat(fin3.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(fin3.alert()).as("%s", "User-submitted turn must reset cooldown and fire TASK_FINISHED").isNotNull();
+        Assertions.assertThat(fin3.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
     }
 
     @Test
@@ -794,26 +784,26 @@ public final class TerminalAgentStateDetectorTest {
                 "\u001B[2J\u001B[HDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n",
                 1_500L);
         StepEvaluation p1 = det.evaluate(claudeIdle, 2_200L);
-        Assert.assertEquals(p1.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(p1.alert(), "Genuine interactive prompt must emit NEEDS_INPUT");
-        Assert.assertEquals(p1.alert().alertKind(), AlertKind.NEEDS_INPUT);
+        Assertions.assertThat(p1.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(p1.alert()).as("%s", "Genuine interactive prompt must emit NEEDS_INPUT").isNotNull();
+        Assertions.assertThat(p1.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
 
         // Repeated evaluations on unchanged screen must never re-fire
         StepEvaluation p2 = det.evaluate(claudeIdle, 5_000L);
-        Assert.assertEquals(p2.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNull(p2.alert(), "Unchanged NEEDS_INPUT prompt must not re-fire");
+        Assertions.assertThat(p2.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(p2.alert()).as("%s", "Unchanged NEEDS_INPUT prompt must not re-fire").isNull();
 
         // User answers -> resumes working -> new genuine prompt appears -> fires again
         det.onUserInput("1\r".getBytes(StandardCharsets.UTF_8), 6_000L);
         det.onPtyOutput("\u001B[2J\u001B[HDeploying step 2... (esc to interrupt)\r\n", 6_300L);
-        Assert.assertEquals(det.evaluate(claudeIdle, 6_600L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(claudeIdle, 6_600L).currentState()).isEqualTo(ActivityState.WORKING);
 
         det.onPtyOutput(
                 "\u001B[2J\u001B[HDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n",
                 8_000L);
         StepEvaluation p3 = det.evaluate(claudeIdle, 8_700L);
-        Assert.assertEquals(p3.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(p3.alert(), "New prompt after resumed work must emit NEEDS_INPUT");
+        Assertions.assertThat(p3.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(p3.alert()).as("%s", "New prompt after resumed work must emit NEEDS_INPUT").isNotNull();
     }
     @Test
     public void agyMultiCommandTurn_20sLlmThinkingPauseBetweenToolsEmitsZeroTaskFinished() {
@@ -825,8 +815,8 @@ public final class TerminalAgentStateDetectorTest {
 
         det.onUserInput("refactor notification detector and run tests\r".getBytes(StandardCharsets.UTF_8), 1_000L);
         det.onPtyOutput("\u001B[2J\u001B[HRunning mvn test...\r\n", 1_200L);
-        Assert.assertEquals(det.evaluate(agyTool1, 2_000L).currentState(), ActivityState.WORKING);
-        Assert.assertEquals(det.evaluate(agyTool1, 5_000L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(agyTool1, 2_000L).currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(agyTool1, 5_000L).currentState()).isEqualTo(ActivityState.WORKING);
 
         // Tool #1 exits (activeToolChildCount drops to 0); screen shows command output, NO idle input prompt yet
         det.onPtyOutput("[INFO] Tests run: 39, Failures: 0\r\n[INFO] BUILD SUCCESS\r\n", 6_000L);
@@ -834,18 +824,16 @@ public final class TerminalAgentStateDetectorTest {
         // 20-second silent LLM API round-trip / thinking pause with 0 tool children and quiet PTY
         for (long t = 6_500L; t <= 26_000L; t += 1_000L) {
             StepEvaluation mid = det.evaluate(agyNoChild, t);
-            Assert.assertEquals(mid.currentState(), ActivityState.WORKING,
-                    "Must remain WORKING during 20s mid-turn LLM thinking pause at t=" + t);
-            Assert.assertNull(mid.alert(),
-                    "Must emit ZERO TASK_FINISHED alerts mid-turn when tool #1 exits at t=" + t);
+            Assertions.assertThat(mid.currentState()).as("%s", "Must remain WORKING during 20s mid-turn LLM thinking pause at t=" + t).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(mid.alert()).as("%s", "Must emit ZERO TASK_FINISHED alerts mid-turn when tool #1 exits at t=" + t).isNull();
         }
 
         // Tool #2 starts
         det.onPtyOutput("Checking git diff...\r\n", 26_500L);
         StepEvaluation tool2Eval = det.evaluate(agyTool2, 27_000L);
-        Assert.assertEquals(tool2Eval.currentState(), ActivityState.WORKING);
-        Assert.assertNull(tool2Eval.alert());
-        Assert.assertEquals(det.currentTurnId(), 1L, "Tool #2 must remain in the same turn");
+        Assertions.assertThat(tool2Eval.currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(tool2Eval.alert()).isNull();
+        Assertions.assertThat(det.currentTurnId()).as("%s", "Tool #2 must remain in the same turn").isEqualTo(1L);
     }
 
     @Test
@@ -857,27 +845,26 @@ public final class TerminalAgentStateDetectorTest {
 
         det.onUserInput("apply patch and package\r".getBytes(StandardCharsets.UTF_8), 1_000L);
         det.onPtyOutput("Applying patch...\r\n", 1_200L);
-        Assert.assertEquals(det.evaluate(agyTool, 2_000L).currentState(), ActivityState.WORKING);
-        Assert.assertEquals(det.evaluate(agyTool, 4_000L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(agyTool, 2_000L).currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(agyTool, 4_000L).currentState()).isEqualTo(ActivityState.WORKING);
 
         // Tool #1 finishes and an idle-looking prompt briefly renders for 2 seconds
         det.onPtyOutput("\u001B[2J\u001B[HPatch applied.\r\n❯ ", 5_000L);
-        Assert.assertNull(det.evaluate(agyNoChild, 5_500L).alert());
-        Assert.assertNull(det.evaluate(agyNoChild, 7_000L).alert(),
-                "2s idle-looking gap MUST NOT trigger premature TASK_FINISHED");
+        Assertions.assertThat(det.evaluate(agyNoChild, 5_500L).alert()).isNull();
+        Assertions.assertThat(det.evaluate(agyNoChild, 7_000L).alert()).as("%s", "2s idle-looking gap MUST NOT trigger premature TASK_FINISHED").isNull();
 
         // Sub-command #2 starts at t=7_100L (resetting settle timer!)
         det.onPtyOutput("\u001B[2J\u001B[HPackaging daemon jar...\r\n", 7_100L);
         StepEvaluation sub2 = det.evaluate(agyTool, 7_500L);
-        Assert.assertEquals(sub2.currentState(), ActivityState.WORKING);
-        Assert.assertNull(sub2.alert());
+        Assertions.assertThat(sub2.currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(sub2.alert()).isNull();
 
         // Even if another 3s idle-looking gap occurs at t=10_000L -> interrupted by new output at t=13_000L -> still ZERO alerts
         det.onPtyOutput("\u001B[2J\u001B[HIntermediate step done.\r\n❯ ", 10_000L);
-        Assert.assertNull(det.evaluate(agyNoChild, 13_000L).alert());
+        Assertions.assertThat(det.evaluate(agyNoChild, 13_000L).alert()).isNull();
         det.onPtyOutput("Finalizing verification...\r\n", 13_100L);
-        Assert.assertEquals(det.evaluate(agyNoChild, 14_000L).currentState(), ActivityState.WORKING);
-        Assert.assertNull(det.evaluate(agyNoChild, 14_000L).alert());
+        Assertions.assertThat(det.evaluate(agyNoChild, 14_000L).currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(agyNoChild, 14_000L).alert()).isNull();
     }
 
     @Test
@@ -898,13 +885,10 @@ public final class TerminalAgentStateDetectorTest {
             det.onUserInput("run task\r".getBytes(StandardCharsets.UTF_8), 1_000L);
             det.onPtyOutput("\u001B[2J\u001B[H" + activeScreensWithBottomPrompt[i], 1_200L);
 
-            Assert.assertEquals(det.evaluate(agyNoChild, 2_000L).currentState(), ActivityState.WORKING,
-                    "Active indicator case " + i + " must be WORKING");
+            Assertions.assertThat(det.evaluate(agyNoChild, 2_000L).currentState()).as("%s", "Active indicator case " + i + " must be WORKING").isEqualTo(ActivityState.WORKING);
             StepEvaluation later = det.evaluate(agyNoChild, 25_000L);
-            Assert.assertEquals(later.currentState(), ActivityState.WORKING,
-                    "Active indicator case " + i + " must stay WORKING at t=25s");
-            Assert.assertNull(later.alert(),
-                    "Active indicator case " + i + " must NEVER fire TASK_FINISHED");
+            Assertions.assertThat(later.currentState()).as("%s", "Active indicator case " + i + " must stay WORKING at t=25s").isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(later.alert()).as("%s", "Active indicator case " + i + " must NEVER fire TASK_FINISHED").isNull();
         }
     }
 
@@ -917,8 +901,8 @@ public final class TerminalAgentStateDetectorTest {
 
         det.onUserInput("fix notifications\r".getBytes(StandardCharsets.UTF_8), 1_000L);
         det.onPtyOutput("\u001B[2J\u001B[H⠋ Running tool: mvn test\r\nesc to cancel · 1 task(s)\r\n", 1_200L);
-        Assert.assertEquals(det.evaluate(agyTool, 2_000L).currentState(), ActivityState.WORKING);
-        Assert.assertEquals(det.evaluate(agyTool, 5_000L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(agyTool, 2_000L).currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(agyTool, 5_000L).currentState()).isEqualTo(ActivityState.WORKING);
 
         // Agent completes all sub-commands and renders clean idle input prompt + passive shortcuts footer
         det.onPtyOutput(
@@ -929,25 +913,25 @@ public final class TerminalAgentStateDetectorTest {
 
         // First poll observing activeToolChildCount == 0 + clean idle prompt is at t=6_500L;
         // must stay WORKING for the entire 6,000ms settle window (5,999ms -> no alert)
-        Assert.assertEquals(det.evaluate(agyIdle, 6_500L).currentState(), ActivityState.WORKING);
-        Assert.assertNull(det.evaluate(agyIdle, 9_000L).alert());
+        Assertions.assertThat(det.evaluate(agyIdle, 6_500L).currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(agyIdle, 9_000L).alert()).isNull();
         StepEvaluation at5999 = det.evaluate(agyIdle, 12_499L);
-        Assert.assertEquals(at5999.currentState(), ActivityState.WORKING);
-        Assert.assertNull(at5999.alert(), "5,999ms < AGENT_TURN_END_SETTLE_MS must NOT fire yet");
+        Assertions.assertThat(at5999.currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(at5999.alert()).as("%s", "5,999ms < AGENT_TURN_END_SETTLE_MS must NOT fire yet").isNull();
 
         // At 6,000ms of continuous stability -> fires TASK_FINISHED EXACTLY ONCE
         StepEvaluation at6000 = det.evaluate(agyIdle, 12_500L);
-        Assert.assertEquals(at6000.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(at6000.alert(), "Clean idle prompt stable >= 6s MUST fire TASK_FINISHED");
-        Assert.assertEquals(at6000.alert().alertKind(), AlertKind.TASK_FINISHED);
-        Assert.assertEquals(at6000.alert().turnId(), 1L);
-        Assert.assertTrue(at6000.alert().message().contains("All notification upgrades verified and packaged."));
+        Assertions.assertThat(at6000.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(at6000.alert()).as("%s", "Clean idle prompt stable >= 6s MUST fire TASK_FINISHED").isNotNull();
+        Assertions.assertThat(at6000.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
+        Assertions.assertThat(at6000.alert().turnId()).isEqualTo(1L);
+        Assertions.assertThat(at6000.alert().message().contains("All notification upgrades verified and packaged.")).isTrue();
 
         // Subsequent polls remain silent until a genuinely new turn starts
         for (long t = 13_000L; t <= 45_000L; t += 4_000L) {
             StepEvaluation poll = det.evaluate(agyIdle, t);
-            Assert.assertEquals(poll.currentState(), ActivityState.TASK_FINISHED);
-            Assert.assertNull(poll.alert(), "Must NOT re-fire TASK_FINISHED on subsequent poll at t=" + t);
+            Assertions.assertThat(poll.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+            Assertions.assertThat(poll.alert()).as("%s", "Must NOT re-fire TASK_FINISHED on subsequent poll at t=" + t).isNull();
         }
     }
 
@@ -961,7 +945,7 @@ public final class TerminalAgentStateDetectorTest {
             TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
             det.onUserInput("upgrade detector\r".getBytes(StandardCharsets.UTF_8), 1_000L);
             det.onPtyOutput("\u001B[2J\u001B[HThinking... (esc to cancel)\r\n", 1_200L);
-            Assert.assertEquals(det.evaluate(agyIdle, 1_500L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(agyIdle, 1_500L).currentState()).isEqualTo(ActivityState.WORKING);
 
             det.onPtyOutput(
                     "\u001B[2J\u001B[HHow would you like to proceed?\r\n"
@@ -969,15 +953,15 @@ public final class TerminalAgentStateDetectorTest {
                             + "  2. Apply minimal patch only\r\n"
                             + "esc to cancel",
                     3_000L);
-            Assert.assertNull(det.evaluate(agyIdle, 3_599L).alert());
+            Assertions.assertThat(det.evaluate(agyIdle, 3_599L).alert()).isNull();
             StepEvaluation ni = det.evaluate(agyIdle, 3_600L);
-            Assert.assertEquals(ni.currentState(), ActivityState.NEEDS_INPUT);
-            Assert.assertNotNull(ni.alert(), "Option/proceed prompt MUST fire NEEDS_INPUT");
-            Assert.assertEquals(ni.alert().alertKind(), AlertKind.NEEDS_INPUT);
+            Assertions.assertThat(ni.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(ni.alert()).as("%s", "Option/proceed prompt MUST fire NEEDS_INPUT").isNotNull();
+            Assertions.assertThat(ni.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
 
             // Must fire EXACTLY ONCE on unchanged screen
-            Assert.assertNull(det.evaluate(agyIdle, 5_000L).alert());
-            Assert.assertNull(det.evaluate(agyIdle, 12_000L).alert());
+            Assertions.assertThat(det.evaluate(agyIdle, 5_000L).alert()).isNull();
+            Assertions.assertThat(det.evaluate(agyIdle, 12_000L).alert()).isNull();
         }
 
         // Case 2: "Allow once / Always allow / Deny" approval selector
@@ -991,10 +975,10 @@ public final class TerminalAgentStateDetectorTest {
                             + "  3. Deny\r\n",
                     2_000L);
             StepEvaluation ni = det.evaluate(agyIdle, 2_700L);
-            Assert.assertEquals(ni.currentState(), ActivityState.NEEDS_INPUT);
-            Assert.assertNotNull(ni.alert(), "Allow once / Always allow / Deny MUST fire NEEDS_INPUT");
-            Assert.assertEquals(ni.alert().alertKind(), AlertKind.NEEDS_INPUT);
-            Assert.assertNull(det.evaluate(agyIdle, 6_000L).alert(), "Must not re-fire NEEDS_INPUT");
+            Assertions.assertThat(ni.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(ni.alert()).as("%s", "Allow once / Always allow / Deny MUST fire NEEDS_INPUT").isNotNull();
+            Assertions.assertThat(ni.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
+            Assertions.assertThat(det.evaluate(agyIdle, 6_000L).alert()).as("%s", "Must not re-fire NEEDS_INPUT").isNull();
         }
     }
 
@@ -1021,35 +1005,35 @@ public final class TerminalAgentStateDetectorTest {
         det.onPtyOutput(orchestratorScreen, 2_000L);
 
         StepEvaluation s1 = det.evaluate(agyProc, 2_800L);
-        Assert.assertEquals(s1.currentState(), ActivityState.WORKING);
-        Assert.assertNull(s1.alert());
-        Assert.assertEquals(s1.activeSubagentCount(), 2);
-        Assert.assertEquals(s1.hiddenSubagentCount(), 1);
-        Assert.assertNull(s1.questionPrompt());
-        Assert.assertTrue(s1.subagents().size() >= 3, "Expected active + transcript subagents, got: " + s1.subagents());
+        Assertions.assertThat(s1.currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(s1.alert()).isNull();
+        Assertions.assertThat(s1.activeSubagentCount()).isEqualTo(2);
+        Assertions.assertThat(s1.hiddenSubagentCount()).isEqualTo(1);
+        Assertions.assertThat(s1.questionPrompt()).isNull();
+        Assertions.assertThat(s1.subagents().size() >= 3).as("%s", "Expected active + transcript subagents, got: " + s1.subagents()).isTrue();
 
         TerminalAgentStateDetector.SubagentInfo activeTray = s1.subagents().stream()
                 .filter(sa -> "Retro Routing Executor".equals(sa.name()))
                 .findFirst()
                 .orElseThrow();
-        Assert.assertTrue(activeTray.active());
-        Assert.assertEquals(activeTray.model(), "Claude Sonnet 4");
-        Assert.assertEquals(activeTray.status(), "Targeting the final reposito...");
-        Assert.assertEquals(activeTray.elapsed(), "7m22s");
+        Assertions.assertThat(activeTray.active()).isTrue();
+        Assertions.assertThat(activeTray.model()).isEqualTo("Claude Sonnet 4");
+        Assertions.assertThat(activeTray.status()).isEqualTo("Targeting the final reposito...");
+        Assertions.assertThat(activeTray.elapsed()).isEqualTo("7m22s");
 
         for (String doneName : List.of("Earlier Audit Worker", "Schema Validator", "Bootstrap Harness")) {
             TerminalAgentStateDetector.SubagentInfo hist = s1.subagents().stream()
                     .filter(sa -> doneName.equals(sa.name()))
                     .findFirst()
                     .orElseThrow(() -> new AssertionError("Missing transcript subagent: " + doneName));
-            Assert.assertFalse(hist.active(), "Historical transcript subagent must be active=false: " + doneName);
+            Assertions.assertThat(hist.active()).as("%s", "Historical transcript subagent must be active=false: " + doneName).isFalse();
         }
 
         // Must remain WORKING across 90s silent subagent execution
         StepEvaluation sMid = det.evaluate(agyProc, 92_000L);
-        Assert.assertEquals(sMid.currentState(), ActivityState.WORKING);
-        Assert.assertEquals(sMid.activeSubagentCount(), 2);
-        Assert.assertEquals(sMid.hiddenSubagentCount(), 1);
+        Assertions.assertThat(sMid.currentState()).isEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(sMid.activeSubagentCount()).isEqualTo(2);
+        Assertions.assertThat(sMid.hiddenSubagentCount()).isEqualTo(1);
 
         // Once active tray clears and only historical (ctrl+o to expand) / completed lines remain,
         // historical lines MUST NOT hold WORKING!
@@ -1064,15 +1048,15 @@ public final class TerminalAgentStateDetectorTest {
                         + "────────────────────────────────────────────────────────────────────────────\r\n"
                         + "? for shortcuts · auto · Orchestrator · Claude Sonnet 4";
         det.onPtyOutput(finishedScreen, 100_000L);
-        Assert.assertNull(det.evaluate(agyProc, 105_999L).alert());
+        Assertions.assertThat(det.evaluate(agyProc, 105_999L).alert()).isNull();
         StepEvaluation fin = det.evaluate(agyProc, 106_000L);
-        Assert.assertEquals(fin.currentState(), ActivityState.TASK_FINISHED);
-        Assert.assertNotNull(fin.alert());
-        Assert.assertEquals(fin.alert().alertKind(), AlertKind.TASK_FINISHED);
-        Assert.assertEquals(fin.activeSubagentCount(), 0);
-        Assert.assertEquals(fin.hiddenSubagentCount(), 0);
+        Assertions.assertThat(fin.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(fin.alert()).isNotNull();
+        Assertions.assertThat(fin.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
+        Assertions.assertThat(fin.activeSubagentCount()).isEqualTo(0);
+        Assertions.assertThat(fin.hiddenSubagentCount()).isEqualTo(0);
         for (TerminalAgentStateDetector.SubagentInfo sa : fin.subagents()) {
-            Assert.assertFalse(sa.active(), "Completed transcript subagent must have active=false: " + sa);
+            Assertions.assertThat(sa.active()).as("%s", "Completed transcript subagent must have active=false: " + sa).isFalse();
         }
     }
 
@@ -1108,29 +1092,29 @@ public final class TerminalAgentStateDetectorTest {
         det.onPtyOutput(sixOptionMenu, 1_000L);
 
         StepEvaluation ev = det.evaluate(agyProc, 1_700L);
-        Assert.assertEquals(ev.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(ev.alert());
-        Assert.assertEquals(ev.alert().alertKind(), AlertKind.NEEDS_INPUT);
+        Assertions.assertThat(ev.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(ev.alert()).isNotNull();
+        Assertions.assertThat(ev.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
 
         TerminalAgentStateDetector.AgentQuestionPrompt qp = ev.questionPrompt();
-        Assert.assertNotNull(qp);
-        Assert.assertEquals(qp.promptKind(), TerminalAgentStateDetector.PROMPT_KIND_TUI_MENU);
-        Assert.assertTrue(qp.fullQuestion().contains("Release Rollout Configuration"));
-        Assert.assertTrue(qp.fullQuestion().contains("Which rollout strategy should we execute for ChaosTerminal v4.3.0?"));
-        Assert.assertFalse(qp.fullQuestion().contains("ctrl+o to expand"), "Must stop at tool header above question");
-        Assert.assertEquals(qp.options().size(), 6);
+        Assertions.assertThat(qp).isNotNull();
+        Assertions.assertThat(qp.promptKind()).isEqualTo(TerminalAgentStateDetector.PROMPT_KIND_TUI_MENU);
+        Assertions.assertThat(qp.fullQuestion().contains("Release Rollout Configuration")).isTrue();
+        Assertions.assertThat(qp.fullQuestion().contains("Which rollout strategy should we execute for ChaosTerminal v4.3.0?")).isTrue();
+        Assertions.assertThat(qp.fullQuestion().contains("ctrl+o to expand")).as("%s", "Must stop at tool header above question").isFalse();
+        Assertions.assertThat(qp.options().size()).isEqualTo(6);
 
         for (int idx = 0; idx < 6; idx++) {
             TerminalAgentStateDetector.PromptOption opt = qp.options().get(idx);
-            Assert.assertEquals(opt.number(), idx + 1);
-            Assert.assertEquals(opt.focused(), idx == 0);
-            Assert.assertEquals(opt.dispatchMode(), TerminalAgentStateDetector.DISPATCH_RAW_KEYS);
-            Assert.assertEquals(opt.wireValue(), String.valueOf(idx + 1));
-            Assert.assertFalse(opt.description().isEmpty(), "Wrapped description must be captured for option " + (idx + 1));
+            Assertions.assertThat(opt.number()).isEqualTo(idx + 1);
+            Assertions.assertThat(opt.focused()).isEqualTo(idx == 0);
+            Assertions.assertThat(opt.dispatchMode()).isEqualTo(TerminalAgentStateDetector.DISPATCH_RAW_KEYS);
+            Assertions.assertThat(opt.wireValue()).isEqualTo(String.valueOf(idx + 1));
+            Assertions.assertThat(opt.description().isEmpty()).as("%s", "Wrapped description must be captured for option " + (idx + 1)).isFalse();
         }
-        Assert.assertEquals(qp.options().get(0).label(), "Canary workstation Workstation (Recommended)");
-        Assert.assertTrue(qp.options().get(0).description().contains("7-gate doctor verification"));
-        Assert.assertEquals(qp.options().get(5).label(), "Custom Rollout Plan");
+        Assertions.assertThat(qp.options().get(0).label()).isEqualTo("Canary workstation Workstation (Recommended)");
+        Assertions.assertThat(qp.options().get(0).description().contains("7-gate doctor verification")).isTrue();
+        Assertions.assertThat(qp.options().get(5).label()).isEqualTo("Custom Rollout Plan");
 
         // Also verify unnumbered cursor selector relative ESC[A / ESC[B + \r wire values
         AnsiTerminalBuffer cursorBuf = new AnsiTerminalBuffer(100, 28, 256);
@@ -1143,13 +1127,13 @@ public final class TerminalAgentStateDetectorTest {
                         + "Use arrow keys · Enter to select",
                 2_000L);
         StepEvaluation cev = cursorDet.evaluate(agyProc, 2_700L);
-        Assert.assertEquals(cev.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(cev.questionPrompt());
-        Assert.assertEquals(cev.questionPrompt().options().size(), 3);
-        Assert.assertEquals(cev.questionPrompt().options().get(0).wireValue(), "\u001B[A\r");
-        Assert.assertEquals(cev.questionPrompt().options().get(1).wireValue(), "\r");
-        Assert.assertTrue(cev.questionPrompt().options().get(1).focused());
-        Assert.assertEquals(cev.questionPrompt().options().get(2).wireValue(), "\u001B[B\r");
+        Assertions.assertThat(cev.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(cev.questionPrompt()).isNotNull();
+        Assertions.assertThat(cev.questionPrompt().options().size()).isEqualTo(3);
+        Assertions.assertThat(cev.questionPrompt().options().get(0).wireValue()).isEqualTo("\u001B[A\r");
+        Assertions.assertThat(cev.questionPrompt().options().get(1).wireValue()).isEqualTo("\r");
+        Assertions.assertThat(cev.questionPrompt().options().get(1).focused()).isTrue();
+        Assertions.assertThat(cev.questionPrompt().options().get(2).wireValue()).isEqualTo("\u001B[B\r");
     }
 
     @Test
@@ -1181,10 +1165,10 @@ public final class TerminalAgentStateDetectorTest {
             det.onPtyOutput(unblockWithSubagents, 2_000L);
 
             StepEvaluation evBusy = det.evaluate(agyProc, 2_700L);
-            Assert.assertEquals(evBusy.currentState(), ActivityState.WORKING);
-            Assert.assertNull(evBusy.alert());
-            Assert.assertEquals(evBusy.activeSubagentCount(), 2);
-            Assert.assertEquals(evBusy.hiddenSubagentCount(), 1);
+            Assertions.assertThat(evBusy.currentState()).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(evBusy.alert()).isNull();
+            Assertions.assertThat(evBusy.activeSubagentCount()).isEqualTo(2);
+            Assertions.assertThat(evBusy.hiddenSubagentCount()).isEqualTo(1);
 
             String unblockNoSubagents =
                     "\u001B[2J\u001B[H"
@@ -1201,27 +1185,25 @@ public final class TerminalAgentStateDetectorTest {
             det.onPtyOutput(unblockNoSubagents, 3_000L);
 
             StepEvaluation ev = det.evaluate(agyProc, 3_700L);
-            Assert.assertEquals(ev.currentState(), ActivityState.NEEDS_INPUT);
-            Assert.assertNotNull(ev.alert());
-            Assert.assertEquals(ev.alert().alertKind(), AlertKind.NEEDS_INPUT);
-            Assert.assertEquals(ev.activeSubagentCount(), 0);
+            Assertions.assertThat(ev.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(ev.alert()).isNotNull();
+            Assertions.assertThat(ev.alert().alertKind()).isEqualTo(AlertKind.NEEDS_INPUT);
+            Assertions.assertThat(ev.activeSubagentCount()).isEqualTo(0);
 
             TerminalAgentStateDetector.AgentQuestionPrompt qp = ev.questionPrompt();
-            Assert.assertNotNull(qp);
-            Assert.assertEquals(qp.promptKind(), TerminalAgentStateDetector.PROMPT_KIND_CHOICE_LIST);
-            Assert.assertTrue(qp.fullQuestion().startsWith("To Unblock:"),
-                    "fullQuestion must anchor at decisionHeaderIdx without preceding URL/prose: " + qp.fullQuestion());
-            Assert.assertFalse(qp.fullQuestion().contains("github.com"),
-                    "Unrelated preceding URL must never leak into fullQuestion: " + qp.fullQuestion());
-            Assert.assertEquals(qp.options().size(), 2);
-            Assert.assertEquals(qp.options().get(0).dispatchMode(), TerminalAgentStateDetector.DISPATCH_LINE_SUBMIT);
-            Assert.assertEquals(qp.options().get(0).wireValue(), "A");
-            Assert.assertEquals(qp.options().get(1).dispatchMode(), TerminalAgentStateDetector.DISPATCH_LINE_SUBMIT);
-            Assert.assertEquals(qp.options().get(1).wireValue(), "B");
+            Assertions.assertThat(qp).isNotNull();
+            Assertions.assertThat(qp.promptKind()).isEqualTo(TerminalAgentStateDetector.PROMPT_KIND_CHOICE_LIST);
+            Assertions.assertThat(qp.fullQuestion().startsWith("To Unblock:")).as("%s", "fullQuestion must anchor at decisionHeaderIdx without preceding URL/prose: " + qp.fullQuestion()).isTrue();
+            Assertions.assertThat(qp.fullQuestion().contains("github.com")).as("%s", "Unrelated preceding URL must never leak into fullQuestion: " + qp.fullQuestion()).isFalse();
+            Assertions.assertThat(qp.options().size()).isEqualTo(2);
+            Assertions.assertThat(qp.options().get(0).dispatchMode()).isEqualTo(TerminalAgentStateDetector.DISPATCH_LINE_SUBMIT);
+            Assertions.assertThat(qp.options().get(0).wireValue()).isEqualTo("A");
+            Assertions.assertThat(qp.options().get(1).dispatchMode()).isEqualTo(TerminalAgentStateDetector.DISPATCH_LINE_SUBMIT);
+            Assertions.assertThat(qp.options().get(1).wireValue()).isEqualTo("B");
 
             det.onUserInput("A\r".getBytes(StandardCharsets.UTF_8), 4_500L);
-            Assert.assertEquals(det.currentState(), ActivityState.WORKING);
-            Assert.assertNull(det.questionPrompt());
+            Assertions.assertThat(det.currentState()).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(det.questionPrompt()).isNull();
         }
 
         // 2. Issue #108: Binary conversational `?` prose above `> ` while subagents actively run below `> `
@@ -1241,8 +1223,8 @@ public final class TerminalAgentStateDetectorTest {
                             + "? for shortcuts · 1 subagent(s)",
                     2_000L);
             StepEvaluation ev = det.evaluate(agyProc, 2_700L);
-            Assert.assertEquals(ev.currentState(), ActivityState.WORKING);
-            Assert.assertNull(ev.alert());
+            Assertions.assertThat(ev.currentState()).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(ev.alert()).isNull();
         }
     }
 
@@ -1253,24 +1235,24 @@ public final class TerminalAgentStateDetectorTest {
         ProcSnapshot agyProc = new ProcSnapshot(940L, 940L, "agy", AgentKind.AGY, "agy", 0, "", false, 1_000L);
 
         // Verify DECISION_UNBLOCK_HEADER_PATTERN rejects imperative prose and accepts explicit headings
-        Assert.assertFalse(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher(
-                "To unblock #1012 without bypassing hooks, run this once from a normal terminal:").find());
-        Assert.assertFalse(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher(
-                "Waiting on X; will ask which option once complete.").find());
-        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("Decision Needed:").find());
-        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("## Action Required").find());
-        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("Next Action Needed:").find());
-        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("Unblock Options:").find());
-        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("Please choose one:").find());
-        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("Which option should I run?").find());
-        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("To Unblock:").find());
-        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("**To Unblock:**").find());
-        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("**Decision Needed:**").find());
-        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("**Action Required:**").find());
-        Assert.assertTrue(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("**Next Action Needed:**").find());
-        Assert.assertTrue(TerminalAgentPatterns.ACTIVE_BACKGROUND_TASKS_PATTERN.matcher("1 subagent").find());
-        Assert.assertFalse(TerminalAgentPatterns.ACTIVE_BACKGROUND_TASKS_PATTERN.matcher("2 subagents\nwere updated").find());
-        Assert.assertFalse(TerminalAgentPatterns.ACTIVE_BACKGROUND_TASKS_PATTERN.matcher("2 subagents\r\nwere updated").find());
+        Assertions.assertThat(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher(
+                "To unblock #1012 without bypassing hooks, run this once from a normal terminal:").find()).isFalse();
+        Assertions.assertThat(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher(
+                "Waiting on X; will ask which option once complete.").find()).isFalse();
+        Assertions.assertThat(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("Decision Needed:").find()).isTrue();
+        Assertions.assertThat(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("## Action Required").find()).isTrue();
+        Assertions.assertThat(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("Next Action Needed:").find()).isTrue();
+        Assertions.assertThat(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("Unblock Options:").find()).isTrue();
+        Assertions.assertThat(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("Please choose one:").find()).isTrue();
+        Assertions.assertThat(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("Which option should I run?").find()).isTrue();
+        Assertions.assertThat(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("To Unblock:").find()).isTrue();
+        Assertions.assertThat(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("**To Unblock:**").find()).isTrue();
+        Assertions.assertThat(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("**Decision Needed:**").find()).isTrue();
+        Assertions.assertThat(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("**Action Required:**").find()).isTrue();
+        Assertions.assertThat(TerminalAgentPatterns.DECISION_UNBLOCK_HEADER_PATTERN.matcher("**Next Action Needed:**").find()).isTrue();
+        Assertions.assertThat(TerminalAgentPatterns.ACTIVE_BACKGROUND_TASKS_PATTERN.matcher("1 subagent").find()).isTrue();
+        Assertions.assertThat(TerminalAgentPatterns.ACTIVE_BACKGROUND_TASKS_PATTERN.matcher("2 subagents\nwere updated").find()).isFalse();
+        Assertions.assertThat(TerminalAgentPatterns.ACTIVE_BACKGROUND_TASKS_PATTERN.matcher("2 subagents\r\nwere updated").find()).isFalse();
 
         // Exact #108 reproduction screen
         det.onUserInput("continue orchestration\r".getBytes(StandardCharsets.UTF_8), 1_000L);
@@ -1292,11 +1274,10 @@ public final class TerminalAgentStateDetectorTest {
 
         for (long t : new long[]{2_700L, 10_000L, 30_000L, 60_000L}) {
             StepEvaluation ev = det.evaluate(agyProc, t);
-            Assert.assertEquals(ev.currentState(), ActivityState.WORKING,
-                    "#108 repro must remain WORKING at t=" + t);
-            Assert.assertNull(ev.alert(), "#108 repro must emit zero NEEDS_INPUT/TASK_FINISHED alerts at t=" + t);
-            Assert.assertEquals(ev.activeSubagentCount(), 1);
-            Assert.assertNull(ev.questionPrompt());
+            Assertions.assertThat(ev.currentState()).as("%s", "#108 repro must remain WORKING at t=" + t).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(ev.alert()).as("%s", "#108 repro must emit zero NEEDS_INPUT/TASK_FINISHED alerts at t=" + t).isNull();
+            Assertions.assertThat(ev.activeSubagentCount()).isEqualTo(1);
+            Assertions.assertThat(ev.questionPrompt()).isNull();
         }
 
         // Same imperative prose + URL even after subagent exits must NOT anchor URL into fullQuestion
@@ -1311,8 +1292,8 @@ public final class TerminalAgentStateDetectorTest {
                         + "? for shortcuts";
         det.onPtyOutput(afterSubagentExit, 65_000L);
         StepEvaluation idleEv = det.evaluate(agyProc, 66_000L);
-        Assert.assertNotEquals(idleEv.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNull(idleEv.alert());
+        Assertions.assertThat(idleEv.currentState()).isNotEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(idleEv.alert()).isNull();
 
         // Genuine explicit Decision Needed heading with preceding URL fires NEEDS_INPUT cleanly WITHOUT the URL
         String decisionWithUrl =
@@ -1328,11 +1309,10 @@ public final class TerminalAgentStateDetectorTest {
                         + "? for shortcuts";
         det.onPtyOutput(decisionWithUrl, 70_000L);
         StepEvaluation decEv = det.evaluate(agyProc, 70_700L);
-        Assert.assertEquals(decEv.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertNotNull(decEv.questionPrompt());
-        Assert.assertTrue(decEv.questionPrompt().fullQuestion().startsWith("Decision Needed:"),
-                "Expected fullQuestion anchored at Decision Needed:, got: " + decEv.questionPrompt().fullQuestion());
-        Assert.assertFalse(decEv.questionPrompt().fullQuestion().contains("github.com"));
+        Assertions.assertThat(decEv.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(decEv.questionPrompt()).isNotNull();
+        Assertions.assertThat(decEv.questionPrompt().fullQuestion().startsWith("Decision Needed:")).as("%s", "Expected fullQuestion anchored at Decision Needed:, got: " + decEv.questionPrompt().fullQuestion()).isTrue();
+        Assertions.assertThat(decEv.questionPrompt().fullQuestion().contains("github.com")).isFalse();
     }
 
     @Test
@@ -1353,8 +1333,8 @@ public final class TerminalAgentStateDetectorTest {
                             + "? for shortcuts · 1 subagent",
                     1_000L);
             StepEvaluation init = det.evaluate(agyIdle, 1_700L);
-            Assert.assertEquals(init.currentState(), ActivityState.NEEDS_INPUT);
-            Assert.assertNotNull(init.alert());
+            Assertions.assertThat(init.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(init.alert()).isNotNull();
 
             int oscillations = 0;
             ActivityState prev = init.currentState();
@@ -1365,9 +1345,9 @@ public final class TerminalAgentStateDetectorTest {
                     oscillations++;
                     prev = step.currentState();
                 }
-                Assert.assertNull(step.alert(), "Zero duplicate alerts during 1 Hz child blips at sec=" + sec);
+                Assertions.assertThat(step.alert()).as("%s", "Zero duplicate alerts during 1 Hz child blips at sec=" + sec).isNull();
             }
-            Assert.assertEquals(oscillations, 0, "Expected 0 WORKING <-> NEEDS_INPUT oscillations over 60s");
+            Assertions.assertThat(oscillations).as("%s", "Expected 0 WORKING <-> NEEDS_INPUT oscillations over 60s").isEqualTo(0);
         }
 
         // 1b. Adv R1: 60s of continuous sustained agyChild over highConfidenceInteractive menu + active subagent -> 0 drops/oscillations
@@ -1383,14 +1363,13 @@ public final class TerminalAgentStateDetectorTest {
                             + "? for shortcuts · 1 subagent",
                     1_000L);
             StepEvaluation init = det.evaluate(agyIdle, 1_700L);
-            Assert.assertEquals(init.currentState(), ActivityState.NEEDS_INPUT);
-            Assert.assertNotNull(init.alert());
+            Assertions.assertThat(init.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(init.alert()).isNotNull();
 
             for (int sec = 1; sec <= 60; sec++) {
                 StepEvaluation step = det.evaluate(agyChild, 1_700L + sec * 1_000L);
-                Assert.assertEquals(step.currentState(), ActivityState.NEEDS_INPUT,
-                        "Sustained subagent child process must not drop highConfidenceInteractive NEEDS_INPUT at sec=" + sec);
-                Assert.assertNull(step.alert(), "Zero duplicate alerts during sustained child activity at sec=" + sec);
+                Assertions.assertThat(step.currentState()).as("%s", "Sustained subagent child process must not drop highConfidenceInteractive NEEDS_INPUT at sec=" + sec).isEqualTo(ActivityState.NEEDS_INPUT);
+                Assertions.assertThat(step.alert()).as("%s", "Zero duplicate alerts during sustained child activity at sec=" + sec).isNull();
             }
         }
 
@@ -1405,42 +1384,42 @@ public final class TerminalAgentStateDetectorTest {
                             + "  2. No\r\n";
             det.onPtyOutput(promptA, 1_000L);
             StepEvaluation p1 = det.evaluate(agyIdle, 1_700L);
-            Assert.assertEquals(p1.currentState(), ActivityState.NEEDS_INPUT);
-            Assert.assertNotNull(p1.alert());
+            Assertions.assertThat(p1.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(p1.alert()).isNotNull();
 
             // Transient working chrome flips NEEDS_INPUT -> WORKING without user input at t=2_000L
             det.onPtyOutput("\u001B[2J\u001B[H⠋ Working... (esc to interrupt)\r\n", 1_900L);
-            Assert.assertEquals(det.evaluate(agyIdle, 2_000L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(agyIdle, 2_000L).currentState()).isEqualTo(ActivityState.WORKING);
 
             // Same prompt A returns immediately; cooldown [2_000, 6_000) holds WORKING
             det.onPtyOutput(promptA, 2_100L);
-            Assert.assertEquals(det.evaluate(agyIdle, 3_000L).currentState(), ActivityState.WORKING);
-            Assert.assertEquals(det.evaluate(agyIdle, 5_999L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(agyIdle, 3_000L).currentState()).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(agyIdle, 5_999L).currentState()).isEqualTo(ActivityState.WORKING);
             // At t=6_000L (>= 4,000ms), cooldown expires
             StepEvaluation afterCooldown = det.evaluate(agyIdle, 6_000L);
-            Assert.assertEquals(afterCooldown.currentState(), ActivityState.NEEDS_INPUT);
-            Assert.assertNull(afterCooldown.alert(), "Unchanged prompt after unprompted exit must not alert-storm");
+            Assertions.assertThat(afterCooldown.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(afterCooldown.alert()).as("%s", "Unchanged prompt after unprompted exit must not alert-storm").isNull();
 
             // Exit again unprompted at t=7_000L, verify distinct prompt B still fires immediately
             det.onPtyOutput("\u001B[2J\u001B[H⠋ Working... (esc to interrupt)\r\n", 6_900L);
-            Assert.assertEquals(det.evaluate(agyIdle, 7_000L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(agyIdle, 7_000L).currentState()).isEqualTo(ActivityState.WORKING);
             det.onPtyOutput(
                     "\u001B[2J\u001B[HAllow command `rm tmp.log`?\r\n❯ 1. Yes\r\n  2. No\r\n",
                     7_100L);
             StepEvaluation pB = det.evaluate(agyIdle, 7_800L);
-            Assert.assertEquals(pB.currentState(), ActivityState.NEEDS_INPUT);
-            Assert.assertNotNull(pB.alert(), "Different prompt fingerprint must bypass prompt A cooldown");
+            Assertions.assertThat(pB.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(pB.alert()).as("%s", "Different prompt fingerprint must bypass prompt A cooldown").isNotNull();
 
             // User input clears cooldown immediately (< 4,000ms)
             det.onPtyOutput("\u001B[2J\u001B[H⠋ Working... (esc to interrupt)\r\n", 8_000L);
-            Assert.assertEquals(det.evaluate(agyIdle, 8_100L).currentState(), ActivityState.WORKING);
+            Assertions.assertThat(det.evaluate(agyIdle, 8_100L).currentState()).isEqualTo(ActivityState.WORKING);
             det.onUserInput("1\r".getBytes(StandardCharsets.UTF_8), 8_200L);
             det.onPtyOutput(
                     "\u001B[2J\u001B[HAllow command `rm tmp.log`?\r\n❯ 1. Yes\r\n  2. No\r\n",
                     8_300L);
             StepEvaluation afterUserInput = det.evaluate(agyIdle, 9_000L);
-            Assert.assertEquals(afterUserInput.currentState(), ActivityState.NEEDS_INPUT);
-            Assert.assertNotNull(afterUserInput.alert(), "User input must clear per-fingerprint cooldown");
+            Assertions.assertThat(afterUserInput.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(afterUserInput.alert()).as("%s", "User input must clear per-fingerprint cooldown").isNotNull();
         }
 
         // 3. Genuine prompts still fire (Allow once / Deny, [y/N])
@@ -1449,15 +1428,15 @@ public final class TerminalAgentStateDetectorTest {
             TerminalAgentStateDetector allowDet = new TerminalAgentStateDetector(allowBuf);
             allowDet.onPtyOutput("Run build?\r\n❯ Allow once\r\n  Deny\r\n", 1_000L);
             StepEvaluation allowEv = allowDet.evaluate(agyIdle, 1_700L);
-            Assert.assertEquals(allowEv.currentState(), ActivityState.NEEDS_INPUT);
-            Assert.assertNotNull(allowEv.alert());
+            Assertions.assertThat(allowEv.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(allowEv.alert()).isNotNull();
 
             AnsiTerminalBuffer ynBuf = new AnsiTerminalBuffer(100, 28, 128);
             TerminalAgentStateDetector ynDet = new TerminalAgentStateDetector(ynBuf);
             ynDet.onPtyOutput("Continue deployment? [y/N] ", 1_000L);
             StepEvaluation ynEv = ynDet.evaluate(agyIdle, 1_700L);
-            Assert.assertEquals(ynEv.currentState(), ActivityState.NEEDS_INPUT);
-            Assert.assertNotNull(ynEv.alert());
+            Assertions.assertThat(ynEv.currentState()).isEqualTo(ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(ynEv.alert()).isNotNull();
         }
     }
 
@@ -1471,7 +1450,7 @@ public final class TerminalAgentStateDetectorTest {
         String longMultilineQuestion = "Line 1: Deployment Architecture Decision\n"
                 + ("Detail line with multi-line context for mobile prompt sheet.\n").repeat(25)
                 + "Which rollout strategy should we execute?";
-        Assert.assertTrue(longMultilineQuestion.length() > 1_400 && longMultilineQuestion.length() < 2_400);
+        Assertions.assertThat(longMultilineQuestion.length() > 1_400 && longMultilineQuestion.length() < 2_400).isTrue();
 
         TerminalAgentStateDetector.AgentQuestionPrompt prompt =
                 new TerminalAgentStateDetector.AgentQuestionPrompt(
@@ -1492,36 +1471,36 @@ public final class TerminalAgentStateDetectorTest {
                 2, 1, subs, prompt);
         WsEnvelope listDecoded = WsEnvelopeCodec.decode(
                 WsEnvelopeCodec.encode(WsEnvelope.sessionList("req-w1", List.of(enrichedSummary))));
-        Assert.assertEquals(listDecoded.sessions().size(), 1);
+        Assertions.assertThat(listDecoded.sessions().size()).isEqualTo(1);
         SessionSummary sOut = listDecoded.sessions().get(0);
-        Assert.assertEquals(sOut, enrichedSummary);
-        Assert.assertEquals(sOut.activeSubagentCount(), 2);
-        Assert.assertEquals(sOut.hiddenSubagentCount(), 1);
-        Assert.assertEquals(sOut.subagents(), subs);
-        Assert.assertEquals(sOut.questionPrompt(), prompt);
+        Assertions.assertThat(sOut).isEqualTo(enrichedSummary);
+        Assertions.assertThat(sOut.activeSubagentCount()).isEqualTo(2);
+        Assertions.assertThat(sOut.hiddenSubagentCount()).isEqualTo(1);
+        Assertions.assertThat(sOut.subagents()).isEqualTo(subs);
+        Assertions.assertThat(sOut.questionPrompt()).isEqualTo(prompt);
 
         WsEnvelope actEnv = WsEnvelope.sessionActivityState(
                 "sess-w1", SessionSummary.STATE_NEEDS_INPUT, "agy", 1_700_000_100L,
                 2, 1, subs, prompt);
         WsEnvelope actDecoded = WsEnvelopeCodec.decode(WsEnvelopeCodec.encode(actEnv));
-        Assert.assertEquals(actDecoded.type(), WsEnvelope.TYPE_SESSION_ACTIVITY_STATE);
-        Assert.assertEquals(actDecoded.sessionId(), "sess-w1");
-        Assert.assertEquals(actDecoded.activeSubagentCount(), 2);
-        Assert.assertEquals(actDecoded.hiddenSubagentCount(), 1);
-        Assert.assertEquals(actDecoded.subagents(), subs);
-        Assert.assertEquals(actDecoded.questionPrompt(), prompt);
+        Assertions.assertThat(actDecoded.type()).isEqualTo(WsEnvelope.TYPE_SESSION_ACTIVITY_STATE);
+        Assertions.assertThat(actDecoded.sessionId()).isEqualTo("sess-w1");
+        Assertions.assertThat(actDecoded.activeSubagentCount()).isEqualTo(2);
+        Assertions.assertThat(actDecoded.hiddenSubagentCount()).isEqualTo(1);
+        Assertions.assertThat(actDecoded.subagents()).isEqualTo(subs);
+        Assertions.assertThat(actDecoded.questionPrompt()).isEqualTo(prompt);
 
         WsEnvelope alertEnv = WsEnvelope.sessionAlert(
                 "sess-w1", "agy · main", WsEnvelope.ALERT_NEEDS_INPUT, longMultilineQuestion,
                 1_700_000_200L, 77L, SessionSummary.STATE_NEEDS_INPUT, "agy", null,
                 2, 1, subs, prompt);
         WsEnvelope alertDecoded = WsEnvelopeCodec.decode(WsEnvelopeCodec.encode(alertEnv));
-        Assert.assertEquals(alertDecoded.type(), WsEnvelope.TYPE_SESSION_ALERT);
-        Assert.assertEquals(alertDecoded.message(), longMultilineQuestion);
-        Assert.assertEquals(alertDecoded.activeSubagentCount(), 2);
-        Assert.assertEquals(alertDecoded.hiddenSubagentCount(), 1);
-        Assert.assertEquals(alertDecoded.subagents(), subs);
-        Assert.assertEquals(alertDecoded.questionPrompt(), prompt);
+        Assertions.assertThat(alertDecoded.type()).isEqualTo(WsEnvelope.TYPE_SESSION_ALERT);
+        Assertions.assertThat(alertDecoded.message()).isEqualTo(longMultilineQuestion);
+        Assertions.assertThat(alertDecoded.activeSubagentCount()).isEqualTo(2);
+        Assertions.assertThat(alertDecoded.hiddenSubagentCount()).isEqualTo(1);
+        Assertions.assertThat(alertDecoded.subagents()).isEqualTo(subs);
+        Assertions.assertThat(alertDecoded.questionPrompt()).isEqualTo(prompt);
 
         WsEnvelope secretAlert = WsEnvelope.sessionAlert(
                 "sess-w1", "sudo", WsEnvelope.ALERT_NEEDS_INPUT, "[sudo] password for mohab: ",
@@ -1530,82 +1509,42 @@ public final class TerminalAgentStateDetectorTest {
                 new TerminalAgentStateDetector.AgentQuestionPrompt(
                         "[sudo] password for mohab: ", TerminalAgentStateDetector.PROMPT_KIND_FREE_TEXT, List.of()));
         WsEnvelope secretDecoded = WsEnvelopeCodec.decode(WsEnvelopeCodec.encode(secretAlert));
-        Assert.assertEquals(secretDecoded.message(), "Authentication prompt waiting for input");
-        Assert.assertEquals(secretDecoded.questionPrompt().fullQuestion(), "Authentication prompt waiting for input");
+        Assertions.assertThat(secretDecoded.message()).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(secretDecoded.questionPrompt().fullQuestion()).isEqualTo("Authentication prompt waiting for input");
     }
 
     @Test
     public void sanitizeAndRedactAndCodecOptionAllowlistHardenV430() {
-        Assert.assertEquals(
-                TerminalAgentStateDetector.redactSecretsIfPresent("Password for 'https://example.invalid': "),
-                "Authentication prompt waiting for input");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.redactSecretsIfPresent("Passphrase: "),
-                "Authentication prompt waiting for input");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.redactSecretsIfPresent("API key: "),
-                "Authentication prompt waiting for input");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.redactSecretsIfPresent("2FA code: "),
-                "Authentication prompt waiting for input");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.redactSecretsIfPresent("OTP: "),
-                "Authentication prompt waiting for input");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.redactSecretsIfPresent("ok\u0085\u001B[31m!\u009B"),
-                "ok!");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.sanitizeAndRedact("ok\u009B31m!", 200),
-                "ok!");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.sanitizeAndRedact("ok\u009D0;evil title\u009C!", 200),
-                "ok!");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.redactSecretsIfPresent("Pass\u009B0mword: secret"),
-                "Authentication prompt waiting for input");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.redactSecretsIfPresent("OPENAI_API_KEY: sk-dummy"),
-                "Authentication prompt waiting for input");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.redactSecretsIfPresent("DB_PASSWORD: pw"),
-                "Authentication prompt waiting for input");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.stripControlsPreservingText("Rotate API key: staging\u009B31m", 200),
-                "Rotate API key: staging");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.redactSecretsIfPresent("Pass\u0090x\u009Cword: secret"),
-                "Authentication prompt waiting for input");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.redactSecretsIfPresent("Pass\u001B_x\u001B\\word: secret"),
-                "Authentication prompt waiting for input");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.sanitizeAndRedact("ok\u001B]0;evil", 200),
-                "ok");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.redactSecretsIfPresent("│Password: secret"),
-                "Authentication prompt waiting for input");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.redactSecretsIfPresent("•OTP: 123456"),
-                "Authentication prompt waiting for input");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.redactSecretsIfPresent("access token: tok_dummy"),
-                "Authentication prompt waiting for input");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.redactSecretsIfPresent("client secret: sec_dummy"),
-                "Authentication prompt waiting for input");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.redactSecretsIfPresent("passcode: 1234"),
-                "Authentication prompt waiting for input");
+        Assertions.assertThat(TerminalAgentStateDetector.redactSecretsIfPresent("Password for 'https://example.invalid': ")).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(TerminalAgentStateDetector.redactSecretsIfPresent("Passphrase: ")).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(TerminalAgentStateDetector.redactSecretsIfPresent("API key: ")).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(TerminalAgentStateDetector.redactSecretsIfPresent("2FA code: ")).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(TerminalAgentStateDetector.redactSecretsIfPresent("OTP: ")).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(TerminalAgentStateDetector.redactSecretsIfPresent("ok\u0085\u001B[31m!\u009B")).isEqualTo("ok!");
+        Assertions.assertThat(TerminalAgentStateDetector.sanitizeAndRedact("ok\u009B31m!", 200)).isEqualTo("ok!");
+        Assertions.assertThat(TerminalAgentStateDetector.sanitizeAndRedact("ok\u009D0;evil title\u009C!", 200)).isEqualTo("ok!");
+        Assertions.assertThat(TerminalAgentStateDetector.redactSecretsIfPresent("Pass\u009B0mword: secret")).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(TerminalAgentStateDetector.redactSecretsIfPresent("OPENAI_API_KEY: sk-dummy")).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(TerminalAgentStateDetector.redactSecretsIfPresent("DB_PASSWORD: pw")).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(TerminalAgentStateDetector.stripControlsPreservingText("Rotate API key: staging\u009B31m", 200)).isEqualTo("Rotate API key: staging");
+        Assertions.assertThat(TerminalAgentStateDetector.redactSecretsIfPresent("Pass\u0090x\u009Cword: secret")).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(TerminalAgentStateDetector.redactSecretsIfPresent("Pass\u001B_x\u001B\\word: secret")).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(TerminalAgentStateDetector.sanitizeAndRedact("ok\u001B]0;evil", 200)).isEqualTo("ok");
+        Assertions.assertThat(TerminalAgentStateDetector.redactSecretsIfPresent("│Password: secret")).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(TerminalAgentStateDetector.redactSecretsIfPresent("•OTP: 123456")).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(TerminalAgentStateDetector.redactSecretsIfPresent("access token: tok_dummy")).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(TerminalAgentStateDetector.redactSecretsIfPresent("client secret: sec_dummy")).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(TerminalAgentStateDetector.redactSecretsIfPresent("passcode: 1234")).isEqualTo("Authentication prompt waiting for input");
 
         String emoji = "abc😀def";
-        Assert.assertEquals(TerminalAgentStateDetector.truncateCodePointSafe(emoji, 4, false), "abc");
-        Assert.assertEquals(TerminalAgentStateDetector.truncateCodePointSafe(emoji, 5, false), "abc😀");
+        Assertions.assertThat(TerminalAgentStateDetector.truncateCodePointSafe(emoji, 4, false)).isEqualTo("abc");
+        Assertions.assertThat(TerminalAgentStateDetector.truncateCodePointSafe(emoji, 5, false)).isEqualTo("abc😀");
 
-        Assert.assertTrue(TerminalAgentStateDetector.isSafeRawKeySequence("1"));
-        Assert.assertTrue(TerminalAgentStateDetector.isSafeRawKeySequence("y\r"));
-        Assert.assertTrue(TerminalAgentStateDetector.isSafeRawKeySequence("\u001B[B\u001B[B\r"));
-        Assert.assertFalse(TerminalAgentStateDetector.isSafeRawKeySequence("rm -rf /\r"));
-        Assert.assertFalse(TerminalAgentStateDetector.isSafeRawKeySequence("\u001B[2J"));
+        Assertions.assertThat(TerminalAgentStateDetector.isSafeRawKeySequence("1")).isTrue();
+        Assertions.assertThat(TerminalAgentStateDetector.isSafeRawKeySequence("y\r")).isTrue();
+        Assertions.assertThat(TerminalAgentStateDetector.isSafeRawKeySequence("\u001B[B\u001B[B\r")).isTrue();
+        Assertions.assertThat(TerminalAgentStateDetector.isSafeRawKeySequence("rm -rf /\r")).isFalse();
+        Assertions.assertThat(TerminalAgentStateDetector.isSafeRawKeySequence("\u001B[2J")).isFalse();
 
         List<TerminalAgentStateDetector.PromptOption> manyOpts = new java.util.ArrayList<>();
         for (int i = 0; i < 20; i++) {
@@ -1628,33 +1567,33 @@ public final class TerminalAgentStateDetectorTest {
                 1_700_000_400L, 90L, SessionSummary.STATE_NEEDS_INPUT, "API key: xyz", null,
                 1, 0, dirtySubs, dirtyPrompt);
         WsEnvelope decoded = WsEnvelopeCodec.decode(WsEnvelopeCodec.encode(env));
-        Assert.assertEquals(decoded.title(), "Authentication prompt waiting for input");
-        Assert.assertEquals(decoded.activeCommand(), "Authentication prompt waiting for input");
-        Assert.assertEquals(decoded.subagents().get(0).name(), "Worker");
-        Assert.assertEquals(decoded.subagents().get(0).status(), "Authentication prompt waiting for input");
-        Assert.assertEquals(decoded.questionPrompt().options().size(), TerminalAgentStateDetector.MAX_PROMPT_OPTIONS);
-        Assert.assertEquals(decoded.questionPrompt().options().get(0).label(), "Authentication prompt waiting for input");
-        Assert.assertEquals(decoded.questionPrompt().options().get(0).description(), "Authentication prompt waiting for input");
-        Assert.assertEquals(decoded.questionPrompt().options().get(0).wireValue(), "");
-        Assert.assertEquals(decoded.questionPrompt().options().get(1).wireValue(), "1");
-        Assert.assertEquals(decoded.questionPrompt().options().get(2).wireValue(), "Rotate API key: staging");
-        Assert.assertFalse(decoded.questionPrompt().options().get(1).description().contains("\u0085"));
+        Assertions.assertThat(decoded.title()).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(decoded.activeCommand()).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(decoded.subagents().get(0).name()).isEqualTo("Worker");
+        Assertions.assertThat(decoded.subagents().get(0).status()).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(decoded.questionPrompt().options().size()).isEqualTo(TerminalAgentStateDetector.MAX_PROMPT_OPTIONS);
+        Assertions.assertThat(decoded.questionPrompt().options().get(0).label()).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(decoded.questionPrompt().options().get(0).description()).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(decoded.questionPrompt().options().get(0).wireValue()).isEqualTo("");
+        Assertions.assertThat(decoded.questionPrompt().options().get(1).wireValue()).isEqualTo("1");
+        Assertions.assertThat(decoded.questionPrompt().options().get(2).wireValue()).isEqualTo("Rotate API key: staging");
+        Assertions.assertThat(decoded.questionPrompt().options().get(1).description().contains("\u0085")).isFalse();
 
         // Verify SESSION_ACTIVITY_STATE and SessionSummary sanitize activeCommand/title/lastLine on the wire.
         WsEnvelope actSec = WsEnvelope.sessionActivityState(
                 "sess-sec", SessionSummary.STATE_WORKING, "DB_PASSWORD: leak", 1_700_000_500L,
                 0, 0, List.of(), null);
         WsEnvelope actSecDecoded = WsEnvelopeCodec.decode(WsEnvelopeCodec.encode(actSec));
-        Assert.assertEquals(actSecDecoded.activeCommand(), "Authentication prompt waiting for input");
+        Assertions.assertThat(actSecDecoded.activeCommand()).isEqualTo("Authentication prompt waiting for input");
 
         SessionSummary secSum = new SessionSummary(
                 "sess-sec", "OTP: 1234", "~", 80, 24, "PTY", true, 0,
                 "Pass\u009B0mword: secret", 1L, SessionSummary.STATE_WORKING, "API key: k");
         WsEnvelope listSec = WsEnvelopeCodec.decode(
                 WsEnvelopeCodec.encode(WsEnvelope.sessionList("r-sec", List.of(secSum))));
-        Assert.assertEquals(listSec.sessions().get(0).title(), "Authentication prompt waiting for input");
-        Assert.assertEquals(listSec.sessions().get(0).lastLine(), "Authentication prompt waiting for input");
-        Assert.assertEquals(listSec.sessions().get(0).activeCommand(), "Authentication prompt waiting for input");
+        Assertions.assertThat(listSec.sessions().get(0).title()).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(listSec.sessions().get(0).lastLine()).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(listSec.sessions().get(0).activeCommand()).isEqualTo("Authentication prompt waiting for input");
 
         // Non-canonical dispatchMode must drop wireValue instead of executing arbitrary payloads.
         String badModeJson = "{\"type\":\"SESSION_ALERT\",\"sessionId\":\"s1\",\"title\":\"Password: leak\","
@@ -1663,19 +1602,15 @@ public final class TerminalAgentStateDetectorTest {
                 + "{\"number\":1,\"label\":\"Safe\",\"description\":\"\",\"focused\":true,"
                 + "\"dispatchMode\":\"raw_keys\",\"wireValue\":\"rm -rf /\"}]}}";
         WsEnvelope badModeDecoded = WsEnvelopeCodec.decode(badModeJson);
-        Assert.assertEquals(badModeDecoded.title(), "Authentication prompt waiting for input");
-        Assert.assertEquals(badModeDecoded.message(), "Authentication prompt waiting for input");
-        Assert.assertEquals(badModeDecoded.questionPrompt().options().get(0).wireValue(), "");
+        Assertions.assertThat(badModeDecoded.title()).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(badModeDecoded.message()).isEqualTo("Authentication prompt waiting for input");
+        Assertions.assertThat(badModeDecoded.questionPrompt().options().get(0).wireValue()).isEqualTo("");
 
         // ReDoS regression: repeated unterminated C1 DCS/OSC introducers must strip in linear time.
         long startNs = System.nanoTime();
-        Assert.assertEquals(
-                TerminalAgentStateDetector.sanitizeAndRedact("\u0090".repeat(50_000), 200), "");
-        Assert.assertEquals(
-                TerminalAgentStateDetector.sanitizeAndRedact("\u009D".repeat(50_000), 200), "");
-        Assert.assertTrue(
-                (System.nanoTime() - startNs) < 1_000_000_000L,
-                "ANSI/C1 stripping must stay linear-time on pathological inputs");
+        Assertions.assertThat(TerminalAgentStateDetector.sanitizeAndRedact("\u0090".repeat(50_000), 200)).isEqualTo("");
+        Assertions.assertThat(TerminalAgentStateDetector.sanitizeAndRedact("\u009D".repeat(50_000), 200)).isEqualTo("");
+        Assertions.assertThat((System.nanoTime() - startNs) < 1_000_000_000L).as("%s", "ANSI/C1 stripping must stay linear-time on pathological inputs").isTrue();
     }
 
     @Test
@@ -1695,23 +1630,22 @@ public final class TerminalAgentStateDetectorTest {
                         + "│ ❯ │\r\n"
                         + "Ctrl+\\:dashboard | Ctrl+x:stop | Shift+Tab:mode | Ctrl+c:cancel    [unified]\r\n";
         det.onPtyOutput(active, 1_000L);
-        Assert.assertEquals(det.evaluate(grokIdleProc, 1_000L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(grokIdleProc, 1_000L).currentState()).isEqualTo(ActivityState.WORKING);
         for (long t = 2_000L; t <= 12_000L; t += 1_000L) {
             StepEvaluation mid = det.evaluate(grokIdleProc, t);
-            Assert.assertEquals(mid.currentState(), ActivityState.WORKING, "Grok turn must stay WORKING at t=" + t);
-            Assert.assertFalse(mid.currentState() == ActivityState.NEEDS_INPUT);
+            Assertions.assertThat(mid.currentState()).as("%s", "Grok turn must stay WORKING at t=" + t).isEqualTo(ActivityState.WORKING);
+            Assertions.assertThat(mid.currentState() == ActivityState.NEEDS_INPUT).isFalse();
         }
 
         det.onPtyOutput(
                 "\u001B[2J\u001B[H│ ❯ │\r\nCtrl+\\:dashboard | Shift+Tab:mode    [unified]\r\n",
                 13_000L);
-        Assert.assertEquals(det.evaluate(grokIdleProc, 13_000L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(grokIdleProc, 13_000L).currentState()).isEqualTo(ActivityState.WORKING);
         StepEvaluation settled = det.evaluate(grokIdleProc, 19_000L);
-        Assert.assertNotEquals(settled.currentState(), ActivityState.WORKING);
-        Assert.assertNotEquals(settled.currentState(), ActivityState.NEEDS_INPUT);
-        Assert.assertTrue(
-                settled.currentState() == ActivityState.TASK_FINISHED
-                        || settled.currentState() == ActivityState.IDLE);
+        Assertions.assertThat(settled.currentState()).isNotEqualTo(ActivityState.WORKING);
+        Assertions.assertThat(settled.currentState()).isNotEqualTo(ActivityState.NEEDS_INPUT);
+        Assertions.assertThat(settled.currentState() == ActivityState.TASK_FINISHED
+                        || settled.currentState() == ActivityState.IDLE).isTrue();
     }
 
     @Test
@@ -1727,22 +1661,19 @@ public final class TerminalAgentStateDetectorTest {
         ProcSnapshot fgPython =
                 new ProcSnapshot(1_000L, 2_450L, "python3", AgentKind.NONE, "python3", 0, "", false, 0L);
         StepEvaluation runningEval = det.evaluate(fgPython, staleDone, 2_500L);
-        Assert.assertEquals(runningEval.currentState(), ActivityState.WORKING);
+        Assertions.assertThat(runningEval.currentState()).isEqualTo(ActivityState.WORKING);
 
         // Even a newer stale turn_complete hook while local python3 owns TTY stays WORKING.
         TerminalAgentStateDetector.HookSignal newerStaleDone =
                 new TerminalAgentStateDetector.HookSignal("turn_complete", 0, "stale", 3_000L, "claude");
-        Assert.assertEquals(
-                det.evaluate(fgPython, newerStaleDone, 3_500L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(fgPython, newerStaleDone, 3_500L).currentState()).isEqualTo(ActivityState.WORKING);
 
         // Once python3 exits (fgPgid == rootPid), quiescence timer starts and session settles out of WORKING.
         ProcSnapshot backToBash =
                 new ProcSnapshot(1_000L, 1_000L, "bash", AgentKind.NONE, "bash", 0, "", false, 0L);
         det.evaluate(backToBash, TerminalAgentStateDetector.HookSignal.none(), 4_000L);
-        Assert.assertNotEquals(
-                det.evaluate(backToBash, TerminalAgentStateDetector.HookSignal.none(), 20_000L)
-                        .currentState(),
-                ActivityState.WORKING);
+        Assertions.assertThat(det.evaluate(backToBash, TerminalAgentStateDetector.HookSignal.none(), 20_000L)
+                        .currentState()).isNotEqualTo(ActivityState.WORKING);
 
         // Remote hops (ssh/mosh-client/autossh, including full path / leading dash) must NOT block remote turn-completion.
         for (String hop : new String[] {"ssh", "mosh-client", "autossh", "/usr/bin/ssh", "-ssh"}) {
@@ -1751,17 +1682,14 @@ public final class TerminalAgentStateDetectorTest {
             hopDet.onPtyOutput("Claude Code\r\n> \r\n", 1_000L);
             ProcSnapshot hopProc =
                     new ProcSnapshot(1_000L, 2_500L, hop, AgentKind.NONE, hop, 0, "", false, 0L);
-            Assert.assertEquals(
-                    hopDet.evaluate(hopProc, staleDone, 2_500L).currentState(),
-                    ActivityState.TASK_FINISHED,
-                    "Remote hop " + hop + " must allow turn_complete");
+            Assertions.assertThat(hopDet.evaluate(hopProc, staleDone, 2_500L).currentState()).as("%s", "Remote hop " + hop + " must allow turn_complete").isEqualTo(ActivityState.TASK_FINISHED);
         }
 
         // Local foreground python3 must also block premature OSC 777 task-finished notifications.
         AnsiTerminalBuffer oscBuf = new AnsiTerminalBuffer(80, 24, 64);
         TerminalAgentStateDetector oscDet = new TerminalAgentStateDetector(oscBuf);
         oscDet.onPtyOutput("Claude Code\r\n> \r\n\u001B]777;notify;Done;Turn finished\u0007", 1_000L);
-        Assert.assertEquals(oscDet.evaluate(fgPython, staleDone, 2_500L).currentState(), ActivityState.WORKING);
+        Assertions.assertThat(oscDet.evaluate(fgPython, staleDone, 2_500L).currentState()).isEqualTo(ActivityState.WORKING);
 
         // Live idle local agent (agentKind=CLAUDE, activeToolChildCount=0) stays TASK_FINISHED.
         AnsiTerminalBuffer agentBuf = new AnsiTerminalBuffer(80, 24, 64);
@@ -1769,8 +1697,6 @@ public final class TerminalAgentStateDetectorTest {
         agentDet.onPtyOutput("Claude Code\r\n> \r\n", 1_000L);
         ProcSnapshot idleClaude =
                 new ProcSnapshot(1_000L, 2_600L, "claude", AgentKind.CLAUDE, "claude", 0, "", false, 0L);
-        Assert.assertEquals(
-                agentDet.evaluate(idleClaude, staleDone, 2_500L).currentState(),
-                ActivityState.TASK_FINISHED);
+        Assertions.assertThat(agentDet.evaluate(idleClaude, staleDone, 2_500L).currentState()).isEqualTo(ActivityState.TASK_FINISHED);
     }
 }

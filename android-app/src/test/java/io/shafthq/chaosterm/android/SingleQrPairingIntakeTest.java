@@ -1,7 +1,7 @@
 package io.shafthq.chaosterm.android;
 
 import io.shafthq.chaosterm.core.SingleQrPairingCodec;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 public final class SingleQrPairingIntakeTest {
@@ -13,10 +13,10 @@ public final class SingleQrPairingIntakeTest {
         String uri =
                 SingleQrPairingCodec.encode(
                         new SingleQrPairingCodec.Payload(next, current, "", "chaosterm"));
-        Assert.assertTrue(SingleQrPairingIntake.preservesExistingPin(uri, current));
+        Assertions.assertThat(SingleQrPairingIntake.preservesExistingPin(uri, current)).isTrue();
         SingleQrPairingCodec.Payload payload = SingleQrPairingIntake.parse(uri);
-        Assert.assertEquals(payload.serverSpkiSha256Hex(), next);
-        Assert.assertEquals(payload.nextServerSpkiSha256Hex(), current);
+        Assertions.assertThat(payload.serverSpkiSha256Hex()).isEqualTo(next);
+        Assertions.assertThat(payload.nextServerSpkiSha256Hex()).isEqualTo(current);
     }
 
     @Test
@@ -28,12 +28,9 @@ public final class SingleQrPairingIntakeTest {
                                 "",
                                 "",
                                 "chaosterm"));
-        Assert.assertFalse(
-                SingleQrPairingIntake.preservesExistingPin(
-                        uri, AndroidLockConfig.PINNED_CHAOS_SPKI_SHA256_HEX));
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> SingleQrPairingIntake.parse(uri + "&password=nope"));
+        Assertions.assertThat(SingleQrPairingIntake.preservesExistingPin(
+                        uri, AndroidLockConfig.PINNED_CHAOS_SPKI_SHA256_HEX)).isFalse();
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> SingleQrPairingIntake.parse(uri + "&password=nope"));
     }
 
     @Test
@@ -45,10 +42,10 @@ public final class SingleQrPairingIntakeTest {
                         new SingleQrPairingCodec.Payload(
                                 next, current, "", "chaosterm", "10.0.0.8", 9443));
         SingleQrPairingCodec.Payload payload = SingleQrPairingIntake.acceptLivePayload(uri, current);
-        Assert.assertTrue(SingleQrPairingIntake.preservesExistingPin(uri, current));
-        Assert.assertEquals(payload.serverSpkiSha256Hex(), next);
-        Assert.assertEquals(payload.host(), "10.0.0.8");
-        Assert.assertEquals(payload.port(), 9443);
+        Assertions.assertThat(SingleQrPairingIntake.preservesExistingPin(uri, current)).isTrue();
+        Assertions.assertThat(payload.serverSpkiSha256Hex()).isEqualTo(next);
+        Assertions.assertThat(payload.host()).isEqualTo("10.0.0.8");
+        Assertions.assertThat(payload.port()).isEqualTo(9443);
 
         String unrelated =
                 SingleQrPairingCodec.encode(
@@ -57,14 +54,10 @@ public final class SingleQrPairingIntakeTest {
                                 "",
                                 "",
                                 "chaosterm"));
-        Assert.assertThrows(
-                IllegalArgumentException.class,
-                () -> SingleQrPairingIntake.acceptLivePayload(unrelated, current));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> SingleQrPairingIntake.acceptLivePayload(unrelated, current));
         SingleQrPairingCodec.Payload firstUse =
                 SingleQrPairingIntake.acceptLivePayload(
                         unrelated, AndroidLockConfig.PINNED_CHAOS_SPKI_SHA256_HEX);
-        Assert.assertEquals(
-                firstUse.serverSpkiSha256Hex(),
-                "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
+        Assertions.assertThat(firstUse.serverSpkiSha256Hex()).isEqualTo("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
     }
 }

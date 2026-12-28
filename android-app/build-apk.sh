@@ -916,12 +916,18 @@ PY
     }
 
     PINNED_TESTNG_VERSION="$(pick_pom_property testng.version || true)"
+    PINNED_ASSERTJ_VERSION="$(pick_pom_property assertj.version || true)"
     if [ -n "$PINNED_TESTNG_VERSION" ]; then
       TESTNG_JAR="$(pick_pinned_jar testng "$PINNED_TESTNG_VERSION" "$M2_REPO/org/testng/testng" || true)"
     else
       TESTNG_JAR="$(pick_latest_jar testng "$M2_REPO/org/testng/testng" || true)"
     fi
-    if [ -z "$TESTNG_JAR" ] && command -v mvn >/dev/null 2>&1; then
+    if [ -n "$PINNED_ASSERTJ_VERSION" ]; then
+      ASSERTJ_JAR="$(pick_pinned_jar assertj-core "$PINNED_ASSERTJ_VERSION" "$M2_REPO/org/assertj/assertj-core" || true)"
+    else
+      ASSERTJ_JAR="$(pick_latest_jar assertj-core "$M2_REPO/org/assertj/assertj-core" || true)"
+    fi
+    if { [ -z "$TESTNG_JAR" ] || [ -z "$ASSERTJ_JAR" ]; } && command -v mvn >/dev/null 2>&1; then
       MVN_TEST_LOG="$BUILD_DIR/mvn-test-compile.log"
       if ! run_mvn -B -ntp "-Dmaven.repo.local=$(to_host_path "$M2_REPO")" -f "$(to_host_path "$REPO_ROOT/pom.xml")" -pl protocol-core test-compile >"$MVN_TEST_LOG" 2>&1; then
         cat "$MVN_TEST_LOG" >&2
@@ -932,12 +938,25 @@ PY
       else
         TESTNG_JAR="$(pick_latest_jar testng "$M2_REPO/org/testng/testng" || true)"
       fi
+      if [ -n "$PINNED_ASSERTJ_VERSION" ]; then
+        ASSERTJ_JAR="$(pick_pinned_jar assertj-core "$PINNED_ASSERTJ_VERSION" "$M2_REPO/org/assertj/assertj-core" || true)"
+      else
+        ASSERTJ_JAR="$(pick_latest_jar assertj-core "$M2_REPO/org/assertj/assertj-core" || true)"
+      fi
     fi
     if [ -z "$TESTNG_JAR" ]; then
       if [ -n "$PINNED_TESTNG_VERSION" ]; then
         echo "ERROR: Could not locate pinned TestNG JAR testng-${PINNED_TESTNG_VERSION}.jar under $M2_REPO for --run-jvm-tests." >&2
       else
         echo "ERROR: Could not locate TestNG JAR under $M2_REPO for --run-jvm-tests." >&2
+      fi
+      exit 1
+    fi
+    if [ -z "$ASSERTJ_JAR" ]; then
+      if [ -n "$PINNED_ASSERTJ_VERSION" ]; then
+        echo "ERROR: Could not locate pinned AssertJ JAR assertj-core-${PINNED_ASSERTJ_VERSION}.jar under $M2_REPO for --run-jvm-tests." >&2
+      else
+        echo "ERROR: Could not locate AssertJ JAR under $M2_REPO for --run-jvm-tests." >&2
       fi
       exit 1
     fi
@@ -962,9 +981,11 @@ PY
       SLF4J_SIMPLE_JAR="$(pick_latest_jar slf4j-simple "$M2_REPO/org/slf4j/slf4j-simple" || true)"
     fi
     JQUERY_JAR="$(pick_latest_jar jquery "$M2_REPO/org/webjars/jquery" || true)"
+    BYTE_BUDDY_JAR="$(pick_latest_jar byte-buddy "$M2_REPO/net/bytebuddy/byte-buddy" || true)"
+    JSPECIFY_JAR="$(pick_latest_jar jspecify "$M2_REPO/org/jspecify/jspecify" || true)"
 
-    TEST_CP="$(to_host_path "$CLASSES_DIR")${CP_SEP}$(to_host_path "$CHAOSTERM_CORE_CLASSES")${CP_SEP}$(to_host_path "$ANDROID_JAR")${CP_SEP}$(to_host_path "$TESTNG_JAR")"
-    for extra_jar in "$JCOMMANDER_JAR" "$SLF4J_API_JAR" "$SLF4J_SIMPLE_JAR" "$JQUERY_JAR"; do
+    TEST_CP="$(to_host_path "$CLASSES_DIR")${CP_SEP}$(to_host_path "$CHAOSTERM_CORE_CLASSES")${CP_SEP}$(to_host_path "$ANDROID_JAR")${CP_SEP}$(to_host_path "$TESTNG_JAR")${CP_SEP}$(to_host_path "$ASSERTJ_JAR")"
+    for extra_jar in "$JCOMMANDER_JAR" "$SLF4J_API_JAR" "$SLF4J_SIMPLE_JAR" "$JQUERY_JAR" "$BYTE_BUDDY_JAR" "$JSPECIFY_JAR"; do
       if [ -n "$extra_jar" ]; then
         extra_jar_posix="$(to_posix_path "$extra_jar")"
         if [ -f "$extra_jar_posix" ]; then

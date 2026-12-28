@@ -2,7 +2,7 @@ package io.shafthq.chaosterm.core;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -12,34 +12,34 @@ public final class AnsiTerminalTextSupportTest {
 
     @Test
     public void isPurePrintableAsciiChecksBoundaries() {
-        Assert.assertTrue(AnsiTerminalTextSupport.isPurePrintableAscii(""));
-        Assert.assertTrue(AnsiTerminalTextSupport.isPurePrintableAscii(" "));
-        Assert.assertTrue(AnsiTerminalTextSupport.isPurePrintableAscii("~"));
-        Assert.assertTrue(AnsiTerminalTextSupport.isPurePrintableAscii("Hello, 0123456789! ~"));
+        Assertions.assertThat(AnsiTerminalTextSupport.isPurePrintableAscii("")).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isPurePrintableAscii(" ")).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isPurePrintableAscii("~")).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isPurePrintableAscii("Hello, 0123456789! ~")).isTrue();
 
-        Assert.assertFalse(AnsiTerminalTextSupport.isPurePrintableAscii("\0"));
-        Assert.assertFalse(AnsiTerminalTextSupport.isPurePrintableAscii("\u001F"));
-        Assert.assertFalse(AnsiTerminalTextSupport.isPurePrintableAscii("a\tb"));
-        Assert.assertFalse(AnsiTerminalTextSupport.isPurePrintableAscii("a\nb"));
-        Assert.assertFalse(AnsiTerminalTextSupport.isPurePrintableAscii("\u001B[31m"));
-        Assert.assertFalse(AnsiTerminalTextSupport.isPurePrintableAscii("\u007F"));
-        Assert.assertFalse(AnsiTerminalTextSupport.isPurePrintableAscii("\u0080"));
-        Assert.assertFalse(AnsiTerminalTextSupport.isPurePrintableAscii("caf\u00E9"));
-        Assert.assertFalse(AnsiTerminalTextSupport.isPurePrintableAscii("\uD83D\uDE80"));
+        Assertions.assertThat(AnsiTerminalTextSupport.isPurePrintableAscii("\0")).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isPurePrintableAscii("\u001F")).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isPurePrintableAscii("a\tb")).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isPurePrintableAscii("a\nb")).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isPurePrintableAscii("\u001B[31m")).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isPurePrintableAscii("\u007F")).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isPurePrintableAscii("\u0080")).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isPurePrintableAscii("caf\u00E9")).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isPurePrintableAscii("\uD83D\uDE80")).isFalse();
     }
 
     @Test
     public void decodeOsc99SingleChunkHandlesPlainValidUtf8AndMalformedBase64() {
-        Assert.assertEquals(AnsiTerminalTextSupport.decodeOsc99SingleChunk("SGVsbG8=", false), "SGVsbG8=");
-        Assert.assertEquals(AnsiTerminalTextSupport.decodeOsc99SingleChunk("", true), "");
-        Assert.assertEquals(AnsiTerminalTextSupport.decodeOsc99SingleChunk("  SGVsbG8=\n", true), "Hello");
+        Assertions.assertThat(AnsiTerminalTextSupport.decodeOsc99SingleChunk("SGVsbG8=", false)).isEqualTo("SGVsbG8=");
+        Assertions.assertThat(AnsiTerminalTextSupport.decodeOsc99SingleChunk("", true)).isEqualTo("");
+        Assertions.assertThat(AnsiTerminalTextSupport.decodeOsc99SingleChunk("  SGVsbG8=\n", true)).isEqualTo("Hello");
 
         String utf8 = "caf\u00E9 \uD83D\uDE80";
         String encoded = Base64.getEncoder().encodeToString(utf8.getBytes(StandardCharsets.UTF_8));
-        Assert.assertEquals(AnsiTerminalTextSupport.decodeOsc99SingleChunk(encoded, true), utf8);
+        Assertions.assertThat(AnsiTerminalTextSupport.decodeOsc99SingleChunk(encoded, true)).isEqualTo(utf8);
 
         String malformed = "!!!not-base64!!!";
-        Assert.assertEquals(AnsiTerminalTextSupport.decodeOsc99SingleChunk(malformed, true), malformed);
+        Assertions.assertThat(AnsiTerminalTextSupport.decodeOsc99SingleChunk(malformed, true)).isEqualTo(malformed);
     }
 
     @Test
@@ -52,8 +52,8 @@ public final class AnsiTerminalTextSupportTest {
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(target, pending, "defg", false, true, 5);
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(target, pending, "hij", false, true, 5);
 
-        Assert.assertEquals(target.toString(), "abcde");
-        Assert.assertEquals(pending.length(), 0);
+        Assertions.assertThat(target.toString()).isEqualTo("abcde");
+        Assertions.assertThat(pending.length()).isEqualTo(0);
     }
 
     @Test
@@ -62,27 +62,27 @@ public final class AnsiTerminalTextSupportTest {
         StringBuilder singlePending = new StringBuilder();
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(
                 singleTarget, singlePending, "  SGVsbG8= ", true, true, 4);
-        Assert.assertEquals(singleTarget.toString(), "Hell");
-        Assert.assertEquals(singlePending.length(), 0);
+        Assertions.assertThat(singleTarget.toString()).isEqualTo("Hell");
+        Assertions.assertThat(singlePending.length()).isEqualTo(0);
 
         // Stream-split "Hello, world!" ("SGVsbG8sIHdvcmxkIQ==") across non-quad boundaries.
         StringBuilder target = new StringBuilder();
         StringBuilder pending = new StringBuilder();
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(target, pending, "   ", true, false, 64);
-        Assert.assertEquals(target.length(), 0);
-        Assert.assertEquals(pending.length(), 0);
+        Assertions.assertThat(target.length()).isEqualTo(0);
+        Assertions.assertThat(pending.length()).isEqualTo(0);
 
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(target, pending, "SGVsb", true, false, 64);
-        Assert.assertEquals(target.toString(), "Hel");
-        Assert.assertEquals(pending.toString(), "b");
+        Assertions.assertThat(target.toString()).isEqualTo("Hel");
+        Assertions.assertThat(pending.toString()).isEqualTo("b");
 
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(target, pending, "G8sIHdvcm", true, false, 64);
-        Assert.assertEquals(target.toString(), "Hello, wo");
-        Assert.assertEquals(pending.toString(), "cm");
+        Assertions.assertThat(target.toString()).isEqualTo("Hello, wo");
+        Assertions.assertThat(pending.toString()).isEqualTo("cm");
 
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(target, pending, "xkIQ==", true, true, 64);
-        Assert.assertEquals(target.toString(), "Hello, world!");
-        Assert.assertEquals(pending.length(), 0);
+        Assertions.assertThat(target.toString()).isEqualTo("Hello, world!");
+        Assertions.assertThat(pending.length()).isEqualTo(0);
     }
 
     @Test
@@ -91,28 +91,28 @@ public final class AnsiTerminalTextSupportTest {
         StringBuilder pending = new StringBuilder();
 
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(target, pending, "SGVsb", true, false, 64);
-        Assert.assertEquals(target.toString(), "Hel");
-        Assert.assertEquals(pending.toString(), "b");
+        Assertions.assertThat(target.toString()).isEqualTo("Hel");
+        Assertions.assertThat(pending.toString()).isEqualTo("b");
 
         // Padding '=' present before finalChunk=true must wait for finalChunk.
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(target, pending, "G8=", true, false, 64);
-        Assert.assertEquals(target.toString(), "Hel");
-        Assert.assertEquals(pending.toString(), "bG8=");
+        Assertions.assertThat(target.toString()).isEqualTo("Hel");
+        Assertions.assertThat(pending.toString()).isEqualTo("bG8=");
 
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(target, pending, "", true, true, 64);
-        Assert.assertEquals(target.toString(), "Hello");
-        Assert.assertEquals(pending.length(), 0);
+        Assertions.assertThat(target.toString()).isEqualTo("Hello");
+        Assertions.assertThat(pending.length()).isEqualTo(0);
 
         // Malformed intermediate full-quad waits until final chunk, which clears pendingB64.
         StringBuilder badTarget = new StringBuilder();
         StringBuilder badPending = new StringBuilder();
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(badTarget, badPending, "!!!!", true, false, 64);
-        Assert.assertEquals(badTarget.length(), 0);
-        Assert.assertEquals(badPending.toString(), "!!!!");
+        Assertions.assertThat(badTarget.length()).isEqualTo(0);
+        Assertions.assertThat(badPending.toString()).isEqualTo("!!!!");
 
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(badTarget, badPending, "!", true, true, 64);
-        Assert.assertEquals(badTarget.length(), 0);
-        Assert.assertEquals(badPending.length(), 0);
+        Assertions.assertThat(badTarget.length()).isEqualTo(0);
+        Assertions.assertThat(badPending.length()).isEqualTo(0);
 
         // pendingB64 stops accepting chunks once length reaches maxOscChars * 2.
         StringBuilder capTarget = new StringBuilder();
@@ -120,99 +120,99 @@ public final class AnsiTerminalTextSupportTest {
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(capTarget, capPending, "!", true, false, 4);
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(capTarget, capPending, "123456789", true, false, 4);
         int lenAtCap = capPending.length();
-        Assert.assertEquals(lenAtCap, 8, "pendingB64 must clamp to maxOscChars * 2 on chunk boundaries");
+        Assertions.assertThat(lenAtCap).as("%s", "pendingB64 must clamp to maxOscChars * 2 on chunk boundaries").isEqualTo(8);
         AnsiTerminalTextSupport.appendOsc99ChunkToDraft(capTarget, capPending, "zzzz", true, false, 4);
-        Assert.assertEquals(capPending.length(), 8);
+        Assertions.assertThat(capPending.length()).isEqualTo(8);
     }
 
     @Test
     public void emojiAndScriptPredicatesMatchBoundaries() {
-        Assert.assertFalse(AnsiTerminalTextSupport.isRegionalIndicator(0x1F1E5));
-        Assert.assertTrue(AnsiTerminalTextSupport.isRegionalIndicator(0x1F1E6));
-        Assert.assertTrue(AnsiTerminalTextSupport.isRegionalIndicator(0x1F1FF));
-        Assert.assertFalse(AnsiTerminalTextSupport.isRegionalIndicator(0x1F200));
+        Assertions.assertThat(AnsiTerminalTextSupport.isRegionalIndicator(0x1F1E5)).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isRegionalIndicator(0x1F1E6)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isRegionalIndicator(0x1F1FF)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isRegionalIndicator(0x1F200)).isFalse();
 
-        Assert.assertFalse(AnsiTerminalTextSupport.isSkinToneModifier(0x1F3FA));
-        Assert.assertTrue(AnsiTerminalTextSupport.isSkinToneModifier(0x1F3FB));
-        Assert.assertTrue(AnsiTerminalTextSupport.isSkinToneModifier(0x1F3FF));
-        Assert.assertFalse(AnsiTerminalTextSupport.isSkinToneModifier(0x1F400));
+        Assertions.assertThat(AnsiTerminalTextSupport.isSkinToneModifier(0x1F3FA)).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isSkinToneModifier(0x1F3FB)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isSkinToneModifier(0x1F3FF)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isSkinToneModifier(0x1F400)).isFalse();
 
-        Assert.assertFalse(AnsiTerminalTextSupport.isEmojiCapableBase(0x25FF));
-        Assert.assertTrue(AnsiTerminalTextSupport.isEmojiCapableBase(0x2600));
-        Assert.assertTrue(AnsiTerminalTextSupport.isEmojiCapableBase(0x27BF));
-        Assert.assertFalse(AnsiTerminalTextSupport.isEmojiCapableBase(0x27C0));
-        Assert.assertTrue(AnsiTerminalTextSupport.isEmojiCapableBase(0x2B50));
-        Assert.assertTrue(AnsiTerminalTextSupport.isEmojiCapableBase(0x1F1E6));
-        Assert.assertTrue(AnsiTerminalTextSupport.isEmojiCapableBase(0x1FAFF));
-        Assert.assertFalse(AnsiTerminalTextSupport.isEmojiCapableBase(0x1FB00));
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiCapableBase(0x25FF)).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiCapableBase(0x2600)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiCapableBase(0x27BF)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiCapableBase(0x27C0)).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiCapableBase(0x2B50)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiCapableBase(0x1F1E6)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiCapableBase(0x1FAFF)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiCapableBase(0x1FB00)).isFalse();
 
-        Assert.assertFalse(AnsiTerminalTextSupport.isEmojiModifierBase(0x261C));
-        Assert.assertTrue(AnsiTerminalTextSupport.isEmojiModifierBase(0x261D));
-        Assert.assertTrue(AnsiTerminalTextSupport.isEmojiModifierBase(0x26F9));
-        Assert.assertTrue(AnsiTerminalTextSupport.isEmojiModifierBase(0x270A));
-        Assert.assertTrue(AnsiTerminalTextSupport.isEmojiModifierBase(0x270D));
-        Assert.assertFalse(AnsiTerminalTextSupport.isEmojiModifierBase(0x270E));
-        Assert.assertTrue(AnsiTerminalTextSupport.isEmojiModifierBase(0x1F44B));
-        Assert.assertTrue(AnsiTerminalTextSupport.isEmojiModifierBase(0x1F468));
-        Assert.assertTrue(AnsiTerminalTextSupport.isEmojiModifierBase(0x1F9D1));
-        Assert.assertTrue(AnsiTerminalTextSupport.isEmojiModifierBase(0x1FAF8));
-        Assert.assertFalse(AnsiTerminalTextSupport.isEmojiModifierBase(0x1FAF9));
-        Assert.assertFalse(AnsiTerminalTextSupport.isEmojiModifierBase('a'));
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiModifierBase(0x261C)).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiModifierBase(0x261D)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiModifierBase(0x26F9)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiModifierBase(0x270A)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiModifierBase(0x270D)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiModifierBase(0x270E)).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiModifierBase(0x1F44B)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiModifierBase(0x1F468)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiModifierBase(0x1F9D1)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiModifierBase(0x1FAF8)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiModifierBase(0x1FAF9)).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isEmojiModifierBase('a')).isFalse();
 
-        Assert.assertTrue(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x00A9));
-        Assert.assertTrue(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x00AE));
-        Assert.assertTrue(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x203C));
-        Assert.assertTrue(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x2194));
-        Assert.assertTrue(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x21AA));
-        Assert.assertTrue(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x231A));
-        Assert.assertTrue(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x2B05));
-        Assert.assertTrue(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x2B55));
-        Assert.assertTrue(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x3030));
-        Assert.assertTrue(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x3299));
-        Assert.assertTrue(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x1F000));
-        Assert.assertTrue(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x1FAFF));
-        Assert.assertFalse(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x00A8));
-        Assert.assertFalse(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x2193));
-        Assert.assertFalse(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x21AB));
-        Assert.assertFalse(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x1EFFF));
-        Assert.assertFalse(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x1FB00));
+        Assertions.assertThat(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x00A9)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x00AE)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x203C)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x2194)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x21AA)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x231A)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x2B05)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x2B55)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x3030)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x3299)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x1F000)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x1FAFF)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x00A8)).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x2193)).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x21AB)).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x1EFFF)).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isVs16EmojiWidenable(0x1FB00)).isFalse();
 
-        Assert.assertTrue(AnsiTerminalTextSupport.isZwjJoinableEmoji(0x2600));
-        Assert.assertTrue(AnsiTerminalTextSupport.isZwjJoinableEmoji(0x00A9));
-        Assert.assertTrue(AnsiTerminalTextSupport.isZwjJoinableEmoji(0x1F680));
-        Assert.assertFalse(AnsiTerminalTextSupport.isZwjJoinableEmoji('A'));
-        Assert.assertFalse(AnsiTerminalTextSupport.isZwjJoinableEmoji(0x0627));
+        Assertions.assertThat(AnsiTerminalTextSupport.isZwjJoinableEmoji(0x2600)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isZwjJoinableEmoji(0x00A9)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isZwjJoinableEmoji(0x1F680)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isZwjJoinableEmoji('A')).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isZwjJoinableEmoji(0x0627)).isFalse();
 
-        Assert.assertFalse(AnsiTerminalTextSupport.isCursiveScriptJoinable(0x05FF));
-        Assert.assertTrue(AnsiTerminalTextSupport.isCursiveScriptJoinable(0x0600));
-        Assert.assertTrue(AnsiTerminalTextSupport.isCursiveScriptJoinable(0x08FF));
-        Assert.assertTrue(AnsiTerminalTextSupport.isCursiveScriptJoinable(0x0900));
-        Assert.assertTrue(AnsiTerminalTextSupport.isCursiveScriptJoinable(0x0DFF));
-        Assert.assertFalse(AnsiTerminalTextSupport.isCursiveScriptJoinable(0x0E00));
+        Assertions.assertThat(AnsiTerminalTextSupport.isCursiveScriptJoinable(0x05FF)).isFalse();
+        Assertions.assertThat(AnsiTerminalTextSupport.isCursiveScriptJoinable(0x0600)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isCursiveScriptJoinable(0x08FF)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isCursiveScriptJoinable(0x0900)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isCursiveScriptJoinable(0x0DFF)).isTrue();
+        Assertions.assertThat(AnsiTerminalTextSupport.isCursiveScriptJoinable(0x0E00)).isFalse();
     }
 
     @Test
     public void wcwidthCoversControlsZeroWidthNarrowAndWideCodePoints() {
         // C0, DEL, C1 controls
         for (int cp : new int[]{0x00, 0x07, 0x0A, 0x1B, 0x1F, 0x7F, 0x80, 0x9F}) {
-            Assert.assertEquals(AnsiTerminalTextSupport.wcwidth(cp), 0, "Expected 0 for U+" + Integer.toHexString(cp));
+            Assertions.assertThat(AnsiTerminalTextSupport.wcwidth(cp)).as("%s", "Expected 0 for U+" + Integer.toHexString(cp)).isEqualTo(0);
         }
         // Zero-width joiners, variation selectors, Hangul fillers, BOM, combining/enclosing/format
         for (int cp : new int[]{0x0301, 0x0600, 0x1160, 0x11FF, 0x200B, 0x200D, 0x200F, 0x20DD,
                 0xFE00, 0xFE0F, 0xFEFF, 0xE0100, 0xE01EF}) {
-            Assert.assertEquals(AnsiTerminalTextSupport.wcwidth(cp), 0, "Expected 0 for U+" + Integer.toHexString(cp));
+            Assertions.assertThat(AnsiTerminalTextSupport.wcwidth(cp)).as("%s", "Expected 0 for U+" + Integer.toHexString(cp)).isEqualTo(0);
         }
         // Narrow printable ASCII, soft hyphen, Latin-1, Cyrillic, Arabic, boundary non-wide
         for (int cp : new int[]{0x20, 'A', 0x7E, 0x00AD, 0x00E9, 0x0416, 0x0627,
                 0x10FF, 0x2319, 0x2BF0, 0xFF61, 0x1F005}) {
-            Assert.assertEquals(AnsiTerminalTextSupport.wcwidth(cp), 1, "Expected 1 for U+" + Integer.toHexString(cp));
+            Assertions.assertThat(AnsiTerminalTextSupport.wcwidth(cp)).as("%s", "Expected 1 for U+" + Integer.toHexString(cp)).isEqualTo(1);
         }
         // Wide Hangul, symbols, CJK, fullwidth, emoji, SIP/TIP
         for (int cp : new int[]{0x1100, 0x115F, 0x231A, 0x231B, 0x2329, 0x23E9, 0x2615,
                 0x2705, 0x2B50, 0x2B55, 0x2E80, 0x3040, 0x4E00, 0xAC00, 0xD7A3,
                 0xFF01, 0xFF60, 0xFFE0, 0xFFE6, 0x1F004, 0x1F1E6, 0x1F600, 0x1F680,
                 0x1F900, 0x1FA70, 0x1FAFF, 0x20000, 0x30000}) {
-            Assert.assertEquals(AnsiTerminalTextSupport.wcwidth(cp), 2, "Expected 2 for U+" + Integer.toHexString(cp));
+            Assertions.assertThat(AnsiTerminalTextSupport.wcwidth(cp)).as("%s", "Expected 2 for U+" + Integer.toHexString(cp)).isEqualTo(2);
         }
     }
 
@@ -220,21 +220,21 @@ public final class AnsiTerminalTextSupportTest {
     public void resolveCursorClusterHandlesAsciiCombiningWideFlagsZwjVs16SkinToneAndSurrogates() {
         // Empty string and negative column
         AnsiTerminalBuffer.CursorClusterHit empty = AnsiTerminalTextSupport.resolveCursorCluster("", 3);
-        Assert.assertFalse(empty.matched());
-        Assert.assertEquals(empty.start(), -1);
-        Assert.assertEquals(empty.end(), -1);
-        Assert.assertEquals(empty.padSpaces(), 3);
+        Assertions.assertThat(empty.matched()).isFalse();
+        Assertions.assertThat(empty.start()).isEqualTo(-1);
+        Assertions.assertThat(empty.end()).isEqualTo(-1);
+        Assertions.assertThat(empty.padSpaces()).isEqualTo(3);
 
         AnsiTerminalBuffer.CursorClusterHit neg = AnsiTerminalTextSupport.resolveCursorCluster("ab", -1);
-        Assert.assertFalse(neg.matched());
-        Assert.assertEquals(neg.padSpaces(), 0);
+        Assertions.assertThat(neg.matched()).isFalse();
+        Assertions.assertThat(neg.padSpaces()).isEqualTo(0);
 
         // ASCII
         assertHit(AnsiTerminalTextSupport.resolveCursorCluster("abc", 0), 0, 1);
         assertHit(AnsiTerminalTextSupport.resolveCursorCluster("abc", 2), 2, 3);
         AnsiTerminalBuffer.CursorClusterHit past = AnsiTerminalTextSupport.resolveCursorCluster("abc", 5);
-        Assert.assertFalse(past.matched());
-        Assert.assertEquals(past.padSpaces(), 2);
+        Assertions.assertThat(past.matched()).isFalse();
+        Assertions.assertThat(past.padSpaces()).isEqualTo(2);
 
         // Combining mark
         assertHit(AnsiTerminalTextSupport.resolveCursorCluster("e\u0301x", 0), 0, 2);
@@ -245,8 +245,8 @@ public final class AnsiTerminalTextSupportTest {
         assertHit(AnsiTerminalTextSupport.resolveCursorCluster("\u4E2Da", 1), 0, 1);
         assertHit(AnsiTerminalTextSupport.resolveCursorCluster("\u4E2Da", 2), 1, 2);
         AnsiTerminalBuffer.CursorClusterHit pastWide = AnsiTerminalTextSupport.resolveCursorCluster("\u4E2Da", 4);
-        Assert.assertFalse(pastWide.matched());
-        Assert.assertEquals(pastWide.padSpaces(), 1);
+        Assertions.assertThat(pastWide.matched()).isFalse();
+        Assertions.assertThat(pastWide.padSpaces()).isEqualTo(1);
 
         // Regional Indicator flag pair (US flag) vs unpaired Regional Indicator
         String usFlag = "\uD83C\uDDFA\uD83C\uDDF8x";
@@ -298,67 +298,67 @@ public final class AnsiTerminalTextSupportTest {
 
     @Test
     public void numericParsingAndClampingHandleBoundaries() {
-        Assert.assertEquals(AnsiTerminalTextSupport.parseSingleParam(null, 7), 7);
-        Assert.assertEquals(AnsiTerminalTextSupport.parseSingleParam("", 7), 7);
-        Assert.assertEquals(AnsiTerminalTextSupport.parseSingleParam("12", 7), 12);
-        Assert.assertEquals(AnsiTerminalTextSupport.parseSingleParam("12;34;56", 7), 12);
-        Assert.assertEquals(AnsiTerminalTextSupport.parseSingleParam(";34", 7), 7);
-        Assert.assertEquals(AnsiTerminalTextSupport.parseSingleParam("abc", 7), 7);
-        Assert.assertEquals(AnsiTerminalTextSupport.parseSingleParam("-5", 7), 7);
-        Assert.assertEquals(AnsiTerminalTextSupport.parseSingleParam("0", 7), 0);
+        Assertions.assertThat(AnsiTerminalTextSupport.parseSingleParam(null, 7)).isEqualTo(7);
+        Assertions.assertThat(AnsiTerminalTextSupport.parseSingleParam("", 7)).isEqualTo(7);
+        Assertions.assertThat(AnsiTerminalTextSupport.parseSingleParam("12", 7)).isEqualTo(12);
+        Assertions.assertThat(AnsiTerminalTextSupport.parseSingleParam("12;34;56", 7)).isEqualTo(12);
+        Assertions.assertThat(AnsiTerminalTextSupport.parseSingleParam(";34", 7)).isEqualTo(7);
+        Assertions.assertThat(AnsiTerminalTextSupport.parseSingleParam("abc", 7)).isEqualTo(7);
+        Assertions.assertThat(AnsiTerminalTextSupport.parseSingleParam("-5", 7)).isEqualTo(7);
+        Assertions.assertThat(AnsiTerminalTextSupport.parseSingleParam("0", 7)).isEqualTo(0);
 
-        Assert.assertEquals(AnsiTerminalTextSupport.parseNonNegativeInt(null, 9), 9);
-        Assert.assertEquals(AnsiTerminalTextSupport.parseNonNegativeInt("", 9), 9);
-        Assert.assertEquals(AnsiTerminalTextSupport.parseNonNegativeInt("-1", 9), 9);
-        Assert.assertEquals(AnsiTerminalTextSupport.parseNonNegativeInt("12a", 9), 9);
-        Assert.assertEquals(AnsiTerminalTextSupport.parseNonNegativeInt(" 5", 9), 9);
-        Assert.assertEquals(AnsiTerminalTextSupport.parseNonNegativeInt("0", 9), 0);
-        Assert.assertEquals(AnsiTerminalTextSupport.parseNonNegativeInt("42", 9), 42);
-        Assert.assertEquals(AnsiTerminalTextSupport.parseNonNegativeInt("999999999", 9), 1_000_000);
+        Assertions.assertThat(AnsiTerminalTextSupport.parseNonNegativeInt(null, 9)).isEqualTo(9);
+        Assertions.assertThat(AnsiTerminalTextSupport.parseNonNegativeInt("", 9)).isEqualTo(9);
+        Assertions.assertThat(AnsiTerminalTextSupport.parseNonNegativeInt("-1", 9)).isEqualTo(9);
+        Assertions.assertThat(AnsiTerminalTextSupport.parseNonNegativeInt("12a", 9)).isEqualTo(9);
+        Assertions.assertThat(AnsiTerminalTextSupport.parseNonNegativeInt(" 5", 9)).isEqualTo(9);
+        Assertions.assertThat(AnsiTerminalTextSupport.parseNonNegativeInt("0", 9)).isEqualTo(0);
+        Assertions.assertThat(AnsiTerminalTextSupport.parseNonNegativeInt("42", 9)).isEqualTo(42);
+        Assertions.assertThat(AnsiTerminalTextSupport.parseNonNegativeInt("999999999", 9)).isEqualTo(1_000_000);
 
-        Assert.assertEquals(AnsiTerminalTextSupport.clampRange(-5, 0, 10), 0);
-        Assert.assertEquals(AnsiTerminalTextSupport.clampRange(0, 0, 10), 0);
-        Assert.assertEquals(AnsiTerminalTextSupport.clampRange(4, 0, 10), 4);
-        Assert.assertEquals(AnsiTerminalTextSupport.clampRange(10, 0, 10), 10);
-        Assert.assertEquals(AnsiTerminalTextSupport.clampRange(99, 0, 10), 10);
+        Assertions.assertThat(AnsiTerminalTextSupport.clampRange(-5, 0, 10)).isEqualTo(0);
+        Assertions.assertThat(AnsiTerminalTextSupport.clampRange(0, 0, 10)).isEqualTo(0);
+        Assertions.assertThat(AnsiTerminalTextSupport.clampRange(4, 0, 10)).isEqualTo(4);
+        Assertions.assertThat(AnsiTerminalTextSupport.clampRange(10, 0, 10)).isEqualTo(10);
+        Assertions.assertThat(AnsiTerminalTextSupport.clampRange(99, 0, 10)).isEqualTo(10);
     }
 
     @Test
     public void buildXterm256PaletteMatchesStandardRampAndReturnsFreshArray() {
         int[] p1 = AnsiTerminalTextSupport.buildXterm256Palette();
-        Assert.assertEquals(p1.length, 256);
+        Assertions.assertThat(p1.length).isEqualTo(256);
         for (int i = 0; i < p1.length; i++) {
-            Assert.assertEquals(p1[i] & 0xFF000000, 0xFF000000, "Opaque alpha missing at index " + i);
+            Assertions.assertThat(p1[i] & 0xFF000000).as("%s", "Opaque alpha missing at index " + i).isEqualTo(0xFF000000);
         }
-        Assert.assertEquals(p1[0], 0xFF000000);
-        Assert.assertEquals(p1[1], 0xFFCD0000);
-        Assert.assertEquals(p1[7], 0xFFE5E5E5);
-        Assert.assertEquals(p1[9], 0xFFFF0000);
-        Assert.assertEquals(p1[15], 0xFFFFFFFF);
+        Assertions.assertThat(p1[0]).isEqualTo(0xFF000000);
+        Assertions.assertThat(p1[1]).isEqualTo(0xFFCD0000);
+        Assertions.assertThat(p1[7]).isEqualTo(0xFFE5E5E5);
+        Assertions.assertThat(p1[9]).isEqualTo(0xFFFF0000);
+        Assertions.assertThat(p1[15]).isEqualTo(0xFFFFFFFF);
 
         // 6x6x6 cube corners
-        Assert.assertEquals(p1[16], 0xFF000000);
-        Assert.assertEquals(p1[17], 0xFF00005F);
-        Assert.assertEquals(p1[21], 0xFF0000FF);
-        Assert.assertEquals(p1[22], 0xFF005F00);
-        Assert.assertEquals(p1[52], 0xFF5F0000);
-        Assert.assertEquals(p1[196], 0xFFFF0000);
-        Assert.assertEquals(p1[231], 0xFFFFFFFF);
+        Assertions.assertThat(p1[16]).isEqualTo(0xFF000000);
+        Assertions.assertThat(p1[17]).isEqualTo(0xFF00005F);
+        Assertions.assertThat(p1[21]).isEqualTo(0xFF0000FF);
+        Assertions.assertThat(p1[22]).isEqualTo(0xFF005F00);
+        Assertions.assertThat(p1[52]).isEqualTo(0xFF5F0000);
+        Assertions.assertThat(p1[196]).isEqualTo(0xFFFF0000);
+        Assertions.assertThat(p1[231]).isEqualTo(0xFFFFFFFF);
 
         // Grayscale ramp
-        Assert.assertEquals(p1[232], 0xFF080808);
-        Assert.assertEquals(p1[233], 0xFF121212);
-        Assert.assertEquals(p1[255], 0xFFEEEEEE);
+        Assertions.assertThat(p1[232]).isEqualTo(0xFF080808);
+        Assertions.assertThat(p1[233]).isEqualTo(0xFF121212);
+        Assertions.assertThat(p1[255]).isEqualTo(0xFFEEEEEE);
 
         p1[0] = 0;
         int[] p2 = AnsiTerminalTextSupport.buildXterm256Palette();
-        Assert.assertEquals(p2[0], 0xFF000000);
+        Assertions.assertThat(p2[0]).isEqualTo(0xFF000000);
     }
 
     private static void assertHit(AnsiTerminalBuffer.CursorClusterHit hit, int start, int end) {
-        Assert.assertTrue(hit.matched(), "Expected matched cluster");
-        Assert.assertEquals(hit.start(), start);
-        Assert.assertEquals(hit.end(), end);
-        Assert.assertEquals(hit.padSpaces(), 0);
+        Assertions.assertThat(hit.matched()).as("%s", "Expected matched cluster").isTrue();
+        Assertions.assertThat(hit.start()).isEqualTo(start);
+        Assertions.assertThat(hit.end()).isEqualTo(end);
+        Assertions.assertThat(hit.padSpaces()).isEqualTo(0);
     }
 }

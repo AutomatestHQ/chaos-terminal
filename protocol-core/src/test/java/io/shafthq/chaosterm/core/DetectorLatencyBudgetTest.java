@@ -3,7 +3,7 @@ package io.shafthq.chaosterm.core;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector.AgentKind;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector.ProcSnapshot;
 import java.nio.charset.StandardCharsets;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -26,9 +26,8 @@ public final class DetectorLatencyBudgetTest {
             det.onPtyOutput(chunk, 0, chunk.length, now);
             now += 5L;
         }
-        Assert.assertTrue(shadow.snapshotLines().size() <= 64,
-                "Shadow buffer exceeded 64-line cap: " + shadow.snapshotLines().size());
-        Assert.assertEquals(shadow.snapshotViewportPlainLines().size(), 32);
+        Assertions.assertThat(shadow.snapshotLines().size() <= 64).as("%s", "Shadow buffer exceeded 64-line cap: " + shadow.snapshotLines().size()).isTrue();
+        Assertions.assertThat(shadow.snapshotViewportPlainLines().size()).isEqualTo(32);
 
         for (int i = 0; i < 30; i++) {
             det.evaluate(proc, now + i * 10L);
@@ -38,6 +37,6 @@ public final class DetectorLatencyBudgetTest {
             det.evaluate(proc, now + 500L + i * 10L);
         }
         double avgMs = (System.nanoTime() - t0) / 1_000_000.0 / 200.0;
-        Assert.assertTrue(avgMs < 0.5, "evaluate() average latency exceeded 0.5ms budget: " + avgMs + " ms");
+        Assertions.assertThat(avgMs < 0.5).as("%s", "evaluate() average latency exceeded 0.5ms budget: " + avgMs + " ms").isTrue();
     }
 }

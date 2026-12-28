@@ -15,7 +15,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
-import org.testng.Assert;
+import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
@@ -49,12 +49,8 @@ public final class ChaosDaemonCliSecurityTest {
         for (String[] args : forbiddenInvocations) {
             SecurityException ex = expectSecurityException(() -> ChaosDaemonMain.parseArgs(args));
             String msg = ex.getMessage() == null ? "" : ex.getMessage();
-            Assert.assertFalse(
-                    msg.contains(SENTINEL),
-                    "Exception message leaked sentinel for args=" + String.join(" ", args));
-            Assert.assertTrue(
-                    msg.contains("--cloudflared-token-file") && msg.contains("CHAOSTERM_CLOUDFLARED_TOKEN"),
-                    "Exception message should guide callers to safe token sources: " + msg);
+            Assertions.assertThat(msg.contains(SENTINEL)).as("%s", "Exception message leaked sentinel for args=" + String.join(" ", args)).isFalse();
+            Assertions.assertThat(msg.contains("--cloudflared-token-file") && msg.contains("CHAOSTERM_CLOUDFLARED_TOKEN")).as("%s", "Exception message should guide callers to safe token sources: " + msg).isTrue();
         }
     }
 
@@ -81,12 +77,12 @@ public final class ChaosDaemonCliSecurityTest {
             try (PrintStream out = new PrintStream(outBuf, true, StandardCharsets.UTF_8);
                  PrintStream err = new PrintStream(errBuf, true, StandardCharsets.UTF_8)) {
                 int exitCode = ChaosDaemonMain.executeCli(args, Map.of(), out, err);
-                Assert.assertNotEquals(exitCode, ChaosDaemonMain.EX_OK);
+                Assertions.assertThat(exitCode).isNotEqualTo(ChaosDaemonMain.EX_OK);
             }
             String stdout = outBuf.toString(StandardCharsets.UTF_8);
             String stderr = errBuf.toString(StandardCharsets.UTF_8);
-            Assert.assertFalse(stdout.contains(SENTINEL), "stdout leaked sentinel");
-            Assert.assertFalse(stderr.contains(SENTINEL), "stderr leaked sentinel");
+            Assertions.assertThat(stdout.contains(SENTINEL)).as("%s", "stdout leaked sentinel").isFalse();
+            Assertions.assertThat(stderr.contains(SENTINEL)).as("%s", "stderr leaked sentinel").isFalse();
         }
     }
 
@@ -100,11 +96,11 @@ public final class ChaosDaemonCliSecurityTest {
         for (String[] args : invocations) {
             try {
                 ChaosDaemonMain.parseArgs(args);
-                Assert.fail("Expected IllegalArgumentException but no exception was thrown");
+                Assertions.fail("Expected IllegalArgumentException but no exception was thrown");
             } catch (IllegalArgumentException ex) {
                 String msg = ex.getMessage() == null ? "" : ex.getMessage();
-                Assert.assertFalse(msg.contains(SENTINEL), "Exception message leaked sentinel");
-                Assert.assertTrue(msg.contains("--unknown-flag"), "Exception message should retain flag name: " + msg);
+                Assertions.assertThat(msg.contains(SENTINEL)).as("%s", "Exception message leaked sentinel").isFalse();
+                Assertions.assertThat(msg.contains("--unknown-flag")).as("%s", "Exception message should retain flag name: " + msg).isTrue();
             }
 
             ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
@@ -112,12 +108,12 @@ public final class ChaosDaemonCliSecurityTest {
             try (PrintStream out = new PrintStream(outBuf, true, StandardCharsets.UTF_8);
                  PrintStream err = new PrintStream(errBuf, true, StandardCharsets.UTF_8)) {
                 int exitCode = ChaosDaemonMain.executeCli(args, Map.of(), out, err);
-                Assert.assertNotEquals(exitCode, ChaosDaemonMain.EX_OK);
+                Assertions.assertThat(exitCode).isNotEqualTo(ChaosDaemonMain.EX_OK);
             }
             String stdout = outBuf.toString(StandardCharsets.UTF_8);
             String stderr = errBuf.toString(StandardCharsets.UTF_8);
-            Assert.assertFalse(stdout.contains(SENTINEL), "stdout leaked sentinel");
-            Assert.assertFalse(stderr.contains(SENTINEL), "stderr leaked sentinel");
+            Assertions.assertThat(stdout.contains(SENTINEL)).as("%s", "stdout leaked sentinel").isFalse();
+            Assertions.assertThat(stderr.contains(SENTINEL)).as("%s", "stderr leaked sentinel").isFalse();
         }
     }
 
@@ -126,20 +122,20 @@ public final class ChaosDaemonCliSecurityTest {
         String[] args = {"--dev-insecure:" + SENTINEL};
         SecurityException ex = expectSecurityException(() -> ChaosDaemonMain.parseArgs(args));
         String msg = ex.getMessage() == null ? "" : ex.getMessage();
-        Assert.assertFalse(msg.contains(SENTINEL), "Exception message leaked sentinel");
-        Assert.assertTrue(msg.contains("--dev-insecure"), "Exception message should retain flag name: " + msg);
+        Assertions.assertThat(msg.contains(SENTINEL)).as("%s", "Exception message leaked sentinel").isFalse();
+        Assertions.assertThat(msg.contains("--dev-insecure")).as("%s", "Exception message should retain flag name: " + msg).isTrue();
 
         ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
         ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
         try (PrintStream out = new PrintStream(outBuf, true, StandardCharsets.UTF_8);
              PrintStream err = new PrintStream(errBuf, true, StandardCharsets.UTF_8)) {
             int exitCode = ChaosDaemonMain.executeCli(args, Map.of(), out, err);
-            Assert.assertNotEquals(exitCode, ChaosDaemonMain.EX_OK);
+            Assertions.assertThat(exitCode).isNotEqualTo(ChaosDaemonMain.EX_OK);
         }
         String stdout = outBuf.toString(StandardCharsets.UTF_8);
         String stderr = errBuf.toString(StandardCharsets.UTF_8);
-        Assert.assertFalse(stdout.contains(SENTINEL), "stdout leaked sentinel");
-        Assert.assertFalse(stderr.contains(SENTINEL), "stderr leaked sentinel");
+        Assertions.assertThat(stdout.contains(SENTINEL)).as("%s", "stdout leaked sentinel").isFalse();
+        Assertions.assertThat(stderr.contains(SENTINEL)).as("%s", "stderr leaked sentinel").isFalse();
     }
 
     @Test
@@ -147,9 +143,9 @@ public final class ChaosDaemonCliSecurityTest {
         String[] args = new String[]{null};
         try {
             ChaosDaemonMain.parseArgs(args);
-            Assert.fail("Expected IllegalArgumentException but no exception was thrown");
+            Assertions.fail("Expected IllegalArgumentException but no exception was thrown");
         } catch (IllegalArgumentException ex) {
-            Assert.assertNotNull(ex.getMessage());
+            Assertions.assertThat(ex.getMessage()).isNotNull();
         }
 
         ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
@@ -157,7 +153,7 @@ public final class ChaosDaemonCliSecurityTest {
         try (PrintStream out = new PrintStream(outBuf, true, StandardCharsets.UTF_8);
              PrintStream err = new PrintStream(errBuf, true, StandardCharsets.UTF_8)) {
             int exitCode = ChaosDaemonMain.executeCli(args, Map.of(), out, err);
-            Assert.assertNotEquals(exitCode, ChaosDaemonMain.EX_OK);
+            Assertions.assertThat(exitCode).isNotEqualTo(ChaosDaemonMain.EX_OK);
         }
     }
 
@@ -172,21 +168,21 @@ public final class ChaosDaemonCliSecurityTest {
             if (posixView != null) {
                 Set<PosixFilePermission> ownerOnly = PosixFilePermissions.fromString("rw-------");
                 Files.setPosixFilePermissions(tokenFile, ownerOnly);
-                Assert.assertEquals(posixView.readAttributes().permissions(), ownerOnly);
+                Assertions.assertThat(posixView.readAttributes().permissions()).isEqualTo(ownerOnly);
             }
 
             ChaosDaemonMain.CliOptions opts =
                     ChaosDaemonMain.parseArgs(new String[]{"--cloudflared-token-file", tokenFile.toString()});
-            Assert.assertTrue(opts.internetTunnel());
-            Assert.assertEquals(opts.cloudflaredToken(), "");
-            Assert.assertNull(opts.runtimeOverrides().cloudflaredToken());
-            Assert.assertEquals(opts.runtimeOverrides().cloudflaredTokenFile(), tokenFile);
+            Assertions.assertThat(opts.internetTunnel()).isTrue();
+            Assertions.assertThat(opts.cloudflaredToken()).isEqualTo("");
+            Assertions.assertThat(opts.runtimeOverrides().cloudflaredToken()).isNull();
+            Assertions.assertThat(opts.runtimeOverrides().cloudflaredTokenFile()).isEqualTo(tokenFile);
 
             RuntimeDaemonConfig.Builder builder = new RuntimeDaemonConfig.Builder(Map.of());
             opts.runtimeOverrides().applyTo(builder);
             RuntimeDaemonConfig cfg = builder.build();
-            Assert.assertTrue(cfg.internetTunnel());
-            Assert.assertEquals(cfg.cloudflaredToken(), SENTINEL);
+            Assertions.assertThat(cfg.internetTunnel()).isTrue();
+            Assertions.assertThat(cfg.cloudflaredToken()).isEqualTo(SENTINEL);
         } finally {
             Files.deleteIfExists(tokenFile);
             Files.deleteIfExists(tempDir);
@@ -196,9 +192,9 @@ public final class ChaosDaemonCliSecurityTest {
     @Test
     public void statusJsonAndPairUriAreParsedAndStatusJsonLeaksNoSecrets() {
         ChaosDaemonMain.CliOptions status = ChaosDaemonMain.parseArgs(new String[] {"--status-json"});
-        Assert.assertTrue(status.statusJson());
+        Assertions.assertThat(status.statusJson()).isTrue();
         ChaosDaemonMain.CliOptions pair = ChaosDaemonMain.parseArgs(new String[] {"--pair-uri"});
-        Assert.assertTrue(pair.pairUri());
+        Assertions.assertThat(pair.pairUri()).isTrue();
 
         ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
         ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
@@ -217,33 +213,28 @@ public final class ChaosDaemonCliSecurityTest {
         }
         long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
         String json = outBuf.toString(StandardCharsets.UTF_8).trim();
-        Assert.assertTrue(json.startsWith("{") && json.endsWith("}"), json);
-        Assert.assertTrue(json.contains("\"version\""), json);
-        Assert.assertTrue(json.contains("\"mtlsListener\""), json);
-        Assert.assertTrue(json.contains("\"pinnedClientSpkiCount\""), json);
-        Assert.assertFalse(json.toLowerCase().contains("password"), json);
-        Assert.assertFalse(json.contains("BEGIN "), json);
-        Assert.assertTrue(elapsedMs < 500L, "status-json exceeded 500ms: " + elapsedMs);
-        Assert.assertTrue(
-                exit == ChaosDaemonMain.EX_OK
+        Assertions.assertThat(json.startsWith("{") && json.endsWith("}")).as("%s", json).isTrue();
+        Assertions.assertThat(json.contains("\"version\"")).as("%s", json).isTrue();
+        Assertions.assertThat(json.contains("\"mtlsListener\"")).as("%s", json).isTrue();
+        Assertions.assertThat(json.contains("\"pinnedClientSpkiCount\"")).as("%s", json).isTrue();
+        Assertions.assertThat(json.toLowerCase().contains("password")).as("%s", json).isFalse();
+        Assertions.assertThat(json.contains("BEGIN ")).as("%s", json).isFalse();
+        Assertions.assertThat(elapsedMs < 500L).as("%s", "status-json exceeded 500ms: " + elapsedMs).isTrue();
+        Assertions.assertThat(exit == ChaosDaemonMain.EX_OK
                         || exit == ChaosDaemonMain.EX_CONFIG
-                        || exit == ChaosDaemonMain.EX_UNAVAILABLE,
-                "unexpected status-json exit " + exit);
-        Assert.assertTrue(json.contains("\"tmuxReady\":true") || json.contains("\"tmuxReady\":false"), json);
-        Assert.assertTrue(json.contains("\"mcp_policy_alert\":"), json);
-        Assert.assertTrue(json.contains("\"lsp_heap_alert\":"), json);
-        Assert.assertTrue(json.contains("\"browser_guard\":"), json);
-        Assert.assertTrue(json.contains("\"kernel_sandbox\":"), json);
-        Assert.assertTrue(json.contains("\"cwv_last\":"), json);
-        Assert.assertTrue(json.contains("\"mobile_bridge\":"), json);
-        Assert.assertTrue(json.contains("\"durable_queue\":"), json);
-        Assert.assertTrue(json.contains("\"usage_budget\":"), json);
-        Assert.assertTrue(json.contains("\"stuck_detector\":"), json);
-        Assert.assertTrue(json.contains("\"isolation_tier\":"), json);
-        Assert.assertEquals(
-                json.contains("\"tmuxReady\":true"),
-                PtySessionManager.probeTmuxAvailable(),
-                json);
+                        || exit == ChaosDaemonMain.EX_UNAVAILABLE).as("%s", "unexpected status-json exit " + exit).isTrue();
+        Assertions.assertThat(json.contains("\"tmuxReady\":true") || json.contains("\"tmuxReady\":false")).as("%s", json).isTrue();
+        Assertions.assertThat(json.contains("\"mcp_policy_alert\":")).as("%s", json).isTrue();
+        Assertions.assertThat(json.contains("\"lsp_heap_alert\":")).as("%s", json).isTrue();
+        Assertions.assertThat(json.contains("\"browser_guard\":")).as("%s", json).isTrue();
+        Assertions.assertThat(json.contains("\"kernel_sandbox\":")).as("%s", json).isTrue();
+        Assertions.assertThat(json.contains("\"cwv_last\":")).as("%s", json).isTrue();
+        Assertions.assertThat(json.contains("\"mobile_bridge\":")).as("%s", json).isTrue();
+        Assertions.assertThat(json.contains("\"durable_queue\":")).as("%s", json).isTrue();
+        Assertions.assertThat(json.contains("\"usage_budget\":")).as("%s", json).isTrue();
+        Assertions.assertThat(json.contains("\"stuck_detector\":")).as("%s", json).isTrue();
+        Assertions.assertThat(json.contains("\"isolation_tier\":")).as("%s", json).isTrue();
+        Assertions.assertThat(json.contains("\"tmuxReady\":true")).as("%s", json).isEqualTo(PtySessionManager.probeTmuxAvailable());
     }
 
     @Test
@@ -271,7 +262,7 @@ public final class ChaosDaemonCliSecurityTest {
                                 err);
             }
             String json = outBuf.toString(StandardCharsets.UTF_8).trim();
-            Assert.assertTrue(json.contains("\"mtlsListener\":\"up\""), json + " exit=" + exit);
+            Assertions.assertThat(json.contains("\"mtlsListener\":\"up\"")).as("%s", json + " exit=" + exit).isTrue();
         } finally {
             Files.deleteIfExists(tempDir);
         }
@@ -311,8 +302,8 @@ public final class ChaosDaemonCliSecurityTest {
                                     "CN=chaos-server, O=ExampleTest")
                             .redirectErrorStream(true)
                             .start();
-            Assert.assertTrue(keytool.waitFor(15, TimeUnit.SECONDS), "keytool timed out");
-            Assert.assertEquals(keytool.exitValue(), 0, "keytool failed");
+            Assertions.assertThat(keytool.waitFor(15, TimeUnit.SECONDS)).as("%s", "keytool timed out").isTrue();
+            Assertions.assertThat(keytool.exitValue()).as("%s", "keytool failed").isEqualTo(0);
             String salt = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
             String hash = "11".repeat(32);
             Files.writeString(
@@ -375,15 +366,15 @@ public final class ChaosDaemonCliSecurityTest {
             }
             String stdout = outBuf.toString(StandardCharsets.UTF_8).trim();
             String stderr = errBuf.toString(StandardCharsets.UTF_8);
-            Assert.assertEquals(exit, ChaosDaemonMain.EX_OK, stderr + " / " + stdout);
-            Assert.assertTrue(stdout.startsWith("chaosterm://pair/v1?"), stdout);
-            Assert.assertTrue(stdout.contains("serverSpki="), stdout);
-            Assert.assertTrue(stdout.contains("nextServerSpki=" + nextPin), stdout);
-            Assert.assertTrue(stdout.contains("host=127.0.0.1"), stdout);
-            Assert.assertTrue(stdout.contains("port=19443"), stdout);
-            Assert.assertFalse(stdout.contains(pass), stdout);
-            Assert.assertFalse(stderr.contains(pass), stderr);
-            Assert.assertFalse(stdout.toLowerCase().contains("password"), stdout);
+            Assertions.assertThat(exit).as("%s", stderr + " / " + stdout).isEqualTo(ChaosDaemonMain.EX_OK);
+            Assertions.assertThat(stdout.startsWith("chaosterm://pair/v1?")).as("%s", stdout).isTrue();
+            Assertions.assertThat(stdout.contains("serverSpki=")).as("%s", stdout).isTrue();
+            Assertions.assertThat(stdout.contains("nextServerSpki=" + nextPin)).as("%s", stdout).isTrue();
+            Assertions.assertThat(stdout.contains("host=127.0.0.1")).as("%s", stdout).isTrue();
+            Assertions.assertThat(stdout.contains("port=19443")).as("%s", stdout).isTrue();
+            Assertions.assertThat(stdout.contains(pass)).as("%s", stdout).isFalse();
+            Assertions.assertThat(stderr.contains(pass)).as("%s", stderr).isFalse();
+            Assertions.assertThat(stdout.toLowerCase().contains("password")).as("%s", stdout).isFalse();
         } finally {
             Files.deleteIfExists(props);
             Files.deleteIfExists(keystore);
@@ -399,9 +390,9 @@ public final class ChaosDaemonCliSecurityTest {
                         .port(9443)
                         .build();
         String advertised = ChaosDaemonMain.pairingAdvertiseHost(wildcard);
-        Assert.assertFalse(advertised.isBlank());
-        Assert.assertFalse(io.shafthq.chaosterm.core.SingleQrPairingCodec.isWildcardHost(advertised), advertised);
-        Assert.assertFalse(io.shafthq.chaosterm.core.SingleQrPairingCodec.isLoopbackHost(advertised), advertised);
+        Assertions.assertThat(advertised.isBlank()).isFalse();
+        Assertions.assertThat(io.shafthq.chaosterm.core.SingleQrPairingCodec.isWildcardHost(advertised)).as("%s", advertised).isFalse();
+        Assertions.assertThat(io.shafthq.chaosterm.core.SingleQrPairingCodec.isLoopbackHost(advertised)).as("%s", advertised).isFalse();
         java.util.Enumeration<java.net.NetworkInterface> interfaces = java.net.NetworkInterface.getNetworkInterfaces();
         while (interfaces.hasMoreElements()) {
             java.net.NetworkInterface nif = interfaces.nextElement();
@@ -410,7 +401,7 @@ public final class ChaosDaemonCliSecurityTest {
             }
             java.util.Enumeration<java.net.InetAddress> addresses = nif.getInetAddresses();
             while (addresses.hasMoreElements()) {
-                Assert.assertNotEquals(advertised, addresses.nextElement().getHostAddress());
+                Assertions.assertThat(advertised).isNotEqualTo(addresses.nextElement().getHostAddress());
             }
         }
         RuntimeDaemonConfig loopback =
@@ -418,7 +409,7 @@ public final class ChaosDaemonCliSecurityTest {
                         .bindHost("127.0.0.1")
                         .port(9443)
                         .build();
-        Assert.assertEquals(ChaosDaemonMain.pairingAdvertiseHost(loopback), "127.0.0.1");
+        Assertions.assertThat(ChaosDaemonMain.pairingAdvertiseHost(loopback)).isEqualTo("127.0.0.1");
         RuntimeDaemonConfig tunnel =
                 RuntimeDaemonConfig.builderWithFileAndEnv(null, Map.of())
                         .tunnelOnly(true)
@@ -426,9 +417,9 @@ public final class ChaosDaemonCliSecurityTest {
                         .build();
         try {
             ChaosDaemonMain.pairingAdvertiseHost(tunnel);
-            Assert.fail("tunnel-only pairing must not advertise a loopback LAN host");
+            Assertions.fail("tunnel-only pairing must not advertise a loopback LAN host");
         } catch (IllegalStateException expected) {
-            Assert.assertTrue(expected.getMessage().contains("tunnel-only"));
+            Assertions.assertThat(expected.getMessage().contains("tunnel-only")).isTrue();
         }
         RuntimeDaemonConfig mappedWildcard =
                 RuntimeDaemonConfig.builderWithFileAndEnv(null, Map.of())
@@ -436,18 +427,16 @@ public final class ChaosDaemonCliSecurityTest {
                         .port(9443)
                         .build();
         String mappedAdvertised = ChaosDaemonMain.pairingAdvertiseHost(mappedWildcard);
-        Assert.assertFalse(
-                io.shafthq.chaosterm.core.SingleQrPairingCodec.isWildcardHost(mappedAdvertised),
-                mappedAdvertised);
-        Assert.assertNotEquals("::ffff:0.0.0.0", mappedAdvertised);
+        Assertions.assertThat(io.shafthq.chaosterm.core.SingleQrPairingCodec.isWildcardHost(mappedAdvertised)).as("%s", mappedAdvertised).isFalse();
+        Assertions.assertThat("::ffff:0.0.0.0").isNotEqualTo(mappedAdvertised);
         String windowsRoute =
                 "===========================================================================\n"
                         + "Active Routes:\n"
                         + "Network Destination        Netmask          Gateway       Interface  Metric\n"
                         + "          0.0.0.0          0.0.0.0      192.168.1.1     192.168.1.20     35\n"
                         + "          0.0.0.0          0.0.0.0         10.0.0.1        10.0.0.8     15\n";
-        Assert.assertEquals("10.0.0.8", ChaosDaemonMain.windowsDefaultRouteIpv4(windowsRoute));
-        Assert.assertNull(ChaosDaemonMain.windowsDefaultRouteIpv4("no default route"));
+        Assertions.assertThat("10.0.0.8").isEqualTo(ChaosDaemonMain.windowsDefaultRouteIpv4(windowsRoute));
+        Assertions.assertThat(ChaosDaemonMain.windowsDefaultRouteIpv4("no default route")).isNull();
     }
 
     /** Escape backslashes so Properties.load keeps Windows path separators. */
@@ -461,10 +450,10 @@ public final class ChaosDaemonCliSecurityTest {
         } catch (SecurityException ex) {
             return ex;
         } catch (Throwable unexpected) {
-            Assert.fail("Expected SecurityException but got " + unexpected.getClass().getName(), unexpected);
+            Assertions.fail("Expected SecurityException but got " + unexpected.getClass().getName(), unexpected);
             return null;
         }
-        Assert.fail("Expected SecurityException but no exception was thrown");
+        Assertions.fail("Expected SecurityException but no exception was thrown");
         return null;
     }
 }
