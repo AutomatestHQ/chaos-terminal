@@ -1876,12 +1876,21 @@ class ProvisioningParityTests(unittest.TestCase):
             runner = "set -euo pipefail\nto_host_path() { printf '%s\\n' \"$1\"; }\n" + stage_block
 
             # 1) Valid CHAOSTERM_RELEASE_META_PATH stamps versionName/versionCode.
-            subprocess.run(
+            rm_proc = subprocess.run(
                 [bash_exe, "-c", runner],
                 env={**base_env, "CHAOSTERM_RELEASE_META_PATH": str(meta_valid)},
                 capture_output=True,
                 text=True,
-                check=True,
+                check=False,
+            )
+            self.assertEqual(
+                rm_proc.returncode,
+                0,
+                msg=f"rm_proc failed:\nstdout={rm_proc.stdout!r}\nstderr={rm_proc.stderr!r}",
+            )
+            self.assertTrue(
+                dst_manifest.exists(),
+                msg=f"dst_manifest missing: {dst_manifest} tmp={sorted(p.name for p in tmp.iterdir())} cwd={sorted(p.name for p in Path.cwd().iterdir())[:30]} stdout={rm_proc.stdout!r} stderr={rm_proc.stderr!r}",
             )
             merged_xml = dst_manifest.read_text(encoding="utf-8")
             self.assertIn(f'android:versionCode="{expected_vc}"', merged_xml)
@@ -2083,6 +2092,10 @@ class ProvisioningParityTests(unittest.TestCase):
                 msg=f"auto_proc failed:\nstdout={auto_proc.stdout}\nstderr={auto_proc.stderr}",
             )
             self.assertIn(f"Auto-derived canonical release CalVer: {expected_auto_ver}", auto_proc.stdout)
+            self.assertTrue(
+                dst_manifest.exists(),
+                msg=f"dst_manifest missing: {dst_manifest} tmp={sorted(p.name for p in tmp.iterdir())} len_runner={len(runner)} stdout={auto_proc.stdout!r} stderr={auto_proc.stderr!r}",
+            )
             auto_xml = dst_manifest.read_text(encoding="utf-8")
             vc_m = re.search(r'android:versionCode="(\d+)"', auto_xml)
             vn_m = re.search(r'android:versionName="([^"]+)"', auto_xml)
