@@ -65,7 +65,7 @@ public final class ThemePalette {
                     0xFF241A08, // amberTint
                     0xFF092216, // emeraldTint
                     0xFF2D0F18, // redTint
-                    0xFFC4162A, // jumpPillFill (Cyber Garnet focal CTA)
+                    0xFFE11D48, // jumpPillFill (Caliber focal CTA; SC 1.4.11 >= 3.0:1 on dark, #FFFFFF text >= 4.5:1)
                     0xFFFFFFFF, // jumpPillText
                     0xFFFFFFFF, // textPrimary
                     0xFF94A3B8, // textMuted
@@ -73,7 +73,7 @@ public final class ThemePalette {
                     0xFFCBD5E1, // accentCyan (High-contrast neutral/silver structural chrome on dark >= 12:1)
                     0xFF22C55E, // emerald
                     0xFFF59E0B, // amber
-                    0xFFF87171, // red (WCAG AA >= 4.5:1 on dark redTint #2D0F18; focal chrome uses jumpPillFill #C4162A)
+                    0xFFF87171, // red (WCAG AA >= 4.5:1 on dark redTint #2D0F18; focal chrome uses jumpPillFill #E11D48)
                     0xFF0F172A, // terminalBg (Stealth Obsidian)
                     0xFFFFFFFF, // terminalFg
                     0xFFC4162A, // cursorBg (Cyber Garnet)

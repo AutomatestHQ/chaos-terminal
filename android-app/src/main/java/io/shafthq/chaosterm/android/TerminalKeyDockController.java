@@ -577,14 +577,14 @@ final class TerminalKeyDockController {
         armedChordHudRow.setPadding(dp(10), dp(2), dp(6), dp(2));
         armedChordHudRow.setElevation(dp(8));
         armedChordHudRow.setBackground(
-                TerminalUiKit.roundedSurface(pal.deepIonTint, dp(12), dp(1), pal.accentCyan));
+                TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border));
         armedChordHudRow.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         armedChordHudRow.setVisibility(View.GONE);
 
         armedChordHudLabel = new TextView(activity);
         armedChordHudLabel.setTextColor(pal.accentCyan);
         armedChordHudLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        armedChordHudLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        armedChordHudLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         armedChordHudLabel.setSingleLine(true);
         armedChordHudLabel.setEllipsize(TextUtils.TruncateAt.END);
         armedChordHudRow.addView(
@@ -595,7 +595,7 @@ final class TerminalKeyDockController {
         armedChordSummonImeBtn.setText("Keys");
         armedChordSummonImeBtn.setTextColor(pal.accentCyan);
         armedChordSummonImeBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        armedChordSummonImeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        armedChordSummonImeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         armedChordSummonImeBtn.setGravity(Gravity.CENTER);
         armedChordSummonImeBtn.setSingleLine(true);
         armedChordSummonImeBtn.setMinWidth(dp(64));
@@ -604,7 +604,7 @@ final class TerminalKeyDockController {
         armedChordSummonImeBtn.setMinimumHeight(dp(48));
         armedChordSummonImeBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
         armedChordSummonImeBtn.setBackground(
-                TerminalUiKit.roundedSurface(pal.bgCarbon, dp(10), dp(1), pal.accentCyan));
+                TerminalUiKit.roundedSurface(pal.bgCarbon, dp(10), dp(1), pal.border));
         armedChordSummonImeBtn.setContentDescription(
                 "Show soft keyboard to complete armed key chord");
         armedChordSummonImeBtn.setVisibility(View.GONE);
@@ -620,7 +620,7 @@ final class TerminalKeyDockController {
         armedChordClearBtn.setText("✕ Clear");
         armedChordClearBtn.setTextColor(pal.textPrimary);
         armedChordClearBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        armedChordClearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        armedChordClearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         armedChordClearBtn.setGravity(Gravity.CENTER);
         armedChordClearBtn.setSingleLine(true);
         armedChordClearBtn.setMinWidth(dp(64));
@@ -640,7 +640,7 @@ final class TerminalKeyDockController {
         lastCommandEchoChip = new TextView(activity);
         lastCommandEchoChip.setTextColor(pal.accentCyan);
         lastCommandEchoChip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        lastCommandEchoChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        lastCommandEchoChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         lastCommandEchoChip.setGravity(Gravity.CENTER_VERTICAL);
         lastCommandEchoChip.setSingleLine(true);
         lastCommandEchoChip.setEllipsize(TextUtils.TruncateAt.END);
@@ -1042,7 +1042,7 @@ final class TerminalKeyDockController {
         rawLiveStatusView.setText("• Live");
         rawLiveStatusView.setTextColor(pal.accentCyan);
         rawLiveStatusView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        rawLiveStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        rawLiveStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         rawLiveStatusView.setSingleLine(true);
         rawLiveStatusView.setEllipsize(TextUtils.TruncateAt.END);
         rawLiveStatusView.setGravity(Gravity.CENTER_VERTICAL);
@@ -1507,7 +1507,7 @@ final class TerminalKeyDockController {
         btn.setText(label);
         btn.setTextColor(pal.textPrimary);
         btn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         btn.setGravity(Gravity.CENTER);
         btn.setSingleLine(true);
         btn.setMinWidth(dp(48));
@@ -1770,6 +1770,10 @@ final class TerminalKeyDockController {
         activeRepeatView = null;
     }
 
+    private static int activeControlFill(ThemePalette pal) {
+        return pal.isLight ? pal.deepIonTint : pal.rawCyanTint;
+    }
+
     void refreshSelectTextChip() {
         if (selectTextChipBtn == null || selectTextChipBg == null) {
             return;
@@ -1784,10 +1788,8 @@ final class TerminalKeyDockController {
         ThemePalette pal = host.currentPalette();
         selectTextChipBtn.setText(bypass ? "Select on" : "Select");
         selectTextChipBtn.setTextColor(bypass ? pal.accentCyan : pal.textPrimary);
-        selectTextChipBg.setColor(bypass ? pal.deepIonTint : pal.bgElevated);
-        selectTextChipBg.setStroke(
-                bypass ? Math.max(2, dp(2)) : dp(1),
-                bypass ? pal.accentCyan : pal.modOffBorder);
+        selectTextChipBg.setColor(bypass ? activeControlFill(pal) : pal.bgElevated);
+        selectTextChipBg.setStroke(bypass ? Math.max(2, dp(2)) : dp(1), pal.modOffBorder);
         selectTextChipBtn.setContentDescription(
                 bypass
                         ? "Select text is on; touch drag copies instead of sending mouse events"
@@ -1803,10 +1805,10 @@ final class TerminalKeyDockController {
         if (fnTrayToggleBtn != null && fnTrayToggleBg != null) {
             fnTrayToggleBtn.setText(expanded ? "Fn ▴" : "Fn •••");
             fnTrayToggleBtn.setTextColor(expanded ? pal.accentCyan : pal.textPrimary);
-            fnTrayToggleBg.setColor(expanded ? pal.deepIonTint : pal.bgElevated);
+            fnTrayToggleBg.setColor(expanded ? activeControlFill(pal) : pal.bgElevated);
             fnTrayToggleBg.setStroke(
                     expanded ? Math.max(2, dp(2)) : dp(1),
-                    expanded ? pal.accentCyan : pal.border);
+                    expanded ? pal.modOffBorder : pal.border);
             String stateWord = expanded ? "Expanded" : "Collapsed";
             fnTrayToggleBtn.setContentDescription(
                     "Special and function keys tray, " + stateWord);
@@ -1824,7 +1826,7 @@ final class TerminalKeyDockController {
         chatBubbleBg.setStroke(
                 activeVisualFocus ? Math.max(2, dp(2)) : dp(1),
                 activeVisualFocus
-                        ? (rawInputMode ? curPal.accentCyan : curPal.accentBlue)
+                        ? (rawInputMode ? curPal.accentCyan : curPal.modOffBorder)
                         : curPal.border);
     }
 
@@ -1901,14 +1903,14 @@ final class TerminalKeyDockController {
             case LATCHED -> {
                 btn.setText(baseLabel + " •");
                 btn.setTextColor(pal.accentCyan);
-                bg.setColor(pal.deepIonTint);
-                bg.setStroke(Math.max(2, dp(2)), pal.accentCyan);
+                bg.setColor(activeControlFill(pal));
+                bg.setStroke(Math.max(2, dp(2)), pal.modOffBorder);
             }
             case LOCKED -> {
                 btn.setText(baseLabel + " 🔒");
                 btn.setTextColor(pal.isLight ? 0xFFFFFFFF : pal.bgVoid);
                 bg.setColor(pal.accentCyan);
-                bg.setStroke(Math.max(2, dp(2)), pal.textPrimary);
+                bg.setStroke(dp(1), pal.border);
             }
         }
         applyModifierAccessibilityState(btn, baseLabel, state);
@@ -2910,8 +2912,8 @@ final class TerminalKeyDockController {
                             activity.getResources().getDisplayMetrics().density,
                             pal.accentCyan,
                             true));
-            inputModeToggleBg.setColor(pal.rawCyanTint);
-            inputModeToggleBg.setStroke(Math.max(2, dp(2)), pal.accentCyan);
+            inputModeToggleBg.setColor(activeControlFill(pal));
+            inputModeToggleBg.setStroke(Math.max(2, dp(2)), pal.modOffBorder);
             inputModeToggleChip.setContentDescription(
                     "Input mode: Live Raw terminal streaming. Tap to switch to buffered Line mode");
 
@@ -3016,7 +3018,7 @@ final class TerminalKeyDockController {
 
     private View buildAttachmentChipView(
             PendingAttachmentTrayState.PendingAttachment att, ThemePalette pal) {
-        int strokeColor =
+        int statusColor =
                 switch (att.status()) {
                     case READY -> pal.emerald;
                     case FAILED -> pal.red;
@@ -3026,7 +3028,7 @@ final class TerminalKeyDockController {
         chip.setOrientation(LinearLayout.HORIZONTAL);
         chip.setGravity(Gravity.CENTER_VERTICAL);
         chip.setPadding(dp(6), dp(4), dp(2), dp(4));
-        chip.setBackground(TerminalUiKit.roundedSurface(pal.bgCarbon, dp(12), dp(1), strokeColor));
+        chip.setBackground(TerminalUiKit.roundedSurface(pal.bgCarbon, dp(12), dp(1), pal.border));
         chip.setClickable(true);
         chip.setFocusable(true);
         chip.setContentDescription(
@@ -3066,7 +3068,7 @@ final class TerminalKeyDockController {
                     PendingAttachmentTrayState.badgeLabelFor(att.mimeType(), att.displayName()));
             badge.setTextColor(pal.accentCyan);
             badge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             badge.setGravity(Gravity.CENTER);
             badge.setBackground(
                     TerminalUiKit.roundedSurface(pal.deepIonTint, dp(8), dp(1), pal.border));
@@ -3085,7 +3087,7 @@ final class TerminalKeyDockController {
         nameView.setText(att.displayName());
         nameView.setTextColor(pal.textPrimary);
         nameView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        nameView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        nameView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         nameView.setSingleLine(true);
         nameView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         nameView.setMaxWidth(dp(148));
@@ -3101,7 +3103,7 @@ final class TerminalKeyDockController {
                 sizeStr.length(),
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         sub.setSpan(
-                new ForegroundColorSpan(strokeColor),
+                new ForegroundColorSpan(statusColor),
                 combined.length() - statusStr.length(),
                 combined.length(),
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -3109,7 +3111,7 @@ final class TerminalKeyDockController {
         subView.setText(sub);
         subView.setTextColor(pal.textMuted);
         subView.setTypeface(Typeface.MONOSPACE);
-        subView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        subView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         subView.setSingleLine(true);
         subView.setEllipsize(TextUtils.TruncateAt.END);
         subView.setMaxWidth(dp(148));
@@ -3178,7 +3180,7 @@ final class TerminalKeyDockController {
                 PendingAttachmentTrayState.isTextPreviewable(att.mimeType(), att.displayName());
         TextView loadingView = new TextView(activity);
         loadingView.setTextColor(pal.textMuted);
-        loadingView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        loadingView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         loadingView.setGravity(Gravity.CENTER);
         loadingView.setPadding(dp(8), dp(12), dp(8), dp(12));
         if (isImg) {
@@ -3219,7 +3221,7 @@ final class TerminalKeyDockController {
         metaView.setText(meta.toString());
         metaView.setTextColor(pal.textPrimary);
         metaView.setTypeface(Typeface.MONOSPACE);
-        metaView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        metaView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         metaView.setTextIsSelectable(true);
         LinearLayout.LayoutParams metaLp =
                 new LinearLayout.LayoutParams(
@@ -3339,7 +3341,7 @@ final class TerminalKeyDockController {
         btn.setText(symbol);
         btn.setTextColor(pal.textMuted);
         btn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         btn.setGravity(Gravity.CENTER);
         btn.setSingleLine(true);
         btn.setIncludeFontPadding(false);
@@ -3510,9 +3512,11 @@ final class TerminalKeyDockController {
             }
         }
         if (fnTrayToggleBtn != null && fnTrayToggleBg != null) {
-            fnTrayToggleBtn.setTextColor(fnTrayExpanded ? pal.accentCyan : pal.textMuted);
-            fnTrayToggleBg.setColor(fnTrayExpanded ? pal.deepIonTint : pal.bgElevated);
-            fnTrayToggleBg.setStroke(dp(1), fnTrayExpanded ? pal.accentCyan : pal.border);
+            fnTrayToggleBtn.setTextColor(fnTrayExpanded ? pal.accentCyan : pal.textPrimary);
+            fnTrayToggleBg.setColor(fnTrayExpanded ? activeControlFill(pal) : pal.bgElevated);
+            fnTrayToggleBg.setStroke(
+                    fnTrayExpanded ? Math.max(2, dp(2)) : dp(1),
+                    fnTrayExpanded ? pal.modOffBorder : pal.border);
         }
         if (chatBubbleBg != null) {
             chatBubbleBg.setColor(pal.bgElevated);
@@ -3524,10 +3528,10 @@ final class TerminalKeyDockController {
                             density,
                             rawInputMode ? pal.accentCyan : pal.textPrimary,
                             rawInputMode));
-            inputModeToggleBg.setColor(rawInputMode ? pal.rawCyanTint : pal.bgCarbon);
+            inputModeToggleBg.setColor(rawInputMode ? activeControlFill(pal) : pal.bgCarbon);
             inputModeToggleBg.setStroke(
                     rawInputMode ? Math.max(2, dp(2)) : dp(1),
-                    rawInputMode ? pal.accentCyan : pal.border);
+                    rawInputMode ? pal.modOffBorder : pal.border);
         }
         if (commandEditText != null) {
             commandEditText.setTextColor(pal.textPrimary);
@@ -3576,7 +3580,7 @@ final class TerminalKeyDockController {
         restyleRawChip(rawEnterChip, pal, pal.accentCyan);
         if (armedChordHudRow != null) {
             armedChordHudRow.setBackground(
-                    TerminalUiKit.roundedSurface(pal.deepIonTint, dp(10), dp(1), pal.accentCyan));
+                    TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border));
         }
         if (armedChordHudLabel != null) {
             armedChordHudLabel.setTextColor(pal.accentCyan);
@@ -3584,7 +3588,7 @@ final class TerminalKeyDockController {
         if (armedChordSummonImeBtn != null) {
             armedChordSummonImeBtn.setTextColor(pal.accentCyan);
             armedChordSummonImeBtn.setBackground(
-                    TerminalUiKit.roundedSurface(pal.bgCarbon, dp(10), dp(1), pal.accentCyan));
+                    TerminalUiKit.roundedSurface(pal.bgCarbon, dp(10), dp(1), pal.border));
         }
         if (armedChordClearBtn != null) {
             armedChordClearBtn.setTextColor(pal.textPrimary);

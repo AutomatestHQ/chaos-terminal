@@ -201,7 +201,11 @@ public final class ThemePaletteTest {
         Assertions.assertThat(contrastRatio(ThemePalette.DARK.modOffBorder, ThemePalette.DARK.bgVoid) >= 3.0).isTrue();
         Assertions.assertThat(contrastRatio(ThemePalette.DARK.modOffBorder, ThemePalette.DARK.bgElevated) >= 3.0).isTrue();
         Assertions.assertThat(contrastRatio(ThemePalette.DARK.modOffBorder, ThemePalette.DARK.rawCyanTint) >= 3.0).isTrue();
-        Assertions.assertThat(ThemePalette.DARK.jumpPillFill).isEqualTo(0xFFC4162A);
+        Assertions.assertThat(ThemePalette.DARK.jumpPillFill).isEqualTo(0xFFE11D48);
+        Assertions.assertThat(contrastRatio(ThemePalette.DARK.jumpPillFill, ThemePalette.DARK.bgVoid) >= 3.0).isTrue();
+        Assertions.assertThat(contrastRatio(ThemePalette.DARK.jumpPillFill, ThemePalette.DARK.bgElevated) >= 3.0).isTrue();
+        Assertions.assertThat(contrastRatio(ThemePalette.DARK.jumpPillFill, ThemePalette.DARK.rawCyanTint) >= 3.0).isTrue();
+        Assertions.assertThat(contrastRatio(0xFFFFFFFF, ThemePalette.DARK.jumpPillFill) >= 4.5).isTrue();
         Assertions.assertThat(ThemePalette.DARK.accentBlue).isEqualTo(0xFFC4162A);
         Assertions.assertThat(ThemePalette.DARK.textPrimary).isEqualTo(0xFFFFFFFF);
 
@@ -343,6 +347,45 @@ public final class ThemePaletteTest {
 
         Assertions.assertThat(settingsSrc.contains("restyleEditText(pairingUriField, pal);")).isTrue();
         Assertions.assertThat(settingsSrc.contains("applyPairingBtn.setTextColor(pal.textPrimary);")).isTrue();
+    }
+
+    @Test
+    public void testTerminalKeyDockCaliberV2QuietFramingAndTypographyScale() throws Exception {
+        String dockSrc =
+                Files.readString(
+                        resolveAndroidMainRoot()
+                                .resolve("java/io/shafthq/chaosterm/android/TerminalKeyDockController.java"));
+        Assertions.assertThat(dockSrc.contains("roundedSurface(pal.deepIonTint, dp(12), dp(1), pal.accentCyan)")).isFalse();
+        Assertions.assertThat(dockSrc.contains("roundedSurface(pal.deepIonTint, dp(10), dp(1), pal.accentCyan)")).isFalse();
+        Assertions.assertThat(dockSrc.contains("roundedSurface(pal.bgCarbon, dp(10), dp(1), pal.accentCyan)")).isFalse();
+        Assertions.assertThat(dockSrc.contains("roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border)")).isTrue();
+        Assertions.assertThat(dockSrc.contains("roundedSurface(pal.bgCarbon, dp(10), dp(1), pal.border)")).isTrue();
+        Assertions.assertThat(dockSrc.contains("curPal.accentBlue")).isFalse();
+        Assertions.assertThat(dockSrc.contains("rawInputMode ? curPal.accentCyan : curPal.modOffBorder")).isTrue();
+        Assertions.assertThat(dockSrc.contains("roundedSurface(pal.bgCarbon, dp(12), dp(1), strokeColor)")).isFalse();
+        Assertions.assertThat(dockSrc.contains("roundedSurface(pal.bgCarbon, dp(12), dp(1), pal.border)")).isTrue();
+        Assertions.assertThat(dockSrc.contains("bg.setStroke(Math.max(2, dp(2)), pal.accentCyan);")).isFalse();
+        Assertions.assertThat(dockSrc.contains("bg.setStroke(Math.max(2, dp(2)), pal.textPrimary);")).isFalse();
+        Assertions.assertThat(dockSrc.contains("bypass ? pal.accentCyan : pal.modOffBorder")).isFalse();
+        Assertions.assertThat(dockSrc.contains("expanded ? pal.accentCyan : pal.border")).isFalse();
+        Assertions.assertThat(dockSrc.contains("fnTrayExpanded ? pal.accentCyan : pal.border")).isFalse();
+        Assertions.assertThat(dockSrc.contains("rawInputMode ? pal.accentCyan : pal.border")).isFalse();
+        Assertions.assertThat(dockSrc.contains("bg.setStroke(Math.max(2, dp(2)), pal.modOffBorder);")).isTrue();
+        Assertions.assertThat(dockSrc.contains("bg.setStroke(dp(1), pal.border);")).isTrue();
+
+        Set<String> allowedChromeSizes = Set.of("11f", "12.5f", "14f", "16f");
+        Matcher textSizeMatcher =
+                Pattern.compile("setTextSize\\(TypedValue\\.COMPLEX_UNIT_SP,\\s*([0-9.]+f)\\)")
+                        .matcher(dockSrc);
+        int count = 0;
+        while (textSizeMatcher.find()) {
+            count++;
+            String sz = textSizeMatcher.group(1);
+            Assertions.assertThat(allowedChromeSizes.contains(sz))
+                    .as("%s", "Unexpected chrome text size " + sz + " in TerminalKeyDockController")
+                    .isTrue();
+        }
+        Assertions.assertThat(count).isGreaterThanOrEqualTo(15);
     }
 
     private static String extractBracedBlock(String src, String header) {
