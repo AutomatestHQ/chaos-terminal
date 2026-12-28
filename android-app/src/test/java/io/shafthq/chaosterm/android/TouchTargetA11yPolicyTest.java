@@ -460,14 +460,143 @@ public final class TouchTargetA11yPolicyTest {
                 readSource("src/main/java/io/shafthq/chaosterm/android/VerticalTabDrawerView.java");
         Assertions.assertThat(drawerSrc.contains("int cardFill = selected ? theme.bgElevated : theme.bgVoid;")).isTrue();
         Assertions.assertThat(drawerSrc.contains(
-                        "selected ? theme.jumpPillFill : theme.divider")).isTrue();
+                        "selected ? theme.border : theme.divider")).isTrue();
         Assertions.assertThat(drawerSrc.contains(
-                        "holder.activeTagView.setVisibility(selected ? View.VISIBLE : View.GONE);")).isTrue();
+                        "int accentColor = selected ? theme.jumpPillFill : 0x00000000;")).isTrue();
+        Assertions.assertThat(drawerSrc.contains(
+                        "holder.activeTagView.setVisibility(View.GONE);")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("activeTagView.setVisibility(View.VISIBLE)")).isFalse();
+        Assertions.assertThat(drawerSrc.contains("activeTagView.setVisibility(selected ? View.VISIBLE : View.GONE)")).isFalse();
+        Assertions.assertThat(drawerSrc.contains("int strokeWidthPx = dp(1);")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("Math.max(2,")).isFalse();
+        Assertions.assertThat(drawerSrc.contains("new LinearLayout.LayoutParams(dp(2), ViewGroup.LayoutParams.MATCH_PARENT)")).isTrue();
         Assertions.assertThat(drawerSrc.contains("newTermBtnBg.setColor(theme.jumpPillFill)")).isFalse();
         Assertions.assertThat(drawerSrc.contains("newTermBtnBg.setColor(next.jumpPillFill)")).isFalse();
         Assertions.assertThat(drawerSrc.contains("stackedHeader()")).isFalse();
         Assertions.assertThat(drawerSrc.contains("statusDot.setVisibility(View.GONE);")).isTrue();
         Assertions.assertThat(drawerSrc.contains("holder.previewView.setTextColor(theme.textMuted);")).isTrue();
-        Assertions.assertThat(drawerSrc.contains("Status color key: Running, Input needed, Done, Idle")).isTrue();
+
+        // #291 drawer declutter & deduplication regressions
+        Assertions.assertThat(drawerSrc.contains("statusLegendRow")).isFalse();
+        Assertions.assertThat(drawerSrc.contains("createLegendToken")).isFalse();
+        Assertions.assertThat(drawerSrc.contains("Status color key: Running, Input needed, Done, Idle")).isFalse();
+        Assertions.assertThat(drawerSrc.contains("countPillView")).isFalse();
+        Assertions.assertThat(drawerSrc.contains("LOCAL DEVICE")).isFalse();
+        Assertions.assertThat(drawerSrc.contains("+ Open Local Shell")).isFalse();
+        Assertions.assertThat(drawerSrc.contains("needsInputJumpBg.setStroke(dp(1), theme.red)")).isFalse();
+        Assertions.assertThat(drawerSrc.contains("needsInputJumpBg.setStroke(dp(1), next.red)")).isFalse();
+        Assertions.assertThat(drawerSrc.contains("needsInputJumpBg.setStroke(dp(1), theme.border)")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("needsInputJumpBg.setStroke(dp(1), next.border)")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("newLocalBtnBg.setStroke(dp(1), theme.accentCyan)")).isFalse();
+        Assertions.assertThat(drawerSrc.contains("newLocalBtnBg.setStroke(dp(1), next.accentCyan)")).isFalse();
+        Assertions.assertThat(drawerSrc.contains("newLocalBtnBg.setStroke(dp(1), theme.border)")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("newLocalBtnBg.setStroke(dp(1), next.border)")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("hostsExpandedScroll")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("MeasureSpec.AT_MOST")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("closeDrawerBtn.setVisibility(pinnedMode ? View.GONE : View.VISIBLE);")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("closeDrawerBtn.setText(\"✕\");")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("closeDrawerBtn.setContentDescription(\"Close session drawer\");")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("QUICK_FILTER_MIN_SESSIONS = 4")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("callback.onNewLocalTerminal();")).isTrue();
+        Assertions.assertThat(countOccurrences(drawerSrc, "callback.onNewLocalTerminal();")).isEqualTo(1);
+        Assertions.assertThat(countOccurrences(drawerSrc, "callback.onQuickNewTerminal();")).isEqualTo(1);
+        Assertions.assertThat(drawerSrc.contains("newTermBtnView.setText(\"+ New Terminal\");")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("newLocalBtnView.setText(\"+ Local\");")).isTrue();
+
+        String mainSrc =
+                readSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
+        int onSelectIdx = mainSrc.indexOf("public void onSelectHostProfile(");
+        Assertions.assertThat(onSelectIdx).isGreaterThan(0);
+        int onSelectEnd = mainSrc.indexOf("refreshActiveSessionViewport(true, true);", onSelectIdx);
+        Assertions.assertThat(onSelectEnd).isGreaterThan(onSelectIdx);
+        Assertions.assertThat(
+                        mainSrc.substring(onSelectIdx, onSelectEnd)
+                                .contains("verticalTabDrawer.renderHostProfiles("))
+                .isTrue();
+
+        Assertions.assertThat(VerticalTabDrawerView.formatHeaderTitle(null)).isEqualTo("SESSIONS · 0");
+        Assertions.assertThat(VerticalTabDrawerView.formatHeaderTitle("0")).isEqualTo("SESSIONS · 0");
+        Assertions.assertThat(VerticalTabDrawerView.formatHeaderTitle("3/5")).isEqualTo("SESSIONS · 3/5");
+        Assertions.assertThat(VerticalTabDrawerView.formatHeaderTitle("  ")).isEqualTo("SESSIONS · 0");
+        Assertions.assertThat(VerticalTabDrawerView.formatNeedsInputChipLabel(1)).isEqualTo("⚡ 1 Input");
+        Assertions.assertThat(VerticalTabDrawerView.formatNeedsInputChipLabel(3)).isEqualTo("⚡ 3 Input");
+        Assertions.assertThat(VerticalTabDrawerView.formatNeedsInputChipLabel(0)).isEqualTo("⚡ 1 Input");
+        Assertions.assertThat(VerticalTabDrawerView.formatHostsToggleLabel(false)).isEqualTo("Hosts ▸");
+        Assertions.assertThat(VerticalTabDrawerView.formatHostsToggleLabel(true)).isEqualTo("Hosts ▾");
+        Assertions.assertThat(VerticalTabDrawerView.formatCollapsedHostSubtitle(null)).isEqualTo("LOCAL · This device");
+        ServerProfileStore.HostProfile linuxHost =
+                new ServerProfileStore.HostProfile(
+                        "linux-1",
+                        "Primary Workstation",
+                        ServerProfileStore.OS_LINUX,
+                        "192.168.100.25",
+                        9443,
+                        "",
+                        "aa".repeat(32),
+                        "",
+                        1L);
+        ServerProfileStore.HostProfile macHost =
+                new ServerProfileStore.HostProfile(
+                        "mac-1",
+                        "Mac Studio",
+                        ServerProfileStore.OS_MACOS,
+                        "192.168.100.40",
+                        9443,
+                        "",
+                        "bb".repeat(32),
+                        "",
+                        2L);
+        ServerProfileStore.HostProfile noLanHost =
+                new ServerProfileStore.HostProfile(
+                        "local-meta",
+                        "Relay Box",
+                        ServerProfileStore.OS_LINUX,
+                        "",
+                        9443,
+                        "",
+                        "cc".repeat(32),
+                        "",
+                        3L);
+        java.util.Map<String, java.util.List<ServerProfileStore.HostProfile>> grouped =
+                new java.util.LinkedHashMap<>();
+        grouped.put("Linux", java.util.List.of(linuxHost));
+        grouped.put("macOS", java.util.List.of(macHost));
+        java.util.Map<String, java.util.List<ServerProfileStore.HostProfile>> groupedWithNulls =
+                new java.util.LinkedHashMap<>();
+        groupedWithNulls.put("Empty", null);
+        java.util.List<ServerProfileStore.HostProfile> listWithNull = new java.util.ArrayList<>();
+        listWithNull.add(null);
+        listWithNull.add(macHost);
+        groupedWithNulls.put("macOS", listWithNull);
+        Assertions.assertThat(VerticalTabDrawerView.resolveActiveHostProfile(grouped, "mac-1"))
+                .isEqualTo(macHost);
+        Assertions.assertThat(VerticalTabDrawerView.resolveActiveHostProfile(grouped, "missing"))
+                .isEqualTo(linuxHost);
+        Assertions.assertThat(VerticalTabDrawerView.resolveActiveHostProfile(groupedWithNulls, "mac-1"))
+                .isEqualTo(macHost);
+        Assertions.assertThat(VerticalTabDrawerView.resolveActiveHostProfile(null, "linux-1"))
+                .isNull();
+        Assertions.assertThat(VerticalTabDrawerView.resolveActiveHostProfile(java.util.Collections.emptyMap(), "linux-1"))
+                .isNull();
+        Assertions.assertThat(VerticalTabDrawerView.formatCollapsedHostSubtitle(linuxHost))
+                .isEqualTo("LOCAL · Primary Workstation");
+        Assertions.assertThat(VerticalTabDrawerView.formatHostDetail(linuxHost))
+                .isEqualTo("Primary Workstation, 192.168.100.25");
+        Assertions.assertThat(VerticalTabDrawerView.formatHostDetail(noLanHost))
+                .isEqualTo("Relay Box");
+        Assertions.assertThat(VerticalTabDrawerView.formatExpandedHostRowLabel(linuxHost, true))
+                .isEqualTo("● Primary Workstation · 192.168.100.25");
+        Assertions.assertThat(VerticalTabDrawerView.formatExpandedHostRowLabel(noLanHost, false))
+                .isEqualTo("○ Relay Box");
+    }
+
+    private static int countOccurrences(String haystack, String needle) {
+        int count = 0;
+        int idx = 0;
+        while ((idx = haystack.indexOf(needle, idx)) >= 0) {
+            count++;
+            idx += needle.length();
+        }
+        return count;
     }
 }

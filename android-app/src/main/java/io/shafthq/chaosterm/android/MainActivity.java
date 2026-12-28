@@ -1936,6 +1936,11 @@ public final class MainActivity extends Activity
         }
         serverProfileStore.setActiveProfile(profile.profileId());
         wsClient.switchTargetHostProfile(profile);
+        if (verticalTabDrawer != null) {
+            verticalTabDrawer.renderHostProfiles(
+                    serverProfileStore.listGroupedByOs(),
+                    serverProfileStore.activeProfileId());
+        }
         refreshActiveSessionViewport(true, true);
     }
 
