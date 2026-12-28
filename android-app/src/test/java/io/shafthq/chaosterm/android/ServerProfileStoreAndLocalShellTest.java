@@ -364,7 +364,10 @@ public final class ServerProfileStoreAndLocalShellTest {
         Assertions.assertThat(wsSrc.contains("(hostProf != null)\n                        ? hostProf.internetEndpoint().trim()")).isTrue();
 
         String drawerSrc = java.nio.file.Files.readString(resolveAndroidSource("VerticalTabDrawerView.java"));
-        Assertions.assertThat(drawerSrc.contains("\"+ Open Local Shell · LOCAL\"")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("\"+ Local\"")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("\"+ Open Local Shell · LOCAL\"")).isFalse();
+        Assertions.assertThat(drawerSrc.contains("LOCAL DEVICE")).isFalse();
+        Assertions.assertThat(drawerSrc.contains("hostsExpanded")).isTrue();
     }
 
     @Test

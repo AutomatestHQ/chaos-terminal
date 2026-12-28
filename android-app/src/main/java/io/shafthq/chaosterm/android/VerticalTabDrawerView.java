@@ -166,24 +166,22 @@ public final class VerticalTabDrawerView extends FrameLayout {
     private final GradientDrawable railBg;
     private final TextView headerTitleView;
     private final LinearLayout cardsContainer;
-    private final TextView countPillView;
-    private final GradientDrawable countPillBg;
+    private final TextView closeDrawerBtn;
     private final TextView newTermBtnView;
     private final GradientDrawable newTermBtnBg;
     private final TextView newLocalBtnView;
     private final GradientDrawable newLocalBtnBg;
     private final LinearLayout hostsGroupContainer;
+    private final LinearLayout hostsToggleRow;
+    private final TextView hostsSubtitleView;
+    private final TextView hostsToggleLabel;
+    private final LinearLayout hostsExpandedList;
     private final TextView needsInputJumpChip;
     private final GradientDrawable needsInputJumpBg;
     private final LinearLayout filterBarRow;
     private final GradientDrawable filterBarBg;
     private final EditText filterInputView;
     private final TextView filterClearBtn;
-    private final LinearLayout statusLegendRow;
-    private final TextView legendRunningView;
-    private final TextView legendInputView;
-    private final TextView legendDoneView;
-    private final TextView legendIdleView;
     private final View horizontalDivider;
     private final View rightBorderView;
 
@@ -192,6 +190,10 @@ public final class VerticalTabDrawerView extends FrameLayout {
     private final LinkedHashMap<String, SessionCardHolder> cardHolders = new LinkedHashMap<>();
     private TextView emptyHintView;
     private String lastCountText = "0";
+    private boolean hostsExpanded = false;
+    private Map<String, List<ServerProfileStore.HostProfile>> lastGroupedHosts =
+            Collections.emptyMap();
+    private String lastActiveProfileId = "";
     private String filterQuery = "";
     private boolean suppressFilterWatcher = false;
     private List<TerminalSessionModel> sessions = Collections.emptyList();
@@ -226,7 +228,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         LinearLayout headerRow = new LinearLayout(context);
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        headerRow.setPadding(dp(16), dp(14), dp(14), dp(10));
+        headerRow.setPadding(dp(16), dp(8), dp(6), dp(6));
 
         ImageView drawerBrandIcon = new ImageView(context);
         drawerBrandIcon.setImageResource(R.drawable.ic_brand_caliber_tile);
@@ -238,11 +240,11 @@ public final class VerticalTabDrawerView extends FrameLayout {
         headerRow.addView(drawerBrandIcon, drawerBrandLp);
 
         headerTitleView = new TextView(context);
-        headerTitleView.setText("SESSIONS");
+        headerTitleView.setText(formatHeaderTitle(lastCountText));
         headerTitleView.setTextColor(theme.textMuted);
         headerTitleView.setTypeface(Typeface.DEFAULT_BOLD);
         headerTitleView.setLetterSpacing(0.10f);
-        headerTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        headerTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         headerTitleView.setSingleLine(true);
         headerTitleView.setEllipsize(TextUtils.TruncateAt.END);
         headerRow.addView(
@@ -263,32 +265,33 @@ public final class VerticalTabDrawerView extends FrameLayout {
         needsInputJumpBg = new GradientDrawable();
         needsInputJumpBg.setColor(theme.amberTint);
         needsInputJumpBg.setCornerRadius(dp(9));
-        needsInputJumpBg.setStroke(dp(1), theme.red);
+        needsInputJumpBg.setStroke(dp(1), theme.border);
         needsInputJumpChip.setBackground(needsInputJumpBg);
         needsInputJumpChip.setOnClickListener(v -> jumpToNextNeedsInputSession());
         LinearLayout.LayoutParams jumpChipLp =
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT);
-        jumpChipLp.setMarginEnd(dp(6));
+        jumpChipLp.setMarginEnd(dp(4));
         headerRow.addView(needsInputJumpChip, jumpChipLp);
 
-        countPillView = new TextView(context);
-        countPillView.setText("0");
-        countPillView.setTextColor(theme.accentCyan);
-        countPillView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        countPillView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        countPillView.setPadding(dp(8), dp(2), dp(8), dp(2));
-        countPillBg = new GradientDrawable();
-        countPillBg.setColor(theme.bgElevated);
-        countPillBg.setCornerRadius(dp(10));
-        countPillBg.setStroke(dp(1), theme.border);
-        countPillView.setBackground(countPillBg);
+        closeDrawerBtn = new TextView(context);
+        closeDrawerBtn.setText("✕");
+        closeDrawerBtn.setTextColor(theme.textMuted);
+        closeDrawerBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        closeDrawerBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        closeDrawerBtn.setGravity(Gravity.CENTER);
+        closeDrawerBtn.setMinWidth(dp(48));
+        closeDrawerBtn.setMinimumWidth(dp(48));
+        closeDrawerBtn.setMinHeight(dp(48));
+        closeDrawerBtn.setMinimumHeight(dp(48));
+        closeDrawerBtn.setContentDescription("Close session drawer");
+        closeDrawerBtn.setClickable(true);
+        closeDrawerBtn.setFocusable(true);
+        closeDrawerBtn.setOnClickListener(v -> closeDrawer());
         headerRow.addView(
-                countPillView,
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT));
+                closeDrawerBtn,
+                new LinearLayout.LayoutParams(dp(48), dp(48)));
         railPanel.addView(headerRow);
 
         LinearLayout actionRow = new LinearLayout(context);
@@ -349,7 +352,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         newLocalBtnBg = new GradientDrawable();
         newLocalBtnBg.setColor(theme.bgElevated);
         newLocalBtnBg.setCornerRadius(dp(12));
-        newLocalBtnBg.setStroke(dp(1), theme.accentCyan);
+        newLocalBtnBg.setStroke(dp(1), theme.border);
         newLocalBtnView.setBackground(newLocalBtnBg);
         newLocalBtnView.setOnClickListener(
                 v -> {
@@ -365,8 +368,54 @@ public final class VerticalTabDrawerView extends FrameLayout {
 
         hostsGroupContainer = new LinearLayout(context);
         hostsGroupContainer.setOrientation(LinearLayout.VERTICAL);
-        hostsGroupContainer.setPadding(dp(12), 0, dp(12), dp(6));
+        hostsGroupContainer.setPadding(dp(12), 0, dp(12), dp(4));
         hostsGroupContainer.setVisibility(View.GONE);
+
+        hostsToggleRow = new LinearLayout(context);
+        hostsToggleRow.setOrientation(LinearLayout.HORIZONTAL);
+        hostsToggleRow.setGravity(Gravity.CENTER_VERTICAL);
+        hostsToggleRow.setPadding(dp(4), dp(2), dp(4), dp(2));
+
+        hostsSubtitleView = new TextView(context);
+        hostsSubtitleView.setText(formatCollapsedHostSubtitle(null));
+        hostsSubtitleView.setTextColor(theme.textMuted);
+        hostsSubtitleView.setTypeface(Typeface.MONOSPACE);
+        hostsSubtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        hostsSubtitleView.setSingleLine(true);
+        hostsSubtitleView.setEllipsize(TextUtils.TruncateAt.END);
+        hostsToggleRow.addView(
+                hostsSubtitleView,
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        hostsToggleLabel = new TextView(context);
+        hostsToggleLabel.setText(formatHostsToggleLabel(false));
+        hostsToggleLabel.setTextColor(theme.textMuted);
+        hostsToggleLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        hostsToggleLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        hostsToggleLabel.setSingleLine(true);
+        hostsToggleLabel.setVisibility(View.GONE);
+        LinearLayout.LayoutParams toggleLabelLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        toggleLabelLp.setMarginStart(dp(8));
+        hostsToggleRow.addView(hostsToggleLabel, toggleLabelLp);
+
+        hostsGroupContainer.addView(
+                hostsToggleRow,
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        hostsExpandedList = new LinearLayout(context);
+        hostsExpandedList.setOrientation(LinearLayout.VERTICAL);
+        hostsExpandedList.setVisibility(View.GONE);
+        hostsGroupContainer.addView(
+                hostsExpandedList,
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+
         railPanel.addView(
                 hostsGroupContainer,
                 new LinearLayout.LayoutParams(
@@ -458,28 +507,6 @@ public final class VerticalTabDrawerView extends FrameLayout {
                         ViewGroup.LayoutParams.WRAP_CONTENT);
         filterLp.setMargins(dp(12), 0, dp(12), dp(10));
         railPanel.addView(filterBarRow, filterLp);
-        statusLegendRow = new LinearLayout(context);
-        statusLegendRow.setOrientation(LinearLayout.HORIZONTAL);
-        statusLegendRow.setGravity(Gravity.CENTER_VERTICAL);
-        statusLegendRow.setPadding(dp(14), 0, dp(14), dp(8));
-        statusLegendRow.setContentDescription(
-                "Status color key: Running, Input needed, Done, Idle");
-
-        legendRunningView =
-                createLegendToken(context, "\u25CF Running", theme.statusRunningFg(), 10);
-        legendInputView = createLegendToken(context, "\u25B2 Input", theme.amber, 10);
-        legendDoneView = createLegendToken(context, "\u2713 Done", theme.emerald, 10);
-        legendIdleView = createLegendToken(context, "\u25CB Idle", theme.textMuted, 0);
-
-        statusLegendRow.addView(legendRunningView);
-        statusLegendRow.addView(legendInputView);
-        statusLegendRow.addView(legendDoneView);
-        statusLegendRow.addView(legendIdleView);
-        railPanel.addView(
-                statusLegendRow,
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT));
 
         horizontalDivider = new View(context);
         horizontalDivider.setBackgroundColor(theme.divider);
@@ -633,25 +660,12 @@ public final class VerticalTabDrawerView extends FrameLayout {
             return;
         }
         drawerOpen = false;
+        if (hostsExpanded) {
+            hostsExpanded = false;
+            renderHostProfiles(lastGroupedHosts, lastActiveProfileId);
+        }
         callback.onDrawerOpenStateChanged(false);
         applyVisibilityMode(true);
-    }
-    private TextView createLegendToken(Context context, String label, int color, int endMarginDp) {
-        TextView tv = new TextView(context);
-        tv.setText(label);
-        tv.setTextColor(color);
-        tv.setTypeface(Typeface.MONOSPACE);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        tv.setSingleLine(true);
-        LinearLayout.LayoutParams lp =
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT);
-        if (endMarginDp > 0) {
-            lp.setMarginEnd(dp(endMarginDp));
-        }
-        tv.setLayoutParams(lp);
-        return tv;
     }
 
     public void applyTheme(ThemePalette nextPalette) {
@@ -662,24 +676,26 @@ public final class VerticalTabDrawerView extends FrameLayout {
         headerTitleView.setTextColor(next.textMuted);
         needsInputJumpChip.setTextColor(next.amber);
         needsInputJumpBg.setColor(next.amberTint);
-        needsInputJumpBg.setStroke(dp(1), next.red);
-        countPillView.setTextColor(next.accentCyan);
-        countPillBg.setColor(next.bgElevated);
-        countPillBg.setStroke(dp(1), next.border);
+        needsInputJumpBg.setStroke(dp(1), next.border);
+        closeDrawerBtn.setTextColor(next.textMuted);
         newTermBtnView.setTextColor(next.textPrimary);
         newTermBtnBg.setColor(next.bgElevated);
         newTermBtnBg.setStroke(dp(1), next.border);
+        newLocalBtnView.setTextColor(next.accentCyan);
+        newLocalBtnBg.setColor(next.bgElevated);
+        newLocalBtnBg.setStroke(dp(1), next.border);
+        hostsSubtitleView.setTextColor(next.textMuted);
+        hostsToggleLabel.setTextColor(next.textMuted);
         filterBarBg.setColor(next.bgElevated);
         filterBarBg.setStroke(dp(1), next.border);
         filterInputView.setTextColor(next.textPrimary);
         filterInputView.setHintTextColor(next.textMuted);
         filterClearBtn.setTextColor(next.textMuted);
-        legendRunningView.setTextColor(next.statusRunningFg());
-        legendInputView.setTextColor(next.amber);
-        legendDoneView.setTextColor(next.emerald);
-        legendIdleView.setTextColor(next.textMuted);
         horizontalDivider.setBackgroundColor(next.divider);
         rightBorderView.setBackgroundColor(next.divider);
+        if (hostsGroupContainer.getVisibility() == View.VISIBLE) {
+            renderHostProfiles(lastGroupedHosts, lastActiveProfileId);
+        }
         if (emptyHintView != null) {
             emptyHintView.setTextColor(next.textMuted);
         }
@@ -794,7 +810,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
                         : Integer.toString(totalCount);
         if (!Objects.equals(this.lastCountText, nextCount)) {
             this.lastCountText = nextCount;
-            countPillView.setText(nextCount);
+            headerTitleView.setText(formatHeaderTitle(nextCount));
         }
 
         Context ctx = getContext();
@@ -1026,10 +1042,10 @@ public final class VerticalTabDrawerView extends FrameLayout {
 
         View accentBar = new View(ctx);
         GradientDrawable accentBg = new GradientDrawable();
-        accentBg.setCornerRadius(dp(3));
+        accentBg.setCornerRadius(dp(2));
         accentBar.setBackground(accentBg);
         LinearLayout.LayoutParams accentLp =
-                new LinearLayout.LayoutParams(dp(3), ViewGroup.LayoutParams.MATCH_PARENT);
+                new LinearLayout.LayoutParams(dp(2), ViewGroup.LayoutParams.MATCH_PARENT);
         accentLp.setMargins(dp(4), dp(10), dp(8), dp(10));
         cardOuter.addView(accentBar, accentLp);
 
@@ -1293,19 +1309,13 @@ public final class VerticalTabDrawerView extends FrameLayout {
             int cardFill = selected ? theme.bgElevated : theme.bgVoid;
             holder.cardBg.setColor(cardFill);
 
-            int strokeWidthPx =
-                    selected
-                            ? Math.max(2, Math.round(1.5f * getResources().getDisplayMetrics().density))
-                            : dp(1);
-            int strokeColor = selected ? theme.jumpPillFill : theme.divider;
+            int strokeWidthPx = dp(1);
+            int strokeColor = selected ? theme.border : theme.divider;
             holder.cardBg.setStroke(strokeWidthPx, strokeColor);
 
             int accentColor = selected ? theme.jumpPillFill : 0x00000000;
             holder.accentBg.setColor(accentColor);
-            holder.activeTagView.setVisibility(selected ? View.VISIBLE : View.GONE);
-            holder.activeTagView.setTextColor(theme.textPrimary);
-            holder.activeTagBg.setColor(theme.deepIonTint);
-            holder.activeTagBg.setStroke(dp(1), theme.jumpPillFill);
+            holder.activeTagView.setVisibility(View.GONE);
 
             float titleAlpha = selected ? ACTIVE_CONTENT_ALPHA : INACTIVE_TITLE_ALPHA;
             float metaAlpha = selected ? ACTIVE_CONTENT_ALPHA : INACTIVE_META_ALPHA;
@@ -1415,6 +1425,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         // and re-verify (!pinnedMode && !drawerOpen) inside close withEndAction.
         scrimView.animate().cancel();
         railWrapper.animate().cancel();
+        closeDrawerBtn.setVisibility(pinnedMode ? View.GONE : View.VISIBLE);
         if (pinnedMode) {
             int pinnedPx = dp(RAIL_WIDTH_DP);
             syncParentCompatibleLayoutParams(pinnedPx, ViewGroup.LayoutParams.MATCH_PARENT);
@@ -1472,108 +1483,179 @@ public final class VerticalTabDrawerView extends FrameLayout {
         }
     }
 
+    static String formatHeaderTitle(String countText) {
+        String safe = (countText == null || countText.trim().isEmpty()) ? "0" : countText.trim();
+        return "SESSIONS · " + safe;
+    }
+
+    static String formatCollapsedHostSubtitle(ServerProfileStore.HostProfile activeProfile) {
+        if (activeProfile == null) {
+            return "LOCAL · This device";
+        }
+        return "LOCAL · " + activeProfile.displayName();
+    }
+
+    static String formatHostsToggleLabel(boolean expanded) {
+        return expanded ? "Hosts ▾" : "Hosts ▸";
+    }
+
+    static ServerProfileStore.HostProfile resolveActiveHostProfile(
+            Map<String, List<ServerProfileStore.HostProfile>> groupedByOs,
+            String activeProfileId) {
+        if (groupedByOs == null || groupedByOs.isEmpty()) {
+            return null;
+        }
+        ServerProfileStore.HostProfile first = null;
+        for (List<ServerProfileStore.HostProfile> list : groupedByOs.values()) {
+            if (list == null) {
+                continue;
+            }
+            for (ServerProfileStore.HostProfile profile : list) {
+                if (profile == null) {
+                    continue;
+                }
+                if (first == null) {
+                    first = profile;
+                }
+                if (activeProfileId != null && activeProfileId.equals(profile.profileId())) {
+                    return profile;
+                }
+            }
+        }
+        return first;
+    }
+
     public void renderHostProfiles(
             Map<String, List<ServerProfileStore.HostProfile>> groupedByOs,
             String activeProfileId) {
         if (hostsGroupContainer == null) {
             return;
         }
-        hostsGroupContainer.removeAllViews();
-        boolean hasRemote = groupedByOs != null && !groupedByOs.isEmpty();
-        hostsGroupContainer.setVisibility(View.VISIBLE);
-
-        // Local Device group header + launch chip
-        TextView localHeader = new TextView(getContext());
-        localHeader.setText("LOCAL DEVICE");
-        localHeader.setTextColor(theme.textMuted);
-        localHeader.setTypeface(Typeface.DEFAULT_BOLD);
-        localHeader.setLetterSpacing(0.08f);
-        localHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
-        localHeader.setPadding(dp(4), dp(2), dp(4), dp(2));
-        hostsGroupContainer.addView(localHeader);
-
-        TextView localChip = new TextView(getContext());
-        localChip.setText("+ Open Local Shell · LOCAL");
-        localChip.setTextColor(theme.accentCyan);
-        localChip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        localChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        localChip.setSingleLine(true);
-        localChip.setEllipsize(TextUtils.TruncateAt.END);
-        localChip.setGravity(Gravity.CENTER_VERTICAL);
-        localChip.setMinHeight(dp(48));
-        localChip.setMinimumHeight(dp(48));
-        localChip.setPadding(dp(10), dp(6), dp(10), dp(6));
-        GradientDrawable localChipBg = new GradientDrawable();
-        localChipBg.setColor(theme.bgCarbon);
-        localChipBg.setCornerRadius(dp(8));
-        localChipBg.setStroke(dp(1), theme.border);
-        localChip.setBackground(localChipBg);
-        localChip.setOnClickListener(
-                v -> {
-                    callback.onNewLocalTerminal();
-                    if (!pinnedMode) {
-                        closeDrawer();
-                    }
-                });
-        LinearLayout.LayoutParams localChipLp =
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-        localChipLp.bottomMargin = dp(4);
-        hostsGroupContainer.addView(localChip, localChipLp);
-
-        if (hasRemote) {
+        Map<String, List<ServerProfileStore.HostProfile>> sanitized = new LinkedHashMap<>();
+        if (groupedByOs != null) {
             for (Map.Entry<String, List<ServerProfileStore.HostProfile>> entry :
                     groupedByOs.entrySet()) {
                 List<ServerProfileStore.HostProfile> list = entry.getValue();
-                if (list == null || list.isEmpty()) {
+                if (entry.getKey() == null || list == null || list.isEmpty()) {
                     continue;
                 }
-                TextView osHeader = new TextView(getContext());
-                osHeader.setText(entry.getKey().toUpperCase(Locale.ROOT));
-                osHeader.setTextColor(theme.textMuted);
-                osHeader.setTypeface(Typeface.DEFAULT_BOLD);
-                osHeader.setLetterSpacing(0.08f);
-                osHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
-                osHeader.setPadding(dp(4), dp(4), dp(4), dp(2));
-                hostsGroupContainer.addView(osHeader);
-
-                for (final ServerProfileStore.HostProfile profile : list) {
-                    boolean active =
-                            activeProfileId != null
-                                    && activeProfileId.equals(profile.profileId());
-                    TextView hostChip = new TextView(getContext());
-                    hostChip.setText(
-                            (active ? "● " : "○ ")
-                                    + profile.displayName()
-                                    + " · "
-                                    + profile.lanHost());
-                    hostChip.setTextColor(active ? theme.accentCyan : theme.textPrimary);
-                    hostChip.setTypeface(Typeface.MONOSPACE, active ? Typeface.BOLD : Typeface.NORMAL);
-                    hostChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-                    hostChip.setSingleLine(true);
-                    hostChip.setEllipsize(TextUtils.TruncateAt.END);
-                    hostChip.setGravity(Gravity.CENTER_VERTICAL);
-                    hostChip.setMinHeight(dp(48));
-                    hostChip.setMinimumHeight(dp(48));
-                    hostChip.setPadding(dp(10), dp(6), dp(10), dp(6));
-                    GradientDrawable bg = new GradientDrawable();
-                    bg.setColor(active ? theme.bgElevated : theme.bgCarbon);
-                    bg.setCornerRadius(dp(8));
-                    bg.setStroke(dp(1), active ? theme.accentCyan : theme.border);
-                    hostChip.setBackground(bg);
-                    hostChip.setOnClickListener(
-                            v -> {
-                                callback.onSelectHostProfile(profile);
-                                if (!pinnedMode) {
-                                    closeDrawer();
-                                }
-                            });
-                    LinearLayout.LayoutParams lp =
-                            new LinearLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-                    lp.bottomMargin = dp(4);
-                    hostsGroupContainer.addView(hostChip, lp);
+                List<ServerProfileStore.HostProfile> cleanList = new ArrayList<>(list.size());
+                for (ServerProfileStore.HostProfile profile : list) {
+                    if (profile != null) {
+                        cleanList.add(profile);
+                    }
                 }
+                if (!cleanList.isEmpty()) {
+                    sanitized.put(entry.getKey(), Collections.unmodifiableList(cleanList));
+                }
+            }
+        }
+        lastGroupedHosts =
+                sanitized.isEmpty()
+                        ? Collections.emptyMap()
+                        : Collections.unmodifiableMap(sanitized);
+        lastActiveProfileId = (activeProfileId == null) ? "" : activeProfileId;
+
+        ServerProfileStore.HostProfile activeProfile =
+                resolveActiveHostProfile(lastGroupedHosts, lastActiveProfileId);
+        boolean hasRemote = activeProfile != null;
+        hostsGroupContainer.setVisibility(View.VISIBLE);
+        hostsSubtitleView.setText(formatCollapsedHostSubtitle(activeProfile));
+        hostsSubtitleView.setTextColor(theme.textMuted);
+        hostsExpandedList.removeAllViews();
+
+        if (!hasRemote) {
+            hostsExpanded = false;
+            hostsToggleLabel.setVisibility(View.GONE);
+            hostsToggleRow.setMinimumHeight(0);
+            hostsToggleRow.setClickable(false);
+            hostsToggleRow.setFocusable(false);
+            hostsToggleRow.setOnClickListener(null);
+            hostsToggleRow.setContentDescription("Local device session mode");
+            hostsExpandedList.setVisibility(View.GONE);
+            return;
+        }
+
+        hostsToggleLabel.setVisibility(View.VISIBLE);
+        hostsToggleLabel.setText(formatHostsToggleLabel(hostsExpanded));
+        hostsToggleLabel.setTextColor(theme.textMuted);
+        hostsToggleRow.setMinimumHeight(dp(48));
+        hostsToggleRow.setClickable(true);
+        hostsToggleRow.setFocusable(true);
+        String hostDetail =
+                activeProfile.lanHost().isEmpty()
+                        ? activeProfile.displayName()
+                        : (activeProfile.displayName() + ", " + activeProfile.lanHost());
+        hostsToggleRow.setContentDescription(
+                "Active host: "
+                        + hostDetail
+                        + (hostsExpanded ? ". Collapse host list" : ". Expand host list"));
+        hostsToggleRow.setOnClickListener(
+                v -> {
+                    hostsExpanded = !hostsExpanded;
+                    renderHostProfiles(lastGroupedHosts, lastActiveProfileId);
+                });
+
+        if (!hostsExpanded) {
+            hostsExpandedList.setVisibility(View.GONE);
+            return;
+        }
+
+        hostsExpandedList.setVisibility(View.VISIBLE);
+        for (Map.Entry<String, List<ServerProfileStore.HostProfile>> entry :
+                lastGroupedHosts.entrySet()) {
+            TextView osHeader = new TextView(getContext());
+            osHeader.setText(entry.getKey().toUpperCase(Locale.ROOT));
+            osHeader.setTextColor(theme.textMuted);
+            osHeader.setTypeface(Typeface.DEFAULT_BOLD);
+            osHeader.setLetterSpacing(0.08f);
+            osHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            osHeader.setPadding(dp(4), dp(4), dp(4), dp(2));
+            hostsExpandedList.addView(osHeader);
+
+            for (final ServerProfileStore.HostProfile profile : entry.getValue()) {
+                boolean active = activeProfile.profileId().equals(profile.profileId());
+                TextView hostRow = new TextView(getContext());
+                hostRow.setText(
+                        (active ? "● " : "○ ")
+                                + profile.displayName()
+                                + " · "
+                                + profile.lanHost());
+                hostRow.setTextColor(active ? theme.textPrimary : theme.textMuted);
+                hostRow.setTypeface(Typeface.MONOSPACE, active ? Typeface.BOLD : Typeface.NORMAL);
+                hostRow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                hostRow.setSingleLine(true);
+                hostRow.setEllipsize(TextUtils.TruncateAt.END);
+                hostRow.setGravity(Gravity.CENTER_VERTICAL);
+                hostRow.setMinHeight(dp(48));
+                hostRow.setMinimumHeight(dp(48));
+                hostRow.setPadding(dp(10), dp(6), dp(10), dp(6));
+                if (active) {
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setColor(theme.bgElevated);
+                    bg.setCornerRadius(dp(8));
+                    bg.setStroke(dp(1), theme.border);
+                    hostRow.setBackground(bg);
+                }
+                hostRow.setContentDescription(
+                        profile.displayName()
+                                + ", "
+                                + profile.lanHost()
+                                + (active ? ", active host" : ""));
+                hostRow.setOnClickListener(
+                        v -> {
+                            hostsExpanded = false;
+                            renderHostProfiles(lastGroupedHosts, lastActiveProfileId);
+                            callback.onSelectHostProfile(profile);
+                            if (!pinnedMode) {
+                                closeDrawer();
+                            }
+                        });
+                LinearLayout.LayoutParams lp =
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+                lp.bottomMargin = dp(2);
+                hostsExpandedList.addView(hostRow, lp);
             }
         }
     }
