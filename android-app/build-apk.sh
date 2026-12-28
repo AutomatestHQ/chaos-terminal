@@ -466,6 +466,7 @@ CANONICAL_META="$CANONICAL_SECRETS_DIR/android-release-signing.json"
 CANONICAL_BACKUP_META="$CANONICAL_SECRETS_DIR/android-release-signing.backup.json"
 LEGACY_REPO_KEYSTORE="$REPO_ROOT/.chaosterm-secrets/android-release-signing.p12"
 SEALED_LOCK_ASSETS="$SCRIPT_DIR/src/main/assets/chaosterm-lock.properties"
+IS_CANONICAL_RELEASE_BUILD=0
 
 KEYSTORE_PATH=""
 STORE_PASS="${CHAOSTERM_RELEASE_STORE_PASSWORD:-}"
@@ -528,6 +529,7 @@ if [ -n "${CHAOSTERM_RELEASE_STORE_FILE:-}" ]; then
     SAME_AS_CANONICAL=1
   fi
   verify_keystore_perms_and_backup "$KEYSTORE_PATH" "$CANONICAL_META" "$SAME_AS_CANONICAL"
+  IS_CANONICAL_RELEASE_BUILD=1
   STORE_PASS="${STORE_PASS:-chaosterm-quantum-2026}"
   KEY_PASS="${KEY_PASS:-$STORE_PASS}"
   KEY_ALIAS="${KEY_ALIAS:-chaos-terminal}"
@@ -571,6 +573,7 @@ PY
   STORE_PASS="${STORE_PASS:-$META_PASS}"
   KEY_PASS="${KEY_PASS:-$STORE_PASS}"
   KEYSTORE_PATH="$CANONICAL_KEYSTORE"
+  IS_CANONICAL_RELEASE_BUILD=1
   echo "[signing] Using persistent canonical release keystore: $KEYSTORE_PATH (alias=$KEY_ALIAS)"
 elif [ -e "$LEGACY_REPO_KEYSTORE" ] || [ -L "$LEGACY_REPO_KEYSTORE" ]; then
   echo "ERROR: Found legacy in-repo keystore at $LEGACY_REPO_KEYSTORE while canonical $CANONICAL_KEYSTORE is absent." >&2
@@ -587,14 +590,50 @@ fi
 mkdir -p "$GEN_SRC_DIR" "$CLASSES_DIR" "$DEX_DIR"
 
 # Stage 0600 AndroidManifest.merged.xml inside $BUILD_DIR without mutating tracked src/main/AndroidManifest.xml.
+REPO_ROOT_EFFECTIVE="${REPO_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 RELEASE_META_RAW="${CHAOSTERM_RELEASE_META_PATH:-}"
 RELEASE_META_TRIMMED="${RELEASE_META_RAW#"${RELEASE_META_RAW%%[![:space:]]*}"}"
 RELEASE_META_TRIMMED="${RELEASE_META_TRIMMED%"${RELEASE_META_TRIMMED##*[![:space:]]}"}"
+DERIVED_VER_RAW="${CHAOSTERM_DERIVED_VERSION:-}"
+DERIVED_VER_TRIMMED="${DERIVED_VER_RAW#"${DERIVED_VER_RAW%%[![:space:]]*}"}"
+DERIVED_VER_TRIMMED="${DERIVED_VER_TRIMMED%"${DERIVED_VER_TRIMMED##*[![:space:]]}"}"
+if [ "${IS_CANONICAL_RELEASE_BUILD:-0}" -eq 1 ] && [ -z "$DERIVED_VER_TRIMMED" ] && [ -z "$RELEASE_META_TRIMMED" ]; then
+  if ! DERIVED_JSON="$("$PYTHON_BIN" "$(to_host_path "$REPO_ROOT_EFFECTIVE/scripts/ct_version.py")" --repo-root "$(to_host_path "$REPO_ROOT_EFFECTIVE")" --derive-from-git)"; then
+    echo "ERROR: Canonical release build failed to auto-derive CalVer version via scripts/ct_version.py --derive-from-git." >&2
+    echo "fix-next: Run from a full (non-shallow) git checkout, or set CHAOSTERM_DERIVED_VERSION / CHAOSTERM_RELEASE_META_PATH explicitly." >&2
+    exit 1
+  fi
+  if ! DERIVED_VER_TRIMMED="$("$PYTHON_BIN" -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+except ValueError as exc:
+    raise SystemExit(f"ERROR: Invalid JSON from ct_version.py --derive-from-git: {exc}")
+if not isinstance(d, dict):
+    raise SystemExit("ERROR: Expected JSON object from ct_version.py --derive-from-git.")
+v = d.get("version")
+if not isinstance(v, str) or not v.strip():
+    raise SystemExit("ERROR: Missing non-empty string version from ct_version.py --derive-from-git.")
+print(v.strip())
+' <<< "$DERIVED_JSON")"; then
+    echo "fix-next: Check scripts/ct_version.py --derive-from-git output, or set CHAOSTERM_DERIVED_VERSION explicitly." >&2
+    exit 1
+  fi
+  DERIVED_VER_TRIMMED="${DERIVED_VER_TRIMMED%$'\r'}"
+  if [ -z "$DERIVED_VER_TRIMMED" ]; then
+    echo "ERROR: Auto-derived CalVer version from scripts/ct_version.py --derive-from-git was empty." >&2
+    exit 1
+  fi
+  export CHAOSTERM_DERIVED_VERSION="$DERIVED_VER_TRIMMED"
+  echo "[version] Auto-derived canonical release CalVer: $CHAOSTERM_DERIVED_VERSION"
+elif [ -n "$DERIVED_VER_TRIMMED" ]; then
+  export CHAOSTERM_DERIVED_VERSION="$DERIVED_VER_TRIMMED"
+fi
 RELEASE_META_HOST_PATH=""
 if [ -n "$RELEASE_META_TRIMMED" ]; then
   RELEASE_META_HOST_PATH="$(to_host_path "$RELEASE_META_TRIMMED")"
 fi
-"$PYTHON_BIN" - "$(to_host_path "$SCRIPT_DIR/src/main/AndroidManifest.xml")" "$(to_host_path "$SCRIPT_DIR/src/main/assets/chaosterm-lock.properties")" "$(to_host_path "$MERGED_MANIFEST")" "$RELEASE_META_HOST_PATH" << 'PY'
+"$PYTHON_BIN" - "$(to_host_path "$SCRIPT_DIR/src/main/AndroidManifest.xml")" "$(to_host_path "$SCRIPT_DIR/src/main/assets/chaosterm-lock.properties")" "$(to_host_path "$MERGED_MANIFEST")" "$RELEASE_META_HOST_PATH" "${IS_CANONICAL_RELEASE_BUILD:-0}" "$(to_host_path "$REPO_ROOT_EFFECTIVE")" << 'PY'
 import os, pathlib, re, sys
 
 src_manifest = pathlib.Path(sys.argv[1])
@@ -675,8 +714,14 @@ if 'android:scheme="http"' not in xml:
     )
 derived_ver = os.environ.get("CHAOSTERM_DERIVED_VERSION", "").strip()
 release_meta_arg = sys.argv[4].strip() if len(sys.argv) > 4 else ""
+is_canonical = len(sys.argv) > 5 and sys.argv[5].strip() == "1"
+if is_canonical and not (release_meta_arg or derived_ver):
+    raise SystemExit(
+        "ERROR: Canonical release build requires CalVer version stamping "
+        "(CHAOSTERM_DERIVED_VERSION or CHAOSTERM_RELEASE_META_PATH)."
+    )
 if release_meta_arg or derived_ver:
-    repo_root = src_manifest.resolve().parents[3]
+    repo_root = pathlib.Path(sys.argv[6]) if len(sys.argv) > 6 and sys.argv[6].strip() else src_manifest.resolve().parents[3]
     scripts_dir = str(repo_root / "scripts")
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
@@ -700,6 +745,31 @@ if release_meta_arg or derived_ver:
     xml, n_name = re.subn(r'android:versionName="[^"]+"', f'android:versionName="{norm_ver}"', xml, count=1)
     if n_code != 1 or n_name != 1:
         raise SystemExit("ERROR: Expected android:versionCode and android:versionName attributes in AndroidManifest.xml")
+if is_canonical:
+    vc_match = re.search(r'android:versionCode="([^"]+)"', xml)
+    vn_match = re.search(r'android:versionName="([^"]+)"', xml)
+    if not vc_match or not vn_match:
+        raise SystemExit("ERROR: Missing android:versionCode or android:versionName in staged canonical manifest.")
+    stamped_vc_raw = vc_match.group(1)
+    stamped_vn = vn_match.group(1)
+    if not re.fullmatch(r"[0-9]+", stamped_vc_raw):
+        raise SystemExit(f"ERROR: Canonical manifest versionCode is not an ASCII positive integer: {stamped_vc_raw!r}")
+    if stamped_vn.startswith("v"):
+        raise SystemExit(f"ERROR: Canonical manifest versionName must not have 'v' prefix: {stamped_vn!r}")
+    stamped_vc = int(stamped_vc_raw)
+    major, _, _ = ct_version.parse_commit_version(stamped_vn)
+    if major != ct_version.MAJOR:
+        raise SystemExit(
+            f"ERROR: Canonical manifest versionName {stamped_vn!r} major {major} != expected {ct_version.MAJOR}."
+        )
+    if stamped_vc <= ct_version.FALLBACK_VERSION_CODE:
+        raise SystemExit(
+            f"ERROR: Canonical manifest versionCode {stamped_vc} must be > fallback {ct_version.FALLBACK_VERSION_CODE}."
+        )
+    if ct_version.version_to_android_code(stamped_vn) != stamped_vc:
+        raise SystemExit(
+            f"ERROR: Canonical manifest versionCode {stamped_vc} does not match versionName {stamped_vn!r}."
+        )
 
 if 'android:host="review"' not in xml:
     activity_anchor = '''            <intent-filter>
@@ -755,6 +825,47 @@ fi
   "${AAPT2_LINK_ARGS[@]}" \
   -o "$(to_host_path "$UNALIGNED_APK")" \
   "$(to_host_path "$RES_ZIP")"
+
+# Post-link canonical CalVer sanity check (fails closed if versionCode <= 31 or versionName is non-CalVer).
+if [ "${IS_CANONICAL_RELEASE_BUILD:-0}" -eq 1 ]; then
+  REPO_ROOT_EFFECTIVE="${REPO_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+  "$AAPT2" dump badging "$(to_host_path "$UNALIGNED_APK")" | "$PYTHON_BIN" -c '
+import re, sys
+
+scripts_dir = sys.argv[1]
+badging = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+if scripts_dir not in sys.path:
+    sys.path.insert(0, scripts_dir)
+import ct_version  # noqa: E402
+
+pkg_line = next((ln for ln in badging.splitlines() if ln.startswith("package:")), "")
+vc_m = re.search(r"versionCode='\''([^'\'']+)'\''", pkg_line)
+vn_m = re.search(r"versionName='\''([^'\'']+)'\''", pkg_line)
+if not vc_m or not vn_m:
+    raise SystemExit("ERROR: Post-link badging missing versionCode or versionName for canonical release APK.")
+vc_raw, vn = vc_m.group(1), vn_m.group(1)
+if not re.fullmatch(r"[0-9]+", vc_raw):
+    raise SystemExit(f"ERROR: Post-link APK versionCode is not an ASCII positive integer: {vc_raw!r}")
+if vn.startswith("v"):
+    raise SystemExit(f"ERROR: Post-link APK versionName must not have v prefix: {vn!r}")
+vc = int(vc_raw)
+major, _, _ = ct_version.parse_commit_version(vn)
+if major != ct_version.MAJOR:
+    raise SystemExit(
+        f"ERROR: Post-link APK versionName {vn!r} major {major} != expected {ct_version.MAJOR}."
+    )
+if vc <= ct_version.FALLBACK_VERSION_CODE:
+    raise SystemExit(
+        f"ERROR: Post-link APK versionCode {vc} must be > fallback {ct_version.FALLBACK_VERSION_CODE}."
+    )
+expected_vc = ct_version.version_to_android_code(vn)
+if vc != expected_vc:
+    raise SystemExit(
+        f"ERROR: Post-link APK versionCode {vc} != expected {expected_vc} for versionName {vn!r}."
+    )
+print(f"[verify] Canonical APK CalVer verified post-link: versionName={vn} versionCode={vc}")
+' "$(to_host_path "$REPO_ROOT_EFFECTIVE/scripts")"
+fi
 
 echo "[3/7] Compiling Java 17 sources against android.jar (API 35)..."
 write_javac_argfile() {

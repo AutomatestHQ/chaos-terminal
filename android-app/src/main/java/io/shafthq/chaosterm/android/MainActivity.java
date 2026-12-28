@@ -2972,6 +2972,9 @@ public final class MainActivity extends Activity
     @Override public void removeAttachment(String attachmentId) {
         if (richFilePasteController != null) richFilePasteController.removeAttachment(attachmentId);
     }
+    @Override public boolean retryAttachmentUpload(String attachmentId) {
+        return richFilePasteController != null && richFilePasteController.retryAttachment(attachmentId);
+    }
     @Override public void loadAttachmentPreview(
             PendingAttachmentTrayState.PendingAttachment item,
             AndroidRichFilePasteController.PreviewCallback callback) {

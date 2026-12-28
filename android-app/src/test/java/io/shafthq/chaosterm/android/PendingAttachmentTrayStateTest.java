@@ -218,4 +218,139 @@ public final class PendingAttachmentTrayStateTest {
         Assertions.assertThat(AndroidRichFilePasteController.computeInSampleSize(4000, 3000, 1280)).isEqualTo(4);
         Assertions.assertThat(AndroidRichFilePasteController.computeInSampleSize(0, 0, 96)).isEqualTo(1);
     }
+
+    @Test
+    public void requeueFailedForRetryPreservesSlotAndEnforcesStateGuards() {
+        PendingAttachmentTrayState state = new PendingAttachmentTrayState();
+        PendingAttachmentTrayState.PendingAttachment first =
+                state.addUploading("fp_1", "s1", "a.png", "image/png", 1024L, "content://a/1", false);
+        PendingAttachmentTrayState.PendingAttachment second =
+                state.addUploading("fp_2", "s1", "b.png", "image/png", 2048L, "content://a/2", false);
+        state.markCommitted("fp_2", "/tmp/b.png", "/tmp/b.png", false, false);
+
+        // Cannot retry UPLOADING or READY items
+        Assertions.assertThat(state.requeueFailedForRetry(first.id(), "fp_retry_u", "a.png", 1024L, "image/png", false))
+                .isNull();
+        Assertions.assertThat(state.requeueFailedForRetry(second.id(), "fp_retry_r", "b.png", 2048L, "image/png", false))
+                .isNull();
+
+        state.updateProgress("fp_1", 63);
+        state.markFailed("fp_1", "DISCONNECTED");
+
+        // Rejects blank transferId and transferId owned by another item
+        Assertions.assertThatThrownBy(
+                        () -> state.requeueFailedForRetry(first.id(), "  ", "a.png", 1024L, "image/png", false))
+                .isInstanceOf(IllegalArgumentException.class);
+        Assertions.assertThatThrownBy(
+                        () -> state.requeueFailedForRetry(first.id(), "fp_2", "a.png", 1024L, "image/png", false))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        PendingAttachmentTrayState.PendingAttachment requeued =
+                state.requeueFailedForRetry(first.id(), "fp_retry_1", "a-orig.png", 3000L, "IMAGE/PNG; charset=utf-8", true);
+        Assertions.assertThat(requeued).isNotNull();
+        Assertions.assertThat(requeued.id()).isEqualTo(first.id());
+        Assertions.assertThat(requeued.displayName()).isEqualTo("a-orig.png");
+        Assertions.assertThat(requeued.transferId()).isEqualTo("fp_retry_1");
+        Assertions.assertThat(requeued.status()).isEqualTo(PendingAttachmentTrayState.Status.UPLOADING);
+        Assertions.assertThat(requeued.progressPct()).isEqualTo(0);
+        Assertions.assertThat(requeued.errorCode()).isEmpty();
+        Assertions.assertThat(requeued.sizeBytes()).isEqualTo(3000L);
+        Assertions.assertThat(requeued.mimeType()).isEqualTo("image/png");
+        Assertions.assertThat(requeued.stageOnly()).isTrue();
+        Assertions.assertThat(state.containsTransferId("fp_1")).isFalse();
+        Assertions.assertThat(state.containsTransferId("fp_retry_1")).isTrue();
+        Assertions.assertThat(state.itemsForSession("s1"))
+                .extracting(PendingAttachmentTrayState.PendingAttachment::id)
+                .containsExactly(first.id(), second.id());
+
+        // Stale error/commit on old transferId is ignored; updateUploadMetadata syncs downscaled metadata while UPLOADING
+        Assertions.assertThat(state.markFailed("fp_1", "TIMEOUT")).isFalse();
+        Assertions.assertThat(state.updateUploadMetadata("fp_retry_1", "a.jpg", "IMAGE/JPEG; charset=utf-8", 412L))
+                .isTrue();
+        Assertions.assertThat(state.updateUploadMetadata("fp_retry_1", "a.jpg", "  ", 412L))
+                .isFalse();
+        Assertions.assertThat(state.updateUploadMetadata("fp_retry_1", "a.jpg", "image/jpeg", 412L))
+                .isFalse();
+        PendingAttachmentTrayState.PendingAttachment synced = state.findById(first.id());
+        Assertions.assertThat(synced.displayName()).isEqualTo("a.jpg");
+        Assertions.assertThat(synced.mimeType()).isEqualTo("image/jpeg");
+        Assertions.assertThat(synced.sizeBytes()).isEqualTo(412L);
+        Assertions.assertThat(synced.localUriString()).isEqualTo("content://a/1");
+        // Retrying after a downscaled failure restores original displayName/mime/size
+        state.markFailed("fp_retry_1", "DISCONNECTED");
+        PendingAttachmentTrayState.PendingAttachment retriedAgain =
+                state.requeueFailedForRetry(first.id(), "fp_retry_2", "a-orig.png", 3000L, "image/png", false);
+        Assertions.assertThat(retriedAgain).isNotNull();
+        Assertions.assertThat(retriedAgain.displayName()).isEqualTo("a-orig.png");
+        Assertions.assertThat(retriedAgain.mimeType()).isEqualTo("image/png");
+        Assertions.assertThat(retriedAgain.sizeBytes()).isEqualTo(3000L);
+        Assertions.assertThat(state.markCommitted("fp_retry_2", "/tmp/a-orig.png", "", false, true)).isTrue();
+        Assertions.assertThat(state.updateUploadMetadata("fp_retry_2", "late.jpg", "image/jpeg", 10L)).isFalse();
+        Assertions.assertThat(state.findById(first.id()).status()).isEqualTo(PendingAttachmentTrayState.Status.READY);
+        Assertions.assertThat(state.requeueFailedForRetry("missing", "fp_x", "x.png", 10L, "image/png", false)).isNull();
+    }
+
+    @Test
+    public void cellularFastPredicatesSampleSizesAndPermissionRevocationClassification() {
+        long twoMb = 2L * 1024L * 1024L;
+        Assertions.assertThat(AndroidRichFilePasteController.normalizeImageQuality(null))
+                .isEqualTo(AndroidRichFilePasteController.IMAGE_QUALITY_ORIGINAL);
+        Assertions.assertThat(AndroidRichFilePasteController.normalizeImageQuality("unknown"))
+                .isEqualTo(AndroidRichFilePasteController.IMAGE_QUALITY_ORIGINAL);
+        Assertions.assertThat(AndroidRichFilePasteController.normalizeImageQuality(
+                        AndroidRichFilePasteController.IMAGE_QUALITY_CELLULAR_FAST))
+                .isEqualTo(AndroidRichFilePasteController.IMAGE_QUALITY_CELLULAR_FAST);
+
+        // Original Quality default never downscales
+        Assertions.assertThat(AndroidRichFilePasteController.shouldDownscaleForCellularFast(
+                        AndroidRichFilePasteController.IMAGE_QUALITY_ORIGINAL, "image/png", "shot.png", twoMb + 1L))
+                .isFalse();
+        // Cellular Fast downscales only >2 MB non-SVG, non-GIF images
+        Assertions.assertThat(AndroidRichFilePasteController.shouldDownscaleForCellularFast(
+                        AndroidRichFilePasteController.IMAGE_QUALITY_CELLULAR_FAST, "image/png", "shot.png", twoMb + 1L))
+                .isTrue();
+        Assertions.assertThat(AndroidRichFilePasteController.shouldDownscaleForCellularFast(
+                        AndroidRichFilePasteController.IMAGE_QUALITY_CELLULAR_FAST, "image/png", "shot.png", twoMb))
+                .isFalse();
+        Assertions.assertThat(AndroidRichFilePasteController.shouldDownscaleForCellularFast(
+                        AndroidRichFilePasteController.IMAGE_QUALITY_CELLULAR_FAST, "image/png", "shot.png", -1L))
+                .isFalse();
+        Assertions.assertThat(AndroidRichFilePasteController.shouldDownscaleForCellularFast(
+                        AndroidRichFilePasteController.IMAGE_QUALITY_CELLULAR_FAST, "image/svg+xml", "vec.svg", twoMb + 500L))
+                .isFalse();
+        Assertions.assertThat(AndroidRichFilePasteController.shouldDownscaleForCellularFast(
+                        AndroidRichFilePasteController.IMAGE_QUALITY_CELLULAR_FAST, "image/gif", "anim.gif", twoMb + 500L))
+                .isFalse();
+        Assertions.assertThat(AndroidRichFilePasteController.shouldDownscaleForCellularFast(
+                        AndroidRichFilePasteController.IMAGE_QUALITY_CELLULAR_FAST, "application/pdf", "doc.pdf", twoMb + 500L))
+                .isFalse();
+        Assertions.assertThat(AndroidRichFilePasteController.shouldDownscaleForCellularFast(
+                        AndroidRichFilePasteController.IMAGE_QUALITY_CELLULAR_FAST, "application/octet-stream", "anim.GIF", twoMb + 500L))
+                .isFalse();
+        Assertions.assertThat(AndroidRichFilePasteController.shouldDownscaleForCellularFast(
+                        AndroidRichFilePasteController.IMAGE_QUALITY_CELLULAR_FAST, "application/octet-stream", "shot.jpeg", twoMb + 1L))
+                .isTrue();
+
+        // Cellular sample size avoids overshooting 1080x2400 screenshots down to 540x1200 and caps huge rasters
+        Assertions.assertThat(AndroidRichFilePasteController.computeCellularInSampleSize(1080, 2400, 1600)).isEqualTo(1);
+        Assertions.assertThat(AndroidRichFilePasteController.computeCellularInSampleSize(4000, 3000, 1600)).isEqualTo(2);
+        Assertions.assertThat(AndroidRichFilePasteController.computeCellularInSampleSize(8000, 6000, 1600)).isEqualTo(4);
+        Assertions.assertThat(AndroidRichFilePasteController.computeCellularInSampleSize(800, 600, 1600)).isEqualTo(1);
+        Assertions.assertThat(AndroidRichFilePasteController.computeCellularInSampleSize(20000, 20000, 1600)).isEqualTo(8);
+        Assertions.assertThat(AndroidRichFilePasteController.computeCellularInSampleSize(10000, 10000, 5000)).isEqualTo(4);
+        Assertions.assertThat(AndroidRichFilePasteController.computeCellularInSampleSize(0, 100, 1600)).isEqualTo(1);
+
+        Assertions.assertThat(AndroidRichFilePasteController.replaceExtensionForJpeg("shot.png")).isEqualTo("shot.jpg");
+        Assertions.assertThat(AndroidRichFilePasteController.replaceExtensionForJpeg("photo.HEIC")).isEqualTo("photo.jpg");
+        Assertions.assertThat(AndroidRichFilePasteController.replaceExtensionForJpeg("capture")).isEqualTo("capture.jpg");
+
+        Assertions.assertThat(AndroidRichFilePasteController.isPermissionRevokedException(
+                        new SecurityException("Permission Denial: reading com.example provider"))).isTrue();
+        Assertions.assertThat(AndroidRichFilePasteController.isPermissionRevokedException(
+                        new SecurityException("Self content provider URIs are forbidden"))).isFalse();
+        Assertions.assertThat(AndroidRichFilePasteController.isPermissionRevokedException(
+                        new SecurityException("Refusing forbidden /data file URI path"))).isFalse();
+        Assertions.assertThat(AndroidRichFilePasteController.isPermissionRevokedException(
+                        new java.io.IOException("Permission denied"))).isFalse();
+    }
 }
