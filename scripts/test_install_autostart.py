@@ -661,7 +661,7 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
 
         self.assertEqual(pal.validate_phone_diagnostic_code(f"  {diag_code}  "), diag_code)
 
-        salt_hex = "9f4c8e21a7d34b60c5e1827394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d"
+        salt_hex = "11" * 32
         derived_hash = pal.derive_diagnostic_code_device_hash(salt_hex, diag_code, 210_000)
         expected_hash = hashlib.pbkdf2_hmac(
             "sha256",
@@ -737,8 +737,8 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
                 phone_mac="24:fc:e5:44:55:66",
                 phone_device_payload="stale-old-signer-android-id",
                 phone_binding_mode="phone_seal",
-                google_sub="100000000000000000000",
-                google_email="owner@example.com",
+                oidc_sub="100000000000000000000",
+                oidc_email="owner@example.com",
                 salt_hex=salt_hex,
                 iterations=210_000,
             )
@@ -1214,8 +1214,8 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
         bash_exe = _resolve_bash_executable()
         wrapper_env = _bash_env_with_current_python()
 
-        secret_lock_sentinel = "SUPER_SECRET_LOCK_SENTINEL_9F8E7D"
-        secret_cf_sentinel = "CF_TUNNEL_SECRET_TOKEN_XYZ123"
+        lock_probe_marker = "test-lock-probe-marker"
+        tunnel_probe_marker = "test-tunnel-probe-marker"
 
         with tempfile.TemporaryDirectory() as pkg_tmp, tempfile.TemporaryDirectory() as home_tmp:
             pkg_dir = Path(pkg_tmp).resolve()
@@ -1233,8 +1233,8 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             lock_file = cfg_dir / "chaosterm-lock.properties"
             token_file = cfg_dir / "cf-token.txt"
             p12_file = secrets_dir / "android-release-signing.p12"
-            ia.atomic_write_private_bytes(lock_file, f"SERVER_KEYSTORE_PASSWORD={secret_lock_sentinel}\n".encode("utf-8"))
-            ia.atomic_write_private_bytes(token_file, f"{secret_cf_sentinel}\n".encode("utf-8"))
+            ia.atomic_write_private_bytes(lock_file, f"SERVER_KEYSTORE_PASSWORD={lock_probe_marker}\n".encode("utf-8"))
+            ia.atomic_write_private_bytes(token_file, f"{tunnel_probe_marker}\n".encode("utf-8"))
             ia.atomic_write_private_bytes(p12_file, b"FAKE_P12_STORE")
 
             wrapper_posix = _to_bash_posix_path(pkg_dir / "install-chaos-autostart.sh")
@@ -1259,16 +1259,16 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
                 check=True,
             )
             install_logs = install_proc.stdout + install_proc.stderr
-            self.assertNotIn(secret_lock_sentinel, install_logs)
-            self.assertNotIn(secret_cf_sentinel, install_logs)
+            self.assertNotIn(lock_probe_marker, install_logs)
+            self.assertNotIn(tunnel_probe_marker, install_logs)
 
             unit_file = home / ".config" / "systemd" / "user" / ia.SYSTEMD_SERVICE_NAME
             unit_text = unit_file.read_text(encoding="utf-8")
             self.assertIn("KillMode=process", unit_text)
             self.assertIn("UMask=0077", unit_text)
             self.assertIn("--cloudflared-token-file", unit_text)
-            self.assertNotIn(secret_lock_sentinel, unit_text)
-            self.assertNotIn(secret_cf_sentinel, unit_text)
+            self.assertNotIn(lock_probe_marker, unit_text)
+            self.assertNotIn(tunnel_probe_marker, unit_text)
 
             if os.name != "nt":
                 self.assertEqual(stat.S_IMODE(unit_file.stat().st_mode), 0o600)
@@ -1297,8 +1297,8 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             self.assertIn("lock_exists=True", status_proc.stdout)
             self.assertIn("service_jar_matches_canonical=True", status_proc.stdout)
             self.assertIn("kill_mode=process", status_proc.stdout)
-            self.assertNotIn(secret_lock_sentinel, status_proc.stdout + status_proc.stderr)
-            self.assertNotIn(secret_cf_sentinel, status_proc.stdout + status_proc.stderr)
+            self.assertNotIn(lock_probe_marker, status_proc.stdout + status_proc.stderr)
+            self.assertNotIn(tunnel_probe_marker, status_proc.stdout + status_proc.stderr)
 
             uninstall_proc = subprocess.run(
                 [

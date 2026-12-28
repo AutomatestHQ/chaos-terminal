@@ -70,7 +70,7 @@ _KNOWN_STAGES = frozenset({"IDLE", "PASSED", "READY", *EGM_STAGE_SHORT.keys()})
 # 'localhost' is retained for compatibility with local developer viewers alongside IP literals.
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _BRACKETED_LOOPBACK_RE = re.compile(r"^\[::1\](?::[0-9]{1,5})?$")
-_DEPRECATED_ALIAS_RE = re.compile(r"s25(?:ultra|plus|fe|edge)?(?![a-z0-9])")
+_DEPRECATED_ALIAS_RE = re.compile(r"[a-z]\d{2}(?:ultra|plus|fe|edge)?(?![a-z0-9])")
 _KNOWN_CHANNEL_ALERT_STATUSES = frozenset({"PLATFORM_BLOCKED", "RATE_LIMITED", "BAD_INPUT", "NOT_FOUND", "AUTH_REQUIRED"})
 
 
@@ -257,7 +257,7 @@ def project_mobile_hud(
     if len(clean_alias) > MAX_ALIAS_CHARS:
         raise ValueError("Device alias exceeds length cap.")
     if _DEPRECATED_ALIAS_RE.search(clean_alias.casefold()):
-        raise ValueError("Use canonical device alias 'phone', never 's25'.")
+        raise ValueError("Use canonical device alias 'phone', never hardware model codes.")
 
     alerts: list[str] = []
     invalid_metrics = False

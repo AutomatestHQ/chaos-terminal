@@ -4,7 +4,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Paste anti-exfil guard for {@code @}-import agents (Gemini CLI and similar). Neutralizes
+ * Paste anti-exfil guard for {@code @}-import agents (Codex CLI and similar). Neutralizes
  * path-traversal and absolute {@code @path} tokens in pasted text while leaving Java annotations
  * such as {@code @Test} intact.
  */
@@ -15,7 +15,7 @@ public final class PasteSanitizer {
     private PasteSanitizer() {}
 
     public static boolean isAtImportAgent(TerminalAgentStateDetector.AgentKind kind) {
-        return kind == TerminalAgentStateDetector.AgentKind.GEMINI
+        return kind == TerminalAgentStateDetector.AgentKind.CLI_AGENT
                 || kind == TerminalAgentStateDetector.AgentKind.CODEX;
     }
 

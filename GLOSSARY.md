@@ -1,7 +1,7 @@
 # Canonical Glossary — ChaosTerminal
 
 - **Canonical Governance:** [AGENTS.md](AGENTS.md) | **Architecture:** [ARCHITECTURE.md](ARCHITECTURE.md) | **Security:** [SECURITY.md](SECURITY.md) | **Docs Hub:** [docs/INDEX.md](docs/INDEX.md)
-- **Architecture Decision Records:** [ADR-001](docs/ADR-001-defense-in-depth-mtls-and-mac-binding.md) | [ADR-002](docs/ADR-002-google-oidc-pkce-native-auth.md) | [ADR-003](docs/ADR-003-posix-pty-and-tmux-live-multiplexer.md)
+- **Architecture Decision Records:** [ADR-001](docs/ADR-001-defense-in-depth-mtls-and-mac-binding.md) | [ADR-002](docs/ADR-002-oidc-pkce-native-auth.md) | [ADR-003](docs/ADR-003-posix-pty-and-tmux-live-multiplexer.md)
 - **Last Verified:** `2026-12-15`
 - **Scope:** Shared cryptographic, networking, privilege-isolation, terminal multiplexing, context-governance, and mobile UX terminology across **ChaosTerminal** (*by [Automatest](https://www.automatest.org/)*): `protocol-core`, `chaos-server`, `android-app` (`io.shafthq.chaosterm.android`), and `scripts/`.
 
@@ -29,9 +29,9 @@
   - **Direct Transport (`:9443`):** Exclusive `TLSv1.3` with self-signed **ECDSA NIST P-256 (`secp256r1`)** leaf certificates (`BasicConstraints: critical, CA:FALSE`, `chain.length == 1`) verified by `PinnedMtlsFactory.SpkiPinnedTrustManager`.
   - **Relay Transport (`127.0.0.1:9444`):** Mutual SPKI-pinned ECDSA-signed ephemeral `ECDH P-256` handshake (`E2EE_INIT` / `E2EE_REPLY`, `±60s` skew, client-nonce replay cache) deriving directional `HKDF-SHA256` keys for monotonic-sequence `AES-256-GCM` frames (`PinnedEcdhE2eeChannel`).
 
-### 4. Native OIDC `PKCE S256` (`GooglePkceAuthManager` & `GoogleOidcVerifier`)
+### 4. Native OIDC `PKCE S256` (`OidcPkceAuthManager` & `OidcTokenVerifier`)
 - **Definition:** RFC 7636 Proof Key for Code Exchange (`S256`) combined with RFC 8252 native Custom Tabs OAuth 2.0 / OpenID Connect authentication (`ADR-002`).
-- **Mechanism:** `android-app` requests `"openid email profile"` scopes with a 256-bit `code_verifier` and exchanges the code via the reverse-DNS redirect bound to `io.shafthq.chaosterm.android` + APK signing `SHA-1`. `chaos-server` verifies the `RS256` or `ES256` JWT signature (`<= 16 KiB`) against Google's HTTPS JWKS (`±30s` clock skew, `30s` unknown-`kid` refresh cooldown, `aud` & `azp` checks) and validates `PBKDF2(salt, sub + "|" + email.lower()) == ALLOWED_GOOGLE_IDENTITY_HASH`.
+- **Mechanism:** `android-app` requests `"openid email profile"` scopes with a 256-bit `code_verifier` and exchanges the code via the reverse-DNS redirect bound to `io.shafthq.chaosterm.android` + APK signing `SHA-1`. `chaos-server` verifies the `RS256` or `ES256` JWT signature (`<= 16 KiB`) against the configured HTTPS JWKS (`±30s` clock skew, `30s` unknown-`kid` refresh cooldown, `aud` & `azp` checks) and validates `PBKDF2(salt, sub + "|" + email.lower()) == ALLOWED_OIDC_IDENTITY_HASH`.
 
 ### 5. PTY Multiplexer & `2 MiB` Watermarked Scrollback Ring (`PtySessionManager`)
 - **Definition:** Server-side POSIX pseudo-terminal (`pty(7)`) session manager and shell-free `tmux` bridge (`ADR-003`).

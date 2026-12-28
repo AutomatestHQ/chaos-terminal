@@ -1801,6 +1801,11 @@ public final class PtySessionManager implements AutoCloseable {
             if (reconciledDiscoveredTmuxNames.contains(s.tmuxSessionName)) {
                 continue;
             }
+            // Ensure multi-client tmux windows track the latest active viewer geometry (#274)
+            BoundedProcessRunner.run(
+                    buildTmuxCommand("set-option", "-t", s.tmuxSessionName, "window-size", "latest"),
+                    600L,
+                    4_096);
             String activePane = resolveActiveTmuxPaneReadOnly(s.tmuxSessionName);
             Optional<String> modeOut =
                     BoundedProcessRunner.runForSuccessStdout(
@@ -1821,6 +1826,7 @@ public final class PtySessionManager implements AutoCloseable {
                     if (seed.length > 0) {
                         long startOff = s.scrollback.totalBytesWritten();
                         s.scrollback.append(seed);
+                        s.shadowBuffer.appendAnsi(new String(seed, StandardCharsets.US_ASCII));
                         s.stateDetector.onPtyOutput(seed, 0, seed.length, System.currentTimeMillis());
                         long endOff = s.scrollback.totalBytesWritten();
                         for (SessionOutputListener sub : s.subscribers) {

@@ -123,8 +123,8 @@ class SegMobileHudProbeTests(unittest.TestCase):
         self.assertNotIn("OK", ready_amber.badge_text)
         self.assertIn("Ready B:0 H:0 Ch:0/1", ready_amber.badge_text)
 
-    def test_rejects_deprecated_s25_alias(self) -> None:
-        for bad in ("s25", "S25", "s25-ultra", "s25ultra", "s25plus", "phones25", "phone\n", "ſ25", "a" * 33):
+    def test_rejects_deprecated_handset_model_alias(self) -> None:
+        for bad in ("p25", "P25", "p25-ultra", "p25ultra", "p25plus", "phonep25", "phone\n", "ſ99", "a" * 33):
             with self.assertRaises(ValueError, msg=bad):
                 project_mobile_hud({}, device_alias=bad)
         with self.assertRaises(ValueError):

@@ -39,17 +39,15 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Pure-Java 17 Google OIDC {@code id_token} JWT verifier with lock-free {@code Cache-Control: max-age}
+ * Pure-Java 17 OIDC {@code id_token} JWT verifier with lock-free {@code Cache-Control: max-age}
  * JWKS reads, single-flight HTTPS refresh outside read locks (RETRO-CARBON-11), {@code 256 KiB}
  * HTTP body cap, {@code 15s} failure backoff, {@code 24h} pinned-{@code kid} stale-if-error resilience,
  * RS256 &amp; ES256 signature verification, {@code azp}/{@code iat} validation, and constant-time
  * PBKDF2-HMAC-SHA256 identity lock matching.
  */
-public final class GoogleOidcVerifier {
+public final class OidcTokenVerifier {
 
-    public static final URI GOOGLE_JWKS_URI = URI.create("https://www.googleapis.com/oauth2/v3/certs");
-    public static final String USER_AGENT =
-            "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)";
+    public static final String USER_AGENT = "ChaosTerminal-OIDC-Verifier/1.0";
     public static final long CLOCK_SKEW_SECONDS = 30L;
     public static final int MAX_JWT_CHARS = 16_384;
     public static final int MAX_JWKS_BYTES = 256 * 1024;
@@ -82,14 +80,38 @@ public final class GoogleOidcVerifier {
     private volatile JwksCacheSnapshot cacheSnapshot = new JwksCacheSnapshot(Map.of(), 0L, 0L);
     private volatile long lastFailedRefreshAtEpochSec = NO_FAILURE_SENTINEL_EPOCH_SEC;
 
-    public GoogleOidcVerifier(BuildLockConfig config) {
-        this(config, new HttpGoogleJwksProvider(), Clock.systemUTC());
+    public OidcTokenVerifier(BuildLockConfig config) {
+        this(config, buildDefaultJwksProvider(config), Clock.systemUTC());
     }
 
-    public GoogleOidcVerifier(BuildLockConfig config, JwksProvider jwksProvider, Clock clock) {
+    public OidcTokenVerifier(BuildLockConfig config, JwksProvider jwksProvider, Clock clock) {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.jwksProvider = Objects.requireNonNull(jwksProvider, "jwksProvider must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
+    }
+
+    private static JwksProvider buildDefaultJwksProvider(BuildLockConfig config) {
+        Objects.requireNonNull(config, "config must not be null");
+        String configuredUri = config.oidcJwksUri();
+        if (configuredUri == null || configuredUri.isBlank()) {
+            return () -> {
+                throw new IOException("OIDC JWKS URI is not configured in 0600 runtime config");
+            };
+        }
+        final URI jwksUri;
+        try {
+            jwksUri = URI.create(configuredUri.trim());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Malformed OIDC JWKS URI", e);
+        }
+        if (!"https".equalsIgnoreCase(jwksUri.getScheme())
+                || jwksUri.getHost() == null
+                || jwksUri.getHost().isBlank()
+                || jwksUri.getRawUserInfo() != null) {
+            throw new IllegalArgumentException(
+                    "OIDC JWKS URI must use https:// with a non-empty host and no userinfo");
+        }
+        return new HttpOidcJwksProvider(jwksUri);
     }
 
     public record JwksResponse(String bodyJson, Optional<String> cacheControlHeader) {
@@ -124,7 +146,7 @@ public final class GoogleOidcVerifier {
     }
 
     /**
-     * Verifies a Google OIDC {@code id_token} JWT and returns a sealed {@link VerificationResult}.
+     * Verifies an OIDC {@code id_token} JWT and returns a sealed {@link VerificationResult}.
      */
     public VerificationResult verify(String idToken) {
         if (idToken == null || idToken.isBlank()) {
@@ -200,12 +222,12 @@ public final class GoogleOidcVerifier {
 
         // Validate OIDC standard claims
         String iss = asString(payload.get("iss"));
-        if (!"https://accounts.google.com".equals(iss) && !"accounts.google.com".equals(iss)) {
+        if (!issuerMatches(iss, config.oidcAllowedIssuers())) {
             return new VerificationResult.Rejected("Invalid JWT iss claim: " + iss);
         }
 
-        if (!audienceMatches(payload.get("aud"), config.googleOauthClientId())) {
-            return new VerificationResult.Rejected("JWT aud claim does not match configured googleOauthClientId");
+        if (!audienceMatches(payload.get("aud"), config.oidcClientId())) {
+            return new VerificationResult.Rejected("JWT aud claim does not match configured oidcClientId");
         }
 
         // RETRO-CARBON-11: Validate azp whenever present in payload
@@ -213,9 +235,9 @@ public final class GoogleOidcVerifier {
             Object azpObj = payload.get("azp");
             if (azpObj != null) {
                 String azp = asString(azpObj);
-                if (azp == null || !constantTimeEqualsUtf8(azp, config.googleOauthClientId())) {
+                if (azp == null || !constantTimeEqualsUtf8(azp, config.oidcClientId())) {
                     return new VerificationResult.Rejected(
-                            "JWT azp claim does not match configured googleOauthClientId");
+                            "JWT azp claim does not match configured oidcClientId");
                 }
             }
         }
@@ -247,7 +269,7 @@ public final class GoogleOidcVerifier {
 
         Object emailVerifiedObj = payload.get("email_verified");
         if (!Boolean.TRUE.equals(emailVerifiedObj)) {
-            return new VerificationResult.Rejected("Google account email_verified != true");
+            return new VerificationResult.Rejected("OIDC account email_verified != true");
         }
 
         String sub = asString(payload.get("sub"));
@@ -261,10 +283,10 @@ public final class GoogleOidcVerifier {
         boolean identityMatched = LockHashEngine.matchesConstantTime(
                 config.installationSaltHex(),
                 identityPreimage,
-                config.allowedGoogleIdentityHash(),
+                config.allowedOidcIdentityHash(),
                 config.pbkdf2Iterations());
         if (!identityMatched) {
-            return new VerificationResult.Rejected("Google identity hash does not match sealed owner account");
+            return new VerificationResult.Rejected("OIDC identity hash does not match sealed owner account");
         }
 
         return new VerificationResult.Verified(sub.trim(), normalizedEmail, exp);
@@ -276,7 +298,7 @@ public final class GoogleOidcVerifier {
             return verified;
         }
         VerificationResult.Rejected rejected = (VerificationResult.Rejected) res;
-        throw new SecurityException("Google OIDC verification rejected: " + rejected.reason());
+        throw new SecurityException("OIDC verification rejected: " + rejected.reason());
     }
 
     private static boolean verifyCryptographicSignature(
@@ -481,6 +503,37 @@ public final class GoogleOidcVerifier {
         }
     }
 
+    private static boolean issuerMatches(String iss, List<String> allowedIssuers) {
+        if (iss == null || iss.isBlank() || allowedIssuers == null || allowedIssuers.isEmpty()) {
+            return false;
+        }
+        String trimmedIss = normalizeHttpsIssuer(iss);
+        if (trimmedIss == null) {
+            return false;
+        }
+        for (String allowed : allowedIssuers) {
+            String norm = normalizeHttpsIssuer(allowed);
+            if (norm != null && constantTimeEqualsUtf8(trimmedIss, norm)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String normalizeHttpsIssuer(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith("https://")) {
+            return null;
+        }
+        if (trimmed.endsWith("/") && trimmed.length() > "https://".length() + 1) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed.length() > "https://".length() ? trimmed : null;
+    }
+
     private static boolean audienceMatches(Object audClaim, String expectedClientId) {
         if (audClaim instanceof String s) {
             return constantTimeEqualsUtf8(s, expectedClientId);
@@ -523,23 +576,23 @@ public final class GoogleOidcVerifier {
     }
 
     /**
-     * Live HTTPS JWKS provider using {@link HttpClient} with mandatory Google-Agent User-Agent
+     * Live HTTPS JWKS provider using {@link HttpClient} with neutral User-Agent
      * and a strict {@code 256 KiB} input-stream cap (RETRO-CARBON-11).
      */
-    public static final class HttpGoogleJwksProvider implements JwksProvider {
+    public static final class HttpOidcJwksProvider implements JwksProvider {
         private final HttpClient httpClient;
         private final URI jwksUri;
 
-        public HttpGoogleJwksProvider() {
+        public HttpOidcJwksProvider(URI jwksUri) {
             this(
                     HttpClient.newBuilder()
                             .connectTimeout(Duration.ofSeconds(5))
                             .followRedirects(HttpClient.Redirect.NEVER)
                             .build(),
-                    GOOGLE_JWKS_URI);
+                    jwksUri);
         }
 
-        public HttpGoogleJwksProvider(HttpClient httpClient, URI jwksUri) {
+        public HttpOidcJwksProvider(HttpClient httpClient, URI jwksUri) {
             this.httpClient = Objects.requireNonNull(httpClient, "httpClient must not be null");
             this.jwksUri = Objects.requireNonNull(jwksUri, "jwksUri must not be null");
         }
@@ -559,7 +612,7 @@ public final class GoogleOidcVerifier {
                 body = readBoundedUtf8(in, MAX_JWKS_BYTES);
             }
             if (response.statusCode() != 200) {
-                throw new IOException("Google JWKS endpoint returned HTTP " + response.statusCode());
+                throw new IOException("OIDC JWKS endpoint returned HTTP " + response.statusCode());
             }
             Optional<String> cc = response.headers().firstValue("Cache-Control");
             return new JwksResponse(body, cc);

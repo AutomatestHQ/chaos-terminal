@@ -524,7 +524,7 @@ public final class TerminalAgentStateDetectorTest {
 
         det.onUserInput("fix the bug\r".getBytes(java.nio.charset.StandardCharsets.UTF_8), 1_000L);
         det.onPtyOutput(
-                "\u001B[2J\u001B[HWorking on refactor\r\nesc to cancel auto · Gemini 4 Hydrogen · high · 1 task(s) · /tasks\r\n",
+                "\u001B[2J\u001B[HWorking on refactor\r\nesc to cancel auto · Claude Sonnet 4 · high · 1 task(s) · /tasks\r\n",
                 1_200L);
         StepEvaluation e1 = det.evaluate(agyProc, 1_500L);
         Assert.assertEquals(e1.currentState(), ActivityState.WORKING);
@@ -538,7 +538,7 @@ public final class TerminalAgentStateDetectorTest {
 
         // Now agy actually finishes: footer switches to ? for shortcuts with no active task(s)
         det.onPtyOutput(
-                "\u001B[2J\u001B[HAll fixes applied cleanly.\r\n? for shortcuts auto · Gemini 4 Hydrogen · high\r\n",
+                "\u001B[2J\u001B[HAll fixes applied cleanly.\r\n? for shortcuts auto · Claude Sonnet 4 · high\r\n",
                 95_000L);
         StepEvaluation e3 = det.evaluate(agyProc, 95_500L);
         Assert.assertEquals(e3.currentState(), ActivityState.WORKING);
@@ -559,7 +559,7 @@ public final class TerminalAgentStateDetectorTest {
 
         det.onUserInput("launch parallel audit\r".getBytes(java.nio.charset.StandardCharsets.UTF_8), 1_000L);
         det.onPtyOutput(
-                "\u001B[2J\u001B[HDispatched 2 subagents\r\n? for shortcuts auto · Gemini 4 Hydrogen · high · 2 task(s) · /tasks\r\n",
+                "\u001B[2J\u001B[HDispatched 2 subagents\r\n? for shortcuts auto · Claude Sonnet 4 · high · 2 task(s) · /tasks\r\n",
                 1_200L);
         StepEvaluation e1 = det.evaluate(agyProc, 1_500L);
         Assert.assertEquals(e1.currentState(), ActivityState.WORKING);
@@ -572,7 +572,7 @@ public final class TerminalAgentStateDetectorTest {
 
         // Approval prompt while background tasks are running must STILL trigger NEEDS_INPUT
         det.onPtyOutput(
-                "\u001B[2J\u001B[HDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n? for shortcuts auto · Gemini 4 Hydrogen · high · 2 task(s) · /tasks\r\n",
+                "\u001B[2J\u001B[HDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n? for shortcuts auto · Claude Sonnet 4 · high · 2 task(s) · /tasks\r\n",
                 95_000L);
         StepEvaluation ePrompt = det.evaluate(agyProc, 96_000L);
         Assert.assertEquals(ePrompt.currentState(), ActivityState.NEEDS_INPUT);
@@ -582,7 +582,7 @@ public final class TerminalAgentStateDetectorTest {
         // Once 0 task(s) or task counter disappears, session finishes cleanly
         det.onUserInput("1\r".getBytes(java.nio.charset.StandardCharsets.UTF_8), 97_000L);
         det.onPtyOutput(
-                "\u001B[2J\u001B[HSubagents completed.\r\n? for shortcuts auto · Gemini 4 Hydrogen · high · 0 task(s) · /tasks\r\n",
+                "\u001B[2J\u001B[HSubagents completed.\r\n? for shortcuts auto · Claude Sonnet 4 · high · 0 task(s) · /tasks\r\n",
                 100_000L);
         det.evaluate(agyProc, 100_500L);
         Assert.assertNull(det.evaluate(agyProc, 105_999L).alert());
@@ -717,7 +717,7 @@ public final class TerminalAgentStateDetectorTest {
         det.onPtyOutput(
                 "\u001B[2J\u001B[HThinking... (ctrl-c to interrupt)\r\n"
                         + "2 running tasks\r\n"
-                        + "~/repo (main) · Gemini 2.5 Pro · 12.4k tokens\r\n",
+                        + "~/repo (main) · Claude 3.7 Sonnet · 12.4k tokens\r\n",
                 1_200L);
         StepEvaluation e1 = det.evaluate(remoteProc, 1_500L);
         Assert.assertEquals(e1.currentState(), ActivityState.WORKING);
@@ -732,7 +732,7 @@ public final class TerminalAgentStateDetectorTest {
         // Now work genuinely finishes
         det.onPtyOutput(
                 "\u001B[2J\u001B[HAudit complete: 0 issues found.\r\n> \r\n"
-                        + "? for shortcuts · ~/repo (main) · Gemini 2.5 Pro · 15.1k tokens\r\n",
+                        + "? for shortcuts · ~/repo (main) · Claude 3.7 Sonnet · 15.1k tokens\r\n",
                 50_000L);
         det.evaluate(remoteProc, 50_500L);
         Assert.assertNull(det.evaluate(remoteProc, 55_999L).alert());
@@ -924,7 +924,7 @@ public final class TerminalAgentStateDetectorTest {
         det.onPtyOutput(
                 "\u001B[2J\u001B[HAll notification upgrades verified and packaged.\r\n"
                         + "❯ Type your message\r\n"
-                        + "? for shortcuts auto · Gemini 4 Hydrogen · high\r\n",
+                        + "? for shortcuts auto · Claude Sonnet 4 · high\r\n",
                 6_000L);
 
         // First poll observing activeToolChildCount == 0 + clean idle prompt is at t=6_500L;
@@ -1014,10 +1014,10 @@ public final class TerminalAgentStateDetectorTest {
                         + "────────────────────────────────────────────────────────────────────────────\r\n"
                         + "> \r\n"
                         + "────────────────────────────────────────────────────────────────────────────\r\n"
-                        + "• Agent(self: Retro Routing Executor) · Gemini 4 Hydrogen  Targeting the final reposito... · 7m22s\r\n"
+                        + "• Agent(self: Retro Routing Executor) · Claude Sonnet 4  Targeting the final reposito... · 7m22s\r\n"
                         + "  ↓ 1 more\r\n"
                         + "────────────────────────────────────────────────────────────────────────────\r\n"
-                        + "? for shortcuts · auto · Orchestrator · Gemini 4 Hydrogen · 2 subagent(s)";
+                        + "? for shortcuts · auto · Orchestrator · Claude Sonnet 4 · 2 subagent(s)";
         det.onPtyOutput(orchestratorScreen, 2_000L);
 
         StepEvaluation s1 = det.evaluate(agyProc, 2_800L);
@@ -1033,7 +1033,7 @@ public final class TerminalAgentStateDetectorTest {
                 .findFirst()
                 .orElseThrow();
         Assert.assertTrue(activeTray.active());
-        Assert.assertEquals(activeTray.model(), "Gemini 4 Hydrogen");
+        Assert.assertEquals(activeTray.model(), "Claude Sonnet 4");
         Assert.assertEquals(activeTray.status(), "Targeting the final reposito...");
         Assert.assertEquals(activeTray.elapsed(), "7m22s");
 
@@ -1062,7 +1062,7 @@ public final class TerminalAgentStateDetectorTest {
                         + "────────────────────────────────────────────────────────────────────────────\r\n"
                         + "> \r\n"
                         + "────────────────────────────────────────────────────────────────────────────\r\n"
-                        + "? for shortcuts · auto · Orchestrator · Gemini 4 Hydrogen";
+                        + "? for shortcuts · auto · Orchestrator · Claude Sonnet 4";
         det.onPtyOutput(finishedScreen, 100_000L);
         Assert.assertNull(det.evaluate(agyProc, 105_999L).alert());
         StepEvaluation fin = det.evaluate(agyProc, 106_000L);
@@ -1174,7 +1174,7 @@ public final class TerminalAgentStateDetectorTest {
                             + "──────────────────────────────────────────────────────────────────────\r\n"
                             + "> \r\n"
                             + "──────────────────────────────────────────────────────────────────────\r\n"
-                            + "• Agent(self: Retro Routing Executor) · Gemini 4 Hydrogen  Targeting the final reposito... · 7m22s\r\n"
+                            + "• Agent(self: Retro Routing Executor) · Claude Sonnet 4  Targeting the final reposito... · 7m22s\r\n"
                             + "  ↓ 1 more\r\n"
                             + "──────────────────────────────────────────────────────────────────────\r\n"
                             + "? for shortcuts · 2 subagent(s)";
@@ -1237,7 +1237,7 @@ public final class TerminalAgentStateDetectorTest {
                             + "────────────────────────────────────────────────────────\r\n"
                             + "> \r\n"
                             + "────────────────────────────────────────────────────────\r\n"
-                            + "• Agent(Test Runner) · Gemini 4 Hydrogen  Running suites... · 1m10s\r\n"
+                            + "• Agent(Test Runner) · Claude Sonnet 4  Running suites... · 1m10s\r\n"
                             + "? for shortcuts · 1 subagent(s)",
                     2_000L);
             StepEvaluation ev = det.evaluate(agyProc, 2_700L);
@@ -1465,7 +1465,7 @@ public final class TerminalAgentStateDetectorTest {
     public void w1_wsEnvelopeCodecRoundTripSubagentsAndQuestionPromptAcrossListStateAndAlert() {
         List<TerminalAgentStateDetector.SubagentInfo> subs = List.of(
                 new TerminalAgentStateDetector.SubagentInfo(
-                        "Retro Routing Executor", "Gemini 4 Hydrogen", "Targeting the final reposito...", "7m22s", true),
+                        "Retro Routing Executor", "Claude Sonnet 4", "Targeting the final reposito...", "7m22s", true),
                 new TerminalAgentStateDetector.SubagentInfo(
                         "Earlier Audit Worker", "", "completed", "", false));
         String longMultilineQuestion = "Line 1: Deployment Architecture Decision\n"

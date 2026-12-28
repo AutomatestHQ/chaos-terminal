@@ -34,7 +34,7 @@
     <g fill="#FFFFFF" fill-opacity="0.90" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">
       <text x="20" y="96">• PhoneDeviceGuard Keystore</text>
       <text x="20" y="122">• SingleQrPairingIntake SPKI</text>
-      <text x="20" y="148">• GooglePkceAuthManager S256</text>
+      <text x="20" y="148">• OidcPkceAuthManager S256</text>
       <text x="20" y="174">• VerticalTabDrawerView 60Hz</text>
       <text x="20" y="200">• 5s Reconnect Input Buffer</text>
       <text x="20" y="226">• TerminalCopyFormatter</text>
@@ -60,7 +60,7 @@
     <text x="20" y="60" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="18" font-weight="700">chaos-server Daemon</text>
     <g fill="#FFFFFF" fill-opacity="0.90" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">
       <text x="20" y="96">• HostHardwareGuard Seal</text>
-      <text x="20" y="122">• GoogleOidcVerifier JWKS</text>
+      <text x="20" y="122">• OidcTokenVerifier JWKS</text>
       <text x="20" y="148">• NonceReplayCache +/-30s</text>
       <text x="20" y="174">• MtlsWebSocketServer</text>
       <text x="20" y="200">• HostSudoSupport Sudo Guard</text>

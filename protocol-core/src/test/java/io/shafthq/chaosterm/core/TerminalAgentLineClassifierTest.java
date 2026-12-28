@@ -35,9 +35,9 @@ public final class TerminalAgentLineClassifierTest {
                 "Builder (impl)");
 
         SubagentInfo info = TerminalAgentLineClassifier.parseActiveTraySubagent(
-                "Builder", " · Gemini 2.5 Pro · Running tests · 12s");
+                "Builder", " · Claude 3.7 Sonnet · Running tests · 12s");
         Assert.assertEquals(info.name(), "Builder");
-        Assert.assertEquals(info.model(), "Gemini 2.5 Pro");
+        Assert.assertEquals(info.model(), "Claude 3.7 Sonnet");
         Assert.assertEquals(info.status(), "Running tests");
         Assert.assertEquals(info.elapsed(), "12s");
         Assert.assertTrue(info.active());

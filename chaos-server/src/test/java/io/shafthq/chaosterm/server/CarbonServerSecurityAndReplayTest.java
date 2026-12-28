@@ -66,7 +66,7 @@ public final class CarbonServerSecurityAndReplayTest {
 
     private static final String SALT_HEX =
             "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff";
-    private static final String OAUTH_CLIENT_ID = "987654321-carbon.apps.googleusercontent.com";
+    private static final String OAUTH_CLIENT_ID = "987654321-carbon.apps.example.invalid";
     private static final String OWNER_SUB = "200300400500600700";
     private static final String OWNER_EMAIL = "owner@example.com";
     private static final String DEVICE_SEAL = "mobile-seal-carbon-01";
@@ -604,16 +604,16 @@ public final class CarbonServerSecurityAndReplayTest {
     }
 
     @Test
-    public void googleOidcVerifierJwtCapAzpIatAndLockFreeSingleFlightJwksTest() throws Exception {
+    public void oidcTokenVerifierJwtCapAzpIatAndLockFreeSingleFlightJwksTest() throws Exception {
         // RETRO-CARBON-11: 16 KiB JWT cap, StrictJson depth cap, azp & iat checks, lock-free JWKS refresh + stale-if-error
         KeyPairGenerator rsaGen = KeyPairGenerator.getInstance("RSA");
         rsaGen.initialize(2048, new SecureRandom());
         KeyPair kp = rsaGen.generateKeyPair();
         String jwks = buildJwks("kid-oidc-carbon", (RSAPublicKey) kp.getPublic());
 
-        String googleHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, OWNER_SUB + "|" + OWNER_EMAIL);
+        String oidcHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, OWNER_SUB + "|" + OWNER_EMAIL);
         BuildLockConfig cfg = new BuildLockConfig(
-                SALT_HEX, "aa".repeat(32), "bb".repeat(32), "cc".repeat(32), googleHash,
+                SALT_HEX, "aa".repeat(32), "bb".repeat(32), "cc".repeat(32), oidcHash,
                 OAUTH_CLIENT_ID, "dd".repeat(32), "/tmp/unused.p12", "pass".toCharArray(), true, false);
 
         AtomicLong epochSec = new AtomicLong(1_800_000_000L);
@@ -639,8 +639,7 @@ public final class CarbonServerSecurityAndReplayTest {
         CountDownLatch fetchEntered = new CountDownLatch(1);
         CountDownLatch allowFetchReturn = new CountDownLatch(1);
 
-        GoogleOidcVerifier verifier = new GoogleOidcVerifier(
-                cfg,
+        OidcTokenVerifier verifier = new OidcTokenVerifier(cfg.withOidcEndpoints("https://idp.example.invalid", "https://idp.example.invalid/jwks"),
                 () -> {
                     int callNum = fetchCalls.incrementAndGet();
                     if (callNum == 2) {
@@ -654,13 +653,13 @@ public final class CarbonServerSecurityAndReplayTest {
                     if (shouldFailFetch.get() > 0) {
                         throw new IOException("Simulated upstream JWKS outage");
                     }
-                    return new GoogleOidcVerifier.JwksResponse(jwks, Optional.of("public, max-age=60"));
+                    return new OidcTokenVerifier.JwksResponse(jwks, Optional.of("public, max-age=60"));
                 },
                 mutableClock);
 
         // 1. > 16 KiB oversized JWT rejected immediately before JSON/JCA parsing
-        String oversizedJwt = "a".repeat(GoogleOidcVerifier.MAX_JWT_CHARS + 1);
-        Assert.assertTrue(verifier.verify(oversizedJwt) instanceof GoogleOidcVerifier.VerificationResult.Rejected);
+        String oversizedJwt = "a".repeat(OidcTokenVerifier.MAX_JWT_CHARS + 1);
+        Assert.assertTrue(verifier.verify(oversizedJwt) instanceof OidcTokenVerifier.VerificationResult.Rejected);
         Assert.assertEquals(fetchCalls.get(), 0, "Oversized JWT must be rejected before fetching JWKS");
 
         // 2. Valid JWT populates JWKS cache
@@ -674,7 +673,7 @@ public final class CarbonServerSecurityAndReplayTest {
                 OWNER_EMAIL,
                 now - 10,
                 now + 3600);
-        Assert.assertTrue(verifier.verify(validJwt) instanceof GoogleOidcVerifier.VerificationResult.Verified);
+        Assert.assertTrue(verifier.verify(validJwt) instanceof OidcTokenVerifier.VerificationResult.Verified);
         Assert.assertEquals(fetchCalls.get(), 1);
 
         // 3. Mismatched azp claim MUST be rejected even when aud matches!
@@ -682,13 +681,13 @@ public final class CarbonServerSecurityAndReplayTest {
                 kp.getPrivate(),
                 "kid-oidc-carbon",
                 OAUTH_CLIENT_ID,
-                "evil-other-client.apps.googleusercontent.com",
+                "evil-other-client.apps.example.invalid",
                 OWNER_SUB,
                 OWNER_EMAIL,
                 now - 10,
                 now + 3600);
-        GoogleOidcVerifier.VerificationResult azpRes = verifier.verify(wrongAzpJwt);
-        Assert.assertTrue(azpRes instanceof GoogleOidcVerifier.VerificationResult.Rejected);
+        OidcTokenVerifier.VerificationResult azpRes = verifier.verify(wrongAzpJwt);
+        Assert.assertTrue(azpRes instanceof OidcTokenVerifier.VerificationResult.Rejected);
 
         // 4. Future iat beyond clock skew tolerance MUST be rejected
         String futureIatJwt = signRsaJwt(
@@ -698,9 +697,9 @@ public final class CarbonServerSecurityAndReplayTest {
                 OAUTH_CLIENT_ID,
                 OWNER_SUB,
                 OWNER_EMAIL,
-                now + GoogleOidcVerifier.CLOCK_SKEW_SECONDS + 45L,
+                now + OidcTokenVerifier.CLOCK_SKEW_SECONDS + 45L,
                 now + 3600);
-        Assert.assertTrue(verifier.verify(futureIatJwt) instanceof GoogleOidcVerifier.VerificationResult.Rejected);
+        Assert.assertTrue(verifier.verify(futureIatJwt) instanceof OidcTokenVerifier.VerificationResult.Rejected);
 
         // 5. Lock-free single-flight refresh + stale-if-error: expire max-age (60s -> +120s), stall refresh #2,
         // and verify concurrent threads neither stampede nor fail while pinned kid is within 24h stale-if-error!
@@ -718,21 +717,21 @@ public final class CarbonServerSecurityAndReplayTest {
 
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
-            Future<GoogleOidcVerifier.VerificationResult> slowRefresh = pool.submit(() -> verifier.verify(validJwt2));
+            Future<OidcTokenVerifier.VerificationResult> slowRefresh = pool.submit(() -> verifier.verify(validJwt2));
             Assert.assertTrue(fetchEntered.await(5, TimeUnit.SECONDS));
 
             // Concurrent thread verifying cached kid while refreshFetchLock is busy returns immediately via stale-if-error!
-            Future<GoogleOidcVerifier.VerificationResult> fastConcurrent = pool.submit(() -> verifier.verify(validJwt2));
-            GoogleOidcVerifier.VerificationResult fastRes = fastConcurrent.get(5, TimeUnit.SECONDS);
+            Future<OidcTokenVerifier.VerificationResult> fastConcurrent = pool.submit(() -> verifier.verify(validJwt2));
+            OidcTokenVerifier.VerificationResult fastRes = fastConcurrent.get(5, TimeUnit.SECONDS);
             Assert.assertTrue(
-                    fastRes instanceof GoogleOidcVerifier.VerificationResult.Verified,
+                    fastRes instanceof OidcTokenVerifier.VerificationResult.Verified,
                     "Concurrent verify must succeed lock-free using pinned kid while background fetch is in flight");
 
             Assert.assertFalse(
                     slowRefresh.isDone(),
                     "fastConcurrent must finish while slowRefresh is still blocked in JWKS fetch");
             allowFetchReturn.countDown();
-            Assert.assertTrue(slowRefresh.get(5, TimeUnit.SECONDS) instanceof GoogleOidcVerifier.VerificationResult.Verified);
+            Assert.assertTrue(slowRefresh.get(5, TimeUnit.SECONDS) instanceof OidcTokenVerifier.VerificationResult.Verified);
             Assert.assertEquals(fetchCalls.get(), 2, "Single-flight lock must prevent duplicate JWKS fetches");
         } finally {
             // assert-justified: remove accidental duplicate assertion from finally cleanup (kept before countDown above)
@@ -753,19 +752,19 @@ public final class CarbonServerSecurityAndReplayTest {
                 OWNER_EMAIL,
                 now3 - 5,
                 now3 + 3600);
-        Assert.assertTrue(verifier.verify(validJwt3) instanceof GoogleOidcVerifier.VerificationResult.Verified);
+        Assert.assertTrue(verifier.verify(validJwt3) instanceof OidcTokenVerifier.VerificationResult.Verified);
         int callsAfterFirstFailure = fetchCalls.get();
         epochSec.addAndGet(5L); // Within 15s failure backoff window -> zero extra network call
-        Assert.assertTrue(verifier.verify(validJwt3) instanceof GoogleOidcVerifier.VerificationResult.Verified);
+        Assert.assertTrue(verifier.verify(validJwt3) instanceof OidcTokenVerifier.VerificationResult.Verified);
         Assert.assertEquals(fetchCalls.get(), callsAfterFirstFailure, "15s failure backoff must suppress retry storm");
 
         // 7. Bounded JWKS stream rejects > 256 KiB payload
-        byte[] oversizedJwks = new byte[GoogleOidcVerifier.MAX_JWKS_BYTES + 16];
+        byte[] oversizedJwks = new byte[OidcTokenVerifier.MAX_JWKS_BYTES + 16];
         Arrays.fill(oversizedJwks, (byte) ' ');
         Assert.expectThrows(
                 IOException.class,
-                () -> GoogleOidcVerifier.HttpGoogleJwksProvider.readBoundedUtf8(
-                        new ByteArrayInputStream(oversizedJwks), GoogleOidcVerifier.MAX_JWKS_BYTES));
+                () -> OidcTokenVerifier.HttpOidcJwksProvider.readBoundedUtf8(
+                        new ByteArrayInputStream(oversizedJwks), OidcTokenVerifier.MAX_JWKS_BYTES));
     }
 
     @Test
@@ -1074,8 +1073,8 @@ public final class CarbonServerSecurityAndReplayTest {
                             + "CHAOS_HARDWARE_LOCK_HASH=" + "00".repeat(32) + "\n"
                             + "ALLOWED_PHONE_MAC_HASH=" + "00".repeat(32) + "\n"
                             + "ALLOWED_PHONE_DEVICE_HASH=" + "00".repeat(32) + "\n"
-                            + "ALLOWED_GOOGLE_IDENTITY_HASH=" + "00".repeat(32) + "\n"
-                            + "GOOGLE_OAUTH_CLIENT_ID=unsealed-build.apps.googleusercontent.com\n"
+                            + "ALLOWED_OIDC_IDENTITY_HASH=" + "00".repeat(32) + "\n"
+                            + "OIDC_CLIENT_ID=unsealed-build.apps.example.invalid\n"
                             + "CLIENT_SPKI_SHA256_HEX=" + "00".repeat(32) + "\n"
                             + "SERVER_KEYSTORE_PASSWORD=unsealed\n",
                     StandardCharsets.UTF_8);
@@ -1257,7 +1256,7 @@ public final class CarbonServerSecurityAndReplayTest {
             String serverSpki,
             String phoneDevHash,
             KeyPair oidcKeyPair,
-            GoogleOidcVerifier oidcVerifier,
+            OidcTokenVerifier oidcVerifier,
             KernelArpMacGate arpGate) {}
 
     private static MtlsFixture createMtlsFixture(
@@ -1282,14 +1281,14 @@ public final class CarbonServerSecurityAndReplayTest {
                 SALT_HEX, HOST_MAC + "|" + HOST_MACHINE_ID + "|" + HOST_PRODUCT_NAME);
         String phoneMacHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, CLIENT_MAC);
         String phoneDevHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, DEVICE_SEAL);
-        String googleHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, OWNER_SUB + "|" + OWNER_EMAIL);
+        String oidcHash = LockHashEngine.computeSaltedHashHex(SALT_HEX, OWNER_SUB + "|" + OWNER_EMAIL);
 
         BuildLockConfig cfg = new BuildLockConfig(
                 SALT_HEX,
                 hostHash,
                 phoneMacHash,
                 phoneDevHash,
-                googleHash,
+                oidcHash,
                 OAUTH_CLIENT_ID,
                 clientSpki,
                 serverKsPath.toString(),
@@ -1301,9 +1300,8 @@ public final class CarbonServerSecurityAndReplayTest {
         rsaGen.initialize(2048, new SecureRandom());
         KeyPair oidcKp = rsaGen.generateKeyPair();
         String jwks = buildJwks("kid-carbon-1", (RSAPublicKey) oidcKp.getPublic());
-        GoogleOidcVerifier oidcVerifier = new GoogleOidcVerifier(
-                cfg,
-                () -> new GoogleOidcVerifier.JwksResponse(jwks, Optional.of("max-age=600")),
+        OidcTokenVerifier oidcVerifier = new OidcTokenVerifier(cfg.withOidcEndpoints("https://idp.example.invalid", "https://idp.example.invalid/jwks"),
+                () -> new OidcTokenVerifier.JwksResponse(jwks, Optional.of("max-age=600")),
                 Clock.systemUTC());
 
         Path arpFile = tempDir.resolve("arp_loopback");
@@ -1404,8 +1402,8 @@ public final class CarbonServerSecurityAndReplayTest {
                         + "CHAOS_HARDWARE_LOCK_HASH=" + hostLockHashHex + "\n"
                         + "ALLOWED_PHONE_MAC_HASH=" + "22".repeat(32) + "\n"
                         + "ALLOWED_PHONE_DEVICE_HASH=" + "33".repeat(32) + "\n"
-                        + "ALLOWED_GOOGLE_IDENTITY_HASH=" + "44".repeat(32) + "\n"
-                        + "GOOGLE_OAUTH_CLIENT_ID=" + OAUTH_CLIENT_ID + "\n"
+                        + "ALLOWED_OIDC_IDENTITY_HASH=" + "44".repeat(32) + "\n"
+                        + "OIDC_CLIENT_ID=" + OAUTH_CLIENT_ID + "\n"
                         + "CLIENT_SPKI_SHA256_HEX=" + "55".repeat(32) + "\n"
                         + "SERVER_KEYSTORE_RESOURCE=/certs/chaos-server-mtls.p12\n"
                         + "SERVER_KEYSTORE_PATH=" + serverKsPath.toAbsolutePath() + "\n"
@@ -1808,7 +1806,7 @@ public final class CarbonServerSecurityAndReplayTest {
             long expSec) throws Exception {
         String header = base64Url("{\"alg\":\"RS256\",\"typ\":\"JWT\",\"kid\":\"" + kid + "\"}");
         StringBuilder body = new StringBuilder();
-        body.append("{\"iss\":\"https://accounts.google.com\"")
+        body.append("{\"iss\":\"https://idp.example.invalid\"")
                 .append(",\"aud\":\"").append(aud).append('"');
         if (azp != null) {
             body.append(",\"azp\":\"").append(azp).append('"');

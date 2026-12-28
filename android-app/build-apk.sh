@@ -497,7 +497,7 @@ if require_backup and not skip_backup:
     if backup_path.is_symlink() or not backup_path.is_file():
         raise SystemExit(
             f"ERROR: Missing keystore backup verification receipt: {backup_path}\n"
-            "fix-next: Back up android-release-signing.p12 + android-release-signing.json externally (e.g. Google Drive) "
+            "fix-next: Back up android-release-signing.p12 + android-release-signing.json externally (e.g. Cloud Drive) "
             "and run: python3 scripts/provision_and_lock.py --verify-keystore-backup --backup-dir <DRIVE_DIR> (or --confirm-keystore-backup)"
         )
     backup = json.loads(backup_path.read_text(encoding="utf-8"))
@@ -603,6 +603,7 @@ dst_manifest = pathlib.Path(sys.argv[3])
 
 xml = src_manifest.read_text(encoding="utf-8")
 oauth_client_id = ""
+explicit_redirect_scheme = ""
 if lock_props.is_file():
     for raw_line in lock_props.read_text(encoding="utf-8").splitlines():
         stripped = raw_line.strip()
@@ -614,23 +615,35 @@ if lock_props.is_file():
             k, v = stripped.split(":", 1)
         else:
             continue
-        if k.strip() == "GOOGLE_OAUTH_CLIENT_ID":
-            oauth_client_id = re.sub(r"\\([:=\\])", r"\1", v.strip())
-            break
+        key_clean = k.strip()
+        val_clean = re.sub(r"\\([:=\\])", r"\1", v.strip())
+        if key_clean == "OIDC_REDIRECT_SCHEME" or (not explicit_redirect_scheme and key_clean.endswith("_REDIRECT_SCHEME")):
+            explicit_redirect_scheme = val_clean
+        elif key_clean == "OIDC_CLIENT_ID" or (not oauth_client_id and key_clean.endswith("_OAUTH_CLIENT_ID")):
+            oauth_client_id = val_clean
 
-suffix = ".apps.googleusercontent.com"
-if oauth_client_id.endswith(suffix):
-    prefix = oauth_client_id[: -len(suffix)]
-    if prefix and not prefix.startswith(("chaosterm-", "unsealed-", "chaos-terminal-")):
-        if not re.fullmatch(r"[A-Za-z0-9._-]+", prefix):
-            raise SystemExit(f"ERROR: Invalid characters in GOOGLE_OAUTH_CLIENT_ID prefix: {prefix!r}")
-        rev_scheme = f"com.googleusercontent.apps.{prefix}"
-        if rev_scheme not in xml:
-            anchor = 'android:scheme="io.shafthq.chaosterm.android" />'
-            if anchor not in xml:
-                raise SystemExit("ERROR: Expected OAuth scheme anchor missing from AndroidManifest.xml")
-            overlay = anchor + f'\n                <data android:path="/oauth2redirect" android:scheme="{rev_scheme}" />'
-            xml = xml.replace(anchor, overlay, 1)
+rev_scheme = ""
+if explicit_redirect_scheme and explicit_redirect_scheme != "io.shafthq.chaosterm.android":
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9+._-]*", explicit_redirect_scheme):
+        raise SystemExit(f"ERROR: Invalid characters in OIDC_REDIRECT_SCHEME: {explicit_redirect_scheme!r}")
+    rev_scheme = explicit_redirect_scheme
+elif oauth_client_id and not oauth_client_id.startswith(("chaosterm-", "unsealed-", "chaos-terminal-")) and not oauth_client_id.endswith(".example.invalid"):
+    labels = oauth_client_id.split(".")
+    if len(labels) >= 4 and all(labels):
+        for lbl in labels:
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", lbl):
+                raise SystemExit(f"ERROR: Invalid characters in OIDC_CLIENT_ID label: {lbl!r}")
+        candidate_rev = ".".join(reversed(labels))
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9+._-]*", candidate_rev):
+            raise SystemExit(f"ERROR: Derived OIDC redirect scheme is invalid: {candidate_rev!r}")
+        rev_scheme = candidate_rev
+
+if rev_scheme and rev_scheme not in xml:
+    anchor = 'android:scheme="io.shafthq.chaosterm.android" />'
+    if anchor not in xml:
+        raise SystemExit("ERROR: Expected OAuth scheme anchor missing from AndroidManifest.xml")
+    overlay = anchor + f'\n                <data android:path="/oauth2redirect" android:scheme="{rev_scheme}" />'
+    xml = xml.replace(anchor, overlay, 1)
 
 if 'android.permission.RECORD_AUDIO' not in xml:
     perm_anchor = '<uses-permission android:name="android.permission.INTERNET" />'

@@ -16,6 +16,8 @@ import java.security.spec.ECGenParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -364,9 +366,30 @@ public final class PinnedEcdhE2eeChannel {
             long nowMs,
             ClockSkewValidator.NonceReplayCache replayCache
     ) throws GeneralSecurityException {
+        if (expectedClientSpkiSha256Hex == null) {
+            throw new IllegalArgumentException("acceptClientHandshake arguments must not be null");
+        }
+        return acceptClientHandshake(
+                initFrameJson,
+                serverIdentity,
+                Collections.singletonList(expectedClientSpkiSha256Hex),
+                hkdfContextBinding,
+                nowMs,
+                replayCache);
+    }
+
+    public static ServerHandshakeResult acceptClientHandshake(
+            String initFrameJson,
+            IdentityMaterial serverIdentity,
+            Collection<String> expectedClientSpkiSha256HexSet,
+            String hkdfContextBinding,
+            long nowMs,
+            ClockSkewValidator.NonceReplayCache replayCache
+    ) throws GeneralSecurityException {
         if (initFrameJson == null
                 || serverIdentity == null
-                || expectedClientSpkiSha256Hex == null
+                || expectedClientSpkiSha256HexSet == null
+                || expectedClientSpkiSha256HexSet.isEmpty()
                 || hkdfContextBinding == null) {
             throw new IllegalArgumentException("acceptClientHandshake arguments must not be null");
         }
@@ -405,7 +428,13 @@ public final class PinnedEcdhE2eeChannel {
             throw new GeneralSecurityException("Malformed Base64 in E2EE_INIT", ex);
         }
         String actualClientSpkiHex = LockHashEngine.sha256Hex(clientStaticSpki);
-        if (!LockHashEngine.constantTimeEqualsHex(actualClientSpkiHex, expectedClientSpkiSha256Hex)) {
+        boolean pinMatched = false;
+        for (String expectedPin : expectedClientSpkiSha256HexSet) {
+            if (expectedPin != null && LockHashEngine.constantTimeEqualsHex(actualClientSpkiHex, expectedPin)) {
+                pinMatched = true;
+            }
+        }
+        if (!pinMatched) {
             throw new GeneralSecurityException("E2EE client static SPKI SHA-256 pin mismatch");
         }
 

@@ -13,6 +13,9 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -44,10 +47,11 @@ public final class BuildLockConfig {
             "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
     private static final String COMPILED_UNSEALED_SENTINEL_HASH_HEX =
             "0000000000000000000000000000000000000000000000000000000000000000";
-    private static final String COMPILED_DEFAULT_OAUTH_CLIENT_ID =
-            "unsealed-build.apps.googleusercontent.com";
+    private static final String COMPILED_DEFAULT_OIDC_CLIENT_ID =
+            "unsealed-oidc-client.example.invalid";
     private static final String COMPILED_DEFAULT_KEYSTORE_RESOURCE =
             DEFAULT_CERT_KEYSTORE_RESOURCE;
+    public static final String DEFAULT_OIDC_CONFIG_FILE_NAME = "oidc.properties";
 
     private static final String FULL_256_MASK_HEX =
             "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
@@ -66,8 +70,10 @@ public final class BuildLockConfig {
     private final String hostHardwareLockMaskHex;
     private final String allowedPhoneMacHash;
     private final String allowedPhoneDeviceHash;
-    private final String allowedGoogleIdentityHash;
-    private final String googleOauthClientId;
+    private final String allowedOidcIdentityHash;
+    private final String oidcClientId;
+    private final String oidcIssuer;
+    private final String oidcJwksUri;
     private final String pinnedClientSpkiSha256Hex;
     private final String nextServerSpkiSha256Hex;
     private final String serverKeystoreResource;
@@ -77,6 +83,7 @@ public final class BuildLockConfig {
     private final int pbkdf2Iterations;
     private final String hostNicInterface;
     private final Path serverKeystorePath;
+    private final MultiDeviceAllowlistStore deviceAllowlist;
 
     /**
      * Production locked-build constructor ({@code lockedBuild = true}, {@code devLoopbackMode = false}).
@@ -86,8 +93,8 @@ public final class BuildLockConfig {
             String hostHardwareLockHash,
             String allowedPhoneMacHash,
             String allowedPhoneDeviceHash,
-            String allowedGoogleIdentityHash,
-            String googleOauthClientId,
+            String allowedOidcIdentityHash,
+            String oidcClientId,
             String pinnedClientSpkiSha256Hex,
             String serverKeystoreResource,
             char[] serverKeystorePassword) {
@@ -96,8 +103,8 @@ public final class BuildLockConfig {
                 hostHardwareLockHash,
                 allowedPhoneMacHash,
                 allowedPhoneDeviceHash,
-                allowedGoogleIdentityHash,
-                googleOauthClientId,
+                allowedOidcIdentityHash,
+                oidcClientId,
                 pinnedClientSpkiSha256Hex,
                 serverKeystoreResource,
                 serverKeystorePassword,
@@ -114,8 +121,8 @@ public final class BuildLockConfig {
             String hostHardwareLockHash,
             String allowedPhoneMacHash,
             String allowedPhoneDeviceHash,
-            String allowedGoogleIdentityHash,
-            String googleOauthClientId,
+            String allowedOidcIdentityHash,
+            String oidcClientId,
             String pinnedClientSpkiSha256Hex,
             String serverKeystoreResource,
             char[] serverKeystorePassword,
@@ -127,8 +134,8 @@ public final class BuildLockConfig {
                 FULL_256_MASK_HEX,
                 allowedPhoneMacHash,
                 allowedPhoneDeviceHash,
-                allowedGoogleIdentityHash,
-                googleOauthClientId,
+                allowedOidcIdentityHash,
+                oidcClientId,
                 pinnedClientSpkiSha256Hex,
                 serverKeystoreResource,
                 serverKeystorePassword,
@@ -142,8 +149,8 @@ public final class BuildLockConfig {
             String hostHardwareLockMaskHex,
             String allowedPhoneMacHash,
             String allowedPhoneDeviceHash,
-            String allowedGoogleIdentityHash,
-            String googleOauthClientId,
+            String allowedOidcIdentityHash,
+            String oidcClientId,
             String pinnedClientSpkiSha256Hex,
             String serverKeystoreResource,
             char[] serverKeystorePassword,
@@ -155,8 +162,8 @@ public final class BuildLockConfig {
                 hostHardwareLockMaskHex,
                 allowedPhoneMacHash,
                 allowedPhoneDeviceHash,
-                allowedGoogleIdentityHash,
-                googleOauthClientId,
+                allowedOidcIdentityHash,
+                oidcClientId,
                 pinnedClientSpkiSha256Hex,
                 serverKeystoreResource,
                 serverKeystorePassword,
@@ -173,8 +180,8 @@ public final class BuildLockConfig {
             String hostHardwareLockMaskHex,
             String allowedPhoneMacHash,
             String allowedPhoneDeviceHash,
-            String allowedGoogleIdentityHash,
-            String googleOauthClientId,
+            String allowedOidcIdentityHash,
+            String oidcClientId,
             String pinnedClientSpkiSha256Hex,
             String serverKeystoreResource,
             char[] serverKeystorePassword,
@@ -189,8 +196,8 @@ public final class BuildLockConfig {
                 hostHardwareLockMaskHex,
                 allowedPhoneMacHash,
                 allowedPhoneDeviceHash,
-                allowedGoogleIdentityHash,
-                googleOauthClientId,
+                allowedOidcIdentityHash,
+                oidcClientId,
                 pinnedClientSpkiSha256Hex,
                 serverKeystoreResource,
                 serverKeystorePassword,
@@ -208,8 +215,8 @@ public final class BuildLockConfig {
             String hostHardwareLockMaskHex,
             String allowedPhoneMacHash,
             String allowedPhoneDeviceHash,
-            String allowedGoogleIdentityHash,
-            String googleOauthClientId,
+            String allowedOidcIdentityHash,
+            String oidcClientId,
             String pinnedClientSpkiSha256Hex,
             String serverKeystoreResource,
             char[] serverKeystorePassword,
@@ -219,6 +226,48 @@ public final class BuildLockConfig {
             String hostNicInterface,
             Path serverKeystorePath,
             String nextServerSpkiSha256Hex) {
+        this(
+                installationSaltHex,
+                hostHardwareLockHash,
+                hostHardwareLockMaskHex,
+                allowedPhoneMacHash,
+                allowedPhoneDeviceHash,
+                allowedOidcIdentityHash,
+                oidcClientId,
+                "",
+                "",
+                pinnedClientSpkiSha256Hex,
+                serverKeystoreResource,
+                serverKeystorePassword,
+                lockedBuild,
+                devLoopbackMode,
+                pbkdf2Iterations,
+                hostNicInterface,
+                serverKeystorePath,
+                nextServerSpkiSha256Hex,
+                MultiDeviceAllowlistStore.empty());
+    }
+
+    public BuildLockConfig(
+            String installationSaltHex,
+            String hostHardwareLockHash,
+            String hostHardwareLockMaskHex,
+            String allowedPhoneMacHash,
+            String allowedPhoneDeviceHash,
+            String allowedOidcIdentityHash,
+            String oidcClientId,
+            String oidcIssuer,
+            String oidcJwksUri,
+            String pinnedClientSpkiSha256Hex,
+            String serverKeystoreResource,
+            char[] serverKeystorePassword,
+            boolean lockedBuild,
+            boolean devLoopbackMode,
+            int pbkdf2Iterations,
+            String hostNicInterface,
+            Path serverKeystorePath,
+            String nextServerSpkiSha256Hex,
+            MultiDeviceAllowlistStore deviceAllowlist) {
         if (lockedBuild && devLoopbackMode) {
             throw new SecurityException("devLoopbackMode is strictly forbidden when lockedBuild == true");
         }
@@ -234,8 +283,10 @@ public final class BuildLockConfig {
                 : requireExactHexBytes("hostHardwareLockMaskHex", hostHardwareLockMaskHex, 32);
         this.allowedPhoneMacHash = requireExactHexBytes("allowedPhoneMacHash", allowedPhoneMacHash, 32);
         this.allowedPhoneDeviceHash = requireExactHexBytes("allowedPhoneDeviceHash", allowedPhoneDeviceHash, 32);
-        this.allowedGoogleIdentityHash = requireExactHexBytes("allowedGoogleIdentityHash", allowedGoogleIdentityHash, 32);
-        this.googleOauthClientId = requireNonBlank("googleOauthClientId", googleOauthClientId);
+        this.allowedOidcIdentityHash = requireExactHexBytes("allowedOidcIdentityHash", allowedOidcIdentityHash, 32);
+        this.oidcClientId = requireNonBlank("oidcClientId", oidcClientId);
+        this.oidcIssuer = sanitizeOptionalUrlList(oidcIssuer);
+        this.oidcJwksUri = sanitizeOptionalHttpsUri("oidcJwksUri", oidcJwksUri);
         this.pinnedClientSpkiSha256Hex = requireExactHexBytes("pinnedClientSpkiSha256Hex", pinnedClientSpkiSha256Hex, 32);
         this.nextServerSpkiSha256Hex = optionalExactHexBytes("nextServerSpkiSha256Hex", nextServerSpkiSha256Hex, 32);
         this.serverKeystoreResource = requireNonBlank("serverKeystoreResource", serverKeystoreResource);
@@ -251,6 +302,7 @@ public final class BuildLockConfig {
         this.serverKeystorePath = (serverKeystorePath == null)
                 ? null
                 : serverKeystorePath.toAbsolutePath().normalize();
+        this.deviceAllowlist = (deviceAllowlist == null) ? MultiDeviceAllowlistStore.empty() : deviceAllowlist;
     }
 
     /**
@@ -327,7 +379,36 @@ public final class BuildLockConfig {
         } catch (IOException e) {
             throw new SecurityException("Failed to read external lock config: " + normalized.getFileName(), e);
         }
-        BuildLockConfig parsed = fromLockedProperties(props);
+        Path parentDir = normalized.getParent();
+        if (parentDir != null) {
+            Path companionOidc = parentDir.resolve(DEFAULT_OIDC_CONFIG_FILE_NAME);
+            if (Files.isSymbolicLink(companionOidc) || Files.exists(companionOidc, LinkOption.NOFOLLOW_LINKS)) {
+                verifyStrictOwnerOnlyFile(companionOidc);
+                Properties oidcProps = new Properties();
+                try (InputStream in = Files.newInputStream(companionOidc, OPEN_READ_NOFOLLOW.toArray(new OpenOption[0]));
+                     InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+                    oidcProps.load(reader);
+                } catch (IOException e) {
+                    throw new SecurityException("Failed to read companion 0600 OIDC config", e);
+                }
+                for (String key : oidcProps.stringPropertyNames()) {
+                    if (!props.containsKey(key) || props.getProperty(key, "").isBlank()) {
+                        props.setProperty(key, oidcProps.getProperty(key));
+                    }
+                }
+            }
+        }
+        MultiDeviceAllowlistStore allowlist = MultiDeviceAllowlistStore.empty();
+        String explicitDevicesPath = pickProp(props, "devicesAllowlistPath", "DEVICES_ALLOWLIST_PATH");
+        if (explicitDevicesPath != null && !explicitDevicesPath.isBlank()) {
+            allowlist = MultiDeviceAllowlistStore.loadStrict(Path.of(explicitDevicesPath.trim()));
+        } else if (parentDir != null) {
+            Path companionDevices = parentDir.resolve(MultiDeviceAllowlistStore.DEFAULT_FILE_NAME);
+            if (Files.isSymbolicLink(companionDevices) || Files.exists(companionDevices, LinkOption.NOFOLLOW_LINKS)) {
+                allowlist = MultiDeviceAllowlistStore.loadStrict(companionDevices);
+            }
+        }
+        BuildLockConfig parsed = fromLockedProperties(props, allowlist);
         if (parsed.serverKeystorePath().isPresent()) {
             verifyStrictOwnerOnlyFile(parsed.serverKeystorePath().get());
         }
@@ -387,6 +468,11 @@ public final class BuildLockConfig {
      * {@link SecurityException}.
      */
     public static BuildLockConfig fromLockedProperties(Properties props) {
+        return fromLockedProperties(props, MultiDeviceAllowlistStore.empty());
+    }
+
+    public static BuildLockConfig fromLockedProperties(
+            Properties props, MultiDeviceAllowlistStore deviceAllowlist) {
         Objects.requireNonNull(props, "props must not be null");
         String attemptedLoopback = props.getProperty("devLoopbackMode", "false").trim();
         if ("true".equalsIgnoreCase(attemptedLoopback)) {
@@ -425,11 +511,16 @@ public final class BuildLockConfig {
                 "allowedPhoneDeviceHash",
                 "ALLOWED_PHONE_DEVICE_HASH",
                 "EXPECTED_PHONE_SEAL_HASH");
-        String googleIdHash = pickProp(
+        String oidcIdHash = pickPropWithSuffixFallback(
                 props,
-                "allowedGoogleIdentityHash",
-                "ALLOWED_GOOGLE_IDENTITY_HASH",
-                "ALLOWED_GOOGLE_EMAIL_HASH");
+                new String[]{"allowedOidcIdentityHash", "ALLOWED_OIDC_IDENTITY_HASH", "OIDC_IDENTITY_HASH"},
+                new String[]{"_IDENTITY_HASH", "_EMAIL_HASH", "IdentityHash"});
+        String clientId = pickPropWithSuffixFallback(
+                props,
+                new String[]{"oidcClientId", "OIDC_CLIENT_ID"},
+                new String[]{"_OAUTH_CLIENT_ID", "OauthClientId"});
+        String oidcIssuer = pickProp(props, "oidcIssuer", "OIDC_ISSUER");
+        String oidcJwksUri = pickProp(props, "oidcJwksUri", "OIDC_JWKS_URI");
 
         return new BuildLockConfig(
                 pickProp(props, "installationSaltHex", "INSTALLATION_SALT_HEX"),
@@ -437,8 +528,10 @@ public final class BuildLockConfig {
                 pickProp(props, "hostHardwareLockMaskHex", "CHAOS_HARDWARE_LOCK_MASK_HEX"),
                 pickProp(props, "allowedPhoneMacHash", "ALLOWED_PHONE_MAC_HASH"),
                 phoneDevHash,
-                googleIdHash,
-                pickProp(props, "googleOauthClientId", "GOOGLE_OAUTH_CLIENT_ID"),
+                oidcIdHash,
+                clientId,
+                oidcIssuer,
+                oidcJwksUri,
                 pickProp(props, "pinnedClientSpkiSha256Hex", "CLIENT_SPKI_SHA256_HEX"),
                 ksRes,
                 keystorePassword.toCharArray(),
@@ -447,7 +540,8 @@ public final class BuildLockConfig {
                 iterations,
                 nicIface,
                 ksPath,
-                pickProp(props, "nextServerSpkiSha256Hex", "NEXT_SERVER_SPKI_SHA256_HEX"));
+                pickProp(props, "nextServerSpkiSha256Hex", "NEXT_SERVER_SPKI_SHA256_HEX"),
+                deviceAllowlist);
     }
 
     private static String resolveCompiledDefaultKeystoreResource() {
@@ -468,7 +562,9 @@ public final class BuildLockConfig {
                 COMPILED_UNSEALED_SENTINEL_HASH_HEX,
                 COMPILED_UNSEALED_SENTINEL_HASH_HEX,
                 COMPILED_UNSEALED_SENTINEL_HASH_HEX,
-                COMPILED_DEFAULT_OAUTH_CLIENT_ID,
+                COMPILED_DEFAULT_OIDC_CLIENT_ID,
+                "",
+                "",
                 COMPILED_UNSEALED_SENTINEL_HASH_HEX,
                 resolveCompiledDefaultKeystoreResource(),
                 "unsealed-keystore-password".toCharArray(),
@@ -476,13 +572,15 @@ public final class BuildLockConfig {
                 false,
                 DEFAULT_PBKDF2_ITERATIONS,
                 "",
-                null);
+                null,
+                "",
+                MultiDeviceAllowlistStore.empty());
     }
 
     public boolean isUnsealedTemplate() {
         return COMPILED_UNSEALED_SENTINEL_HASH_HEX.equals(hostHardwareLockHash)
                 || COMPILED_UNSEALED_SENTINEL_HASH_HEX.equals(pinnedClientSpkiSha256Hex)
-                || COMPILED_DEFAULT_OAUTH_CLIENT_ID.equals(googleOauthClientId);
+                || COMPILED_DEFAULT_OIDC_CLIENT_ID.equals(oidcClientId);
     }
 
     public String installationSaltHex() {
@@ -505,12 +603,237 @@ public final class BuildLockConfig {
         return allowedPhoneDeviceHash;
     }
 
-    public String allowedGoogleIdentityHash() {
-        return allowedGoogleIdentityHash;
+    public String allowedOidcIdentityHash() {
+        return allowedOidcIdentityHash;
     }
 
-    public String googleOauthClientId() {
-        return googleOauthClientId;
+    public String oidcClientId() {
+        return oidcClientId;
+    }
+
+    public String oidcIssuer() {
+        return oidcIssuer;
+    }
+
+    public List<String> oidcAllowedIssuers() {
+        if (oidcIssuer == null || oidcIssuer.isBlank()) {
+            return List.of();
+        }
+        String[] parts = oidcIssuer.split(",");
+        java.util.ArrayList<String> out = new java.util.ArrayList<>(parts.length);
+        for (String p : parts) {
+            String trimmed = p.trim();
+            if (!trimmed.isEmpty()) {
+                out.add(trimmed);
+            }
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    public String oidcJwksUri() {
+        return oidcJwksUri;
+    }
+
+    public MultiDeviceAllowlistStore deviceAllowlist() {
+        return deviceAllowlist;
+    }
+
+    public Set<String> allAllowedClientSpkiSha256Hex() {
+        Set<String> pins = new LinkedHashSet<>();
+        if (!deviceAllowlist.isSpkiRevokedConstantTime(pinnedClientSpkiSha256Hex)) {
+            pins.add(pinnedClientSpkiSha256Hex);
+        }
+        pins.addAll(deviceAllowlist.activeSpkiPins());
+        return Collections.unmodifiableSet(pins);
+    }
+
+    public boolean matchesAllowedClientSpkiConstantTime(String candidateSpkiHex) {
+        if (candidateSpkiHex == null || candidateSpkiHex.isBlank()) {
+            return false;
+        }
+        if (deviceAllowlist.isSpkiRevokedConstantTime(candidateSpkiHex)) {
+            return false;
+        }
+        boolean scalarMatch = LockHashEngine.constantTimeEqualsHex(candidateSpkiHex, pinnedClientSpkiSha256Hex);
+        boolean multiMatch = deviceAllowlist.matchesAnyActiveSpkiConstantTime(candidateSpkiHex);
+        return scalarMatch || multiMatch;
+    }
+
+    public boolean matchesAllowedDeviceSealHashConstantTime(String candidateSealHashHex) {
+        if (candidateSealHashHex == null || candidateSealHashHex.isBlank()) {
+            return false;
+        }
+        boolean scalarActive = !deviceAllowlist.isSpkiRevokedConstantTime(pinnedClientSpkiSha256Hex);
+        boolean scalarMatch = scalarActive
+                && LockHashEngine.constantTimeEqualsHex(candidateSealHashHex, allowedPhoneDeviceHash);
+        boolean multiMatch = deviceAllowlist.matchesAnyActiveDeviceSealHashConstantTime(candidateSealHashHex);
+        return scalarMatch || multiMatch;
+    }
+
+    public boolean matchesAllowedDeviceSealRawConstantTime(String rawSeal) {
+        if (rawSeal == null || rawSeal.isBlank()) {
+            return false;
+        }
+        boolean scalarActive = !deviceAllowlist.isSpkiRevokedConstantTime(pinnedClientSpkiSha256Hex);
+        boolean scalarMatch = scalarActive && LockHashEngine.matchesConstantTime(
+                installationSaltHex, rawSeal, allowedPhoneDeviceHash, pbkdf2Iterations);
+        boolean multiMatch = deviceAllowlist.matchesAnyActiveDeviceSealRawConstantTime(
+                installationSaltHex, rawSeal, pbkdf2Iterations);
+        return scalarMatch || multiMatch;
+    }
+
+    public boolean matchesAllowedPhoneMacConstantTime(String normalizedMac) {
+        if (normalizedMac == null || normalizedMac.isBlank()) {
+            return false;
+        }
+        boolean scalarActive = !deviceAllowlist.isSpkiRevokedConstantTime(pinnedClientSpkiSha256Hex);
+        boolean scalarMatch = scalarActive && LockHashEngine.matchesConstantTime(
+                installationSaltHex, normalizedMac, allowedPhoneMacHash, pbkdf2Iterations);
+        boolean multiMatch = deviceAllowlist.matchesAnyActiveMacConstantTime(
+                installationSaltHex, normalizedMac, pbkdf2Iterations);
+        return scalarMatch || multiMatch;
+    }
+
+    /**
+     * Peer-bound device seal hash verification: binds the authenticated peer leaf SPKI to its
+     * own allowlist record (or scalar primary record) so Device A cannot reuse Device B's seal.
+     */
+    public boolean matchesDeviceSealHashForPeerConstantTime(
+            String peerLeafSpkiHex, String candidateSealHashHex) {
+        if (peerLeafSpkiHex == null
+                || peerLeafSpkiHex.isBlank()
+                || candidateSealHashHex == null
+                || candidateSealHashHex.isBlank()) {
+            return false;
+        }
+        if (deviceAllowlist.isSpkiRevokedConstantTime(peerLeafSpkiHex)) {
+            return false;
+        }
+        java.util.Optional<MultiDeviceAllowlistStore.PairedDevice> peerEntry =
+                deviceAllowlist.findActiveBySpkiConstantTime(peerLeafSpkiHex);
+        boolean isScalarPeer =
+                LockHashEngine.constantTimeEqualsHex(peerLeafSpkiHex, pinnedClientSpkiSha256Hex);
+        if (peerEntry.isPresent()) {
+            String expectedSeal = peerEntry.get().deviceSealHashHex();
+            if (!expectedSeal.isEmpty()) {
+                return LockHashEngine.constantTimeEqualsHex(candidateSealHashHex, expectedSeal);
+            }
+            return isScalarPeer
+                    && LockHashEngine.constantTimeEqualsHex(candidateSealHashHex, allowedPhoneDeviceHash);
+        }
+        return isScalarPeer
+                && LockHashEngine.constantTimeEqualsHex(candidateSealHashHex, allowedPhoneDeviceHash);
+    }
+
+    /**
+     * Peer-bound raw device seal verification for unlocked development builds.
+     */
+    public boolean matchesDeviceSealRawForPeerConstantTime(String peerLeafSpkiHex, String rawSeal) {
+        if (peerLeafSpkiHex == null
+                || peerLeafSpkiHex.isBlank()
+                || rawSeal == null
+                || rawSeal.isBlank()) {
+            return false;
+        }
+        if (deviceAllowlist.isSpkiRevokedConstantTime(peerLeafSpkiHex)) {
+            return false;
+        }
+        java.util.Optional<MultiDeviceAllowlistStore.PairedDevice> peerEntry =
+                deviceAllowlist.findActiveBySpkiConstantTime(peerLeafSpkiHex);
+        boolean isScalarPeer =
+                LockHashEngine.constantTimeEqualsHex(peerLeafSpkiHex, pinnedClientSpkiSha256Hex);
+        if (peerEntry.isPresent()) {
+            String expectedSeal = peerEntry.get().deviceSealHashHex();
+            if (!expectedSeal.isEmpty()) {
+                return LockHashEngine.matchesConstantTime(
+                        installationSaltHex, rawSeal, expectedSeal, pbkdf2Iterations);
+            }
+            return isScalarPeer
+                    && LockHashEngine.matchesConstantTime(
+                            installationSaltHex, rawSeal, allowedPhoneDeviceHash, pbkdf2Iterations);
+        }
+        return isScalarPeer
+                && LockHashEngine.matchesConstantTime(
+                        installationSaltHex, rawSeal, allowedPhoneDeviceHash, pbkdf2Iterations);
+    }
+
+    /**
+     * Peer-bound Layer-2 MAC verification: binds the authenticated peer leaf SPKI to its own MAC
+     * hash (or scalar primary record) so Device A cannot connect over LAN using Device B's MAC.
+     */
+    public boolean matchesPhoneMacForPeerConstantTime(String peerLeafSpkiHex, String normalizedMac) {
+        if (peerLeafSpkiHex == null
+                || peerLeafSpkiHex.isBlank()
+                || normalizedMac == null
+                || normalizedMac.isBlank()) {
+            return false;
+        }
+        if (deviceAllowlist.isSpkiRevokedConstantTime(peerLeafSpkiHex)) {
+            return false;
+        }
+        java.util.Optional<MultiDeviceAllowlistStore.PairedDevice> peerEntry =
+                deviceAllowlist.findActiveBySpkiConstantTime(peerLeafSpkiHex);
+        boolean isScalarPeer =
+                LockHashEngine.constantTimeEqualsHex(peerLeafSpkiHex, pinnedClientSpkiSha256Hex);
+        if (peerEntry.isPresent()) {
+            String expectedMac = peerEntry.get().macHashHex();
+            if (!expectedMac.isEmpty()) {
+                return LockHashEngine.matchesConstantTime(
+                        installationSaltHex, normalizedMac, expectedMac, pbkdf2Iterations);
+            }
+            return isScalarPeer
+                    && LockHashEngine.matchesConstantTime(
+                            installationSaltHex, normalizedMac, allowedPhoneMacHash, pbkdf2Iterations);
+        }
+        return isScalarPeer
+                && LockHashEngine.matchesConstantTime(
+                        installationSaltHex, normalizedMac, allowedPhoneMacHash, pbkdf2Iterations);
+    }
+
+    public BuildLockConfig withOidcEndpoints(String nextIssuer, String nextJwksUri) {
+        return new BuildLockConfig(
+                installationSaltHex,
+                hostHardwareLockHash,
+                hostHardwareLockMaskHex,
+                allowedPhoneMacHash,
+                allowedPhoneDeviceHash,
+                allowedOidcIdentityHash,
+                oidcClientId,
+                nextIssuer,
+                nextJwksUri,
+                pinnedClientSpkiSha256Hex,
+                serverKeystoreResource,
+                serverKeystorePassword,
+                lockedBuild,
+                devLoopbackMode,
+                pbkdf2Iterations,
+                hostNicInterface,
+                serverKeystorePath,
+                nextServerSpkiSha256Hex,
+                deviceAllowlist);
+    }
+
+    public BuildLockConfig withDeviceAllowlist(MultiDeviceAllowlistStore allowlist) {
+        return new BuildLockConfig(
+                installationSaltHex,
+                hostHardwareLockHash,
+                hostHardwareLockMaskHex,
+                allowedPhoneMacHash,
+                allowedPhoneDeviceHash,
+                allowedOidcIdentityHash,
+                oidcClientId,
+                oidcIssuer,
+                oidcJwksUri,
+                pinnedClientSpkiSha256Hex,
+                serverKeystoreResource,
+                serverKeystorePassword,
+                lockedBuild,
+                devLoopbackMode,
+                pbkdf2Iterations,
+                hostNicInterface,
+                serverKeystorePath,
+                nextServerSpkiSha256Hex,
+                allowlist);
     }
 
     public String pinnedClientSpkiSha256Hex() {
@@ -578,6 +901,47 @@ public final class BuildLockConfig {
             }
         }
         return last;
+    }
+
+    private static String pickPropWithSuffixFallback(
+            Properties props, String[] exactKeys, String[] legacySuffixes) {
+        String direct = pickProp(props, exactKeys);
+        if (direct != null && !direct.isBlank()) {
+            return direct;
+        }
+        for (String key : props.stringPropertyNames()) {
+            for (String suffix : legacySuffixes) {
+                if (key.endsWith(suffix)) {
+                    String v = props.getProperty(key);
+                    if (v != null && !v.isBlank()) {
+                        return v.trim();
+                    }
+                }
+            }
+        }
+        return direct;
+    }
+
+    private static String sanitizeOptionalUrlList(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        if (trimmed.length() > 512) {
+            throw new IllegalArgumentException("oidcIssuer exceeds 512 chars");
+        }
+        return trimmed;
+    }
+
+    private static String sanitizeOptionalHttpsUri(String fieldName, String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith("https://")) {
+            throw new IllegalArgumentException(fieldName + " must use https://");
+        }
+        return trimmed;
     }
 
     private static String requireNonBlank(String fieldName, String value) {

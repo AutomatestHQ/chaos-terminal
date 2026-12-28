@@ -17,13 +17,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Server-mediated Gemini Live WebSocket bridge. The Android APK stays zero-AAR.
+ * Server-mediated Live Companion WebSocket bridge. The Android APK stays zero-AAR.
  * Tests inject {@link Transport}; production uses JDK {@link HttpClient} WebSocket.
  */
 public final class LiveCompanionSessionBridge implements AutoCloseable {
 
     public static final String DEFAULT_WS_URL =
-            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+            "wss://live-companion.example.invalid/ws/bidi";
 
     public interface Transport {
         void connect(String url, String bearerToken, Listener listener);

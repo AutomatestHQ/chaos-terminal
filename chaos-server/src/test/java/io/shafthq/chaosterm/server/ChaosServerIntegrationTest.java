@@ -67,7 +67,7 @@ public final class ChaosServerIntegrationTest {
     private static final String PHONE_DEVICE_SEAL = "mobile-client-android-id-9876543210fedcba";
     private static final String OWNER_SUB = "109876543210987654321";
     private static final String OWNER_EMAIL = "Owner.Host@example.com";
-    private static final String OAUTH_CLIENT_ID = "7744112233-chaosterm.apps.googleusercontent.com";
+    private static final String OAUTH_CLIENT_ID = "7744112233-chaosterm.apps.example.invalid";
 
     private ChaosServerIntegrationTest() {
     }
@@ -77,7 +77,7 @@ public final class ChaosServerIntegrationTest {
         long t0 = System.currentTimeMillis();
 
         testBuildLockAndHardwareAndArpGates();
-        testGoogleOidcVerifierRsa2048AndEs256();
+        testOidcTokenVerifierRsa2048AndEs256();
         testRealPosixPtyAndLiveTmuxMultiplexer();
         testCycle3DesktopLifecycleGates();
         testMtlsWebSocketRfc6455FullRoundTrip();
@@ -95,12 +95,12 @@ public final class ChaosServerIntegrationTest {
         String hostHash = LockHashEngine.computeSaltedHashHex(TEST_SALT_HEX, CHAOS_WIFI_MAC + "|" + CHAOS_MACHINE_ID + "|" + CHAOS_PRODUCT_NAME);
         String phoneMacHash = LockHashEngine.computeSaltedHashHex(TEST_SALT_HEX, PHONE_WIFI_MAC);
         String phoneDeviceHash = LockHashEngine.computeSaltedHashHex(TEST_SALT_HEX, PHONE_DEVICE_SEAL);
-        String googleIdHash = LockHashEngine.computeSaltedHashHex(TEST_SALT_HEX, OWNER_SUB + "|" + OWNER_EMAIL.toLowerCase());
+        String oidcIdHash = LockHashEngine.computeSaltedHashHex(TEST_SALT_HEX, OWNER_SUB + "|" + OWNER_EMAIL.toLowerCase());
         String dummySpkiHex = "11".repeat(32);
 
         // Locked build MUST reject devLoopbackMode == true
         expectThrows(SecurityException.class, () -> new BuildLockConfig(
-                TEST_SALT_HEX, hostHash, phoneMacHash, phoneDeviceHash, googleIdHash,
+                TEST_SALT_HEX, hostHash, phoneMacHash, phoneDeviceHash, oidcIdHash,
                 OAUTH_CLIENT_ID, dummySpkiHex, "/server.p12", "secret".toCharArray(),
                 true, true));
 
@@ -123,7 +123,7 @@ public final class ChaosServerIntegrationTest {
                 "--version output missing banner");
 
         BuildLockConfig lockedCfg = new BuildLockConfig(
-                TEST_SALT_HEX, hostHash, phoneMacHash, phoneDeviceHash, googleIdHash,
+                TEST_SALT_HEX, hostHash, phoneMacHash, phoneDeviceHash, oidcIdHash,
                 OAUTH_CLIENT_ID, dummySpkiHex, "/server.p12", "secret".toCharArray());
         assertTrue(lockedCfg.lockedBuild() && !lockedCfg.devLoopbackMode(), "Expected strict locked config");
 
@@ -239,10 +239,10 @@ public final class ChaosServerIntegrationTest {
     }
 
     // -------------------------------------------------------------------------
-    // 2. GoogleOidcVerifier (Real RSA-2048 & EC P-256 JWT + JWKS Caching)
+    // 2. OidcTokenVerifier (Real RSA-2048 & EC P-256 JWT + JWKS Caching)
     // -------------------------------------------------------------------------
-    private static void testGoogleOidcVerifierRsa2048AndEs256() throws Exception {
-        System.out.println("[TEST 2/4] Verifying GoogleOidcVerifier with real RSA-2048 & ES256 JWK keys...");
+    private static void testOidcTokenVerifierRsa2048AndEs256() throws Exception {
+        System.out.println("[TEST 2/4] Verifying OidcTokenVerifier with real RSA-2048 & ES256 JWK keys...");
 
         KeyPairGenerator rsaGen = KeyPairGenerator.getInstance("RSA");
         rsaGen.initialize(2048, new SecureRandom());
@@ -254,7 +254,7 @@ public final class ChaosServerIntegrationTest {
         KeyPair ecKp = ecGen.generateKeyPair();
         ECPublicKey ecPub = (ECPublicKey) ecKp.getPublic();
 
-        String jwksJson = buildJwksJson("google-rsa-kid-1", rsaPub, "google-ec-kid-2", ecPub);
+        String jwksJson = buildJwksJson("oidc-rsa-kid-1", rsaPub, "oidc-ec-kid-2", ecPub);
         Instant fixedNow = Instant.parse("2026-12-10T12:30:00Z");
         Clock fixedClock = Clock.fixed(fixedNow, ZoneOffset.UTC);
         long nowSec = fixedNow.getEpochSecond();
@@ -262,89 +262,101 @@ public final class ChaosServerIntegrationTest {
         BuildLockConfig cfg = createTestBuildLockConfig("22".repeat(32), Path.of("/nonexistent.p12"));
 
         AtomicInteger jwksFetches = new AtomicInteger();
-        GoogleOidcVerifier verifier = new GoogleOidcVerifier(cfg, () -> {
+        OidcTokenVerifier verifier = new OidcTokenVerifier(cfg.withOidcEndpoints("https://idp.example.invalid", "https://idp.example.invalid/jwks"), () -> {
             jwksFetches.incrementAndGet();
-            return new GoogleOidcVerifier.JwksResponse(
+            return new OidcTokenVerifier.JwksResponse(
                     jwksJson, Optional.of("public, max-age=3600, must-revalidate"));
         }, fixedClock);
 
-        // Case A: Valid RS256 Google OIDC id_token -> PASS
+        // Case A: Valid RS256 OIDC id_token -> PASS
         String validRsaJwt = signRsa256Jwt(
-                "google-rsa-kid-1",
+                "oidc-rsa-kid-1",
                 rsaKp,
-                "https://accounts.google.com",
+                "https://idp.example.invalid",
                 OAUTH_CLIENT_ID,
                 OWNER_SUB,
                 OWNER_EMAIL,
                 true,
                 nowSec + 600);
-        GoogleOidcVerifier.VerificationResult resPass = verifier.verify(validRsaJwt);
-        assertTrue(resPass instanceof GoogleOidcVerifier.VerificationResult.Verified,
+        OidcTokenVerifier.VerificationResult resPass = verifier.verify(validRsaJwt);
+        assertTrue(resPass instanceof OidcTokenVerifier.VerificationResult.Verified,
                 "Expected valid RS256 JWT to verify, got: " + resPass);
 
         // Verify Cache-Control max-age caching prevented redundant HTTP fetches
-        GoogleOidcVerifier.VerificationResult resCached = verifier.verify(validRsaJwt);
-        assertTrue(resCached instanceof GoogleOidcVerifier.VerificationResult.Verified,
+        OidcTokenVerifier.VerificationResult resCached = verifier.verify(validRsaJwt);
+        assertTrue(resCached instanceof OidcTokenVerifier.VerificationResult.Verified,
                 "Expected cached RS256 verification pass");
         assertTrue(jwksFetches.get() == 1, "Expected exactly 1 JWKS fetch due to max-age cache");
 
         // Case B: Wrong aud -> FAIL
         String wrongAudJwt = signRsa256Jwt(
-                "google-rsa-kid-1",
+                "oidc-rsa-kid-1",
                 rsaKp,
-                "https://accounts.google.com",
-                "wrong-client-id.apps.googleusercontent.com",
+                "https://idp.example.invalid",
+                "wrong-client-id.apps.example.invalid",
                 OWNER_SUB,
                 OWNER_EMAIL,
                 true,
                 nowSec + 600);
-        assertTrue(verifier.verify(wrongAudJwt) instanceof GoogleOidcVerifier.VerificationResult.Rejected,
+        assertTrue(verifier.verify(wrongAudJwt) instanceof OidcTokenVerifier.VerificationResult.Rejected,
                 "Wrong aud JWT must be rejected");
 
         // Case C: Expired exp (now - 120s, beyond 30s skew) -> FAIL
         String expiredJwt = signRsa256Jwt(
-                "google-rsa-kid-1",
+                "oidc-rsa-kid-1",
                 rsaKp,
-                "https://accounts.google.com",
+                "https://idp.example.invalid",
                 OAUTH_CLIENT_ID,
                 OWNER_SUB,
                 OWNER_EMAIL,
                 true,
                 nowSec - 120);
-        assertTrue(verifier.verify(expiredJwt) instanceof GoogleOidcVerifier.VerificationResult.Rejected,
+        assertTrue(verifier.verify(expiredJwt) instanceof OidcTokenVerifier.VerificationResult.Rejected,
                 "Expired exp JWT must be rejected");
 
         // Case D: Wrong sub|email hash -> FAIL
         String wrongUserJwt = signRsa256Jwt(
-                "google-rsa-kid-1",
+                "oidc-rsa-kid-1",
                 rsaKp,
-                "https://accounts.google.com",
+                "https://idp.example.invalid",
                 OAUTH_CLIENT_ID,
                 "999999999999999999999",
                 "intruder@example.com",
                 true,
                 nowSec + 600);
-        assertTrue(verifier.verify(wrongUserJwt) instanceof GoogleOidcVerifier.VerificationResult.Rejected,
+        assertTrue(verifier.verify(wrongUserJwt) instanceof OidcTokenVerifier.VerificationResult.Rejected,
                 "Wrong sub|email identity hash must be rejected");
 
         // Case E: Tampered signature -> FAIL
         String tamperedJwt = validRsaJwt.substring(0, validRsaJwt.length() - 4) + "AAAA";
-        assertTrue(verifier.verify(tamperedJwt) instanceof GoogleOidcVerifier.VerificationResult.Rejected,
+        assertTrue(verifier.verify(tamperedJwt) instanceof OidcTokenVerifier.VerificationResult.Rejected,
                 "Tampered signature JWT must be rejected");
 
-        // Case F: Valid ES256 rotated Google key -> PASS
+        // Case F: Valid ES256 rotated OIDC key -> PASS
         String validEs256Jwt = signEs256Jwt(
-                "google-ec-kid-2",
+                "oidc-ec-kid-2",
                 ecKp,
-                "accounts.google.com",
+                "https://idp.example.invalid",
                 OAUTH_CLIENT_ID,
                 OWNER_SUB,
                 OWNER_EMAIL,
                 nowSec + 600);
-        assertTrue(verifier.verify(validEs256Jwt) instanceof GoogleOidcVerifier.VerificationResult.Verified,
+        assertTrue(verifier.verify(validEs256Jwt) instanceof OidcTokenVerifier.VerificationResult.Verified,
                 "Expected valid ES256 JWT to verify");
 
-        System.out.println("  -> GoogleOidcVerifier RS256 + ES256 + Cache-Control + negative cases OK");
+        // Case G: Bare hostname iss without https:// prefix -> FAIL
+        String bareIssJwt = signEs256Jwt(
+                "oidc-ec-kid-2",
+                ecKp,
+                "idp.example.invalid",
+                OAUTH_CLIENT_ID,
+                OWNER_SUB,
+                OWNER_EMAIL,
+                nowSec + 600);
+        assertTrue(verifier.verify(bareIssJwt) instanceof OidcTokenVerifier.VerificationResult.Rejected,
+                "Bare hostname iss without https:// must be rejected");
+
+        System.out.println("  -> OidcTokenVerifier RS256 + ES256 + Cache-Control + negative cases OK");
     }
 
     // -------------------------------------------------------------------------
@@ -958,9 +970,9 @@ public final class ChaosServerIntegrationTest {
             KeyPair oidcRsa = rsaGen.generateKeyPair();
             String jwksJson = buildRsaOnlyJwksJson("ws-kid-1", (RSAPublicKey) oidcRsa.getPublic());
             Instant now = Instant.now();
-            GoogleOidcVerifier oidcVerifier = new GoogleOidcVerifier(
-                    testCfg,
-                    () -> new GoogleOidcVerifier.JwksResponse(jwksJson, Optional.of("max-age=600")),
+            OidcTokenVerifier oidcVerifier = new OidcTokenVerifier(
+                    testCfg.withOidcEndpoints("https://idp.example.invalid", "https://idp.example.invalid/jwks"),
+                    () -> new OidcTokenVerifier.JwksResponse(jwksJson, Optional.of("max-age=600")),
                     Clock.systemUTC());
             KernelArpMacGate arpGate = new KernelArpMacGate(
                     testCfg, arpTablePath, (argv, t) -> Optional.empty(), false);
@@ -1009,7 +1021,7 @@ public final class ChaosServerIntegrationTest {
                 String validIdToken = signRsa256Jwt(
                         "ws-kid-1",
                         oidcRsa,
-                        "https://accounts.google.com",
+                        "https://idp.example.invalid",
                         OAUTH_CLIENT_ID,
                         OWNER_SUB,
                         OWNER_EMAIL,
@@ -1116,14 +1128,14 @@ public final class ChaosServerIntegrationTest {
         String hostHash = LockHashEngine.computeSaltedHashHex(TEST_SALT_HEX, CHAOS_WIFI_MAC + "|" + CHAOS_MACHINE_ID + "|" + CHAOS_PRODUCT_NAME);
         String phoneMacHash = LockHashEngine.computeSaltedHashHex(TEST_SALT_HEX, PHONE_WIFI_MAC);
         String phoneDeviceHash = LockHashEngine.computeSaltedHashHex(TEST_SALT_HEX, PHONE_DEVICE_SEAL);
-        String googleIdHash = LockHashEngine.computeSaltedHashHex(TEST_SALT_HEX, OWNER_SUB + "|" + OWNER_EMAIL.toLowerCase());
+        String oidcIdHash = LockHashEngine.computeSaltedHashHex(TEST_SALT_HEX, OWNER_SUB + "|" + OWNER_EMAIL.toLowerCase());
 
         return new BuildLockConfig(
                 TEST_SALT_HEX,
                 hostHash,
                 phoneMacHash,
                 phoneDeviceHash,
-                googleIdHash,
+                oidcIdHash,
                 OAUTH_CLIENT_ID,
                 pinnedClientSpkiHex,
                 serverKsPath.toString(),

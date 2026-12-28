@@ -35,7 +35,7 @@ import java.util.Set;
 
 /**
  * Process-scoped ({@code ApplicationContext}-backed) singleton owning {@link MtlsWsClient},
- * {@link AndroidLockConfig}, {@link PhoneDeviceGuard}, {@link GooglePkceAuthManager}, and
+ * {@link AndroidLockConfig}, {@link PhoneDeviceGuard}, {@link OidcPkceAuthManager}, and
  * {@link TerminalSessionDiskCache}, orchestrating {@link WatchLifecyclePolicy},
  * {@link TerminalWatchService}, {@link ConnectivityManager.NetworkCallback} instant handoff,
  * server clock-skew calibration, {@link DiagnosticRetrospectiveStore} telemetry, and
@@ -91,7 +91,8 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
     private final ConnectivityManager connectivityManager;
     private final AndroidLockConfig lockConfig;
     private final PhoneDeviceGuard deviceGuard;
-    private final GooglePkceAuthManager authManager;
+    private final OidcPkceAuthManager authManager;
+    private final ServerProfileStore serverProfileStore;
     private final TerminalSessionDiskCache diskCache;
     private final MtlsWsClient wsClient;
     private final WatchLifecyclePolicy policy;
@@ -134,9 +135,14 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
 
         this.lockConfig = AndroidLockConfig.load(appContext);
         this.deviceGuard = new PhoneDeviceGuard(appContext, this.lockConfig);
-        this.authManager = new GooglePkceAuthManager(this.lockConfig, this.deviceGuard);
+        this.authManager = new OidcPkceAuthManager(this.lockConfig, this.deviceGuard);
+        this.serverProfileStore = new ServerProfileStore(this.deviceGuard, this.lockConfig);
         this.diskCache = new TerminalSessionDiskCache(appContext);
         this.wsClient = new MtlsWsClient(this.lockConfig, this.deviceGuard, this.authManager, this);
+        ServerProfileStore.HostProfile activeProf = this.serverProfileStore.activeProfile();
+        if (activeProf != null) {
+            this.wsClient.setActiveHostProfile(activeProf);
+        }
         this.policy =
                 new WatchLifecyclePolicy(
                         SystemClock::elapsedRealtime, System::currentTimeMillis, this);
@@ -323,8 +329,12 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         return deviceGuard;
     }
 
-    GooglePkceAuthManager authManager() {
+    OidcPkceAuthManager authManager() {
         return authManager;
+    }
+
+    ServerProfileStore serverProfileStore() {
+        return serverProfileStore;
     }
 
     TerminalSessionDiskCache diskCache() {

@@ -147,7 +147,7 @@ public class JavaCryptoAndMtlsVerifier {
         String rawHostPayload = args[6];
         String rawPhoneMac = args[7];
         String rawPhoneSeal = args[8];
-        String rawGooglePayload = args[9];
+        String rawOidcPayload = args[9];
 
         Properties sProps = new Properties();
         try (FileInputStream fis = new FileInputStream(serverPropsPath)) { sProps.load(fis); }
@@ -160,7 +160,7 @@ public class JavaCryptoAndMtlsVerifier {
         String jHostHash = pbkdf2Hex(salt, rawHostPayload, iters);
         String jMacHash = pbkdf2Hex(salt, rawPhoneMac, iters);
         String jDevHash = pbkdf2Hex(salt, rawPhoneSeal, iters);
-        String jGidHash = pbkdf2Hex(salt, rawGooglePayload, iters);
+        String jGidHash = pbkdf2Hex(salt, rawOidcPayload, iters);
 
         if (!MessageDigest.isEqual(hexToBytes(jHostHash), hexToBytes(sProps.getProperty("CHAOS_HARDWARE_LOCK_HASH"))))
             throw new AssertionError("CHAOS_HARDWARE_LOCK_HASH mismatch");
@@ -168,8 +168,8 @@ public class JavaCryptoAndMtlsVerifier {
             throw new AssertionError("ALLOWED_PHONE_MAC_HASH mismatch");
         if (!MessageDigest.isEqual(hexToBytes(jDevHash), hexToBytes(sProps.getProperty("ALLOWED_PHONE_DEVICE_HASH"))))
             throw new AssertionError("ALLOWED_PHONE_DEVICE_HASH mismatch");
-        if (!MessageDigest.isEqual(hexToBytes(jGidHash), hexToBytes(sProps.getProperty("ALLOWED_GOOGLE_IDENTITY_HASH"))))
-            throw new AssertionError("ALLOWED_GOOGLE_IDENTITY_HASH mismatch");
+        if (!MessageDigest.isEqual(hexToBytes(jGidHash), hexToBytes(sProps.getProperty("ALLOWED_OIDC_IDENTITY_HASH"))))
+            throw new AssertionError("ALLOWED_OIDC_IDENTITY_HASH mismatch");
 
         char[] sPass = sProps.getProperty("SERVER_KEYSTORE_PASSWORD").toCharArray();
         KeyStore serverKs = KeyStore.getInstance("PKCS12");
@@ -333,9 +333,9 @@ class ProvisioningParityTests(unittest.TestCase):
         raw_board_name = "WS403"
         raw_phone_mac = "24:fc:e5:77:88:99"
         raw_phone_seal = "android-strongbox-seal-99887766"
-        raw_google_sub = "100000000000000000000"
-        raw_google_email = "Owner@example.com"
-        oauth_client_id = "987654321098-abcdef1234567890.apps.googleusercontent.com"
+        raw_oidc_sub = "100000000000000000000"
+        raw_oidc_email = "Owner@example.com"
+        oauth_client_id = "987654321098-abcdef1234567890.apps.exampleoidc.com"
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -361,10 +361,10 @@ class ProvisioningParityTests(unittest.TestCase):
                     raw_phone_mac.upper().replace(":", "-"),
                     "--phone-seal",
                     raw_phone_seal,
-                    "--google-sub",
-                    raw_google_sub,
-                    "--google-email",
-                    raw_google_email,
+                    "--oidc-sub",
+                    raw_oidc_sub,
+                    "--oidc-email",
+                    raw_oidc_email,
                     "--oauth-client-id",
                     oauth_client_id,
                     "--json-out",
@@ -398,9 +398,9 @@ class ProvisioningParityTests(unittest.TestCase):
                 raw_phone_mac,
                 raw_phone_mac.upper(),
                 raw_phone_seal,
-                raw_google_sub,
-                raw_google_email,
-                raw_google_email.lower(),
+                raw_oidc_sub,
+                raw_oidc_email,
+                raw_oidc_email.lower(),
             ]
             file_bundle_text = bundle_file.read_text(encoding="utf-8")
             for secret in forbidden_raw_secrets:
@@ -432,7 +432,7 @@ class ProvisioningParityTests(unittest.TestCase):
             )
 
             prov_out = prov_proc.stdout
-            self.assertIn("GOOGLE CLOUD CONSOLE -> CREATE ANDROID OAUTH CLIENT ID", prov_out)
+            self.assertIn("OIDC PROVIDER CONSOLE -> CREATE ANDROID OAUTH CLIENT ID", prov_out)
             self.assertIn("io.shafthq.chaosterm.android", prov_out)
 
             server_props_path = fake_repo / "chaos-server" / "src" / "main" / "resources" / "chaosterm-lock.properties"
@@ -516,7 +516,7 @@ class ProvisioningParityTests(unittest.TestCase):
                     f"{raw_host_mac}|{raw_machine_id}|{raw_product_name}",
                     raw_phone_mac,
                     raw_phone_seal,
-                    f"{raw_google_sub}|{raw_google_email.lower()}",
+                    f"{raw_oidc_sub}|{raw_oidc_email.lower()}",
                 ],
                 capture_output=True,
                 text=True,
@@ -767,7 +767,7 @@ class ProvisioningParityTests(unittest.TestCase):
                 )
 
             # --backup-dir parity sync + receipt generation
-            drive_backup = tmp / "google-drive-vault"
+            drive_backup = tmp / "cloud-drive-vault"
             receipt = pal.verify_apk_keystore_backup(
                 secrets_dir=canonical_secrets,
                 apk_signing=legacy_id,
@@ -836,13 +836,13 @@ class ProvisioningParityTests(unittest.TestCase):
                     "--backup-dir",
                     str(drive_backup),
                     "--backup-location",
-                    "Google Drive Test",
+                    "Cloud Drive Test",
                 ]
             )
             self.assertEqual(rc_cli, 0)
             receipt_data = json.loads(receipt.read_text(encoding="utf-8"))
             self.assertEqual(receipt_data["cert_sha1_colon"], legacy_id.sha1_colon)
-            self.assertEqual(receipt_data["backup_target"], "Google Drive Test")
+            self.assertEqual(receipt_data["backup_target"], "Cloud Drive Test")
 
             # Rotating keystore invalidates previous backup receipt until re-verified
             rotated_id = pal.ensure_apk_release_keystore(secrets_dir=canonical_secrets, rotate=True)

@@ -134,9 +134,69 @@ public final class ChaosDaemonMain {
             boolean doctorOffline,
             boolean statusJson,
             boolean pairUri,
+            boolean pairMode,
+            String devicesSubcommand,
+            String devicesTargetId,
+            String pairDeviceId,
+            String pairDeviceLabel,
+            String pairDeviceOs,
+            String pairDeviceSpki,
+            String pairDeviceSealHash,
+            String pairDeviceMacHash,
+            Path explicitDevicesFilePath,
             Path explicitConfigPath,
             Path explicitDaemonPropsPath,
             CliRuntimeOverrides runtimeOverrides) {
+
+        public CliOptions(
+                int port,
+                String bindHost,
+                boolean internetTunnel,
+                int relayPort,
+                String cloudflaredToken,
+                boolean lanOnly,
+                boolean probeOnly,
+                boolean printVersion,
+                boolean printHelp,
+                boolean doctorMode,
+                boolean doctorJson,
+                boolean doctorQuiet,
+                boolean doctorOffline,
+                boolean statusJson,
+                boolean pairUri,
+                Path explicitConfigPath,
+                Path explicitDaemonPropsPath,
+                CliRuntimeOverrides runtimeOverrides) {
+            this(
+                    port,
+                    bindHost,
+                    internetTunnel,
+                    relayPort,
+                    cloudflaredToken,
+                    lanOnly,
+                    probeOnly,
+                    printVersion,
+                    printHelp,
+                    doctorMode,
+                    doctorJson,
+                    doctorQuiet,
+                    doctorOffline,
+                    statusJson,
+                    pairUri,
+                    false,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    explicitConfigPath,
+                    explicitDaemonPropsPath,
+                    runtimeOverrides);
+        }
 
         public CliOptions(
                 int port,
@@ -328,12 +388,18 @@ public final class ChaosDaemonMain {
             return EX_OK;
         }
 
-        if (options.statusJson() && options.pairUri()) {
-            err.println("ChaosTerminal CLI error: --status-json and --pair-uri are mutually exclusive");
+        if (options.statusJson() && (options.pairUri() || options.pairMode() || options.devicesSubcommand() != null)) {
+            err.println("ChaosTerminal CLI error: --status-json is mutually exclusive with --pair/--pair-uri/--devices");
             return EX_USAGE;
         }
         if (options.statusJson()) {
             return runStatusJson(options, safeEnv, out, err);
+        }
+        if (options.devicesSubcommand() != null) {
+            return runDevicesCommand(options, safeEnv, out, err);
+        }
+        if (options.pairMode()) {
+            return runPairCommand(options, safeEnv, out, err);
         }
         if (options.pairUri()) {
             return runPairUri(options, safeEnv, out, err);
@@ -393,6 +459,16 @@ public final class ChaosDaemonMain {
         boolean doctorOffline = false;
         boolean statusJson = false;
         boolean pairUri = false;
+        boolean pairMode = false;
+        String devicesSubcommand = null;
+        String devicesTargetId = null;
+        String pairDeviceId = null;
+        String pairDeviceLabel = null;
+        String pairDeviceOs = null;
+        String pairDeviceSpki = null;
+        String pairDeviceSealHash = null;
+        String pairDeviceMacHash = null;
+        Path explicitDevicesFilePath = null;
         Path explicitConfigPath = null;
         Path explicitDaemonPropsPath = null;
 
@@ -437,6 +513,23 @@ public final class ChaosDaemonMain {
                     case "--offline" -> doctorOffline = true;
                     case "--status-json" -> statusJson = true;
                     case "--pair-uri" -> pairUri = true;
+                    case "--pair" -> pairMode = true;
+                    case "--devices" -> {
+                        devicesSubcommand = requireNextArg(args, ++i, "--devices").toLowerCase(Locale.ROOT);
+                        if ("revoke".equals(devicesSubcommand)) {
+                            devicesTargetId = requireNextArg(args, ++i, "--devices revoke");
+                        } else if (!"list".equals(devicesSubcommand)) {
+                            throw new IllegalArgumentException(
+                                    "Unsupported --devices action: " + devicesSubcommand + " (expected list|revoke)");
+                        }
+                    }
+                    case "--devices-file" -> explicitDevicesFilePath = Path.of(requireNextArg(args, ++i, "--devices-file"));
+                    case "--device-id" -> pairDeviceId = requireNextArg(args, ++i, "--device-id");
+                    case "--device-label" -> pairDeviceLabel = requireNextArg(args, ++i, "--device-label");
+                    case "--device-os" -> pairDeviceOs = requireNextArg(args, ++i, "--device-os");
+                    case "--device-spki" -> pairDeviceSpki = requireNextArg(args, ++i, "--device-spki");
+                    case "--device-seal-hash" -> pairDeviceSealHash = requireNextArg(args, ++i, "--device-seal-hash");
+                    case "--device-mac-hash" -> pairDeviceMacHash = requireNextArg(args, ++i, "--device-mac-hash");
                     case "--internet-tunnel" -> {
                         internetTunnel = true;
                         ovInternetTunnel = Boolean.TRUE;
@@ -583,6 +676,16 @@ public final class ChaosDaemonMain {
                 doctorOffline,
                 statusJson,
                 pairUri,
+                pairMode,
+                devicesSubcommand,
+                devicesTargetId,
+                pairDeviceId,
+                pairDeviceLabel,
+                pairDeviceOs,
+                pairDeviceSpki,
+                pairDeviceSealHash,
+                pairDeviceMacHash,
+                explicitDevicesFilePath,
                 explicitConfigPath,
                 explicitDaemonPropsPath,
                 overrides);
@@ -610,6 +713,8 @@ public final class ChaosDaemonMain {
         out.println("  --doctor [--json] [--quiet] [--offline]  Run 7-gate zero-PII self-test (exit 0/69/78)");
         out.println("  --status-json                     Print <500ms mesh readiness JSON (zero secrets)");
         out.println("  --pair-uri                        Print Single-QR mTLS 1.3 + SPKI pairing URI");
+        out.println("  --pair [--device-spki <hex64>]    Print pairing URI or enroll an additional client into 0600 devices.json");
+        out.println("  --devices list|revoke <id>        List or revoke paired client devices in 0600 devices.json");
         out.println("  --probe                           Print redacted hardware fingerprint hashes");
         out.println("  --config <path>                   External 0600 chaosterm-lock.properties path");
         out.println("  --daemon-props <path>             External 0600 daemon.properties path");
@@ -719,20 +824,24 @@ public final class ChaosDaemonMain {
         // Gate 5: oidc_jwks_gate_3
         if (config == null || config.isUnsealedTemplate()) {
             gates.put("oidc_jwks_gate_3", DoctorGateResult.configError(
-                    "Google OAuth Client ID is unsealed placeholder"));
+                    "OIDC Client ID is unsealed placeholder"));
         } else if (options.doctorOffline()) {
             gates.put("oidc_jwks_gate_3", DoctorGateResult.skipped(
                     "SKIPPED_OFFLINE", "OIDC client seal present; live JWKS HTTPS fetch skipped (--offline)"));
+        } else if (config.oidcJwksUri().isBlank()) {
+            gates.put("oidc_jwks_gate_3", DoctorGateResult.configError(
+                    "OIDC_JWKS_URI is not configured in 0600 runtime config"));
         } else {
             try {
-                GoogleOidcVerifier.HttpGoogleJwksProvider provider = new GoogleOidcVerifier.HttpGoogleJwksProvider();
-                GoogleOidcVerifier.JwksResponse resp = provider.fetchJwks();
-                Map<String, Object> parsed = StrictJson.parseObject(resp.bodyJson(), GoogleOidcVerifier.MAX_JWKS_BYTES, 16);
+                OidcTokenVerifier.HttpOidcJwksProvider provider =
+                        new OidcTokenVerifier.HttpOidcJwksProvider(URI.create(config.oidcJwksUri()));
+                OidcTokenVerifier.JwksResponse resp = provider.fetchJwks();
+                Map<String, Object> parsed = StrictJson.parseObject(resp.bodyJson(), OidcTokenVerifier.MAX_JWKS_BYTES, 16);
                 if (parsed.get("keys") instanceof List<?> list && !list.isEmpty()) {
                     gates.put("oidc_jwks_gate_3", DoctorGateResult.pass(
-                            "Google JWKS HTTPS endpoint reachable (" + list.size() + " active keys)"));
+                            "OIDC JWKS HTTPS endpoint reachable (" + list.size() + " active keys)"));
                 } else {
-                    gates.put("oidc_jwks_gate_3", DoctorGateResult.unavailable("Google JWKS returned 0 keys"));
+                    gates.put("oidc_jwks_gate_3", DoctorGateResult.unavailable("OIDC JWKS returned 0 keys"));
                 }
             } catch (Exception e) {
                 if (e instanceof InterruptedException) {
@@ -1232,6 +1341,79 @@ public final class ChaosDaemonMain {
         }
     }
 
+    private static int runPairCommand(
+            CliOptions options, Map<String, String> env, PrintStream out, PrintStream err) {
+        if (options.pairDeviceSpki() == null || options.pairDeviceSpki().isBlank()) {
+            return runPairUri(options, env, out, err);
+        }
+        try {
+            Path devicesPath = resolveDevicesStorePath(options, env);
+            MultiDeviceAllowlistStore store = MultiDeviceAllowlistStore.loadIfPresent(devicesPath);
+            String spki = options.pairDeviceSpki().trim().toLowerCase(Locale.ROOT);
+            String deviceId = (options.pairDeviceId() != null && !options.pairDeviceId().isBlank())
+                    ? options.pairDeviceId().trim()
+                    : ("dev-client-" + (spki.length() >= 12 ? spki.substring(0, 12) : "000000000000"));
+            MultiDeviceAllowlistStore.PairedDevice device = new MultiDeviceAllowlistStore.PairedDevice(
+                    deviceId,
+                    options.pairDeviceLabel() != null ? options.pairDeviceLabel() : deviceId,
+                    options.pairDeviceOs() != null ? options.pairDeviceOs() : "android",
+                    spki,
+                    options.pairDeviceSealHash() != null ? options.pairDeviceSealHash() : "",
+                    options.pairDeviceMacHash() != null ? options.pairDeviceMacHash() : "",
+                    System.currentTimeMillis(),
+                    false);
+            store.addOrUpdate(device);
+            store.saveTo(devicesPath);
+            out.println("{\"paired\":true,\"deviceId\":\"" + device.deviceId()
+                    + "\",\"osFamily\":\"" + device.osFamily()
+                    + "\",\"activeDevices\":" + store.listActive().size() + "}");
+            return EX_OK;
+        } catch (Exception e) {
+            err.println("ChaosTerminal --pair failed: "
+                    + ServerRetrospectiveStore.redactSensitiveTokens(e.getMessage()));
+            return EX_CONFIG;
+        }
+    }
+
+    private static int runDevicesCommand(
+            CliOptions options, Map<String, String> env, PrintStream out, PrintStream err) {
+        try {
+            Path devicesPath = resolveDevicesStorePath(options, env);
+            MultiDeviceAllowlistStore store = MultiDeviceAllowlistStore.loadIfPresent(devicesPath);
+            if ("list".equals(options.devicesSubcommand())) {
+                out.print(store.serializeJson());
+                return EX_OK;
+            }
+            if ("revoke".equals(options.devicesSubcommand())) {
+                boolean revoked = store.revoke(options.devicesTargetId());
+                if (!revoked) {
+                    err.println("ChaosTerminal --devices revoke: unknown or already revoked deviceId");
+                    return EX_CONFIG;
+                }
+                store.saveTo(devicesPath);
+                err.println("Notice: restart running chaos-terminal daemon (e.g., systemctl --user restart chaos-terminal) to terminate any active sessions for revoked deviceId="
+                        + options.devicesTargetId());
+                out.println("{\"revoked\":true,\"restartRequired\":true,\"deviceId\":\""
+                        + options.devicesTargetId()
+                        + "\",\"activeDevices\":" + store.listActive().size() + "}");
+                return EX_OK;
+            }
+            err.println("ChaosTerminal --devices: unsupported action");
+            return EX_USAGE;
+        } catch (Exception e) {
+            err.println("ChaosTerminal --devices failed: "
+                    + ServerRetrospectiveStore.redactSensitiveTokens(e.getMessage()));
+            return EX_CONFIG;
+        }
+    }
+
+    private static Path resolveDevicesStorePath(CliOptions options, Map<String, String> env) {
+        if (options.explicitDevicesFilePath() != null) {
+            return options.explicitDevicesFilePath().toAbsolutePath().normalize();
+        }
+        return MultiDeviceAllowlistStore.resolveDefaultPath(options.explicitConfigPath(), env);
+    }
+
     private static int runPairUri(
             CliOptions options, Map<String, String> env, PrintStream out, PrintStream err) {
         char[] ksPass = null;
@@ -1441,15 +1623,15 @@ public final class ChaosDaemonMain {
         try {
             KeyStore serverKs = loadServerKeyStore(config, ksPassword);
             sslContext = PinnedMtlsFactory.createServerSslContext(
-                    serverKs, ksPassword, config.pinnedClientSpkiSha256Hex());
+                    serverKs, ksPassword, config.allAllowedClientSpkiSha256Hex());
             serverIdentity = PinnedEcdhE2eeChannel.IdentityMaterial.fromKeyStore(serverKs, ksPassword);
         } finally {
             Arrays.fill(ksPassword, '\0');
         }
 
-        // 3. Boot hybrid Internet/LAN ARP gate, Google OIDC verifier, PTY multiplexer, and server
+        // 3. Boot hybrid Internet/LAN ARP gate, OIDC token verifier, PTY multiplexer, and server
         KernelArpMacGate arpGate = new KernelArpMacGate(config, runtimeConfig.lanOnly());
-        GoogleOidcVerifier oidcVerifier = new GoogleOidcVerifier(config);
+        OidcTokenVerifier oidcVerifier = new OidcTokenVerifier(config);
         String effectiveBindHost = runtimeConfig.tunnelOnly() ? "127.0.0.1" : runtimeConfig.bindHost();
         InetAddress bindAddr = InetAddress.getByName(effectiveBindHost);
         int effectiveDirectPort = runtimeConfig.tunnelOnly() ? 0 : runtimeConfig.port();
@@ -2149,7 +2331,7 @@ public final class ChaosDaemonMain {
         try {
             HttpRequest req = HttpRequest.newBuilder(readyUri)
                     .timeout(Duration.ofSeconds(2))
-                    .header("User-Agent", GoogleOidcVerifier.USER_AGENT)
+                    .header("User-Agent", OidcTokenVerifier.USER_AGENT)
                     .GET()
                     .build();
             HttpResponse<Void> resp =
@@ -2270,7 +2452,7 @@ public final class ChaosDaemonMain {
             try {
                 HttpRequest req = HttpRequest.newBuilder(readyUri)
                         .timeout(Duration.ofSeconds(3))
-                        .header("User-Agent", GoogleOidcVerifier.USER_AGENT)
+                        .header("User-Agent", OidcTokenVerifier.USER_AGENT)
                         .GET()
                         .build();
                 HttpResponse<Void> resp = readyClient.send(req, HttpResponse.BodyHandlers.discarding());

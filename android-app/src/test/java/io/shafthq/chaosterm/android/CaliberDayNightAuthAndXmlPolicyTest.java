@@ -197,7 +197,7 @@ public final class CaliberDayNightAuthAndXmlPolicyTest {
         Assert.assertTrue(auth.contains("catch (Throwable"));
         Assert.assertTrue(auth.contains("applySystemBars("));
 
-        String pkce = stripComments(readUtf8(pkg.resolve("GooglePkceAuthManager.java")));
+        String pkce = stripComments(readUtf8(pkg.resolve("OidcPkceAuthManager.java")));
         Assert.assertFalse(Pattern.compile("\\b0[xX][0-9A-Fa-f]{2}0[fF]172[aA]\\b").matcher(pkce).find());
         Assert.assertTrue(pkce.contains("tabPal.bgCarbon"));
         Assert.assertTrue(pkce.contains("androidx.browser.customtabs.extra.COLOR_SCHEME"));

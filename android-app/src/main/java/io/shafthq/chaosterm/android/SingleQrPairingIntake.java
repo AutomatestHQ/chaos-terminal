@@ -53,4 +53,75 @@ public final class SingleQrPairingIntake {
         Objects.requireNonNull(currentProfile, "currentProfile");
         return acceptLivePayload(rawUri, currentProfile.pinnedServerSpkiSha256Hex());
     }
+
+    /**
+     * Multi-host M:N pairing intake (#276): accepts a {@code chaosterm://pair/v1} URI for a brand
+     * new workstation without wiping prior profiles in {@link ServerProfileStore}. When the target
+     * host already exists in {@code store}, enforces dual-pin rotation continuity against that
+     * host's currently pinned SPKI before updating it.
+     */
+    public static ServerProfileStore.HostProfile acceptMultiHostPayload(
+            String rawUri, ServerProfileStore store, String displayName, String osFamily) {
+        Objects.requireNonNull(store, "store");
+        SingleQrPairingCodec.Payload payload = parse(rawUri);
+        ServerProfileStore.HostProfile existingByHost = store.findByHostIgnoreCase(payload.host());
+        if (existingByHost != null
+                && !ServerProfileStore.preservesExistingHostPin(
+                        existingByHost, payload.serverSpkiSha256Hex())) {
+            throw new IllegalArgumentException(
+                    "pairing URI pin does not preserve the sealed server pin for existing host");
+        }
+        ServerProfileStore.HostProfile existing =
+                store.findMatchingHostOrPin(payload.host(), payload.serverSpkiSha256Hex());
+        if (existing != null
+                && !ServerProfileStore.preservesExistingHostPin(
+                        existing, payload.serverSpkiSha256Hex())) {
+            throw new IllegalArgumentException(
+                    "pairing URI pin does not preserve the sealed server pin for existing host");
+        }
+        return store.upsertFromPairingPayload(payload, displayName, osFamily);
+    }
+
+    /**
+     * Parses either a {@code chaosterm://connect?...} or {@code chaosterm://pair/v1} URI without
+     * mutating storage and returns a human-readable confirmation summary (host, port, OS, and
+     * abbreviated SPKI pin) for explicit user approval dialogs.
+     */
+    public static String describePendingUriForConfirmation(String rawUri) {
+        if (io.shafthq.chaosterm.core.DeepLinkReviewUriValidator.isConnectUri(rawUri)) {
+            io.shafthq.chaosterm.core.DeepLinkReviewUriValidator.ConnectLink link =
+                    io.shafthq.chaosterm.core.DeepLinkReviewUriValidator.parseConnect(rawUri);
+            String spki = link.serverSpkiSha256Hex();
+            String shortPin =
+                    spki.length() >= 16
+                            ? spki.substring(0, 8) + "…" + spki.substring(spki.length() - 8)
+                            : spki;
+            String label =
+                    link.displayName().isEmpty() ? link.host() : link.displayName();
+            return label
+                    + "\nHost: "
+                    + link.host()
+                    + ":"
+                    + link.port()
+                    + " ("
+                    + ServerProfileStore.osGroupLabel(link.osFamily())
+                    + ")\nSPKI: "
+                    + shortPin;
+        }
+        SingleQrPairingCodec.Payload payload = parse(rawUri);
+        String spki = payload.serverSpkiSha256Hex();
+        String shortPin =
+                spki.length() >= 16
+                        ? spki.substring(0, 8) + "…" + spki.substring(spki.length() - 8)
+                        : spki;
+        String hostText =
+                (payload.host() == null || payload.host().trim().isEmpty())
+                        ? "(existing host)"
+                        : payload.host().trim()
+                                + ":"
+                                + (payload.port() > 0
+                                        ? payload.port()
+                                        : AndroidLockConfig.DEFAULT_CHAOS_PORT);
+        return "Host: " + hostText + "\nSPKI: " + shortPin;
+    }
 }

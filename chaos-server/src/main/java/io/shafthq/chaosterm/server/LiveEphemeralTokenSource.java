@@ -12,8 +12,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Reads a short-lived Control-minted Live token. Never reads {@code GEMINI_API_KEY}
- * and never accepts a raw {@code AIza} provider key.
+ * Reads a short-lived Control-minted Live token. Never reads static {@code *_API_KEY}
+ * environment variables and never accepts a raw {@code AIza} provider key.
  */
 public final class LiveEphemeralTokenSource {
 
@@ -56,7 +56,7 @@ public final class LiveEphemeralTokenSource {
         if (token.regionMatches(true, 0, "AIza", 0, 4)) {
             return null;
         }
-        if (token.contains("GEMINI_API_KEY")) {
+        if (token.contains("_API_KEY")) {
             return null;
         }
         return token;

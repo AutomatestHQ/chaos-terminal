@@ -90,15 +90,15 @@ final class TerminalAgentPatterns {
 
     static final Pattern REMOTE_AGENT_CHROME_PATTERN = Pattern.compile(
             "(?i)(\\bClaude\\s+Code\\b|\\bOpenAI\\s+Codex\\b|\\bCodex\\s+CLI\\b|\\bAntigravity\\b|"
-                    + "\\bGemini\\s+CLI\\b|\\bGrok\\s+(?:CLI|Build)\\b|\\bGitHub\\s+Copilot\\b|"
-                    + "\\bOpenCode\\b|\\bCrush\\b|\\bCursor\\s+Agent\\b|\\bOrchestrator\\s*[·•|]\\s*Gemini\\b|"
+                    + "\\bCLI\\s+Agent\\b|\\bGrok\\s+(?:CLI|Build)\\b|\\bGitHub\\s+Copilot\\b|"
+                    + "\\bOpenCode\\b|\\bCrush\\b|\\bCursor\\s+Agent\\b|\\bOrchestrator\\s*[·•|]\\s*Agent\\b|"
                     + "\\b(?:esc|ctrl\\s*[+\\-]\\s*c)\\s+to\\s+(?:interrupt|cancel)\\b|"
                     + "\\?\\s+for\\s+shortcuts\\b|(?:^|\\s)/(?:model|tasks)\\b|"
                     + "\\b[0-9]{1,3}%\\s+context\\s+left\\b|"
-                    + "\\b(?:Gemini|Claude|GPT[-\\s]?[45o])\\b.*\\b(?:tokens?|context)\\b)");
+                    + "\\b(?:Claude|GPT[-\\s]?[45o]|Codex)\\b.*\\b(?:tokens?|context)\\b)");
 
     static final Pattern AGY_VIEWPORT_CHROME_PATTERN = Pattern.compile(
-            "(?i)(?:\\bAntigravity\\b|\\bOrchestrator\\s*[·•|]\\s*Gemini\\b|"
+            "(?i)(?:\\bAntigravity\\b|\\bOrchestrator\\s*[·•|]\\s*Agent\\b|"
                     + "\\bauto\\s*[·•|]\\s*Orchestrator\\b|•\\s*Agent\\(self\\s*:)");
     static final Pattern AGY_TITLE_PATTERN = Pattern.compile(
             "(?i)(?:^\\s*agy(?:-cli)?\\s*$|\\bantigravity\\b)");
@@ -106,10 +106,10 @@ final class TerminalAgentPatterns {
             "(?i)(?:\\bClaude\\s+Code\\b|\\bbypass\\s+permissions\\b)");
     static final Pattern CLAUDE_TITLE_PATTERN = Pattern.compile(
             "(?i)(?:^\\s*claude(?:-code)?\\s*$|\\bclaude\\s+code\\b)");
-    static final Pattern GEMINI_VIEWPORT_CHROME_PATTERN = Pattern.compile(
-            "(?i)(?:\\bGemini\\s+CLI\\b|\\bgemini-cli\\b|\\bGEMINI\\.md\\b)");
-    static final Pattern GEMINI_TITLE_PATTERN = Pattern.compile(
-            "(?i)(?:^\\s*gemini(?:-cli)?\\s*$|\\bgemini\\s+cli\\b)");
+    static final Pattern CLI_AGENT_VIEWPORT_CHROME_PATTERN = Pattern.compile(
+            "(?i)(?:\\bCLI\\s+Agent\\b|\\bcli-agent\\b)");
+    static final Pattern CLI_AGENT_TITLE_PATTERN = Pattern.compile(
+            "(?i)(?:^\\s*cli-agent\\s*$|\\bcli\\s+agent\\b)");
     static final Pattern CODEX_VIEWPORT_CHROME_PATTERN = Pattern.compile(
             "(?i)(?:\\bOpenAI\\s+Codex\\b|\\bCodex\\s+CLI\\b|\\b[0-9]{1,3}%\\s+context\\s+left\\b)");
     static final Pattern CODEX_TITLE_PATTERN = Pattern.compile(
@@ -132,9 +132,9 @@ final class TerminalAgentPatterns {
             "(?i)(?:\\bCrush\\b|\\bAllow for session\\b|\\bCompacting\\b)");
     static final Pattern CRUSH_TITLE_PATTERN = Pattern.compile(
             "(?i)(?:^\\s*crush\\s*$|\\bcrush\\b)");
-    static final Pattern GEMINI_MODE_BADGE_PATTERN = Pattern.compile(
+    static final Pattern CLI_AGENT_MODE_BADGE_PATTERN = Pattern.compile(
             "(?i)\\[(?:plan|default|autoEdit|yolo)\\]");
-    static final Pattern GEMINI_SANDBOX_EXPANSION_PATTERN = Pattern.compile(
+    static final Pattern CLI_AGENT_SANDBOX_EXPANSION_PATTERN = Pattern.compile(
             "(?i)sandbox\\s+expansion");
     static final Pattern CODEX_OSC_APPROVAL_PATTERN = Pattern.compile(
             "(?i)(?:approval-requested|plan-mode-prompt)");
@@ -235,7 +235,7 @@ final class TerminalAgentPatterns {
             Pattern.CASE_INSENSITIVE);
 
     static final Pattern KNOWN_MODEL_NAME_PREFIX = Pattern.compile(
-            "(?i)^(?:Gemini|Claude|GPT|o[134]|Sonnet|Opus|Haiku|Qwen|Llama|DeepSeek|Mistral|Grok)\\b");
+            "(?i)^(?:Claude|GPT|o[134]|Sonnet|Opus|Haiku|Qwen|Llama|DeepSeek|Mistral|Grok|Codex)\\b");
 
     static final Pattern FOOTER_SUBAGENT_COUNT_EXTRACT = Pattern.compile(
             "(?i)(?:\\b([1-9]\\d{0,2})\\s+(?:sub-?agent|agent|task)\\(s\\)" + PAST_TENSE_TASK_COMPLETION_NEG_LOOKAHEAD

@@ -84,6 +84,10 @@ public final class VerticalTabDrawerView extends FrameLayout {
 
         void onQuickNewTerminal();
 
+        default void onNewLocalTerminal() {}
+
+        default void onSelectHostProfile(ServerProfileStore.HostProfile profile) {}
+
         void onCustomNewTerminalDialog();
 
         void onStopSessionRequested(TerminalSessionModel session);
@@ -166,6 +170,9 @@ public final class VerticalTabDrawerView extends FrameLayout {
     private final GradientDrawable countPillBg;
     private final TextView newTermBtnView;
     private final GradientDrawable newTermBtnBg;
+    private final TextView newLocalBtnView;
+    private final GradientDrawable newLocalBtnBg;
+    private final LinearLayout hostsGroupContainer;
     private final TextView needsInputJumpChip;
     private final GradientDrawable needsInputJumpBg;
     private final LinearLayout filterBarRow;
@@ -284,6 +291,14 @@ public final class VerticalTabDrawerView extends FrameLayout {
                         ViewGroup.LayoutParams.WRAP_CONTENT));
         railPanel.addView(headerRow);
 
+        LinearLayout actionRow = new LinearLayout(context);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams actionRowLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        actionRowLp.setMargins(dp(12), dp(2), dp(12), dp(10));
+
         newTermBtnView = new TextView(context);
         newTermBtnView.setText("+ New Terminal");
         newTermBtnView.setTextColor(theme.textPrimary);
@@ -294,7 +309,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         newTermBtnView.setMinimumHeight(dp(48));
         newTermBtnView.setSingleLine(true);
         newTermBtnView.setEllipsize(TextUtils.TruncateAt.END);
-        newTermBtnView.setPadding(dp(14), dp(8), dp(14), dp(8));
+        newTermBtnView.setPadding(dp(12), dp(8), dp(12), dp(8));
         newTermBtnView.setContentDescription("New terminal, long press for custom options");
         newTermBtnBg = new GradientDrawable();
         newTermBtnBg.setColor(theme.bgElevated);
@@ -313,12 +328,50 @@ public final class VerticalTabDrawerView extends FrameLayout {
                     callback.onCustomNewTerminalDialog();
                     return true;
                 });
+        LinearLayout.LayoutParams newTermLp =
+                new LinearLayout.LayoutParams(0, dp(48), 1f);
+        newTermLp.setMarginEnd(dp(8));
+        actionRow.addView(newTermBtnView, newTermLp);
 
-        LinearLayout.LayoutParams btnLp =
+        newLocalBtnView = new TextView(context);
+        newLocalBtnView.setText("+ Local");
+        newLocalBtnView.setTextColor(theme.accentCyan);
+        newLocalBtnView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        newLocalBtnView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        newLocalBtnView.setGravity(Gravity.CENTER);
+        newLocalBtnView.setMinHeight(dp(48));
+        newLocalBtnView.setMinimumHeight(dp(48));
+        newLocalBtnView.setMinWidth(dp(82));
+        newLocalBtnView.setMinimumWidth(dp(82));
+        newLocalBtnView.setSingleLine(true);
+        newLocalBtnView.setPadding(dp(10), dp(8), dp(10), dp(8));
+        newLocalBtnView.setContentDescription("Open local device terminal (LOCAL)");
+        newLocalBtnBg = new GradientDrawable();
+        newLocalBtnBg.setColor(theme.bgElevated);
+        newLocalBtnBg.setCornerRadius(dp(12));
+        newLocalBtnBg.setStroke(dp(1), theme.accentCyan);
+        newLocalBtnView.setBackground(newLocalBtnBg);
+        newLocalBtnView.setOnClickListener(
+                v -> {
+                    callback.onNewLocalTerminal();
+                    if (!pinnedMode) {
+                        closeDrawer();
+                    }
+                });
+        actionRow.addView(
+                newLocalBtnView,
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
+        railPanel.addView(actionRow, actionRowLp);
+
+        hostsGroupContainer = new LinearLayout(context);
+        hostsGroupContainer.setOrientation(LinearLayout.VERTICAL);
+        hostsGroupContainer.setPadding(dp(12), 0, dp(12), dp(6));
+        hostsGroupContainer.setVisibility(View.GONE);
+        railPanel.addView(
+                hostsGroupContainer,
                 new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-        btnLp.setMargins(dp(12), dp(2), dp(12), dp(10));
-        railPanel.addView(newTermBtnView, btnLp);
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // Auto-collapsing quick filter row (visible only when >= 4 sessions exist)
         filterBarRow = new LinearLayout(context);
@@ -1415,6 +1468,112 @@ public final class VerticalTabDrawerView extends FrameLayout {
                         .start();
             } else {
                 setVisibility(View.GONE);
+            }
+        }
+    }
+
+    public void renderHostProfiles(
+            Map<String, List<ServerProfileStore.HostProfile>> groupedByOs,
+            String activeProfileId) {
+        if (hostsGroupContainer == null) {
+            return;
+        }
+        hostsGroupContainer.removeAllViews();
+        boolean hasRemote = groupedByOs != null && !groupedByOs.isEmpty();
+        hostsGroupContainer.setVisibility(View.VISIBLE);
+
+        // Local Device group header + launch chip
+        TextView localHeader = new TextView(getContext());
+        localHeader.setText("LOCAL DEVICE");
+        localHeader.setTextColor(theme.textMuted);
+        localHeader.setTypeface(Typeface.DEFAULT_BOLD);
+        localHeader.setLetterSpacing(0.08f);
+        localHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        localHeader.setPadding(dp(4), dp(2), dp(4), dp(2));
+        hostsGroupContainer.addView(localHeader);
+
+        TextView localChip = new TextView(getContext());
+        localChip.setText("+ Open Local Shell · LOCAL");
+        localChip.setTextColor(theme.accentCyan);
+        localChip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        localChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        localChip.setSingleLine(true);
+        localChip.setEllipsize(TextUtils.TruncateAt.END);
+        localChip.setGravity(Gravity.CENTER_VERTICAL);
+        localChip.setMinHeight(dp(48));
+        localChip.setMinimumHeight(dp(48));
+        localChip.setPadding(dp(10), dp(6), dp(10), dp(6));
+        GradientDrawable localChipBg = new GradientDrawable();
+        localChipBg.setColor(theme.bgCarbon);
+        localChipBg.setCornerRadius(dp(8));
+        localChipBg.setStroke(dp(1), theme.border);
+        localChip.setBackground(localChipBg);
+        localChip.setOnClickListener(
+                v -> {
+                    callback.onNewLocalTerminal();
+                    if (!pinnedMode) {
+                        closeDrawer();
+                    }
+                });
+        LinearLayout.LayoutParams localChipLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        localChipLp.bottomMargin = dp(4);
+        hostsGroupContainer.addView(localChip, localChipLp);
+
+        if (hasRemote) {
+            for (Map.Entry<String, List<ServerProfileStore.HostProfile>> entry :
+                    groupedByOs.entrySet()) {
+                List<ServerProfileStore.HostProfile> list = entry.getValue();
+                if (list == null || list.isEmpty()) {
+                    continue;
+                }
+                TextView osHeader = new TextView(getContext());
+                osHeader.setText(entry.getKey().toUpperCase(Locale.ROOT));
+                osHeader.setTextColor(theme.textMuted);
+                osHeader.setTypeface(Typeface.DEFAULT_BOLD);
+                osHeader.setLetterSpacing(0.08f);
+                osHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+                osHeader.setPadding(dp(4), dp(4), dp(4), dp(2));
+                hostsGroupContainer.addView(osHeader);
+
+                for (final ServerProfileStore.HostProfile profile : list) {
+                    boolean active =
+                            activeProfileId != null
+                                    && activeProfileId.equals(profile.profileId());
+                    TextView hostChip = new TextView(getContext());
+                    hostChip.setText(
+                            (active ? "● " : "○ ")
+                                    + profile.displayName()
+                                    + " · "
+                                    + profile.lanHost());
+                    hostChip.setTextColor(active ? theme.accentCyan : theme.textPrimary);
+                    hostChip.setTypeface(Typeface.MONOSPACE, active ? Typeface.BOLD : Typeface.NORMAL);
+                    hostChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                    hostChip.setSingleLine(true);
+                    hostChip.setEllipsize(TextUtils.TruncateAt.END);
+                    hostChip.setGravity(Gravity.CENTER_VERTICAL);
+                    hostChip.setMinHeight(dp(48));
+                    hostChip.setMinimumHeight(dp(48));
+                    hostChip.setPadding(dp(10), dp(6), dp(10), dp(6));
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setColor(active ? theme.bgElevated : theme.bgCarbon);
+                    bg.setCornerRadius(dp(8));
+                    bg.setStroke(dp(1), active ? theme.accentCyan : theme.border);
+                    hostChip.setBackground(bg);
+                    hostChip.setOnClickListener(
+                            v -> {
+                                callback.onSelectHostProfile(profile);
+                                if (!pinnedMode) {
+                                    closeDrawer();
+                                }
+                            });
+                    LinearLayout.LayoutParams lp =
+                            new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+                    lp.bottomMargin = dp(4);
+                    hostsGroupContainer.addView(hostChip, lp);
+                }
             }
         }
     }

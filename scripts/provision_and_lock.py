@@ -10,7 +10,7 @@ exact leaf SubjectPublicKeyInfo (SPKI) SHA-256 digests matching Java
 `cert.getPublicKey().getEncoded()` byte-for-byte, seals `chaosterm-lock.properties`
 atomically under `umask 077` (`0600` files, `fsync` + `os.replace`, zero tracked
 `AndroidManifest.xml` mutation — RETRO-CARBON-16), prints the Android APK signing
-keystore SHA-1 / SHA-256 fingerprints for Google Cloud OAuth setup, and triggers the
+keystore SHA-1 / SHA-256 fingerprints for OIDC OAuth setup, and triggers the
 locked `.jar` + signed `.apk` build.
 
 Signer Continuity & Android 8+ SSAID Warning:
@@ -229,7 +229,7 @@ def write_private_text(path: Path, text: str) -> None:
 
 
 def format_colon_fingerprint(digest_bytes: bytes) -> str:
-    """Format digest bytes as uppercase AA:BB:CC:... matching `keytool -list -v` and Google Cloud Console."""
+    """Format digest bytes as uppercase AA:BB:CC:... matching `keytool -list -v` and OIDC Provider Console."""
     return ":".join(f"{b:02X}" for b in digest_bytes)
 
 
@@ -870,7 +870,7 @@ def ensure_apk_release_keystore(
 ) -> ApkSigningIdentity:
     """
     Create or load a persistent Android APK release signing PKCS#12 keystore (RSA-4096, 25-year validity)
-    and extract its exact SHA-1 and SHA-256 certificate fingerprints for Google Cloud OAuth Client ID binding.
+    and extract its exact SHA-1 and SHA-256 certificate fingerprints for OIDC OAuth Client ID binding.
 
     Safety guarantees:
       - NEVER unlinks an existing `android-release-signing.p12` when `android-release-signing.json`
@@ -892,7 +892,7 @@ def ensure_apk_release_keystore(
             raise RuntimeError(
                 f"Persistent APK release keystore {keystore_path} exists, but metadata file {meta_path} is missing! "
                 "Refusing to overwrite your 25-year APK signing identity. Restore android-release-signing.json from backup "
-                "or pass --rotate-apk-keystore explicitly if you intend to mint a new signing identity and update Google Cloud OAuth SHA-1."
+                "or pass --rotate-apk-keystore explicitly if you intend to mint a new signing identity and update OIDC OAuth SHA-1."
             )
         if os.name != "nt" and platform.system().lower() != "windows":
             for sec_path in (keystore_path, meta_path):
@@ -1045,7 +1045,7 @@ def ensure_apk_release_keystore(
         )
         created_new = True
 
-    sha1_colon = format_colon_fingerprint(hashlib.sha1(cert_der).digest())  # noqa: S324 - required by Google Cloud Android OAuth Client ID spec
+    sha1_colon = format_colon_fingerprint(hashlib.sha1(cert_der).digest())  # noqa: S324 - required by OIDC Android OAuth Client ID spec
     sha256_colon = format_colon_fingerprint(hashlib.sha256(cert_der).digest())
 
     return ApkSigningIdentity(
@@ -1266,7 +1266,7 @@ def verify_apk_keystore_backup(
         print(
             "\n[provision-and-lock] KEYSTORE DISASTER-RECOVERY CHECK:\n"
             "  Back up BOTH android-release-signing.p12 and android-release-signing.json\n"
-            "  from your user-scoped .chaosterm-secrets/ directory to Google Drive / external storage.\n"
+            "  from your user-scoped .chaosterm-secrets/ directory to Cloud Drive / external storage.\n"
             "  Type YES to confirm external backup is complete: ",
             end="",
             file=sys.stderr,
@@ -1279,7 +1279,7 @@ def verify_apk_keystore_backup(
     if not confirm_backup:
         raise RuntimeError(
             "APK release keystore backup is unverified or stale for the current signing key.\n"
-            "fix-next: Back up BOTH android-release-signing.p12 and android-release-signing.json to Google Drive / external storage, "
+            "fix-next: Back up BOTH android-release-signing.p12 and android-release-signing.json to Cloud Drive / external storage, "
             "then re-run with --backup-dir <DRIVE_SYNC_DIR> (or --confirm-keystore-backup after manual upload)."
         )
 
@@ -1413,7 +1413,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=DEFAULT_SERVER_PORT,
         help=f"mTLS TCP port (default: {DEFAULT_SERVER_PORT}).",
     )
-    parser.add_argument("--oauth-client-id", help="Override GOOGLE_OAUTH_CLIENT_ID (<id>.apps.googleusercontent.com).")
+    parser.add_argument("--oauth-client-id", help="Override OIDC_CLIENT_ID (<id>.apps.<provider-domain>).")
     parser.add_argument(
         "--package-name",
         default=DEFAULT_PACKAGE_NAME,
@@ -1502,7 +1502,7 @@ def main(argv: list[str] | None = None) -> int:
             salt_hex = validate_hex64(bundle.get("INSTALLATION_SALT_HEX"), "INSTALLATION_SALT_HEX")
             host_hw_hash = validate_hex64(bundle.get("CHAOS_HARDWARE_LOCK_HASH"), "CHAOS_HARDWARE_LOCK_HASH")
             phone_mac_hash = validate_hex64(bundle.get("ALLOWED_PHONE_MAC_HASH"), "ALLOWED_PHONE_MAC_HASH")
-            google_id_hash = validate_hex64(bundle.get("ALLOWED_GOOGLE_IDENTITY_HASH"), "ALLOWED_GOOGLE_IDENTITY_HASH")
+            oidc_id_hash = validate_hex64(bundle.get("ALLOWED_OIDC_IDENTITY_HASH"), "ALLOWED_OIDC_IDENTITY_HASH")
 
             iterations = validate_pbkdf2_iterations(bundle.get("PBKDF2_ITERATIONS", EXPECTED_PBKDF2_ITERATIONS))
             if args.phone_diagnostic_code:
@@ -1528,14 +1528,23 @@ def main(argv: list[str] | None = None) -> int:
             oauth_client_id = (
                 args.oauth_client_id
                 if args.oauth_client_id is not None
-                else str(bundle.get("GOOGLE_OAUTH_CLIENT_ID", ""))
+                else str(bundle.get("OIDC_CLIENT_ID", ""))
             ).strip()
             if oauth_client_id:
-                if not oauth_client_id.endswith(".apps.googleusercontent.com"):
-                    raise ValueError("--oauth-client-id must end with '.apps.googleusercontent.com'.")
-                oauth_prefix = oauth_client_id[: -len(".apps.googleusercontent.com")]
-                if not oauth_prefix or not re.fullmatch(r"[A-Za-z0-9._-]+", oauth_prefix):
-                    raise ValueError(f"Invalid characters in --oauth-client-id prefix: {oauth_prefix!r}.")
+                if " " in oauth_client_id or "/" in oauth_client_id:
+                    raise ValueError("--oauth-client-id must be a valid OIDC client ID.")
+                oauth_labels = oauth_client_id.split(".")
+                if not oauth_labels or not all(oauth_labels):
+                    raise ValueError("--oauth-client-id must not contain empty dot-separated labels.")
+                for lbl in oauth_labels:
+                    if not re.fullmatch(r"[A-Za-z0-9_-]+", lbl):
+                        raise ValueError(f"Invalid characters in --oauth-client-id label: {lbl!r}.")
+                if len(oauth_labels) >= 4:
+                    derived_rev = ".".join(reversed(oauth_labels))
+                    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9+._-]*", derived_rev):
+                        raise ValueError(
+                            f"Derived OIDC redirect scheme from --oauth-client-id is invalid: {derived_rev!r}."
+                        )
 
             project_root = args.project_root.resolve()
             if args.config_only:
@@ -1612,8 +1621,8 @@ def main(argv: list[str] | None = None) -> int:
                 "CHAOS_HARDWARE_LOCK_HASH": host_hw_hash,
                 "ALLOWED_PHONE_MAC_HASH": phone_mac_hash,
                 "ALLOWED_PHONE_DEVICE_HASH": phone_dev_hash,
-                "ALLOWED_GOOGLE_IDENTITY_HASH": google_id_hash,
-                "GOOGLE_OAUTH_CLIENT_ID": oauth_client_id,
+                "ALLOWED_OIDC_IDENTITY_HASH": oidc_id_hash,
+                "OIDC_CLIENT_ID": oauth_client_id,
                 "ANDROID_PACKAGE_NAME": args.package_name,
                 "TLS_PROTOCOL": "TLSv1.3",
                 "SERVER_KEYSTORE_RESOURCE": "certs/chaos-server-mtls.p12",
@@ -1647,8 +1656,8 @@ def main(argv: list[str] | None = None) -> int:
                     "INSTALLATION_SALT_HEX": salt_hex,
                     "CHAOS_HARDWARE_LOCK_HASH": host_hw_hash,
                     "ALLOWED_PHONE_DEVICE_HASH": phone_dev_hash,
-                    "ALLOWED_GOOGLE_IDENTITY_HASH": google_id_hash,
-                    "GOOGLE_OAUTH_CLIENT_ID": oauth_client_id,
+                    "ALLOWED_OIDC_IDENTITY_HASH": oidc_id_hash,
+                    "OIDC_CLIENT_ID": oauth_client_id,
                     "ANDROID_PACKAGE_NAME": args.package_name,
                     "TLS_PROTOCOL": "TLSv1.3",
                     "CLIENT_KEYSTORE_ASSET": "certs/android-client-mtls.p12",
@@ -1665,7 +1674,7 @@ def main(argv: list[str] | None = None) -> int:
             # Note: Tracked `android-app/src/main/AndroidManifest.xml` is NEVER mutated in-place (RETRO-CARBON-16).
             # `android-app/build-apk.sh` synthesizes `$BUILD_DIR/AndroidManifest.merged.xml` (`0600`) at build time.
 
-            # 4. Print provisioned cryptographic summary & 15-second Google Cloud Console OAuth setup card
+            # 4. Print provisioned cryptographic summary & 15-second OIDC Provider Console OAuth setup card
             print("=== CHAOSTERMINAL PROVISIONING & SPKI SEAL COMPLETE ===")
             print(f"  Host Endpoint           : {host_ip}:{args.port} ({model_label})")
             print(f"  PBKDF2 Iterations       : {iterations}")
@@ -1676,9 +1685,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  Sealed Server Lock File : {server_lock_file}")
             print(f"  Sealed Client Lock File : {android_lock_file}")
             print("")
-            print("=== GOOGLE CLOUD CONSOLE -> CREATE ANDROID OAUTH CLIENT ID (15s SETUP) ===")
+            print("=== OIDC PROVIDER CONSOLE -> CREATE ANDROID OAUTH CLIENT ID (15s SETUP) ===")
             print(
-                "  1. Open: Google Cloud Console -> APIs & Services -> Credentials -> Create Credentials -> OAuth client ID"
+                "  1. Open: OIDC Provider Console -> APIs & Services -> Credentials -> Create Credentials -> OAuth client ID"
             )
             print("  2. Application type     : Android")
             print(f"  3. Package name         : {args.package_name}")

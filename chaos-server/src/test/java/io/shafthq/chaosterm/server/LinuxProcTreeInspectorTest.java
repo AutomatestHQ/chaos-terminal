@@ -139,8 +139,8 @@ public final class LinuxProcTreeInspectorTest {
                 LinuxProcTreeInspector.classifyArgv("node", List.of("/home/user/.nvm/versions/node/v22.0.0/bin/node", "/opt/antigravity-cli/dist/index.js")).agentKind(),
                 AgentKind.AGY);
         Assert.assertEquals(
-                LinuxProcTreeInspector.classifyArgv("gemini", List.of("gemini-cli")).agentKind(),
-                AgentKind.GEMINI);
+                LinuxProcTreeInspector.classifyArgv("cli-agent", List.of("cli-agent")).agentKind(),
+                AgentKind.CLI_AGENT);
         Assert.assertEquals(
                 LinuxProcTreeInspector.classifyArgv("grok", List.of("grok-build")).agentKind(),
                 AgentKind.GROK);

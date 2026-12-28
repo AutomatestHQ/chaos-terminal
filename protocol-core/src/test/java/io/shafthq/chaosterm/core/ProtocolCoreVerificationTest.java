@@ -632,7 +632,7 @@ public final class ProtocolCoreVerificationTest {
         buf.appendAnsi("\033[1;9r");
         buf.appendAnsi("\033[10;1H╭─ ChaosEngine Plan · Ready ─╮");
         buf.appendAnsi("\033[11;1H│ 0/0 done · Listening...    │");
-        buf.appendAnsi("\033[12;1H╰─ auto · Gemini 4 Hydrogen ─╯");
+        buf.appendAnsi("\033[12;1H╰─ auto · Claude Sonnet 4 ─╯");
 
         // 2. Stream 25 lines inside scroll region (rows 1..9) + update spinner in-place via CUP without splicing!
         buf.appendAnsi("\033[1;1H");
@@ -643,7 +643,7 @@ public final class ProtocolCoreVerificationTest {
         }
 
         // 3. Simulate Ink relative redraw (CUU 2 + CR + ED 0) inside synchronized ?2026h/?2026l block
-        buf.appendAnsi("\033[?2026h\033[10;1H\033[0J╭─ ChaosEngine Plan · Active ╮\r\n│ 1/1 done · PR Ready        │\r\n╰─ auto · Gemini 4 Hydrogen ─╯\033[?2026l");
+        buf.appendAnsi("\033[?2026h\033[10;1H\033[0J╭─ ChaosEngine Plan · Active ╮\r\n│ 1/1 done · PR Ready        │\r\n╰─ auto · Claude Sonnet 4 ─╯\033[?2026l");
 
         String full = buf.plainTextPreview();
         // Verify all 25 streamed lines survived in scrollback + viewport without cropping
@@ -652,8 +652,8 @@ public final class ProtocolCoreVerificationTest {
             assertTrue(full.contains(tok), "Expected scrollback to preserve " + tok);
         }
         // Verify sticky HUD appears ONCE at the bottom (not duplicated 25 times!)
-        int firstHud = full.indexOf("Gemini 4 Hydrogen");
-        int lastHud = full.lastIndexOf("Gemini 4 Hydrogen");
+        int firstHud = full.indexOf("Claude Sonnet 4");
+        int lastHud = full.lastIndexOf("Claude Sonnet 4");
         assertTrue(firstHud > 0 && firstHud == lastHud, "Sticky HUD must appear once in place, got:\n" + full);
         assertTrue(full.contains("1/1 done · PR Ready") && !full.contains("0/0 done"),
                 "In-place ED 0 redraw must replace old sticky HUD cleanly");

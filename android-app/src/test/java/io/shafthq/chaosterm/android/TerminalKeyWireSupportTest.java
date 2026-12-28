@@ -160,7 +160,7 @@ public final class TerminalKeyWireSupportTest {
         Assert.assertTrue(
                 TerminalKeyWireSupport.matchesBracketedCapableShellOrAgent("codex-cli", "/bin/sh"));
         Assert.assertTrue(
-                TerminalKeyWireSupport.matchesBracketedCapableShellOrAgent("gemini-cli", "/bin/sh"));
+                TerminalKeyWireSupport.matchesBracketedCapableShellOrAgent("codex-cli", "/bin/sh"));
 
         Assert.assertFalse(
                 TerminalKeyWireSupport.matchesBracketedCapableShellOrAgent("cat file.txt", "/bin/bash"));

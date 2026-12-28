@@ -1,5 +1,5 @@
 # ChaosTerminal — Canonical Agent Contract
-<!-- GOVERNANCE-CONTRACT-SHA256: e83d8d2b299cf70a1edf0deb6d9db4772f5b4542241487a82281373800af3ed6 -->
+<!-- GOVERNANCE-CONTRACT-SHA256: d6828bdc8ec87155949302f8a823695a00edb2c3cbce0c82d84bb08ea42d2d07 -->
 
 Single L0 contract for all coding agents in **ChaosTerminal** (`chaos-terminal`, by Automatest).
 
@@ -16,8 +16,8 @@ Single L0 contract for all coding agents in **ChaosTerminal** (`chaos-terminal`,
 | Path | Scope & Key Entry Points |
 | :--- | :--- |
 | `protocol-core/` | Java 17 crypto, codecs, VT100 (`AnsiTerminalBuffer`), `LockHashEngine`, `MacNormalizer`, `PinnedMtlsFactory`, `PinnedEcdhE2eeChannel`. |
-| `chaos-server/` | Daemon (`ChaosDaemonMain`, `HostHardwareGuard`, `HostSudoSupport`, `KernelArpMacGate`, `GoogleOidcVerifier`, `MtlsWebSocketServer`, `PtySessionManager`). |
-| `android-app/` | Android client (`MainActivity`, `WorkspaceSettingsController`, `TerminalWatchController`, `PhoneDeviceGuard`, `GooglePkceAuthManager`, `build-apk.sh`). |
+| `chaos-server/` | Daemon (`ChaosDaemonMain`, `HostHardwareGuard`, `HostSudoSupport`, `KernelArpMacGate`, `OidcTokenVerifier`, `MtlsWebSocketServer`, `PtySessionManager`). |
+| `android-app/` | Android client (`MainActivity`, `WorkspaceSettingsController`, `TerminalWatchController`, `PhoneDeviceGuard`, `OidcPkceAuthManager`, `build-apk.sh`). |
 | `scripts/` | Python 3.10+ stdlib provisioning, cross-OS `install_autostart.py`, parity tests, `retro_ledger.py`, and `desktop-terminal-hook.sh`. |
 | `.github/workflows/` | 40-char SHA-pinned `ci.yml`, `security-audit.yml`, and `release.yml`. |
 | [docs/INDEX.md](docs/INDEX.md) | L1 hub for ADRs, governance JSON schemas, setup prompt, retrospectives, and brand SVGs. |
@@ -35,7 +35,7 @@ Single L0 contract for all coding agents in **ChaosTerminal** (`chaos-terminal`,
 
 - **Zero-PII & Hardware Hygiene:** Zero personal phone/workstation brand or model
   names, serials, MACs, LAN IPs, `/home/<user>/` paths, usernames, real emails,
-  or live forward/reverse-DNS Google OAuth Client IDs.
+  or live forward/reverse-DNS OIDC Client IDs.
 - **Zero Secrets & Immutable Manifest:** Never stage `.chaosterm-secrets/**`, `*.p12`,
   `*.pfx`, `*.jks`, `*.keystore`, `chaosterm-lock.properties`, `lock-bundle*.json`,
   `pairing.yaml`, or `devices.json`. Never mutate tracked `AndroidManifest.xml`.

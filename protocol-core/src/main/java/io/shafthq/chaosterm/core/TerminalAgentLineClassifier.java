@@ -292,7 +292,7 @@ final class TerminalAgentLineClassifier {
             if (OPENCODE_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.OPENCODE;
             if (CRUSH_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.CRUSH;
             if (CURSOR_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.CURSOR;
-            if (GEMINI_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.GEMINI;
+            if (CLI_AGENT_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.CLI_AGENT;
         }
         if (nonEmptyLines != null && !nonEmptyLines.isEmpty()) {
             int start = Math.max(0, nonEmptyLines.size() - 12);
@@ -307,7 +307,7 @@ final class TerminalAgentLineClassifier {
                 if (CRUSH_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.CRUSH;
                 if (CURSOR_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.CURSOR;
                 if (CODEX_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.CODEX;
-                if (GEMINI_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.GEMINI;
+                if (CLI_AGENT_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.CLI_AGENT;
             }
             for (int i = nonEmptyLines.size() - 1; i >= Math.max(0, nonEmptyLines.size() - 10); i--) {
                 String line = nonEmptyLines.get(i);

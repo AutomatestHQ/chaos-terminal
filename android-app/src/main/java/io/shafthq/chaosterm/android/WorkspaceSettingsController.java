@@ -160,7 +160,7 @@ final class WorkspaceSettingsController {
     private final Activity activity;
     private final AndroidLockConfig lockConfig;
     private final PhoneDeviceGuard deviceGuard;
-    private final GooglePkceAuthManager authManager;
+    private final OidcPkceAuthManager authManager;
     private final MtlsWsClient wsClient;
     private final TerminalWatchController watchController;
     private final ViewportScrollAndZoomController viewportController;
@@ -175,7 +175,7 @@ final class WorkspaceSettingsController {
             Activity activity,
             AndroidLockConfig lockConfig,
             PhoneDeviceGuard deviceGuard,
-            GooglePkceAuthManager authManager,
+            OidcPkceAuthManager authManager,
             MtlsWsClient wsClient,
             TerminalWatchController watchController,
             ViewportScrollAndZoomController viewportController,
@@ -354,7 +354,7 @@ final class WorkspaceSettingsController {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         ThemePalette initPal = host.currentPalette();
-        GooglePkceAuthManager.AuthSession auth = authManager.loadSavedSession();
+        OidcPkceAuthManager.AuthSession auth = authManager.loadSavedSession();
 
         final LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -841,26 +841,65 @@ final class WorkspaceSettingsController {
                                     ? pairingUriField.getText().toString().trim()
                                     : "";
                     try {
-                        io.shafthq.chaosterm.core.SingleQrPairingCodec.Payload payload =
-                                SingleQrPairingIntake.acceptLivePayload(raw, lockConfig);
-                        String host =
-                                payload.host() == null || payload.host().isEmpty()
-                                        ? deviceGuard.loadLanHost()
-                                        : payload.host();
-                        int port = payload.port() > 0 ? payload.port() : deviceGuard.loadLanPort();
-                        if ((payload.host() != null && !payload.host().isEmpty())
-                                || payload.port() > 0) {
-                            deviceGuard.saveLanEndpoint(host, port);
-                            lanHostField.setText(deviceGuard.loadLanHost());
-                            lanPortField.setText(Integer.toString(deviceGuard.loadLanPort()));
+                        ServerProfileStore profileStore =
+                                watchController != null ? watchController.serverProfileStore() : null;
+                        if (io.shafthq.chaosterm.core.DeepLinkReviewUriValidator.isConnectUri(raw)
+                                && profileStore != null) {
+                            ServerProfileStore.HostProfile added =
+                                    profileStore.upsertFromConnectUri(raw);
+                            deviceGuard.saveLanEndpoint(added.lanHost(), added.lanPort());
+                            deviceGuard.saveInternetWssEndpoint(added.internetEndpoint());
+                            wsClient.switchTargetHostProfile(added);
+                            lanHostField.setText(added.lanHost());
+                            lanPortField.setText(Integer.toString(added.lanPort()));
+                            internetWssField.setText(added.internetEndpoint());
+                            Toast.makeText(
+                                            activity,
+                                            "Added host profile: " + added.displayName(),
+                                            Toast.LENGTH_SHORT)
+                                    .show();
+                        } else if (profileStore != null) {
+                            ServerProfileStore.HostProfile added =
+                                    SingleQrPairingIntake.acceptMultiHostPayload(
+                                            raw, profileStore, null, null);
+                            if (!added.lanHost().isEmpty()) {
+                                deviceGuard.saveLanEndpoint(added.lanHost(), added.lanPort());
+                                lanHostField.setText(added.lanHost());
+                                lanPortField.setText(Integer.toString(added.lanPort()));
+                            }
+                            deviceGuard.saveInternetWssEndpoint(added.internetEndpoint());
+                            internetWssField.setText(added.internetEndpoint());
+                            wsClient.switchTargetHostProfile(added);
+                            Toast.makeText(
+                                            activity,
+                                            "Host profile saved ("
+                                                    + profileStore.listProfiles().size()
+                                                    + " total)",
+                                            Toast.LENGTH_SHORT)
+                                    .show();
+                        } else {
+                            io.shafthq.chaosterm.core.SingleQrPairingCodec.Payload payload =
+                                    SingleQrPairingIntake.acceptLivePayload(raw, lockConfig);
+                            String host =
+                                    payload.host() == null || payload.host().isEmpty()
+                                            ? deviceGuard.loadLanHost()
+                                            : payload.host();
+                            int port =
+                                    payload.port() > 0 ? payload.port() : deviceGuard.loadLanPort();
+                            if ((payload.host() != null && !payload.host().isEmpty())
+                                    || payload.port() > 0) {
+                                deviceGuard.saveLanEndpoint(host, port);
+                                lanHostField.setText(deviceGuard.loadLanHost());
+                                lanPortField.setText(Integer.toString(deviceGuard.loadLanPort()));
+                            }
+                            Toast.makeText(
+                                            activity,
+                                            SingleQrPairingIntake.preservesExistingPin(raw, lockConfig)
+                                                    ? "Pairing URI applied; sealed server pin kept"
+                                                    : "Pairing URI applied",
+                                            Toast.LENGTH_SHORT)
+                                    .show();
                         }
-                        Toast.makeText(
-                                        activity,
-                                        SingleQrPairingIntake.preservesExistingPin(raw, lockConfig)
-                                                ? "Pairing URI applied; sealed server pin kept"
-                                                : "Pairing URI applied",
-                                        Toast.LENGTH_SHORT)
-                                .show();
                     } catch (RuntimeException ex) {
                         Toast.makeText(
                                         activity,

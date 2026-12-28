@@ -173,8 +173,8 @@ NON_EMAIL_FILE_EXTS: frozenset[str] = frozenset(
 _ACTION_USES_RE = re.compile(r"^(?:-\s*)?uses:\s*([^\s#]+)")
 _ACTION_SHA_PIN_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
 _PEM_PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
-_FORWARD_OAUTH_RE = re.compile(r"\b[0-9]{8,16}-[A-Za-z0-9_-]{8,48}\.apps\.googleusercontent\.com\b")
-_REVERSE_OAUTH_RE = re.compile(r"\bcom\.googleusercontent\.apps\.[0-9]{8,16}-[A-Za-z0-9_-]{8,48}\b")
+_FORWARD_OAUTH_RE = re.compile(r"\b[0-9]{8,16}-[A-Za-z0-9_-]{8,48}\.apps\.[a-z0-9-]+\.com\b")
+_REVERSE_OAUTH_RE = re.compile(r"\bcom\.[a-z0-9-]+\.apps\.[0-9]{8,16}-[A-Za-z0-9_-]{8,48}\b")
 _EMAIL_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9/@._-])([A-Za-z0-9._%+-]{1,64})@([A-Za-z0-9.-]+\.[A-Za-z]{2,24})\b")
 _HOME_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])/home/([A-Za-z0-9._-]+)")
 _MEDIA_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])/media/([A-Za-z0-9._-]+)/")
@@ -1107,25 +1107,25 @@ def _check_canonical_facts_parity(repo_root: Path) -> list[str]:
                 f"PtySessionManager.INITIAL_TAIL_REPLAY_BYTES ({tail}) != {facts.get('initial_tail_replay_bytes')}"
             )
 
-    oidc_ver = repo_root / "chaos-server/src/main/java/io/shafthq/chaosterm/server/GoogleOidcVerifier.java"
+    oidc_ver = repo_root / "chaos-server/src/main/java/io/shafthq/chaosterm/server/OidcTokenVerifier.java"
     if oidc_ver.is_file():
         oidc_txt = oidc_ver.read_text(encoding="utf-8")
         skew = _parse_java_int_constant(oidc_txt, ("CLOCK_SKEW_SECONDS",))
         cooldown = _parse_java_int_constant(oidc_txt, ("UNKNOWN_KID_REFRESH_COOLDOWN_SECONDS",))
         if skew != facts.get("oidc_clock_skew_seconds"):
-            errors.append(f"GoogleOidcVerifier.CLOCK_SKEW_SECONDS ({skew}) != {facts.get('oidc_clock_skew_seconds')}")
+            errors.append(f"OidcTokenVerifier.CLOCK_SKEW_SECONDS ({skew}) != {facts.get('oidc_clock_skew_seconds')}")
         if cooldown != facts.get("jwks_unknown_kid_cooldown_seconds"):
             errors.append(
-                f"GoogleOidcVerifier.UNKNOWN_KID_REFRESH_COOLDOWN_SECONDS ({cooldown}) != {facts.get('jwks_unknown_kid_cooldown_seconds')}"
+                f"OidcTokenVerifier.UNKNOWN_KID_REFRESH_COOLDOWN_SECONDS ({cooldown}) != {facts.get('jwks_unknown_kid_cooldown_seconds')}"
             )
 
-    pkce_mgr = repo_root / "android-app/src/main/java/io/shafthq/chaosterm/android/GooglePkceAuthManager.java"
+    pkce_mgr = repo_root / "android-app/src/main/java/io/shafthq/chaosterm/android/OidcPkceAuthManager.java"
     if pkce_mgr.is_file():
         pkce_txt = pkce_mgr.read_text(encoding="utf-8")
         m_scope = re.search(r'OAUTH_SCOPE\s*=\s*"([^"]+)"', pkce_txt)
         if m_scope and m_scope.group(1) != facts.get("oauth_scopes"):
             errors.append(
-                f"GooglePkceAuthManager.OAUTH_SCOPE ({m_scope.group(1)!r}) does not match canonical-facts.json oauth_scopes"
+                f"OidcPkceAuthManager.OAUTH_SCOPE ({m_scope.group(1)!r}) does not match canonical-facts.json oauth_scopes"
             )
 
     ansi_buf = repo_root / "protocol-core/src/main/java/io/shafthq/chaosterm/core/AnsiTerminalBuffer.java"
@@ -1528,10 +1528,10 @@ def check_hygiene(
                     errors.append(f"{rel}:{ln} -> PEM private key header detected")
             for m_fwd in _FORWARD_OAUTH_RE.finditer(content):
                 ln = content.count("\n", 0, m_fwd.start()) + 1
-                errors.append(f"{rel}:{ln} -> Forward Google OAuth Client ID leak detected")
+                errors.append(f"{rel}:{ln} -> Forward OIDC OAuth Client ID leak detected")
             for m_rev in _REVERSE_OAUTH_RE.finditer(content):
                 ln = content.count("\n", 0, m_rev.start()) + 1
-                errors.append(f"{rel}:{ln} -> Reverse-DNS Google OAuth scheme leak detected")
+                errors.append(f"{rel}:{ln} -> Reverse-DNS OIDC OAuth scheme leak detected")
 
         if rel != "LICENSE":
             deny_hit = _scan_text_against_denylist(content, active_denylist, raw_word_cache)
@@ -1641,7 +1641,7 @@ def check_archive(
                 utf16_ascii = raw_axml.replace(b"\x00", b"").decode("latin-1", errors="ignore")
                 if _REVERSE_OAUTH_RE.search(utf16_ascii) or _FORWARD_OAUTH_RE.search(utf16_ascii):
                     errors.append(
-                        f"{archive_path.name}:AndroidManifest.xml -> Live Google OAuth scheme/client ID leaked inside unsealed APK"
+                        f"{archive_path.name}:AndroidManifest.xml -> Live OIDC OAuth scheme/client ID leaked inside unsealed APK"
                     )
                 continue
 
@@ -1654,7 +1654,7 @@ def check_archive(
                 if "PRIVATE KEY-----" in txt and _PEM_PRIVATE_KEY_RE.search(txt):
                     errors.append(f"{archive_path.name}:{entry_name} -> PEM private key header inside archive")
                 if _FORWARD_OAUTH_RE.search(txt) or _REVERSE_OAUTH_RE.search(txt):
-                    errors.append(f"{archive_path.name}:{entry_name} -> Google OAuth Client ID leaked inside archive")
+                    errors.append(f"{archive_path.name}:{entry_name} -> OIDC OAuth Client ID leaked inside archive")
                 if base != "LICENSE":
                     if _scan_text_against_denylist(txt, active_denylist, raw_word_cache) is not None:
                         errors.append(
@@ -2492,12 +2492,12 @@ def check_brand(repo_root: Path, *, require_present: bool = False) -> list[str]:
         if acode is not None and "ThemePalette.DARK" in acode:
             errors.append("AuthAndLockScreensController.java: hardcoded ThemePalette.DARK forbidden; use ThemePalette.resolve(...)")
 
-        pcode = _read_java_confined(f"{pkg_rel}/GooglePkceAuthManager.java")
+        pcode = _read_java_confined(f"{pkg_rel}/OidcPkceAuthManager.java")
         if pcode is not None:
             if re.search(r"\b0[xX][0-9A-Fa-f]{2}0[fF]172[aA]\b", pcode):
-                errors.append("GooglePkceAuthManager.java: hardcoded 0xFF0F172A Custom Tabs toolbar color forbidden")
+                errors.append("OidcPkceAuthManager.java: hardcoded 0xFF0F172A Custom Tabs toolbar color forbidden")
             if "androidx.browser.customtabs.extra.COLOR_SCHEME" not in pcode:
-                errors.append("GooglePkceAuthManager.java: missing Custom Tabs COLOR_SCHEME extra")
+                errors.append("OidcPkceAuthManager.java: missing Custom Tabs COLOR_SCHEME extra")
 
         ocode = _read_java_confined(f"{pkg_rel}/OAuthRedirectActivity.java")
         if ocode is not None:

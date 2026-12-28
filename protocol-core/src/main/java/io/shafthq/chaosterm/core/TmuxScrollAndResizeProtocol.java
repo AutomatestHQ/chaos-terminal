@@ -1,17 +1,100 @@
 package io.shafthq.chaosterm.core;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * Pure-JVM protocol classifiers and DEC mode bootstrap helpers for {@code tmux}-backed TUI sessions
- * (Grok CLI, Claude Code, Gemini CLI, vim, lazygit).
+ * (Codex CLI, Claude Code, Grok CLI, vim, lazygit).
  */
 public final class TmuxScrollAndResizeProtocol {
 
     public static final String TMUX_MODE_FORMAT_QUERY =
-            "#{alternate_on}\t#{mouse_any_flag}\t#{mouse_sgr_flag}\t#{keypad_cursor_flag}";
+            "#{alternate_on}\t#{mouse_any_flag}\t#{mouse_sgr_flag}\t#{keypad_cursor_flag}\t#{cursor_flag}\t#{pane_current_command}";
+
+    private static final Pattern SEMVER_BINARY_PATTERN =
+            Pattern.compile("^v?\\d+\\.\\d+\\.\\d+(?:[-+][a-z0-9._-]+)?$");
+
+    private static final String[] DEFAULT_BP_COMMANDS = {
+        "agy",
+        "agy-cli",
+        "antigravity",
+        "antigravity-cli",
+        "claude",
+        "claude-code",
+        "codex",
+        "codex-cli",
+        "grok",
+        "grok-cli",
+        "grok-build",
+        "copilot",
+        "gh-copilot",
+        "github-copilot",
+        "opencode",
+        "opencode-ai",
+        "cursor",
+        "cursor-agent",
+        "node",
+        "nodejs",
+        "bash",
+        "zsh",
+        "fish"
+    };
+
+    private static final String[] DEFAULT_BP_PREFIXES = {
+        "agy",
+        "antigravity",
+        "claude",
+        "codex",
+        "grok",
+        "copilot",
+        "gh-copilot",
+        "opencode",
+        "cursor",
+        "node"
+    };
 
     private TmuxScrollAndResizeProtocol() {}
+
+    /**
+     * Returns {@code true} when {@code rawCommandName} matches an interactive CLI agent, shell,
+     * Node runtime, or native semver binary (e.g. Claude Code {@code 2.1.76}) that expects
+     * bracketed paste ({@code ?2004h}).
+     */
+    public static boolean isBracketedPasteCandidateCommand(String rawCommandName) {
+        if (rawCommandName == null) {
+            return false;
+        }
+        String trimmed = rawCommandName.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        int slash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+        String base = (slash >= 0 ? trimmed.substring(slash + 1) : trimmed).toLowerCase(Locale.ROOT);
+        while (base.startsWith("-")) {
+            base = base.substring(1);
+        }
+        if (base.isEmpty() || base.contains("language-server") || base.startsWith("copilot-languag")) {
+            return false;
+        }
+        for (String exact : DEFAULT_BP_COMMANDS) {
+            if (exact.equals(base)) {
+                return true;
+            }
+        }
+        if (SEMVER_BINARY_PATTERN.matcher(base).matches()) {
+            return true;
+        }
+        for (String tok : DEFAULT_BP_PREFIXES) {
+            if (base.startsWith(tok + "-")
+                    || base.startsWith(tok + "_")
+                    || base.startsWith(tok + " ")) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /**
      * Returns {@code true} if {@code data[offset..offset+length)} consists exclusively of one or
@@ -149,8 +232,10 @@ public final class TmuxScrollAndResizeProtocol {
 
     /**
      * Parses {@link #TMUX_MODE_FORMAT_QUERY} output ({@code alternate_on \t mouse_any \t mouse_sgr
-     * \t keypad_cursor}) and synthesizes idempotent DEC private mode sequences missing from a
-     * newly-attached {@link AnsiTerminalBuffer}.
+     * \t keypad_cursor [\t cursor_flag \t pane_current_command [\t bp_on]]}) and synthesizes
+     * idempotent DEC private mode sequences ({@code ?1049h}, {@code ?1002h}, {@code ?1006h},
+     * {@code ?1h}, {@code ?2004h}, {@code ?25l}) missing from a newly-attached
+     * {@link AnsiTerminalBuffer}.
      */
     public static byte[] synthesizeTmuxModeBootstrapAnsi(
             String tmuxDisplayOutput, AnsiTerminalBuffer targetBuffer) {
@@ -165,8 +250,12 @@ public final class TmuxScrollAndResizeProtocol {
         boolean mouseAny = "1".equals(parts[1].trim());
         boolean mouseSgr = "1".equals(parts[2].trim());
         boolean appCursor = parts.length >= 4 && "1".equals(parts[3].trim());
+        boolean cursorHidden = parts.length >= 5 && "0".equals(parts[4].trim());
+        boolean bpCandidate =
+                (parts.length >= 6 && isBracketedPasteCandidateCommand(parts[5]))
+                        || (parts.length >= 7 && "1".equals(parts[6].trim()));
 
-        StringBuilder sb = new StringBuilder(32);
+        StringBuilder sb = new StringBuilder(48);
         if (altOn && (targetBuffer == null || !targetBuffer.isInAltScreen())) {
             sb.append("\u001B[?1049h");
         }
@@ -178,6 +267,12 @@ public final class TmuxScrollAndResizeProtocol {
         }
         if (appCursor && (targetBuffer == null || !targetBuffer.applicationCursorKeys())) {
             sb.append("\u001B[?1h");
+        }
+        if (bpCandidate && (targetBuffer == null || !targetBuffer.bracketedPasteMode())) {
+            sb.append("\u001B[?2004h");
+        }
+        if (cursorHidden && (targetBuffer == null || targetBuffer.cursorVisible())) {
+            sb.append("\u001B[?25l");
         }
         return sb.length() == 0 ? new byte[0] : sb.toString().getBytes(StandardCharsets.US_ASCII);
     }

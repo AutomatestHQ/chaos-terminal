@@ -37,7 +37,7 @@ public final class SubagentAndQuestionUiV430Test {
                 List.of(
                         new SubagentInfo(
                                 "Retro Routing Executor",
-                                "Gemini 4 Hydrogen",
+                                "Claude Sonnet 4",
                                 "Targeting the final reposito...",
                                 "7m22s",
                                 true)));
@@ -187,7 +187,7 @@ public final class SubagentAndQuestionUiV430Test {
                 "agy needs confirmation on the target release scope:\n"
                         + "Should we include the full multi-agent inspector drawer, stacked history arrows, "
                         + "and non-destructive append-aware Paste & Send in a single Mega PR (#55) targeting main, "
-                        + "and immediately seal the v4.3.0 Android APK + workstation daemon bundle for Google Drive?";
+                        + "and immediately seal the v4.3.0 Android APK + workstation daemon bundle for cloud Drive?";
         AgentQuestionPrompt qp =
                 new AgentQuestionPrompt(
                         longQuestion,
@@ -388,7 +388,7 @@ public final class SubagentAndQuestionUiV430Test {
                         + "Reading file · 45s\r\n"
                         + "  ↑ 10 more\r\n"
                         + "────────────────────────────────────────────────────────\r\n"
-                        + "esc to cancel          auto · Orchestrator · Gemini Neon\r\n"
+                        + "esc to cancel          auto · Orchestrator · Agent\r\n"
                         + "· high · 11 subagent(s)\r\n";
         model.buffer().appendAnsi(terminalFrame);
 

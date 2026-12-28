@@ -58,7 +58,7 @@ public final class QuietWatchModeIntegrationTest {
     private static final String SYNTHETIC_DEVICE_SEAL = "synthetic-android-seal-0001";
     private static final String SYNTHETIC_SUB = "100000000000000000001";
     private static final String SYNTHETIC_EMAIL = "user@example.com";
-    private static final String SYNTHETIC_CLIENT_ID = "0000000000-test.apps.googleusercontent.com";
+    private static final String SYNTHETIC_CLIENT_ID = "0000000000-test.apps.example.invalid";
 
     private Path tempDir;
     private SSLContext clientSslCtx;
@@ -95,11 +95,11 @@ public final class QuietWatchModeIntegrationTest {
                 SYNTHETIC_SALT_HEX, SYNTHETIC_HOST_MAC + "|" + SYNTHETIC_MACHINE_ID + "|" + SYNTHETIC_PRODUCT);
         String phoneMacHash = LockHashEngine.computeSaltedHashHex(SYNTHETIC_SALT_HEX, SYNTHETIC_PHONE_MAC);
         String phoneDeviceHash = LockHashEngine.computeSaltedHashHex(SYNTHETIC_SALT_HEX, SYNTHETIC_DEVICE_SEAL);
-        String googleIdHash = LockHashEngine.computeSaltedHashHex(
+        String oidcIdHash = LockHashEngine.computeSaltedHashHex(
                 SYNTHETIC_SALT_HEX, SYNTHETIC_SUB + "|" + SYNTHETIC_EMAIL);
 
         BuildLockConfig cfg = new BuildLockConfig(
-                SYNTHETIC_SALT_HEX, hostHash, phoneMacHash, phoneDeviceHash, googleIdHash,
+                SYNTHETIC_SALT_HEX, hostHash, phoneMacHash, phoneDeviceHash, oidcIdHash,
                 SYNTHETIC_CLIENT_ID, clientSpki, serverKsPath.toString(), ksPass, false, true);
 
         SSLContext serverSslCtx = PinnedMtlsFactory.createServerSslContext(serverKs, ksPass, clientSpki);
@@ -109,8 +109,7 @@ public final class QuietWatchModeIntegrationTest {
         rsaGen.initialize(2048, new SecureRandom());
         KeyPair oidcKp = rsaGen.generateKeyPair();
         String jwks = buildJwks("kid-q1", (RSAPublicKey) oidcKp.getPublic());
-        GoogleOidcVerifier oidcVerifier = new GoogleOidcVerifier(
-                cfg, () -> new GoogleOidcVerifier.JwksResponse(jwks, Optional.of("max-age=600")), Clock.systemUTC());
+        OidcTokenVerifier oidcVerifier = new OidcTokenVerifier(cfg.withOidcEndpoints("https://idp.example.invalid", "https://idp.example.invalid/jwks"), () -> new OidcTokenVerifier.JwksResponse(jwks, Optional.of("max-age=600")), Clock.systemUTC());
         KernelArpMacGate arpGate = new KernelArpMacGate(
                 cfg, arpTablePath, (argv, t) -> Optional.empty(), false);
 
@@ -927,7 +926,7 @@ public final class QuietWatchModeIntegrationTest {
     private static String signJwt(String kid, KeyPair kp, long expSec) throws Exception {
         Base64.Encoder b64u = Base64.getUrlEncoder().withoutPadding();
         String hdr = "{\"alg\":\"RS256\",\"typ\":\"JWT\",\"kid\":\"" + kid + "\"}";
-        String body = "{\"iss\":\"https://accounts.google.com\","
+        String body = "{\"iss\":\"https://idp.example.invalid\","
                 + "\"aud\":\"" + SYNTHETIC_CLIENT_ID + "\","
                 + "\"sub\":\"" + SYNTHETIC_SUB + "\","
                 + "\"email\":\"" + SYNTHETIC_EMAIL + "\","

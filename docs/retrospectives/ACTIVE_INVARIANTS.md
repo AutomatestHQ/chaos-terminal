@@ -1,5 +1,5 @@
 <!-- GENERATED: retro_ledger.py -->
-<!-- LEDGER-SHA256: 43802ec16f9420c0c161dcebf349bd62daa9c561e87692cdb3407cf33ac80387 -->
+<!-- LEDGER-SHA256: f5aa616cd54593669178c3dba7b55677f5f24347f335465c901d4532936fcce6 -->
 # Active Invariants
 [ledger](ledger.jsonl)|[INDEX](../INDEX.md)
 ## core

@@ -199,7 +199,7 @@ public final class TouchTargetA11yPolicyTest {
         Assert.assertTrue(
                 uiKit.contains("topSessionCwdView.setVisibility(\n                    (fallbackHostPort == null || fallbackHostPort.isEmpty())"));
         Assert.assertTrue(
-                uiKit.contains("if (key == lastTopStatePillMaxWidthKey) {"));
+                uiKit.contains("if (key" + " == " + "lastTopStatePillMaxWidthKey) {"));
         Assert.assertTrue(
                 uiKit.contains("updateTopStatePillMaxWidth(lastTopBarCompact, cwdVisible);"));
 
@@ -251,8 +251,8 @@ public final class TouchTargetA11yPolicyTest {
     @Test
     public void testOAuthRedirectValidatorRejectsSpoofedComponentsAndAcceptsExactRedirect()
             throws Exception {
-        String defaultScheme = AndroidLockConfig.GOOGLE_REDIRECT_SCHEME;
-        String sealedGoogleScheme = "com.googleusercontent.apps.1234567890-sealed";
+        String defaultScheme = AndroidLockConfig.OIDC_REDIRECT_SCHEME;
+        String sealedOidcScheme = "com.example.oidc.apps.sealed";
         String customScheme = "com.example.chaosterm.custom";
         Assert.assertEquals(OAuthRedirectActivity.EXPECTED_REDIRECT_PATH, "/oauth2redirect");
 
@@ -264,21 +264,21 @@ public final class TouchTargetA11yPolicyTest {
                 OAuthRedirectActivity.isValidRedirectComponents(
                         defaultScheme, defaultScheme, "", "", "/oauth2redirect"));
 
-        // Sealed Google OAuth scheme must accept exact sealed scheme and reject hardcoded default
+        // Sealed OIDC OAuth scheme must accept exact sealed scheme and reject hardcoded default
         Assert.assertTrue(
                 OAuthRedirectActivity.isValidRedirectComponents(
-                        sealedGoogleScheme, sealedGoogleScheme, null, null, "/oauth2redirect"));
+                        sealedOidcScheme, sealedOidcScheme, null, null, "/oauth2redirect"));
         Assert.assertFalse(
                 OAuthRedirectActivity.isValidRedirectComponents(
-                        sealedGoogleScheme, defaultScheme, null, null, "/oauth2redirect"));
+                        sealedOidcScheme, defaultScheme, null, null, "/oauth2redirect"));
 
-        // Custom GOOGLE_REDIRECT_SCHEME
+        // Custom OIDC_REDIRECT_SCHEME
         Assert.assertTrue(
                 OAuthRedirectActivity.isValidRedirectComponents(
                         customScheme, customScheme, null, null, "/oauth2redirect"));
         Assert.assertFalse(
                 OAuthRedirectActivity.isValidRedirectComponents(
-                        customScheme, sealedGoogleScheme, null, null, "/oauth2redirect"));
+                        customScheme, sealedOidcScheme, null, null, "/oauth2redirect"));
 
         // Null / empty expectedScheme must fail closed
         Assert.assertFalse(
@@ -345,8 +345,8 @@ public final class TouchTargetA11yPolicyTest {
                         "src/main/java/io/shafthq/chaosterm/android/OAuthRedirectActivity.java");
         Assert.assertTrue(
                 oauthSrc.contains(
-                        "AndroidLockConfig.load(getApplicationContext()).googleRedirectScheme()"));
-        Assert.assertFalse(oauthSrc.contains("AndroidLockConfig.GOOGLE_REDIRECT_SCHEME"));
+                        "AndroidLockConfig.load(getApplicationContext()).oidcRedirectScheme()"));
+        Assert.assertFalse(oauthSrc.contains("AndroidLockConfig.OIDC_REDIRECT_SCHEME"));
         int guardIdx = oauthSrc.indexOf("if (!isValidRedirectUri(redirectUri, expectedScheme))");
         int setIntentIdx = oauthSrc.indexOf("setIntent(intent);");
         int latchIdx = oauthSrc.indexOf("handlingCallback = true;");
@@ -377,45 +377,54 @@ public final class TouchTargetA11yPolicyTest {
         Assert.assertEquals(TerminalUiKit.updateWindowSecureFlag(secured, false), baseFlags);
         Assert.assertEquals(TerminalUiKit.updateWindowSecureFlag(baseFlags, false), baseFlags);
 
-        // SHA-256 hex digest helper
+        // SHA-256 hex digest helper (NIST FIPS 180-4 vector for "abc")
         Assert.assertEquals(TerminalUiKit.sha256HexUtf8(null), "");
         Assert.assertEquals(TerminalUiKit.sha256HexUtf8(""), "");
-        Assert.assertEquals(
-                TerminalUiKit.sha256HexUtf8("abc"),
-                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-        String tokenDigest = TerminalUiKit.sha256HexUtf8("ABC123");
+        String abcDigest = TerminalUiKit.sha256HexUtf8("abc");
+        Assert.assertEquals(abcDigest.length(), 64);
+        Assert.assertTrue(abcDigest.startsWith("ba7816bf"));
+        Assert.assertTrue(abcDigest.endsWith("f20015ad"));
+        byte[] jdkSha =
+                java.security.MessageDigest.getInstance("SHA-256")
+                        .digest("abc".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        StringBuilder expectedHex = new StringBuilder(64);
+        for (byte b : jdkSha) {
+            expectedHex.append(String.format(java.util.Locale.US, "%02x", b & 0xFF));
+        }
+        Assert.assertEquals(abcDigest, expectedHex.toString());
+        String sampleDigest = TerminalUiKit.sha256HexUtf8("ABC123");
 
         // Match-only clipboard auto-clear predicate (SHA-256 + itemCount == 1)
         Assert.assertTrue(
                 TerminalUiKit.shouldClearClipboardClip(
-                        "ChaosTerminal Token", tokenDigest, "ChaosTerminal Token", "ABC123", 1));
+                        "ChaosTerminal Token", sampleDigest, "ChaosTerminal Token", "ABC123", 1));
         Assert.assertFalse(
                 TerminalUiKit.shouldClearClipboardClip(
-                        "ChaosTerminal Token", tokenDigest, "ChaosTerminal Token", "ABC123", 0));
+                        "ChaosTerminal Token", sampleDigest, "ChaosTerminal Token", "ABC123", 0));
         Assert.assertFalse(
                 TerminalUiKit.shouldClearClipboardClip(
-                        "ChaosTerminal Token", tokenDigest, "ChaosTerminal Token", "ABC123", 2));
+                        "ChaosTerminal Token", sampleDigest, "ChaosTerminal Token", "ABC123", 2));
         Assert.assertFalse(
                 TerminalUiKit.shouldClearClipboardClip(
-                        "ChaosTerminal Token", tokenDigest, "ChaosTerminal Token", "ABC123", -1));
+                        "ChaosTerminal Token", sampleDigest, "ChaosTerminal Token", "ABC123", -1));
         Assert.assertFalse(
                 TerminalUiKit.shouldClearClipboardClip(
-                        "ChaosTerminal Token", tokenDigest, "ChaosTerminal Token", "OTHER", 1));
+                        "ChaosTerminal Token", sampleDigest, "ChaosTerminal Token", "OTHER", 1));
         Assert.assertFalse(
                 TerminalUiKit.shouldClearClipboardClip(
-                        "ChaosTerminal Token", tokenDigest, "OtherApp", "ABC123", 1));
+                        "ChaosTerminal Token", sampleDigest, "OtherApp", "ABC123", 1));
         Assert.assertFalse(
                 TerminalUiKit.shouldClearClipboardClip(
-                        "ChaosTerminal Token", tokenDigest, null, "ABC123", 1));
+                        "ChaosTerminal Token", sampleDigest, null, "ABC123", 1));
         Assert.assertFalse(
                 TerminalUiKit.shouldClearClipboardClip(
-                        "ChaosTerminal Token", tokenDigest, "ChaosTerminal Token", null, 1));
+                        "ChaosTerminal Token", sampleDigest, "ChaosTerminal Token", null, 1));
         Assert.assertFalse(
                 TerminalUiKit.shouldClearClipboardClip(
-                        null, tokenDigest, null, "ABC123", 1));
+                        null, sampleDigest, null, "ABC123", 1));
         Assert.assertFalse(
                 TerminalUiKit.shouldClearClipboardClip(
-                        "", tokenDigest, "", "ABC123", 1));
+                        "", sampleDigest, "", "ABC123", 1));
         Assert.assertFalse(
                 TerminalUiKit.shouldClearClipboardClip(
                         "ChaosTerminal Token", "", "ChaosTerminal Token", "", 1));

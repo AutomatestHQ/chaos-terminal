@@ -1,6 +1,6 @@
 # ADR-001: Defense-in-Depth Hardware Sealing, Kernel L2 Neighbor MAC Binding, and Ephemeral-CA-Free mTLS 1.3 SPKI Pinning
 
-- **Navigation:** [Documentation Index](INDEX.md) | [Architecture](../ARCHITECTURE.md) | [Security](../SECURITY.md) | [Glossary](../GLOSSARY.md) | [ADR-002](ADR-002-google-oidc-pkce-native-auth.md) | [ADR-003](ADR-003-posix-pty-and-tmux-live-multiplexer.md)
+- **Navigation:** [Documentation Index](INDEX.md) | [Architecture](../ARCHITECTURE.md) | [Security](../SECURITY.md) | [Glossary](../GLOSSARY.md) | [ADR-002](ADR-002-oidc-pkce-native-auth.md) | [ADR-003](ADR-003-posix-pty-and-tmux-live-multiplexer.md)
 - **Status:** Accepted (Updated `2026-12-12`)
 - **Date:** 2026-12-10
 - **Deciders:** Automatest Architecture & Security Audit Guild (`ChaosTerminal` / `AutomatestHQ/chaos-terminal`)
@@ -53,9 +53,9 @@ To support seamless operation over cellular (5G / 4G) and behind residential CGN
    - **Local LAN Peers (IPv4 & IPv6 Link-Local/ULA):** Must pass live kernel neighbor `ALLOWED_PHONE_MAC_HASH` verification (`--lan-only` restricts admission strictly to this path).
    - **Public WAN / Cellular / Mesh Peers:** Routed L3 peers pass through a bounded (`4,096`-IP) sliding-window rate limiter (`AllowedInternetCryptoBound`) directly into the SPKI-pinned cryptographic gate (`TLSv1.3` mTLS on `:9443` or `PinnedEcdhE2eeChannel` on `127.0.0.1:9444`).
 2. **Application-Layer `PinnedEcdhE2eeChannel` Over Outbound Tunnels (`--internet-tunnel`):**
-   - Because edge WebSocket relays (`cloudflared`) terminate outer TLS at their edge, `PinnedEcdhE2eeChannel` runs an application-layer **mutual SPKI-pinned ECDSA-signed ephemeral `ECDH P-256` handshake** (`E2EE_INIT` / `E2EE_REPLY`) enforcing overflow-safe `±60s` timestamp skew and a bounded client-nonce anti-replay cache (`ClockSkewValidator`), derives directional 256-bit keys via `HKDF-SHA256` bound to `(INSTALLATION_SALT_HEX | CHAOS_HARDWARE_LOCK_HASH)` and the handshake transcript, and seals every frame—including `AUTH_HELLO` and the OIDC `id_token` ([ADR-002](ADR-002-google-oidc-pkce-native-auth.md))—inside monotonic-sequence `AES-256-GCM` (`E2EE_DATA`) envelopes with sequence exhaustion protection.
+   - Because edge WebSocket relays (`cloudflared`) terminate outer TLS at their edge, `PinnedEcdhE2eeChannel` runs an application-layer **mutual SPKI-pinned ECDSA-signed ephemeral `ECDH P-256` handshake** (`E2EE_INIT` / `E2EE_REPLY`) enforcing overflow-safe `±60s` timestamp skew and a bounded client-nonce anti-replay cache (`ClockSkewValidator`), derives directional 256-bit keys via `HKDF-SHA256` bound to `(INSTALLATION_SALT_HEX | CHAOS_HARDWARE_LOCK_HASH)` and the handshake transcript, and seals every frame—including `AUTH_HELLO` and the OIDC `id_token` ([ADR-002](ADR-002-oidc-pkce-native-auth.md))—inside monotonic-sequence `AES-256-GCM` (`E2EE_DATA`) envelopes with sequence exhaustion protection.
 3. **Hardware Keystore / StrongBox Device Sealing (`PhoneDeviceGuard`):**
-   - The handset's factory serial number is PBKDF2-salted into `ALLOWED_PHONE_DEVICE_HASH` at provisioning time and sealed on first launch inside **Android Keystore / StrongBox (`AES-256-GCM`)**, binding both LAN and WAN `AUTH_HELLO` transcripts to the physical phone alongside the client SPKI pin and Google OIDC identity lock.
+   - The handset's factory serial number is PBKDF2-salted into `ALLOWED_PHONE_DEVICE_HASH` at provisioning time and sealed on first launch inside **Android Keystore / StrongBox (`AES-256-GCM`)**, binding both LAN and WAN `AUTH_HELLO` transcripts to the physical phone alongside the client SPKI pin and OIDC identity lock.
 
 ## Consequences
 

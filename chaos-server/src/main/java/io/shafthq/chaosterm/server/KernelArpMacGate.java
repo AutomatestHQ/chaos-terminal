@@ -228,11 +228,7 @@ public final class KernelArpMacGate {
         if (Boolean.TRUE.equals(rejectedMacCache.get(normalizedMac))) {
             return false;
         }
-        boolean matched = LockHashEngine.matchesConstantTime(
-                config.installationSaltHex(),
-                normalizedMac,
-                config.allowedPhoneMacHash(),
-                config.pbkdf2Iterations());
+        boolean matched = config.matchesAllowedPhoneMacConstantTime(normalizedMac);
         ConcurrentHashMap<String, Boolean> targetCache = matched ? verifiedMacCache : rejectedMacCache;
         synchronized (targetCache) {
             if (!targetCache.containsKey(normalizedMac) && targetCache.size() >= MAX_CACHED_VERIFIED_MACS) {

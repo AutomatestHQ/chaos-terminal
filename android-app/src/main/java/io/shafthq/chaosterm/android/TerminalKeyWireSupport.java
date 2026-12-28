@@ -316,8 +316,9 @@ final class TerminalKeyWireSupport {
         }
         if (exe.startsWith("claude-")
                 || exe.startsWith("codex-")
-                || exe.startsWith("gemini-")
-                || exe.startsWith("python3.")) {
+                || exe.startsWith("python3.")
+                || io.shafthq.chaosterm.core.TmuxScrollAndResizeProtocol
+                        .isBracketedPasteCandidateCommand(exe)) {
             return true;
         }
         return switch (exe) {
@@ -325,7 +326,7 @@ final class TerminalKeyWireSupport {
                     "antigravity",
                     "claude",
                     "codex",
-                    "gemini",
+                    "cli-agent",
                     "grok",
                     "opencode",
                     "aider",

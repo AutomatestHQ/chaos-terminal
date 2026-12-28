@@ -5,6 +5,7 @@ import errno
 import fcntl
 import os
 import pty
+import re
 import select
 import shlex
 import shutil
@@ -191,7 +192,7 @@ def query_live_active_pane():
                 "-t",
                 tmux_target,
                 "-F",
-                "#{pane_id}\t#{window_active}\t#{pane_active}\t#{pane_in_mode}\t#{pane_mode}\t#{alternate_on}\t#{keypad_cursor_flag}\t#{cursor_flag}\t#{pane_current_command}",
+                "#{pane_id}\t#{window_active}\t#{pane_active}\t#{pane_in_mode}\t#{pane_mode}\t#{alternate_on}\t#{keypad_cursor_flag}\t#{cursor_flag}\t#{pane_current_command}\t#{mouse_any_flag}\t#{mouse_sgr_flag}",
             ),
             capture_output=True,
             text=True,
@@ -202,7 +203,7 @@ def query_live_active_pane():
             active_pane_only = None
             first_pane = None
             for pln in lp.stdout.splitlines():
-                pp = pln.rstrip("\r\n").split("\t", 8)
+                pp = pln.rstrip("\r\n").split("\t", 10)
                 if len(pp) >= 9 and pp[0].strip().startswith("%"):
                     if first_pane is None:
                         first_pane = pp
@@ -221,23 +222,106 @@ def query_live_active_pane():
                     "decckm_on": chosen[6].strip() == "1",
                     "cursor_hidden": chosen[7].strip() == "0",
                     "pane_cmd": os.path.basename(chosen[8].strip()).lstrip("-").lower(),
+                    "mouse_any_on": len(chosen) >= 10 and chosen[9].strip() == "1",
+                    "mouse_sgr_on": len(chosen) >= 11 and chosen[10].strip() == "1",
                 }
     except Exception:
         pass
     return None
 
 
-def prepare_active_pane_for_mobile_input(min_interval_sec=0.12, _state=[0.0, ""]):
+def _is_non_exiting_copy_mode_scroll_input(data):
+    """Returns True when data consists solely of scroll/nav input that must preserve tmux copy-mode."""
+    if not data:
+        return False
+    i = 0
+    end = len(data)
+    matched = 0
+    while i < end:
+        b = data[i]
+        if b in (0x02, 0x04, 0x06, 0x15):
+            i += 1
+            matched += 1
+            continue
+        if b != 0x1B or i + 2 >= end:
+            return False
+        b1 = data[i + 1]
+        if b1 == ord("O"):
+            if data[i + 2] in (ord("A"), ord("B")):
+                i += 3
+                matched += 1
+                continue
+            return False
+        if b1 != ord("["):
+            return False
+        b2 = data[i + 2]
+        if b2 in (ord("A"), ord("B")):
+            i += 3
+            matched += 1
+            continue
+        if b2 in (ord("5"), ord("6")) and i + 3 < end and data[i + 3] == ord("~"):
+            i += 4
+            matched += 1
+            continue
+        if b2 == ord("M"):
+            if i + 5 >= end:
+                return False
+            cb = data[i + 3]
+            if (cb & ~0x1C) in (0x60, 0x61):
+                i += 6
+                matched += 1
+                continue
+            return False
+        if b2 == ord("<"):
+            p = i + 3
+            btn = 0
+            btn_digits = 0
+            while p < end and 48 <= data[p] <= 57 and btn_digits < 4:
+                btn = (btn * 10) + (data[p] - 48)
+                p += 1
+                btn_digits += 1
+            if btn_digits == 0 or p >= end or data[p] != ord(";") or (btn & ~0x1C) not in (64, 65):
+                return False
+            p += 1
+            col_digits = 0
+            while p < end and 48 <= data[p] <= 57 and col_digits < 5:
+                p += 1
+                col_digits += 1
+            if col_digits == 0 or p >= end or data[p] != ord(";"):
+                return False
+            p += 1
+            row_digits = 0
+            while p < end and 48 <= data[p] <= 57 and row_digits < 5:
+                p += 1
+                row_digits += 1
+            if row_digits == 0 or p >= end or data[p] not in (ord("M"), ord("m")):
+                return False
+            i = p + 1
+            matched += 1
+            continue
+        return False
+    return matched > 0
+
+
+def prepare_active_pane_for_mobile_input(min_interval_sec=0.12, preserve_copy_mode=False, _state=[0.0, "", False]):
     now_m = time.monotonic()
-    if (now_m - _state[0]) < min_interval_sec and _state[1]:
+    prev_preserved = bool(_state[2])
+    if (
+        (now_m - _state[0]) < min_interval_sec
+        and _state[1]
+        and (preserve_copy_mode or not prev_preserved)
+    ):
         return _state[1]
     info = query_live_active_pane()
     _state[0] = now_m
+    _state[2] = bool(preserve_copy_mode)
     if info and info.get("pane_id"):
         pid_live = info["pane_id"]
         _state[1] = pid_live
         pmode = info.get("pane_mode", "")
-        if pmode in ("copy-mode", "view-mode") or (info.get("in_mode") and "mode" in pmode):
+        if (not preserve_copy_mode) and (
+            pmode in ("copy-mode", "view-mode") or (info.get("in_mode") and "mode" in pmode)
+        ):
             try:
                 subprocess.run(
                     tmux_cmd("copy-mode", "-q", "-t", pid_live),
@@ -257,7 +341,10 @@ def fallback_tmux_send_keys_bytes(raw_bytes):
         hs = subprocess.run(tmux_cmd("has-session", "-t", tmux_target), capture_output=True, timeout=1.0)
         if hs.returncode != 0:
             return False
-        target_p = prepare_active_pane_for_mobile_input(min_interval_sec=0.0)
+        preserve_copy = _is_non_exiting_copy_mode_scroll_input(raw_bytes)
+        target_p = prepare_active_pane_for_mobile_input(
+            min_interval_sec=0.0, preserve_copy_mode=preserve_copy
+        )
         off = 0
         n = len(raw_bytes)
         while off < n:
@@ -282,6 +369,8 @@ alt_on = _init_pane["alt_on"] if _init_pane else False
 decckm_on = _init_pane["decckm_on"] if _init_pane else False
 cursor_hidden = _init_pane["cursor_hidden"] if _init_pane else False
 pane_cmd_name = _init_pane["pane_cmd"] if _init_pane else ""
+mouse_any_on = _init_pane.get("mouse_any_on", False) if _init_pane else False
+mouse_sgr_on = _init_pane.get("mouse_sgr_on", False) if _init_pane else False
 if _init_pane and (_init_pane["pane_mode"] in ("copy-mode", "view-mode")):
     try:
         subprocess.run(tmux_cmd("copy-mode", "-q", "-t", root_pane_id), capture_output=True, timeout=1.0)
@@ -584,7 +673,20 @@ def ensure_tmux_truecolor_env(target):
         pass
 
 
+def ensure_tmux_window_size_latest(target):
+    """Pin window-size=latest on the tmux target so multi-client viewers are not shrink-clamped."""
+    try:
+        subprocess.run(
+            tmux_cmd("set-option", "-t", target, "window-size", "latest"),
+            capture_output=True,
+            timeout=0.5,
+        )
+    except Exception:
+        pass
+
+
 ensure_tmux_truecolor_env(tmux_target)
+ensure_tmux_window_size_latest(tmux_target)
 if _shutdown_sig[0] != 0:
     try:
         subprocess.run(tmux_cmd("pipe-pane", "-t", pane_target), capture_output=True, timeout=1.5)
@@ -631,6 +733,8 @@ hs_deadline = time.monotonic() + 0.220
 seq_2004h = bytes([27]) + b"[?2004h"
 seq_2004l = bytes([27]) + b"[?2004l"
 seq_1049h = bytes([27]) + b"[?1049h"
+seq_1002h = bytes([27]) + b"[?1002h"
+seq_1006h = bytes([27]) + b"[?1006h"
 seq_1h = bytes([27]) + b"[?1h"
 seq_25l = bytes([27]) + b"[?25l"
 while True:
@@ -670,8 +774,6 @@ default_bp_cmds = (
     "antigravity-cli",
     "claude",
     "claude-code",
-    "gemini",
-    "gemini-cli",
     "codex",
     "codex-cli",
     "grok",
@@ -685,19 +787,27 @@ default_bp_cmds = (
     "cursor",
     "cursor-agent",
     "node",
+    "nodejs",
     "bash",
     "zsh",
     "fish",
 )
 
+_SEMVER_BIN_RE = re.compile(r"^v?\d+\.\d+\.\d+(?:[-+][a-z0-9._-]+)?$")
+
 
 def _matches_default_bp_cmd(cmd_name):
-    if cmd_name in default_bp_cmds:
-        return True
-    if "language-server" in cmd_name or cmd_name.startswith("copilot-languag"):
+    norm = os.path.basename((cmd_name or "").strip()).lstrip("-").lower()
+    if not norm:
         return False
-    for tok in ("agy", "antigravity", "claude", "gemini", "codex", "grok", "copilot", "gh-copilot", "opencode", "cursor"):
-        if cmd_name.startswith((tok + "-", tok + "_", tok + " ")):
+    if "language-server" in norm or norm.startswith("copilot-languag"):
+        return False
+    if norm in default_bp_cmds:
+        return True
+    if _SEMVER_BIN_RE.fullmatch(norm):
+        return True
+    for tok in ("agy", "antigravity", "claude", "codex", "grok", "copilot", "gh-copilot", "opencode", "cursor", "node"):
+        if norm.startswith((tok + "-", tok + "_", tok + " ")):
             return True
     return False
 
@@ -712,6 +822,10 @@ else:
 mode_parts = []
 if alt_on:
     mode_parts.append(seq_1049h)
+if mouse_any_on:
+    mode_parts.append(seq_1002h)
+if mouse_sgr_on:
+    mode_parts.append(seq_1006h)
 if decckm_on:
     mode_parts.append(seq_1h)
 if bp_on:
@@ -830,7 +944,9 @@ def pty_input_flusher():
                 my_gen = abort_gen[0]
                 input_cond.notify_all()
             attached_ready.wait(timeout=1.5)
-            prepare_active_pane_for_mobile_input()
+            prepare_active_pane_for_mobile_input(
+                preserve_copy_mode=_is_non_exiting_copy_mode_scroll_input(chunk)
+            )
             if use_direct_send_keys_fallback:
                 fallback_tmux_send_keys_bytes(chunk)
                 continue
@@ -1188,11 +1304,19 @@ def stdin_to_pty():
                     cur_cols, cur_rows = r_cols, r_rows
                     ws = struct.pack("HHHH", r_rows, r_cols, 0, 0)
                     fcntl.ioctl(master_fd, termios.TIOCSWINSZ, ws)
+                    try:
+                        subprocess.run(
+                            tmux_cmd("set-option", "-t", tmux_target, "window-size", "latest"),
+                            capture_output=True,
+                            timeout=1.0,
+                        )
+                    except (subprocess.TimeoutExpired, OSError):
+                        pass
                     if ignore_size_active:
                         if client_tty:
                             try:
                                 rc_res = subprocess.run(
-                                    tmux_cmd("refresh-client", "-t", client_tty, "-f", "!ignore-size"),
+                                    tmux_cmd("refresh-client", "-t", client_tty, "-C", f"{r_cols}x{r_rows}", "-f", "!ignore-size"),
                                     capture_output=True,
                                     timeout=1.5,
                                 )
@@ -1211,6 +1335,17 @@ def stdin_to_pty():
                                     ignore_size_active = False
                             except (subprocess.TimeoutExpired, OSError):
                                 pass
+                    if size_changed:
+                        tw_after, th_after = query_tmux_window_size()
+                        if (tw_after is not None and tw_after != r_cols) or (th_after is not None and th_after != r_rows):
+                            try:
+                                subprocess.run(
+                                    tmux_cmd("resize-window", "-t", tmux_target, "-x", str(r_cols), "-y", str(r_rows)),
+                                    capture_output=True,
+                                    timeout=1.5,
+                                )
+                            except (subprocess.TimeoutExpired, OSError):
+                                pass
                     try:
                         os.kill(pid, signal.SIGWINCH)
                     except Exception:
@@ -1224,6 +1359,10 @@ def stdin_to_pty():
                     if rc != cur_cols or rr != cur_rows: cur_cols, cur_rows = rc, rr; fcntl.ioctl(master_fd, termios.TIOCSWINSZ, struct.pack("HHHH", rr, rc, 0, 0))
                 if time.monotonic() - last_fr >= 0.150:
                     last_fr = time.monotonic()
+                    try:
+                        subprocess.run(tmux_cmd("set-option", "-t", tmux_target, "window-size", "latest"), capture_output=True, timeout=1.0)
+                    except (subprocess.TimeoutExpired, OSError):
+                        pass
                     if client_tty:
                         try:
                             rc_res = subprocess.run(tmux_cmd("refresh-client", "-t", client_tty, "-C", f"{cur_cols}x{cur_rows}", "-f", "!ignore-size"), capture_output=True, timeout=1.5)
@@ -1231,6 +1370,12 @@ def stdin_to_pty():
                                 ignore_size_active = False
                             else:
                                 subprocess.run(tmux_cmd("refresh-client", "-t", client_tty), capture_output=True, timeout=1.5)
+                        except (subprocess.TimeoutExpired, OSError):
+                            pass
+                    tw_fr, th_fr = query_tmux_window_size()
+                    if (tw_fr is not None and tw_fr != cur_cols) or (th_fr is not None and th_fr != cur_rows):
+                        try:
+                            subprocess.run(tmux_cmd("resize-window", "-t", tmux_target, "-x", str(cur_cols), "-y", str(cur_rows)), capture_output=True, timeout=1.5)
                         except (subprocess.TimeoutExpired, OSError):
                             pass
                     try: os.kill(pid, signal.SIGWINCH)

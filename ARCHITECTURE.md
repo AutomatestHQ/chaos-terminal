@@ -9,7 +9,7 @@ Android handheld (`android-app`, API `29..35`) over local Wi-Fi mTLS 1.3 or an o
 
 ## 1. Identity & Backward-Compatibility Naming Bridge
 
-To guarantee **zero-relogin upgrades** without invalidating hardware-backed Android Keystore entries, Google Cloud
+To guarantee **zero-relogin upgrades** without invalidating hardware-backed Android Keystore entries, OIDC Provider
 OAuth 2.0 Android Client bindings, or sealed local credentials, **ChaosTerminal** maps 1-to-1 to frozen
 `chaosterm` code and wire namespaces:
 
@@ -18,7 +18,7 @@ OAuth 2.0 Android Client bindings, or sealed local credentials, **ChaosTerminal*
 | Product & Parent Brand | `ChaosTerminal` (*by Automatest*, `AutomatestHQ/chaos-terminal`) | User-facing documentation, UI & release artifacts |
 | Java Packages | `io.shafthq.chaosterm.{core,server,android}` | Binary & source compatibility across modules |
 | Android Application ID | `io.shafthq.chaosterm.android` (monotonic `versionCode=31`) | Application ID & signing SHA-1 frozen; `versionCode` increments every release |
-| OAuth Redirect Scheme | `com.googleusercontent.apps.<client_prefix>:/oauth2redirect` & `io.shafthq.chaosterm.android:/oauth2redirect` | Staged into build manifest overlay during APK packaging |
+| OAuth Redirect Scheme | `<reverse-dns-client-scheme>:/oauth2redirect` & `io.shafthq.chaosterm.android:/oauth2redirect` | Staged into build manifest overlay during APK packaging |
 | Keystore & Vault Storage | `MASTER_AES256_GCM` (`io.shafthq.chaosterm.android`), `chaosterm_keystore_vault`, `chaosterm_app_prefs`, `session_cache_v3.json` | Preserves StrongBox/TEE keys and encrypted session state |
 | Sealed Lock & WebSocket Path | `chaosterm-lock.properties` (`210,000` PBKDF2 default & floor), `/chaosterm/ws`, `CHAOSTERM_*` domain separators | Wire & cryptographic parity across Java 17 and Python 3.10+ |
 
@@ -28,16 +28,16 @@ OAuth 2.0 Android Client bindings, or sealed local credentials, **ChaosTerminal*
 | :--- | :--- | :--- |
 | `protocol-core/` (Crypto & Wire) | `protocol-core-1.0.0.jar` (Maven, zero deps) | `LockHashEngine` (`PBKDF2-HMAC-SHA256`), `MacNormalizer`, `PinnedMtlsFactory`, `PinnedEcdhE2eeChannel`, `EncryptedRendezvousBeacon`, `StrictJson`, `WireCodec`, `WireFrame`, `WsEnvelope`, `WsEnvelopeCodec`. |
 | `protocol-core/` (Terminal & UX) | `protocol-core-1.0.0.jar` (Maven, zero deps) | `AnsiTerminalBuffer` (`20..240` cols x `5..200` rows, TrueColor, `?1049h`, `?2026h`, Kitty keys), `TerminalCopyFormatter`, `TerminalAgentStateDetector`, `TerminalKeyEncoder`, `ModifierStateMachine`, `TerminalScrollController`, `SessionSummary`. |
-| `chaos-server/` (Admission & CLI) | `chaos-server/target/chaos-terminal-daemon.jar` | `ChaosDaemonMain` (CLI, `--doctor` `desktopGuiMode`, tunnel supervisor), `RuntimeDaemonConfig` (`CHAOS_DESKTOP_TERMINAL`), `BuildLockConfig`, `HostHardwareGuard`, `HostSudoSupport`, `KernelArpMacGate`, `MtlsWebSocketServer`, `GoogleOidcVerifier`. |
+| `chaos-server/` (Admission & CLI) | `chaos-server/target/chaos-terminal-daemon.jar` | `ChaosDaemonMain` (CLI, `--doctor` `desktopGuiMode`, tunnel supervisor), `RuntimeDaemonConfig` (`CHAOS_DESKTOP_TERMINAL`), `BuildLockConfig`, `HostHardwareGuard`, `HostSudoSupport`, `KernelArpMacGate`, `MtlsWebSocketServer`, `OidcTokenVerifier`. |
 | `chaos-server/` (PTY & Desktop GUI) | `chaos-server/target/chaos-terminal-daemon.jar` | `PtySessionManager` (`2 MiB` ring, `256 KiB` tail replay, `tmux` & Win32 ConPTY), `DesktopConsoleMirrorServer` (`127.0.0.1:0` `CHAOSDM1` mirror), `DesktopTerminalLauncher`, `LinuxProcTreeInspector`, `HookSignalReader`. |
-| `android-app/` (Auth & Transport) | `chaosterm-android-release-signed.apk` (`build-apk.sh`) | `MainActivity`, `WorkspaceSettingsController`, `OAuthRedirectActivity`, `TerminalWatchService`, `TerminalWatchController`, `WatchLifecyclePolicy`, `PhoneDeviceGuard`, `AndroidLockConfig`, `GooglePkceAuthManager`, `MtlsWsClient`. |
+| `android-app/` (Auth & Transport) | `chaosterm-android-release-signed.apk` (`build-apk.sh`) | `MainActivity`, `WorkspaceSettingsController`, `OAuthRedirectActivity`, `TerminalWatchService`, `TerminalWatchController`, `WatchLifecyclePolicy`, `PhoneDeviceGuard`, `AndroidLockConfig`, `OidcPkceAuthManager`, `MtlsWsClient`. |
 | `android-app/` (Viewport & Cache) | `chaosterm-android-release-signed.apk` (zero Gradle/AAR) | `TerminalSessionModel`, `TerminalSessionAdapter`, `TerminalSessionDiskCache`, `TerminalLineCopyHelper`, `SessionNameStore`, `ThemePalette`, `VerticalTabDrawerView`, `ViewportMetricsCalculator`. |
 
 ## 3. Four-Gate Zero-Trust Admission Pipeline
 
 Every session must pass four independent fail-closed cryptographic checks before any shell I/O occurs (detailed in
 [ADR-001](docs/ADR-001-defense-in-depth-mtls-and-mac-binding.md) and
-[ADR-002](docs/ADR-002-google-oidc-pkce-native-auth.md)):
+[ADR-002](docs/ADR-002-oidc-pkce-native-auth.md)):
 
 1. **Gate 0 — Workstation Startup Hardware Seal (`HostHardwareGuard`):** Computes
    `PBKDF2-HMAC-SHA256(INSTALLATION_SALT_HEX, nic_mac|machine_id|product_name, iterations)` (`210,000` default/floor,
@@ -53,9 +53,9 @@ Every session must pass four independent fail-closed cryptographic checks before
    - **Outbound Relay (`127.0.0.1:9444` behind `cloudflared`):** Executes an application-layer mutual ECDSA-signed
      ephemeral `ECDH P-256` handshake (`±60s` skew + client-nonce replay cache) and encrypts every frame in
      monotonic-sequence `AES-256-GCM`.
-4. **Gate 3 — OIDC `PKCE S256` Owner Proof & Device Seal (`GoogleOidcVerifier` & `PhoneDeviceGuard`):** Verifies the
-   Google-signed `RS256` or `ES256` `id_token` (`±30s` clock skew, `aud`, optional `azp`, `email_verified`, and
-   `PBKDF2(salt, sub|email) == ALLOWED_GOOGLE_IDENTITY_HASH`), verifies the StrongBox-sealed
+4. **Gate 3 — OIDC `PKCE S256` Owner Proof & Device Seal (`OidcTokenVerifier` & `PhoneDeviceGuard`):** Verifies the
+   OIDC-signed `RS256` or `ES256` `id_token` (`±30s` clock skew, `aud`, optional `azp`, `email_verified`, and
+   `PBKDF2(salt, sub|email) == ALLOWED_OIDC_IDENTITY_HASH`), verifies the StrongBox-sealed
    `ALLOWED_PHONE_DEVICE_HASH`, and returns `hostMacProofHmacHex` in `AUTH_OK` for mutual server attestation.
    Optionally, the daemon publishes an SPKI-signed `AES-256-GCM` zero-knowledge endpoint payload via
    `EncryptedRendezvousBeacon` (configurable or disabled with `--no-beacon`).

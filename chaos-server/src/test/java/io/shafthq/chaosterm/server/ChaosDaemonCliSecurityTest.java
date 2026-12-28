@@ -330,10 +330,10 @@ public final class ChaosDaemonCliSecurityTest {
                             + "ALLOWED_PHONE_DEVICE_HASH="
                             + hash
                             + "\n"
-                            + "ALLOWED_GOOGLE_IDENTITY_HASH="
+                            + "ALLOWED_OIDC_IDENTITY_HASH="
                             + hash
                             + "\n"
-                            + "GOOGLE_OAUTH_CLIENT_ID=pair-uri-test.apps.googleusercontent.com\n"
+                            + "OIDC_CLIENT_ID=pair-uri-test.apps.example.invalid\n"
                             + "CLIENT_SPKI_SHA256_HEX="
                             + hash
                             + "\n"

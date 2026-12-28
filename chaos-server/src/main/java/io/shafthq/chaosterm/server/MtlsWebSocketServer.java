@@ -10,6 +10,7 @@ import io.shafthq.chaosterm.core.SessionSummary;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import io.shafthq.chaosterm.core.WsEnvelope;
 import io.shafthq.chaosterm.core.WsEnvelopeCodec;
+import io.shafthq.chaosterm.server.fleet.FleetMeshPeerHandoffFrame;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -101,8 +102,9 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     private final BuildLockConfig config;
     private final SSLServerSocket serverSocket;
     private final KernelArpMacGate arpMacGate;
-    private final GoogleOidcVerifier oidcVerifier;
+    private final OidcTokenVerifier oidcVerifier;
     private final PtySessionManager ptyManager;
+    private final ConcurrentHashMap<String, FleetMeshPeerHandoffFrame> fleetMeshPeers = new ConcurrentHashMap<>();
     private final ServerRetrospectiveStore retroStore;
     private final EmergencyStopLane emergencyStopLane = new EmergencyStopLane();
     private final VoiceIpcForwarder voiceIpcForwarder;
@@ -152,7 +154,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             int port,
             InetAddress bindAddress,
             KernelArpMacGate arpMacGate,
-            GoogleOidcVerifier oidcVerifier,
+            OidcTokenVerifier oidcVerifier,
             PtySessionManager ptyManager) throws IOException {
         this(config, sslContext, port, bindAddress, arpMacGate, oidcVerifier, ptyManager, null);
     }
@@ -163,7 +165,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             int port,
             InetAddress bindAddress,
             KernelArpMacGate arpMacGate,
-            GoogleOidcVerifier oidcVerifier,
+            OidcTokenVerifier oidcVerifier,
             PtySessionManager ptyManager,
             PinnedEcdhE2eeChannel.IdentityMaterial serverIdentity) throws IOException {
         this(
@@ -186,7 +188,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             int port,
             InetAddress bindAddress,
             KernelArpMacGate arpMacGate,
-            GoogleOidcVerifier oidcVerifier,
+            OidcTokenVerifier oidcVerifier,
             PtySessionManager ptyManager,
             PinnedEcdhE2eeChannel.IdentityMaterial serverIdentity,
             RuntimeDaemonConfig runtimeConfig,
@@ -437,14 +439,15 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             PinnedEcdhE2eeChannel.ServerHandshakeResult hs = PinnedEcdhE2eeChannel.acceptClientHandshake(
                     initJson,
                     serverIdentity,
-                    config.pinnedClientSpkiSha256Hex(),
+                    config.allAllowedClientSpkiSha256Hex(),
                     hkdfContext,
                     System.currentTimeMillis(),
                     e2eeNonceCache);
             clientConn.writeRawTextDirect(hs.replyFrameJson());
             clientConn.enableE2eeChannel(hs.channel(), serverIdentity.spkiSha256Hex());
+            clientConn.setAuthenticatedPeerSpkiHex(hs.channel().peerSpkiSha256Hex());
 
-            // Mandatory Step 2 (inside AES-256-GCM E2EE): Google OIDC + Phone Hardware Seal AUTH_HELLO
+            // Mandatory Step 2 (inside AES-256-GCM E2EE): OIDC + Phone Hardware Seal AUTH_HELLO
             applyRemainingDeadlineTimeout(sock, authDeadlineNanos);
             WsEnvelope firstFrame = clientConn.readNextDataWsEnvelope(authDeadlineNanos);
             if (firstFrame == null) return;
@@ -552,7 +555,15 @@ public final class MtlsWebSocketServer implements AutoCloseable {
 
             // Gate 2: Mutual TLS 1.3 handshake + defense-in-depth SPKI pin check
             sock.startHandshake();
-            verifyPostHandshakeSessionPin(sock);
+            String peerLeafSpkiHex = verifyPostHandshakeSessionPin(sock);
+            if (arpDecision instanceof KernelArpMacGate.GateDecision.Allowed allowed
+                    && !config.matchesPhoneMacForPeerConstantTime(peerLeafSpkiHex, allowed.normalizedMac())) {
+                retroStore.recordSecurity(
+                        "ARP_GATE_1",
+                        "PEER_MAC_MISMATCH",
+                        "Layer-2 MAC does not match the authenticated mTLS peer record");
+                return;
+            }
 
             InputStream in = sock.getInputStream();
             OutputStream out = sock.getOutputStream();
@@ -562,6 +573,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             performHttpWebSocketUpgrade(in, out);
 
             clientConn = new ClientConnection(sock, in, out);
+            clientConn.setAuthenticatedPeerSpkiHex(peerLeafSpkiHex);
 
             // Gate 4: Mandatory AUTH_HELLO frame within remaining deadline (zero PTY access before!)
             applyRemainingDeadlineTimeout(sock, authDeadlineNanos);
@@ -763,7 +775,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     /**
      * Enforces mandatory locked-build transcript HMAC + {@code >=32-hex} nonce anti-replay
      * (RETRO-CARBON-07), overflow-safe clock skew via {@link ClockSkewValidator}, device seal hash,
-     * and Google OIDC JWT verification.
+     * and OIDC JWT verification.
      */
     private boolean authenticateHello(ClientConnection clientConn, WsEnvelope hello, String serverSpkiHex)
             throws IOException {
@@ -856,26 +868,21 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             }
         }
 
+        String peerSpkiHex = clientConn.authenticatedPeerSpkiHex();
         boolean deviceMatched;
         boolean hasDeviceSealHash = hello.clientDeviceSealHash() != null && !hello.clientDeviceSealHash().isEmpty();
         boolean hasAndroidIdHash = hello.clientAndroidIdHash() != null && !hello.clientAndroidIdHash().isEmpty();
         if (hasDeviceSealHash || hasAndroidIdHash) {
             deviceMatched = (hasDeviceSealHash
-                    && LockHashEngine.constantTimeEqualsHex(
-                            hello.clientDeviceSealHash(), config.allowedPhoneDeviceHash()))
+                    && config.matchesDeviceSealHashForPeerConstantTime(peerSpkiHex, hello.clientDeviceSealHash()))
                     || (hasAndroidIdHash
-                    && LockHashEngine.constantTimeEqualsHex(
-                            hello.clientAndroidIdHash(), config.allowedPhoneDeviceHash()));
+                    && config.matchesDeviceSealHashForPeerConstantTime(peerSpkiHex, hello.clientAndroidIdHash()));
         } else if (!config.lockedBuild()) {
-            deviceMatched = LockHashEngine.matchesConstantTime(
-                    config.installationSaltHex(),
-                    hello.deviceSeal(),
-                    config.allowedPhoneDeviceHash(),
-                    config.pbkdf2Iterations());
+            deviceMatched = config.matchesDeviceSealRawForPeerConstantTime(peerSpkiHex, hello.deviceSeal());
         } else {
             deviceMatched = false;
         }
-        GoogleOidcVerifier.VerificationResult oidcResult = oidcVerifier.verify(hello.idToken());
+        OidcTokenVerifier.VerificationResult oidcResult = oidcVerifier.verify(hello.idToken());
 
         if (!deviceMatched) {
             retroStore.recordSecurity("AUTH", "DEVICE_LOCK_REJECTED", "Phone hardware seal rejected");
@@ -884,7 +891,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             clientConn.sendCloseDirect(WS_CLOSE_POLICY_VIOLATION, "Device lock mismatch");
             return false;
         }
-        if (oidcResult instanceof GoogleOidcVerifier.VerificationResult.Rejected rejected) {
+        if (oidcResult instanceof OidcTokenVerifier.VerificationResult.Rejected rejected) {
             retroStore.recordSecurity("AUTH", "OIDC_REJECTED", rejected.reason());
             clientConn.writeFrameDirect(WsEnvelope.authError(
                     hello.requestId(), "OIDC_REJECTED", rejected.reason()));
@@ -893,6 +900,47 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         }
         clientConn.markAuthenticated();
         return true;
+    }
+
+    /**
+     * Validates and ingests a live {@code CTFM} ({@link FleetMeshPeerHandoffFrame}) control frame
+     * bound in constant time to the authenticated peer session's leaf SPKI.
+     */
+    public FleetMeshPeerHandoffFrame ingestFleetMeshPeerHandoff(
+            byte[] wireBytes, String authenticatedPeerSpkiHex) {
+        if (authenticatedPeerSpkiHex == null || authenticatedPeerSpkiHex.isBlank()) {
+            throw new SecurityException("CTFM handoff requires an authenticated peer leaf SPKI");
+        }
+        FleetMeshPeerHandoffFrame frame = FleetMeshPeerHandoffFrame.decode(wireBytes);
+        if (!LockHashEngine.constantTimeEqualsHex(frame.leafSpkiSha256(), authenticatedPeerSpkiHex)) {
+            throw new SecurityException("CTFM peer SPKI does not match authenticated session leaf SPKI");
+        }
+        if (!config.matchesAllowedClientSpkiConstantTime(authenticatedPeerSpkiHex)) {
+            throw new SecurityException("CTFM peer SPKI is not present in active allowlist");
+        }
+        fleetMeshPeers.put(frame.deviceId(), frame);
+        retroStore.recordInfo(
+                "FLEET",
+                "CTFM_HANDOFF",
+                "Ingested CTFM peer handoff deviceId=" + frame.deviceId()
+                        + " transport=" + frame.transport().name());
+        return frame;
+    }
+
+    /**
+     * Forwards a {@code CTFM} peer handoff frame over the optional DPoP-signed control relay hop.
+     */
+    public io.shafthq.chaosterm.core.RelayDpopHttp.Response forwardFleetMeshHandoffViaRelay(
+            String relayUrl, String accessToken, FleetMeshPeerHandoffFrame frame) throws Exception {
+        Objects.requireNonNull(frame, "frame must not be null");
+        if (serverIdentity == null) {
+            throw new IllegalStateException("Server identity material is required for relay DPoP hop");
+        }
+        return ServerControlRelayHop.hop("POST", relayUrl, accessToken, frame.encode(), serverIdentity);
+    }
+
+    public java.util.Map<String, FleetMeshPeerHandoffFrame> fleetMeshPeersSnapshot() {
+        return java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(fleetMeshPeers));
     }
 
     private static boolean isValidHexAtLeast(String raw, int minChars) {
@@ -941,7 +989,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                 Boolean.valueOf(sudoSnap.daemonRestartNeededForSudo()));
     }
 
-    private void verifyPostHandshakeSessionPin(SSLSocket sock) throws IOException {
+    private String verifyPostHandshakeSessionPin(SSLSocket sock) throws IOException {
         SSLSession session = sock.getSession();
         if (!PinnedMtlsFactory.TLS_PROTOCOL.equals(session.getProtocol())) {
             throw new SecurityException("Rejected non-TLSv1.3 session: " + session.getProtocol());
@@ -950,9 +998,10 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         if (peerCerts == null || peerCerts.length == 0 || !(peerCerts[0] instanceof X509Certificate leaf)) {
             throw new SecurityException("Peer certificate missing after mTLS handshake");
         }
-        if (!PinnedMtlsFactory.verifySpkiPinConstantTime(leaf, config.pinnedClientSpkiSha256Hex())) {
+        if (!PinnedMtlsFactory.verifySpkiPinConstantTime(leaf, config.allAllowedClientSpkiSha256Hex())) {
             throw new SecurityException("Client SPKI SHA-256 pin check failed post-handshake");
         }
+        return PinnedMtlsFactory.computeSpkiSha256Hex(leaf);
     }
 
     private static void applyRemainingDeadlineTimeout(Socket sock, long deadlineNanos) throws IOException {
@@ -1127,6 +1176,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         private final long connectionId = pasteConnectionSeq.incrementAndGet();
         private final Socket socket;
         private volatile PinnedEcdhE2eeChannel e2eeChannel;
+        private volatile String authenticatedPeerSpkiHex = "";
         private volatile String activeMobileSizedSessionId;
         private volatile long lastInboundFrameAtNanos = System.nanoTime();
         private volatile long awaitingPongDeadlineNanos = 0L;
@@ -1166,6 +1216,15 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         void enableE2eeChannel(PinnedEcdhE2eeChannel ch, String srvSpki) {
             Objects.requireNonNull(srvSpki);
             this.e2eeChannel = ch;
+        }
+
+        void setAuthenticatedPeerSpkiHex(String spkiHex) {
+            this.authenticatedPeerSpkiHex =
+                    (spkiHex == null) ? "" : spkiHex.trim().toLowerCase(java.util.Locale.ROOT);
+        }
+
+        String authenticatedPeerSpkiHex() {
+            return this.authenticatedPeerSpkiHex;
         }
 
         boolean isInternetRelay() {

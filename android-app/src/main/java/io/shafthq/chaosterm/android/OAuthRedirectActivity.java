@@ -16,7 +16,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 
 /**
- * SingleTask RFC 8252 OAuth 2.0 PKCE redirect receiver ({@code <googleRedirectScheme>:/oauth2redirect}).
+ * SingleTask RFC 8252 OAuth 2.0 PKCE redirect receiver ({@code <oidcRedirectScheme>:/oauth2redirect}).
  * Reuses the process singleton {@link TerminalWatchController} ({@code RETRO-CARBON-13}) without
  * aborting an in-flight token exchange on Activity destruction.
  */
@@ -134,7 +134,7 @@ public final class OAuthRedirectActivity extends Activity {
             return;
         }
         final String expectedScheme =
-                AndroidLockConfig.load(getApplicationContext()).googleRedirectScheme();
+                AndroidLockConfig.load(getApplicationContext()).oidcRedirectScheme();
         if (!isValidRedirectUri(redirectUri, expectedScheme)) {
             DiagnosticRetrospectiveStore.recordEvent(
                     getApplicationContext(),
@@ -220,7 +220,7 @@ public final class OAuthRedirectActivity extends Activity {
         spinnerView = spinner;
         spinner.setIndeterminateTintList(ColorStateList.valueOf(pal.accentCyan));
         spinner.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-        spinner.setContentDescription("Verifying Google PKCE sign-in");
+        spinner.setContentDescription("Verifying OIDC PKCE sign-in");
         card.addView(
                 spinner,
                 new LinearLayout.LayoutParams(
@@ -228,7 +228,7 @@ public final class OAuthRedirectActivity extends Activity {
 
         TextView title = new TextView(this);
         titleView = title;
-        title.setText("Verifying Google PKCE & Keystore Seal");
+        title.setText("Verifying OIDC PKCE & Keystore Seal");
         title.setTextColor(pal.textPrimary);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
