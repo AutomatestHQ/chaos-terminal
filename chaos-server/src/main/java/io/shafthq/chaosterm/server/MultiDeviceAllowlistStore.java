@@ -144,16 +144,13 @@ public final class MultiDeviceAllowlistStore {
         }
         String json = new String(raw, StandardCharsets.UTF_8).trim();
         if (json.isEmpty()) {
-            return new MultiDeviceAllowlistStore(normalized, List.of());
+            throw new SecurityException("devices.json must not be empty");
         }
         Map<String, Object> root =
                 StrictJson.parseObjectRejectingDuplicateKeys(json, MAX_FILE_BYTES, StrictJson.DEFAULT_MAX_DEPTH);
         Object arrObj = root.get("devices");
-        if (arrObj == null) {
-            return new MultiDeviceAllowlistStore(normalized, List.of());
-        }
         if (!(arrObj instanceof List<?> list)) {
-            throw new SecurityException("devices.json 'devices' field must be an array");
+            throw new SecurityException("devices.json must contain a 'devices' JSON array");
         }
         List<PairedDevice> parsed = new ArrayList<>(Math.min(list.size(), MAX_DEVICES));
         for (Object item : list) {
@@ -226,37 +223,74 @@ public final class MultiDeviceAllowlistStore {
         return true;
     }
 
-    public synchronized Set<String> activeSpkiPins() {
+    public synchronized Set<String> revokedSpkiPins() {
         Set<String> pins = new LinkedHashSet<>();
         for (PairedDevice d : devicesById.values()) {
-            if (!d.revoked()) {
+            if (d.revoked()) {
                 pins.add(d.clientSpkiSha256Hex());
             }
         }
         return Collections.unmodifiableSet(pins);
     }
 
-    public synchronized boolean matchesAnyActiveSpkiConstantTime(String candidateSpkiHex) {
+    public synchronized boolean isSpkiRevokedConstantTime(String candidateSpkiHex) {
         if (candidateSpkiHex == null || candidateSpkiHex.isBlank()) {
             return false;
         }
-        boolean matched = false;
+        boolean revoked = false;
         for (PairedDevice d : devicesById.values()) {
-            if (!d.revoked()
+            if (d.revoked()
                     && LockHashEngine.constantTimeEqualsHex(candidateSpkiHex, d.clientSpkiSha256Hex())) {
-                matched = true;
+                revoked = true;
             }
         }
-        return matched;
+        return revoked;
+    }
+
+    public synchronized Set<String> activeSpkiPins() {
+        Set<String> revoked = revokedSpkiPins();
+        Set<String> pins = new LinkedHashSet<>();
+        for (PairedDevice d : devicesById.values()) {
+            if (!d.revoked() && !revoked.contains(d.clientSpkiSha256Hex())) {
+                pins.add(d.clientSpkiSha256Hex());
+            }
+        }
+        return Collections.unmodifiableSet(pins);
+    }
+
+    public synchronized Optional<PairedDevice> findActiveBySpkiConstantTime(String candidateSpkiHex) {
+        if (candidateSpkiHex == null || candidateSpkiHex.isBlank()) {
+            return Optional.empty();
+        }
+        boolean revoked = false;
+        PairedDevice matched = null;
+        for (PairedDevice d : devicesById.values()) {
+            boolean spkiEq =
+                    LockHashEngine.constantTimeEqualsHex(candidateSpkiHex, d.clientSpkiSha256Hex());
+            if (spkiEq) {
+                if (d.revoked()) {
+                    revoked = true;
+                } else if (matched == null) {
+                    matched = d;
+                }
+            }
+        }
+        return (revoked || matched == null) ? Optional.empty() : Optional.of(matched);
+    }
+
+    public synchronized boolean matchesAnyActiveSpkiConstantTime(String candidateSpkiHex) {
+        return findActiveBySpkiConstantTime(candidateSpkiHex).isPresent();
     }
 
     public synchronized boolean matchesAnyActiveDeviceSealHashConstantTime(String candidateSealHashHex) {
         if (candidateSealHashHex == null || candidateSealHashHex.isBlank()) {
             return false;
         }
+        Set<String> revoked = revokedSpkiPins();
         boolean matched = false;
         for (PairedDevice d : devicesById.values()) {
             if (!d.revoked()
+                    && !revoked.contains(d.clientSpkiSha256Hex())
                     && !d.deviceSealHashHex().isEmpty()
                     && LockHashEngine.constantTimeEqualsHex(candidateSealHashHex, d.deviceSealHashHex())) {
                 matched = true;
@@ -270,9 +304,11 @@ public final class MultiDeviceAllowlistStore {
         if (rawSeal == null || rawSeal.isBlank()) {
             return false;
         }
+        Set<String> revoked = revokedSpkiPins();
         boolean matched = false;
         for (PairedDevice d : devicesById.values()) {
             if (!d.revoked()
+                    && !revoked.contains(d.clientSpkiSha256Hex())
                     && !d.deviceSealHashHex().isEmpty()
                     && LockHashEngine.matchesConstantTime(
                             saltHex, rawSeal, d.deviceSealHashHex(), pbkdf2Iterations)) {
@@ -287,9 +323,11 @@ public final class MultiDeviceAllowlistStore {
         if (normalizedMac == null || normalizedMac.isBlank()) {
             return false;
         }
+        Set<String> revoked = revokedSpkiPins();
         boolean matched = false;
         for (PairedDevice d : devicesById.values()) {
             if (!d.revoked()
+                    && !revoked.contains(d.clientSpkiSha256Hex())
                     && !d.macHashHex().isEmpty()
                     && LockHashEngine.matchesConstantTime(
                             saltHex, normalizedMac, d.macHashHex(), pbkdf2Iterations)) {

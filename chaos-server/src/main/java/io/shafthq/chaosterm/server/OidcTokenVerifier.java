@@ -98,7 +98,20 @@ public final class OidcTokenVerifier {
                 throw new IOException("OIDC JWKS URI is not configured in 0600 runtime config");
             };
         }
-        return new HttpOidcJwksProvider(URI.create(configuredUri));
+        final URI jwksUri;
+        try {
+            jwksUri = URI.create(configuredUri.trim());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Malformed OIDC JWKS URI", e);
+        }
+        if (!"https".equalsIgnoreCase(jwksUri.getScheme())
+                || jwksUri.getHost() == null
+                || jwksUri.getHost().isBlank()
+                || jwksUri.getRawUserInfo() != null) {
+            throw new IllegalArgumentException(
+                    "OIDC JWKS URI must use https:// with a non-empty host and no userinfo");
+        }
+        return new HttpOidcJwksProvider(jwksUri);
     }
 
     public record JwksResponse(String bodyJson, Optional<String> cacheControlHeader) {
@@ -494,26 +507,31 @@ public final class OidcTokenVerifier {
         if (iss == null || iss.isBlank() || allowedIssuers == null || allowedIssuers.isEmpty()) {
             return false;
         }
-        String trimmedIss = iss.trim();
+        String trimmedIss = normalizeHttpsIssuer(iss);
+        if (trimmedIss == null) {
+            return false;
+        }
         for (String allowed : allowedIssuers) {
-            if (allowed == null || allowed.isBlank()) {
-                continue;
-            }
-            String norm = allowed.trim();
-            if (constantTimeEqualsUtf8(trimmedIss, norm)) {
+            String norm = normalizeHttpsIssuer(allowed);
+            if (norm != null && constantTimeEqualsUtf8(trimmedIss, norm)) {
                 return true;
-            }
-            if (norm.startsWith("https://")) {
-                String bare = norm.substring("https://".length());
-                if (bare.endsWith("/")) {
-                    bare = bare.substring(0, bare.length() - 1);
-                }
-                if (!bare.isEmpty() && constantTimeEqualsUtf8(trimmedIss, bare)) {
-                    return true;
-                }
             }
         }
         return false;
+    }
+
+    private static String normalizeHttpsIssuer(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith("https://")) {
+            return null;
+        }
+        if (trimmed.endsWith("/") && trimmed.length() > "https://".length() + 1) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed.length() > "https://".length() ? trimmed : null;
     }
 
     private static boolean audienceMatches(Object audClaim, String expectedClientId) {

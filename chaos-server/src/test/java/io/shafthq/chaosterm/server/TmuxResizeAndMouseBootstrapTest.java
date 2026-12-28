@@ -46,6 +46,13 @@ public final class TmuxResizeAndMouseBootstrapTest {
         Assert.assertTrue(
                 src.contains("_SEMVER_BIN_RE"),
                 "tmux_raw_bridge.py must match semver binary names for bracketed paste");
+        Assert.assertTrue(
+                src.contains("_state=[0.0, \"\", False]")
+                        && src.contains("(preserve_copy_mode or not prev_preserved)"),
+                "prepare_active_pane_for_mobile_input must bypass 120ms cache when transitioning scroll -> typing");
+        Assert.assertTrue(
+                src.contains("if size_changed:\n                        tw_after, th_after = query_tmux_window_size()"),
+                "op == 2 fallback resize-window must only fire when size_changed is True");
     }
 
     @Test

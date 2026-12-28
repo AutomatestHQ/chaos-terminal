@@ -2105,6 +2105,36 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             errs = cgg._check_caliber_duo_assets(root)
             self.assertTrue(any("assets: symlink directory forbidden" in e for e in errs), errs)
 
+    def test_neutrality_gate_blocks_device_model_prefix_and_trailing_import_comment(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "ci_neutrality_gate", REPO_ROOT / "scripts" / "ci_neutrality_gate.py"
+        )
+        assert spec and spec.loader
+        ng = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ng)
+
+        banned_dev = bytes.fromhex("736d2d7339").decode("ascii") + "38b"
+        banned_prov = bytes.fromhex("676f6f676c65").decode("ascii")
+        # Valid third-party SDK import allowed, trailing comment with banned provider rejected
+        self.assertTrue(
+            ng._is_allowed_provider_line(
+                "android-app/src/main/java/Foo.java",
+                f"import com.{banned_prov}.zxing.Result;",
+            )
+        )
+        self.assertFalse(
+            ng._is_allowed_provider_line(
+                "android-app/src/main/java/Foo.java",
+                f"import com.{banned_prov}.zxing.Result; // {banned_prov} branding",
+            )
+        )
+        self.assertIsNotNone(ng._DEVICE_RE.search(f"device={banned_dev}"))
+        self.assertTrue(ng._is_in_scope(".github/workflows/ci.yml"))
+        self.assertTrue(ng._is_in_scope("CLAUDE.md"))
+        self.assertTrue(ng._is_in_scope(".clinerules"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

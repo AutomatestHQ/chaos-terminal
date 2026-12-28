@@ -755,32 +755,35 @@ public final class OidcPkceAuthManager {
                 claims.exp);
     }
 
-    private static boolean matchesConfiguredIssuer(String claimIss, String configuredIssuerList) {
-        if (claimIss == null || claimIss.trim().isEmpty()
-                || configuredIssuerList == null || configuredIssuerList.trim().isEmpty()) {
+    static boolean matchesConfiguredIssuer(String claimIss, String configuredIssuerList) {
+        String normClaim = normalizeHttpsIssuer(claimIss);
+        if (normClaim == null
+                || configuredIssuerList == null
+                || configuredIssuerList.trim().isEmpty()) {
             return false;
         }
-        String normClaim = claimIss.trim();
         String[] allowed = configuredIssuerList.split(",");
         for (int i = 0; i < allowed.length; i++) {
-            String cand = allowed[i].trim();
-            if (cand.isEmpty()) {
-                continue;
-            }
-            if (cand.equals(normClaim)) {
+            String cand = normalizeHttpsIssuer(allowed[i]);
+            if (cand != null && cand.equals(normClaim)) {
                 return true;
-            }
-            if (cand.startsWith("https://")) {
-                String bare = cand.substring("https://".length());
-                if (bare.endsWith("/")) {
-                    bare = bare.substring(0, bare.length() - 1);
-                }
-                if (!bare.isEmpty() && bare.equals(normClaim)) {
-                    return true;
-                }
             }
         }
         return false;
+    }
+
+    private static String normalizeHttpsIssuer(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith("https://")) {
+            return null;
+        }
+        if (trimmed.endsWith("/") && trimmed.length() > "https://".length() + 1) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed.length() > "https://".length() ? trimmed : null;
     }
 
     private boolean verifyAllowedAccountLock(String sub, String email) {

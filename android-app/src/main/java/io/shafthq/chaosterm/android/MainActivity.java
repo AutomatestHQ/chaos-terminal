@@ -164,7 +164,15 @@ public final class MainActivity extends Activity
     private static final String STATE_PENDING_OPEN_QUESTION_SHEET = "pending_open_question_sheet";
     private String pendingDeepLinkSessionId = null;
     private String pendingPairingUri = null;
+    private DeepLinkReviewUriValidator.LocalLink pendingLocalLink = null;
     private boolean pendingOpenQuestionSheet = false;
+    private final java.util.concurrent.ExecutorService localShellLaunchExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor(
+                    r -> {
+                        Thread t = new Thread(r, "chaosterm-local-shell-launch");
+                        t.setDaemon(true);
+                        return t;
+                    });
     private static final long MOBILE_SPAWN_RAPID_EXIT_DIAG_WINDOW_MS = 5_000L;
     private static final long QUICK_SPAWN_DEBOUNCE_WINDOW_MS = 1_200L;
     private static final long REPLAY_FREEZE_WATCHDOG_POLL_MS = 250L;
@@ -428,7 +436,7 @@ public final class MainActivity extends Activity
             }
             DeepLinkReviewUriValidator.LocalLink initialLocalLink = extractLocalDeepLink(getIntent());
             if (initialLocalLink != null) {
-                openLocalTerminalFromDeepLink(initialLocalLink);
+                pendingLocalLink = initialLocalLink;
             }
             if (savedInstanceState == null && richFilePasteController != null) {
                 richFilePasteController.captureIncomingShareIntent(getIntent());
@@ -453,7 +461,19 @@ public final class MainActivity extends Activity
             installWindowInsetsHandling();
             syncDynamicPredictiveBackRegistration();
 
-            if (watchController.isIntegrityVerifiedAllowed()
+            if (pendingLocalLink != null) {
+                DeepLinkReviewUriValidator.LocalLink launchLocal = pendingLocalLink;
+                pendingLocalLink = null;
+                transitionToState(UiState.DEFAULT);
+                openLocalTerminalFromDeepLink(launchLocal);
+                if (watchController.isIntegrityVerifiedAllowed()
+                        && authManager.loadSavedSession() != null
+                        && wsClient.isAuthenticated()) {
+                    watchStartedForCurrentResume = true;
+                    watchController.onActivityStarted(true);
+                    applyPendingPairingUriIfAvailable();
+                }
+            } else if (watchController.isIntegrityVerifiedAllowed()
                     && authManager.loadSavedSession() != null
                     && wsClient.isAuthenticated()) {
                 watchStartedForCurrentResume = true;
@@ -903,6 +923,7 @@ public final class MainActivity extends Activity
         if (settingsController != null) {
             settingsController.clearActiveSettingsRefreshHook();
         }
+        localShellLaunchExecutor.shutdownNow();
         if (richFilePasteController != null) {
             richFilePasteController.shutdownCleanup();
         }
@@ -1863,35 +1884,54 @@ public final class MainActivity extends Activity
         refreshActiveSessionViewport(true, true);
     }
 
-    private void openLocalTerminalFromDeepLink(DeepLinkReviewUriValidator.LocalLink link) {
+    private void openLocalTerminalFromDeepLink(final DeepLinkReviewUriValidator.LocalLink link) {
         if (wsClient == null) {
             return;
         }
-        int spawnCols =
+        final int spawnCols =
                 (viewportController != null && viewportController.isViewportMeasured())
                         ? viewportController.basePhoneCols()
                         : 80;
-        int spawnRows =
+        final int spawnRows =
                 (viewportController != null && viewportController.isViewportMeasured())
                         ? viewportController.basePhoneRows()
                         : 24;
-        String label = (link != null && !link.label().isEmpty()) ? link.label() : "Local Shell";
-        String cwd = (link != null) ? link.cwd() : "";
-        try {
-            LocalDeviceShellSession started =
-                    wsClient.startLocalDeviceSession(label, cwd, spawnCols, spawnRows);
-            activeSessionId = started.sessionId();
-            if (currentUiState != UiState.DEFAULT) {
-                transitionToState(UiState.DEFAULT);
-            }
-            refreshActiveSessionViewport(true, true);
-        } catch (java.io.IOException ex) {
-            Toast.makeText(
-                            this,
-                            "Unable to start local device shell: " + ex.getMessage(),
-                            Toast.LENGTH_LONG)
-                    .show();
+        final String label = (link != null && !link.label().isEmpty()) ? link.label() : "Local Shell";
+        final String cwd = (link != null) ? link.cwd() : "";
+        if (currentUiState != UiState.DEFAULT) {
+            transitionToState(UiState.DEFAULT);
         }
+        localShellLaunchExecutor.execute(
+                () -> {
+                    try {
+                        final LocalDeviceShellSession started =
+                                wsClient.startLocalDeviceSession(label, cwd, spawnCols, spawnRows);
+                        runOnUiThread(
+                                () -> {
+                                    if (isFinishing() || isDestroyed()) {
+                                        return;
+                                    }
+                                    activeSessionId = started.sessionId();
+                                    if (currentUiState != UiState.DEFAULT) {
+                                        transitionToState(UiState.DEFAULT);
+                                    }
+                                    refreshActiveSessionViewport(true, true);
+                                });
+                    } catch (final java.io.IOException ex) {
+                        runOnUiThread(
+                                () -> {
+                                    if (isFinishing() || isDestroyed()) {
+                                        return;
+                                    }
+                                    Toast.makeText(
+                                                    MainActivity.this,
+                                                    "Unable to start local device shell: "
+                                                            + ex.getMessage(),
+                                                    Toast.LENGTH_LONG)
+                                            .show();
+                                });
+                    }
+                });
     }
 
     @Override
@@ -2491,11 +2531,19 @@ public final class MainActivity extends Activity
             return;
         }
         pendingPairingUri = null;
-        authScreensController.applySingleQrPairingUri(raw);
-        if (deviceGuard != null && wsClient != null && authManager != null
-                && authManager.loadSavedSession() != null) {
-            wsClient.connect();
-        }
+        authScreensController.confirmAndApplyExternalPairingUri(
+                raw,
+                applied -> {
+                    if (applied != null && wsClient != null) {
+                        wsClient.switchTargetHostProfile(applied);
+                    }
+                    if (deviceGuard != null
+                            && wsClient != null
+                            && authManager != null
+                            && authManager.loadSavedSession() != null) {
+                        wsClient.connect();
+                    }
+                });
     }
 
     private void applyPendingDeepLinkIfAvailable() {

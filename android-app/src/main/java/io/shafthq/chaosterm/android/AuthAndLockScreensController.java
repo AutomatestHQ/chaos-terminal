@@ -557,16 +557,45 @@ final class AuthAndLockScreensController {
         }
     }
 
-    boolean applySingleQrPairingUri(String rawUri) {
+    void confirmAndApplyExternalPairingUri(
+            final String rawUri, final java.util.function.Consumer<ServerProfileStore.HostProfile> onApplied) {
+        if (rawUri == null || rawUri.trim().isEmpty() || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        final String summary;
+        try {
+            summary = SingleQrPairingIntake.describePendingUriForConfirmation(rawUri);
+        } catch (RuntimeException ex) {
+            Toast.makeText(
+                            activity,
+                            "Pairing URI rejected: " + ex.getMessage(),
+                            Toast.LENGTH_LONG)
+                    .show();
+            return;
+        }
+        new android.app.AlertDialog.Builder(activity)
+                .setTitle("Confirm Host Pairing")
+                .setMessage("Add or switch to this workstation?\n\n" + summary)
+                .setPositiveButton(
+                        "Pair & Switch",
+                        (dialog, which) -> {
+                            ServerProfileStore.HostProfile applied = applySingleQrPairingUri(rawUri);
+                            if (applied != null && onApplied != null) {
+                                onApplied.accept(applied);
+                            }
+                        })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    ServerProfileStore.HostProfile applySingleQrPairingUri(String rawUri) {
         try {
             if (io.shafthq.chaosterm.core.DeepLinkReviewUriValidator.isConnectUri(rawUri)) {
                 if (serverProfileStore != null) {
                     ServerProfileStore.HostProfile added =
                             serverProfileStore.upsertFromConnectUri(rawUri);
                     deviceGuard.saveLanEndpoint(added.lanHost(), added.lanPort());
-                    if (!added.internetEndpoint().isEmpty()) {
-                        deviceGuard.saveInternetWssEndpoint(added.internetEndpoint());
-                    }
+                    deviceGuard.saveInternetWssEndpoint(added.internetEndpoint());
                     refreshUnauthenticatedEndpointInputs();
                     if (unauthPairingUriInput != null) {
                         unauthPairingUriInput.setText(rawUri == null ? "" : rawUri.trim());
@@ -576,7 +605,7 @@ final class AuthAndLockScreensController {
                                     "Added host profile: " + added.displayName(),
                                     Toast.LENGTH_SHORT)
                             .show();
-                    return true;
+                    return added;
                 }
             }
             if (serverProfileStore != null) {
@@ -586,6 +615,7 @@ final class AuthAndLockScreensController {
                 if (!added.lanHost().isEmpty()) {
                     deviceGuard.saveLanEndpoint(added.lanHost(), added.lanPort());
                 }
+                deviceGuard.saveInternetWssEndpoint(added.internetEndpoint());
                 refreshUnauthenticatedEndpointInputs();
                 if (unauthPairingUriInput != null) {
                     unauthPairingUriInput.setText(rawUri == null ? "" : rawUri.trim());
@@ -597,7 +627,7 @@ final class AuthAndLockScreensController {
                                         + " total)",
                                 Toast.LENGTH_SHORT)
                         .show();
-                return true;
+                return added;
             }
             io.shafthq.chaosterm.core.SingleQrPairingCodec.Payload payload =
                     SingleQrPairingIntake.acceptLivePayload(rawUri, lockConfig);
@@ -620,14 +650,23 @@ final class AuthAndLockScreensController {
                                     : "Pairing URI applied",
                             Toast.LENGTH_SHORT)
                     .show();
-            return true;
+            return new ServerProfileStore.HostProfile(
+                    ServerProfileStore.deriveProfileId(host, payload.serverSpkiSha256Hex()),
+                    host,
+                    ServerProfileStore.OS_LINUX,
+                    host,
+                    port,
+                    deviceGuard.loadInternetWssEndpoint(),
+                    payload.serverSpkiSha256Hex(),
+                    payload.nextServerSpkiSha256Hex(),
+                    System.currentTimeMillis());
         } catch (RuntimeException ex) {
             Toast.makeText(
                             activity,
                             "Pairing URI rejected: " + ex.getMessage(),
                             Toast.LENGTH_LONG)
                     .show();
-            return false;
+            return null;
         }
     }
 

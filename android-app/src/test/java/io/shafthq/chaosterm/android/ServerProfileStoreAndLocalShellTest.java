@@ -82,7 +82,7 @@ public final class ServerProfileStoreAndLocalShellTest {
         Assert.assertEquals(reloaded.listProfiles().size(), 3);
         Assert.assertEquals(reloaded.activeProfileId(), p3.profileId());
 
-        // Pin mismatch when updating an existing host fails closed
+        // Pin mismatch when updating an existing host fails closed for BOTH pair/v1 and connect URIs (P1 #1)
         String spoofUri =
                 SingleQrPairingCodec.encode(
                         new SingleQrPairingCodec.Payload(
@@ -90,6 +90,46 @@ public final class ServerProfileStoreAndLocalShellTest {
         Assert.expectThrows(
                 IllegalArgumentException.class,
                 () -> SingleQrPairingIntake.acceptMultiHostPayload(spoofUri, reloaded, null, null));
+
+        String spoofConnectUri =
+                "chaosterm://connect?host=192.168.10.20&port=9443&spki="
+                        + "ee".repeat(32)
+                        + "&name=Hijack+Mac&os=macos";
+        Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> reloaded.upsertFromConnectUri(spoofConnectUri));
+
+        // Confirmation preview describes target host without mutating store
+        String preview = SingleQrPairingIntake.describePendingUriForConfirmation(connectUriMac);
+        Assert.assertTrue(preview.contains("192.168.10.20:9443"));
+        Assert.assertTrue(preview.contains("macOS"));
+        Assert.assertTrue(preview.contains(SPKI_2.substring(0, 8)));
+
+        // P2 #5: DeepLinkReviewUriValidator rejects malformed/userinfo/fragment/oversized wss endpoints
+        for (String badWss : new String[] {
+            "wss://user@mac.example.invalid/ws",
+            "wss:///missing-host",
+            "wss://mac.example.invalid/ws#frag",
+            "https://mac.example.invalid/ws",
+            "wss://mac.example.invalid/" + "a".repeat(520)
+        }) {
+            String badUri =
+                    "chaosterm://connect?host=192.168.10.40&port=9443&spki="
+                            + SPKI_1
+                            + "&wss="
+                            + java.net.URLEncoder.encode(badWss, java.nio.charset.StandardCharsets.UTF_8);
+            Assert.expectThrows(
+                    IllegalArgumentException.class,
+                    () -> io.shafthq.chaosterm.core.DeepLinkReviewUriValidator.parseConnect(badUri));
+        }
+
+        // OIDC issuer check rejects bare hostnames without https://
+        Assert.assertTrue(
+                OidcPkceAuthManager.matchesConfiguredIssuer(
+                        "https://idp.example.invalid/", "https://idp.example.invalid"));
+        Assert.assertFalse(
+                OidcPkceAuthManager.matchesConfiguredIssuer(
+                        "idp.example.invalid", "https://idp.example.invalid"));
     }
 
     @Test
@@ -177,5 +217,95 @@ public final class ServerProfileStoreAndLocalShellTest {
                         true, true, true, false, true, 1002, true));
         Assert.assertTrue(
                 AltScreenTouchScrollEngine.shouldRouteTouchScrollToTerminal(false, 1000, false));
+    }
+
+    @Test
+    public void shizukuIoExceptionFallsBackToSystemShellAndLifecycleInvariantsHold() throws Exception {
+        if (!new File("/bin/sh").canExecute() && !new File("/system/bin/sh").canExecute()) {
+            return;
+        }
+        java.util.concurrent.atomic.AtomicInteger launchAttempts =
+                new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicInteger exitCallbacks =
+                new java.util.concurrent.atomic.AtomicInteger(0);
+        CountDownLatch exitLatch = new CountDownLatch(1);
+
+        LocalDeviceShellSession.ShizukuProbe failingShizuku =
+                new LocalDeviceShellSession.ShizukuProbe() {
+                    @Override
+                    public boolean isShizukuShellAvailable() {
+                        return true;
+                    }
+
+                    @Override
+                    public List<String> shizukuShellCommand() {
+                        return List.of("nonexistent-rish-binary-xyz", "-c", "/bin/sh");
+                    }
+                };
+        LocalDeviceShellSession.ProcessLauncher launcher =
+                (argv, cwd, cols, rows) -> {
+                    int attempt = launchAttempts.incrementAndGet();
+                    if (attempt == 1 && "nonexistent-rish-binary-xyz".equals(argv.get(0))) {
+                        throw new java.io.IOException("rish not found");
+                    }
+                    ProcessBuilder pb = new ProcessBuilder(argv);
+                    pb.redirectErrorStream(true);
+                    return pb.start();
+                };
+
+        LocalDeviceShellSession session =
+                new LocalDeviceShellSession(
+                        "Fallback Shell",
+                        System.getProperty("java.io.tmpdir", "/tmp"),
+                        80,
+                        24,
+                        new LocalDeviceShellSession.OutputListener() {
+                            @Override
+                            public void onOutput(String sessionId) {}
+
+                            @Override
+                            public void onExited(String sessionId, int exitCode) {
+                                exitCallbacks.incrementAndGet();
+                                exitLatch.countDown();
+                            }
+                        },
+                        failingShizuku,
+                        launcher);
+        Assert.assertEquals(session.backendKind(), LocalDeviceShellSession.BackendKind.SHIZUKU_UID2000);
+        session.start(failingShizuku);
+        try {
+            Assert.assertEquals(launchAttempts.get(), 2, "Must fall back to system shell on rish IOException");
+            Assert.assertEquals(session.backendKind(), LocalDeviceShellSession.BackendKind.SYSTEM_SH);
+            Assert.assertTrue(session.isRunning());
+            session.sendInput("exit 0\n");
+            Assert.assertTrue(exitLatch.await(3, TimeUnit.SECONDS));
+        } finally {
+            session.close();
+        }
+        Assert.assertEquals(exitCallbacks.get(), 1, "onExited must fire exactly once");
+
+        // Verify source invariants for P1 #3, P2 #1, P2 #2, P3 #4
+        java.nio.file.Path mainPath = resolveAndroidSource("MainActivity.java");
+        String mainSrc = java.nio.file.Files.readString(mainPath);
+        Assert.assertTrue(mainSrc.contains("pendingLocalLink = initialLocalLink;"));
+        Assert.assertTrue(mainSrc.contains("localShellLaunchExecutor.execute("));
+        Assert.assertTrue(mainSrc.contains("confirmAndApplyExternalPairingUri("));
+
+        String wsSrc = java.nio.file.Files.readString(resolveAndroidSource("MtlsWsClient.java"));
+        Assert.assertTrue(wsSrc.contains("localsToClose.addAll(localSessionsById.values());"));
+        Assert.assertTrue(wsSrc.contains("(hostProf != null)\n                        ? hostProf.internetEndpoint().trim()"));
+
+        String drawerSrc = java.nio.file.Files.readString(resolveAndroidSource("VerticalTabDrawerView.java"));
+        Assert.assertTrue(drawerSrc.contains("\"+ Open Local Shell · LOCAL\""));
+    }
+
+    private static java.nio.file.Path resolveAndroidSource(String fileName) {
+        java.nio.file.Path p =
+                java.nio.file.Path.of(
+                        "android-app/src/main/java/io/shafthq/chaosterm/android/" + fileName);
+        if (!java.nio.file.Files.isRegularFile(p)) {
+            p = java.nio.file.Path.of("src/main/java/io/shafthq/chaosterm/android/" + fileName);
+        }
+        return p;
     }
 }

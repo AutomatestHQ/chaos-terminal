@@ -395,9 +395,7 @@ public final class MtlsWsClient implements AutoCloseable {
             if (!profile.lanHost().isEmpty()) {
                 deviceGuard.saveLanEndpoint(profile.lanHost(), profile.lanPort());
             }
-            if (!profile.internetEndpoint().isEmpty()) {
-                deviceGuard.saveInternetWssEndpoint(profile.internetEndpoint());
-            }
+            deviceGuard.saveInternetWssEndpoint(profile.internetEndpoint());
         }
         if (desiredConnected.get()) {
             disconnect();
@@ -681,6 +679,20 @@ public final class MtlsWsClient implements AutoCloseable {
 
     public synchronized void shutdown() {
         disconnect();
+        java.util.List<LocalDeviceShellSession> localsToClose = new java.util.ArrayList<>();
+        synchronized (sessionsById) {
+            localsToClose.addAll(localSessionsById.values());
+            for (String localId : localSessionsById.keySet()) {
+                sessionsById.remove(localId);
+            }
+            localSessionsById.clear();
+        }
+        for (int i = 0; i < localsToClose.size(); i++) {
+            LocalDeviceShellSession local = localsToClose.get(i);
+            if (local != null) {
+                local.close();
+            }
+        }
         latestColdReflowTask.set(null);
         mainHandler.removeCallbacks(coalescedUiDispatch);
         scheduler.shutdownNow();
@@ -1710,8 +1722,8 @@ public final class MtlsWsClient implements AutoCloseable {
                         ? hostProf.lanPort()
                         : deviceGuard.loadLanPort();
         String savedWssEndpoint =
-                (hostProf != null && !hostProf.internetEndpoint().isEmpty())
-                        ? hostProf.internetEndpoint()
+                (hostProf != null)
+                        ? hostProf.internetEndpoint().trim()
                         : deviceGuard.loadInternetWssEndpoint().trim();
         final boolean cellularOnly = isCellularOnlyNetwork();
 
@@ -1723,12 +1735,17 @@ public final class MtlsWsClient implements AutoCloseable {
             forceManualBeaconRefresh = this.manualReconnectRequested;
             this.manualReconnectRequested = false;
         }
+        boolean allowPrimaryBeacon =
+                hostProf == null
+                        || hostProf.serverSpkiSha256Hex().isEmpty()
+                        || hostProf.serverSpkiSha256Hex()
+                                .equalsIgnoreCase(config.pinnedServerSpkiSha256Hex());
         boolean ephemeralReconnect =
                 wssTarget != null
                         && (forceManualBeaconRefresh || this.reconnectAttempt >= 1)
                         && isEphemeralQuickTunnelHost(wssTarget.host);
         boolean proactiveBeaconCheck =
-                !lanReachable && (wssTarget == null || ephemeralReconnect);
+                allowPrimaryBeacon && !lanReachable && (wssTarget == null || ephemeralReconnect);
         if (proactiveBeaconCheck) {
             String discoveredWss = tryDiscoverLatestWssBeacon(ephemeralReconnect);
             MtlsWsClientCodec.ParsedWssTarget discoveredTarget = parseWssTarget(discoveredWss);

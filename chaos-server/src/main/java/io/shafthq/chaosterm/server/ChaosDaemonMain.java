@@ -1391,7 +1391,10 @@ public final class ChaosDaemonMain {
                     return EX_CONFIG;
                 }
                 store.saveTo(devicesPath);
-                out.println("{\"revoked\":true,\"deviceId\":\"" + options.devicesTargetId()
+                err.println("Notice: restart running chaos-terminal daemon (e.g., systemctl --user restart chaos-terminal) to terminate any active sessions for revoked deviceId="
+                        + options.devicesTargetId());
+                out.println("{\"revoked\":true,\"restartRequired\":true,\"deviceId\":\""
+                        + options.devicesTargetId()
                         + "\",\"activeDevices\":" + store.listActive().size() + "}");
                 return EX_OK;
             }

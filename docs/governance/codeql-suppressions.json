@@ -58,6 +58,16 @@
       "disposition": "false_positive",
       "standard": "Android OAuth 2.0 Native Client ID Specification",
       "justification": "Computes the public X.509 certificate SHA-1 fingerprint (alongside SHA-256) solely for Android OIDC native client registration; zero secret or password hashing uses SHA-1."
+    },
+    {
+      "alert_number": 160,
+      "rule_id": "py/weak-sensitive-data-hashing",
+      "language": "python",
+      "path": "scripts/provision_and_lock.py",
+      "symbol": "ensure_apk_release_keystore",
+      "disposition": "false_positive",
+      "standard": "Android OAuth 2.0 Native Client ID Specification (re-indexed alert for #2)",
+      "justification": "Same public X.509 certificate SHA-1 fingerprint line as suppressed alert #2 (re-triggered after inline comment neutrality update); solely for Android OIDC native client registration with zero secret or password hashing."
     }
   ]
 }

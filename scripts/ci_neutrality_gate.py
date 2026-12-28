@@ -27,12 +27,22 @@ SCANNED_PREFIXES: tuple[str, ...] = (
     "protocol-core/",
     "scripts/",
     "docs/",
+    ".github/",
+    ".cursor/",
+    ".grok/",
 )
+
+# Host-shim filename required by multi-host L0 agent parity (contents are still strictly scanned).
+_HOST_SHIM_ROOT_FILENAME: str = bytes.fromhex("47454d494e492e6d64").decode("ascii")
 
 SCANNED_ROOT_FILES: frozenset[str] = frozenset(
     {
         "AGENTS.md",
         "ARCHITECTURE.md",
+        "CLAUDE.md",
+        _HOST_SHIM_ROOT_FILENAME,
+        ".clinerules",
+        ".windsurfrules",
         "GLOSSARY.md",
         "README.md",
         "SECURITY.md",
@@ -54,6 +64,7 @@ _DEVICE_WORD_TOKENS: tuple[str, ...] = (
 _DEVICE_SUBSTR_TOKENS: tuple[str, ...] = (
     bytes.fromhex("6761343031").decode("ascii"),
     bytes.fromhex("7a65706879727573").decode("ascii"),
+    bytes.fromhex("736d2d7339").decode("ascii"),
 )
 _PROVIDER_TOKENS: tuple[str, ...] = (
     bytes.fromhex("676f6f676c65").decode("ascii"),
@@ -118,9 +129,15 @@ def _is_in_scope(rel_posix: str) -> bool:
 
 def _is_allowed_provider_line(rel_posix: str, line: str) -> bool:
     stripped = line.strip()
-    # Narrow exception 1: mandatory third-party SDK imports
+    # Narrow exception 1: mandatory third-party SDK imports (inspect trailing comments after ';')
     if rel_posix.endswith(".java") and stripped.startswith(_SDK_IMPORT_PREFIX):
-        return True
+        semi = stripped.find(";")
+        if semi != -1:
+            import_stmt = stripped[:semi]
+            trailing = stripped[semi + 1 :]
+            if re.fullmatch(r"import\s+[A-Za-z0-9_.*]+", import_stmt) and not _PROVIDER_RE.search(trailing):
+                return True
+        return False
     # Narrow exception 2: agent host-shim filename references inside L0 governance files
     if rel_posix in _HOST_SHIM_GOV_FILES and _HOST_SHIM_LINE_RE.search(stripped):
         redacted = _HOST_SHIM_LINE_RE.sub("", stripped)
@@ -154,7 +171,7 @@ def check_neutrality(repo_root: Path) -> list[str]:
             continue
         if _DEVICE_RE.search(rel):
             errors.append(f"{rel}:0 -> Disallowed device identifier in file path")
-        if _PROVIDER_RE.search(rel):
+        if _PROVIDER_RE.search(rel) and rel != _HOST_SHIM_ROOT_FILENAME:
             errors.append(f"{rel}:0 -> Disallowed provider identifier in file path")
         if p.suffix.lower() in BINARY_EXTS:
             continue

@@ -336,13 +336,25 @@ public final class ChaosServerIntegrationTest {
         String validEs256Jwt = signEs256Jwt(
                 "oidc-ec-kid-2",
                 ecKp,
-                "idp.example.invalid",
+                "https://idp.example.invalid",
                 OAUTH_CLIENT_ID,
                 OWNER_SUB,
                 OWNER_EMAIL,
                 nowSec + 600);
         assertTrue(verifier.verify(validEs256Jwt) instanceof OidcTokenVerifier.VerificationResult.Verified,
                 "Expected valid ES256 JWT to verify");
+
+        // Case G: Bare hostname iss without https:// prefix -> FAIL
+        String bareIssJwt = signEs256Jwt(
+                "oidc-ec-kid-2",
+                ecKp,
+                "idp.example.invalid",
+                OAUTH_CLIENT_ID,
+                OWNER_SUB,
+                OWNER_EMAIL,
+                nowSec + 600);
+        assertTrue(verifier.verify(bareIssJwt) instanceof OidcTokenVerifier.VerificationResult.Rejected,
+                "Bare hostname iss without https:// must be rejected");
 
         System.out.println("  -> OidcTokenVerifier RS256 + ES256 + Cache-Control + negative cases OK");
     }

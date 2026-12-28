@@ -110,13 +110,14 @@ public final class LocalDeviceShellSession implements AutoCloseable {
     private final String sessionId;
     private final String title;
     private final String initialCwd;
-    private final BackendKind backendKind;
+    private volatile BackendKind backendKind;
     private final TerminalSessionModel model;
     private final ProcessLauncher launcher;
     private final OutputListener listener;
     private final Object writeLock = new Object();
     private final AtomicBoolean started = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final AtomicBoolean exitMarked = new AtomicBoolean(false);
 
     private volatile Process process;
     private volatile OutputStream stdin;
@@ -217,35 +218,67 @@ public final class LocalDeviceShellSession implements AutoCloseable {
         if (!started.compareAndSet(false, true)) {
             return;
         }
-        List<String> argv;
+        Process startedProc;
         if (backendKind == BackendKind.SHIZUKU_UID2000 && shizukuProbe != null) {
             List<String> shizukuCmd = shizukuProbe.shizukuShellCommand();
-            argv =
-                    (shizukuCmd != null && !shizukuCmd.isEmpty())
-                            ? shizukuCmd
-                            : defaultShellArgv();
+            if (shizukuCmd != null && !shizukuCmd.isEmpty()) {
+                try {
+                    startedProc = launcher.start(shizukuCmd, initialCwd, cols, rows);
+                } catch (IOException shizukuFailed) {
+                    this.backendKind = BackendKind.SYSTEM_SH;
+                    startedProc = launcher.start(defaultShellArgv(), initialCwd, cols, rows);
+                }
+            } else {
+                this.backendKind = BackendKind.SYSTEM_SH;
+                startedProc = launcher.start(defaultShellArgv(), initialCwd, cols, rows);
+            }
         } else {
-            argv = defaultShellArgv();
+            startedProc = launcher.start(defaultShellArgv(), initialCwd, cols, rows);
         }
-        Process startedProc = launcher.start(argv, initialCwd, cols, rows);
-        this.process = startedProc;
-        this.stdin = startedProc.getOutputStream();
 
-        String banner =
-                "\u001B[36m[LOCAL · "
-                        + backendKind.label()
-                        + "]\u001B[0m Offline local device shell ready ("
-                        + cols
-                        + "x"
-                        + rows
-                        + ")\r\n";
-        model.buffer().appendAnsi(banner);
-        notifyOutput();
+        try {
+            this.process = startedProc;
+            this.stdin = startedProc.getOutputStream();
 
-        Thread t = new Thread(() -> pumpOutputLoop(startedProc), "chaosterm-local-sh-" + sessionId);
-        t.setDaemon(true);
-        this.readerThread = t;
-        t.start();
+            String banner =
+                    "\u001B[36m[LOCAL · "
+                            + backendKind.label()
+                            + "]\u001B[0m Offline local device shell ready ("
+                            + cols
+                            + "x"
+                            + rows
+                            + ")\r\n";
+            model.buffer().appendAnsi(banner);
+            notifyOutput();
+
+            final Process procForLoop = startedProc;
+            Thread t =
+                    new Thread(() -> pumpOutputLoop(procForLoop), "chaosterm-local-sh-" + sessionId);
+            t.setDaemon(true);
+            this.readerThread = t;
+            t.start();
+        } catch (Throwable setupError) {
+            this.stdin = null;
+            this.process = null;
+            closed.set(true);
+            try {
+                startedProc.destroy();
+                if (startedProc.isAlive()) {
+                    startedProc.destroyForcibly();
+                }
+            } catch (RuntimeException ignored) {
+            }
+            if (setupError instanceof IOException ioe) {
+                throw ioe;
+            }
+            if (setupError instanceof RuntimeException re) {
+                throw re;
+            }
+            if (setupError instanceof Error err) {
+                throw err;
+            }
+            throw new IOException("Local device shell initialization failed", setupError);
+        }
     }
 
     public void sendInput(String text) throws IOException {
@@ -331,7 +364,9 @@ public final class LocalDeviceShellSession implements AutoCloseable {
             } catch (RuntimeException ignored) {
             }
         }
-        model.markExited(0);
+        if (this.readerThread == null && exitMarked.compareAndSet(false, true)) {
+            model.markExited(0);
+        }
     }
 
     private void pumpOutputLoop(Process proc) {
@@ -361,9 +396,11 @@ public final class LocalDeviceShellSession implements AutoCloseable {
             }
         } finally {
             closed.set(true);
-            model.markExited(exitCode);
-            if (listener != null) {
-                listener.onExited(sessionId, exitCode);
+            if (exitMarked.compareAndSet(false, true)) {
+                model.markExited(exitCode);
+                if (listener != null) {
+                    listener.onExited(sessionId, exitCode);
+                }
             }
         }
     }

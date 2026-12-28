@@ -1492,6 +1492,35 @@ public final class VerticalTabDrawerView extends FrameLayout {
         localHeader.setPadding(dp(4), dp(2), dp(4), dp(2));
         hostsGroupContainer.addView(localHeader);
 
+        TextView localChip = new TextView(getContext());
+        localChip.setText("+ Open Local Shell · LOCAL");
+        localChip.setTextColor(theme.accentCyan);
+        localChip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        localChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        localChip.setSingleLine(true);
+        localChip.setEllipsize(TextUtils.TruncateAt.END);
+        localChip.setGravity(Gravity.CENTER_VERTICAL);
+        localChip.setMinHeight(dp(48));
+        localChip.setMinimumHeight(dp(48));
+        localChip.setPadding(dp(10), dp(6), dp(10), dp(6));
+        GradientDrawable localChipBg = new GradientDrawable();
+        localChipBg.setColor(theme.bgCarbon);
+        localChipBg.setCornerRadius(dp(8));
+        localChipBg.setStroke(dp(1), theme.border);
+        localChip.setBackground(localChipBg);
+        localChip.setOnClickListener(
+                v -> {
+                    callback.onNewLocalTerminal();
+                    if (!pinnedMode) {
+                        closeDrawer();
+                    }
+                });
+        LinearLayout.LayoutParams localChipLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        localChipLp.bottomMargin = dp(4);
+        hostsGroupContainer.addView(localChip, localChipLp);
+
         if (hasRemote) {
             for (Map.Entry<String, List<ServerProfileStore.HostProfile>> entry :
                     groupedByOs.entrySet()) {

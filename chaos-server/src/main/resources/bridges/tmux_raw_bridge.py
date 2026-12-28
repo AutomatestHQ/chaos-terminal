@@ -303,12 +303,18 @@ def _is_non_exiting_copy_mode_scroll_input(data):
     return matched > 0
 
 
-def prepare_active_pane_for_mobile_input(min_interval_sec=0.12, preserve_copy_mode=False, _state=[0.0, ""]):
+def prepare_active_pane_for_mobile_input(min_interval_sec=0.12, preserve_copy_mode=False, _state=[0.0, "", False]):
     now_m = time.monotonic()
-    if (now_m - _state[0]) < min_interval_sec and _state[1]:
+    prev_preserved = bool(_state[2])
+    if (
+        (now_m - _state[0]) < min_interval_sec
+        and _state[1]
+        and (preserve_copy_mode or not prev_preserved)
+    ):
         return _state[1]
     info = query_live_active_pane()
     _state[0] = now_m
+    _state[2] = bool(preserve_copy_mode)
     if info and info.get("pane_id"):
         pid_live = info["pane_id"]
         _state[1] = pid_live
@@ -1329,16 +1335,17 @@ def stdin_to_pty():
                                     ignore_size_active = False
                             except (subprocess.TimeoutExpired, OSError):
                                 pass
-                    tw_after, th_after = query_tmux_window_size()
-                    if (tw_after is not None and tw_after != r_cols) or (th_after is not None and th_after != r_rows):
-                        try:
-                            subprocess.run(
-                                tmux_cmd("resize-window", "-t", tmux_target, "-x", str(r_cols), "-y", str(r_rows)),
-                                capture_output=True,
-                                timeout=1.5,
-                            )
-                        except (subprocess.TimeoutExpired, OSError):
-                            pass
+                    if size_changed:
+                        tw_after, th_after = query_tmux_window_size()
+                        if (tw_after is not None and tw_after != r_cols) or (th_after is not None and th_after != r_rows):
+                            try:
+                                subprocess.run(
+                                    tmux_cmd("resize-window", "-t", tmux_target, "-x", str(r_cols), "-y", str(r_rows)),
+                                    capture_output=True,
+                                    timeout=1.5,
+                                )
+                            except (subprocess.TimeoutExpired, OSError):
+                                pass
                     try:
                         os.kill(pid, signal.SIGWINCH)
                     except Exception:

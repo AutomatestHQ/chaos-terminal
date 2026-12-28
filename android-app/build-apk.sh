@@ -630,10 +630,13 @@ if explicit_redirect_scheme and explicit_redirect_scheme != "io.shafthq.chaoster
 elif oauth_client_id and not oauth_client_id.startswith(("chaosterm-", "unsealed-", "chaos-terminal-")) and not oauth_client_id.endswith(".example.invalid"):
     labels = oauth_client_id.split(".")
     if len(labels) >= 4 and all(labels):
-        prefix = labels[0]
-        if not re.fullmatch(r"[A-Za-z0-9._-]+", prefix):
-            raise SystemExit(f"ERROR: Invalid characters in OIDC_CLIENT_ID prefix: {prefix!r}")
-        rev_scheme = ".".join(reversed(labels))
+        for lbl in labels:
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", lbl):
+                raise SystemExit(f"ERROR: Invalid characters in OIDC_CLIENT_ID label: {lbl!r}")
+        candidate_rev = ".".join(reversed(labels))
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9+._-]*", candidate_rev):
+            raise SystemExit(f"ERROR: Derived OIDC redirect scheme is invalid: {candidate_rev!r}")
+        rev_scheme = candidate_rev
 
 if rev_scheme and rev_scheme not in xml:
     anchor = 'android:scheme="io.shafthq.chaosterm.android" />'

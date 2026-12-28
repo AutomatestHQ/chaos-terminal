@@ -256,8 +256,24 @@ public final class DeepLinkReviewUriValidator {
                     nextSpki = value.isEmpty() ? "" : validateHex64(value, "next_spki");
                     break;
                 case "wss":
-                    if (!value.isEmpty() && !value.startsWith("wss://")) {
-                        throw new IllegalArgumentException("connect wss endpoint must use wss://");
+                    if (!value.isEmpty()) {
+                        if (value.length() > 512) {
+                            throw new IllegalArgumentException("connect wss endpoint exceeds 512 chars");
+                        }
+                        URI wssUri;
+                        try {
+                            wssUri = URI.create(value);
+                        } catch (IllegalArgumentException ex) {
+                            throw new IllegalArgumentException("connect wss endpoint is malformed");
+                        }
+                        if (!"wss".equalsIgnoreCase(wssUri.getScheme())
+                                || wssUri.getHost() == null
+                                || wssUri.getHost().isEmpty()
+                                || wssUri.getRawUserInfo() != null
+                                || wssUri.getRawFragment() != null) {
+                            throw new IllegalArgumentException(
+                                    "connect wss endpoint must be a valid wss://host URI without userinfo or fragment");
+                        }
                     }
                     wss = value;
                     break;

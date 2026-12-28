@@ -640,13 +640,18 @@ public final class BuildLockConfig {
 
     public Set<String> allAllowedClientSpkiSha256Hex() {
         Set<String> pins = new LinkedHashSet<>();
-        pins.add(pinnedClientSpkiSha256Hex);
+        if (!deviceAllowlist.isSpkiRevokedConstantTime(pinnedClientSpkiSha256Hex)) {
+            pins.add(pinnedClientSpkiSha256Hex);
+        }
         pins.addAll(deviceAllowlist.activeSpkiPins());
         return Collections.unmodifiableSet(pins);
     }
 
     public boolean matchesAllowedClientSpkiConstantTime(String candidateSpkiHex) {
         if (candidateSpkiHex == null || candidateSpkiHex.isBlank()) {
+            return false;
+        }
+        if (deviceAllowlist.isSpkiRevokedConstantTime(candidateSpkiHex)) {
             return false;
         }
         boolean scalarMatch = LockHashEngine.constantTimeEqualsHex(candidateSpkiHex, pinnedClientSpkiSha256Hex);
@@ -658,7 +663,9 @@ public final class BuildLockConfig {
         if (candidateSealHashHex == null || candidateSealHashHex.isBlank()) {
             return false;
         }
-        boolean scalarMatch = LockHashEngine.constantTimeEqualsHex(candidateSealHashHex, allowedPhoneDeviceHash);
+        boolean scalarActive = !deviceAllowlist.isSpkiRevokedConstantTime(pinnedClientSpkiSha256Hex);
+        boolean scalarMatch = scalarActive
+                && LockHashEngine.constantTimeEqualsHex(candidateSealHashHex, allowedPhoneDeviceHash);
         boolean multiMatch = deviceAllowlist.matchesAnyActiveDeviceSealHashConstantTime(candidateSealHashHex);
         return scalarMatch || multiMatch;
     }
@@ -667,7 +674,8 @@ public final class BuildLockConfig {
         if (rawSeal == null || rawSeal.isBlank()) {
             return false;
         }
-        boolean scalarMatch = LockHashEngine.matchesConstantTime(
+        boolean scalarActive = !deviceAllowlist.isSpkiRevokedConstantTime(pinnedClientSpkiSha256Hex);
+        boolean scalarMatch = scalarActive && LockHashEngine.matchesConstantTime(
                 installationSaltHex, rawSeal, allowedPhoneDeviceHash, pbkdf2Iterations);
         boolean multiMatch = deviceAllowlist.matchesAnyActiveDeviceSealRawConstantTime(
                 installationSaltHex, rawSeal, pbkdf2Iterations);
@@ -678,11 +686,108 @@ public final class BuildLockConfig {
         if (normalizedMac == null || normalizedMac.isBlank()) {
             return false;
         }
-        boolean scalarMatch = LockHashEngine.matchesConstantTime(
+        boolean scalarActive = !deviceAllowlist.isSpkiRevokedConstantTime(pinnedClientSpkiSha256Hex);
+        boolean scalarMatch = scalarActive && LockHashEngine.matchesConstantTime(
                 installationSaltHex, normalizedMac, allowedPhoneMacHash, pbkdf2Iterations);
         boolean multiMatch = deviceAllowlist.matchesAnyActiveMacConstantTime(
                 installationSaltHex, normalizedMac, pbkdf2Iterations);
         return scalarMatch || multiMatch;
+    }
+
+    /**
+     * Peer-bound device seal hash verification: binds the authenticated peer leaf SPKI to its
+     * own allowlist record (or scalar primary record) so Device A cannot reuse Device B's seal.
+     */
+    public boolean matchesDeviceSealHashForPeerConstantTime(
+            String peerLeafSpkiHex, String candidateSealHashHex) {
+        if (peerLeafSpkiHex == null
+                || peerLeafSpkiHex.isBlank()
+                || candidateSealHashHex == null
+                || candidateSealHashHex.isBlank()) {
+            return false;
+        }
+        if (deviceAllowlist.isSpkiRevokedConstantTime(peerLeafSpkiHex)) {
+            return false;
+        }
+        java.util.Optional<MultiDeviceAllowlistStore.PairedDevice> peerEntry =
+                deviceAllowlist.findActiveBySpkiConstantTime(peerLeafSpkiHex);
+        boolean isScalarPeer =
+                LockHashEngine.constantTimeEqualsHex(peerLeafSpkiHex, pinnedClientSpkiSha256Hex);
+        if (peerEntry.isPresent()) {
+            String expectedSeal = peerEntry.get().deviceSealHashHex();
+            if (!expectedSeal.isEmpty()) {
+                return LockHashEngine.constantTimeEqualsHex(candidateSealHashHex, expectedSeal);
+            }
+            return isScalarPeer
+                    && LockHashEngine.constantTimeEqualsHex(candidateSealHashHex, allowedPhoneDeviceHash);
+        }
+        return isScalarPeer
+                && LockHashEngine.constantTimeEqualsHex(candidateSealHashHex, allowedPhoneDeviceHash);
+    }
+
+    /**
+     * Peer-bound raw device seal verification for unlocked development builds.
+     */
+    public boolean matchesDeviceSealRawForPeerConstantTime(String peerLeafSpkiHex, String rawSeal) {
+        if (peerLeafSpkiHex == null
+                || peerLeafSpkiHex.isBlank()
+                || rawSeal == null
+                || rawSeal.isBlank()) {
+            return false;
+        }
+        if (deviceAllowlist.isSpkiRevokedConstantTime(peerLeafSpkiHex)) {
+            return false;
+        }
+        java.util.Optional<MultiDeviceAllowlistStore.PairedDevice> peerEntry =
+                deviceAllowlist.findActiveBySpkiConstantTime(peerLeafSpkiHex);
+        boolean isScalarPeer =
+                LockHashEngine.constantTimeEqualsHex(peerLeafSpkiHex, pinnedClientSpkiSha256Hex);
+        if (peerEntry.isPresent()) {
+            String expectedSeal = peerEntry.get().deviceSealHashHex();
+            if (!expectedSeal.isEmpty()) {
+                return LockHashEngine.matchesConstantTime(
+                        installationSaltHex, rawSeal, expectedSeal, pbkdf2Iterations);
+            }
+            return isScalarPeer
+                    && LockHashEngine.matchesConstantTime(
+                            installationSaltHex, rawSeal, allowedPhoneDeviceHash, pbkdf2Iterations);
+        }
+        return isScalarPeer
+                && LockHashEngine.matchesConstantTime(
+                        installationSaltHex, rawSeal, allowedPhoneDeviceHash, pbkdf2Iterations);
+    }
+
+    /**
+     * Peer-bound Layer-2 MAC verification: binds the authenticated peer leaf SPKI to its own MAC
+     * hash (or scalar primary record) so Device A cannot connect over LAN using Device B's MAC.
+     */
+    public boolean matchesPhoneMacForPeerConstantTime(String peerLeafSpkiHex, String normalizedMac) {
+        if (peerLeafSpkiHex == null
+                || peerLeafSpkiHex.isBlank()
+                || normalizedMac == null
+                || normalizedMac.isBlank()) {
+            return false;
+        }
+        if (deviceAllowlist.isSpkiRevokedConstantTime(peerLeafSpkiHex)) {
+            return false;
+        }
+        java.util.Optional<MultiDeviceAllowlistStore.PairedDevice> peerEntry =
+                deviceAllowlist.findActiveBySpkiConstantTime(peerLeafSpkiHex);
+        boolean isScalarPeer =
+                LockHashEngine.constantTimeEqualsHex(peerLeafSpkiHex, pinnedClientSpkiSha256Hex);
+        if (peerEntry.isPresent()) {
+            String expectedMac = peerEntry.get().macHashHex();
+            if (!expectedMac.isEmpty()) {
+                return LockHashEngine.matchesConstantTime(
+                        installationSaltHex, normalizedMac, expectedMac, pbkdf2Iterations);
+            }
+            return isScalarPeer
+                    && LockHashEngine.matchesConstantTime(
+                            installationSaltHex, normalizedMac, allowedPhoneMacHash, pbkdf2Iterations);
+        }
+        return isScalarPeer
+                && LockHashEngine.matchesConstantTime(
+                        installationSaltHex, normalizedMac, allowedPhoneMacHash, pbkdf2Iterations);
     }
 
     public BuildLockConfig withOidcEndpoints(String nextIssuer, String nextJwksUri) {

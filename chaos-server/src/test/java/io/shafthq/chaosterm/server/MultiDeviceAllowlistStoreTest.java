@@ -96,7 +96,25 @@ public final class MultiDeviceAllowlistStoreTest {
                 Files.setPosixFilePermissions(devicesFile, PosixFilePermissions.fromString("rw-r-----"));
                 Assert.expectThrows(
                         SecurityException.class, () -> MultiDeviceAllowlistStore.loadStrict(devicesFile));
+                Files.setPosixFilePermissions(devicesFile, PosixFilePermissions.fromString("rw-------"));
             }
+
+            // Empty file or missing 'devices' array fails closed (P3 #2)
+            Path emptyDevices = tmp.resolve("empty-devices.json");
+            Files.writeString(emptyDevices, "   \n", StandardCharsets.UTF_8);
+            if (Files.getFileStore(emptyDevices).supportsFileAttributeView("posix")) {
+                Files.setPosixFilePermissions(emptyDevices, PosixFilePermissions.fromString("rw-------"));
+            }
+            Assert.expectThrows(
+                    SecurityException.class, () -> MultiDeviceAllowlistStore.loadStrict(emptyDevices));
+
+            Path missingArray = tmp.resolve("missing-array.json");
+            Files.writeString(missingArray, "{\"schemaVersion\":1}\n", StandardCharsets.UTF_8);
+            if (Files.getFileStore(missingArray).supportsFileAttributeView("posix")) {
+                Files.setPosixFilePermissions(missingArray, PosixFilePermissions.fromString("rw-------"));
+            }
+            Assert.expectThrows(
+                    SecurityException.class, () -> MultiDeviceAllowlistStore.loadStrict(missingArray));
         } finally {
             deleteRecursively(tmp);
         }
@@ -146,6 +164,53 @@ public final class MultiDeviceAllowlistStoreTest {
         Assert.assertTrue(cfg.matchesAllowedPhoneMacConstantTime("aa:bb:cc:dd:ee:09"));
         Assert.assertTrue(cfg.matchesAllowedDeviceSealHashConstantTime("22".repeat(32)));
         Assert.assertTrue(cfg.matchesAllowedDeviceSealHashConstantTime(extraSealHash));
+
+        // P1 #2: Peer-bound verification blocks cross-device seal and MAC mix-and-match
+        Assert.assertTrue(cfg.matchesDeviceSealHashForPeerConstantTime(SPKI_A, "22".repeat(32)));
+        Assert.assertFalse(cfg.matchesDeviceSealHashForPeerConstantTime(SPKI_A, extraSealHash));
+        Assert.assertTrue(cfg.matchesDeviceSealHashForPeerConstantTime(SPKI_B, extraSealHash));
+        Assert.assertFalse(cfg.matchesDeviceSealHashForPeerConstantTime(SPKI_B, "22".repeat(32)));
+        Assert.assertTrue(cfg.matchesPhoneMacForPeerConstantTime(SPKI_A, "aa:bb:cc:dd:ee:01"));
+        Assert.assertFalse(cfg.matchesPhoneMacForPeerConstantTime(SPKI_A, "aa:bb:cc:dd:ee:09"));
+        Assert.assertTrue(cfg.matchesPhoneMacForPeerConstantTime(SPKI_B, "aa:bb:cc:dd:ee:09"));
+        Assert.assertFalse(cfg.matchesPhoneMacForPeerConstantTime(SPKI_B, "aa:bb:cc:dd:ee:01"));
+
+        // P1 #2: Revoking primary scalar SPKI in devices.json subtracts it from scalar + multi matchers
+        MultiDeviceAllowlistStore revokedPrimaryStore = MultiDeviceAllowlistStore.inMemory(List.of(
+                new MultiDeviceAllowlistStore.PairedDevice(
+                        "dev-primary-" + SPKI_A.substring(0, 12),
+                        "Revoked Primary",
+                        "android",
+                        SPKI_A,
+                        "22".repeat(32),
+                        scalarMacHash,
+                        1_700_000_000_000L,
+                        true),
+                new MultiDeviceAllowlistStore.PairedDevice(
+                        "dev-extra-" + SPKI_B.substring(0, 12),
+                        "Second Phone",
+                        "android",
+                        SPKI_B,
+                        extraSealHash,
+                        extraMacHash,
+                        1_700_000_000_001L,
+                        false)));
+        BuildLockConfig revokedCfg = BuildLockConfig.fromLockedProperties(legacyProps, revokedPrimaryStore);
+        Assert.assertFalse(revokedCfg.allAllowedClientSpkiSha256Hex().contains(SPKI_A));
+        Assert.assertTrue(revokedCfg.allAllowedClientSpkiSha256Hex().contains(SPKI_B));
+        Assert.assertFalse(revokedCfg.matchesAllowedClientSpkiConstantTime(SPKI_A));
+        Assert.assertFalse(revokedCfg.matchesDeviceSealHashForPeerConstantTime(SPKI_A, "22".repeat(32)));
+        Assert.assertFalse(revokedCfg.matchesPhoneMacForPeerConstantTime(SPKI_A, "aa:bb:cc:dd:ee:01"));
+        Assert.assertFalse(revokedCfg.matchesAllowedPhoneMacConstantTime("aa:bb:cc:dd:ee:01"));
+        Assert.assertTrue(revokedCfg.matchesAllowedClientSpkiConstantTime(SPKI_B));
+
+        // P2 #4: OidcTokenVerifier rejects non-https or hostless JWKS URIs
+        Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> new OidcTokenVerifier(cfg.withOidcEndpoints("https://idp.example.invalid", "http://idp.example.invalid/jwks")));
+        Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> new OidcTokenVerifier(cfg.withOidcEndpoints("https://idp.example.invalid", "https:///no-host")));
     }
 
     @Test
@@ -191,6 +256,8 @@ public final class MultiDeviceAllowlistStoreTest {
                     new PrintStream(err3, true, StandardCharsets.UTF_8));
             Assert.assertEquals(rcRevoke, ChaosDaemonMain.EX_OK, err3.toString(StandardCharsets.UTF_8));
             Assert.assertTrue(out3.toString(StandardCharsets.UTF_8).contains("\"revoked\":true"));
+            Assert.assertTrue(out3.toString(StandardCharsets.UTF_8).contains("\"restartRequired\":true"));
+            Assert.assertTrue(err3.toString(StandardCharsets.UTF_8).contains("restart"));
 
             // Verify CTFM peer handoff frame round-trips neutrally
             FleetMeshPeerHandoffFrame frame = new FleetMeshPeerHandoffFrame(

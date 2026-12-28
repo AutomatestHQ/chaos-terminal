@@ -1534,9 +1534,17 @@ def main(argv: list[str] | None = None) -> int:
                 if " " in oauth_client_id or "/" in oauth_client_id:
                     raise ValueError("--oauth-client-id must be a valid OIDC client ID.")
                 oauth_labels = oauth_client_id.split(".")
-                oauth_prefix = oauth_labels[0]
-                if not oauth_prefix or not re.fullmatch(r"[A-Za-z0-9._-]+", oauth_prefix):
-                    raise ValueError(f"Invalid characters in --oauth-client-id prefix: {oauth_prefix!r}.")
+                if not oauth_labels or not all(oauth_labels):
+                    raise ValueError("--oauth-client-id must not contain empty dot-separated labels.")
+                for lbl in oauth_labels:
+                    if not re.fullmatch(r"[A-Za-z0-9_-]+", lbl):
+                        raise ValueError(f"Invalid characters in --oauth-client-id label: {lbl!r}.")
+                if len(oauth_labels) >= 4:
+                    derived_rev = ".".join(reversed(oauth_labels))
+                    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9+._-]*", derived_rev):
+                        raise ValueError(
+                            f"Derived OIDC redirect scheme from --oauth-client-id is invalid: {derived_rev!r}."
+                        )
 
             project_root = args.project_root.resolve()
             if args.config_only:

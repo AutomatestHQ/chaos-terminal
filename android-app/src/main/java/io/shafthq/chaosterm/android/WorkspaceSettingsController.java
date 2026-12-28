@@ -848,12 +848,11 @@ final class WorkspaceSettingsController {
                             ServerProfileStore.HostProfile added =
                                     profileStore.upsertFromConnectUri(raw);
                             deviceGuard.saveLanEndpoint(added.lanHost(), added.lanPort());
-                            if (!added.internetEndpoint().isEmpty()) {
-                                deviceGuard.saveInternetWssEndpoint(added.internetEndpoint());
-                            }
+                            deviceGuard.saveInternetWssEndpoint(added.internetEndpoint());
                             wsClient.switchTargetHostProfile(added);
                             lanHostField.setText(added.lanHost());
                             lanPortField.setText(Integer.toString(added.lanPort()));
+                            internetWssField.setText(added.internetEndpoint());
                             Toast.makeText(
                                             activity,
                                             "Added host profile: " + added.displayName(),
@@ -868,6 +867,8 @@ final class WorkspaceSettingsController {
                                 lanHostField.setText(added.lanHost());
                                 lanPortField.setText(Integer.toString(added.lanPort()));
                             }
+                            deviceGuard.saveInternetWssEndpoint(added.internetEndpoint());
+                            internetWssField.setText(added.internetEndpoint());
                             wsClient.switchTargetHostProfile(added);
                             Toast.makeText(
                                             activity,
