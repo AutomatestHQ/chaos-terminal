@@ -216,6 +216,9 @@ public final class ThemePaletteTest {
         Assertions.assertThat(ThemePalette.LIGHT.cmdBubbleFg).isEqualTo(0xFF00335C);
         Assertions.assertThat(ThemePalette.LIGHT.modOffBorder).isEqualTo(0xFF526378);
         Assertions.assertThat(ThemePalette.LIGHT.jumpPillFill).isEqualTo(0xFFC4162A);
+        Assertions.assertThat(contrastRatio(ThemePalette.LIGHT.jumpPillFill, ThemePalette.LIGHT.bgVoid) >= 3.0).isTrue();
+        Assertions.assertThat(contrastRatio(ThemePalette.LIGHT.jumpPillFill, ThemePalette.LIGHT.bgElevated) >= 3.0).isTrue();
+        Assertions.assertThat(contrastRatio(ThemePalette.LIGHT.jumpPillFill, ThemePalette.LIGHT.rawCyanTint) >= 3.0).isTrue();
         Assertions.assertThat(ThemePalette.LIGHT.red).isEqualTo(0xFFC4162A);
 
         Set<Integer> forbiddenRgb =
@@ -355,37 +358,81 @@ public final class ThemePaletteTest {
                 Files.readString(
                         resolveAndroidMainRoot()
                                 .resolve("java/io/shafthq/chaosterm/android/TerminalKeyDockController.java"));
-        Assertions.assertThat(dockSrc.contains("roundedSurface(pal.deepIonTint, dp(12), dp(1), pal.accentCyan)")).isFalse();
-        Assertions.assertThat(dockSrc.contains("roundedSurface(pal.deepIonTint, dp(10), dp(1), pal.accentCyan)")).isFalse();
-        Assertions.assertThat(dockSrc.contains("roundedSurface(pal.bgCarbon, dp(10), dp(1), pal.accentCyan)")).isFalse();
-        Assertions.assertThat(dockSrc.contains("roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border)")).isTrue();
-        Assertions.assertThat(dockSrc.contains("roundedSurface(pal.bgCarbon, dp(10), dp(1), pal.border)")).isTrue();
-        Assertions.assertThat(dockSrc.contains("curPal.accentBlue")).isFalse();
-        Assertions.assertThat(dockSrc.contains("rawInputMode ? curPal.accentCyan : curPal.modOffBorder")).isTrue();
-        Assertions.assertThat(dockSrc.contains("roundedSurface(pal.bgCarbon, dp(12), dp(1), strokeColor)")).isFalse();
-        Assertions.assertThat(dockSrc.contains("roundedSurface(pal.bgCarbon, dp(12), dp(1), pal.border)")).isTrue();
-        Assertions.assertThat(dockSrc.contains("bg.setStroke(Math.max(2, dp(2)), pal.accentCyan);")).isFalse();
-        Assertions.assertThat(dockSrc.contains("bg.setStroke(Math.max(2, dp(2)), pal.textPrimary);")).isFalse();
-        Assertions.assertThat(dockSrc.contains("bypass ? pal.accentCyan : pal.modOffBorder")).isFalse();
-        Assertions.assertThat(dockSrc.contains("expanded ? pal.accentCyan : pal.border")).isFalse();
-        Assertions.assertThat(dockSrc.contains("fnTrayExpanded ? pal.accentCyan : pal.border")).isFalse();
-        Assertions.assertThat(dockSrc.contains("rawInputMode ? pal.accentCyan : pal.border")).isFalse();
-        Assertions.assertThat(dockSrc.contains("bg.setStroke(Math.max(2, dp(2)), pal.modOffBorder);")).isTrue();
-        Assertions.assertThat(dockSrc.contains("bg.setStroke(dp(1), pal.border);")).isTrue();
+        String armedBuild =
+                extractBracedBlock(dockSrc, "LinearLayout buildArmedChordHudOverlay()");
+        String echoBuild =
+                extractBracedBlock(dockSrc, "TextView buildLastCommandEchoChipOverlay()");
+        String attachChip =
+                extractBracedBlock(
+                        dockSrc,
+                        "private View buildAttachmentChipView(\n"
+                                + "            PendingAttachmentTrayState.PendingAttachment att, ThemePalette pal)");
+        String selectBlock = extractBracedBlock(dockSrc, "void refreshSelectTextChip()");
+        String fnBlock = extractBracedBlock(dockSrc, "void setFnTrayExpanded(boolean expanded)");
+        String bubbleBlock = extractBracedBlock(dockSrc, "void syncComposerBubbleStroke()");
+        String modBlock =
+                extractBracedBlock(
+                        dockSrc,
+                        "private void styleModifierChip(\n"
+                                + "            TextView btn,\n"
+                                + "            GradientDrawable bg,\n"
+                                + "            String baseLabel,\n"
+                                + "            ModifierStateMachine.State state)");
+        String applyBlock = extractBracedBlock(dockSrc, "void applyTheme(ThemePalette pal)");
 
-        Set<String> allowedChromeSizes = Set.of("11f", "12.5f", "14f", "16f");
+        String hudSurface = "roundedSurface(pal.bgElevated, dp(12), dp(1), pal.modOffBorder)";
+        String imeBtnSurface = "roundedSurface(pal.bgCarbon, dp(10), dp(1), pal.modOffBorder)";
+        Assertions.assertThat(armedBuild.contains(hudSurface)).isTrue();
+        Assertions.assertThat(applyBlock.contains(hudSurface)).isTrue();
+        Assertions.assertThat(armedBuild.contains(imeBtnSurface)).isTrue();
+        Assertions.assertThat(applyBlock.contains(imeBtnSurface)).isTrue();
+        Assertions.assertThat(armedBuild.contains("dp(1), pal.accentCyan)")).isFalse();
+        Assertions.assertThat(applyBlock.contains("dp(1), pal.accentCyan)")).isFalse();
+
+        Assertions.assertThat(echoBuild.contains("lastCommandEchoChip.setTextColor(pal.textPrimary);")).isTrue();
+        Assertions.assertThat(applyBlock.contains("lastCommandEchoChip.setTextColor(pal.textPrimary);")).isTrue();
+        String echoSurface = "roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border)";
+        Assertions.assertThat(echoBuild.contains(echoSurface)).isTrue();
+        Assertions.assertThat(applyBlock.contains(echoSurface)).isTrue();
+
+        Assertions.assertThat(attachChip.contains("roundedSurface(pal.bgCarbon, dp(12), dp(1), pal.modOffBorder)")).isTrue();
+        Assertions.assertThat(attachChip.contains("badge.setSingleLine(true);")).isTrue();
+        Assertions.assertThat(attachChip.contains("badge.setIncludeFontPadding(false);")).isTrue();
+        Assertions.assertThat(attachChip.contains("badge.setPadding(0, 0, 0, 0);")).isTrue();
+
+        Assertions.assertThat(bubbleBlock.contains("curPal.accentBlue")).isFalse();
+        Assertions.assertThat(bubbleBlock.contains("rawInputMode ? curPal.accentCyan : curPal.modOffBorder")).isTrue();
+
+        Assertions.assertThat(selectBlock.contains("selectTextChipBg.setStroke(bypass ? Math.max(2, dp(2)) : dp(1), pal.modOffBorder);")).isTrue();
+        Assertions.assertThat(fnBlock.contains("expanded ? pal.modOffBorder : pal.border")).isTrue();
+        Assertions.assertThat(applyBlock.contains("fnTrayExpanded ? pal.modOffBorder : pal.border")).isTrue();
+        Assertions.assertThat(applyBlock.contains("rawInputMode ? pal.modOffBorder : pal.border")).isTrue();
+        Assertions.assertThat(fnBlock.contains("pal.accentCyan : pal.border")).isFalse();
+        Assertions.assertThat(applyBlock.contains("pal.accentCyan : pal.border")).isFalse();
+        Assertions.assertThat(modBlock.contains("bg.setStroke(Math.max(2, dp(2)), pal.modOffBorder);")).isTrue();
+        Assertions.assertThat(modBlock.contains("bg.setStroke(0, 0);")).isTrue();
+        Assertions.assertThat(modBlock.contains("bg.setStroke(Math.max(2, dp(2)), pal.accentCyan);")).isFalse();
+        Assertions.assertThat(modBlock.contains("bg.setStroke(Math.max(2, dp(2)), pal.textPrimary);")).isFalse();
+
+        Set<String> allowedChromeSizes = Set.of("11f", "12.5f", "14f");
+        Set<String> iconGlyphViews = Set.of("lineAttachBtn", "removeBtn");
         Matcher textSizeMatcher =
-                Pattern.compile("setTextSize\\(TypedValue\\.COMPLEX_UNIT_SP,\\s*([0-9.]+f)\\)")
+                Pattern.compile("([A-Za-z0-9_]+)\\.setTextSize\\(TypedValue\\.COMPLEX_UNIT_SP,\\s*([^)]+)\\)")
                         .matcher(dockSrc);
         int count = 0;
         while (textSizeMatcher.find()) {
             count++;
-            String sz = textSizeMatcher.group(1);
-            Assertions.assertThat(allowedChromeSizes.contains(sz))
-                    .as("%s", "Unexpected chrome text size " + sz + " in TerminalKeyDockController")
-                    .isTrue();
+            String view = textSizeMatcher.group(1);
+            String sz = textSizeMatcher.group(2).trim();
+            if (iconGlyphViews.contains(view)) {
+                Assertions.assertThat(sz).as("%s", "Icon glyph " + view + " textSize").isEqualTo("16f");
+            } else {
+                Assertions.assertThat(allowedChromeSizes.contains(sz))
+                        .as("%s", "Unexpected chrome text size " + sz + " on " + view)
+                        .isTrue();
+            }
         }
-        Assertions.assertThat(count).isGreaterThanOrEqualTo(15);
+        Assertions.assertThat(count).isEqualTo(17);
     }
 
     private static String extractBracedBlock(String src, String header) {

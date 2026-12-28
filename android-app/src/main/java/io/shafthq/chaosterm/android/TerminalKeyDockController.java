@@ -577,7 +577,7 @@ final class TerminalKeyDockController {
         armedChordHudRow.setPadding(dp(10), dp(2), dp(6), dp(2));
         armedChordHudRow.setElevation(dp(8));
         armedChordHudRow.setBackground(
-                TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border));
+                TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.modOffBorder));
         armedChordHudRow.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         armedChordHudRow.setVisibility(View.GONE);
 
@@ -604,7 +604,7 @@ final class TerminalKeyDockController {
         armedChordSummonImeBtn.setMinimumHeight(dp(48));
         armedChordSummonImeBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
         armedChordSummonImeBtn.setBackground(
-                TerminalUiKit.roundedSurface(pal.bgCarbon, dp(10), dp(1), pal.border));
+                TerminalUiKit.roundedSurface(pal.bgCarbon, dp(10), dp(1), pal.modOffBorder));
         armedChordSummonImeBtn.setContentDescription(
                 "Show soft keyboard to complete armed key chord");
         armedChordSummonImeBtn.setVisibility(View.GONE);
@@ -638,7 +638,7 @@ final class TerminalKeyDockController {
     TextView buildLastCommandEchoChipOverlay() {
         ThemePalette pal = host.currentPalette();
         lastCommandEchoChip = new TextView(activity);
-        lastCommandEchoChip.setTextColor(pal.accentCyan);
+        lastCommandEchoChip.setTextColor(pal.textPrimary);
         lastCommandEchoChip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         lastCommandEchoChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         lastCommandEchoChip.setGravity(Gravity.CENTER_VERTICAL);
@@ -649,7 +649,7 @@ final class TerminalKeyDockController {
         lastCommandEchoChip.setPadding(dp(12), dp(6), dp(12), dp(6));
         lastCommandEchoChip.setElevation(dp(7));
         lastCommandEchoChip.setBackground(
-                TerminalUiKit.roundedSurface(pal.bgCarbon, dp(12), dp(1), pal.border));
+                TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border));
         lastCommandEchoChip.setContentDescription("Last sent command. Tap to dismiss");
         lastCommandEchoChip.setVisibility(View.GONE);
         lastCommandEchoChip.setOnClickListener(v -> dismissCommandEchoChipImmediate());
@@ -1910,7 +1910,7 @@ final class TerminalKeyDockController {
                 btn.setText(baseLabel + " 🔒");
                 btn.setTextColor(pal.isLight ? 0xFFFFFFFF : pal.bgVoid);
                 bg.setColor(pal.accentCyan);
-                bg.setStroke(dp(1), pal.border);
+                bg.setStroke(0, 0);
             }
         }
         applyModifierAccessibilityState(btn, baseLabel, state);
@@ -3028,7 +3028,8 @@ final class TerminalKeyDockController {
         chip.setOrientation(LinearLayout.HORIZONTAL);
         chip.setGravity(Gravity.CENTER_VERTICAL);
         chip.setPadding(dp(6), dp(4), dp(2), dp(4));
-        chip.setBackground(TerminalUiKit.roundedSurface(pal.bgCarbon, dp(12), dp(1), pal.border));
+        chip.setBackground(
+                TerminalUiKit.roundedSurface(pal.bgCarbon, dp(12), dp(1), pal.modOffBorder));
         chip.setClickable(true);
         chip.setFocusable(true);
         chip.setContentDescription(
@@ -3069,6 +3070,10 @@ final class TerminalKeyDockController {
             badge.setTextColor(pal.accentCyan);
             badge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
             badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            badge.setSingleLine(true);
+            badge.setEllipsize(TextUtils.TruncateAt.END);
+            badge.setIncludeFontPadding(false);
+            badge.setPadding(0, 0, 0, 0);
             badge.setGravity(Gravity.CENTER);
             badge.setBackground(
                     TerminalUiKit.roundedSurface(pal.deepIonTint, dp(8), dp(1), pal.border));
@@ -3580,7 +3585,7 @@ final class TerminalKeyDockController {
         restyleRawChip(rawEnterChip, pal, pal.accentCyan);
         if (armedChordHudRow != null) {
             armedChordHudRow.setBackground(
-                    TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border));
+                    TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.modOffBorder));
         }
         if (armedChordHudLabel != null) {
             armedChordHudLabel.setTextColor(pal.accentCyan);
@@ -3588,7 +3593,7 @@ final class TerminalKeyDockController {
         if (armedChordSummonImeBtn != null) {
             armedChordSummonImeBtn.setTextColor(pal.accentCyan);
             armedChordSummonImeBtn.setBackground(
-                    TerminalUiKit.roundedSurface(pal.bgCarbon, dp(10), dp(1), pal.border));
+                    TerminalUiKit.roundedSurface(pal.bgCarbon, dp(10), dp(1), pal.modOffBorder));
         }
         if (armedChordClearBtn != null) {
             armedChordClearBtn.setTextColor(pal.textPrimary);
