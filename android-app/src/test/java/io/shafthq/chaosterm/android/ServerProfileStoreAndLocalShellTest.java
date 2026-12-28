@@ -133,6 +133,86 @@ public final class ServerProfileStoreAndLocalShellTest {
     }
 
     @Test
+    public void rejectsNextSpkiPinHijackWhileAllowingPrimaryAndPrePinnedNextPromotion() {
+        ServerProfileStore store = new ServerProfileStore(inMemoryBacking(), null);
+        String existingPrimary = SPKI_1;
+        String existingNext = SPKI_2;
+        String attackerSpki = "ee".repeat(32);
+
+        // Seed host with existing primary + pre-pinned next SPKI
+        String initialConnect =
+                "chaosterm://connect?host=192.168.10.50&port=9443&spki="
+                        + existingPrimary
+                        + "&next_spki="
+                        + existingNext
+                        + "&name=Primary+Box&os=linux";
+        ServerProfileStore.HostProfile seeded = store.upsertFromConnectUri(initialConnect);
+        Assert.assertEquals(seeded.serverSpkiSha256Hex(), existingPrimary);
+        Assert.assertEquals(seeded.nextServerSpkiSha256Hex(), existingNext);
+
+        // Attack 1: connect URI places attacker in primary `spki` and victim's primary in `next_spki`
+        String hijackPrimaryConnect =
+                "chaosterm://connect?host=192.168.10.50&port=9443&spki="
+                        + attackerSpki
+                        + "&next_spki="
+                        + existingPrimary;
+        Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> store.upsertFromConnectUri(hijackPrimaryConnect));
+
+        // Attack 2: connect URI places attacker in primary `spki` and victim's pre-pinned next in `next_spki`
+        String hijackNextConnect =
+                "chaosterm://connect?host=192.168.10.50&port=9443&spki="
+                        + attackerSpki
+                        + "&next_spki="
+                        + existingNext;
+        Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> store.upsertFromConnectUri(hijackNextConnect));
+
+        // Attack 3 & 4: identical attacks via chaosterm://pair/v1 intake
+        String hijackPrimaryPair =
+                SingleQrPairingCodec.encode(
+                        new SingleQrPairingCodec.Payload(
+                                attackerSpki, existingPrimary, CLIENT_SPKI, "chaosterm", "192.168.10.50", 9443));
+        Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> SingleQrPairingIntake.acceptMultiHostPayload(hijackPrimaryPair, store, null, null));
+
+        String hijackNextPair =
+                SingleQrPairingCodec.encode(
+                        new SingleQrPairingCodec.Payload(
+                                attackerSpki, existingNext, CLIENT_SPKI, "chaosterm", "192.168.10.50", 9443));
+        Assert.expectThrows(
+                IllegalArgumentException.class,
+                () -> SingleQrPairingIntake.acceptMultiHostPayload(hijackNextPair, store, null, null));
+
+        // Stored primary pin must remain intact after all hijack attempts
+        Assert.assertEquals(
+                store.findById(seeded.profileId()).serverSpkiSha256Hex(), existingPrimary);
+
+        // Legitimate update 1: keep existing primary while updating pre-pinned next SPKI
+        String keepPrimaryConnect =
+                "chaosterm://connect?host=192.168.10.50&port=9443&spki="
+                        + existingPrimary
+                        + "&next_spki="
+                        + SPKI_3;
+        ServerProfileStore.HostProfile keptPrimary = store.upsertFromConnectUri(keepPrimaryConnect);
+        Assert.assertEquals(keptPrimary.serverSpkiSha256Hex(), existingPrimary);
+        Assert.assertEquals(keptPrimary.nextServerSpkiSha256Hex(), SPKI_3);
+
+        // Legitimate update 2: promote pre-pinned next SPKI (SPKI_3) to primary via pair/v1
+        String promoteNextPair =
+                SingleQrPairingCodec.encode(
+                        new SingleQrPairingCodec.Payload(
+                                SPKI_3, "", CLIENT_SPKI, "chaosterm", "192.168.10.50", 9443));
+        ServerProfileStore.HostProfile promoted =
+                SingleQrPairingIntake.acceptMultiHostPayload(promoteNextPair, store, null, null);
+        Assert.assertEquals(promoted.serverSpkiSha256Hex(), SPKI_3);
+        Assert.assertEquals(promoted.nextServerSpkiSha256Hex(), "");
+    }
+
+    @Test
     public void localDeviceShellRunsOfflineWithUtf8ResizeAndCleanTeardown() throws Exception {
         if (!new File("/bin/sh").canExecute() && !new File("/system/bin/sh").canExecute()) {
             return;

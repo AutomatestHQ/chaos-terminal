@@ -214,8 +214,7 @@ public final class ServerProfileStore {
         return null;
     }
 
-    static boolean preservesExistingHostPin(
-            HostProfile existing, String candidateSpkiHex, String candidateNextSpkiHex) {
+    static boolean preservesExistingHostPin(HostProfile existing, String candidateSpkiHex) {
         if (existing == null
                 || existing.serverSpkiSha256Hex().isEmpty()
                 || AndroidLockConfig.PINNED_CHAOS_SPKI_SHA256_HEX.equalsIgnoreCase(
@@ -223,20 +222,11 @@ public final class ServerProfileStore {
             return true;
         }
         String cand = candidateSpkiHex == null ? "" : candidateSpkiHex.trim();
-        String candNext = candidateNextSpkiHex == null ? "" : candidateNextSpkiHex.trim();
         if (cand.equalsIgnoreCase(existing.serverSpkiSha256Hex())) {
             return true;
         }
-        if (!existing.nextServerSpkiSha256Hex().isEmpty()
-                && cand.equalsIgnoreCase(existing.nextServerSpkiSha256Hex())) {
-            return true;
-        }
-        if (!candNext.isEmpty() && candNext.equalsIgnoreCase(existing.serverSpkiSha256Hex())) {
-            return true;
-        }
-        return !candNext.isEmpty()
-                && !existing.nextServerSpkiSha256Hex().isEmpty()
-                && candNext.equalsIgnoreCase(existing.nextServerSpkiSha256Hex());
+        return !existing.nextServerSpkiSha256Hex().isEmpty()
+                && cand.equalsIgnoreCase(existing.nextServerSpkiSha256Hex());
     }
 
     public synchronized HostProfile upsertProfile(HostProfile profile) {
@@ -259,7 +249,18 @@ public final class ServerProfileStore {
         Objects.requireNonNull(payload, "payload");
         String host = payload.host() == null ? "" : payload.host().trim();
         int port = payload.port() > 0 ? payload.port() : AndroidLockConfig.DEFAULT_CHAOS_PORT;
+        HostProfile existingByHost = findByHostIgnoreCase(host);
+        if (existingByHost != null
+                && !preservesExistingHostPin(existingByHost, payload.serverSpkiSha256Hex())) {
+            throw new IllegalArgumentException(
+                    "pairing URI pin does not preserve the sealed server pin for existing host");
+        }
         HostProfile existing = findMatchingHostOrPin(host, payload.serverSpkiSha256Hex());
+        if (existing != null
+                && !preservesExistingHostPin(existing, payload.serverSpkiSha256Hex())) {
+            throw new IllegalArgumentException(
+                    "pairing URI pin does not preserve the sealed server pin for existing host");
+        }
         String id =
                 existing != null
                         ? existing.profileId()
@@ -297,17 +298,13 @@ public final class ServerProfileStore {
                 DeepLinkReviewUriValidator.parseConnect(connectUri);
         HostProfile existingByHost = findByHostIgnoreCase(link.host());
         if (existingByHost != null
-                && !preservesExistingHostPin(
-                        existingByHost,
-                        link.serverSpkiSha256Hex(),
-                        link.nextServerSpkiSha256Hex())) {
+                && !preservesExistingHostPin(existingByHost, link.serverSpkiSha256Hex())) {
             throw new IllegalArgumentException(
                     "connect URI pin does not preserve the sealed server pin for existing host");
         }
         HostProfile existing = findMatchingHostOrPin(link.host(), link.serverSpkiSha256Hex());
         if (existing != null
-                && !preservesExistingHostPin(
-                        existing, link.serverSpkiSha256Hex(), link.nextServerSpkiSha256Hex())) {
+                && !preservesExistingHostPin(existing, link.serverSpkiSha256Hex())) {
             throw new IllegalArgumentException(
                     "connect URI pin does not preserve the sealed server pin for existing host");
         }

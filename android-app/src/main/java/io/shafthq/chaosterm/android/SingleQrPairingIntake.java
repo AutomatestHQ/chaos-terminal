@@ -67,9 +67,7 @@ public final class SingleQrPairingIntake {
         ServerProfileStore.HostProfile existingByHost = store.findByHostIgnoreCase(payload.host());
         if (existingByHost != null
                 && !ServerProfileStore.preservesExistingHostPin(
-                        existingByHost,
-                        payload.serverSpkiSha256Hex(),
-                        payload.nextServerSpkiSha256Hex())) {
+                        existingByHost, payload.serverSpkiSha256Hex())) {
             throw new IllegalArgumentException(
                     "pairing URI pin does not preserve the sealed server pin for existing host");
         }
@@ -77,9 +75,7 @@ public final class SingleQrPairingIntake {
                 store.findMatchingHostOrPin(payload.host(), payload.serverSpkiSha256Hex());
         if (existing != null
                 && !ServerProfileStore.preservesExistingHostPin(
-                        existing,
-                        payload.serverSpkiSha256Hex(),
-                        payload.nextServerSpkiSha256Hex())) {
+                        existing, payload.serverSpkiSha256Hex())) {
             throw new IllegalArgumentException(
                     "pairing URI pin does not preserve the sealed server pin for existing host");
         }
