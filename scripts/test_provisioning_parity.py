@@ -1874,14 +1874,25 @@ class ProvisioningParityTests(unittest.TestCase):
             base_env.pop("CHAOSTERM_DERIVED_VERSION", None)
             base_env.pop("CHAOSTERM_RELEASE_META_PATH", None)
             runner = "set -euo pipefail\nto_host_path() { printf '%s\\n' \"$1\"; }\n" + stage_block
+            runner_sh = tmp / "stage_runner.sh"
+            runner_sh.write_text(runner, encoding="utf-8", newline="\n")
 
             # 1) Valid CHAOSTERM_RELEASE_META_PATH stamps versionName/versionCode.
-            subprocess.run(
-                [bash_exe, "-c", runner],
+            rm_proc = subprocess.run(
+                [bash_exe, str(runner_sh)],
                 env={**base_env, "CHAOSTERM_RELEASE_META_PATH": str(meta_valid)},
                 capture_output=True,
                 text=True,
-                check=True,
+                check=False,
+            )
+            self.assertEqual(
+                rm_proc.returncode,
+                0,
+                msg=f"rm_proc failed:\nstdout={rm_proc.stdout!r}\nstderr={rm_proc.stderr!r}",
+            )
+            self.assertTrue(
+                dst_manifest.exists(),
+                msg=f"dst_manifest missing: {dst_manifest} tmp={sorted(p.name for p in tmp.iterdir())} stdout={rm_proc.stdout!r} stderr={rm_proc.stderr!r}",
             )
             merged_xml = dst_manifest.read_text(encoding="utf-8")
             self.assertIn(f'android:versionCode="{expected_vc}"', merged_xml)
@@ -1889,7 +1900,7 @@ class ProvisioningParityTests(unittest.TestCase):
 
             # 2) Valid CHAOSTERM_RELEASE_META_PATH + matching CHAOSTERM_DERIVED_VERSION succeeds.
             subprocess.run(
-                [bash_exe, "-c", runner],
+                [bash_exe, str(runner_sh)],
                 env={
                     **base_env,
                     "CHAOSTERM_RELEASE_META_PATH": str(meta_valid),
@@ -1902,7 +1913,7 @@ class ProvisioningParityTests(unittest.TestCase):
 
             # 3) Conflicting CHAOSTERM_DERIVED_VERSION fails closed.
             conflict = subprocess.run(
-                [bash_exe, "-c", runner],
+                [bash_exe, str(runner_sh)],
                 env={
                     **base_env,
                     "CHAOSTERM_RELEASE_META_PATH": str(meta_valid),
@@ -1917,7 +1928,7 @@ class ProvisioningParityTests(unittest.TestCase):
 
             # 4) Tampered CHAOSTERM_RELEASE_META_PATH fails closed.
             tampered = subprocess.run(
-                [bash_exe, "-c", runner],
+                [bash_exe, str(runner_sh)],
                 env={**base_env, "CHAOSTERM_RELEASE_META_PATH": str(meta_tampered)},
                 capture_output=True,
                 text=True,
@@ -1932,8 +1943,10 @@ class ProvisioningParityTests(unittest.TestCase):
                 'to_host_path() { case "$1" in [[:space:]]*|*[[:space:]]) echo "UNEXPECTED_WS_HOST_PATH" >&2; exit 99;; esac; printf \'%s\\n\' "$1"; }\n'
                 + stage_block
             )
+            ws_runner_sh = tmp / "ws_stage_runner.sh"
+            ws_runner_sh.write_text(ws_runner, encoding="utf-8", newline="\n")
             ws_proc = subprocess.run(
-                [bash_exe, "-c", ws_runner],
+                [bash_exe, str(ws_runner_sh)],
                 env={**base_env, "CHAOSTERM_RELEASE_META_PATH": "   "},
                 capture_output=True,
                 text=True,
@@ -1943,7 +1956,7 @@ class ProvisioningParityTests(unittest.TestCase):
 
             # 6) Leading/trailing whitespace around CHAOSTERM_RELEASE_META_PATH is trimmed before to_host_path.
             padded_proc = subprocess.run(
-                [bash_exe, "-c", ws_runner],
+                [bash_exe, str(ws_runner_sh)],
                 env={**base_env, "CHAOSTERM_RELEASE_META_PATH": f"  {meta_valid}  "},
                 capture_output=True,
                 text=True,
@@ -1953,6 +1966,288 @@ class ProvisioningParityTests(unittest.TestCase):
             padded_xml = dst_manifest.read_text(encoding="utf-8")
             self.assertIn(f'android:versionCode="{expected_vc}"', padded_xml)
             self.assertIn('android:versionName="4.20260115.2"', padded_xml)
+
+    def test_build_apk_canonical_calver_auto_derive_and_post_link_check(self) -> None:
+        # assert-justified: upgraded literal string greps and regex-only checks to live execution of keystore branches and exact CalVer assertions in an isolated non-shallow git repo.
+        bash_exe = shutil.which("bash")
+        if not bash_exe:
+            self.skipTest("bash not available on PATH")
+        repo_root = SCRIPTS_DIR.parent
+        build_apk = repo_root / "android-app" / "build-apk.sh"
+        script_text = build_apk.read_text(encoding="utf-8")
+        stage_start = script_text.index("# Stage 0600 AndroidManifest.merged.xml")
+        stage_end = script_text.index('\necho "[1/7]', stage_start)
+        stage_block = script_text[stage_start:stage_end]
+        post_start = script_text.index("# Post-link canonical CalVer sanity check")
+        post_end = script_text.index('\necho "[3/7]', post_start)
+        post_block = script_text[post_start:post_end]
+        ks_start = script_text.index('if [ -n "${CHAOSTERM_RELEASE_STORE_FILE:-}" ]; then')
+        ks_end = script_text.index('\n"$PYTHON_BIN" -c \'import pathlib, shutil', ks_start)
+        ks_block = script_text[ks_start:ks_end]
+
+        import ct_version  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            # 0) Execute actual keystore-branch selection (covers release.yml non-canonical store file,
+            #    canonical keystore path, and ephemeral debug keystore).
+            ks_other = tmp / "other-release.p12"
+            ks_other.write_bytes(b"KS")
+            canon_dir = tmp / "canon-secrets"
+            canon_dir.mkdir()
+            canon_ks = canon_dir / "android-release-signing.p12"
+            canon_ks.write_bytes(b"KS")
+            canon_meta = canon_dir / "android-release-signing.json"
+            canon_meta.write_text(json.dumps({"alias": "a", "keystore_password": "p"}), encoding="utf-8")
+            ks_runner = (
+                "set -euo pipefail\n"
+                "to_posix_path() { printf '%s\\n' \"$1\"; }\n"
+                "to_host_path() { printf '%s\\n' \"$1\"; }\n"
+                "verify_keystore_perms_and_backup() { return 0; }\n"
+                f'BUILD_DIR="{tmp / "build"}"\n'
+                f'CANONICAL_KEYSTORE="{canon_ks}"\n'
+                f'CANONICAL_META="{canon_meta}"\n'
+                f'CANONICAL_SECRETS_DIR="{canon_dir}"\n'
+                f'LEGACY_REPO_KEYSTORE="{tmp / "legacy.p12"}"\n'
+                f'SEALED_LOCK_ASSETS="{tmp / "absent-lock.properties"}"\n'
+                f'PYTHON_BIN="{sys.executable}"\n'
+                'IS_WINDOWS=0\nIS_CANONICAL_RELEASE_BUILD=0\nKEYSTORE_PATH=""\nSTORE_PASS=""\nKEY_PASS=""\nKEY_ALIAS=""\n'
+                + ks_block
+                + '\nprintf "CANON=%s\\n" "$IS_CANONICAL_RELEASE_BUILD"\n'
+            )
+            ks_runner_sh = tmp / "ks_runner.sh"
+            ks_runner_sh.write_text(ks_runner, encoding="utf-8", newline="\n")
+            for label, extra_env, expected in (
+                (
+                    "release-yml-non-canonical-store-file",
+                    {"CHAOSTERM_RELEASE_STORE_FILE": str(ks_other), "ALLOW_EPHEMERAL_DEBUG_KEYSTORE": "0"},
+                    "CANON=1",
+                ),
+                (
+                    "explicit-canonical-store-file",
+                    {"CHAOSTERM_RELEASE_STORE_FILE": str(canon_ks), "ALLOW_EPHEMERAL_DEBUG_KEYSTORE": "0"},
+                    "CANON=1",
+                ),
+                (
+                    "implicit-canonical-keystore",
+                    {"ALLOW_EPHEMERAL_DEBUG_KEYSTORE": "0"},
+                    "CANON=1",
+                ),
+                (
+                    "ephemeral-debug-keystore",
+                    {"ALLOW_EPHEMERAL_DEBUG_KEYSTORE": "1"},
+                    "CANON=0",
+                ),
+            ):
+                ks_env = {**os.environ, **extra_env}
+                if "CHAOSTERM_RELEASE_STORE_FILE" not in extra_env:
+                    ks_env.pop("CHAOSTERM_RELEASE_STORE_FILE", None)
+                ks_proc = subprocess.run(
+                    [bash_exe, str(ks_runner_sh)],
+                    env=ks_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertIn(expected, ks_proc.stdout.splitlines(), msg=label)
+
+            # Create a tiny non-shallow git repo so CI shallow clones (fetch-depth: 1) still test auto-derive.
+            git_repo = tmp / "non-shallow-repo"
+            (git_repo / "scripts").mkdir(parents=True)
+            shutil.copy2(repo_root / "scripts" / "ct_version.py", git_repo / "scripts" / "ct_version.py")
+            (git_repo / "README.md").write_text("seed\n", encoding="utf-8")
+            git_env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "calver@example.com",
+                "GIT_AUTHOR_DATE": "2026-01-15T12:00:00Z",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "calver@example.com",
+                "GIT_COMMITTER_DATE": "2026-01-15T12:00:00Z",
+            }
+            subprocess.run(["git", "init"], cwd=git_repo, env=git_env, capture_output=True, check=True)
+            subprocess.run(["git", "add", "."], cwd=git_repo, env=git_env, capture_output=True, check=True)
+            subprocess.run(["git", "commit", "-m", "seed"], cwd=git_repo, env=git_env, capture_output=True, check=True)
+            expected_auto_ver = "4.20260115.0"
+            expected_auto_vc = ct_version.version_to_android_code(expected_auto_ver)
+
+            dst_manifest = tmp / "AndroidManifest.merged.xml"
+            runner = "set -euo pipefail\nto_host_path() { printf '%s\\n' \"$1\"; }\n" + stage_block
+            runner_sh = tmp / "stage_runner.sh"
+            runner_sh.write_text(runner, encoding="utf-8", newline="\n")
+            base_env = {
+                **os.environ,
+                "PYTHON_BIN": sys.executable,
+                "SCRIPT_DIR": str(repo_root / "android-app"),
+                "REPO_ROOT": str(git_repo),
+                "MERGED_MANIFEST": str(dst_manifest),
+                "IS_WINDOWS": "0",
+            }
+            base_env.pop("CHAOSTERM_DERIVED_VERSION", None)
+            base_env.pop("CHAOSTERM_RELEASE_META_PATH", None)
+
+            # 1) Canonical build with unset version env auto-derives via ct_version.py --derive-from-git.
+            auto_proc = subprocess.run(
+                [bash_exe, str(runner_sh)],
+                env={**base_env, "IS_CANONICAL_RELEASE_BUILD": "1"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                auto_proc.returncode,
+                0,
+                msg=f"auto_proc failed:\nstdout={auto_proc.stdout}\nstderr={auto_proc.stderr}",
+            )
+            self.assertIn(f"Auto-derived canonical release CalVer: {expected_auto_ver}", auto_proc.stdout)
+            self.assertTrue(
+                dst_manifest.exists(),
+                msg=f"dst_manifest missing: {dst_manifest} tmp={sorted(p.name for p in tmp.iterdir())} stdout={auto_proc.stdout!r} stderr={auto_proc.stderr!r}",
+            )
+            auto_xml = dst_manifest.read_text(encoding="utf-8")
+            vc_m = re.search(r'android:versionCode="(\d+)"', auto_xml)
+            vn_m = re.search(r'android:versionName="([^"]+)"', auto_xml)
+            self.assertIsNotNone(vc_m)
+            self.assertIsNotNone(vn_m)
+            if vc_m is None or vn_m is None:
+                self.fail("Missing android:versionCode or android:versionName in staged canonical manifest")
+            self.assertEqual(int(vc_m.group(1)), expected_auto_vc)
+            self.assertEqual(vn_m.group(1), expected_auto_ver)
+            self.assertGreater(int(vc_m.group(1)), ct_version.FALLBACK_VERSION_CODE)
+
+            # 2) Whitespace-only CHAOSTERM_DERIVED_VERSION / CHAOSTERM_RELEASE_META_PATH still auto-derive.
+            ws_canon = subprocess.run(
+                [bash_exe, str(runner_sh)],
+                env={
+                    **base_env,
+                    "IS_CANONICAL_RELEASE_BUILD": "1",
+                    "CHAOSTERM_DERIVED_VERSION": "   ",
+                    "CHAOSTERM_RELEASE_META_PATH": "   ",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                ws_canon.returncode,
+                0,
+                msg=f"ws_canon failed:\nstdout={ws_canon.stdout}\nstderr={ws_canon.stderr}",
+            )
+            self.assertIn(f"Auto-derived canonical release CalVer: {expected_auto_ver}", ws_canon.stdout)
+
+            # 3) Canonical build fails closed when git is unavailable for --derive-from-git.
+            no_git_bin = tmp / "no-git-bin"
+            no_git_bin.mkdir()
+            no_git_env = {
+                k: os.environ[k]
+                for k in ("SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP", "PATHEXT", "COMSPEC")
+                if k in os.environ
+            }
+            no_git_env.update(
+                {
+                    "PATH": str(no_git_bin),
+                    "PYTHON_BIN": sys.executable,
+                    "SCRIPT_DIR": str(repo_root / "android-app"),
+                    "REPO_ROOT": str(git_repo),
+                    "MERGED_MANIFEST": str(dst_manifest),
+                    "IS_WINDOWS": "0",
+                    "IS_CANONICAL_RELEASE_BUILD": "1",
+                }
+            )
+            fail_canon = subprocess.run(
+                [bash_exe, str(runner_sh)],
+                env=no_git_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(fail_canon.returncode, 0)
+            self.assertIn("auto-derive CalVer", fail_canon.stderr)
+
+            # 4) Canonical build rejects wrong major or 'v'-prefixed version stamped explicitly.
+            bad_major = subprocess.run(
+                [bash_exe, str(runner_sh)],
+                env={
+                    **base_env,
+                    "IS_CANONICAL_RELEASE_BUILD": "1",
+                    "CHAOSTERM_DERIVED_VERSION": "3.20261228.5",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(bad_major.returncode, 0)
+            self.assertIn("major 3 != expected 4", bad_major.stderr)
+
+            # 5) Ephemeral build works offline without git and keeps fallback versionCode/versionName.
+            eph_proc = subprocess.run(
+                [bash_exe, str(runner_sh)],
+                env={**no_git_env, "IS_CANONICAL_RELEASE_BUILD": "0"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                eph_proc.returncode,
+                0,
+                msg=f"eph_proc failed:\nstdout={eph_proc.stdout}\nstderr={eph_proc.stderr}",
+            )
+            self.assertNotIn("Auto-derived", eph_proc.stdout)
+            eph_xml = dst_manifest.read_text(encoding="utf-8")
+            self.assertIn(f'android:versionCode="{ct_version.FALLBACK_VERSION_CODE}"', eph_xml)
+            self.assertIn(f'android:versionName="{ct_version.FALLBACK_VERSION}"', eph_xml)
+
+            # 6) Post-link badging check accepts valid CalVer > 31 and fails closed on downgrade/mismatch/missing/'v'/non-ASCII.
+            stub_aapt2 = tmp / "aapt2"
+            stub_aapt2.write_text('#!/bin/sh\nprintf \'%s\\n\' "$STUB_BADGING"\n', encoding="utf-8", newline="\n")
+            if os.name != "nt":
+                os.chmod(stub_aapt2, 0o700)
+            post_runner = (
+                "set -euo pipefail\n"
+                "to_host_path() { printf '%s\\n' \"$1\"; }\n"
+                f'AAPT2="{stub_aapt2}"\n'
+                f'UNALIGNED_APK="{tmp / "dummy.apk"}"\n'
+                + post_block
+            )
+            post_runner_sh = tmp / "post_runner.sh"
+            post_runner_sh.write_text(post_runner, encoding="utf-8", newline="\n")
+            valid_vc = ct_version.version_to_android_code("4.20261228.5")
+            ok_post = subprocess.run(
+                [bash_exe, str(post_runner_sh)],
+                env={
+                    **base_env,
+                    "IS_CANONICAL_RELEASE_BUILD": "1",
+                    "STUB_BADGING": f"package: name='io.shafthq.chaosterm.android' versionCode='{valid_vc}' versionName='4.20261228.5'",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                ok_post.returncode,
+                0,
+                msg=f"ok_post failed:\nstdout={ok_post.stdout}\nstderr={ok_post.stderr}",
+            )
+            self.assertIn("versionCode=400361005", ok_post.stdout)
+
+            for bad_label, bad_badging, expected_err in (
+                ("fallback-31", "package: name='io.shafthq.chaosterm.android' versionCode='31' versionName='4.3.5'", "Invalid commit-derived version"),
+                ("low-vc", "package: name='io.shafthq.chaosterm.android' versionCode='31' versionName='4.20261228.5'", "must be > fallback"),
+                ("mismatch", f"package: name='io.shafthq.chaosterm.android' versionCode='{valid_vc + 1}' versionName='4.20261228.5'", "!= expected"),
+                ("wrong-major", f"package: name='io.shafthq.chaosterm.android' versionCode='{ct_version.version_to_android_code('3.20261228.5')}' versionName='3.20261228.5'", "major 3 != expected 4"),
+                ("v-prefix", f"package: name='io.shafthq.chaosterm.android' versionCode='{valid_vc}' versionName='v4.20261228.5'", "must not have v prefix"),
+                ("non-ascii-digits", "package: name='io.shafthq.chaosterm.android' versionCode='\u0664\u0660\u0660' versionName='4.20261228.5'", "not an ASCII positive integer"),
+                ("missing", "package: name='io.shafthq.chaosterm.android'", "missing versionCode or versionName"),
+            ):
+                bad_post = subprocess.run(
+                    [bash_exe, str(post_runner_sh)],
+                    env={**base_env, "IS_CANONICAL_RELEASE_BUILD": "1", "STUB_BADGING": bad_badging},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(bad_post.returncode, 0, msg=bad_label)
+                self.assertIn(expected_err, bad_post.stderr, msg=bad_label)
 
 
 if __name__ == "__main__":

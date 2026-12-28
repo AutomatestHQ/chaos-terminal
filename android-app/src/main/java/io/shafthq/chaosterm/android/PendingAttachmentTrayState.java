@@ -115,6 +115,52 @@ final class PendingAttachmentTrayState {
         return item;
     }
 
+    synchronized boolean updateUploadMetadata(
+            String transferId, String displayName, String mimeType, long sizeBytes) {
+        if (transferId == null) {
+            return false;
+        }
+        String id = idByTransferId.get(transferId);
+        if (id == null) {
+            return false;
+        }
+        String safeName =
+                (displayName == null || displayName.trim().isEmpty())
+                        ? null
+                        : displayName.trim();
+        String safeMime = normalizeMime(mimeType);
+        return replaceById(
+                id,
+                cur -> {
+                    if (cur.status() != Status.UPLOADING) {
+                        return null;
+                    }
+                    String nextName = safeName != null ? safeName : cur.displayName();
+                    String nextMime = !safeMime.isEmpty() ? safeMime : cur.mimeType();
+                    long nextBytes = sizeBytes >= 0L ? sizeBytes : cur.sizeBytes();
+                    if (nextName.equals(cur.displayName())
+                            && nextMime.equals(cur.mimeType())
+                            && nextBytes == cur.sizeBytes()) {
+                        return null;
+                    }
+                    return new PendingAttachment(
+                            cur.id(),
+                            cur.transferId(),
+                            cur.sessionId(),
+                            nextName,
+                            nextMime,
+                            nextBytes,
+                            cur.localUriString(),
+                            cur.status(),
+                            cur.progressPct(),
+                            cur.remotePath(),
+                            cur.formattedShellArg(),
+                            cur.fellBackFromCwd(),
+                            cur.stageOnly(),
+                            cur.errorCode());
+                });
+    }
+
     synchronized boolean updateProgress(String transferId, int pct) {
         if (transferId == null) {
             return false;
@@ -266,6 +312,72 @@ final class PendingAttachmentTrayState {
             }
         }
         return changed;
+    }
+
+    synchronized PendingAttachment requeueFailedForRetry(
+            String id,
+            String newTransferId,
+            String newDisplayName,
+            long newSizeBytes,
+            String newMimeType,
+            boolean stageOnly) {
+        if (id == null) {
+            return null;
+        }
+        if (newTransferId == null || newTransferId.trim().isEmpty()) {
+            throw new IllegalArgumentException("newTransferId must be non-empty");
+        }
+        String sid = sessionById.get(id);
+        if (sid == null) {
+            return null;
+        }
+        List<PendingAttachment> list = bySession.get(sid);
+        if (list == null) {
+            return null;
+        }
+        String tid = newTransferId.trim();
+        String existingForTid = idByTransferId.get(tid);
+        if (existingForTid != null && !existingForTid.equals(id)) {
+            throw new IllegalArgumentException("newTransferId already bound to another attachment");
+        }
+        String safeName =
+                (newDisplayName == null || newDisplayName.trim().isEmpty())
+                        ? null
+                        : newDisplayName.trim();
+        String safeMime = normalizeMime(newMimeType);
+        if (safeMime.isEmpty()) {
+            safeMime = "application/octet-stream";
+        }
+        for (int i = 0; i < list.size(); i++) {
+            PendingAttachment cur = list.get(i);
+            if (!id.equals(cur.id())) {
+                continue;
+            }
+            if (cur.status() != Status.FAILED) {
+                return null;
+            }
+            idByTransferId.remove(cur.transferId());
+            PendingAttachment updated =
+                    new PendingAttachment(
+                            cur.id(),
+                            tid,
+                            cur.sessionId(),
+                            safeName != null ? safeName : cur.displayName(),
+                            safeMime,
+                            newSizeBytes >= 0L ? newSizeBytes : -1L,
+                            cur.localUriString(),
+                            Status.UPLOADING,
+                            0,
+                            "",
+                            "",
+                            false,
+                            stageOnly,
+                            "");
+            list.set(i, updated);
+            idByTransferId.put(tid, id);
+            return updated;
+        }
+        return null;
     }
 
     synchronized PendingAttachment removeById(String id) {

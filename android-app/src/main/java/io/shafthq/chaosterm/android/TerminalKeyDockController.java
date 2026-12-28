@@ -111,6 +111,10 @@ final class TerminalKeyDockController {
 
         default void removeAttachment(String attachmentId) {}
 
+        default boolean retryAttachmentUpload(String attachmentId) {
+            return false;
+        }
+
         default void loadAttachmentPreview(
                 PendingAttachmentTrayState.PendingAttachment item,
                 AndroidRichFilePasteController.PreviewCallback callback) {}
@@ -1347,16 +1351,25 @@ final class TerminalKeyDockController {
                 prefs.getString(AndroidRichFilePasteController.PREF_MODE, FilePasteWireProtocol.TARGET_STAGE));
         String curFmt = FilePasteWireProtocol.normalizeInjectFormat(
                 prefs.getString(AndroidRichFilePasteController.PREF_INJECT_FORMAT, FilePasteWireProtocol.FORMAT_SHELL_PATH));
+        String curQuality = AndroidRichFilePasteController.normalizeImageQuality(
+                prefs.getString(AndroidRichFilePasteController.PREF_IMAGE_QUALITY, AndroidRichFilePasteController.IMAGE_QUALITY_ORIGINAL));
         final String[] labels = new String[] {
             "Destination: Staging cache" + (FilePasteWireProtocol.TARGET_STAGE.equals(curMode) ? " [active]" : ""),
             "Destination: Session CWD" + (FilePasteWireProtocol.TARGET_CWD.equals(curMode) ? " [active]" : ""),
             "Injection: Shell path" + (FilePasteWireProtocol.FORMAT_SHELL_PATH.equals(curFmt) ? " [active]" : ""),
             "Injection: @path (Agent CLI)" + (FilePasteWireProtocol.FORMAT_AGENT_AT_PATH.equals(curFmt) ? " [active]" : ""),
-            "Injection: Stage only" + (FilePasteWireProtocol.FORMAT_STAGE_ONLY.equals(curFmt) ? " [active]" : "")
+            "Injection: Stage only" + (FilePasteWireProtocol.FORMAT_STAGE_ONLY.equals(curFmt) ? " [active]" : ""),
+            "Image Quality: Original Quality" + (AndroidRichFilePasteController.IMAGE_QUALITY_ORIGINAL.equals(curQuality) ? " [active]" : ""),
+            "Image Quality: Cellular Fast (>2 MB)" + (AndroidRichFilePasteController.IMAGE_QUALITY_CELLULAR_FAST.equals(curQuality) ? " [active]" : "")
         };
-        new AlertDialog.Builder(activity)
+        ThemePalette pal = host.currentPalette();
+        int dialogTheme =
+                pal.isLight
+                        ? android.R.style.Theme_Material_Light_Dialog_Alert
+                        : android.R.style.Theme_Material_Dialog_Alert;
+        AlertDialog dialog = new AlertDialog.Builder(activity, dialogTheme)
                 .setTitle("Session File Attachment Options")
-                .setItems(labels, (dialog, which) -> {
+                .setItems(labels, (d, which) -> {
                     SharedPreferences.Editor ed = prefs.edit();
                     switch (which) {
                         case 0 -> ed.putString(AndroidRichFilePasteController.PREF_MODE, FilePasteWireProtocol.TARGET_STAGE);
@@ -1364,12 +1377,15 @@ final class TerminalKeyDockController {
                         case 2 -> ed.putString(AndroidRichFilePasteController.PREF_INJECT_FORMAT, FilePasteWireProtocol.FORMAT_SHELL_PATH);
                         case 3 -> ed.putString(AndroidRichFilePasteController.PREF_INJECT_FORMAT, FilePasteWireProtocol.FORMAT_AGENT_AT_PATH);
                         case 4 -> ed.putString(AndroidRichFilePasteController.PREF_INJECT_FORMAT, FilePasteWireProtocol.FORMAT_STAGE_ONLY);
+                        case 5 -> ed.putString(AndroidRichFilePasteController.PREF_IMAGE_QUALITY, AndroidRichFilePasteController.IMAGE_QUALITY_ORIGINAL);
+                        case 6 -> ed.putString(AndroidRichFilePasteController.PREF_IMAGE_QUALITY, AndroidRichFilePasteController.IMAGE_QUALITY_CELLULAR_FAST);
                         default -> { return; }
                     }
                     ed.apply();
                 })
                 .setNegativeButton("Close", null)
-                .show();
+                .create();
+        host.showTrackedModalDialog(dialog);
     }
 
     private static void moveViewToParent(
@@ -3014,7 +3030,13 @@ final class TerminalKeyDockController {
         chip.setClickable(true);
         chip.setFocusable(true);
         chip.setContentDescription(
-                att.displayName() + ", " + attachmentStatusLabel(att) + ". Tap to preview");
+                att.displayName()
+                        + ", "
+                        + attachmentStatusLabel(att)
+                        + (att.status() == PendingAttachmentTrayState.Status.FAILED
+                                        && !att.localUriString().isEmpty()
+                                ? ". Tap to retry or preview"
+                                : ". Tap to preview"));
         chip.setOnClickListener(v -> showAttachmentPreviewDialog(att));
 
         int thumbSize = dp(36);
@@ -3214,6 +3236,10 @@ final class TerminalKeyDockController {
         if (att.isSendable()) {
             builder.setPositiveButton(
                     "Send Now", (d, w) -> host.sendSingleAttachmentNow(att.id()));
+        } else if (att.status() == PendingAttachmentTrayState.Status.FAILED
+                && !att.localUriString().isEmpty()) {
+            builder.setPositiveButton(
+                    "Retry Upload", (d, w) -> host.retryAttachmentUpload(att.id()));
         }
         AlertDialog dialog = builder.create();
         final boolean[] dismissed = new boolean[] {false};

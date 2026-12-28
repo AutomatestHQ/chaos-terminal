@@ -11,6 +11,8 @@ import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -35,6 +37,8 @@ import android.webkit.MimeTypeMap;
 import android.widget.Toast;
 import io.shafthq.chaosterm.core.FilePasteWireProtocol;
 import io.shafthq.chaosterm.core.LockHashEngine;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
@@ -65,6 +69,13 @@ final class AndroidRichFilePasteController {
   static final String PREFS = "chaosterm_file_paste_prefs";
   static final String PREF_MODE = "target_mode";
   static final String PREF_INJECT_FORMAT = "inject_format";
+  static final String PREF_IMAGE_QUALITY = "image_quality";
+  static final String IMAGE_QUALITY_ORIGINAL = "original";
+  static final String IMAGE_QUALITY_CELLULAR_FAST = "cellular_fast";
+  static final long CELLULAR_DOWNSCALE_THRESHOLD_BYTES = 2L * 1024L * 1024L;
+  static final int CELLULAR_DOWNSCALE_MAX_DIM_PX = 1600;
+  static final int CELLULAR_JPEG_QUALITY = 82;
+  static final int CELLULAR_MAX_DECODE_PIXELS = 8_000_000;
   private static final long PILL_HOLD_MS = 2_600L;
   private static final long ACK_TIMEOUT_MS = 15_000L;
   private static final long PROGRESS_NOTIFY_THROTTLE_MS = 80L;
@@ -258,6 +269,74 @@ final class AndroidRichFilePasteController {
     notifyTrayChangedOnMain();
   }
 
+  boolean retryAttachment(String id) {
+    PendingAttachmentTrayState.PendingAttachment item = trayState.findById(id);
+    if (item == null || item.status() != PendingAttachmentTrayState.Status.FAILED) return false;
+    String sid = host.activeSessionId();
+    if (LocalDeviceShellSession.isLocalSessionId(sid)) {
+      toast("Switch to a remote session to attach files"); return false;
+    }
+    if (!host.isConnectedAndAuthenticated() || sid == null || sid.isEmpty()) {
+      toast("Connect to a terminal session before retrying upload"); return false;
+    }
+    if (!Objects.equals(item.sessionId(), sid)) {
+      toast("Switched session; reopen attachment in original session"); return false;
+    }
+    if (this.activeJob != null) {
+      toast("File paste in progress (tap top pill to cancel)"); return false;
+    }
+    if (item.localUriString().isEmpty()) {
+      toast("Cached file link missing; please re-attach file"); return false;
+    }
+    Uri uri = Uri.parse(item.localUriString());
+    if (!isSupportedLocalUriScheme(uri)) {
+      toast("Unsupported cached file link; please re-attach file"); return false;
+    }
+    Opened opened;
+    try {
+      opened = openValidated(uri, 0);
+    } catch (RuntimeException | IOException ex) {
+      String detail = ex.getMessage();
+      toast(isPermissionRevokedException(ex)
+          ? "File read permission expired; please re-attach file"
+          : "Cannot retry file: " + (detail != null && !detail.isEmpty() ? detail : ex.getClass().getSimpleName()));
+      return false;
+    }
+    byte[] rnd = new byte[6]; random.nextBytes(rnd);
+    final String bid = LockHashEngine.encodeHex(rnd);
+    final String tid = "fp_" + bid + "_0";
+    final String injectFormat = currentInjectFormat();
+    final boolean stageOnly = FilePasteWireProtocol.FORMAT_STAGE_ONLY.equals(injectFormat);
+    PendingAttachmentTrayState.PendingAttachment requeued;
+    try {
+      requeued = trayState.requeueFailedForRetry(item.id(), tid, opened.name, opened.bytes, opened.mime, stageOnly);
+    } catch (RuntimeException ex) {
+      opened.close();
+      toast("Cannot retry file right now; please re-attach");
+      return false;
+    }
+    if (requeued == null) {
+      opened.close();
+      return false;
+    }
+    thumbnailFailed.remove(item.id());
+    notifyTrayChangedOnMain();
+    return launchUploadJob(
+        sid,
+        bid,
+        Collections.singletonList(tid),
+        Collections.singletonList(opened),
+        currentTargetMode(),
+        injectFormat,
+        currentImageQuality(),
+        false,
+        false,
+        true,
+        Collections.singletonList(requeued),
+        true,
+        null);
+  }
+
   void clearSessionAttachments(String sessionId) {
     List<PendingAttachmentTrayState.PendingAttachment> removed = trayState.clearSession(sessionId);
     if (removed.isEmpty()) return;
@@ -320,6 +399,69 @@ final class AndroidRichFilePasteController {
   void setInjectFormat(String format) {
     activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
         .putString(PREF_INJECT_FORMAT, FilePasteWireProtocol.normalizeInjectFormat(format)).apply();
+  }
+
+  String currentImageQuality() {
+    String s = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_IMAGE_QUALITY, IMAGE_QUALITY_ORIGINAL);
+    return normalizeImageQuality(s);
+  }
+
+  void setImageQuality(String quality) {
+    activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        .putString(PREF_IMAGE_QUALITY, normalizeImageQuality(quality)).apply();
+  }
+
+  static String normalizeImageQuality(String raw) {
+    return IMAGE_QUALITY_CELLULAR_FAST.equals(raw) ? IMAGE_QUALITY_CELLULAR_FAST : IMAGE_QUALITY_ORIGINAL;
+  }
+
+  static boolean shouldDownscaleForCellularFast(
+      String imageQuality, String mimeType, String displayName, long sizeBytes) {
+    if (!IMAGE_QUALITY_CELLULAR_FAST.equals(normalizeImageQuality(imageQuality))) return false;
+    if (sizeBytes <= CELLULAR_DOWNSCALE_THRESHOLD_BYTES) return false;
+    if (!PendingAttachmentTrayState.isImageAttachment(mimeType, displayName)) return false;
+    String normMime = mimeType == null ? "" : mimeType.trim().toLowerCase(Locale.ROOT);
+    int sc = normMime.indexOf(';');
+    if (sc >= 0) normMime = normMime.substring(0, sc).trim();
+    if ("image/gif".equals(normMime)) return false;
+    String lowerName = displayName == null ? "" : displayName.trim().toLowerCase(Locale.ROOT);
+    return !lowerName.endsWith(".gif") && !lowerName.endsWith(".svg");
+  }
+
+  static boolean isPermissionRevokedException(Throwable ex) {
+    for (Throwable cur = ex; cur != null; cur = cur.getCause()) {
+      if (cur instanceof ErrnoException ee) {
+        if (ee.errno == OsConstants.EACCES || ee.errno == OsConstants.EPERM) {
+          return true;
+        }
+      }
+      if (cur instanceof SecurityException) {
+        String msg = cur.getMessage();
+        if (msg == null) continue;
+        String lower = msg.toLowerCase(Locale.ROOT);
+        if (lower.contains("permission") || lower.contains("denial") || lower.contains("denied")) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static String replaceExtensionForJpeg(String displayName) {
+    return replaceImageExtension(displayName, ".jpg");
+  }
+
+  private static String replaceImageExtension(String displayName, String targetExt) {
+    String name = (displayName == null || displayName.trim().isEmpty()) ? "image" : displayName.trim();
+    int dot = name.lastIndexOf('.');
+    if (dot > 0) {
+      String ext = name.substring(dot + 1).toLowerCase(Locale.ROOT);
+      if (ext.equals("png") || ext.equals("jpg") || ext.equals("jpeg")
+          || ext.equals("webp") || ext.equals("bmp") || ext.equals("heic") || ext.equals("heif")) {
+        return name.substring(0, dot) + targetExt;
+      }
+    }
+    return name + targetExt;
   }
 
   void cancelActiveUpload() {
@@ -608,9 +750,9 @@ final class AndroidRichFilePasteController {
     final String bid = LockHashEngine.encodeHex(rnd);
     final List<String> tids = new ArrayList<>(opened.size());
     for (int i = 0; i < opened.size(); i++) tids.add("fp_" + bid + "_" + i);
-    final ActiveJob job = new ActiveJob(sid, bid, tids);
     final String mode = currentTargetMode();
     final String injectFormat = currentInjectFormat();
+    final String imageQuality = currentImageQuality();
     final boolean stageOnly = FilePasteWireProtocol.FORMAT_STAGE_ONLY.equals(injectFormat);
     final boolean trayMode = !host.isRawInputMode();
     final List<PendingAttachmentTrayState.PendingAttachment> addedItems =
@@ -623,6 +765,27 @@ final class AndroidRichFilePasteController {
       }
       notifyTrayChangedOnMain();
     }
+    final boolean toPty = !trayMode && !toComposer && !stageOnly;
+    final boolean toComp = !trayMode && toComposer && !stageOnly;
+    return launchUploadJob(
+        sid, bid, tids, opened, mode, injectFormat, imageQuality, toPty, toComp, trayMode, addedItems, false, onRelease);
+  }
+
+  private boolean launchUploadJob(
+      String sid,
+      String bid,
+      List<String> tids,
+      List<Opened> opened,
+      String mode,
+      String injectFormat,
+      String imageQuality,
+      boolean toPty,
+      boolean toComp,
+      boolean trayMode,
+      List<PendingAttachmentTrayState.PendingAttachment> addedItems,
+      boolean isRetry,
+      Runnable onRelease) {
+    final ActiveJob job = new ActiveJob(sid, bid, tids);
     this.activeJob = job;
     setLivePill(job, "↑ Preparing " + opened.size() + " file(s) · Tap to cancel");
     final AtomicInteger releaseRefs = onRelease != null ? new AtomicInteger(1) : null;
@@ -640,10 +803,8 @@ final class AndroidRichFilePasteController {
       preloadRefTaken = true;
     }
     try {
-      final boolean toPty = !trayMode && !toComposer && !stageOnly;
-      final boolean toComp = !trayMode && toComposer && !stageOnly;
       executor.execute(() -> {
-        try { streamAll(job, opened, mode, toPty, toComp, trayMode, injectFormat); }
+        try { streamAll(job, opened, mode, toPty, toComp, trayMode, injectFormat, imageQuality); }
         finally {
           for (Opened s : opened) s.close();
           if (decRelease != null) decRelease.run();
@@ -656,9 +817,15 @@ final class AndroidRichFilePasteController {
       });
     } catch (java.util.concurrent.RejectedExecutionException ex) {
       for (Opened s : opened) s.close();
-      for (PendingAttachmentTrayState.PendingAttachment item : addedItems) {
-        trayState.removeById(item.id());
-        evictThumbnail(item.id());
+      if (isRetry) {
+        for (String tid : tids) {
+          trayState.markFailed(tid, "RETRY_FAILED");
+        }
+      } else {
+        for (PendingAttachmentTrayState.PendingAttachment item : addedItems) {
+          trayState.removeById(item.id());
+          evictThumbnail(item.id());
+        }
       }
       if (!addedItems.isEmpty()) notifyTrayChangedOnMain();
       if (this.activeJob == job) this.activeJob = null;
@@ -679,7 +846,8 @@ final class AndroidRichFilePasteController {
       boolean toPty,
       boolean toComp,
       boolean trayMode,
-      String injectFormat) {
+      String injectFormat,
+      String imageQuality) {
     byte[] buf = new byte[FilePasteWireProtocol.DEFAULT_CHUNK_BYTES];
     boolean stageOnly = FilePasteWireProtocol.FORMAT_STAGE_ONLY.equals(injectFormat);
     for (int i = 0; i < list.size() && !job.cancelled.get(); i++) {
@@ -689,13 +857,24 @@ final class AndroidRichFilePasteController {
         continue;
       }
       job.tid = tid;
+      PreparedUpload prepared = maybeDownscaleForCellularFast(job, tid, trayMode, it, imageQuality, i);
+      if (job.cancelled.get() || job.isTransferCancelled(tid) || (trayMode && !trayState.containsTransferId(tid))) {
+        continue;
+      }
+      String uploadName = prepared != null ? prepared.name : it.name;
+      String uploadMime = prepared != null ? prepared.mime : it.mime;
+      long uploadBytes = prepared != null ? prepared.bytes : it.bytes;
+      if (prepared != null && trayMode
+          && trayState.updateUploadMetadata(tid, uploadName, uploadMime, uploadBytes)) {
+        notifyTrayChangedOnMain();
+      }
       pendingAcks.put(tid, new PendingAck(job.bid, job.sid, toComp, trayMode, stageOnly));
       if (job.cancelled.get() || job.isTransferCancelled(tid) || (trayMode && !trayState.containsTransferId(tid))) {
         pendingAcks.remove(tid);
         continue;
       }
       if (!wsClient.sendFilePasteFrameSync("b-" + tid, job.sid, FilePasteWireProtocol.encodeBegin(
-          tid, job.bid, i, list.size(), it.name, it.mime, it.bytes, mode, toPty, injectFormat), null)) {
+          tid, job.bid, i, list.size(), uploadName, uploadMime, uploadBytes, mode, toPty, injectFormat), null)) {
         pendingAcks.remove(tid);
         failBatchFromIndex(job, i, "DISCONNECTED");
         postFail(job, "✕ Disconnected during file paste");
@@ -709,7 +888,7 @@ final class AndroidRichFilePasteController {
       MessageDigest sha;
       try { sha = MessageDigest.getInstance("SHA-256"); } catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
       int seq = 0; long sent = 0L;
-      try (InputStream in = it.stream()) {
+      try (InputStream in = prepared != null ? new ByteArrayInputStream(prepared.data) : it.stream()) {
         while (!job.cancelled.get() && !job.isTransferCancelled(tid)) {
           int n = fill(in, buf);
           if (n <= 0) break;
@@ -730,13 +909,13 @@ final class AndroidRichFilePasteController {
             return;
           }
           seq++;
-          if (trayMode && it.bytes > 0L) {
-            int pct = (int) Math.min(100L, (sent * 100L) / it.bytes);
+          if (trayMode && uploadBytes > 0L) {
+            int pct = (int) Math.min(100L, (sent * 100L) / uploadBytes);
             if (trayState.updateProgress(tid, pct)) {
               notifyTrayProgressThrottled(pct == 100);
             }
           }
-          setLivePill(job, fmtProg(it.name, i + 1, list.size(), sent, it.bytes));
+          setLivePill(job, fmtProg(uploadName, i + 1, list.size(), sent, uploadBytes));
         }
       } catch (IOException ex) {
         wsClient.sendFilePasteFrameSync("c-" + tid, job.sid, FilePasteWireProtocol.encodeCancel(tid, "io"), null);
@@ -1111,6 +1290,140 @@ final class AndroidRichFilePasteController {
     }
   }
 
+  private PreparedUpload maybeDownscaleForCellularFast(
+      ActiveJob job, String tid, boolean trayMode, Opened it, String imageQuality, int idx) {
+    if (!shouldDownscaleForCellularFast(imageQuality, it.mime, it.name, it.bytes)) return null;
+    if (isJobOrTransferCancelled(job, tid, trayMode)) return null;
+    Bitmap bmp = null;
+    try {
+      BitmapFactory.Options bounds = new BitmapFactory.Options();
+      bounds.inJustDecodeBounds = true;
+      Opened bOpen = openValidated(it.uri, idx);
+      try (InputStream in = bOpen.stream()) {
+        BitmapFactory.decodeStream(in, null, bounds);
+      } finally {
+        bOpen.close();
+      }
+      if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || isJobOrTransferCancelled(job, tid, trayMode)) return null;
+      int orientation = readExifOrientation(it.uri, idx);
+      if (isJobOrTransferCancelled(job, tid, trayMode)) return null;
+      BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+      decodeOpts.inSampleSize =
+          computeCellularInSampleSize(bounds.outWidth, bounds.outHeight, CELLULAR_DOWNSCALE_MAX_DIM_PX);
+      decodeOpts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+      Opened dOpen = openValidated(it.uri, idx);
+      try (InputStream in = dOpen.stream()) {
+        bmp = BitmapFactory.decodeStream(in, null, decodeOpts);
+      } finally {
+        dOpen.close();
+      }
+      if (bmp == null || isJobOrTransferCancelled(job, tid, trayMode)) return null;
+      Bitmap oriented = applyExifOrientation(bmp, orientation);
+      if (oriented != bmp) {
+        bmp.recycle();
+        bmp = oriented;
+      }
+      if (isJobOrTransferCancelled(job, tid, trayMode)) return null;
+      int w = bmp.getWidth();
+      int h = bmp.getHeight();
+      if (w > CELLULAR_DOWNSCALE_MAX_DIM_PX || h > CELLULAR_DOWNSCALE_MAX_DIM_PX) {
+        float scale = Math.min(
+            (float) CELLULAR_DOWNSCALE_MAX_DIM_PX / w,
+            (float) CELLULAR_DOWNSCALE_MAX_DIM_PX / h);
+        int dstW = Math.max(1, Math.round(w * scale));
+        int dstH = Math.max(1, Math.round(h * scale));
+        Bitmap scaled = Bitmap.createScaledBitmap(bmp, dstW, dstH, true);
+        if (scaled != bmp) {
+          bmp.recycle();
+          bmp = scaled;
+        }
+      }
+      if (isJobOrTransferCancelled(job, tid, trayMode)) return null;
+      boolean useJpeg = !bmp.hasAlpha() || isEffectivelyOpaque(bmp);
+      if (isJobOrTransferCancelled(job, tid, trayMode)) return null;
+      Bitmap.CompressFormat fmt = useJpeg ? Bitmap.CompressFormat.JPEG : Bitmap.CompressFormat.PNG;
+      int quality = useJpeg ? CELLULAR_JPEG_QUALITY : 100;
+      String outMime = useJpeg ? "image/jpeg" : "image/png";
+      String outName = FilePasteWireProtocol.sanitizeBasename(
+          replaceImageExtension(it.name, useJpeg ? ".jpg" : ".png"), outMime, idx, "clip");
+      ByteArrayOutputStream baos = new ByteArrayOutputStream(256 * 1024);
+      if (!bmp.compress(fmt, quality, baos)) return null;
+      byte[] data = baos.toByteArray();
+      if (data.length == 0 || data.length >= it.bytes) return null;
+      return new PreparedUpload(outName, outMime, data.length, data);
+    } catch (OutOfMemoryError | RuntimeException | IOException ex) {
+      return null;
+    } finally {
+      if (bmp != null && !bmp.isRecycled()) {
+        bmp.recycle();
+      }
+    }
+  }
+
+  private boolean isJobOrTransferCancelled(ActiveJob job, String tid, boolean trayMode) {
+    return job.cancelled.get()
+        || job.isTransferCancelled(tid)
+        || (trayMode && !trayState.containsTransferId(tid));
+  }
+
+  private int readExifOrientation(Uri uri, int idx) {
+    try {
+      Opened op = openValidated(uri, idx);
+      try (InputStream in = op.stream()) {
+        return new ExifInterface(in).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+      } finally {
+        op.close();
+      }
+    } catch (IOException | RuntimeException ex) {
+      return ExifInterface.ORIENTATION_NORMAL;
+    }
+  }
+
+  private static Bitmap applyExifOrientation(Bitmap src, int orientation) {
+    Matrix m = new Matrix();
+    switch (orientation) {
+      case ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.setScale(-1f, 1f);
+      case ExifInterface.ORIENTATION_ROTATE_180 -> m.setRotate(180f);
+      case ExifInterface.ORIENTATION_FLIP_VERTICAL -> { m.setRotate(180f); m.postScale(-1f, 1f); }
+      case ExifInterface.ORIENTATION_TRANSPOSE -> { m.setRotate(90f); m.postScale(-1f, 1f); }
+      case ExifInterface.ORIENTATION_ROTATE_90 -> m.setRotate(90f);
+      case ExifInterface.ORIENTATION_TRANSVERSE -> { m.setRotate(-90f); m.postScale(-1f, 1f); }
+      case ExifInterface.ORIENTATION_ROTATE_270 -> m.setRotate(-90f);
+      default -> { return src; }
+    }
+    try {
+      return Bitmap.createBitmap(src, 0, 0, src.getWidth(), src.getHeight(), m, true);
+    } catch (OutOfMemoryError | RuntimeException ex) {
+      return src;
+    }
+  }
+
+  private static boolean isEffectivelyOpaque(Bitmap bmp) {
+    int w = bmp.getWidth();
+    int h = bmp.getHeight();
+    int[] row = new int[w];
+    for (int y = 0; y < h; y++) {
+      bmp.getPixels(row, 0, w, 0, y, w, 1);
+      for (int x = 0; x < w; x++) {
+        if ((row[x] >>> 24) != 0xFF) return false;
+      }
+    }
+    return true;
+  }
+
+  static int computeCellularInSampleSize(int rawW, int rawH, int maxDimPx) {
+    if (rawW <= 0 || rawH <= 0 || maxDimPx <= 0) return 1;
+    int sample = 1;
+    while ((rawW / (sample * 2)) >= maxDimPx || (rawH / (sample * 2)) >= maxDimPx) {
+      sample *= 2;
+    }
+    while (((long) rawW * rawH) / ((long) sample * sample) > CELLULAR_MAX_DECODE_PIXELS) {
+      sample *= 2;
+    }
+    return sample;
+  }
+
   static int computeInSampleSize(int rawW, int rawH, int maxDimPx) {
     if (rawW <= 0 || rawH <= 0 || maxDimPx <= 0) return 1;
     int sample = 1;
@@ -1220,6 +1533,7 @@ final class AndroidRichFilePasteController {
       return transferId != null && cancelledTransferIds.contains(transferId);
     }
   }
+  private record PreparedUpload(String name, String mime, long bytes, byte[] data) {}
   private record Opened(Uri uri, AssetFileDescriptor afd, ParcelFileDescriptor pfd, String name, String mime, long bytes) {
     InputStream stream() throws IOException { return afd != null ? afd.createInputStream() : new FileInputStream(pfd.getFileDescriptor()); }
     void close() {
