@@ -314,13 +314,30 @@ def embed_release_meta_in_jar(jar_path: Path, meta_path: Path) -> dict[str, Any]
                     for info in zin.infolist():
                         if info.filename == EMBEDDED_META_JAR_ENTRY:
                             continue
+                        data = zin.read(info)
+                        if info.filename == "META-INF/MANIFEST.MF":
+                            manifest_text = data.decode("utf-8")
+                            updated_lines: list[str] = []
+                            saw_impl_ver = False
+                            for line in manifest_text.splitlines():
+                                if line.startswith("Implementation-Version:"):
+                                    updated_lines.append(f"Implementation-Version: {meta['version']}")
+                                    saw_impl_ver = True
+                                else:
+                                    updated_lines.append(line)
+                            if not saw_impl_ver:
+                                if updated_lines and updated_lines[-1] == "":
+                                    updated_lines.insert(-1, f"Implementation-Version: {meta['version']}")
+                                else:
+                                    updated_lines.append(f"Implementation-Version: {meta['version']}")
+                            data = ("\r\n".join(updated_lines) + "\r\n").encode("utf-8")
                         out_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
                         out_info.compress_type = info.compress_type
                         out_info.create_system = info.create_system
                         out_info.external_attr = info.external_attr
                         out_info.extra = info.extra
                         out_info.comment = info.comment
-                        zout.writestr(out_info, zin.read(info))
+                        zout.writestr(out_info, data)
                     meta_info = zipfile.ZipInfo(EMBEDDED_META_JAR_ENTRY, date_time=(1980, 1, 1, 0, 0, 0))
                     meta_info.compress_type = zipfile.ZIP_DEFLATED
                     meta_info.create_system = 0

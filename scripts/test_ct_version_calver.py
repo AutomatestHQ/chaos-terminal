@@ -224,7 +224,7 @@ class TestCtVersionCalver(unittest.TestCase):
                     info.compress_type = zipfile.ZIP_DEFLATED
                     info.create_system = 0
                     info.external_attr = 0o644 << 16
-                    zf.writestr(info, b"Manifest-Version: 1.0\r\n")
+                    zf.writestr(info, b"Manifest-Version: 1.0\r\nImplementation-Version: 4.3.5\r\n")
 
             jar_a = root / "a.jar"
             jar_b = root / "b.jar"
@@ -248,6 +248,9 @@ class TestCtVersionCalver(unittest.TestCase):
                 embedded_info = zf.getinfo(ct_version.EMBEDDED_META_JAR_ENTRY)
                 self.assertEqual(embedded_info.date_time, (1980, 1, 1, 0, 0, 0))
                 self.assertEqual(zf.read(embedded_info), meta_path.read_bytes())
+                manifest_text = zf.read("META-INF/MANIFEST.MF").decode("utf-8")
+                self.assertIn("Implementation-Version: 4.20260115.0\r\n", manifest_text)
+                self.assertNotIn("Implementation-Version: 4.3.5", manifest_text)
 
             # Re-embedding replaces existing entry cleanly with no duplicates.
             ct_version.embed_release_meta_in_jar(jar_a, meta_path)
