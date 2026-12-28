@@ -3,6 +3,8 @@ package io.shafthq.chaosterm.android;
 import io.shafthq.chaosterm.core.DeepLinkReviewUriValidator;
 import io.shafthq.chaosterm.core.SingleQrPairingCodec;
 import io.shafthq.chaosterm.core.StrictJson;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -29,6 +31,10 @@ public final class ServerProfileStore {
     public static final String OS_MACOS = "macos";
     public static final String OS_WINDOWS = "windows";
     public static final String OS_LOCAL = "local";
+
+    /** SHA-256 of empty bytes: the only compile-time unsealed placeholder SPKI value. */
+    static final String UNSEALED_PLACEHOLDER_SPKI_SHA256_HEX =
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
     public interface KeyValueBacking {
         String getString(String key);
@@ -74,6 +80,8 @@ public final class ServerProfileStore {
     }
 
     private final KeyValueBacking backing;
+    private final boolean lockedProductionBuild;
+    private final String configuredDefaultSpkiHex;
     private final Map<String, HostProfile> profilesById = new LinkedHashMap<>();
     private String activeProfileId = "";
 
@@ -95,10 +103,27 @@ public final class ServerProfileStore {
 
     public ServerProfileStore(KeyValueBacking backing, AndroidLockConfig defaultConfig) {
         this.backing = Objects.requireNonNull(backing, "backing");
+        this.lockedProductionBuild =
+                AndroidLockConfig.LOCKED_PRODUCTION_BUILD
+                        || (defaultConfig != null && defaultConfig.lockedProductionBuild());
+        this.configuredDefaultSpkiHex =
+                (defaultConfig != null
+                                && defaultConfig.pinnedServerSpkiSha256Hex() != null
+                                && !defaultConfig.pinnedServerSpkiSha256Hex().trim().isEmpty())
+                        ? defaultConfig.pinnedServerSpkiSha256Hex().trim()
+                        : AndroidLockConfig.PINNED_CHAOS_SPKI_SHA256_HEX;
         loadLocked();
         if (profilesById.isEmpty() && defaultConfig != null) {
             seedDefaultProfile(defaultConfig);
         }
+    }
+
+    boolean isLockedProductionBuild() {
+        return lockedProductionBuild;
+    }
+
+    String configuredDefaultSpkiHex() {
+        return configuredDefaultSpkiHex;
     }
 
     private void seedDefaultProfile(AndroidLockConfig config) {
@@ -184,13 +209,195 @@ public final class ServerProfileStore {
         return profilesById.get(profileId.trim());
     }
 
+    public static String canonicalizeHost(String host) {
+        if (host == null) {
+            return "";
+        }
+        String norm = host.trim().toLowerCase(Locale.ROOT);
+        while (norm.endsWith(".")) {
+            norm = norm.substring(0, norm.length() - 1);
+        }
+        if (norm.startsWith("[") && norm.endsWith("]") && norm.indexOf(':') >= 0) {
+            norm = norm.substring(1, norm.length() - 1);
+            while (norm.endsWith(".")) {
+                norm = norm.substring(0, norm.length() - 1);
+            }
+        }
+        int colonIdx = norm.indexOf(':');
+        if (colonIdx >= 0) {
+            int zone = norm.indexOf('%');
+            if (zone > colonIdx) {
+                norm = norm.substring(0, zone);
+            }
+            while (norm.endsWith(".")) {
+                norm = norm.substring(0, norm.length() - 1);
+            }
+        }
+        if (norm.isEmpty()) {
+            return "";
+        }
+        if ("localhost".equals(norm)) {
+            return "localhost";
+        }
+        byte[] ipv4 = parseIpv4Literal(norm);
+        if (ipv4 != null) {
+            if ((ipv4[0] & 0xFF) == 127) {
+                return "localhost";
+            }
+            try {
+                return InetAddress.getByAddress(null, ipv4).getHostAddress();
+            } catch (UnknownHostException ignored) {
+                return norm;
+            }
+        }
+        byte[] ipv6 = parseIpv6Literal(norm);
+        if (ipv6 != null) {
+            if (isIpv4CompatibleLoopback(ipv6)) {
+                return "localhost";
+            }
+            try {
+                InetAddress addr = InetAddress.getByAddress(null, ipv6);
+                if (addr.isLoopbackAddress()) {
+                    return "localhost";
+                }
+                return addr.getHostAddress().toLowerCase(Locale.ROOT);
+            } catch (UnknownHostException ignored) {
+                return norm;
+            }
+        }
+        return norm;
+    }
+
+    private static boolean isIpv4CompatibleLoopback(byte[] ipv6) {
+        if (ipv6 == null || ipv6.length != 16) {
+            return false;
+        }
+        for (int i = 0; i < 12; i++) {
+            if (ipv6[i] != 0) {
+                return false;
+            }
+        }
+        return (ipv6[12] & 0xFF) == 127;
+    }
+
+    private static byte[] parseIpv4Literal(String s) {
+        if (s == null || s.isEmpty() || s.charAt(0) == '.' || s.charAt(s.length() - 1) == '.') {
+            return null;
+        }
+        String[] parts = s.split("\\.", -1);
+        if (parts.length != 4) {
+            return null;
+        }
+        byte[] out = new byte[4];
+        for (int i = 0; i < 4; i++) {
+            String p = parts[i];
+            if (p.isEmpty() || p.length() > 3 || (p.length() > 1 && p.charAt(0) == '0')) {
+                return null;
+            }
+            int val = 0;
+            for (int j = 0; j < p.length(); j++) {
+                char c = p.charAt(j);
+                if (c < '0' || c > '9') {
+                    return null;
+                }
+                val = val * 10 + (c - '0');
+            }
+            if (val > 255) {
+                return null;
+            }
+            out[i] = (byte) val;
+        }
+        return out;
+    }
+
+    private static byte[] parseIpv6Literal(String s) {
+        if (s == null || s.indexOf(':') < 0) {
+            return null;
+        }
+        int doubleColon = s.indexOf("::");
+        if (doubleColon >= 0 && s.indexOf("::", doubleColon + 2) >= 0) {
+            return null;
+        }
+        String headPart = doubleColon >= 0 ? s.substring(0, doubleColon) : s;
+        String tailPart = doubleColon >= 0 ? s.substring(doubleColon + 2) : "";
+        List<Integer> headGroups = parseIpv6Groups(headPart, doubleColon < 0);
+        if (headGroups == null) {
+            return null;
+        }
+        List<Integer> tailGroups =
+                doubleColon >= 0 ? parseIpv6Groups(tailPart, true) : Collections.emptyList();
+        if (tailGroups == null) {
+            return null;
+        }
+        int totalGroups = headGroups.size() + tailGroups.size();
+        if (doubleColon >= 0) {
+            if (totalGroups >= 8) {
+                return null;
+            }
+        } else if (totalGroups != 8) {
+            return null;
+        }
+        byte[] out = new byte[16];
+        int pos = 0;
+        for (int g : headGroups) {
+            out[pos++] = (byte) ((g >>> 8) & 0xFF);
+            out[pos++] = (byte) (g & 0xFF);
+        }
+        int zeroGroups = 8 - totalGroups;
+        pos += zeroGroups * 2;
+        for (int g : tailGroups) {
+            out[pos++] = (byte) ((g >>> 8) & 0xFF);
+            out[pos++] = (byte) (g & 0xFF);
+        }
+        return out;
+    }
+
+    private static List<Integer> parseIpv6Groups(String part, boolean allowIpv4Tail) {
+        if (part.isEmpty()) {
+            return Collections.emptyList();
+        }
+        String[] tokens = part.split(":", -1);
+        List<Integer> groups = new ArrayList<>(tokens.length + 1);
+        for (int i = 0; i < tokens.length; i++) {
+            String tok = tokens[i];
+            if (tok.isEmpty()) {
+                return null;
+            }
+            if (tok.indexOf('.') >= 0) {
+                if (!allowIpv4Tail || i != tokens.length - 1) {
+                    return null;
+                }
+                byte[] v4 = parseIpv4Literal(tok);
+                if (v4 == null) {
+                    return null;
+                }
+                groups.add(((v4[0] & 0xFF) << 8) | (v4[1] & 0xFF));
+                groups.add(((v4[2] & 0xFF) << 8) | (v4[3] & 0xFF));
+                continue;
+            }
+            if (tok.length() > 4) {
+                return null;
+            }
+            int val = 0;
+            for (int j = 0; j < tok.length(); j++) {
+                int d = Character.digit(tok.charAt(j), 16);
+                if (d < 0) {
+                    return null;
+                }
+                val = (val << 4) | d;
+            }
+            groups.add(val);
+        }
+        return groups;
+    }
+
     public synchronized HostProfile findByHostIgnoreCase(String host) {
-        String normHost = host == null ? "" : host.trim().toLowerCase(Locale.ROOT);
+        String normHost = canonicalizeHost(host);
         if (normHost.isEmpty()) {
             return null;
         }
         for (HostProfile p : profilesById.values()) {
-            if (normHost.equalsIgnoreCase(p.lanHost())) {
+            if (normHost.equals(canonicalizeHost(p.lanHost()))) {
                 return p;
             }
         }
@@ -198,7 +405,7 @@ public final class ServerProfileStore {
     }
 
     public synchronized HostProfile findMatchingHostOrPin(String host, String serverSpkiHex) {
-        String normHost = host == null ? "" : host.trim().toLowerCase(Locale.ROOT);
+        String normHost = canonicalizeHost(host);
         String normSpki = serverSpkiHex == null ? "" : serverSpkiHex.trim().toLowerCase(Locale.ROOT);
         for (HostProfile p : profilesById.values()) {
             if (!normSpki.isEmpty()
@@ -207,18 +414,67 @@ public final class ServerProfileStore {
                                     && normSpki.equalsIgnoreCase(p.nextServerSpkiSha256Hex())))) {
                 return p;
             }
-            if (!normHost.isEmpty() && normHost.equalsIgnoreCase(p.lanHost())) {
+            if (!normHost.isEmpty() && normHost.equals(canonicalizeHost(p.lanHost()))) {
                 return p;
             }
         }
         return null;
     }
 
+    static boolean isUnsealedPlaceholderPin(String spkiHex) {
+        return isUnsealedPlaceholderPin(
+                spkiHex,
+                AndroidLockConfig.PINNED_CHAOS_SPKI_SHA256_HEX,
+                AndroidLockConfig.LOCKED_PRODUCTION_BUILD);
+    }
+
+    static boolean isUnsealedPlaceholderPin(String spkiHex, boolean lockedProductionBuild) {
+        return isUnsealedPlaceholderPin(
+                spkiHex,
+                AndroidLockConfig.PINNED_CHAOS_SPKI_SHA256_HEX,
+                lockedProductionBuild);
+    }
+
+    static boolean isUnsealedPlaceholderPin(
+            String spkiHex, String compileTimeDefaultPin, boolean lockedProductionBuild) {
+        if (lockedProductionBuild) {
+            return false;
+        }
+        String defaultPin = compileTimeDefaultPin == null ? "" : compileTimeDefaultPin.trim();
+        if (!UNSEALED_PLACEHOLDER_SPKI_SHA256_HEX.equalsIgnoreCase(defaultPin)) {
+            return false;
+        }
+        String norm = spkiHex == null ? "" : spkiHex.trim();
+        return norm.isEmpty() || UNSEALED_PLACEHOLDER_SPKI_SHA256_HEX.equalsIgnoreCase(norm);
+    }
+
     static boolean preservesExistingHostPin(HostProfile existing, String candidateSpkiHex) {
-        if (existing == null
-                || existing.serverSpkiSha256Hex().isEmpty()
-                || AndroidLockConfig.PINNED_CHAOS_SPKI_SHA256_HEX.equalsIgnoreCase(
-                        existing.serverSpkiSha256Hex())) {
+        return preservesExistingHostPin(
+                existing,
+                candidateSpkiHex,
+                AndroidLockConfig.PINNED_CHAOS_SPKI_SHA256_HEX,
+                AndroidLockConfig.LOCKED_PRODUCTION_BUILD);
+    }
+
+    static boolean preservesExistingHostPin(
+            HostProfile existing, String candidateSpkiHex, boolean lockedProductionBuild) {
+        return preservesExistingHostPin(
+                existing,
+                candidateSpkiHex,
+                AndroidLockConfig.PINNED_CHAOS_SPKI_SHA256_HEX,
+                lockedProductionBuild);
+    }
+
+    static boolean preservesExistingHostPin(
+            HostProfile existing,
+            String candidateSpkiHex,
+            String configuredDefaultPin,
+            boolean lockedProductionBuild) {
+        if (existing == null) {
+            return true;
+        }
+        if (isUnsealedPlaceholderPin(
+                existing.serverSpkiSha256Hex(), configuredDefaultPin, lockedProductionBuild)) {
             return true;
         }
         String cand = candidateSpkiHex == null ? "" : candidateSpkiHex.trim();
@@ -251,13 +507,21 @@ public final class ServerProfileStore {
         int port = payload.port() > 0 ? payload.port() : AndroidLockConfig.DEFAULT_CHAOS_PORT;
         HostProfile existingByHost = findByHostIgnoreCase(host);
         if (existingByHost != null
-                && !preservesExistingHostPin(existingByHost, payload.serverSpkiSha256Hex())) {
+                && !preservesExistingHostPin(
+                        existingByHost,
+                        payload.serverSpkiSha256Hex(),
+                        configuredDefaultSpkiHex,
+                        lockedProductionBuild)) {
             throw new IllegalArgumentException(
                     "pairing URI pin does not preserve the sealed server pin for existing host");
         }
         HostProfile existing = findMatchingHostOrPin(host, payload.serverSpkiSha256Hex());
         if (existing != null
-                && !preservesExistingHostPin(existing, payload.serverSpkiSha256Hex())) {
+                && !preservesExistingHostPin(
+                        existing,
+                        payload.serverSpkiSha256Hex(),
+                        configuredDefaultSpkiHex,
+                        lockedProductionBuild)) {
             throw new IllegalArgumentException(
                     "pairing URI pin does not preserve the sealed server pin for existing host");
         }
@@ -298,13 +562,21 @@ public final class ServerProfileStore {
                 DeepLinkReviewUriValidator.parseConnect(connectUri);
         HostProfile existingByHost = findByHostIgnoreCase(link.host());
         if (existingByHost != null
-                && !preservesExistingHostPin(existingByHost, link.serverSpkiSha256Hex())) {
+                && !preservesExistingHostPin(
+                        existingByHost,
+                        link.serverSpkiSha256Hex(),
+                        configuredDefaultSpkiHex,
+                        lockedProductionBuild)) {
             throw new IllegalArgumentException(
                     "connect URI pin does not preserve the sealed server pin for existing host");
         }
         HostProfile existing = findMatchingHostOrPin(link.host(), link.serverSpkiSha256Hex());
         if (existing != null
-                && !preservesExistingHostPin(existing, link.serverSpkiSha256Hex())) {
+                && !preservesExistingHostPin(
+                        existing,
+                        link.serverSpkiSha256Hex(),
+                        configuredDefaultSpkiHex,
+                        lockedProductionBuild)) {
             throw new IllegalArgumentException(
                     "connect URI pin does not preserve the sealed server pin for existing host");
         }
