@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -27,6 +28,9 @@ public final class LocalDeviceShellSession implements AutoCloseable {
     public static final String SESSION_BADGE = "LOCAL";
     public static final String ANDROID_SYSTEM_SHELL = "/system/bin/sh";
     public static final String POSIX_FALLBACK_SHELL = "/bin/sh";
+    static final long SHIZUKU_STARTUP_PROBE_MS = 150L;
+    static final long SHIZUKU_RAPID_EXIT_FALLBACK_WINDOW_MS = 1_500L;
+    static final long RAPID_EXIT_DIAG_WINDOW_MS = 1_500L;
 
     private static final AtomicInteger SESSION_SEQ = new AtomicInteger(0);
 
@@ -83,7 +87,7 @@ public final class LocalDeviceShellSession implements AutoCloseable {
                     List<String> cmd = new ArrayList<>(3);
                     cmd.add("rish");
                     cmd.add("-c");
-                    cmd.add(resolveFallbackShellPath() + " -i");
+                    cmd.add(resolveFallbackShellPath());
                     return cmd;
                 }
             };
@@ -100,7 +104,7 @@ public final class LocalDeviceShellSession implements AutoCloseable {
                 env.put("LINES", Integer.toString(rows));
                 if (cwd != null && !cwd.trim().isEmpty()) {
                     File dir = new File(cwd.trim());
-                    if (dir.isDirectory()) {
+                    if (dir.isDirectory() && dir.canExecute()) {
                         pb.directory(dir);
                     }
                 }
@@ -112,16 +116,22 @@ public final class LocalDeviceShellSession implements AutoCloseable {
     private final String initialCwd;
     private volatile BackendKind backendKind;
     private final TerminalSessionModel model;
+    private final ShizukuProbe shizukuProbe;
     private final ProcessLauncher launcher;
     private final OutputListener listener;
+    private final long startupProbeMs;
+    private final long rapidExitFallbackWindowMs;
     private final Object writeLock = new Object();
+    private final Object lifecycleLock = new Object();
     private final AtomicBoolean started = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final AtomicBoolean exitMarked = new AtomicBoolean(false);
+    private final AtomicBoolean userInputSent = new AtomicBoolean(false);
 
     private volatile Process process;
     private volatile OutputStream stdin;
     private volatile Thread readerThread;
+    private volatile boolean transitioningFallback = false;
     private volatile int cols;
     private volatile int rows;
 
@@ -142,6 +152,28 @@ public final class LocalDeviceShellSession implements AutoCloseable {
             OutputListener listener,
             ShizukuProbe shizukuProbe,
             ProcessLauncher launcher) {
+        this(
+                title,
+                initialCwd,
+                cols,
+                rows,
+                listener,
+                shizukuProbe,
+                launcher,
+                SHIZUKU_STARTUP_PROBE_MS,
+                SHIZUKU_RAPID_EXIT_FALLBACK_WINDOW_MS);
+    }
+
+    LocalDeviceShellSession(
+            String title,
+            String initialCwd,
+            int cols,
+            int rows,
+            OutputListener listener,
+            ShizukuProbe shizukuProbe,
+            ProcessLauncher launcher,
+            long startupProbeMs,
+            long rapidExitFallbackWindowMs) {
         this.sessionId = SESSION_ID_PREFIX + SESSION_SEQ.incrementAndGet();
         String safeTitle =
                 (title != null && !title.trim().isEmpty()) ? title.trim() : "Local Device Shell";
@@ -151,9 +183,13 @@ public final class LocalDeviceShellSession implements AutoCloseable {
         this.rows = AnsiTerminalBuffer.clampRows(rows);
         this.listener = listener;
         this.launcher = (launcher != null) ? launcher : DEFAULT_LAUNCHER;
-        ShizukuProbe probe = (shizukuProbe != null) ? shizukuProbe : DEFAULT_SHIZUKU_PROBE;
+        this.shizukuProbe = (shizukuProbe != null) ? shizukuProbe : DEFAULT_SHIZUKU_PROBE;
+        this.startupProbeMs = Math.max(0L, startupProbeMs);
+        this.rapidExitFallbackWindowMs = Math.max(0L, rapidExitFallbackWindowMs);
         this.backendKind =
-                probe.isShizukuShellAvailable() ? BackendKind.SHIZUKU_UID2000 : BackendKind.SYSTEM_SH;
+                this.shizukuProbe.isShizukuShellAvailable()
+                        ? BackendKind.SHIZUKU_UID2000
+                        : BackendKind.SYSTEM_SH;
         this.model =
                 new TerminalSessionModel(
                         this.sessionId,
@@ -170,7 +206,7 @@ public final class LocalDeviceShellSession implements AutoCloseable {
     }
 
     public static boolean isLocalSessionId(String sessionId) {
-        return sessionId != null && sessionId.startsWith(SESSION_ID_PREFIX);
+        return sessionId != null && sessionId.trim().startsWith(SESSION_ID_PREFIX);
     }
 
     public static String resolveFallbackShellPath() {
@@ -207,39 +243,98 @@ public final class LocalDeviceShellSession implements AutoCloseable {
 
     public boolean isRunning() {
         Process p = this.process;
-        return !closed.get() && p != null && p.isAlive();
+        return !closed.get() && (transitioningFallback || (p != null && p.isAlive()));
     }
 
     public void start() throws IOException {
-        start(DEFAULT_SHIZUKU_PROBE);
+        start(this.shizukuProbe);
     }
 
-    void start(ShizukuProbe shizukuProbe) throws IOException {
+    void start(ShizukuProbe probeOverride) throws IOException {
         if (!started.compareAndSet(false, true)) {
             return;
         }
+        if (closed.get()) {
+            return;
+        }
+        ShizukuProbe effectiveProbe =
+                (probeOverride != null) ? probeOverride : this.shizukuProbe;
         Process startedProc;
-        if (backendKind == BackendKind.SHIZUKU_UID2000 && shizukuProbe != null) {
-            List<String> shizukuCmd = shizukuProbe.shizukuShellCommand();
+        boolean launchedShizuku = false;
+        String fallbackNotice = null;
+        if (backendKind == BackendKind.SHIZUKU_UID2000 && effectiveProbe != null) {
+            List<String> shizukuCmd = effectiveProbe.shizukuShellCommand();
             if (shizukuCmd != null && !shizukuCmd.isEmpty()) {
                 try {
-                    startedProc = launcher.start(shizukuCmd, initialCwd, cols, rows);
+                    Process candidate = launcher.start(shizukuCmd, initialCwd, cols, rows);
+                    if (exitedDuringStartupProbe(candidate, startupProbeMs)) {
+                        int quickExitCode = safeExitValue(candidate);
+                        String snippet = drainAvailableSnippet(candidate.getInputStream(), 512);
+                        destroyAndCloseProcessQuietly(candidate);
+                        if (closed.get()) {
+                            return;
+                        }
+                        this.backendKind = BackendKind.SYSTEM_SH;
+                        fallbackNotice =
+                                formatShizukuStartupFallbackNotice(quickExitCode, snippet);
+                        startedProc = launcher.start(defaultShellArgv(), initialCwd, cols, rows);
+                    } else {
+                        startedProc = candidate;
+                        launchedShizuku = true;
+                    }
                 } catch (IOException shizukuFailed) {
+                    if (closed.get()) {
+                        return;
+                    }
                     this.backendKind = BackendKind.SYSTEM_SH;
+                    fallbackNotice =
+                            "\u001B[33m[LOCAL · FALLBACK]\u001B[0m Shizuku rish unavailable ("
+                                    + (shizukuFailed.getMessage() != null
+                                            ? shizukuFailed.getMessage()
+                                            : "launch failed")
+                                    + "); using "
+                                    + resolveFallbackShellPath()
+                                    + "\r\n";
                     startedProc = launcher.start(defaultShellArgv(), initialCwd, cols, rows);
                 }
             } else {
+                if (closed.get()) {
+                    return;
+                }
                 this.backendKind = BackendKind.SYSTEM_SH;
                 startedProc = launcher.start(defaultShellArgv(), initialCwd, cols, rows);
             }
         } else {
+            if (closed.get()) {
+                return;
+            }
             startedProc = launcher.start(defaultShellArgv(), initialCwd, cols, rows);
         }
 
+        final long startNanos = System.nanoTime();
         try {
-            this.process = startedProc;
-            this.stdin = startedProc.getOutputStream();
+            final Process procForLoop = startedProc;
+            final boolean allowFallback = launchedShizuku;
+            Thread t =
+                    new Thread(
+                            () -> pumpOutputLoop(procForLoop, startNanos, allowFallback),
+                            "chaosterm-local-sh-" + sessionId);
+            t.setDaemon(true);
+            synchronized (lifecycleLock) {
+                if (closed.get()) {
+                    destroyAndCloseProcessQuietly(startedProc);
+                    return;
+                }
+                synchronized (writeLock) {
+                    this.process = startedProc;
+                    this.stdin = startedProc.getOutputStream();
+                }
+                this.readerThread = t;
+            }
 
+            if (fallbackNotice != null && !fallbackNotice.isEmpty()) {
+                model.buffer().appendAnsi(fallbackNotice);
+            }
             String banner =
                     "\u001B[36m[LOCAL · "
                             + backendKind.label()
@@ -250,24 +345,17 @@ public final class LocalDeviceShellSession implements AutoCloseable {
                             + ")\r\n";
             model.buffer().appendAnsi(banner);
             notifyOutput();
-
-            final Process procForLoop = startedProc;
-            Thread t =
-                    new Thread(() -> pumpOutputLoop(procForLoop), "chaosterm-local-sh-" + sessionId);
-            t.setDaemon(true);
-            this.readerThread = t;
             t.start();
         } catch (Throwable setupError) {
-            this.stdin = null;
-            this.process = null;
-            closed.set(true);
-            try {
-                startedProc.destroy();
-                if (startedProc.isAlive()) {
-                    startedProc.destroyForcibly();
+            synchronized (lifecycleLock) {
+                synchronized (writeLock) {
+                    this.stdin = null;
+                    this.process = null;
                 }
-            } catch (RuntimeException ignored) {
+                this.readerThread = null;
+                closed.set(true);
             }
+            destroyAndCloseProcessQuietly(startedProc);
             if (setupError instanceof IOException ioe) {
                 throw ioe;
             }
@@ -292,13 +380,14 @@ public final class LocalDeviceShellSession implements AutoCloseable {
         if (bytes == null || bytes.length == 0 || closed.get()) {
             return;
         }
-        OutputStream out = this.stdin;
-        if (out == null) {
-            throw new IOException("Local shell stdin is not open");
-        }
         synchronized (writeLock) {
+            OutputStream out = this.stdin;
+            if (out == null || closed.get()) {
+                throw new IOException("Local shell stdin is not open");
+            }
             out.write(bytes);
             out.flush();
+            userInputSent.set(true);
         }
     }
 
@@ -346,55 +435,153 @@ public final class LocalDeviceShellSession implements AutoCloseable {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
-        OutputStream out = this.stdin;
-        this.stdin = null;
-        if (out != null) {
-            try {
-                out.close();
-            } catch (IOException ignored) {
+        OutputStream out;
+        Process p;
+        Thread reader;
+        synchronized (lifecycleLock) {
+            synchronized (writeLock) {
+                out = this.stdin;
+                this.stdin = null;
+                p = this.process;
             }
+            reader = this.readerThread;
         }
-        Process p = this.process;
-        if (p != null) {
-            try {
-                p.destroy();
-                if (p.isAlive()) {
-                    p.destroyForcibly();
-                }
-            } catch (RuntimeException ignored) {
-            }
-        }
-        if (this.readerThread == null && exitMarked.compareAndSet(false, true)) {
+        closeStreamQuietly(out);
+        destroyAndCloseProcessQuietly(p);
+        if (reader == null && exitMarked.compareAndSet(false, true)) {
             model.markExited(0);
         }
     }
 
-    private void pumpOutputLoop(Process proc) {
+    private void pumpOutputLoop(
+            Process initialProc, long initialStartNanos, boolean initialAllowShizukuFallback) {
         int exitCode = 0;
-        try (InputStream in = proc.getInputStream()) {
-            byte[] buf = new byte[4096];
-            int n;
-            while (!closed.get() && (n = in.read(buf)) != -1) {
-                if (n <= 0) {
-                    continue;
+        Process currentProc = initialProc;
+        long currentStartNanos = initialStartNanos;
+        boolean allowShizukuFallback = initialAllowShizukuFallback;
+        try {
+            while (!closed.get() && currentProc != null) {
+                boolean receivedOutput = false;
+                try (InputStream in = currentProc.getInputStream()) {
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while (!closed.get() && (n = in.read(buf)) != -1) {
+                        if (n <= 0) {
+                            continue;
+                        }
+                        receivedOutput = true;
+                        String chunk = new String(buf, 0, n, StandardCharsets.UTF_8);
+                        // Convert bare LF to CRLF for pipe-backed shells without a kernel PTY
+                        String normalized = normalizePipeNewlines(chunk);
+                        model.buffer().appendAnsi(normalized);
+                        notifyOutput();
+                    }
+                    exitCode = currentProc.waitFor();
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                } catch (IOException ignored) {
+                    if (!currentProc.isAlive()) {
+                        exitCode = safeExitValue(currentProc);
+                    }
                 }
-                String chunk = new String(buf, 0, n, StandardCharsets.UTF_8);
-                // Convert bare LF to CRLF for pipe-backed shells without a kernel PTY
-                String normalized = normalizePipeNewlines(chunk);
-                model.buffer().appendAnsi(normalized);
-                notifyOutput();
-            }
-            exitCode = proc.waitFor();
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-        } catch (IOException ignored) {
-            if (!proc.isAlive()) {
-                try {
-                    exitCode = proc.exitValue();
-                } catch (IllegalThreadStateException ignored2) {
+
+                long elapsedMs =
+                        TimeUnit.NANOSECONDS.toMillis(
+                                Math.max(0L, System.nanoTime() - currentStartNanos));
+                boolean procExited = !currentProc.isAlive();
+                if (allowShizukuFallback
+                        && procExited
+                        && !closed.get()
+                        && !userInputSent.get()
+                        && elapsedMs <= rapidExitFallbackWindowMs) {
+                    transitioningFallback = true;
+                    destroyAndCloseProcessQuietly(currentProc);
+                    Process fallbackProc = null;
+                    try {
+                        fallbackProc = launcher.start(defaultShellArgv(), initialCwd, cols, rows);
+                        OutputStream previousStdin;
+                        synchronized (lifecycleLock) {
+                            if (closed.get()) {
+                                destroyAndCloseProcessQuietly(fallbackProc);
+                                break;
+                            }
+                            synchronized (writeLock) {
+                                previousStdin = this.stdin;
+                                this.process = fallbackProc;
+                                this.stdin = fallbackProc.getOutputStream();
+                                this.backendKind = BackendKind.SYSTEM_SH;
+                            }
+                        }
+                        closeStreamQuietly(previousStdin);
+                        transitioningFallback = false;
+                        model.buffer()
+                                .appendAnsi(
+                                        "\r\n\u001B[33m[LOCAL · FALLBACK]\u001B[0m Shizuku shell exited after "
+                                                + elapsedMs
+                                                + "ms (code "
+                                                + exitCode
+                                                + "); switched to "
+                                                + resolveFallbackShellPath()
+                                                + "\r\n");
+                        notifyOutput();
+                        currentProc = fallbackProc;
+                        currentStartNanos = System.nanoTime();
+                        allowShizukuFallback = false;
+                        continue;
+                    } catch (IOException fallbackError) {
+                        transitioningFallback = false;
+                        destroyAndCloseProcessQuietly(fallbackProc);
+                        model.buffer()
+                                .appendAnsi(
+                                        "\r\n\u001B[31m[LOCAL · ERROR]\u001B[0m Shizuku shell exited (code "
+                                                + exitCode
+                                                + ") and fallback "
+                                                + resolveFallbackShellPath()
+                                                + " failed: "
+                                                + fallbackError.getMessage()
+                                                + "\r\n");
+                        notifyOutput();
+                        if (exitCode == 0) {
+                            exitCode = 127;
+                        }
+                        break;
+                    }
                 }
+                transitioningFallback = false;
+
+                if (!closed.get()) {
+                    if (!userInputSent.get()
+                            && !receivedOutput
+                            && elapsedMs <= RAPID_EXIT_DIAG_WINDOW_MS) {
+                        String shellDetail =
+                                (backendKind == BackendKind.SHIZUKU_UID2000)
+                                        ? "rish"
+                                        : resolveFallbackShellPath();
+                        model.buffer()
+                                .appendAnsi(
+                                        "\r\n\u001B[33m[LOCAL · EXITED]\u001B[0m "
+                                                + backendKind.label()
+                                                + " ("
+                                                + shellDetail
+                                                + ") exited after "
+                                                + elapsedMs
+                                                + "ms (code "
+                                                + exitCode
+                                                + ") without interactive output.\r\n");
+                    } else {
+                        model.buffer()
+                                .appendAnsi(
+                                        "\r\n\u001B[90m[Local shell exited with code "
+                                                + exitCode
+                                                + "]\u001B[0m\r\n");
+                    }
+                    notifyOutput();
+                }
+                break;
             }
         } finally {
+            transitioningFallback = false;
             closed.set(true);
             if (exitMarked.compareAndSet(false, true)) {
                 model.markExited(exitCode);
@@ -402,6 +589,101 @@ public final class LocalDeviceShellSession implements AutoCloseable {
                     listener.onExited(sessionId, exitCode);
                 }
             }
+        }
+    }
+
+    private static boolean exitedDuringStartupProbe(Process proc, long probeMs) {
+        if (proc == null) {
+            return true;
+        }
+        if (probeMs <= 0L) {
+            return !proc.isAlive();
+        }
+        try {
+            return proc.waitFor(probeMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return !proc.isAlive();
+        }
+    }
+
+    private static int safeExitValue(Process proc) {
+        if (proc == null) {
+            return -1;
+        }
+        try {
+            return proc.exitValue();
+        } catch (IllegalThreadStateException ignored) {
+            return -1;
+        }
+    }
+
+    private static String drainAvailableSnippet(InputStream in, int maxBytes) {
+        if (in == null || maxBytes <= 0) {
+            return "";
+        }
+        try {
+            int avail = in.available();
+            if (avail <= 0) {
+                return "";
+            }
+            byte[] buf = new byte[Math.min(avail, maxBytes)];
+            int n = in.read(buf);
+            if (n <= 0) {
+                return "";
+            }
+            return new String(buf, 0, n, StandardCharsets.UTF_8).replace('\r', ' ').replace('\n', ' ').trim();
+        } catch (IOException ignored) {
+            return "";
+        }
+    }
+
+    private static String formatShizukuStartupFallbackNotice(int exitCode, String snippet) {
+        String detail = (snippet != null && !snippet.isEmpty()) ? (": " + snippet) : "";
+        return "\u001B[33m[LOCAL · FALLBACK]\u001B[0m Shizuku rish exited during startup (code "
+                + exitCode
+                + detail
+                + "); using "
+                + resolveFallbackShellPath()
+                + "\r\n";
+    }
+
+    private static void closeStreamQuietly(OutputStream out) {
+        if (out == null) {
+            return;
+        }
+        try {
+            out.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static void closeStreamQuietly(InputStream in) {
+        if (in == null) {
+            return;
+        }
+        try {
+            in.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static void destroyAndCloseProcessQuietly(Process p) {
+        if (p == null) {
+            return;
+        }
+        try {
+            closeStreamQuietly(p.getOutputStream());
+            closeStreamQuietly(p.getInputStream());
+            closeStreamQuietly(p.getErrorStream());
+        } catch (RuntimeException ignored) {
+        }
+        try {
+            p.destroy();
+            if (p.isAlive()) {
+                p.destroyForcibly();
+            }
+        } catch (RuntimeException ignored) {
         }
     }
 

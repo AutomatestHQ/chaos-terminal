@@ -748,7 +748,10 @@ public final class MainActivity extends Activity
             long before = voicePttController.emittedCount();
             voicePttController.onPause(activeSessionId == null ? "ptt" : activeSessionId);
             String frame = voicePttController.lastEmittedFrame();
-            if (wsClient != null && voicePttController.emittedCount() > before && frame != null) {
+            if (wsClient != null
+                    && !LocalDeviceShellSession.isLocalSessionId(activeSessionId)
+                    && voicePttController.emittedCount() > before
+                    && frame != null) {
                 wsClient.sendVoicePttFrame(frame);
             }
         }
@@ -1156,7 +1159,7 @@ public final class MainActivity extends Activity
             return;
         }
         lastDiskCacheSaveUptimeMs = SystemClock.uptimeMillis();
-        List<TerminalSessionModel> sessions = wsClient.snapshotSessions();
+        List<TerminalSessionModel> sessions = wsClient.snapshotRemoteSessions();
         TerminalSessionDiskCache.WorkspacePrefs prefs = currentWorkspacePrefs();
         lastSnapshotSignature = TerminalSessionDiskCache.computeSnapshotSignature(sessions, prefs);
         diskCache.saveSessionsAsync(sessions, prefs);
@@ -1166,7 +1169,7 @@ public final class MainActivity extends Activity
         if (diskCache == null || wsClient == null || isSnapshotPersistenceBlockedByAuthState()) {
             return;
         }
-        List<TerminalSessionModel> sessions = wsClient.snapshotSessions();
+        List<TerminalSessionModel> sessions = wsClient.snapshotRemoteSessions();
         TerminalSessionDiskCache.WorkspacePrefs prefs = currentWorkspacePrefs();
         String sig = TerminalSessionDiskCache.computeSnapshotSignature(sessions, prefs);
         if (sig.equals(lastSnapshotSignature)) {
@@ -1186,7 +1189,7 @@ public final class MainActivity extends Activity
             return;
         }
         lastDiskCacheSaveUptimeMs = SystemClock.uptimeMillis();
-        List<TerminalSessionModel> sessions = wsClient.snapshotSessions();
+        List<TerminalSessionModel> sessions = wsClient.snapshotRemoteSessions();
         TerminalSessionDiskCache.WorkspacePrefs prefs = currentWorkspacePrefs();
         lastSnapshotSignature = TerminalSessionDiskCache.computeSnapshotSignature(sessions, prefs);
         diskCache.saveSessionsNow(sessions, prefs);
@@ -2087,7 +2090,10 @@ public final class MainActivity extends Activity
                 if (ageMs > MOBILE_SPAWN_RAPID_EXIT_DIAG_WINDOW_MS) {
                     it.remove();
                     recentMobileSpawnTitleById.remove(trackedId);
-                } else if (!presentIds.contains(trackedId)) {
+                } else if (shouldTreatTrackedSpawnAsDisappeared(
+                        trackedId,
+                        presentIds,
+                        wsClient != null && wsClient.isLocalSessionRunning(trackedId))) {
                     it.remove();
                     String vanishedTitle = recentMobileSpawnTitleById.remove(trackedId);
                     showRapidSessionExitDiagnosticBanner(
@@ -2347,16 +2353,45 @@ public final class MainActivity extends Activity
         }
     }
 
+    static boolean shouldTreatTrackedSpawnAsDisappeared(
+            String trackedId, Set<String> presentIds, boolean localSessionRunning) {
+        if (trackedId == null || trackedId.isEmpty()) {
+            return false;
+        }
+        if (presentIds != null && presentIds.contains(trackedId)) {
+            return false;
+        }
+        if (LocalDeviceShellSession.isLocalSessionId(trackedId) && localSessionRunning) {
+            return false;
+        }
+        return true;
+    }
+
+    static String formatRapidSessionExitDiagnostic(
+            String sessionId, String title, int exitCode, long lifetimeMs) {
+        String safeTitle = (title != null && !title.isEmpty()) ? title : (sessionId != null ? sessionId : "");
+        long safeLifetimeMs = Math.max(0L, lifetimeMs);
+        if (LocalDeviceShellSession.isLocalSessionId(sessionId)) {
+            return "Local device shell '"
+                    + safeTitle
+                    + "' exited immediately (code "
+                    + exitCode
+                    + ", "
+                    + safeLifetimeMs
+                    + "ms). Check Diagnostics or local shell availability.";
+        }
+        return "New terminal '"
+                + safeTitle
+                + "' exited immediately on workstation (code "
+                + exitCode
+                + ", "
+                + safeLifetimeMs
+                + "ms). Upgrade workstation daemon or check Diagnostics.";
+    }
+
     private void showRapidSessionExitDiagnosticBanner(
             String sessionId, String title, int exitCode, long lifetimeMs) {
-        String diag =
-                "New terminal '"
-                        + title
-                        + "' exited immediately on workstation (code "
-                        + exitCode
-                        + ", "
-                        + lifetimeMs
-                        + "ms). Upgrade workstation daemon or check Diagnostics.";
+        String diag = formatRapidSessionExitDiagnostic(sessionId, title, exitCode, lifetimeMs);
         DiagnosticRetrospectiveStore.recordEvent(
                 this, "session_rapid_exit", sessionId + ": " + diag);
         if (chromeViews != null && chromeViews.errorBannerText != null && chromeViews.errorBannerView != null) {
@@ -2896,6 +2931,9 @@ public final class MainActivity extends Activity
         }
         int action = event.getActionMasked();
         if (action == android.view.MotionEvent.ACTION_DOWN) {
+            if (LocalDeviceShellSession.isLocalSessionId(activeSessionId)) {
+                return false;
+            }
             if (checkSelfPermission("android.permission.RECORD_AUDIO")
                     != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(
@@ -2916,13 +2954,17 @@ public final class MainActivity extends Activity
                 || action == android.view.MotionEvent.ACTION_CANCEL) {
             long before = voicePttController.emittedCount();
             String sid = activeSessionId == null ? "ptt" : activeSessionId;
-            if (action == android.view.MotionEvent.ACTION_CANCEL) {
+            if (action == android.view.MotionEvent.ACTION_CANCEL
+                    || LocalDeviceShellSession.isLocalSessionId(activeSessionId)) {
                 voicePttController.cancel(sid);
             } else {
                 voicePttController.release(sid);
             }
             String frame = voicePttController.lastEmittedFrame();
-            if (wsClient != null && voicePttController.emittedCount() > before && frame != null) {
+            if (wsClient != null
+                    && !LocalDeviceShellSession.isLocalSessionId(activeSessionId)
+                    && voicePttController.emittedCount() > before
+                    && frame != null) {
                 wsClient.sendVoicePttFrame(frame);
             }
             return true;

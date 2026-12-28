@@ -48,6 +48,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import javax.net.ssl.SSLContext;
@@ -189,19 +190,23 @@ public final class MtlsWsClient implements AutoCloseable {
     private final OidcPkceAuthManager authManager;
     private final Listener listener;
     private volatile ServerProfileStore.HostProfile activeHostProfile;
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Handler mainHandler;
+    private final Consumer<String> outboundFrameObserver;
     private final SecureRandom secureRandom = new SecureRandom();
 
     private final Map<String, TerminalSessionModel> sessionsById =
             Collections.synchronizedMap(new LinkedHashMap<>());
     private final Map<String, LocalDeviceShellSession> localSessionsById =
             Collections.synchronizedMap(new LinkedHashMap<>());
+    private final Set<String> userStoppedLocalSessionIds =
+            Collections.synchronizedSet(new HashSet<>());
     private final Set<String> pendingOfflineCatchupIds =
             Collections.synchronizedSet(new HashSet<>());
 
     private final AtomicBoolean desiredConnected = new AtomicBoolean(false);
     private final AtomicBoolean authenticated = new AtomicBoolean(false);
     private final AtomicBoolean uiFrameScheduled = new AtomicBoolean(false);
+    private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
 
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
     private final ExecutorService writeExecutor = Executors.newSingleThreadExecutor();
@@ -296,7 +301,11 @@ public final class MtlsWsClient implements AutoCloseable {
         }
 
         public synchronized boolean enqueue(String sessionId, byte[] utf8, long nowNanos) {
-            if (sessionId == null || sessionId.isEmpty() || utf8 == null || utf8.length == 0) {
+            if (sessionId == null
+                    || sessionId.isEmpty()
+                    || LocalDeviceShellSession.isLocalSessionId(sessionId)
+                    || utf8 == null
+                    || utf8.length == 0) {
                 return false;
             }
             evictExpiredLocked(nowNanos);
@@ -322,9 +331,14 @@ public final class MtlsWsClient implements AutoCloseable {
             List<QueuedSessionInput> out = new ArrayList<>(queue.size());
             for (QueuedSessionInput item : queue) {
                 String sid = item.sessionId();
+                if (LocalDeviceShellSession.isLocalSessionId(sid)) {
+                    continue;
+                }
                 if (liveSessionIds == null || liveSessionIds.isEmpty() || liveSessionIds.contains(sid)) {
                     out.add(item);
-                } else if (fallbackSingleLiveSessionId != null && !fallbackSingleLiveSessionId.isEmpty()) {
+                } else if (fallbackSingleLiveSessionId != null
+                        && !fallbackSingleLiveSessionId.isEmpty()
+                        && !LocalDeviceShellSession.isLocalSessionId(fallbackSingleLiveSessionId)) {
                     out.add(new QueuedSessionInput(fallbackSingleLiveSessionId, item.utf8Bytes(), item.enqueuedAtNanos()));
                 }
             }
@@ -379,6 +393,55 @@ public final class MtlsWsClient implements AutoCloseable {
         this.deviceGuard = deviceGuard;
         this.authManager = authManager;
         this.listener = listener;
+        this.mainHandler = new Handler(Looper.getMainLooper());
+        this.outboundFrameObserver = null;
+    }
+
+    MtlsWsClient(Listener listener, Consumer<String> outboundFrameObserver) {
+        this.config = null;
+        this.deviceGuard = null;
+        this.authManager = null;
+        this.listener = listener;
+        this.mainHandler = null;
+        this.outboundFrameObserver = outboundFrameObserver;
+    }
+
+    void setAuthenticatedForTest(boolean authed) {
+        this.desiredConnected.set(authed);
+        if (authed && connectionGeneration.get() == 0L) {
+            connectionGeneration.set(1L);
+        }
+        this.authenticated.set(authed);
+    }
+
+    void registerSessionForTest(TerminalSessionModel model, LocalDeviceShellSession localShell) {
+        if (model == null || model.sessionId() == null) {
+            return;
+        }
+        synchronized (sessionsById) {
+            sessionsById.put(model.sessionId(), model);
+            if (localShell != null) {
+                localSessionsById.put(model.sessionId(), localShell);
+            }
+        }
+    }
+
+    boolean enqueueReconnectInputForTest(String sessionId, byte[] utf8, long nowNanos) {
+        return reconnectInputBuffer.enqueue(sessionId, utf8, nowNanos);
+    }
+
+    void flushQueuedReconnectInputsForTest() {
+        flushQueuedReconnectInputsWithSink(
+                connectionGeneration.get(),
+                (sid, chunk) -> {
+                    if (this.outboundFrameObserver != null) {
+                        this.outboundFrameObserver.accept(buildSessionInputJson(sid, chunk));
+                    }
+                });
+    }
+
+    void handleTextMessageForTest(String jsonText) {
+        handleApplicationJson(connectionGeneration.get(), jsonText);
     }
 
     public void setActiveHostProfile(ServerProfileStore.HostProfile profile) {
@@ -477,6 +540,18 @@ public final class MtlsWsClient implements AutoCloseable {
 
     public boolean sendFilePasteFrame(
             String requestId, String sessionId, String controlJson, String chunkBase64) {
+        if (LocalDeviceShellSession.isLocalSessionId(sessionId)) {
+            return false;
+        }
+        if (this.outboundFrameObserver != null) {
+            if (!authenticated.get()) {
+                return false;
+            }
+            this.outboundFrameObserver.accept(
+                    WsEnvelopeCodec.encode(
+                            WsEnvelope.filePaste(requestId, sessionId, controlJson, chunkBase64)));
+            return true;
+        }
         final ActiveTransport tp = this.activeTransport;
         if (!authenticated.get() || tp == null) {
             return false;
@@ -489,6 +564,18 @@ public final class MtlsWsClient implements AutoCloseable {
 
     public boolean sendFilePasteFrameSync(
             String requestId, String sessionId, String controlJson, String chunkBase64) {
+        if (LocalDeviceShellSession.isLocalSessionId(sessionId)) {
+            return false;
+        }
+        if (this.outboundFrameObserver != null) {
+            if (!authenticated.get()) {
+                return false;
+            }
+            this.outboundFrameObserver.accept(
+                    WsEnvelopeCodec.encode(
+                            WsEnvelope.filePaste(requestId, sessionId, controlJson, chunkBase64)));
+            return true;
+        }
         final ActiveTransport tp = this.activeTransport;
         if (!authenticated.get() || tp == null) {
             return false;
@@ -532,6 +619,18 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     public void sendVoicePttFrame(String voiceJson) {
+        if (voiceJson == null || voiceJson.trim().isEmpty()) {
+            return;
+        }
+        try {
+            Map<String, Object> parsed = StrictJson.parseObject(voiceJson);
+            String sid = StrictJson.optString(parsed, "sessionId");
+            if (LocalDeviceShellSession.isLocalSessionId(sid)) {
+                return;
+            }
+        } catch (RuntimeException ignored) {
+            return;
+        }
         enqueueEnvelopeIfConnected(WsEnvelope.builder(WsEnvelope.TYPE_VOICE_PTT).data(voiceJson).build());
     }
 
@@ -661,7 +760,11 @@ public final class MtlsWsClient implements AutoCloseable {
 
     private void markAllSessionsDisconnected() {
         synchronized (sessionsById) {
-            for (TerminalSessionModel model : sessionsById.values()) {
+            for (Map.Entry<String, TerminalSessionModel> entry : sessionsById.entrySet()) {
+                if (LocalDeviceShellSession.isLocalSessionId(entry.getKey())) {
+                    continue;
+                }
+                TerminalSessionModel model = entry.getValue();
                 if (model != null) {
                     model.onTransportDisconnected();
                 }
@@ -678,6 +781,7 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     public synchronized void shutdown() {
+        shuttingDown.set(true);
         disconnect();
         java.util.List<LocalDeviceShellSession> localsToClose = new java.util.ArrayList<>();
         synchronized (sessionsById) {
@@ -686,6 +790,7 @@ public final class MtlsWsClient implements AutoCloseable {
                 sessionsById.remove(localId);
             }
             localSessionsById.clear();
+            userStoppedLocalSessionIds.clear();
         }
         for (int i = 0; i < localsToClose.size(); i++) {
             LocalDeviceShellSession local = localsToClose.get(i);
@@ -694,7 +799,9 @@ public final class MtlsWsClient implements AutoCloseable {
             }
         }
         latestColdReflowTask.set(null);
-        mainHandler.removeCallbacks(coalescedUiDispatch);
+        if (mainHandler != null) {
+            mainHandler.removeCallbacks(coalescedUiDispatch);
+        }
         scheduler.shutdownNow();
         writeExecutor.shutdownNow();
         socketCloseExecutor.shutdownNow();
@@ -785,14 +892,20 @@ public final class MtlsWsClient implements AutoCloseable {
         }
         if (effectiveQuiet) {
             synchronized (sessionsById) {
-                for (TerminalSessionModel model : sessionsById.values()) {
-                    model.onQuietWatchArmed();
+                for (Map.Entry<String, TerminalSessionModel> entry : sessionsById.entrySet()) {
+                    if (LocalDeviceShellSession.isLocalSessionId(entry.getKey())) {
+                        continue;
+                    }
+                    TerminalSessionModel model = entry.getValue();
+                    if (model != null) {
+                        model.onQuietWatchArmed();
+                    }
                 }
             }
         }
     }
 
-    private static List<String> sanitizeWatchedSessionIds(boolean quiet, List<String> rawIds) {
+    static List<String> sanitizeWatchedSessionIds(boolean quiet, List<String> rawIds) {
         if (rawIds == null || rawIds.isEmpty()) {
             return quiet ? Collections.singletonList("*") : Collections.emptyList();
         }
@@ -800,7 +913,9 @@ public final class MtlsWsClient implements AutoCloseable {
         for (String id : rawIds) {
             if (id != null) {
                 String trimmed = id.trim();
-                if (!trimmed.isEmpty() && !out.contains(trimmed)) {
+                if (!trimmed.isEmpty()
+                        && !LocalDeviceShellSession.isLocalSessionId(trimmed)
+                        && !out.contains(trimmed)) {
                     out.add(trimmed);
                 }
             }
@@ -812,15 +927,18 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     private WsEnvelope buildWatchModeSetEnvelope(boolean quiet, List<String> watchedIds) {
+        List<String> remoteOnly = sanitizeWatchedSessionIds(quiet, watchedIds);
         return WsEnvelope.watchModeSet(
                 "watch-" + requestSeq.incrementAndGet(),
                 quiet,
-                watchedIds != null ? watchedIds : Collections.emptyList());
+                remoteOnly);
     }
 
     private void sendWatchModeSetAsync(boolean quiet, List<String> watchedIds) {
-        final ActiveTransport tp = this.activeTransport;
-        if (!authenticated.get() || tp == null) {
+        if (!authenticated.get()) {
+            return;
+        }
+        if (this.activeTransport == null && this.outboundFrameObserver == null) {
             return;
         }
         enqueueEnvelopeIfConnected(buildWatchModeSetEnvelope(quiet, watchedIds));
@@ -905,7 +1023,9 @@ public final class MtlsWsClient implements AutoCloseable {
 
     public void clearSessions() {
         synchronized (sessionsById) {
-            sessionsById.clear();
+            sessionsById
+                    .entrySet()
+                    .removeIf(e -> !LocalDeviceShellSession.isLocalSessionId(e.getKey()));
             recentlyStoppedExpiryNanosById.clear();
         }
     }
@@ -919,9 +1039,19 @@ public final class MtlsWsClient implements AutoCloseable {
             if (authenticated.get()) {
                 return;
             }
+            Map<String, TerminalSessionModel> preservedLocals = new LinkedHashMap<>();
+            for (Map.Entry<String, TerminalSessionModel> existing : sessionsById.entrySet()) {
+                if (LocalDeviceShellSession.isLocalSessionId(existing.getKey())
+                        && existing.getValue() != null) {
+                    preservedLocals.put(existing.getKey(), existing.getValue());
+                }
+            }
             sessionsById.clear();
             for (TerminalSessionDiskCache.CachedSessionEntry entry : entries) {
-                if (entry == null || entry.sessionId() == null || entry.sessionId().isEmpty()) {
+                if (entry == null
+                        || entry.sessionId() == null
+                        || entry.sessionId().isEmpty()
+                        || LocalDeviceShellSession.isLocalSessionId(entry.sessionId())) {
                     continue;
                 }
                 int cols = TerminalSessionDiskCache.sanitizeCols(entry.serverCols());
@@ -950,6 +1080,7 @@ public final class MtlsWsClient implements AutoCloseable {
                 sessionsById.put(entry.sessionId(), model);
                 restoredAny = true;
             }
+            sessionsById.putAll(preservedLocals);
         }
         if (restoredAny && listener != null) {
             notifySessionsUpdated(null);
@@ -960,6 +1091,19 @@ public final class MtlsWsClient implements AutoCloseable {
     public List<TerminalSessionModel> snapshotSessions() {
         synchronized (sessionsById) {
             return new ArrayList<>(sessionsById.values());
+        }
+    }
+
+    public List<TerminalSessionModel> snapshotRemoteSessions() {
+        synchronized (sessionsById) {
+            List<TerminalSessionModel> out = new ArrayList<>(sessionsById.size());
+            for (Map.Entry<String, TerminalSessionModel> entry : sessionsById.entrySet()) {
+                if (!LocalDeviceShellSession.isLocalSessionId(entry.getKey())
+                        && entry.getValue() != null) {
+                    out.add(entry.getValue());
+                }
+            }
+            return out;
         }
     }
 
@@ -974,11 +1118,16 @@ public final class MtlsWsClient implements AutoCloseable {
         if (sessionId == null) {
             return;
         }
+        String cleanSid = sessionId.trim();
+        if (cleanSid.isEmpty()) {
+            return;
+        }
         boolean removed = false;
         synchronized (sessionsById) {
-            TerminalSessionModel existing = sessionsById.get(sessionId);
+            TerminalSessionModel existing = sessionsById.get(cleanSid);
             if (existing != null && !existing.running()) {
-                sessionsById.remove(sessionId);
+                sessionsById.remove(cleanSid);
+                localSessionsById.remove(cleanSid);
                 removed = true;
             }
         }
@@ -1003,8 +1152,12 @@ public final class MtlsWsClient implements AutoCloseable {
         if (sessionId == null || sessionId.trim().isEmpty()) {
             return;
         }
+        String cleanSid = sessionId.trim();
+        if (LocalDeviceShellSession.isLocalSessionId(cleanSid)) {
+            return;
+        }
         enqueueEnvelopeIfConnected(
-                WsEnvelope.sessionWatchState(sessionId.trim(), watched, System.currentTimeMillis()));
+                WsEnvelope.sessionWatchState(cleanSid, watched, System.currentTimeMillis()));
     }
 
     public void sendSessionRename(String sessionId, String customTitle) {
@@ -1016,6 +1169,12 @@ public final class MtlsWsClient implements AutoCloseable {
         TerminalSessionModel local = sessionsById.get(cleanSid);
         if (local != null) {
             local.setCustomTitleLocal(safeTitle);
+        }
+        if (LocalDeviceShellSession.isLocalSessionId(cleanSid)) {
+            if (local != null) {
+                notifySessionsUpdated(null);
+            }
+            return;
         }
         enqueueEnvelopeIfConnected(
                 WsEnvelope.sessionRename(
@@ -1104,8 +1263,25 @@ public final class MtlsWsClient implements AutoCloseable {
 
                             @Override
                             public void onExited(String sid, int exitCode) {
+                                boolean wasTracked = (localSessionsById.remove(sid) != null);
+                                if (!wasTracked
+                                        || shuttingDown.get()
+                                        || userStoppedLocalSessionIds.remove(sid)) {
+                                    return;
+                                }
+                                TerminalSessionModel model = sessionsById.get(sid);
+                                final String exitTitle =
+                                        (model != null) ? model.displayTitle() : sid;
                                 notifySessionsUpdated(null);
                                 scheduleCoalescedTerminalFrame();
+                                postToUi(
+                                        () -> {
+                                            if (listener != null
+                                                    && !shuttingDown.get()
+                                                    && !userStoppedLocalSessionIds.remove(sid)) {
+                                                listener.onSessionExited(sid, exitTitle, exitCode);
+                                            }
+                                        });
                             }
                         });
         synchronized (sessionsById) {
@@ -1126,34 +1302,49 @@ public final class MtlsWsClient implements AutoCloseable {
         return local;
     }
 
+    public boolean isLocalSessionRunning(String sessionId) {
+        if (!LocalDeviceShellSession.isLocalSessionId(sessionId)) {
+            return false;
+        }
+        LocalDeviceShellSession local = localSessionsById.get(sessionId.trim());
+        return local != null && local.isRunning();
+    }
+
     public void stopSession(String sessionId, boolean forceKill) {
-        if (sessionId == null || sessionId.isEmpty()) {
+        if (sessionId == null || sessionId.trim().isEmpty()) {
             return;
         }
-        LocalDeviceShellSession local = localSessionsById.remove(sessionId);
-        if (local != null) {
-            local.close();
-            synchronized (sessionsById) {
-                sessionsById.remove(sessionId);
+        String cleanSid = sessionId.trim();
+        if (LocalDeviceShellSession.isLocalSessionId(cleanSid)) {
+            userStoppedLocalSessionIds.add(cleanSid);
+            LocalDeviceShellSession local = localSessionsById.remove(cleanSid);
+            if (local != null) {
+                local.close();
             }
-            notifySessionsUpdated(null);
-            scheduleCoalescedTerminalFrame();
+            boolean removed;
+            synchronized (sessionsById) {
+                removed = sessionsById.remove(cleanSid) != null;
+            }
+            if (local != null || removed) {
+                notifySessionsUpdated(null);
+                scheduleCoalescedTerminalFrame();
+            }
             return;
         }
         boolean removedOptimistically = false;
         if (authenticated.get()) {
             synchronized (sessionsById) {
                 recentlyStoppedExpiryNanosById.put(
-                        sessionId, Long.valueOf(System.nanoTime() + OPTIMISTIC_STOP_SUPPRESS_NS));
-                pendingOfflineCatchupIds.remove(sessionId);
-                if (sessionsById.remove(sessionId) != null) {
+                        cleanSid, Long.valueOf(System.nanoTime() + OPTIMISTIC_STOP_SUPPRESS_NS));
+                pendingOfflineCatchupIds.remove(cleanSid);
+                if (sessionsById.remove(cleanSid) != null) {
                     removedOptimistically = true;
                 }
             }
         }
         enqueueEnvelope(
                 WsEnvelope.sessionStop(
-                        "stop-" + requestSeq.incrementAndGet(), sessionId, forceKill));
+                        "stop-" + requestSeq.incrementAndGet(), cleanSid, forceKill));
         if (removedOptimistically) {
             notifySessionsUpdated(null);
             scheduleCoalescedTerminalFrame();
@@ -1185,19 +1376,39 @@ public final class MtlsWsClient implements AutoCloseable {
                         "in-" + requestSeq.incrementAndGet(), sessionId, utf8Chunk));
     }
 
-    private void flushQueuedReconnectInputs(ActiveTransport tp) {
-        if (tp == null) {
+    static Set<String> collectRemoteLiveSessionIds(
+            Map<String, TerminalSessionModel> sourceSessions) {
+        Set<String> ids = new HashSet<>();
+        if (sourceSessions == null) {
+            return ids;
+        }
+        for (String id : sourceSessions.keySet()) {
+            if (id != null && !id.isEmpty() && !LocalDeviceShellSession.isLocalSessionId(id)) {
+                ids.add(id);
+            }
+        }
+        return ids;
+    }
+
+    @FunctionalInterface
+    private interface QueuedInputChunkSink {
+        void send(String sessionId, byte[] utf8Chunk);
+    }
+
+    private void flushQueuedReconnectInputsWithSink(
+            long expectedGen, QueuedInputChunkSink chunkSink) {
+        if (chunkSink == null) {
             return;
         }
         final List<QueuedSessionInput> pending;
         synchronized (this) {
-            if (!authenticated.get() || !isCurrentGeneration(tp.generation)) {
+            if (!authenticated.get() || !isCurrentGeneration(expectedGen)) {
                 return;
             }
             Set<String> liveIds;
             String singleFallback = null;
             synchronized (sessionsById) {
-                liveIds = new HashSet<>(sessionsById.keySet());
+                liveIds = collectRemoteLiveSessionIds(sessionsById);
                 if (liveIds.size() == 1) {
                     singleFallback = liveIds.iterator().next();
                 }
@@ -1208,35 +1419,51 @@ public final class MtlsWsClient implements AutoCloseable {
             return;
         }
         for (QueuedSessionInput item : pending) {
+            if (LocalDeviceShellSession.isLocalSessionId(item.sessionId())) {
+                continue;
+            }
             List<byte[]> chunks =
                     splitUtf8CodepointSafeChunks(
                             item.utf8Bytes(), MAX_SESSION_INPUT_CHUNK_UTF8_BYTES);
             for (byte[] chunk : chunks) {
-                final String plainJson = buildSessionInputJson(item.sessionId(), chunk);
-                safeExecute(
-                        writeExecutor,
-                        () -> {
-                            if (tp.generation != connectionGeneration.get()) {
-                                if (desiredConnected.get()) {
-                                    reconnectInputBuffer.enqueue(
-                                            item.sessionId(), chunk, System.nanoTime());
-                                }
-                                return;
-                            }
-                            try {
-                                writePlainJsonSync(tp, plainJson);
-                            } catch (IOException | GeneralSecurityException | RuntimeException e) {
-                                if (desiredConnected.get()) {
-                                    reconnectInputBuffer.enqueue(
-                                            item.sessionId(), chunk, System.nanoTime());
-                                }
-                                if (tp.generation == connectionGeneration.get()) {
-                                    closeActiveSocketQuietly();
-                                }
-                            }
-                        });
+                chunkSink.send(item.sessionId(), chunk);
             }
         }
+    }
+
+    private void flushQueuedReconnectInputs(ActiveTransport tp) {
+        if (tp == null) {
+            return;
+        }
+        flushQueuedReconnectInputsWithSink(
+                tp.generation,
+                (sid, chunk) -> {
+                    final String plainJson = buildSessionInputJson(sid, chunk);
+                    safeExecute(
+                            writeExecutor,
+                            () -> {
+                                if (tp.generation != connectionGeneration.get()) {
+                                    if (desiredConnected.get()) {
+                                        reconnectInputBuffer.enqueue(
+                                                sid, chunk, System.nanoTime());
+                                    }
+                                    return;
+                                }
+                                try {
+                                    writePlainJsonSync(tp, plainJson);
+                                } catch (IOException
+                                        | GeneralSecurityException
+                                        | RuntimeException e) {
+                                    if (desiredConnected.get()) {
+                                        reconnectInputBuffer.enqueue(
+                                                sid, chunk, System.nanoTime());
+                                    }
+                                    if (tp.generation == connectionGeneration.get()) {
+                                        closeActiveSocketQuietly();
+                                    }
+                                }
+                            });
+                });
     }
 
     public boolean canSendOrBufferInput() {
@@ -1246,15 +1473,18 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     public void sendInput(String sessionId, String data) {
-        if (sessionId == null || sessionId.isEmpty() || data == null || data.isEmpty()) {
+        if (sessionId == null || sessionId.trim().isEmpty() || data == null || data.isEmpty()) {
             return;
         }
-        LocalDeviceShellSession local = localSessionsById.get(sessionId);
-        if (local != null) {
-            try {
-                local.sendInput(data);
-            } catch (IOException ex) {
-                postProtocolError("Local shell write failed: " + ex.getMessage());
+        String cleanSid = sessionId.trim();
+        if (LocalDeviceShellSession.isLocalSessionId(cleanSid)) {
+            LocalDeviceShellSession local = localSessionsById.get(cleanSid);
+            if (local != null) {
+                try {
+                    local.sendInput(data);
+                } catch (IOException ex) {
+                    postProtocolError("Local shell write failed: " + ex.getMessage());
+                }
             }
             return;
         }
@@ -1265,32 +1495,44 @@ public final class MtlsWsClient implements AutoCloseable {
         if (utf8.length == 0) {
             return;
         }
+        if (this.outboundFrameObserver != null) {
+            if (!authenticated.get()) {
+                postProtocolError("Not connected to workstation mTLS endpoint");
+                return;
+            }
+            notifyUserSentInput(cleanSid);
+            for (byte[] chunk :
+                    splitUtf8CodepointSafeChunks(utf8, MAX_SESSION_INPUT_CHUNK_UTF8_BYTES)) {
+                this.outboundFrameObserver.accept(buildSessionInputJson(cleanSid, chunk));
+            }
+            return;
+        }
         final ActiveTransport tp = this.activeTransport;
         if (!authenticated.get() || tp == null) {
             if (desiredConnected.get() || handshakeInFlight) {
-                reconnectInputBuffer.enqueue(sessionId, utf8, System.nanoTime());
-                notifyUserSentInput(sessionId);
+                reconnectInputBuffer.enqueue(cleanSid, utf8, System.nanoTime());
+                notifyUserSentInput(cleanSid);
                 connect();
                 return;
             }
             postProtocolError("Not connected to workstation mTLS endpoint");
             return;
         }
-        notifyUserSentInput(sessionId);
+        notifyUserSentInput(cleanSid);
         if (utf8.length <= MAX_SESSION_INPUT_CHUNK_UTF8_BYTES) {
-            final String plainJson = buildSessionInputJson(sessionId, utf8);
+            final String plainJson = buildSessionInputJson(cleanSid, utf8);
             safeExecute(
                     writeExecutor,
                     () -> {
                         if (tp.generation != connectionGeneration.get()) {
-                            reconnectInputBuffer.enqueue(sessionId, utf8, System.nanoTime());
+                            reconnectInputBuffer.enqueue(cleanSid, utf8, System.nanoTime());
                             return;
                         }
                         try {
                             writePlainJsonSync(tp, plainJson);
                         } catch (IOException | GeneralSecurityException | RuntimeException e) {
                             if (desiredConnected.get()) {
-                                reconnectInputBuffer.enqueue(sessionId, utf8, System.nanoTime());
+                                reconnectInputBuffer.enqueue(cleanSid, utf8, System.nanoTime());
                             }
                             if (tp.generation == connectionGeneration.get()) {
                                 closeActiveSocketQuietly();
@@ -1304,7 +1546,7 @@ public final class MtlsWsClient implements AutoCloseable {
                 splitUtf8CodepointSafeChunks(utf8, MAX_SESSION_INPUT_CHUNK_UTF8_BYTES);
         final List<String> jsonFrames = new ArrayList<>(chunks.size());
         for (int i = 0, n = chunks.size(); i < n; i++) {
-            jsonFrames.add(buildSessionInputJson(sessionId, chunks.get(i)));
+            jsonFrames.add(buildSessionInputJson(cleanSid, chunks.get(i)));
         }
 
         safeExecute(
@@ -1351,10 +1593,14 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     public void requestFullSessionAttach(String sessionId) {
-        if (sessionId == null || sessionId.isEmpty() || !authenticated.get()) {
+        if (sessionId == null || sessionId.trim().isEmpty()) {
             return;
         }
-        TerminalSessionModel local = sessionsById.get(sessionId);
+        String cleanSid = sessionId.trim();
+        if (LocalDeviceShellSession.isLocalSessionId(cleanSid) || !authenticated.get()) {
+            return;
+        }
+        TerminalSessionModel local = sessionsById.get(cleanSid);
         Long resumeWatermark = null;
         if (local != null) {
             if (local.hasRequestedFullHistory()) {
@@ -1368,14 +1614,22 @@ public final class MtlsWsClient implements AutoCloseable {
         }
         enqueueEnvelope(
                 WsEnvelope.sessionAttachWithWatermark(
-                        "attach-" + requestSeq.incrementAndGet(), sessionId, resumeWatermark));
+                        "attach-" + requestSeq.incrementAndGet(), cleanSid, resumeWatermark));
     }
 
     public void releaseSessionSizeConstraint(String sessionId) {
-        if (sessionId == null || sessionId.isEmpty()) {
+        if (sessionId == null || sessionId.trim().isEmpty()) {
             return;
         }
-        final TerminalSessionModel local = sessionsById.get(sessionId);
+        String cleanSid = sessionId.trim();
+        final TerminalSessionModel local = sessionsById.get(cleanSid);
+        if (LocalDeviceShellSession.isLocalSessionId(cleanSid)) {
+            if (local != null) {
+                local.setMobilePtySynced(false);
+                scheduleCoalescedTerminalFrame();
+            }
+            return;
+        }
         if (local != null) {
             local.setMobilePtySynced(false);
             local.restoreServerGeometryToDesktopBaseline();
@@ -1384,14 +1638,14 @@ public final class MtlsWsClient implements AutoCloseable {
         if (!authenticated.get()) {
             return;
         }
-        if (sessionId.equals(this.lastWireResizeSessionId)) {
+        if (cleanSid.equals(this.lastWireResizeSessionId)) {
             this.lastWireResizeSessionId = null;
             this.lastWireResizeCols = -1;
             this.lastWireResizeRows = -1;
             this.lastWireResizeGen = -1L;
         }
         enqueueEnvelopeIfConnected(
-                WsEnvelope.sessionDetach("detach-" + requestSeq.incrementAndGet(), sessionId));
+                WsEnvelope.sessionDetach("detach-" + requestSeq.incrementAndGet(), cleanSid));
     }
 
     private volatile String lastWireResizeSessionId = null;
@@ -1438,12 +1692,32 @@ public final class MtlsWsClient implements AutoCloseable {
     public void resizeSessionAsync(final String sessionId, final int cols, final int rows, final boolean sendToServer) { resizeSessionAsync(sessionId, cols, rows, sendToServer, false); }
     public void resizeSessionAsync(final String sessionId, final int cols, final int rows, final boolean sendToServer, final boolean forceRedraw) {
         updateViewportDimensions(cols, rows);
-        if (sessionId == null || sessionId.isEmpty()) {
+        if (sessionId == null || sessionId.trim().isEmpty()) {
             return;
         }
+        final String cleanSid = sessionId.trim();
         final int safeC = ViewportMetricsCalculator.clampCols(cols);
         final int safeR = ViewportMetricsCalculator.clampRows(rows);
-        final TerminalSessionModel local = sessionsById.get(sessionId);
+        if (LocalDeviceShellSession.isLocalSessionId(cleanSid)) {
+            LocalDeviceShellSession localShell = localSessionsById.get(cleanSid);
+            if (localShell != null) {
+                localShell.resize(safeC, safeR);
+                scheduleCoalescedTerminalFrame();
+            } else {
+                final TerminalSessionModel local = sessionsById.get(cleanSid);
+                if (local != null && !local.isReplayInProgress()) {
+                    if (local.resizeBufferImmediateAndScheduleCold(
+                            safeC,
+                            safeR,
+                            this::scheduleLatestColdReflow,
+                            this::notifyColdReflowCommitted)) {
+                        scheduleCoalescedTerminalFrame();
+                    }
+                }
+            }
+            return;
+        }
+        final TerminalSessionModel local = sessionsById.get(cleanSid);
         if (local != null && !local.isReplayInProgress()) {
             if (local.resizeBufferImmediateAndScheduleCold(
                     safeC,
@@ -1460,24 +1734,22 @@ public final class MtlsWsClient implements AutoCloseable {
         final long curGen = (tp != null) ? tp.generation : -1L;
         if (!forceRedraw && curGen > 0L
                 && curGen == this.lastWireResizeGen
-                && sessionId.equals(this.lastWireResizeSessionId)
+                && cleanSid.equals(this.lastWireResizeSessionId)
                 && safeC == this.lastWireResizeCols
                 && safeR == this.lastWireResizeRows) {
             return;
         }
         this.lastWireResizeGen = curGen;
-        this.lastWireResizeSessionId = sessionId;
+        this.lastWireResizeSessionId = cleanSid;
         this.lastWireResizeCols = safeC;
         this.lastWireResizeRows = safeR;
         enqueueEnvelopeIfConnected(
-                WsEnvelope.sessionResize("resize-" + requestSeq.incrementAndGet(), sessionId, safeC, safeR, forceRedraw));
+                WsEnvelope.sessionResize("resize-" + requestSeq.incrementAndGet(), cleanSid, safeC, safeR, forceRedraw));
     }
 
     public void resizeSession(String sessionId, int cols, int rows) {
-        LocalDeviceShellSession local = localSessionsById.get(sessionId);
-        if (local != null) {
-            local.resize(cols, rows);
-            scheduleCoalescedTerminalFrame();
+        if (LocalDeviceShellSession.isLocalSessionId(sessionId)) {
+            resizeSessionAsync(sessionId, cols, rows, false, false);
             return;
         }
         resizeSessionAsync(sessionId, cols, rows, true);
@@ -1534,17 +1806,20 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     public void sendSignal(String sessionId, String signalName) {
-        if (sessionId == null || sessionId.isEmpty() || signalName == null) {
+        if (sessionId == null || sessionId.trim().isEmpty() || signalName == null) {
             return;
         }
-        LocalDeviceShellSession local = localSessionsById.get(sessionId);
-        if (local != null) {
-            local.sendSignal(signalName);
+        String cleanSid = sessionId.trim();
+        if (LocalDeviceShellSession.isLocalSessionId(cleanSid)) {
+            LocalDeviceShellSession local = localSessionsById.get(cleanSid);
+            if (local != null) {
+                local.sendSignal(signalName);
+            }
             return;
         }
         enqueueEnvelope(
                 WsEnvelope.sessionSignal(
-                        "sig-" + requestSeq.incrementAndGet(), sessionId, signalName));
+                        "sig-" + requestSeq.incrementAndGet(), cleanSid, signalName));
     }
 
     private synchronized void startConnectionAttempt() {
@@ -2134,7 +2409,11 @@ public final class MtlsWsClient implements AutoCloseable {
             String key = entry.getKey();
             // P1-AND-06: Exclude already-exited (!model.running()) cached tabs so dead tabs never
             // inflate pendingOfflineCatchupIds or trigger phantom '(2 tabs)' counts on reconnect.
-            if (model != null && model.running() && key != null && !key.isEmpty()) {
+            if (model != null
+                    && model.running()
+                    && key != null
+                    && !key.isEmpty()
+                    && !LocalDeviceShellSession.isLocalSessionId(key)) {
                 long wm = model.outputWatermark();
                 if (wm > 0L) {
                     watermarks.put(key, wm);
@@ -2353,7 +2632,10 @@ public final class MtlsWsClient implements AutoCloseable {
                     break;
                 }
                 case WsEnvelope.TYPE_SESSION_OUTPUT: {
-                    String sessionId = msg.sessionId() != null ? msg.sessionId() : "";
+                    String sessionId = msg.sessionId() != null ? msg.sessionId().trim() : "";
+                    if (LocalDeviceShellSession.isLocalSessionId(sessionId)) {
+                        break;
+                    }
                     boolean isReplay = Boolean.TRUE.equals(msg.isReplay());
                     boolean partialReplay = msg.isPartialReplay();
                     boolean replayComplete = Boolean.TRUE.equals(msg.replayComplete());
@@ -2392,7 +2674,10 @@ public final class MtlsWsClient implements AutoCloseable {
                     break;
                 }
                 case WsEnvelope.TYPE_SESSION_REPLAY_COMPLETE: {
-                    String sessionId = msg.sessionId() != null ? msg.sessionId() : "";
+                    String sessionId = msg.sessionId() != null ? msg.sessionId().trim() : "";
+                    if (LocalDeviceShellSession.isLocalSessionId(sessionId)) {
+                        break;
+                    }
                     TerminalSessionModel session = sessionsById.get(sessionId);
                     if (session != null) {
                         Predicate<TerminalSessionModel> resizePred = this.allowAutoViewportResize;
@@ -2411,6 +2696,9 @@ public final class MtlsWsClient implements AutoCloseable {
                 case WsEnvelope.TYPE_SESSION_ACTIVITY_STATE: {
                     String sessionId =
                             msg.sessionId() != null ? msg.sessionId().trim() : "";
+                    if (LocalDeviceShellSession.isLocalSessionId(sessionId)) {
+                        break;
+                    }
                     TerminalSessionModel session = sessionsById.get(sessionId);
                     if (session != null) {
                         if (msg.activityState() != null) {
@@ -2443,14 +2731,20 @@ public final class MtlsWsClient implements AutoCloseable {
                 case WsEnvelope.TYPE_SESSION_RENAME: {
                     String sessionId =
                             msg.sessionId() != null ? msg.sessionId().trim() : "";
+                    if (LocalDeviceShellSession.isLocalSessionId(sessionId)) {
+                        break;
+                    }
                     String newTitle = msg.title() != null ? msg.title().trim() : "";
                     TerminalSessionModel session = sessionsById.get(sessionId);
                     if (session != null) {
                         session.setCustomTitleLocal(newTitle);
-                        mainHandler.post(
-                                () ->
+                        postToUi(
+                                () -> {
+                                    if (listener != null) {
                                         listener.onServerCustomTitleSynced(
-                                                sessionId, newTitle, !newTitle.isEmpty()));
+                                                sessionId, newTitle, !newTitle.isEmpty());
+                                    }
+                                });
                         notifySessionsUpdated(null);
                     }
                     break;
@@ -2458,7 +2752,7 @@ public final class MtlsWsClient implements AutoCloseable {
                 case WsEnvelope.TYPE_SESSION_ALERT: {
                     String sessionId =
                             msg.sessionId() != null ? msg.sessionId().trim() : "";
-                    if (sessionId.isEmpty()) {
+                    if (sessionId.isEmpty() || LocalDeviceShellSession.isLocalSessionId(sessionId)) {
                         break;
                     }
                     TerminalSessionModel session = sessionsById.get(sessionId);
@@ -2564,7 +2858,10 @@ public final class MtlsWsClient implements AutoCloseable {
                     break;
                 }
                 case WsEnvelope.TYPE_SESSION_EXITED: {
-                    String sessionId = msg.sessionId() != null ? msg.sessionId() : "";
+                    String sessionId = msg.sessionId() != null ? msg.sessionId().trim() : "";
+                    if (LocalDeviceShellSession.isLocalSessionId(sessionId)) {
+                        break;
+                    }
                     int exitCode = msg.exitCode() != null ? msg.exitCode() : 0;
                     pendingOfflineCatchupIds.remove(sessionId);
                     TerminalSessionModel session = sessionsById.get(sessionId);
@@ -2680,9 +2977,17 @@ public final class MtlsWsClient implements AutoCloseable {
                     break;
                 }
                 case WsEnvelope.TYPE_FILE_PASTE: {
-                    final String pasteSid = msg.sessionId() != null ? msg.sessionId() : "";
+                    final String pasteSid = msg.sessionId() != null ? msg.sessionId().trim() : "";
+                    if (LocalDeviceShellSession.isLocalSessionId(pasteSid)) {
+                        break;
+                    }
                     final String ctrlJson = msg.data() != null ? msg.data() : "";
-                    mainHandler.post(() -> listener.onFilePasteResult(pasteSid, ctrlJson));
+                    postToUi(
+                            () -> {
+                                if (listener != null) {
+                                    listener.onFilePasteResult(pasteSid, ctrlJson);
+                                }
+                            });
                     break;
                 }
                 case WsEnvelope.TYPE_COMPANION_HUD: {
@@ -2740,8 +3045,13 @@ public final class MtlsWsClient implements AutoCloseable {
                     listRequestId,
                     sentResumeWatermarks,
                     (id, syncedTitle, locked) ->
-                            mainHandler.post(
-                                    () -> listener.onServerCustomTitleSynced(id, syncedTitle, locked)));
+                            postToUi(
+                                    () -> {
+                                        if (listener != null) {
+                                            listener.onServerCustomTitleSynced(
+                                                    id, syncedTitle, locked);
+                                        }
+                                    }));
         }
     }
 
@@ -2794,7 +3104,10 @@ public final class MtlsWsClient implements AutoCloseable {
         Map<String, TerminalSessionModel> nextMap = new LinkedHashMap<>();
         for (int i = 0; i < summaries.size(); i++) {
             SessionSummary s = summaries.get(i);
-            if (s == null || s.sessionId() == null || s.sessionId().isEmpty()) {
+            if (s == null
+                    || s.sessionId() == null
+                    || s.sessionId().isEmpty()
+                    || LocalDeviceShellSession.isLocalSessionId(s.sessionId())) {
                 continue;
             }
             String id = s.sessionId();
@@ -2835,6 +3148,14 @@ public final class MtlsWsClient implements AutoCloseable {
                 }
             }
         }
+        for (Map.Entry<String, TerminalSessionModel> entry : sessionsById.entrySet()) {
+            String id = entry.getKey();
+            TerminalSessionModel localModel = entry.getValue();
+            if (LocalDeviceShellSession.isLocalSessionId(id) && localModel != null) {
+                pendingOfflineCatchupIds.remove(id);
+                nextMap.put(id, localModel);
+            }
+        }
         sessionsById.clear();
         sessionsById.putAll(nextMap);
     }
@@ -2852,6 +3173,9 @@ public final class MtlsWsClient implements AutoCloseable {
             return null;
         }
         String cleanId = id.trim();
+        if (LocalDeviceShellSession.isLocalSessionId(cleanId)) {
+            return null;
+        }
         String rawTitle = StrictJson.optString(targetMap, "title");
         String title =
                 rawTitle == null
@@ -3028,9 +3352,27 @@ public final class MtlsWsClient implements AutoCloseable {
         };
     }
 
+    private void postToUi(Runnable action) {
+        if (action == null) {
+            return;
+        }
+        if (mainHandler != null) {
+            mainHandler.post(action);
+        } else {
+            action.run();
+        }
+    }
+
     private void scheduleCoalescedTerminalFrame() {
         if (uiFrameScheduled.compareAndSet(false, true)) {
-            mainHandler.postDelayed(coalescedUiDispatch, FRAME_COALESCE_MS);
+            if (mainHandler != null) {
+                mainHandler.postDelayed(coalescedUiDispatch, FRAME_COALESCE_MS);
+            } else {
+                uiFrameScheduled.set(false);
+                if (listener != null) {
+                    listener.onTerminalFrameBatch();
+                }
+            }
         }
     }
 
@@ -3038,7 +3380,7 @@ public final class MtlsWsClient implements AutoCloseable {
         if (listener == null || sessionId == null || sessionId.trim().isEmpty()) {
             return;
         }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        if (mainHandler == null || Looper.myLooper() == Looper.getMainLooper()) {
             listener.onUserSentInput(sessionId);
         } else {
             mainHandler.post(() -> listener.onUserSentInput(sessionId));
@@ -3047,11 +3389,21 @@ public final class MtlsWsClient implements AutoCloseable {
 
     private void notifySessionsUpdated(String newlyStartedSessionId) {
         List<TerminalSessionModel> copy = snapshotSessions();
-        mainHandler.post(() -> listener.onSessionsUpdated(copy, newlyStartedSessionId));
+        postToUi(
+                () -> {
+                    if (listener != null) {
+                        listener.onSessionsUpdated(copy, newlyStartedSessionId);
+                    }
+                });
     }
 
     private void postProtocolError(String message) {
-        mainHandler.post(() -> listener.onProtocolError(message));
+        postToUi(
+                () -> {
+                    if (listener != null) {
+                        listener.onProtocolError(message);
+                    }
+                });
     }
 
     private void abortWithSecurityAlert(long expectedGen, String fatalMessage) {
@@ -3159,6 +3511,14 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     private void enqueueEnvelope(WsEnvelope env) {
+        if (this.outboundFrameObserver != null) {
+            if (!authenticated.get()) {
+                postProtocolError("Not connected to workstation mTLS endpoint");
+                return;
+            }
+            this.outboundFrameObserver.accept(WsEnvelopeCodec.encode(env));
+            return;
+        }
         final ActiveTransport tp = this.activeTransport;
         if (!authenticated.get() || tp == null) {
             postProtocolError("Not connected to workstation mTLS endpoint");
@@ -3168,6 +3528,13 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     private void enqueueEnvelopeIfConnected(WsEnvelope env) {
+        if (this.outboundFrameObserver != null) {
+            if (!authenticated.get()) {
+                return;
+            }
+            this.outboundFrameObserver.accept(WsEnvelopeCodec.encode(env));
+            return;
+        }
         final ActiveTransport tp = this.activeTransport;
         if (!authenticated.get() || tp == null) {
             return;
