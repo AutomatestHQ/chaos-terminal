@@ -2075,7 +2075,12 @@ class ProvisioningParityTests(unittest.TestCase):
                 env={**base_env, "IS_CANONICAL_RELEASE_BUILD": "1"},
                 capture_output=True,
                 text=True,
-                check=True,
+                check=False,
+            )
+            self.assertEqual(
+                auto_proc.returncode,
+                0,
+                msg=f"auto_proc failed:\nstdout={auto_proc.stdout}\nstderr={auto_proc.stderr}",
             )
             self.assertIn(f"Auto-derived canonical release CalVer: {expected_auto_ver}", auto_proc.stdout)
             auto_xml = dst_manifest.read_text(encoding="utf-8")
@@ -2100,7 +2105,12 @@ class ProvisioningParityTests(unittest.TestCase):
                 },
                 capture_output=True,
                 text=True,
-                check=True,
+                check=False,
+            )
+            self.assertEqual(
+                ws_canon.returncode,
+                0,
+                msg=f"ws_canon failed:\nstdout={ws_canon.stdout}\nstderr={ws_canon.stderr}",
             )
             self.assertIn(f"Auto-derived canonical release CalVer: {expected_auto_ver}", ws_canon.stdout)
 
@@ -2154,7 +2164,12 @@ class ProvisioningParityTests(unittest.TestCase):
                 env={**no_git_env, "IS_CANONICAL_RELEASE_BUILD": "0"},
                 capture_output=True,
                 text=True,
-                check=True,
+                check=False,
+            )
+            self.assertEqual(
+                eph_proc.returncode,
+                0,
+                msg=f"eph_proc failed:\nstdout={eph_proc.stdout}\nstderr={eph_proc.stderr}",
             )
             self.assertNotIn("Auto-derived", eph_proc.stdout)
             eph_xml = dst_manifest.read_text(encoding="utf-8")
@@ -2183,7 +2198,12 @@ class ProvisioningParityTests(unittest.TestCase):
                 },
                 capture_output=True,
                 text=True,
-                check=True,
+                check=False,
+            )
+            self.assertEqual(
+                ok_post.returncode,
+                0,
+                msg=f"ok_post failed:\nstdout={ok_post.stdout}\nstderr={ok_post.stderr}",
             )
             self.assertIn("versionCode=400361005", ok_post.stdout)
 

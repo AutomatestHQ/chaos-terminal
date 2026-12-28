@@ -603,10 +603,10 @@ if [ "${IS_CANONICAL_RELEASE_BUILD:-0}" -eq 1 ] && [ -z "$DERIVED_VER_TRIMMED" ]
     echo "fix-next: Run from a full (non-shallow) git checkout, or set CHAOSTERM_DERIVED_VERSION / CHAOSTERM_RELEASE_META_PATH explicitly." >&2
     exit 1
   fi
-  if ! DERIVED_VER_TRIMMED="$("$PYTHON_BIN" -c '
+  if ! DERIVED_VER_TRIMMED="$(printf '%s' "$DERIVED_JSON" | "$PYTHON_BIN" -c '
 import json, sys
 try:
-    d = json.loads(sys.stdin.read())
+    d = json.loads(sys.stdin.buffer.read().decode("utf-8", errors="replace"))
 except ValueError as exc:
     raise SystemExit(f"ERROR: Invalid JSON from ct_version.py --derive-from-git: {exc}")
 if not isinstance(d, dict):
@@ -615,7 +615,7 @@ v = d.get("version")
 if not isinstance(v, str) or not v.strip():
     raise SystemExit("ERROR: Missing non-empty string version from ct_version.py --derive-from-git.")
 print(v.strip())
-' <<< "$DERIVED_JSON")"; then
+')"; then
     echo "fix-next: Check scripts/ct_version.py --derive-from-git output, or set CHAOSTERM_DERIVED_VERSION explicitly." >&2
     exit 1
   fi
@@ -721,7 +721,12 @@ if is_canonical and not (release_meta_arg or derived_ver):
         "(CHAOSTERM_DERIVED_VERSION or CHAOSTERM_RELEASE_META_PATH)."
     )
 if release_meta_arg or derived_ver:
-    repo_root = pathlib.Path(sys.argv[6]) if len(sys.argv) > 6 and sys.argv[6].strip() else src_manifest.resolve().parents[3]
+    arg_root = pathlib.Path(sys.argv[6]) if len(sys.argv) > 6 and sys.argv[6].strip() else None
+    repo_root = (
+        arg_root
+        if arg_root is not None and (arg_root / "scripts" / "ct_version.py").is_file()
+        else src_manifest.resolve().parents[3]
+    )
     scripts_dir = str(repo_root / "scripts")
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
