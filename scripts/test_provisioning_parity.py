@@ -1874,10 +1874,12 @@ class ProvisioningParityTests(unittest.TestCase):
             base_env.pop("CHAOSTERM_DERIVED_VERSION", None)
             base_env.pop("CHAOSTERM_RELEASE_META_PATH", None)
             runner = "set -euo pipefail\nto_host_path() { printf '%s\\n' \"$1\"; }\n" + stage_block
+            runner_sh = tmp / "stage_runner.sh"
+            runner_sh.write_text(runner, encoding="utf-8", newline="\n")
 
             # 1) Valid CHAOSTERM_RELEASE_META_PATH stamps versionName/versionCode.
             rm_proc = subprocess.run(
-                [bash_exe, "-c", runner],
+                [bash_exe, str(runner_sh)],
                 env={**base_env, "CHAOSTERM_RELEASE_META_PATH": str(meta_valid)},
                 capture_output=True,
                 text=True,
@@ -1890,7 +1892,7 @@ class ProvisioningParityTests(unittest.TestCase):
             )
             self.assertTrue(
                 dst_manifest.exists(),
-                msg=f"dst_manifest missing: {dst_manifest} tmp={sorted(p.name for p in tmp.iterdir())} cwd={sorted(p.name for p in Path.cwd().iterdir())[:30]} stdout={rm_proc.stdout!r} stderr={rm_proc.stderr!r}",
+                msg=f"dst_manifest missing: {dst_manifest} tmp={sorted(p.name for p in tmp.iterdir())} stdout={rm_proc.stdout!r} stderr={rm_proc.stderr!r}",
             )
             merged_xml = dst_manifest.read_text(encoding="utf-8")
             self.assertIn(f'android:versionCode="{expected_vc}"', merged_xml)
@@ -1898,7 +1900,7 @@ class ProvisioningParityTests(unittest.TestCase):
 
             # 2) Valid CHAOSTERM_RELEASE_META_PATH + matching CHAOSTERM_DERIVED_VERSION succeeds.
             subprocess.run(
-                [bash_exe, "-c", runner],
+                [bash_exe, str(runner_sh)],
                 env={
                     **base_env,
                     "CHAOSTERM_RELEASE_META_PATH": str(meta_valid),
@@ -1911,7 +1913,7 @@ class ProvisioningParityTests(unittest.TestCase):
 
             # 3) Conflicting CHAOSTERM_DERIVED_VERSION fails closed.
             conflict = subprocess.run(
-                [bash_exe, "-c", runner],
+                [bash_exe, str(runner_sh)],
                 env={
                     **base_env,
                     "CHAOSTERM_RELEASE_META_PATH": str(meta_valid),
@@ -1926,7 +1928,7 @@ class ProvisioningParityTests(unittest.TestCase):
 
             # 4) Tampered CHAOSTERM_RELEASE_META_PATH fails closed.
             tampered = subprocess.run(
-                [bash_exe, "-c", runner],
+                [bash_exe, str(runner_sh)],
                 env={**base_env, "CHAOSTERM_RELEASE_META_PATH": str(meta_tampered)},
                 capture_output=True,
                 text=True,
@@ -1941,8 +1943,10 @@ class ProvisioningParityTests(unittest.TestCase):
                 'to_host_path() { case "$1" in [[:space:]]*|*[[:space:]]) echo "UNEXPECTED_WS_HOST_PATH" >&2; exit 99;; esac; printf \'%s\\n\' "$1"; }\n'
                 + stage_block
             )
+            ws_runner_sh = tmp / "ws_stage_runner.sh"
+            ws_runner_sh.write_text(ws_runner, encoding="utf-8", newline="\n")
             ws_proc = subprocess.run(
-                [bash_exe, "-c", ws_runner],
+                [bash_exe, str(ws_runner_sh)],
                 env={**base_env, "CHAOSTERM_RELEASE_META_PATH": "   "},
                 capture_output=True,
                 text=True,
@@ -1952,7 +1956,7 @@ class ProvisioningParityTests(unittest.TestCase):
 
             # 6) Leading/trailing whitespace around CHAOSTERM_RELEASE_META_PATH is trimmed before to_host_path.
             padded_proc = subprocess.run(
-                [bash_exe, "-c", ws_runner],
+                [bash_exe, str(ws_runner_sh)],
                 env={**base_env, "CHAOSTERM_RELEASE_META_PATH": f"  {meta_valid}  "},
                 capture_output=True,
                 text=True,
@@ -2011,6 +2015,8 @@ class ProvisioningParityTests(unittest.TestCase):
                 + ks_block
                 + '\nprintf "CANON=%s\\n" "$IS_CANONICAL_RELEASE_BUILD"\n'
             )
+            ks_runner_sh = tmp / "ks_runner.sh"
+            ks_runner_sh.write_text(ks_runner, encoding="utf-8", newline="\n")
             for label, extra_env, expected in (
                 (
                     "release-yml-non-canonical-store-file",
@@ -2037,7 +2043,7 @@ class ProvisioningParityTests(unittest.TestCase):
                 if "CHAOSTERM_RELEASE_STORE_FILE" not in extra_env:
                     ks_env.pop("CHAOSTERM_RELEASE_STORE_FILE", None)
                 ks_proc = subprocess.run(
-                    [bash_exe, "-c", ks_runner],
+                    [bash_exe, str(ks_runner_sh)],
                     env=ks_env,
                     capture_output=True,
                     text=True,
@@ -2067,6 +2073,8 @@ class ProvisioningParityTests(unittest.TestCase):
 
             dst_manifest = tmp / "AndroidManifest.merged.xml"
             runner = "set -euo pipefail\nto_host_path() { printf '%s\\n' \"$1\"; }\n" + stage_block
+            runner_sh = tmp / "stage_runner.sh"
+            runner_sh.write_text(runner, encoding="utf-8", newline="\n")
             base_env = {
                 **os.environ,
                 "PYTHON_BIN": sys.executable,
@@ -2080,7 +2088,7 @@ class ProvisioningParityTests(unittest.TestCase):
 
             # 1) Canonical build with unset version env auto-derives via ct_version.py --derive-from-git.
             auto_proc = subprocess.run(
-                [bash_exe, "-c", runner],
+                [bash_exe, str(runner_sh)],
                 env={**base_env, "IS_CANONICAL_RELEASE_BUILD": "1"},
                 capture_output=True,
                 text=True,
@@ -2094,7 +2102,7 @@ class ProvisioningParityTests(unittest.TestCase):
             self.assertIn(f"Auto-derived canonical release CalVer: {expected_auto_ver}", auto_proc.stdout)
             self.assertTrue(
                 dst_manifest.exists(),
-                msg=f"dst_manifest missing: {dst_manifest} tmp={sorted(p.name for p in tmp.iterdir())} len_runner={len(runner)} stdout={auto_proc.stdout!r} stderr={auto_proc.stderr!r}",
+                msg=f"dst_manifest missing: {dst_manifest} tmp={sorted(p.name for p in tmp.iterdir())} stdout={auto_proc.stdout!r} stderr={auto_proc.stderr!r}",
             )
             auto_xml = dst_manifest.read_text(encoding="utf-8")
             vc_m = re.search(r'android:versionCode="(\d+)"', auto_xml)
@@ -2109,7 +2117,7 @@ class ProvisioningParityTests(unittest.TestCase):
 
             # 2) Whitespace-only CHAOSTERM_DERIVED_VERSION / CHAOSTERM_RELEASE_META_PATH still auto-derive.
             ws_canon = subprocess.run(
-                [bash_exe, "-c", runner],
+                [bash_exe, str(runner_sh)],
                 env={
                     **base_env,
                     "IS_CANONICAL_RELEASE_BUILD": "1",
@@ -2147,7 +2155,7 @@ class ProvisioningParityTests(unittest.TestCase):
                 }
             )
             fail_canon = subprocess.run(
-                [bash_exe, "-c", runner],
+                [bash_exe, str(runner_sh)],
                 env=no_git_env,
                 capture_output=True,
                 text=True,
@@ -2158,7 +2166,7 @@ class ProvisioningParityTests(unittest.TestCase):
 
             # 4) Canonical build rejects wrong major or 'v'-prefixed version stamped explicitly.
             bad_major = subprocess.run(
-                [bash_exe, "-c", runner],
+                [bash_exe, str(runner_sh)],
                 env={
                     **base_env,
                     "IS_CANONICAL_RELEASE_BUILD": "1",
@@ -2173,7 +2181,7 @@ class ProvisioningParityTests(unittest.TestCase):
 
             # 5) Ephemeral build works offline without git and keeps fallback versionCode/versionName.
             eph_proc = subprocess.run(
-                [bash_exe, "-c", runner],
+                [bash_exe, str(runner_sh)],
                 env={**no_git_env, "IS_CANONICAL_RELEASE_BUILD": "0"},
                 capture_output=True,
                 text=True,
@@ -2201,9 +2209,11 @@ class ProvisioningParityTests(unittest.TestCase):
                 f'UNALIGNED_APK="{tmp / "dummy.apk"}"\n'
                 + post_block
             )
+            post_runner_sh = tmp / "post_runner.sh"
+            post_runner_sh.write_text(post_runner, encoding="utf-8", newline="\n")
             valid_vc = ct_version.version_to_android_code("4.20261228.5")
             ok_post = subprocess.run(
-                [bash_exe, "-c", post_runner],
+                [bash_exe, str(post_runner_sh)],
                 env={
                     **base_env,
                     "IS_CANONICAL_RELEASE_BUILD": "1",
@@ -2230,7 +2240,7 @@ class ProvisioningParityTests(unittest.TestCase):
                 ("missing", "package: name='io.shafthq.chaosterm.android'", "missing versionCode or versionName"),
             ):
                 bad_post = subprocess.run(
-                    [bash_exe, "-c", post_runner],
+                    [bash_exe, str(post_runner_sh)],
                     env={**base_env, "IS_CANONICAL_RELEASE_BUILD": "1", "STUB_BADGING": bad_badging},
                     capture_output=True,
                     text=True,
