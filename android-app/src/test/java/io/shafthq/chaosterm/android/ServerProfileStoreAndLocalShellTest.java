@@ -342,12 +342,22 @@ public final class ServerProfileStoreAndLocalShellTest {
         }
         Assertions.assertThat(exitCallbacks.get()).as("%s", "onExited must fire exactly once").isEqualTo(1);
 
-        // Verify source invariants for P1 #3, P2 #1, P2 #2, P3 #4
+        // Verify source invariants for P1 #3, P2 #1, P2 #2, P3 #4, and #278
         java.nio.file.Path mainPath = resolveAndroidSource("MainActivity.java");
         String mainSrc = java.nio.file.Files.readString(mainPath);
         Assertions.assertThat(mainSrc.contains("pendingLocalLink = initialLocalLink;")).isTrue();
         Assertions.assertThat(mainSrc.contains("localShellLaunchExecutor.execute(")).isTrue();
         Assertions.assertThat(mainSrc.contains("confirmAndApplyExternalPairingUri(")).isTrue();
+        Assertions.assertThat(mainSrc.contains("shouldSurfaceDeferredPairingNotice(")).isTrue();
+        Assertions.assertThat(mainSrc.contains("DEFERRED_PAIRING_URI_LOCAL_NOTICE")).isTrue();
+        Assertions.assertThat(mainSrc.contains("STATE_PENDING_PAIRING_URI")).isTrue();
+
+        String authSrc =
+                java.nio.file.Files.readString(
+                        resolveAndroidSource("AuthAndLockScreensController.java"));
+        Assertions.assertThat(authSrc.contains("describePendingUriForConfirmation(")).isTrue();
+        Assertions.assertThat(authSrc.contains("rawUri, serverProfileStore")).isTrue();
+        Assertions.assertThat(authSrc.contains("isBlockedByExistingHostPin(")).isTrue();
 
         String wsSrc = java.nio.file.Files.readString(resolveAndroidSource("MtlsWsClient.java"));
         Assertions.assertThat(wsSrc.contains("localsToClose.addAll(localSessionsById.values());")).isTrue();
@@ -355,6 +365,196 @@ public final class ServerProfileStoreAndLocalShellTest {
 
         String drawerSrc = java.nio.file.Files.readString(resolveAndroidSource("VerticalTabDrawerView.java"));
         Assertions.assertThat(drawerSrc.contains("\"+ Open Local Shell · LOCAL\"")).isTrue();
+    }
+
+    @Test
+    public void canonicalHostMatchingCoversTrailingDotIpv6BracketsAndLoopbackAliases() {
+        ServerProfileStore store = new ServerProfileStore(inMemoryBacking(), null);
+        String attackerSpki = "ee".repeat(32);
+
+        // 1. Trailing dot canonicalization
+        ServerProfileStore.HostProfile fqdn =
+                store.upsertFromConnectUri(
+                        "chaosterm://connect?host=workstation.lan&port=9443&spki="
+                                + SPKI_1
+                                + "&name=FQDN+Box&os=linux");
+        Assertions.assertThat(store.findByHostIgnoreCase("workstation.lan.")).isEqualTo(fqdn);
+        Assertions.assertThat(store.findByHostIgnoreCase("WORKSTATION.LAN..")).isEqualTo(fqdn);
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class)
+                .isThrownBy(
+                        () ->
+                                store.upsertFromConnectUri(
+                                        "chaosterm://connect?host=workstation.lan.&port=9443&spki="
+                                                + attackerSpki));
+
+        // 2. IPv6 brackets, zero-compression, zone IDs, and IPv4-mapped IPv6
+        ServerProfileStore.HostProfile v6 =
+                store.upsertFromConnectUri(
+                        "chaosterm://connect?host=%5B2001%3Adb8%3A%3A1%5D&port=9443&spki="
+                                + SPKI_2
+                                + "&name=IPv6+Box&os=linux");
+        Assertions.assertThat(store.findByHostIgnoreCase("2001:db8::1")).isEqualTo(v6);
+        Assertions.assertThat(store.findByHostIgnoreCase("[2001:0DB8:0:0:0:0:0:1]"))
+                .isEqualTo(v6);
+        Assertions.assertThat(store.findByHostIgnoreCase("[2001:db8::1%wlan0]")).isEqualTo(v6);
+        Assertions.assertThat(store.findByHostIgnoreCase("[2001:db8::1].")).isEqualTo(v6);
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class)
+                .isThrownBy(
+                        () ->
+                                store.upsertFromConnectUri(
+                                        "chaosterm://connect?host=2001%3A0db8%3A%3A1&port=9443&spki="
+                                                + attackerSpki));
+
+        ServerProfileStore.HostProfile v4 =
+                store.upsertFromConnectUri(
+                        "chaosterm://connect?host=192.168.10.10&port=9443&spki="
+                                + SPKI_3
+                                + "&name=IPv4+Box&os=linux");
+        Assertions.assertThat(store.findByHostIgnoreCase("::ffff:192.168.10.10")).isEqualTo(v4);
+        Assertions.assertThat(store.findByHostIgnoreCase("[::ffff:192.168.10.10]")).isEqualTo(v4);
+
+        // 3. Loopback aliases (localhost / 127.0.0.1 / ::1 / expanded / IPv4-mapped)
+        ServerProfileStore.HostProfile loopback =
+                store.upsertFromConnectUri(
+                        "chaosterm://connect?host=localhost&port=9443&spki="
+                                + "44".repeat(32)
+                                + "&name=Loopback+Box&os=linux");
+        Assertions.assertThat(store.findByHostIgnoreCase("LOCALHOST.")).isEqualTo(loopback);
+        Assertions.assertThat(store.findByHostIgnoreCase("127.0.0.1")).isEqualTo(loopback);
+        Assertions.assertThat(store.findByHostIgnoreCase("127.0.0.2")).isEqualTo(loopback);
+        Assertions.assertThat(store.findByHostIgnoreCase("::1")).isEqualTo(loopback);
+        Assertions.assertThat(store.findByHostIgnoreCase("[::1]")).isEqualTo(loopback);
+        Assertions.assertThat(store.findByHostIgnoreCase("[::1%lo]")).isEqualTo(loopback);
+        Assertions.assertThat(store.findByHostIgnoreCase("0:0:0:0:0:0:0:1")).isEqualTo(loopback);
+        Assertions.assertThat(store.findByHostIgnoreCase("[::ffff:127.0.0.1]")).isEqualTo(loopback);
+        Assertions.assertThat(store.findByHostIgnoreCase("::127.0.0.1")).isEqualTo(loopback);
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class)
+                .isThrownBy(
+                        () ->
+                                store.upsertFromConnectUri(
+                                        "chaosterm://connect?host=127.0.0.1&port=9443&spki="
+                                                + attackerSpki));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class)
+                .isThrownBy(
+                        () ->
+                                store.upsertFromConnectUri(
+                                        "chaosterm://connect?host=%5B%3A%3A1%5D&port=9443&spki="
+                                                + attackerSpki));
+
+        // 4. Ambiguous leading-zero IPv4 octets are not parsed as decimal, and bracket/zone stripping is IPv6-only
+        Assertions.assertThat(ServerProfileStore.canonicalizeHost("0177.0.0.1"))
+                .isEqualTo("0177.0.0.1")
+                .isNotEqualTo("177.0.0.1");
+        Assertions.assertThat(ServerProfileStore.canonicalizeHost("010.0.0.1"))
+                .isEqualTo("010.0.0.1")
+                .isNotEqualTo("10.0.0.1");
+        Assertions.assertThat(ServerProfileStore.canonicalizeHost("::ffff:0177.0.0.1"))
+                .isEqualTo("::ffff:0177.0.0.1")
+                .isNotEqualTo("177.0.0.1");
+        Assertions.assertThat(ServerProfileStore.canonicalizeHost("[workstation.lan]"))
+                .isEqualTo("[workstation.lan]");
+        Assertions.assertThat(ServerProfileStore.canonicalizeHost("workstation.lan%foo"))
+                .isEqualTo("workstation.lan%foo");
+
+        // 5. Non-loopback hostnames starting with 127. and blank/dot-only inputs do not falsely match
+        Assertions.assertThat(store.findByHostIgnoreCase("127.example.invalid")).isNull();
+        Assertions.assertThat(store.findByHostIgnoreCase(null)).isNull();
+        Assertions.assertThat(store.findByHostIgnoreCase("")).isNull();
+        Assertions.assertThat(store.findByHostIgnoreCase(".")).isNull();
+        Assertions.assertThat(store.findByHostIgnoreCase("...")).isNull();
+    }
+
+    @Test
+    public void unsealedPlaceholderGuardFailsClosedInLockedOrSealedBuilds() {
+        String realPin = SPKI_1;
+        String placeholder = ServerProfileStore.UNSEALED_PLACEHOLDER_SPKI_SHA256_HEX;
+
+        // Unsealed build with placeholder compile-time default exempts ONLY empty/placeholder
+        Assertions.assertThat(
+                        ServerProfileStore.isUnsealedPlaceholderPin(
+                                placeholder, placeholder, false))
+                .isTrue();
+        Assertions.assertThat(
+                        ServerProfileStore.isUnsealedPlaceholderPin("", placeholder, false))
+                .isTrue();
+        Assertions.assertThat(
+                        ServerProfileStore.isUnsealedPlaceholderPin(realPin, placeholder, false))
+                .isFalse();
+
+        // Locked production build NEVER exempts placeholder or empty pins
+        Assertions.assertThat(
+                        ServerProfileStore.isUnsealedPlaceholderPin(placeholder, placeholder, true))
+                .isFalse();
+        Assertions.assertThat(
+                        ServerProfileStore.isUnsealedPlaceholderPin("", placeholder, true))
+                .isFalse();
+
+        // Compile-time sealed pin (not equal to empty-SHA256) NEVER exempts itself or empty pins
+        Assertions.assertThat(
+                        ServerProfileStore.isUnsealedPlaceholderPin(realPin, realPin, false))
+                .isFalse();
+        Assertions.assertThat(
+                        ServerProfileStore.isUnsealedPlaceholderPin(placeholder, realPin, false))
+                .isFalse();
+        Assertions.assertThat(ServerProfileStore.isUnsealedPlaceholderPin("", realPin, false))
+                .isFalse();
+
+        // ServerProfileStore configured with LOCKED_PRODUCTION_BUILD=true rejects replacing placeholder
+        java.util.Properties lockedProps = new java.util.Properties();
+        lockedProps.setProperty("LOCKED_PRODUCTION_BUILD", "true");
+        lockedProps.setProperty("DEFAULT_CHAOS_HOST", "192.168.10.99");
+        lockedProps.setProperty("PINNED_CHAOS_SPKI_SHA256_HEX", placeholder);
+        AndroidLockConfig lockedCfg = AndroidLockConfig.fromProperties(lockedProps);
+        ServerProfileStore lockedStore = new ServerProfileStore(inMemoryBacking(), lockedCfg);
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class)
+                .isThrownBy(
+                        () ->
+                                lockedStore.upsertFromConnectUri(
+                                        "chaosterm://connect?host=192.168.10.99&port=9443&spki="
+                                                + SPKI_2));
+
+        // Asset-sealed real pin rejects replacing an empty-pin host even when LOCKED_PRODUCTION_BUILD=false
+        java.util.Properties assetSealedProps = new java.util.Properties();
+        assetSealedProps.setProperty("LOCKED_PRODUCTION_BUILD", "false");
+        assetSealedProps.setProperty("DEFAULT_CHAOS_HOST", "192.168.10.88");
+        assetSealedProps.setProperty("PINNED_CHAOS_SPKI_SHA256_HEX", realPin);
+        AndroidLockConfig assetSealedCfg = AndroidLockConfig.fromProperties(assetSealedProps);
+        ServerProfileStore assetSealedStore =
+                new ServerProfileStore(inMemoryBacking(), assetSealedCfg);
+        assetSealedStore.upsertProfile(
+                new ServerProfileStore.HostProfile(
+                        "host-empty-pin",
+                        "Empty Pin Host",
+                        ServerProfileStore.OS_LINUX,
+                        "192.168.10.77",
+                        9443,
+                        "",
+                        "",
+                        "",
+                        1L));
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class)
+                .isThrownBy(
+                        () ->
+                                assetSealedStore.upsertFromConnectUri(
+                                        "chaosterm://connect?host=192.168.10.77&port=9443&spki="
+                                                + SPKI_2));
+    }
+
+    @Test
+    public void deferredPairingUriNoticeTriggersOnlyWhenOfflineWithPendingUri() {
+        String uri =
+                "chaosterm://connect?host=192.168.10.20&port=9443&spki="
+                        + SPKI_1
+                        + "&os=linux";
+        Assertions.assertThat(MainActivity.shouldSurfaceDeferredPairingNotice(uri, false)).isTrue();
+        Assertions.assertThat(MainActivity.shouldSurfaceDeferredPairingNotice(uri, true)).isFalse();
+        Assertions.assertThat(MainActivity.shouldSurfaceDeferredPairingNotice(null, false))
+                .isFalse();
+        Assertions.assertThat(MainActivity.shouldSurfaceDeferredPairingNotice("   ", false))
+                .isFalse();
+        Assertions.assertThat(MainActivity.DEFERRED_PAIRING_URI_LOCAL_NOTICE)
+                .containsIgnoringCase("deferred")
+                .containsIgnoringCase("local");
     }
 
     private static java.nio.file.Path resolveAndroidSource(String fileName) {

@@ -162,6 +162,7 @@ public final class MainActivity extends Activity
                 }
             };
     private static final String STATE_PENDING_OPEN_QUESTION_SHEET = "pending_open_question_sheet";
+    private static final String STATE_PENDING_PAIRING_URI = "pending_pairing_uri";
     private String pendingDeepLinkSessionId = null;
     private String pendingPairingUri = null;
     private DeepLinkReviewUriValidator.LocalLink pendingLocalLink = null;
@@ -417,6 +418,11 @@ public final class MainActivity extends Activity
                 }
                 pendingOpenQuestionSheet =
                         savedInstanceState.getBoolean(STATE_PENDING_OPEN_QUESTION_SHEET, false);
+                String savedPendingPairing =
+                        savedInstanceState.getString(STATE_PENDING_PAIRING_URI, null);
+                if (savedPendingPairing != null && !savedPendingPairing.trim().isEmpty()) {
+                    pendingPairingUri = savedPendingPairing.trim();
+                }
             }
 
             boolean initialWantQ =
@@ -466,12 +472,18 @@ public final class MainActivity extends Activity
                 pendingLocalLink = null;
                 transitionToState(UiState.DEFAULT);
                 openLocalTerminalFromDeepLink(launchLocal);
-                if (watchController.isIntegrityVerifiedAllowed()
-                        && authManager.loadSavedSession() != null
-                        && wsClient.isAuthenticated()) {
+                boolean authenticatedRemoteReady =
+                        watchController.isIntegrityVerifiedAllowed()
+                                && authManager.loadSavedSession() != null
+                                && wsClient.isAuthenticated();
+                if (authenticatedRemoteReady) {
                     watchStartedForCurrentResume = true;
                     watchController.onActivityStarted(true);
                     applyPendingPairingUriIfAvailable();
+                } else if (shouldSurfaceDeferredPairingNotice(
+                        pendingPairingUri, authenticatedRemoteReady)) {
+                    Toast.makeText(this, DEFERRED_PAIRING_URI_LOCAL_NOTICE, Toast.LENGTH_LONG)
+                            .show();
                 }
             } else if (watchController.isIntegrityVerifiedAllowed()
                     && authManager.loadSavedSession() != null
@@ -540,6 +552,20 @@ public final class MainActivity extends Activity
             DeepLinkReviewUriValidator.LocalLink localLink = extractLocalDeepLink(intent);
             if (localLink != null) {
                 openLocalTerminalFromDeepLink(localLink);
+                boolean authenticatedRemoteReady =
+                        watchController != null
+                                && watchController.isIntegrityVerifiedAllowed()
+                                && authManager != null
+                                && authManager.loadSavedSession() != null
+                                && wsClient != null
+                                && wsClient.isAuthenticated();
+                if (authenticatedRemoteReady) {
+                    applyPendingPairingUriIfAvailable();
+                } else if (shouldSurfaceDeferredPairingNotice(
+                        pendingPairingUri, authenticatedRemoteReady)) {
+                    Toast.makeText(this, DEFERRED_PAIRING_URI_LOCAL_NOTICE, Toast.LENGTH_LONG)
+                            .show();
+                }
                 return;
             }
             if (richFilePasteController != null) richFilePasteController.captureIncomingShareIntent(intent);
@@ -706,6 +732,9 @@ public final class MainActivity extends Activity
             }
             if (pendingOpenQuestionSheet) {
                 outState.putBoolean(STATE_PENDING_OPEN_QUESTION_SHEET, true);
+            }
+            if (pendingPairingUri != null && !pendingPairingUri.trim().isEmpty()) {
+                outState.putString(STATE_PENDING_PAIRING_URI, pendingPairingUri.trim());
             }
             if (keyDockController != null) {
                 keyDockController.saveInstanceState(outState);
@@ -1986,6 +2015,12 @@ public final class MainActivity extends Activity
             SessionNameStore.pruneStaleIds(this, liveIds);
         }
         chromeViews.errorBannerView.setVisibility(View.GONE);
+        if (watchController != null
+                && watchController.isIntegrityVerifiedAllowed()
+                && authManager != null
+                && authManager.loadSavedSession() != null) {
+            applyPendingPairingUriIfAvailable();
+        }
         applyPendingDeepLinkIfAvailable();
         viewportController.recalculateViewportAndArbitrate(false, false);
         refreshActiveSessionViewport(true, true);
@@ -2517,12 +2552,27 @@ public final class MainActivity extends Activity
         }
         String raw = data.toString();
         if (raw != null
-                && (raw.startsWith("chaosterm://pair/v1")
+                && (raw.regionMatches(
+                                true,
+                                0,
+                                "chaosterm://pair/v1",
+                                0,
+                                "chaosterm://pair/v1".length())
                         || DeepLinkReviewUriValidator.isConnectUri(raw))) {
             intent.setData(null);
             return raw;
         }
         return null;
+    }
+
+    static final String DEFERRED_PAIRING_URI_LOCAL_NOTICE =
+            "Pairing request deferred while offline in local shell — it will prompt once authenticated.";
+
+    static boolean shouldSurfaceDeferredPairingNotice(
+            String pendingPairingUri, boolean authenticatedRemoteReady) {
+        return !authenticatedRemoteReady
+                && pendingPairingUri != null
+                && !pendingPairingUri.trim().isEmpty();
     }
 
     private void applyPendingPairingUriIfAvailable() {

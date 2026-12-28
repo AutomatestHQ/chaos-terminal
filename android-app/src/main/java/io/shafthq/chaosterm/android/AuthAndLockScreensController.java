@@ -563,8 +563,13 @@ final class AuthAndLockScreensController {
             return;
         }
         final String summary;
+        final boolean blockedByPin;
         try {
-            summary = SingleQrPairingIntake.describePendingUriForConfirmation(rawUri);
+            summary =
+                    SingleQrPairingIntake.describePendingUriForConfirmation(
+                            rawUri, serverProfileStore);
+            blockedByPin =
+                    SingleQrPairingIntake.isBlockedByExistingHostPin(rawUri, serverProfileStore);
         } catch (RuntimeException ex) {
             Toast.makeText(
                             activity,
@@ -573,19 +578,31 @@ final class AuthAndLockScreensController {
                     .show();
             return;
         }
-        new android.app.AlertDialog.Builder(activity)
-                .setTitle("Confirm Host Pairing")
-                .setMessage("Add or switch to this workstation?\n\n" + summary)
-                .setPositiveButton(
-                        "Pair & Switch",
-                        (dialog, which) -> {
-                            ServerProfileStore.HostProfile applied = applySingleQrPairingUri(rawUri);
-                            if (applied != null && onApplied != null) {
-                                onApplied.accept(applied);
-                            }
-                        })
-                .setNegativeButton("Cancel", null)
-                .show();
+        android.app.AlertDialog.Builder dialog =
+                new android.app.AlertDialog.Builder(activity)
+                        .setTitle(
+                                blockedByPin
+                                        ? "Pairing Rejected (Pin Mismatch)"
+                                        : "Confirm Host Pairing")
+                        .setMessage(
+                                blockedByPin
+                                        ? summary
+                                        : "Add or switch to this workstation?\n\n" + summary);
+        if (blockedByPin) {
+            dialog.setNegativeButton("Dismiss", null);
+        } else {
+            dialog.setPositiveButton(
+                            "Pair & Switch",
+                            (d, which) -> {
+                                ServerProfileStore.HostProfile applied =
+                                        applySingleQrPairingUri(rawUri);
+                                if (applied != null && onApplied != null) {
+                                    onApplied.accept(applied);
+                                }
+                            })
+                    .setNegativeButton("Cancel", null);
+        }
+        dialog.show();
     }
 
     ServerProfileStore.HostProfile applySingleQrPairingUri(String rawUri) {
