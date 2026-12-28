@@ -58,9 +58,9 @@ public final class RenderFeedReviewMarkupFrame {
         if (maxChars < 0) {
             throw new IllegalArgumentException("maxChars must be >= 0");
         }
-        String stripped = OntologyRcaHypothesisHudInspector
-                .stripAnsiAndControls(Objects.requireNonNull(raw, "raw"))
-                .trim();
+        String stripped = stripBidiControls(
+                OntologyRcaHypothesisHudInspector.stripAnsiAndControls(Objects.requireNonNull(raw, "raw")))
+                .strip();
         if (maxChars == 0 || stripped.isEmpty()) {
             return "";
         }
@@ -71,7 +71,23 @@ public final class RenderFeedReviewMarkupFrame {
         if (Character.isHighSurrogate(stripped.charAt(cut - 1))) {
             cut--;
         }
-        return stripped.substring(0, cut);
+        return stripped.substring(0, cut).stripTrailing();
+    }
+
+    private static String stripBidiControls(String s) {
+        StringBuilder out = null;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if ((ch >= '\u202A' && ch <= '\u202E') || (ch >= '\u2066' && ch <= '\u2069')) {
+                if (out == null) {
+                    out = new StringBuilder(s.length());
+                    out.append(s, 0, i);
+                }
+            } else if (out != null) {
+                out.append(ch);
+            }
+        }
+        return out == null ? s : out.toString();
     }
 
     public static String encodeBoundedJson(
@@ -135,16 +151,20 @@ public final class RenderFeedReviewMarkupFrame {
     }
 
     private static String serializeGates(List<GateCheckpoint> gates) {
-        StringBuilder sb = new StringBuilder(gates.size() * 64);
+        StringBuilder sb = new StringBuilder(gates.size() > 64 ? 4096 : Math.max(64, gates.size() * 64));
+        int utf8Bytes = 0;
         for (int i = 0; i < gates.size(); i++) {
             GateCheckpoint g = gates.get(i);
-            if (i > 0) {
-                sb.append(',');
+            String entry = (i > 0 ? "," : "")
+                    + "{\"stage\":\"" + g.stage()
+                    + "\",\"passed\":" + g.passed()
+                    + ",\"blockingCount\":" + g.blockingCount()
+                    + ",\"badgeHex\":\"" + g.badgeHex() + "\"}";
+            utf8Bytes += entry.getBytes(StandardCharsets.UTF_8).length;
+            if (utf8Bytes > MAX_FRAME_UTF8_BYTES) {
+                throw new IllegalArgumentException("Header metadata exceeds 48 KiB frame cap");
             }
-            sb.append("{\"stage\":\"").append(g.stage())
-                    .append("\",\"passed\":").append(g.passed())
-                    .append(",\"blockingCount\":").append(g.blockingCount())
-                    .append(",\"badgeHex\":\"").append(g.badgeHex()).append("\"}");
+            sb.append(entry);
         }
         return sb.toString();
     }

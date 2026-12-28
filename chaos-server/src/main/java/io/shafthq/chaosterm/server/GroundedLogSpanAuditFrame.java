@@ -46,6 +46,9 @@ public final class GroundedLogSpanAuditFrame {
             if (!(startPos == -1 && endPos == -1) && (startPos < 0 || endPos < startPos)) {
                 throw new IllegalArgumentException("Invalid span offset range: [" + startPos + ", " + endPos + ")");
             }
+            if ("quarantined".equals(status) && (startPos != -1 || endPos != -1)) {
+                throw new IllegalArgumentException("Quarantined span must use (-1, -1) offsets");
+            }
             badgeHex = normHex;
         }
     }
@@ -55,21 +58,26 @@ public final class GroundedLogSpanAuditFrame {
             return "";
         }
         String noAnsi = OntologyRcaHypothesisHudInspector.stripAnsiAndControls(rawPtyText);
-        StringBuilder clean = new StringBuilder(noAnsi.length());
+        StringBuilder clean = null;
         for (int i = 0; i < noAnsi.length(); i++) {
             char c = noAnsi.charAt(i);
-            if (c == '\n' || c == '\t' || (c >= 0x20 && c != 0x7F)) {
+            if (c == '\r' || (c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069')) {
+                if (clean == null) {
+                    clean = new StringBuilder(noAnsi.length());
+                    clean.append(noAnsi, 0, i);
+                }
+            } else if (clean != null) {
                 clean.append(c);
             }
         }
-        return clean.toString();
+        return clean == null ? noAnsi : clean.toString();
     }
 
     public static List<GroundedTerminalSpan> groundDiagnosticSpans(
             String rawScrollback, List<String[]> classAndSnippetPairs) {
         Objects.requireNonNull(classAndSnippetPairs, "classAndSnippetPairs");
         String clean = stripAnsiControlSequences(rawScrollback);
-        FoldedText folded = foldWhitespaceAndLower(clean);
+        FoldedText folded = null;
         List<GroundedTerminalSpan> results = new ArrayList<>();
         int cursor = 0;
         for (String[] pair : classAndSnippetPairs) {
@@ -77,13 +85,13 @@ public final class GroundedLogSpanAuditFrame {
                 continue;
             }
             String cls = sanitizeToken(pair[0]);
-            String rawNeedle = stripAnsiControlSequences(pair[1]).trim();
+            String rawNeedle = stripAnsiControlSequences(pair[1]).strip();
             if (cls.isEmpty() || rawNeedle.isEmpty()) {
                 continue;
             }
-            int exactIdx = clean.indexOf(rawNeedle, cursor);
-            if (exactIdx < 0) {
-                exactIdx = clean.indexOf(rawNeedle);
+            int exactIdx = findAlignedExact(clean, rawNeedle, cursor);
+            if (exactIdx < 0 && cursor > 0) {
+                exactIdx = findAlignedExact(clean, rawNeedle, 0);
             }
             if (exactIdx >= 0) {
                 int end = exactIdx + rawNeedle.length();
@@ -92,8 +100,11 @@ public final class GroundedLogSpanAuditFrame {
                         cls, clean.substring(exactIdx, end), exactIdx, end, "match_exact", BADGE_EXACT_HEX));
                 continue;
             }
+            if (folded == null) {
+                folded = foldWhitespaceAndLower(clean);
+            }
             String foldedNeedle = foldWhitespaceAndLower(rawNeedle).text();
-            int ciIdx = foldedNeedle.isEmpty() ? -1 : folded.text().indexOf(foldedNeedle);
+            int ciIdx = findAlignedFuzzy(folded, foldedNeedle);
             if (ciIdx >= 0) {
                 int startPos = folded.origStarts()[ciIdx];
                 int endPos = folded.origEnds()[ciIdx + foldedNeedle.length() - 1];
@@ -105,6 +116,44 @@ public final class GroundedLogSpanAuditFrame {
             }
         }
         return List.copyOf(results);
+    }
+
+    private static int findAlignedExact(String haystack, String needle, int from) {
+        int idx = haystack.indexOf(needle, from);
+        while (idx >= 0) {
+            int end = idx + needle.length();
+            if (!splitsSurrogatePair(haystack, idx) && !splitsSurrogatePair(haystack, end)) {
+                return idx;
+            }
+            idx = haystack.indexOf(needle, idx + 1);
+        }
+        return -1;
+    }
+
+    private static boolean splitsSurrogatePair(String s, int pos) {
+        return pos > 0 && pos < s.length()
+                && Character.isLowSurrogate(s.charAt(pos))
+                && Character.isHighSurrogate(s.charAt(pos - 1));
+    }
+
+    private static int findAlignedFuzzy(FoldedText folded, String foldedNeedle) {
+        if (foldedNeedle.isEmpty()) {
+            return -1;
+        }
+        String text = folded.text();
+        int len = text.length();
+        int needleLen = foldedNeedle.length();
+        int idx = text.indexOf(foldedNeedle);
+        while (idx >= 0) {
+            int last = idx + needleLen - 1;
+            boolean startAligned = idx == 0 || folded.origStarts()[idx] != folded.origStarts()[idx - 1];
+            boolean endAligned = last == len - 1 || folded.origEnds()[last] != folded.origEnds()[last + 1];
+            if (startAligned && endAligned) {
+                return idx;
+            }
+            idx = text.indexOf(foldedNeedle, idx + 1);
+        }
+        return -1;
     }
 
     public static byte[] encodeWireFrame(String sessionId, List<GroundedTerminalSpan> spans) {
