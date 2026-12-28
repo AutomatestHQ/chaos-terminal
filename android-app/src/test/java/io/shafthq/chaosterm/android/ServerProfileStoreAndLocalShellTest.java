@@ -367,7 +367,9 @@ public final class ServerProfileStoreAndLocalShellTest {
         Assertions.assertThat(drawerSrc.contains("\"+ Local\"")).isTrue();
         Assertions.assertThat(drawerSrc.contains("\"+ Open Local Shell · LOCAL\"")).isFalse();
         Assertions.assertThat(drawerSrc.contains("LOCAL DEVICE")).isFalse();
-        Assertions.assertThat(drawerSrc.contains("hostsExpanded")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("formatCollapsedHostSubtitle(")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("formatHostsToggleLabel(")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("hostsExpandedScroll")).isTrue();
     }
 
     @Test

@@ -175,6 +175,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
     private final LinearLayout hostsToggleRow;
     private final TextView hostsSubtitleView;
     private final TextView hostsToggleLabel;
+    private final ScrollView hostsExpandedScroll;
     private final LinearLayout hostsExpandedList;
     private final TextView needsInputJumpChip;
     private final GradientDrawable needsInputJumpBg;
@@ -228,7 +229,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         LinearLayout headerRow = new LinearLayout(context);
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        headerRow.setPadding(dp(16), dp(8), dp(6), dp(6));
+        headerRow.setPadding(dp(12), dp(8), dp(4), dp(6));
 
         ImageView drawerBrandIcon = new ImageView(context);
         drawerBrandIcon.setImageResource(R.drawable.ic_brand_caliber_tile);
@@ -236,14 +237,14 @@ public final class VerticalTabDrawerView extends FrameLayout {
         drawerBrandIcon.setContentDescription("ChaosTerminal emblem");
         LinearLayout.LayoutParams drawerBrandLp =
                 new LinearLayout.LayoutParams(dp(20), dp(20));
-        drawerBrandLp.setMarginEnd(dp(8));
+        drawerBrandLp.setMarginEnd(dp(6));
         headerRow.addView(drawerBrandIcon, drawerBrandLp);
 
         headerTitleView = new TextView(context);
         headerTitleView.setText(formatHeaderTitle(lastCountText));
         headerTitleView.setTextColor(theme.textMuted);
         headerTitleView.setTypeface(Typeface.DEFAULT_BOLD);
-        headerTitleView.setLetterSpacing(0.10f);
+        headerTitleView.setLetterSpacing(0.06f);
         headerTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         headerTitleView.setSingleLine(true);
         headerTitleView.setEllipsize(TextUtils.TruncateAt.END);
@@ -252,7 +253,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         needsInputJumpChip = new TextView(context);
-        needsInputJumpChip.setText("Needs Input");
+        needsInputJumpChip.setText(formatNeedsInputChipLabel(1));
         needsInputJumpChip.setTextColor(theme.amber);
         needsInputJumpChip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         needsInputJumpChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
@@ -260,7 +261,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         needsInputJumpChip.setGravity(Gravity.CENTER);
         needsInputJumpChip.setMinHeight(dp(48));
         needsInputJumpChip.setMinimumHeight(dp(48));
-        needsInputJumpChip.setPadding(dp(10), dp(3), dp(10), dp(3));
+        needsInputJumpChip.setPadding(dp(8), dp(3), dp(8), dp(3));
         needsInputJumpChip.setVisibility(View.GONE);
         needsInputJumpBg = new GradientDrawable();
         needsInputJumpBg.setColor(theme.amberTint);
@@ -272,7 +273,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT);
-        jumpChipLp.setMarginEnd(dp(4));
+        jumpChipLp.setMarginEnd(dp(2));
         headerRow.addView(needsInputJumpChip, jumpChipLp);
 
         closeDrawerBtn = new TextView(context);
@@ -407,11 +408,38 @@ public final class VerticalTabDrawerView extends FrameLayout {
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        final int maxHostsExpandedHeightPx = dp(156);
+        hostsExpandedScroll =
+                new ScrollView(context) {
+                    @Override
+                    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                        int cappedSpec =
+                                MeasureSpec.makeMeasureSpec(
+                                        maxHostsExpandedHeightPx, MeasureSpec.AT_MOST);
+                        int parentMode = MeasureSpec.getMode(heightMeasureSpec);
+                        int parentSize = MeasureSpec.getSize(heightMeasureSpec);
+                        int effectiveSpec =
+                                (parentMode != MeasureSpec.UNSPECIFIED
+                                                && parentSize > 0
+                                                && parentSize < maxHostsExpandedHeightPx)
+                                        ? MeasureSpec.makeMeasureSpec(
+                                                parentSize, MeasureSpec.AT_MOST)
+                                        : cappedSpec;
+                        super.onMeasure(widthMeasureSpec, effectiveSpec);
+                    }
+                };
+        hostsExpandedScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        hostsExpandedScroll.setVisibility(View.GONE);
+
         hostsExpandedList = new LinearLayout(context);
         hostsExpandedList.setOrientation(LinearLayout.VERTICAL);
-        hostsExpandedList.setVisibility(View.GONE);
-        hostsGroupContainer.addView(
+        hostsExpandedScroll.addView(
                 hostsExpandedList,
+                new LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+        hostsGroupContainer.addView(
+                hostsExpandedScroll,
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -660,10 +688,6 @@ public final class VerticalTabDrawerView extends FrameLayout {
             return;
         }
         drawerOpen = false;
-        if (hostsExpanded) {
-            hostsExpanded = false;
-            renderHostProfiles(lastGroupedHosts, lastActiveProfileId);
-        }
         callback.onDrawerOpenStateChanged(false);
         applyVisibilityMode(true);
     }
@@ -790,10 +814,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         }
 
         if (needsInputCount > 0) {
-            String chipLabel =
-                    (needsInputCount == 1)
-                            ? "⚡ Needs Input"
-                            : ("⚡ " + needsInputCount + " Input");
+            String chipLabel = formatNeedsInputChipLabel(needsInputCount);
             if (!Objects.equals(needsInputJumpChip.getText().toString(), chipLabel)) {
                 needsInputJumpChip.setText(chipLabel);
             }
@@ -1473,11 +1494,20 @@ public final class VerticalTabDrawerView extends FrameLayout {
                                 () -> {
                                     if (shouldKeepDrawerGoneAfterCloseAnimation(
                                             pinnedMode, drawerOpen)) {
+                                        if (hostsExpanded) {
+                                            hostsExpanded = false;
+                                            renderHostProfiles(
+                                                    lastGroupedHosts, lastActiveProfileId);
+                                        }
                                         setVisibility(View.GONE);
                                     }
                                 })
                         .start();
             } else {
+                if (hostsExpanded) {
+                    hostsExpanded = false;
+                    renderHostProfiles(lastGroupedHosts, lastActiveProfileId);
+                }
                 setVisibility(View.GONE);
             }
         }
@@ -1488,11 +1518,36 @@ public final class VerticalTabDrawerView extends FrameLayout {
         return "SESSIONS · " + safe;
     }
 
+    static String formatNeedsInputChipLabel(int needsInputCount) {
+        int safe = Math.max(1, needsInputCount);
+        return "⚡ " + safe + " Input";
+    }
+
     static String formatCollapsedHostSubtitle(ServerProfileStore.HostProfile activeProfile) {
         if (activeProfile == null) {
             return "LOCAL · This device";
         }
         return "LOCAL · " + activeProfile.displayName();
+    }
+
+    static String formatHostDetail(ServerProfileStore.HostProfile profile) {
+        if (profile == null) {
+            return "";
+        }
+        return profile.lanHost().isEmpty()
+                ? profile.displayName()
+                : (profile.displayName() + ", " + profile.lanHost());
+    }
+
+    static String formatExpandedHostRowLabel(
+            ServerProfileStore.HostProfile profile, boolean active) {
+        if (profile == null) {
+            return "";
+        }
+        String prefix = active ? "● " : "○ ";
+        return profile.lanHost().isEmpty()
+                ? (prefix + profile.displayName())
+                : (prefix + profile.displayName() + " · " + profile.lanHost());
     }
 
     static String formatHostsToggleLabel(boolean expanded) {
@@ -1572,7 +1627,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
             hostsToggleRow.setFocusable(false);
             hostsToggleRow.setOnClickListener(null);
             hostsToggleRow.setContentDescription("Local device session mode");
-            hostsExpandedList.setVisibility(View.GONE);
+            hostsExpandedScroll.setVisibility(View.GONE);
             return;
         }
 
@@ -1582,13 +1637,9 @@ public final class VerticalTabDrawerView extends FrameLayout {
         hostsToggleRow.setMinimumHeight(dp(48));
         hostsToggleRow.setClickable(true);
         hostsToggleRow.setFocusable(true);
-        String hostDetail =
-                activeProfile.lanHost().isEmpty()
-                        ? activeProfile.displayName()
-                        : (activeProfile.displayName() + ", " + activeProfile.lanHost());
         hostsToggleRow.setContentDescription(
                 "Active host: "
-                        + hostDetail
+                        + formatHostDetail(activeProfile)
                         + (hostsExpanded ? ". Collapse host list" : ". Expand host list"));
         hostsToggleRow.setOnClickListener(
                 v -> {
@@ -1597,11 +1648,11 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 });
 
         if (!hostsExpanded) {
-            hostsExpandedList.setVisibility(View.GONE);
+            hostsExpandedScroll.setVisibility(View.GONE);
             return;
         }
 
-        hostsExpandedList.setVisibility(View.VISIBLE);
+        hostsExpandedScroll.setVisibility(View.VISIBLE);
         for (Map.Entry<String, List<ServerProfileStore.HostProfile>> entry :
                 lastGroupedHosts.entrySet()) {
             TextView osHeader = new TextView(getContext());
@@ -1616,11 +1667,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
             for (final ServerProfileStore.HostProfile profile : entry.getValue()) {
                 boolean active = activeProfile.profileId().equals(profile.profileId());
                 TextView hostRow = new TextView(getContext());
-                hostRow.setText(
-                        (active ? "● " : "○ ")
-                                + profile.displayName()
-                                + " · "
-                                + profile.lanHost());
+                hostRow.setText(formatExpandedHostRowLabel(profile, active));
                 hostRow.setTextColor(active ? theme.textPrimary : theme.textMuted);
                 hostRow.setTypeface(Typeface.MONOSPACE, active ? Typeface.BOLD : Typeface.NORMAL);
                 hostRow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
@@ -1638,10 +1685,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
                     hostRow.setBackground(bg);
                 }
                 hostRow.setContentDescription(
-                        profile.displayName()
-                                + ", "
-                                + profile.lanHost()
-                                + (active ? ", active host" : ""));
+                        formatHostDetail(profile) + (active ? ", active host" : ""));
                 hostRow.setOnClickListener(
                         v -> {
                             hostsExpanded = false;
