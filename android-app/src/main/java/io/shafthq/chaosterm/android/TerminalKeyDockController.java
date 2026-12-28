@@ -2,11 +2,14 @@ package io.shafthq.chaosterm.android;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -18,8 +21,11 @@ import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.Selection;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.text.style.ForegroundColorSpan;
 import android.util.TypedValue;
 import android.view.ActionMode;
 import android.view.Gravity;
@@ -30,6 +36,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.WindowInsetsController;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
@@ -38,6 +45,7 @@ import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import io.shafthq.chaosterm.core.FilePasteWireProtocol;
@@ -80,6 +88,47 @@ final class TerminalKeyDockController {
         default android.view.ContentInfo onReceiveRichContent(android.view.ContentInfo payload) { return payload; }
 
         default void onPickFilesToPasteRequested() {}
+
+        default List<PendingAttachmentTrayState.PendingAttachment> activeSessionAttachments() {
+            return Collections.emptyList();
+        }
+
+        default boolean hasUploadingAttachmentsForActiveSession() {
+            return false;
+        }
+
+        default PendingAttachmentTrayState.SendBatch consumeReadyAttachmentsForSend(
+                String sessionId, String rawDraft) {
+            return new PendingAttachmentTrayState.SendBatch(
+                    rawDraft == null ? "" : rawDraft, Collections.emptyList(), 0);
+        }
+
+        default Bitmap cachedAttachmentThumbnail(String attachmentId) {
+            return null;
+        }
+
+        default void requestAttachmentThumbnail(PendingAttachmentTrayState.PendingAttachment item) {}
+
+        default void removeAttachment(String attachmentId) {}
+
+        default void loadAttachmentPreview(
+                PendingAttachmentTrayState.PendingAttachment item,
+                AndroidRichFilePasteController.PreviewCallback callback) {}
+
+        default void sendSingleAttachmentNow(String attachmentId) {}
+
+        default void showTrackedModalDialog(Dialog dialog) {
+            showTrackedModalDialog(dialog, null);
+        }
+
+        default void showTrackedModalDialog(Dialog dialog, Runnable onDismiss) {
+            if (dialog != null) {
+                if (onDismiss != null) {
+                    dialog.setOnDismissListener(d -> onDismiss.run());
+                }
+                dialog.show();
+            }
+        }
 
         default boolean mouseCaptureActive() {
             return false;
@@ -332,6 +381,7 @@ final class TerminalKeyDockController {
     private boolean fnTrayExpanded = false;
     private boolean imeVisible = false;
     private boolean lastHadDraftText = false;
+    private boolean lastHasAttachments = false;
     private boolean composerLayoutInitialized = false;
     private boolean lastTwoRowLine = false;
     private boolean lastRawLayoutMode = false;
@@ -366,6 +416,8 @@ final class TerminalKeyDockController {
     private LinearLayout chatBubbleContainer;
     private LinearLayout composerActionHeaderRow;
     private View composerHeaderSpacer;
+    private HorizontalScrollView composerAttachmentTrayScroll;
+    private LinearLayout composerAttachmentTrayRow;
     private LinearLayout composerInputRow;
     private int lastComposerScreenWidthDp = TerminalUiKit.COMPACT_COMPOSER_SINGLE_ROW_MIN_DP - 1;
     private GradientDrawable chatBubbleBg;
@@ -635,6 +687,19 @@ final class TerminalKeyDockController {
         composerActionHeaderRow.addView(
                 composerHeaderSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
+        composerAttachmentTrayScroll = new HorizontalScrollView(activity);
+        composerAttachmentTrayScroll.setHorizontalScrollBarEnabled(false);
+        composerAttachmentTrayScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        composerAttachmentTrayScroll.setPadding(dp(4), dp(4), dp(4), dp(4));
+        composerAttachmentTrayScroll.setVisibility(View.GONE);
+        composerAttachmentTrayRow = new LinearLayout(activity);
+        composerAttachmentTrayRow.setOrientation(LinearLayout.HORIZONTAL);
+        composerAttachmentTrayRow.setGravity(Gravity.CENTER_VERTICAL);
+        composerAttachmentTrayScroll.addView(
+                composerAttachmentTrayRow,
+                new ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         composerInputRow = new LinearLayout(activity);
         composerInputRow.setOrientation(LinearLayout.HORIZONTAL);
         composerInputRow.setBaselineAligned(false);
@@ -642,6 +707,10 @@ final class TerminalKeyDockController {
 
         chatBubbleContainer.addView(
                 composerActionHeaderRow,
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        chatBubbleContainer.addView(
+                composerAttachmentTrayScroll,
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         chatBubbleContainer.addView(
@@ -890,6 +959,9 @@ final class TerminalKeyDockController {
         lineAttachBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         lineAttachBtn.setTextColor(pal.textPrimary);
         lineAttachBtn.setGravity(Gravity.CENTER);
+        lineAttachBtn.setSingleLine(true);
+        lineAttachBtn.setPadding(dp(6), 0, dp(6), 0);
+        lineAttachBtn.setMinWidth(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
         lineAttachBtn.setMinimumWidth(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
         lineAttachBtn.setMinimumHeight(targetH);
         lineAttachBtn.setClickable(true);
@@ -1190,15 +1262,19 @@ final class TerminalKeyDockController {
         boolean twoRowLine =
                 !rawInputMode && TerminalUiKit.useTwoRowLineComposer(lastComposerScreenWidthDp);
         boolean hasDraftText = hasNonEmptyComposerDraft();
-        lastHadDraftText = hasDraftText;
-        boolean expandHeaderRow = twoRowLine && (imeVisible || hasDraftText);
+        boolean hasAttachments = !host.activeSessionAttachments().isEmpty();
+        boolean expandHeaderRow = twoRowLine && (imeVisible || hasDraftText || hasAttachments);
         if (composerLayoutInitialized
                 && lastTwoRowLine == twoRowLine
                 && lastRawLayoutMode == rawInputMode
-                && lastExpandHeaderRow == expandHeaderRow) {
+                && lastExpandHeaderRow == expandHeaderRow
+                && lastHasAttachments == hasAttachments) {
+            lastHadDraftText = hasDraftText;
             return;
         }
         composerLayoutInitialized = true;
+        lastHadDraftText = hasDraftText;
+        lastHasAttachments = hasAttachments;
         lastTwoRowLine = twoRowLine;
         lastRawLayoutMode = rawInputMode;
         lastExpandHeaderRow = expandHeaderRow;
@@ -1211,7 +1287,8 @@ final class TerminalKeyDockController {
         LinearLayout.LayoutParams modeLp =
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, targetH);
         modeLp.gravity = gravity;
-        LinearLayout.LayoutParams attachLp = new LinearLayout.LayoutParams(targetH, targetH);
+        LinearLayout.LayoutParams attachLp =
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, targetH);
         attachLp.gravity = gravity;
         LinearLayout.LayoutParams pasteLp = new LinearLayout.LayoutParams(pasteW, targetH);
         pasteLp.gravity = gravity;
@@ -2327,7 +2404,57 @@ final class TerminalKeyDockController {
                         : "";
         final TerminalSessionModel activeSession =
                 wsClient != null ? wsClient.getSession(sid) : null;
+        if (host.hasUploadingAttachmentsForActiveSession()) {
+            Toast.makeText(
+                            activity,
+                            "Uploading attachment(s)… wait for ✓ before sending",
+                            Toast.LENGTH_SHORT)
+                    .show();
+            return;
+        }
+        PendingAttachmentTrayState.SendBatch batch =
+                host.consumeReadyAttachmentsForSend(sid, rawDraft);
+        if (!batch.consumedItems().isEmpty()) {
+            dispatchApprovedLineComposerDraft(sid, batch.composedDraft(), activeSession);
+            return;
+        }
+        if (batch.skippedStageOnlyCount() > 0
+                && TerminalKeyEncoder.normalizeComposerDraft(rawDraft).trim().isEmpty()) {
+            Toast.makeText(
+                            activity,
+                            "Staged attachment(s) kept on server (Stage only mode)",
+                            Toast.LENGTH_SHORT)
+                    .show();
+            return;
+        }
         dispatchApprovedLineComposerDraft(sid, rawDraft, activeSession);
+    }
+
+    void dispatchSingleAttachmentNow(String sid, String formattedShellArg) {
+        if (sid == null
+                || sid.isEmpty()
+                || formattedShellArg == null
+                || formattedShellArg.trim().isEmpty()) {
+            return;
+        }
+        final TerminalSessionModel activeSession =
+                wsClient != null ? wsClient.getSession(sid) : null;
+        final boolean useBp = shouldUseBracketedPasteForSession(activeSession, true);
+        List<String> wireFrames =
+                buildLineComposerSendWireFrames(formattedShellArg.trim(), useBp);
+        if (wireFrames.isEmpty()) {
+            return;
+        }
+        boolean sentResize = host.recalculateViewportOnUserInput();
+        if (!isActiveSessionInAltScreen()) {
+            host.onUserPromptSubmitted();
+        }
+        if (wireFrames.size() == 1) {
+            enqueueOrderedSessionInput(
+                    sid, wireFrames.get(0), sentResize ? SIGWINCH_SETTLE_DELAY_MS : 0L, false);
+            return;
+        }
+        enqueueChunkedWirePayloadAndSubmitCr(sid, wireFrames.get(0), wireFrames.get(1), sentResize);
     }
 
     private void dispatchApprovedLineComposerDraft(
@@ -2826,6 +2953,335 @@ final class TerminalKeyDockController {
 
         lastImeSuppressCompose = !(rawInputMode || modMachine.hasAnyActive());
         syncImeInputTypeForModeAndModifiers();
+        refreshAttachmentTrayUi();
+    }
+
+    void refreshAttachmentTrayUi() {
+        if (composerAttachmentTrayScroll == null || composerAttachmentTrayRow == null) {
+            return;
+        }
+        ThemePalette pal = host.currentPalette();
+        List<PendingAttachmentTrayState.PendingAttachment> items = host.activeSessionAttachments();
+        int count = items.size();
+        if (lineAttachBtn != null) {
+            if (count > 0) {
+                lineAttachBtn.setText("\uD83D\uDCCE " + count);
+                lineAttachBtn.setTextColor(pal.accentCyan);
+                lineAttachBtn.setContentDescription(
+                        "Attach files to session, " + count + " attached");
+            } else {
+                lineAttachBtn.setText("\uD83D\uDCCE");
+                lineAttachBtn.setTextColor(pal.textPrimary);
+                lineAttachBtn.setContentDescription("Attach files to session");
+            }
+        }
+        if (lastHasAttachments != (count > 0)) {
+            syncComposerResponsiveLayout(lastComposerScreenWidthDp);
+        }
+        composerAttachmentTrayRow.removeAllViews();
+        if (rawInputMode || count == 0) {
+            composerAttachmentTrayScroll.setVisibility(View.GONE);
+            return;
+        }
+        composerAttachmentTrayScroll.setVisibility(View.VISIBLE);
+        for (int i = 0; i < count; i++) {
+            PendingAttachmentTrayState.PendingAttachment att = items.get(i);
+            View chip = buildAttachmentChipView(att, pal);
+            LinearLayout.LayoutParams lp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i < count - 1) {
+                lp.setMarginEnd(dp(6));
+            }
+            composerAttachmentTrayRow.addView(chip, lp);
+        }
+    }
+
+    private View buildAttachmentChipView(
+            PendingAttachmentTrayState.PendingAttachment att, ThemePalette pal) {
+        int strokeColor =
+                switch (att.status()) {
+                    case READY -> pal.emerald;
+                    case FAILED -> pal.red;
+                    case UPLOADING -> pal.accentCyan;
+                };
+        LinearLayout chip = new LinearLayout(activity);
+        chip.setOrientation(LinearLayout.HORIZONTAL);
+        chip.setGravity(Gravity.CENTER_VERTICAL);
+        chip.setPadding(dp(6), dp(4), dp(2), dp(4));
+        chip.setBackground(TerminalUiKit.roundedSurface(pal.bgCarbon, dp(12), dp(1), strokeColor));
+        chip.setClickable(true);
+        chip.setFocusable(true);
+        chip.setContentDescription(
+                att.displayName() + ", " + attachmentStatusLabel(att) + ". Tap to preview");
+        chip.setOnClickListener(v -> showAttachmentPreviewDialog(att));
+
+        int thumbSize = dp(36);
+        boolean isImg =
+                PendingAttachmentTrayState.isImageAttachment(att.mimeType(), att.displayName());
+        Bitmap thumb = isImg ? host.cachedAttachmentThumbnail(att.id()) : null;
+        if (thumb != null) {
+            ImageView iv = new ImageView(activity);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            iv.setImageBitmap(thumb);
+            final int radiusPx = dp(8);
+            iv.setOutlineProvider(
+                    new ViewOutlineProvider() {
+                        @Override
+                        public void getOutline(View view, Outline outline) {
+                            outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
+                        }
+                    });
+            iv.setClipToOutline(true);
+            chip.addView(iv, new LinearLayout.LayoutParams(thumbSize, thumbSize));
+        } else {
+            if (isImg) {
+                host.requestAttachmentThumbnail(att);
+            }
+            TextView badge = new TextView(activity);
+            badge.setText(
+                    PendingAttachmentTrayState.badgeLabelFor(att.mimeType(), att.displayName()));
+            badge.setTextColor(pal.accentCyan);
+            badge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+            badge.setGravity(Gravity.CENTER);
+            badge.setBackground(
+                    TerminalUiKit.roundedSurface(pal.deepIonTint, dp(8), dp(1), pal.border));
+            chip.addView(badge, new LinearLayout.LayoutParams(thumbSize, thumbSize));
+        }
+
+        LinearLayout metaCol = new LinearLayout(activity);
+        metaCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams metaLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        metaLp.setMarginStart(dp(8));
+        chip.addView(metaCol, metaLp);
+
+        TextView nameView = new TextView(activity);
+        nameView.setText(att.displayName());
+        nameView.setTextColor(pal.textPrimary);
+        nameView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        nameView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        nameView.setSingleLine(true);
+        nameView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        nameView.setMaxWidth(dp(148));
+        metaCol.addView(nameView);
+
+        String sizeStr = PendingAttachmentTrayState.formatBytes(att.sizeBytes());
+        String statusStr = attachmentStatusLabel(att);
+        String combined = sizeStr + " · " + statusStr;
+        SpannableString sub = new SpannableString(combined);
+        sub.setSpan(
+                new ForegroundColorSpan(pal.textMuted),
+                0,
+                sizeStr.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sub.setSpan(
+                new ForegroundColorSpan(strokeColor),
+                combined.length() - statusStr.length(),
+                combined.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        TextView subView = new TextView(activity);
+        subView.setText(sub);
+        subView.setTextColor(pal.textMuted);
+        subView.setTypeface(Typeface.MONOSPACE);
+        subView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        subView.setSingleLine(true);
+        subView.setEllipsize(TextUtils.TruncateAt.END);
+        subView.setMaxWidth(dp(148));
+        metaCol.addView(subView);
+
+        TextView removeBtn = new TextView(activity);
+        removeBtn.setText("×");
+        removeBtn.setTextColor(pal.textMuted);
+        removeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        removeBtn.setGravity(Gravity.CENTER);
+        int rmTouchPx = dp(TerminalUiKit.MIN_TOUCH_TARGET_DP);
+        removeBtn.setMinWidth(rmTouchPx);
+        removeBtn.setMinimumWidth(rmTouchPx);
+        removeBtn.setMinHeight(rmTouchPx);
+        removeBtn.setMinimumHeight(rmTouchPx);
+        removeBtn.setClickable(true);
+        removeBtn.setFocusable(true);
+        removeBtn.setContentDescription("Remove " + att.displayName());
+        removeBtn.setOnClickListener(
+                v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    host.removeAttachment(att.id());
+                });
+        LinearLayout.LayoutParams rmLp = new LinearLayout.LayoutParams(rmTouchPx, rmTouchPx);
+        rmLp.setMarginStart(dp(4));
+        chip.addView(removeBtn, rmLp);
+        return chip;
+    }
+
+    private static String attachmentStatusLabel(PendingAttachmentTrayState.PendingAttachment att) {
+        return switch (att.status()) {
+            case UPLOADING -> "↑ " + att.progressPct() + "%";
+            case READY -> att.stageOnly() ? "✓ Staged" : "✓ Attached";
+            case FAILED -> "✕ Failed";
+        };
+    }
+
+    private void showAttachmentPreviewDialog(PendingAttachmentTrayState.PendingAttachment att) {
+        if (att == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        ThemePalette pal = host.currentPalette();
+        int dialogTheme =
+                pal.isLight
+                        ? android.R.style.Theme_Material_Light_Dialog_Alert
+                        : android.R.style.Theme_Material_Dialog_Alert;
+        ScrollView sv = new ScrollView(activity);
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setBackgroundColor(pal.bgCarbon);
+        body.setPadding(dp(16), dp(12), dp(16), dp(12));
+        sv.addView(body);
+
+        LinearLayout previewBox = new LinearLayout(activity);
+        previewBox.setOrientation(LinearLayout.VERTICAL);
+        previewBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        body.addView(
+                previewBox,
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final ImageView[] boundPreviewIv = new ImageView[1];
+        boolean isImg =
+                PendingAttachmentTrayState.isImageAttachment(att.mimeType(), att.displayName());
+        boolean isText =
+                PendingAttachmentTrayState.isTextPreviewable(att.mimeType(), att.displayName());
+        TextView loadingView = new TextView(activity);
+        loadingView.setTextColor(pal.textMuted);
+        loadingView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        loadingView.setGravity(Gravity.CENTER);
+        loadingView.setPadding(dp(8), dp(12), dp(8), dp(12));
+        if (isImg) {
+            Bitmap cached = host.cachedAttachmentThumbnail(att.id());
+            if (cached != null) {
+                ImageView iv = createPreviewImageView(cached);
+                boundPreviewIv[0] = iv;
+                previewBox.addView(iv);
+            }
+            loadingView.setText("Loading full preview…");
+            previewBox.addView(loadingView);
+        } else if (isText) {
+            loadingView.setText("Loading text snippet…");
+            previewBox.addView(loadingView);
+        } else {
+            loadingView.setText(
+                    PendingAttachmentTrayState.badgeLabelFor(att.mimeType(), att.displayName())
+                            + " · No inline preview for "
+                            + att.mimeType());
+            previewBox.addView(loadingView);
+        }
+
+        StringBuilder meta = new StringBuilder();
+        meta.append("File: ").append(att.displayName());
+        meta.append("\nType: ").append(att.mimeType());
+        meta.append("\nSize: ").append(PendingAttachmentTrayState.formatBytes(att.sizeBytes()));
+        meta.append("\nStatus: ").append(attachmentStatusLabel(att));
+        if (!att.errorCode().isEmpty()) {
+            meta.append(" (").append(att.errorCode()).append(')');
+        }
+        if (att.fellBackFromCwd()) {
+            meta.append("\nNote: Saved in staging cache (CWD unavailable)");
+        }
+        if (!att.remotePath().isEmpty()) {
+            meta.append("\nRemote: ").append(att.remotePath());
+        }
+        TextView metaView = new TextView(activity);
+        metaView.setText(meta.toString());
+        metaView.setTextColor(pal.textPrimary);
+        metaView.setTypeface(Typeface.MONOSPACE);
+        metaView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        metaView.setTextIsSelectable(true);
+        LinearLayout.LayoutParams metaLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        metaLp.topMargin = dp(12);
+        body.addView(metaView, metaLp);
+
+        AlertDialog.Builder builder =
+                new AlertDialog.Builder(activity, dialogTheme)
+                        .setTitle(att.displayName())
+                        .setView(sv)
+                        .setNeutralButton("Remove", (d, w) -> host.removeAttachment(att.id()))
+                        .setNegativeButton("Close", null);
+        if (att.isSendable()) {
+            builder.setPositiveButton(
+                    "Send Now", (d, w) -> host.sendSingleAttachmentNow(att.id()));
+        }
+        AlertDialog dialog = builder.create();
+        final boolean[] dismissed = new boolean[] {false};
+        host.showTrackedModalDialog(
+                dialog,
+                () -> {
+                    dismissed[0] = true;
+                    if (boundPreviewIv[0] != null) {
+                        boundPreviewIv[0].setImageDrawable(null);
+                        boundPreviewIv[0] = null;
+                    }
+                });
+
+        if (isImg || isText) {
+            host.loadAttachmentPreview(
+                    att,
+                    res -> {
+                        if (dismissed[0]
+                                || activity.isFinishing()
+                                || activity.isDestroyed()
+                                || res == null) {
+                            return;
+                        }
+                        previewBox.removeAllViews();
+                        if (res.bitmap() != null) {
+                            ImageView iv = createPreviewImageView(res.bitmap());
+                            boundPreviewIv[0] = iv;
+                            previewBox.addView(iv);
+                        }
+                        if (res.textSnippet() != null) {
+                            TextView tv = new TextView(activity);
+                            tv.setText(res.textSnippet());
+                            tv.setTextColor(pal.textPrimary);
+                            tv.setTypeface(Typeface.MONOSPACE);
+                            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                            tv.setBackground(
+                                    TerminalUiKit.roundedSurface(
+                                            pal.bgElevated, dp(8), dp(1), pal.border));
+                            tv.setPadding(dp(10), dp(10), dp(10), dp(10));
+                            tv.setTextIsSelectable(true);
+                            previewBox.addView(
+                                    tv,
+                                    new LinearLayout.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.WRAP_CONTENT));
+                        }
+                        if (res.note() != null && !res.note().isEmpty()) {
+                            TextView noteView = new TextView(activity);
+                            noteView.setText(res.note());
+                            noteView.setTextColor(pal.textMuted);
+                            noteView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                            noteView.setPadding(0, dp(6), 0, 0);
+                            previewBox.addView(noteView);
+                        }
+                    });
+        }
+    }
+
+    private ImageView createPreviewImageView(Bitmap bitmap) {
+        ImageView iv = new ImageView(activity);
+        iv.setImageBitmap(bitmap);
+        iv.setAdjustViewBounds(true);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setMaxHeight(dp(320));
+        iv.setLayoutParams(
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return iv;
     }
 
     void dispatchRawWireToPty(final String wireSeq) {
@@ -3052,7 +3508,7 @@ final class TerminalKeyDockController {
             commandEditText.setHintTextColor(pal.textMuted);
         }
         if (lineAttachBtn != null) {
-            lineAttachBtn.setTextColor(pal.textPrimary);
+            refreshAttachmentTrayUi();
         }
         if (linePasteBtn != null) {
             linePasteBtn.setImageDrawable(
