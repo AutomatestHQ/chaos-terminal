@@ -278,6 +278,18 @@ public final class MainActivity extends Activity
                                 @Override public void onFallbackPlainTextShared(String text) {
                                     if (copySheetController != null) copySheetController.handlePasteToTerminalRequest(text);
                                 }
+                                @Override public boolean isRawInputMode() {
+                                    return keyDockController != null && keyDockController.isRawInputMode();
+                                }
+                                @Override public void onAttachmentTrayChanged() {
+                                    if (keyDockController != null) keyDockController.refreshAttachmentTrayUi();
+                                }
+                                @Override public void onSendSingleAttachmentNow(String formattedShellArg) {
+                                    if (keyDockController != null) {
+                                        keyDockController.dispatchSingleAttachmentNow(
+                                                MainActivity.this.activeSessionId, formattedShellArg);
+                                    }
+                                }
                             });
             copySheetController =
                     new TerminalCopySheetController(
@@ -1065,6 +1077,10 @@ public final class MainActivity extends Activity
 
     @Override
     public void showTrackedDialog(final Dialog dialog) {
+        showTrackedDialog(dialog, null);
+    }
+
+    public void showTrackedDialog(final Dialog dialog, final Runnable onDismiss) {
         if (dialog == null || isFinishing() || isDestroyed()) {
             return;
         }
@@ -1090,6 +1106,9 @@ public final class MainActivity extends Activity
                         if (settingsController != null) {
                             settingsController.clearActiveSettingsRefreshHook();
                         }
+                    }
+                    if (onDismiss != null) {
+                        onDismiss.run();
                     }
                 });
         TerminalUiKit.applyWindowPrivacy(dialog.getWindow(), screenPrivacyEnabled);
@@ -1474,6 +1493,9 @@ public final class MainActivity extends Activity
                 viewportController.onTabSelected(
                         !wsAuthed
                                 || (fallbackTarget != null && fallbackTarget.isReplayInProgress()));
+            } else if (!java.util.Objects.equals(prevActiveSid, activeSessionId)
+                    && keyDockController != null) {
+                keyDockController.refreshAttachmentTrayUi();
             }
         }
 
@@ -1843,6 +1865,7 @@ public final class MainActivity extends Activity
         String targetSid = (target != null) ? target.sessionId() : null;
         if (keyDockController != null) {
             keyDockController.rebindActiveSession(targetSid);
+            keyDockController.refreshAttachmentTrayUi();
         }
         wasHoldingFrozenViewport = false;
         terminalAdapter.setViewportFrozen(false);
@@ -1944,6 +1967,9 @@ public final class MainActivity extends Activity
                                         return;
                                     }
                                     activeSessionId = started.sessionId();
+                                    if (keyDockController != null) {
+                                        keyDockController.refreshAttachmentTrayUi();
+                                    }
                                     if (currentUiState != UiState.DEFAULT) {
                                         transitionToState(UiState.DEFAULT);
                                     }
@@ -2918,6 +2944,47 @@ public final class MainActivity extends Activity
     }
     @Override public void onPickFilesToPasteRequested() {
         if (richFilePasteController != null) richFilePasteController.launchSystemFilePicker();
+    }
+    @Override public List<PendingAttachmentTrayState.PendingAttachment> activeSessionAttachments() {
+        return richFilePasteController != null
+                ? richFilePasteController.attachmentsForSession(activeSessionId)
+                : Collections.emptyList();
+    }
+    @Override public boolean hasUploadingAttachmentsForActiveSession() {
+        return richFilePasteController != null
+                && richFilePasteController.hasUploadingForSession(activeSessionId);
+    }
+    @Override public PendingAttachmentTrayState.SendBatch consumeReadyAttachmentsForSend(
+            String sessionId, String rawDraft) {
+        return richFilePasteController != null
+                ? richFilePasteController.consumeReadyAttachmentsForSend(sessionId, rawDraft)
+                : new PendingAttachmentTrayState.SendBatch(
+                        rawDraft == null ? "" : rawDraft, Collections.emptyList(), 0);
+    }
+    @Override public android.graphics.Bitmap cachedAttachmentThumbnail(String attachmentId) {
+        return richFilePasteController != null
+                ? richFilePasteController.cachedThumbnail(attachmentId)
+                : null;
+    }
+    @Override public void requestAttachmentThumbnail(PendingAttachmentTrayState.PendingAttachment item) {
+        if (richFilePasteController != null) richFilePasteController.requestThumbnail(item);
+    }
+    @Override public void removeAttachment(String attachmentId) {
+        if (richFilePasteController != null) richFilePasteController.removeAttachment(attachmentId);
+    }
+    @Override public void loadAttachmentPreview(
+            PendingAttachmentTrayState.PendingAttachment item,
+            AndroidRichFilePasteController.PreviewCallback callback) {
+        if (richFilePasteController != null) richFilePasteController.loadAttachmentPreview(item, callback);
+    }
+    @Override public void sendSingleAttachmentNow(String attachmentId) {
+        if (richFilePasteController != null) richFilePasteController.sendSingleAttachmentNow(attachmentId);
+    }
+    @Override public void showTrackedModalDialog(Dialog dialog) {
+        showTrackedDialog(dialog, null);
+    }
+    @Override public void showTrackedModalDialog(Dialog dialog, Runnable onDismiss) {
+        showTrackedDialog(dialog, onDismiss);
     }
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (richFilePasteController != null && richFilePasteController.handleActivityResult(requestCode, resultCode, data)) return;

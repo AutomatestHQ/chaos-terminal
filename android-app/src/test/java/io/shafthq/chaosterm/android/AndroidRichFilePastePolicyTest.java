@@ -24,7 +24,10 @@ public final class AndroidRichFilePastePolicyTest {
       "requestPermission()", "releasePermission()", "requestDragAndDropPermissions",
       "ACTION_OPEN_DOCUMENT", "resolveContentProvider", "Os.fstat", "Os.lstat", "Process.myUid()", "SHA-256",
       "O_NOFOLLOW", "O_NONBLOCK", "S_ISREG", "sendFilePasteFrameSync", "startsWith(\"/data/\")",
-      "lastIndexOf('@')", "shutdownCleanup", "onConnectionLostOrReset"
+      "lastIndexOf('@')", "shutdownCleanup", "onConnectionLostOrReset",
+      "LocalDeviceShellSession.isLocalSessionId(sid)", "isRawInputMode()",
+      "if (ctx == null)", "if (rm == null && !trayState.containsTransferId(tid))",
+      "MISSING_SHELL_ARG"
     }) Assertions.assertThat(ctl.contains(tok)).as("%s", "Missing " + tok).isTrue();
     Assertions.assertThat(ctl.contains("canon.startsWith(\"/data\")")).as("%s", "Partial path traversal guard must include trailing slash").isFalse();
     String ed = read("src/main/java/io/shafthq/chaosterm/android/RawTerminalEditText.java");
