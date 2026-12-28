@@ -1086,6 +1086,55 @@ def _validate_clean_path_str(value: str, label: str) -> str:
     return value
 
 
+def detect_existing_systemd_mode(service_path: Path) -> str | None:
+    """Detect active daemon network mode from an existing Linux systemd unit's ExecStart."""
+    if not service_path.is_file() or service_path.is_symlink():
+        return None
+    try:
+        text = service_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith("ExecStart="):
+            if "--internet-tunnel" in line:
+                return "internet-tunnel"
+            if "--tunnel-only" in line:
+                return "tunnel-only"
+            if "--lan-only" in line:
+                return "lan-only"
+    return None
+
+
+def migrate_embedded_lock_from_jar(jar_path: Path, config_dir: Path) -> dict[str, Any]:
+    """Safely extract embedded mTLS keystore and chaosterm-lock.properties to 0600 files if absent."""
+    if not jar_path.is_file() or jar_path.is_symlink():
+        return {"migrated": False, "reason": "jar_missing_or_symlink"}
+    p12_dst = config_dir / "chaos-server-mtls.p12"
+    lock_dst = config_dir / "chaosterm-lock.properties"
+    if p12_dst.is_symlink() or lock_dst.is_symlink():
+        raise RuntimeError(f"Refusing symlinked lock/keystore target in {config_dir}")
+    if lock_dst.is_file() and p12_dst.is_file():
+        return {"migrated": False, "reason": "already_externalized", "lock_path": str(lock_dst)}
+    with zipfile.ZipFile(jar_path, "r") as zf:
+        names = set(zf.namelist())
+        if "certs/chaos-server-mtls.p12" not in names or "chaosterm-lock.properties" not in names:
+            return {"migrated": False, "reason": "not_embedded"}
+        p12_bytes = zf.read("certs/chaos-server-mtls.p12")
+        lock_text = zf.read("chaosterm-lock.properties").decode("utf-8")
+    ensure_private_dir(config_dir)
+    if not p12_dst.is_file():
+        atomic_write_private_bytes(p12_dst, p12_bytes)
+    has_ks_path = any(
+        ln.strip().startswith(("SERVER_KEYSTORE_PATH=", "serverKeystorePath="))
+        for ln in lock_text.splitlines()
+    )
+    if not has_ks_path:
+        lock_text = lock_text.rstrip("\n") + f"\nSERVER_KEYSTORE_PATH={p12_dst}\n"
+    if not lock_dst.is_file():
+        atomic_write_private_bytes(lock_dst, lock_text.encode("utf-8"))
+    return {"migrated": True, "lock_path": str(lock_dst), "keystore_path": str(p12_dst)}
+
+
 def build_daemon_command_lists(
     *,
     java_bin: Path,
@@ -1096,6 +1145,7 @@ def build_daemon_command_lists(
     port: int | None = None,
     mode: str = "default",
     no_beacon: bool = False,
+    error_file_path: Path | None = None,
 ) -> tuple[list[str], list[str]]:
     """
     Build fixed-argv `(doctor_preflight_argv, daemon_exec_argv)` lists with zero inline secrets.
@@ -1112,7 +1162,10 @@ def build_daemon_command_lists(
         )
 
     doctor_argv = [java_str, "-jar", jar_str, *shared_cfg_flags, "--doctor", "--quiet", "--offline"]
-    exec_argv = [java_str, "-jar", jar_str, *shared_cfg_flags]
+    jvm_flags: list[str] = []
+    if error_file_path is not None:
+        jvm_flags.append(f"-XX:ErrorFile={_validate_clean_path_str(str(error_file_path), 'error file path')}")
+    exec_argv = [java_str, *jvm_flags, "-jar", jar_str, *shared_cfg_flags]
 
     if port is not None:
         if not (1 <= port <= 65535):
@@ -1555,9 +1608,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, help="Override mTLS TCP port (1..65535).")
     parser.add_argument(
         "--mode",
-        default="default",
+        default=None,
         choices=("default", "lan-only", "internet-tunnel", "tunnel-only"),
-        help="Network listener mode for the daemon.",
+        help="Network listener mode for the daemon (preserves existing systemd unit mode when omitted).",
+    )
+    parser.add_argument(
+        "--migrate-embedded-lock",
+        action="store_true",
+        help="Extract embedded mTLS keystore and chaosterm-lock.properties from existing canonical JAR into ~/.config/chaos-terminal/ (0600) if absent.",
     )
     parser.add_argument("--no-beacon", action="store_true", help="Disable encrypted rendezvous beacon publishing.")
     parser.add_argument(
@@ -1916,6 +1974,19 @@ def main(argv: list[str] | None = None) -> int:
             props_file = raw_props.resolve() if raw_props is not None else None
             token_file = raw_token.resolve() if raw_token is not None else None
 
+            effective_mode = (
+                args.mode
+                if args.mode is not None
+                else (detect_existing_systemd_mode(service_path) if target_os == "linux" else None)
+                or "default"
+            )
+            if args.migrate_embedded_lock and not args.dry_run:
+                canonical_jar = resolve_persistent_jar_path(target_os, home_dir=args.home_dir)
+                cfg_dir_for_mig = Path(resolve_install_paths(target_os, home_dir=args.home_dir)["config_dir"])
+                mig_res = migrate_embedded_lock_from_jar(canonical_jar, cfg_dir_for_mig)
+                if mig_res.get("migrated") and cfg_file is None:
+                    cfg_file = Path(mig_res["lock_path"])
+
             discovered_win_cfg = verify_existing_lock_and_secrets(
                 target_os=target_os,
                 home_dir=args.home_dir,
@@ -1950,7 +2021,7 @@ def main(argv: list[str] | None = None) -> int:
                     daemon_props=props_file,
                     cloudflared_token_file=token_file,
                     port=args.port,
-                    mode=args.mode,
+                    mode=effective_mode,
                     no_beacon=args.no_beacon,
                 )
                 preflight = subprocess.run(
@@ -2000,6 +2071,13 @@ def main(argv: list[str] | None = None) -> int:
                     home_dir=args.home_dir,
                 )
 
+            linux_error_file: Path | None = None
+            if target_os == "linux":
+                state_dir = home / ".local" / "state" / "chaos-terminal"
+                if not args.dry_run:
+                    ensure_private_dir(state_dir)
+                linux_error_file = state_dir / "hs_err_pid%p.log"
+
             doctor_argv, exec_argv = build_daemon_command_lists(
                 java_bin=java_bin,
                 daemon_jar=effective_daemon_jar,
@@ -2007,8 +2085,9 @@ def main(argv: list[str] | None = None) -> int:
                 daemon_props=props_file,
                 cloudflared_token_file=token_file,
                 port=args.port,
-                mode=args.mode,
+                mode=effective_mode,
                 no_beacon=args.no_beacon,
+                error_file_path=linux_error_file,
             )
             working_dir = effective_daemon_jar.parent
 
