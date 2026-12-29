@@ -308,12 +308,33 @@ public final class AdaptiveAsciiBannerAndAnsiRoleFrame {
         while (i < to) {
             char c = s.charAt(i);
             if (c == '\u001B') {
-                if (i + 1 >= to) {
+                // VT500 escape state ignores C0/DEL except CAN/SUB (cancel), ESC (re-enter), and C1 (dispatch).
+                int j = i + 1;
+                while (j < to) {
+                    char cc = s.charAt(j);
+                    if (cc == 0x1B || cc == 0x18 || cc == 0x1A) {
+                        break;
+                    }
+                    if (cc < 0x20 || cc == 0x7F) {
+                        j++;
+                        continue;
+                    }
+                    break;
+                }
+                if (j >= to) {
                     return true;
                 }
-                char next = s.charAt(i + 1);
+                char next = s.charAt(j);
+                if (next == 0x18 || next == 0x1A) {
+                    i = j + 1;
+                    continue;
+                }
+                if (next == '\u001B' || (next >= 0x80 && next <= 0x9F)) {
+                    i = j;
+                    continue;
+                }
                 if (next == '[') {
-                    int[] nextIdx = {i + 2};
+                    int[] nextIdx = {j + 1};
                     if (scanCsiIsDec2026(s, nextIdx, to)) {
                         return true;
                     }
@@ -321,7 +342,7 @@ public final class AdaptiveAsciiBannerAndAnsiRoleFrame {
                     continue;
                 }
                 if (next == ']') {
-                    int end = findStringTerminator(s, i + 2, to, true);
+                    int end = findDec2026SafeStringTerminator(s, j + 1, to, true);
                     if (end < 0) {
                         return true;
                     }
@@ -329,14 +350,14 @@ public final class AdaptiveAsciiBannerAndAnsiRoleFrame {
                     continue;
                 }
                 if (next == 'P' || next == 'X' || next == '^' || next == '_') {
-                    int end = findStringTerminator(s, i + 2, to, false);
+                    int end = findDec2026SafeStringTerminator(s, j + 1, to, false);
                     if (end < 0) {
                         return true;
                     }
                     i = end;
                     continue;
                 }
-                i += 2;
+                i = j + 1;
                 continue;
             }
             if (c == '\u009B') {
@@ -348,7 +369,7 @@ public final class AdaptiveAsciiBannerAndAnsiRoleFrame {
                 continue;
             }
             if (c == '\u009D') {
-                int end = findStringTerminator(s, i + 1, to, true);
+                int end = findDec2026SafeStringTerminator(s, i + 1, to, true);
                 if (end < 0) {
                     return true;
                 }
@@ -356,7 +377,7 @@ public final class AdaptiveAsciiBannerAndAnsiRoleFrame {
                 continue;
             }
             if (c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
-                int end = findStringTerminator(s, i + 1, to, false);
+                int end = findDec2026SafeStringTerminator(s, i + 1, to, false);
                 if (end < 0) {
                     return true;
                 }
@@ -429,6 +450,28 @@ public final class AdaptiveAsciiBannerAndAnsiRoleFrame {
             }
         }
         return i;
+    }
+
+    private static int findDec2026SafeStringTerminator(String s, int i, int to, boolean allowBel) {
+        while (i < to) {
+            char cc = s.charAt(i);
+            if (cc == '\u009C' || (allowBel && cc == '\u0007')) {
+                return i + 1;
+            }
+            if (cc == '\u001B') {
+                if (i + 1 < to && s.charAt(i + 1) == '\\') {
+                    return i + 2;
+                }
+                // Fail closed on raw ESC inside OSC/DCS/SOS/PM/APC (VT500 re-entry smuggling).
+                return -1;
+            }
+            if (cc == 0x18 || cc == 0x1A || (cc >= 0x80 && cc <= 0x9F)) {
+                // Fail closed on CAN/SUB/C1 string abort/re-entry bytes.
+                return -1;
+            }
+            i++;
+        }
+        return -1;
     }
 
     private static int findStringTerminator(String s, int i, int to, boolean allowBel) {

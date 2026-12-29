@@ -227,7 +227,23 @@ public class AdaptiveAsciiBannerAndAnsiRoleFrameTest {
                 "\u009Dunclosed",
                 "\u009Eunclosed",
                 "\u009Funclosed",
-                "trailing-esc\u001B"
+                "trailing-esc\u001B",
+                "\u001B\u001B[?2026h",
+                "trailing-double-esc\u001B\u001B",
+                "\u001B\u009B?2026h",
+                "\u001B\u009Dunclosed",
+                "\u001B\r[?2026h",
+                "\u001B\t[?2026h",
+                "\u001B\u0000[?2026h",
+                "\u001B\u007F[?2026h",
+                "\u001B\r]0;unclosed",
+                "\u001B\rPunclosed",
+                "trailing-esc-cr\u001B\r",
+                "\u001B]0;x\u001B[?2026h\u0007",
+                "\u001B]0;x\u0018\u001B[?2026h\u0007",
+                "\u001B]0;x\u009B?2026h\u0007",
+                "\u001BPx\u001B[?2026h\u001B\\",
+                "\u001BPx\u009B?2026h\u009C"
         };
         for (String payload : forbiddenPayloads) {
             assertThatThrownBy(() -> AdaptiveAsciiBannerAndAnsiRoleFrame.wrapDec2026Frame(payload))
