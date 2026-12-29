@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreText)
+import CoreText
+#endif
 #if canImport(SwiftUI)
 import SwiftUI
 #endif
@@ -32,12 +35,18 @@ public enum CaliberTerminalTokens {
     public static let darkBorderHex = "#64748B"
     public static let darkInkHex = "#FFFFFF"
     public static let darkMutedHex = "#94A3B8"
+    // Reserved strictly for dark CTA button fill.
     public static let darkCtaHex = "#E11D48"
 
-    // Semantic status dots
-    public static let statusConnectedHex = "#10B981"
-    public static let statusReconnectingHex = "#F59E0B"
-    public static let statusInactiveHex = "#526378"
+    // Semantic status dots & error text split by polarity (matches ThemePalette)
+    public static let statusConnectedLightHex = "#15803D"
+    public static let statusConnectedDarkHex = "#22C55E"
+    public static let statusReconnectingLightHex = "#B45309"
+    public static let statusReconnectingDarkHex = "#F59E0B"
+    public static let statusErrorLightHex = "#C4162A"
+    public static let statusErrorDarkTextHex = "#F87171"
+    public static let statusInactiveLightHex = "#526378"
+    public static let statusInactiveDarkHex = "#64748B"
     public static let statusRunningLightHex = "#0369A1"
     public static let statusRunningDarkHex = "#38BDF8"
 
@@ -52,6 +61,32 @@ public enum CaliberTerminalTokens {
     public static func concentricOuterRadius(innerRadius: Double, padding: Double) -> Double {
         max(0, innerRadius) + max(0, padding)
     }
+
+    #if canImport(CoreText)
+    /// Builds a CoreText font with tabular numbers and slashed zero enabled.
+    public static func makeTabularSlashedZeroFont(size: CGFloat, bold: Bool = false) -> CTFont {
+        let uiType: CTFontUIFontType = bold ? .emphasizedSystem : .system
+        let base = CTFontCreateUIFontForLanguage(uiType, size, nil)
+        let features: [[CFString: Any]] = [
+            [
+                kCTFontFeatureTypeIdentifierKey: kNumberSpacingType,
+                kCTFontFeatureSelectorIdentifierKey: kMonospacedNumbersSelector,
+            ],
+            [
+                kCTFontFeatureTypeIdentifierKey: kTypographicExtrasType,
+                kCTFontFeatureSelectorIdentifierKey: kSlashedZeroOnSelector,
+            ],
+        ]
+        let attrs: [CFString: Any] = [
+            kCTFontFeatureSettingsAttribute: features,
+        ]
+        let descriptor = CTFontDescriptorCreateCopyWithAttributes(
+            CTFontCopyFontDescriptor(base),
+            attrs as CFDictionary
+        )
+        return CTFontCreateWithFontDescriptor(descriptor, size, nil)
+    }
+    #endif
 }
 
 public enum CaliberComponentState: String, CaseIterable, Sendable {
@@ -82,6 +117,7 @@ public enum CaliberComponentId: String, CaseIterable, Sendable {
 
 /// Motion laws [11]..[20] for SwiftTerm 2.0 on iOS/iPadOS/macOS.
 public enum CaliberTerminalMotion {
+    @MainActor
     public static var isSystemReduceMotionEnabled: Bool {
         #if canImport(UIKit)
         return UIAccessibility.isReduceMotionEnabled
@@ -125,7 +161,7 @@ public enum CaliberTerminalMotion {
         }
     }
 
-    /// [14] RubberBandBoundary: d' = (0.55 * |d| * R) / (|d| + 0.55 * R).
+    /// [14] RubberBandBoundary: d' = (0.55 * |d| * R) / (|d| + 0.55 * R), overflow-safe.
     public enum RubberBandBoundary {
         public static let resistanceC: Double = 0.55
 
@@ -135,7 +171,14 @@ public enum CaliberTerminalMotion {
             }
             let absD = abs(distance)
             guard absD > 0 else { return 0 }
-            let mag = (resistanceC * absD * dimension) / (absD + resistanceC * dimension)
+            let mag: Double
+            if absD >= dimension {
+                let ratio = dimension / absD
+                mag = (resistanceC * dimension) / (1.0 + resistanceC * ratio)
+            } else {
+                let ratio = absD / dimension
+                mag = (resistanceC * absD) / (ratio + resistanceC)
+            }
             return distance < 0 ? -mag : mag
         }
     }
@@ -192,7 +235,7 @@ public enum CaliberTerminalMotion {
         public static func durationMs(
             for path: PathKind,
             nominalMs: Int,
-            reducedMotion: Bool = CaliberTerminalMotion.isSystemReduceMotionEnabled
+            reducedMotion: Bool
         ) -> Int {
             if reducedMotion || path.isHighFrequency || nominalMs <= 0 {
                 return highFrequencyDurationMs
@@ -201,21 +244,30 @@ public enum CaliberTerminalMotion {
         }
     }
 
-    /// [18] FittsHitTargetGuard: 44pt iOS / 48pt key dock / 40px Web / 36px Desktop.
+    /// [18] FittsHitTargetGuard: 48pt house default (exceeds 44pt HIG) / 48dp Android / 40px Web / 36px Desktop.
     public enum FittsHitTargetGuard {
-        public static let iosMinPt: Double = 44.0
+        public static let iosMinPt: Double = 48.0
         public static let androidMinDp: Double = 48.0
         public static let keyDockMinPt: Double = 48.0
         public static let webMinPx: Double = 40.0
         public static let desktopMinPx: Double = 36.0
     }
 
-    /// [19] HicksProgressiveDisclosure: max 1 primary CTA per card/screen.
+    /// [19] HicksProgressiveDisclosure: max 1 primary CTA per card/sheet/screen.
     public enum HicksProgressiveDisclosure {
         public static let primaryCtaMax = 1
 
         public static func isValidPrimaryCtaCount(_ count: Int) -> Bool {
             count >= 0 && count <= primaryCtaMax
+        }
+
+        @discardableResult
+        public static func requireSinglePrimaryCta(_ count: Int) -> Int {
+            precondition(
+                isValidPrimaryCtaCount(count),
+                "Hick's Law violation: primaryCtaCount=\(count) exceeds primaryCtaMax=\(primaryCtaMax)"
+            )
+            return count
         }
     }
 
@@ -232,6 +284,7 @@ public enum CaliberTerminalMotion {
 }
 
 #if canImport(SwiftUI)
+@available(iOS 15, macOS 12, *)
 private extension Color {
     init(caliberHex: UInt32, opacity: Double = 1.0) {
         let r = Double((caliberHex >> 16) & 0xFF) / 255.0
@@ -241,6 +294,18 @@ private extension Color {
     }
 }
 
+@available(iOS 15, macOS 12, *)
+private extension Font {
+    static func caliberTabularZero(size: CGFloat, bold: Bool = false) -> Font {
+        #if canImport(CoreText)
+        return Font(CaliberTerminalTokens.makeTabularSlashedZeroFont(size: size, bold: bold))
+        #else
+        return .system(size: size, weight: bold ? .semibold : .regular)
+        #endif
+    }
+}
+
+@available(iOS 15, macOS 12, *)
 public struct CaliberPalette: Sendable {
     public let isLight: Bool
     public var l0Canvas: Color { Color(caliberHex: isLight ? 0xFFFFFF : 0x0F172A) }
@@ -250,6 +315,10 @@ public struct CaliberPalette: Sendable {
     public var ink: Color { Color(caliberHex: isLight ? 0x181D27 : 0xFFFFFF) }
     public var muted: Color { Color(caliberHex: isLight ? 0x475569 : 0x94A3B8) }
     public var cta: Color { Color(caliberHex: isLight ? 0xC4162A : 0xE11D48) }
+    public var errorText: Color { Color(caliberHex: isLight ? 0xC4162A : 0xF87171) }
+    public var statusConnected: Color { Color(caliberHex: isLight ? 0x15803D : 0x22C55E) }
+    public var statusReconnecting: Color { Color(caliberHex: isLight ? 0xB45309 : 0xF59E0B) }
+    public var statusInactive: Color { Color(caliberHex: isLight ? 0x526378 : 0x64748B) }
     public var focusRing: Color { Color(caliberHex: isLight ? 0x00335C : 0xCBD5E1) }
 
     public init(colorScheme: ColorScheme) {
@@ -257,6 +326,7 @@ public struct CaliberPalette: Sendable {
     }
 }
 
+@available(iOS 15, macOS 12, *)
 public struct CaliberSquircleBadge: View {
     public let label: String
     public let state: CaliberComponentState
@@ -269,24 +339,34 @@ public struct CaliberSquircleBadge: View {
 
     public var body: some View {
         let pal = CaliberPalette(colorScheme: colorScheme)
-        Text(label)
-            .font(.system(size: 13, weight: .semibold))
-            .monospacedDigit()
-            .foregroundStyle(pal.ink)
-            .frame(minWidth: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt,
-                   minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt)
-            .background(pal.l1Surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(state == .focusVisible ? pal.focusRing : pal.border, lineWidth: state == .focusVisible ? 2 : 1)
-            )
-            .opacity(state == .disabled ? 0.55 : 1.0)
+        HStack(spacing: 4) {
+            if state == .loading { ProgressView().controlSize(.small) }
+            Text(label)
+                .font(.caliberTabularZero(size: 13, bold: true))
+                .monospacedDigit()
+                .foregroundStyle(state == .error ? pal.errorText : pal.ink)
+        }
+        .frame(
+            minWidth: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt,
+            minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt
+        )
+        .background(pal.l1Surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(
+                    state == .error ? pal.errorText : (state == .focusVisible ? pal.focusRing : pal.border),
+                    lineWidth: state == .focusVisible ? 2 : 1
+                )
+        )
+        .opacity(state == .disabled ? 0.55 : 1.0)
     }
 }
 
+@available(iOS 15, macOS 12, *)
 public struct CaliberActionButton: View {
     public let title: String
     public let isPrimary: Bool
+    public let containerPrimaryCtaCount: Int
     public let state: CaliberComponentState
     public let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
@@ -295,11 +375,16 @@ public struct CaliberActionButton: View {
     public init(
         title: String,
         isPrimary: Bool = true,
+        containerPrimaryCtaCount: Int,
         state: CaliberComponentState = .default,
         action: @escaping () -> Void
     ) {
+        CaliberTerminalMotion.HicksProgressiveDisclosure.requireSinglePrimaryCta(
+            containerPrimaryCtaCount
+        )
         self.title = title
         self.isPrimary = isPrimary
+        self.containerPrimaryCtaCount = containerPrimaryCtaCount
         self.state = state
         self.action = action
     }
@@ -312,27 +397,39 @@ public struct CaliberActionButton: View {
                 Text(title)
                     .font(.system(size: 14, weight: .semibold))
             }
-            .foregroundStyle(isPrimary ? Color.white : pal.ink)
+            .foregroundStyle(isPrimary ? Color.white : (state == .error ? pal.errorText : pal.ink))
             .padding(.horizontal, 16)
-            .frame(minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt)
+            .frame(
+                minWidth: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt,
+                minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt
+            )
             .background(
                 isPrimary ? pal.cta : pal.l1Surface,
                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(isPrimary ? Color.clear : (state == .focusVisible ? pal.focusRing : pal.border),
-                            lineWidth: isPrimary ? 0 : (state == .focusVisible ? 2 : 1))
+                    .stroke(
+                        state == .focusVisible
+                            ? pal.focusRing
+                            : (isPrimary ? Color.clear : (state == .error ? pal.errorText : pal.border)),
+                        lineWidth: state == .focusVisible ? 2 : (isPrimary ? 0 : 1)
+                    )
             )
         }
         .buttonStyle(.plain)
         .disabled(state == .disabled || state == .loading)
         .opacity(state == .disabled ? 0.55 : (state == .active ? 0.88 : 1.0))
-        .animation(reduceMotion ? nil : .easeOut(duration: CaliberTerminalMotion.ConfirmPulse.durationSeconds(reducedMotion: reduceMotion)),
-                   value: state)
+        .animation(
+            reduceMotion
+                ? nil
+                : .easeOut(duration: CaliberTerminalMotion.ConfirmPulse.durationSeconds(reducedMotion: reduceMotion)),
+            value: state
+        )
     }
 }
 
+@available(iOS 15, macOS 12, *)
 public struct CaliberCalmPill: View {
     public let label: String
     public let dotColor: Color
@@ -348,22 +445,38 @@ public struct CaliberCalmPill: View {
     public var body: some View {
         let pal = CaliberPalette(colorScheme: colorScheme)
         HStack(spacing: 4) {
-            Text(CaliberTerminalTokens.calmPillPrefix).foregroundStyle(dotColor)
-            Text(label).foregroundStyle(pal.ink)
+            if state == .loading {
+                ProgressView().controlSize(.small)
+            } else {
+                Text(CaliberTerminalTokens.calmPillPrefix.trimmingCharacters(in: .whitespaces))
+                    .foregroundStyle(dotColor)
+            }
+            Text(label).foregroundStyle(state == .error ? pal.errorText : pal.ink)
         }
         .font(.system(size: 12, weight: .regular))
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
+        .frame(
+            minWidth: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt,
+            minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt
+        )
         .background(pal.l1Surface, in: Capsule())
-        .overlay(Capsule().stroke(state == .focusVisible ? pal.focusRing : pal.border, lineWidth: state == .focusVisible ? 2 : 1))
+        .overlay(
+            Capsule().stroke(
+                state == .error ? pal.errorText : (state == .focusVisible ? pal.focusRing : pal.border),
+                lineWidth: state == .focusVisible ? 2 : 1
+            )
+        )
         .opacity(state == .disabled ? 0.55 : 1.0)
     }
 }
 
+@available(iOS 15, macOS 12, *)
 public struct CaliberCardSurface<Content: View>: View {
     public let tier: Int
     public let innerRadius: Double
     public let padding: Double
+    public let containerPrimaryCtaCount: Int
     public let state: CaliberComponentState
     public let content: Content
     @Environment(\.colorScheme) private var colorScheme
@@ -372,12 +485,17 @@ public struct CaliberCardSurface<Content: View>: View {
         tier: Int = 1,
         innerRadius: Double = 8,
         padding: Double = 12,
+        containerPrimaryCtaCount: Int,
         state: CaliberComponentState = .default,
         @ViewBuilder content: () -> Content
     ) {
+        CaliberTerminalMotion.HicksProgressiveDisclosure.requireSinglePrimaryCta(
+            containerPrimaryCtaCount
+        )
         self.tier = tier
         self.innerRadius = innerRadius
         self.padding = padding
+        self.containerPrimaryCtaCount = containerPrimaryCtaCount
         self.state = state
         self.content = content()
     }
@@ -391,15 +509,19 @@ public struct CaliberCardSurface<Content: View>: View {
             .background(bg, in: RoundedRectangle(cornerRadius: outer, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: outer, style: .continuous)
-                    .stroke(state == .error ? pal.cta : (state == .focusVisible ? pal.focusRing : pal.border),
-                            lineWidth: state == .focusVisible ? 2 : 1)
+                    .stroke(
+                        state == .error ? pal.errorText : (state == .focusVisible ? pal.focusRing : pal.border),
+                        lineWidth: state == .focusVisible ? 2 : 1
+                    )
             )
             .opacity(state == .disabled ? 0.55 : 1.0)
     }
 }
 
+@available(iOS 15, macOS 12, *)
 public struct CaliberSharedModalSheet<Content: View>: View {
     public let title: String
+    public let containerPrimaryCtaCount: Int
     public let state: CaliberComponentState
     public let onDismiss: () -> Void
     public let content: Content
@@ -408,11 +530,16 @@ public struct CaliberSharedModalSheet<Content: View>: View {
 
     public init(
         title: String,
+        containerPrimaryCtaCount: Int,
         state: CaliberComponentState = .default,
         onDismiss: @escaping () -> Void,
         @ViewBuilder content: () -> Content
     ) {
+        CaliberTerminalMotion.HicksProgressiveDisclosure.requireSinglePrimaryCta(
+            containerPrimaryCtaCount
+        )
         self.title = title
+        self.containerPrimaryCtaCount = containerPrimaryCtaCount
         self.state = state
         self.onDismiss = onDismiss
         self.content = content()
@@ -422,29 +549,41 @@ public struct CaliberSharedModalSheet<Content: View>: View {
         let pal = CaliberPalette(colorScheme: colorScheme)
         VStack(alignment: .leading, spacing: 12) {
             HStack {
+                if state == .loading { ProgressView().controlSize(.small) }
                 Text(title)
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(pal.ink)
+                    .foregroundStyle(state == .error ? pal.errorText : pal.ink)
                 Spacer()
                 Button(action: onDismiss) {
                     Text("\u{2715}")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(pal.muted)
-                        .frame(minWidth: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt,
-                               minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt)
+                        .frame(
+                            minWidth: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt,
+                            minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt
+                        )
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel("Close \(title)")
             }
             content
         }
         .padding(16)
         .background(pal.l1Surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(pal.border, lineWidth: 1))
-        .animation(reduceMotion ? nil : .easeOut(duration: CaliberTerminalMotion.SharedElementMorph.durationSeconds(reducedMotion: reduceMotion)),
-                   value: state)
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(state == .error ? pal.errorText : pal.border, lineWidth: 1)
+        )
+        .animation(
+            reduceMotion
+                ? nil
+                : .easeOut(duration: CaliberTerminalMotion.SharedElementMorph.durationSeconds(reducedMotion: reduceMotion)),
+            value: state
+        )
     }
 }
 
+@available(iOS 15, macOS 12, *)
 public struct CaliberSegmentedSwitch: View {
     public let options: [String]
     @Binding public var selectedIndex: Int
@@ -459,29 +598,40 @@ public struct CaliberSegmentedSwitch: View {
 
     public var body: some View {
         let pal = CaliberPalette(colorScheme: colorScheme)
+        let safeSelected = options.indices.contains(selectedIndex) ? selectedIndex : 0
         HStack(spacing: 4) {
+            if state == .loading { ProgressView().controlSize(.small) }
             ForEach(Array(options.enumerated()), id: \.offset) { idx, label in
+                let isSelected = (safeSelected == idx)
                 Button {
+                    guard options.indices.contains(idx) else { return }
                     selectedIndex = idx
                 } label: {
                     Text(label)
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(selectedIndex == idx ? pal.ink : pal.muted)
+                        .foregroundStyle(isSelected ? pal.ink : pal.muted)
                         .frame(maxWidth: .infinity, minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt)
-                        .background(selectedIndex == idx ? pal.l2Elevated : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(
+                            isSelected ? pal.l2Elevated : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
         .padding(4)
         .background(pal.l1Surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(pal.border, lineWidth: 1))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(state == .error ? pal.errorText : pal.border, lineWidth: 1)
+        )
         .disabled(state == .disabled)
         .opacity(state == .disabled ? 0.55 : 1.0)
     }
 }
 
+@available(iOS 15, macOS 12, *)
 public struct CaliberStatusIndicator: View {
     public let label: String
     public let dotColor: Color
@@ -498,31 +648,55 @@ public struct CaliberStatusIndicator: View {
     }
 }
 
+@available(iOS 15, macOS 12, *)
 public struct CaliberDisclosurePanel<Content: View>: View {
     public let label: String
+    public let containerPrimaryCtaCount: Int
     @State private var isExpanded: Bool = false
     public let state: CaliberComponentState
     public let content: Content
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(label: String, state: CaliberComponentState = .default, @ViewBuilder content: () -> Content) {
+    public init(
+        label: String,
+        containerPrimaryCtaCount: Int,
+        state: CaliberComponentState = .default,
+        @ViewBuilder content: () -> Content
+    ) {
+        CaliberTerminalMotion.HicksProgressiveDisclosure.requireSinglePrimaryCta(
+            containerPrimaryCtaCount
+        )
         self.label = label
+        self.containerPrimaryCtaCount = containerPrimaryCtaCount
         self.state = state
         self.content = content()
     }
 
     public var body: some View {
         let pal = CaliberPalette(colorScheme: colorScheme)
-        CaliberCardSurface(tier: 1, state: state) {
+        CaliberCardSurface(tier: 1, containerPrimaryCtaCount: containerPrimaryCtaCount, state: state) {
             DisclosureGroup(label, isExpanded: $isExpanded) {
                 content.padding(.top, 8)
             }
-            .foregroundStyle(pal.ink)
+            .foregroundStyle(state == .error ? pal.errorText : pal.ink)
             .frame(minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt)
+            .transaction { tx in
+                if reduceMotion {
+                    tx.animation = nil
+                }
+            }
+            .animation(
+                reduceMotion
+                    ? nil
+                    : .easeOut(duration: CaliberTerminalMotion.MaskedDirectionalReveal.durationSeconds(reducedMotion: reduceMotion)),
+                value: isExpanded
+            )
         }
     }
 }
 
+@available(iOS 15, macOS 12, *)
 public struct CaliberToastBanner: View {
     public let message: String
     public let dotColor: Color
@@ -538,26 +712,46 @@ public struct CaliberToastBanner: View {
     public var body: some View {
         let pal = CaliberPalette(colorScheme: colorScheme)
         HStack(spacing: 6) {
-            Text(CaliberTerminalTokens.calmPillPrefix).foregroundStyle(dotColor)
-            Text(message).foregroundStyle(pal.ink).lineLimit(2)
+            if state == .loading {
+                ProgressView().controlSize(.small)
+            } else {
+                Text(CaliberTerminalTokens.calmPillPrefix.trimmingCharacters(in: .whitespaces))
+                    .foregroundStyle(dotColor)
+            }
+            Text(message)
+                .foregroundStyle(state == .error ? pal.errorText : pal.ink)
+                .lineLimit(2)
         }
         .font(.system(size: 13, weight: .regular))
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+        .frame(minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt)
         .background(pal.l1Surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(state == .error ? pal.cta : pal.border, lineWidth: 1))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(state == .error ? pal.errorText : pal.border, lineWidth: 1)
+        )
     }
 }
 
+@available(iOS 15, macOS 12, *)
 public struct CaliberSearchCommandBar: View {
     public let label: String
+    public let placeholder: String
     @Binding public var query: String
     public let resultCount: Int
     public let state: CaliberComponentState
     @Environment(\.colorScheme) private var colorScheme
 
-    public init(label: String, query: Binding<String>, resultCount: Int, state: CaliberComponentState = .default) {
+    public init(
+        label: String,
+        placeholder: String = "Type to filter",
+        query: Binding<String>,
+        resultCount: Int,
+        state: CaliberComponentState = .default
+    ) {
         self.label = label
+        self.placeholder = placeholder
         self._query = query
         self.resultCount = resultCount
         self.state = state
@@ -569,19 +763,28 @@ public struct CaliberSearchCommandBar: View {
             HStack {
                 Text(label).font(.system(size: 12, weight: .medium)).foregroundStyle(pal.muted)
                 Spacer()
+                if state == .loading { ProgressView().controlSize(.small) }
                 Text("\(resultCount)")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.caliberTabularZero(size: 12, bold: true))
                     .monospacedDigit()
                     .foregroundStyle(pal.muted)
             }
-            TextField(label, text: $query)
+            TextField(placeholder, text: $query)
                 .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(pal.ink)
+                .foregroundStyle(state == .error ? pal.errorText : pal.ink)
                 .padding(.horizontal, 12)
                 .frame(minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt)
                 .background(pal.l1Surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(state == .focusVisible ? pal.focusRing : pal.border, lineWidth: state == .focusVisible ? 2 : 1))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(
+                            state == .error
+                                ? pal.errorText
+                                : (state == .focusVisible ? pal.focusRing : pal.border),
+                            lineWidth: state == .focusVisible ? 2 : 1
+                        )
+                )
+                .accessibilityLabel(label)
                 // [17] FrequencyZeroGate: 0ms command palette nav
                 .transaction { tx in
                     tx.animation = nil
@@ -592,6 +795,7 @@ public struct CaliberSearchCommandBar: View {
     }
 }
 
+@available(iOS 15, macOS 12, *)
 public struct CaliberMetricTile: View {
     public let label: String
     public let value: String
@@ -606,26 +810,32 @@ public struct CaliberMetricTile: View {
 
     public var body: some View {
         let pal = CaliberPalette(colorScheme: colorScheme)
-        CaliberCardSurface(tier: 1, state: state) {
+        CaliberCardSurface(tier: 1, containerPrimaryCtaCount: 0, state: state) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(label)
                     .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(pal.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text(value)
-                    .font(.system(size: 16, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(pal.ink)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                HStack(spacing: 4) {
+                    Spacer()
+                    if state == .loading { ProgressView().controlSize(.small) }
+                    Text(value)
+                        .font(.caliberTabularZero(size: 16, bold: true))
+                        .monospacedDigit()
+                        .foregroundStyle(state == .error ? pal.errorText : pal.ink)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
     }
 }
 
+@available(iOS 15, macOS 12, *)
 public struct CaliberEmptyErrorState: View {
     public let title: String
     public let message: String
     public let ctaTitle: String?
+    public let containerPrimaryCtaCount: Int
     public let state: CaliberComponentState
     public let onAction: () -> Void
     @Environment(\.colorScheme) private var colorScheme
@@ -634,29 +844,41 @@ public struct CaliberEmptyErrorState: View {
         title: String,
         message: String,
         ctaTitle: String? = nil,
+        containerPrimaryCtaCount: Int,
         state: CaliberComponentState = .empty,
         onAction: @escaping () -> Void = {}
     ) {
+        CaliberTerminalMotion.HicksProgressiveDisclosure.requireSinglePrimaryCta(
+            containerPrimaryCtaCount
+        )
         self.title = title
         self.message = message
         self.ctaTitle = ctaTitle
+        self.containerPrimaryCtaCount = containerPrimaryCtaCount
         self.state = state
         self.onAction = onAction
     }
 
     public var body: some View {
         let pal = CaliberPalette(colorScheme: colorScheme)
-        CaliberCardSurface(tier: 1, state: state) {
+        CaliberCardSurface(tier: 1, containerPrimaryCtaCount: containerPrimaryCtaCount, state: state) {
             VStack(spacing: 10) {
+                if state == .loading { ProgressView().controlSize(.small) }
                 Text(title)
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(state == .error ? pal.cta : pal.ink)
+                    .foregroundStyle(state == .error ? pal.errorText : pal.ink)
                 Text(message)
                     .font(.system(size: 13, weight: .regular))
                     .foregroundStyle(pal.muted)
                     .multilineTextAlignment(.center)
                 if let ctaTitle, !ctaTitle.isEmpty {
-                    CaliberActionButton(title: ctaTitle, isPrimary: true, action: onAction)
+                    CaliberActionButton(
+                        title: ctaTitle,
+                        isPrimary: true,
+                        containerPrimaryCtaCount: containerPrimaryCtaCount,
+                        state: state,
+                        action: onAction
+                    )
                 }
             }
             .frame(maxWidth: .infinity)

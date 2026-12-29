@@ -16,11 +16,18 @@ public final class CaliberTerminalMotion {
     public static final String CALIBER_VERSION = "2.1";
     public static final float MAX_BLUR_PX = 8.0f;
 
-    /** Shared smooth ease-out curve for low-frequency Caliber transitions. */
-    public static final TimeInterpolator CALIBER_EASE_OUT =
-            new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f);
+    /** Lazy holder so pure JVM tests can exercise motion laws without triggering android.jar stubs. */
+    private static final class EaseOutHolder {
+        static final TimeInterpolator INSTANCE =
+                new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f);
+    }
 
     private CaliberTerminalMotion() {}
+
+    /** Shared smooth ease-out curve for low-frequency Caliber transitions. */
+    public static TimeInterpolator caliberEaseOut() {
+        return EaseOutHolder.INSTANCE;
+    }
 
     /** Reads system {@code ANIMATOR_DURATION_SCALE == 0} safely on API 29-35. */
     public static boolean isReducedMotionEnabled(Context context) {
@@ -67,14 +74,14 @@ public final class CaliberTerminalMotion {
                     .scaleX(SCALE_PEAK)
                     .scaleY(SCALE_PEAK)
                     .setDuration(halfMs)
-                    .setInterpolator(CALIBER_EASE_OUT)
+                    .setInterpolator(caliberEaseOut())
                     .withEndAction(
                             () ->
                                     view.animate()
                                             .scaleX(SCALE_REST)
                                             .scaleY(SCALE_REST)
                                             .setDuration(halfMs)
-                                            .setInterpolator(CALIBER_EASE_OUT)
+                                            .setInterpolator(caliberEaseOut())
                                             .start())
                     .start();
         }
@@ -113,7 +120,7 @@ public final class CaliberTerminalMotion {
                     .translationY(0.0f)
                     .alpha(1.0f)
                     .setDuration(DURATION_MS)
-                    .setInterpolator(CALIBER_EASE_OUT)
+                    .setInterpolator(caliberEaseOut())
                     .start();
         }
     }
@@ -149,12 +156,12 @@ public final class CaliberTerminalMotion {
                     .scaleY(SCALE_TO)
                     .alpha(1.0f)
                     .setDuration(DURATION_MS)
-                    .setInterpolator(CALIBER_EASE_OUT)
+                    .setInterpolator(caliberEaseOut())
                     .start();
         }
     }
 
-    /** [14] RubberBandBoundary: d' = (0.55 * |d| * R) / (|d| + 0.55 * R), sign-preserving. */
+    /** [14] RubberBandBoundary: d' = (0.55 * |d| * R) / (|d| + 0.55 * R), overflow-safe. */
     public static final class RubberBandBoundary {
         public static final double RESISTANCE_C = 0.55d;
 
@@ -168,12 +175,19 @@ public final class CaliberTerminalMotion {
             if (absD == 0.0d) {
                 return 0.0d;
             }
-            double mag = (RESISTANCE_C * absD * dimension) / (absD + RESISTANCE_C * dimension);
+            double mag;
+            if (absD >= dimension) {
+                double ratio = dimension / absD;
+                mag = (RESISTANCE_C * dimension) / (1.0d + RESISTANCE_C * ratio);
+            } else {
+                double ratio = absD / dimension;
+                mag = (RESISTANCE_C * absD) / (ratio + RESISTANCE_C);
+            }
             return distance < 0.0d ? -mag : mag;
         }
     }
 
-    /** [15] MaskedDirectionalReveal: restrained directional fade + small translation settle. */
+    /** [15] MaskedDirectionalReveal: restrained directional fade + RTL-aware settle. */
     public static final class MaskedDirectionalReveal {
         public static final long DURATION_MS = 240L;
         public static final float OFFSET_DP = 12.0f;
@@ -198,6 +212,34 @@ public final class CaliberTerminalMotion {
             return OFFSET_DP * density;
         }
 
+        public static float resolveStartTranslationX(
+                Direction direction, float density, boolean reducedMotion, boolean isRtl) {
+            if (reducedMotion) {
+                return 0.0f;
+            }
+            float offset = resolveOffsetPx(density, false);
+            Direction dir = direction != null ? direction : Direction.UP;
+            return switch (dir) {
+                case START -> isRtl ? -offset : offset;
+                case END -> isRtl ? offset : -offset;
+                case UP, DOWN -> 0.0f;
+            };
+        }
+
+        public static float resolveStartTranslationY(
+                Direction direction, float density, boolean reducedMotion) {
+            if (reducedMotion) {
+                return 0.0f;
+            }
+            float offset = resolveOffsetPx(density, false);
+            Direction dir = direction != null ? direction : Direction.UP;
+            return switch (dir) {
+                case UP -> offset;
+                case DOWN -> -offset;
+                case START, END -> 0.0f;
+            };
+        }
+
         public static void apply(
                 View view, Direction direction, float density, boolean reducedMotion) {
             if (view == null) {
@@ -210,25 +252,16 @@ public final class CaliberTerminalMotion {
                 view.setAlpha(1.0f);
                 return;
             }
-            float offset = resolveOffsetPx(density, false);
-            Direction dir = direction != null ? direction : Direction.UP;
-            float startX = 0.0f;
-            float startY = 0.0f;
-            switch (dir) {
-                case UP -> startY = offset;
-                case DOWN -> startY = -offset;
-                case START -> startX = offset;
-                case END -> startX = -offset;
-            }
-            view.setTranslationX(startX);
-            view.setTranslationY(startY);
+            boolean isRtl = view.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+            view.setTranslationX(resolveStartTranslationX(direction, density, false, isRtl));
+            view.setTranslationY(resolveStartTranslationY(direction, density, false));
             view.setAlpha(0.0f);
             view.animate()
                     .translationX(0.0f)
                     .translationY(0.0f)
                     .alpha(1.0f)
                     .setDuration(DURATION_MS)
-                    .setInterpolator(CALIBER_EASE_OUT)
+                    .setInterpolator(caliberEaseOut())
                     .start();
         }
     }
@@ -259,7 +292,7 @@ public final class CaliberTerminalMotion {
                     scrim.animate()
                             .alpha(TARGET_ALPHA)
                             .setDuration(SCRIM_ENTER_MS)
-                            .setInterpolator(CALIBER_EASE_OUT)
+                            .setInterpolator(caliberEaseOut())
                             .start();
                 }
             }
@@ -275,7 +308,7 @@ public final class CaliberTerminalMotion {
                             .translationY(0.0f)
                             .alpha(1.0f)
                             .setDuration(SHEET_ENTER_MS)
-                            .setInterpolator(CALIBER_EASE_OUT)
+                            .setInterpolator(caliberEaseOut())
                             .start();
                 }
             }
@@ -330,10 +363,10 @@ public final class CaliberTerminalMotion {
         }
     }
 
-    /** [18] FittsHitTargetGuard: 48dp Android / 44pt iOS / 40px Web / 36px Desktop hit floors. */
+    /** [18] FittsHitTargetGuard: 48dp Android / 48pt iOS house default (exceeds 44pt HIG) / 40px Web / 36px Desktop. */
     public static final class FittsHitTargetGuard {
         public static final int ANDROID_MIN_DP = 48;
-        public static final int IOS_MIN_PT = 44;
+        public static final int IOS_MIN_PT = 48;
         public static final int WEB_MIN_PX = 40;
         public static final int DESKTOP_MIN_PX = 36;
 

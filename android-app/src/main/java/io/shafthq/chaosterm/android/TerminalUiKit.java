@@ -1004,17 +1004,6 @@ final class TerminalUiKit {
         return gd;
     }
 
-    static LinearLayout createCaliberCalmPill(
-            Context context, String label, int dotColorArgb, ThemePalette palette) {
-        boolean isLight = palette != null && palette.isLight;
-        return CaliberTerminalComponents.createCalmPill(
-                context,
-                label,
-                dotColorArgb,
-                isLight,
-                CaliberTerminalComponents.ComponentState.DEFAULT);
-    }
-
     static void applyCaliberTabularZero(TextView view) {
         CaliberTerminalComponents.applyTabularZero(view);
     }
@@ -2195,6 +2184,7 @@ final class TerminalUiKit {
 
             tabCounterSquareText = new TextView(activity);
             tabCounterSquareText.setText("0");
+            applyCaliberTabularZero(tabCounterSquareText);
             tabCounterSquareText.setTextColor(pal.textPrimary);
             tabCounterSquareText.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
             tabCounterSquareText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
@@ -2359,7 +2349,7 @@ final class TerminalUiKit {
             offlineBannerView.setVisibility(View.GONE);
 
             offlineBannerText = new TextView(activity);
-            offlineBannerText.setText("mTLS tunnel offline — reconnecting...");
+            offlineBannerText.setText("mTLS tunnel offline - reconnecting...");
             offlineBannerText.setTextColor(pal.textPrimary);
             offlineBannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             offlineBannerText.setMaxLines(2);
@@ -3127,7 +3117,20 @@ final class TerminalUiKit {
             foregroundAlertHudBg.setStroke(Math.max(2, d(1)), strokeAccent);
             foregroundAlertHudBg.setColor(needsInput ? pal.amberTint : pal.emeraldTint);
             foregroundAlertHudChip.setContentDescription(text);
-            foregroundAlertHudChip.setVisibility(View.VISIBLE);
+            foregroundAlertHudChip.animate().cancel();
+            long hudEnterMs =
+                    caliberMotionDurationMs(
+                            activity,
+                            CaliberTerminalMotion.FrequencyZeroGate.PathKind.LOW_FREQ_CONFIRM,
+                            CaliberTerminalMotion.MaskedDirectionalReveal.DURATION_MS);
+            if (hudEnterMs > 0L) {
+                foregroundAlertHudChip.setAlpha(0.0f);
+                foregroundAlertHudChip.setVisibility(View.VISIBLE);
+                foregroundAlertHudChip.animate().alpha(1.0f).setDuration(hudEnterMs).start();
+            } else {
+                foregroundAlertHudChip.setAlpha(1.0f);
+                foregroundAlertHudChip.setVisibility(View.VISIBLE);
+            }
             syncHeaderSlotVisibility();
             foregroundAlertHudChip.postDelayed(
                     hideForegroundAlertHudRunnable,
@@ -3141,6 +3144,8 @@ final class TerminalUiKit {
             foregroundAlertOpenQuestionSheet = false;
             if (foregroundAlertHudChip != null) {
                 foregroundAlertHudChip.removeCallbacks(hideForegroundAlertHudRunnable);
+                foregroundAlertHudChip.animate().cancel();
+                foregroundAlertHudChip.setAlpha(1.0f);
                 foregroundAlertHudChip.setVisibility(View.GONE);
             }
             syncHeaderSlotVisibility();

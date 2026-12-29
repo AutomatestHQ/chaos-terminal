@@ -43,6 +43,20 @@ public final class CaliberV21TerminalUxTest {
             "CaliberMetricTile",
             "CaliberEmptyErrorState");
 
+    private static final List<String> FACTORY_METHODS = List.of(
+            "createSquircleBadge",
+            "createActionButton",
+            "createCalmPill",
+            "createCardSurface",
+            "createSharedModalSheet",
+            "createSegmentedSwitch",
+            "createStatusIndicator",
+            "createDisclosurePanel",
+            "createToastBanner",
+            "createSearchCommandBar",
+            "createMetricTile",
+            "createEmptyErrorState");
+
     private static final List<String> STATES = List.of(
             "default",
             "hover",
@@ -54,10 +68,13 @@ public final class CaliberV21TerminalUxTest {
             "error");
 
     private static final List<String> BANNED_HEXES = List.of(
-            "F2" + "F7FC",
-            "FFB" + "547",
-            "0B1" + "220",
-            "00" + "5596");
+            "06" + "080D", "10" + "141C", "16" + "1C28", "F2" + "F7FF", "FF" + "3B4D",
+            "2F" + "7DFF", "61" + "D4FF", "1B" + "5FD6", "0A" + "6FBF", "00" + "60A8",
+            "00" + "6EC0", "01" + "62AB", "00" + "E5FF", "47" + "4747", "48" + "4848",
+            "08" + "3344", "06" + "B6D4", "0B" + "1220", "07" + "111F", "10" + "2A31",
+            "00" + "263F", "AF" + "0505", "FF" + "B547", "FF" + "C46B", "7F" + "D8C4",
+            "4C" + "C2FF", "8C" + "C8FF", "7C" + "C4FA", "F5" + "FDFF", "DF" + "F5F4",
+            "0E" + "A5E9", "14" + "B8A6", "00" + "5596", "F2" + "F7FC");
 
     private static final List<String> BANNED_LEAKS = List.of(
             "dial" + "kit",
@@ -73,10 +90,15 @@ public final class CaliberV21TerminalUxTest {
             "1E293B",
             "64748B",
             "C4162A",
-            "E11D48");
+            "E11D48",
+            "F87171",
+            "15803D",
+            "22C55E",
+            "B45309",
+            "F59E0B");
 
     private static final Pattern SCALE_ZERO_RE = Pattern.compile(
-            "(?:\\bscale\\s*\\(\\s*0(?:\\.0+)?\\s*\\)|\\bscaleEffect\\s*\\(\\s*0(?:\\.0+)?\\s*\\)|\\bsetScale[XY]\\s*\\(\\s*0(?:\\.0+)?f?\\s*\\))",
+            "(?:\\bscale[XY]?\\s*\\(\\s*0(?:\\.0+)?\\b|\\bscale3d\\s*\\(\\s*0(?:\\.0+)?\\b|\\bscaleEffect\\s*\\(\\s*(?:[xy]\\s*:\\s*)?0(?:\\.0+)?\\b|\\bsetScale[XY]\\s*\\(\\s*0(?:\\.0+)?f?\\s*\\))",
             Pattern.CASE_INSENSITIVE);
 
     private static Path resolveRepoRoot() {
@@ -138,7 +160,7 @@ public final class CaliberV21TerminalUxTest {
                 .contains("SCALE_FROM = 0.92f")
                 .contains("RESISTANCE_C = 0.55d")
                 .contains("ANDROID_MIN_DP = 48")
-                .contains("IOS_MIN_PT = 44")
+                .contains("IOS_MIN_PT = 48")
                 .contains("PRIMARY_CTA_MAX = 1")
                 .contains("MAX_ACK_MS = 100L")
                 .contains("MAX_SETTLE_MS = 380L")
@@ -157,15 +179,21 @@ public final class CaliberV21TerminalUxTest {
                 "apple-client/CaliberTerminalKit/Sources/CaliberTerminalMotionAndComponents.swift"));
         String uiKit = readUtf8(root.resolve(
                 "android-app/src/main/java/io/shafthq/chaosterm/android/TerminalUiKit.java"));
+        String pkg = readUtf8(root.resolve("apple-client/CaliberTerminalKit/Package.swift"));
         assertCleanCaliberSource("CaliberTerminalComponents.java", comp);
         assertCleanCaliberSource("CaliberTerminalMotionAndComponents.swift", swift);
+        assertCleanCaliberSource("TerminalUiKit.java", uiKit);
 
+        Assertions.assertThat(pkg).contains(".iOS(.v15)").contains(".macOS(.v12)");
         for (String law : MOTION_LAWS) {
             Assertions.assertThat(swift).as("Missing Apple law %s", law).contains(law);
         }
         for (String component : COMPONENTS) {
             Assertions.assertThat(comp).as("Missing Android component %s", component).contains("\"" + component + "\"");
             Assertions.assertThat(swift).as("Missing Apple component %s", component).contains(component);
+        }
+        for (String factory : FACTORY_METHODS) {
+            Assertions.assertThat(comp).as("Missing Android factory %s", factory).contains("public static LinearLayout " + factory + "(");
         }
         for (String state : STATES) {
             Assertions.assertThat(comp).as("Missing Android state %s", state).contains("\"" + state + "\"");
@@ -184,18 +212,26 @@ public final class CaliberV21TerminalUxTest {
                 .contains("\\u{25CF} ")
                 .contains("tabular-nums slashed-zero")
                 .contains(".monospacedDigit()")
-                .contains("isReduceMotionEnabled")
+                .contains("@MainActor")
+                .contains("@available(iOS 15, macOS 12, *)")
+                .contains("kSlashedZeroOnSelector")
+                .contains("HicksProgressiveDisclosure.requireSinglePrimaryCta(")
+                .contains("isSystemReduceMotionEnabled")
                 .contains("accessibilityReduceMotion");
         Assertions.assertThat(uiKit)
                 .contains("CaliberTerminalMotion")
-                .contains("CaliberTerminalComponents");
+                .contains("CaliberTerminalComponents")
+                .contains("applyCaliberTabularZero(")
+                .contains("caliberMotionDurationMs(");
     }
 
     @Test
     public void validatesRubberBandConcentricRadiusAndCiGatePresence() throws IOException {
         Path root = resolveRepoRoot();
-        Path gate = root.resolve("scripts/ci/check_caliber_v21_terminal_ux.py");
-        Assertions.assertThat(Files.isRegularFile(gate)).as("CI gate script must exist").isTrue();
+        Assertions.assertThat(Files.isRegularFile(root.resolve("scripts/ci/check_caliber_v21_terminal_ux.py"))).isTrue();
+        Assertions.assertThat(Files.isRegularFile(root.resolve("scripts/test_check_caliber_v21_terminal_ux.py"))).isTrue();
+        Assertions.assertThat(Files.isRegularFile(root.resolve(
+                "android-app/src/test/java/io/shafthq/chaosterm/android/CaliberV21TerminalBehaviorTest.java"))).isTrue();
 
         double c = 0.55d;
         double r = 400.0d;
