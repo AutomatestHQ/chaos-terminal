@@ -518,6 +518,7 @@ final class TerminalCopySheetController {
                 TerminalUiKit.createTopBarIconButton(
                         activity, "✕", pal.textMuted, "Close context menu");
         closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        TerminalUiKit.applyPressedRipple(closeBtn, pal, dp(12));
         closeBtn.setOnClickListener(v -> sheet.dismiss());
         header.addView(closeBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
         card.addView(header);
@@ -875,9 +876,9 @@ final class TerminalCopySheetController {
 
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(18), dp(16), dp(18), dp(20));
+        card.setPadding(dp(18), dp(14), dp(18), dp(20));
         card.setBackground(
-                TerminalUiKit.roundedSurface(pal.bgCarbon, dp(20), dp(1), pal.accentCyan));
+                TerminalUiKit.roundedSurface(pal.bgCarbon, dp(20), dp(1), pal.border));
 
         final String normalizedClip = clipText.replace("\r\n", "\n").replace('\r', '\n');
         int lineCount = Math.max(1, RawTerminalEditText.countLines(normalizedClip));
@@ -891,6 +892,10 @@ final class TerminalCopySheetController {
         final boolean bpActive =
                 TerminalKeyDockController.shouldUseBracketedPasteForSession(active, true);
 
+        LinearLayout headerRow = new LinearLayout(activity);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
         TextView header = new TextView(activity);
         header.setText(
                 "PASTE PREVIEW ("
@@ -901,8 +906,20 @@ final class TerminalCopySheetController {
                         + (bpActive ? "Bracketed ?2004h)" : "Raw Stream)"));
         header.setTextColor(pal.accentCyan);
         header.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        card.addView(header);
+        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        headerRow.addView(
+                header, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView closeBtn =
+                TerminalUiKit.createTopBarIconButton(
+                        activity, "✕", pal.textMuted, "Close paste preview");
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        closeBtn.setClickable(true);
+        closeBtn.setFocusable(true);
+        TerminalUiKit.applyPressedRipple(closeBtn, pal, dp(12));
+        closeBtn.setOnClickListener(v -> previewDialog.dismiss());
+        headerRow.addView(closeBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        card.addView(headerRow);
 
         TextView snippet = new TextView(activity);
         String previewStr =
@@ -1180,6 +1197,7 @@ final class TerminalCopySheetController {
                 TerminalUiKit.createTopBarIconButton(
                         activity, "✕", pal.textMuted, "Close multi-line copy");
         closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        TerminalUiKit.applyPressedRipple(closeBtn, pal, dp(12));
         closeBtn.setOnClickListener(v -> sheet.dismiss());
         header.addView(closeBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
         card.addView(header);
@@ -1783,12 +1801,28 @@ final class TerminalCopySheetController {
         final TerminalAgentStateDetector.AgentQuestionPrompt prompt =
                 resolveQuestionPromptWithFallback(session);
 
+        LinearLayout headerRow = new LinearLayout(activity);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
         TextView header = new TextView(activity);
         header.setText("❓ AGENT QUESTION · " + sessionTitle);
         header.setTextColor(pal.amber);
         header.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        card.addView(header);
+        headerRow.addView(
+                header, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView closeXBtn =
+                TerminalUiKit.createTopBarIconButton(
+                        activity, "✕", pal.textMuted, "Close agent question");
+        closeXBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        closeXBtn.setClickable(true);
+        closeXBtn.setFocusable(true);
+        TerminalUiKit.applyPressedRipple(closeXBtn, pal, dp(12));
+        closeXBtn.setOnClickListener(v -> sheet.dismiss());
+        headerRow.addView(closeXBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        card.addView(headerRow);
 
         LinearLayout qCard = new LinearLayout(activity);
         qCard.setOrientation(LinearLayout.VERTICAL);

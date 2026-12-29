@@ -64,9 +64,14 @@ public final class AguiInterruptApprovalSheet {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackgroundColor(pal.bgElevated);
         card.setPadding(32, 32, 32, 32);
-        TextView title = new TextView(activity);
-        title.setText("Approval required");
-        title.setTextColor(pal.textPrimary);
+        LinearLayout header =
+                TerminalUiKit.createModalHeaderRow(
+                        activity,
+                        pal,
+                        "Approval required",
+                        pal.textPrimary,
+                        "Close approval sheet",
+                        v -> sheet.dismiss());
         final LeaseStepSummaryFormatter.Summary summary =
                 LeaseStepSummaryFormatter.fromInterrupt(interrupt);
         final boolean digestVerified = verifyInterruptDigest(interrupt);
@@ -139,7 +144,7 @@ public final class AguiInterruptApprovalSheet {
                     }
                     sheet.dismiss();
                 });
-        card.addView(title);
+        card.addView(header);
         card.addView(body);
         card.addView(digestBadge);
         card.addView(expand);

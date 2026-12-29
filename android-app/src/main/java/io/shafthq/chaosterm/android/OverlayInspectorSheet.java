@@ -50,9 +50,14 @@ public final class OverlayInspectorSheet {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackgroundColor(pal.bgElevated);
         card.setPadding(32, 32, 32, 32);
-        TextView title = new TextView(activity);
-        title.setText("Overlay");
-        title.setTextColor(pal.textPrimary);
+        LinearLayout header =
+                TerminalUiKit.createModalHeaderRow(
+                        activity,
+                        pal,
+                        "Overlay",
+                        pal.textPrimary,
+                        "Close overlay inspector",
+                        v -> sheet.dismiss());
         TextView preview = new TextView(activity);
         preview.setText(body);
         preview.setTextColor(pal.textMuted);
@@ -62,7 +67,7 @@ public final class OverlayInspectorSheet {
         TextView actionNote = new TextView(activity);
         actionNote.setTextColor(pal.textMuted);
         actionNote.setTextIsSelectable(false);
-        card.addView(title);
+        card.addView(header);
         card.addView(preview);
         card.addView(chipHost);
         card.addView(actionNote);
