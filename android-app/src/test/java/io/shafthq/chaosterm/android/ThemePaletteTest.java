@@ -422,15 +422,18 @@ public final class ThemePaletteTest {
         Assertions.assertThat(selectBlock.contains("selectTextChipBg.setStroke(bypass ? Math.max(2, dp(2)) : dp(1), pal.modOffBorder);")).isTrue();
         Assertions.assertThat(fnBlock.contains("fnTrayToggleBtn.setTextColor(expanded ? pal.accentCyan : pal.textPrimary);")).isTrue();
         Assertions.assertThat(fnBlock.contains("fnTrayToggleBg.setColor(expanded ? activeControlFill(pal) : pal.bgElevated);")).isTrue();
-        Assertions.assertThat(fnBlock.contains("expanded ? Math.max(2, dp(2)) : dp(1),\n                    pal.modOffBorder);")).isTrue();
+        Assertions.assertThat(Pattern.compile("fnTrayToggleBg\\.setStroke\\(\\s*expanded\\s*\\?\\s*Math\\.max\\(2,\\s*dp\\(2\\)\\)\\s*:\\s*dp\\(1\\)\\s*,\\s*pal\\.modOffBorder\\s*\\)\\s*;")
+                        .matcher(fnBlock).find()).isTrue();
         Assertions.assertThat(applyBlock.contains("fnTrayToggleBtn.setTextColor(fnTrayExpanded ? pal.accentCyan : pal.textPrimary);")).isTrue();
         Assertions.assertThat(applyBlock.contains("fnTrayToggleBg.setColor(fnTrayExpanded ? activeControlFill(pal) : pal.bgElevated);")).isTrue();
-        Assertions.assertThat(applyBlock.contains("fnTrayExpanded ? Math.max(2, dp(2)) : dp(1),\n                    pal.modOffBorder);")).isTrue();
+        Assertions.assertThat(Pattern.compile("fnTrayToggleBg\\.setStroke\\(\\s*fnTrayExpanded\\s*\\?\\s*Math\\.max\\(2,\\s*dp\\(2\\)\\)\\s*:\\s*dp\\(1\\)\\s*,\\s*pal\\.modOffBorder\\s*\\)\\s*;")
+                        .matcher(applyBlock).find()).isTrue();
         Assertions.assertThat(rawModeBlock.contains("inputModeToggleBg.setColor(activeControlFill(pal));")).isTrue();
         Assertions.assertThat(rawModeBlock.contains("inputModeToggleBg.setStroke(Math.max(2, dp(2)), pal.modOffBorder);")).isTrue();
         Assertions.assertThat(rawModeBlock.contains("inputModeToggleBg.setStroke(dp(1), pal.modOffBorder);")).isTrue();
         Assertions.assertThat(applyBlock.contains("inputModeToggleBg.setColor(rawInputMode ? activeControlFill(pal) : pal.bgCarbon);")).isTrue();
-        Assertions.assertThat(applyBlock.contains("rawInputMode ? Math.max(2, dp(2)) : dp(1),\n                    pal.modOffBorder);")).isTrue();
+        Assertions.assertThat(Pattern.compile("inputModeToggleBg\\.setStroke\\(\\s*rawInputMode\\s*\\?\\s*Math\\.max\\(2,\\s*dp\\(2\\)\\)\\s*:\\s*dp\\(1\\)\\s*,\\s*pal\\.modOffBorder\\s*\\)\\s*;")
+                        .matcher(applyBlock).find()).isTrue();
         Assertions.assertThat(dockSrc.contains("chatBubbleBg = TerminalUiKit.roundedSurface(pal.bgElevated, dp(24), dp(1), pal.modOffBorder);")).isTrue();
         Assertions.assertThat(dockSrc.contains("inputModeToggleBg = TerminalUiKit.roundedSurface(pal.bgCarbon, dp(16), dp(1), pal.modOffBorder);")).isTrue();
         Assertions.assertThat(dockSrc.contains("fnTrayToggleBg = TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.modOffBorder);")).isTrue();

@@ -463,11 +463,15 @@ public final class TouchTargetA11yPolicyTest {
                         "selected ? theme.border : theme.divider")).isTrue();
         Assertions.assertThat(drawerSrc.contains(
                         "int accentColor = selected ? theme.jumpPillFill : 0x00000000;")).isTrue();
-        Assertions.assertThat(drawerSrc.contains("activeTagView")).isFalse();
-        Assertions.assertThat(drawerSrc.contains("activeTagBg")).isFalse();
-        Assertions.assertThat(drawerSrc.contains("applyHeaderChromeForFontScale()")).isTrue();
-        Assertions.assertThat(drawerSrc.contains("TerminalUiKit.cappedTopBarBadgeTextDp(11f, fontScale, 11.5f)")).isTrue();
-        Assertions.assertThat(drawerSrc.contains("new ForegroundColorSpan(theme.statusRunningDot())")).isTrue();
+        String drawerNoComments =
+                drawerSrc.replaceAll("(?s)/\\*.*?\\*/", "").replaceAll("//[^\\n]*", "");
+        Assertions.assertThat(drawerNoComments.contains("activeTagView")).isFalse();
+        Assertions.assertThat(drawerNoComments.contains("activeTagBg")).isFalse();
+        Assertions.assertThat(drawerNoComments.contains("void applyHeaderChromeForFontScale(Configuration cfg)")).isTrue();
+        Assertions.assertThat(drawerNoComments.contains("needsInputJumpChip.setMaxWidth(dp(104));")).isTrue();
+        Assertions.assertThat(drawerNoComments.contains("TerminalUiKit.cappedTopBarBadgeTextDp(11f, fontScale, 11.5f)")).isTrue();
+        Assertions.assertThat(drawerNoComments.contains("new ForegroundColorSpan(theme.statusRunningDot())")).isTrue();
+        Assertions.assertThat(drawerNoComments.contains("working\n                                            ? theme.statusRunningDot()")).isTrue();
         Assertions.assertThat(drawerSrc.contains("int strokeWidthPx = dp(1);")).isTrue();
         Assertions.assertThat(drawerSrc.contains("Math.max(2,")).isFalse();
         Assertions.assertThat(drawerSrc.contains("new LinearLayout.LayoutParams(dp(2), ViewGroup.LayoutParams.MATCH_PARENT)")).isTrue();

@@ -86,7 +86,7 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
                         && applyBlock.contains("pal.emeraldTint")
                         && applyBlock.contains("pal.red")
                         && applyBlock.contains("foregroundAlertHudChip.setBackground(foregroundAlertHudBg);")).as("%s", "ChromeViews.applyTheme must preserve Turn Done (emerald) vs NEEDS_INPUT (amber/red) alert semantics").isTrue();
-        Assertions.assertThat(applyBlock.contains("lastAnyUnreadNeedsInput ? pal.amber : pal.statusRunningFg()")).as("%s", "ChromeViews.applyTheme must preserve lastAnyUnreadNeedsInput polarity on unread dot").isTrue();
+        Assertions.assertThat(applyBlock.contains("lastAnyUnreadNeedsInput ? pal.amber : pal.statusRunningDot()")).as("%s", "ChromeViews.applyTheme must preserve lastAnyUnreadNeedsInput polarity on unread dot").isTrue();
         Assertions.assertThat(applyBlock.contains("roundedSurface(pal.rawCyanTint, d(12), d(1), pal.border)")).as("%s", "applyTheme must keep partialReplayBannerView unified at d(12)").isTrue();
         Assertions.assertThat(Pattern.compile("roundedSurface\\s*\\(\\s*pal\\.rawCyanTint\\s*,\\s*d\\(8\\)")
                         .matcher(uiKitSrc)

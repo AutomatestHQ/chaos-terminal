@@ -3,6 +3,7 @@ package io.shafthq.chaosterm.android;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
@@ -268,6 +269,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         needsInputJumpChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         needsInputJumpChip.setSingleLine(true);
         needsInputJumpChip.setEllipsize(TextUtils.TruncateAt.END);
+        needsInputJumpChip.setMaxWidth(dp(104));
         needsInputJumpChip.setGravity(Gravity.CENTER);
         needsInputJumpChip.setMinHeight(dp(48));
         needsInputJumpChip.setMinimumHeight(dp(48));
@@ -303,7 +305,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         headerRow.addView(
                 closeDrawerBtn,
                 new LinearLayout.LayoutParams(dp(48), dp(48)));
-        applyHeaderChromeForFontScale();
+        applyHeaderChromeForFontScale(null);
         railPanel.addView(headerRow);
 
         LinearLayout actionRow = new LinearLayout(context);
@@ -712,7 +714,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         railBg.setColor(next.bgCarbon);
         headerTitleView.setTextColor(next.textMuted);
         needsInputJumpChip.setTextColor(next.amber);
-        applyHeaderChromeForFontScale();
+        applyHeaderChromeForFontScale(null);
         needsInputJumpBg.setColor(next.amberTint);
         needsInputJumpBg.setStroke(dp(1), next.border);
         closeDrawerBtn.setTextColor(next.textMuted);
@@ -1410,7 +1412,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
                             : (unread
                                     ? theme.red
                                     : (working
-                                            ? theme.statusRunningFg()
+                                            ? theme.statusRunningDot()
                                             : (taskFinished ? theme.emerald : theme.textMuted)));
             holder.dotBg.setColor(dotColor);
 
@@ -1827,10 +1829,14 @@ public final class VerticalTabDrawerView extends FrameLayout {
         }
     }
 
-    private void applyHeaderChromeForFontScale() {
+    void applyHeaderChromeForFontScale(Configuration cfg) {
+        Configuration effectiveCfg =
+                cfg != null
+                        ? cfg
+                        : (getResources() != null ? getResources().getConfiguration() : null);
         float fontScale =
-                getResources() != null && getResources().getConfiguration() != null
-                        ? getResources().getConfiguration().fontScale
+                effectiveCfg != null && effectiveCfg.fontScale > 0f
+                        ? effectiveCfg.fontScale
                         : 1.0f;
         float cappedHeaderDp = TerminalUiKit.cappedTopBarBadgeTextDp(11f, fontScale, 11.5f);
         headerTitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, cappedHeaderDp);

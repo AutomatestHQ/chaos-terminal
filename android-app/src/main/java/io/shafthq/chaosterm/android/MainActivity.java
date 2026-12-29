@@ -938,6 +938,9 @@ public final class MainActivity extends Activity
         }
         chromeViews.applyResponsiveChrome(newConfig);
         chromeViews.updateResponsiveRailPlacement(newConfig, verticalTabDrawer);
+        if (verticalTabDrawer != null) {
+            verticalTabDrawer.applyHeaderChromeForFontScale(newConfig);
+        }
         keyDockController.updatePrimaryKeyStripFlexWeights(newConfig);
         viewportController.updateZoomAndFitUi(
                 wsClient != null ? wsClient.getSession(activeSessionId) : null);
@@ -982,6 +985,8 @@ public final class MainActivity extends Activity
             }
         }
         activeModalDialog = null;
+        OverlayInspectorSheet.clearLive(overlayInspectorDialog);
+        overlayInspectorDialog = null;
         activeActionMode = null;
         unregisterPredictiveBackIfRegistered();
         if (terminalAdapter != null) {
@@ -1084,6 +1089,9 @@ public final class MainActivity extends Activity
 
     public void showTrackedDialog(final Dialog dialog, final Runnable onDismiss) {
         if (dialog == null || isFinishing() || isDestroyed()) {
+            if (dialog != null && onDismiss != null) {
+                onDismiss.run();
+            }
             return;
         }
         if (activeModalDialog != null && activeModalDialog != dialog) {
@@ -1139,6 +1147,9 @@ public final class MainActivity extends Activity
                 if (settingsController != null) {
                     settingsController.clearActiveSettingsRefreshHook();
                 }
+            }
+            if (onDismiss != null) {
+                onDismiss.run();
             }
         }
     }

@@ -2187,7 +2187,7 @@ final class TerminalUiKit {
             unreadTabDotView = new View(activity);
             unreadTabDotBg = new GradientDrawable();
             unreadTabDotBg.setShape(GradientDrawable.OVAL);
-            unreadTabDotBg.setColor(pal.statusRunningFg());
+            unreadTabDotBg.setColor(pal.statusRunningDot());
             unreadTabDotBg.setStroke(Math.max(2, d(1)), pal.bgCarbon);
             unreadTabDotView.setBackground(unreadTabDotBg);
             unreadTabDotView.setVisibility(View.GONE);
@@ -2865,7 +2865,7 @@ final class TerminalUiKit {
             if (unreadTabDotView != null) {
                 if (unreadTabDotBg != null) {
                     unreadTabDotBg.setColor(
-                            anyUnreadNeedsInput ? pal.amber : pal.statusRunningFg());
+                            anyUnreadNeedsInput ? pal.amber : pal.statusRunningDot());
                     unreadTabDotBg.setStroke(Math.max(2, d(1)), pal.bgCarbon);
                 }
                 unreadTabDotView.setVisibility(hasUnread ? View.VISIBLE : View.GONE);
@@ -3160,7 +3160,7 @@ final class TerminalUiKit {
             }
             if (unreadTabDotBg != null) {
                 unreadTabDotBg.setColor(
-                        lastAnyUnreadNeedsInput ? pal.amber : pal.statusRunningFg());
+                        lastAnyUnreadNeedsInput ? pal.amber : pal.statusRunningDot());
                 unreadTabDotBg.setStroke(Math.max(2, d(1)), pal.bgCarbon);
             }
             float density = activity.getResources().getDisplayMetrics().density;
