@@ -716,6 +716,24 @@ if pid == 0:
         os.environ["TERM"] = "xterm-256color"
         os.environ["COLORTERM"] = "truecolor"
         os.environ["CHAOSTERM_MANAGED_PTY"] = "1"
+        if sys.platform == "darwin":
+            extra_terminfo = [
+                p
+                for p in (
+                    "/opt/homebrew/opt/ncurses/share/terminfo",
+                    "/usr/local/opt/ncurses/share/terminfo",
+                )
+                if os.path.isdir(p)
+            ]
+            if extra_terminfo:
+                cur_tinfo = os.environ.get("TERMINFO_DIRS", "")
+                cur_parts = [part for part in cur_tinfo.split(":") if part]
+                new_parts = [p for p in extra_terminfo if p not in cur_parts]
+                if new_parts:
+                    merged = new_parts + cur_parts
+                    if "/usr/share/terminfo" not in merged:
+                        merged.append("/usr/share/terminfo")
+                    os.environ["TERMINFO_DIRS"] = ":".join(merged)
         if cwd and os.path.isdir(cwd):
             os.chdir(cwd)
         os.execvp(attach_argv[0], attach_argv)
@@ -728,8 +746,55 @@ fcntl.fcntl(master_fd, fcntl.F_SETFL, _mfl | os.O_NONBLOCK)
 stop_event = threading.Event()
 attached_ready = threading.Event()
 
+_HANDSHAKE_TERM_QUERIES = (
+    (b"\x1b[c", b"\x1b[?64;1;2;6;9;15;18;21;22c"),
+    (b"\x1b[>c", b"\x1b[>41;388;0c"),
+    (b"\x1b[>q", b"\x1bP>|XTerm(388)\x1b\\"),
+)
+
+
+def _reply_handshake_term_queries(fd, handshake_buf, replied_queries, pending_writes):
+    queued = {entry[0] for entry in pending_writes}
+    for needle, reply in _HANDSHAKE_TERM_QUERIES:
+        if needle not in replied_queries and needle not in queued and needle in handshake_buf:
+            pending_writes.append([needle, bytearray(reply), len(reply)])
+            queued.add(needle)
+    while pending_writes:
+        needle, remaining, _orig_len = pending_writes[0]
+        try:
+            n = os.write(fd, remaining)
+        except BlockingIOError:
+            break
+        except OSError as exc:
+            if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                break
+            if exc.errno == errno.EINTR:
+                continue
+            pending_writes.clear()
+            break
+        if n <= 0:
+            break
+        del remaining[:n]
+        if not remaining:
+            pending_writes.pop(0)
+            replied_queries.add(needle)
+
+
+def _should_break_handshake_idle(handshake_buf, seq_2004h, seq_2004l, last_rx_at, now_m):
+    if not handshake_buf:
+        return False
+    if seq_2004h in handshake_buf or seq_2004l in handshake_buf:
+        return True
+    if last_rx_at is not None and (now_m - last_rx_at) >= 0.120:
+        return True
+    return False
+
+
 handshake_buf = bytearray()
-hs_deadline = time.monotonic() + 0.220
+hs_deadline = time.monotonic() + 1.000
+last_rx_at = None
+replied_queries = set()
+pending_writes = []
 seq_2004h = bytes([27]) + b"[?2004h"
 seq_2004l = bytes([27]) + b"[?2004l"
 seq_1049h = bytes([27]) + b"[?1049h"
@@ -738,18 +803,22 @@ seq_1006h = bytes([27]) + b"[?1006h"
 seq_1h = bytes([27]) + b"[?1h"
 seq_25l = bytes([27]) + b"[?25l"
 while True:
-    rem_hs = hs_deadline - time.monotonic()
+    now_hs = time.monotonic()
+    rem_hs = hs_deadline - now_hs
     if rem_hs <= 0:
         break
     wait_slice = min(rem_hs, 0.050 if handshake_buf else rem_hs)
+    w_fds = [master_fd] if pending_writes else []
     try:
-        r_hs, _, _ = select.select([master_fd], [], [], wait_slice)
+        r_hs, w_hs, _ = select.select([master_fd], w_fds, [], wait_slice)
     except Exception:
         break
+    if w_hs and pending_writes:
+        _reply_handshake_term_queries(master_fd, handshake_buf, replied_queries, pending_writes)
     if not r_hs:
-        if handshake_buf and (seq_2004h in handshake_buf or seq_2004l in handshake_buf):
-            break
-        if handshake_buf and (hs_deadline - time.monotonic()) < 0.200:
+        if not pending_writes and _should_break_handshake_idle(
+            handshake_buf, seq_2004h, seq_2004l, last_rx_at, time.monotonic()
+        ):
             break
         continue
     try:
@@ -757,13 +826,29 @@ while True:
         if not c_hs:
             break
         handshake_buf.extend(c_hs)
+        last_rx_at = time.monotonic()
+        _reply_handshake_term_queries(master_fd, handshake_buf, replied_queries, pending_writes)
         attached_ready.set()
-        if handshake_buf.rfind(seq_2004h) > handshake_buf.rfind(seq_2004l):
+        if not pending_writes and handshake_buf.rfind(seq_2004h) > handshake_buf.rfind(seq_2004l):
             break
     except BlockingIOError:
         continue
     except OSError:
         break
+
+if pending_writes and len(pending_writes[0]) >= 3 and len(pending_writes[0][1]) < pending_writes[0][2]:
+    in_flight = [pending_writes[0]]
+    drain_deadline = time.monotonic() + 0.100
+    while in_flight:
+        rem_drain = drain_deadline - time.monotonic()
+        if rem_drain <= 0:
+            break
+        try:
+            _, w_dr, _ = select.select([], [master_fd], [], min(rem_drain, 0.025))
+        except Exception:
+            break
+        if w_dr:
+            _reply_handshake_term_queries(master_fd, b"", replied_queries, in_flight)
 
 idx_bp_on = handshake_buf.rfind(seq_2004h)
 idx_bp_off = handshake_buf.rfind(seq_2004l)

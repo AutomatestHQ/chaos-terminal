@@ -41,7 +41,10 @@ public final class EncryptedRendezvousBeacon {
     public static final int MAX_BEACON_HTTP_BYTES = 256 * 1024;
     public static final int MAX_BEACON_HTTP_LINES = 256;
 
-    private static final String PREFIX = "RTB1";
+    public static final String BEACON_PREFIX_RTB1 = "RTB1";
+    public static final String BEACON_PREFIX_CTB1 = "CTB1";
+
+    private static final String PREFIX = BEACON_PREFIX_RTB1;
     private static final String AES_GCM = "AES/GCM/NoPadding";
     private static final String HMAC_SHA256 = "HmacSHA256";
     private static final int GCM_IV_BYTES = 12;
@@ -57,10 +60,16 @@ public final class EncryptedRendezvousBeacon {
     public static final class VerifiedBeacon {
         private final String wssUrl;
         private final long timestampMs;
+        private final String prefix;
 
         public VerifiedBeacon(String wssUrl, long timestampMs) {
+            this(wssUrl, timestampMs, BEACON_PREFIX_RTB1);
+        }
+
+        public VerifiedBeacon(String wssUrl, long timestampMs, String prefix) {
             this.wssUrl = wssUrl;
             this.timestampMs = timestampMs;
+            this.prefix = prefix == null ? BEACON_PREFIX_RTB1 : prefix;
         }
 
         public String wssUrl() {
@@ -69,6 +78,10 @@ public final class EncryptedRendezvousBeacon {
 
         public long timestampMs() {
             return timestampMs;
+        }
+
+        public String prefix() {
+            return prefix;
         }
 
         public DiscoveredEndpoint toDiscoveredEndpoint() {
@@ -99,6 +112,26 @@ public final class EncryptedRendezvousBeacon {
             String installationSaltHex,
             PinnedEcdhE2eeChannel.IdentityMaterial serverIdentity,
             String clientSpkiSha256Hex) throws GeneralSecurityException {
+        return sealBeaconWithPrefix(
+                BEACON_PREFIX_RTB1,
+                wssUrl,
+                timestampMs,
+                installationSaltHex,
+                serverIdentity,
+                clientSpkiSha256Hex);
+    }
+
+    public static String sealBeaconWithPrefix(
+            String prefix,
+            String wssUrl,
+            long timestampMs,
+            String installationSaltHex,
+            PinnedEcdhE2eeChannel.IdentityMaterial serverIdentity,
+            String clientSpkiSha256Hex) throws GeneralSecurityException {
+        if (!isSupportedPrefix(prefix)) {
+            throw new IllegalArgumentException(
+                    "Unsupported beacon prefix: " + prefix + " (expected RTB1 or CTB1)");
+        }
         if (wssUrl == null || !wssUrl.startsWith("wss://")) {
             throw new IllegalArgumentException("Beacon wssUrl must start with wss://");
         }
@@ -128,7 +161,7 @@ public final class EncryptedRendezvousBeacon {
             String ivB64 = b64UrlEncode(iv);
             String ctB64 = b64UrlEncode(ciphertext);
 
-            String signedTranscript = PREFIX + "|" + topicId + "|" + spkiB64 + "|" + ivB64 + "|" + ctB64;
+            String signedTranscript = prefix + "|" + topicId + "|" + spkiB64 + "|" + ivB64 + "|" + ctB64;
             String keyAlg = serverIdentity.privateKey().getAlgorithm();
             String sigAlg = "RSA".equalsIgnoreCase(keyAlg) ? "SHA256withRSA" : "SHA256withECDSA";
             Signature sig = Signature.getInstance(sigAlg);
@@ -136,7 +169,7 @@ public final class EncryptedRendezvousBeacon {
             sig.update(signedTranscript.getBytes(StandardCharsets.US_ASCII));
             String sigB64 = b64UrlEncode(sig.sign());
 
-            return PREFIX + "." + spkiB64 + "." + ivB64 + "." + ctB64 + "." + sigB64;
+            return prefix + "." + spkiB64 + "." + ivB64 + "." + ctB64 + "." + sigB64;
         } finally {
             Arrays.fill(aesKey, (byte) 0);
         }
@@ -151,12 +184,13 @@ public final class EncryptedRendezvousBeacon {
         if (nowMs <= 0L) {
             throw new IllegalArgumentException("nowMs must be > 0, got " + nowMs);
         }
-        if (token == null || !token.startsWith(PREFIX + ".")) {
+        String prefix = extractSupportedPrefix(token);
+        if (prefix == null) {
             throw new GeneralSecurityException("Invalid beacon prefix");
         }
         String[] parts = token.trim().split("\\.");
-        if (parts.length != 5 || !PREFIX.equals(parts[0])) {
-            throw new GeneralSecurityException("Malformed RTB1 beacon segments");
+        if (parts.length != 5 || !prefix.equals(parts[0])) {
+            throw new GeneralSecurityException("Malformed " + prefix + " beacon segments");
         }
         String spkiB64 = parts[1];
         String ivB64 = parts[2];
@@ -191,10 +225,10 @@ public final class EncryptedRendezvousBeacon {
             throw new GeneralSecurityException("Beacon SPKI SHA-256 pin mismatch");
         }
 
-        // 2. Verify workstation static signature over the entire encrypted envelope
+        // 2. Verify workstation static signature over the exact prefix + entire encrypted envelope
         String serverSpkiHex = normalizeHex(pinnedServerSpkiSha256Hex);
         String topicId = deriveTopicId(installationSaltHex, serverSpkiHex, clientSpkiSha256Hex);
-        String signedTranscript = PREFIX + "|" + topicId + "|" + spkiB64 + "|" + ivB64 + "|" + ctB64;
+        String signedTranscript = prefix + "|" + topicId + "|" + spkiB64 + "|" + ivB64 + "|" + ctB64;
 
         PublicKey serverPubKey;
         String sigAlg;
@@ -243,7 +277,7 @@ public final class EncryptedRendezvousBeacon {
             throw new GeneralSecurityException(
                     "Decrypted beacon URL is invalid or reserved non-tunnel host");
         }
-        return new VerifiedBeacon(wssUrl, ts);
+        return new VerifiedBeacon(wssUrl, ts, prefix);
     }
 
     public static void publishBeaconHttps(
@@ -332,6 +366,51 @@ public final class EncryptedRendezvousBeacon {
                 nowMs,
                 timeoutMs);
         return verified == null ? null : verified.toDiscoveredEndpoint();
+    }
+
+    public static VerifiedBeacon fetchLatestVerifiedBeaconWithFailoverHttps(
+            List<String> relayBaseUrls,
+            String installationSaltHex,
+            String pinnedServerSpkiSha256Hex,
+            String clientSpkiSha256Hex,
+            long nowMs,
+            int timeoutMs) throws IOException {
+        if (relayBaseUrls == null || relayBaseUrls.isEmpty()) {
+            throw new IllegalArgumentException("relayBaseUrls must not be null or empty");
+        }
+        if (nowMs <= 0L) {
+            throw new IllegalArgumentException("nowMs must be > 0, got " + nowMs);
+        }
+        IOException lastIo = null;
+        boolean anyRelaySucceeded = false;
+        VerifiedBeacon freshest = null;
+        for (String relayBaseUrl : relayBaseUrls) {
+            if (relayBaseUrl == null || relayBaseUrl.trim().isEmpty()) {
+                continue;
+            }
+            try {
+                VerifiedBeacon verified = fetchLatestVerifiedBeaconInternal(
+                        relayBaseUrl,
+                        installationSaltHex,
+                        pinnedServerSpkiSha256Hex,
+                        clientSpkiSha256Hex,
+                        nowMs,
+                        timeoutMs);
+                anyRelaySucceeded = true;
+                if (verified != null && (freshest == null || verified.timestampMs() > freshest.timestampMs())) {
+                    freshest = verified;
+                }
+            } catch (IOException e) {
+                lastIo = e;
+            }
+        }
+        if (freshest != null) {
+            return freshest;
+        }
+        if (!anyRelaySucceeded && lastIo != null) {
+            throw lastIo;
+        }
+        return null;
     }
 
     private static VerifiedBeacon fetchLatestVerifiedBeaconInternal(
@@ -471,7 +550,7 @@ public final class EncryptedRendezvousBeacon {
                 if (totalNonEmptyLines > maxLines) {
                     throw new IOException("Beacon HTTP response exceeds " + maxLines + "-line cap");
                 }
-                if (trimmed.startsWith(PREFIX + ".")) {
+                if (extractSupportedPrefix(trimmed) != null) {
                     beaconLines.add(trimmed);
                 }
             }
@@ -499,6 +578,24 @@ public final class EncryptedRendezvousBeacon {
         byte[] okm = expandMac.doFinal();
         Arrays.fill(prk, (byte) 0);
         return Arrays.copyOf(okm, 32);
+    }
+
+    private static boolean isSupportedPrefix(String prefix) {
+        return BEACON_PREFIX_RTB1.equals(prefix) || BEACON_PREFIX_CTB1.equals(prefix);
+    }
+
+    private static String extractSupportedPrefix(String token) {
+        if (token == null) {
+            return null;
+        }
+        String trimmed = token.trim();
+        if (trimmed.startsWith(BEACON_PREFIX_RTB1 + ".")) {
+            return BEACON_PREFIX_RTB1;
+        }
+        if (trimmed.startsWith(BEACON_PREFIX_CTB1 + ".")) {
+            return BEACON_PREFIX_CTB1;
+        }
+        return null;
     }
 
     private static String normalizeHex(String hex) {

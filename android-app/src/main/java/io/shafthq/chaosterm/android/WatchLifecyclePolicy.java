@@ -127,7 +127,9 @@ final class WatchLifecyclePolicy {
     private boolean watchPinned = false;
     private boolean notificationsPermitted = true;
     private boolean activityForegrounded = true;
+    private boolean activityEverForegrounded = false;
     private boolean fgsRunning = false;
+    private boolean bootRestoreEligible = false;
     private boolean quietWatchActive = false;
     private boolean unpinnedObservedWorking = false;
     private boolean observedAlertWhileBackgrounded = false;
@@ -254,6 +256,10 @@ final class WatchLifecyclePolicy {
         return fgsRunning;
     }
 
+    boolean isBootRestoreEligible() {
+        return bootRestoreEligible;
+    }
+
     boolean isQuietWatchActive() {
         return quietWatchActive;
     }
@@ -367,7 +373,9 @@ final class WatchLifecyclePolicy {
     }
 
     void onActivityForegrounded(boolean hasSavedAuthSession, boolean socketAuthenticated) {
+        this.activityEverForegrounded = true;
         this.activityForegrounded = true;
+        this.bootRestoreEligible = false;
         this.unpinnedObservedWorking = false;
         this.observedAlertWhileBackgrounded = false;
         clearAllDeadlinesAndCancelTimers();
@@ -458,6 +466,90 @@ final class WatchLifecyclePolicy {
         if (this.fgsRunning) {
             rescheduleNextTimer(now);
         }
+    }
+
+    static boolean shouldRestoreWatchOnBootOrUpdate(
+            boolean pairedAndAuthReady,
+            boolean notificationsEnabled,
+            boolean autoWatchEnabled,
+            boolean notificationsPermitted) {
+        return pairedAndAuthReady
+                && notificationsEnabled
+                && autoWatchEnabled
+                && notificationsPermitted;
+    }
+
+    static boolean canStartDataSyncFgsFromBoot(int sdkInt, String action) {
+        return !(sdkInt >= 35 && "android.intent.action.BOOT_COMPLETED".equals(action));
+    }
+
+    static boolean shouldReturnStartSticky(boolean backgroundWatchActive) {
+        return backgroundWatchActive;
+    }
+
+    boolean onBootOrPackageReplaced(
+            boolean pairedAndAuthReady, boolean notificationsPermitted) {
+        return onBootOrPackageReplaced(pairedAndAuthReady, notificationsPermitted, true);
+    }
+
+    boolean onBootOrPackageReplaced(
+            boolean pairedAndAuthReady,
+            boolean notificationsPermitted,
+            boolean allowFgsStart) {
+        return onBootOrPackageReplaced(
+                pairedAndAuthReady, notificationsPermitted, allowFgsStart, !allowFgsStart);
+    }
+
+    boolean onBootOrPackageReplaced(
+            boolean pairedAndAuthReady,
+            boolean notificationsPermitted,
+            boolean allowFgsStart,
+            boolean fgsAlreadyRunning) {
+        this.notificationsPermitted = notificationsPermitted;
+        if (this.activityEverForegrounded && this.activityForegrounded) {
+            return false;
+        }
+        boolean shouldRestore =
+                shouldRestoreWatchOnBootOrUpdate(
+                        pairedAndAuthReady,
+                        this.notificationsEnabled,
+                        this.autoWatchEnabled,
+                        notificationsPermitted);
+        if (!shouldRestore) {
+            this.bootRestoreEligible = false;
+            return false;
+        }
+        long now = elapsedClock.getAsLong();
+        this.activityForegrounded = false;
+        this.idleDisconnectAtElapsedMs = -1L;
+        this.postAlertShutdownAtElapsedMs = -1L;
+        this.safetyFuseDeadlineElapsedMs = now + SAFETY_FUSE_DURATION_MS;
+        this.observedAlertWhileBackgrounded = false;
+        this.unpinnedObservedWorking = true;
+
+        List<String> watchedIds = Collections.singletonList("*");
+        this.quietWatchActive = true;
+        actions.setQuietWatchMode(true, watchedIds);
+        actions.ensureSocketConnected();
+
+        if (allowFgsStart && !this.fgsRunning) {
+            this.bootRestoreEligible = true;
+            this.fgsRunning = true;
+            actions.startWatchFgsImmediate(watchedIds, 0, this.watchPinned);
+        } else if (fgsAlreadyRunning) {
+            this.bootRestoreEligible = true;
+            this.fgsRunning = true;
+        } else {
+            // Android 15 (API 35) forbids starting dataSync FGS directly from BOOT_COMPLETED.
+            // Record boot restore eligibility, arm safety-fuse timer & reconnect without FGS denial.
+            this.bootRestoreEligible = true;
+            rescheduleNextTimer(now);
+            return true;
+        }
+        if (this.fgsRunning) {
+            rescheduleNextTimer(now);
+        }
+        return this.fgsRunning;
     }
 
     void onFgsStartDeniedByOs() {
@@ -739,6 +831,7 @@ final class WatchLifecyclePolicy {
     }
 
     void onOsForegroundTimeout() {
+        this.bootRestoreEligible = false;
         this.watchPinned = false;
         this.unpinnedObservedWorking = false;
         this.observedAlertWhileBackgrounded = false;
@@ -759,6 +852,7 @@ final class WatchLifecyclePolicy {
     }
 
     private void shutdownBackgroundWatchAndSocket() {
+        this.bootRestoreEligible = false;
         this.watchPinned = false;
         this.unpinnedObservedWorking = false;
         this.observedAlertWhileBackgrounded = false;

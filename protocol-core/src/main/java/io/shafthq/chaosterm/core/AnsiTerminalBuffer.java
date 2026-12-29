@@ -1816,6 +1816,16 @@ public final class AnsiTerminalBuffer {
         Arrays.fill(this.altKittyStack, 0);
     }
 
+    public synchronized boolean clearPendingUtf8Bytes() {
+        if (utf8InBuf.position() > 0 || hasPendingHighSurrogate) {
+            utf8InBuf.clear();
+            utf8Decoder.reset();
+            hasPendingHighSurrogate = false;
+            return true;
+        }
+        return false;
+    }
+
     public synchronized void clear() {
         clearScreenAndHistoryInternal();
         state = ParserState.GROUND;

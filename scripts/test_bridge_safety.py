@@ -852,5 +852,107 @@ class PosixPtyBridgeSafetyTest(unittest.TestCase):
         self.assertEqual(calls, [["tmux", "set-environment", "-t", "sess-1", "COLORTERM", "truecolor"]])
         self.assertFalse(any("update-environment" in c or "refresh-client" in c or "SIGWINCH" in str(c) for c in calls))
 
+    def test_tmux_handshake_da_replies_and_quiet_settle(self) -> None:
+        tree = _parse_ast(TMUX_BRIDGE_PATH)
+        queries_assign = _extract_top_level_assign(tree, "_HANDSHAKE_TERM_QUERIES")
+        queries = ast.literal_eval(queries_assign.value)
+        writes = []
+
+        def fake_write(fd, data):
+            chunk = bytes(data)
+            writes.append((fd, chunk))
+            return len(chunk)
+
+        ns = {
+            "_HANDSHAKE_TERM_QUERIES": queries,
+            "errno": errno,
+            "os": types.SimpleNamespace(write=fake_write),
+        }
+        reply_fn = _compile_func(TMUX_BRIDGE_PATH, "_reply_handshake_term_queries", ns)
+        idle_fn = _compile_func(TMUX_BRIDGE_PATH, "_should_break_handshake_idle", ns)
+
+        buf = bytearray(b"boot\x1b[c\x1b[>c\x1b[>q")
+        replied = set()
+        pending = []
+        reply_fn(7, buf, replied, pending)
+        reply_fn(7, buf, replied, pending)
+        self.assertEqual(pending, [])
+        self.assertEqual(replied, {q[0] for q in queries})
+        self.assertEqual(
+            writes,
+            [
+                (7, b"\x1b[?64;1;2;6;9;15;18;21;22c"),
+                (7, b"\x1b[>41;388;0c"),
+                (7, b"\x1bP>|XTerm(388)\x1b\\"),
+            ],
+        )
+
+        seq_h = b"\x1b[?2004h"
+        seq_l = b"\x1b[?2004l"
+        self.assertFalse(idle_fn(bytearray(), seq_h, seq_l, 1.0, 2.0))
+        self.assertFalse(idle_fn(bytearray(b"partial"), seq_h, seq_l, 1.0, 1.080))
+        self.assertTrue(idle_fn(bytearray(b"partial"), seq_h, seq_l, 1.0, 1.125))
+        self.assertTrue(idle_fn(bytearray(seq_h), seq_h, seq_l, 1.0, 1.010))
+        self.assertTrue(idle_fn(bytearray(seq_l), seq_h, seq_l, 1.0, 1.010))
+
+    def test_tmux_handshake_da_replies_partial_writes_and_eagain(self) -> None:
+        tree = _parse_ast(TMUX_BRIDGE_PATH)
+        queries_assign = _extract_top_level_assign(tree, "_HANDSHAKE_TERM_QUERIES")
+        queries = ast.literal_eval(queries_assign.value)
+        delivered = bytearray()
+        call_idx = [0]
+        # Scripted non-blocking responses: partial writes, BlockingIOError, EAGAIN, partial splits.
+        outcomes = [
+            4,
+            BlockingIOError(errno.EAGAIN, "would block"),
+            5,
+            OSError(errno.EAGAIN, "try again"),
+            "all",
+            3,
+            BlockingIOError(errno.EAGAIN, "would block"),
+            "all",
+            2,
+            OSError(errno.EWOULDBLOCK, "would block"),
+            5,
+            "all",
+        ]
+
+        def flaky_write(_fd, data):
+            idx = call_idx[0]
+            call_idx[0] += 1
+            step = outcomes[idx] if idx < len(outcomes) else "all"
+            if isinstance(step, BaseException):
+                raise step
+            n = len(data) if step == "all" else min(step, len(data))
+            delivered.extend(data[:n])
+            return n
+
+        ns = {
+            "_HANDSHAKE_TERM_QUERIES": queries,
+            "errno": errno,
+            "os": types.SimpleNamespace(write=flaky_write),
+        }
+        reply_fn = _compile_func(TMUX_BRIDGE_PATH, "_reply_handshake_term_queries", ns)
+
+        buf = bytearray(b"init\x1b[c\x1b[>c\x1b[>q")
+        replied = set()
+        pending = []
+
+        # First call writes 4 bytes of DA1 then hits BlockingIOError: DA1 must NOT be in replied.
+        reply_fn(7, buf, replied, pending)
+        self.assertEqual(replied, set())
+        self.assertEqual(len(pending), 3)
+
+        # Retry until drained; repeat one extra time to prove zero duplicate bytes.
+        for _ in range(10):
+            reply_fn(7, buf, replied, pending)
+        reply_fn(7, buf, replied, pending)
+
+        expected = b"".join(reply for _, reply in queries)
+        self.assertEqual(bytes(delivered), expected)
+        self.assertEqual(pending, [])
+        self.assertEqual(replied, {needle for needle, _ in queries})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

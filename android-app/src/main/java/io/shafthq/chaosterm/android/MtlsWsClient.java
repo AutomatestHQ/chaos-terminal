@@ -259,6 +259,33 @@ public final class MtlsWsClient implements AutoCloseable {
         }
     }
 
+    public enum TransportFailoverPath {
+        LAN_DIRECT("lan"),
+        INTERNET_TUNNEL("tunnel"),
+        BEACON_FAILOVER("failover"),
+        OFFLINE_BACKOFF("offline");
+
+        private final String token;
+
+        TransportFailoverPath(String token) {
+            this.token = token;
+        }
+
+        public String token() {
+            return token;
+        }
+    }
+
+    record TransportStatusSnapshot(
+            TransportFailoverPath failoverPath,
+            String beaconPrefix,
+            String lastRedactedErrorSimpleName) {}
+
+    private final Object transportStatusLock = new Object();
+    private volatile TransportStatusSnapshot transportStatusSnapshot =
+            new TransportStatusSnapshot(TransportFailoverPath.OFFLINE_BACKOFF, "", "");
+    private volatile String lastDiscoveredBeaconPrefix = "";
+
     private final Object socketWriteLock = new Object();
     private final byte[] maskScratchBuffer = new byte[MASK_SCRATCH_BUFFER_BYTES];
     private final byte[] maskKeyScratch = new byte[4];
@@ -709,6 +736,84 @@ public final class MtlsWsClient implements AutoCloseable {
         }
     }
 
+    static String normalizeBeaconPrefix(String rawPrefix) {
+        if (EncryptedRendezvousBeacon.BEACON_PREFIX_CTB1.equals(rawPrefix)) {
+            return EncryptedRendezvousBeacon.BEACON_PREFIX_CTB1;
+        }
+        if (EncryptedRendezvousBeacon.BEACON_PREFIX_RTB1.equals(rawPrefix)) {
+            return EncryptedRendezvousBeacon.BEACON_PREFIX_RTB1;
+        }
+        return "";
+    }
+
+    void recordTransportOutcome(
+            TransportFailoverPath path, String beaconPrefix, Throwable err) {
+        TransportFailoverPath nextPath =
+                (path != null) ? path : TransportFailoverPath.OFFLINE_BACKOFF;
+        synchronized (transportStatusLock) {
+            TransportStatusSnapshot prev = this.transportStatusSnapshot;
+            String nextPrefix =
+                    (nextPath == TransportFailoverPath.BEACON_FAILOVER)
+                            ? normalizeBeaconPrefix(beaconPrefix)
+                            : "";
+            String nextErr;
+            if (err == null) {
+                nextErr =
+                        (nextPath != TransportFailoverPath.OFFLINE_BACKOFF)
+                                ? ""
+                                : prev.lastRedactedErrorSimpleName();
+            } else {
+                String simple = err.getClass().getSimpleName();
+                nextErr =
+                        (simple == null || simple.trim().isEmpty())
+                                ? "IOException"
+                                : simple.trim();
+            }
+            this.transportStatusSnapshot =
+                    new TransportStatusSnapshot(nextPath, nextPrefix, nextErr);
+        }
+    }
+
+    TransportStatusSnapshot transportStatusSnapshot() {
+        return transportStatusSnapshot;
+    }
+
+    public TransportFailoverPath activeFailoverPath() {
+        return transportStatusSnapshot.failoverPath();
+    }
+
+    public String activeBeaconPrefix() {
+        return transportStatusSnapshot.beaconPrefix();
+    }
+
+    public String lastRedactedErrorSimpleName() {
+        return transportStatusSnapshot.lastRedactedErrorSimpleName();
+    }
+
+    public String activeRedactedTransportChip() {
+        TransportStatusSnapshot snap = this.transportStatusSnapshot;
+        TransportFailoverPath path = snap.failoverPath();
+        if (authenticated.get()
+                && (this.activeTransport != null || this.outboundFrameObserver != null)) {
+            if (path == TransportFailoverPath.LAN_DIRECT) {
+                return "LAN";
+            }
+            if (path == TransportFailoverPath.INTERNET_TUNNEL) {
+                return "Tunnel";
+            }
+            if (path == TransportFailoverPath.BEACON_FAILOVER) {
+                String prefix = snap.beaconPrefix();
+                return prefix.isEmpty() ? "Failover" : "Failover " + prefix;
+            }
+        }
+        String baseMode = handshakeInFlight ? "Connecting" : "Offline";
+        String errName = snap.lastRedactedErrorSimpleName();
+        if (errName == null || errName.isEmpty()) {
+            return baseMode;
+        }
+        return baseMode + " [" + errName + "]";
+    }
+
     public String activeTransportSummary() {
         ActiveTransport tp = this.activeTransport;
         if (!authenticated.get() || tp == null) {
@@ -760,6 +865,10 @@ public final class MtlsWsClient implements AutoCloseable {
         cancelScheduledReconnect();
         cancelKeepalive();
         markAllSessionsDisconnected();
+        synchronized (transportStatusLock) {
+            this.transportStatusSnapshot =
+                    new TransportStatusSnapshot(TransportFailoverPath.OFFLINE_BACKOFF, "", "");
+        }
         sendCloseFrameAndCloseSocketChained();
     }
 
@@ -1932,14 +2041,18 @@ public final class MtlsWsClient implements AutoCloseable {
             lastBeaconPollAtNanos = nowNanos;
             try {
                 EncryptedRendezvousBeacon.VerifiedBeacon beacon =
-                        EncryptedRendezvousBeacon.fetchLatestVerifiedBeaconHttps(
-                                EncryptedRendezvousBeacon.DEFAULT_RELAY_BASE_URL,
+                        EncryptedRendezvousBeacon.fetchLatestVerifiedBeaconWithFailoverHttps(
+                                Collections.singletonList(
+                                        EncryptedRendezvousBeacon.DEFAULT_RELAY_BASE_URL),
                                 salt,
                                 srvSpki,
-                                cliSpki);
+                                cliSpki,
+                                System.currentTimeMillis(),
+                                8_000);
                 String url = (beacon != null) ? beacon.wssUrl() : null;
                 if (url != null && EncryptedRendezvousBeacon.isValidTunnelWssEndpoint(url)) {
                     lastDiscoveredBeaconWss = url;
+                    this.lastDiscoveredBeaconPrefix = normalizeBeaconPrefix(beacon.prefix());
                     return url;
                 }
                 return null;
@@ -2033,6 +2146,7 @@ public final class MtlsWsClient implements AutoCloseable {
                 wssTarget != null
                         && (forceManualBeaconRefresh || this.reconnectAttempt >= 1)
                         && isEphemeralQuickTunnelHost(wssTarget.host);
+        boolean usedBeaconDiscovery = false;
         boolean proactiveBeaconCheck =
                 allowPrimaryBeacon && !lanReachable && (wssTarget == null || ephemeralReconnect);
         if (proactiveBeaconCheck) {
@@ -2043,6 +2157,7 @@ public final class MtlsWsClient implements AutoCloseable {
                 deviceGuard.saveInternetWssEndpoint(discoveredWss);
                 savedWssEndpoint = discoveredWss;
                 wssTarget = discoveredTarget;
+                usedBeaconDiscovery = true;
             }
         }
 
@@ -2116,6 +2231,7 @@ public final class MtlsWsClient implements AutoCloseable {
                         if (discoveredWss != null && !discoveredWss.isEmpty()) {
                             deviceGuard.saveInternetWssEndpoint(discoveredWss);
                             wssTarget = parseWssTarget(discoveredWss);
+                            usedBeaconDiscovery = true;
                         }
                     }
                     if (wssTarget == null) {
@@ -2180,6 +2296,7 @@ public final class MtlsWsClient implements AutoCloseable {
                     if (freshTarget == null) {
                         throw staleTunnelEx;
                     }
+                    usedBeaconDiscovery = true;
                     if (freshTarget.host.equalsIgnoreCase(effectiveHost)) {
                         // Zero-drop in-place daemon upgrade: cloudflared kept the same Quick Tunnel
                         // URL alive while 127.0.0.1:9444 swaps JVMs (~0.7s). Settle briefly and retry.
@@ -2260,6 +2377,16 @@ public final class MtlsWsClient implements AutoCloseable {
                 this.activeSocket = socket;
                 this.handshakeInFlight = false;
                 authenticated.set(true);
+                TransportFailoverPath establishedPath =
+                        useWssRelay
+                                ? (usedBeaconDiscovery
+                                        ? TransportFailoverPath.BEACON_FAILOVER
+                                        : TransportFailoverPath.INTERNET_TUNNEL)
+                                : TransportFailoverPath.LAN_DIRECT;
+                recordTransportOutcome(
+                        establishedPath,
+                        usedBeaconDiscovery ? this.lastDiscoveredBeaconPrefix : "",
+                        null);
                 sendAguiApprovalKey(establishedTransport);
                 reconnectAttempt = 0;
                 transportRetry.reset();
@@ -2323,6 +2450,7 @@ public final class MtlsWsClient implements AutoCloseable {
                 authenticated.set(false);
                 cancelKeepalive();
                 markAllSessionsDisconnected();
+                recordTransportOutcome(TransportFailoverPath.OFFLINE_BACKOFF, "", secEx);
                 closeActiveSocketQuietly();
                 scheduleExponentialReconnect("E2EE handshake interrupted (" + msg + ")");
             }
@@ -2332,6 +2460,7 @@ public final class MtlsWsClient implements AutoCloseable {
                 authenticated.set(false);
                 cancelKeepalive();
                 markAllSessionsDisconnected();
+                recordTransportOutcome(TransportFailoverPath.OFFLINE_BACKOFF, "", ioEx);
                 closeActiveSocketQuietly();
                 scheduleExponentialReconnect(
                         ioEx.getMessage() != null
@@ -2344,6 +2473,7 @@ public final class MtlsWsClient implements AutoCloseable {
                 authenticated.set(false);
                 cancelKeepalive();
                 markAllSessionsDisconnected();
+                recordTransportOutcome(TransportFailoverPath.OFFLINE_BACKOFF, "", unexpected);
                 closeActiveSocketQuietly();
                 String msg =
                         unexpected.getMessage() != null

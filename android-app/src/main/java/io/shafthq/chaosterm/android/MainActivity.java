@@ -987,6 +987,9 @@ public final class MainActivity extends Activity
             if (wsClient != null) {
                 for (TerminalSessionModel s : wsClient.snapshotSessions()) {
                     if (s != null && LocalDeviceShellSession.isLocalSessionId(s.sessionId())) {
+                        if (richFilePasteController != null) {
+                            richFilePasteController.clearSessionAttachments(s.sessionId());
+                        }
                         wsClient.stopSession(s.sessionId(), true);
                     }
                 }
@@ -2083,6 +2086,9 @@ public final class MainActivity extends Activity
         if (sessionId != null) {
             recentMobileSpawnUptimeById.remove(sessionId);
             recentMobileSpawnTitleById.remove(sessionId);
+            if (richFilePasteController != null) {
+                richFilePasteController.clearSessionAttachments(sessionId);
+            }
         }
     }
 

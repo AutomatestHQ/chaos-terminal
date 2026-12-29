@@ -46,13 +46,53 @@ def is_link_or_junction(path: Path) -> bool:
     return False
 
 
-def _to_abs_path(path: Path | str) -> Path:
+def _extract_raw_path(path: Path | str) -> str:
     try:
         raw = os.fspath(path)
     except TypeError as exc:
         raise SeqlockProbeError(f"invalid path: {exc}") from exc
     if not isinstance(raw, str) or not raw or "\x00" in raw:
         raise SeqlockProbeError("invalid path")
+    return raw
+
+
+def _is_multi_slash_root(raw: str) -> bool:
+    return os.name != "nt" and len(raw) >= 2 and raw.strip("/") == ""
+
+
+def _has_trailing_slash(raw: str) -> bool:
+    if os.name == "nt":
+        return raw.endswith(("/", "\\"))
+    return raw.endswith("/")
+
+
+def _raw_split_parts(raw: str) -> list[str]:
+    return (raw.replace("\\", "/") if os.name == "nt" else raw).split("/")
+
+
+def _raw_has_dot_leaf(raw: str) -> bool:
+    nonempty = [p for p in _raw_split_parts(raw) if p]
+    return bool(nonempty) and nonempty[-1] in (".", "..")
+
+
+def _raw_has_dotdot(raw: str) -> bool:
+    return ".." in _raw_split_parts(raw)
+
+
+def _normalize_leading_slashes(raw: str) -> str:
+    if os.name != "nt" and raw.startswith("//"):
+        stripped = raw.lstrip("/")
+        if not stripped:
+            return raw
+        return "/" + stripped
+    return raw
+
+
+def _to_abs_path(path: Path | str) -> Path:
+    raw = _extract_raw_path(path)
+    if _is_multi_slash_root(raw):
+        raise SeqlockProbeError(f"invalid path: {path}")
+    raw = _normalize_leading_slashes(raw)
     try:
         p = Path(raw)
         return p if p.is_absolute() else (Path.cwd() / p)
@@ -95,12 +135,21 @@ def _open_dir_flags(*, follow_firmlink: bool = False) -> int:
 
 def open_dir_nofollow(path: Path | str) -> int:
     """Open a directory without following symlinks at any ancestor (POSIX dir_fd walk)."""
-    cur = _to_abs_path(path)
+    raw = _extract_raw_path(path)
+    if _is_multi_slash_root(raw):
+        raise SeqlockProbeError(f"invalid path: {path}")
+    if _raw_has_dotdot(raw):
+        raise SeqlockProbeError(f"parent traversal refused: {path}")
+    if _raw_has_dot_leaf(raw):
+        raise SeqlockProbeError(f"invalid path: {path}")
+    cur = _to_abs_path(raw)
     if not _USE_DIRFD_WALK:
         raise SeqlockProbeError("dir_fd walk unavailable on this platform")
     parts = cur.parts
-    if not parts or parts[0] not in ("/", "//"):
+    if not parts or parts[0] != "/":
         raise SeqlockProbeError(f"invalid absolute path: {path}")
+    if ".." in parts:
+        raise SeqlockProbeError(f"parent traversal refused: {path}")
     try:
         fd = os.open("/", _open_dir_flags())
     except OSError as exc:
@@ -139,9 +188,21 @@ def open_child_dir_nofollow(dir_fd: int, name: str, label: str = "") -> int:
         raise SeqlockProbeError(f"open failed for {shown}: {exc}") from exc
 
 
-def _open_file_nofollow(path: Path) -> int:
-    cur = _to_abs_path(path)
+def _open_file_nofollow(path: Path | str) -> int:
+    raw = _extract_raw_path(path)
+    if _is_multi_slash_root(raw) or _has_trailing_slash(raw) or _raw_has_dot_leaf(raw):
+        raise SeqlockProbeError(f"non-regular file refused: {path}")
+    if os.name != "nt" and _raw_has_dotdot(raw):
+        raise SeqlockProbeError(f"parent traversal refused: {path}")
+    cur = _to_abs_path(raw)
+    if os.name != "nt" and ".." in cur.parts:
+        raise SeqlockProbeError(f"parent traversal refused: {path}")
     if not _USE_DIRFD_WALK:
+        parts = cur.parts
+        if not parts or (os.name != "nt" and (parts[0] != "/" or len(parts) == 1)):
+            raise SeqlockProbeError(f"non-regular file refused: {path}")
+        if parts[-1] in ("", ".", ".."):
+            raise SeqlockProbeError(f"non-regular file refused: {path}")
         if has_symlink_ancestor(cur):
             raise SeqlockProbeError(f"symlink refused: {path}")
         try:
@@ -169,7 +230,7 @@ def _open_file_nofollow(path: Path) -> int:
         return fd
 
     parts = cur.parts
-    if not parts or parts[0] not in ("/", "//") or len(parts) == 1:
+    if not parts or parts[0] != "/" or len(parts) == 1:
         raise SeqlockProbeError(f"non-regular file refused: {path}")
     leaf = parts[-1]
     if leaf in ("", ".", ".."):
@@ -345,8 +406,11 @@ def read_seqlock_snapshot(
     """Read a 0600 even-seq JSON snapshot with double-read + inode check in <= 5 loads."""
     if type(max_loads) is not int or max_loads < 2:
         raise SeqlockProbeError("seqlock requires at least 2 loads")
+    raw_path = _extract_raw_path(path)
+    if _is_multi_slash_root(raw_path) or _has_trailing_slash(raw_path) or _raw_has_dot_leaf(raw_path):
+        raise SeqlockProbeError(f"non-regular file refused: {path}")
     try:
-        target = Path(path)
+        target = Path(_normalize_leading_slashes(raw_path))
     except (TypeError, ValueError) as exc:
         raise SeqlockProbeError(f"invalid path: {exc}") from exc
     budget = min(max_loads, MAX_SEQLOCK_LOADS)
