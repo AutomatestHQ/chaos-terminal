@@ -214,6 +214,47 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
         Assertions.assertThat(inLayoutIdx > 0 && smoothStopIdx > inLayoutIdx).as("%s", "smoothScrollBy(0, 0) must run after the inLayout guard in pinActiveListToExactBottom").isTrue();
     }
 
+    @Test
+    public void testSettingsCalmPillsExplicitNotificationCloseAndZeroChromeEmDash()
+            throws Exception {
+        String settingsSrc = readMainSource("WorkspaceSettingsController.java");
+        String notifDialog =
+                extractBracedBlockRegex(
+                        settingsSrc, "void\\s+showNotificationPermissionSettingsDialog\\s*\\(\\s*\\)");
+        Assertions.assertThat(notifDialog.contains("TerminalUiKit.createModalHeaderRow(")).isTrue();
+        Assertions.assertThat(notifDialog.contains("\"Close notification permission dialog\"")).isTrue();
+        Assertions.assertThat(notifDialog.contains("dialogRef[0].dismiss();")).isTrue();
+        Assertions.assertThat(notifDialog.contains("dialogRef[0] = dialog;")).isTrue();
+        Assertions.assertThat(notifDialog.contains(".setCustomTitle(header)")).isTrue();
+        Assertions.assertThat(notifDialog.contains(".setTitle(")).isFalse();
+
+        String togglePill =
+                extractBracedBlockRegex(
+                        settingsSrc,
+                        "private\\s+void\\s+styleSettingsTogglePill\\s*\\([^)]*\\)");
+        Assertions.assertThat(togglePill.contains("pal.emeraldTint")).isFalse();
+        Assertions.assertThat(togglePill.contains("roundedSurface(\n                        pal.bgElevated,\n                        dp(16),\n                        dp(1),\n                        pal.border)")).isTrue();
+        Assertions.assertThat(togglePill.contains("appendColoredSpan(ssb, \"\\u25CF \", pal.emerald);")).isTrue();
+        Assertions.assertThat(togglePill.contains("appendColoredSpan(ssb, \"ON\", pal.textPrimary);")).isTrue();
+
+        Assertions.assertThat(settingsSrc.contains("online ? pal.emeraldTint : pal.amberTint")).isFalse();
+        Assertions.assertThat(settingsSrc.contains("online ? pal.emerald : pal.amber);\n                    appendColoredSpan(transportSsb, labelText, pal.textPrimary);")).isTrue();
+        Assertions.assertThat(settingsSrc.contains("transportBadgeTv.setBackground(\n                            TerminalUiKit.roundedSurface(\n                                    pal.bgElevated, dp(10), dp(1), pal.border));")).isTrue();
+
+        for (String file :
+                List.of(
+                        "AguiInterruptApprovalSheet.java",
+                        "MainActivity.java",
+                        "MtlsWsClient.java",
+                        "WorkspaceSettingsController.java",
+                        "TerminalCopySheetController.java")) {
+            String src = readMainSource(file);
+            Assertions.assertThat(src.indexOf('\u2014'))
+                    .as("%s must not contain U+2014 em-dash", file)
+                    .isEqualTo(-1);
+        }
+    }
+
     private static final Pattern JUMP_PILL_FILL_REF_RE =
             Pattern.compile("(?:^|[^A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_.]*\\.)?jumpPillFill$");
     private static final Pattern ZERO_INT_LITERAL_RE =

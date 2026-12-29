@@ -33,6 +33,7 @@ public final class AppleSwiftTermClientContract {
     public static final String CALIBER_DARK_BG = "#0F172A";
     public static final String CALIBER_DARK_SURFACE = "#162033";
     public static final String CALIBER_DARK_GARNET = "#E11D48";
+    public static final String CALIBER_LIGHT_CTA = "#C4162A";
     public static final String CALIBER_LIGHT_BG = "#FFFFFF";
     public static final String CALIBER_LIGHT_INK = "#0F172A";
 

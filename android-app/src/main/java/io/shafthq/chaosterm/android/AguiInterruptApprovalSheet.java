@@ -96,9 +96,9 @@ public final class AguiInterruptApprovalSheet {
         digestBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         String badgeText;
         if (!digestVerified) {
-            badgeText = "SHA-256 digest mismatch — approval disabled";
+            badgeText = "SHA-256 digest mismatch - approval disabled";
         } else if (!summary.approvable()) {
-            badgeText = "Ambiguous or truncated payload — approval disabled";
+            badgeText = "Ambiguous or truncated payload - approval disabled";
         } else {
             badgeText = "SHA-256 verified · " + verifiedDigestHex;
         }
