@@ -2596,7 +2596,7 @@ public final class MainActivity extends Activity
         }
         String formattedDelay = String.format(Locale.US, "%.1fs", nextDelayMs / 1000.0);
         chromeViews.offlineBannerText.setText(
-                "Offline (" + reason + ") — reconnect #" + attempt + " in " + formattedDelay);
+                "Offline (" + reason + ") - reconnect #" + attempt + " in " + formattedDelay);
         transitionToState(UiState.OFFLINE);
         if (!activityStarted) {
             pendingUiRefreshOnResume = true;
@@ -2669,7 +2669,7 @@ public final class MainActivity extends Activity
     }
 
     static final String DEFERRED_PAIRING_URI_LOCAL_NOTICE =
-            "Pairing request deferred while offline in local shell — it will prompt once authenticated.";
+            "Pairing request deferred while offline in local shell - it will prompt once authenticated.";
 
     static boolean shouldSurfaceDeferredPairingNotice(
             String pendingPairingUri, boolean authenticatedRemoteReady) {
@@ -2789,7 +2789,7 @@ public final class MainActivity extends Activity
                             this,
                             enabled
                                     ? "🔔 Notifications turned ON"
-                                    : "🔕 Notifications turned OFF — all background alerts stopped",
+                                    : "🔕 Notifications turned OFF - all background alerts stopped",
                             Toast.LENGTH_SHORT)
                     .show();
         }
