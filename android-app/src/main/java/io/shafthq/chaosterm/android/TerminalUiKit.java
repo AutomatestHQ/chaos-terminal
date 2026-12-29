@@ -44,6 +44,8 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import io.shafthq.chaosterm.android.caliber.CaliberTerminalComponents;
+import io.shafthq.chaosterm.android.caliber.CaliberTerminalMotion;
 import io.shafthq.chaosterm.core.AgentQuestionBannerStabilizer;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import java.nio.charset.StandardCharsets;
@@ -1000,6 +1002,29 @@ final class TerminalUiKit {
             gd.setStroke(strokeWidthPx, strokeArgb);
         }
         return gd;
+    }
+
+    static LinearLayout createCaliberCalmPill(
+            Context context, String label, int dotColorArgb, ThemePalette palette) {
+        boolean isLight = palette != null && palette.isLight;
+        return CaliberTerminalComponents.createCalmPill(
+                context,
+                label,
+                dotColorArgb,
+                isLight,
+                CaliberTerminalComponents.ComponentState.DEFAULT);
+    }
+
+    static void applyCaliberTabularZero(TextView view) {
+        CaliberTerminalComponents.applyTabularZero(view);
+    }
+
+    static long caliberMotionDurationMs(
+            Context context,
+            CaliberTerminalMotion.FrequencyZeroGate.PathKind pathKind,
+            long nominalMs) {
+        return CaliberTerminalMotion.FrequencyZeroGate.durationMs(
+                pathKind, nominalMs, CaliberTerminalMotion.isReducedMotionEnabled(context));
     }
 
     static void applyPressedRipple(View view, ThemePalette palette, int radiusPx) {
