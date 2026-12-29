@@ -66,6 +66,15 @@ public final class CtCycle4PerfAndDrawerTest {
         int resolved = TerminalScrollController.resolveAnchoredIndex(view, anchor);
         Assertions.assertThat(resolved).isEqualTo(500);
 
+        Assertions.assertThatThrownBy(
+                        () -> ViewportScrollAndZoomController.createReadOnlyListView(null, idx -> null))
+                .isInstanceOf(NullPointerException.class);
+        Assertions.assertThatThrownBy(
+                        () -> ViewportScrollAndZoomController.createReadOnlyListView(() -> 0, null))
+                .isInstanceOf(NullPointerException.class);
+        Assertions.assertThatThrownBy(() -> view.add(line(999L, "X")))
+                .isInstanceOf(UnsupportedOperationException.class);
+
         sizeRef.set(2);
         Assertions.assertThatThrownBy(() -> view.get(-1))
                 .isInstanceOf(IndexOutOfBoundsException.class);
@@ -107,6 +116,14 @@ public final class CtCycle4PerfAndDrawerTest {
                         VerticalTabDrawerView.shouldRecomputeDefaultTitle(
                                 true, "shell", "shell-12345678", "build-abcdef01"))
                 .isTrue();
+        Assertions.assertThat(
+                        VerticalTabDrawerView.shouldRecomputeDefaultTitle(
+                                true, "shell", null, null))
+                .isFalse();
+        Assertions.assertThat(
+                        VerticalTabDrawerView.shouldRecomputeDefaultTitle(
+                                true, "shell", null, "shell-12345678"))
+                .isTrue();
     }
 
     @Test
@@ -123,11 +140,18 @@ public final class CtCycle4PerfAndDrawerTest {
         Map<String, List<ServerProfileStore.HostProfile>> same = new LinkedHashMap<>();
         same.put("Linux", Collections.singletonList(linux));
         same.put("macOS", Collections.singletonList(mac));
+        Map<String, List<ServerProfileStore.HostProfile>> diffVal = new LinkedHashMap<>();
+        diffVal.put("Linux", Collections.singletonList(mac));
+        diffVal.put("macOS", Collections.singletonList(mac));
+        Map<String, List<ServerProfileStore.HostProfile>> withNulls = new LinkedHashMap<>();
+        withNulls.put(null, null);
         Map<String, List<ServerProfileStore.HostProfile>> reordered = new LinkedHashMap<>();
         reordered.put("macOS", Collections.singletonList(mac));
         reordered.put("Linux", Collections.singletonList(linux));
 
         Assertions.assertThat(VerticalTabDrawerView.sameGroupedHostEntries(a, same)).isTrue();
+        Assertions.assertThat(VerticalTabDrawerView.sameGroupedHostEntries(a, diffVal)).isFalse();
+        Assertions.assertThat(VerticalTabDrawerView.sameGroupedHostEntries(withNulls, Collections.singletonMap(null, null))).isTrue();
         Assertions.assertThat(VerticalTabDrawerView.sameGroupedHostEntries(a, reordered)).isFalse();
         Assertions.assertThat(VerticalTabDrawerView.sameGroupedHostEntries(a, Collections.emptyMap())).isFalse();
         Assertions.assertThat(VerticalTabDrawerView.sameGroupedHostEntries(a, null)).isFalse();
@@ -158,7 +182,19 @@ public final class CtCycle4PerfAndDrawerTest {
         Assertions.assertThat(drawerSrc.contains("stateLabelInputsChanged")).isTrue();
         Assertions.assertThat(drawerSrc.contains("hostsExpandedList.getChildCount() > 0")).isTrue();
         Assertions.assertThat(drawerSrc.contains("sameGroupedHostEntries(")).isTrue();
-        Assertions.assertThat(vszSrc.contains("formatGeometrySyncLabelText(")).isTrue();
+        int partialStart = vszSrc.indexOf("void setPartialReplayInlineIndicator(");
+        int partialEnd = vszSrc.indexOf("View buildUltrawideSyncBanner()", partialStart);
+        Assertions.assertThat(partialStart).isGreaterThan(0);
+        Assertions.assertThat(partialEnd).isGreaterThan(partialStart);
+        String partialBody = vszSrc.substring(partialStart, partialEnd);
+        Assertions.assertThat(partialBody.contains("formatGeometrySyncLabelText(")).isTrue();
+        Assertions.assertThat(partialBody.contains("formatUltrawideSyncLabelText(")).isFalse();
+        Assertions.assertThat(
+                        ViewportScrollAndZoomController.formatGeometrySyncLabelText(80, 40, 80, true))
+                .isEqualTo("\uD83D\uDDA5 80x40 PTY \u00B7 \u26A1 Tail replay");
+        Assertions.assertThat(
+                        ViewportScrollAndZoomController.formatGeometrySyncLabelText(80, 40, 80, false))
+                .isEqualTo("\uD83D\uDDA5 80x40 PTY");
         Assertions.assertThat(vszSrc.contains("syncJumpPillUi(ctrl, isActiveInAltScreen())")).isFalse();
         Assertions.assertThat(vszSrc.contains("syncJumpPillUi(ctrl, ctrl.inAltScreen())")).isTrue();
     }

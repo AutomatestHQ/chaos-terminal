@@ -834,11 +834,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
             if (needsInputJumpChip.getVisibility() != View.VISIBLE) {
                 needsInputJumpChip.setVisibility(View.VISIBLE);
             }
-        } else {
-            lastNeedsInputCount = 0;
-            if (needsInputJumpChip.getVisibility() != View.GONE) {
-                needsInputJumpChip.setVisibility(View.GONE);
-            }
+        } else if (needsInputJumpChip.getVisibility() != View.GONE) {
+            needsInputJumpChip.setVisibility(View.GONE);
         }
 
         String nextCount =
@@ -1460,7 +1457,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
             holder.moreBtn.setContentDescription("Session options for " + title);
             holder.lastTitle = title;
         }
-        if (stateLabelInputsChanged || !Objects.equals(holder.lastStateLabel, stateLabel)) {
+        if (stateLabelInputsChanged) {
             holder.stateBadge.setText(stateLabel);
             holder.stateBadge.setTextColor(badgeTextColor);
             holder.badgeBg.setColor(badgeFillColor);
