@@ -918,8 +918,6 @@ final class TerminalCopySheetController {
                 TerminalUiKit.createTopBarIconButton(
                         activity, "✕", pal.textMuted, "Close paste preview");
         closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        closeBtn.setClickable(true);
-        closeBtn.setFocusable(true);
         TerminalUiKit.applyPressedRipple(closeBtn, pal, dp(12));
         closeBtn.setOnClickListener(v -> previewDialog.dismiss());
         headerRow.addView(closeBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -1616,6 +1614,8 @@ final class TerminalCopySheetController {
                         pal,
                         "Rename Session",
                         pal.textPrimary,
+                        pal.textPrimary,
+                        TextUtils.TruncateAt.END,
                         "Close rename session dialog",
                         v -> {
                             if (renameDialogRef[0] != null) {
@@ -1623,9 +1623,6 @@ final class TerminalCopySheetController {
                             }
                         });
         renameHeader.setPadding(dp(20), dp(10), dp(8), dp(4));
-        if (renameHeader.getChildAt(1) instanceof TextView closeTv) {
-            closeTv.setTextColor(pal.textPrimary);
-        }
         AlertDialog dialog =
                 TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)
                         .setCustomTitle(renameHeader)
@@ -1727,6 +1724,8 @@ final class TerminalCopySheetController {
                         pal,
                         "Spawn Custom Chaos Session",
                         pal.textPrimary,
+                        pal.textPrimary,
+                        TextUtils.TruncateAt.END,
                         "Close custom terminal dialog",
                         v -> {
                             if (spawnDialogRef[0] != null) {
@@ -1734,9 +1733,6 @@ final class TerminalCopySheetController {
                             }
                         });
         spawnHeader.setPadding(dp(20), dp(10), dp(8), dp(4));
-        if (spawnHeader.getChildAt(1) instanceof TextView closeTv) {
-            closeTv.setTextColor(pal.textPrimary);
-        }
         AlertDialog dialog =
                 TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)
                         .setCustomTitle(spawnHeader)
@@ -1799,6 +1795,8 @@ final class TerminalCopySheetController {
                         pal,
                         "Stop " + session.title() + "?",
                         pal.textPrimary,
+                        pal.textPrimary,
+                        TextUtils.TruncateAt.END,
                         "Close stop session dialog",
                         v -> {
                             if (stopDialogRef[0] != null) {
@@ -1806,9 +1804,6 @@ final class TerminalCopySheetController {
                             }
                         });
         stopHeader.setPadding(dp(20), dp(10), dp(8), dp(4));
-        if (stopHeader.getChildAt(1) instanceof TextView closeTv) {
-            closeTv.setTextColor(pal.textPrimary);
-        }
         AlertDialog dialog =
                 TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)
                         .setCustomTitle(stopHeader)
@@ -1880,8 +1875,6 @@ final class TerminalCopySheetController {
                 TerminalUiKit.createTopBarIconButton(
                         activity, "✕", pal.textMuted, "Close agent question");
         closeXBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        closeXBtn.setClickable(true);
-        closeXBtn.setFocusable(true);
         TerminalUiKit.applyPressedRipple(closeXBtn, pal, dp(12));
         closeXBtn.setOnClickListener(v -> sheet.dismiss());
         headerRow.addView(closeXBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));

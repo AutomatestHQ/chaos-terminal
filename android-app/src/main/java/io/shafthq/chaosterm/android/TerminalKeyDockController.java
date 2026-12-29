@@ -1381,6 +1381,8 @@ final class TerminalKeyDockController {
                         pal,
                         "Session File Attachment Options",
                         pal.textPrimary,
+                        pal.textPrimary,
+                        TextUtils.TruncateAt.END,
                         "Close attachment options",
                         v -> {
                             if (dialogRef[0] != null) {
@@ -1388,9 +1390,6 @@ final class TerminalKeyDockController {
                             }
                         });
         header.setPadding(dp(20), dp(10), dp(8), dp(4));
-        if (header.getChildAt(1) instanceof TextView closeTv) {
-            closeTv.setTextColor(pal.textPrimary);
-        }
         AlertDialog dialog = new AlertDialog.Builder(activity, dialogTheme)
                 .setCustomTitle(header)
                 .setItems(labels, (d, which) -> {
@@ -1481,17 +1480,26 @@ final class TerminalKeyDockController {
                         "Hold for voice push-to-talk");
         pttChip.setOnTouchListener(
                 (v, event) -> {
+                    if (event == null) {
+                        v.setPressed(false);
+                        return false;
+                    }
+                    boolean handled = host.onVoicePttTouch(event);
                     int action = event.getActionMasked();
                     if (action == MotionEvent.ACTION_DOWN) {
-                        v.setPressed(true);
-                        v.drawableHotspotChanged(event.getX(), event.getY());
-                    } else if (action == MotionEvent.ACTION_MOVE) {
+                        if (handled) {
+                            v.setPressed(true);
+                            v.drawableHotspotChanged(event.getX(), event.getY());
+                        } else {
+                            v.setPressed(false);
+                        }
+                    } else if (action == MotionEvent.ACTION_MOVE && handled) {
                         v.drawableHotspotChanged(event.getX(), event.getY());
                     } else if (action == MotionEvent.ACTION_UP
                             || action == MotionEvent.ACTION_CANCEL) {
                         v.setPressed(false);
                     }
-                    return host.onVoicePttTouch(event);
+                    return handled;
                 });
         TerminalUiKit.addSpacedBarButton(row, pttChip);
 
@@ -3318,6 +3326,8 @@ final class TerminalKeyDockController {
                         pal,
                         att.displayName(),
                         pal.textPrimary,
+                        pal.textMuted,
+                        TextUtils.TruncateAt.MIDDLE,
                         "Close attachment preview",
                         v -> {
                             if (dialogRef[0] != null) {
@@ -3326,9 +3336,6 @@ final class TerminalKeyDockController {
                         });
         header.setBackgroundColor(pal.bgCarbon);
         header.setPadding(dp(20), dp(10), dp(8), dp(4));
-        if (header.getChildAt(0) instanceof TextView titleTv) {
-            titleTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        }
         AlertDialog.Builder builder =
                 new AlertDialog.Builder(activity, dialogTheme)
                         .setCustomTitle(header)

@@ -1036,6 +1036,27 @@ final class TerminalUiKit {
             String closeContentDesc,
             View.OnClickListener onClose) {
         ThemePalette pal = palette != null ? palette : ThemePalette.DARK;
+        return createModalHeaderRow(
+                context,
+                pal,
+                titleText,
+                titleColor,
+                pal.textMuted,
+                TextUtils.TruncateAt.END,
+                closeContentDesc,
+                onClose);
+    }
+
+    static LinearLayout createModalHeaderRow(
+            Context context,
+            ThemePalette palette,
+            String titleText,
+            int titleColor,
+            int closeColor,
+            TextUtils.TruncateAt titleEllipsize,
+            String closeContentDesc,
+            View.OnClickListener onClose) {
+        ThemePalette pal = palette != null ? palette : ThemePalette.DARK;
         LinearLayout headerRow = new LinearLayout(context);
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1046,7 +1067,7 @@ final class TerminalUiKit {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         title.setMaxLines(2);
-        title.setEllipsize(TextUtils.TruncateAt.END);
+        title.setEllipsize(titleEllipsize != null ? titleEllipsize : TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams titleLp =
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         titleLp.setMarginEnd(dp(context, 8));
@@ -1054,10 +1075,8 @@ final class TerminalUiKit {
 
         int btnSize = dp(context, MIN_TOUCH_TARGET_DP);
         TextView closeBtn =
-                createTopBarIconButton(context, "✕", pal.textMuted, closeContentDesc);
+                createTopBarIconButton(context, "✕", closeColor, closeContentDesc);
         closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        closeBtn.setClickable(true);
-        closeBtn.setFocusable(true);
         applyPressedRipple(closeBtn, pal, dp(context, 12));
         closeBtn.setOnClickListener(onClose);
         headerRow.addView(closeBtn, new LinearLayout.LayoutParams(btnSize, btnSize));
@@ -1250,8 +1269,8 @@ final class TerminalUiKit {
             Context context, ThemePalette palette) {
         int themeResId =
                 (palette != null && palette.isLight)
-                        ? android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
-                        : android.R.style.Theme_DeviceDefault_Dialog_Alert;
+                        ? android.R.style.Theme_Material_Light_Dialog_Alert
+                        : android.R.style.Theme_Material_Dialog_Alert;
         return new AlertDialog.Builder(context, themeResId);
     }
 
