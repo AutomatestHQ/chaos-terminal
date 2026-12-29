@@ -2508,7 +2508,241 @@ def check_brand(repo_root: Path, *, require_present: bool = False) -> list[str]:
             if re.search(r"\brecreate\s*\(", ocode):
                 errors.append("OAuthRedirectActivity.java: Activity.recreate() forbidden during PKCE flow")
 
+        errors.extend(_check_caliber_v2_chrome_invariants(pkg_rel, _read_java_confined))
+
     errors.extend(_check_caliber_duo_assets(repo_root))
+    return errors
+
+
+def _wcag_contrast_ratio(argb1: int, argb2: int) -> float:
+    def _rel_lum(argb: int) -> float:
+        def _lin(ch: int) -> float:
+            x = (ch & 0xFF) / 255.0
+            return x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4
+
+        return (
+            0.2126 * _lin(argb >> 16)
+            + 0.7152 * _lin(argb >> 8)
+            + 0.0722 * _lin(argb)
+        )
+
+    l1 = _rel_lum(argb1)
+    l2 = _rel_lum(argb2)
+    hi, lo = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _check_caliber_v2_chrome_invariants(pkg_rel: str, read_java_confined) -> list[str]:
+    """Enforce Cycle 5 Caliber v2.0 mature chrome, zero-duplicate drawer, contrast & 48dp X gates."""
+    errors: list[str] = []
+    file_cache: dict[str, str | None] = {}
+
+    def _read_cached(fname: str) -> str | None:
+        if fname not in file_cache:
+            file_cache[fname] = read_java_confined(f"{pkg_rel}/{fname}")
+        return file_cache[fname]
+
+    # 1. VerticalTabDrawerView: zero duplicate Local Shell controls, legacy header/legend, neutral borders.
+    drawer_code = _read_cached("VerticalTabDrawerView.java")
+    if drawer_code is not None:
+        drawer_no_str = _strip_java_comments_and_strings_preserving_lines(drawer_code)
+        for bad_str in ("LOCAL DEVICE", "+ Open Local Shell"):
+            if f'"{bad_str}"' in drawer_code:
+                errors.append(f"VerticalTabDrawerView.java: forbidden legacy UI string {bad_str!r}")
+        for bad_sym in ("statusLegendRow", "createLegendToken", "countPillView"):
+            if re.search(rf"\b{bad_sym}\b", drawer_no_str):
+                errors.append(f"VerticalTabDrawerView.java: forbidden legacy drawer symbol {bad_sym!r}")
+        local_calls = len(re.findall(r"\bcallback\s*\.\s*onNewLocalTerminal\s*\(\s*\)", drawer_no_str))
+        if local_calls != 1:
+            errors.append(
+                f"VerticalTabDrawerView.java: expected exactly 1 callback.onNewLocalTerminal() call, found {local_calls}"
+            )
+        quick_calls = len(re.findall(r"\bcallback\s*\.\s*onQuickNewTerminal\s*\(\s*\)", drawer_no_str))
+        if quick_calls != 1:
+            errors.append(
+                f"VerticalTabDrawerView.java: expected exactly 1 callback.onQuickNewTerminal() call, found {quick_calls}"
+            )
+        for bg_var in ("needsInputJumpBg", "newLocalBtnBg"):
+            stroke_calls: list[str] = []
+            for m_st in re.finditer(rf"\b{bg_var}\s*\.\s*setStroke\s*\(", drawer_no_str):
+                idx = m_st.end()
+                depth = 1
+                while idx < len(drawer_no_str) and depth > 0:
+                    ch = drawer_no_str[idx]
+                    if ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        depth -= 1
+                    idx += 1
+                stroke_calls.append(drawer_no_str[m_st.end() : idx - 1] if depth == 0 else "<unclosed>")
+            if len(stroke_calls) < 2:
+                errors.append(
+                    f"VerticalTabDrawerView.java: expected >= 2 {bg_var}.setStroke(...) calls, found {len(stroke_calls)}"
+                )
+            for stroke_args in stroke_calls:
+                if not re.fullmatch(r"\s*dp\s*\(\s*1\s*\)\s*,\s*(?:theme|next)\s*\.\s*border\s*", stroke_args):
+                    errors.append(
+                        f"VerticalTabDrawerView.java: {bg_var}.setStroke({stroke_args.strip()}) must use dp(1), theme|next.border"
+                    )
+
+    # 2. ThemePalette.DARK: SC 1.4.11 >= 3.0:1 jumpPillFill/border contrast & AA >= 4.5:1 pill text.
+    tp_code = _read_cached("ThemePalette.java")
+    if tp_code is not None:
+        m_dark = re.search(
+            r"\bpublic\s+static\s+final\s+ThemePalette\s+DARK\s*=\s*new\s+ThemePalette\s*\(([^;]+)\)\s*;",
+            tp_code,
+        )
+        if not m_dark:
+            errors.append("ThemePalette.java: missing ThemePalette.DARK initializer")
+        else:
+            dark_args = [a.strip() for a in m_dark.group(1).split(",") if a.strip()]
+            if len(dark_args) != 28:
+                errors.append(f"ThemePalette.java: ThemePalette.DARK arity {len(dark_args)} != 28")
+            else:
+                parsed_dark: dict[str, int] = {}
+                for name, idx in (
+                    ("bgVoid", 1),
+                    ("bgCarbon", 2),
+                    ("bgElevated", 3),
+                    ("border", 4),
+                    ("modOffBorder", 5),
+                    ("rawCyanTint", 8),
+                    ("jumpPillFill", 12),
+                    ("jumpPillText", 13),
+                ):
+                    hm = re.fullmatch(r"0[xX]([0-9A-Fa-f]{8})", dark_args[idx])
+                    if not hm:
+                        errors.append(f"ThemePalette.java: DARK.{name} is not an 8-hex ARGB literal ({dark_args[idx]!r})")
+                    else:
+                        val = int(hm.group(1), 16)
+                        if ((val >> 24) & 0xFF) != 0xFF:
+                            errors.append(f"ThemePalette.java: DARK.{name} must be opaque (0xFFxxxxxx)")
+                        else:
+                            parsed_dark[name] = val
+                dark_surfaces = ("bgVoid", "bgCarbon", "bgElevated", "rawCyanTint")
+                if "jumpPillFill" in parsed_dark:
+                    fill = parsed_dark["jumpPillFill"]
+                    for surf in dark_surfaces:
+                        if surf in parsed_dark:
+                            ratio = _wcag_contrast_ratio(fill, parsed_dark[surf])
+                            if ratio < 3.0:
+                                errors.append(
+                                    f"ThemePalette.java: DARK.jumpPillFill contrast vs {surf} = {ratio:.2f}:1 < 3.0:1 (SC 1.4.11)"
+                                )
+                    text_ratio = _wcag_contrast_ratio(0xFFFFFFFF, fill)
+                    if text_ratio < 4.5:
+                        errors.append(
+                            f"ThemePalette.java: #FFFFFF text on DARK.jumpPillFill = {text_ratio:.2f}:1 < 4.5:1 (AA)"
+                        )
+                    if "jumpPillText" in parsed_dark:
+                        pill_text_ratio = _wcag_contrast_ratio(parsed_dark["jumpPillText"], fill)
+                        if pill_text_ratio < 4.5:
+                            errors.append(
+                                f"ThemePalette.java: DARK.jumpPillText on DARK.jumpPillFill = {pill_text_ratio:.2f}:1 < 4.5:1 (AA)"
+                            )
+                for bname in ("border", "modOffBorder"):
+                    if bname in parsed_dark:
+                        for surf in dark_surfaces:
+                            if surf in parsed_dark:
+                                bratio = _wcag_contrast_ratio(parsed_dark[bname], parsed_dark[surf])
+                                if bratio < 3.0:
+                                    errors.append(
+                                        f"ThemePalette.java: DARK.{bname} contrast vs {surf} = {bratio:.2f}:1 < 3.0:1 (SC 1.4.11)"
+                                    )
+
+    # 3. TerminalKeyDockController: 3-size chrome typography (14f / 12.5f / 11f; 16f icon glyphs).
+    dock_code = _read_cached("TerminalKeyDockController.java")
+    if dock_code is not None:
+        dock_no_str = _strip_java_comments_and_strings_preserving_lines(dock_code)
+        allowed_chrome = {"11f", "12.5f", "14f"}
+        icon_views = {"lineAttachBtn", "removeBtn"}
+        sz_count = 0
+        for m_sz in re.finditer(
+            r"(?:([A-Za-z0-9_.\[\]]+)\s*\.\s*|\)\s*\.\s*|(?<![A-Za-z0-9_.]))setTextSize\s*\(([^)]+)\)",
+            dock_no_str,
+        ):
+            sz_count += 1
+            view_name = m_sz.group(1) or "<expr>"
+            bare_name = view_name.rsplit(".", 1)[-1]
+            raw_args = [p.strip() for p in m_sz.group(2).split(",")]
+            if len(raw_args) != 2 or raw_args[0] != "TypedValue.COMPLEX_UNIT_SP":
+                errors.append(
+                    f"TerminalKeyDockController.java: {view_name}.setTextSize({m_sz.group(2).strip()}) "
+                    "must use (TypedValue.COMPLEX_UNIT_SP, <size>)"
+                )
+                continue
+            sz_val = raw_args[1]
+            if bare_name in icon_views:
+                if sz_val != "16f":
+                    errors.append(
+                        f"TerminalKeyDockController.java: icon glyph {view_name}.setTextSize={sz_val} != 16f"
+                    )
+            elif sz_val not in allowed_chrome:
+                errors.append(
+                    f"TerminalKeyDockController.java: off-scale chrome size {sz_val} on {view_name} "
+                    "(allowed: 11f, 12.5f, 14f)"
+                )
+        if sz_count == 0:
+            errors.append("TerminalKeyDockController.java: expected at least one setTextSize call")
+
+    # 4. Explicit 48dp X dismiss buttons across TerminalUiKit and C3 sheets.
+    uikit_code = _read_cached("TerminalUiKit.java")
+    if uikit_code is not None:
+        m_touch = re.search(r"\bstatic\s+final\s+int\s+MIN_TOUCH_TARGET_DP\s*=\s*(\d+)\s*;", uikit_code)
+        if not m_touch or int(m_touch.group(1)) < 48:
+            errors.append("TerminalUiKit.java: MIN_TOUCH_TARGET_DP must be >= 48")
+        if not re.search(
+            r'createTopBarIconButton\s*\(\s*context\s*,\s*"✕"\s*,\s*closeColor\s*,\s*closeContentDesc\s*\)',
+            uikit_code,
+        ):
+            errors.append('TerminalUiKit.java: createModalHeaderRow must render "✕" via createTopBarIconButton')
+        if not re.search(
+            r"int\s+btnSize\s*=\s*dp\s*\(\s*context\s*,\s*MIN_TOUCH_TARGET_DP\s*\)\s*;[\s\S]{0,400}?"
+            r"headerRow\s*\.\s*addView\s*\(\s*closeBtn\s*,\s*new\s+LinearLayout\.LayoutParams\s*\(\s*btnSize\s*,\s*btnSize\s*\)\s*\)",
+            uikit_code,
+        ):
+            errors.append("TerminalUiKit.java: createModalHeaderRow closeBtn must be MIN_TOUCH_TARGET_DP x MIN_TOUCH_TARGET_DP")
+
+    shared_modal_descs: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("AguiInterruptApprovalSheet.java", ("Close approval sheet",)),
+        ("OverlayInspectorSheet.java", ("Close overlay inspector",)),
+        ("ReviewConfirmSheet.java", ("Close review confirmation",)),
+        ("VerticalTabDrawerView.java", ("Close session actions",)),
+        ("TerminalKeyDockController.java", ("Close attachment options", "Close attachment preview")),
+        (
+            "TerminalCopySheetController.java",
+            ("Close rename session dialog", "Close custom terminal dialog", "Close stop session dialog"),
+        ),
+    )
+    copy_code = _read_cached("TerminalCopySheetController.java")
+    for fname, descs in shared_modal_descs:
+        src = _read_cached(fname)
+        if src is None:
+            continue
+        for desc in descs:
+            if not re.search(
+                rf'createModalHeaderRow\s*\((?:(?!createModalHeaderRow\s*\()[^;]){{0,600}}?"{re.escape(desc)}"',
+                src,
+            ):
+                errors.append(f"{fname}: missing createModalHeaderRow dismiss button {desc!r}")
+
+    if copy_code is not None:
+        for desc in (
+            "Close context menu",
+            "Close paste preview",
+            "Close multi-line copy",
+            "Close agent question",
+        ):
+            if not re.search(
+                rf'\b(?P<btn>[A-Za-z_]\w*)\s*=\s*TerminalUiKit\s*\.\s*createTopBarIconButton\s*\(\s*'
+                rf'activity\s*,\s*"✕"\s*,\s*[^,()]+(?:\([^)]*\))?\s*,\s*"{re.escape(desc)}"\s*\)'
+                rf'(?:(?!createTopBarIconButton\s*\()[\s\S]){{0,400}}?'
+                rf'\baddView\s*\(\s*(?P=btn)\s*,\s*'
+                rf'new\s+LinearLayout\.LayoutParams\s*\(\s*dp\s*\(\s*48\s*\)\s*,\s*dp\s*\(\s*48\s*\)\s*\)\s*\)',
+                copy_code,
+            ):
+                errors.append(f'TerminalCopySheetController.java: missing 48dp "✕" dismiss button {desc!r}')
+
     return errors
 
 

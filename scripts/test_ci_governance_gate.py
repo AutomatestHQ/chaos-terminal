@@ -2135,6 +2135,241 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
         self.assertTrue(ng._is_in_scope("CLAUDE.md"))
         self.assertTrue(ng._is_in_scope(".clinerules"))
 
+    def test_caliber_v2_chrome_invariants_gate_and_regressions(self) -> None:
+        import shutil
+
+        pkg_rel = "android-app/src/main/java/io/shafthq/chaosterm/android"
+
+        def _make_reader(root: Path):
+            def _read(rel_path: str) -> str | None:
+                p = root / rel_path
+                if not p.is_file():
+                    return None
+                return cgg._strip_java_comments_preserving_lines(p.read_text(encoding="utf-8"))
+
+            return _read
+
+        self.assertEqual(cgg._check_caliber_v2_chrome_invariants(pkg_rel, _make_reader(REPO_ROOT)), [])
+
+        def _copy_pkg(dst: Path) -> Path:
+            src_pkg = REPO_ROOT / pkg_rel
+            dst_pkg = dst / pkg_rel
+            dst_pkg.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(src_pkg, dst_pkg)
+            return dst_pkg
+
+        # Negative 1: VerticalTabDrawerView duplicate Local Shell, legacy header/legend, non-neutral strokes.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            pkg = _copy_pkg(root)
+            drawer = pkg / "VerticalTabDrawerView.java"
+            txt = drawer.read_text(encoding="utf-8")
+            txt = txt.replace(
+                "callback.onNewLocalTerminal();",
+                "callback.onNewLocalTerminal(); callback.onNewLocalTerminal();",
+                1,
+            )
+            txt = txt.replace(
+                "needsInputJumpBg.setStroke(dp(1), theme.border);",
+                "needsInputJumpBg.setStroke(dp(1), theme.amber);",
+                1,
+            )
+            txt = txt.replace(
+                "newLocalBtnBg.setStroke(dp(1), theme.border);",
+                "newLocalBtnBg.setStroke(dp(1), theme.accentBlue);",
+                1,
+            )
+            txt += '\nString _dup = "LOCAL DEVICE";\nObject statusLegendRow = null;\n'
+            drawer.write_text(txt, encoding="utf-8")
+            errs = cgg._check_caliber_v2_chrome_invariants(pkg_rel, _make_reader(root))
+            for needle in (
+                "LOCAL DEVICE",
+                "statusLegendRow",
+                "callback.onNewLocalTerminal()",
+                "needsInputJumpBg",
+                "newLocalBtnBg",
+            ):
+                self.assertTrue(any(needle in e for e in errs), (needle, errs))
+
+        # Positive lambda single-expression setStroke(dp(1), theme.border) must not false-positive.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            pkg = _copy_pkg(root)
+            drawer = pkg / "VerticalTabDrawerView.java"
+            drawer.write_text(
+                drawer.read_text(encoding="utf-8")
+                + "\nRunnable _r = () -> needsInputJumpBg.setStroke(dp(1), theme.border);\n"
+                + "Consumer<View> _c = v -> apply(v, () -> newLocalBtnBg.setStroke(dp(1), next.border));\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(cgg._check_caliber_v2_chrome_invariants(pkg_rel, _make_reader(root)), [])
+
+        # Negative 2: ThemePalette.DARK jumpPillFill (#C4162A fails SC 1.4.11 < 3.0:1), low-contrast text, border vs rawCyanTint/bgCarbon, unparseable rawCyanTint still checks other pairs.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            pkg = _copy_pkg(root)
+            tp = pkg / "ThemePalette.java"
+            txt = tp.read_text(encoding="utf-8")
+            txt = txt.replace("0xFF0F172A, // bgCarbon", "0xFF1E293B, // bgCarbon", 1)
+            txt = txt.replace("0xFFE11D48, // jumpPillFill", "0xFFC4162A, // jumpPillFill", 1)
+            txt = txt.replace("0xFFFFFFFF, // jumpPillText", "0xFF64748B, // jumpPillText", 1)
+            txt = txt.replace("0xFF64748B, // border", "0xFF627287, // border", 1)
+            txt = txt.replace("0xFF64748B, // modOffBorder", "0xFF627287, // modOffBorder", 1)
+            tp.write_text(txt, encoding="utf-8")
+            errs = cgg._check_caliber_v2_chrome_invariants(pkg_rel, _make_reader(root))
+            self.assertTrue(any("DARK.jumpPillFill contrast vs bgVoid" in e for e in errs), errs)
+            self.assertTrue(any("DARK.jumpPillFill contrast vs bgCarbon" in e for e in errs), errs)
+            self.assertTrue(any("DARK.jumpPillFill contrast vs bgElevated" in e for e in errs), errs)
+            self.assertTrue(any("DARK.jumpPillText" in e for e in errs), errs)
+            self.assertTrue(any("DARK.border contrast vs rawCyanTint" in e for e in errs), errs)
+            self.assertTrue(any("DARK.border contrast vs bgCarbon" in e for e in errs), errs)
+            self.assertTrue(any("DARK.modOffBorder contrast vs rawCyanTint" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            pkg = _copy_pkg(root)
+            tp = pkg / "ThemePalette.java"
+            txt = tp.read_text(encoding="utf-8")
+            txt = txt.replace("0xFF1E293B, // rawCyanTint", "BAD_TINT, // rawCyanTint", 1)
+            txt = txt.replace("0xFFE11D48, // jumpPillFill", "0xFFC4162A, // jumpPillFill", 1)
+            tp.write_text(txt, encoding="utf-8")
+            errs = cgg._check_caliber_v2_chrome_invariants(pkg_rel, _make_reader(root))
+            self.assertTrue(any("DARK.rawCyanTint" in e for e in errs), errs)
+            self.assertTrue(any("DARK.jumpPillFill contrast vs bgVoid" in e for e in errs), errs)
+
+        # Negative 3: ThemePalette.DARK missing initializer fails closed; comments do not spoof.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            pkg = _copy_pkg(root)
+            tp = pkg / "ThemePalette.java"
+            tp.write_text(
+                "// public static final ThemePalette DARK = new ThemePalette("
+                + ", ".join(["0xFF0F172A"] * 28)
+                + ");\npublic final class ThemePalette {}\n",
+                encoding="utf-8",
+            )
+            errs = cgg._check_caliber_v2_chrome_invariants(pkg_rel, _make_reader(root))
+            self.assertTrue(any("missing ThemePalette.DARK initializer" in e for e in errs), errs)
+
+        # Negative 4: TerminalKeyDockController off-scale typography, this.<icon>, cast/bare receiver, missing SP unit.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            pkg = _copy_pkg(root)
+            dock = pkg / "TerminalKeyDockController.java"
+            txt = dock.read_text(encoding="utf-8")
+            txt = txt.replace(
+                "armedChordHudLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);",
+                "armedChordHudLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);",
+                1,
+            )
+            txt = txt.replace(
+                "removeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);",
+                "this.removeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);",
+                1,
+            )
+            txt = txt.replace(
+                "rawLiveStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);",
+                "rawLiveStatusView.setTextSize(11f);",
+                1,
+            )
+            txt += '\n((TextView) v).setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);\n// bad.setTextSize(99f);\nString _s = "other.setTextSize(99f)";\n'
+            dock.write_text(txt, encoding="utf-8")
+            errs = cgg._check_caliber_v2_chrome_invariants(pkg_rel, _make_reader(root))
+            self.assertTrue(any("off-scale chrome size 13f" in e for e in errs), errs)
+            self.assertTrue(any("icon glyph this.removeBtn.setTextSize=15f" in e for e in errs), errs)
+            self.assertTrue(any("rawLiveStatusView.setTextSize(11f)" in e for e in errs), errs)
+            self.assertTrue(any("off-scale chrome size 18f" in e for e in errs), errs)
+            self.assertFalse(any("99f" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            pkg = _copy_pkg(root)
+            (pkg / "TerminalKeyDockController.java").write_text("final class TerminalKeyDockController {}\n", encoding="utf-8")
+            errs = cgg._check_caliber_v2_chrome_invariants(pkg_rel, _make_reader(root))
+            self.assertTrue(any("expected at least one setTextSize call" in e for e in errs), errs)
+
+        # Negative 5: C3 sheet 48dp X dismiss buttons, ';' boundary, var binding & MIN_TOUCH_TARGET_DP.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            pkg = _copy_pkg(root)
+            uikit = pkg / "TerminalUiKit.java"
+            uikit.write_text(
+                uikit.read_text(encoding="utf-8").replace("MIN_TOUCH_TARGET_DP = 48;", "MIN_TOUCH_TARGET_DP = 40;", 1),
+                encoding="utf-8",
+            )
+            approval = pkg / "AguiInterruptApprovalSheet.java"
+            approval.write_text(
+                approval.read_text(encoding="utf-8").replace('"Close approval sheet"', '"Dismiss"'),
+                encoding="utf-8",
+            )
+            copy_ctrl = pkg / "TerminalCopySheetController.java"
+            copy_txt = copy_ctrl.read_text(encoding="utf-8")
+            copy_txt = copy_txt.replace(
+                "headerRow.addView(closeBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));",
+                "headerRow.addView(closeBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));",
+                1,
+            )
+            copy_txt = copy_txt.replace(
+                '"Close rename session dialog"',
+                '"Dismiss"; String _decoy = "Close rename session dialog"',
+                1,
+            )
+            copy_txt = copy_txt.replace(
+                "TextView closeXBtn =",
+                "TextView wrongBtn =",
+                1,
+            )
+            copy_ctrl.write_text(copy_txt, encoding="utf-8")
+            errs = cgg._check_caliber_v2_chrome_invariants(pkg_rel, _make_reader(root))
+            self.assertTrue(any("MIN_TOUCH_TARGET_DP must be >= 48" in e for e in errs), errs)
+            self.assertTrue(any("Close approval sheet" in e for e in errs), errs)
+            self.assertTrue(any("Close paste preview" in e for e in errs), errs)
+            self.assertTrue(any("Close rename session dialog" in e for e in errs), errs)
+            self.assertTrue(any("Close agent question" in e for e in errs), errs)
+
+        # Negative 6: Missing files are read at most once (check_brand emits 1 error per missing file).
+        seen_reads: list[str] = []
+
+        def _counting_missing_reader(rel_path: str) -> str | None:
+            seen_reads.append(rel_path)
+            return None
+
+        self.assertEqual(cgg._check_caliber_v2_chrome_invariants(pkg_rel, _counting_missing_reader), [])
+        self.assertEqual(len(seen_reads), len(set(seen_reads)), seen_reads)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            shutil.copytree(REPO_ROOT / "docs" / "brand", root / "docs" / "brand")
+            shutil.copytree(REPO_ROOT / "docs" / "assets", root / "docs" / "assets")
+            shutil.copytree(REPO_ROOT / "android-app" / "src" / "main" / "res", root / "android-app" / "src" / "main" / "res")
+            shutil.copytree(REPO_ROOT / "android-app" / "src" / "main" / "java", root / "android-app" / "src" / "main" / "java")
+            shutil.copy2(
+                REPO_ROOT / "android-app" / "src" / "main" / "AndroidManifest.xml",
+                root / "android-app" / "src" / "main" / "AndroidManifest.xml",
+            )
+            (root / pkg_rel / "VerticalTabDrawerView.java").unlink()
+            brand_errs = cgg.check_brand(root, require_present=True)
+            drawer_errs = [e for e in brand_errs if "VerticalTabDrawerView.java" in e]
+            self.assertEqual(len(drawer_errs), 1, drawer_errs)
+
+        # Positive 7: Harmless local var rename & color helper call still pass inline 48dp X gate.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            pkg = _copy_pkg(root)
+            copy_ctrl = pkg / "TerminalCopySheetController.java"
+            copy_txt = copy_ctrl.read_text(encoding="utf-8")
+            copy_txt = copy_txt.replace("closeXBtn", "dismissBtn").replace(
+                'activity, "✕", pal.textMuted, "Close agent question"',
+                'activity, "✕", resolveMuted(pal), "Close agent question"',
+            )
+            copy_ctrl.write_text(copy_txt, encoding="utf-8")
+            self.assertEqual(cgg._check_caliber_v2_chrome_invariants(pkg_rel, _make_reader(root)), [])
+
+        # Positive 7: Valid WCAG contrast math sanity check against known Cycle 2 values.
+        self.assertGreaterEqual(cgg._wcag_contrast_ratio(0xFFE11D48, 0xFF0F172A), 3.79)
+        self.assertGreaterEqual(cgg._wcag_contrast_ratio(0xFFFFFFFF, 0xFFE11D48), 4.69)
+        self.assertLess(cgg._wcag_contrast_ratio(0xFFC4162A, 0xFF0F172A), 3.0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
