@@ -1088,9 +1088,19 @@ public final class MainActivity extends Activity
     }
 
     public void showTrackedDialog(final Dialog dialog, final Runnable onDismiss) {
+        final boolean[] dismissFired = new boolean[1];
+        final Runnable runOnceOnDismiss =
+                onDismiss == null
+                        ? null
+                        : () -> {
+                            if (!dismissFired[0]) {
+                                dismissFired[0] = true;
+                                onDismiss.run();
+                            }
+                        };
         if (dialog == null || isFinishing() || isDestroyed()) {
-            if (dialog != null && onDismiss != null) {
-                onDismiss.run();
+            if (dialog != null && runOnceOnDismiss != null) {
+                runOnceOnDismiss.run();
             }
             return;
         }
@@ -1117,14 +1127,28 @@ public final class MainActivity extends Activity
                             settingsController.clearActiveSettingsRefreshHook();
                         }
                     }
-                    if (onDismiss != null) {
-                        onDismiss.run();
+                    if (runOnceOnDismiss != null) {
+                        runOnceOnDismiss.run();
                     }
                 });
         TerminalUiKit.applyWindowPrivacy(dialog.getWindow(), screenPrivacyEnabled);
         try {
             dialog.show();
-            if (activeModalDialog == dialog && dialog.isShowing()) {
+        } catch (RuntimeException ignored) {
+            detachActiveModalFocusListener(dialog);
+            if (activeModalDialog == dialog) {
+                activeModalDialog = null;
+                if (settingsController != null) {
+                    settingsController.clearActiveSettingsRefreshHook();
+                }
+            }
+            if (runOnceOnDismiss != null) {
+                runOnceOnDismiss.run();
+            }
+            return;
+        }
+        if (activeModalDialog == dialog && dialog.isShowing()) {
+            try {
                 Window dialogWindow = dialog.getWindow();
                 View decor = dialogWindow != null ? dialogWindow.getDecorView() : null;
                 if (decor != null && decor.getViewTreeObserver().isAlive()) {
@@ -1139,17 +1163,8 @@ public final class MainActivity extends Activity
                     activeModalFocusListener = focusListener;
                     decor.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
                 }
-            }
-        } catch (RuntimeException ignored) {
-            detachActiveModalFocusListener(dialog);
-            if (activeModalDialog == dialog) {
-                activeModalDialog = null;
-                if (settingsController != null) {
-                    settingsController.clearActiveSettingsRefreshHook();
-                }
-            }
-            if (onDismiss != null) {
-                onDismiss.run();
+            } catch (RuntimeException ignored) {
+                detachActiveModalFocusListener(dialog);
             }
         }
     }
@@ -2321,13 +2336,15 @@ public final class MainActivity extends Activity
     }
 
     private void dismissOverlayInspectorIfShown() {
-        if (overlayInspectorDialog != null && overlayInspectorDialog.isShowing()) {
+        Dialog sheet = overlayInspectorDialog;
+        overlayInspectorDialog = null;
+        if (sheet != null && sheet.isShowing()) {
             try {
-                overlayInspectorDialog.dismiss();
+                sheet.dismiss();
             } catch (RuntimeException ignored) {
             }
         }
-        overlayInspectorDialog = null;
+        OverlayInspectorSheet.clearLive(sheet);
     }
 
     private void rebuildCompanionOverlayLabel() {
@@ -3284,6 +3301,7 @@ public final class MainActivity extends Activity
                                     pathDialogRef[0].dismiss();
                                 }
                             });
+            pathHeader.setBackgroundColor(pal.bgCarbon);
             pathHeader.setPadding(
                     TerminalUiKit.dp(this, 20),
                     TerminalUiKit.dp(this, 14),
@@ -3338,6 +3356,7 @@ public final class MainActivity extends Activity
                                 linkDialogRef[0].dismiss();
                             }
                         });
+        linkHeader.setBackgroundColor(linkPal.bgCarbon);
         linkHeader.setPadding(
                 TerminalUiKit.dp(this, 20),
                 TerminalUiKit.dp(this, 14),

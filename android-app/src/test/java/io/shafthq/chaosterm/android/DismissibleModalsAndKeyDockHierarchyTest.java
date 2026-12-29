@@ -310,27 +310,20 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
                         .find())
                 .as("%s", "AuthAndLockScreensController must not use raw AlertDialog.Builder")
                 .isFalse();
-        assertModalHeaderAlertDialog(
-                auth,
-                "Close host pairing dialog",
-                "dialogRef[0].dismiss();",
-                "pal.textMuted",
-                "TextUtils.TruncateAt.END");
-        Assertions.assertThat(auth.contains("TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)")).isTrue();
-        Assertions.assertThat(auth.contains("dialogRef[0] = dialog;")).isTrue();
-        Assertions.assertThat(auth.contains("host.showTrackedDialog(dialog);")).isTrue();
-        assertModalHeaderAlertDialog(
-                auth,
-                "Close keystore activation dialog",
-                "dialogRef[0].dismiss();",
-                "pal.textMuted",
-                "TextUtils.TruncateAt.END");
-        assertModalHeaderAlertDialog(
-                auth,
-                "Close provisioning dialog",
-                "dialogRef[0].dismiss();",
-                "pal.textMuted",
-                "TextUtils.TruncateAt.END");
+        String[][] authDialogs = {
+            {"void\\s+confirmAndApplyExternalPairingUri\\s*\\(", "Close host pairing dialog"},
+            {"void\\s+showOneTimeSerialActivationDialog\\s*\\(\\s*\\)", "Close keystore activation dialog"},
+            {"void\\s+showProvisioningDialog\\s*\\(\\s*\\)", "Close provisioning dialog"}
+        };
+        for (String[] spec : authDialogs) {
+            String method = extractBracedBlockRegex(auth, spec[0]);
+            assertModalHeaderAlertDialog(
+                    method, spec[1], "dialogRef[0].dismiss();", "pal.textMuted", "TextUtils.TruncateAt.END");
+            Assertions.assertThat(method.contains("header.setBackgroundColor(pal.bgCarbon);")).isTrue();
+            Assertions.assertThat(method.contains("TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)")).isTrue();
+            Assertions.assertThat(method.contains("dialogRef[0] = dialog;")).isTrue();
+            Assertions.assertThat(method.contains("host.showTrackedDialog(dialog);")).isTrue();
+        }
 
         String main = stripComments(readMain("MainActivity.java"));
         Assertions.assertThat(Pattern.compile("new\\s+(?:android\\.app\\.)?AlertDialog\\.Builder\\s*\\(")
@@ -350,6 +343,8 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
                 "linkDialogRef[0].dismiss();",
                 "linkPal.textMuted",
                 "TextUtils.TruncateAt.END");
+        Assertions.assertThat(main.contains("pathHeader.setBackgroundColor(pal.bgCarbon);")).isTrue();
+        Assertions.assertThat(main.contains("linkHeader.setBackgroundColor(linkPal.bgCarbon);")).isTrue();
         Assertions.assertThat(main.contains("TerminalUiKit.newThemedAlertDialogBuilder(this, pal)")).isTrue();
         Assertions.assertThat(main.contains("TerminalUiKit.newThemedAlertDialogBuilder(this, linkPal)")).isTrue();
         Assertions.assertThat(main.contains("pathDialogRef[0] = pathDialog;")).isTrue();
@@ -364,15 +359,21 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
         Assertions.assertThat(overlayOpen.contains("overlayInspectorDialog = null;")).isTrue();
         Assertions.assertThat(overlayOpen.contains("showTrackedDialog(")).isTrue();
 
+        String dismissOverlay =
+                extractBracedBlockRegex(
+                        main, "private\\s+void\\s+dismissOverlayInspectorIfShown\\s*\\(\\s*\\)");
+        Assertions.assertThat(dismissOverlay.contains("OverlayInspectorSheet.clearLive(sheet);")).isTrue();
+
         String showTracked =
                 extractBracedBlockRegex(
                         main,
                         "public\\s+void\\s+showTrackedDialog\\s*\\(\\s*final\\s+Dialog\\s+dialog\\s*,\\s*final\\s+Runnable\\s+onDismiss\\s*\\)");
+        Assertions.assertThat(showTracked.contains("dismissFired[0] = true;")).isTrue();
         Assertions.assertThat(
-                        Pattern.compile("if\\s*\\(\\s*dialog\\s*!=\\s*null\\s*&&\\s*onDismiss\\s*!=\\s*null\\s*\\)\\s*\\{\\s*onDismiss\\.run\\(\\);")
+                        Pattern.compile("if\\s*\\(\\s*dialog\\s*!=\\s*null\\s*&&\\s*runOnceOnDismiss\\s*!=\\s*null\\s*\\)\\s*\\{\\s*runOnceOnDismiss\\.run\\(\\);")
                                 .matcher(showTracked)
                                 .find())
-                .as("%s", "showTrackedDialog early return must invoke onDismiss for non-null dialog")
+                .as("%s", "showTrackedDialog early return must invoke runOnceOnDismiss for non-null dialog")
                 .isTrue();
         int showIdx = showTracked.indexOf("dialog.show();");
         Assertions.assertThat(showIdx).isGreaterThan(0);
@@ -380,7 +381,15 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
                 extractBracedBlockRegex(
                         showTracked.substring(showIdx),
                         "catch\\s*\\(\\s*RuntimeException\\s+ignored\\s*\\)");
-        Assertions.assertThat(catchBlock.contains("onDismiss.run();")).isTrue();
+        Assertions.assertThat(catchBlock.contains("runOnceOnDismiss.run();")).isTrue();
+        Assertions.assertThat(catchBlock.contains("return;")).isTrue();
+        int focusIdx = showTracked.indexOf("addOnWindowFocusChangeListener(focusListener);");
+        Assertions.assertThat(focusIdx).isGreaterThan(showIdx);
+        String focusCatch =
+                extractBracedBlockRegex(
+                        showTracked.substring(focusIdx),
+                        "catch\\s*\\(\\s*RuntimeException\\s+ignored\\s*\\)");
+        Assertions.assertThat(focusCatch.contains("runOnceOnDismiss")).isFalse();
 
         String onDestroy =
                 extractBracedBlockRegex(main, "protected\\s+void\\s+onDestroy\\s*\\(\\s*\\)");
@@ -438,6 +447,7 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
                 }
                 if ("cappedHeaderDp".equals(sizeExpr)) {
                     Assertions.assertThat(unit).isEqualTo("TypedValue.COMPLEX_UNIT_DIP");
+                    Assertions.assertThat(src.contains("float cappedHeaderDp = TerminalUiKit.cappedTopBarBadgeTextDp(11f, fontScale, 11.5f);")).isTrue();
                     continue;
                 }
                 Assertions.assertThat(unit).isEqualTo("TypedValue.COMPLEX_UNIT_SP");
@@ -458,6 +468,22 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
         int depth = 0;
         for (int i = openIdx; i < src.length(); i++) {
             char c = src.charAt(i);
+            if (c == '"' || c == '\'') {
+                char q = c;
+                i++;
+                while (i < src.length()) {
+                    char ch = src.charAt(i);
+                    if (ch == '\\' && i + 1 < src.length()) {
+                        i += 2;
+                        continue;
+                    }
+                    if (ch == q) {
+                        break;
+                    }
+                    i++;
+                }
+                continue;
+            }
             if (c == '(') {
                 depth++;
             } else if (c == ')') {

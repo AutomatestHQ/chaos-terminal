@@ -124,7 +124,7 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
         String drawerSrc = readMainSource("VerticalTabDrawerView.java");
         Assertions.assertThat(drawerSrc.contains("theme.statusRunningFg()")).isTrue();
         Assertions.assertThat(drawerSrc.contains("theme.statusRunningStroke()")).isTrue();
-        Assertions.assertThat(Pattern.compile("working\\s*\\?\\s*theme\\.accentCyan").matcher(drawerSrc).find()).as("%s", "Drawer running dotColor must use semantic statusRunningFg instead of silver-white accentCyan").isFalse();
+        Assertions.assertThat(Pattern.compile("working\\s*\\?\\s*theme\\.accentCyan").matcher(drawerSrc).find()).as("%s", "Drawer running dotColor must use semantic statusRunningDot instead of silver-white accentCyan").isFalse();
 
         String copySheetSrc = readMainSource("TerminalCopySheetController.java");
         Assertions.assertThat(Pattern.compile(

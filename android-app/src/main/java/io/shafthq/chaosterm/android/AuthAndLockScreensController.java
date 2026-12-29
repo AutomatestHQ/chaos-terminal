@@ -596,6 +596,7 @@ final class AuthAndLockScreensController {
                                 dialogRef[0].dismiss();
                             }
                         });
+        header.setBackgroundColor(pal.bgCarbon);
         header.setPadding(dp(20), dp(14), dp(8), dp(6));
         AlertDialog.Builder dialogBuilder =
                 TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)
@@ -917,6 +918,7 @@ final class AuthAndLockScreensController {
                                 dialogRef[0].dismiss();
                             }
                         });
+        header.setBackgroundColor(pal.bgCarbon);
         header.setPadding(dp(20), dp(14), dp(8), dp(6));
         AlertDialog dialog =
                 TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)
@@ -981,6 +983,7 @@ final class AuthAndLockScreensController {
                                 dialogRef[0].dismiss();
                             }
                         });
+        header.setBackgroundColor(pal.bgCarbon);
         header.setPadding(dp(20), dp(14), dp(8), dp(6));
         AlertDialog dialog =
                 TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)
