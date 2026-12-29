@@ -1280,13 +1280,12 @@ public final class VerticalTabDrawerView extends FrameLayout {
 
     static boolean shouldRecomputeDefaultTitle(
             boolean initialized,
-            boolean hasCustom,
+            String cachedDefaultTitle,
             String cachedRawDisplayTitle,
             String nextRawDisplayTitle) {
-        if (hasCustom) {
-            return false;
-        }
-        return !initialized || !Objects.equals(cachedRawDisplayTitle, nextRawDisplayTitle);
+        return !initialized
+                || cachedDefaultTitle == null
+                || !Objects.equals(cachedRawDisplayTitle, nextRawDisplayTitle);
     }
 
     private void bindSessionCardHolder(
@@ -1304,12 +1303,11 @@ public final class VerticalTabDrawerView extends FrameLayout {
             title = customName;
         } else {
             String rawDisplayTitle = session.displayTitle();
-            if (holder.lastDefaultTitle == null
-                    || shouldRecomputeDefaultTitle(
-                            holder.initialized,
-                            false,
-                            holder.lastRawDisplayTitle,
-                            rawDisplayTitle)) {
+            if (shouldRecomputeDefaultTitle(
+                    holder.initialized,
+                    holder.lastDefaultTitle,
+                    holder.lastRawDisplayTitle,
+                    rawDisplayTitle)) {
                 holder.lastDefaultTitle = stripRedundantUuidSuffix(rawDisplayTitle);
                 holder.lastRawDisplayTitle = rawDisplayTitle;
             }
@@ -1662,6 +1660,30 @@ public final class VerticalTabDrawerView extends FrameLayout {
         return first;
     }
 
+    static boolean sameGroupedHostEntries(
+            Map<String, List<ServerProfileStore.HostProfile>> a,
+            Map<String, List<ServerProfileStore.HostProfile>> b) {
+        if (a == b) {
+            return true;
+        }
+        if (a == null || b == null || a.size() != b.size()) {
+            return false;
+        }
+        Iterator<Map.Entry<String, List<ServerProfileStore.HostProfile>>> itA =
+                a.entrySet().iterator();
+        Iterator<Map.Entry<String, List<ServerProfileStore.HostProfile>>> itB =
+                b.entrySet().iterator();
+        while (itA.hasNext() && itB.hasNext()) {
+            Map.Entry<String, List<ServerProfileStore.HostProfile>> ea = itA.next();
+            Map.Entry<String, List<ServerProfileStore.HostProfile>> eb = itB.next();
+            if (!Objects.equals(ea.getKey(), eb.getKey())
+                    || !Objects.equals(ea.getValue(), eb.getValue())) {
+                return false;
+            }
+        }
+        return !itA.hasNext() && !itB.hasNext();
+    }
+
     public void renderHostProfiles(
             Map<String, List<ServerProfileStore.HostProfile>> groupedByOs,
             String activeProfileId) {
@@ -1697,7 +1719,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 && lastHostsTheme == theme
                 && hostsGroupContainer.getVisibility() == View.VISIBLE
                 && Objects.equals(lastActiveProfileId, nextActiveProfileId)
-                && Objects.equals(lastGroupedHosts, nextGrouped)) {
+                && sameGroupedHostEntries(lastGroupedHosts, nextGrouped)) {
             if (hostsExpandedList.getChildCount() > 0) {
                 hostsExpandedList.removeAllViews();
             }

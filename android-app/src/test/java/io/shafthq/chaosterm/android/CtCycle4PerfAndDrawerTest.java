@@ -7,7 +7,9 @@ import io.shafthq.chaosterm.core.TerminalScrollController.ScrollAnchor;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.RandomAccess;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.assertj.core.api.Assertions;
@@ -64,6 +66,12 @@ public final class CtCycle4PerfAndDrawerTest {
         int resolved = TerminalScrollController.resolveAnchoredIndex(view, anchor);
         Assertions.assertThat(resolved).isEqualTo(500);
 
+        sizeRef.set(2);
+        Assertions.assertThatThrownBy(() -> view.get(-1))
+                .isInstanceOf(IndexOutOfBoundsException.class);
+        Assertions.assertThatThrownBy(() -> view.get(2))
+                .isInstanceOf(IndexOutOfBoundsException.class);
+
         sizeRef.set(-3);
         Assertions.assertThat(view.size()).isEqualTo(0);
         Assertions.assertThat(view.isEmpty()).isTrue();
@@ -85,20 +93,44 @@ public final class CtCycle4PerfAndDrawerTest {
     public void testDrawerDefaultTitleRecomputeHelper() {
         Assertions.assertThat(
                         VerticalTabDrawerView.shouldRecomputeDefaultTitle(
-                                false, false, "shell-12345678", "shell-12345678"))
+                                false, "shell", "shell-12345678", "shell-12345678"))
                 .isTrue();
         Assertions.assertThat(
                         VerticalTabDrawerView.shouldRecomputeDefaultTitle(
-                                true, false, "shell-12345678", "shell-12345678"))
-                .isFalse();
-        Assertions.assertThat(
-                        VerticalTabDrawerView.shouldRecomputeDefaultTitle(
-                                true, false, "shell-12345678", "build-abcdef01"))
+                                true, null, "shell-12345678", "shell-12345678"))
                 .isTrue();
         Assertions.assertThat(
                         VerticalTabDrawerView.shouldRecomputeDefaultTitle(
-                                false, true, null, "shell-12345678"))
+                                true, "shell", "shell-12345678", "shell-12345678"))
                 .isFalse();
+        Assertions.assertThat(
+                        VerticalTabDrawerView.shouldRecomputeDefaultTitle(
+                                true, "shell", "shell-12345678", "build-abcdef01"))
+                .isTrue();
+    }
+
+    @Test
+    public void testSameGroupedHostEntriesPreservesOrder() {
+        ServerProfileStore.HostProfile linux =
+                new ServerProfileStore.HostProfile(
+                        "linux-1", "Linux Box", ServerProfileStore.OS_LINUX, "", 9443, "", "aa".repeat(32), "", 1L);
+        ServerProfileStore.HostProfile mac =
+                new ServerProfileStore.HostProfile(
+                        "mac-1", "Mac Box", ServerProfileStore.OS_MACOS, "", 9443, "", "bb".repeat(32), "", 2L);
+        Map<String, List<ServerProfileStore.HostProfile>> a = new LinkedHashMap<>();
+        a.put("Linux", Collections.singletonList(linux));
+        a.put("macOS", Collections.singletonList(mac));
+        Map<String, List<ServerProfileStore.HostProfile>> same = new LinkedHashMap<>();
+        same.put("Linux", Collections.singletonList(linux));
+        same.put("macOS", Collections.singletonList(mac));
+        Map<String, List<ServerProfileStore.HostProfile>> reordered = new LinkedHashMap<>();
+        reordered.put("macOS", Collections.singletonList(mac));
+        reordered.put("Linux", Collections.singletonList(linux));
+
+        Assertions.assertThat(VerticalTabDrawerView.sameGroupedHostEntries(a, same)).isTrue();
+        Assertions.assertThat(VerticalTabDrawerView.sameGroupedHostEntries(a, reordered)).isFalse();
+        Assertions.assertThat(VerticalTabDrawerView.sameGroupedHostEntries(a, Collections.emptyMap())).isFalse();
+        Assertions.assertThat(VerticalTabDrawerView.sameGroupedHostEntries(a, null)).isFalse();
     }
 
     @Test
@@ -125,5 +157,9 @@ public final class CtCycle4PerfAndDrawerTest {
         Assertions.assertThat(drawerSrc.contains("shouldRecomputeDefaultTitle(")).isTrue();
         Assertions.assertThat(drawerSrc.contains("stateLabelInputsChanged")).isTrue();
         Assertions.assertThat(drawerSrc.contains("hostsExpandedList.getChildCount() > 0")).isTrue();
+        Assertions.assertThat(drawerSrc.contains("sameGroupedHostEntries(")).isTrue();
+        Assertions.assertThat(vszSrc.contains("formatGeometrySyncLabelText(")).isTrue();
+        Assertions.assertThat(vszSrc.contains("syncJumpPillUi(ctrl, isActiveInAltScreen())")).isFalse();
+        Assertions.assertThat(vszSrc.contains("syncJumpPillUi(ctrl, ctrl.inAltScreen())")).isTrue();
     }
 }

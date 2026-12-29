@@ -70,35 +70,39 @@ public final class CtMegaRemainingGapsTest {
     @Test
     public void oversizedHistoryCheckStaysDeterministicWithConcurrentPoolActivity() throws Exception {
         AtomicBoolean running = new AtomicBoolean(true);
+        AtomicInteger noiseCycles = new AtomicInteger(0);
         AtomicReference<Throwable> workerError = new AtomicReference<>();
-        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch firstCycle = new CountDownLatch(1);
         Thread noise =
                 new Thread(
                         () -> {
-                            started.countDown();
                             try {
                                 while (running.get()) {
                                     PageChunk c = PageChunk.acquire();
                                     PageChunk.release(c);
+                                    if (noiseCycles.incrementAndGet() == 1) {
+                                        firstCycle.countDown();
+                                    }
                                 }
                             } catch (Throwable t) {
                                 workerError.compareAndSet(null, t);
+                                firstCycle.countDown();
                             }
                         },
                         "pagechunk-pool-noise");
         noise.setDaemon(true);
         noise.start();
         try {
-            Assertions.assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            Assertions.assertThat(firstCycle.await(5, TimeUnit.SECONDS)).isTrue();
             for (int i = 0; i < 5; i++) {
                 assertOversizedHistoryPagesNotReturnedToPool();
             }
         } finally {
             running.set(false);
-            noise.interrupt();
             noise.join(5_000L);
         }
         Assertions.assertThat(noise.isAlive()).as("%s", "noise worker must stop cleanly").isFalse();
+        Assertions.assertThat(noiseCycles.get()).isGreaterThanOrEqualTo(1);
         Assertions.assertThat(workerError.get()).isNull();
     }
 

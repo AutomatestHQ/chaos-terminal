@@ -365,6 +365,7 @@ final class ViewportScrollAndZoomController {
     private String lastUltrawideSyncPtyText = null;
     private boolean partialReplayInlineActive = false;
     private int lastUltrawideSrvCols = 80;
+    private int lastUltrawideSrvRows = 24;
     private Runnable onUltrawideVisibilityChangedCallback = null;
     private TextView jumpLatestButton;
     private String lastJumpPillText = null;
@@ -537,6 +538,10 @@ final class ViewportScrollAndZoomController {
 
         @Override
         public StyledLine get(int index) {
+            int n = size();
+            if (index < 0 || index >= n) {
+                throw new IndexOutOfBoundsException("Index " + index + " out of bounds for length " + n);
+            }
             return itemGetter.apply(index);
         }
 
@@ -1011,14 +1016,14 @@ final class ViewportScrollAndZoomController {
                                     && ctrl.isFollowingTail()) {
                                 applyScrollAction(ctrl.onViewportHeightOrFontChanged());
                             } else {
-                                syncJumpPillUi(ctrl, isActiveInAltScreen());
+                                syncJumpPillUi(ctrl, ctrl.inAltScreen());
                             }
                             return;
                         }
                         if (programmaticSmoothScrollActive
                                 && !activeListTouchDown
                                 && !userTouchGestureArmedFling) {
-                            syncJumpPillUi(ctrl, isActiveInAltScreen());
+                            syncJumpPillUi(ctrl, ctrl.inAltScreen());
                             return;
                         }
                         boolean rawAtBottom = isListViewAtExactPixelBottom(view);
@@ -1065,7 +1070,9 @@ final class ViewportScrollAndZoomController {
         }
         this.partialReplayInlineActive = active;
         if (ultrawideSyncText != null && isUltrawideSyncStripVisible()) {
-            String nextText = formatUltrawideSyncLabelText(lastUltrawideSrvCols, active);
+            String nextText =
+                    formatGeometrySyncLabelText(
+                            lastUltrawideSrvCols, lastUltrawideSrvRows, basePhoneCols, active);
             if (!Objects.equals(lastUltrawideSyncText, nextText)) {
                 lastUltrawideSyncText = nextText;
                 ultrawideSyncText.setText(nextText);
@@ -2025,6 +2032,7 @@ final class ViewportScrollAndZoomController {
 
         if (ultrawideSyncStrip != null) {
             lastUltrawideSrvCols = srvCols;
+            lastUltrawideSrvRows = srvRows;
             boolean wasVisible = (ultrawideSyncStrip.getVisibility() == View.VISIBLE);
             boolean shouldShow =
                     viewportMeasured
