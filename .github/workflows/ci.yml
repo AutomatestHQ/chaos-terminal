@@ -91,7 +91,9 @@ jobs:
             scripts/mobile_tap_task_reel_dispatcher.py \
             scripts/test_mobile_tap_task_reel_dispatcher.py \
             scripts/terminal_micro_motion_and_a11y_gate.py \
-            scripts/test_terminal_micro_motion_and_a11y_gate.py
+            scripts/test_terminal_micro_motion_and_a11y_gate.py \
+            scripts/ci/check_caliber_v21_terminal_ux.py \
+            scripts/test_check_caliber_v21_terminal_ux.py
           bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh scripts/install-chaos-autostart.sh scripts/mvn_retry.sh
           python scripts/test_retro_ledger.py
           python scripts/test_ci_governance_gate.py
@@ -111,6 +113,8 @@ jobs:
           python scripts/test_mobile_mic_voice_cleaner_probe.py
           python scripts/test_mobile_tap_task_reel_dispatcher.py
           python scripts/test_terminal_micro_motion_and_a11y_gate.py
+          python scripts/test_check_caliber_v21_terminal_ux.py
+          python scripts/ci/check_caliber_v21_terminal_ux.py
           python scripts/ci_governance_gate.py --all
           python scripts/ci_neutrality_gate.py
 
@@ -306,6 +310,8 @@ jobs:
             scripts/test_mobile_tap_task_reel_dispatcher.py \
             scripts/terminal_micro_motion_and_a11y_gate.py \
             scripts/test_terminal_micro_motion_and_a11y_gate.py \
+            scripts/ci/check_caliber_v21_terminal_ux.py \
+            scripts/test_check_caliber_v21_terminal_ux.py \
             chaos-server/src/main/resources/bridges/posix_desktop_attach.py \
             chaos-server/src/main/resources/bridges/posix_pty_bridge.py \
             chaos-server/src/main/resources/bridges/tmux_raw_bridge.py
