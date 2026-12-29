@@ -2191,12 +2191,26 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             ):
                 self.assertTrue(any(needle in e for e in errs), (needle, errs))
 
-        # Negative 2: ThemePalette.DARK jumpPillFill (#C4162A fails SC 1.4.11 < 3.0:1), low-contrast text, border vs rawCyanTint, unparseable rawCyanTint still checks other pairs.
+        # Positive lambda single-expression setStroke(dp(1), theme.border) must not false-positive.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            pkg = _copy_pkg(root)
+            drawer = pkg / "VerticalTabDrawerView.java"
+            drawer.write_text(
+                drawer.read_text(encoding="utf-8")
+                + "\nRunnable _r = () -> needsInputJumpBg.setStroke(dp(1), theme.border);\n"
+                + "Consumer<View> _c = v -> apply(v, () -> newLocalBtnBg.setStroke(dp(1), next.border));\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(cgg._check_caliber_v2_chrome_invariants(pkg_rel, _make_reader(root)), [])
+
+        # Negative 2: ThemePalette.DARK jumpPillFill (#C4162A fails SC 1.4.11 < 3.0:1), low-contrast text, border vs rawCyanTint/bgCarbon, unparseable rawCyanTint still checks other pairs.
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             pkg = _copy_pkg(root)
             tp = pkg / "ThemePalette.java"
             txt = tp.read_text(encoding="utf-8")
+            txt = txt.replace("0xFF0F172A, // bgCarbon", "0xFF1E293B, // bgCarbon", 1)
             txt = txt.replace("0xFFE11D48, // jumpPillFill", "0xFFC4162A, // jumpPillFill", 1)
             txt = txt.replace("0xFFFFFFFF, // jumpPillText", "0xFF64748B, // jumpPillText", 1)
             txt = txt.replace("0xFF64748B, // border", "0xFF627287, // border", 1)
@@ -2204,9 +2218,11 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             tp.write_text(txt, encoding="utf-8")
             errs = cgg._check_caliber_v2_chrome_invariants(pkg_rel, _make_reader(root))
             self.assertTrue(any("DARK.jumpPillFill contrast vs bgVoid" in e for e in errs), errs)
+            self.assertTrue(any("DARK.jumpPillFill contrast vs bgCarbon" in e for e in errs), errs)
             self.assertTrue(any("DARK.jumpPillFill contrast vs bgElevated" in e for e in errs), errs)
             self.assertTrue(any("DARK.jumpPillText" in e for e in errs), errs)
             self.assertTrue(any("DARK.border contrast vs rawCyanTint" in e for e in errs), errs)
+            self.assertTrue(any("DARK.border contrast vs bgCarbon" in e for e in errs), errs)
             self.assertTrue(any("DARK.modOffBorder contrast vs rawCyanTint" in e for e in errs), errs)
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -2265,6 +2281,13 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             self.assertTrue(any("off-scale chrome size 18f" in e for e in errs), errs)
             self.assertFalse(any("99f" in e for e in errs), errs)
 
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            pkg = _copy_pkg(root)
+            (pkg / "TerminalKeyDockController.java").write_text("final class TerminalKeyDockController {}\n", encoding="utf-8")
+            errs = cgg._check_caliber_v2_chrome_invariants(pkg_rel, _make_reader(root))
+            self.assertTrue(any("expected at least one setTextSize call" in e for e in errs), errs)
+
         # Negative 5: C3 sheet 48dp X dismiss buttons, ';' boundary, var binding & MIN_TOUCH_TARGET_DP.
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -2304,7 +2327,7 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
             self.assertTrue(any("Close rename session dialog" in e for e in errs), errs)
             self.assertTrue(any("Close agent question" in e for e in errs), errs)
 
-        # Negative 6: Missing files are read at most once (no duplicate errors).
+        # Negative 6: Missing files are read at most once (check_brand emits 1 error per missing file).
         seen_reads: list[str] = []
 
         def _counting_missing_reader(rel_path: str) -> str | None:
@@ -2313,6 +2336,34 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
 
         self.assertEqual(cgg._check_caliber_v2_chrome_invariants(pkg_rel, _counting_missing_reader), [])
         self.assertEqual(len(seen_reads), len(set(seen_reads)), seen_reads)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            shutil.copytree(REPO_ROOT / "docs" / "brand", root / "docs" / "brand")
+            shutil.copytree(REPO_ROOT / "docs" / "assets", root / "docs" / "assets")
+            shutil.copytree(REPO_ROOT / "android-app" / "src" / "main" / "res", root / "android-app" / "src" / "main" / "res")
+            shutil.copytree(REPO_ROOT / "android-app" / "src" / "main" / "java", root / "android-app" / "src" / "main" / "java")
+            shutil.copy2(
+                REPO_ROOT / "android-app" / "src" / "main" / "AndroidManifest.xml",
+                root / "android-app" / "src" / "main" / "AndroidManifest.xml",
+            )
+            (root / pkg_rel / "VerticalTabDrawerView.java").unlink()
+            brand_errs = cgg.check_brand(root, require_present=True)
+            drawer_errs = [e for e in brand_errs if "VerticalTabDrawerView.java" in e]
+            self.assertEqual(len(drawer_errs), 1, drawer_errs)
+
+        # Positive 7: Harmless local var rename & color helper call still pass inline 48dp X gate.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            pkg = _copy_pkg(root)
+            copy_ctrl = pkg / "TerminalCopySheetController.java"
+            copy_txt = copy_ctrl.read_text(encoding="utf-8")
+            copy_txt = copy_txt.replace("closeXBtn", "dismissBtn").replace(
+                'activity, "✕", pal.textMuted, "Close agent question"',
+                'activity, "✕", resolveMuted(pal), "Close agent question"',
+            )
+            copy_ctrl.write_text(copy_txt, encoding="utf-8")
+            self.assertEqual(cgg._check_caliber_v2_chrome_invariants(pkg_rel, _make_reader(root)), [])
 
         # Positive 7: Valid WCAG contrast math sanity check against known Cycle 2 values.
         self.assertGreaterEqual(cgg._wcag_contrast_ratio(0xFFE11D48, 0xFF0F172A), 3.79)

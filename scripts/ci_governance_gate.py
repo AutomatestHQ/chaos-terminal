@@ -2563,7 +2563,18 @@ def _check_caliber_v2_chrome_invariants(pkg_rel: str, read_java_confined) -> lis
                 f"VerticalTabDrawerView.java: expected exactly 1 callback.onQuickNewTerminal() call, found {quick_calls}"
             )
         for bg_var in ("needsInputJumpBg", "newLocalBtnBg"):
-            stroke_calls = re.findall(rf"\b{bg_var}\s*\.\s*setStroke\s*\(([^;]*)\)", drawer_no_str)
+            stroke_calls: list[str] = []
+            for m_st in re.finditer(rf"\b{bg_var}\s*\.\s*setStroke\s*\(", drawer_no_str):
+                idx = m_st.end()
+                depth = 1
+                while idx < len(drawer_no_str) and depth > 0:
+                    ch = drawer_no_str[idx]
+                    if ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        depth -= 1
+                    idx += 1
+                stroke_calls.append(drawer_no_str[m_st.end() : idx - 1] if depth == 0 else "<unclosed>")
             if len(stroke_calls) < 2:
                 errors.append(
                     f"VerticalTabDrawerView.java: expected >= 2 {bg_var}.setStroke(...) calls, found {len(stroke_calls)}"
@@ -2591,6 +2602,7 @@ def _check_caliber_v2_chrome_invariants(pkg_rel: str, read_java_confined) -> lis
                 parsed_dark: dict[str, int] = {}
                 for name, idx in (
                     ("bgVoid", 1),
+                    ("bgCarbon", 2),
                     ("bgElevated", 3),
                     ("border", 4),
                     ("modOffBorder", 5),
@@ -2607,7 +2619,7 @@ def _check_caliber_v2_chrome_invariants(pkg_rel: str, read_java_confined) -> lis
                             errors.append(f"ThemePalette.java: DARK.{name} must be opaque (0xFFxxxxxx)")
                         else:
                             parsed_dark[name] = val
-                dark_surfaces = ("bgVoid", "bgElevated", "rawCyanTint")
+                dark_surfaces = ("bgVoid", "bgCarbon", "bgElevated", "rawCyanTint")
                 if "jumpPillFill" in parsed_dark:
                     fill = parsed_dark["jumpPillFill"]
                     for surf in dark_surfaces:
@@ -2715,17 +2727,17 @@ def _check_caliber_v2_chrome_invariants(pkg_rel: str, read_java_confined) -> lis
                 errors.append(f"{fname}: missing createModalHeaderRow dismiss button {desc!r}")
 
     if copy_code is not None:
-        for var_name, desc in (
-            ("closeBtn", "Close context menu"),
-            ("closeBtn", "Close paste preview"),
-            ("closeBtn", "Close multi-line copy"),
-            ("closeXBtn", "Close agent question"),
+        for desc in (
+            "Close context menu",
+            "Close paste preview",
+            "Close multi-line copy",
+            "Close agent question",
         ):
             if not re.search(
-                rf'\b{re.escape(var_name)}\s*=\s*TerminalUiKit\s*\.\s*createTopBarIconButton\s*\(\s*'
-                rf'activity\s*,\s*"✕"\s*,\s*[^,)]+\s*,\s*"{re.escape(desc)}"\s*\)'
+                rf'\b(?P<btn>[A-Za-z_]\w*)\s*=\s*TerminalUiKit\s*\.\s*createTopBarIconButton\s*\(\s*'
+                rf'activity\s*,\s*"✕"\s*,\s*[^,()]+(?:\([^)]*\))?\s*,\s*"{re.escape(desc)}"\s*\)'
                 rf'(?:(?!createTopBarIconButton\s*\()[\s\S]){{0,400}}?'
-                rf'\baddView\s*\(\s*{re.escape(var_name)}\s*,\s*'
+                rf'\baddView\s*\(\s*(?P=btn)\s*,\s*'
                 rf'new\s+LinearLayout\.LayoutParams\s*\(\s*dp\s*\(\s*48\s*\)\s*,\s*dp\s*\(\s*48\s*\)\s*\)\s*\)',
                 copy_code,
             ):
