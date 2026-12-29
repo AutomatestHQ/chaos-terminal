@@ -1,7 +1,6 @@
 package io.shafthq.chaosterm.android;
 
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -164,9 +163,40 @@ public final class LocalDeviceShellSession implements AutoCloseable {
     private final AtomicLong lastOutputNanos = new AtomicLong(0L);
     private final AtomicInteger generation = new AtomicInteger(0);
     private final AtomicInteger fallbackTransitionGen = new AtomicInteger(-1);
+    /** Unsynchronized byte accumulator strictly guarded by {@code writeLock}. */
+    private static final class RawByteBuf {
+        private byte[] buf = new byte[64];
+        private int count = 0;
+
+        int size() {
+            return count;
+        }
+
+        void reset() {
+            count = 0;
+        }
+
+        void write(byte[] src, int off, int len) {
+            if (len <= 0) {
+                return;
+            }
+            int needed = count + len;
+            if (needed > buf.length) {
+                int nextCap = Math.max(needed, buf.length * 2);
+                buf = Arrays.copyOf(buf, nextCap);
+            }
+            System.arraycopy(src, off, buf, count, len);
+            count = needed;
+        }
+
+        byte[] toByteArray() {
+            return Arrays.copyOf(buf, count);
+        }
+    }
+
     private boolean prevInWasCr = false;
-    private final ByteArrayOutputStream pipeLineDraftBytes = new ByteArrayOutputStream();
-    private final ByteArrayOutputStream pendingEscCarry = new ByteArrayOutputStream();
+    private final RawByteBuf pipeLineDraftBytes = new RawByteBuf();
+    private final RawByteBuf pendingEscCarry = new RawByteBuf();
     private final List<String> commandHistory = new ArrayList<>(MAX_HISTORY_ENTRIES);
     private int historyCursor = -1;
     private String historySavedDraft = "";

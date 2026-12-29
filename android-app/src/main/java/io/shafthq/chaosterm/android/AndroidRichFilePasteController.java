@@ -1702,7 +1702,7 @@ final class AndroidRichFilePasteController {
         target = candidate;
         break;
       } catch (FileAlreadyExistsException exists) {
-        // Collision — try next numeric suffix atomically.
+        // Collision: try next numeric suffix atomically.
       }
     }
     if (target == null || channel == null) {
