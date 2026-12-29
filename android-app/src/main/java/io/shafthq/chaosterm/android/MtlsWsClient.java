@@ -1554,14 +1554,14 @@ public final class MtlsWsClient implements AutoCloseable {
                 () -> {
                     if (tp.generation != connectionGeneration.get()) {
                         postProtocolError(
-                                "Paste interrupted before send — please retry once reconnected");
+                                "Paste interrupted before send - please retry once reconnected");
                         return;
                     }
                     try {
                         for (int i = 0, n = jsonFrames.size(); i < n; i++) {
                             if (tp.generation != connectionGeneration.get()) {
                                 postProtocolError(
-                                        "Paste interrupted by connection drop — reconnecting…");
+                                        "Paste interrupted by connection drop - reconnecting…");
                                 return;
                             }
                             if (i > 0) {
@@ -1576,7 +1576,7 @@ public final class MtlsWsClient implements AutoCloseable {
                     } catch (IOException | GeneralSecurityException | RuntimeException e) {
                         if (tp.generation == connectionGeneration.get()) {
                             postProtocolError(
-                                    "Paste interrupted by connection drop — reconnecting…");
+                                    "Paste interrupted by connection drop - reconnecting…");
                             closeActiveSocketQuietly();
                         }
                     }
@@ -2587,7 +2587,7 @@ public final class MtlsWsClient implements AutoCloseable {
                         text = localE2ee.openUtf8Frame(text);
                     } catch (GeneralSecurityException secEx) {
                         throw new IOException(
-                                "E2EE tunnel stream reset — renegotiating session", secEx);
+                                "E2EE tunnel stream reset - renegotiating session", secEx);
                     }
                 }
                 handleApplicationJson(gen, text);

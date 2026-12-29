@@ -962,7 +962,7 @@ final class TerminalCopySheetController {
                     "Text box currently holds "
                             + draftChars
                             + (draftChars == 1 ? " char" : " chars")
-                            + " — Paste & Send appends your clipboard onto your text box and sends both together.");
+                            + " - Paste & Send appends your clipboard onto your text box and sends both together.");
             draftNotice.setTextColor(pal.accentCyan);
             draftNotice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             draftNotice.setPadding(dp(12), dp(8), dp(12), dp(8));
@@ -1485,7 +1485,7 @@ final class TerminalCopySheetController {
                     } else if (lv != null) {
                         Toast.makeText(
                                         activity,
-                                        "Viewport updated — reopen copy sheet to sync visible range",
+                                        "Viewport updated - reopen copy sheet to sync visible range",
                                         Toast.LENGTH_SHORT)
                                 .show();
                     }
@@ -2033,7 +2033,7 @@ final class TerminalCopySheetController {
                             } else {
                                 Toast.makeText(
                                                 activity,
-                                                "Unable to send right now — check connection or active session",
+                                                "Unable to send right now - check connection or active session",
                                                 Toast.LENGTH_SHORT)
                                         .show();
                             }

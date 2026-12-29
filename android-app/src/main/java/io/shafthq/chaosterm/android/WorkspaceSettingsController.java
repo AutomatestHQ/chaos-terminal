@@ -87,12 +87,12 @@ final class WorkspaceSettingsController {
             return new HostSudoUiState(
                     true,
                     true,
-                    "Enabled for new tabs — refresh workstation autostart to the current daemon release to clear unit NoNewPrivileges");
+                    "Enabled for new tabs - refresh workstation autostart to the current daemon release to clear unit NoNewPrivileges");
         }
         String subtitle =
                 prefAllowSudo
                         ? "Enabled for newly opened Linux / macOS terminal sessions"
-                        : "Off by default — enforces kernel PR_SET_NO_NEW_PRIVS and sudo guard";
+                        : "Off by default - enforces kernel PR_SET_NO_NEW_PRIVS and sudo guard";
         return new HostSudoUiState(prefAllowSudo, true, subtitle);
     }
 
@@ -232,7 +232,7 @@ final class WorkspaceSettingsController {
                     watchController.setWatchPinned(true);
                     Toast.makeText(
                                     activity,
-                                    "Watch pinned (60m) — notifies on input or finish",
+                                    "Watch pinned (60m) - notifies on input or finish",
                                     Toast.LENGTH_SHORT)
                             .show();
                 }
@@ -283,7 +283,7 @@ final class WorkspaceSettingsController {
             watchController.setWatchPinned(true);
             Toast.makeText(
                             activity,
-                            "Watch pinned (60m) — safe to lock mobile & start on workstation",
+                            "Watch pinned (60m) - safe to lock mobile & start on workstation",
                             Toast.LENGTH_SHORT)
                     .show();
         } else {
@@ -318,15 +318,34 @@ final class WorkspaceSettingsController {
     }
 
     void showNotificationPermissionSettingsDialog() {
+        ThemePalette pal = host.currentPalette();
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+        LinearLayout header =
+                TerminalUiKit.createModalHeaderRow(
+                        activity,
+                        pal,
+                        "Enable ChaosTerminal Notifications",
+                        pal.textPrimary,
+                        pal.textMuted,
+                        TextUtils.TruncateAt.END,
+                        "Close notification permission dialog",
+                        v -> {
+                            if (dialogRef[0] != null) {
+                                dialogRef[0].dismiss();
+                            }
+                        });
+        header.setBackgroundColor(pal.bgCarbon);
+        header.setPadding(dp(20), dp(14), dp(8), dp(6));
         AlertDialog dialog =
-                TerminalUiKit.newThemedAlertDialogBuilder(activity, host.currentPalette())
-                        .setTitle("Enable ChaosTerminal Notifications")
+                TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)
+                        .setCustomTitle(header)
                         .setMessage(
                                 "Enable notifications to receive alerts when Claude, Codex, or Antigravity needs input or finishes.")
                         .setPositiveButton(
                                 "Open Settings", (d, w) -> openSystemAppNotificationSettings())
                         .setNegativeButton("Not Now", null)
                         .create();
+        dialogRef[0] = dialog;
         host.showTrackedDialog(dialog);
     }
 
@@ -1151,8 +1170,8 @@ final class WorkspaceSettingsController {
                     screenPrivacyTitleTv.setTextColor(pal.textPrimary);
                     screenPrivacySubTv.setText(
                             privacyOn
-                                    ? "Active — blocks screenshots, screen share & Recents thumbnails"
-                                    : "Off by default — allows screenshots, screen share & Recents previews");
+                                    ? "Active - blocks screenshots, screen share & Recents thumbnails"
+                                    : "Off by default - allows screenshots, screen share & Recents previews");
                     screenPrivacySubTv.setTextColor(pal.textMuted);
                     styleSettingsTogglePill(screenPrivacyPill, privacyOn, pal);
                     TerminalUiKit.applyViewStateDescription(
@@ -1163,7 +1182,7 @@ final class WorkspaceSettingsController {
                     clipboardAutoClearSubTv.setText(
                             autoClearOn
                                     ? "Clears OTP, diagnostic & sensitive copies after 60s if unchanged"
-                                    : "Off by default — keep copied tokens & diagnostic codes until replaced");
+                                    : "Off by default - keep copied tokens & diagnostic codes until replaced");
                     clipboardAutoClearSubTv.setTextColor(pal.textMuted);
                     styleSettingsTogglePill(clipboardAutoClearPill, autoClearOn, pal);
                     TerminalUiKit.applyViewStateDescription(
@@ -1222,21 +1241,21 @@ final class WorkspaceSettingsController {
                     String transportText =
                             wsClient != null ? wsClient.activeTransportSummary() : "Offline";
                     long rtt = wsClient != null ? wsClient.lastPingRttMs() : -1L;
-                    String fullTransport =
-                            (wsClient != null && wsClient.isAuthenticated())
-                                    ? ("● "
-                                            + transportText
-                                            + (rtt >= 0L ? (" · " + rtt + " ms RTT") : ""))
-                                    : ("○ " + transportText);
-                    transportBadgeTv.setText(fullTransport);
                     boolean online = wsClient != null && wsClient.isAuthenticated();
-                    transportBadgeTv.setTextColor(online ? pal.emerald : pal.amber);
+                    String dotPrefix = online ? "\u25CF " : "\u25CB ";
+                    String labelText =
+                            online
+                                    ? (transportText + (rtt >= 0L ? (" · " + rtt + " ms RTT") : ""))
+                                    : transportText;
+                    SpannableStringBuilder transportSsb = new SpannableStringBuilder();
+                    appendColoredSpan(transportSsb, dotPrefix, online ? pal.emerald : pal.amber);
+                    appendColoredSpan(transportSsb, labelText, pal.textPrimary);
+                    transportBadgeTv.setTextColor(pal.textPrimary);
+                    transportBadgeTv.setText(
+                            new SpannedString(transportSsb), TextView.BufferType.NORMAL);
                     transportBadgeTv.setBackground(
                             TerminalUiKit.roundedSurface(
-                                    online ? pal.emeraldTint : pal.amberTint,
-                                    dp(10),
-                                    dp(1),
-                                    online ? pal.emerald : pal.amber));
+                                    pal.bgElevated, dp(10), dp(1), pal.border));
 
                     accountLabel.setTextColor(pal.accentCyan);
                     restyleEditText(lanHostField, pal);
@@ -1640,20 +1659,30 @@ final class WorkspaceSettingsController {
         pill.setGravity(Gravity.CENTER);
         pill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        pill.setMinWidth(dp(54));
+        pill.setSingleLine(true);
+        pill.setEllipsize(TextUtils.TruncateAt.END);
+        pill.setMinWidth(dp(68));
+        pill.setMinHeight(dp(32));
         pill.setPadding(dp(12), dp(4), dp(12), dp(4));
         return pill;
     }
 
     private void styleSettingsTogglePill(TextView pill, boolean on, ThemePalette pal) {
-        pill.setText(on ? "ON" : "OFF");
-        pill.setTextColor(on ? pal.emerald : pal.textMuted);
+        pill.setTextColor(on ? pal.textPrimary : pal.textMuted);
+        if (on) {
+            SpannableStringBuilder ssb = new SpannableStringBuilder();
+            appendColoredSpan(ssb, "\u25CF ", pal.emerald);
+            appendColoredSpan(ssb, "ON", pal.textPrimary);
+            pill.setText(new SpannedString(ssb), TextView.BufferType.NORMAL);
+        } else {
+            pill.setText("OFF");
+        }
         pill.setBackground(
                 TerminalUiKit.roundedSurface(
-                        on ? pal.emeraldTint : pal.bgElevated,
+                        pal.bgElevated,
                         dp(16),
                         dp(1),
-                        on ? pal.emerald : pal.border));
+                        pal.border));
     }
 
     private static void appendColoredSpan(SpannableStringBuilder ssb, String text, int color) {
