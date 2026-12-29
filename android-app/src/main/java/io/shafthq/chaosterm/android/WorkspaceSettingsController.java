@@ -366,7 +366,7 @@ final class WorkspaceSettingsController {
         final TextView titleTv = new TextView(activity);
         titleTv.setText("Settings");
         titleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         headerRow.addView(
                 titleTv,
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -401,7 +401,7 @@ final class WorkspaceSettingsController {
         TerminalUiKit.addTopMarginView(card, layoutModeRow, dp(8));
 
         final TextView layoutHelperTv = new TextView(activity);
-        layoutHelperTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        layoutHelperTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         TerminalUiKit.addTopMarginView(card, layoutHelperTv, dp(6));
 
         LinearLayout stepperRow = new LinearLayout(activity);
@@ -412,14 +412,14 @@ final class WorkspaceSettingsController {
         minusBtn.setText("−");
         minusBtn.setGravity(Gravity.CENTER);
         minusBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        minusBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        minusBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         minusBtn.setContentDescription("Decrease text size");
         stepperRow.addView(minusBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         final TextView fontReadoutTv = new TextView(activity);
         fontReadoutTv.setGravity(Gravity.CENTER);
         fontReadoutTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        fontReadoutTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        fontReadoutTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         fontReadoutTv.setSingleLine(true);
         fontReadoutTv.setEllipsize(TextUtils.TruncateAt.END);
         fontReadoutTv.setPadding(dp(2), 0, dp(2), 0);
@@ -431,7 +431,7 @@ final class WorkspaceSettingsController {
         plusBtn.setText("+");
         plusBtn.setGravity(Gravity.CENTER);
         plusBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        plusBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        plusBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         plusBtn.setContentDescription("Increase text size");
         stepperRow.addView(plusBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
@@ -439,7 +439,7 @@ final class WorkspaceSettingsController {
         resetBtn.setText("Reset");
         resetBtn.setGravity(Gravity.CENTER);
         resetBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        resetBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        resetBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         resetBtn.setPadding(dp(8), 0, dp(8), 0);
         resetBtn.setContentDescription("Reset text size to default");
         resetBtn.setMinWidth(dp(48));
@@ -468,7 +468,7 @@ final class WorkspaceSettingsController {
 
         final TextView previewCaptionTv = new TextView(activity);
         previewCaptionTv.setTypeface(Typeface.MONOSPACE);
-        previewCaptionTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        previewCaptionTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         TerminalUiKit.addTopMarginView(card, previewCaptionTv, dp(4));
 
         addSettingsDivider(card, sectionDividers);
@@ -488,7 +488,7 @@ final class WorkspaceSettingsController {
         final TextView autoFollowTitleTv = new TextView(activity);
         autoFollowTitleTv.setText("Auto-Follow Latest Output");
         autoFollowTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        autoFollowTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        autoFollowTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         autoFollowTextCol.addView(autoFollowTitleTv);
         final TextView autoFollowSubTv = new TextView(activity);
         autoFollowSubTv.setText("Automatically scroll to bottom as new output arrives");
@@ -513,7 +513,7 @@ final class WorkspaceSettingsController {
         final TextView allowSudoTitleTv = new TextView(activity);
         allowSudoTitleTv.setText(ALLOW_SUDO_ROW_TITLE);
         allowSudoTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        allowSudoTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        allowSudoTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         allowSudoTextCol.addView(allowSudoTitleTv);
         final TextView allowSudoSubTv = new TextView(activity);
         allowSudoSubTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
@@ -538,7 +538,7 @@ final class WorkspaceSettingsController {
         final TextView screenPrivacyTitleTv = new TextView(activity);
         screenPrivacyTitleTv.setText("Screen privacy (FLAG_SECURE)");
         screenPrivacyTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        screenPrivacyTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        screenPrivacyTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         screenPrivacyTextCol.addView(screenPrivacyTitleTv);
         final TextView screenPrivacySubTv = new TextView(activity);
         screenPrivacySubTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
@@ -563,7 +563,7 @@ final class WorkspaceSettingsController {
         final TextView clipboardAutoClearTitleTv = new TextView(activity);
         clipboardAutoClearTitleTv.setText("Auto-clear sensitive clipboard");
         clipboardAutoClearTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        clipboardAutoClearTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        clipboardAutoClearTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         clipboardAutoClearTextCol.addView(clipboardAutoClearTitleTv);
         final TextView clipboardAutoClearSubTv = new TextView(activity);
         clipboardAutoClearSubTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
@@ -684,7 +684,7 @@ final class WorkspaceSettingsController {
         final TextView masterNotifTitleTv = new TextView(activity);
         masterNotifTitleTv.setText("Notifications");
         masterNotifTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        masterNotifTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        masterNotifTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         masterNotifTextCol.addView(masterNotifTitleTv);
         final TextView masterNotifSubTv = new TextView(activity);
         masterNotifSubTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
@@ -775,7 +775,7 @@ final class WorkspaceSettingsController {
 
         final TextView transportBadgeTv = new TextView(activity);
         transportBadgeTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        transportBadgeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        transportBadgeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         transportBadgeTv.setPadding(dp(10), dp(6), dp(10), dp(6));
         TerminalUiKit.addTopMarginView(card, transportBadgeTv, dp(6));
 
@@ -830,7 +830,7 @@ final class WorkspaceSettingsController {
         applyPairingBtn.setText("Apply pairing URI");
         applyPairingBtn.setGravity(Gravity.CENTER);
         applyPairingBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        applyPairingBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        applyPairingBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         applyPairingBtn.setMinHeight(dp(48));
         applyPairingBtn.setMinimumHeight(dp(48));
         applyPairingBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
@@ -938,7 +938,7 @@ final class WorkspaceSettingsController {
         saveReconnectBtn.setText("Save & Reconnect");
         saveReconnectBtn.setGravity(Gravity.CENTER);
         saveReconnectBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        saveReconnectBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        saveReconnectBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         saveReconnectBtn.setMinHeight(dp(48));
         saveReconnectBtn.setMinimumHeight(dp(48));
         saveReconnectBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
@@ -957,7 +957,7 @@ final class WorkspaceSettingsController {
         signOutBtn.setText("Sign Out");
         signOutBtn.setGravity(Gravity.CENTER);
         signOutBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        signOutBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        signOutBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         signOutBtn.setMinHeight(dp(48));
         signOutBtn.setMinimumHeight(dp(48));
         signOutBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
@@ -987,7 +987,7 @@ final class WorkspaceSettingsController {
         doneBtn.setText("Done");
         doneBtn.setGravity(Gravity.CENTER);
         doneBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        doneBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        doneBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         doneBtn.setMinHeight(dp(48));
         doneBtn.setMinimumHeight(dp(48));
         doneBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
@@ -1447,7 +1447,7 @@ final class WorkspaceSettingsController {
         titleTv.setText("Diagnostics & Retrospectives");
         titleTv.setTextColor(pal.textPrimary);
         titleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         headerRow.addView(
                 titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView closeBtn =
@@ -1464,7 +1464,7 @@ final class WorkspaceSettingsController {
         TextView subTv = new TextView(activity);
         subTv.setText("Zero-PII redacted workstation health, OS exit history & rolling event log");
         subTv.setTextColor(pal.textMuted);
-        subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         TerminalUiKit.addTopMarginView(card, subTv, dp(2));
 
         ScrollView reportScroll = new ScrollView(activity);
@@ -1615,7 +1615,7 @@ final class WorkspaceSettingsController {
         TextView btn = new TextView(activity);
         btn.setText(label);
         btn.setGravity(Gravity.CENTER);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         btn.setTypeface(Typeface.DEFAULT_BOLD);
         btn.setMinHeight(dp(48));
         btn.setMinimumHeight(dp(48));
@@ -1639,7 +1639,7 @@ final class WorkspaceSettingsController {
         TextView pill = new TextView(activity);
         pill.setGravity(Gravity.CENTER);
         pill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         pill.setMinWidth(dp(54));
         pill.setPadding(dp(12), dp(4), dp(12), dp(4));
         return pill;

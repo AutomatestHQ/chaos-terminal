@@ -315,14 +315,19 @@ public final class ThemePalette {
         }
     }
 
-    /** Caliber v2.0 4-Color Runtime Status Channel exception for live running sessions. */
+    /** Calm neutral foreground for live running status pills; semantic color stays on the dot. */
     public int statusRunningFg() {
-        return isLight ? 0xFF0369A1 : 0xFF38BDF8;
+        return isLight ? 0xFF0F172A : 0xFFCBD5E1;
     }
 
-    /** Calm semantic border stroke for live running pills (>= 3.0:1 UI non-text contrast). */
+    /** Calm neutral border stroke for live running pills (>= 3.0:1 UI non-text contrast). */
     public int statusRunningStroke() {
-        return isLight ? 0xFF0369A1 : 0xFF0284C7;
+        return isLight ? 0xFF526378 : 0xFF64748B;
+    }
+
+    /** Semantic sky-blue accent reserved for the running status dot indicator. */
+    public int statusRunningDot() {
+        return isLight ? 0xFF0369A1 : 0xFF38BDF8;
     }
 
     /** Semi-transparent Caliber overlay scrollbar thumb ARGB for active scroll gestures. */

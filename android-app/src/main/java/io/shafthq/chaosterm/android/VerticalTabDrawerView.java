@@ -7,8 +7,11 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.text.style.ForegroundColorSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -107,8 +110,6 @@ public final class VerticalTabDrawerView extends FrameLayout {
         final GradientDrawable dotBg;
         final GradientDrawable badgeBg;
         final TextView titleView;
-        final TextView activeTagView;
-        final GradientDrawable activeTagBg;
         final TextView stateBadge;
         final TextView cwdView;
         final TextView previewView;
@@ -143,8 +144,6 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 GradientDrawable dotBg,
                 GradientDrawable badgeBg,
                 TextView titleView,
-                TextView activeTagView,
-                GradientDrawable activeTagBg,
                 TextView stateBadge,
                 TextView cwdView,
                 TextView previewView,
@@ -156,8 +155,6 @@ public final class VerticalTabDrawerView extends FrameLayout {
             this.dotBg = dotBg;
             this.badgeBg = badgeBg;
             this.titleView = titleView;
-            this.activeTagView = activeTagView;
-            this.activeTagBg = activeTagBg;
             this.stateBadge = stateBadge;
             this.cwdView = cwdView;
             this.previewView = previewView;
@@ -240,7 +237,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         LinearLayout headerRow = new LinearLayout(context);
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        headerRow.setPadding(dp(12), dp(8), dp(4), dp(6));
+        headerRow.setPadding(dp(12), dp(8), dp(2), dp(6));
 
         ImageView drawerBrandIcon = new ImageView(context);
         drawerBrandIcon.setImageResource(R.drawable.ic_brand_caliber_tile);
@@ -248,15 +245,16 @@ public final class VerticalTabDrawerView extends FrameLayout {
         drawerBrandIcon.setContentDescription("ChaosTerminal emblem");
         LinearLayout.LayoutParams drawerBrandLp =
                 new LinearLayout.LayoutParams(dp(20), dp(20));
-        drawerBrandLp.setMarginEnd(dp(6));
+        drawerBrandLp.setMarginEnd(dp(4));
         headerRow.addView(drawerBrandIcon, drawerBrandLp);
 
         headerTitleView = new TextView(context);
         headerTitleView.setText(formatHeaderTitle(lastCountText));
         headerTitleView.setTextColor(theme.textMuted);
         headerTitleView.setTypeface(Typeface.DEFAULT_BOLD);
-        headerTitleView.setLetterSpacing(0.06f);
+        headerTitleView.setLetterSpacing(0.02f);
         headerTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        headerTitleView.setMinWidth(0);
         headerTitleView.setSingleLine(true);
         headerTitleView.setEllipsize(TextUtils.TruncateAt.END);
         headerRow.addView(
@@ -267,12 +265,13 @@ public final class VerticalTabDrawerView extends FrameLayout {
         needsInputJumpChip.setText(formatNeedsInputChipLabel(1));
         needsInputJumpChip.setTextColor(theme.amber);
         needsInputJumpChip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        needsInputJumpChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        needsInputJumpChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         needsInputJumpChip.setSingleLine(true);
+        needsInputJumpChip.setEllipsize(TextUtils.TruncateAt.END);
         needsInputJumpChip.setGravity(Gravity.CENTER);
         needsInputJumpChip.setMinHeight(dp(48));
         needsInputJumpChip.setMinimumHeight(dp(48));
-        needsInputJumpChip.setPadding(dp(8), dp(3), dp(8), dp(3));
+        needsInputJumpChip.setPadding(dp(6), dp(3), dp(6), dp(3));
         needsInputJumpChip.setVisibility(View.GONE);
         needsInputJumpBg = new GradientDrawable();
         needsInputJumpBg.setColor(theme.amberTint);
@@ -291,7 +290,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         closeDrawerBtn.setText("✕");
         closeDrawerBtn.setTextColor(theme.textMuted);
         closeDrawerBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        closeDrawerBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        closeDrawerBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         closeDrawerBtn.setGravity(Gravity.CENTER);
         closeDrawerBtn.setMinWidth(dp(48));
         closeDrawerBtn.setMinimumWidth(dp(48));
@@ -304,6 +303,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         headerRow.addView(
                 closeDrawerBtn,
                 new LinearLayout.LayoutParams(dp(48), dp(48)));
+        applyHeaderChromeForFontScale();
         railPanel.addView(headerRow);
 
         LinearLayout actionRow = new LinearLayout(context);
@@ -318,7 +318,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         newTermBtnView.setText("+ New Terminal");
         newTermBtnView.setTextColor(theme.textPrimary);
         newTermBtnView.setTypeface(Typeface.DEFAULT_BOLD);
-        newTermBtnView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        newTermBtnView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         newTermBtnView.setGravity(Gravity.CENTER);
         newTermBtnView.setMinHeight(dp(48));
         newTermBtnView.setMinimumHeight(dp(48));
@@ -479,7 +479,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         filterInputView.setHintTextColor(theme.textMuted);
         filterInputView.setTextColor(theme.textPrimary);
         filterInputView.setTypeface(Typeface.MONOSPACE);
-        filterInputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        filterInputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         filterInputView.setSingleLine(true);
         filterInputView.setInputType(
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -496,7 +496,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         filterClearBtn.setText("✕");
         filterClearBtn.setTextColor(theme.textMuted);
         filterClearBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        filterClearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        filterClearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         filterClearBtn.setGravity(Gravity.CENTER);
         filterClearBtn.setMinWidth(dp(48));
         filterClearBtn.setMinimumWidth(dp(48));
@@ -712,6 +712,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         railBg.setColor(next.bgCarbon);
         headerTitleView.setTextColor(next.textMuted);
         needsInputJumpChip.setTextColor(next.amber);
+        applyHeaderChromeForFontScale();
         needsInputJumpBg.setColor(next.amberTint);
         needsInputJumpBg.setStroke(dp(1), next.border);
         closeDrawerBtn.setTextColor(next.textMuted);
@@ -1129,31 +1130,12 @@ public final class VerticalTabDrawerView extends FrameLayout {
         TextView titleView = new TextView(ctx);
         titleView.setTextColor(theme.textPrimary);
         titleView.setTypeface(Typeface.DEFAULT_BOLD);
-        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         titleView.setSingleLine(true);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
         titleRow.addView(
                 titleView,
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView activeTagView = new TextView(ctx);
-        activeTagView.setText("ACTIVE");
-        activeTagView.setTextColor(theme.textPrimary);
-        activeTagView.setTypeface(Typeface.DEFAULT_BOLD);
-        activeTagView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        activeTagView.setSingleLine(true);
-        activeTagView.setPadding(dp(7), dp(2), dp(7), dp(2));
-        GradientDrawable activeTagBg = new GradientDrawable();
-        activeTagBg.setColor(theme.deepIonTint);
-        activeTagBg.setCornerRadius(dp(999));
-        activeTagBg.setStroke(dp(1), theme.accentBlue);
-        activeTagView.setBackground(activeTagBg);
-        activeTagView.setVisibility(View.GONE);
-        LinearLayout.LayoutParams activeTagLp =
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT);
-        activeTagLp.setMarginStart(dp(6));
-        titleRow.addView(activeTagView, activeTagLp);
         metaCol.addView(titleRow);
 
         // Row 2: Compact state pill + compact path
@@ -1169,7 +1151,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         TextView stateBadge = new TextView(ctx);
         stateBadge.setTextColor(theme.statusRunningFg());
         stateBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        stateBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        stateBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         stateBadge.setSingleLine(true);
         stateBadge.setPadding(dp(6), dp(1), dp(6), dp(1));
         GradientDrawable badgeBg = new GradientDrawable();
@@ -1243,8 +1225,6 @@ public final class VerticalTabDrawerView extends FrameLayout {
                         dotBg,
                         badgeBg,
                         titleView,
-                        activeTagView,
-                        activeTagBg,
                         stateBadge,
                         cwdView,
                         previewView,
@@ -1413,7 +1393,6 @@ public final class VerticalTabDrawerView extends FrameLayout {
 
             int accentColor = selected ? theme.jumpPillFill : 0x00000000;
             holder.accentBg.setColor(accentColor);
-            holder.activeTagView.setVisibility(View.GONE);
 
             float titleAlpha = selected ? ACTIVE_CONTENT_ALPHA : INACTIVE_TITLE_ALPHA;
             float metaAlpha = selected ? ACTIVE_CONTENT_ALPHA : INACTIVE_META_ALPHA;
@@ -1458,7 +1437,17 @@ public final class VerticalTabDrawerView extends FrameLayout {
             holder.lastTitle = title;
         }
         if (stateLabelInputsChanged) {
-            holder.stateBadge.setText(stateLabel);
+            if (working && !needsInput && stateLabel.startsWith("\u25CF")) {
+                SpannableString spanned = new SpannableString(stateLabel);
+                spanned.setSpan(
+                        new ForegroundColorSpan(theme.statusRunningDot()),
+                        0,
+                        1,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                holder.stateBadge.setText(spanned);
+            } else {
+                holder.stateBadge.setText(stateLabel);
+            }
             holder.stateBadge.setTextColor(badgeTextColor);
             holder.badgeBg.setColor(badgeFillColor);
             holder.badgeBg.setStroke(dp(1), badgeStrokeColor);
@@ -1836,6 +1825,16 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 hostsExpandedList.addView(hostRow, lp);
             }
         }
+    }
+
+    private void applyHeaderChromeForFontScale() {
+        float fontScale =
+                getResources() != null && getResources().getConfiguration() != null
+                        ? getResources().getConfiguration().fontScale
+                        : 1.0f;
+        float cappedHeaderDp = TerminalUiKit.cappedTopBarBadgeTextDp(11f, fontScale, 11.5f);
+        headerTitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, cappedHeaderDp);
+        needsInputJumpChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, cappedHeaderDp);
     }
 
     private int dp(int value) {

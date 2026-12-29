@@ -1096,7 +1096,7 @@ final class ViewportScrollAndZoomController {
         lastUltrawideSyncText = null;
         ultrawideDimLabel.setTextColor(pal.textMuted);
         ultrawideDimLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        ultrawideDimLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        ultrawideDimLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         ultrawideDimLabel.setSingleLine(true);
         ultrawideDimLabel.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams labelLp =
@@ -1107,7 +1107,7 @@ final class ViewportScrollAndZoomController {
         ultrawideFitToggleBtn = new TextView(activity);
         ultrawideFitToggleBtn.setTextColor(pal.accentCyan);
         ultrawideFitToggleBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        ultrawideFitToggleBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        ultrawideFitToggleBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         ultrawideFitToggleBtn.setGravity(Gravity.CENTER);
         ultrawideFitToggleBtn.setSingleLine(true);
         ultrawideFitToggleBtn.setMinHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
@@ -1145,7 +1145,7 @@ final class ViewportScrollAndZoomController {
         ultrawideSyncPtyBtn.setText(lastUltrawideSyncPtyText);
         ultrawideSyncPtyBtn.setTextColor(pal.textPrimary);
         ultrawideSyncPtyBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        ultrawideSyncPtyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        ultrawideSyncPtyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         ultrawideSyncPtyBtn.setGravity(Gravity.CENTER);
         ultrawideSyncPtyBtn.setSingleLine(true);
         ultrawideSyncPtyBtn.setMinHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
@@ -1175,7 +1175,7 @@ final class ViewportScrollAndZoomController {
         jumpLatestButton.setText(lastJumpPillText);
         jumpLatestButton.setTextColor(pal.accentCyan);
         jumpLatestButton.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        jumpLatestButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        jumpLatestButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         jumpLatestButton.setGravity(Gravity.CENTER);
         jumpLatestButton.setSingleLine(true);
         jumpLatestButton.setMinHeight(dp(48));

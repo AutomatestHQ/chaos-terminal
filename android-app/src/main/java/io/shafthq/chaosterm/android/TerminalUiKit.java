@@ -1076,7 +1076,7 @@ final class TerminalUiKit {
         int btnSize = dp(context, MIN_TOUCH_TARGET_DP);
         TextView closeBtn =
                 createTopBarIconButton(context, "✕", closeColor, closeContentDesc);
-        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         applyPressedRipple(closeBtn, pal, dp(context, 12));
         closeBtn.setOnClickListener(onClose);
         headerRow.addView(closeBtn, new LinearLayout.LayoutParams(btnSize, btnSize));
@@ -1231,7 +1231,7 @@ final class TerminalUiKit {
         et.setHintTextColor(pal.textMuted);
         et.setTextColor(pal.textPrimary);
         et.setTypeface(Typeface.MONOSPACE);
-        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         et.setSingleLine(true);
         et.setMinHeight(dp(context, 48));
         et.setPadding(dp(context, 12), dp(context, 10), dp(context, 12), dp(context, 10));
@@ -2172,7 +2172,7 @@ final class TerminalUiKit {
             tabCounterSquareText.setText("0");
             tabCounterSquareText.setTextColor(pal.textPrimary);
             tabCounterSquareText.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            tabCounterSquareText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            tabCounterSquareText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             tabCounterSquareText.setGravity(Gravity.CENTER);
             tabCounterSquareText.setSingleLine(true);
             tabCounterSquareBg = new GradientDrawable();
@@ -2207,7 +2207,7 @@ final class TerminalUiKit {
             topSessionTitleView.setText("ChaosTerminal");
             topSessionTitleView.setTextColor(pal.textPrimary);
             topSessionTitleView.setTypeface(Typeface.DEFAULT_BOLD);
-            topSessionTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+            topSessionTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
             topSessionTitleView.setSingleLine(true);
             topSessionTitleView.setEllipsize(TextUtils.TruncateAt.END);
             topSessionTitleView.setPadding(0, d(2), d(4), d(1));
@@ -2237,7 +2237,7 @@ final class TerminalUiKit {
             topSessionStatePillView.setText("Idle");
             topSessionStatePillView.setTextColor(pal.textMuted);
             topSessionStatePillView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            topSessionStatePillView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+            topSessionStatePillView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             topSessionStatePillView.setSingleLine(true);
             topSessionStatePillView.setEllipsize(TextUtils.TruncateAt.END);
             topSessionStatePillView.setGravity(Gravity.CENTER_VERTICAL);
@@ -2266,7 +2266,7 @@ final class TerminalUiKit {
             topSessionCwdView = new TextView(activity);
             topSessionCwdView.setTextColor(pal.textMuted);
             topSessionCwdView.setTypeface(Typeface.MONOSPACE);
-            topSessionCwdView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            topSessionCwdView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             topSessionCwdView.setSingleLine(true);
             topSessionCwdView.setEllipsize(TextUtils.TruncateAt.END);
             topSessionCwdView.setVisibility(View.GONE);
@@ -2336,7 +2336,7 @@ final class TerminalUiKit {
             offlineBannerText = new TextView(activity);
             offlineBannerText.setText("mTLS tunnel offline — reconnecting...");
             offlineBannerText.setTextColor(pal.textPrimary);
-            offlineBannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            offlineBannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             offlineBannerText.setMaxLines(2);
             offlineBannerText.setEllipsize(TextUtils.TruncateAt.END);
             offlineBannerView.addView(
@@ -2363,7 +2363,7 @@ final class TerminalUiKit {
 
             errorBannerText = new TextView(activity);
             errorBannerText.setTextColor(pal.red);
-            errorBannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            errorBannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             errorBannerText.setMaxLines(2);
             errorBannerText.setEllipsize(TextUtils.TruncateAt.END);
             errorBannerView.addView(
@@ -2393,7 +2393,7 @@ final class TerminalUiKit {
             partialReplayLabel = new TextView(activity);
             partialReplayLabel.setText("⚡ Replayed latest scrollback tail");
             partialReplayLabel.setTextColor(pal.accentCyan);
-            partialReplayLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            partialReplayLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             partialReplayLabel.setSingleLine(true);
             partialReplayLabel.setEllipsize(TextUtils.TruncateAt.END);
             partialReplayBannerView.addView(
@@ -2624,7 +2624,7 @@ final class TerminalUiKit {
             foregroundAlertHudChip = new TextView(activity);
             foregroundAlertHudChip.setTextColor(pal.amber);
             foregroundAlertHudChip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            foregroundAlertHudChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            foregroundAlertHudChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             foregroundAlertHudChip.setGravity(Gravity.CENTER_VERTICAL);
             foregroundAlertHudChip.setSingleLine(true);
             foregroundAlertHudChip.setEllipsize(TextUtils.TruncateAt.END);
@@ -2669,7 +2669,7 @@ final class TerminalUiKit {
             topHandshakeBannerText.setText("🔒 Handshaking mTLS 1.3...");
             topHandshakeBannerText.setTextColor(pal.accentCyan);
             topHandshakeBannerText.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            topHandshakeBannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            topHandshakeBannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             topHandshakeBannerText.setSingleLine(true);
             topHandshakeBannerText.setEllipsize(TextUtils.TruncateAt.END);
             topHandshakeBannerView.addView(
@@ -2727,7 +2727,7 @@ final class TerminalUiKit {
             emptyTitleView.setText("No Active Chaos Sessions");
             emptyTitleView.setTextColor(pal.textPrimary);
             emptyTitleView.setTypeface(Typeface.DEFAULT_BOLD);
-            emptyTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+            emptyTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
             emptyTitleView.setGravity(Gravity.CENTER);
             emptySessionsCard.addView(emptyTitleView);
 
@@ -2735,7 +2735,7 @@ final class TerminalUiKit {
             emptySubView.setText(
                     "SPKI-pinned mTLS 1.3 tunnel verified.\nSpawn a PTY or persistent tmux tab.");
             emptySubView.setTextColor(pal.textMuted);
-            emptySubView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            emptySubView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             emptySubView.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams esLp =
                     new LinearLayout.LayoutParams(
@@ -2777,7 +2777,7 @@ final class TerminalUiKit {
             loadingHandshakeTitleView.setText("Negotiating mTLS 1.3 & Host MAC Proof...");
             loadingHandshakeTitleView.setTextColor(pal.textPrimary);
             loadingHandshakeTitleView.setTypeface(Typeface.DEFAULT_BOLD);
-            loadingHandshakeTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            loadingHandshakeTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
             loadingHandshakeTitleView.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams hsLp =
                     new LinearLayout.LayoutParams(
@@ -2789,7 +2789,7 @@ final class TerminalUiKit {
             loadingHandshakeEndpointText = new TextView(activity);
             loadingHandshakeEndpointText.setTextColor(pal.accentCyan);
             loadingHandshakeEndpointText.setTypeface(Typeface.MONOSPACE);
-            loadingHandshakeEndpointText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            loadingHandshakeEndpointText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             loadingHandshakeEndpointText.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams epLp =
                     new LinearLayout.LayoutParams(
@@ -2832,17 +2832,17 @@ final class TerminalUiKit {
             if (tabCounterSquareText != null) {
                 tabCounterSquareText.setTextSize(
                         TypedValue.COMPLEX_UNIT_DIP,
-                        cappedTopBarBadgeTextDp(12f, fontScale, 13f));
+                        cappedTopBarBadgeTextDp(12.5f, fontScale, 13f));
             }
             if (topSessionTitleView != null) {
                 topSessionTitleView.setTextSize(
                         TypedValue.COMPLEX_UNIT_DIP,
-                        cappedTopBarBadgeTextDp(15f, fontScale, 16.5f));
+                        cappedTopBarBadgeTextDp(14f, fontScale, 16.5f));
             }
             if (topSessionStatePillView != null) {
                 topSessionStatePillView.setTextSize(
                         TypedValue.COMPLEX_UNIT_DIP,
-                        cappedTopBarBadgeTextDp(9.5f, fontScale, 11f));
+                        cappedTopBarBadgeTextDp(11f, fontScale, 11f));
                 boolean cwdVisible =
                         topSessionCwdView != null
                                 && topSessionCwdView.getVisibility() == View.VISIBLE;
@@ -2851,7 +2851,7 @@ final class TerminalUiKit {
             if (topSessionCwdView != null) {
                 topSessionCwdView.setTextSize(
                         TypedValue.COMPLEX_UNIT_DIP,
-                        cappedTopBarBadgeTextDp(10.5f, fontScale, 12f));
+                        cappedTopBarBadgeTextDp(11f, fontScale, 12f));
             }
         }
 

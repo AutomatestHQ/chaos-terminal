@@ -301,6 +301,86 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
                 .isTrue();
     }
 
+    @Test
+    public void testAuthAndMainDialogsThemedDismissibleAndOverlayDismissChained()
+            throws Exception {
+        String auth = stripComments(readMain("AuthAndLockScreensController.java"));
+        Assertions.assertThat(Pattern.compile("new\\s+(?:android\\.app\\.)?AlertDialog\\.Builder\\s*\\(")
+                        .matcher(auth)
+                        .find())
+                .as("%s", "AuthAndLockScreensController must not use raw AlertDialog.Builder")
+                .isFalse();
+        Assertions.assertThat(auth.contains("\"Close host pairing dialog\"")).isTrue();
+        Assertions.assertThat(auth.contains("\"Close keystore activation dialog\"")).isTrue();
+        Assertions.assertThat(auth.contains("\"Close provisioning dialog\"")).isTrue();
+
+        String main = stripComments(readMain("MainActivity.java"));
+        Assertions.assertThat(Pattern.compile("new\\s+(?:android\\.app\\.)?AlertDialog\\.Builder\\s*\\(")
+                        .matcher(main)
+                        .find())
+                .as("%s", "MainActivity must not use raw AlertDialog.Builder")
+                .isFalse();
+        Assertions.assertThat(main.contains("\"Close diagnostic path dialog\"")).isTrue();
+        Assertions.assertThat(main.contains("\"Close open link dialog\"")).isTrue();
+
+        String overlayOpen =
+                extractBracedBlockRegex(
+                        main, "private\\s+void\\s+maybeOpenOverlayInspector\\s*\\(\\s*\\)");
+        Assertions.assertThat(overlayOpen.contains("OverlayInspectorSheet.clearLive(sheet);")).isTrue();
+        Assertions.assertThat(overlayOpen.contains("overlayInspectorDialog = null;")).isTrue();
+        Assertions.assertThat(overlayOpen.contains("showTrackedDialog(")).isTrue();
+    }
+
+    @Test
+    public void testAllNonPtyChromeControllersUseThreeSizeTypographyScale() throws Exception {
+        java.util.Set<String> allowedChrome = java.util.Set.of("11f", "12.5f", "14f");
+        java.util.Set<String> allowedIcons =
+                java.util.Set.of(
+                        "closeBtn",
+                        "closeDrawerBtn",
+                        "filterClearBtn",
+                        "closeXBtn",
+                        "minusBtn",
+                        "plusBtn");
+        String[] files = {
+            "TerminalUiKit.java",
+            "VerticalTabDrawerView.java",
+            "TerminalCopySheetController.java",
+            "WorkspaceSettingsController.java",
+            "ViewportScrollAndZoomController.java"
+        };
+        Pattern pat =
+                Pattern.compile("([A-Za-z0-9_.\\[\\]]+)\\.setTextSize\\(([^)]+)\\)");
+        for (String file : files) {
+            String src = stripComments(readMain(file));
+            Matcher m = pat.matcher(src);
+            while (m.find()) {
+                String view = m.group(1);
+                String argsRaw = m.group(2).trim();
+                if ("previewTerminalTv".equals(view)
+                        || argsRaw.contains("cappedTopBarBadgeTextDp")
+                        || argsRaw.contains("cappedHeaderDp")) {
+                    continue;
+                }
+                String[] args = argsRaw.split(",", 2);
+                Assertions.assertThat(args.length)
+                        .as("%s", file + " " + view + ".setTextSize(" + argsRaw + ")")
+                        .isEqualTo(2);
+                Assertions.assertThat(args[0].trim()).isEqualTo("TypedValue.COMPLEX_UNIT_SP");
+                String sz = args[1].trim();
+                if (allowedIcons.contains(view)) {
+                    Assertions.assertThat(sz)
+                            .as("%s", file + " icon " + view + " textSize")
+                            .isEqualTo("16f");
+                } else {
+                    Assertions.assertThat(allowedChrome.contains(sz))
+                            .as("%s", file + " off-scale chrome size " + sz + " on " + view)
+                            .isTrue();
+                }
+            }
+        }
+    }
+
     private static void assertSlopAwareTouchRipple(String methodSrc) {
         Assertions.assertThat(methodSrc.contains("v.setPressed(true);")).isTrue();
         Assertions.assertThat(methodSrc.contains("v.drawableHotspotChanged(event.getX(), event.getY());")).isTrue();

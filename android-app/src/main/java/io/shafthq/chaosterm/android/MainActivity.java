@@ -13,6 +13,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.TextUtils;
 import android.view.ActionMode;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
@@ -23,6 +24,7 @@ import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
@@ -2296,7 +2298,14 @@ public final class MainActivity extends Activity
                         requestJson -> wsClient != null && wsClient.sendOverlayOp(requestJson));
         if (sheet != null) {
             overlayInspectorDialog = sheet;
-            showTrackedDialog(sheet);
+            showTrackedDialog(
+                    sheet,
+                    () -> {
+                        if (overlayInspectorDialog == sheet) {
+                            overlayInspectorDialog = null;
+                        }
+                        OverlayInspectorSheet.clearLive(sheet);
+                    });
         }
     }
 
@@ -3248,9 +3257,30 @@ public final class MainActivity extends Activity
                 return false;
             }
             final String path = pathHit.posixPath();
+            ThemePalette pal = currentPalette();
+            final AlertDialog[] pathDialogRef = new AlertDialog[1];
+            LinearLayout pathHeader =
+                    TerminalUiKit.createModalHeaderRow(
+                            this,
+                            pal,
+                            "Diagnostic path",
+                            pal.textPrimary,
+                            pal.textMuted,
+                            TextUtils.TruncateAt.END,
+                            "Close diagnostic path dialog",
+                            v -> {
+                                if (pathDialogRef[0] != null) {
+                                    pathDialogRef[0].dismiss();
+                                }
+                            });
+            pathHeader.setPadding(
+                    TerminalUiKit.dp(this, 20),
+                    TerminalUiKit.dp(this, 14),
+                    TerminalUiKit.dp(this, 8),
+                    TerminalUiKit.dp(this, 6));
             AlertDialog pathDialog =
-                    TerminalUiKit.newThemedAlertDialogBuilder(this, currentPalette())
-                            .setTitle("Diagnostic path")
+                    TerminalUiKit.newThemedAlertDialogBuilder(this, pal)
+                            .setCustomTitle(pathHeader)
                             .setMessage(path)
                             .setPositiveButton(
                                     "Copy path",
@@ -3269,6 +3299,7 @@ public final class MainActivity extends Activity
                                     })
                             .setNegativeButton("Cancel", null)
                             .create();
+            pathDialogRef[0] = pathDialog;
             showTrackedDialog(pathDialog);
             return true;
         }
@@ -3277,22 +3308,52 @@ public final class MainActivity extends Activity
         if (TerminalHyperlinkSupport.isLikelyMedia(uri)) {
             message = "Media link. Open only if you trust this host.\n" + message;
         }
-        new AlertDialog.Builder(this)
-                .setTitle(preview.host().isEmpty() ? "Open link" : preview.host())
-                .setMessage(message)
-                .setPositiveButton(
-                        "Open",
-                        (dialog, which) -> {
-                            try {
-                                Intent view = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(openUri));
-                                view.addCategory(Intent.CATEGORY_BROWSABLE);
-                                startActivity(view);
-                            } catch (RuntimeException ignored) {
-                                // Fail closed: a missing browser never crashes the terminal.
+        if (isFinishing() || isDestroyed()) {
+            return false;
+        }
+        ThemePalette linkPal = currentPalette();
+        final AlertDialog[] linkDialogRef = new AlertDialog[1];
+        LinearLayout linkHeader =
+                TerminalUiKit.createModalHeaderRow(
+                        this,
+                        linkPal,
+                        preview.host().isEmpty() ? "Open link" : preview.host(),
+                        linkPal.textPrimary,
+                        linkPal.textMuted,
+                        TextUtils.TruncateAt.END,
+                        "Close open link dialog",
+                        v -> {
+                            if (linkDialogRef[0] != null) {
+                                linkDialogRef[0].dismiss();
                             }
-                        })
-                .setNegativeButton("Cancel", null)
-                .show();
+                        });
+        linkHeader.setPadding(
+                TerminalUiKit.dp(this, 20),
+                TerminalUiKit.dp(this, 14),
+                TerminalUiKit.dp(this, 8),
+                TerminalUiKit.dp(this, 6));
+        AlertDialog linkDialog =
+                TerminalUiKit.newThemedAlertDialogBuilder(this, linkPal)
+                        .setCustomTitle(linkHeader)
+                        .setMessage(message)
+                        .setPositiveButton(
+                                "Open",
+                                (dialog, which) -> {
+                                    try {
+                                        Intent view =
+                                                new Intent(
+                                                        Intent.ACTION_VIEW,
+                                                        android.net.Uri.parse(openUri));
+                                        view.addCategory(Intent.CATEGORY_BROWSABLE);
+                                        startActivity(view);
+                                    } catch (RuntimeException ignored) {
+                                        // Fail closed: a missing browser never crashes the terminal.
+                                    }
+                                })
+                        .setNegativeButton("Cancel", null)
+                        .create();
+        linkDialogRef[0] = linkDialog;
+        showTrackedDialog(linkDialog);
         return true;
     }
 

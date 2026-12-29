@@ -88,6 +88,7 @@ public final class OverlayInspectorSheet {
         liveChipHost = chipHost;
         liveActionNote = actionNote;
         bindChips(snapshot);
+        // Direct callers clear live state on dismiss; MainActivity.showTrackedDialog also chains clearLive.
         sheet.setOnDismissListener(dialog -> clearLive(sheet));
         return sheet;
     }
@@ -177,7 +178,7 @@ public final class OverlayInspectorSheet {
         card.addView(chip);
     }
 
-    private static void clearLive(Dialog sheet) {
+    static void clearLive(Dialog sheet) {
         if (liveSheet != sheet) {
             return;
         }
