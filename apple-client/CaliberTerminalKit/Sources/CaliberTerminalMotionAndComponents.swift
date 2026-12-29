@@ -66,7 +66,9 @@ public enum CaliberTerminalTokens {
     /// Builds a CoreText font with tabular numbers and slashed zero enabled.
     public static func makeTabularSlashedZeroFont(size: CGFloat, bold: Bool = false) -> CTFont {
         let uiType: CTFontUIFontType = bold ? .emphasizedSystem : .system
-        let base = CTFontCreateUIFontForLanguage(uiType, size, nil)
+        let base =
+            CTFontCreateUIFontForLanguage(uiType, size, nil)
+            ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
         let features: [[CFString: Any]] = [
             [
                 kCTFontFeatureTypeIdentifierKey: kNumberSpacingType,
