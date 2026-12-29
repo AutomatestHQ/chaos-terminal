@@ -4,7 +4,6 @@ package io.shafthq.chaosterm.server;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.Set;
 
 /**
  * Compact mTLS 1.3 PBR_LOOKDEV_AUDIT wire frame for ChaosTerminal (&lt;= 4,096 UTF-8 bytes, 0 SIGWINCH).
@@ -17,7 +16,7 @@ public final class PbrLookdevTelemetryFrame {
     public static final int MAX_WIRE_FRAME_BYTES = 4096;
     public static final int MAX_PRIMITIVES = 12;
     public static final int SIGWINCH_COUNT = 0;
-    public static final String FROZEN_VERSION = "v4.3.5";
+    public static final String FROZEN_VERSION = "4.3.5";
     public static final int FROZEN_VERSION_CODE = 31;
 
     public static final String DEFAULT_SESSION_ID = "sess-lookdev-01";
@@ -31,11 +30,7 @@ public final class PbrLookdevTelemetryFrame {
     public static final String BADGE_DEFECT_LIGHT_HEX = "#C4162A";
 
     private static final int MAX_IDENTIFIER_BYTES = 128;
-    private static final Set<String> ALLOWED_BADGE_HEX = Set.of(
-            BADGE_PASS_DARK_HEX, BADGE_PASS_LIGHT_HEX,
-            BADGE_ADVISORY_DARK_HEX, BADGE_ADVISORY_LIGHT_HEX,
-            BADGE_DEFECT_DARK_HEX, BADGE_DEFECT_LIGHT_HEX
-    );
+    private static final double MAX_SHADER_P99_MS = 999_999.99d;
 
     public enum Status {
         PASS(BADGE_PASS_DARK_HEX, BADGE_PASS_LIGHT_HEX),
@@ -72,14 +67,15 @@ public final class PbrLookdevTelemetryFrame {
             double shaderP99Ms
     ) {
         public TelemetryPayload {
-            Objects.requireNonNull(sessionId, "sessionId");
-            Objects.requireNonNull(hostAlias, "hostAlias");
-            Objects.requireNonNull(sceneId, "sceneId");
+            String cleanId = stripAnsiAndOsc52(Objects.requireNonNull(sessionId, "sessionId"));
+            sessionId = cleanId;
+            hostAlias = stripAnsiAndOsc52(Objects.requireNonNull(hostAlias, "hostAlias"));
+            sceneId = stripAnsiAndOsc52(Objects.requireNonNull(sceneId, "sceneId"));
             Objects.requireNonNull(status, "status");
-            Objects.requireNonNull(summary, "summary");
+            summary = stripAnsiAndOsc52(Objects.requireNonNull(summary, "summary"));
             String normBadge = Objects.requireNonNull(badgeHex, "badgeHex").trim().toUpperCase(Locale.ROOT);
-            if (!ALLOWED_BADGE_HEX.contains(normBadge)) {
-                throw new IllegalArgumentException("Non-Caliber v2.1 badge hex: " + badgeHex);
+            if (!normBadge.equals(status.badgeHex(true)) && !normBadge.equals(status.badgeHex(false))) {
+                throw new IllegalArgumentException("Badge hex " + badgeHex + " does not match status " + status);
             }
             if (sigwinchCount != SIGWINCH_COUNT) {
                 throw new IllegalArgumentException("SIGWINCH count must be 0, got: " + sigwinchCount);
@@ -113,7 +109,7 @@ public final class PbrLookdevTelemetryFrame {
                 out.append(' ');
                 continue;
             }
-            if (isBidiOrLineSep(c) || c < 0x20 || (c >= 0x7F && c <= 0x9F)) {
+            if (isBidiOrLineSep(c)) {
                 continue;
             }
             if (Character.isHighSurrogate(c)) {
@@ -208,10 +204,11 @@ public final class PbrLookdevTelemetryFrame {
         double safeP99 = normalizeMetric(shaderP99Ms);
 
         if (!idTruncated) {
-            String candidateJson = encodeJson(
+            int overheadFalseBytes = encodeJson(
                     cleanSession, cleanHost, cleanScene, clampedPrimitives,
-                    status, cleanSummary, badgeHex, false, safeP99);
-            if (candidateJson.getBytes(StandardCharsets.UTF_8).length <= MAX_WIRE_FRAME_BYTES) {
+                    status, "", badgeHex, false, safeP99).getBytes(StandardCharsets.UTF_8).length;
+            int remainingFalseBytes = MAX_WIRE_FRAME_BYTES - overheadFalseBytes;
+            if (remainingFalseBytes >= 0 && fitsJsonUtf8Budget(cleanSummary, remainingFalseBytes)) {
                 return new TelemetryPayload(
                         cleanSession, cleanHost, cleanScene, clampedPrimitives,
                         status, cleanSummary, badgeHex, SIGWINCH_COUNT, false, safeP99);
@@ -252,7 +249,10 @@ public final class PbrLookdevTelemetryFrame {
         if (!Double.isFinite(value) || value < 0.0d) {
             return -1.0d;
         }
-        return value == 0.0d ? 0.0d : value;
+        if (value == 0.0d) {
+            return 0.0d;
+        }
+        return Math.min(value, MAX_SHADER_P99_MS);
     }
 
     private static boolean isBidiOrLineSep(char c) {
@@ -294,6 +294,21 @@ public final class PbrLookdevTelemetryFrame {
             }
         }
         return out == null ? value : out.toString();
+    }
+
+    private static boolean fitsJsonUtf8Budget(String value, int maxEncodedBytes) {
+        int usedBytes = 0;
+        int index = 0;
+        int len = value.length();
+        while (index < len) {
+            int cp = value.codePointAt(index);
+            usedBytes += jsonEscapedUtf8Length(cp);
+            if (usedBytes > maxEncodedBytes) {
+                return false;
+            }
+            index += Character.charCount(cp);
+        }
+        return true;
     }
 
     private static String truncateToJsonUtf8Budget(String value, int maxEncodedBytes) {
