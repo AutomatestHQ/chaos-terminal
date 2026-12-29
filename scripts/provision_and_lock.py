@@ -864,6 +864,102 @@ def _export_apk_cert_der(
     return der_proc.stdout
 
 
+_SHA1_COLON_RE = re.compile(r"^[0-9A-F]{2}(?::[0-9A-F]{2}){19}$")
+_KEYTOOL_SHA1_RE = re.compile(
+    r"^\s*SHA1:\s*([0-9A-F]{2}(?::[0-9A-F]{2}){19})\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_OPENSSL_SHA1_RE = re.compile(
+    r"^\s*(?:SHA1|SHA-1)\s+Fingerprint\s*=\s*([0-9A-F]{2}(?::[0-9A-F]{2}){19})\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _extract_cert_sha1_colon(
+    cert_der: bytes,
+    *,
+    keytool_bin: str | None,
+    openssl_bin: str | None,
+) -> str:
+    """
+    Extract the public X.509 DER certificate SHA-1 display fingerprint (``AA:BB:...``)
+    required by Android OIDC Native OAuth Client ID registration via ``openssl`` or ``keytool``.
+    Zero secret or password hashing is performed here.
+    """
+    if not cert_der:
+        raise RuntimeError("Empty X.509 DER certificate bytes; cannot extract SHA-1 fingerprint.")
+
+    openssl_err: str | None = None
+    if openssl_bin:
+        try:
+            proc = subprocess.run(
+                [openssl_bin, "x509", "-inform", "DER", "-noout", "-fingerprint", "-sha1"],
+                input=cert_der,
+                capture_output=True,
+                timeout=15.0,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            openssl_err = f"Failed to run openssl for X.509 SHA-1 fingerprint: {exc}"
+        else:
+            if proc.returncode == 0:
+                out_text = proc.stdout.decode("utf-8", errors="replace")
+                m = _OPENSSL_SHA1_RE.search(out_text)
+                if m and _SHA1_COLON_RE.fullmatch(m.group(1).upper()):
+                    return m.group(1).upper()
+                openssl_err = f"Unexpected openssl SHA-1 fingerprint output: {out_text.strip()!r}"
+            else:
+                err = proc.stderr.decode("utf-8", errors="replace").strip()
+                openssl_err = f"Failed to extract X.509 SHA-1 fingerprint via openssl: {err}"
+        if not keytool_bin:
+            raise RuntimeError(openssl_err)
+
+    if keytool_bin:
+        with _private_umask(), tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            _apply_owner_only_chmod(tmp, 0o700)
+            der_path = tmp / "apk-signer.der"
+            write_private_bytes(der_path, cert_der)
+            try:
+                proc = subprocess.run(
+                    [
+                        keytool_bin,
+                        "-J-Duser.language=en",
+                        "-J-Duser.country=US",
+                        "-printcert",
+                        "-file",
+                        str(der_path),
+                    ],
+                    capture_output=True,
+                    timeout=15.0,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                ctx = f" (after openssl error: {openssl_err})" if openssl_err else ""
+                raise RuntimeError(
+                    f"Failed to run keytool for X.509 SHA-1 fingerprint: {exc}{ctx}"
+                ) from exc
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", errors="replace").strip()
+            ctx = f" (after openssl error: {openssl_err})" if openssl_err else ""
+            raise RuntimeError(f"Failed to extract X.509 SHA-1 fingerprint via keytool: {err}{ctx}")
+        out_text = proc.stdout.decode("utf-8", errors="replace")
+        m = _KEYTOOL_SHA1_RE.search(out_text)
+        if not m:
+            ctx = f" (after openssl error: {openssl_err})" if openssl_err else ""
+            raise RuntimeError(
+                f"Could not parse SHA1 fingerprint from keytool -printcert output{ctx}."
+            )
+        fp = m.group(1).upper()
+        if not _SHA1_COLON_RE.fullmatch(fp):
+            raise RuntimeError(f"Malformed keytool SHA-1 fingerprint: {fp!r}")
+        return fp
+
+    raise RuntimeError(
+        openssl_err or "Neither openssl nor keytool is available to extract X.509 SHA-1 fingerprint."
+    )
+
+
 def ensure_apk_release_keystore(
     secrets_dir: Path,
     rotate: bool = False,
@@ -1045,7 +1141,11 @@ def ensure_apk_release_keystore(
         )
         created_new = True
 
-    sha1_colon = format_colon_fingerprint(hashlib.sha1(cert_der).digest())  # noqa: S324 - required by OIDC Android OAuth Client ID spec
+    sha1_colon = _extract_cert_sha1_colon(
+        cert_der,
+        keytool_bin=keytool_bin,
+        openssl_bin=openssl_bin,
+    )
     sha256_colon = format_colon_fingerprint(hashlib.sha256(cert_der).digest())
 
     return ApkSigningIdentity(

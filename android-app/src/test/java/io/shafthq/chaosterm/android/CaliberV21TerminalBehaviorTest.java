@@ -14,8 +14,23 @@ import io.shafthq.chaosterm.android.caliber.CaliberTerminalMotion.MaskedDirectio
 import io.shafthq.chaosterm.android.caliber.CaliberTerminalMotion.MaskedDirectionalReveal.Direction;
 import io.shafthq.chaosterm.android.caliber.CaliberTerminalMotion.RubberBandBoundary;
 import io.shafthq.chaosterm.android.caliber.CaliberTerminalMotion.StagedFocusScrim;
+import io.shafthq.chaosterm.core.PinnedMtlsFactory;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyStore;
+import java.security.cert.X509Certificate;
 import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLServerSocket;
+import javax.net.ssl.SSLSocket;
 import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
@@ -213,6 +228,217 @@ public final class CaliberV21TerminalBehaviorTest {
                 }
             }
             Assertions.assertThat(found).as("Missing factory method %s", name).isTrue();
+        }
+    }
+
+    @Test
+    public void testCaliberV21EndToEndJourneyColdLaunchPtyAttachmentModalAndContrast() {
+        // 1. Cold launch cached shell budget (0ms cached shell, <= 400ms fan-out)
+        Assertions.assertThat(CaliberTerminalComponents.CACHED_SHELL_MS).isEqualTo(0);
+        Assertions.assertThat(CaliberTerminalComponents.LAUNCH_FANOUT_MAX_MS).isLessThanOrEqualTo(400);
+        DohertyFlowBudget.requireWithinBudget(0L, 380L);
+
+        // 2. 0ms PTY keystroke & scroll latency with reduced motion enabled (0 SIGWINCH)
+        for (PathKind highFreq :
+                new PathKind[] {
+                    PathKind.PTY_OUTPUT,
+                    PathKind.KEYBAR_KEYSTROKE,
+                    PathKind.COMMAND_PALETTE_NAV,
+                    PathKind.ARROW_NAV,
+                    PathKind.TAB_MODIFIER
+                }) {
+            Assertions.assertThat(FrequencyZeroGate.durationMs(highFreq, 220L, true)).isEqualTo(0L);
+            Assertions.assertThat(FrequencyZeroGate.durationMs(highFreq, 220L, false)).isEqualTo(0L);
+            Assertions.assertThat(FrequencyZeroGate.allowsSigwinch(highFreq)).isFalse();
+        }
+
+        // 3. File attachment upload chip lifecycle: UPLOADING (0% -> 65%) -> READY (@path) -> send batch
+        PendingAttachmentTrayState tray = new PendingAttachmentTrayState();
+        PendingAttachmentTrayState.PendingAttachment created =
+                tray.addUploading(
+                        "tx-caliber-1",
+                        "sess-pty-1",
+                        "screenshot.png",
+                        "image/png",
+                        4096L,
+                        "content://test/screenshot.png",
+                        false);
+        Assertions.assertThat(created.status()).isEqualTo(PendingAttachmentTrayState.Status.UPLOADING);
+        Assertions.assertThat(created.progressPct()).isEqualTo(0);
+        Assertions.assertThat(tray.updateProgress("tx-caliber-1", 65)).isTrue();
+        Assertions.assertThat(tray.itemsForSession("sess-pty-1").get(0).progressPct()).isEqualTo(65);
+        Assertions.assertThat(
+                        tray.markCommitted(
+                                "tx-caliber-1",
+                                "/tmp/uploads/screenshot.png",
+                                "@/tmp/uploads/screenshot.png",
+                                false,
+                                false))
+                .isTrue();
+        PendingAttachmentTrayState.PendingAttachment ready = tray.itemsForSession("sess-pty-1").get(0);
+        Assertions.assertThat(ready.status()).isEqualTo(PendingAttachmentTrayState.Status.READY);
+        Assertions.assertThat(ready.isSendable()).isTrue();
+        PendingAttachmentTrayState.SendBatch batch =
+                tray.consumeReadyAttachmentsForSend("sess-pty-1", "inspect this");
+        Assertions.assertThat(batch.hasPayload()).isTrue();
+        Assertions.assertThat(batch.composedDraft()).contains("@/tmp/uploads/screenshot.png");
+
+        // 4. Light & Dark WCAG 2.2 SC 1.4.11 border contrast & dark CTA fill contrast
+        Assertions.assertThat(contrastRatio(ThemePalette.DARK.border, ThemePalette.DARK.bgVoid))
+                .isGreaterThanOrEqualTo(3.0d);
+        Assertions.assertThat(contrastRatio(ThemePalette.DARK.border, ThemePalette.DARK.bgElevated))
+                .isGreaterThanOrEqualTo(3.0d);
+        Assertions.assertThat(contrastRatio(ThemePalette.DARK.jumpPillFill, ThemePalette.DARK.bgVoid))
+                .isGreaterThanOrEqualTo(3.0d);
+        Assertions.assertThat(contrastRatio(ThemePalette.DARK.jumpPillText, ThemePalette.DARK.jumpPillFill))
+                .isGreaterThanOrEqualTo(4.5d);
+        Assertions.assertThat(contrastRatio(ThemePalette.LIGHT.jumpPillText, ThemePalette.LIGHT.jumpPillFill))
+                .isGreaterThanOrEqualTo(4.5d);
+    }
+
+    @Test
+    public void testPostHandshakeServerSessionPinAcceptAndReject() throws Exception {
+        Path tmp = Files.createTempDirectory("chaosterm-client-pin-verify-");
+        try {
+            char[] pass = "pin-verify-pass".toCharArray();
+            Path srvP12 = tmp.resolve("srv.p12");
+            Path cliP12 = tmp.resolve("cli.p12");
+            generateLeafPkcs12(srvP12, "srv", "CN=lan-host.local", pass);
+            generateLeafPkcs12(cliP12, "cli", "CN=mobile-handheld.local", pass);
+
+            KeyStore srvKs = KeyStore.getInstance("PKCS12");
+            try (InputStream in = Files.newInputStream(srvP12)) {
+                srvKs.load(in, pass);
+            }
+            KeyStore cliKs = KeyStore.getInstance("PKCS12");
+            try (InputStream in = Files.newInputStream(cliP12)) {
+                cliKs.load(in, pass);
+            }
+            String srvSpki = PinnedMtlsFactory.computeSpkiSha256Hex((X509Certificate) srvKs.getCertificate("srv"));
+            String cliSpki = PinnedMtlsFactory.computeSpkiSha256Hex((X509Certificate) cliKs.getCertificate("cli"));
+
+            SSLContext srvCtx = PinnedMtlsFactory.createServerSslContext(srvKs, pass, cliSpki);
+            SSLContext cliCtx = PinnedMtlsFactory.createClientSslContext(cliKs, pass, srvSpki);
+
+            try (SSLServerSocket serverSocket =
+                    PinnedMtlsFactory.createPinnedServerSocket(srvCtx, 0, 4, InetAddress.getByName("127.0.0.1"))) {
+                int port = serverSocket.getLocalPort();
+                CountDownLatch accepted = new CountDownLatch(1);
+                AtomicReference<Throwable> srvErr = new AtomicReference<>();
+                Thread acceptThread =
+                        new Thread(
+                                () -> {
+                                    try (SSLSocket s = (SSLSocket) serverSocket.accept()) {
+                                        s.setSoTimeout(5_000);
+                                        s.startHandshake();
+                                        accepted.countDown();
+                                        s.getInputStream().read();
+                                    } catch (Throwable t) {
+                                        srvErr.set(t);
+                                        accepted.countDown();
+                                    }
+                                },
+                                "client-pin-verify-srv");
+                acceptThread.setDaemon(true);
+                acceptThread.start();
+
+                try (SSLSocket clientSock =
+                        PinnedMtlsFactory.connectPinnedTls13Socket(cliCtx, "127.0.0.1", port, 5_000, 5_000)) {
+                    Assertions.assertThat(accepted.await(5L, TimeUnit.SECONDS)).isTrue();
+                    Assertions.assertThat(srvErr.get()).isNull();
+
+                    // Matching SPKI passes post-handshake defense-in-depth verification
+                    MtlsWsClient.verifyPostHandshakeServerSessionPin(clientSock, srvSpki);
+
+                    // Mismatched / null / non-SSLSocket fail closed with fatal SecurityAlertException (never retry)
+                    String wrongSpki = (srvSpki.charAt(0) == '0' ? "1" : "0") + srvSpki.substring(1);
+                    Assertions.assertThatThrownBy(
+                                    () -> MtlsWsClient.verifyPostHandshakeServerSessionPin(clientSock, wrongSpki))
+                            .isInstanceOf(MtlsWsClient.SecurityAlertException.class);
+                    Assertions.assertThatThrownBy(
+                                    () -> MtlsWsClient.verifyPostHandshakeServerSessionPin(clientSock, null))
+                            .isInstanceOf(MtlsWsClient.SecurityAlertException.class);
+                    try (java.net.Socket plainSock = new java.net.Socket()) {
+                        Assertions.assertThatThrownBy(
+                                        () -> MtlsWsClient.verifyPostHandshakeServerSessionPin(plainSock, srvSpki))
+                                .isInstanceOf(MtlsWsClient.SecurityAlertException.class);
+                    }
+                }
+                acceptThread.join(3_000L);
+            }
+        } finally {
+            try (var walk = Files.walk(tmp)) {
+                walk.sorted(java.util.Comparator.reverseOrder())
+                        .forEach(p -> {
+                            try {
+                                Files.deleteIfExists(p);
+                            } catch (Exception ignored) {
+                            }
+                        });
+            }
+        }
+    }
+
+    private static double contrastRatio(int argb1, int argb2) {
+        double l1 = relativeLuminance(argb1);
+        double l2 = relativeLuminance(argb2);
+        return (Math.max(l1, l2) + 0.05d) / (Math.min(l1, l2) + 0.05d);
+    }
+
+    private static double relativeLuminance(int argb) {
+        double r = linearize(((argb >> 16) & 0xFF) / 255.0d);
+        double g = linearize(((argb >> 8) & 0xFF) / 255.0d);
+        double b = linearize((argb & 0xFF) / 255.0d);
+        return 0.2126d * r + 0.7152d * g + 0.0722d * b;
+    }
+
+    private static double linearize(double srgb) {
+        return srgb <= 0.04045d ? (srgb / 12.92d) : Math.pow((srgb + 0.055d) / 1.055d, 2.4d);
+    }
+
+    private static void generateLeafPkcs12(Path out, String alias, String dname, char[] pass) throws Exception {
+        String javaHome = System.getProperty("java.home");
+        String exe = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")
+                ? "keytool.exe"
+                : "keytool";
+        Path candidate = javaHome != null ? Path.of(javaHome, "bin", exe) : Path.of(exe);
+        String keytool = Files.isExecutable(candidate) ? candidate.toString() : "keytool";
+        ProcessBuilder pb = new ProcessBuilder(
+                keytool,
+                "-genkeypair",
+                "-alias", alias,
+                "-keyalg", "EC",
+                "-groupname", "secp256r1",
+                "-sigalg", "SHA256withECDSA",
+                "-validity", "7",
+                "-dname", dname,
+                "-ext", "BasicConstraints:critical=ca:false",
+                "-storetype", "PKCS12",
+                "-keystore", out.toString(),
+                "-storepass", new String(pass),
+                "-keypass", new String(pass));
+        pb.redirectErrorStream(true);
+        Process p = pb.start();
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        Thread drainer =
+                new Thread(
+                        () -> {
+                            try (InputStream is = p.getInputStream()) {
+                                is.transferTo(buf);
+                            } catch (Exception ignored) {
+                            }
+                        },
+                        "keytool-drainer");
+        drainer.setDaemon(true);
+        drainer.start();
+        if (!p.waitFor(15L, TimeUnit.SECONDS)) {
+            p.destroyForcibly();
+            drainer.join(1_000L);
+            throw new IllegalStateException("keytool timed out: " + buf);
+        }
+        drainer.join(2_000L);
+        if (p.exitValue() != 0) {
+            throw new IllegalStateException("keytool failed: " + buf);
         }
     }
 }

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pathlib
 import re
 import sys
+import xml.etree.ElementTree as ET
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 
@@ -20,9 +21,14 @@ ANDROID_UI_KIT = pathlib.PurePosixPath(
 ANDROID_BEHAVIOR_TEST = pathlib.PurePosixPath(
     "android-app/src/test/java/io/shafthq/chaosterm/android/CaliberV21TerminalBehaviorTest.java"
 )
+ANDROID_STRINGS = pathlib.PurePosixPath("android-app/src/main/res/values/strings.xml")
+ANDROID_MANIFEST = pathlib.PurePosixPath("android-app/src/main/AndroidManifest.xml")
 APPLE_PACKAGE = pathlib.PurePosixPath("apple-client/CaliberTerminalKit/Package.swift")
 APPLE_SWIFT = pathlib.PurePosixPath(
     "apple-client/CaliberTerminalKit/Sources/CaliberTerminalMotionAndComponents.swift"
+)
+APPLE_SWIFT_TEST = pathlib.PurePosixPath(
+    "apple-client/CaliberTerminalKit/Tests/CaliberTerminalKitTests/CaliberTerminalKitTests.swift"
 )
 CORE_TEST = pathlib.PurePosixPath(
     "protocol-core/src/test/java/io/shafthq/chaosterm/core/CaliberV21TerminalUxTest.java"
@@ -33,8 +39,11 @@ AUTHORED_FILES: tuple[pathlib.PurePosixPath, ...] = (
     ANDROID_COMPONENTS,
     ANDROID_UI_KIT,
     ANDROID_BEHAVIOR_TEST,
+    ANDROID_STRINGS,
+    ANDROID_MANIFEST,
     APPLE_PACKAGE,
     APPLE_SWIFT,
+    APPLE_SWIFT_TEST,
     CORE_TEST,
 )
 
@@ -328,8 +337,11 @@ def validate(repo_root: pathlib.Path) -> list[str]:
     comp_raw = _read_required(repo_root, ANDROID_COMPONENTS, errors)
     uikit_raw = _read_required(repo_root, ANDROID_UI_KIT, errors)
     btest_raw = _read_required(repo_root, ANDROID_BEHAVIOR_TEST, errors)
+    strings_raw = _read_required(repo_root, ANDROID_STRINGS, errors)
+    manifest_raw = _read_required(repo_root, ANDROID_MANIFEST, errors)
     pkg_raw = _read_required(repo_root, APPLE_PACKAGE, errors)
     swift_raw = _read_required(repo_root, APPLE_SWIFT, errors)
+    swift_test_raw = _read_required(repo_root, APPLE_SWIFT_TEST, errors)
     test_raw = _read_required(repo_root, CORE_TEST, errors)
     if errors:
         return errors
@@ -340,6 +352,7 @@ def validate(repo_root: pathlib.Path) -> list[str]:
     btest_code = strip_comments(btest_raw)
     pkg_code = strip_comments(pkg_raw)
     swift_code = strip_comments(swift_raw)
+    swift_test_code = strip_comments(swift_test_raw)
     test_code = strip_comments(test_raw)
 
     _check_banned_tokens(motion_raw, motion_code, ANDROID_MOTION.as_posix(), errors, check_em_dash=True)
@@ -347,7 +360,44 @@ def validate(repo_root: pathlib.Path) -> list[str]:
     _check_banned_tokens(uikit_raw, uikit_code, ANDROID_UI_KIT.as_posix(), errors, check_em_dash=True)
     _check_banned_tokens(btest_raw, btest_code, ANDROID_BEHAVIOR_TEST.as_posix(), errors, check_em_dash=True)
     _check_banned_tokens(swift_raw, swift_code, APPLE_SWIFT.as_posix(), errors, check_em_dash=True)
+    _check_banned_tokens(swift_test_raw, swift_test_code, APPLE_SWIFT_TEST.as_posix(), errors, check_em_dash=True)
     _check_banned_tokens(test_raw, test_code, CORE_TEST.as_posix(), errors, check_em_dash=True)
+
+    # Brand UX ADR: unified Space-Separated Title Case launcher name ("Chaos Terminal") via XML DOM
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", strings_raw, re.IGNORECASE):
+        errors.append(f"{ANDROID_STRINGS.as_posix()}: forbidden XML DOCTYPE/ENTITY declaration")
+    else:
+        try:
+            strings_root = ET.fromstring(strings_raw)
+            app_names = [
+                (el.text or "").strip()
+                for el in strings_root.findall("string")
+                if el.attrib.get("name") == "app_name"
+            ]
+            if app_names != ["Chaos Terminal"]:
+                errors.append(
+                    f'{ANDROID_STRINGS.as_posix()}: app_name must be "Chaos Terminal" (Brand UX ADR), got {app_names!r}'
+                )
+        except ET.ParseError as exc:
+            errors.append(f"{ANDROID_STRINGS.as_posix()}: invalid XML ({exc})")
+
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", manifest_raw, re.IGNORECASE):
+        errors.append(f"{ANDROID_MANIFEST.as_posix()}: forbidden XML DOCTYPE/ENTITY declaration")
+    else:
+        try:
+            manifest_root = ET.fromstring(manifest_raw)
+            android_ns = "{http://schemas.android.com/apk/res/android}"
+            if manifest_root.attrib.get("package") != "io.shafthq.chaosterm.android":
+                errors.append(
+                    f'{ANDROID_MANIFEST.as_posix()}: applicationId/package must remain "io.shafthq.chaosterm.android"'
+                )
+            app_els = manifest_root.findall("application")
+            if len(app_els) != 1 or app_els[0].attrib.get(f"{android_ns}label") != "@string/app_name":
+                errors.append(
+                    f'{ANDROID_MANIFEST.as_posix()}: single <application> label must reference "@string/app_name"'
+                )
+        except ET.ParseError as exc:
+            errors.append(f"{ANDROID_MANIFEST.as_posix()}: invalid XML ({exc})")
 
     # 10 motion/UX laws in Android and Apple (comments stripped)
     for law in REQUIRED_MOTION_LAWS:
@@ -401,6 +451,8 @@ def validate(repo_root: pathlib.Path) -> list[str]:
 
     if ".iOS(.v15)" not in pkg_code or ".macOS(.v12)" not in pkg_code:
         errors.append(f"{APPLE_PACKAGE.as_posix()}: missing .iOS(.v15)/.macOS(.v12) platforms")
+    if 'name: "CaliberTerminalKitTests"' not in pkg_code:
+        errors.append(f"{APPLE_PACKAGE.as_posix()}: missing CaliberTerminalKitTests SwiftPM test target")
 
     # 12 CaliberKit components, 12 Android factory declarations & 8 states
     for comp in REQUIRED_COMPONENTS:

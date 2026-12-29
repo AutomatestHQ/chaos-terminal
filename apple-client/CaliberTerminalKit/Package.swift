@@ -12,5 +12,10 @@ let package = Package(
     ],
     targets: [
         .target(name: "CaliberTerminalKit", path: "Sources"),
+        .testTarget(
+            name: "CaliberTerminalKitTests",
+            dependencies: ["CaliberTerminalKit"],
+            path: "Tests/CaliberTerminalKitTests"
+        ),
     ]
 )

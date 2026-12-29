@@ -129,6 +129,23 @@ class CheckCaliberV21TerminalUxTests(unittest.TestCase):
             errs = gate.validate(root)
             self.assertTrue(any("Package.swift" in e for e in errs), errs)
 
+    def test_launcher_name_and_manifest_label_drift_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_fixture(pathlib.Path(tmp))
+            strings = root / gate.ANDROID_STRINGS
+            strings.write_text(
+                strings.read_text(encoding="utf-8").replace("Chaos Terminal", "ChaosTerminal", 1),
+                encoding="utf-8",
+            )
+            manifest = root / gate.ANDROID_MANIFEST
+            manifest.write_text(
+                manifest.read_text(encoding="utf-8").replace("@string/app_name", "ChaosTerminal", 1),
+                encoding="utf-8",
+            )
+            errs = gate.validate(root)
+            self.assertTrue(any("strings.xml" in e and "Chaos Terminal" in e for e in errs), errs)
+            self.assertTrue(any("AndroidManifest.xml" in e and "@string/app_name" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()

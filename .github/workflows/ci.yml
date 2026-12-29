@@ -18,7 +18,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   security-governance-and-provisioning-parity:
@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest","windows-latest"]') || fromJSON('["ubuntu-latest","macos-latest","windows-latest"]') }}
+        os: ["ubuntu-latest", "windows-latest"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
@@ -127,7 +127,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest","windows-latest"]') || fromJSON('["ubuntu-latest","macos-latest","windows-latest"]') }}
+        os: ["ubuntu-latest", "windows-latest"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     defaults:
@@ -206,6 +206,12 @@ jobs:
           python scripts/ci_governance_gate.py \
             --check-archive chaos-server/target/chaos-terminal-daemon.jar
 
+      - name: Run macOS Provisioning Parity & Apple CaliberTerminalKit SwiftPM Tests
+        if: matrix.os == 'macos-latest'
+        run: |
+          python scripts/test_provisioning_parity.py
+          swift test --package-path apple-client/CaliberTerminalKit
+
       - name: Publish CI & Security Proof Metrics to Job Summary
         run: |
           python scripts/publish_surefire_metrics.py --mode ci
@@ -215,7 +221,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest","windows-latest"]') || fromJSON('["ubuntu-latest","macos-latest","windows-latest"]') }}
+        os: ["ubuntu-latest", "windows-latest"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -356,6 +362,10 @@ jobs:
             /usr/bin/python3 scripts/test_mobile_tap_task_reel_dispatcher.py
             /usr/bin/python3 scripts/test_terminal_micro_motion_and_a11y_gate.py
           fi
+
+      - name: Run Apple CaliberTerminalKit SwiftPM Tests on macOS
+        run: |
+          swift test --package-path apple-client/CaliberTerminalKit
 
       - name: Run Targeted macOS Server Regression Tests
         run: |

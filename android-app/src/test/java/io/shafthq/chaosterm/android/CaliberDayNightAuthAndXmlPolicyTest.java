@@ -201,4 +201,33 @@ public final class CaliberDayNightAuthAndXmlPolicyTest {
                         .matcher(pkce)
                         .find()).isTrue();
     }
+
+    @Test
+    public void testUnifiedLauncherNameAndManifestLabelContract() throws Exception {
+        Path root = resolveRepoRoot();
+        Document stringsDoc = parseXmlStrict(readUtf8(root.resolve("android-app/src/main/res/values/strings.xml")));
+        NodeList stringNodes = stringsDoc.getElementsByTagName("string");
+        String appName = null;
+        for (int i = 0; i < stringNodes.getLength(); i++) {
+            Element el = (Element) stringNodes.item(i);
+            if ("app_name".equals(el.getAttribute("name"))) {
+                appName = el.getTextContent().trim();
+            }
+        }
+        Assertions.assertThat(appName)
+                .as("Brand UX ADR requires unified Space-Separated Title Case launcher name")
+                .isEqualTo("Chaos Terminal");
+
+        Document manifestDoc = parseXmlStrict(readUtf8(root.resolve("android-app/src/main/AndroidManifest.xml")));
+        Element manifestRoot = manifestDoc.getDocumentElement();
+        Assertions.assertThat(manifestRoot.getAttribute("package"))
+                .as("applicationId/package must remain locked")
+                .isEqualTo("io.shafthq.chaosterm.android");
+        NodeList appNodes = manifestDoc.getElementsByTagName("application");
+        Assertions.assertThat(appNodes.getLength()).isEqualTo(1);
+        Element appEl = (Element) appNodes.item(0);
+        Assertions.assertThat(appEl.getAttribute("android:label"))
+                .as("AndroidManifest.xml must bind android:label to @string/app_name")
+                .isEqualTo("@string/app_name");
+    }
 }

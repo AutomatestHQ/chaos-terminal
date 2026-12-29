@@ -4,7 +4,10 @@ import io.shafthq.chaosterm.core.PinnedMtlsFactory.SpkiPinnedTrustManager;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,9 +21,15 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
+import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLServerSocket;
+import javax.net.ssl.SSLSocket;
 import org.assertj.core.api.Assertions;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
@@ -460,6 +469,140 @@ public class PinnedMtlsTrustManagerTest {
             ks.load(in, TEST_STORE_PASSWORD);
         }
         return (X509Certificate) ks.getCertificate(alias);
+    }
+
+    @Test
+    public void liveBidirectionalMtls13SpkiAcceptAndRejectE2E() throws Exception {
+        Path serverP12 = tempDir.resolve("live-server.p12");
+        Path clientP12 = tempDir.resolve("live-client.p12");
+        Path rogueP12 = tempDir.resolve("live-rogue.p12");
+
+        X509Certificate serverCert = generateAndLoadCert(
+                serverP12, "server", "CN=live-server.local,O=ChaosTermTest", null, 7,
+                "BasicConstraints:critical=ca:false");
+        X509Certificate clientCert = generateAndLoadCert(
+                clientP12, "client", "CN=live-client.local,O=ChaosTermTest", null, 7,
+                "BasicConstraints:critical=ca:false");
+        X509Certificate rogueCert = generateAndLoadCert(
+                rogueP12, "rogue", "CN=live-rogue.local,O=ChaosTermTest", null, 7,
+                "BasicConstraints:critical=ca:false");
+
+        KeyStore serverKs = loadPkcs12(serverP12);
+        KeyStore clientKs = loadPkcs12(clientP12);
+        KeyStore rogueKs = loadPkcs12(rogueP12);
+        KeyStore caKs = loadPkcs12(tempDir.resolve("ca.p12"));
+
+        String serverPin = PinnedMtlsFactory.computeSpkiSha256Hex(serverCert);
+        String clientPin = PinnedMtlsFactory.computeSpkiSha256Hex(clientCert);
+        String roguePin = PinnedMtlsFactory.computeSpkiSha256Hex(rogueCert);
+        String caPinHex = PinnedMtlsFactory.computeSpkiSha256Hex(caCert);
+
+        // 1. Valid bidirectional TLSv1.3 mTLS handshake over 127.0.0.1 with NO IP SAN succeeds
+        SSLContext srvCtx = PinnedMtlsFactory.createServerSslContext(serverKs, TEST_STORE_PASSWORD, clientPin);
+        SSLContext cliCtx = PinnedMtlsFactory.createClientSslContext(clientKs, TEST_STORE_PASSWORD, serverPin);
+        try (SSLServerSocket srvSock =
+                PinnedMtlsFactory.createPinnedServerSocket(srvCtx, 0, 4, InetAddress.getByName("127.0.0.1"))) {
+            AtomicReference<Throwable> srvErr = new AtomicReference<>();
+            Thread t = new Thread(() -> {
+                try (SSLSocket s = (SSLSocket) srvSock.accept()) {
+                    s.setSoTimeout(5_000);
+                    s.startHandshake();
+                    byte[] ping = s.getInputStream().readNBytes(4);
+                    if (!Arrays.equals(ping, "PING".getBytes(StandardCharsets.US_ASCII))) {
+                        throw new IOException("Unexpected ping payload");
+                    }
+                    OutputStream out = s.getOutputStream();
+                    out.write("PONG".getBytes(StandardCharsets.US_ASCII));
+                    out.flush();
+                } catch (Throwable ex) {
+                    srvErr.set(ex);
+                }
+            }, "mtls-e2e-accept");
+            t.setDaemon(true);
+            t.start();
+
+            try (SSLSocket cliSock = PinnedMtlsFactory.connectPinnedTls13Socket(
+                    cliCtx, "127.0.0.1", srvSock.getLocalPort(), 5_000, 5_000)) {
+                Assertions.assertThat(cliSock.getSession().getProtocol()).isEqualTo(PinnedMtlsFactory.TLS_PROTOCOL);
+                cliSock.getOutputStream().write("PING".getBytes(StandardCharsets.US_ASCII));
+                cliSock.getOutputStream().flush();
+                byte[] pong = cliSock.getInputStream().readNBytes(4);
+                Assertions.assertThat(pong).hasSize(4);
+                Assertions.assertThat(new String(pong, StandardCharsets.US_ASCII)).isEqualTo("PONG");
+            }
+            t.join(5_000L);
+            Assertions.assertThat(srvErr.get()).isNull();
+        }
+
+        // 2. Client pinning mismatched/unpinned server SPKI fails closed
+        SSLContext mismatchedCliCtx = PinnedMtlsFactory.createClientSslContext(clientKs, TEST_STORE_PASSWORD, roguePin);
+        assertHandshakeFailsClosed(srvCtx, mismatchedCliCtx, "mismatched server SPKI");
+
+        // 3. Rogue unpinned client rejected by server (setNeedClientAuth(true))
+        SSLContext rogueCliCtx = PinnedMtlsFactory.createClientSslContext(rogueKs, TEST_STORE_PASSWORD, serverPin);
+        assertHandshakeFailsClosed(srvCtx, rogueCliCtx, "unpinned rogue client");
+
+        // 4. CA:TRUE server cert rejected even when its SPKI matches client pin
+        SSLContext caSrvCtx = PinnedMtlsFactory.createServerSslContext(caKs, TEST_STORE_PASSWORD, clientPin);
+        SSLContext caPinnedCliCtx = PinnedMtlsFactory.createClientSslContext(clientKs, TEST_STORE_PASSWORD, caPinHex);
+        assertHandshakeFailsClosed(caSrvCtx, caPinnedCliCtx, "CA:TRUE server cert");
+    }
+
+    private static void assertHandshakeFailsClosed(SSLContext srvCtx, SSLContext cliCtx, String label)
+            throws Exception {
+        try (SSLServerSocket srvSock =
+                PinnedMtlsFactory.createPinnedServerSocket(srvCtx, 0, 4, InetAddress.getByName("127.0.0.1"))) {
+            CountDownLatch serverDone = new CountDownLatch(1);
+            AtomicReference<Throwable> srvErr = new AtomicReference<>();
+            Thread t = new Thread(() -> {
+                try (SSLSocket s = (SSLSocket) srvSock.accept()) {
+                    s.setSoTimeout(3_000);
+                    s.startHandshake();
+                    s.getInputStream().read();
+                } catch (Throwable ex) {
+                    srvErr.set(ex);
+                } finally {
+                    serverDone.countDown();
+                }
+            }, "mtls-e2e-reject");
+            t.setDaemon(true);
+            t.start();
+
+            AtomicReference<Throwable> cliErr = new AtomicReference<>();
+            boolean clientGotEof = false;
+            try (SSLSocket cliSock = PinnedMtlsFactory.connectPinnedTls13Socket(
+                    cliCtx, "127.0.0.1", srvSock.getLocalPort(), 3_000, 3_000)) {
+                // In TLS 1.3, server alert on client CertificateVerify arrives on first post-handshake read.
+                if (cliSock.getInputStream().read() == -1) {
+                    clientGotEof = true;
+                }
+            } catch (SocketTimeoutException timeoutEx) {
+                Assertions.fail("Handshake for " + label + " timed out instead of failing closed", timeoutEx);
+            } catch (IOException ex) {
+                cliErr.set(ex);
+            }
+            Assertions.assertThat(serverDone.await(5L, TimeUnit.SECONDS)).isTrue();
+            Assertions.assertThat(srvErr.get())
+                    .as("Server must not time out for %s", label)
+                    .isNotInstanceOf(SocketTimeoutException.class);
+            boolean tlsRejected =
+                    (cliErr.get() instanceof SSLException)
+                            || (srvErr.get() instanceof SSLException)
+                            || (clientGotEof && (srvErr.get() instanceof SSLException));
+            Assertions.assertThat(tlsRejected)
+                    .as(
+                            "Expected TLS SSLException rejection for %s (cliErr=%s, srvErr=%s, eof=%s)",
+                            label, cliErr.get(), srvErr.get(), clientGotEof)
+                    .isTrue();
+        }
+    }
+
+    private static KeyStore loadPkcs12(Path path) throws Exception {
+        KeyStore ks = KeyStore.getInstance("PKCS12");
+        try (InputStream in = Files.newInputStream(path)) {
+            ks.load(in, TEST_STORE_PASSWORD);
+        }
+        return ks;
     }
 
     private static String snapshotOutput(ByteArrayOutputStream outBuf) {
