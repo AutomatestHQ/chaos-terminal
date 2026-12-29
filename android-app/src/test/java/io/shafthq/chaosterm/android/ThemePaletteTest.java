@@ -219,6 +219,7 @@ public final class ThemePaletteTest {
         Assertions.assertThat(contrastRatio(ThemePalette.LIGHT.jumpPillFill, ThemePalette.LIGHT.bgVoid) >= 3.0).isTrue();
         Assertions.assertThat(contrastRatio(ThemePalette.LIGHT.jumpPillFill, ThemePalette.LIGHT.bgElevated) >= 3.0).isTrue();
         Assertions.assertThat(contrastRatio(ThemePalette.LIGHT.jumpPillFill, ThemePalette.LIGHT.rawCyanTint) >= 3.0).isTrue();
+        Assertions.assertThat(contrastRatio(ThemePalette.LIGHT.jumpPillFill, ThemePalette.LIGHT.deepIonTint) >= 3.0).isTrue();
         Assertions.assertThat(ThemePalette.LIGHT.red).isEqualTo(0xFFC4162A);
 
         Set<Integer> forbiddenRgb =
@@ -354,14 +355,19 @@ public final class ThemePaletteTest {
 
     @Test
     public void testTerminalKeyDockCaliberV2QuietFramingAndTypographyScale() throws Exception {
-        String dockSrc =
+        String rawDockSrc =
                 Files.readString(
                         resolveAndroidMainRoot()
                                 .resolve("java/io/shafthq/chaosterm/android/TerminalKeyDockController.java"));
+        String dockSrc = stripJavaCommentsAndStrings(rawDockSrc);
         String armedBuild =
                 extractBracedBlock(dockSrc, "LinearLayout buildArmedChordHudOverlay()");
         String echoBuild =
                 extractBracedBlock(dockSrc, "TextView buildLastCommandEchoChipOverlay()");
+        String activeFillFn =
+                extractBracedBlock(dockSrc, "private static int activeControlFill(ThemePalette pal)");
+        String rawModeBlock =
+                extractBracedBlock(dockSrc, "void setRawInputMode(boolean nextRaw)");
         String attachChip =
                 extractBracedBlock(
                         dockSrc,
@@ -380,50 +386,73 @@ public final class ThemePaletteTest {
                                 + "            ModifierStateMachine.State state)");
         String applyBlock = extractBracedBlock(dockSrc, "void applyTheme(ThemePalette pal)");
 
+        Assertions.assertThat(activeFillFn.contains("pal.isLight ? pal.deepIonTint : pal.rawCyanTint;")).isTrue();
+
+        Pattern accentCyanStroke =
+                Pattern.compile("roundedSurface\\s*\\([^;]*,\\s*pal\\.accentCyan\\s*\\)");
         String hudSurface = "roundedSurface(pal.bgElevated, dp(12), dp(1), pal.modOffBorder)";
         String imeBtnSurface = "roundedSurface(pal.bgCarbon, dp(10), dp(1), pal.modOffBorder)";
         Assertions.assertThat(armedBuild.contains(hudSurface)).isTrue();
         Assertions.assertThat(applyBlock.contains(hudSurface)).isTrue();
         Assertions.assertThat(armedBuild.contains(imeBtnSurface)).isTrue();
         Assertions.assertThat(applyBlock.contains(imeBtnSurface)).isTrue();
-        Assertions.assertThat(armedBuild.contains("dp(1), pal.accentCyan)")).isFalse();
-        Assertions.assertThat(applyBlock.contains("dp(1), pal.accentCyan)")).isFalse();
+        Assertions.assertThat(accentCyanStroke.matcher(armedBuild).find()).isFalse();
+        Assertions.assertThat(accentCyanStroke.matcher(applyBlock).find()).isFalse();
 
         Assertions.assertThat(echoBuild.contains("lastCommandEchoChip.setTextColor(pal.textPrimary);")).isTrue();
         Assertions.assertThat(applyBlock.contains("lastCommandEchoChip.setTextColor(pal.textPrimary);")).isTrue();
-        String echoSurface = "roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border)";
-        Assertions.assertThat(echoBuild.contains(echoSurface)).isTrue();
-        Assertions.assertThat(applyBlock.contains(echoSurface)).isTrue();
+        Assertions.assertThat(echoBuild.contains(hudSurface)).isTrue();
+        Assertions.assertThat(applyBlock.contains(hudSurface)).isTrue();
 
         Assertions.assertThat(attachChip.contains("roundedSurface(pal.bgCarbon, dp(12), dp(1), pal.modOffBorder)")).isTrue();
         Assertions.assertThat(attachChip.contains("badge.setSingleLine(true);")).isTrue();
+        Assertions.assertThat(attachChip.contains("badge.setEllipsize(TextUtils.TruncateAt.END);")).isTrue();
         Assertions.assertThat(attachChip.contains("badge.setIncludeFontPadding(false);")).isTrue();
-        Assertions.assertThat(attachChip.contains("badge.setPadding(0, 0, 0, 0);")).isTrue();
+        Assertions.assertThat(attachChip.contains("badge.setMinWidth(thumbSize);")).isTrue();
+        Assertions.assertThat(attachChip.contains("ViewGroup.LayoutParams.WRAP_CONTENT, thumbSize")).isTrue();
 
         Assertions.assertThat(bubbleBlock.contains("curPal.accentBlue")).isFalse();
         Assertions.assertThat(bubbleBlock.contains("rawInputMode ? curPal.accentCyan : curPal.modOffBorder")).isTrue();
 
+        Assertions.assertThat(selectBlock.contains("selectTextChipBg.setColor(bypass ? activeControlFill(pal) : pal.bgElevated);")).isTrue();
         Assertions.assertThat(selectBlock.contains("selectTextChipBg.setStroke(bypass ? Math.max(2, dp(2)) : dp(1), pal.modOffBorder);")).isTrue();
+        Assertions.assertThat(fnBlock.contains("fnTrayToggleBtn.setTextColor(expanded ? pal.accentCyan : pal.textPrimary);")).isTrue();
+        Assertions.assertThat(fnBlock.contains("fnTrayToggleBg.setColor(expanded ? activeControlFill(pal) : pal.bgElevated);")).isTrue();
         Assertions.assertThat(fnBlock.contains("expanded ? pal.modOffBorder : pal.border")).isTrue();
+        Assertions.assertThat(applyBlock.contains("fnTrayToggleBtn.setTextColor(fnTrayExpanded ? pal.accentCyan : pal.textPrimary);")).isTrue();
+        Assertions.assertThat(applyBlock.contains("fnTrayToggleBg.setColor(fnTrayExpanded ? activeControlFill(pal) : pal.bgElevated);")).isTrue();
         Assertions.assertThat(applyBlock.contains("fnTrayExpanded ? pal.modOffBorder : pal.border")).isTrue();
+        Assertions.assertThat(rawModeBlock.contains("inputModeToggleBg.setColor(activeControlFill(pal));")).isTrue();
+        Assertions.assertThat(rawModeBlock.contains("inputModeToggleBg.setStroke(Math.max(2, dp(2)), pal.modOffBorder);")).isTrue();
+        Assertions.assertThat(applyBlock.contains("inputModeToggleBg.setColor(rawInputMode ? activeControlFill(pal) : pal.bgCarbon);")).isTrue();
         Assertions.assertThat(applyBlock.contains("rawInputMode ? pal.modOffBorder : pal.border")).isTrue();
         Assertions.assertThat(fnBlock.contains("pal.accentCyan : pal.border")).isFalse();
+        Assertions.assertThat(rawModeBlock.contains("pal.accentCyan);")).isFalse();
         Assertions.assertThat(applyBlock.contains("pal.accentCyan : pal.border")).isFalse();
-        Assertions.assertThat(modBlock.contains("bg.setStroke(Math.max(2, dp(2)), pal.modOffBorder);")).isTrue();
-        Assertions.assertThat(modBlock.contains("bg.setStroke(0, 0);")).isTrue();
-        Assertions.assertThat(modBlock.contains("bg.setStroke(Math.max(2, dp(2)), pal.accentCyan);")).isFalse();
-        Assertions.assertThat(modBlock.contains("bg.setStroke(Math.max(2, dp(2)), pal.textPrimary);")).isFalse();
+
+        String latchedCase = extractBracedBlock(modBlock, "case LATCHED ->");
+        String lockedCase = extractBracedBlock(modBlock, "case LOCKED ->");
+        Assertions.assertThat(latchedCase.contains("bg.setColor(activeControlFill(pal));")).isTrue();
+        Assertions.assertThat(latchedCase.contains("bg.setStroke(Math.max(2, dp(2)), pal.modOffBorder);")).isTrue();
+        Assertions.assertThat(latchedCase.contains("bg.setStroke(Math.max(2, dp(2)), pal.accentCyan);")).isFalse();
+        Assertions.assertThat(lockedCase.contains("bg.setColor(pal.accentCyan);")).isTrue();
+        Assertions.assertThat(lockedCase.contains("bg.setStroke(0, 0);")).isTrue();
+        Assertions.assertThat(lockedCase.contains("pal.textPrimary);")).isFalse();
 
         Set<String> allowedChromeSizes = Set.of("11f", "12.5f", "14f");
         Set<String> iconGlyphViews = Set.of("lineAttachBtn", "removeBtn");
         Matcher textSizeMatcher =
-                Pattern.compile("([A-Za-z0-9_]+)\\.setTextSize\\(TypedValue\\.COMPLEX_UNIT_SP,\\s*([^)]+)\\)")
-                        .matcher(dockSrc);
+                Pattern.compile("([A-Za-z0-9_.\\[\\]]+)\\.setTextSize\\(([^)]+)\\)").matcher(dockSrc);
         int count = 0;
         while (textSizeMatcher.find()) {
             count++;
             String view = textSizeMatcher.group(1);
-            String sz = textSizeMatcher.group(2).trim();
+            String[] args = textSizeMatcher.group(2).split(",", 2);
+            Assertions.assertThat(args.length)
+                    .as("%s", "Expected TypedValue.COMPLEX_UNIT_SP two-arg setTextSize on " + view)
+                    .isEqualTo(2);
+            Assertions.assertThat(args[0].trim()).isEqualTo("TypedValue.COMPLEX_UNIT_SP");
+            String sz = args[1].trim();
             if (iconGlyphViews.contains(view)) {
                 Assertions.assertThat(sz).as("%s", "Icon glyph " + view + " textSize").isEqualTo("16f");
             } else {
@@ -433,6 +462,44 @@ public final class ThemePaletteTest {
             }
         }
         Assertions.assertThat(count).isEqualTo(17);
+    }
+
+    private static String stripJavaCommentsAndStrings(String src) {
+        StringBuilder out = new StringBuilder(src.length());
+        int n = src.length();
+        int i = 0;
+        while (i < n) {
+            char c = src.charAt(i);
+            char next = (i + 1 < n) ? src.charAt(i + 1) : '\0';
+            if (c == '/' && next == '/') {
+                i += 2;
+                while (i < n && src.charAt(i) != '\n') {
+                    i++;
+                }
+            } else if (c == '/' && next == '*') {
+                i += 2;
+                while (i + 1 < n && !(src.charAt(i) == '*' && src.charAt(i + 1) == '/')) {
+                    i++;
+                }
+                i += 2;
+            } else if (c == '"' || c == '\'') {
+                char quote = c;
+                out.append(quote).append(quote);
+                i++;
+                while (i < n) {
+                    char ch = src.charAt(i++);
+                    if (ch == '\\' && i < n) {
+                        i++;
+                    } else if (ch == quote) {
+                        break;
+                    }
+                }
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        return out.toString();
     }
 
     private static String extractBracedBlock(String src, String header) {

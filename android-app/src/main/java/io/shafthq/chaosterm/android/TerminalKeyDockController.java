@@ -649,7 +649,7 @@ final class TerminalKeyDockController {
         lastCommandEchoChip.setPadding(dp(12), dp(6), dp(12), dp(6));
         lastCommandEchoChip.setElevation(dp(7));
         lastCommandEchoChip.setBackground(
-                TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border));
+                TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.modOffBorder));
         lastCommandEchoChip.setContentDescription("Last sent command. Tap to dismiss");
         lastCommandEchoChip.setVisibility(View.GONE);
         lastCommandEchoChip.setOnClickListener(v -> dismissCommandEchoChipImmediate());
@@ -3073,11 +3073,15 @@ final class TerminalKeyDockController {
             badge.setSingleLine(true);
             badge.setEllipsize(TextUtils.TruncateAt.END);
             badge.setIncludeFontPadding(false);
-            badge.setPadding(0, 0, 0, 0);
+            badge.setMinWidth(thumbSize);
+            badge.setPadding(dp(4), 0, dp(4), 0);
             badge.setGravity(Gravity.CENTER);
             badge.setBackground(
                     TerminalUiKit.roundedSurface(pal.deepIonTint, dp(8), dp(1), pal.border));
-            chip.addView(badge, new LinearLayout.LayoutParams(thumbSize, thumbSize));
+            chip.addView(
+                    badge,
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, thumbSize));
         }
 
         LinearLayout metaCol = new LinearLayout(activity);
@@ -3602,7 +3606,7 @@ final class TerminalKeyDockController {
         if (lastCommandEchoChip != null) {
             lastCommandEchoChip.setTextColor(pal.textPrimary);
             lastCommandEchoChip.setBackground(
-                    TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border));
+                    TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.modOffBorder));
         }
         onModifiersStateChanged(
                 modMachine.stateOf(ModifierStateMachine.Modifier.CTRL),
