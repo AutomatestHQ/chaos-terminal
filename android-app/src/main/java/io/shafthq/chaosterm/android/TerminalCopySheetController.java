@@ -185,7 +185,7 @@ final class TerminalCopySheetController {
         btn.setText(symbol);
         btn.setTextColor(host.currentPalette().textPrimary);
         btn.setTypeface(Typeface.DEFAULT_BOLD);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         btn.setGravity(Gravity.CENTER);
         btn.setContentDescription(desc);
         return btn;
@@ -510,14 +510,14 @@ final class TerminalCopySheetController {
         title.setTextColor(pal.textMuted);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setLetterSpacing(0.06f);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         header.addView(
                 title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView closeBtn =
                 TerminalUiKit.createTopBarIconButton(
                         activity, "✕", pal.textMuted, "Close context menu");
-        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         TerminalUiKit.applyPressedRipple(closeBtn, pal, dp(12));
         closeBtn.setOnClickListener(v -> sheet.dismiss());
         header.addView(closeBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -760,7 +760,7 @@ final class TerminalCopySheetController {
         mainTv.setText(primaryLabel);
         mainTv.setTextColor(pal.textPrimary);
         mainTv.setTypeface(Typeface.DEFAULT_BOLD);
-        mainTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        mainTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         mainTv.setSingleLine(true);
         mainTv.setEllipsize(TextUtils.TruncateAt.END);
         row.addView(mainTv);
@@ -917,7 +917,7 @@ final class TerminalCopySheetController {
         TextView closeBtn =
                 TerminalUiKit.createTopBarIconButton(
                         activity, "✕", pal.textMuted, "Close paste preview");
-        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         TerminalUiKit.applyPressedRipple(closeBtn, pal, dp(12));
         closeBtn.setOnClickListener(v -> previewDialog.dismiss());
         headerRow.addView(closeBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -929,7 +929,7 @@ final class TerminalCopySheetController {
         snippet.setText(previewStr);
         snippet.setTextColor(pal.textPrimary);
         snippet.setTypeface(Typeface.MONOSPACE);
-        snippet.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        snippet.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         int maxSnippetLines =
                 (activity.getResources().getConfiguration().screenHeightDp < 520) ? 5 : 8;
         snippet.setMaxLines(maxSnippetLines);
@@ -944,7 +944,7 @@ final class TerminalCopySheetController {
             riskNotice.setText(
                     "Warning: clipboard matches a potentially destructive or privileged command pattern. Review carefully before sending.");
             riskNotice.setTextColor(pal.amber);
-            riskNotice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            riskNotice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             riskNotice.setPadding(dp(12), dp(8), dp(12), dp(8));
             riskNotice.setBackground(
                     TerminalUiKit.roundedSurface(pal.amberTint, dp(10), dp(1), pal.amber));
@@ -964,7 +964,7 @@ final class TerminalCopySheetController {
                             + (draftChars == 1 ? " char" : " chars")
                             + " — Paste & Send appends your clipboard onto your text box and sends both together.");
             draftNotice.setTextColor(pal.accentCyan);
-            draftNotice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            draftNotice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             draftNotice.setPadding(dp(12), dp(8), dp(12), dp(8));
             draftNotice.setBackground(
                     TerminalUiKit.roundedSurface(pal.rawCyanTint, dp(10), dp(1), pal.accentCyan));
@@ -1198,7 +1198,7 @@ final class TerminalCopySheetController {
         TextView closeBtn =
                 TerminalUiKit.createTopBarIconButton(
                         activity, "✕", pal.textMuted, "Close multi-line copy");
-        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         TerminalUiKit.applyPressedRipple(closeBtn, pal, dp(12));
         closeBtn.setOnClickListener(v -> sheet.dismiss());
         header.addView(closeBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -1220,7 +1220,7 @@ final class TerminalCopySheetController {
         final TextView rangeLabel = new TextView(activity);
         rangeLabel.setTextColor(pal.textPrimary);
         rangeLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        rangeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        rangeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         rangeLabel.setGravity(Gravity.CENTER);
         rangeLabel.setPadding(dp(6), 0, dp(6), 0);
         TextView endPlus =
@@ -1288,19 +1288,19 @@ final class TerminalCopySheetController {
 
                             checkTv = new TextView(activity);
                             checkTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-                            checkTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                            checkTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
                             checkTv.setPadding(0, 0, dp(6), 0);
                             row.addView(checkTv);
 
                             lineNumTv = new TextView(activity);
                             lineNumTv.setTypeface(Typeface.MONOSPACE);
-                            lineNumTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                            lineNumTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
                             lineNumTv.setPadding(0, 0, dp(8), 0);
                             row.addView(lineNumTv);
 
                             lineTextTv = new TextView(activity);
                             lineTextTv.setTypeface(Typeface.MONOSPACE);
-                            lineTextTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                            lineTextTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
                             lineTextTv.setSingleLine(true);
                             lineTextTv.setEllipsize(TextUtils.TruncateAt.END);
                             row.addView(
@@ -1333,7 +1333,7 @@ final class TerminalCopySheetController {
 
         final TextView stripTogglePill = new TextView(activity);
         stripTogglePill.setTypeface(Typeface.DEFAULT_BOLD);
-        stripTogglePill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        stripTogglePill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         stripTogglePill.setPadding(dp(12), dp(9), dp(12), dp(9));
         stripTogglePill.setMinHeight(dp(48));
         stripTogglePill.setMinimumHeight(dp(48));
@@ -1343,7 +1343,7 @@ final class TerminalCopySheetController {
         final TextView previewHeaderTv = new TextView(activity);
         previewHeaderTv.setTextColor(pal.textMuted);
         previewHeaderTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        previewHeaderTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        previewHeaderTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         TerminalUiKit.addTopMarginView(card, previewHeaderTv, dp(8));
 
         ScrollView previewScroll = new ScrollView(activity);
@@ -1510,7 +1510,7 @@ final class TerminalCopySheetController {
         copyUnbrokenBtn.setText(primaryCtaLabelForMode(selectedMode[0]));
         copyUnbrokenBtn.setTextColor(pal.jumpPillText);
         copyUnbrokenBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        copyUnbrokenBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        copyUnbrokenBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         copyUnbrokenBtn.setGravity(Gravity.CENTER);
         copyUnbrokenBtn.setMinHeight(dp(48));
         copyUnbrokenBtn.setMinimumHeight(dp(48));
@@ -1593,7 +1593,7 @@ final class TerminalCopySheetController {
         defaultMeta.setText("Default: " + defaultTitle);
         defaultMeta.setTextColor(pal.textMuted);
         defaultMeta.setTypeface(Typeface.MONOSPACE);
-        defaultMeta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        defaultMeta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         defaultMeta.setSingleLine(true);
         defaultMeta.setEllipsize(TextUtils.TruncateAt.END);
         box.addView(defaultMeta);
@@ -1874,7 +1874,7 @@ final class TerminalCopySheetController {
         TextView closeXBtn =
                 TerminalUiKit.createTopBarIconButton(
                         activity, "✕", pal.textMuted, "Close agent question");
-        closeXBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        closeXBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         TerminalUiKit.applyPressedRipple(closeXBtn, pal, dp(12));
         closeXBtn.setOnClickListener(v -> sheet.dismiss());
         headerRow.addView(closeXBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -1890,7 +1890,7 @@ final class TerminalCopySheetController {
         qText.setText(prompt.fullQuestion());
         qText.setTextColor(pal.textPrimary);
         qText.setTypeface(Typeface.MONOSPACE);
-        qText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        qText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         qText.setTextIsSelectable(true);
         qCard.addView(qText);
 
@@ -1933,14 +1933,14 @@ final class TerminalCopySheetController {
                 optLabel.setText(numPrefix + opt.label() + focusSuffix);
                 optLabel.setTextColor(pal.textPrimary);
                 optLabel.setTypeface(Typeface.DEFAULT_BOLD);
-                optLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                optLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
                 optTextCol.addView(optLabel);
 
                 if (!opt.description().isEmpty()) {
                     TextView optDesc = new TextView(activity);
                     optDesc.setText(opt.description());
                     optDesc.setTextColor(pal.textMuted);
-                    optDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                    optDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
                     TerminalUiKit.addTopMarginView(optTextCol, optDesc, dp(2));
                 }
 

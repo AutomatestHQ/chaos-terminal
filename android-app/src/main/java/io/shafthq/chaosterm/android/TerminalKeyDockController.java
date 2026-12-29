@@ -682,7 +682,7 @@ final class TerminalKeyDockController {
         chatBubbleContainer.setBaselineAligned(false);
         chatBubbleContainer.setGravity(Gravity.CENTER_VERTICAL);
         chatBubbleContainer.setPadding(dp(8), dp(4), dp(8), dp(4));
-        chatBubbleBg = TerminalUiKit.roundedSurface(pal.bgElevated, dp(24), dp(1), pal.border);
+        chatBubbleBg = TerminalUiKit.roundedSurface(pal.bgElevated, dp(24), dp(1), pal.modOffBorder);
         chatBubbleContainer.setBackground(chatBubbleBg);
 
         composerActionHeaderRow = new LinearLayout(activity);
@@ -733,7 +733,7 @@ final class TerminalKeyDockController {
         inputModeToggleChip.setClickable(true);
         inputModeToggleChip.setFocusable(true);
         int modePillVInset = dp(8);
-        inputModeToggleBg = TerminalUiKit.roundedSurface(pal.bgCarbon, dp(16), dp(1), pal.border);
+        inputModeToggleBg = TerminalUiKit.roundedSurface(pal.bgCarbon, dp(16), dp(1), pal.modOffBorder);
         inputModeToggleChip.setBackground(
                 new InsetDrawable(inputModeToggleBg, 0, modePillVInset, 0, modePillVInset));
         TerminalUiKit.applyPressedRipple(inputModeToggleChip, pal, dp(16), 0, modePillVInset);
@@ -1224,7 +1224,7 @@ final class TerminalKeyDockController {
                         dp(52),
                         "Special and function keys tray, Collapsed");
         TerminalUiKit.applyViewStateDescription(fnTrayToggleBtn, "Collapsed");
-        fnTrayToggleBg = TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border);
+        fnTrayToggleBg = TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.modOffBorder);
         fnTrayToggleBtn.setBackground(fnTrayToggleBg);
         fnTrayToggleBtn.setOnClickListener(v -> setFnTrayExpanded(!fnTrayExpanded));
         LinearLayout.LayoutParams fnLp =
@@ -1871,7 +1871,7 @@ final class TerminalKeyDockController {
             fnTrayToggleBg.setColor(expanded ? activeControlFill(pal) : pal.bgElevated);
             fnTrayToggleBg.setStroke(
                     expanded ? Math.max(2, dp(2)) : dp(1),
-                    expanded ? pal.modOffBorder : pal.border);
+                    pal.modOffBorder);
             String stateWord = expanded ? "Expanded" : "Collapsed";
             fnTrayToggleBtn.setContentDescription(
                     "Special and function keys tray, " + stateWord);
@@ -1890,7 +1890,7 @@ final class TerminalKeyDockController {
                 activeVisualFocus ? Math.max(2, dp(2)) : dp(1),
                 activeVisualFocus
                         ? (rawInputMode ? curPal.accentCyan : curPal.modOffBorder)
-                        : curPal.border);
+                        : curPal.modOffBorder);
     }
 
     void updateImeToggleUi(boolean visible) {
@@ -3002,7 +3002,7 @@ final class TerminalKeyDockController {
                             pal.textPrimary,
                             false));
             inputModeToggleBg.setColor(pal.bgCarbon);
-            inputModeToggleBg.setStroke(dp(1), pal.border);
+            inputModeToggleBg.setStroke(dp(1), pal.modOffBorder);
             inputModeToggleChip.setContentDescription(
                     "Input mode: Line buffered. Tap to switch to live Raw terminal mode");
 
@@ -3635,7 +3635,7 @@ final class TerminalKeyDockController {
             fnTrayToggleBg.setColor(fnTrayExpanded ? activeControlFill(pal) : pal.bgElevated);
             fnTrayToggleBg.setStroke(
                     fnTrayExpanded ? Math.max(2, dp(2)) : dp(1),
-                    fnTrayExpanded ? pal.modOffBorder : pal.border);
+                    pal.modOffBorder);
             TerminalUiKit.applyPressedRipple(fnTrayToggleBtn, pal, dp(12));
         }
         TerminalUiKit.applyPressedRipple(ctrlModBtn, pal, dp(12));
@@ -3655,7 +3655,7 @@ final class TerminalKeyDockController {
             inputModeToggleBg.setColor(rawInputMode ? activeControlFill(pal) : pal.bgCarbon);
             inputModeToggleBg.setStroke(
                     rawInputMode ? Math.max(2, dp(2)) : dp(1),
-                    rawInputMode ? pal.modOffBorder : pal.border);
+                    pal.modOffBorder);
             TerminalUiKit.applyPressedRipple(inputModeToggleChip, pal, dp(16), 0, dp(8));
         }
         if (commandEditText != null) {

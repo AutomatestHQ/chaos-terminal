@@ -463,10 +463,18 @@ public final class TouchTargetA11yPolicyTest {
                         "selected ? theme.border : theme.divider")).isTrue();
         Assertions.assertThat(drawerSrc.contains(
                         "int accentColor = selected ? theme.jumpPillFill : 0x00000000;")).isTrue();
-        Assertions.assertThat(drawerSrc.contains(
-                        "holder.activeTagView.setVisibility(View.GONE);")).isTrue();
-        Assertions.assertThat(drawerSrc.contains("activeTagView.setVisibility(View.VISIBLE)")).isFalse();
-        Assertions.assertThat(drawerSrc.contains("activeTagView.setVisibility(selected ? View.VISIBLE : View.GONE)")).isFalse();
+        String drawerNoComments =
+                drawerSrc.replaceAll("(?s)/\\*.*?\\*/", "").replaceAll("//[^\\n]*", "");
+        Assertions.assertThat(drawerNoComments.contains("activeTagView")).isFalse();
+        Assertions.assertThat(drawerNoComments.contains("activeTagBg")).isFalse();
+        Assertions.assertThat(drawerNoComments.contains("void applyHeaderChromeForFontScale(Configuration cfg)")).isTrue();
+        Assertions.assertThat(drawerNoComments.contains("needsInputJumpChip.setMaxWidth(dp(104));")).isTrue();
+        Assertions.assertThat(drawerNoComments.contains("TerminalUiKit.cappedTopBarBadgeTextDp(11f, fontScale, 11.5f)")).isTrue();
+        Assertions.assertThat(drawerNoComments.contains("new ForegroundColorSpan(theme.statusRunningDot())")).isTrue();
+        Assertions.assertThat(java.util.regex.Pattern.compile("working\\s*\\?\\s*theme\\.statusRunningDot\\(\\)")
+                        .matcher(drawerNoComments)
+                        .find()).isTrue();
+        Assertions.assertThat(drawerNoComments.contains("float cappedHeaderDp = TerminalUiKit.cappedTopBarBadgeTextDp(11f, fontScale, 11.5f);")).isTrue();
         Assertions.assertThat(drawerSrc.contains("int strokeWidthPx = dp(1);")).isTrue();
         Assertions.assertThat(drawerSrc.contains("Math.max(2,")).isFalse();
         Assertions.assertThat(drawerSrc.contains("new LinearLayout.LayoutParams(dp(2), ViewGroup.LayoutParams.MATCH_PARENT)")).isTrue();

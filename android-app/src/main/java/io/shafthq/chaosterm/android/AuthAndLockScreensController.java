@@ -578,20 +578,38 @@ final class AuthAndLockScreensController {
                     .show();
             return;
         }
-        android.app.AlertDialog.Builder dialog =
-                new android.app.AlertDialog.Builder(activity)
-                        .setTitle(
-                                blockedByPin
-                                        ? "Pairing Rejected (Pin Mismatch)"
-                                        : "Confirm Host Pairing")
+        ThemePalette pal = host.currentPalette();
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+        LinearLayout header =
+                TerminalUiKit.createModalHeaderRow(
+                        activity,
+                        pal,
+                        blockedByPin
+                                ? "Pairing Rejected (Pin Mismatch)"
+                                : "Confirm Host Pairing",
+                        blockedByPin ? pal.red : pal.textPrimary,
+                        pal.textMuted,
+                        TextUtils.TruncateAt.END,
+                        "Close host pairing dialog",
+                        v -> {
+                            if (dialogRef[0] != null) {
+                                dialogRef[0].dismiss();
+                            }
+                        });
+        header.setBackgroundColor(pal.bgCarbon);
+        header.setPadding(dp(20), dp(14), dp(8), dp(6));
+        AlertDialog.Builder dialogBuilder =
+                TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)
+                        .setCustomTitle(header)
                         .setMessage(
                                 blockedByPin
                                         ? summary
                                         : "Add or switch to this workstation?\n\n" + summary);
         if (blockedByPin) {
-            dialog.setNegativeButton("Dismiss", null);
+            dialogBuilder.setNegativeButton("Dismiss", null);
         } else {
-            dialog.setPositiveButton(
+            dialogBuilder
+                    .setPositiveButton(
                             "Pair & Switch",
                             (d, which) -> {
                                 ServerProfileStore.HostProfile applied =
@@ -602,7 +620,9 @@ final class AuthAndLockScreensController {
                             })
                     .setNegativeButton("Cancel", null);
         }
-        dialog.show();
+        AlertDialog dialog = dialogBuilder.create();
+        dialogRef[0] = dialog;
+        host.showTrackedDialog(dialog);
     }
 
     ServerProfileStore.HostProfile applySingleQrPairingUri(String rawUri) {
@@ -883,9 +903,26 @@ final class AuthAndLockScreensController {
                         "");
         box.addView(serialInput);
 
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+        LinearLayout header =
+                TerminalUiKit.createModalHeaderRow(
+                        activity,
+                        pal,
+                        "Activate Hardware Keystore Seal",
+                        pal.textPrimary,
+                        pal.textMuted,
+                        TextUtils.TruncateAt.END,
+                        "Close keystore activation dialog",
+                        v -> {
+                            if (dialogRef[0] != null) {
+                                dialogRef[0].dismiss();
+                            }
+                        });
+        header.setBackgroundColor(pal.bgCarbon);
+        header.setPadding(dp(20), dp(14), dp(8), dp(6));
         AlertDialog dialog =
                 TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)
-                        .setTitle("Activate Hardware Keystore Seal")
+                        .setCustomTitle(header)
                         .setMessage(
                                 "Enter your enrolled Android device serial number once to seal this APK"
                                         + " inside the hardware StrongBox Keystore.")
@@ -906,6 +943,7 @@ final class AuthAndLockScreensController {
                                 })
                         .setNegativeButton("Cancel", null)
                         .create();
+        dialogRef[0] = dialog;
         host.showTrackedDialog(dialog);
     }
 
@@ -930,9 +968,26 @@ final class AuthAndLockScreensController {
         TerminalUiKit.addTopMarginView(box, p12Base64Input, dp(8));
         TerminalUiKit.addTopMarginView(box, p12PassInput, dp(8));
 
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+        LinearLayout header =
+                TerminalUiKit.createModalHeaderRow(
+                        activity,
+                        pal,
+                        "Keystore mTLS & Hardware Seal",
+                        pal.textPrimary,
+                        pal.textMuted,
+                        TextUtils.TruncateAt.END,
+                        "Close provisioning dialog",
+                        v -> {
+                            if (dialogRef[0] != null) {
+                                dialogRef[0].dismiss();
+                            }
+                        });
+        header.setBackgroundColor(pal.bgCarbon);
+        header.setPadding(dp(20), dp(14), dp(8), dp(6));
         AlertDialog dialog =
                 TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)
-                        .setTitle("Keystore mTLS & Hardware Seal")
+                        .setCustomTitle(header)
                         .setView(box)
                         .setPositiveButton(
                                 "Seal in Keystore",
@@ -963,6 +1018,7 @@ final class AuthAndLockScreensController {
                                 })
                         .setNegativeButton("Cancel", null)
                         .create();
+        dialogRef[0] = dialog;
         host.showTrackedDialog(dialog);
     }
 

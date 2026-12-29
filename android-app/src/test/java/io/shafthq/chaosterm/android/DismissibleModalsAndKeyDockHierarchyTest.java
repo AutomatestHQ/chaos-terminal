@@ -301,6 +301,201 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
                 .isTrue();
     }
 
+    @Test
+    public void testAuthAndMainDialogsThemedDismissibleAndOverlayDismissChained()
+            throws Exception {
+        String auth = stripComments(readMain("AuthAndLockScreensController.java"));
+        Assertions.assertThat(Pattern.compile("new\\s+(?:android\\.app\\.)?AlertDialog\\.Builder\\s*\\(")
+                        .matcher(auth)
+                        .find())
+                .as("%s", "AuthAndLockScreensController must not use raw AlertDialog.Builder")
+                .isFalse();
+        String[][] authDialogs = {
+            {"void\\s+confirmAndApplyExternalPairingUri\\s*\\(", "Close host pairing dialog"},
+            {"void\\s+showOneTimeSerialActivationDialog\\s*\\(\\s*\\)", "Close keystore activation dialog"},
+            {"void\\s+showProvisioningDialog\\s*\\(\\s*\\)", "Close provisioning dialog"}
+        };
+        for (String[] spec : authDialogs) {
+            String method = extractBracedBlockRegex(auth, spec[0]);
+            assertModalHeaderAlertDialog(
+                    method, spec[1], "dialogRef[0].dismiss();", "pal.textMuted", "TextUtils.TruncateAt.END");
+            Assertions.assertThat(method.contains("header.setBackgroundColor(pal.bgCarbon);")).isTrue();
+            Assertions.assertThat(method.contains("TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)")).isTrue();
+            Assertions.assertThat(method.contains("dialogRef[0] = dialog;")).isTrue();
+            Assertions.assertThat(method.contains("host.showTrackedDialog(dialog);")).isTrue();
+        }
+
+        String main = stripComments(readMain("MainActivity.java"));
+        Assertions.assertThat(Pattern.compile("new\\s+(?:android\\.app\\.)?AlertDialog\\.Builder\\s*\\(")
+                        .matcher(main)
+                        .find())
+                .as("%s", "MainActivity must not use raw AlertDialog.Builder")
+                .isFalse();
+        assertModalHeaderAlertDialog(
+                main,
+                "Close diagnostic path dialog",
+                "pathDialogRef[0].dismiss();",
+                "pal.textMuted",
+                "TextUtils.TruncateAt.END");
+        assertModalHeaderAlertDialog(
+                main,
+                "Close open link dialog",
+                "linkDialogRef[0].dismiss();",
+                "linkPal.textMuted",
+                "TextUtils.TruncateAt.END");
+        Assertions.assertThat(main.contains("pathHeader.setBackgroundColor(pal.bgCarbon);")).isTrue();
+        Assertions.assertThat(main.contains("linkHeader.setBackgroundColor(linkPal.bgCarbon);")).isTrue();
+        Assertions.assertThat(main.contains("TerminalUiKit.newThemedAlertDialogBuilder(this, pal)")).isTrue();
+        Assertions.assertThat(main.contains("TerminalUiKit.newThemedAlertDialogBuilder(this, linkPal)")).isTrue();
+        Assertions.assertThat(main.contains("pathDialogRef[0] = pathDialog;")).isTrue();
+        Assertions.assertThat(main.contains("linkDialogRef[0] = linkDialog;")).isTrue();
+        Assertions.assertThat(main.contains("showTrackedDialog(pathDialog);")).isTrue();
+        Assertions.assertThat(main.contains("showTrackedDialog(linkDialog);")).isTrue();
+
+        String overlayOpen =
+                extractBracedBlockRegex(
+                        main, "private\\s+void\\s+maybeOpenOverlayInspector\\s*\\(\\s*\\)");
+        Assertions.assertThat(overlayOpen.contains("OverlayInspectorSheet.clearLive(sheet);")).isTrue();
+        Assertions.assertThat(overlayOpen.contains("overlayInspectorDialog = null;")).isTrue();
+        Assertions.assertThat(overlayOpen.contains("showTrackedDialog(")).isTrue();
+
+        String dismissOverlay =
+                extractBracedBlockRegex(
+                        main, "private\\s+void\\s+dismissOverlayInspectorIfShown\\s*\\(\\s*\\)");
+        Assertions.assertThat(dismissOverlay.contains("OverlayInspectorSheet.clearLive(sheet);")).isTrue();
+
+        String showTracked =
+                extractBracedBlockRegex(
+                        main,
+                        "public\\s+void\\s+showTrackedDialog\\s*\\(\\s*final\\s+Dialog\\s+dialog\\s*,\\s*final\\s+Runnable\\s+onDismiss\\s*\\)");
+        Assertions.assertThat(showTracked.contains("dismissFired[0] = true;")).isTrue();
+        Assertions.assertThat(
+                        Pattern.compile("if\\s*\\(\\s*dialog\\s*!=\\s*null\\s*&&\\s*runOnceOnDismiss\\s*!=\\s*null\\s*\\)\\s*\\{\\s*runOnceOnDismiss\\.run\\(\\);")
+                                .matcher(showTracked)
+                                .find())
+                .as("%s", "showTrackedDialog early return must invoke runOnceOnDismiss for non-null dialog")
+                .isTrue();
+        int showIdx = showTracked.indexOf("dialog.show();");
+        Assertions.assertThat(showIdx).isGreaterThan(0);
+        String catchBlock =
+                extractBracedBlockRegex(
+                        showTracked.substring(showIdx),
+                        "catch\\s*\\(\\s*RuntimeException\\s+ignored\\s*\\)");
+        Assertions.assertThat(catchBlock.contains("runOnceOnDismiss.run();")).isTrue();
+        Assertions.assertThat(catchBlock.contains("return;")).isTrue();
+        int focusIdx = showTracked.indexOf("addOnWindowFocusChangeListener(focusListener);");
+        Assertions.assertThat(focusIdx).isGreaterThan(showIdx);
+        String focusCatch =
+                extractBracedBlockRegex(
+                        showTracked.substring(focusIdx),
+                        "catch\\s*\\(\\s*RuntimeException\\s+ignored\\s*\\)");
+        Assertions.assertThat(focusCatch.contains("runOnceOnDismiss")).isFalse();
+
+        String onDestroy =
+                extractBracedBlockRegex(main, "protected\\s+void\\s+onDestroy\\s*\\(\\s*\\)");
+        Assertions.assertThat(onDestroy.contains("OverlayInspectorSheet.clearLive(overlayInspectorDialog);")).isTrue();
+        Assertions.assertThat(onDestroy.contains("overlayInspectorDialog = null;")).isTrue();
+
+        String onConfig =
+                extractBracedBlockRegex(
+                        main, "public\\s+void\\s+onConfigurationChanged\\s*\\(\\s*Configuration\\s+newConfig\\s*\\)");
+        Assertions.assertThat(onConfig.contains("verticalTabDrawer.applyHeaderChromeForFontScale(newConfig);")).isTrue();
+    }
+
+    @Test
+    public void testAllNonPtyChromeControllersUseThreeSizeTypographyScale() throws Exception {
+        java.util.Set<String> allowedChrome = java.util.Set.of("11f", "12.5f", "14f");
+        java.util.Set<String> allowedIcons =
+                java.util.Set.of(
+                        "closeBtn",
+                        "closeDrawerBtn",
+                        "filterClearBtn",
+                        "closeXBtn",
+                        "minusBtn",
+                        "plusBtn");
+        String[] files = {
+            "TerminalUiKit.java",
+            "VerticalTabDrawerView.java",
+            "TerminalCopySheetController.java",
+            "WorkspaceSettingsController.java",
+            "ViewportScrollAndZoomController.java"
+        };
+        Pattern pat = Pattern.compile("([A-Za-z0-9_.\\[\\]]+)\\.setTextSize\\s*\\(");
+        for (String file : files) {
+            String src = stripComments(readMain(file));
+            Matcher m = pat.matcher(src);
+            while (m.find()) {
+                String view = m.group(1);
+                int openIdx = m.end() - 1;
+                String argsRaw = extractBalancedParenContent(src, openIdx).trim();
+                if ("previewTerminalTv".equals(view)) {
+                    continue;
+                }
+                int commaIdx = argsRaw.indexOf(',');
+                Assertions.assertThat(commaIdx)
+                        .as("%s", file + " " + view + ".setTextSize(" + argsRaw + ")")
+                        .isGreaterThan(0);
+                String unit = argsRaw.substring(0, commaIdx).trim();
+                String sizeExpr = argsRaw.substring(commaIdx + 1).trim();
+                if (sizeExpr.startsWith("cappedTopBarBadgeTextDp(")) {
+                    Assertions.assertThat(unit).isEqualTo("TypedValue.COMPLEX_UNIT_DIP");
+                    String baseArg = sizeExpr.substring("cappedTopBarBadgeTextDp(".length()).split(",", 2)[0].trim();
+                    Assertions.assertThat(allowedChrome.contains(baseArg))
+                            .as("%s", file + " off-scale capped base " + baseArg + " on " + view)
+                            .isTrue();
+                    continue;
+                }
+                if ("cappedHeaderDp".equals(sizeExpr)) {
+                    Assertions.assertThat(unit).isEqualTo("TypedValue.COMPLEX_UNIT_DIP");
+                    Assertions.assertThat(src.contains("float cappedHeaderDp = TerminalUiKit.cappedTopBarBadgeTextDp(11f, fontScale, 11.5f);")).isTrue();
+                    continue;
+                }
+                Assertions.assertThat(unit).isEqualTo("TypedValue.COMPLEX_UNIT_SP");
+                if (allowedIcons.contains(view)) {
+                    Assertions.assertThat(sizeExpr)
+                            .as("%s", file + " icon " + view + " textSize")
+                            .isEqualTo("16f");
+                } else {
+                    Assertions.assertThat(allowedChrome.contains(sizeExpr))
+                            .as("%s", file + " off-scale chrome size " + sizeExpr + " on " + view)
+                            .isTrue();
+                }
+            }
+        }
+    }
+
+    private static String extractBalancedParenContent(String src, int openIdx) {
+        int depth = 0;
+        for (int i = openIdx; i < src.length(); i++) {
+            char c = src.charAt(i);
+            if (c == '"' || c == '\'') {
+                char q = c;
+                i++;
+                while (i < src.length()) {
+                    char ch = src.charAt(i);
+                    if (ch == '\\' && i + 1 < src.length()) {
+                        i += 2;
+                        continue;
+                    }
+                    if (ch == q) {
+                        break;
+                    }
+                    i++;
+                }
+                continue;
+            }
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+                if (depth == 0) {
+                    return src.substring(openIdx + 1, i);
+                }
+            }
+        }
+        throw new AssertionError("Unclosed parenthesis at index " + openIdx);
+    }
+
     private static void assertSlopAwareTouchRipple(String methodSrc) {
         Assertions.assertThat(methodSrc.contains("v.setPressed(true);")).isTrue();
         Assertions.assertThat(methodSrc.contains("v.drawableHotspotChanged(event.getX(), event.getY());")).isTrue();

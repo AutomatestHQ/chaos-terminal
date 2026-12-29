@@ -116,13 +116,13 @@ public final class AppleSwiftTermClientContractTest {
         Map<String, String> dark = AppleSwiftTermClientContract.sessionDrawerTokens(true);
         Assertions.assertThat(dark.get("bg")).isEqualTo("#0F172A");
         Assertions.assertThat(dark.get("activeTabSurface")).isEqualTo("#162033");
-        Assertions.assertThat(dark.get("ctaAccent")).isEqualTo("#C4162A");
+        Assertions.assertThat(dark.get("ctaAccent")).isEqualTo("#E11D48");
         Assertions.assertThat(dark.values().contains("#" + "005596")).isFalse();
 
         Map<String, String> light = AppleSwiftTermClientContract.sessionDrawerTokens(false);
-        Assertions.assertThat(light.get("bg")).isEqualTo("#F2F7FC");
-        Assertions.assertThat(light.get("activeTabInk")).isEqualTo("#181D27");
-        Assertions.assertThat(light.get("ctaAccent")).isEqualTo("#C4162A");
+        Assertions.assertThat(light.get("bg")).isEqualTo("#FFFFFF");
+        Assertions.assertThat(light.get("activeTabInk")).isEqualTo("#0F172A");
+        Assertions.assertThat(light.get("ctaAccent")).isEqualTo("#E11D48");
         Assertions.assertThat(light.values().contains("#" + "005596")).isFalse();
     }
 }

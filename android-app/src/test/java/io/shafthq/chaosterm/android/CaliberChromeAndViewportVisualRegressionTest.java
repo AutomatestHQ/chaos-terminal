@@ -19,21 +19,29 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
 
     @Test
     public void testSemanticRunningAndScrollbarTokensMeetWcagContrast() {
-        Assertions.assertThat(ThemePalette.DARK.statusRunningFg()).isEqualTo(0xFF38BDF8);
-        Assertions.assertThat(ThemePalette.LIGHT.statusRunningFg()).isEqualTo(0xFF0369A1);
-        Assertions.assertThat(ThemePalette.DARK.statusRunningStroke()).isEqualTo(0xFF0284C7);
-        Assertions.assertThat(ThemePalette.LIGHT.statusRunningStroke()).isEqualTo(0xFF0369A1);
+        Assertions.assertThat(ThemePalette.DARK.statusRunningFg()).isEqualTo(0xFFCBD5E1);
+        Assertions.assertThat(ThemePalette.LIGHT.statusRunningFg()).isEqualTo(0xFF0F172A);
+        Assertions.assertThat(ThemePalette.DARK.statusRunningStroke()).isEqualTo(0xFF64748B);
+        Assertions.assertThat(ThemePalette.LIGHT.statusRunningStroke()).isEqualTo(0xFF526378);
+        Assertions.assertThat(ThemePalette.DARK.statusRunningDot()).isEqualTo(0xFF38BDF8);
+        Assertions.assertThat(ThemePalette.LIGHT.statusRunningDot()).isEqualTo(0xFF0369A1);
 
         Assertions.assertThat(contrastRatio(ThemePalette.DARK.statusRunningFg(), ThemePalette.DARK.bgVoid) >= 7.0).isTrue();
         Assertions.assertThat(contrastRatio(ThemePalette.DARK.statusRunningFg(), ThemePalette.DARK.rawCyanTint)
                         >= 6.5).isTrue();
         Assertions.assertThat(contrastRatio(ThemePalette.DARK.statusRunningStroke(), ThemePalette.DARK.bgVoid)
                         >= 3.0).isTrue();
+        Assertions.assertThat(contrastRatio(ThemePalette.DARK.statusRunningDot(), ThemePalette.DARK.rawCyanTint)
+                        >= 4.5).isTrue();
         Assertions.assertThat(contrastRatio(ThemePalette.LIGHT.statusRunningFg(), ThemePalette.LIGHT.bgVoid)
                         >= 4.5).isTrue();
         Assertions.assertThat(contrastRatio(
                                 ThemePalette.LIGHT.statusRunningFg(),
                                 ThemePalette.LIGHT.rawCyanTint)
+                        >= 4.5).isTrue();
+        Assertions.assertThat(contrastRatio(ThemePalette.LIGHT.statusRunningStroke(), ThemePalette.LIGHT.bgVoid)
+                        >= 3.0).isTrue();
+        Assertions.assertThat(contrastRatio(ThemePalette.LIGHT.statusRunningDot(), ThemePalette.LIGHT.rawCyanTint)
                         >= 4.5).isTrue();
 
         int darkThumbAlpha = ThemePalette.DARK.scrollbarThumbArgb() >>> 24;
@@ -78,7 +86,7 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
                         && applyBlock.contains("pal.emeraldTint")
                         && applyBlock.contains("pal.red")
                         && applyBlock.contains("foregroundAlertHudChip.setBackground(foregroundAlertHudBg);")).as("%s", "ChromeViews.applyTheme must preserve Turn Done (emerald) vs NEEDS_INPUT (amber/red) alert semantics").isTrue();
-        Assertions.assertThat(applyBlock.contains("lastAnyUnreadNeedsInput ? pal.amber : pal.statusRunningFg()")).as("%s", "ChromeViews.applyTheme must preserve lastAnyUnreadNeedsInput polarity on unread dot").isTrue();
+        Assertions.assertThat(applyBlock.contains("lastAnyUnreadNeedsInput ? pal.amber : pal.statusRunningDot()")).as("%s", "ChromeViews.applyTheme must preserve lastAnyUnreadNeedsInput polarity on unread dot").isTrue();
         Assertions.assertThat(applyBlock.contains("roundedSurface(pal.rawCyanTint, d(12), d(1), pal.border)")).as("%s", "applyTheme must keep partialReplayBannerView unified at d(12)").isTrue();
         Assertions.assertThat(Pattern.compile("roundedSurface\\s*\\(\\s*pal\\.rawCyanTint\\s*,\\s*d\\(8\\)")
                         .matcher(uiKitSrc)
@@ -116,7 +124,7 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
         String drawerSrc = readMainSource("VerticalTabDrawerView.java");
         Assertions.assertThat(drawerSrc.contains("theme.statusRunningFg()")).isTrue();
         Assertions.assertThat(drawerSrc.contains("theme.statusRunningStroke()")).isTrue();
-        Assertions.assertThat(Pattern.compile("working\\s*\\?\\s*theme\\.accentCyan").matcher(drawerSrc).find()).as("%s", "Drawer running dotColor must use semantic statusRunningFg instead of silver-white accentCyan").isFalse();
+        Assertions.assertThat(Pattern.compile("working\\s*\\?\\s*theme\\.accentCyan").matcher(drawerSrc).find()).as("%s", "Drawer running dotColor must use semantic statusRunningDot instead of silver-white accentCyan").isFalse();
 
         String copySheetSrc = readMainSource("TerminalCopySheetController.java");
         Assertions.assertThat(Pattern.compile(
