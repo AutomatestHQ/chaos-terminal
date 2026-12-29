@@ -4,6 +4,9 @@ import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.assertj.core.api.Assertions;
@@ -61,30 +64,79 @@ public final class CtMegaRemainingGapsTest {
 
     @Test
     public void historyOversizedPagesAreNotReturnedToThePool() {
-        java.util.ArrayList<PageChunk> held = new java.util.ArrayList<PageChunk>();
-        while (PageChunk.pooledCount() > 0) {
-            held.add(PageChunk.acquire());
-        }
+        assertOversizedHistoryPagesNotReturnedToPool();
+    }
+
+    @Test
+    public void oversizedHistoryCheckStaysDeterministicWithConcurrentPoolActivity() throws Exception {
+        AtomicBoolean running = new AtomicBoolean(true);
+        AtomicInteger noiseCycles = new AtomicInteger(0);
+        AtomicReference<Throwable> workerError = new AtomicReference<>();
+        CountDownLatch firstCycle = new CountDownLatch(1);
+        Thread noise =
+                new Thread(
+                        () -> {
+                            try {
+                                while (running.get()) {
+                                    PageChunk c = PageChunk.acquire();
+                                    PageChunk.release(c);
+                                    if (noiseCycles.incrementAndGet() == 1) {
+                                        firstCycle.countDown();
+                                    }
+                                }
+                            } catch (Throwable t) {
+                                workerError.compareAndSet(null, t);
+                                firstCycle.countDown();
+                            }
+                        },
+                        "pagechunk-pool-noise");
+        noise.setDaemon(true);
+        noise.start();
         try {
-            AnsiTerminalBuffer buf = new AnsiTerminalBuffer(80, 8, 2_000);
-            StringBuilder cell = new StringBuilder();
-            cell.append('y');
-            for (int m = 0; m < 32; m++) {
-                cell.append('\u0301');
+            Assertions.assertThat(firstCycle.await(5, TimeUnit.SECONDS)).isTrue();
+            for (int i = 0; i < 5; i++) {
+                assertOversizedHistoryPagesNotReturnedToPool();
             }
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < 700; i++) {
-                for (int c = 0; c < 80; c++) {
-                    sb.append(cell);
-                }
-                sb.append('\n');
-            }
-            buf.appendAnsi(sb.toString());
-            buf.clear();
-            Assertions.assertThat(PageChunk.pooledCount()).as("%s", "oversized history pages must not return to the pool").isEqualTo(0);
         } finally {
-            for (int i = 0; i < held.size(); i++) {
-                PageChunk.release(held.get(i));
+            running.set(false);
+            noise.join(5_000L);
+        }
+        Assertions.assertThat(noise.isAlive()).as("%s", "noise worker must stop cleanly").isFalse();
+        Assertions.assertThat(noiseCycles.get()).isGreaterThanOrEqualTo(1);
+        Assertions.assertThat(workerError.get()).isNull();
+    }
+
+    private static void assertOversizedHistoryPagesNotReturnedToPool() {
+        // Lock ordering is PageChunk.class -> local AnsiTerminalBuffer (unreachable elsewhere),
+        // making drain/verify/restore atomic with respect to all static PageChunk pool methods.
+        synchronized (PageChunk.class) {
+            java.util.ArrayList<PageChunk> held = new java.util.ArrayList<PageChunk>();
+            while (PageChunk.pooledCount() > 0) {
+                held.add(PageChunk.acquire());
+            }
+            try {
+                AnsiTerminalBuffer buf = new AnsiTerminalBuffer(80, 8, 2_000);
+                StringBuilder cell = new StringBuilder();
+                cell.append('y');
+                for (int m = 0; m < 32; m++) {
+                    cell.append('\u0301');
+                }
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < 700; i++) {
+                    for (int c = 0; c < 80; c++) {
+                        sb.append(cell);
+                    }
+                    sb.append('\n');
+                }
+                buf.appendAnsi(sb.toString());
+                buf.clear();
+                Assertions.assertThat(PageChunk.pooledCount())
+                        .as("%s", "oversized history pages must not return to the pool")
+                        .isEqualTo(0);
+            } finally {
+                for (int i = 0; i < held.size(); i++) {
+                    PageChunk.release(held.get(i));
+                }
             }
         }
     }
@@ -252,20 +304,22 @@ public final class CtMegaRemainingGapsTest {
 
     @Test
     public void pageChunkDropsOversizedPagesInsteadOfRecycling() {
-        PageChunk chunk = PageChunk.acquire();
-        String huge = "x".repeat(300_000);
-        chunk.add(
-                new AnsiTerminalBuffer.StyledLine(
-                        1L,
-                        java.util.Collections.singletonList(
-                                new AnsiTerminalBuffer.StyledSpan(
-                                        huge, 0xFFFFFFFF, 0xFF000000, false, false, false, false, false)),
-                        false,
-                        ""));
-        Assertions.assertThat(chunk.oversized() || chunk.estimatedBytes() > PageChunk.OVERSIZED_PAGE_BYTES).isTrue();
-        int before = PageChunk.pooledCount();
-        PageChunk.release(chunk);
-        Assertions.assertThat(PageChunk.pooledCount()).isEqualTo(before);
+        synchronized (PageChunk.class) {
+            PageChunk chunk = PageChunk.acquire();
+            String huge = "x".repeat(300_000);
+            chunk.add(
+                    new AnsiTerminalBuffer.StyledLine(
+                            1L,
+                            java.util.Collections.singletonList(
+                                    new AnsiTerminalBuffer.StyledSpan(
+                                            huge, 0xFFFFFFFF, 0xFF000000, false, false, false, false, false)),
+                            false,
+                            ""));
+            Assertions.assertThat(chunk.oversized() || chunk.estimatedBytes() > PageChunk.OVERSIZED_PAGE_BYTES).isTrue();
+            int before = PageChunk.pooledCount();
+            PageChunk.release(chunk);
+            Assertions.assertThat(PageChunk.pooledCount()).isEqualTo(before);
+        }
     }
 
     private static String plain(List<AnsiTerminalBuffer.StyledLine> lines) {

@@ -115,6 +115,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
         final ImageView moreBtn;
 
         TerminalSessionModel boundSession;
+        String lastRawDisplayTitle;
+        String lastDefaultTitle;
         String lastTitle;
         String lastStateLabel;
         String lastRawCwd;
@@ -124,6 +126,10 @@ public final class VerticalTabDrawerView extends FrameLayout {
         int lastPreviewExitCode = Integer.MIN_VALUE;
         String lastPreview;
         boolean lastRunning;
+        boolean lastNeedsInput;
+        boolean lastWorking;
+        boolean lastTaskFinished;
+        int lastActiveSubs = -1;
         String lastActivityState;
         boolean lastSelected;
         boolean lastUnread;
@@ -189,9 +195,14 @@ public final class VerticalTabDrawerView extends FrameLayout {
     private ThemePalette theme = ThemePalette.DARK;
     private Consumer<Dialog> dialogShower = Dialog::show;
     private final LinkedHashMap<String, SessionCardHolder> cardHolders = new LinkedHashMap<>();
+    private final HashSet<String> reusableLiveIds = new HashSet<>();
     private TextView emptyHintView;
+    private String lastEmptyHintText = null;
+    private int lastNeedsInputCount = -1;
     private String lastCountText = "0";
     private boolean hostsExpanded = false;
+    private boolean lastRenderedHostsExpanded = false;
+    private ThemePalette lastHostsTheme = null;
     private Map<String, List<ServerProfileStore.HostProfile>> lastGroupedHosts =
             Collections.emptyMap();
     private String lastActiveProfileId = "";
@@ -516,8 +527,10 @@ public final class VerticalTabDrawerView extends FrameLayout {
                         }
                         String nextQuery =
                                 (s == null) ? "" : s.toString().trim().toLowerCase(Locale.ROOT);
-                        filterClearBtn.setVisibility(
-                                nextQuery.isEmpty() ? View.GONE : View.VISIBLE);
+                        int nextClearVis = nextQuery.isEmpty() ? View.GONE : View.VISIBLE;
+                        if (filterClearBtn.getVisibility() != nextClearVis) {
+                            filterClearBtn.setVisibility(nextClearVis);
+                        }
                         if (!Objects.equals(filterQuery, nextQuery)) {
                             filterQuery = nextQuery;
                             renderSessions(
@@ -814,9 +827,9 @@ public final class VerticalTabDrawerView extends FrameLayout {
         }
 
         if (needsInputCount > 0) {
-            String chipLabel = formatNeedsInputChipLabel(needsInputCount);
-            if (!Objects.equals(needsInputJumpChip.getText().toString(), chipLabel)) {
-                needsInputJumpChip.setText(chipLabel);
+            if (lastNeedsInputCount != needsInputCount) {
+                lastNeedsInputCount = needsInputCount;
+                needsInputJumpChip.setText(formatNeedsInputChipLabel(needsInputCount));
             }
             if (needsInputJumpChip.getVisibility() != View.VISIBLE) {
                 needsInputJumpChip.setVisibility(View.VISIBLE);
@@ -854,7 +867,10 @@ public final class VerticalTabDrawerView extends FrameLayout {
                     totalCount == 0
                             ? "No active sessions.\nTap + New Terminal above."
                             : "No sessions match filter.";
-            emptyHintView.setText(emptyText);
+            if (!Objects.equals(lastEmptyHintText, emptyText)) {
+                lastEmptyHintText = emptyText;
+                emptyHintView.setText(emptyText);
+            }
             if (emptyHintView.getParent() != cardsContainer) {
                 cardsContainer.addView(emptyHintView);
             }
@@ -865,18 +881,22 @@ public final class VerticalTabDrawerView extends FrameLayout {
             cardsContainer.removeView(emptyHintView);
         }
 
-        Set<String> liveIds = new HashSet<>(visibleSessions.size() * 2);
-        for (int i = 0; i < visibleSessions.size(); i++) {
-            liveIds.add(visibleSessions.get(i).sessionId());
-        }
-
-        Iterator<Map.Entry<String, SessionCardHolder>> it = cardHolders.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<String, SessionCardHolder> entry = it.next();
-            if (!liveIds.contains(entry.getKey())) {
-                cardsContainer.removeView(entry.getValue().cardOuter);
-                it.remove();
+        reusableLiveIds.clear();
+        try {
+            for (int i = 0; i < visibleSessions.size(); i++) {
+                reusableLiveIds.add(visibleSessions.get(i).sessionId());
             }
+
+            Iterator<Map.Entry<String, SessionCardHolder>> it = cardHolders.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, SessionCardHolder> entry = it.next();
+                if (!reusableLiveIds.contains(entry.getKey())) {
+                    cardsContainer.removeView(entry.getValue().cardOuter);
+                    it.remove();
+                }
+            }
+        } finally {
+            reusableLiveIds.clear();
         }
 
         for (int i = 0; i < visibleSessions.size(); i++) {
@@ -1255,6 +1275,16 @@ public final class VerticalTabDrawerView extends FrameLayout {
         return holder;
     }
 
+    static boolean shouldRecomputeDefaultTitle(
+            boolean initialized,
+            String cachedDefaultTitle,
+            String cachedRawDisplayTitle,
+            String nextRawDisplayTitle) {
+        return !initialized
+                || cachedDefaultTitle == null
+                || !Objects.equals(cachedRawDisplayTitle, nextRawDisplayTitle);
+    }
+
     private void bindSessionCardHolder(
             SessionCardHolder holder,
             TerminalSessionModel session,
@@ -1262,53 +1292,82 @@ public final class VerticalTabDrawerView extends FrameLayout {
             boolean unread,
             Map<String, String> customSessionNames) {
         holder.boundSession = session;
-        String defaultTitle = stripRedundantUuidSuffix(session.displayTitle());
         String customName =
                 (customSessionNames != null) ? customSessionNames.get(session.sessionId()) : null;
         boolean hasCustom = customName != null && !customName.isEmpty();
-        String title = hasCustom ? customName : defaultTitle;
-       
+        String title;
+        if (hasCustom) {
+            title = customName;
+        } else {
+            String rawDisplayTitle = session.displayTitle();
+            if (shouldRecomputeDefaultTitle(
+                    holder.initialized,
+                    holder.lastDefaultTitle,
+                    holder.lastRawDisplayTitle,
+                    rawDisplayTitle)) {
+                holder.lastDefaultTitle = stripRedundantUuidSuffix(rawDisplayTitle);
+                holder.lastRawDisplayTitle = rawDisplayTitle;
+            }
+            title = holder.lastDefaultTitle;
+        }
+
         String actState = session.activityState();
         boolean running = session.running();
         boolean needsInput = session.needsInput();
         boolean working = session.isWorking();
         boolean taskFinished = session.isTaskFinished();
-
-        String stateLabel;
-        int badgeTextColor;
-        int badgeStrokeColor;
-        int badgeFillColor;
         int activeSubs = session.cachedActiveSubagentCount();
-        String subSuffix =
-                activeSubs > 0
-                        ? (" · " + activeSubs + (activeSubs == 1 ? " subagent" : " subagents"))
-                        : "";
-        String unreadSuffix = (unread && !selected) ? " \u00B7 new" : "";
-        if (needsInput) {
-            stateLabel = "\u25B2 Input needed" + subSuffix;
-            badgeTextColor = theme.amber;
-            badgeStrokeColor = theme.red;
-            badgeFillColor = theme.amberTint;
-        } else if (working) {
-            stateLabel = "\u25CF Running" + subSuffix + unreadSuffix;
-            badgeTextColor = theme.statusRunningFg();
-            badgeStrokeColor = theme.statusRunningStroke();
-            badgeFillColor = theme.rawCyanTint;
-        } else if (taskFinished) {
-            stateLabel = "\u2713 Done" + unreadSuffix;
-            badgeTextColor = theme.emerald;
-            badgeStrokeColor = theme.emerald;
-            badgeFillColor = theme.emeraldTint;
-        } else if (!running) {
-            stateLabel = "\u25CB Exited" + unreadSuffix;
-            badgeTextColor = theme.textMuted;
-            badgeStrokeColor = theme.divider;
-            badgeFillColor = theme.bgElevated;
-        } else {
-            stateLabel = "\u25CB Idle" + unreadSuffix;
-            badgeTextColor = theme.textMuted;
-            badgeStrokeColor = theme.divider;
-            badgeFillColor = theme.bgElevated;
+
+        boolean stateLabelInputsChanged =
+                !holder.initialized
+                        || holder.lastStateLabel == null
+                        || holder.lastNeedsInput != needsInput
+                        || holder.lastWorking != working
+                        || holder.lastTaskFinished != taskFinished
+                        || holder.lastRunning != running
+                        || holder.lastActiveSubs != activeSubs
+                        || holder.lastUnread != unread
+                        || holder.lastSelected != selected;
+        String stateLabel = holder.lastStateLabel;
+        int badgeTextColor = 0;
+        int badgeStrokeColor = 0;
+        int badgeFillColor = 0;
+        if (stateLabelInputsChanged) {
+            String subSuffix =
+                    activeSubs > 0
+                            ? (" · " + activeSubs + (activeSubs == 1 ? " subagent" : " subagents"))
+                            : "";
+            String unreadSuffix = (unread && !selected) ? " \u00B7 new" : "";
+            if (needsInput) {
+                stateLabel = "\u25B2 Input needed" + subSuffix;
+                badgeTextColor = theme.amber;
+                badgeStrokeColor = theme.red;
+                badgeFillColor = theme.amberTint;
+            } else if (working) {
+                stateLabel = "\u25CF Running" + subSuffix + unreadSuffix;
+                badgeTextColor = theme.statusRunningFg();
+                badgeStrokeColor = theme.statusRunningStroke();
+                badgeFillColor = theme.rawCyanTint;
+            } else if (taskFinished) {
+                stateLabel = "\u2713 Done" + unreadSuffix;
+                badgeTextColor = theme.emerald;
+                badgeStrokeColor = theme.emerald;
+                badgeFillColor = theme.emeraldTint;
+            } else if (!running) {
+                stateLabel = "\u25CB Exited" + unreadSuffix;
+                badgeTextColor = theme.textMuted;
+                badgeStrokeColor = theme.divider;
+                badgeFillColor = theme.bgElevated;
+            } else {
+                stateLabel = "\u25CB Idle" + unreadSuffix;
+                badgeTextColor = theme.textMuted;
+                badgeStrokeColor = theme.divider;
+                badgeFillColor = theme.bgElevated;
+            }
+            holder.lastNeedsInput = needsInput;
+            holder.lastWorking = working;
+            holder.lastTaskFinished = taskFinished;
+            holder.lastActiveSubs = activeSubs;
         }
 
         String rawCwd = session.cwd();
@@ -1398,7 +1457,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
             holder.moreBtn.setContentDescription("Session options for " + title);
             holder.lastTitle = title;
         }
-        if (!holder.initialized || !Objects.equals(holder.lastStateLabel, stateLabel)) {
+        if (stateLabelInputsChanged) {
             holder.stateBadge.setText(stateLabel);
             holder.stateBadge.setTextColor(badgeTextColor);
             holder.badgeBg.setColor(badgeFillColor);
@@ -1598,6 +1657,30 @@ public final class VerticalTabDrawerView extends FrameLayout {
         return first;
     }
 
+    static boolean sameGroupedHostEntries(
+            Map<String, List<ServerProfileStore.HostProfile>> a,
+            Map<String, List<ServerProfileStore.HostProfile>> b) {
+        if (a == b) {
+            return true;
+        }
+        if (a == null || b == null || a.size() != b.size()) {
+            return false;
+        }
+        Iterator<Map.Entry<String, List<ServerProfileStore.HostProfile>>> itA =
+                a.entrySet().iterator();
+        Iterator<Map.Entry<String, List<ServerProfileStore.HostProfile>>> itB =
+                b.entrySet().iterator();
+        while (itA.hasNext() && itB.hasNext()) {
+            Map.Entry<String, List<ServerProfileStore.HostProfile>> ea = itA.next();
+            Map.Entry<String, List<ServerProfileStore.HostProfile>> eb = itB.next();
+            if (!Objects.equals(ea.getKey(), eb.getKey())
+                    || !Objects.equals(ea.getValue(), eb.getValue())) {
+                return false;
+            }
+        }
+        return !itA.hasNext() && !itB.hasNext();
+    }
+
     public void renderHostProfiles(
             Map<String, List<ServerProfileStore.HostProfile>> groupedByOs,
             String activeProfileId) {
@@ -1623,33 +1706,62 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 }
             }
         }
-        lastGroupedHosts =
+        Map<String, List<ServerProfileStore.HostProfile>> nextGrouped =
                 sanitized.isEmpty()
                         ? Collections.emptyMap()
                         : Collections.unmodifiableMap(sanitized);
-        lastActiveProfileId = (activeProfileId == null) ? "" : activeProfileId;
+        String nextActiveProfileId = (activeProfileId == null) ? "" : activeProfileId;
+        if (!hostsExpanded
+                && !lastRenderedHostsExpanded
+                && lastHostsTheme == theme
+                && hostsGroupContainer.getVisibility() == View.VISIBLE
+                && Objects.equals(lastActiveProfileId, nextActiveProfileId)
+                && sameGroupedHostEntries(lastGroupedHosts, nextGrouped)) {
+            if (hostsExpandedList.getChildCount() > 0) {
+                hostsExpandedList.removeAllViews();
+            }
+            if (hostsExpandedScroll.getVisibility() != View.GONE) {
+                hostsExpandedScroll.setVisibility(View.GONE);
+            }
+            return;
+        }
+        lastGroupedHosts = nextGrouped;
+        lastActiveProfileId = nextActiveProfileId;
+        lastHostsTheme = theme;
+        lastRenderedHostsExpanded = hostsExpanded;
 
         ServerProfileStore.HostProfile activeProfile =
                 resolveActiveHostProfile(lastGroupedHosts, lastActiveProfileId);
         boolean hasRemote = activeProfile != null;
-        hostsGroupContainer.setVisibility(View.VISIBLE);
+        if (hostsGroupContainer.getVisibility() != View.VISIBLE) {
+            hostsGroupContainer.setVisibility(View.VISIBLE);
+        }
         hostsSubtitleView.setText(formatCollapsedHostSubtitle(activeProfile));
         hostsSubtitleView.setTextColor(theme.textMuted);
-        hostsExpandedList.removeAllViews();
+        if (hostsExpandedList.getChildCount() > 0) {
+            hostsExpandedList.removeAllViews();
+        }
 
         if (!hasRemote) {
             hostsExpanded = false;
-            hostsToggleLabel.setVisibility(View.GONE);
+            lastRenderedHostsExpanded = false;
+            if (hostsToggleLabel.getVisibility() != View.GONE) {
+                hostsToggleLabel.setVisibility(View.GONE);
+            }
             hostsToggleRow.setMinimumHeight(0);
             hostsToggleRow.setClickable(false);
             hostsToggleRow.setFocusable(false);
             hostsToggleRow.setOnClickListener(null);
             hostsToggleRow.setContentDescription("Local device session mode");
-            hostsExpandedScroll.setVisibility(View.GONE);
+            if (hostsExpandedScroll.getVisibility() != View.GONE) {
+                hostsExpandedScroll.setVisibility(View.GONE);
+            }
             return;
         }
 
-        hostsToggleLabel.setVisibility(View.VISIBLE);
+        if (hostsToggleLabel.getVisibility() != View.VISIBLE) {
+            hostsToggleLabel.setVisibility(View.VISIBLE);
+        }
         hostsToggleLabel.setText(formatHostsToggleLabel(hostsExpanded));
         hostsToggleLabel.setTextColor(theme.textMuted);
         hostsToggleRow.setMinimumHeight(dp(48));
@@ -1666,11 +1778,15 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 });
 
         if (!hostsExpanded) {
-            hostsExpandedScroll.setVisibility(View.GONE);
+            if (hostsExpandedScroll.getVisibility() != View.GONE) {
+                hostsExpandedScroll.setVisibility(View.GONE);
+            }
             return;
         }
 
-        hostsExpandedScroll.setVisibility(View.VISIBLE);
+        if (hostsExpandedScroll.getVisibility() != View.VISIBLE) {
+            hostsExpandedScroll.setVisibility(View.VISIBLE);
+        }
         for (Map.Entry<String, List<ServerProfileStore.HostProfile>> entry :
                 lastGroupedHosts.entrySet()) {
             TextView osHeader = new TextView(getContext());
