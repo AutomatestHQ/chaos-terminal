@@ -229,7 +229,7 @@ public final class AppleSwiftTermClientContract {
         }
         map.put("bg", CALIBER_LIGHT_BG);
         map.put("activeTabInk", CALIBER_LIGHT_INK);
-        map.put("ctaAccent", CALIBER_DARK_GARNET);
+        map.put("ctaAccent", CALIBER_LIGHT_CTA);
         return Collections.unmodifiableMap(map);
     }
 

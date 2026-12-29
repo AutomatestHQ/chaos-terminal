@@ -1659,7 +1659,10 @@ final class WorkspaceSettingsController {
         pill.setGravity(Gravity.CENTER);
         pill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        pill.setMinWidth(dp(54));
+        pill.setSingleLine(true);
+        pill.setEllipsize(TextUtils.TruncateAt.END);
+        pill.setMinWidth(dp(68));
+        pill.setMinHeight(dp(32));
         pill.setPadding(dp(12), dp(4), dp(12), dp(4));
         return pill;
     }
