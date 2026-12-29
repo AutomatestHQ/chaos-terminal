@@ -87,7 +87,16 @@ final class AndroidRichFilePasteController {
   static final int CELLULAR_JPEG_QUALITY = 82;
   static final int CELLULAR_MAX_DECODE_PIXELS = 8_000_000;
   private static final long PILL_HOLD_MS = 2_600L;
-  private static final long ACK_TIMEOUT_MS = 15_000L;
+  static final long ACK_TIMEOUT_MIN_MS = 15_000L;
+  static final long ACK_TIMEOUT_MAX_MS = 45_000L;
+  private static final long ACK_TIMEOUT_MS = ACK_TIMEOUT_MIN_MS;
+
+  static long computeAdaptiveAckTimeoutMs(long observedPingRttMs, int batchFileCount) {
+    long safeRtt = Math.max(0L, Math.min(observedPingRttMs, 10_000L));
+    long extraFiles = Math.max(0L, Math.min((long) batchFileCount - 1L, 16L));
+    long scaled = ACK_TIMEOUT_MIN_MS + safeRtt * 12L + extraFiles * 3_000L;
+    return Math.max(ACK_TIMEOUT_MIN_MS, Math.min(ACK_TIMEOUT_MAX_MS, scaled));
+  }
   private static final long PROGRESS_NOTIFY_THROTTLE_MS = 80L;
   private static final int THUMBNAIL_MAX_DIM_PX = 96;
   private static final int PREVIEW_IMAGE_MAX_DIM_PX = 1280;
@@ -134,6 +143,7 @@ final class AndroidRichFilePasteController {
   private final Set<String> thumbnailInFlight = ConcurrentHashMap.newKeySet();
   private final Set<String> thumbnailFailed = ConcurrentHashMap.newKeySet();
   private final Map<String, PendingAck> pendingAcks = new ConcurrentHashMap<>();
+  private final Set<Runnable> pendingAckTimeouts = ConcurrentHashMap.newKeySet();
   private final List<Uri> queuedShareUris = new ArrayList<>();
   private String queuedSharePlainText = null;
   private volatile ActiveJob activeJob = null;
@@ -389,9 +399,12 @@ final class AndroidRichFilePasteController {
     ActiveJob cur = this.activeJob;
     if (cur != null && cur.tids.contains(tid)) {
       cur.cancelledTransferIds.add(tid);
-      wsClient.sendFilePasteFrame(
-          "c-" + tid, cur.sid, FilePasteWireProtocol.encodeCancel(tid, "user_removed"), null);
-    } else if (wsClient.isAuthenticated()) {
+      if (!LocalDeviceShellSession.isLocalSessionId(cur.sid)) {
+        wsClient.sendFilePasteFrame(
+            "c-" + tid, cur.sid, FilePasteWireProtocol.encodeCancel(tid, "user_removed"), null);
+      }
+    } else if (wsClient.isAuthenticated()
+        && !LocalDeviceShellSession.isLocalSessionId(item.sessionId())) {
       wsClient.sendFilePasteFrame(
           "c-" + tid, item.sessionId(), FilePasteWireProtocol.encodeCancel(tid, "user_removed"), null);
     }
@@ -504,6 +517,10 @@ final class AndroidRichFilePasteController {
     showTransientPill("✕ File paste cancelled");
   }
 
+  void onTransportDisconnected() {
+    onConnectionLostOrReset(false);
+  }
+
   void onConnectionLostOrReset(boolean clearQueuedShares) {
     ActiveJob cur = this.activeJob;
     if (cur != null) {
@@ -535,6 +552,10 @@ final class AndroidRichFilePasteController {
 
   void shutdownCleanup() {
     shuttingDown.set(true);
+    for (Runnable timeoutTask : new ArrayList<>(pendingAckTimeouts)) {
+      mainHandler.removeCallbacks(timeoutTask);
+    }
+    pendingAckTimeouts.clear();
     onConnectionLostOrReset(true);
     executor.shutdownNow();
     previewExecutor.shutdownNow();
@@ -1179,12 +1200,20 @@ final class AndroidRichFilePasteController {
   }
 
   private boolean scheduleBatchAckTimeoutIfPending(String bid) {
-    boolean anyPending = false;
+    int pendingCount = 0;
     for (PendingAck ack : pendingAcks.values()) {
-      if (bid.equals(ack.bid)) { anyPending = true; break; }
+      if (bid.equals(ack.bid)) {
+        pendingCount++;
+      }
     }
-    if (!anyPending) return false;
-    mainHandler.postDelayed(() -> {
+    if (pendingCount == 0) return false;
+    long timeoutMs = computeAdaptiveAckTimeoutMs(wsClient.lastPingRttMs(), pendingCount);
+    final Runnable[] timeoutRef = new Runnable[1];
+    Runnable timeoutTask = () -> {
+      pendingAckTimeouts.remove(timeoutRef[0]);
+      if (shuttingDown.get()) {
+        return;
+      }
       boolean removed = false;
       for (Map.Entry<String, PendingAck> e : new ArrayList<>(pendingAcks.entrySet())) {
         if (bid.equals(e.getValue().bid) && pendingAcks.remove(e.getKey(), e.getValue())) {
@@ -1198,7 +1227,10 @@ final class AndroidRichFilePasteController {
           showTransientPill("✕ Paste timed out waiting for daemon");
         }
       }
-    }, ACK_TIMEOUT_MS);
+    };
+    timeoutRef[0] = timeoutTask;
+    pendingAckTimeouts.add(timeoutTask);
+    mainHandler.postDelayed(timeoutTask, timeoutMs);
     return true;
   }
 

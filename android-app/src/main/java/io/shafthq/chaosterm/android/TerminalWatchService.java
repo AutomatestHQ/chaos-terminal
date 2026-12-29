@@ -79,12 +79,25 @@ public final class TerminalWatchService extends Service {
             return Service.START_NOT_STICKY;
         }
 
+        if (intent == null) {
+            boolean stickyCheckDispatched = controller.onServiceStickyRestart(this);
+            if (stickyCheckDispatched) {
+                return Service.START_STICKY;
+            }
+            if (!controller.isBackgroundWatchActive() && remainingPending == 0) {
+                stopForegroundAndSelfImmediate();
+                return Service.START_NOT_STICKY;
+            }
+        }
+
         if (!controller.isBackgroundWatchActive() && remainingPending == 0) {
             stopForegroundAndSelfImmediate();
             return Service.START_NOT_STICKY;
         }
 
-        return Service.START_NOT_STICKY;
+        return WatchLifecyclePolicy.shouldReturnStartSticky(controller.isBackgroundWatchActive())
+                ? Service.START_STICKY
+                : Service.START_NOT_STICKY;
     }
 
     void stopForegroundAndSelfImmediate() {

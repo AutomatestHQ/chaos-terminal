@@ -205,6 +205,31 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         return !wsAuthenticated && !wsHandshakeInFlight;
     }
 
+    static String formatRedactedTransportErrorChip(String transportMode, Throwable err) {
+        String mode =
+                (transportMode == null || transportMode.trim().isEmpty())
+                        ? "Offline"
+                        : transportMode.trim();
+        if (err == null) {
+            return mode;
+        }
+        String simpleName = err.getClass().getSimpleName();
+        if (simpleName == null || simpleName.trim().isEmpty()) {
+            simpleName = "IOException";
+        }
+        return mode + " [" + simpleName.trim() + "]";
+    }
+
+    static String sanitizeActionTag(String action) {
+        if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
+            return "BOOT_COMPLETED";
+        }
+        if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+            return "MY_PACKAGE_REPLACED";
+        }
+        return "UNKNOWN";
+    }
+
     static String formatAuthenticatedSessionConnectedSummary(
             int liveRunningTabCount, int pendingCatchupCount) {
         int safeTabs = Math.max(0, liveRunningTabCount);
@@ -232,13 +257,28 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
             return;
         }
         boolean wantMonitoring =
-                policy.isActivityForegrounded() || policy.isFgsRunning();
+                policy.isActivityForegrounded()
+                        || policy.isFgsRunning()
+                        || policy.isBootRestoreEligible();
         if (wantMonitoring && activeNetworkCallback == null) {
             try {
                 lastValidatedNetwork = connectivityManager.getActiveNetwork();
                 lastValidatedNetworkHandle = extractNetworkHandleSafe(lastValidatedNetwork);
                 ConnectivityManager.NetworkCallback cb =
                         new ConnectivityManager.NetworkCallback() {
+                            @Override
+                            public void onAvailable(Network network) {
+                                if (network == null) {
+                                    return;
+                                }
+                                mainHandler.post(() -> handleAvailableNetwork(network));
+                            }
+
+                            @Override
+                            public void onLost(Network network) {
+                                mainHandler.post(() -> handleNetworkLost(network));
+                            }
+
                             @Override
                             public void onCapabilitiesChanged(
                                     Network network, NetworkCapabilities caps) {
@@ -269,6 +309,36 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         }
     }
 
+    private void handleAvailableNetwork(Network network) {
+        if (activeNetworkCallback == null || connectivityManager == null || network == null) {
+            return;
+        }
+        try {
+            NetworkCapabilities caps = connectivityManager.getNetworkCapabilities(network);
+            if (caps != null
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                handleValidatedNetworkHandoff(network);
+            }
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private void handleNetworkLost(Network network) {
+        if (activeNetworkCallback == null) {
+            return;
+        }
+        long lostHandle = extractNetworkHandleSafe(network);
+        if (lostHandle != 0L && lostHandle == this.lastValidatedNetworkHandle) {
+            this.lastValidatedNetwork = null;
+            this.lastValidatedNetworkHandle = 0L;
+        }
+        DiagnosticRetrospectiveStore.recordEvent(
+                appContext,
+                "network_handoff",
+                "Transport lost; awaiting validated network");
+        notifyWatchUiObserver();
+    }
+
     private void handleValidatedNetworkHandoff(Network network) {
         if (activeNetworkCallback == null) {
             return;
@@ -281,7 +351,9 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
             return;
         }
         boolean shouldStayConnected =
-                policy.isActivityForegrounded() || policy.isFgsRunning();
+                policy.isActivityForegrounded()
+                        || policy.isFgsRunning()
+                        || policy.isBootRestoreEligible();
         if (!shouldStayConnected) {
             return;
         }
@@ -543,6 +615,156 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
             bgStateSeededFromLiveAuth = true;
         }
         notifyWatchUiObserver();
+    }
+
+    void onBootOrPackageReplaced(String action) {
+        onBootOrPackageReplaced(action, null);
+    }
+
+    void onBootOrPackageReplaced(String action, Runnable onComplete) {
+        final String safeAction = sanitizeActionTag(action);
+        try {
+            refreshNotificationPermissionState();
+            if (!policy.isNotificationsEnabled()
+                    || !policy.isAutoWatchEnabled()
+                    || !areNotificationsPermitted()) {
+                DiagnosticRetrospectiveStore.recordEvent(
+                        appContext,
+                        "boot_restore",
+                        "Skipped " + safeAction + " (watch disabled or unpermitted)");
+                if (onComplete != null) {
+                    onComplete.run();
+                }
+                return;
+            }
+            final boolean allowFgsStart =
+                    WatchLifecyclePolicy.canStartDataSyncFgsFromBoot(Build.VERSION.SDK_INT, action);
+            Thread restoreThread =
+                    new Thread(
+                            () -> {
+                                boolean postedToMain = false;
+                                try {
+                                    boolean allowed = integrityVerifiedAllowed;
+                                    if (!allowed) {
+                                        try {
+                                            PhoneDeviceGuard.IntegrityStatus status =
+                                                    deviceGuard.verifyDeviceIntegrity();
+                                            allowed = status != null && status.allowed();
+                                            if (allowed) {
+                                                integrityVerifiedAllowed = true;
+                                            }
+                                        } catch (RuntimeException ex) {
+                                            DiagnosticRetrospectiveStore.recordEvent(
+                                                    appContext,
+                                                    "boot_restore",
+                                                    "Integrity check failed: "
+                                                            + ex.getClass().getSimpleName());
+                                            return;
+                                        }
+                                    }
+                                    final boolean pairedAndAuthReady =
+                                            allowed && (authManager.loadSavedSession() != null);
+                                    postedToMain =
+                                            mainHandler.post(
+                                                    () -> {
+                                                        try {
+                                                            refreshNotificationPermissionState();
+                                                            boolean restored =
+                                                                    policy.onBootOrPackageReplaced(
+                                                                            pairedAndAuthReady,
+                                                                            areNotificationsPermitted(),
+                                                                            allowFgsStart,
+                                                                            false);
+                                                            DiagnosticRetrospectiveStore.recordEvent(
+                                                                    appContext,
+                                                                    "boot_restore",
+                                                                    safeAction
+                                                                            + " restored="
+                                                                            + restored
+                                                                            + " paired="
+                                                                            + pairedAndAuthReady
+                                                                            + " allowFgs="
+                                                                            + allowFgsStart);
+                                                            if (restored) {
+                                                                syncNetworkCallbackRegistration();
+                                                                notifyWatchUiObserver();
+                                                            }
+                                                        } finally {
+                                                            if (onComplete != null) {
+                                                                onComplete.run();
+                                                            }
+                                                        }
+                                                    });
+                                } finally {
+                                    if (!postedToMain && onComplete != null) {
+                                        onComplete.run();
+                                    }
+                                }
+                            },
+                            "chaosterm-boot-restore");
+            restoreThread.setDaemon(true);
+            restoreThread.start();
+        } catch (RuntimeException ex) {
+            if (onComplete != null) {
+                onComplete.run();
+            }
+            throw ex;
+        }
+    }
+
+    boolean onServiceStickyRestart(TerminalWatchService service) {
+        refreshNotificationPermissionState();
+        if (!policy.isNotificationsEnabled()
+                || !policy.isAutoWatchEnabled()
+                || !areNotificationsPermitted()) {
+            return false;
+        }
+        Thread stickyThread =
+                new Thread(
+                        () -> {
+                            boolean allowed = integrityVerifiedAllowed;
+                            if (!allowed) {
+                                try {
+                                    PhoneDeviceGuard.IntegrityStatus status =
+                                            deviceGuard.verifyDeviceIntegrity();
+                                    allowed = status != null && status.allowed();
+                                    if (allowed) {
+                                        integrityVerifiedAllowed = true;
+                                    }
+                                } catch (RuntimeException ex) {
+                                    DiagnosticRetrospectiveStore.recordEvent(
+                                            appContext,
+                                            "watch_fgs",
+                                            "Sticky restart integrity check failed: "
+                                                    + ex.getClass().getSimpleName());
+                                    allowed = false;
+                                }
+                            }
+                            final boolean pairedAndAuthReady =
+                                    allowed && (authManager.loadSavedSession() != null);
+                            mainHandler.post(
+                                    () -> {
+                                        refreshNotificationPermissionState();
+                                        boolean restored =
+                                                policy.onBootOrPackageReplaced(
+                                                        pairedAndAuthReady,
+                                                        areNotificationsPermitted(),
+                                                        false,
+                                                        true);
+                                        if (restored) {
+                                            syncNetworkCallbackRegistration();
+                                            notifyWatchUiObserver();
+                                        } else if (service != null
+                                                && !isBackgroundWatchActive()
+                                                && pendingFgsStartCount() == 0) {
+                                            service.stopForegroundAndSelfImmediate();
+                                        }
+                                    });
+                        },
+                        "chaosterm-sticky-restore");
+        stickyThread.setDaemon(true);
+        stickyThread.start();
+        return true;
     }
 
     void onSignedOutOrLocked() {

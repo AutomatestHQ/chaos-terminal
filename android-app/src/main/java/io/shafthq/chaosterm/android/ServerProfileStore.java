@@ -40,6 +40,10 @@ public final class ServerProfileStore {
         String getString(String key);
 
         boolean putString(String key, String value);
+
+        default boolean containsKey(String key) {
+            return getString(key) != null;
+        }
     }
 
     public record HostProfile(
@@ -84,6 +88,8 @@ public final class ServerProfileStore {
     private final String configuredDefaultSpkiHex;
     private final Map<String, HostProfile> profilesById = new LinkedHashMap<>();
     private String activeProfileId = "";
+    private boolean profilesKeyReturnedNull = false;
+    private boolean transientLockedStore = false;
 
     public ServerProfileStore(PhoneDeviceGuard deviceGuard, AndroidLockConfig defaultConfig) {
         this(
@@ -96,6 +102,11 @@ public final class ServerProfileStore {
                     @Override
                     public boolean putString(String key, String value) {
                         return deviceGuard != null && deviceGuard.putEncryptedString(key, value);
+                    }
+
+                    @Override
+                    public boolean containsKey(String key) {
+                        return deviceGuard != null && deviceGuard.hasEncryptedKey(key);
                     }
                 },
                 defaultConfig);
@@ -113,9 +124,45 @@ public final class ServerProfileStore {
                         ? defaultConfig.pinnedServerSpkiSha256Hex().trim()
                         : AndroidLockConfig.PINNED_CHAOS_SPKI_SHA256_HEX;
         loadLocked();
-        if (profilesById.isEmpty() && defaultConfig != null) {
-            seedDefaultProfile(defaultConfig);
+        boolean keyExistsButLocked =
+                profilesById.isEmpty()
+                        && profilesKeyReturnedNull
+                        && backing.containsKey(KEY_PROFILES_JSON);
+        if (keyExistsButLocked) {
+            // Keystore is transiently locked (e.g., UserNotAuthenticatedException):
+            // keep an in-memory fallback only and never overwrite encrypted KEY_PROFILES_JSON.
+            this.transientLockedStore = true;
+            if (defaultConfig != null) {
+                seedDefaultProfile(defaultConfig, false);
+            }
+        } else if (profilesById.isEmpty() && defaultConfig != null) {
+            seedDefaultProfile(defaultConfig, true);
         }
+    }
+
+    public synchronized boolean isTransientLockedStore() {
+        return transientLockedStore;
+    }
+
+    boolean isTransientlyLocked() {
+        return isTransientLockedStore();
+    }
+
+    private boolean ensureUnlockedForMutationLocked() {
+        if (!this.transientLockedStore) {
+            return true;
+        }
+        String raw = backing.getString(KEY_PROFILES_JSON);
+        if (raw != null) {
+            this.transientLockedStore = false;
+            loadFromRawLocked(raw);
+            return true;
+        }
+        if (backing.containsKey(KEY_PROFILES_JSON)) {
+            return false;
+        }
+        this.transientLockedStore = false;
+        return true;
     }
 
     boolean isLockedProductionBuild() {
@@ -126,7 +173,7 @@ public final class ServerProfileStore {
         return configuredDefaultSpkiHex;
     }
 
-    private void seedDefaultProfile(AndroidLockConfig config) {
+    private void seedDefaultProfile(AndroidLockConfig config, boolean persist) {
         String spki = config.pinnedServerSpkiSha256Hex();
         String host = config.defaultServerHost();
         if (host == null || host.trim().isEmpty()) {
@@ -148,14 +195,18 @@ public final class ServerProfileStore {
         if (activeProfileId.isEmpty()) {
             activeProfileId = id;
         }
-        persistLocked();
+        if (persist) {
+            persistLocked();
+        }
     }
 
     public synchronized List<HostProfile> listProfiles() {
+        ensureUnlockedForMutationLocked();
         return Collections.unmodifiableList(new ArrayList<>(profilesById.values()));
     }
 
     public synchronized Map<String, List<HostProfile>> listGroupedByOs() {
+        ensureUnlockedForMutationLocked();
         Map<String, List<HostProfile>> grouped = new LinkedHashMap<>();
         grouped.put("Linux", new ArrayList<>());
         grouped.put("macOS", new ArrayList<>());
@@ -179,6 +230,7 @@ public final class ServerProfileStore {
     }
 
     public synchronized HostProfile activeProfile() {
+        ensureUnlockedForMutationLocked();
         if (!activeProfileId.isEmpty() && profilesById.containsKey(activeProfileId)) {
             return profilesById.get(activeProfileId);
         }
@@ -194,6 +246,9 @@ public final class ServerProfileStore {
     }
 
     public synchronized boolean setActiveProfile(String profileId) {
+        if (!ensureUnlockedForMutationLocked()) {
+            return false;
+        }
         if (profileId == null || !profilesById.containsKey(profileId.trim())) {
             return false;
         }
@@ -203,6 +258,7 @@ public final class ServerProfileStore {
     }
 
     public synchronized HostProfile findById(String profileId) {
+        ensureUnlockedForMutationLocked();
         if (profileId == null || profileId.trim().isEmpty()) {
             return null;
         }
@@ -487,6 +543,10 @@ public final class ServerProfileStore {
 
     public synchronized HostProfile upsertProfile(HostProfile profile) {
         Objects.requireNonNull(profile, "profile");
+        if (!ensureUnlockedForMutationLocked()) {
+            throw new IllegalStateException(
+                    "Host profile store is locked; unlock device before modifying paired hosts");
+        }
         if (!profilesById.containsKey(profile.profileId()) && profilesById.size() >= MAX_PROFILES) {
             throw new IllegalStateException("Maximum paired host profile limit reached (" + MAX_PROFILES + ")");
         }
@@ -503,6 +563,10 @@ public final class ServerProfileStore {
     public synchronized HostProfile upsertFromPairingPayload(
             SingleQrPairingCodec.Payload payload, String displayName, String osFamily) {
         Objects.requireNonNull(payload, "payload");
+        if (!ensureUnlockedForMutationLocked()) {
+            throw new IllegalStateException(
+                    "Host profile store is locked; unlock device before modifying paired hosts");
+        }
         String host = payload.host() == null ? "" : payload.host().trim();
         int port = payload.port() > 0 ? payload.port() : AndroidLockConfig.DEFAULT_CHAOS_PORT;
         HostProfile existingByHost = findByHostIgnoreCase(host);
@@ -558,6 +622,10 @@ public final class ServerProfileStore {
      * already-paired host cannot be silently overwritten with an unrelated pin.
      */
     public synchronized HostProfile upsertFromConnectUri(String connectUri) {
+        if (!ensureUnlockedForMutationLocked()) {
+            throw new IllegalStateException(
+                    "Host profile store is locked; unlock device before modifying paired hosts");
+        }
         DeepLinkReviewUriValidator.ConnectLink link =
                 DeepLinkReviewUriValidator.parseConnect(connectUri);
         HostProfile existingByHost = findByHostIgnoreCase(link.host());
@@ -605,6 +673,10 @@ public final class ServerProfileStore {
     }
 
     public synchronized boolean removeProfile(String profileId) {
+        if (!ensureUnlockedForMutationLocked()) {
+            throw new IllegalStateException(
+                    "Host profile store is locked; unlock device before modifying paired hosts");
+        }
         if (profileId == null || !profilesById.containsKey(profileId.trim())) {
             return false;
         }
@@ -619,8 +691,13 @@ public final class ServerProfileStore {
     }
 
     private void loadLocked() {
-        profilesById.clear();
         String raw = backing.getString(KEY_PROFILES_JSON);
+        loadFromRawLocked(raw);
+    }
+
+    private void loadFromRawLocked(String raw) {
+        profilesById.clear();
+        this.profilesKeyReturnedNull = (raw == null);
         String savedActive = backing.getString(KEY_ACTIVE_PROFILE_ID);
         this.activeProfileId = savedActive == null ? "" : savedActive.trim();
         if (raw == null || raw.trim().isEmpty()) {
@@ -660,6 +737,9 @@ public final class ServerProfileStore {
     }
 
     private void persistLocked() {
+        if (this.transientLockedStore) {
+            return;
+        }
         StringBuilder sb = new StringBuilder(256 + profilesById.size() * 200);
         sb.append("{\"schemaVersion\":1,\"profiles\":[");
         boolean first = true;

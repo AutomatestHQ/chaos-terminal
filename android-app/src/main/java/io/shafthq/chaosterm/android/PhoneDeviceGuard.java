@@ -10,6 +10,7 @@ import android.provider.Settings;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyInfo;
 import android.security.keystore.KeyProperties;
+import android.security.keystore.UserNotAuthenticatedException;
 import android.util.Base64;
 import io.shafthq.chaosterm.core.EncryptedRendezvousBeacon;
 import io.shafthq.chaosterm.core.LockHashEngine;
@@ -468,6 +469,9 @@ public final class PhoneDeviceGuard {
                 putCachedSecret(key, new CachedSecret(encoded, plainText));
             }
             return plainText;
+        } catch (UserNotAuthenticatedException lockedKeystore) {
+            // Transient lock (e.g., before first unlock): never wipe stored ciphertext or cache.
+            return null;
         } catch (AEADBadTagException | IllegalArgumentException corruptCiphertext) {
             removeCachedSecret(key);
             prefs.edit().remove(key).apply();
@@ -480,6 +484,17 @@ public final class PhoneDeviceGuard {
                 prefs.edit().remove(key).apply();
             }
             return null;
+        }
+    }
+
+    public boolean hasEncryptedKey(String key) {
+        if (key == null) {
+            return false;
+        }
+        try {
+            return prefs.contains(key);
+        } catch (RuntimeException ignored) {
+            return false;
         }
     }
 

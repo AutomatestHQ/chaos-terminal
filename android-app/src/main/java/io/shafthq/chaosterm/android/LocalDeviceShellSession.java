@@ -650,6 +650,7 @@ public final class LocalDeviceShellSession implements AutoCloseable {
                                 pipeLineDraftBytes.write(
                                         rawDraft, 0, rawDraft.length - incompleteTail);
                             }
+                            model.buffer().clearPendingUtf8Bytes();
                         } else {
                             String draft = new String(rawDraft, StandardCharsets.UTF_8);
                             int cpIndex = draft.offsetByCodePoints(draft.length(), -1);
@@ -661,6 +662,8 @@ public final class LocalDeviceShellSession implements AutoCloseable {
                             }
                             dirty = true;
                         }
+                    } else {
+                        model.buffer().clearPendingUtf8Bytes();
                     }
                     prevInWasCr = false;
                     i++;
@@ -808,6 +811,7 @@ public final class LocalDeviceShellSession implements AutoCloseable {
     }
 
     private void eraseDraftVisually() {
+        model.buffer().clearPendingUtf8Bytes();
         if (pipeLineDraftBytes.size() == 0) {
             return;
         }
@@ -930,6 +934,7 @@ public final class LocalDeviceShellSession implements AutoCloseable {
         synchronized (writeLock) {
             pipeLineDraftBytes.reset();
             pendingEscCarry.reset();
+            model.buffer().clearPendingUtf8Bytes();
             historyCursor = -1;
             historySavedDraft = "";
             prevInWasCr = false;

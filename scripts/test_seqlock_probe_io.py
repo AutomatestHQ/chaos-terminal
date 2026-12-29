@@ -130,6 +130,78 @@ class SeqlockProbeIoTest(unittest.TestCase):
         self.assertFalse(io_mod.has_control_chars("vulkan-q4_k_m"))
         self.assertIsNone(io_mod.strict_float({"x": int("9" * 400)}, "x"))
 
+    def test_double_slash_and_trailing_slash_edge_cases(self) -> None:
+        if os.name == "nt":
+            return
+        with tempfile.TemporaryDirectory() as td:
+            sub = Path(td) / "sub"
+            sub.mkdir(mode=0o700)
+            p = write_0600(sub / "file.json", '{"seq": 6}')
+            raw_parts = str(p).lstrip("/").split("/")
+            double_internal = "//" + "//".join(raw_parts)
+            single_lead_double_internal = "/" + "//".join(raw_parts)
+            expected_bytes = b'{"seq": 6}'
+
+            for use_dirfd in (True, False):
+                if use_dirfd and not io_mod._USE_DIRFD_WALK:
+                    continue
+                with mock.patch.object(io_mod, "_USE_DIRFD_WALK", use_dirfd):
+                    self.assertEqual(io_mod.read_regular_bounded(Path(double_internal)), expected_bytes)
+                    self.assertEqual(io_mod.read_regular_bounded(Path(single_lead_double_internal)), expected_bytes)
+                    self.assertEqual(io_mod.read_seqlock_snapshot(double_internal)["seq"], 6)
+
+                    # Raw "//" and "///" and trailing-slash file paths must be rejected deterministically
+                    for bad in (Path("//"), "//", "///", "////", str(p) + "/", "//" + str(p).lstrip("/") + "/"):
+                        with self.assertRaises(io_mod.SeqlockProbeError, msg=f"use_dirfd={use_dirfd} bad={bad!r}"):
+                            io_mod.read_regular_bounded(bad)  # type: ignore[arg-type]
+                        with self.assertRaises(io_mod.SeqlockProbeError, msg=f"seqlock use_dirfd={use_dirfd} bad={bad!r}"):
+                            io_mod.read_seqlock_snapshot(bad)
+
+                    # Relative path with ".." must be rejected on both dir_fd and fallback paths
+                    rel_dotdot = os.path.join("a", "..", "b")
+                    with self.assertRaises(io_mod.SeqlockProbeError, msg=f"use_dirfd={use_dirfd} rel_dotdot"):
+                        io_mod.read_regular_bounded(Path(rel_dotdot))
+
+                    # "//a" normalizes cleanly to "/a" (not rejected as multi-slash root)
+                    self.assertEqual(io_mod._to_abs_path(Path("//a")), Path("/a"))
+                    # "/a//b" normalizes cleanly to "/a/b"
+                    self.assertEqual(io_mod._to_abs_path("/a//b"), Path("/a/b"))
+                    # has_symlink_ancestor handles leading "//" consistently
+                    self.assertEqual(
+                        io_mod.has_symlink_ancestor(Path(double_internal)),
+                        io_mod.has_symlink_ancestor(p),
+                    )
+                    # Trailing slash directory path works for open_dir_nofollow, rejected for "//"/"///"
+                    if use_dirfd:
+                        for bad_dir in (Path("//"), "//", "///"):
+                            with self.assertRaises(io_mod.SeqlockProbeError):
+                                io_mod.open_dir_nofollow(bad_dir)
+                        dfd = io_mod.open_dir_nofollow("//" + str(sub).lstrip("/"))
+                        os.close(dfd)
+
+    def test_dot_and_dotdot_leaf_paths_rejected_without_opening_root(self) -> None:
+        if os.name == "nt":
+            return
+        for use_dirfd in (True, False):
+            if use_dirfd and not io_mod._USE_DIRFD_WALK:
+                continue
+            with mock.patch.object(io_mod, "_USE_DIRFD_WALK", use_dirfd):
+                for bad in ("/tmp/foo/.", "/tmp/foo/..", ".", "..", "/tmp/foo/./", "/tmp/foo/../"):
+                    with mock.patch.object(os, "open") as open_spy:
+                        with self.assertRaises(
+                            io_mod.SeqlockProbeError, msg=f"read use_dirfd={use_dirfd} bad={bad!r}"
+                        ):
+                            io_mod.read_regular_bounded(bad)  # type: ignore[arg-type]
+                        with self.assertRaises(
+                            io_mod.SeqlockProbeError, msg=f"seqlock use_dirfd={use_dirfd} bad={bad!r}"
+                        ):
+                            io_mod.read_seqlock_snapshot(bad)
+                        with self.assertRaises(
+                            io_mod.SeqlockProbeError, msg=f"open_dir use_dirfd={use_dirfd} bad={bad!r}"
+                        ):
+                            io_mod.open_dir_nofollow(bad)
+                        open_spy.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
