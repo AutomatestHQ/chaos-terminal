@@ -1,0 +1,465 @@
+package io.shafthq.chaosterm.android;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.assertj.core.api.Assertions;
+import org.testng.annotations.Test;
+
+/**
+ * Pure-JVM TestNG regression suite verifying Cycle 3 (#293):
+ * - Every composer/preview/copy/approval/drawer modal exposes an explicit "✕" Close/Dismiss
+ *   button (>= 40dp, focusable, wired to dismiss, with meaningful contentDescription).
+ * - Calm obsidian pressed-state ripples via View.setForeground (never clobbering GradientDrawable
+ *   backgrounds) across key dock, composer controls, attachment tray chips, and touch-intercepted
+ *   controls (explicit setPressed + drawableHotspotChanged, incl. PTT handled-before-press guard).
+ * - Type-safe createModalHeaderRow overload (no positional getChildAt casts), Material AlertDialog
+ *   theme polarity, seamless dark-mode headers & >= 4.5:1 close glyph contrast, plus preserved
+ *   tap-to-retry upload flow and Cellular Fast (>2 MB) image-quality toggle.
+ */
+public final class DismissibleModalsAndKeyDockHierarchyTest {
+
+    @Test
+    public void testSharedModalHeaderTopBarIconAndPressedRippleHelpers() throws Exception {
+        String uiKit = stripComments(readMain("TerminalUiKit.java"));
+        Assertions.assertThat(TerminalUiKit.MIN_TOUCH_TARGET_DP >= 48).isTrue();
+
+        String topBarBtn =
+                extractBracedBlockRegex(
+                        uiKit, "static\\s+TextView\\s+createTopBarIconButton\\s*\\([^)]*\\)");
+        Assertions.assertThat(topBarBtn.contains("btn.setClickable(true);")).isTrue();
+        Assertions.assertThat(topBarBtn.contains("btn.setFocusable(true);")).isTrue();
+
+        String themedDialog =
+                extractBracedBlockRegex(
+                        uiKit,
+                        "static\\s+AlertDialog\\.Builder\\s+newThemedAlertDialogBuilder\\s*\\([^)]*\\)");
+        Assertions.assertThat(themedDialog.contains("Theme_Material_Light_Dialog_Alert")).isTrue();
+        Assertions.assertThat(themedDialog.contains("Theme_Material_Dialog_Alert")).isTrue();
+        Assertions.assertThat(themedDialog.contains("Theme_DeviceDefault")).isFalse();
+
+        String rippleFn =
+                extractBracedBlockRegex(
+                        uiKit,
+                        "static\\s+void\\s+applyPressedRipple\\s*\\([^)]*vertInsetPx\\s*\\)");
+        Assertions.assertThat(rippleFn.contains("view.setForeground(")).isTrue();
+        Assertions.assertThat(rippleFn.contains("new RippleDrawable(")).isTrue();
+        Assertions.assertThat(rippleFn.contains("pal.isLight ? 0x1F0F172A : 0x26FFFFFF")).isTrue();
+        Assertions.assertThat(rippleFn.contains("view.setBackground(")).isFalse();
+        Assertions.assertThat(rippleFn.contains("if (radiusPx < 0)")).isTrue();
+        Assertions.assertThat(rippleFn.contains("mask.setShape(GradientDrawable.OVAL)")).isTrue();
+
+        String headerFn =
+                extractBracedBlockRegex(
+                        uiKit,
+                        "static\\s+LinearLayout\\s+createModalHeaderRow\\s*\\([^)]*TruncateAt\\s+titleEllipsize[^)]*\\)");
+        Assertions.assertThat(headerFn.contains("createTopBarIconButton(context, \"✕\", closeColor, closeContentDesc)")).isTrue();
+        Assertions.assertThat(headerFn.contains("int btnSize = dp(context, MIN_TOUCH_TARGET_DP);")).isTrue();
+        Assertions.assertThat(headerFn.contains("new LinearLayout.LayoutParams(btnSize, btnSize)")).isTrue();
+        Assertions.assertThat(headerFn.contains("applyPressedRipple(closeBtn, pal, dp(context, 12));")).isTrue();
+        Assertions.assertThat(headerFn.contains("closeBtn.setOnClickListener(onClose);")).isTrue();
+        Assertions.assertThat(headerFn.contains("title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);")).isTrue();
+        Assertions.assertThat(headerFn.contains("closeBtn.setClickable(")).isFalse();
+        Assertions.assertThat(headerFn.contains("closeBtn.setFocusable(")).isFalse();
+
+        String bannerBtn =
+                extractBracedBlockRegex(
+                        uiKit, "static\\s+TextView\\s+createCompactBannerButton\\s*\\([^)]*\\)");
+        String toolbarBtn =
+                extractBracedBlockRegex(
+                        uiKit, "static\\s+TextView\\s+createToolbarKeyButton\\s*\\([^)]*\\)");
+        String toolbarIconBtn =
+                extractBracedBlockRegex(
+                        uiKit, "static\\s+ImageView\\s+createToolbarIconKeyButton\\s*\\([^)]*\\)");
+        Assertions.assertThat(bannerBtn.contains("setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)")).isTrue();
+        Assertions.assertThat(toolbarBtn.contains("setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)")).isTrue();
+        Assertions.assertThat(toolbarBtn.contains("applyPressedRipple(btn, pal, dp(context, 12));")).isTrue();
+        Assertions.assertThat(toolbarIconBtn.contains("applyPressedRipple(btn, pal, dp(context, 12));")).isTrue();
+    }
+
+    @Test
+    public void testAllApprovalInspectorReviewDrawerAndCopySheetsExposeExplicitCloseButton()
+            throws Exception {
+        String approval = stripComments(readMain("AguiInterruptApprovalSheet.java"));
+        Assertions.assertThat(approval.contains("TerminalUiKit.createModalHeaderRow(")).isTrue();
+        Assertions.assertThat(
+                        Pattern.compile("\"Close approval sheet\"\\s*,\\s*v\\s*->\\s*sheet\\.dismiss\\(\\)")
+                                .matcher(approval)
+                                .find())
+                .as("%s", "AguiInterruptApprovalSheet X button must dismiss without invoking decision sink")
+                .isTrue();
+
+        String inspector = stripComments(readMain("OverlayInspectorSheet.java"));
+        Assertions.assertThat(inspector.contains("TerminalUiKit.createModalHeaderRow(")).isTrue();
+        Assertions.assertThat(
+                        Pattern.compile("\"Close overlay inspector\"\\s*,\\s*v\\s*->\\s*sheet\\.dismiss\\(\\)")
+                                .matcher(inspector)
+                                .find())
+                .isTrue();
+        Assertions.assertThat(inspector.contains("close.setText(\"Close\");")).isTrue();
+
+        String review = stripComments(readMain("ReviewConfirmSheet.java"));
+        Assertions.assertThat(review.contains("TerminalUiKit.createModalHeaderRow(")).isTrue();
+        Assertions.assertThat(
+                        Pattern.compile("\"Close review confirmation\"\\s*,\\s*v\\s*->\\s*sheet\\.dismiss\\(\\)")
+                                .matcher(review)
+                                .find())
+                .as("%s", "ReviewConfirmSheet X button must dismiss without invoking confirm sink")
+                .isTrue();
+
+        String drawer = stripComments(readMain("VerticalTabDrawerView.java"));
+        String sessionActions =
+                extractBracedBlockRegex(
+                        drawer, "private\\s+void\\s+showSessionActionsDialog\\s*\\([^)]*\\)");
+        assertModalHeaderAlertDialog(
+                sessionActions,
+                "Close session actions",
+                "dialogRef[0].dismiss();",
+                "theme.textPrimary",
+                "TextUtils.TruncateAt.END");
+        Assertions.assertThat(sessionActions.contains("Theme_Material_Light_Dialog_Alert")).isTrue();
+        Assertions.assertThat(sessionActions.contains("Theme_Material_Dialog_Alert")).isTrue();
+        Assertions.assertThat(sessionActions.contains("Theme_DeviceDefault")).isFalse();
+        Assertions.assertThat(sessionActions.contains(".setNegativeButton(\"Close\", null)")).isTrue();
+
+        String copySheets = stripComments(readMain("TerminalCopySheetController.java"));
+        String quantum =
+                extractBracedBlockRegex(
+                        copySheets, "void\\s+showQuantumContextSheet\\s*\\([^)]*\\)");
+        String paste =
+                extractBracedBlockRegex(
+                        copySheets, "void\\s+showPastePreviewSheet\\s*\\([^)]*\\)");
+        String multi =
+                extractBracedBlockRegex(
+                        copySheets,
+                        "void\\s+showMultiLineCopySheet\\s*\\(\\s*final\\s+int\\s+anchorPosition\\s*,");
+        String question =
+                extractBracedBlockRegex(
+                        copySheets, "void\\s+showAgentQuestionChooserSheet\\s*\\([^)]*\\)");
+        String rename =
+                extractBracedBlockRegex(
+                        copySheets, "void\\s+showRenameChatDialog\\s*\\([^)]*\\)");
+        String spawn =
+                extractBracedBlockRegex(
+                        copySheets, "void\\s+showCustomNewTerminalDialog\\s*\\([^)]*\\)");
+        String stop =
+                extractBracedBlockRegex(
+                        copySheets, "void\\s+showStopSessionDialog\\s*\\([^)]*\\)");
+
+        assertInlineCloseButton(quantum, "closeBtn", "Close context menu", "sheet.dismiss()");
+        assertInlineCloseButton(paste, "closeBtn", "Close paste preview", "previewDialog.dismiss()");
+        assertInlineCloseButton(multi, "closeBtn", "Close multi-line copy", "sheet.dismiss()");
+        assertInlineCloseButton(question, "closeXBtn", "Close agent question", "sheet.dismiss()");
+
+        assertModalHeaderAlertDialog(
+                rename,
+                "Close rename session dialog",
+                "renameDialogRef[0].dismiss();",
+                "pal.textPrimary",
+                "TextUtils.TruncateAt.END");
+        assertModalHeaderAlertDialog(
+                spawn,
+                "Close custom terminal dialog",
+                "spawnDialogRef[0].dismiss();",
+                "pal.textPrimary",
+                "TextUtils.TruncateAt.END");
+        assertModalHeaderAlertDialog(
+                stop,
+                "Close stop session dialog",
+                "stopDialogRef[0].dismiss();",
+                "pal.textPrimary",
+                "TextUtils.TruncateAt.END");
+
+        // Paste preview uses calm neutral framing, 12.5sp header, and truncation/marginEnd
+        Assertions.assertThat(
+                        paste.contains("TerminalUiKit.roundedSurface(pal.bgCarbon, dp(20), dp(1), pal.border)"))
+                .isTrue();
+        Assertions.assertThat(
+                        paste.contains("TerminalUiKit.roundedSurface(pal.bgCarbon, dp(20), dp(1), pal.accentCyan)"))
+                .isFalse();
+        Assertions.assertThat(paste.contains("header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);")).isTrue();
+        Assertions.assertThat(paste.contains("header.setMaxLines(2);")).isTrue();
+        Assertions.assertThat(paste.contains("header.setEllipsize(TextUtils.TruncateAt.END);")).isTrue();
+        Assertions.assertThat(paste.contains("pasteHeaderLp.setMarginEnd(dp(8));")).isTrue();
+        Assertions.assertThat(question.contains("header.setMaxLines(2);")).isTrue();
+        Assertions.assertThat(question.contains("header.setEllipsize(TextUtils.TruncateAt.END);")).isTrue();
+        Assertions.assertThat(question.contains("qHeaderLp.setMarginEnd(dp(8));")).isTrue();
+    }
+
+    @Test
+    public void testKeyDockDialogsAttachmentChipsPressedStatesAndPreservedToggles()
+            throws Exception {
+        String dock = stripComments(readMain("TerminalKeyDockController.java"));
+
+        String optionsDlg =
+                extractBracedBlockRegex(
+                        dock, "private\\s+void\\s+showFileAttachmentOptionsDialog\\s*\\([^)]*\\)");
+        assertModalHeaderAlertDialog(
+                optionsDlg,
+                "Close attachment options",
+                "dialogRef[0].dismiss();",
+                "pal.textPrimary",
+                "TextUtils.TruncateAt.END");
+        Assertions.assertThat(optionsDlg.contains("\"Image Quality: Original Quality\"")).isTrue();
+        Assertions.assertThat(optionsDlg.contains("\"Image Quality: Cellular Fast (>2 MB)\"")).isTrue();
+        Assertions.assertThat(optionsDlg.contains("AndroidRichFilePasteController.IMAGE_QUALITY_CELLULAR_FAST")).isTrue();
+        Assertions.assertThat(optionsDlg.contains(".setNegativeButton(\"Close\", null)")).isTrue();
+
+        String previewDlg =
+                extractBracedBlockRegex(
+                        dock, "private\\s+void\\s+showAttachmentPreviewDialog\\s*\\([^)]*\\)");
+        assertModalHeaderAlertDialog(
+                previewDlg,
+                "Close attachment preview",
+                "dialogRef[0].dismiss();",
+                "pal.textMuted",
+                "TextUtils.TruncateAt.MIDDLE");
+        Assertions.assertThat(previewDlg.contains("header.setBackgroundColor(pal.bgCarbon);")).isTrue();
+        Assertions.assertThat(previewDlg.contains("\"Retry Upload\"")).isTrue();
+        Assertions.assertThat(previewDlg.contains("host.retryAttachmentUpload(att.id())")).isTrue();
+        Assertions.assertThat(previewDlg.contains("\"Send Now\"")).isTrue();
+        Assertions.assertThat(previewDlg.contains("\"Remove\"")).isTrue();
+
+        String chipFn =
+                extractBracedBlockRegex(
+                        dock, "private\\s+View\\s+buildAttachmentChipView\\s*\\([^)]*\\)");
+        Assertions.assertThat(chipFn.contains("TerminalUiKit.roundedSurface(pal.bgCarbon, dp(12), dp(1), pal.modOffBorder)")).isTrue();
+        Assertions.assertThat(chipFn.contains("TerminalUiKit.applyPressedRipple(chip, pal, dp(12));")).isTrue();
+        Assertions.assertThat(chipFn.contains("TerminalUiKit.applyPressedRipple(removeBtn, pal, dp(12));")).isTrue();
+        Assertions.assertThat(chipFn.contains("removeBtn.setText(\"✕\");")).isTrue();
+        Assertions.assertThat(chipFn.contains("int dotPx = dp(6);")).isTrue();
+        Assertions.assertThat(chipFn.contains("dotBg.setShape(GradientDrawable.OVAL);")).isTrue();
+        Assertions.assertThat(chipFn.contains("dotBg.setColor(statusColor);")).isTrue();
+        Assertions.assertThat(chipFn.contains("statusDot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);")).isTrue();
+        Assertions.assertThat(chipFn.contains("chip.setOnClickListener(v -> showAttachmentPreviewDialog(att));")).isTrue();
+        Assertions.assertThat(chipFn.contains("\". Tap to retry or preview\"")).isTrue();
+
+        // PTT must invoke host.onVoicePttTouch(event) BEFORE setting pressed=true so unaccepted
+        // touches (e.g., local shell / null controller) never stick pressed=true indefinitely.
+        String pttFn =
+                extractBracedBlockRegex(dock, "private\\s+void\\s+addCompanionActionChips\\s*\\([^)]*\\)");
+        int handledIdx = pttFn.indexOf("boolean handled = host.onVoicePttTouch(event);");
+        int pressedIdx = pttFn.indexOf("v.setPressed(true);");
+        Assertions.assertThat(handledIdx > 0 && pressedIdx > handledIdx)
+                .as("%s", "pttChip must check host.onVoicePttTouch(event) before v.setPressed(true)")
+                .isTrue();
+        Assertions.assertThat(Pattern.compile("if\\s*\\(handled\\)\\s*\\{\\s*v\\.setPressed\\(true\\);\\s*v\\.drawableHotspotChanged\\(event\\.getX\\(\\),\\s*event\\.getY\\(\\)\\);\\s*\\}\\s*else\\s*\\{\\s*v\\.setPressed\\(false\\);")
+                        .matcher(pttFn)
+                        .find())
+                .as("%s", "pttChip must clear pressed=false when onVoicePttTouch returns false")
+                .isTrue();
+        Assertions.assertThat(pttFn.contains("action == MotionEvent.ACTION_MOVE && handled")).isTrue();
+        Assertions.assertThat(pttFn.contains("return handled;")).isTrue();
+
+        // Remaining 3 custom OnTouchListeners must drive hotspot and clear pressed on slop/UP/CANCEL
+        assertSlopAwareTouchRipple(
+                extractBracedBlockRegex(dock, "private\\s+TextView\\s+createModifierKeyButton\\s*\\([^)]*\\)"));
+        assertSlopAwareTouchRipple(
+                extractBracedBlockRegex(dock, "private\\s+void\\s+addSpecialKeyChip\\s*\\([^)]*\\)"));
+        assertSlopAwareTouchRipple(
+                extractBracedBlockRegex(dock, "private\\s+TextView\\s+createHistoryStackArrowButton\\s*\\([^)]*\\)"));
+
+        String applyFn = extractBracedBlockRegex(dock, "void\\s+applyTheme\\s*\\([^)]*\\)");
+        for (String viewName :
+                new String[] {
+                    "imeToggleBtn",
+                    "backspaceIconKeyBtn",
+                    "fnTrayToggleBtn",
+                    "ctrlModBtn",
+                    "altModBtn",
+                    "shiftModBtn",
+                    "selectTextChipBtn",
+                    "inputModeToggleChip",
+                    "lineAttachBtn",
+                    "linePasteBtn",
+                    "lineHistoryUpBtn",
+                    "lineHistoryDownBtn",
+                    "sendButton",
+                    "armedChordSummonImeBtn",
+                    "armedChordClearBtn",
+                    "lastCommandEchoChip"
+                }) {
+            Assertions.assertThat(applyFn.contains("TerminalUiKit.applyPressedRipple(" + viewName + ", pal,"))
+                    .as("%s", "applyTheme must re-tint pressed ripple on " + viewName)
+                    .isTrue();
+        }
+        Assertions.assertThat(dock.contains("TerminalUiKit.applyPressedRipple(sendButton, pal, -1, dp(2), dp(2));")).isTrue();
+        Assertions.assertThat(dock.contains("TerminalUiKit.applyPressedRipple(inputModeToggleChip, pal, dp(16), 0, dp(8));")).isTrue();
+        Assertions.assertThat(
+                        extractBracedBlockRegex(dock, "private\\s+void\\s+restyleKeyButton\\s*\\([^)]*\\)")
+                                .contains("TerminalUiKit.applyPressedRipple(tv, pal, dp(12));"))
+                .isTrue();
+        Assertions.assertThat(
+                        extractBracedBlockRegex(dock, "private\\s+void\\s+restyleRawIconChip\\s*\\([^)]*\\)")
+                                .contains("TerminalUiKit.applyPressedRipple(chip, pal, dp(16));"))
+                .isTrue();
+        Assertions.assertThat(
+                        extractBracedBlockRegex(dock, "private\\s+void\\s+restyleRawChip\\s*\\([^)]*\\)")
+                                .contains("TerminalUiKit.applyPressedRipple(chip, pal, dp(16));"))
+                .isTrue();
+    }
+
+    private static void assertSlopAwareTouchRipple(String methodSrc) {
+        Assertions.assertThat(methodSrc.contains("v.setPressed(true);")).isTrue();
+        Assertions.assertThat(methodSrc.contains("v.drawableHotspotChanged(event.getX(), event.getY());")).isTrue();
+        Assertions.assertThat(
+                        Pattern.compile("gestureCancelled\\[0\\]\\s*=\\s*true;\\s*v\\.setPressed\\(false\\);")
+                                .matcher(methodSrc)
+                                .find())
+                .as("%s", "Slop cancel must clear pressed=false")
+                .isTrue();
+        Assertions.assertThat(
+                        Pattern.compile("ACTION_CANCEL\\)\\s*\\{[^}]*v\\.setPressed\\(false\\);")
+                                .matcher(methodSrc)
+                                .find())
+                .as("%s", "ACTION_CANCEL must clear pressed=false")
+                .isTrue();
+        Assertions.assertThat(
+                        Pattern.compile("ACTION_UP\\)\\s*\\{[^}]*v\\.setPressed\\(false\\);")
+                                .matcher(methodSrc)
+                                .find())
+                .as("%s", "ACTION_UP must clear pressed=false")
+                .isTrue();
+    }
+
+    private static void assertModalHeaderAlertDialog(
+            String methodSrc,
+            String desc,
+            String dismissStmt,
+            String closeColor,
+            String ellipsizeExpr) {
+        Assertions.assertThat(methodSrc.contains("TerminalUiKit.createModalHeaderRow("))
+                .as("%s", desc + " must use createModalHeaderRow")
+                .isTrue();
+        Assertions.assertThat(methodSrc.contains("\"" + desc + "\""))
+                .as("%s", "Missing desc: " + desc)
+                .isTrue();
+        Assertions.assertThat(methodSrc.contains(closeColor + ","))
+                .as("%s", desc + " must pass explicit closeColor " + closeColor)
+                .isTrue();
+        Assertions.assertThat(methodSrc.contains(ellipsizeExpr + ","))
+                .as("%s", desc + " must pass explicit ellipsize " + ellipsizeExpr)
+                .isTrue();
+        Assertions.assertThat(methodSrc.contains("getChildAt("))
+                .as("%s", desc + " must not rely on fragile positional getChildAt casts")
+                .isFalse();
+        Assertions.assertThat(methodSrc.contains(".setCustomTitle("))
+                .as("%s", desc + " must install custom title header")
+                .isTrue();
+        Assertions.assertThat(methodSrc.contains(dismissStmt))
+                .as("%s", desc + " must invoke " + dismissStmt)
+                .isTrue();
+    }
+
+    private static void assertInlineCloseButton(
+            String methodSrc, String varName, String desc, String dismissCall) {
+        Assertions.assertThat(methodSrc.contains("\"✕\"")).as("%s", desc + " missing ✕").isTrue();
+        Assertions.assertThat(methodSrc.contains("\"" + desc + "\"")).as("%s", "Missing desc: " + desc).isTrue();
+        Assertions.assertThat(
+                        methodSrc.contains(
+                                "headerRow.addView(" + varName + ", new LinearLayout.LayoutParams(dp(48), dp(48)));")
+                                || methodSrc.contains(
+                                        "header.addView(" + varName + ", new LinearLayout.LayoutParams(dp(48), dp(48)));"))
+                .as("%s", desc + " close button must be 48dp x 48dp")
+                .isTrue();
+        Assertions.assertThat(methodSrc.contains("TerminalUiKit.applyPressedRipple(" + varName + ", pal, dp(12));"))
+                .as("%s", desc + " close button must have pressed ripple")
+                .isTrue();
+        Assertions.assertThat(methodSrc.contains(varName + ".setOnClickListener(v -> " + dismissCall + ");"))
+                .as("%s", desc + " close button must call " + dismissCall)
+                .isTrue();
+        Assertions.assertThat(methodSrc.contains(varName + ".setClickable(")).isFalse();
+        Assertions.assertThat(methodSrc.contains(varName + ".setFocusable(")).isFalse();
+    }
+
+    private static String readMain(String fileName) throws Exception {
+        Path root = Path.of("").toAbsolutePath();
+        Path candidate =
+                root.resolve("src/main/java/io/shafthq/chaosterm/android/" + fileName);
+        if (!Files.isRegularFile(candidate)) {
+            candidate =
+                    root.resolve(
+                            "android-app/src/main/java/io/shafthq/chaosterm/android/" + fileName);
+        }
+        return Files.readString(candidate, StandardCharsets.UTF_8);
+    }
+
+    private static String stripComments(String src) {
+        StringBuilder out = new StringBuilder(src.length());
+        int n = src.length();
+        int i = 0;
+        while (i < n) {
+            char c = src.charAt(i);
+            if (c == '/' && i + 1 < n && src.charAt(i + 1) == '/') {
+                i += 2;
+                while (i < n && src.charAt(i) != '\n') {
+                    i++;
+                }
+            } else if (c == '/' && i + 1 < n && src.charAt(i + 1) == '*') {
+                i += 2;
+                while (i + 1 < n && !(src.charAt(i) == '*' && src.charAt(i + 1) == '/')) {
+                    i++;
+                }
+                i += 2;
+            } else if (c == '"' || c == '\'') {
+                char q = c;
+                out.append(c);
+                i++;
+                while (i < n) {
+                    char ch = src.charAt(i);
+                    out.append(ch);
+                    i++;
+                    if (ch == '\\' && i < n) {
+                        out.append(src.charAt(i));
+                        i++;
+                    } else if (ch == q) {
+                        break;
+                    }
+                }
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
+    private static String extractBracedBlockRegex(String src, String markerRegex) {
+        Matcher m = Pattern.compile(markerRegex).matcher(src);
+        Assertions.assertThat(m.find()).as("%s", "Marker regex not found: " + markerRegex).isTrue();
+        int start = m.start();
+        int open = src.indexOf('{', m.end() - 1);
+        Assertions.assertThat(open).as("%s", "Opening brace not found for: " + markerRegex).isGreaterThanOrEqualTo(start);
+        int depth = 0;
+        for (int i = open; i < src.length(); i++) {
+            char c = src.charAt(i);
+            if (c == '"' || c == '\'') {
+                char q = c;
+                i++;
+                while (i < src.length()) {
+                    char ch = src.charAt(i);
+                    if (ch == '\\' && i + 1 < src.length()) {
+                        i += 2;
+                        continue;
+                    }
+                    if (ch == q) {
+                        break;
+                    }
+                    i++;
+                }
+                continue;
+            }
+            if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth == 0) {
+                    return src.substring(start, i + 1);
+                }
+            }
+        }
+        throw new AssertionError("Unclosed brace block for: " + markerRegex);
+    }
+}

@@ -8,6 +8,7 @@ import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.graphics.Region;
@@ -16,6 +17,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -1000,6 +1002,87 @@ final class TerminalUiKit {
         return gd;
     }
 
+    static void applyPressedRipple(View view, ThemePalette palette, int radiusPx) {
+        applyPressedRipple(view, palette, radiusPx, 0, 0);
+    }
+
+    static void applyPressedRipple(
+            View view, ThemePalette palette, int radiusPx, int horizInsetPx, int vertInsetPx) {
+        if (view == null) {
+            return;
+        }
+        ThemePalette pal = palette != null ? palette : ThemePalette.DARK;
+        int rippleArgb = pal.isLight ? 0x1F0F172A : 0x26FFFFFF;
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(0xFFFFFFFF);
+        if (radiusPx < 0) {
+            mask.setShape(GradientDrawable.OVAL);
+        } else {
+            mask.setCornerRadius(radiusPx);
+        }
+        Drawable shapedMask =
+                (horizInsetPx > 0 || vertInsetPx > 0)
+                        ? new InsetDrawable(mask, horizInsetPx, vertInsetPx, horizInsetPx, vertInsetPx)
+                        : mask;
+        view.setForeground(
+                new RippleDrawable(ColorStateList.valueOf(rippleArgb), null, shapedMask));
+    }
+
+    static LinearLayout createModalHeaderRow(
+            Context context,
+            ThemePalette palette,
+            String titleText,
+            int titleColor,
+            String closeContentDesc,
+            View.OnClickListener onClose) {
+        ThemePalette pal = palette != null ? palette : ThemePalette.DARK;
+        return createModalHeaderRow(
+                context,
+                pal,
+                titleText,
+                titleColor,
+                pal.textMuted,
+                TextUtils.TruncateAt.END,
+                closeContentDesc,
+                onClose);
+    }
+
+    static LinearLayout createModalHeaderRow(
+            Context context,
+            ThemePalette palette,
+            String titleText,
+            int titleColor,
+            int closeColor,
+            TextUtils.TruncateAt titleEllipsize,
+            String closeContentDesc,
+            View.OnClickListener onClose) {
+        ThemePalette pal = palette != null ? palette : ThemePalette.DARK;
+        LinearLayout headerRow = new LinearLayout(context);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView title = new TextView(context);
+        title.setText(titleText);
+        title.setTextColor(titleColor);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        title.setMaxLines(2);
+        title.setEllipsize(titleEllipsize != null ? titleEllipsize : TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams titleLp =
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        titleLp.setMarginEnd(dp(context, 8));
+        headerRow.addView(title, titleLp);
+
+        int btnSize = dp(context, MIN_TOUCH_TARGET_DP);
+        TextView closeBtn =
+                createTopBarIconButton(context, "✕", closeColor, closeContentDesc);
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        applyPressedRipple(closeBtn, pal, dp(context, 12));
+        closeBtn.setOnClickListener(onClose);
+        headerRow.addView(closeBtn, new LinearLayout.LayoutParams(btnSize, btnSize));
+        return headerRow;
+    }
+
     static void addTopMarginView(LinearLayout parent, View child, int topMarginPx) {
         LinearLayout.LayoutParams lp =
                 new LinearLayout.LayoutParams(
@@ -1040,6 +1123,8 @@ final class TerminalUiKit {
         btn.setMinimumWidth(minPx);
         btn.setMinHeight(minPx);
         btn.setMinimumHeight(minPx);
+        btn.setClickable(true);
+        btn.setFocusable(true);
         btn.setContentDescription(contentDesc);
         return btn;
     }
@@ -1071,7 +1156,7 @@ final class TerminalUiKit {
         btn.setText(text);
         btn.setTextColor(textArgb);
         btn.setTypeface(Typeface.DEFAULT_BOLD);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         btn.setGravity(Gravity.CENTER);
         btn.setSingleLine(true);
         int minH = dp(context, 48);
@@ -1099,7 +1184,7 @@ final class TerminalUiKit {
         btn.setText(label);
         btn.setTextColor(pal.textPrimary);
         btn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         btn.setGravity(Gravity.CENTER);
         btn.setSingleLine(true);
         int minH = dp(context, 48);
@@ -1110,6 +1195,7 @@ final class TerminalUiKit {
         btn.setPadding(dp(context, 8), dp(context, 6), dp(context, 8), dp(context, 6));
         btn.setBackground(
                 roundedSurface(pal.bgElevated, dp(context, 12), dp(context, 1), pal.border));
+        applyPressedRipple(btn, pal, dp(context, 12));
         btn.setContentDescription(contentDesc);
         return btn;
     }
@@ -1131,6 +1217,7 @@ final class TerminalUiKit {
         btn.setPadding(dp(context, 8), dp(context, 6), dp(context, 8), dp(context, 6));
         btn.setBackground(
                 roundedSurface(pal.bgElevated, dp(context, 12), dp(context, 1), pal.border));
+        applyPressedRipple(btn, pal, dp(context, 12));
         btn.setContentDescription(contentDesc);
         return btn;
     }
@@ -1182,8 +1269,8 @@ final class TerminalUiKit {
             Context context, ThemePalette palette) {
         int themeResId =
                 (palette != null && palette.isLight)
-                        ? android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
-                        : android.R.style.Theme_DeviceDefault_Dialog_Alert;
+                        ? android.R.style.Theme_Material_Light_Dialog_Alert
+                        : android.R.style.Theme_Material_Dialog_Alert;
         return new AlertDialog.Builder(context, themeResId);
     }
 

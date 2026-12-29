@@ -38,9 +38,14 @@ public final class ReviewConfirmSheet {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackgroundColor(pal.bgElevated);
         card.setPadding(32, 32, 32, 32);
-        TextView title = new TextView(activity);
-        title.setText("Reviewing");
-        title.setTextColor(pal.textPrimary);
+        LinearLayout header =
+                TerminalUiKit.createModalHeaderRow(
+                        activity,
+                        pal,
+                        "Reviewing",
+                        pal.textPrimary,
+                        "Close review confirmation",
+                        v -> sheet.dismiss());
         TextView body = new TextView(activity);
         body.setText(link.reviewId());
         body.setTextColor(pal.textMuted);
@@ -88,7 +93,7 @@ public final class ReviewConfirmSheet {
                     }
                     sheet.dismiss();
                 });
-        card.addView(title);
+        card.addView(header);
         card.addView(body);
         card.addView(confirm);
         sheet.setContentView(TerminalUiKit.wrapBottomSheetCardInScrollView(activity, card));

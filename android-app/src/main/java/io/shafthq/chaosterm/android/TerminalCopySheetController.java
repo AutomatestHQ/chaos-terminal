@@ -518,6 +518,7 @@ final class TerminalCopySheetController {
                 TerminalUiKit.createTopBarIconButton(
                         activity, "✕", pal.textMuted, "Close context menu");
         closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        TerminalUiKit.applyPressedRipple(closeBtn, pal, dp(12));
         closeBtn.setOnClickListener(v -> sheet.dismiss());
         header.addView(closeBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
         card.addView(header);
@@ -875,9 +876,9 @@ final class TerminalCopySheetController {
 
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(18), dp(16), dp(18), dp(20));
+        card.setPadding(dp(18), dp(14), dp(18), dp(20));
         card.setBackground(
-                TerminalUiKit.roundedSurface(pal.bgCarbon, dp(20), dp(1), pal.accentCyan));
+                TerminalUiKit.roundedSurface(pal.bgCarbon, dp(20), dp(1), pal.border));
 
         final String normalizedClip = clipText.replace("\r\n", "\n").replace('\r', '\n');
         int lineCount = Math.max(1, RawTerminalEditText.countLines(normalizedClip));
@@ -891,6 +892,10 @@ final class TerminalCopySheetController {
         final boolean bpActive =
                 TerminalKeyDockController.shouldUseBracketedPasteForSession(active, true);
 
+        LinearLayout headerRow = new LinearLayout(activity);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
         TextView header = new TextView(activity);
         header.setText(
                 "PASTE PREVIEW ("
@@ -901,8 +906,22 @@ final class TerminalCopySheetController {
                         + (bpActive ? "Bracketed ?2004h)" : "Raw Stream)"));
         header.setTextColor(pal.accentCyan);
         header.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        card.addView(header);
+        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        header.setMaxLines(2);
+        header.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams pasteHeaderLp =
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        pasteHeaderLp.setMarginEnd(dp(8));
+        headerRow.addView(header, pasteHeaderLp);
+
+        TextView closeBtn =
+                TerminalUiKit.createTopBarIconButton(
+                        activity, "✕", pal.textMuted, "Close paste preview");
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        TerminalUiKit.applyPressedRipple(closeBtn, pal, dp(12));
+        closeBtn.setOnClickListener(v -> previewDialog.dismiss());
+        headerRow.addView(closeBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        card.addView(headerRow);
 
         TextView snippet = new TextView(activity);
         String previewStr =
@@ -1180,6 +1199,7 @@ final class TerminalCopySheetController {
                 TerminalUiKit.createTopBarIconButton(
                         activity, "✕", pal.textMuted, "Close multi-line copy");
         closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        TerminalUiKit.applyPressedRipple(closeBtn, pal, dp(12));
         closeBtn.setOnClickListener(v -> sheet.dismiss());
         header.addView(closeBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
         card.addView(header);
@@ -1587,9 +1607,25 @@ final class TerminalCopySheetController {
         nameInput.setSelection(0, nameInput.getText().length());
         TerminalUiKit.addTopMarginView(box, nameInput, dp(10));
 
+        final AlertDialog[] renameDialogRef = new AlertDialog[1];
+        LinearLayout renameHeader =
+                TerminalUiKit.createModalHeaderRow(
+                        activity,
+                        pal,
+                        "Rename Session",
+                        pal.textPrimary,
+                        pal.textPrimary,
+                        TextUtils.TruncateAt.END,
+                        "Close rename session dialog",
+                        v -> {
+                            if (renameDialogRef[0] != null) {
+                                renameDialogRef[0].dismiss();
+                            }
+                        });
+        renameHeader.setPadding(dp(20), dp(10), dp(8), dp(4));
         AlertDialog dialog =
                 TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)
-                        .setTitle("Rename Session")
+                        .setCustomTitle(renameHeader)
                         .setView(box)
                         .setPositiveButton(
                                 "Save",
@@ -1647,6 +1683,7 @@ final class TerminalCopySheetController {
                                 })
                         .setNegativeButton("Cancel", null)
                         .create();
+        renameDialogRef[0] = dialog;
         host.showTrackedDialog(dialog);
     }
 
@@ -1680,9 +1717,25 @@ final class TerminalCopySheetController {
         TerminalUiKit.addTopMarginView(form, shellInput, dp(8));
         TerminalUiKit.addTopMarginView(form, modeInput, dp(8));
 
+        final AlertDialog[] spawnDialogRef = new AlertDialog[1];
+        LinearLayout spawnHeader =
+                TerminalUiKit.createModalHeaderRow(
+                        activity,
+                        pal,
+                        "Spawn Custom Chaos Session",
+                        pal.textPrimary,
+                        pal.textPrimary,
+                        TextUtils.TruncateAt.END,
+                        "Close custom terminal dialog",
+                        v -> {
+                            if (spawnDialogRef[0] != null) {
+                                spawnDialogRef[0].dismiss();
+                            }
+                        });
+        spawnHeader.setPadding(dp(20), dp(10), dp(8), dp(4));
         AlertDialog dialog =
                 TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)
-                        .setTitle("Spawn Custom Chaos Session")
+                        .setCustomTitle(spawnHeader)
                         .setView(form)
                         .setPositiveButton(
                                 "Spawn",
@@ -1719,6 +1772,7 @@ final class TerminalCopySheetController {
                                 })
                         .setNegativeButton("Cancel", null)
                         .create();
+        spawnDialogRef[0] = dialog;
         host.showTrackedDialog(dialog);
     }
 
@@ -1733,9 +1787,26 @@ final class TerminalCopySheetController {
             host.persistWorkspaceSnapshotNow();
             return;
         }
+        ThemePalette pal = host.currentPalette();
+        final AlertDialog[] stopDialogRef = new AlertDialog[1];
+        LinearLayout stopHeader =
+                TerminalUiKit.createModalHeaderRow(
+                        activity,
+                        pal,
+                        "Stop " + session.title() + "?",
+                        pal.textPrimary,
+                        pal.textPrimary,
+                        TextUtils.TruncateAt.END,
+                        "Close stop session dialog",
+                        v -> {
+                            if (stopDialogRef[0] != null) {
+                                stopDialogRef[0].dismiss();
+                            }
+                        });
+        stopHeader.setPadding(dp(20), dp(10), dp(8), dp(4));
         AlertDialog dialog =
-                TerminalUiKit.newThemedAlertDialogBuilder(activity, host.currentPalette())
-                        .setTitle("Stop " + session.title() + "?")
+                TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)
+                        .setCustomTitle(stopHeader)
                         .setMessage(
                                 "Session is currently running on workstation ("
                                         + session.backend()
@@ -1756,6 +1827,7 @@ final class TerminalCopySheetController {
                                 })
                         .setNegativeButton("Cancel", null)
                         .create();
+        stopDialogRef[0] = dialog;
         host.showTrackedDialog(dialog);
     }
 
@@ -1783,12 +1855,30 @@ final class TerminalCopySheetController {
         final TerminalAgentStateDetector.AgentQuestionPrompt prompt =
                 resolveQuestionPromptWithFallback(session);
 
+        LinearLayout headerRow = new LinearLayout(activity);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
         TextView header = new TextView(activity);
         header.setText("❓ AGENT QUESTION · " + sessionTitle);
         header.setTextColor(pal.amber);
         header.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        card.addView(header);
+        header.setMaxLines(2);
+        header.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams qHeaderLp =
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        qHeaderLp.setMarginEnd(dp(8));
+        headerRow.addView(header, qHeaderLp);
+
+        TextView closeXBtn =
+                TerminalUiKit.createTopBarIconButton(
+                        activity, "✕", pal.textMuted, "Close agent question");
+        closeXBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        TerminalUiKit.applyPressedRipple(closeXBtn, pal, dp(12));
+        closeXBtn.setOnClickListener(v -> sheet.dismiss());
+        headerRow.addView(closeXBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        card.addView(headerRow);
 
         LinearLayout qCard = new LinearLayout(activity);
         qCard.setOrientation(LinearLayout.VERTICAL);

@@ -605,6 +605,7 @@ final class TerminalKeyDockController {
         armedChordSummonImeBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
         armedChordSummonImeBtn.setBackground(
                 TerminalUiKit.roundedSurface(pal.bgCarbon, dp(10), dp(1), pal.modOffBorder));
+        TerminalUiKit.applyPressedRipple(armedChordSummonImeBtn, pal, dp(10));
         armedChordSummonImeBtn.setContentDescription(
                 "Show soft keyboard to complete armed key chord");
         armedChordSummonImeBtn.setVisibility(View.GONE);
@@ -628,6 +629,7 @@ final class TerminalKeyDockController {
         armedChordClearBtn.setMinHeight(dp(48));
         armedChordClearBtn.setMinimumHeight(dp(48));
         armedChordClearBtn.setPadding(dp(10), dp(4), dp(10), dp(4));
+        TerminalUiKit.applyPressedRipple(armedChordClearBtn, pal, dp(10));
         armedChordClearBtn.setContentDescription("Clear all armed modifiers");
         armedChordClearBtn.setOnClickListener(v -> modMachine.clearAll());
         armedChordHudRow.addView(armedChordClearBtn);
@@ -650,6 +652,7 @@ final class TerminalKeyDockController {
         lastCommandEchoChip.setElevation(dp(7));
         lastCommandEchoChip.setBackground(
                 TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.modOffBorder));
+        TerminalUiKit.applyPressedRipple(lastCommandEchoChip, pal, dp(12));
         lastCommandEchoChip.setContentDescription("Last sent command. Tap to dismiss");
         lastCommandEchoChip.setVisibility(View.GONE);
         lastCommandEchoChip.setOnClickListener(v -> dismissCommandEchoChipImmediate());
@@ -733,6 +736,7 @@ final class TerminalKeyDockController {
         inputModeToggleBg = TerminalUiKit.roundedSurface(pal.bgCarbon, dp(16), dp(1), pal.border);
         inputModeToggleChip.setBackground(
                 new InsetDrawable(inputModeToggleBg, 0, modePillVInset, 0, modePillVInset));
+        TerminalUiKit.applyPressedRipple(inputModeToggleChip, pal, dp(16), 0, modePillVInset);
         inputModeToggleChip.setPadding(dp(12), modePillVInset, dp(12), modePillVInset);
         inputModeToggleChip.setImageDrawable(
                 TerminalVectorIcons.createComposerModeDrawable(density, pal.textPrimary, false));
@@ -931,6 +935,7 @@ final class TerminalKeyDockController {
         int targetH = dp(TerminalUiKit.MIN_TOUCH_TARGET_DP);
         linePasteBtn.setMinimumWidth(pasteW);
         linePasteBtn.setMinimumHeight(targetH);
+        TerminalUiKit.applyPressedRipple(linePasteBtn, pal, dp(12));
         linePasteBtn.setClickable(true);
         linePasteBtn.setFocusable(true);
         linePasteBtn.setContentDescription("Paste into text box or Paste and Send");
@@ -968,6 +973,7 @@ final class TerminalKeyDockController {
         lineAttachBtn.setMinWidth(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
         lineAttachBtn.setMinimumWidth(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
         lineAttachBtn.setMinimumHeight(targetH);
+        TerminalUiKit.applyPressedRipple(lineAttachBtn, pal, dp(12));
         lineAttachBtn.setClickable(true);
         lineAttachBtn.setFocusable(true);
         lineAttachBtn.setContentDescription("Attach files to session");
@@ -1021,6 +1027,7 @@ final class TerminalKeyDockController {
         sendCircle.setColor(pal.jumpPillFill);
         sendCircle.setStroke(0, 0);
         sendButton.setBackground(new InsetDrawable(sendCircle, dp(2)));
+        TerminalUiKit.applyPressedRipple(sendButton, pal, -1, dp(2), dp(2));
         sendButton.setImageDrawable(
                 TerminalVectorIcons.createSendArrowDrawable(density, 0xFFFFFFFF));
         sendButton.setOnClickListener(v -> dispatchComposerCommand());
@@ -1367,8 +1374,24 @@ final class TerminalKeyDockController {
                 pal.isLight
                         ? android.R.style.Theme_Material_Light_Dialog_Alert
                         : android.R.style.Theme_Material_Dialog_Alert;
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+        LinearLayout header =
+                TerminalUiKit.createModalHeaderRow(
+                        activity,
+                        pal,
+                        "Session File Attachment Options",
+                        pal.textPrimary,
+                        pal.textPrimary,
+                        TextUtils.TruncateAt.END,
+                        "Close attachment options",
+                        v -> {
+                            if (dialogRef[0] != null) {
+                                dialogRef[0].dismiss();
+                            }
+                        });
+        header.setPadding(dp(20), dp(10), dp(8), dp(4));
         AlertDialog dialog = new AlertDialog.Builder(activity, dialogTheme)
-                .setTitle("Session File Attachment Options")
+                .setCustomTitle(header)
                 .setItems(labels, (d, which) -> {
                     SharedPreferences.Editor ed = prefs.edit();
                     switch (which) {
@@ -1385,6 +1408,7 @@ final class TerminalKeyDockController {
                 })
                 .setNegativeButton("Close", null)
                 .create();
+        dialogRef[0] = dialog;
         host.showTrackedModalDialog(dialog);
     }
 
@@ -1454,7 +1478,29 @@ final class TerminalKeyDockController {
                         "PTT",
                         dp(56),
                         "Hold for voice push-to-talk");
-        pttChip.setOnTouchListener((v, event) -> host.onVoicePttTouch(event));
+        pttChip.setOnTouchListener(
+                (v, event) -> {
+                    if (event == null) {
+                        v.setPressed(false);
+                        return false;
+                    }
+                    boolean handled = host.onVoicePttTouch(event);
+                    int action = event.getActionMasked();
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        if (handled) {
+                            v.setPressed(true);
+                            v.drawableHotspotChanged(event.getX(), event.getY());
+                        } else {
+                            v.setPressed(false);
+                        }
+                    } else if (action == MotionEvent.ACTION_MOVE && handled) {
+                        v.drawableHotspotChanged(event.getX(), event.getY());
+                    } else if (action == MotionEvent.ACTION_UP
+                            || action == MotionEvent.ACTION_CANCEL) {
+                        v.setPressed(false);
+                    }
+                    return handled;
+                });
         TerminalUiKit.addSpacedBarButton(row, pttChip);
 
         TextView stopChip =
@@ -1497,6 +1543,7 @@ final class TerminalKeyDockController {
         btn.setFocusable(true);
         btn.setPadding(dp(10), dp(4), dp(10), dp(4));
         btn.setBackground(TerminalUiKit.roundedSurface(pal.bgCarbon, dp(16), dp(1), pal.border));
+        TerminalUiKit.applyPressedRipple(btn, pal, dp(16));
         btn.setContentDescription(contentDesc);
         return btn;
     }
@@ -1516,6 +1563,7 @@ final class TerminalKeyDockController {
         btn.setMinimumHeight(dp(48));
         btn.setPadding(dp(10), dp(4), dp(10), dp(4));
         btn.setBackground(TerminalUiKit.roundedSurface(pal.bgCarbon, dp(16), dp(1), pal.border));
+        TerminalUiKit.applyPressedRipple(btn, pal, dp(16));
         btn.setContentDescription(contentDesc);
         return btn;
     }
@@ -1563,6 +1611,8 @@ final class TerminalKeyDockController {
                         longPressConsumed[0] = false;
                         gestureCancelled[0] = false;
                         touchUpHandled[0] = false;
+                        v.setPressed(true);
+                        v.drawableHotspotChanged(event.getX(), event.getY());
                         v.postDelayed(
                                 longPressLockTask,
                                 ModifierStateMachine.LONG_PRESS_LOCK_THRESHOLD_MS);
@@ -1574,10 +1624,14 @@ final class TerminalKeyDockController {
                                 || event.getY() < -slop
                                 || event.getY() > v.getHeight() + slop) {
                             gestureCancelled[0] = true;
+                            v.setPressed(false);
                             v.removeCallbacks(longPressLockTask);
+                        } else if (!gestureCancelled[0]) {
+                            v.drawableHotspotChanged(event.getX(), event.getY());
                         }
                         return true;
                     } else if (action == MotionEvent.ACTION_UP) {
+                        v.setPressed(false);
                         v.removeCallbacks(longPressLockTask);
                         if (!longPressConsumed[0] && !gestureCancelled[0]) {
                             touchUpHandled[0] = true;
@@ -1592,6 +1646,7 @@ final class TerminalKeyDockController {
                         return true;
                     } else if (action == MotionEvent.ACTION_CANCEL) {
                         gestureCancelled[0] = true;
+                        v.setPressed(false);
                         v.removeCallbacks(longPressLockTask);
                         return true;
                     }
@@ -1664,6 +1719,8 @@ final class TerminalKeyDockController {
                             downXY[1] = event.getY();
                             repeatFired[0] = false;
                             gestureCancelled[0] = false;
+                            v.setPressed(true);
+                            v.drawableHotspotChanged(event.getX(), event.getY());
                             activeRepeatView = v;
                             activeRepeatRunnable =
                                     new Runnable() {
@@ -1706,15 +1763,21 @@ final class TerminalKeyDockController {
                                 if (Math.abs(event.getX() - downXY[0]) > touchSlop
                                         || Math.abs(event.getY() - downXY[1]) > touchSlop) {
                                     gestureCancelled[0] = true;
+                                    v.setPressed(false);
                                     cancelActiveKeyRepeat();
                                 }
                             }
+                            if (!gestureCancelled[0]) {
+                                v.drawableHotspotChanged(event.getX(), event.getY());
+                            }
                             return true;
                         } else if (action == MotionEvent.ACTION_CANCEL) {
+                            v.setPressed(false);
                             cancelActiveKeyRepeat();
                             gestureCancelled[0] = true;
                             return true;
                         } else if (action == MotionEvent.ACTION_UP) {
+                            v.setPressed(false);
                             cancelActiveKeyRepeat();
                             if (repeatFired[0]) {
                                 v.performClick();
@@ -3030,6 +3093,7 @@ final class TerminalKeyDockController {
         chip.setPadding(dp(6), dp(4), dp(2), dp(4));
         chip.setBackground(
                 TerminalUiKit.roundedSurface(pal.bgCarbon, dp(12), dp(1), pal.modOffBorder));
+        TerminalUiKit.applyPressedRipple(chip, pal, dp(12));
         chip.setClickable(true);
         chip.setFocusable(true);
         chip.setContentDescription(
@@ -3116,6 +3180,21 @@ final class TerminalKeyDockController {
                 combined.length() - statusStr.length(),
                 combined.length(),
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        LinearLayout subRow = new LinearLayout(activity);
+        subRow.setOrientation(LinearLayout.HORIZONTAL);
+        subRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        View statusDot = new View(activity);
+        GradientDrawable dotBg = new GradientDrawable();
+        dotBg.setShape(GradientDrawable.OVAL);
+        dotBg.setColor(statusColor);
+        statusDot.setBackground(dotBg);
+        statusDot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        int dotPx = dp(6);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dotPx, dotPx);
+        dotLp.setMarginEnd(dp(4));
+        subRow.addView(statusDot, dotLp);
+
         TextView subView = new TextView(activity);
         subView.setText(sub);
         subView.setTextColor(pal.textMuted);
@@ -3124,10 +3203,11 @@ final class TerminalKeyDockController {
         subView.setSingleLine(true);
         subView.setEllipsize(TextUtils.TruncateAt.END);
         subView.setMaxWidth(dp(148));
-        metaCol.addView(subView);
+        subRow.addView(subView);
+        metaCol.addView(subRow);
 
         TextView removeBtn = new TextView(activity);
-        removeBtn.setText("×");
+        removeBtn.setText("✕");
         removeBtn.setTextColor(pal.textMuted);
         removeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         removeBtn.setGravity(Gravity.CENTER);
@@ -3136,6 +3216,7 @@ final class TerminalKeyDockController {
         removeBtn.setMinimumWidth(rmTouchPx);
         removeBtn.setMinHeight(rmTouchPx);
         removeBtn.setMinimumHeight(rmTouchPx);
+        TerminalUiKit.applyPressedRipple(removeBtn, pal, dp(12));
         removeBtn.setClickable(true);
         removeBtn.setFocusable(true);
         removeBtn.setContentDescription("Remove " + att.displayName());
@@ -3238,9 +3319,26 @@ final class TerminalKeyDockController {
         metaLp.topMargin = dp(12);
         body.addView(metaView, metaLp);
 
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+        LinearLayout header =
+                TerminalUiKit.createModalHeaderRow(
+                        activity,
+                        pal,
+                        att.displayName(),
+                        pal.textPrimary,
+                        pal.textMuted,
+                        TextUtils.TruncateAt.MIDDLE,
+                        "Close attachment preview",
+                        v -> {
+                            if (dialogRef[0] != null) {
+                                dialogRef[0].dismiss();
+                            }
+                        });
+        header.setBackgroundColor(pal.bgCarbon);
+        header.setPadding(dp(20), dp(10), dp(8), dp(4));
         AlertDialog.Builder builder =
                 new AlertDialog.Builder(activity, dialogTheme)
-                        .setTitle(att.displayName())
+                        .setCustomTitle(header)
                         .setView(sv)
                         .setNeutralButton("Remove", (d, w) -> host.removeAttachment(att.id()))
                         .setNegativeButton("Close", null);
@@ -3253,6 +3351,7 @@ final class TerminalKeyDockController {
                     "Retry Upload", (d, w) -> host.retryAttachmentUpload(att.id()));
         }
         AlertDialog dialog = builder.create();
+        dialogRef[0] = dialog;
         final boolean[] dismissed = new boolean[] {false};
         host.showTrackedModalDialog(
                 dialog,
@@ -3359,6 +3458,7 @@ final class TerminalKeyDockController {
         btn.setMinimumWidth(dp(TerminalUiKit.COMPOSER_HISTORY_BUTTON_WIDTH_DP));
         btn.setMinHeight(dp(TerminalUiKit.COMPOSER_HISTORY_BUTTON_HEIGHT_DP));
         btn.setMinimumHeight(dp(TerminalUiKit.COMPOSER_HISTORY_BUTTON_HEIGHT_DP));
+        TerminalUiKit.applyPressedRipple(btn, pal, dp(12), 0, dp(6));
         btn.setClickable(true);
         btn.setFocusable(true);
         btn.setContentDescription(contentDesc);
@@ -3378,6 +3478,8 @@ final class TerminalKeyDockController {
                         downXY[1] = event.getY();
                         repeatFired[0] = false;
                         gestureCancelled[0] = false;
+                        v.setPressed(true);
+                        v.drawableHotspotChanged(event.getX(), event.getY());
                         activeRepeatView = v;
                         activeRepeatRunnable =
                                 new Runnable() {
@@ -3408,15 +3510,21 @@ final class TerminalKeyDockController {
                             if (Math.abs(event.getX() - downXY[0]) > touchSlop
                                     || Math.abs(event.getY() - downXY[1]) > touchSlop) {
                                 gestureCancelled[0] = true;
+                                v.setPressed(false);
                                 cancelActiveKeyRepeat();
                             }
                         }
+                        if (!gestureCancelled[0]) {
+                            v.drawableHotspotChanged(event.getX(), event.getY());
+                        }
                         return true;
                     } else if (action == MotionEvent.ACTION_CANCEL) {
+                        v.setPressed(false);
                         cancelActiveKeyRepeat();
                         gestureCancelled[0] = true;
                         return true;
                     } else if (action == MotionEvent.ACTION_UP) {
+                        v.setPressed(false);
                         cancelActiveKeyRepeat();
                         if (repeatFired[0]) {
                             v.performClick();
@@ -3501,6 +3609,7 @@ final class TerminalKeyDockController {
                 gd.setColor(pal.bgElevated);
                 gd.setStroke(dp(1), pal.border);
             }
+            TerminalUiKit.applyPressedRipple(imeToggleBtn, pal, dp(12));
         }
         restyleKeyStripContainer(primaryKeyStripRow, pal);
         if (specialKeysTrayScroll != null && specialKeysTrayScroll.getChildCount() > 0) {
@@ -3519,6 +3628,7 @@ final class TerminalKeyDockController {
                 gd.setColor(pal.bgElevated);
                 gd.setStroke(dp(1), pal.border);
             }
+            TerminalUiKit.applyPressedRipple(backspaceIconKeyBtn, pal, dp(12));
         }
         if (fnTrayToggleBtn != null && fnTrayToggleBg != null) {
             fnTrayToggleBtn.setTextColor(fnTrayExpanded ? pal.accentCyan : pal.textPrimary);
@@ -3526,7 +3636,12 @@ final class TerminalKeyDockController {
             fnTrayToggleBg.setStroke(
                     fnTrayExpanded ? Math.max(2, dp(2)) : dp(1),
                     fnTrayExpanded ? pal.modOffBorder : pal.border);
+            TerminalUiKit.applyPressedRipple(fnTrayToggleBtn, pal, dp(12));
         }
+        TerminalUiKit.applyPressedRipple(ctrlModBtn, pal, dp(12));
+        TerminalUiKit.applyPressedRipple(altModBtn, pal, dp(12));
+        TerminalUiKit.applyPressedRipple(shiftModBtn, pal, dp(12));
+        TerminalUiKit.applyPressedRipple(selectTextChipBtn, pal, dp(12));
         if (chatBubbleBg != null) {
             chatBubbleBg.setColor(pal.bgElevated);
             syncComposerBubbleStroke();
@@ -3541,18 +3656,23 @@ final class TerminalKeyDockController {
             inputModeToggleBg.setStroke(
                     rawInputMode ? Math.max(2, dp(2)) : dp(1),
                     rawInputMode ? pal.modOffBorder : pal.border);
+            TerminalUiKit.applyPressedRipple(inputModeToggleChip, pal, dp(16), 0, dp(8));
         }
         if (commandEditText != null) {
             commandEditText.setTextColor(pal.textPrimary);
             commandEditText.setHintTextColor(pal.textMuted);
         }
         if (lineAttachBtn != null) {
+            TerminalUiKit.applyPressedRipple(lineAttachBtn, pal, dp(12));
             refreshAttachmentTrayUi();
         }
         if (linePasteBtn != null) {
             linePasteBtn.setImageDrawable(
                     TerminalVectorIcons.createClipboardPasteDrawable(density, pal.textPrimary));
+            TerminalUiKit.applyPressedRipple(linePasteBtn, pal, dp(12));
         }
+        TerminalUiKit.applyPressedRipple(lineHistoryUpBtn, pal, dp(12), 0, dp(6));
+        TerminalUiKit.applyPressedRipple(lineHistoryDownBtn, pal, dp(12), 0, dp(6));
         syncHistoryButtonsUi();
         if (lineHistoryStackLayout != null && pal != null) {
             int histPillInset = dp(6);
@@ -3571,6 +3691,7 @@ final class TerminalKeyDockController {
             sendCircle.setColor(pal.jumpPillFill);
             sendCircle.setStroke(0, 0);
             sendButton.setBackground(new InsetDrawable(sendCircle, dp(2)));
+            TerminalUiKit.applyPressedRipple(sendButton, pal, -1, dp(2), dp(2));
             sendButton.setImageDrawable(
                     TerminalVectorIcons.createSendArrowDrawable(density, 0xFFFFFFFF));
         }
@@ -3598,15 +3719,18 @@ final class TerminalKeyDockController {
             armedChordSummonImeBtn.setTextColor(pal.accentCyan);
             armedChordSummonImeBtn.setBackground(
                     TerminalUiKit.roundedSurface(pal.bgCarbon, dp(10), dp(1), pal.modOffBorder));
+            TerminalUiKit.applyPressedRipple(armedChordSummonImeBtn, pal, dp(10));
         }
         if (armedChordClearBtn != null) {
             armedChordClearBtn.setTextColor(pal.textPrimary);
+            TerminalUiKit.applyPressedRipple(armedChordClearBtn, pal, dp(10));
         }
         refreshSelectTextChip();
         if (lastCommandEchoChip != null) {
             lastCommandEchoChip.setTextColor(pal.textPrimary);
             lastCommandEchoChip.setBackground(
                     TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.modOffBorder));
+            TerminalUiKit.applyPressedRipple(lastCommandEchoChip, pal, dp(12));
         }
         onModifiersStateChanged(
                 modMachine.stateOf(ModifierStateMachine.Modifier.CTRL),
@@ -3621,6 +3745,7 @@ final class TerminalKeyDockController {
         chip.setImageDrawable(icon);
         chip.setBackground(
                 TerminalUiKit.roundedSurface(pal.bgCarbon, dp(16), dp(1), pal.border));
+        TerminalUiKit.applyPressedRipple(chip, pal, dp(16));
     }
 
     private void restyleRawChip(TextView chip, ThemePalette pal, int fg) {
@@ -3630,6 +3755,7 @@ final class TerminalKeyDockController {
         chip.setTextColor(fg);
         chip.setBackground(
                 TerminalUiKit.roundedSurface(pal.bgCarbon, dp(16), dp(1), pal.border));
+        TerminalUiKit.applyPressedRipple(chip, pal, dp(16));
     }
 
     private void restyleKeyButton(TextView tv, ThemePalette pal) {
@@ -3642,6 +3768,7 @@ final class TerminalKeyDockController {
             gd.setColor(pal.bgElevated);
             gd.setStroke(dp(1), pal.border);
         }
+        TerminalUiKit.applyPressedRipple(tv, pal, dp(12));
     }
 
     private void restyleKeyStripContainer(View view, ThemePalette pal) {

@@ -1032,12 +1032,28 @@ public final class VerticalTabDrawerView extends FrameLayout {
 
         int dialogTheme =
                 theme.isLight
-                        ? android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
-                        : android.R.style.Theme_DeviceDefault_Dialog_Alert;
+                        ? android.R.style.Theme_Material_Light_Dialog_Alert
+                        : android.R.style.Theme_Material_Dialog_Alert;
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+        LinearLayout header =
+                TerminalUiKit.createModalHeaderRow(
+                        getContext(),
+                        theme,
+                        dialogTitle,
+                        theme.textPrimary,
+                        theme.textPrimary,
+                        TextUtils.TruncateAt.END,
+                        "Close session actions",
+                        v -> {
+                            if (dialogRef[0] != null) {
+                                dialogRef[0].dismiss();
+                            }
+                        });
+        header.setPadding(dp(20), dp(10), dp(8), dp(4));
         CharSequence[] items = new CharSequence[] {"Rename Session", "Close Session"};
         AlertDialog dialog =
                 new AlertDialog.Builder(getContext(), dialogTheme)
-                        .setTitle(dialogTitle)
+                        .setCustomTitle(header)
                         .setItems(
                                 items,
                                 (d, which) -> {
@@ -1047,7 +1063,9 @@ public final class VerticalTabDrawerView extends FrameLayout {
                                         callback.onStopSessionRequested(session);
                                     }
                                 })
+                        .setNegativeButton("Close", null)
                         .create();
+        dialogRef[0] = dialog;
         dialogShower.accept(dialog);
     }
 
