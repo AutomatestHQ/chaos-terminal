@@ -2249,6 +2249,38 @@ class ProvisioningParityTests(unittest.TestCase):
                 self.assertNotEqual(bad_post.returncode, 0, msg=bad_label)
                 self.assertIn(expected_err, bad_post.stderr, msg=bad_label)
 
+    def test_extract_cert_sha1_colon_openssl_and_keytool_parity_no_hashlib_sha1(self) -> None:
+        src = (SCRIPTS_DIR / "provision_and_lock.py").read_text(encoding="utf-8")
+        self.assertNotIn("hashlib.sha1", src)
+
+        keytool_bin, openssl_bin = pal._require_keytool_or_openssl()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            identity = pal.ensure_apk_release_keystore(Path(tmpdir))
+            cert_der = pal._export_apk_cert_der(
+                keystore_path=identity.keystore_path,
+                password=identity.keystore_password,
+                alias=identity.alias,
+                keytool_bin=keytool_bin,
+                openssl_bin=openssl_bin,
+            )
+            self.assertRegex(identity.sha1_colon, r"^[0-9A-F]{2}(:[0-9A-F]{2}){19}$")
+            if openssl_bin:
+                fp_openssl = pal._extract_cert_sha1_colon(cert_der, keytool_bin=None, openssl_bin=openssl_bin)
+                self.assertEqual(fp_openssl, identity.sha1_colon)
+            if keytool_bin:
+                fp_keytool = pal._extract_cert_sha1_colon(cert_der, keytool_bin=keytool_bin, openssl_bin=None)
+                self.assertEqual(fp_keytool, identity.sha1_colon)
+                fp_fallback = pal._extract_cert_sha1_colon(
+                    cert_der,
+                    keytool_bin=keytool_bin,
+                    openssl_bin="/nonexistent-openssl-fallback-probe",
+                )
+                self.assertEqual(fp_fallback, identity.sha1_colon)
+            with self.assertRaises(RuntimeError):
+                pal._extract_cert_sha1_colon(b"", keytool_bin=keytool_bin, openssl_bin=openssl_bin)
+            with self.assertRaises(RuntimeError):
+                pal._extract_cert_sha1_colon(cert_der, keytool_bin=None, openssl_bin=None)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

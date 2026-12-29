@@ -28,6 +28,9 @@ import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -52,6 +55,8 @@ import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
@@ -2069,6 +2074,7 @@ public final class MtlsWsClient implements AutoCloseable {
                 }
             }
 
+            String directLanServerSpki = null;
             if (!useWssRelay) {
                 try {
                     if (cellularOnly && wssTarget == null) {
@@ -2076,6 +2082,7 @@ public final class MtlsWsClient implements AutoCloseable {
                                 "Cellular network active and no Internet WSS tunnel configured");
                     }
                     String targetServerSpki = effectiveServerSpkiSha256Hex();
+                    directLanServerSpki = targetServerSpki;
                     SSLContext sslContext =
                             (clientKs != null)
                                     ? PinnedMtlsFactory.createPinnedSslContext(
@@ -2201,12 +2208,14 @@ public final class MtlsWsClient implements AutoCloseable {
                     performMutualAuthHandshake(gen, authSession, in, out, localE2ee);
                 }
             } else {
-                if (!assignActiveSocketIfCurrent(gen, socket)) {
-                    return;
-                }
                 // Direct LAN mTLS uses PinnedMtlsFactory (zero-CA constant-time leaf SPKI SHA-256 pinning
                 // + leaf.checkValidity() + hostMacProofHmacHex) rather than HTTPS SAN hostname matching
                 // so workstation DHCP LAN IP changes do not cause false-negative lockouts.
+                // Verify post-handshake TLSv1.3 + leaf SPKI pin BEFORE exposing socket as activeSocket.
+                verifyPostHandshakeServerSessionPin(socket, directLanServerSpki);
+                if (!assignActiveSocketIfCurrent(gen, socket)) {
+                    return;
+                }
                 in = new BufferedInputStream(socket.getInputStream(), 16 * 1024);
                 out = new BufferedOutputStream(socket.getOutputStream(), 16 * 1024);
                 performWebSocketUpgrade(effectiveHost, effectivePort, wsPath, in, out);
@@ -3725,6 +3734,50 @@ public final class MtlsWsClient implements AutoCloseable {
                 });
     }
 
+    static void verifyPostHandshakeServerSessionPin(
+            Socket sock, String expectedServerSpkiSha256Hex) throws SecurityAlertException {
+        if (!(sock instanceof SSLSocket sslSock)) {
+            throw new SecurityAlertException("Direct LAN mTLS requires an active SSLSocket");
+        }
+        SSLSession session = sslSock.getSession();
+        if (session == null
+                || !session.isValid()
+                || !PinnedMtlsFactory.TLS_PROTOCOL.equals(session.getProtocol())) {
+            throw new SecurityAlertException(
+                    "Rejected invalid or non-TLSv1.3 server session: "
+                            + (session == null ? "null" : session.getProtocol()));
+        }
+        final Certificate[] peerCerts;
+        try {
+            peerCerts = session.getPeerCertificates();
+        } catch (SSLPeerUnverifiedException ex) {
+            throw new SecurityAlertException("Server peer certificate unverified after mTLS handshake");
+        }
+        if (peerCerts == null
+                || peerCerts.length != 1
+                || !(peerCerts[0] instanceof X509Certificate leaf)) {
+            throw new SecurityAlertException(
+                    "Server leaf certificate missing or non-singleton after mTLS handshake");
+        }
+        try {
+            leaf.checkValidity();
+        } catch (CertificateException ex) {
+            throw new SecurityAlertException("Server leaf certificate expired or not yet valid");
+        }
+        if (leaf.getBasicConstraints() != -1) {
+            throw new SecurityAlertException(
+                    "Server leaf certificate must not assert CA BasicConstraints");
+        }
+        boolean[] keyUsage = leaf.getKeyUsage();
+        if (keyUsage != null && keyUsage.length > 5 && keyUsage[5]) {
+            throw new SecurityAlertException(
+                    "Server leaf certificate must not assert KeyUsage keyCertSign");
+        }
+        if (!PinnedMtlsFactory.verifySpkiPinConstantTime(leaf, expectedServerSpkiSha256Hex)) {
+            throw new SecurityAlertException("Server SPKI SHA-256 pin check failed post-handshake");
+        }
+    }
+
     private static String computeExpectedWsAccept(String wsKey) throws IOException {
         try {
             // Mandatory per RFC 6455 Section 1.3 / 4.2.2 (Sec-WebSocket-Accept over TLS 1.3 mTLS/E2EE).
@@ -3736,7 +3789,7 @@ public final class MtlsWsClient implements AutoCloseable {
         }
     }
 
-    private static final class SecurityAlertException extends IOException {
+    static final class SecurityAlertException extends IOException {
         SecurityAlertException(String message) {
             super(message);
         }
