@@ -562,6 +562,478 @@ public final class ServerProfileStoreAndLocalShellTest {
                 .containsIgnoringCase("local");
     }
 
+    @Test
+    public void localShellNormalizesCrInputStripsUnnegotiatedBracketedPasteAndEmitsShBanner()
+            throws Exception {
+        if (!new File("/bin/sh").canExecute() && !new File("/system/bin/sh").canExecute()) {
+            return;
+        }
+        // Unit-check stateful ICRNL helper across chunk boundary
+        boolean[] inState = new boolean[] {false};
+        byte[] part1 =
+                LocalDeviceShellSession.normalizePipeInputBytes(
+                        "echo A\r".getBytes(java.nio.charset.StandardCharsets.UTF_8), inState);
+        byte[] part2 =
+                LocalDeviceShellSession.normalizePipeInputBytes(
+                        "\necho B\r\necho C\r".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        inState);
+        Assertions.assertThat(new String(part1, java.nio.charset.StandardCharsets.UTF_8))
+                .isEqualTo("echo A\n");
+        Assertions.assertThat(new String(part2, java.nio.charset.StandardCharsets.UTF_8))
+                .isEqualTo("echo B\necho C\n");
+
+        // Unit-check bracketed paste marker stripping
+        byte[] stripped =
+                LocalDeviceShellSession.stripBracketedPasteMarkers(
+                        "\u001B[200~printf 'BP_OK'\u001B[201~"
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Assertions.assertThat(new String(stripped, java.nio.charset.StandardCharsets.UTF_8))
+                .isEqualTo("printf 'BP_OK'");
+
+        CountDownLatch exitLatch = new CountDownLatch(1);
+        LocalDeviceShellSession local =
+                new LocalDeviceShellSession(
+                        "RC1-RC4 Shell",
+                        "/",
+                        80,
+                        24,
+                        new LocalDeviceShellSession.OutputListener() {
+                            @Override
+                            public void onOutput(String sessionId) {}
+
+                            @Override
+                            public void onExited(String sessionId, int exitCode) {
+                                exitLatch.countDown();
+                            }
+                        });
+        Assertions.assertThat(local.backendKind())
+                .isEqualTo(LocalDeviceShellSession.BackendKind.SYSTEM_SH);
+        Assertions.assertThat(local.backendKind().label()).isEqualTo("SH");
+        Assertions.assertThat(local.model().cwd()).isNotEqualTo("/");
+
+        local.start();
+        try {
+            String initial = bufferText(local);
+            Assertions.assertThat(initial)
+                    .contains("[LOCAL · SH] Offline local device shell ready (80x24)");
+            Assertions.assertThat(initial).contains(" $ ");
+
+            // Bare CR executes command (RC-1) and unnegotiated bracketed paste markers are stripped (RC-2)
+            local.sendInput("\u001B[200~printf 'CR_TOKEN_%s\\n' 1\u001B[201~");
+            local.sendInput("\r");
+            // Chunk-split CRLF should execute cleanly as a single newline
+            local.sendInput("\nprintf 'CR_TOKEN_%s\\n' 2\r");
+            local.sendInput("\n");
+            Assertions.assertThat(awaitBufferContains(local, "CR_TOKEN_1", 3_000L)).isTrue();
+            Assertions.assertThat(awaitBufferContains(local, "CR_TOKEN_2", 3_000L)).isTrue();
+            Assertions.assertThat(bufferText(local)).doesNotContain("[200~").doesNotContain("[201~");
+
+            // Line discipline: backspace, Ctrl+U, Ctrl+L, history up (RC-5)
+            local.sendInput("printf 'TYPO_Z'");
+            local.sendInputBytes(new byte[] {0x7F, 0x7F});
+            local.sendInput("OK\\n'\r");
+            Assertions.assertThat(awaitBufferContains(local, "TYPO_OK", 3_000L)).isTrue();
+
+            local.sendInput("garbage");
+            local.sendInputBytes(new byte[] {0x15}); // Ctrl+U
+            local.sendInputBytes(new byte[] {0x0C}); // Ctrl+L
+            local.sendInput("printf 'AFTER_CTRL_L\\n'\r");
+            Assertions.assertThat(awaitBufferContains(local, "AFTER_CTRL_L", 3_000L)).isTrue();
+
+            local.sendInput("exit 0\r");
+            Assertions.assertThat(exitLatch.await(3, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            local.close();
+        }
+    }
+
+    @Test
+    public void localShellStreamsSplitUtf8AndStatefulOnlcrWithoutMojibake() {
+        boolean[] outState = new boolean[] {false};
+        byte[] outBuf = new byte[64];
+        int n1 =
+                LocalDeviceShellSession.normalizePipeNewlineBytes(
+                        new byte[] {'A', 0x0D}, 2, outBuf, outState);
+        int n2 =
+                LocalDeviceShellSession.normalizePipeNewlineBytes(
+                        new byte[] {0x0A, 'B', 0x0A}, 3, outBuf, outState);
+        // Verify first chunk ended with CR and second chunk swallowed duplicate CR insertion
+        Assertions.assertThat(n1).isEqualTo(2);
+        Assertions.assertThat(outState[0]).isFalse();
+        Assertions.assertThat(n2).isEqualTo(4); // LF, 'B', CR, LF
+
+        // Feed 3-byte UTF-8 checkmark (E2 9C 93) 1 byte at a time into AnsiTerminalBuffer
+        AnsiTerminalBuffer buf = new AnsiTerminalBuffer();
+        buf.resize(80, 24);
+        byte[] utf8 =
+                "OK_\u2713_\uD83D\uDE80_END\r\n"
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        boolean[] streamState = new boolean[] {false};
+        byte[] oneOut = new byte[2];
+        for (byte b : utf8) {
+            int k =
+                    LocalDeviceShellSession.normalizePipeNewlineBytes(
+                            new byte[] {b}, 1, oneOut, streamState);
+            buf.feedBytes(oneOut, 0, k);
+        }
+        StringBuilder rendered = new StringBuilder();
+        for (AnsiTerminalBuffer.StyledLine line : buf.snapshotLines(true)) {
+            rendered.append(line.plainText());
+        }
+        Assertions.assertThat(rendered.toString()).contains("OK_\u2713_\uD83D\uDE80_END");
+    }
+
+    @Test
+    public void localShellCtrlCInterruptsForegroundChildCtrlDExitsAndEnterRespawns()
+            throws Exception {
+        if (!new File("/bin/sh").canExecute() && !new File("/system/bin/sh").canExecute()) {
+            return;
+        }
+        java.util.concurrent.atomic.AtomicInteger exitCount =
+                new java.util.concurrent.atomic.AtomicInteger(0);
+        CountDownLatch firstExitLatch = new CountDownLatch(1);
+        CountDownLatch secondExitLatch = new CountDownLatch(1);
+        LocalDeviceShellSession local =
+                new LocalDeviceShellSession(
+                        "Signal & Respawn Shell",
+                        System.getProperty("java.io.tmpdir", "/tmp"),
+                        80,
+                        24,
+                        new LocalDeviceShellSession.OutputListener() {
+                            @Override
+                            public void onOutput(String sessionId) {}
+
+                            @Override
+                            public void onExited(String sessionId, int exitCode) {
+                                int count = exitCount.incrementAndGet();
+                                if (count == 1) {
+                                    firstExitLatch.countDown();
+                                } else if (count == 2) {
+                                    secondExitLatch.countDown();
+                                }
+                            }
+                        });
+        local.start();
+        try {
+            // Start a foreground sleep 30 child, wait for child PID to appear, then Ctrl+C
+            local.sendInput("printf 'SLEEP_%s\\n' START; sleep 30\r");
+            Assertions.assertThat(awaitBufferContains(local, "SLEEP_START", 3_000L)).isTrue();
+            Assertions.assertThat(local.model().isWorking()).isTrue();
+            Assertions.assertThat(
+                            awaitCondition(
+                                    () ->
+                                            LocalDeviceShellSession.hasRunningChildren(
+                                                    local.processForTest()),
+                                    2_000L))
+                    .isTrue();
+            local.sendInterrupt();
+            Assertions.assertThat(awaitBufferContains(local, "^C", 2_000L)).isTrue();
+            Assertions.assertThat(local.isRunning()).isTrue();
+
+            // Parent interactive shell must stay alive for a follow-up command
+            local.sendInput("printf 'ALIVE_%s_SIGINT\\n' AFTER\r");
+            Assertions.assertThat(awaitBufferContains(local, "ALIVE_AFTER_SIGINT", 3_000L))
+                    .isTrue();
+
+            // Ctrl+D on empty draft with no running child closes stdin and exits cleanly (EOF)
+            Assertions.assertThat(
+                            awaitCondition(
+                                    () ->
+                                            !LocalDeviceShellSession.hasRunningChildren(
+                                                    local.processForTest()),
+                                    2_000L))
+                    .isTrue();
+            local.sendInputBytes(new byte[] {0x04});
+            Assertions.assertThat(firstExitLatch.await(3, TimeUnit.SECONDS)).isTrue();
+            Assertions.assertThat(local.isRunning()).isFalse();
+
+            // RC-7: Enter respawns a fresh shell process in-place after exit
+            local.sendInput("\r");
+            Assertions.assertThat(local.isRunning()).isTrue();
+            local.sendInput("printf 'RESPAWNED_%s\\n' OK\r");
+            Assertions.assertThat(awaitBufferContains(local, "RESPAWNED_OK", 3_000L)).isTrue();
+
+            local.sendInput("exit 0\r");
+            Assertions.assertThat(secondExitLatch.await(3, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            local.close();
+            Assertions.assertThat(local.isRunning()).isFalse();
+        }
+    }
+
+    @Test
+    public void localShellExitsPromptlyWhenBackgroundChildHoldsStdoutOpen() throws Exception {
+        if (!new File("/bin/sh").canExecute() && !new File("/system/bin/sh").canExecute()) {
+            return;
+        }
+        CountDownLatch exitLatch = new CountDownLatch(1);
+        LocalDeviceShellSession local =
+                new LocalDeviceShellSession(
+                        "BG Child Exit Shell",
+                        System.getProperty("java.io.tmpdir", "/tmp"),
+                        80,
+                        24,
+                        new LocalDeviceShellSession.OutputListener() {
+                            @Override
+                            public void onOutput(String sessionId) {}
+
+                            @Override
+                            public void onExited(String sessionId, int exitCode) {
+                                exitLatch.countDown();
+                            }
+                        });
+        local.start();
+        try {
+            local.sendInput("sleep 10 &\nexit 0\n");
+            Assertions.assertThat(exitLatch.await(3, TimeUnit.SECONDS))
+                    .as("Shell exit must not hang on background child holding inherited stdout")
+                    .isTrue();
+            Assertions.assertThat(local.isRunning()).isFalse();
+        } finally {
+            local.close();
+        }
+    }
+
+    @Test
+    public void localShellPreservesSplitMultibyteUtf8AndStripsSplitBracketedPasteMarkers()
+            throws Exception {
+        if (!new File("/bin/sh").canExecute() && !new File("/system/bin/sh").canExecute()) {
+            return;
+        }
+        CountDownLatch exitLatch = new CountDownLatch(1);
+        LocalDeviceShellSession local =
+                new LocalDeviceShellSession(
+                        "Split UTF-8 & BP Shell",
+                        System.getProperty("java.io.tmpdir", "/tmp"),
+                        80,
+                        24,
+                        new LocalDeviceShellSession.OutputListener() {
+                            @Override
+                            public void onOutput(String sessionId) {}
+
+                            @Override
+                            public void onExited(String sessionId, int exitCode) {
+                                exitLatch.countDown();
+                            }
+                        });
+        local.start();
+        try {
+            // Split 3-byte UTF-8 checkmark (E2 9C 93) mid-character across sendInputBytes calls
+            byte[] cmd =
+                    "printf 'UTF8_\u2713\\n'\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            int splitIdx = -1;
+            for (int i = 0; i < cmd.length; i++) {
+                if ((cmd[i] & 0xFF) == 0xE2) {
+                    splitIdx = i + 2; // cut between 0x9C and 0x93
+                    break;
+                }
+            }
+            Assertions.assertThat(splitIdx).isGreaterThan(0);
+            local.sendInputBytes(java.util.Arrays.copyOfRange(cmd, 0, splitIdx));
+            local.sendInputBytes(java.util.Arrays.copyOfRange(cmd, splitIdx, cmd.length));
+            Assertions.assertThat(awaitBufferContains(local, "UTF8_\u2713", 3_000L)).isTrue();
+            Assertions.assertThat(bufferText(local)).doesNotContain("\uFFFD");
+
+            // Split bracketed paste markers across chunks: ESC[20 | 0~...ESC[20 | 1~\r
+            local.sendInputBytes(
+                    "\u001B[20".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            local.sendInputBytes(
+                    "0~printf 'SPLIT_BP_%s\\n' OK\u001B[20"
+                            .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            local.sendInputBytes("1~\r".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            Assertions.assertThat(awaitBufferContains(local, "SPLIT_BP_OK", 3_000L)).isTrue();
+            Assertions.assertThat(bufferText(local)).doesNotContain("[200~").doesNotContain("[201~");
+
+            local.sendInput("exit 0\r");
+            Assertions.assertThat(exitLatch.await(3, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            local.close();
+        }
+    }
+
+    @Test
+    public void mtlsWsClientLocalSessionExitAndEnterRespawnEndToEnd() throws Exception {
+        if (!new File("/bin/sh").canExecute() && !new File("/system/bin/sh").canExecute()) {
+            return;
+        }
+        CountDownLatch exitLatch = new CountDownLatch(1);
+        java.util.List<String> protocolErrors =
+                java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        MtlsWsClient client =
+                new MtlsWsClient(
+                        new MtlsWsClient.Listener() {
+                            @Override
+                            public void onHandshaking(String host, int port) {}
+
+                            @Override
+                            public void onConnected(
+                                    String host, int port, List<TerminalSessionModel> sessions) {}
+
+                            @Override
+                            public void onSessionsUpdated(
+                                    List<TerminalSessionModel> sessions,
+                                    String newlyStartedSessionId) {}
+
+                            @Override
+                            public void onTerminalFrameBatch() {}
+
+                            @Override
+                            public void onOfflineReconnecting(
+                                    int attempt, long nextDelayMs, String reason) {}
+
+                            @Override
+                            public void onProtocolError(String diagnosticMessage) {
+                                protocolErrors.add(diagnosticMessage);
+                            }
+
+                            @Override
+                            public void onSecurityAlert(String fatalSecurityMessage) {}
+
+                            @Override
+                            public void onSessionExited(
+                                    String sessionId, String title, int exitCode) {
+                                exitLatch.countDown();
+                            }
+                        },
+                        ignored -> {});
+        try {
+            LocalDeviceShellSession local =
+                    client.startLocalDeviceSession(
+                            "MTLS E2E Local",
+                            System.getProperty("java.io.tmpdir", "/tmp"),
+                            80,
+                            24);
+            String sid = local.sessionId();
+            Assertions.assertThat(client.isLocalSessionRunning(sid)).isTrue();
+
+            client.sendInput(sid, "exit 0\r");
+            Assertions.assertThat(exitLatch.await(3, TimeUnit.SECONDS)).isTrue();
+            Assertions.assertThat(client.isLocalSessionRunning(sid)).isFalse();
+
+            client.sendInput(sid, "\r");
+            Assertions.assertThat(client.isLocalSessionRunning(sid)).isTrue();
+
+            client.sendInput(sid, "printf 'MTLS_RESPAWN_OK\\n'\r");
+            Assertions.assertThat(awaitBufferContains(local, "MTLS_RESPAWN_OK", 3_000L)).isTrue();
+            Assertions.assertThat(protocolErrors).isEmpty();
+
+            client.stopSession(sid, false);
+            Assertions.assertThat(client.isLocalSessionRunning(sid)).isFalse();
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
+    public void localShellConsumesUnknownAndSplitCsiSequencesWithoutLeaking() throws Exception {
+        if (!new File("/bin/sh").canExecute() && !new File("/system/bin/sh").canExecute()) {
+            return;
+        }
+        Assertions.assertThat(
+                        LocalDeviceShellSession.trailingIncompleteUtf8Length(
+                                new byte[] {'A', (byte) 0xE2, (byte) 0x9C}))
+                .isEqualTo(2);
+        Assertions.assertThat(
+                        LocalDeviceShellSession.trailingIncompleteUtf8Length(
+                                new byte[] {(byte) 0xE2, (byte) 0x9C, (byte) 0x93}))
+                .isEqualTo(0);
+        Assertions.assertThat(
+                        LocalDeviceShellSession.trailingIncompleteUtf8Length(
+                                new byte[] {(byte) 0xC3}))
+                .isEqualTo(1);
+        Assertions.assertThat(
+                        LocalDeviceShellSession.trailingIncompleteUtf8Length(
+                                new byte[] {(byte) 0xF0, (byte) 0x9F, (byte) 0x9A}))
+                .isEqualTo(3);
+
+        CountDownLatch exitLatch = new CountDownLatch(1);
+        LocalDeviceShellSession local =
+                new LocalDeviceShellSession(
+                        "CSI Filter Shell",
+                        System.getProperty("java.io.tmpdir", "/tmp"),
+                        80,
+                        24,
+                        new LocalDeviceShellSession.OutputListener() {
+                            @Override
+                            public void onOutput(String sessionId) {}
+
+                            @Override
+                            public void onExited(String sessionId, int exitCode) {
+                                exitLatch.countDown();
+                            }
+                        });
+        local.start();
+        try {
+            local.sendInput("printf 'CSI_\u001B[C\u001B[D\u001B[H\u001B[F\u001B[3~");
+            local.sendInputBytes(new byte[] {0x1B});
+            local.sendInput("[C");
+            local.sendInput("OK\\n'\r");
+            Assertions.assertThat(awaitBufferContains(local, "CSI_OK", 3_000L)).isTrue();
+            String txt = bufferText(local);
+            Assertions.assertThat(txt)
+                    .doesNotContain("[C")
+                    .doesNotContain("[D")
+                    .doesNotContain("[H")
+                    .doesNotContain("[F")
+                    .doesNotContain("[3~");
+
+            // Backspace after partial split UTF-8 drops incomplete bytes without erasing prior ASCII
+            local.sendInput("printf 'BS_");
+            local.sendInputBytes(new byte[] {(byte) 0xE2, (byte) 0x9C});
+            local.sendInputBytes(new byte[] {0x7F});
+            local.sendInput("OK\\n'\r");
+            Assertions.assertThat(awaitBufferContains(local, "BS_OK", 3_000L)).isTrue();
+
+            local.sendInput("exit 0\r");
+            Assertions.assertThat(exitLatch.await(3, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            local.close();
+        }
+    }
+
+    @Test
+    public void normalizePipeNewlineBytesRejectsUndersizedOutputBuffer() {
+        byte[] in = new byte[] {'A', '\n', 'B'};
+        byte[] tooSmall = new byte[5]; // requires >= 6 (lim * 2)
+        Assertions.assertThatExceptionOfType(IllegalArgumentException.class)
+                .isThrownBy(
+                        () ->
+                                LocalDeviceShellSession.normalizePipeNewlineBytes(
+                                        in, in.length, tooSmall, new boolean[] {false}));
+    }
+
+    private static boolean awaitCondition(
+            java.util.function.BooleanSupplier condition, long timeoutMs) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (System.nanoTime() < deadline) {
+            if (condition.getAsBoolean()) {
+                return true;
+            }
+            java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(15));
+        }
+        return condition.getAsBoolean();
+    }
+
+    private static String bufferText(LocalDeviceShellSession session) {
+        StringBuilder sb = new StringBuilder();
+        for (AnsiTerminalBuffer.StyledLine line : session.model().buffer().snapshotLines(true)) {
+            sb.append(line.plainText()).append('\n');
+        }
+        return sb.toString();
+    }
+
+    private static boolean awaitBufferContains(
+            LocalDeviceShellSession session, String token, long timeoutMs) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (System.nanoTime() < deadline) {
+            if (bufferText(session).contains(token)) {
+                return true;
+            }
+            java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(15));
+        }
+        return bufferText(session).contains(token);
+    }
+
     private static java.nio.file.Path resolveAndroidSource(String fileName) {
         java.nio.file.Path p =
                 java.nio.file.Path.of(

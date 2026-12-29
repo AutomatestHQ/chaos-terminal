@@ -1,6 +1,5 @@
 package io.shafthq.chaosterm.android;
 
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.res.Configuration;
@@ -95,6 +94,10 @@ public final class VerticalTabDrawerView extends FrameLayout {
         void onCustomNewTerminalDialog();
 
         void onStopSessionRequested(TerminalSessionModel session);
+
+        default void onSessionActionsRequested(TerminalSessionModel session) {
+            onStopSessionRequested(session);
+        }
 
         default void onRenameSessionRequested(TerminalSessionModel session) {}
 
@@ -868,7 +871,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
             }
             String emptyText =
                     totalCount == 0
-                            ? "No active sessions.\nTap + New Terminal above."
+                            ? "No active sessions.\nTap + New Terminal or + Local above."
                             : "No sessions match filter.";
             if (!Objects.equals(lastEmptyHintText, emptyText)) {
                 lastEmptyHintText = emptyText;
@@ -1047,49 +1050,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         if (session == null) {
             return;
         }
-        String defaultTitle = stripRedundantUuidSuffix(session.displayTitle());
-        String customName =
-                (lastCustomNames != null) ? lastCustomNames.get(session.sessionId()) : null;
-        String dialogTitle =
-                (customName != null && !customName.isEmpty()) ? customName : defaultTitle;
-
-        int dialogTheme =
-                theme.isLight
-                        ? android.R.style.Theme_Material_Light_Dialog_Alert
-                        : android.R.style.Theme_Material_Dialog_Alert;
-        final AlertDialog[] dialogRef = new AlertDialog[1];
-        LinearLayout header =
-                TerminalUiKit.createModalHeaderRow(
-                        getContext(),
-                        theme,
-                        dialogTitle,
-                        theme.textPrimary,
-                        theme.textPrimary,
-                        TextUtils.TruncateAt.END,
-                        "Close session actions",
-                        v -> {
-                            if (dialogRef[0] != null) {
-                                dialogRef[0].dismiss();
-                            }
-                        });
-        header.setPadding(dp(20), dp(10), dp(8), dp(4));
-        CharSequence[] items = new CharSequence[] {"Rename Session", "Close Session"};
-        AlertDialog dialog =
-                new AlertDialog.Builder(getContext(), dialogTheme)
-                        .setCustomTitle(header)
-                        .setItems(
-                                items,
-                                (d, which) -> {
-                                    if (which == 0) {
-                                        callback.onRenameSessionRequested(session);
-                                    } else if (which == 1) {
-                                        callback.onStopSessionRequested(session);
-                                    }
-                                })
-                        .setNegativeButton("Close", null)
-                        .create();
-        dialogRef[0] = dialog;
-        dialogShower.accept(dialog);
+        callback.onSessionActionsRequested(session);
     }
 
     private SessionCardHolder createSessionCardHolder(Context ctx, final String sessionId) {

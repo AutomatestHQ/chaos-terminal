@@ -84,4 +84,65 @@ final class CaliberTerminalKitTests: XCTestCase {
         XCTAssertEqual(CaliberTerminalMotion.SharedElementMorph.detachesPtyFd, false)
         XCTAssertEqual(CaliberTerminalMotion.OpticalIconSwap.scaleFrom, 0.92, accuracy: 1e-9)
     }
+
+    func testUnifiedSessionActionsSheetContractParity() {
+        var running = CaliberSessionActionsSheetModel(
+            sessionId: "sess-1",
+            title: "Build Runner",
+            backend: "tmux",
+            cwd: "~/repo",
+            isRunning: true
+        )
+        XCTAssertEqual(running.actions.map(\.kind), [.rename, .detach, .terminate, .cancel])
+        XCTAssertEqual(running.actions.map(\.title), ["Rename", "Detach", "Terminate", "Cancel"])
+        XCTAssertEqual(running.destructiveDividerIndex, 2)
+        XCTAssertTrue(running.dismissesImeOnOpen)
+        XCTAssertFalse(running.launchesNestedDialog)
+        XCTAssertEqual(running.metadataLine, "Running \u{00B7} tmux \u{00B7} ~/repo")
+        XCTAssertEqual(CaliberSessionActionsSheetModel.darkSurfaceHex, "#162033")
+        XCTAssertEqual(CaliberSessionActionsSheetModel.darkBorderHex, "#64748B")
+        XCTAssertEqual(CaliberSessionActionsSheetModel.darkDividerHex, "#334155")
+        XCTAssertEqual(CaliberSessionActionsSheetModel.destructiveArmFillHex, "#C4162A")
+        XCTAssertEqual(CaliberSessionActionsSheetModel.destructiveArmTextHex, "#FFFFFF")
+        for item in running.actions {
+            XCTAssertGreaterThanOrEqual(item.minHitTargetPt, 48.0)
+        }
+
+        // Two-tap arming with 4s auto-reset (zero second modal)
+        XCTAssertEqual(running.handleTerminateTap(at: 10.0), .armed)
+        XCTAssertTrue(running.isTerminateArmed(at: 13.5))
+        XCTAssertEqual(CaliberSessionActionsSheetModel.terminateTitle(armed: true), "Tap again to terminate")
+        XCTAssertFalse(running.isTerminateArmed(at: 14.0))
+
+        // Re-arm and confirm within 4s window
+        XCTAssertEqual(running.handleTerminateTap(at: 20.0), .armed)
+        XCTAssertEqual(running.handleTerminateTap(at: 22.5), .confirmed)
+        XCTAssertFalse(running.isTerminateArmed(at: 22.6))
+
+        // Exited session removes Detach and uses 1-tap Remove exited session
+        var exited = CaliberSessionActionsSheetModel(
+            sessionId: "sess-2",
+            title: "Old Build",
+            backend: "tmux",
+            cwd: "~/old",
+            isRunning: false
+        )
+        XCTAssertEqual(exited.actions.map(\.kind), [.rename, .removeExited, .cancel])
+        XCTAssertEqual(exited.actions.map(\.title), ["Rename", "Remove exited session", "Cancel"])
+        XCTAssertEqual(exited.destructiveDividerIndex, 1)
+        XCTAssertEqual(exited.metadataLine, "Exited \u{00B7} ~/old")
+        XCTAssertEqual(exited.handleTerminateTap(at: 1.0), .ignoredNotRunning)
+
+        // Local on-device session omits Detach and uses device-local copy
+        let localRunning = CaliberSessionActionsSheetModel(
+            sessionId: "local:1",
+            title: "Local Shell",
+            backend: "LOCAL",
+            cwd: "/data/user/0/files",
+            isRunning: true
+        )
+        XCTAssertTrue(localRunning.isLocalSession)
+        XCTAssertEqual(localRunning.actions.map(\.kind), [.rename, .terminate, .cancel])
+        XCTAssertEqual(localRunning.destructiveDividerIndex, 1)
+    }
 }

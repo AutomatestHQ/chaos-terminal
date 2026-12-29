@@ -139,6 +139,15 @@ public final class TerminalKeyWireSupportTest {
         Assertions.assertThat(desk.isDesktopSharedSession()).isTrue();
         Assertions.assertThat(TerminalKeyWireSupport.shouldUseBracketedPasteForSession(desk, true)).isTrue();
         Assertions.assertThat(TerminalKeyWireSupport.shouldUseBracketedPasteForSession(desk, false)).isFalse();
+
+        // RC-2: Local device shell sessions never use bracketed paste unless ?2004h is explicitly enabled.
+        TerminalSessionModel localBash =
+                new TerminalSessionModel("local:7", "Local", "LOCAL", "~", "/bin/bash", true, 0, false);
+        Assertions.assertThat(TerminalKeyWireSupport.shouldUseBracketedPasteForSession(localBash, true)).isFalse();
+        Assertions.assertThat(TerminalKeyWireSupport.shouldUseBracketedPasteForSession(localBash, false)).isFalse();
+        localBash.buffer().appendAnsi("\033[?2004h");
+        Assertions.assertThat(TerminalKeyWireSupport.shouldUseBracketedPasteForSession(localBash, true)).isTrue();
+        Assertions.assertThat(TerminalKeyWireSupport.shouldUseBracketedPasteForSession(localBash, false)).isTrue();
     }
 
     @Test

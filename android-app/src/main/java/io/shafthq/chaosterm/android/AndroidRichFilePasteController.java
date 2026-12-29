@@ -44,14 +44,23 @@ import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -60,6 +69,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -108,6 +118,7 @@ final class AndroidRichFilePasteController {
   private final Host host;
   private final PendingAttachmentTrayState trayState;
   private final SecureRandom random = new SecureRandom();
+  private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
   private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
     Thread t = new Thread(r, "chaosterm-file-paste"); t.setDaemon(true); return t;
   });
@@ -274,7 +285,17 @@ final class AndroidRichFilePasteController {
     if (item == null || item.status() != PendingAttachmentTrayState.Status.FAILED) return false;
     String sid = host.activeSessionId();
     if (LocalDeviceShellSession.isLocalSessionId(sid)) {
-      toast("Switch to a remote session to attach files"); return false;
+      if (!Objects.equals(item.sessionId(), sid)) {
+        toast("Switched session; reopen attachment in original session"); return false;
+      }
+      if (item.localUriString().isEmpty()) {
+        toast("Cached file link missing; please re-attach file"); return false;
+      }
+      Uri localRetryUri = Uri.parse(item.localUriString());
+      if (!isSupportedLocalUriScheme(localRetryUri)) {
+        toast("Unsupported cached file link; please re-attach file"); return false;
+      }
+      return enqueueLocalShellUris(sid, Collections.singletonList(localRetryUri), true, null, item.id());
     }
     if (!host.isConnectedAndAuthenticated() || sid == null || sid.isEmpty()) {
       toast("Connect to a terminal session before retrying upload"); return false;
@@ -513,9 +534,15 @@ final class AndroidRichFilePasteController {
   }
 
   void shutdownCleanup() {
+    shuttingDown.set(true);
     onConnectionLostOrReset(true);
     executor.shutdownNow();
     previewExecutor.shutdownNow();
+    try {
+      executor.awaitTermination(500L, TimeUnit.MILLISECONDS);
+    } catch (InterruptedException ie) {
+      Thread.currentThread().interrupt();
+    }
   }
 
   boolean handleImeCommitContent(InputContentInfo info, int flags) {
@@ -725,8 +752,7 @@ final class AndroidRichFilePasteController {
   private boolean enqueueUris(List<Uri> uris, boolean toComposer, Runnable onRelease) {
     String sid = host.activeSessionId();
     if (LocalDeviceShellSession.isLocalSessionId(sid)) {
-      if (onRelease != null) onRelease.run();
-      toast("Switch to a remote session to attach files"); return false;
+      return enqueueLocalShellUris(sid, uris, toComposer, onRelease, null);
     }
     if (!host.isConnectedAndAuthenticated() || sid == null || sid.isEmpty()) {
       if (onRelease != null) onRelease.run();
@@ -1506,6 +1532,395 @@ final class AndroidRichFilePasteController {
   private void showTransientPill(String l) {
     mainHandler.removeCallbacks(clearPill); pillLabel = l; host.onPastePillStateChanged();
     mainHandler.postDelayed(clearPill, PILL_HOLD_MS);
+  }
+
+  static final String LOCAL_ATTACHMENTS_PARENT_DIR = "chaos-terminal";
+  static final String LOCAL_ATTACHMENTS_LEAF_DIR = "local-attachments";
+  static final String LOCAL_ATTACHMENTS_SUBDIR =
+      LOCAL_ATTACHMENTS_PARENT_DIR + "/" + LOCAL_ATTACHMENTS_LEAF_DIR;
+  static final long DEFAULT_LOCAL_MAX_BYTES = 25L * 1024L * 1024L;
+
+  static String sanitizeLocalSessionDirName(String sessionId) {
+    if (sessionId == null) return "local-default";
+    StringBuilder out = new StringBuilder();
+    int i = 0;
+    for (; i < sessionId.length() && out.length() < 64; i++) {
+      char c = sessionId.charAt(i);
+      if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+          || c == '-' || c == '.') {
+        out.append(c);
+      } else if (c == '_') {
+        out.append("__");
+      } else {
+        out.append("_x").append(Integer.toHexString(c & 0xFFFF)).append('_');
+      }
+    }
+    String clean = out.toString();
+    if (clean.isEmpty() || ".".equals(clean) || "..".equals(clean) || clean.contains("..")) {
+      return "local-default";
+    }
+    if (i < sessionId.length()) {
+      clean = clean + "_" + Integer.toHexString(sessionId.hashCode());
+    }
+    return clean;
+  }
+
+  static String sanitizeLocalAttachmentName(String rawDisplayName) {
+    String base = rawDisplayName == null ? "" : rawDisplayName.replace('\\', '/');
+    int slash = base.lastIndexOf('/');
+    if (slash >= 0) base = base.substring(slash + 1);
+    StringBuilder out = new StringBuilder();
+    for (int i = 0; i < base.length() && out.length() < 120; i++) {
+      char c = base.charAt(i);
+      if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+          || c == '-' || c == '_' || c == '.') {
+        out.append(c);
+      } else if (c >= 0x20 && c != 0x7f) {
+        out.append('_');
+      }
+    }
+    String clean = out.toString();
+    while (clean.startsWith(".")) clean = clean.substring(1);
+    while (clean.contains("..")) clean = clean.replace("..", ".");
+    if (clean.isEmpty()) return "attachment.bin";
+    return clean;
+  }
+
+  private static void rejectSymlinkSegment(File segment, String label) {
+    if (segment != null && Files.isSymbolicLink(segment.toPath())) {
+      throw new SecurityException("Symlink forbidden at local attachment segment: " + label);
+    }
+  }
+
+  static File resolveConfinedLocalDir(File cacheRoot, String sessionId) throws IOException {
+    if (cacheRoot == null) throw new IOException("Cache directory unavailable");
+    File canonCache = cacheRoot.getCanonicalFile();
+    File rawParent = new File(canonCache, LOCAL_ATTACHMENTS_PARENT_DIR);
+    rejectSymlinkSegment(rawParent, LOCAL_ATTACHMENTS_PARENT_DIR);
+    File rawBase = new File(rawParent, LOCAL_ATTACHMENTS_LEAF_DIR);
+    rejectSymlinkSegment(rawBase, LOCAL_ATTACHMENTS_SUBDIR);
+    File rawSession = new File(rawBase, sanitizeLocalSessionDirName(sessionId));
+    rejectSymlinkSegment(rawSession, "session");
+
+    String cachePath = canonCache.getPath();
+    String cachePrefix = cachePath.endsWith(File.separator) ? cachePath : (cachePath + File.separator);
+    File canonBase = rawBase.getCanonicalFile();
+    String basePath = canonBase.getPath();
+    if (!basePath.startsWith(cachePrefix)) {
+      throw new SecurityException("Local attachment base directory escaped cache root");
+    }
+    File candidate = rawSession.getCanonicalFile();
+    String basePrefix = basePath.endsWith(File.separator) ? basePath : (basePath + File.separator);
+    String candPath = candidate.getPath();
+    if (!candPath.startsWith(basePrefix)) {
+      throw new SecurityException("Local attachment directory escaped cache root");
+    }
+    return candidate;
+  }
+
+  private static void applyOwnerOnlyDirPermissions(File dir) {
+    if (dir == null || Files.isSymbolicLink(dir.toPath())) return;
+    try {
+      Os.chmod(dir.getAbsolutePath(), 0700);
+      return;
+    } catch (ErrnoException | RuntimeException ignored) {
+    }
+    try {
+      if (!Files.isSymbolicLink(dir.toPath())) {
+        Files.setPosixFilePermissions(dir.toPath(), PosixFilePermissions.fromString("rwx------"));
+      }
+    } catch (IOException | RuntimeException ignored) {
+    }
+  }
+
+  private static void applyOwnerOnlyFilePermissions(File file) {
+    if (file == null || Files.isSymbolicLink(file.toPath())) return;
+    try {
+      Os.chmod(file.getAbsolutePath(), 0600);
+      return;
+    } catch (ErrnoException | RuntimeException ignored) {
+    }
+    try {
+      if (!Files.isSymbolicLink(file.toPath())) {
+        Files.setPosixFilePermissions(file.toPath(), PosixFilePermissions.fromString("rw-------"));
+      }
+    } catch (IOException | RuntimeException ignored) {
+    }
+  }
+
+  private static SeekableByteChannel openNewConfinedChannel(Path targetPath) throws IOException {
+    Set<OpenOption> opts = new HashSet<>(3);
+    opts.add(StandardOpenOption.WRITE);
+    opts.add(StandardOpenOption.CREATE_NEW);
+    opts.add(LinkOption.NOFOLLOW_LINKS);
+    try {
+      return Files.newByteChannel(
+          targetPath,
+          opts,
+          PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+    } catch (UnsupportedOperationException ex) {
+      return Files.newByteChannel(targetPath, opts);
+    }
+  }
+
+  static File stageLocalShellAttachmentStream(
+      File cacheRoot, String sessionId, String rawDisplayName, InputStream in, long maxBytes)
+      throws IOException {
+    if (in == null) throw new IOException("Attachment stream is null");
+    long cap = maxBytes > 0L ? maxBytes : DEFAULT_LOCAL_MAX_BYTES;
+    File sessionDir = resolveConfinedLocalDir(cacheRoot, sessionId);
+    if (!sessionDir.isDirectory() && !sessionDir.mkdirs() && !sessionDir.isDirectory()) {
+      throw new IOException("Unable to create local attachment directory");
+    }
+    // Re-verify no symlink was raced into place after mkdirs() and harden 0700 on all 3 confined dirs.
+    resolveConfinedLocalDir(cacheRoot, sessionId);
+    File baseDir = sessionDir.getParentFile();
+    File parentDir = baseDir != null ? baseDir.getParentFile() : null;
+    applyOwnerOnlyDirPermissions(parentDir);
+    applyOwnerOnlyDirPermissions(baseDir);
+    applyOwnerOnlyDirPermissions(sessionDir);
+
+    String canonDir = sessionDir.getCanonicalPath();
+    String dirPrefix = canonDir.endsWith(File.separator) ? canonDir : (canonDir + File.separator);
+    String safeName = sanitizeLocalAttachmentName(rawDisplayName);
+    int dot = safeName.lastIndexOf('.');
+    String stem = dot > 0 ? safeName.substring(0, dot) : safeName;
+    String ext = dot > 0 ? safeName.substring(dot) : "";
+
+    File target = null;
+    SeekableByteChannel channel = null;
+    for (int suffix = 0; suffix < 10_000; suffix++) {
+      String candidateName = suffix == 0 ? safeName : (stem + "_" + suffix + ext);
+      File candidate = new File(sessionDir, candidateName);
+      rejectSymlinkSegment(candidate, candidateName);
+      String canonCandidate = candidate.getCanonicalPath();
+      if (!canonCandidate.startsWith(dirPrefix)) {
+        throw new SecurityException("Local attachment target escaped session directory");
+      }
+      try {
+        channel = openNewConfinedChannel(candidate.toPath());
+        target = candidate;
+        break;
+      } catch (FileAlreadyExistsException exists) {
+        // Collision: try next numeric suffix atomically.
+      }
+    }
+    if (target == null || channel == null) {
+      throw new IOException("Too many colliding local attachments for " + safeName);
+    }
+
+    applyOwnerOnlyFilePermissions(target);
+    long total = 0L;
+    byte[] buf = new byte[8192];
+    boolean ok = false;
+    try (SeekableByteChannel outCh = channel) {
+      int n;
+      while ((n = in.read(buf)) >= 0) {
+        if (n == 0) continue;
+        total += n;
+        if (total > cap) {
+          throw new IOException("Local attachment exceeds " + cap + " byte limit");
+        }
+        ByteBuffer bb = ByteBuffer.wrap(buf, 0, n);
+        while (bb.hasRemaining()) {
+          outCh.write(bb);
+        }
+      }
+      ok = true;
+    } finally {
+      if (!ok) {
+        //noinspection ResultOfMethodCallIgnored
+        target.delete();
+      }
+    }
+    return target;
+  }
+
+  static String formatLocalShellAttachmentToken(String stagedAbsolutePath, String mode) {
+    if (stagedAbsolutePath == null || stagedAbsolutePath.isEmpty()) return "";
+    String cleanMode = mode == null ? FilePasteWireProtocol.FORMAT_SHELL_PATH : mode.trim();
+    if (FilePasteWireProtocol.FORMAT_STAGE_ONLY.equals(cleanMode)) {
+      return "";
+    }
+    if (FilePasteWireProtocol.FORMAT_AGENT_AT_PATH.equals(cleanMode)) {
+      return "@" + stagedAbsolutePath;
+    }
+    return "'" + stagedAbsolutePath.replace("'", "'\"'\"'") + "'";
+  }
+
+  static int purgeLocalShellSessionAttachments(File cacheRoot, String sessionId) {
+    if (cacheRoot == null || sessionId == null || sessionId.isEmpty()) return 0;
+    try {
+      File canonCache = cacheRoot.getCanonicalFile();
+      File rawParent = new File(canonCache, LOCAL_ATTACHMENTS_PARENT_DIR);
+      if (Files.isSymbolicLink(rawParent.toPath())) return 0;
+      File rawBase = new File(rawParent, LOCAL_ATTACHMENTS_LEAF_DIR);
+      if (Files.isSymbolicLink(rawBase.toPath())) return 0;
+      File rawDir = new File(rawBase, sanitizeLocalSessionDirName(sessionId));
+      if (Files.isSymbolicLink(rawDir.toPath())) {
+        return rawDir.delete() ? 1 : 0;
+      }
+      File dir = resolveConfinedLocalDir(cacheRoot, sessionId);
+      return deleteDirectoryTree(dir);
+    } catch (IOException | RuntimeException ex) {
+      return 0;
+    }
+  }
+
+  static int purgeAllLocalShellAttachments(File cacheRoot) {
+    if (cacheRoot == null) return 0;
+    try {
+      File canonCache = cacheRoot.getCanonicalFile();
+      File rawParent = new File(canonCache, LOCAL_ATTACHMENTS_PARENT_DIR);
+      if (Files.isSymbolicLink(rawParent.toPath())) {
+        return rawParent.delete() ? 1 : 0;
+      }
+      File rawRoot = new File(rawParent, LOCAL_ATTACHMENTS_LEAF_DIR);
+      if (Files.isSymbolicLink(rawRoot.toPath())) {
+        return rawRoot.delete() ? 1 : 0;
+      }
+      File canonRoot = rawRoot.getCanonicalFile();
+      String cachePath = canonCache.getPath();
+      String cachePrefix = cachePath.endsWith(File.separator) ? cachePath : (cachePath + File.separator);
+      if (!canonRoot.getPath().startsWith(cachePrefix)) {
+        return 0;
+      }
+      return deleteDirectoryTree(canonRoot);
+    } catch (IOException | RuntimeException ex) {
+      return 0;
+    }
+  }
+
+  private static int deleteDirectoryTree(File node) {
+    if (node == null) return 0;
+    Path nodePath = node.toPath();
+    boolean isSym = Files.isSymbolicLink(nodePath);
+    if (!isSym && !node.exists()) return 0;
+    int removed = 0;
+    if (!isSym && node.isDirectory()) {
+      File[] children = node.listFiles();
+      if (children != null) {
+        for (File child : children) {
+          if (!Files.isSymbolicLink(child.toPath()) && child.isDirectory()) {
+            removed += deleteDirectoryTree(child);
+          } else if (child.delete()) {
+            removed++;
+          }
+        }
+      }
+    }
+    boolean deletedRoot = node.delete();
+    if (isSym && deletedRoot) {
+      removed++;
+    }
+    return removed;
+  }
+
+  private boolean enqueueLocalShellUris(
+      final String sid,
+      List<Uri> uris,
+      final boolean toComposer,
+      final Runnable onRelease,
+      final String retryAttachmentId) {
+    if (shuttingDown.get()) {
+      if (onRelease != null) onRelease.run();
+      return false;
+    }
+    if (uris == null || uris.isEmpty()) {
+      if (onRelease != null) onRelease.run();
+      return false;
+    }
+    final File cacheDir = activity.getCacheDir();
+    if (cacheDir == null) {
+      if (onRelease != null) onRelease.run();
+      toast("App cache unavailable for local attachment staging");
+      return false;
+    }
+    int cap = Math.min(uris.size(), FilePasteWireProtocol.MAX_BATCH_FILES);
+    final List<Opened> opened = new ArrayList<>(cap);
+    try {
+      for (int i = 0; i < cap; i++) {
+        if (uris.get(i) != null) opened.add(openValidated(uris.get(i), i));
+      }
+    } catch (RuntimeException | IOException ex) {
+      for (Opened s : opened) s.close();
+      if (onRelease != null) onRelease.run();
+      toast("Blocked or unreadable file: " + ex.getMessage());
+      return false;
+    }
+    if (opened.isEmpty()) {
+      if (onRelease != null) onRelease.run();
+      return false;
+    }
+    final String injectFormat = currentInjectFormat();
+    try {
+      executor.execute(() -> {
+        if (shuttingDown.get()) {
+          for (Opened s : opened) s.close();
+          if (onRelease != null) mainHandler.post(onRelease);
+          return;
+        }
+        final List<String> tokens = new ArrayList<>(opened.size());
+        final List<String> names = new ArrayList<>(opened.size());
+        try {
+          for (Opened it : opened) {
+            if (shuttingDown.get()) {
+              purgeLocalShellSessionAttachments(cacheDir, sid);
+              return;
+            }
+            File staged;
+            try (InputStream in = it.stream()) {
+              staged =
+                  stageLocalShellAttachmentStream(
+                      cacheDir, sid, it.name, in, DEFAULT_LOCAL_MAX_BYTES);
+            }
+            names.add(staged.getName());
+            String token = formatLocalShellAttachmentToken(staged.getAbsolutePath(), injectFormat);
+            if (!token.isEmpty()) tokens.add(token);
+          }
+          if (shuttingDown.get()) {
+            purgeLocalShellSessionAttachments(cacheDir, sid);
+            return;
+          }
+          final String joined = String.join(" ", tokens);
+          final String summary =
+              names.size() == 1 ? names.get(0) : (names.size() + " files");
+          mainHandler.post(() -> {
+            if (shuttingDown.get()) return;
+            if (retryAttachmentId != null && !retryAttachmentId.isEmpty()) {
+              trayState.removeById(retryAttachmentId);
+              evictThumbnail(retryAttachmentId);
+              host.onAttachmentTrayChanged();
+            }
+            boolean sameSession = Objects.equals(sid, host.activeSessionId());
+            if (!joined.isEmpty() && sameSession) {
+              if (host.isRawInputMode() && !toComposer && wsClient != null) {
+                wsClient.sendInput(sid, joined + " ");
+              } else {
+                host.insertFormattedPathIntoComposer(joined);
+              }
+            }
+            toast(
+                sameSession
+                    ? ("Staged locally: " + summary)
+                    : ("Staged locally (background session): " + summary));
+          });
+        } catch (IOException | RuntimeException ex) {
+          final String msg = ex.getMessage();
+          mainHandler.post(() ->
+              toast("Local attachment failed: " + (msg != null && !msg.isEmpty() ? msg : ex.getClass().getSimpleName())));
+        } finally {
+          for (Opened s : opened) s.close();
+          if (onRelease != null) mainHandler.post(onRelease);
+        }
+      });
+    } catch (java.util.concurrent.RejectedExecutionException ex) {
+      for (Opened s : opened) s.close();
+      if (onRelease != null) onRelease.run();
+      toast("Local attachment unavailable during shutdown");
+      return false;
+    }
+    return true;
   }
 
   private static String fmtProg(String name, int num, int tot, long sent, long max) {

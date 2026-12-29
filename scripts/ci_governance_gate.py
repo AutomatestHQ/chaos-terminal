@@ -2206,16 +2206,42 @@ def check_brand(repo_root: Path, *, require_present: bool = False) -> list[str]:
 
     ans = "{http://schemas.android.com/apk/res/android}"
 
-    # 1. Frozen Android applicationId
+    # 1. Frozen Android applicationId & unified Space-Separated Title Case launcher label (#314)
     am_root, am_errs = _parse_android_xml_strict(
         repo_root / "android-app" / "src" / "main" / "AndroidManifest.xml",
         "android-app/src/main/AndroidManifest.xml",
     )
     errors.extend(am_errs)
-    if am_root is not None and am_root.attrib.get("package") != "io.shafthq.chaosterm.android":
-        errors.append(
-            f"android-app/src/main/AndroidManifest.xml: package={am_root.attrib.get('package')!r} != 'io.shafthq.chaosterm.android'"
+    if am_root is not None:
+        if am_root.attrib.get("package") != "io.shafthq.chaosterm.android":
+            errors.append(
+                f"android-app/src/main/AndroidManifest.xml: package={am_root.attrib.get('package')!r} != 'io.shafthq.chaosterm.android'"
+            )
+        app_nodes = am_root.findall("application")
+        if len(app_nodes) != 1 or app_nodes[0].attrib.get(f"{ans}label") != "@string/app_name":
+            errors.append(
+                "android-app/src/main/AndroidManifest.xml: <application> android:label must reference '@string/app_name'"
+            )
+
+    strings_path = res_dir / "values" / "strings.xml"
+    if not strings_path.is_file():
+        if am_root is not None:
+            errors.append("android-app/src/main/res/values/strings.xml: missing required strings.xml")
+    else:
+        str_root, str_errs = _parse_android_xml_strict(
+            strings_path, "android-app/src/main/res/values/strings.xml"
         )
+        errors.extend(str_errs)
+        if str_root is not None:
+            app_names = [
+                (el.text or "").strip()
+                for el in str_root.findall("string")
+                if el.attrib.get("name") == "app_name"
+            ]
+            if app_names != ["Chaos Terminal"]:
+                errors.append(
+                    f"android-app/src/main/res/values/strings.xml: app_name={app_names!r} != ['Chaos Terminal']"
+                )
 
     # 2. Android adaptive launcher background (#FFFFFF via parsed XML elements only, 0 legacy/Sapphire)
     bg_rel = "android-app/src/main/res/drawable/ic_launcher_background.xml"
@@ -2707,11 +2733,10 @@ def _check_caliber_v2_chrome_invariants(pkg_rel: str, read_java_confined) -> lis
         ("AguiInterruptApprovalSheet.java", ("Close approval sheet",)),
         ("OverlayInspectorSheet.java", ("Close overlay inspector",)),
         ("ReviewConfirmSheet.java", ("Close review confirmation",)),
-        ("VerticalTabDrawerView.java", ("Close session actions",)),
         ("TerminalKeyDockController.java", ("Close attachment options", "Close attachment preview")),
         (
             "TerminalCopySheetController.java",
-            ("Close rename session dialog", "Close custom terminal dialog", "Close stop session dialog"),
+            ("Close rename session dialog", "Close custom terminal dialog"),
         ),
     )
     copy_code = _read_cached("TerminalCopySheetController.java")
@@ -2725,6 +2750,39 @@ def _check_caliber_v2_chrome_invariants(pkg_rel: str, read_java_confined) -> lis
                 src,
             ):
                 errors.append(f"{fname}: missing createModalHeaderRow dismiss button {desc!r}")
+
+    # 5. Unified single-sheet Caliber v2.1 Session Actions Menu (#325): zero nested stock AlertDialogs.
+    if drawer_code is not None:
+        if "Theme_Material_Dialog_Alert" in drawer_code or "Theme_Material_Light_Dialog_Alert" in drawer_code:
+            errors.append("VerticalTabDrawerView.java: forbidden stock Theme_Material_Dialog_Alert in session drawer")
+        if '"Close Session"' in drawer_code or '"Rename Session"' in drawer_code:
+            errors.append("VerticalTabDrawerView.java: forbidden legacy nested session dialog items")
+        if not re.search(r"\bcallback\s*\.\s*onSessionActionsRequested\s*\(\s*session\s*\)", drawer_code):
+            errors.append("VerticalTabDrawerView.java: must delegate session actions to callback.onSessionActionsRequested(session)")
+
+    if copy_code is not None:
+        if '"Kill Terminal"' in copy_code or '"Detach Only"' in copy_code:
+            errors.append("TerminalCopySheetController.java: forbidden legacy stock stop-session dialog labels")
+        if not re.search(r"\bvoid\s+showSessionActionsSheet\s*\(", copy_code):
+            errors.append("TerminalCopySheetController.java: missing unified showSessionActionsSheet()")
+        if "dismissSoftKeyboardBeforeModal();" not in copy_code:
+            errors.append("TerminalCopySheetController.java: showSessionActionsSheet must auto-dismiss IME")
+        if "SOFT_INPUT_STATE_ALWAYS_HIDDEN" not in copy_code:
+            errors.append("TerminalCopySheetController.java: showSessionActionsSheet must set SOFT_INPUT_STATE_ALWAYS_HIDDEN")
+
+    # 6. Caliber v2.1 0ms FrequencyZeroGate, [P01]..[P04] <= 400ms shell budget, & 60/30/10 restraint (#314).
+    motion_code = _read_cached("caliber/CaliberTerminalMotion.java")
+    if motion_code is not None:
+        for req_tok in ("HIGH_FREQ_DURATION_MS = 0L", "SIGWINCH_COUNT = 0", "PRIMARY_CTA_MAX = 1"):
+            if req_tok not in motion_code:
+                errors.append(f"caliber/CaliberTerminalMotion.java: missing Caliber v2.1 invariant {req_tok!r}")
+    comp_code = _read_cached("caliber/CaliberTerminalComponents.java")
+    if comp_code is not None:
+        if "CACHED_SHELL_MS = 0L" not in comp_code:
+            errors.append("caliber/CaliberTerminalComponents.java: missing [P01] CACHED_SHELL_MS = 0L")
+        m_fanout = re.search(r"\bLAUNCH_FANOUT_MAX_MS\s*=\s*(\d+)L\s*;", comp_code)
+        if not m_fanout or int(m_fanout.group(1)) > 400:
+            errors.append("caliber/CaliberTerminalComponents.java: [P04] LAUNCH_FANOUT_MAX_MS must be <= 400L")
 
     if copy_code is not None:
         for desc in (

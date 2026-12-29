@@ -1558,6 +1558,12 @@ final class ViewportScrollAndZoomController {
                                     host.focusAndShowSoftKeyboard();
                                     return true;
                                 }
+                                if (coords != null
+                                        && coords.inLiveViewport()
+                                        && !host.isRawInputMode()) {
+                                    host.focusAndShowSoftKeyboard();
+                                    return true;
+                                }
                                 return false;
                             }
 

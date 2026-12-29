@@ -66,7 +66,9 @@ public enum CaliberTerminalTokens {
     /// Builds a CoreText font with tabular numbers and slashed zero enabled.
     public static func makeTabularSlashedZeroFont(size: CGFloat, bold: Bool = false) -> CTFont {
         let uiType: CTFontUIFontType = bold ? .emphasizedSystem : .system
-        let base = CTFontCreateUIFontForLanguage(uiType, size, nil)
+        let base =
+            CTFontCreateUIFontForLanguage(uiType, size, nil)
+            ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
         let features: [[CFString: Any]] = [
             [
                 kCTFontFeatureTypeIdentifierKey: kNumberSpacingType,
@@ -923,3 +925,183 @@ public struct CaliberEmptyErrorState: View {
     }
 }
 #endif
+
+/// Unified single-sheet Caliber v2.1 session action identifiers (#325).
+public enum CaliberSessionActionKind: String, CaseIterable, Sendable, Equatable {
+    case rename = "rename"
+    case detach = "detach"
+    case terminate = "terminate"
+    case removeExited = "remove_exited"
+    case cancel = "cancel"
+}
+
+/// Outcome of tapping the destructive Terminate row inside the unified single sheet.
+public enum CaliberTerminateTapOutcome: String, Sendable, Equatable {
+    case armed = "armed"
+    case confirmed = "confirmed"
+    case ignoredNotRunning = "ignored_not_running"
+}
+
+/// Row specification for the unified single-sheet Session Actions Menu.
+public struct CaliberSessionActionItem: Sendable, Equatable {
+    public let kind: CaliberSessionActionKind
+    public let title: String
+    public let subtitle: String
+    public let isDestructive: Bool
+    public let minHitTargetPt: Double
+
+    public init(
+        kind: CaliberSessionActionKind,
+        title: String,
+        subtitle: String,
+        isDestructive: Bool,
+        minHitTargetPt: Double = CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt
+    ) {
+        self.kind = kind
+        self.title = title
+        self.subtitle = subtitle
+        self.isDestructive = isDestructive
+        self.minHitTargetPt = max(CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt, minHitTargetPt)
+    }
+}
+
+/// Cross-platform contract parity model for the Caliber v2.1 unified single-sheet
+/// Session Actions Menu (Rename, Detach, 2-tap armed Terminate with 4s reset, Cancel).
+public struct CaliberSessionActionsSheetModel: Sendable {
+    public static let terminateArmTimeoutSeconds: Double = 4.0
+    public static let minHitTargetPt: Double = CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt
+    public static let darkSurfaceHex = CaliberTerminalTokens.darkL1SurfaceHex
+    public static let darkScrimHex = CaliberTerminalTokens.darkL0CanvasHex
+    public static let darkBorderHex = CaliberTerminalTokens.darkBorderHex
+    public static let darkDividerHex = "#334155"
+    public static let lightSurfaceHex = CaliberTerminalTokens.lightL0CanvasHex
+    public static let lightBorderHex = CaliberTerminalTokens.lightBorderHex
+    public static let destructiveArmFillHex = "#C4162A"
+    public static let destructiveArmTextHex = "#FFFFFF"
+    public static let destructiveArmDarkBorderHex = "#F87171"
+    public static let destructiveDarkAccentBarHex = "#E11D48"
+
+    public let sessionId: String
+    public let headerTitle: String
+    public let metadataLine: String
+    public let isRunning: Bool
+    public let isLocalSession: Bool
+    public let actions: [CaliberSessionActionItem]
+    public let destructiveDividerIndex: Int
+    public let dismissesImeOnOpen: Bool = true
+    public let launchesNestedDialog: Bool = false
+
+    private var terminateArmed: Bool = false
+    private var terminateArmedAtSeconds: Double = 0.0
+
+    public init(
+        sessionId: String,
+        title: String,
+        backend: String,
+        cwd: String,
+        isRunning: Bool
+    ) {
+        self.sessionId = sessionId
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.headerTitle = cleanTitle.isEmpty ? sessionId : cleanTitle
+        self.isRunning = isRunning
+        let isLocal = sessionId.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("local:")
+        self.isLocalSession = isLocal
+        let cleanBackend = backend.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCwd = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isRunning {
+            var parts = ["Running"]
+            if !cleanBackend.isEmpty { parts.append(cleanBackend) }
+            if !cleanCwd.isEmpty { parts.append(cleanCwd) }
+            self.metadataLine = parts.joined(separator: " \u{00B7} ")
+        } else {
+            self.metadataLine = cleanCwd.isEmpty ? "Exited" : "Exited \u{00B7} \(cleanCwd)"
+        }
+
+        var items: [CaliberSessionActionItem] = [
+            CaliberSessionActionItem(
+                kind: .rename,
+                title: "Rename",
+                subtitle: isLocal
+                    ? "Change session title on this device"
+                    : "Change session title across devices",
+                isDestructive: false
+            )
+        ]
+        if isRunning {
+            if !isLocal {
+                items.append(
+                    CaliberSessionActionItem(
+                        kind: .detach,
+                        title: "Detach",
+                        subtitle: "Hide from phone; keep running on workstation",
+                        isDestructive: false
+                    )
+                )
+            }
+            self.destructiveDividerIndex = items.count
+            items.append(
+                CaliberSessionActionItem(
+                    kind: .terminate,
+                    title: "Terminate",
+                    subtitle: isLocal
+                        ? "Stop local shell on this device"
+                        : "Stop process on workstation",
+                    isDestructive: true
+                )
+            )
+        } else {
+            self.destructiveDividerIndex = items.count
+            items.append(
+                CaliberSessionActionItem(
+                    kind: .removeExited,
+                    title: "Remove exited session",
+                    subtitle: "Clear finished session from drawer",
+                    isDestructive: true
+                )
+            )
+        }
+        items.append(
+            CaliberSessionActionItem(
+                kind: .cancel,
+                title: "Cancel",
+                subtitle: "",
+                isDestructive: false
+            )
+        )
+        self.actions = items
+    }
+
+    public static func terminateTitle(armed: Bool) -> String {
+        armed ? "Tap again to terminate" : "Terminate"
+    }
+
+    public mutating func isTerminateArmed(at nowSeconds: Double) -> Bool {
+        guard terminateArmed else { return false }
+        let elapsed = nowSeconds - terminateArmedAtSeconds
+        if !elapsed.isFinite || elapsed < 0.0 || elapsed >= Self.terminateArmTimeoutSeconds {
+            terminateArmed = false
+            terminateArmedAtSeconds = 0.0
+            return false
+        }
+        return true
+    }
+
+    public mutating func resetArm() {
+        terminateArmed = false
+        terminateArmedAtSeconds = 0.0
+    }
+
+    public mutating func handleTerminateTap(at nowSeconds: Double) -> CaliberTerminateTapOutcome {
+        guard isRunning else {
+            return .ignoredNotRunning
+        }
+        if isTerminateArmed(at: nowSeconds) {
+            resetArm()
+            return .confirmed
+        }
+        terminateArmed = true
+        terminateArmedAtSeconds = nowSeconds
+        return .armed
+    }
+}

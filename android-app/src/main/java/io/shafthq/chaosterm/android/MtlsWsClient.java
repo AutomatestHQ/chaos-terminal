@@ -1127,14 +1127,18 @@ public final class MtlsWsClient implements AutoCloseable {
         if (cleanSid.isEmpty()) {
             return;
         }
+        LocalDeviceShellSession closedLocal = null;
         boolean removed = false;
         synchronized (sessionsById) {
             TerminalSessionModel existing = sessionsById.get(cleanSid);
             if (existing != null && !existing.running()) {
                 sessionsById.remove(cleanSid);
-                localSessionsById.remove(cleanSid);
+                closedLocal = localSessionsById.remove(cleanSid);
                 removed = true;
             }
+        }
+        if (closedLocal != null) {
+            closedLocal.close();
         }
         if (removed) {
             notifySessionsUpdated(null);
@@ -1268,7 +1272,7 @@ public final class MtlsWsClient implements AutoCloseable {
 
                             @Override
                             public void onExited(String sid, int exitCode) {
-                                boolean wasTracked = (localSessionsById.remove(sid) != null);
+                                boolean wasTracked = localSessionsById.containsKey(sid);
                                 if (!wasTracked
                                         || shuttingDown.get()
                                         || userStoppedLocalSessionIds.remove(sid)) {
@@ -1485,8 +1489,13 @@ public final class MtlsWsClient implements AutoCloseable {
         if (LocalDeviceShellSession.isLocalSessionId(cleanSid)) {
             LocalDeviceShellSession local = localSessionsById.get(cleanSid);
             if (local != null) {
+                boolean wasRunning = local.isRunning();
                 try {
                     local.sendInput(data);
+                    if (!wasRunning && local.isRunning()) {
+                        notifySessionsUpdated(cleanSid);
+                        scheduleCoalescedTerminalFrame();
+                    }
                 } catch (IOException ex) {
                     postProtocolError("Local shell write failed: " + ex.getMessage());
                 }
