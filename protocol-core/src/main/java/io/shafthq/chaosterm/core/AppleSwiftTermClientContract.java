@@ -33,6 +33,7 @@ public final class AppleSwiftTermClientContract {
     public static final String CALIBER_DARK_BG = "#0F172A";
     public static final String CALIBER_DARK_SURFACE = "#162033";
     public static final String CALIBER_DARK_GARNET = "#E11D48";
+    public static final String CALIBER_LIGHT_CTA = "#C4162A";
     public static final String CALIBER_LIGHT_BG = "#FFFFFF";
     public static final String CALIBER_LIGHT_INK = "#0F172A";
 
@@ -228,7 +229,7 @@ public final class AppleSwiftTermClientContract {
         }
         map.put("bg", CALIBER_LIGHT_BG);
         map.put("activeTabInk", CALIBER_LIGHT_INK);
-        map.put("ctaAccent", CALIBER_DARK_GARNET);
+        map.put("ctaAccent", CALIBER_LIGHT_CTA);
         return Collections.unmodifiableMap(map);
     }
 
