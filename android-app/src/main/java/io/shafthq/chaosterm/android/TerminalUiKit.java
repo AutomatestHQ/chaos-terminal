@@ -1104,6 +1104,8 @@ final class TerminalUiKit {
         btn.setMinimumWidth(minPx);
         btn.setMinHeight(minPx);
         btn.setMinimumHeight(minPx);
+        btn.setClickable(true);
+        btn.setFocusable(true);
         btn.setContentDescription(contentDesc);
         return btn;
     }

@@ -3,30 +3,38 @@ package io.shafthq.chaosterm.android;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.assertj.core.api.Assertions;
 import org.testng.annotations.Test;
 
 /**
  * Pure-JVM TestNG regression suite verifying Cycle 3 (#293):
- * - Every composer/preview/copy/approval/settings modal exposes an explicit "✕" Close/Dismiss
- *   button (>= 40dp, wired to dismiss, with meaningful contentDescription).
+ * - Every composer/preview/copy/approval/drawer modal exposes an explicit "✕" Close/Dismiss
+ *   button (>= 40dp, focusable, wired to dismiss, with meaningful contentDescription).
  * - Calm obsidian pressed-state ripples via View.setForeground (never clobbering GradientDrawable
- *   backgrounds) across key dock, composer controls, and attachment tray chips.
- * - Preserved tap-to-retry upload flow and Cellular Fast (>2 MB) image-quality toggle.
+ *   backgrounds) across key dock, composer controls, attachment tray chips, and touch-intercepted
+ *   controls (explicit setPressed + drawableHotspotChanged).
+ * - Seamless dark-mode AlertDialog headers & >= 4.5:1 close glyph contrast, plus preserved
+ *   tap-to-retry upload flow and Cellular Fast (>2 MB) image-quality toggle.
  */
 public final class DismissibleModalsAndKeyDockHierarchyTest {
 
     @Test
-    public void testSharedModalHeaderAndPressedRippleHelpers() throws Exception {
+    public void testSharedModalHeaderTopBarIconAndPressedRippleHelpers() throws Exception {
         String uiKit = stripComments(readMain("TerminalUiKit.java"));
         Assertions.assertThat(TerminalUiKit.MIN_TOUCH_TARGET_DP >= 48).isTrue();
 
+        String topBarBtn =
+                extractBracedBlockRegex(
+                        uiKit, "static\\s+TextView\\s+createTopBarIconButton\\s*\\([^)]*\\)");
+        Assertions.assertThat(topBarBtn.contains("btn.setClickable(true);")).isTrue();
+        Assertions.assertThat(topBarBtn.contains("btn.setFocusable(true);")).isTrue();
+
         String rippleFn =
-                extractBracedBlock(
+                extractBracedBlockRegex(
                         uiKit,
-                        "static void applyPressedRipple(\n"
-                                + "            View view, ThemePalette palette, int radiusPx, int horizInsetPx, int vertInsetPx)");
+                        "static\\s+void\\s+applyPressedRipple\\s*\\([^)]*vertInsetPx\\s*\\)");
         Assertions.assertThat(rippleFn.contains("view.setForeground(")).isTrue();
         Assertions.assertThat(rippleFn.contains("new RippleDrawable(")).isTrue();
         Assertions.assertThat(rippleFn.contains("pal.isLight ? 0x1F0F172A : 0x26FFFFFF")).isTrue();
@@ -35,9 +43,8 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
         Assertions.assertThat(rippleFn.contains("mask.setShape(GradientDrawable.OVAL)")).isTrue();
 
         String headerFn =
-                extractBracedBlock(
-                        uiKit,
-                        "static LinearLayout createModalHeaderRow(");
+                extractBracedBlockRegex(
+                        uiKit, "static\\s+LinearLayout\\s+createModalHeaderRow\\s*\\([^)]*\\)");
         Assertions.assertThat(headerFn.contains("createTopBarIconButton(context, \"✕\", pal.textMuted, closeContentDesc)")).isTrue();
         Assertions.assertThat(headerFn.contains("int btnSize = dp(context, MIN_TOUCH_TARGET_DP);")).isTrue();
         Assertions.assertThat(headerFn.contains("new LinearLayout.LayoutParams(btnSize, btnSize)")).isTrue();
@@ -47,9 +54,15 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
         Assertions.assertThat(headerFn.contains("closeBtn.setOnClickListener(onClose);")).isTrue();
         Assertions.assertThat(headerFn.contains("title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);")).isTrue();
 
-        String bannerBtn = extractBracedBlock(uiKit, "static TextView createCompactBannerButton(");
-        String toolbarBtn = extractBracedBlock(uiKit, "static TextView createToolbarKeyButton(");
-        String toolbarIconBtn = extractBracedBlock(uiKit, "static ImageView createToolbarIconKeyButton(");
+        String bannerBtn =
+                extractBracedBlockRegex(
+                        uiKit, "static\\s+TextView\\s+createCompactBannerButton\\s*\\([^)]*\\)");
+        String toolbarBtn =
+                extractBracedBlockRegex(
+                        uiKit, "static\\s+TextView\\s+createToolbarKeyButton\\s*\\([^)]*\\)");
+        String toolbarIconBtn =
+                extractBracedBlockRegex(
+                        uiKit, "static\\s+ImageView\\s+createToolbarIconKeyButton\\s*\\([^)]*\\)");
         Assertions.assertThat(bannerBtn.contains("setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)")).isTrue();
         Assertions.assertThat(toolbarBtn.contains("setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)")).isTrue();
         Assertions.assertThat(toolbarBtn.contains("applyPressedRipple(btn, pal, dp(context, 12));")).isTrue();
@@ -57,11 +70,10 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
     }
 
     @Test
-    public void testAllApprovalInspectorReviewAndCopySheetsExposeExplicitCloseButton()
+    public void testAllApprovalInspectorReviewDrawerAndCopySheetsExposeExplicitCloseButton()
             throws Exception {
         String approval = stripComments(readMain("AguiInterruptApprovalSheet.java"));
         Assertions.assertThat(approval.contains("TerminalUiKit.createModalHeaderRow(")).isTrue();
-        Assertions.assertThat(approval.contains("\"Close approval sheet\"")).isTrue();
         Assertions.assertThat(
                         Pattern.compile("\"Close approval sheet\"\\s*,\\s*v\\s*->\\s*sheet\\.dismiss\\(\\)")
                                 .matcher(approval)
@@ -87,18 +99,54 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
                 .as("%s", "ReviewConfirmSheet X button must dismiss without invoking confirm sink")
                 .isTrue();
 
+        String drawer = stripComments(readMain("VerticalTabDrawerView.java"));
+        String sessionActions =
+                extractBracedBlockRegex(
+                        drawer, "private\\s+void\\s+showSessionActionsDialog\\s*\\([^)]*\\)");
+        assertModalHeaderAlertDialog(
+                sessionActions,
+                "Close session actions",
+                "dialogRef[0].dismiss();",
+                "theme.textPrimary");
+        Assertions.assertThat(sessionActions.contains(".setNegativeButton(\"Close\", null)")).isTrue();
+
         String copySheets = stripComments(readMain("TerminalCopySheetController.java"));
-        String quantum = extractBracedBlock(copySheets, "void showQuantumContextSheet(");
-        String paste = extractBracedBlock(copySheets, "void showPastePreviewSheet(");
-        String multi = extractBracedBlock(copySheets, "void showMultiLineCopySheet(\n            final int anchorPosition,");
-        String question = extractBracedBlock(copySheets, "void showAgentQuestionChooserSheet(");
+        String quantum =
+                extractBracedBlockRegex(
+                        copySheets, "void\\s+showQuantumContextSheet\\s*\\([^)]*\\)");
+        String paste =
+                extractBracedBlockRegex(
+                        copySheets, "void\\s+showPastePreviewSheet\\s*\\([^)]*\\)");
+        String multi =
+                extractBracedBlockRegex(
+                        copySheets,
+                        "void\\s+showMultiLineCopySheet\\s*\\(\\s*final\\s+int\\s+anchorPosition\\s*,");
+        String question =
+                extractBracedBlockRegex(
+                        copySheets, "void\\s+showAgentQuestionChooserSheet\\s*\\([^)]*\\)");
+        String rename =
+                extractBracedBlockRegex(
+                        copySheets, "void\\s+showRenameChatDialog\\s*\\([^)]*\\)");
+        String spawn =
+                extractBracedBlockRegex(
+                        copySheets, "void\\s+showCustomNewTerminalDialog\\s*\\([^)]*\\)");
+        String stop =
+                extractBracedBlockRegex(
+                        copySheets, "void\\s+showStopSessionDialog\\s*\\([^)]*\\)");
 
-        assertInlineCloseButton(quantum, "Close context menu", "sheet.dismiss()");
-        assertInlineCloseButton(paste, "Close paste preview", "previewDialog.dismiss()");
-        assertInlineCloseButton(multi, "Close multi-line copy", "sheet.dismiss()");
-        assertInlineCloseButton(question, "Close agent question", "sheet.dismiss()");
+        assertInlineCloseButton(quantum, "closeBtn", "Close context menu", "sheet.dismiss()", false);
+        assertInlineCloseButton(paste, "closeBtn", "Close paste preview", "previewDialog.dismiss()", true);
+        assertInlineCloseButton(multi, "closeBtn", "Close multi-line copy", "sheet.dismiss()", false);
+        assertInlineCloseButton(question, "closeXBtn", "Close agent question", "sheet.dismiss()", true);
 
-        // Paste preview uses calm neutral framing and 12.5sp header scale
+        assertModalHeaderAlertDialog(
+                rename, "Close rename session dialog", "renameDialogRef[0].dismiss();", "pal.textPrimary");
+        assertModalHeaderAlertDialog(
+                spawn, "Close custom terminal dialog", "spawnDialogRef[0].dismiss();", "pal.textPrimary");
+        assertModalHeaderAlertDialog(
+                stop, "Close stop session dialog", "stopDialogRef[0].dismiss();", "pal.textPrimary");
+
+        // Paste preview uses calm neutral framing, 12.5sp header, and truncation/marginEnd
         Assertions.assertThat(
                         paste.contains("TerminalUiKit.roundedSurface(pal.bgCarbon, dp(20), dp(1), pal.border)"))
                 .isTrue();
@@ -106,6 +154,12 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
                         paste.contains("TerminalUiKit.roundedSurface(pal.bgCarbon, dp(20), dp(1), pal.accentCyan)"))
                 .isFalse();
         Assertions.assertThat(paste.contains("header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);")).isTrue();
+        Assertions.assertThat(paste.contains("header.setMaxLines(2);")).isTrue();
+        Assertions.assertThat(paste.contains("header.setEllipsize(TextUtils.TruncateAt.END);")).isTrue();
+        Assertions.assertThat(paste.contains("pasteHeaderLp.setMarginEnd(dp(8));")).isTrue();
+        Assertions.assertThat(question.contains("header.setMaxLines(2);")).isTrue();
+        Assertions.assertThat(question.contains("header.setEllipsize(TextUtils.TruncateAt.END);")).isTrue();
+        Assertions.assertThat(question.contains("qHeaderLp.setMarginEnd(dp(8));")).isTrue();
     }
 
     @Test
@@ -113,21 +167,26 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
             throws Exception {
         String dock = stripComments(readMain("TerminalKeyDockController.java"));
 
-        String optionsDlg = extractBracedBlock(dock, "private void showFileAttachmentOptionsDialog()");
-        Assertions.assertThat(optionsDlg.contains("TerminalUiKit.createModalHeaderRow(")).isTrue();
-        Assertions.assertThat(optionsDlg.contains("\"Close attachment options\"")).isTrue();
-        Assertions.assertThat(optionsDlg.contains(".setCustomTitle(header)")).isTrue();
-        Assertions.assertThat(optionsDlg.contains("dialogRef[0].dismiss();")).isTrue();
-        Assertions.assertThat(optionsDlg.contains("dialogRef[0] = dialog;")).isTrue();
+        String optionsDlg =
+                extractBracedBlockRegex(
+                        dock, "private\\s+void\\s+showFileAttachmentOptionsDialog\\s*\\([^)]*\\)");
+        assertModalHeaderAlertDialog(
+                optionsDlg,
+                "Close attachment options",
+                "dialogRef[0].dismiss();",
+                "pal.textPrimary");
         Assertions.assertThat(optionsDlg.contains("\"Image Quality: Original Quality\"")).isTrue();
         Assertions.assertThat(optionsDlg.contains("\"Image Quality: Cellular Fast (>2 MB)\"")).isTrue();
         Assertions.assertThat(optionsDlg.contains("AndroidRichFilePasteController.IMAGE_QUALITY_CELLULAR_FAST")).isTrue();
         Assertions.assertThat(optionsDlg.contains(".setNegativeButton(\"Close\", null)")).isTrue();
 
-        String previewDlg = extractBracedBlock(dock, "private void showAttachmentPreviewDialog(");
+        String previewDlg =
+                extractBracedBlockRegex(
+                        dock, "private\\s+void\\s+showAttachmentPreviewDialog\\s*\\([^)]*\\)");
         Assertions.assertThat(previewDlg.contains("TerminalUiKit.createModalHeaderRow(")).isTrue();
         Assertions.assertThat(previewDlg.contains("\"Close attachment preview\"")).isTrue();
         Assertions.assertThat(previewDlg.contains(".setCustomTitle(header)")).isTrue();
+        Assertions.assertThat(previewDlg.contains("header.setBackgroundColor(pal.bgCarbon);")).isTrue();
         Assertions.assertThat(previewDlg.contains("titleTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);")).isTrue();
         Assertions.assertThat(previewDlg.contains("dialogRef[0].dismiss();")).isTrue();
         Assertions.assertThat(previewDlg.contains("dialogRef[0] = dialog;")).isTrue();
@@ -136,7 +195,9 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
         Assertions.assertThat(previewDlg.contains("\"Send Now\"")).isTrue();
         Assertions.assertThat(previewDlg.contains("\"Remove\"")).isTrue();
 
-        String chipFn = extractBracedBlock(dock, "private View buildAttachmentChipView(");
+        String chipFn =
+                extractBracedBlockRegex(
+                        dock, "private\\s+View\\s+buildAttachmentChipView\\s*\\([^)]*\\)");
         Assertions.assertThat(chipFn.contains("TerminalUiKit.roundedSurface(pal.bgCarbon, dp(12), dp(1), pal.modOffBorder)")).isTrue();
         Assertions.assertThat(chipFn.contains("TerminalUiKit.applyPressedRipple(chip, pal, dp(12));")).isTrue();
         Assertions.assertThat(chipFn.contains("TerminalUiKit.applyPressedRipple(removeBtn, pal, dp(12));")).isTrue();
@@ -148,7 +209,17 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
         Assertions.assertThat(chipFn.contains("chip.setOnClickListener(v -> showAttachmentPreviewDialog(att));")).isTrue();
         Assertions.assertThat(chipFn.contains("\". Tap to retry or preview\"")).isTrue();
 
-        String applyFn = extractBracedBlock(dock, "void applyTheme(ThemePalette pal)");
+        // All 4 custom OnTouchListeners that consume events must drive RippleDrawable pressed state
+        assertTouchListenerDrivesRipple(
+                extractBracedBlockRegex(dock, "private\\s+void\\s+addCompanionActionChips\\s*\\([^)]*\\)"));
+        assertTouchListenerDrivesRipple(
+                extractBracedBlockRegex(dock, "private\\s+TextView\\s+createModifierKeyButton\\s*\\([^)]*\\)"));
+        assertTouchListenerDrivesRipple(
+                extractBracedBlockRegex(dock, "private\\s+void\\s+addSpecialKeyChip\\s*\\([^)]*\\)"));
+        assertTouchListenerDrivesRipple(
+                extractBracedBlockRegex(dock, "private\\s+TextView\\s+createHistoryStackArrowButton\\s*\\([^)]*\\)"));
+
+        String applyFn = extractBracedBlockRegex(dock, "void\\s+applyTheme\\s*\\([^)]*\\)");
         for (String viewName :
                 new String[] {
                     "imeToggleBtn",
@@ -174,26 +245,71 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
         }
         Assertions.assertThat(dock.contains("TerminalUiKit.applyPressedRipple(sendButton, pal, -1, dp(2), dp(2));")).isTrue();
         Assertions.assertThat(dock.contains("TerminalUiKit.applyPressedRipple(inputModeToggleChip, pal, dp(16), 0, dp(8));")).isTrue();
-        Assertions.assertThat(extractBracedBlock(dock, "private void restyleKeyButton(")
-                .contains("TerminalUiKit.applyPressedRipple(tv, pal, dp(12));")).isTrue();
-        Assertions.assertThat(extractBracedBlock(dock, "private void restyleRawIconChip(")
-                .contains("TerminalUiKit.applyPressedRipple(chip, pal, dp(16));")).isTrue();
-        Assertions.assertThat(extractBracedBlock(dock, "private void restyleRawChip(")
-                .contains("TerminalUiKit.applyPressedRipple(chip, pal, dp(16));")).isTrue();
+        Assertions.assertThat(
+                        extractBracedBlockRegex(dock, "private\\s+void\\s+restyleKeyButton\\s*\\([^)]*\\)")
+                                .contains("TerminalUiKit.applyPressedRipple(tv, pal, dp(12));"))
+                .isTrue();
+        Assertions.assertThat(
+                        extractBracedBlockRegex(dock, "private\\s+void\\s+restyleRawIconChip\\s*\\([^)]*\\)")
+                                .contains("TerminalUiKit.applyPressedRipple(chip, pal, dp(16));"))
+                .isTrue();
+        Assertions.assertThat(
+                        extractBracedBlockRegex(dock, "private\\s+void\\s+restyleRawChip\\s*\\([^)]*\\)")
+                                .contains("TerminalUiKit.applyPressedRipple(chip, pal, dp(16));"))
+                .isTrue();
     }
 
-    private static void assertInlineCloseButton(String methodSrc, String desc, String dismissCall) {
+    private static void assertTouchListenerDrivesRipple(String methodSrc) {
+        Assertions.assertThat(methodSrc.contains("v.setPressed(true);")).isTrue();
+        Assertions.assertThat(methodSrc.contains("v.drawableHotspotChanged(event.getX(), event.getY());")).isTrue();
+        Assertions.assertThat(methodSrc.contains("v.setPressed(false);")).isTrue();
+    }
+
+    private static void assertModalHeaderAlertDialog(
+            String methodSrc, String desc, String dismissStmt, String highContrastColor) {
+        Assertions.assertThat(methodSrc.contains("TerminalUiKit.createModalHeaderRow("))
+                .as("%s", desc + " must use createModalHeaderRow")
+                .isTrue();
+        Assertions.assertThat(methodSrc.contains("\"" + desc + "\""))
+                .as("%s", "Missing desc: " + desc)
+                .isTrue();
+        Assertions.assertThat(methodSrc.contains(".setCustomTitle("))
+                .as("%s", desc + " must install custom title header")
+                .isTrue();
+        Assertions.assertThat(methodSrc.contains(dismissStmt))
+                .as("%s", desc + " must invoke " + dismissStmt)
+                .isTrue();
+        Assertions.assertThat(methodSrc.contains("closeTv.setTextColor(" + highContrastColor + ");"))
+                .as("%s", desc + " close button must use high-contrast color " + highContrastColor)
+                .isTrue();
+    }
+
+    private static void assertInlineCloseButton(
+            String methodSrc,
+            String varName,
+            String desc,
+            String dismissCall,
+            boolean expectExplicitFocusable) {
         Assertions.assertThat(methodSrc.contains("\"✕\"")).as("%s", desc + " missing ✕").isTrue();
         Assertions.assertThat(methodSrc.contains("\"" + desc + "\"")).as("%s", "Missing desc: " + desc).isTrue();
-        Assertions.assertThat(methodSrc.contains("new LinearLayout.LayoutParams(dp(48), dp(48))"))
+        Assertions.assertThat(
+                        methodSrc.contains(
+                                "headerRow.addView(" + varName + ", new LinearLayout.LayoutParams(dp(48), dp(48)));")
+                                || methodSrc.contains(
+                                        "header.addView(" + varName + ", new LinearLayout.LayoutParams(dp(48), dp(48)));"))
                 .as("%s", desc + " close button must be 48dp x 48dp")
                 .isTrue();
-        Assertions.assertThat(methodSrc.contains("TerminalUiKit.applyPressedRipple("))
+        Assertions.assertThat(methodSrc.contains("TerminalUiKit.applyPressedRipple(" + varName + ", pal, dp(12));"))
                 .as("%s", desc + " close button must have pressed ripple")
                 .isTrue();
-        Assertions.assertThat(methodSrc.contains("v -> " + dismissCall))
+        Assertions.assertThat(methodSrc.contains(varName + ".setOnClickListener(v -> " + dismissCall + ");"))
                 .as("%s", desc + " close button must call " + dismissCall)
                 .isTrue();
+        if (expectExplicitFocusable) {
+            Assertions.assertThat(methodSrc.contains(varName + ".setFocusable(true);"))
+                    .as("%s", desc + " close button must be focusable")
+                    .isTrue();
+        }
     }
 
     private static String readMain(String fileName) throws Exception {
@@ -248,14 +364,31 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
         return out.toString();
     }
 
-    private static String extractBracedBlock(String src, String marker) {
-        int start = src.indexOf(marker);
-        Assertions.assertThat(start).as("%s", "Marker not found: " + marker).isGreaterThanOrEqualTo(0);
-        int open = src.indexOf('{', start);
-        Assertions.assertThat(open).as("%s", "Opening brace not found for: " + marker).isGreaterThan(start);
+    private static String extractBracedBlockRegex(String src, String markerRegex) {
+        Matcher m = Pattern.compile(markerRegex).matcher(src);
+        Assertions.assertThat(m.find()).as("%s", "Marker regex not found: " + markerRegex).isTrue();
+        int start = m.start();
+        int open = src.indexOf('{', m.end() - 1);
+        Assertions.assertThat(open).as("%s", "Opening brace not found for: " + markerRegex).isGreaterThanOrEqualTo(start);
         int depth = 0;
         for (int i = open; i < src.length(); i++) {
             char c = src.charAt(i);
+            if (c == '"' || c == '\'') {
+                char q = c;
+                i++;
+                while (i < src.length()) {
+                    char ch = src.charAt(i);
+                    if (ch == '\\' && i + 1 < src.length()) {
+                        i += 2;
+                        continue;
+                    }
+                    if (ch == q) {
+                        break;
+                    }
+                    i++;
+                }
+                continue;
+            }
             if (c == '{') {
                 depth++;
             } else if (c == '}') {
@@ -265,6 +398,6 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
                 }
             }
         }
-        throw new AssertionError("Unclosed brace block for: " + marker);
+        throw new AssertionError("Unclosed brace block for: " + markerRegex);
     }
 }

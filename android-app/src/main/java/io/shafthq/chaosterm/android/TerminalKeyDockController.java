@@ -1388,6 +1388,9 @@ final class TerminalKeyDockController {
                             }
                         });
         header.setPadding(dp(20), dp(10), dp(8), dp(4));
+        if (header.getChildAt(1) instanceof TextView closeTv) {
+            closeTv.setTextColor(pal.textPrimary);
+        }
         AlertDialog dialog = new AlertDialog.Builder(activity, dialogTheme)
                 .setCustomTitle(header)
                 .setItems(labels, (d, which) -> {
@@ -1476,7 +1479,20 @@ final class TerminalKeyDockController {
                         "PTT",
                         dp(56),
                         "Hold for voice push-to-talk");
-        pttChip.setOnTouchListener((v, event) -> host.onVoicePttTouch(event));
+        pttChip.setOnTouchListener(
+                (v, event) -> {
+                    int action = event.getActionMasked();
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        v.setPressed(true);
+                        v.drawableHotspotChanged(event.getX(), event.getY());
+                    } else if (action == MotionEvent.ACTION_MOVE) {
+                        v.drawableHotspotChanged(event.getX(), event.getY());
+                    } else if (action == MotionEvent.ACTION_UP
+                            || action == MotionEvent.ACTION_CANCEL) {
+                        v.setPressed(false);
+                    }
+                    return host.onVoicePttTouch(event);
+                });
         TerminalUiKit.addSpacedBarButton(row, pttChip);
 
         TextView stopChip =
@@ -1587,6 +1603,8 @@ final class TerminalKeyDockController {
                         longPressConsumed[0] = false;
                         gestureCancelled[0] = false;
                         touchUpHandled[0] = false;
+                        v.setPressed(true);
+                        v.drawableHotspotChanged(event.getX(), event.getY());
                         v.postDelayed(
                                 longPressLockTask,
                                 ModifierStateMachine.LONG_PRESS_LOCK_THRESHOLD_MS);
@@ -1598,10 +1616,14 @@ final class TerminalKeyDockController {
                                 || event.getY() < -slop
                                 || event.getY() > v.getHeight() + slop) {
                             gestureCancelled[0] = true;
+                            v.setPressed(false);
                             v.removeCallbacks(longPressLockTask);
+                        } else if (!gestureCancelled[0]) {
+                            v.drawableHotspotChanged(event.getX(), event.getY());
                         }
                         return true;
                     } else if (action == MotionEvent.ACTION_UP) {
+                        v.setPressed(false);
                         v.removeCallbacks(longPressLockTask);
                         if (!longPressConsumed[0] && !gestureCancelled[0]) {
                             touchUpHandled[0] = true;
@@ -1616,6 +1638,7 @@ final class TerminalKeyDockController {
                         return true;
                     } else if (action == MotionEvent.ACTION_CANCEL) {
                         gestureCancelled[0] = true;
+                        v.setPressed(false);
                         v.removeCallbacks(longPressLockTask);
                         return true;
                     }
@@ -1688,6 +1711,8 @@ final class TerminalKeyDockController {
                             downXY[1] = event.getY();
                             repeatFired[0] = false;
                             gestureCancelled[0] = false;
+                            v.setPressed(true);
+                            v.drawableHotspotChanged(event.getX(), event.getY());
                             activeRepeatView = v;
                             activeRepeatRunnable =
                                     new Runnable() {
@@ -1730,15 +1755,21 @@ final class TerminalKeyDockController {
                                 if (Math.abs(event.getX() - downXY[0]) > touchSlop
                                         || Math.abs(event.getY() - downXY[1]) > touchSlop) {
                                     gestureCancelled[0] = true;
+                                    v.setPressed(false);
                                     cancelActiveKeyRepeat();
                                 }
                             }
+                            if (!gestureCancelled[0]) {
+                                v.drawableHotspotChanged(event.getX(), event.getY());
+                            }
                             return true;
                         } else if (action == MotionEvent.ACTION_CANCEL) {
+                            v.setPressed(false);
                             cancelActiveKeyRepeat();
                             gestureCancelled[0] = true;
                             return true;
                         } else if (action == MotionEvent.ACTION_UP) {
+                            v.setPressed(false);
                             cancelActiveKeyRepeat();
                             if (repeatFired[0]) {
                                 v.performClick();
@@ -3293,6 +3324,7 @@ final class TerminalKeyDockController {
                                 dialogRef[0].dismiss();
                             }
                         });
+        header.setBackgroundColor(pal.bgCarbon);
         header.setPadding(dp(20), dp(10), dp(8), dp(4));
         if (header.getChildAt(0) instanceof TextView titleTv) {
             titleTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
@@ -3439,6 +3471,8 @@ final class TerminalKeyDockController {
                         downXY[1] = event.getY();
                         repeatFired[0] = false;
                         gestureCancelled[0] = false;
+                        v.setPressed(true);
+                        v.drawableHotspotChanged(event.getX(), event.getY());
                         activeRepeatView = v;
                         activeRepeatRunnable =
                                 new Runnable() {
@@ -3469,15 +3503,21 @@ final class TerminalKeyDockController {
                             if (Math.abs(event.getX() - downXY[0]) > touchSlop
                                     || Math.abs(event.getY() - downXY[1]) > touchSlop) {
                                 gestureCancelled[0] = true;
+                                v.setPressed(false);
                                 cancelActiveKeyRepeat();
                             }
                         }
+                        if (!gestureCancelled[0]) {
+                            v.drawableHotspotChanged(event.getX(), event.getY());
+                        }
                         return true;
                     } else if (action == MotionEvent.ACTION_CANCEL) {
+                        v.setPressed(false);
                         cancelActiveKeyRepeat();
                         gestureCancelled[0] = true;
                         return true;
                     } else if (action == MotionEvent.ACTION_UP) {
+                        v.setPressed(false);
                         cancelActiveKeyRepeat();
                         if (repeatFired[0]) {
                             v.performClick();
