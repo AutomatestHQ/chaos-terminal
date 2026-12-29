@@ -113,16 +113,13 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
         String sessionActions =
                 extractBracedBlockRegex(
                         drawer, "private\\s+void\\s+showSessionActionsDialog\\s*\\([^)]*\\)");
-        assertModalHeaderAlertDialog(
-                sessionActions,
-                "Close session actions",
-                "dialogRef[0].dismiss();",
-                "theme.textPrimary",
-                "TextUtils.TruncateAt.END");
-        Assertions.assertThat(sessionActions.contains("Theme_Material_Light_Dialog_Alert")).isTrue();
-        Assertions.assertThat(sessionActions.contains("Theme_Material_Dialog_Alert")).isTrue();
-        Assertions.assertThat(sessionActions.contains("Theme_DeviceDefault")).isFalse();
-        Assertions.assertThat(sessionActions.contains(".setNegativeButton(\"Close\", null)")).isTrue();
+        Assertions.assertThat(sessionActions.contains("callback.onSessionActionsRequested(session);"))
+                .as("%s", "VerticalTabDrawerView must delegate to unified single-sheet Caliber action menu")
+                .isTrue();
+        Assertions.assertThat(drawer.contains("Theme_Material_Dialog_Alert")).isFalse();
+        Assertions.assertThat(drawer.contains("Theme_Material_Light_Dialog_Alert")).isFalse();
+        Assertions.assertThat(drawer.contains("Theme_DeviceDefault")).isFalse();
+        Assertions.assertThat(drawer.contains("\"Close Session\"")).isFalse();
 
         String copySheets = stripComments(readMain("TerminalCopySheetController.java"));
         String quantum =
@@ -147,30 +144,35 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
         String stop =
                 extractBracedBlockRegex(
                         copySheets, "void\\s+showStopSessionDialog\\s*\\([^)]*\\)");
+        String unifiedSheet =
+                extractBracedBlockRegex(
+                        copySheets, "void\\s+showSessionActionsSheet\\s*\\([^)]*\\)");
 
         assertInlineCloseButton(quantum, "closeBtn", "Close context menu", "sheet.dismiss()");
         assertInlineCloseButton(paste, "closeBtn", "Close paste preview", "previewDialog.dismiss()");
         assertInlineCloseButton(multi, "closeBtn", "Close multi-line copy", "sheet.dismiss()");
         assertInlineCloseButton(question, "closeXBtn", "Close agent question", "sheet.dismiss()");
 
-        assertModalHeaderAlertDialog(
-                rename,
-                "Close rename session dialog",
-                "renameDialogRef[0].dismiss();",
-                "pal.textPrimary",
-                "TextUtils.TruncateAt.END");
+        // Rename sheet uses Caliber v2.1 modal sheet with 48dp X dismiss button (no stock AlertDialog)
+        Assertions.assertThat(rename.contains("TerminalUiKit.createModalHeaderRow(")).isTrue();
+        Assertions.assertThat(rename.contains("\"Close rename session dialog\"")).isTrue();
+        Assertions.assertThat(rename.contains("sheet.dismiss()")).isTrue();
+        Assertions.assertThat(rename.contains("newThemedAlertDialogBuilder")).isFalse();
+
         assertModalHeaderAlertDialog(
                 spawn,
                 "Close custom terminal dialog",
                 "spawnDialogRef[0].dismiss();",
                 "pal.textPrimary",
                 "TextUtils.TruncateAt.END");
-        assertModalHeaderAlertDialog(
-                stop,
-                "Close stop session dialog",
-                "stopDialogRef[0].dismiss();",
-                "pal.textPrimary",
-                "TextUtils.TruncateAt.END");
+
+        // Stop session routes directly to the unified single-sheet Caliber v2.1 menu
+        Assertions.assertThat(stop.contains("showSessionActionsSheet(session);")).isTrue();
+        Assertions.assertThat(stop.contains("newThemedAlertDialogBuilder")).isFalse();
+        Assertions.assertThat(unifiedSheet.contains("dismissSoftKeyboardBeforeModal();")).isTrue();
+        Assertions.assertThat(unifiedSheet.contains("sheet.setCancelable(true);")).isTrue();
+        Assertions.assertThat(unifiedSheet.contains("sheet.setCanceledOnTouchOutside(true);")).isTrue();
+        Assertions.assertThat(unifiedSheet.contains("newThemedAlertDialogBuilder")).isFalse();
 
         // Paste preview uses calm neutral framing, 12.5sp header, and truncation/marginEnd
         Assertions.assertThat(

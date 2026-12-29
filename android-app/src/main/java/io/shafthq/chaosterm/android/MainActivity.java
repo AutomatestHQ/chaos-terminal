@@ -169,6 +169,7 @@ public final class MainActivity extends Activity
     private String pendingPairingUri = null;
     private DeepLinkReviewUriValidator.LocalLink pendingLocalLink = null;
     private boolean pendingOpenQuestionSheet = false;
+    private volatile boolean finishingTeardown = false;
     private final java.util.concurrent.ExecutorService localShellLaunchExecutor =
             java.util.concurrent.Executors.newSingleThreadExecutor(
                     r -> {
@@ -957,6 +958,10 @@ public final class MainActivity extends Activity
 
     @Override
     protected void onDestroy() {
+        final boolean finishing = isFinishing();
+        if (finishing) {
+            finishingTeardown = true;
+        }
         if (keyDockController != null) {
             keyDockController.onDestroyCleanup();
         }
@@ -973,8 +978,25 @@ public final class MainActivity extends Activity
             settingsController.clearActiveSettingsRefreshHook();
         }
         localShellLaunchExecutor.shutdownNow();
+        if (finishing) {
+            try {
+                localShellLaunchExecutor.awaitTermination(500L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            if (wsClient != null) {
+                for (TerminalSessionModel s : wsClient.snapshotSessions()) {
+                    if (s != null && LocalDeviceShellSession.isLocalSessionId(s.sessionId())) {
+                        wsClient.stopSession(s.sessionId(), true);
+                    }
+                }
+            }
+        }
         if (richFilePasteController != null) {
             richFilePasteController.shutdownCleanup();
+        }
+        if (finishing) {
+            AndroidRichFilePasteController.purgeAllLocalShellAttachments(getCacheDir());
         }
         mainHandler.removeCallbacksAndMessages(null);
         detachActiveModalFocusListener(null);
@@ -1928,6 +1950,10 @@ public final class MainActivity extends Activity
                         + ")");
     }
 
+    static boolean shouldRouteQuickNewToLocal(boolean wsAuthenticated) {
+        return !wsAuthenticated;
+    }
+
     @Override
     public void onQuickNewTerminal() {
         long nowUptime = SystemClock.uptimeMillis();
@@ -1936,6 +1962,10 @@ public final class MainActivity extends Activity
             return;
         }
         lastQuickSpawnRequestUptimeMs = nowUptime;
+        if (wsClient == null || shouldRouteQuickNewToLocal(wsClient.isAuthenticated())) {
+            onNewLocalTerminal();
+            return;
+        }
         int baseIdx = wsClient.snapshotSessions().size() + 1;
         if (baseIdx > monotonicQuickSpawnCounter) {
             monotonicQuickSpawnCounter = baseIdx;
@@ -1985,22 +2015,35 @@ public final class MainActivity extends Activity
                         ? viewportController.basePhoneRows()
                         : 24;
         final String label = (link != null && !link.label().isEmpty()) ? link.label() : "Local Shell";
-        final String cwd = (link != null) ? link.cwd() : "";
+        final String rawCwd = (link != null && link.cwd() != null) ? link.cwd().trim() : "";
+        final String cwd =
+                !rawCwd.isEmpty()
+                        ? rawCwd
+                        : (getFilesDir() != null ? getFilesDir().getAbsolutePath() : "");
         if (currentUiState != UiState.DEFAULT) {
             transitionToState(UiState.DEFAULT);
         }
         localShellLaunchExecutor.execute(
                 () -> {
                     try {
+                        if (finishingTeardown || isFinishing() || isDestroyed()) {
+                            return;
+                        }
                         final LocalDeviceShellSession started =
                                 wsClient.startLocalDeviceSession(label, cwd, spawnCols, spawnRows);
+                        if (finishingTeardown || isFinishing() || isDestroyed()) {
+                            wsClient.stopSession(started.sessionId(), true);
+                            return;
+                        }
                         runOnUiThread(
                                 () -> {
-                                    if (isFinishing() || isDestroyed()) {
+                                    if (finishingTeardown || isFinishing() || isDestroyed()) {
+                                        wsClient.stopSession(started.sessionId(), true);
                                         return;
                                     }
                                     activeSessionId = started.sessionId();
                                     if (keyDockController != null) {
+                                        keyDockController.rebindActiveSession(started.sessionId());
                                         keyDockController.refreshAttachmentTrayUi();
                                     }
                                     if (currentUiState != UiState.DEFAULT) {
@@ -2031,11 +2074,20 @@ public final class MainActivity extends Activity
     }
 
     @Override
-    public void onStopSessionRequested(final TerminalSessionModel session) {
-        if (session != null) {
-            recentMobileSpawnUptimeById.remove(session.sessionId());
-            recentMobileSpawnTitleById.remove(session.sessionId());
+    public void onSessionActionsRequested(final TerminalSessionModel session) {
+        copySheetController.showSessionActionsSheet(session);
+    }
+
+    @Override
+    public void onSessionStopDispatched(final String sessionId) {
+        if (sessionId != null) {
+            recentMobileSpawnUptimeById.remove(sessionId);
+            recentMobileSpawnTitleById.remove(sessionId);
         }
+    }
+
+    @Override
+    public void onStopSessionRequested(final TerminalSessionModel session) {
         copySheetController.showStopSessionDialog(session);
     }
 

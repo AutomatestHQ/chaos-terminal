@@ -7,6 +7,8 @@ import android.content.Context;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -17,6 +19,8 @@ import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.BaseAdapter;
@@ -28,6 +32,8 @@ import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import io.shafthq.chaosterm.android.caliber.CaliberTerminalComponents;
+import io.shafthq.chaosterm.android.caliber.CaliberTerminalMotion;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import io.shafthq.chaosterm.core.TerminalCopyFormatter;
@@ -69,6 +75,8 @@ final class TerminalCopySheetController {
         default void onQuestionAnswerDispatched(String sessionId) {}
 
         default void recordMobileSessionSpawnRequest(String title, boolean headed, int cols, int rows) {}
+
+        default void onSessionStopDispatched(String sessionId) {}
     }
 
     private final Activity activity;
@@ -1573,11 +1581,40 @@ final class TerminalCopySheetController {
         host.showTrackedDialog(sheet);
     }
 
+    void dismissSoftKeyboardBeforeModal() {
+        InputMethodManager imm =
+                (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+        View focused = activity.getCurrentFocus();
+        if (focused != null) {
+            if (imm != null && focused.getWindowToken() != null) {
+                imm.hideSoftInputFromWindow(focused.getWindowToken(), 0);
+            }
+            focused.clearFocus();
+            return;
+        }
+        Window win = activity.getWindow();
+        if (imm != null && win != null && win.getDecorView().getWindowToken() != null) {
+            imm.hideSoftInputFromWindow(win.getDecorView().getWindowToken(), 0);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int resolveBottomSystemInsetPx(WindowInsets insets) {
+        if (insets == null) {
+            return 0;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
+        }
+        return insets.getSystemWindowInsetBottom();
+    }
+
     void showRenameChatDialog(final TerminalSessionModel session) {
         if (session == null || activity.isFinishing() || activity.isDestroyed()) {
             return;
         }
         final ThemePalette pal = host.currentPalette();
+        final boolean isLight = pal.isLight;
         final String sessionId = session.sessionId();
         final String defaultTitle =
                 VerticalTabDrawerView.stripRedundantUuidSuffix(session.displayTitle());
@@ -1585,9 +1622,35 @@ final class TerminalCopySheetController {
         final String initialText =
                 (currentCustom != null && !currentCustom.isEmpty()) ? currentCustom : defaultTitle;
 
-        LinearLayout box = new LinearLayout(activity);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(12), dp(20), dp(6));
+        final Dialog sheet = new Dialog(activity);
+        sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        sheet.setCancelable(true);
+        sheet.setCanceledOnTouchOutside(true);
+
+        final LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        final int padH = dp(18);
+        final int padTop = dp(14);
+        final int basePadBottom = dp(18);
+        card.setPadding(padH, padTop, padH, basePadBottom);
+        card.setBackground(
+                TerminalUiKit.roundedSurface(
+                        SessionActionsSheetModel.surfaceColor(isLight),
+                        dp(20),
+                        dp(1),
+                        SessionActionsSheetModel.borderColor(isLight)));
+
+        LinearLayout renameHeader =
+                TerminalUiKit.createModalHeaderRow(
+                        activity,
+                        pal,
+                        "Rename session",
+                        pal.textPrimary,
+                        pal.textPrimary,
+                        TextUtils.TruncateAt.END,
+                        "Close rename session dialog",
+                        v -> sheet.dismiss());
+        card.addView(renameHeader);
 
         TextView defaultMeta = new TextView(activity);
         defaultMeta.setText("Default: " + defaultTitle);
@@ -1596,7 +1659,7 @@ final class TerminalCopySheetController {
         defaultMeta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         defaultMeta.setSingleLine(true);
         defaultMeta.setEllipsize(TextUtils.TruncateAt.END);
-        box.addView(defaultMeta);
+        TerminalUiKit.addTopMarginView(card, defaultMeta, dp(4));
 
         final EditText nameInput =
                 TerminalUiKit.createStyledEditText(
@@ -1605,86 +1668,152 @@ final class TerminalCopySheetController {
         nameInput.setInputType(
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         nameInput.setSelection(0, nameInput.getText().length());
-        TerminalUiKit.addTopMarginView(box, nameInput, dp(10));
+        TerminalUiKit.addTopMarginView(card, nameInput, dp(10));
 
-        final AlertDialog[] renameDialogRef = new AlertDialog[1];
-        LinearLayout renameHeader =
-                TerminalUiKit.createModalHeaderRow(
+        LinearLayout actionRow = new LinearLayout(activity);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView cancelBtn =
+                TerminalUiKit.createCompactBannerButton(
                         activity,
-                        pal,
-                        "Rename Session",
+                        "Cancel",
+                        pal.bgElevated,
                         pal.textPrimary,
+                        SessionActionsSheetModel.borderColor(isLight));
+        cancelBtn.setClickable(true);
+        cancelBtn.setFocusable(true);
+        cancelBtn.setEllipsize(TextUtils.TruncateAt.END);
+        cancelBtn.setMinWidth(dp(48));
+        cancelBtn.setMinimumWidth(dp(48));
+        cancelBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
+        TerminalUiKit.applyPressedRipple(cancelBtn, pal, dp(12));
+        cancelBtn.setOnClickListener(v -> sheet.dismiss());
+
+        TextView resetBtn =
+                TerminalUiKit.createCompactBannerButton(
+                        activity,
+                        "Reset",
+                        pal.bgElevated,
                         pal.textPrimary,
-                        TextUtils.TruncateAt.END,
-                        "Close rename session dialog",
-                        v -> {
-                            if (renameDialogRef[0] != null) {
-                                renameDialogRef[0].dismiss();
-                            }
-                        });
-        renameHeader.setPadding(dp(20), dp(10), dp(8), dp(4));
-        AlertDialog dialog =
-                TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)
-                        .setCustomTitle(renameHeader)
-                        .setView(box)
-                        .setPositiveButton(
-                                "Save",
-                                (d, w) -> {
-                                    String raw =
-                                            nameInput.getText() != null
-                                                    ? nameInput.getText().toString()
-                                                    : "";
-                                    String sanitized = SessionNameStore.sanitizeName(raw);
-                                    if (sanitized == null || sanitized.equals(defaultTitle)) {
-                                        SessionNameStore.clearCustomName(activity, sessionId);
-                                        wsClient.sendSessionRename(sessionId, "");
-                                        Toast.makeText(
-                                                        activity,
-                                                        "Session name reset to default",
-                                                        Toast.LENGTH_SHORT)
-                                                .show();
-                                    } else {
-                                        SessionNameStore.setCustomName(
-                                                activity, sessionId, sanitized);
-                                        wsClient.sendSessionRename(sessionId, sanitized);
-                                        Toast.makeText(
-                                                        activity,
-                                                        "Renamed session to \"" + sanitized + "\"",
-                                                        Toast.LENGTH_SHORT)
-                                                .show();
-                                    }
-                                    host.onSessionTitleChanged();
-                                    if (watchController != null
-                                            && watchController.isBackgroundWatchActive()) {
-                                        watchController.updateWatchFgsStatus(
-                                                watchController.countWorkingSessions(),
-                                                watchController.isWatchPinned());
-                                    }
-                                })
-                        .setNeutralButton(
-                                "Reset to Default",
-                                (d, w) -> {
-                                    SessionNameStore.clearCustomName(activity, sessionId);
-                                    wsClient.sendSessionRename(sessionId, "");
-                                    host.onSessionTitleChanged();
-                                    if (watchController != null
-                                            && watchController.isBackgroundWatchActive()) {
-                                        watchController.updateWatchFgsStatus(
-                                                watchController.countWorkingSessions(),
-                                                watchController.isWatchPinned());
-                                    }
-                                    Toast.makeText(
-                                                    activity,
-                                                    "Session name reset to \""
-                                                            + defaultTitle
-                                                            + "\"",
-                                                    Toast.LENGTH_SHORT)
-                                            .show();
-                                })
-                        .setNegativeButton("Cancel", null)
-                        .create();
-        renameDialogRef[0] = dialog;
-        host.showTrackedDialog(dialog);
+                        SessionActionsSheetModel.borderColor(isLight));
+        resetBtn.setClickable(true);
+        resetBtn.setFocusable(true);
+        resetBtn.setEllipsize(TextUtils.TruncateAt.END);
+        resetBtn.setMinWidth(dp(48));
+        resetBtn.setMinimumWidth(dp(48));
+        resetBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
+        resetBtn.setContentDescription("Reset session name to default");
+        TerminalUiKit.applyPressedRipple(resetBtn, pal, dp(12));
+        resetBtn.setOnClickListener(
+                v -> {
+                    SessionNameStore.clearCustomName(activity, sessionId);
+                    wsClient.sendSessionRename(sessionId, "");
+                    host.onSessionTitleChanged();
+                    if (watchController != null && watchController.isBackgroundWatchActive()) {
+                        watchController.updateWatchFgsStatus(
+                                watchController.countWorkingSessions(),
+                                watchController.isWatchPinned());
+                    }
+                    Toast.makeText(
+                                    activity,
+                                    "Session name reset to \"" + defaultTitle + "\"",
+                                    Toast.LENGTH_SHORT)
+                            .show();
+                    sheet.dismiss();
+                });
+
+        TextView saveBtn =
+                TerminalUiKit.createCompactBannerButton(
+                        activity,
+                        "Save",
+                        CaliberTerminalComponents.ctaColor(isLight),
+                        0xFFFFFFFF,
+                        0);
+        saveBtn.setClickable(true);
+        saveBtn.setFocusable(true);
+        saveBtn.setEllipsize(TextUtils.TruncateAt.END);
+        saveBtn.setMinWidth(dp(48));
+        saveBtn.setMinimumWidth(dp(48));
+        saveBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
+        TerminalUiKit.applyPressedRipple(saveBtn, pal, dp(12));
+        saveBtn.setOnClickListener(
+                v -> {
+                    String raw =
+                            nameInput.getText() != null ? nameInput.getText().toString() : "";
+                    String sanitized = SessionNameStore.sanitizeName(raw);
+                    if (sanitized == null || sanitized.equals(defaultTitle)) {
+                        SessionNameStore.clearCustomName(activity, sessionId);
+                        wsClient.sendSessionRename(sessionId, "");
+                        Toast.makeText(
+                                        activity,
+                                        "Session name reset to default",
+                                        Toast.LENGTH_SHORT)
+                                .show();
+                    } else {
+                        SessionNameStore.setCustomName(activity, sessionId, sanitized);
+                        wsClient.sendSessionRename(sessionId, sanitized);
+                        Toast.makeText(
+                                        activity,
+                                        "Renamed session to \"" + sanitized + "\"",
+                                        Toast.LENGTH_SHORT)
+                                .show();
+                    }
+                    host.onSessionTitleChanged();
+                    if (watchController != null && watchController.isBackgroundWatchActive()) {
+                        watchController.updateWatchFgsStatus(
+                                watchController.countWorkingSessions(),
+                                watchController.isWatchPinned());
+                    }
+                    sheet.dismiss();
+                });
+
+        LinearLayout.LayoutParams btnLp1 =
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        btnLp1.setMarginEnd(dp(8));
+        LinearLayout.LayoutParams btnLp2 =
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        btnLp2.setMarginEnd(dp(8));
+        LinearLayout.LayoutParams btnLp3 =
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        actionRow.addView(cancelBtn, btnLp1);
+        actionRow.addView(resetBtn, btnLp2);
+        actionRow.addView(saveBtn, btnLp3);
+        TerminalUiKit.addTopMarginView(card, actionRow, dp(14));
+
+        final ScrollView renameScroll =
+                TerminalUiKit.wrapBottomSheetCardInScrollView(activity, card);
+        renameScroll.setOnApplyWindowInsetsListener(
+                (v, insets) -> {
+                    int navBottom = resolveBottomSystemInsetPx(insets);
+                    card.setPadding(padH, padTop, padH, basePadBottom + navBottom);
+                    return insets;
+                });
+        sheet.setContentView(renameScroll);
+        TerminalUiKit.styleBottomSheetWindow(sheet);
+        Window win = sheet.getWindow();
+        if (win != null) {
+            win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            WindowManager.LayoutParams wlp = win.getAttributes();
+            wlp.dimAmount = CaliberTerminalMotion.StagedFocusScrim.TARGET_ALPHA;
+            win.setAttributes(wlp);
+            win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        }
+        host.showTrackedDialog(sheet);
+        renameScroll.post(renameScroll::requestApplyInsets);
+        nameInput.post(
+                () -> {
+                    if (!sheet.isShowing()) {
+                        return;
+                    }
+                    nameInput.requestFocus();
+                    InputMethodManager imm =
+                            (InputMethodManager)
+                                    activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) {
+                        imm.showSoftInput(nameInput, 0);
+                    }
+                });
     }
 
     void showCustomNewTerminalDialog() {
@@ -1777,58 +1906,321 @@ final class TerminalCopySheetController {
     }
 
     void showStopSessionDialog(final TerminalSessionModel session) {
-        if (session == null) {
+        showSessionActionsSheet(session);
+    }
+
+    /**
+     * Unified single-sheet Caliber v2.1 Session Actions Menu (#325).
+     *
+     * <p>Replaces the legacy two-step nested stock {@code AlertDialog} flow with one bottom-anchored
+     * Caliber sheet ({@code Rename}, {@code Detach}, in-place 2-tap armed {@code Terminate} with
+     * 4s auto-reset, and {@code Cancel} for running sessions; {@code Rename}, {@code Remove exited
+     * session}, and {@code Cancel} for exited sessions) after auto-dismissing the soft keyboard.
+     */
+    void showSessionActionsSheet(final TerminalSessionModel session) {
+        if (session == null || activity.isFinishing() || activity.isDestroyed()) {
             return;
         }
-        final String sid = session.sessionId();
-        if (!session.running()) {
-            keyDockController.cancelPendingSessionWireTasks(sid);
-            wsClient.removeExitedSessionLocal(sid);
-            host.persistWorkspaceSnapshotNow();
-            return;
+        dismissSoftKeyboardBeforeModal();
+        final ThemePalette pal = host.currentPalette();
+        final boolean isLight = pal.isLight;
+        final String customName = SessionNameStore.getCustomName(activity, session.sessionId());
+        final SessionActionsSheetModel model =
+                SessionActionsSheetModel.forSession(session, customName);
+        final boolean reducedMotion = CaliberTerminalMotion.isReducedMotionEnabled(activity);
+
+        final Dialog sheet = new Dialog(activity);
+        sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        sheet.setCancelable(true);
+        sheet.setCanceledOnTouchOutside(true);
+
+        final LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        final int padH = dp(18);
+        final int padTop = dp(16);
+        final int basePadBottom = dp(18);
+        card.setPadding(padH, padTop, padH, basePadBottom);
+        card.setBackground(
+                TerminalUiKit.roundedSurface(
+                        SessionActionsSheetModel.surfaceColor(isLight),
+                        dp(20),
+                        dp(1),
+                        SessionActionsSheetModel.borderColor(isLight)));
+
+        // Header: session display name + compact metadata line (no redundant CLOSE + X duplication)
+        TextView titleView = new TextView(activity);
+        titleView.setText(model.headerTitle());
+        titleView.setTextColor(pal.textPrimary);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(titleView);
+
+        TextView metaView = new TextView(activity);
+        metaView.setText(model.metadataLine());
+        metaView.setTextColor(pal.textMuted);
+        metaView.setTypeface(Typeface.MONOSPACE);
+        metaView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        metaView.setSingleLine(true);
+        metaView.setEllipsize(TextUtils.TruncateAt.END);
+        TerminalUiKit.addTopMarginView(card, metaView, dp(3));
+
+        final LinearLayout[] terminateRowRef = new LinearLayout[1];
+        final View[] terminateAccentRef = new View[1];
+        final TextView[] terminateTitleRef = new TextView[1];
+        final TextView[] terminateSubtitleRef = new TextView[1];
+        final Runnable[] armResetTaskRef = new Runnable[1];
+
+        final Runnable applyTerminateVisualState =
+                () -> {
+                    LinearLayout row = terminateRowRef[0];
+                    if (row == null) {
+                        return;
+                    }
+                    boolean armed = model.isTerminateArmed(SystemClock.uptimeMillis());
+                    int fillArgb = SessionActionsSheetModel.destructiveFillColor(isLight, armed);
+                    int textArgb = SessionActionsSheetModel.destructiveTextColor(isLight, armed);
+                    int borderArgb =
+                            SessionActionsSheetModel.destructiveBorderColor(isLight, armed);
+                    row.setBackground(
+                            TerminalUiKit.roundedSurface(fillArgb, dp(12), dp(1), borderArgb));
+                    if (terminateAccentRef[0] != null) {
+                        terminateAccentRef[0].setVisibility(armed ? View.GONE : View.VISIBLE);
+                    }
+                    String tLabel = SessionActionsSheetModel.terminateTitle(armed);
+                    String sLabel =
+                            SessionActionsSheetModel.terminateSubtitle(
+                                    armed, model.isLocalSession());
+                    if (terminateTitleRef[0] != null) {
+                        terminateTitleRef[0].setText(tLabel);
+                        terminateTitleRef[0].setTextColor(textArgb);
+                    }
+                    if (terminateSubtitleRef[0] != null) {
+                        terminateSubtitleRef[0].setText(sLabel);
+                        terminateSubtitleRef[0].setTextColor(
+                                armed ? SessionActionsSheetModel.DESTRUCTIVE_ARM_TEXT_ARGB : pal.textMuted);
+                    }
+                    row.setContentDescription(tLabel + ". " + sLabel);
+                };
+
+        armResetTaskRef[0] =
+                () -> {
+                    model.resetArm();
+                    applyTerminateVisualState.run();
+                };
+
+        final SessionActionsSheetModel.ActionSink sink =
+                new SessionActionsSheetModel.ActionSink() {
+                    @Override
+                    public void onRename(TerminalSessionModel target) {
+                        sheet.dismiss();
+                        showRenameChatDialog(target);
+                    }
+
+                    @Override
+                    public void onDetach(String sid) {
+                        host.onSessionStopDispatched(sid);
+                        keyDockController.cancelPendingSessionWireTasks(sid);
+                        wsClient.stopSession(sid, false);
+                        sheet.dismiss();
+                    }
+
+                    @Override
+                    public void onTerminate(String sid) {
+                        if (terminateRowRef[0] != null && armResetTaskRef[0] != null) {
+                            terminateRowRef[0].removeCallbacks(armResetTaskRef[0]);
+                            terminateRowRef[0].animate().cancel();
+                        }
+                        host.onSessionStopDispatched(sid);
+                        keyDockController.cancelPendingSessionWireTasks(sid);
+                        wsClient.stopSession(sid, true);
+                        if (LocalDeviceShellSession.isLocalSessionId(sid)) {
+                            AndroidRichFilePasteController.purgeLocalShellSessionAttachments(
+                                    activity.getCacheDir(), sid);
+                        }
+                        sheet.dismiss();
+                    }
+
+                    @Override
+                    public void onRemoveExited(String sid) {
+                        host.onSessionStopDispatched(sid);
+                        keyDockController.cancelPendingSessionWireTasks(sid);
+                        wsClient.removeExitedSessionLocal(sid);
+                        if (LocalDeviceShellSession.isLocalSessionId(sid)) {
+                            AndroidRichFilePasteController.purgeLocalShellSessionAttachments(
+                                    activity.getCacheDir(), sid);
+                        }
+                        host.persistWorkspaceSnapshotNow();
+                        sheet.dismiss();
+                    }
+
+                    @Override
+                    public void onCancel() {
+                        sheet.dismiss();
+                    }
+
+                    @Override
+                    public void onTerminateArmed() {
+                        applyTerminateVisualState.run();
+                        LinearLayout row = terminateRowRef[0];
+                        if (row != null) {
+                            row.removeCallbacks(armResetTaskRef[0]);
+                            row.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+                            CaliberTerminalMotion.ConfirmPulse.apply(row, reducedMotion);
+                            row.postDelayed(
+                                    armResetTaskRef[0],
+                                    SessionActionsSheetModel.TERMINATE_ARM_TIMEOUT_MS);
+                        }
+                    }
+                };
+
+        final List<SessionActionsSheetModel.ActionSpec> specs = model.actions();
+        final int dividerIdx = model.destructiveDividerIndex();
+        for (int i = 0; i < specs.size(); i++) {
+            final SessionActionsSheetModel.ActionSpec spec = specs.get(i);
+            if (i == dividerIdx) {
+                View divider = new View(activity);
+                divider.setBackgroundColor(SessionActionsSheetModel.dividerColor(isLight));
+                LinearLayout.LayoutParams divLp =
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+                divLp.topMargin = dp(10);
+                divLp.bottomMargin = dp(10);
+                card.addView(divider, divLp);
+            }
+
+            if (spec.kind == SessionActionsSheetModel.ActionKind.CANCEL) {
+                TextView cancelBtn =
+                        TerminalUiKit.createCompactBannerButton(
+                                activity,
+                                spec.title,
+                                pal.bgElevated,
+                                pal.textPrimary,
+                                SessionActionsSheetModel.borderColor(isLight));
+                cancelBtn.setClickable(true);
+                cancelBtn.setFocusable(true);
+                cancelBtn.setMinimumHeight(dp(spec.minHeightDp));
+                cancelBtn.setMinHeight(dp(spec.minHeightDp));
+                TerminalUiKit.applyPressedRipple(cancelBtn, pal, dp(12));
+                cancelBtn.setOnClickListener(
+                        v -> model.dispatch(spec.kind, SystemClock.uptimeMillis(), sink));
+                TerminalUiKit.addTopMarginView(card, cancelBtn, dp(12));
+                continue;
+            }
+
+            LinearLayout row = new LinearLayout(activity);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(spec.minHeightDp));
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.setPadding(dp(14), dp(10), dp(14), dp(10));
+
+            int rowFill =
+                    spec.destructive
+                            ? SessionActionsSheetModel.destructiveFillColor(isLight, false)
+                            : pal.bgElevated;
+            row.setBackground(
+                    TerminalUiKit.roundedSurface(
+                            rowFill, dp(12), dp(1), SessionActionsSheetModel.borderColor(isLight)));
+            TerminalUiKit.applyPressedRipple(row, pal, dp(12));
+
+            if (spec.destructive) {
+                View accentBar = new View(activity);
+                accentBar.setBackground(
+                        TerminalUiKit.roundedSurface(
+                                SessionActionsSheetModel.destructiveAccentBarColor(isLight),
+                                dp(2),
+                                0,
+                                0));
+                LinearLayout.LayoutParams barLp =
+                        new LinearLayout.LayoutParams(dp(3), dp(28));
+                barLp.setMarginEnd(dp(10));
+                row.addView(accentBar, barLp);
+                if (spec.kind == SessionActionsSheetModel.ActionKind.TERMINATE) {
+                    terminateAccentRef[0] = accentBar;
+                }
+            }
+
+            LinearLayout textCol = new LinearLayout(activity);
+            textCol.setOrientation(LinearLayout.VERTICAL);
+
+            TextView rowTitle = new TextView(activity);
+            rowTitle.setText(spec.title);
+            rowTitle.setTextColor(
+                    spec.destructive
+                            ? SessionActionsSheetModel.destructiveTextColor(isLight, false)
+                            : pal.textPrimary);
+            rowTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            rowTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            rowTitle.setSingleLine(true);
+            rowTitle.setEllipsize(TextUtils.TruncateAt.END);
+            textCol.addView(rowTitle);
+
+            TextView rowSubtitle = null;
+            if (spec.subtitle != null && !spec.subtitle.isEmpty()) {
+                rowSubtitle = new TextView(activity);
+                rowSubtitle.setText(spec.subtitle);
+                rowSubtitle.setTextColor(pal.textMuted);
+                rowSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                rowSubtitle.setSingleLine(true);
+                rowSubtitle.setEllipsize(TextUtils.TruncateAt.END);
+                TerminalUiKit.addTopMarginView(textCol, rowSubtitle, dp(2));
+            }
+            row.addView(
+                    textCol,
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.setContentDescription(
+                    spec.subtitle != null && !spec.subtitle.isEmpty()
+                            ? (spec.title + ". " + spec.subtitle)
+                            : spec.title);
+
+            if (spec.kind == SessionActionsSheetModel.ActionKind.TERMINATE) {
+                rowTitle.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+                terminateRowRef[0] = row;
+                terminateTitleRef[0] = rowTitle;
+                terminateSubtitleRef[0] = rowSubtitle;
+            }
+
+            row.setOnClickListener(
+                    v -> model.dispatch(spec.kind, SystemClock.uptimeMillis(), sink));
+            int topMarginDp = (i == 0) ? 14 : (i == dividerIdx ? 0 : 8);
+            TerminalUiKit.addTopMarginView(card, row, dp(topMarginDp));
         }
-        ThemePalette pal = host.currentPalette();
-        final AlertDialog[] stopDialogRef = new AlertDialog[1];
-        LinearLayout stopHeader =
-                TerminalUiKit.createModalHeaderRow(
-                        activity,
-                        pal,
-                        "Stop " + session.title() + "?",
-                        pal.textPrimary,
-                        pal.textPrimary,
-                        TextUtils.TruncateAt.END,
-                        "Close stop session dialog",
-                        v -> {
-                            if (stopDialogRef[0] != null) {
-                                stopDialogRef[0].dismiss();
-                            }
-                        });
-        stopHeader.setPadding(dp(20), dp(10), dp(8), dp(4));
-        AlertDialog dialog =
-                TerminalUiKit.newThemedAlertDialogBuilder(activity, pal)
-                        .setCustomTitle(stopHeader)
-                        .setMessage(
-                                "Session is currently running on workstation ("
-                                        + session.backend()
-                                        + " • "
-                                        + session.cwd()
-                                        + ").")
-                        .setPositiveButton(
-                                "Kill Terminal",
-                                (d, w) -> {
-                                    keyDockController.cancelPendingSessionWireTasks(sid);
-                                    wsClient.stopSession(sid, true);
-                                })
-                        .setNeutralButton(
-                                "Detach Only",
-                                (d, w) -> {
-                                    keyDockController.cancelPendingSessionWireTasks(sid);
-                                    wsClient.stopSession(sid, false);
-                                })
-                        .setNegativeButton("Cancel", null)
-                        .create();
-        stopDialogRef[0] = dialog;
-        host.showTrackedDialog(dialog);
+
+        sheet.setOnDismissListener(
+                d -> {
+                    if (terminateRowRef[0] != null) {
+                        if (armResetTaskRef[0] != null) {
+                            terminateRowRef[0].removeCallbacks(armResetTaskRef[0]);
+                        }
+                        terminateRowRef[0].animate().cancel();
+                    }
+                    model.resetArm();
+                });
+
+        final ScrollView actionScroll =
+                TerminalUiKit.wrapBottomSheetCardInScrollView(activity, card);
+        actionScroll.setOnApplyWindowInsetsListener(
+                (v, insets) -> {
+                    int navBottom = resolveBottomSystemInsetPx(insets);
+                    card.setPadding(padH, padTop, padH, basePadBottom + navBottom);
+                    return insets;
+                });
+        sheet.setContentView(actionScroll);
+        TerminalUiKit.styleBottomSheetWindow(sheet);
+        Window win = sheet.getWindow();
+        if (win != null) {
+            win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            WindowManager.LayoutParams wlp = win.getAttributes();
+            wlp.dimAmount = CaliberTerminalMotion.StagedFocusScrim.TARGET_ALPHA;
+            win.setAttributes(wlp);
+            win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        }
+        host.showTrackedDialog(sheet);
+        actionScroll.post(actionScroll::requestApplyInsets);
+        CaliberTerminalMotion.SharedElementMorph.applySheetExpand(card, dp(16), reducedMotion);
     }
 
     // -------------------------------------------------------------------------

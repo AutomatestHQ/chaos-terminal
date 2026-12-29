@@ -390,6 +390,7 @@ final class TerminalKeyDockController {
     private boolean lastTwoRowLine = false;
     private boolean lastRawLayoutMode = false;
     private boolean lastExpandHeaderRow = false;
+    private boolean lastIsLocalSession;
     private boolean lastImeSuppressCompose = false;
     private boolean suppressRawWatcher = false;
 
@@ -402,6 +403,7 @@ final class TerminalKeyDockController {
     private View composerDockTopBorder;
     private HorizontalScrollView primaryKeyStripScroll;
     private LinearLayout primaryKeyStripRow;
+    private View primaryStripDivider;
     private HorizontalScrollView specialKeysTrayScroll;
     private final List<View> trayVerticalDividers = new ArrayList<>(2);
     private ImageView backspaceIconKeyBtn;
@@ -1159,13 +1161,14 @@ final class TerminalKeyDockController {
         // Center Scrollable Primary Keys (expands to full-width flex row on >= 640dp desktop/landscape)
         primaryKeyStripScroll = new HorizontalScrollView(activity);
         primaryKeyStripScroll.setHorizontalScrollBarEnabled(false);
-        primaryKeyStripScroll.setHorizontalFadingEdgeEnabled(false);
+        primaryKeyStripScroll.setHorizontalFadingEdgeEnabled(true);
+        primaryKeyStripScroll.setFadingEdgeLength(dp(16));
         primaryKeyStripScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         primaryKeyStripScroll.setBackgroundColor(0x00000000);
         primaryKeyStripScroll.setFillViewport(true);
         primaryKeyStripScroll.setClipChildren(true);
-        primaryKeyStripScroll.setClipToPadding(true);
-        primaryKeyStripScroll.setPadding(0, 0, 0, 0);
+        primaryKeyStripScroll.setClipToPadding(false);
+        primaryKeyStripScroll.setPadding(0, 0, dp(6), 0);
         primaryKeyStripRow = new LinearLayout(activity);
         primaryKeyStripRow.setOrientation(LinearLayout.HORIZONTAL);
         primaryKeyStripRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1215,6 +1218,14 @@ final class TerminalKeyDockController {
         strip.addView(
                 primaryKeyStripScroll,
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        primaryStripDivider = new View(activity);
+        primaryStripDivider.setBackgroundColor(pal.divider);
+        LinearLayout.LayoutParams stripDivLp = new LinearLayout.LayoutParams(dp(1), dp(24));
+        stripDivLp.gravity = Gravity.CENTER_VERTICAL;
+        stripDivLp.setMarginStart(dp(4));
+        stripDivLp.setMarginEnd(dp(2));
+        strip.addView(primaryStripDivider, stripDivLp);
 
         fnTrayToggleBtn =
                 TerminalUiKit.createToolbarKeyButton(
@@ -1274,12 +1285,15 @@ final class TerminalKeyDockController {
                 !rawInputMode && TerminalUiKit.useTwoRowLineComposer(lastComposerScreenWidthDp);
         boolean hasDraftText = hasNonEmptyComposerDraft();
         boolean hasAttachments = !host.activeSessionAttachments().isEmpty();
-        boolean expandHeaderRow = twoRowLine && (imeVisible || hasDraftText || hasAttachments);
+        boolean isLocalSession = LocalDeviceShellSession.isLocalSessionId(host.activeSessionId());
+        boolean expandHeaderRow =
+                twoRowLine && (imeVisible || hasDraftText || hasAttachments || isLocalSession);
         if (composerLayoutInitialized
                 && lastTwoRowLine == twoRowLine
                 && lastRawLayoutMode == rawInputMode
                 && lastExpandHeaderRow == expandHeaderRow
-                && lastHasAttachments == hasAttachments) {
+                && lastHasAttachments == hasAttachments
+                && lastIsLocalSession == isLocalSession) {
             lastHadDraftText = hasDraftText;
             return;
         }
@@ -1289,6 +1303,7 @@ final class TerminalKeyDockController {
         lastTwoRowLine = twoRowLine;
         lastRawLayoutMode = rawInputMode;
         lastExpandHeaderRow = expandHeaderRow;
+        lastIsLocalSession = isLocalSession;
         int targetH = dp(TerminalUiKit.MIN_TOUCH_TARGET_DP);
         int pasteW = dp(TerminalUiKit.COMPOSER_LINE_PASTE_WIDTH_DP);
         int histW = dp(TerminalUiKit.COMPOSER_HISTORY_BUTTON_WIDTH_DP) * 2;
@@ -3056,7 +3071,8 @@ final class TerminalKeyDockController {
                 lineAttachBtn.setContentDescription("Attach files to session");
             }
         }
-        if (lastHasAttachments != (count > 0)) {
+        boolean isLocalSession = LocalDeviceShellSession.isLocalSessionId(host.activeSessionId());
+        if (lastHasAttachments != (count > 0) || lastIsLocalSession != isLocalSession) {
             syncComposerResponsiveLayout(lastComposerScreenWidthDp);
         }
         composerAttachmentTrayRow.removeAllViews();
@@ -3598,6 +3614,9 @@ final class TerminalKeyDockController {
         }
         if (composerDockTopBorder != null) {
             composerDockTopBorder.setBackgroundColor(pal.divider);
+        }
+        if (primaryStripDivider != null) {
+            primaryStripDivider.setBackgroundColor(pal.divider);
         }
         float density = activity.getResources().getDisplayMetrics().density;
         if (imeToggleBtn != null) {

@@ -498,6 +498,19 @@ def validate(repo_root: pathlib.Path) -> list[str]:
     if "tabular-nums slashed-zero" not in swift_code or ".monospacedDigit()" not in swift_code:
         errors.append(f"{APPLE_SWIFT.as_posix()}: missing tabular-nums slashed-zero typography contract")
 
+    # Unified single-sheet session actions model parity (#325)
+    for sym in (
+        "CaliberSessionActionKind",
+        "CaliberSessionActionsSheetModel",
+        "terminateArmTimeoutSeconds: Double = 4.0",
+        "dismissesImeOnOpen: Bool = true",
+        "launchesNestedDialog: Bool = false",
+    ):
+        if sym not in swift_code:
+            errors.append(f"{APPLE_SWIFT.as_posix()}: missing session actions parity symbol {sym}")
+    if "testUnifiedSessionActionsSheetContractParity" not in swift_test_code:
+        errors.append(f"{APPLE_SWIFT_TEST.as_posix()}: missing testUnifiedSessionActionsSheetContractParity")
+
     # TerminalUiKit live wiring check
     for sym in (
         "CaliberTerminalMotion",

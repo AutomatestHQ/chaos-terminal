@@ -2370,6 +2370,40 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
         self.assertGreaterEqual(cgg._wcag_contrast_ratio(0xFFFFFFFF, 0xFFE11D48), 4.69)
         self.assertLess(cgg._wcag_contrast_ratio(0xFFC4162A, 0xFF0F172A), 3.0)
 
+        # Negative 8: Unified single-sheet session actions (#325) and Caliber v2.1 0ms/400ms (#314) regressions caught.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            pkg = _copy_pkg(root)
+            drawer = pkg / "VerticalTabDrawerView.java"
+            drawer.write_text(
+                drawer.read_text(encoding="utf-8")
+                + '\nclass _Reg { int t = android.R.style.Theme_Material_Dialog_Alert; String s = "Close Session"; }\n',
+                encoding="utf-8",
+            )
+            copy_ctrl = pkg / "TerminalCopySheetController.java"
+            copy_ctrl.write_text(
+                copy_ctrl.read_text(encoding="utf-8")
+                .replace("dismissSoftKeyboardBeforeModal();", "")
+                .replace("SOFT_INPUT_STATE_ALWAYS_HIDDEN", "SOFT_INPUT_STATE_UNCHANGED"),
+                encoding="utf-8",
+            )
+            motion = pkg / "caliber" / "CaliberTerminalMotion.java"
+            motion.write_text(
+                motion.read_text(encoding="utf-8").replace("HIGH_FREQ_DURATION_MS = 0L", "HIGH_FREQ_DURATION_MS = 16L"),
+                encoding="utf-8",
+            )
+            comp = pkg / "caliber" / "CaliberTerminalComponents.java"
+            comp.write_text(
+                comp.read_text(encoding="utf-8").replace("LAUNCH_FANOUT_MAX_MS = 400L", "LAUNCH_FANOUT_MAX_MS = 650L"),
+                encoding="utf-8",
+            )
+            errs = cgg._check_caliber_v2_chrome_invariants(pkg_rel, _make_reader(root))
+            self.assertTrue(any("Theme_Material_Dialog_Alert" in e for e in errs), errs)
+            self.assertTrue(any("auto-dismiss IME" in e for e in errs), errs)
+            self.assertTrue(any("SOFT_INPUT_STATE_ALWAYS_HIDDEN" in e for e in errs), errs)
+            self.assertTrue(any("HIGH_FREQ_DURATION_MS = 0L" in e for e in errs), errs)
+            self.assertTrue(any("LAUNCH_FANOUT_MAX_MS must be <= 400L" in e for e in errs), errs)
+
     def test_ci_and_security_audit_macos_concurrency_and_swiftpm_hardening(self) -> None:
         ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         sec_yml = (REPO_ROOT / ".github" / "workflows" / "security-audit.yml").read_text(encoding="utf-8")

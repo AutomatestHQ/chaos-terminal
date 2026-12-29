@@ -367,6 +367,9 @@ final class TerminalKeyWireSupport {
         if (s == null) {
             return false;
         }
+        if (LocalDeviceShellSession.isLocalSessionId(s.sessionId())) {
+            return s.buffer().bracketedPasteMode();
+        }
         if (s.buffer().bracketedPasteMode()) {
             return true;
         }
