@@ -368,6 +368,7 @@ public struct CaliberActionButton: View {
     public let isPrimary: Bool
     public let containerPrimaryCtaCount: Int
     public let state: CaliberComponentState
+    public let applyDisabledOpacity: Bool
     public let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -377,34 +378,43 @@ public struct CaliberActionButton: View {
         isPrimary: Bool = true,
         containerPrimaryCtaCount: Int,
         state: CaliberComponentState = .default,
+        applyDisabledOpacity: Bool = true,
         action: @escaping () -> Void
     ) {
         CaliberTerminalMotion.HicksProgressiveDisclosure.requireSinglePrimaryCta(
             containerPrimaryCtaCount
         )
+        precondition(
+            !isPrimary
+                || containerPrimaryCtaCount
+                    == CaliberTerminalMotion.HicksProgressiveDisclosure.primaryCtaMax,
+            "Hick's Law violation: primary button requires containerPrimaryCtaCount=\(CaliberTerminalMotion.HicksProgressiveDisclosure.primaryCtaMax), got \(containerPrimaryCtaCount)"
+        )
         self.title = title
         self.isPrimary = isPrimary
         self.containerPrimaryCtaCount = containerPrimaryCtaCount
         self.state = state
+        self.applyDisabledOpacity = applyDisabledOpacity
         self.action = action
     }
 
     public var body: some View {
         let pal = CaliberPalette(colorScheme: colorScheme)
+        let usePrimaryFill = isPrimary && state != .error
         Button(action: action) {
             HStack(spacing: 8) {
                 if state == .loading { ProgressView().controlSize(.small) }
                 Text(title)
                     .font(.system(size: 14, weight: .semibold))
             }
-            .foregroundStyle(isPrimary ? Color.white : (state == .error ? pal.errorText : pal.ink))
+            .foregroundStyle(usePrimaryFill ? Color.white : (state == .error ? pal.errorText : pal.ink))
             .padding(.horizontal, 16)
             .frame(
                 minWidth: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt,
                 minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt
             )
             .background(
-                isPrimary ? pal.cta : pal.l1Surface,
+                usePrimaryFill ? pal.cta : pal.l1Surface,
                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
             .overlay(
@@ -412,14 +422,18 @@ public struct CaliberActionButton: View {
                     .stroke(
                         state == .focusVisible
                             ? pal.focusRing
-                            : (isPrimary ? Color.clear : (state == .error ? pal.errorText : pal.border)),
-                        lineWidth: state == .focusVisible ? 2 : (isPrimary ? 0 : 1)
+                            : (usePrimaryFill ? Color.clear : (state == .error ? pal.errorText : pal.border)),
+                        lineWidth: state == .focusVisible ? 2 : (usePrimaryFill ? 0 : 1)
                     )
             )
         }
         .buttonStyle(.plain)
         .disabled(state == .disabled || state == .loading)
-        .opacity(state == .disabled ? 0.55 : (state == .active ? 0.88 : 1.0))
+        .opacity(
+            state == .disabled
+                ? (applyDisabledOpacity ? 0.55 : 1.0)
+                : (state == .active ? 0.88 : 1.0)
+        )
         .animation(
             reduceMotion
                 ? nil
@@ -572,8 +586,13 @@ public struct CaliberSharedModalSheet<Content: View>: View {
         .background(pal.l1Surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(state == .error ? pal.errorText : pal.border, lineWidth: 1)
+                .stroke(
+                    state == .error ? pal.errorText : (state == .focusVisible ? pal.focusRing : pal.border),
+                    lineWidth: state == .focusVisible ? 2 : 1
+                )
         )
+        .disabled(state == .disabled || state == .loading)
+        .opacity(state == .disabled ? 0.55 : 1.0)
         .animation(
             reduceMotion
                 ? nil
@@ -626,7 +645,7 @@ public struct CaliberSegmentedSwitch: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(state == .error ? pal.errorText : pal.border, lineWidth: 1)
         )
-        .disabled(state == .disabled)
+        .disabled(state == .disabled || state == .loading)
         .opacity(state == .disabled ? 0.55 : 1.0)
     }
 }
@@ -676,11 +695,17 @@ public struct CaliberDisclosurePanel<Content: View>: View {
     public var body: some View {
         let pal = CaliberPalette(colorScheme: colorScheme)
         CaliberCardSurface(tier: 1, containerPrimaryCtaCount: containerPrimaryCtaCount, state: state) {
-            DisclosureGroup(label, isExpanded: $isExpanded) {
+            DisclosureGroup(isExpanded: $isExpanded) {
                 content.padding(.top, 8)
+            } label: {
+                HStack(spacing: 8) {
+                    if state == .loading { ProgressView().controlSize(.small) }
+                    Text(label)
+                }
             }
             .foregroundStyle(state == .error ? pal.errorText : pal.ink)
             .frame(minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt)
+            .disabled(state == .disabled || state == .loading)
             .transaction { tx in
                 if reduceMotion {
                     tx.animation = nil
@@ -729,8 +754,12 @@ public struct CaliberToastBanner: View {
         .background(pal.l1Surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(state == .error ? pal.errorText : pal.border, lineWidth: 1)
+                .stroke(
+                    state == .error ? pal.errorText : (state == .focusVisible ? pal.focusRing : pal.border),
+                    lineWidth: state == .focusVisible ? 2 : 1
+                )
         )
+        .opacity(state == .disabled ? 0.55 : 1.0)
     }
 }
 
@@ -790,7 +819,7 @@ public struct CaliberSearchCommandBar: View {
                     tx.animation = nil
                 }
         }
-        .disabled(state == .disabled)
+        .disabled(state == .disabled || state == .loading)
         .opacity(state == .disabled ? 0.55 : 1.0)
     }
 }
@@ -851,6 +880,13 @@ public struct CaliberEmptyErrorState: View {
         CaliberTerminalMotion.HicksProgressiveDisclosure.requireSinglePrimaryCta(
             containerPrimaryCtaCount
         )
+        let hasPrimaryCta = !(ctaTitle ?? "").isEmpty
+        precondition(
+            !hasPrimaryCta
+                || containerPrimaryCtaCount
+                    == CaliberTerminalMotion.HicksProgressiveDisclosure.primaryCtaMax,
+            "Hick's Law violation: primary CTA requires containerPrimaryCtaCount=\(CaliberTerminalMotion.HicksProgressiveDisclosure.primaryCtaMax), got \(containerPrimaryCtaCount)"
+        )
         self.title = title
         self.message = message
         self.ctaTitle = ctaTitle
@@ -877,6 +913,7 @@ public struct CaliberEmptyErrorState: View {
                         isPrimary: true,
                         containerPrimaryCtaCount: containerPrimaryCtaCount,
                         state: state,
+                        applyDisabledOpacity: false,
                         action: onAction
                     )
                 }

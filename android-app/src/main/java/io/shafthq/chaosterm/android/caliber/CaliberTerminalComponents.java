@@ -414,8 +414,19 @@ public final class CaliberTerminalComponents {
             int containerPrimaryCtaCount,
             boolean isLight,
             ComponentState state) {
-        CaliberTerminalMotion.HicksProgressiveDisclosure.requireSinglePrimaryCta(
-                containerPrimaryCtaCount);
+        if (primary) {
+            if (containerPrimaryCtaCount
+                    != CaliberTerminalMotion.HicksProgressiveDisclosure.PRIMARY_CTA_MAX) {
+                throw new IllegalArgumentException(
+                        "Hick's Law violation: primary button requires containerPrimaryCtaCount="
+                                + CaliberTerminalMotion.HicksProgressiveDisclosure.PRIMARY_CTA_MAX
+                                + ", got "
+                                + containerPrimaryCtaCount);
+            }
+        } else {
+            CaliberTerminalMotion.HicksProgressiveDisclosure.requireSinglePrimaryCta(
+                    containerPrimaryCtaCount);
+        }
         StateStyle style =
                 resolveStateStyle(
                         primary
@@ -491,6 +502,26 @@ public final class CaliberTerminalComponents {
             int containerPrimaryCtaCount,
             boolean isLight,
             ComponentState state) {
+        return createCardSurface(
+                context,
+                tier,
+                innerRadiusDp,
+                paddingDp,
+                containerPrimaryCtaCount,
+                isLight,
+                state,
+                true);
+    }
+
+    private static LinearLayout createCardSurface(
+            Context context,
+            int tier,
+            int innerRadiusDp,
+            int paddingDp,
+            int containerPrimaryCtaCount,
+            boolean isLight,
+            ComponentState state,
+            boolean showCardSpinner) {
         CaliberTerminalMotion.HicksProgressiveDisclosure.requireSinglePrimaryCta(
                 containerPrimaryCtaCount);
         StateStyle style =
@@ -502,7 +533,7 @@ public final class CaliberTerminalComponents {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(padPx, padPx, padPx, padPx);
         applyContainerState(card, style, density, outerRadiusDp);
-        if (style.showSpinner) {
+        if (showCardSpinner && style.showSpinner) {
             card.addView(createSpinner(context, density));
         }
         return card;
@@ -653,7 +684,8 @@ public final class CaliberTerminalComponents {
         int minPx = minTouchPx(density);
         String safeLabel = label != null ? label : "";
 
-        LinearLayout panel = createCardSurface(context, 1, 8, 12, containerPrimaryCtaCount, isLight, state);
+        LinearLayout panel =
+                createCardSurface(context, 1, 8, 12, containerPrimaryCtaCount, isLight, state, false);
         LinearLayout header = new LinearLayout(context);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -810,6 +842,7 @@ public final class CaliberTerminalComponents {
         input.setMinimumHeight(minPx);
         input.setPadding(dpPx(density, 12), dpPx(density, 8), dpPx(density, 12), dpPx(density, 8));
         applyContainerState(input, style, density, 12.0f);
+        input.setAlpha(1.0f);
         LinearLayout.LayoutParams inputLp =
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -879,8 +912,20 @@ public final class CaliberTerminalComponents {
             boolean isLight,
             ComponentState state,
             View.OnClickListener onAction) {
-        CaliberTerminalMotion.HicksProgressiveDisclosure.requireSinglePrimaryCta(
-                containerPrimaryCtaCount);
+        boolean hasPrimaryCta = ctaLabel != null && !ctaLabel.isEmpty();
+        if (hasPrimaryCta) {
+            if (containerPrimaryCtaCount
+                    != CaliberTerminalMotion.HicksProgressiveDisclosure.PRIMARY_CTA_MAX) {
+                throw new IllegalArgumentException(
+                        "Hick's Law violation: primary CTA requires containerPrimaryCtaCount="
+                                + CaliberTerminalMotion.HicksProgressiveDisclosure.PRIMARY_CTA_MAX
+                                + ", got "
+                                + containerPrimaryCtaCount);
+            }
+        } else {
+            CaliberTerminalMotion.HicksProgressiveDisclosure.requireSinglePrimaryCta(
+                    containerPrimaryCtaCount);
+        }
         ComponentState effectiveState =
                 state != null ? state : (isError ? ComponentState.ERROR : ComponentState.EMPTY);
         StateStyle style =
@@ -927,6 +972,7 @@ public final class CaliberTerminalComponents {
                             containerPrimaryCtaCount,
                             isLight,
                             effectiveState);
+            cta.setAlpha(1.0f);
             cta.setOnClickListener(onAction);
             LinearLayout.LayoutParams ctaLp =
                     new LinearLayout.LayoutParams(

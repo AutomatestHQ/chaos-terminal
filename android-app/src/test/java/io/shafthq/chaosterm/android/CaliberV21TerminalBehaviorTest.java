@@ -114,6 +114,10 @@ public final class CaliberV21TerminalBehaviorTest {
 
         Assertions.assertThatThrownBy(() ->
                 CaliberTerminalComponents.createActionButton(
+                        null, "Save", true, 0, false, ComponentState.DEFAULT))
+                .isInstanceOf(IllegalArgumentException.class);
+        Assertions.assertThatThrownBy(() ->
+                CaliberTerminalComponents.createActionButton(
                         null, "Save", true, 2, false, ComponentState.DEFAULT))
                 .isInstanceOf(IllegalArgumentException.class);
         Assertions.assertThatThrownBy(() ->
@@ -127,6 +131,10 @@ public final class CaliberV21TerminalBehaviorTest {
         Assertions.assertThatThrownBy(() ->
                 CaliberTerminalComponents.createDisclosurePanel(
                         null, "Details", 2, false, ComponentState.DEFAULT, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        Assertions.assertThatThrownBy(() ->
+                CaliberTerminalComponents.createEmptyErrorState(
+                        null, "Empty", "None", "Retry", 0, true, false, ComponentState.ERROR, null))
                 .isInstanceOf(IllegalArgumentException.class);
         Assertions.assertThatThrownBy(() ->
                 CaliberTerminalComponents.createEmptyErrorState(
