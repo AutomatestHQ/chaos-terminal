@@ -268,8 +268,8 @@ class InstallAndSignTests(unittest.TestCase):
         self.assertIn("scripts/install_companion_and_mobile.sh", readme)
         self.assertIn("scripts\\install_companion_and_mobile.ps1", readme)
         self.assertIn("scripts/install_and_sign.py", readme)
-        self.assertIn("Single-Line Deterministic Command", readme)
-        self.assertIn("Single-Line Baby-Steps Agentic Prompt", readme)
+        self.assertIn("### Deterministic (1-liner)", readme)
+        self.assertIn("### Agentic (1-liner)", readme)
         self.assertIn("xtool devices --no-wait", readme)
         self.assertIn("no `Xcode.xip` required", readme)
 
