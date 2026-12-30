@@ -72,6 +72,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Pure Android Framework (API 29–35, zero AndroidX) 5-surface rich image & file paste controller with CWE-610 firewall. */
 final class AndroidRichFilePasteController {
@@ -87,15 +89,49 @@ final class AndroidRichFilePasteController {
   static final int CELLULAR_JPEG_QUALITY = 82;
   static final int CELLULAR_MAX_DECODE_PIXELS = 8_000_000;
   private static final long PILL_HOLD_MS = 2_600L;
-  static final long ACK_TIMEOUT_MIN_MS = 15_000L;
-  static final long ACK_TIMEOUT_MAX_MS = 45_000L;
-  private static final long ACK_TIMEOUT_MS = ACK_TIMEOUT_MIN_MS;
+  static final long ACK_TIMEOUT_MIN_MS = 30_000L;
+  static final long ACK_TIMEOUT_MAX_MS = 180_000L;
+  static final long ACK_TIMEOUT_BANDWIDTH_FLOOR_BPS = 32_768L;
+  static final int MAX_INFLIGHT_CHUNKS = 3;
+  static final int LOCAL_BUFFERED_PROGRESS_CAP_PCT =
+      PendingAttachmentTrayState.LOCAL_BUFFERED_PROGRESS_CAP_PCT;
+  static final int DAEMON_PROGRESS_CAP_PCT =
+      PendingAttachmentTrayState.DAEMON_PROGRESS_CAP_PCT;
+  static final int VERIFYING_PROGRESS_PCT =
+      PendingAttachmentTrayState.VERIFYING_PROGRESS_PCT;
+  static final long READY_WAIT_TIMEOUT_MS = 2_000L;
+  static final long PROGRESS_PROBE_TIMEOUT_MS = 4_000L;
+  static final long LEGACY_CHUNK_PACE_MS = 25L;
+  private static final int LEGACY_TIMEOUT_REFRESH_CHUNK_STRIDE = 16;
 
   static long computeAdaptiveAckTimeoutMs(long observedPingRttMs, int batchFileCount) {
+    return computeAdaptiveAckTimeoutMs(observedPingRttMs, batchFileCount, 0L);
+  }
+
+  static long computeAdaptiveAckTimeoutMs(
+      long observedPingRttMs, int batchFileCount, long totalBatchBytes) {
     long safeRtt = Math.max(0L, Math.min(observedPingRttMs, 10_000L));
     long extraFiles = Math.max(0L, Math.min((long) batchFileCount - 1L, 16L));
-    long scaled = ACK_TIMEOUT_MIN_MS + safeRtt * 12L + extraFiles * 3_000L;
+    long safeBytes = Math.max(0L, Math.min(totalBatchBytes, FilePasteWireProtocol.MAX_CONFIGURABLE_FILE_BYTES));
+    long bytesAllowanceMs = (safeBytes / ACK_TIMEOUT_BANDWIDTH_FLOOR_BPS) * 1_000L;
+    long scaled = ACK_TIMEOUT_MIN_MS + safeRtt * 12L + extraFiles * 3_000L + bytesAllowanceMs;
     return Math.max(ACK_TIMEOUT_MIN_MS, Math.min(ACK_TIMEOUT_MAX_MS, scaled));
+  }
+
+  static int computeLocalBufferedPct(long localSentBytes, long totalBytes) {
+    if (totalBytes <= 0L || localSentBytes <= 0L) return 0;
+    long clamped = Math.min(localSentBytes, totalBytes);
+    return (int) Math.min(
+        LOCAL_BUFFERED_PROGRESS_CAP_PCT,
+        (clamped * LOCAL_BUFFERED_PROGRESS_CAP_PCT) / totalBytes);
+  }
+
+  static int computeDaemonConfirmedPct(long daemonBytes, long totalBytes) {
+    if (totalBytes <= 0L || daemonBytes <= 0L) return 0;
+    long clamped = Math.min(daemonBytes, totalBytes);
+    return (int) Math.min(
+        DAEMON_PROGRESS_CAP_PCT,
+        (clamped * DAEMON_PROGRESS_CAP_PCT) / totalBytes);
   }
   private static final long PROGRESS_NOTIFY_THROTTLE_MS = 80L;
   private static final int THUMBNAIL_MAX_DIM_PX = 96;
@@ -143,10 +179,12 @@ final class AndroidRichFilePasteController {
   private final Set<String> thumbnailInFlight = ConcurrentHashMap.newKeySet();
   private final Set<String> thumbnailFailed = ConcurrentHashMap.newKeySet();
   private final Map<String, PendingAck> pendingAcks = new ConcurrentHashMap<>();
-  private final Set<Runnable> pendingAckTimeouts = ConcurrentHashMap.newKeySet();
+  private final Object batchTimeoutLock = new Object();
+  private final Map<String, Runnable> batchTimeoutTasks = new ConcurrentHashMap<>();
   private final List<Uri> queuedShareUris = new ArrayList<>();
   private String queuedSharePlainText = null;
   private volatile ActiveJob activeJob = null;
+  private volatile String activeUploadBatchId = null;
   private volatile String pillLabel = "";
   private volatile long lastProgressNotifyUptimeMs = 0L;
   private final Runnable clearPill;
@@ -166,13 +204,18 @@ final class AndroidRichFilePasteController {
     this.mainHandler = Objects.requireNonNull(mainHandler);
     this.host = Objects.requireNonNull(host);
     this.trayState = Objects.requireNonNull(trayState);
-    this.clearPill = () -> { if (activeJob == null) { pillLabel = ""; this.host.onPastePillStateChanged(); } };
+    this.clearPill = () -> {
+      if (activeJob == null && activeUploadBatchId == null) {
+        pillLabel = "";
+        this.host.onPastePillStateChanged();
+      }
+    };
   }
 
   static boolean emitsSigwinch() { return false; }
   boolean hasActiveStatusPill() { return !pillLabel.isEmpty(); }
   String activeStatusPillLabel() { return pillLabel; }
-  boolean isUploadInFlight() { return activeJob != null; }
+  boolean isUploadInFlight() { return activeJob != null || activeUploadBatchId != null; }
 
   List<PendingAttachmentTrayState.PendingAttachment> attachmentsForSession(String sessionId) {
     return trayState.itemsForSession(sessionId);
@@ -313,7 +356,7 @@ final class AndroidRichFilePasteController {
     if (!Objects.equals(item.sessionId(), sid)) {
       toast("Switched session; reopen attachment in original session"); return false;
     }
-    if (this.activeJob != null) {
+    if (isUploadInFlight()) {
       toast("File paste in progress (tap top pill to cancel)"); return false;
     }
     if (item.localUriString().isEmpty()) {
@@ -395,7 +438,10 @@ final class AndroidRichFilePasteController {
 
   private void cancelSingleTransferIfActive(PendingAttachmentTrayState.PendingAttachment item) {
     String tid = item.transferId();
-    pendingAcks.remove(tid);
+    PendingAck removedAck = pendingAcks.remove(tid);
+    if (removedAck != null) {
+      removedAck.window.cancel();
+    }
     ActiveJob cur = this.activeJob;
     if (cur != null && cur.tids.contains(tid)) {
       cur.cancelledTransferIds.add(tid);
@@ -408,7 +454,11 @@ final class AndroidRichFilePasteController {
       wsClient.sendFilePasteFrame(
           "c-" + tid, item.sessionId(), FilePasteWireProtocol.encodeCancel(tid, "user_removed"), null);
     }
-    if (this.activeJob == null && pendingAcks.isEmpty() && pillLabel.startsWith("↑")) {
+    if (removedAck != null) {
+      finishBatchIfNoPendingAcks(removedAck.bid);
+    }
+    if (this.activeJob == null && this.activeUploadBatchId == null && pendingAcks.isEmpty()
+        && pillLabel.startsWith("↑")) {
       mainHandler.removeCallbacks(clearPill);
       pillLabel = "";
       host.onPastePillStateChanged();
@@ -500,19 +550,29 @@ final class AndroidRichFilePasteController {
 
   void cancelActiveUpload() {
     ActiveJob cur = this.activeJob;
-    if (cur == null) return;
-    cur.cancelled.set(true);
-    String tid = cur.tid;
-    if (!tid.isEmpty()) {
-      pendingAcks.remove(tid);
-      trayState.markFailed(tid, "CANCELLED");
-      wsClient.sendFilePasteFrame("c-" + tid, cur.sid, FilePasteWireProtocol.encodeCancel(tid, "user_cancelled"), null);
+    String batchToCancel = cur != null ? cur.bid : this.activeUploadBatchId;
+    if (cur == null && batchToCancel == null) return;
+    if (cur != null) {
+      cur.cancelled.set(true);
+      String tid = cur.tid;
+      if (!tid.isEmpty()) {
+        PendingAck rm = pendingAcks.remove(tid);
+        if (rm != null) rm.window.cancel();
+        trayState.markFailed(tid, "CANCELLED");
+        wsClient.sendFilePasteFrame("c-" + tid, cur.sid, FilePasteWireProtocol.encodeCancel(tid, "user_cancelled"), null);
+      }
+      failAndRemovePendingAcksForBatch(cur.bid, "CANCELLED", true);
+      for (String batchTid : cur.tids) {
+        trayState.markFailed(batchTid, "CANCELLED");
+      }
+      this.activeJob = null;
+    } else {
+      failAndRemovePendingAcksForBatch(batchToCancel, "CANCELLED", true);
     }
-    failAndRemovePendingAcksForBatch(cur.bid, "CANCELLED");
-    for (String batchTid : cur.tids) {
-      trayState.markFailed(batchTid, "CANCELLED");
+    cancelBatchIdleTimeout(batchToCancel);
+    if (Objects.equals(this.activeUploadBatchId, batchToCancel)) {
+      this.activeUploadBatchId = null;
     }
-    this.activeJob = null;
     notifyTrayChangedOnMain();
     showTransientPill("✕ File paste cancelled");
   }
@@ -526,6 +586,11 @@ final class AndroidRichFilePasteController {
     if (cur != null) {
       cur.cancelled.set(true);
       this.activeJob = null;
+    }
+    this.activeUploadBatchId = null;
+    cancelAllBatchIdleTimeouts();
+    for (PendingAck ack : new ArrayList<>(pendingAcks.values())) {
+      ack.window.cancel();
     }
     pendingAcks.clear();
     if (clearQueuedShares) {
@@ -541,6 +606,7 @@ final class AndroidRichFilePasteController {
       }
     } else {
       trayState.markAllUploadingFailed(null, "DISCONNECTED");
+      trayState.invalidateTimedOutRescue();
     }
     mainHandler.removeCallbacks(clearPill);
     if (!pillLabel.isEmpty()) {
@@ -552,10 +618,7 @@ final class AndroidRichFilePasteController {
 
   void shutdownCleanup() {
     shuttingDown.set(true);
-    for (Runnable timeoutTask : new ArrayList<>(pendingAckTimeouts)) {
-      mainHandler.removeCallbacks(timeoutTask);
-    }
-    pendingAckTimeouts.clear();
+    cancelAllBatchIdleTimeouts();
     onConnectionLostOrReset(true);
     executor.shutdownNow();
     previewExecutor.shutdownNow();
@@ -697,8 +760,12 @@ final class AndroidRichFilePasteController {
       String errCode = FilePasteWireProtocol.str(m, "code");
       if (errCode.isEmpty()) errCode = "ERROR";
       PendingAck rm = pendingAcks.remove(tid);
+      if (rm != null) {
+        rm.window.cancel();
+      }
       ActiveJob cur = this.activeJob;
       if (cur != null && cur.isTransferCancelled(tid)) {
+        if (rm != null) finishBatchIfNoPendingAcks(rm.bid);
         return;
       }
       if (rm == null && !trayState.containsTransferId(tid)) {
@@ -707,42 +774,131 @@ final class AndroidRichFilePasteController {
       trayState.markFailed(tid, errCode);
       if (rm != null && cur != null && cur.bid.equals(rm.bid)) {
         cur.cancelled.set(true);
-        failAndRemovePendingAcksForBatch(cur.bid, errCode);
+        failAndRemovePendingAcksForBatch(cur.bid, errCode, false);
         for (String batchTid : cur.tids) {
           trayState.markFailed(batchTid, errCode);
         }
         this.activeJob = null;
+        cancelBatchIdleTimeout(cur.bid);
+        if (Objects.equals(this.activeUploadBatchId, cur.bid)) {
+          this.activeUploadBatchId = null;
+        }
+      } else if (rm != null) {
+        finishBatchIfNoPendingAcks(rm.bid);
       }
       notifyTrayChangedOnMain();
       showTransientPill("✕ Paste failed: " + errCode);
       return;
     }
-    if (!FilePasteWireProtocol.OP_ACK.equals(op) || !FilePasteWireProtocol.PHASE_COMMITTED.equals(FilePasteWireProtocol.str(m, "phase"))) return;
-    PendingAck ctx = pendingAcks.remove(tid);
-    if (ctx == null) {
+    if (!FilePasteWireProtocol.OP_ACK.equals(op)) return;
+    String phase = FilePasteWireProtocol.str(m, "phase");
+    if (FilePasteWireProtocol.PHASE_READY.equals(phase)) {
+      PendingAck ctx = pendingAcks.get(tid);
+      if (ctx == null) return;
+      if (sid != null && !sid.isEmpty() && !Objects.equals(ctx.sid, sid)) return;
+      ActiveJob curReady = this.activeJob;
+      if (curReady != null && curReady.isTransferCancelled(tid)) return;
+      ctx.window.onReadyAck();
+      rescheduleBatchIdleTimeout(ctx.bid);
       return;
     }
-    ActiveJob curAck = this.activeJob;
-    if (curAck != null && curAck.isTransferCancelled(tid)) {
+    if (FilePasteWireProtocol.PHASE_PROGRESS.equals(phase)) {
+      PendingAck ctx = pendingAcks.get(tid);
+      if (ctx == null) return;
+      if (sid != null && !sid.isEmpty() && !Objects.equals(ctx.sid, sid)) return;
+      ActiveJob curProg = this.activeJob;
+      if (curProg != null && curProg.isTransferCancelled(tid)) return;
+      long daemonBytes = FilePasteWireProtocol.lnum(m, "totalBytes", -1L);
+      int chunkSeq = FilePasteWireProtocol.num(m, "chunkSeq", -1);
+      ctx.window.onProgressAck(chunkSeq);
+      rescheduleBatchIdleTimeout(ctx.bid);
+      int pct;
+      long dispBytes;
+      long maxBytes;
+      boolean verifying;
+      synchronized (ctx) {
+        ctx.daemonProgressObserved = true;
+        if (daemonBytes > ctx.daemonConfirmedBytes) {
+          ctx.daemonConfirmedBytes = daemonBytes;
+        }
+        if (ctx.daemonConfirmedBytes > ctx.displayedBytes) {
+          ctx.displayedBytes = ctx.daemonConfirmedBytes;
+        }
+        if (!ctx.verifying && ctx.totalBytes > 0L) {
+          int candidate = computeDaemonConfirmedPct(ctx.daemonConfirmedBytes, ctx.totalBytes);
+          if (candidate > ctx.monotonicPct) {
+            ctx.monotonicPct = candidate;
+          }
+        }
+        pct = ctx.monotonicPct;
+        dispBytes = ctx.displayedBytes;
+        maxBytes = ctx.totalBytes;
+        verifying = ctx.verifying;
+      }
+      if (ctx.trayItem && trayState.advanceProgressMonotonic(tid, pct)) {
+        notifyTrayProgressThrottled(pct >= DAEMON_PROGRESS_CAP_PCT);
+      }
+      if (curProg == null || tid.equals(curProg.tid)) {
+        setLivePillForTransfer(
+            ctx.bid,
+            tid,
+            pct,
+            verifying,
+            formatUploadPillLabel(
+                ctx.fileName, ctx.batchIndex + 1, ctx.batchCount, pct, dispBytes, maxBytes, verifying));
+      }
       return;
     }
+    if (!FilePasteWireProtocol.PHASE_COMMITTED.equals(phase)) return;
     String remotePath = FilePasteWireProtocol.str(m, "remotePath");
     String shellArg = FilePasteWireProtocol.str(m, "formattedShellArg");
     boolean fellBackFromCwd = FilePasteWireProtocol.bool(m, "fellBackFromCwd");
+    PendingAck ctx = pendingAcks.get(tid);
+    if (ctx == null) {
+      PendingAttachmentTrayState.PendingAttachment rescued =
+          trayState.rescueTimedOutCommit(tid, sid, remotePath, shellArg, fellBackFromCwd);
+      if (rescued != null) {
+        notifyTrayChangedOnMain();
+        if (this.activeUploadBatchId == null && this.activeJob == null) {
+          showTransientPill(formatCommittedPillLabel(remotePath, fellBackFromCwd, rescued.stageOnly()));
+        }
+      }
+      return;
+    }
+    if (sid != null && !sid.isEmpty() && !Objects.equals(ctx.sid, sid)) {
+      return;
+    }
+    if (!pendingAcks.remove(tid, ctx)) {
+      return;
+    }
+    ctx.window.onCommitted();
+    ActiveJob curAck = this.activeJob;
+    if (curAck != null && curAck.isTransferCancelled(tid)) {
+      finishBatchIfNoPendingAcks(ctx.bid);
+      return;
+    }
     boolean stageOnly = ctx.stageOnly;
     if (ctx.trayItem) {
       boolean missingShellArg = !stageOnly && shellArg.trim().isEmpty();
       trayState.markCommitted(tid, remotePath, shellArg, fellBackFromCwd, stageOnly);
       notifyTrayChangedOnMain();
+      finishBatchIfNoPendingAcks(ctx.bid);
       if (missingShellArg) {
-        showTransientPill("✕ Paste failed: MISSING_SHELL_ARG");
+        if (this.activeUploadBatchId == null) {
+          showTransientPill("✕ Paste failed: MISSING_SHELL_ARG");
+        }
         return;
       }
-    } else if (ctx.toComposer && !ctx.stageOnly && !shellArg.isEmpty()
-        && Objects.equals(ctx.sid, host.activeSessionId())) {
-      host.insertFormattedPathIntoComposer(shellArg + " ");
+    } else {
+      if (ctx.toComposer && !ctx.stageOnly && !shellArg.isEmpty()
+          && Objects.equals(ctx.sid, host.activeSessionId())) {
+        host.insertFormattedPathIntoComposer(shellArg + " ");
+      }
+      finishBatchIfNoPendingAcks(ctx.bid);
     }
-    showTransientPill(formatCommittedPillLabel(remotePath, fellBackFromCwd, stageOnly));
+    if (this.activeUploadBatchId == null) {
+      showTransientPill(formatCommittedPillLabel(remotePath, fellBackFromCwd, stageOnly));
+    }
   }
 
   static String formatCommittedPillLabel(String remotePath, boolean fellBackFromCwd, boolean stageOnly) {
@@ -779,7 +935,7 @@ final class AndroidRichFilePasteController {
       if (onRelease != null) onRelease.run();
       toast("Connect to a terminal session before pasting files"); return false;
     }
-    if (this.activeJob != null) {
+    if (isUploadInFlight()) {
       if (onRelease != null) onRelease.run();
       toast("File paste in progress (tap top pill to cancel)"); return false;
     }
@@ -834,7 +990,8 @@ final class AndroidRichFilePasteController {
       Runnable onRelease) {
     final ActiveJob job = new ActiveJob(sid, bid, tids);
     this.activeJob = job;
-    setLivePill(job, "↑ Preparing " + opened.size() + " file(s) · Tap to cancel");
+    this.activeUploadBatchId = bid;
+    setLivePillForBatch(bid, "↑ Preparing " + opened.size() + " file(s) · Tap to cancel");
     final AtomicInteger releaseRefs = onRelease != null ? new AtomicInteger(1) : null;
     final Runnable decRelease =
         (onRelease != null && releaseRefs != null)
@@ -856,8 +1013,9 @@ final class AndroidRichFilePasteController {
           for (Opened s : opened) s.close();
           if (decRelease != null) decRelease.run();
           if (this.activeJob == job) this.activeJob = null;
-          boolean anyPending = scheduleBatchAckTimeoutIfPending(job.bid);
+          boolean anyPending = rescheduleBatchIdleTimeout(job.bid);
           if (!anyPending) {
+            finishBatchIfNoPendingAcks(job.bid);
             clearLivePillIfStillUploading();
           }
         }
@@ -876,6 +1034,7 @@ final class AndroidRichFilePasteController {
       }
       if (!addedItems.isEmpty()) notifyTrayChangedOnMain();
       if (this.activeJob == job) this.activeJob = null;
+      if (Objects.equals(this.activeUploadBatchId, bid)) this.activeUploadBatchId = null;
       if (preloadRefTaken) decRelease.run();
       if (decRelease != null) decRelease.run();
       return false;
@@ -915,76 +1074,166 @@ final class AndroidRichFilePasteController {
           && trayState.updateUploadMetadata(tid, uploadName, uploadMime, uploadBytes)) {
         notifyTrayChangedOnMain();
       }
-      pendingAcks.put(tid, new PendingAck(job.bid, job.sid, toComp, trayMode, stageOnly));
+      long windowStallCeilMs =
+          computeAdaptiveAckTimeoutMs(wsClient.lastPingRttMs(), list.size(), Math.max(0L, uploadBytes));
+      ChunkFlowWindow window =
+          new ChunkFlowWindow(
+              MAX_INFLIGHT_CHUNKS,
+              READY_WAIT_TIMEOUT_MS,
+              PROGRESS_PROBE_TIMEOUT_MS,
+              LEGACY_CHUNK_PACE_MS,
+              windowStallCeilMs);
+      PendingAck ack =
+          new PendingAck(
+              job.bid, job.sid, uploadName, i, list.size(), uploadBytes, toComp, trayMode, stageOnly, window);
+      pendingAcks.put(tid, ack);
       if (job.cancelled.get() || job.isTransferCancelled(tid) || (trayMode && !trayState.containsTransferId(tid))) {
-        pendingAcks.remove(tid);
+        pendingAcks.remove(tid, ack);
+        window.cancel();
         continue;
       }
+      rescheduleBatchIdleTimeout(job.bid);
       if (!wsClient.sendFilePasteFrameSync("b-" + tid, job.sid, FilePasteWireProtocol.encodeBegin(
           tid, job.bid, i, list.size(), uploadName, uploadMime, uploadBytes, mode, toPty, injectFormat), null)) {
-        pendingAcks.remove(tid);
+        pendingAcks.remove(tid, ack);
+        window.cancel();
         failBatchFromIndex(job, i, "DISCONNECTED");
         postFail(job, "✕ Disconnected during file paste");
         return;
       }
+      if (!window.awaitReady()) {
+        pendingAcks.remove(tid, ack);
+        if (job.cancelled.get()) return;
+        continue;
+      }
       if (job.cancelled.get() || job.isTransferCancelled(tid) || (trayMode && !trayState.containsTransferId(tid))) {
-        wsClient.sendFilePasteFrameSync("c-" + tid, job.sid, FilePasteWireProtocol.encodeCancel(tid, "user_removed"), null);
-        pendingAcks.remove(tid);
+        if (!job.cancelled.get()) {
+          wsClient.sendFilePasteFrameSync("c-" + tid, job.sid, FilePasteWireProtocol.encodeCancel(tid, "user_removed"), null);
+        }
+        pendingAcks.remove(tid, ack);
+        window.cancel();
         continue;
       }
       MessageDigest sha;
       try { sha = MessageDigest.getInstance("SHA-256"); } catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
       int seq = 0; long sent = 0L;
+      boolean stalledWaitingWindow = false;
       try (InputStream in = prepared != null ? new ByteArrayInputStream(prepared.data) : it.stream()) {
         while (!job.cancelled.get() && !job.isTransferCancelled(tid)) {
           int n = fill(in, buf);
           if (n <= 0) break;
-          sent += n;
-          if (sent > FilePasteWireProtocol.MAX_SINGLE_FILE_BYTES) {
+          if (sent + n > FilePasteWireProtocol.MAX_SINGLE_FILE_BYTES) {
             wsClient.sendFilePasteFrameSync("c-" + tid, job.sid, FilePasteWireProtocol.encodeCancel(tid, "cap"), null);
-            pendingAcks.remove(tid);
+            pendingAcks.remove(tid, ack);
+            window.cancel();
             failBatchFromIndex(job, i, "SIZE_LIMIT");
             postFail(job, "✕ File exceeds 256 MB cap");
             return;
           }
+          int slotOutcome = window.acquireSendSlot(seq);
+          if (slotOutcome == ChunkFlowWindow.SLOT_UNAVAILABLE) {
+            stalledWaitingWindow = true;
+            break;
+          }
+          if (job.cancelled.get() || job.isTransferCancelled(tid) || (trayMode && !trayState.containsTransferId(tid))) {
+            break;
+          }
+          sent += n;
           sha.update(buf, 0, n);
           if (!wsClient.sendFilePasteFrameSync("k-" + tid + "-" + seq, job.sid,
               FilePasteWireProtocol.encodeChunk(tid, seq, n), Base64.encodeToString(buf, 0, n, Base64.NO_WRAP))) {
-            pendingAcks.remove(tid);
+            pendingAcks.remove(tid, ack);
+            window.cancel();
             failBatchFromIndex(job, i, "DISCONNECTED");
             postFail(job, "✕ Disconnected during upload");
             return;
           }
           seq++;
-          if (trayMode && uploadBytes > 0L) {
-            int pct = (int) Math.min(100L, (sent * 100L) / uploadBytes);
-            if (trayState.updateProgress(tid, pct)) {
-              notifyTrayProgressThrottled(pct == 100);
-            }
+          if (slotOutcome == ChunkFlowWindow.SLOT_ACQUIRED_LEGACY
+              && (seq % LEGACY_TIMEOUT_REFRESH_CHUNK_STRIDE == 0)) {
+            rescheduleBatchIdleTimeout(job.bid);
           }
-          setLivePill(job, fmtProg(uploadName, i + 1, list.size(), sent, uploadBytes));
+          int pct;
+          long dispBytes;
+          long maxBytes;
+          boolean verifying;
+          synchronized (ack) {
+            ack.localSentBytes = sent;
+            if (!ack.daemonProgressObserved && sent > ack.displayedBytes) {
+              ack.displayedBytes = sent;
+            }
+            if (!ack.daemonProgressObserved && !ack.verifying && ack.totalBytes > 0L) {
+              int candidate = computeLocalBufferedPct(sent, ack.totalBytes);
+              if (candidate > ack.monotonicPct) {
+                ack.monotonicPct = candidate;
+              }
+            }
+            pct = ack.monotonicPct;
+            dispBytes = ack.displayedBytes;
+            maxBytes = ack.totalBytes;
+            verifying = ack.verifying;
+          }
+          if (trayMode && trayState.advanceProgressMonotonic(tid, pct)) {
+            notifyTrayProgressThrottled(false);
+          }
+          setLivePillForTransfer(
+              job.bid,
+              tid,
+              pct,
+              verifying,
+              formatUploadPillLabel(uploadName, i + 1, list.size(), pct, dispBytes, maxBytes, verifying));
         }
       } catch (IOException ex) {
         wsClient.sendFilePasteFrameSync("c-" + tid, job.sid, FilePasteWireProtocol.encodeCancel(tid, "io"), null);
-        pendingAcks.remove(tid);
+        pendingAcks.remove(tid, ack);
+        window.cancel();
         failBatchFromIndex(job, i, "IO_ERROR");
         postFail(job, "✕ Local file read error");
         return;
       }
-      if (job.cancelled.get()) { pendingAcks.remove(tid); return; }
-      if (job.isTransferCancelled(tid)) {
-        pendingAcks.remove(tid);
+      if (job.cancelled.get()) { pendingAcks.remove(tid, ack); window.cancel(); return; }
+      if (job.isTransferCancelled(tid) || (trayMode && !trayState.containsTransferId(tid))) {
+        pendingAcks.remove(tid, ack);
+        window.cancel();
         continue;
+      }
+      if (stalledWaitingWindow) {
+        pendingAcks.remove(tid, ack);
+        window.cancel();
+        failBatchFromIndex(job, i, "TIMEOUT");
+        postFail(job, "✕ Paste timed out waiting for daemon");
+        return;
       }
       if (!wsClient.sendFilePasteFrameSync("e-" + tid, job.sid,
           FilePasteWireProtocol.encodeEnd(tid, seq, sent, LockHashEngine.encodeHex(sha.digest())), null)) {
-        pendingAcks.remove(tid);
+        pendingAcks.remove(tid, ack);
+        window.cancel();
         failBatchFromIndex(job, i, "DISCONNECTED");
         postFail(job, "✕ Disconnected finalizing paste");
         return;
       }
-      if (trayMode && trayState.updateProgress(tid, 100)) {
-        notifyTrayChangedOnMain();
+      long verifiedTotalBytes;
+      synchronized (ack) {
+        if (ack.totalBytes <= 0L && sent > 0L) {
+          ack.totalBytes = sent;
+        }
+        ack.verifying = true;
+        if (VERIFYING_PROGRESS_PCT > ack.monotonicPct) {
+          ack.monotonicPct = VERIFYING_PROGRESS_PCT;
+        }
+        verifiedTotalBytes = ack.totalBytes;
+      }
+      if (pendingAcks.get(tid) == ack) {
+        if (trayMode && trayState.markVerifying(tid)) {
+          notifyTrayChangedOnMain();
+        }
+        setLivePillForTransfer(
+            job.bid,
+            tid,
+            VERIFYING_PROGRESS_PCT,
+            true,
+            formatUploadPillLabel(
+                uploadName, i + 1, list.size(), VERIFYING_PROGRESS_PCT, sent, verifiedTotalBytes, true));
       }
     }
   }
@@ -1180,11 +1429,22 @@ final class AndroidRichFilePasteController {
     return out;
   }
 
-  private void failAndRemovePendingAcksForBatch(String bid, String errorCode) {
+  private void failAndRemovePendingAcksForBatch(String bid, String errorCode, boolean sendCancelFrames) {
+    if (bid == null || bid.isEmpty()) return;
     for (Map.Entry<String, PendingAck> e : new ArrayList<>(pendingAcks.entrySet())) {
       if (bid.equals(e.getValue().bid)) {
-        pendingAcks.remove(e.getKey(), e.getValue());
-        trayState.markFailed(e.getKey(), errorCode);
+        if (pendingAcks.remove(e.getKey(), e.getValue())) {
+          e.getValue().window.cancel();
+          if (sendCancelFrames && wsClient.isAuthenticated()
+              && !LocalDeviceShellSession.isLocalSessionId(e.getValue().sid)) {
+            wsClient.sendFilePasteFrame(
+                "c-" + e.getKey(),
+                e.getValue().sid,
+                FilePasteWireProtocol.encodeCancel(e.getKey(), "user_cancelled"),
+                null);
+          }
+          trayState.markFailed(e.getKey(), errorCode);
+        }
       }
     }
   }
@@ -1199,44 +1459,121 @@ final class AndroidRichFilePasteController {
     if (changed) notifyTrayChangedOnMain();
   }
 
-  private boolean scheduleBatchAckTimeoutIfPending(String bid) {
+  private boolean hasPendingAcksForBatch(String bid) {
+    if (bid == null || bid.isEmpty()) return false;
+    for (PendingAck ack : pendingAcks.values()) {
+      if (bid.equals(ack.bid)) return true;
+    }
+    return false;
+  }
+
+  private void finishBatchIfNoPendingAcks(String bid) {
+    if (bid == null || bid.isEmpty()) return;
+    ActiveJob cur = this.activeJob;
+    if (cur != null && bid.equals(cur.bid) && !cur.cancelled.get()) {
+      return;
+    }
+    if (hasPendingAcksForBatch(bid)) {
+      return;
+    }
+    cancelBatchIdleTimeout(bid);
+    if (Objects.equals(this.activeUploadBatchId, bid)) {
+      this.activeUploadBatchId = null;
+    }
+  }
+
+  private void cancelBatchIdleTimeout(String bid) {
+    if (bid == null || bid.isEmpty()) return;
+    synchronized (batchTimeoutLock) {
+      Runnable prev = batchTimeoutTasks.remove(bid);
+      if (prev != null) {
+        mainHandler.removeCallbacks(prev);
+      }
+    }
+  }
+
+  private void cancelAllBatchIdleTimeouts() {
+    synchronized (batchTimeoutLock) {
+      for (Runnable task : new ArrayList<>(batchTimeoutTasks.values())) {
+        mainHandler.removeCallbacks(task);
+      }
+      batchTimeoutTasks.clear();
+    }
+  }
+
+  private boolean rescheduleBatchIdleTimeout(String bid) {
+    if (bid == null || bid.isEmpty() || shuttingDown.get()) {
+      cancelBatchIdleTimeout(bid);
+      return false;
+    }
     int pendingCount = 0;
+    long totalBatchBytes = 0L;
     for (PendingAck ack : pendingAcks.values()) {
       if (bid.equals(ack.bid)) {
         pendingCount++;
+        long sz;
+        synchronized (ack) {
+          sz = ack.totalBytes > 0L ? ack.totalBytes : Math.max(0L, ack.localSentBytes);
+        }
+        totalBatchBytes = Math.min(FilePasteWireProtocol.MAX_CONFIGURABLE_FILE_BYTES, totalBatchBytes + sz);
       }
     }
-    if (pendingCount == 0) return false;
-    long timeoutMs = computeAdaptiveAckTimeoutMs(wsClient.lastPingRttMs(), pendingCount);
+    if (pendingCount == 0) {
+      cancelBatchIdleTimeout(bid);
+      return false;
+    }
+    long timeoutMs = computeAdaptiveAckTimeoutMs(wsClient.lastPingRttMs(), pendingCount, totalBatchBytes);
     final Runnable[] timeoutRef = new Runnable[1];
     Runnable timeoutTask = () -> {
-      pendingAckTimeouts.remove(timeoutRef[0]);
-      if (shuttingDown.get()) {
+      boolean isCurrent;
+      synchronized (batchTimeoutLock) {
+        isCurrent = batchTimeoutTasks.remove(bid, timeoutRef[0]);
+      }
+      if (!isCurrent || shuttingDown.get()) {
         return;
       }
       boolean removed = false;
+      ActiveJob cur = this.activeJob;
+      if (cur != null && bid.equals(cur.bid)) {
+        cur.cancelled.set(true);
+        this.activeJob = null;
+        for (String batchTid : cur.tids) {
+          if (trayState.markFailed(batchTid, "TIMEOUT")) {
+            removed = true;
+          }
+        }
+      }
       for (Map.Entry<String, PendingAck> e : new ArrayList<>(pendingAcks.entrySet())) {
         if (bid.equals(e.getValue().bid) && pendingAcks.remove(e.getKey(), e.getValue())) {
+          e.getValue().window.cancel();
           trayState.markFailed(e.getKey(), "TIMEOUT");
           removed = true;
         }
       }
+      if (Objects.equals(this.activeUploadBatchId, bid)) {
+        this.activeUploadBatchId = null;
+      }
       if (removed) {
         notifyTrayChangedOnMain();
-        if (this.activeJob == null && pillLabel.startsWith("↑")) {
+        if (this.activeJob == null && this.activeUploadBatchId == null && pillLabel.startsWith("↑")) {
           showTransientPill("✕ Paste timed out waiting for daemon");
         }
       }
     };
     timeoutRef[0] = timeoutTask;
-    pendingAckTimeouts.add(timeoutTask);
-    mainHandler.postDelayed(timeoutTask, timeoutMs);
+    synchronized (batchTimeoutLock) {
+      Runnable prev = batchTimeoutTasks.put(bid, timeoutTask);
+      if (prev != null) {
+        mainHandler.removeCallbacks(prev);
+      }
+      mainHandler.postDelayed(timeoutTask, timeoutMs);
+    }
     return true;
   }
 
   private void clearLivePillIfStillUploading() {
     mainHandler.post(() -> {
-      if (this.activeJob == null && pillLabel.startsWith("↑")) {
+      if (this.activeJob == null && this.activeUploadBatchId == null && pillLabel.startsWith("↑")) {
         mainHandler.removeCallbacks(clearPill);
         pillLabel = "";
         host.onPastePillStateChanged();
@@ -1546,9 +1883,23 @@ final class AndroidRichFilePasteController {
   }
 
   private void toast(String msg) { Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show(); }
-  private void setLivePill(ActiveJob job, String l) {
+  private void setLivePillForBatch(String bid, String l) {
+    if (bid == null || bid.isEmpty()) return;
     mainHandler.post(() -> {
-      if (this.activeJob != job || job.cancelled.get()) return;
+      if (!Objects.equals(this.activeUploadBatchId, bid)) return;
+      mainHandler.removeCallbacks(clearPill);
+      pillLabel = l;
+      host.onPastePillStateChanged();
+    });
+  }
+  private void setLivePillForTransfer(String bid, String tid, int pct, boolean verifying, String l) {
+    if (bid == null || bid.isEmpty() || tid == null || tid.isEmpty()) return;
+    mainHandler.post(() -> {
+      PendingAck curAck = pendingAcks.get(tid);
+      if (!Objects.equals(this.activeUploadBatchId, bid) || curAck == null) return;
+      synchronized (curAck) {
+        if ((!verifying && curAck.verifying) || pct < curAck.monotonicPct) return;
+      }
       mainHandler.removeCallbacks(clearPill);
       pillLabel = l;
       host.onPastePillStateChanged();
@@ -1558,7 +1909,10 @@ final class AndroidRichFilePasteController {
     mainHandler.post(() -> {
       if (job.cancelled.get()) return;
       if (this.activeJob == job) this.activeJob = null;
-      showTransientPill(l);
+      finishBatchIfNoPendingAcks(job.bid);
+      if (this.activeUploadBatchId == null) {
+        showTransientPill(l);
+      }
     });
   }
   private void showTransientPill(String l) {
@@ -1955,16 +2309,286 @@ final class AndroidRichFilePasteController {
     return true;
   }
 
-  private static String fmtProg(String name, int num, int tot, long sent, long max) {
+  static String formatUploadPillLabel(
+      String name, int num, int tot, int pct, long bytes, long maxBytes, boolean verifying) {
     String pre = tot > 1 ? ("[" + num + "/" + tot + "] ") : "";
-    String h = sent < 1024L ? (sent + " B") : (sent < 1048576L
-        ? String.format(Locale.US, "%.1f KB", sent / 1024.0) : String.format(Locale.US, "%.1f MB", sent / 1048576.0));
-    return max > 0L
-        ? ("↑ " + pre + name + " · " + Math.min(100L, (sent * 100L) / max) + "% (" + h + ") · Tap to cancel")
+    int clampedPct = Math.max(0, Math.min(VERIFYING_PROGRESS_PCT, pct));
+    if (verifying || clampedPct >= VERIFYING_PROGRESS_PCT) {
+      return "↑ " + pre + name + " · Verifying\u2026 99% · Tap to cancel";
+    }
+    long safeBytes = Math.max(0L, bytes);
+    String h = safeBytes < 1024L ? (safeBytes + " B") : (safeBytes < 1048576L
+        ? String.format(Locale.US, "%.1f KB", safeBytes / 1024.0)
+        : String.format(Locale.US, "%.1f MB", safeBytes / 1048576.0));
+    return maxBytes > 0L
+        ? ("↑ " + pre + name + " · " + clampedPct + "% (" + h + ") · Tap to cancel")
         : ("↑ " + pre + name + " · " + h + " · Tap to cancel");
   }
 
-  private record PendingAck(String bid, String sid, boolean toComposer, boolean trayItem, boolean stageOnly) {}
+  static final class ChunkFlowWindow {
+    static final int SLOT_UNAVAILABLE = 0;
+    static final int SLOT_ACQUIRED = 1;
+    static final int SLOT_ACQUIRED_LEGACY = 2;
+
+    private final ReentrantLock lock = new ReentrantLock();
+    private final Condition stateChanged = lock.newCondition();
+    private final int maxInFlight;
+    private final long readyWaitTimeoutMs;
+    private final long firstProgressProbeMs;
+    private final long legacyChunkPaceMs;
+    private final long maxStallWaitMs;
+    private boolean readyReceived = false;
+    private boolean progressObserved = false;
+    private boolean legacyFallback = false;
+    private boolean closed = false;
+    private int sentChunks = 0;
+    private int ackedChunks = 0;
+
+    ChunkFlowWindow(
+        int maxInFlight,
+        long readyWaitTimeoutMs,
+        long firstProgressProbeMs,
+        long legacyChunkPaceMs,
+        long maxStallWaitMs) {
+      this.maxInFlight = Math.max(1, maxInFlight);
+      this.readyWaitTimeoutMs = Math.max(0L, readyWaitTimeoutMs);
+      this.firstProgressProbeMs = Math.max(1L, firstProgressProbeMs);
+      this.legacyChunkPaceMs = Math.max(0L, legacyChunkPaceMs);
+      this.maxStallWaitMs = Math.max(1L, maxStallWaitMs);
+    }
+
+    boolean awaitReady() {
+      lock.lock();
+      try {
+        if (closed) return false;
+        if (readyReceived || readyWaitTimeoutMs <= 0L) return !closed;
+        long remainingNanos = TimeUnit.MILLISECONDS.toNanos(readyWaitTimeoutMs);
+        while (!closed && !readyReceived && remainingNanos > 0L) {
+          try {
+            remainingNanos = stateChanged.awaitNanos(remainingNanos);
+          } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            closed = true;
+            return false;
+          }
+        }
+        return !closed;
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    int acquireSendSlot(int seq) {
+      lock.lock();
+      try {
+        if (!awaitSendSlotLocked()) {
+          return SLOT_UNAVAILABLE;
+        }
+        if (seq + 1 > sentChunks) {
+          sentChunks = seq + 1;
+        }
+        return (legacyFallback && !progressObserved) ? SLOT_ACQUIRED_LEGACY : SLOT_ACQUIRED;
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    boolean awaitSendSlot() {
+      lock.lock();
+      try {
+        return awaitSendSlotLocked();
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    private boolean awaitSendSlotLocked() {
+      if (closed) return false;
+      if (sentChunks - ackedChunks < maxInFlight) {
+        return true;
+      }
+      if (legacyFallback && !progressObserved) {
+        if (legacyChunkPaceMs > 0L) {
+          long remainingNanos = TimeUnit.MILLISECONDS.toNanos(legacyChunkPaceMs);
+          while (!closed && !progressObserved && remainingNanos > 0L) {
+            try {
+              remainingNanos = stateChanged.awaitNanos(remainingNanos);
+            } catch (InterruptedException ie) {
+              Thread.currentThread().interrupt();
+              closed = true;
+              return false;
+            }
+          }
+        }
+        if (closed) return false;
+        if (!progressObserved) {
+          return true;
+        }
+      }
+
+      long waitBudgetMs = progressObserved ? maxStallWaitMs : firstProgressProbeMs;
+      long remainingNanos = TimeUnit.MILLISECONDS.toNanos(waitBudgetMs);
+      int lastSeenAcked = ackedChunks;
+      while (!closed && (sentChunks - ackedChunks) >= maxInFlight) {
+        if (!progressObserved) {
+          if (remainingNanos <= 0L) {
+            legacyFallback = true;
+            return !closed;
+          }
+          try {
+            remainingNanos = stateChanged.awaitNanos(remainingNanos);
+          } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            closed = true;
+            return false;
+          }
+          if (progressObserved) {
+            lastSeenAcked = ackedChunks;
+            remainingNanos = TimeUnit.MILLISECONDS.toNanos(maxStallWaitMs);
+          }
+        } else {
+          if (ackedChunks > lastSeenAcked) {
+            lastSeenAcked = ackedChunks;
+            remainingNanos = TimeUnit.MILLISECONDS.toNanos(maxStallWaitMs);
+          }
+          if (remainingNanos <= 0L) {
+            return false;
+          }
+          try {
+            remainingNanos = stateChanged.awaitNanos(remainingNanos);
+          } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            closed = true;
+            return false;
+          }
+        }
+      }
+      return !closed;
+    }
+
+    void recordChunkSent(int seq) {
+      lock.lock();
+      try {
+        if (seq + 1 > sentChunks) {
+          sentChunks = seq + 1;
+        }
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    void onReadyAck() {
+      lock.lock();
+      try {
+        readyReceived = true;
+        stateChanged.signalAll();
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    void onProgressAck(int chunkSeq) {
+      lock.lock();
+      try {
+        progressObserved = true;
+        legacyFallback = false;
+        if (chunkSeq >= 0) {
+          if (chunkSeq + 1 > ackedChunks) {
+            ackedChunks = chunkSeq + 1;
+          }
+        } else if (ackedChunks < sentChunks) {
+          ackedChunks++;
+        }
+        stateChanged.signalAll();
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    void onCommitted() {
+      lock.lock();
+      try {
+        closed = true;
+        stateChanged.signalAll();
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    void cancel() {
+      lock.lock();
+      try {
+        closed = true;
+        stateChanged.signalAll();
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    int inFlightCount() {
+      lock.lock();
+      try {
+        return Math.max(0, sentChunks - ackedChunks);
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    boolean isProgressObserved() {
+      lock.lock();
+      try {
+        return progressObserved;
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    boolean isLegacyFallbackActive() {
+      lock.lock();
+      try {
+        return legacyFallback;
+      } finally {
+        lock.unlock();
+      }
+    }
+  }
+
+  private static final class PendingAck {
+    final String bid, sid, fileName;
+    final int batchIndex, batchCount;
+    final boolean toComposer, trayItem, stageOnly;
+    final ChunkFlowWindow window;
+    long totalBytes;
+    long localSentBytes = 0L;
+    long daemonConfirmedBytes = 0L;
+    long displayedBytes = 0L;
+    int monotonicPct = 0;
+    boolean daemonProgressObserved = false;
+    boolean verifying = false;
+
+    PendingAck(
+        String bid,
+        String sid,
+        String fileName,
+        int batchIndex,
+        int batchCount,
+        long totalBytes,
+        boolean toComposer,
+        boolean trayItem,
+        boolean stageOnly,
+        ChunkFlowWindow window) {
+      this.bid = bid;
+      this.sid = sid;
+      this.fileName = fileName;
+      this.batchIndex = batchIndex;
+      this.batchCount = batchCount;
+      this.totalBytes = totalBytes;
+      this.toComposer = toComposer;
+      this.trayItem = trayItem;
+      this.stageOnly = stageOnly;
+      this.window = window;
+    }
+  }
   private static final class ActiveJob {
     final String sid, bid;
     final List<String> tids;

@@ -19,6 +19,10 @@ import java.util.Set;
  */
 final class PendingAttachmentTrayState {
 
+    static final int LOCAL_BUFFERED_PROGRESS_CAP_PCT = 90;
+    static final int DAEMON_PROGRESS_CAP_PCT = 99;
+    static final int VERIFYING_PROGRESS_PCT = 99;
+
     enum Status {
         UPLOADING,
         READY,
@@ -39,7 +43,8 @@ final class PendingAttachmentTrayState {
             String formattedShellArg,
             boolean fellBackFromCwd,
             boolean stageOnly,
-            String errorCode) {
+            String errorCode,
+            boolean verifying) {
 
         boolean isSendable() {
             return status == Status.READY
@@ -108,7 +113,8 @@ final class PendingAttachmentTrayState {
                         "",
                         false,
                         stageOnly,
-                        "");
+                        "",
+                        false);
         bySession.computeIfAbsent(sid, k -> new ArrayList<>()).add(item);
         idByTransferId.put(tid, id);
         sessionById.put(id, sid);
@@ -157,7 +163,8 @@ final class PendingAttachmentTrayState {
                             cur.formattedShellArg(),
                             cur.fellBackFromCwd(),
                             cur.stageOnly(),
-                            cur.errorCode());
+                            cur.errorCode(),
+                            cur.verifying());
                 });
     }
 
@@ -190,7 +197,82 @@ final class PendingAttachmentTrayState {
                             cur.formattedShellArg(),
                             cur.fellBackFromCwd(),
                             cur.stageOnly(),
-                            cur.errorCode());
+                            cur.errorCode(),
+                            cur.verifying());
+                });
+    }
+
+    synchronized boolean advanceProgressMonotonic(String transferId, int pct) {
+        if (transferId == null) {
+            return false;
+        }
+        String id = idByTransferId.get(transferId);
+        if (id == null) {
+            return false;
+        }
+        int clamped = Math.max(0, Math.min(DAEMON_PROGRESS_CAP_PCT, pct));
+        return replaceById(
+                id,
+                cur -> {
+                    if (cur.status() != Status.UPLOADING || cur.verifying()) {
+                        return null;
+                    }
+                    if (clamped <= cur.progressPct()) {
+                        return null;
+                    }
+                    return new PendingAttachment(
+                            cur.id(),
+                            cur.transferId(),
+                            cur.sessionId(),
+                            cur.displayName(),
+                            cur.mimeType(),
+                            cur.sizeBytes(),
+                            cur.localUriString(),
+                            Status.UPLOADING,
+                            clamped,
+                            cur.remotePath(),
+                            cur.formattedShellArg(),
+                            cur.fellBackFromCwd(),
+                            cur.stageOnly(),
+                            cur.errorCode(),
+                            false);
+                });
+    }
+
+    synchronized boolean markVerifying(String transferId) {
+        if (transferId == null) {
+            return false;
+        }
+        String id = idByTransferId.get(transferId);
+        if (id == null) {
+            return false;
+        }
+        return replaceById(
+                id,
+                cur -> {
+                    if (cur.status() != Status.UPLOADING) {
+                        return null;
+                    }
+                    int nextPct = Math.max(cur.progressPct(), VERIFYING_PROGRESS_PCT);
+                    if (cur.verifying() && cur.progressPct() == nextPct) {
+                        return null;
+                    }
+                    return new PendingAttachment(
+                            cur.id(),
+                            cur.transferId(),
+                            cur.sessionId(),
+                            cur.displayName(),
+                            cur.mimeType(),
+                            cur.sizeBytes(),
+                            cur.localUriString(),
+                            Status.UPLOADING,
+                            nextPct,
+                            cur.remotePath(),
+                            cur.formattedShellArg(),
+                            cur.fellBackFromCwd(),
+                            cur.stageOnly(),
+                            cur.errorCode(),
+                            true);
                 });
     }
 
@@ -232,8 +314,62 @@ final class PendingAttachmentTrayState {
                             safeArg,
                             fellBackFromCwd,
                             stageOnly,
-                            "");
+                            "",
+                            false);
                 });
+    }
+
+    synchronized PendingAttachment rescueTimedOutCommit(
+            String transferId,
+            String expectedSessionId,
+            String remotePath,
+            String formattedShellArg,
+            boolean fellBackFromCwd) {
+        if (transferId == null
+                || expectedSessionId == null
+                || expectedSessionId.isEmpty()) {
+            return null;
+        }
+        String id = idByTransferId.get(transferId);
+        if (id == null) {
+            return null;
+        }
+        String safeRemote = remotePath == null ? "" : remotePath;
+        String safeArg = formattedShellArg == null ? "" : formattedShellArg;
+        final PendingAttachment[] rescuedOut = new PendingAttachment[1];
+        boolean changed =
+                replaceById(
+                        id,
+                        cur -> {
+                            if (cur.status() != Status.FAILED
+                                    || !"TIMEOUT".equals(cur.errorCode())
+                                    || !expectedSessionId.equals(cur.sessionId())) {
+                                return null;
+                            }
+                            if (!cur.stageOnly() && safeArg.trim().isEmpty()) {
+                                return null;
+                            }
+                            PendingAttachment next =
+                                    new PendingAttachment(
+                                            cur.id(),
+                                            cur.transferId(),
+                                            cur.sessionId(),
+                                            cur.displayName(),
+                                            cur.mimeType(),
+                                            cur.sizeBytes(),
+                                            cur.localUriString(),
+                                            Status.READY,
+                                            100,
+                                            safeRemote,
+                                            safeArg,
+                                            fellBackFromCwd,
+                                            cur.stageOnly(),
+                                            "",
+                                            false);
+                            rescuedOut[0] = next;
+                            return next;
+                        });
+        return changed ? rescuedOut[0] : null;
     }
 
     synchronized boolean markFailed(String transferId, String errorCode) {
@@ -266,7 +402,8 @@ final class PendingAttachmentTrayState {
                             cur.formattedShellArg(),
                             cur.fellBackFromCwd(),
                             cur.stageOnly(),
-                            safeErr);
+                            safeErr,
+                            false);
                 });
     }
 
@@ -284,6 +421,37 @@ final class PendingAttachmentTrayState {
         }
         List<PendingAttachment> list = bySession.get(sessionId);
         return list == null ? 0 : failUploadingInList(list, safeErr);
+    }
+
+    synchronized int invalidateTimedOutRescue() {
+        int changed = 0;
+        for (List<PendingAttachment> list : bySession.values()) {
+            for (int i = 0; i < list.size(); i++) {
+                PendingAttachment cur = list.get(i);
+                if (cur.status() == Status.FAILED && "TIMEOUT".equals(cur.errorCode())) {
+                    list.set(
+                            i,
+                            new PendingAttachment(
+                                    cur.id(),
+                                    cur.transferId(),
+                                    cur.sessionId(),
+                                    cur.displayName(),
+                                    cur.mimeType(),
+                                    cur.sizeBytes(),
+                                    cur.localUriString(),
+                                    Status.FAILED,
+                                    cur.progressPct(),
+                                    cur.remotePath(),
+                                    cur.formattedShellArg(),
+                                    cur.fellBackFromCwd(),
+                                    cur.stageOnly(),
+                                    "DISCONNECTED",
+                                    false));
+                    changed++;
+                }
+            }
+        }
+        return changed;
     }
 
     private static int failUploadingInList(List<PendingAttachment> list, String errorCode) {
@@ -307,7 +475,8 @@ final class PendingAttachmentTrayState {
                                 cur.formattedShellArg(),
                                 cur.fellBackFromCwd(),
                                 cur.stageOnly(),
-                                errorCode));
+                                errorCode,
+                                false));
                 changed++;
             }
         }
@@ -372,7 +541,8 @@ final class PendingAttachmentTrayState {
                             "",
                             false,
                             stageOnly,
-                            "");
+                            "",
+                            false);
             list.set(i, updated);
             idByTransferId.put(tid, id);
             return updated;
@@ -453,6 +623,14 @@ final class PendingAttachmentTrayState {
             }
         }
         return null;
+    }
+
+    synchronized PendingAttachment findByTransferId(String transferId) {
+        if (transferId == null) {
+            return null;
+        }
+        String id = idByTransferId.get(transferId);
+        return id == null ? null : findById(id);
     }
 
     synchronized boolean containsTransferId(String transferId) {

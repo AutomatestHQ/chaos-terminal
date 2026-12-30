@@ -192,7 +192,9 @@ public final class RemoteFilePasteStore {
         ByteBuffer buf = ByteBuffer.wrap(bytes);
         while (buf.hasRemaining()) t.ch.write(buf);
         t.sha.update(bytes); t.written = next; t.seq++; t.lastMs = System.currentTimeMillis();
-        return null;
+        return WsEnvelope.filePaste(req, t.sid, FilePasteWireProtocol.encodeAck(
+            t.tid, t.bid, FilePasteWireProtocol.PHASE_PROGRESS, "", "",
+            t.written, "", false, t.fellBack, t.seq - 1), null);
       } catch (IOException ex) { abort(key); return err(req, sid, tid, "IO_ERROR", ex.getMessage()); }
     }
   }
