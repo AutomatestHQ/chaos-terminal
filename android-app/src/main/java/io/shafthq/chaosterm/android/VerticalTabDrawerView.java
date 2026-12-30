@@ -24,6 +24,9 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import io.shafthq.chaosterm.android.caliber.CaliberAsyncAction;
+import io.shafthq.chaosterm.android.caliber.CaliberPullToRefreshLayout;
+import io.shafthq.chaosterm.android.caliber.CaliberTerminalComponents;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -104,6 +107,13 @@ public final class VerticalTabDrawerView extends FrameLayout {
         default void onDrawerOpened() {}
 
         default void onDrawerOpenStateChanged(boolean overlayOpen) {}
+
+        default void onRefreshSessionsAndFleetRequested(
+                Runnable onSuccess, Consumer<String> onError) {
+            if (onSuccess != null) {
+                onSuccess.run();
+            }
+        }
     }
 
     private static final class SessionCardHolder {
@@ -192,6 +202,12 @@ public final class VerticalTabDrawerView extends FrameLayout {
     private final TextView filterClearBtn;
     private final View horizontalDivider;
     private final View rightBorderView;
+    private final CaliberAsyncAction.Controller syncActionController;
+    private final CaliberAsyncAction.TriggerViewHolder headerRefreshTrigger;
+    private final CaliberAsyncAction.TriggerViewHolder fleetSyncTrigger;
+    private final TextView syncFreshnessView;
+    private final CaliberAsyncAction.ErrorRetryBannerHolder syncErrorBanner;
+    private final CaliberPullToRefreshLayout pullToRefreshLayout;
 
     private ThemePalette theme = ThemePalette.DARK;
     private Consumer<Dialog> dialogShower = Dialog::show;
@@ -290,6 +306,21 @@ public final class VerticalTabDrawerView extends FrameLayout {
                         ViewGroup.LayoutParams.WRAP_CONTENT);
         jumpChipLp.setMarginEnd(dp(2));
         headerRow.addView(needsInputJumpChip, jumpChipLp);
+
+        syncActionController = new CaliberAsyncAction.Controller();
+        headerRefreshTrigger =
+                CaliberAsyncAction.createQuietSecondaryTrigger(
+                        context,
+                        "\u21BB",
+                        "",
+                        "Refresh sessions and fleet hosts",
+                        theme.isLight,
+                        syncActionController);
+        headerRefreshTrigger.root.setOnClickListener(v -> triggerSessionsAndFleetSync());
+        headerRow.addView(
+                headerRefreshTrigger.root,
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
 
         closeDrawerBtn = new TextView(context);
         closeDrawerBtn.setText("✕");
@@ -418,6 +449,21 @@ public final class VerticalTabDrawerView extends FrameLayout {
         toggleLabelLp.setMarginStart(dp(8));
         hostsToggleRow.addView(hostsToggleLabel, toggleLabelLp);
 
+        fleetSyncTrigger =
+                CaliberAsyncAction.createQuietSecondaryTrigger(
+                        context,
+                        "\u21BB Sync",
+                        "Sync",
+                        "Sync fleet hosts",
+                        theme.isLight,
+                        syncActionController);
+        fleetSyncTrigger.root.setVisibility(View.GONE);
+        fleetSyncTrigger.root.setOnClickListener(v -> triggerSessionsAndFleetSync());
+        hostsToggleRow.addView(
+                fleetSyncTrigger.root,
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
+
         hostsGroupContainer.addView(
                 hostsToggleRow,
                 new LinearLayout.LayoutParams(
@@ -465,6 +511,31 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        syncFreshnessView = new TextView(context);
+        syncFreshnessView.setTextColor(theme.textMuted);
+        syncFreshnessView.setTypeface(Typeface.MONOSPACE);
+        syncFreshnessView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        syncFreshnessView.setSingleLine(true);
+        syncFreshnessView.setEllipsize(TextUtils.TruncateAt.END);
+        syncFreshnessView.setPadding(dp(16), 0, dp(16), dp(4));
+        syncFreshnessView.setVisibility(View.GONE);
+        CaliberTerminalComponents.applyTabularZero(syncFreshnessView);
+        railPanel.addView(
+                syncFreshnessView,
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        syncErrorBanner =
+                CaliberAsyncAction.createErrorRetryBanner(
+                        context, theme.isLight, v -> triggerSessionsAndFleetSync());
+        LinearLayout.LayoutParams errBannerLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        errBannerLp.setMargins(dp(12), 0, dp(12), dp(6));
+        railPanel.addView(syncErrorBanner.root, errBannerLp);
 
         // Auto-collapsing quick filter row (visible only when >= 4 sessions exist)
         filterBarRow = new LinearLayout(context);
@@ -570,8 +641,13 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 new LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT));
+        pullToRefreshLayout = new CaliberPullToRefreshLayout(context);
+        pullToRefreshLayout.applyTheme(theme.isLight);
+        pullToRefreshLayout.setScrollableContent(scrollView);
+        pullToRefreshLayout.setOnRefreshListener(this::triggerSessionsAndFleetSync);
+        bindSyncActionListener();
         railPanel.addView(
-                scrollView,
+                pullToRefreshLayout,
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         railWrapper = new LinearLayout(context);
@@ -736,6 +812,11 @@ public final class VerticalTabDrawerView extends FrameLayout {
         filterClearBtn.setTextColor(next.textMuted);
         horizontalDivider.setBackgroundColor(next.divider);
         rightBorderView.setBackgroundColor(next.divider);
+        headerRefreshTrigger.applyTheme(next.isLight);
+        fleetSyncTrigger.applyTheme(next.isLight);
+        syncFreshnessView.setTextColor(next.textMuted);
+        syncErrorBanner.applyTheme(next.isLight);
+        pullToRefreshLayout.applyTheme(next.isLight);
         if (hostsGroupContainer.getVisibility() == View.VISIBLE) {
             renderHostProfiles(lastGroupedHosts, lastActiveProfileId);
         }
@@ -1573,19 +1654,42 @@ public final class VerticalTabDrawerView extends FrameLayout {
 
     static String formatExpandedHostRowLabel(
             ServerProfileStore.HostProfile profile, boolean active) {
+        return formatExpandedHostRowLabel(profile, active, 0L);
+    }
+
+    static String formatExpandedHostRowLabel(
+            ServerProfileStore.HostProfile profile, boolean active, long nowEpochMs) {
         if (profile == null) {
             return "";
+        }
+        String stalenessSuffix = "";
+        if (nowEpochMs > 0L && profile.lastSeenEpochMs() > 0L) {
+            boolean showAge =
+                    !profile.online()
+                            || (nowEpochMs - profile.lastSeenEpochMs()) >= 60_000L;
+            if (showAge) {
+                String age =
+                        CaliberAsyncAction.formatRelativeStalenessAge(
+                                profile.lastSeenEpochMs(), nowEpochMs);
+                if (!age.isEmpty()) {
+                    stalenessSuffix = " \u00B7 " + age;
+                }
+            }
         }
         if (profile.ephemeralFleetPeer()) {
             String prefix = (active || profile.online()) ? "● " : "○ ";
             String badge = profile.transportState().badgeLabel();
             String shizukuSuffix = profile.shizukuReady() ? " · Shizuku" : "";
-            return prefix + profile.displayName() + " · " + badge + shizukuSuffix;
+            return prefix + profile.displayName() + " · " + badge + shizukuSuffix + stalenessSuffix;
         }
         String prefix = active ? "● " : "○ ";
-        return profile.lanHost().isEmpty()
-                ? (prefix + profile.displayName())
-                : (prefix + profile.displayName() + " · " + profile.lanHost());
+        String base =
+                profile.lanHost().isEmpty()
+                        ? (prefix + profile.displayName())
+                        : (prefix + profile.displayName() + " · " + profile.lanHost());
+        return (!profile.online() && !stalenessSuffix.isEmpty())
+                ? (base + " · Offline" + stalenessSuffix)
+                : base;
     }
 
     static String formatHostsToggleLabel(boolean expanded) {
@@ -1709,6 +1813,9 @@ public final class VerticalTabDrawerView extends FrameLayout {
             if (hostsToggleLabel.getVisibility() != View.GONE) {
                 hostsToggleLabel.setVisibility(View.GONE);
             }
+            if (fleetSyncTrigger.root.getVisibility() != View.GONE) {
+                fleetSyncTrigger.root.setVisibility(View.GONE);
+            }
             hostsToggleRow.setMinimumHeight(0);
             hostsToggleRow.setClickable(false);
             hostsToggleRow.setFocusable(false);
@@ -1722,6 +1829,10 @@ public final class VerticalTabDrawerView extends FrameLayout {
 
         if (hostsToggleLabel.getVisibility() != View.VISIBLE) {
             hostsToggleLabel.setVisibility(View.VISIBLE);
+        }
+        int fleetSyncVis = hostsExpanded ? View.VISIBLE : View.GONE;
+        if (fleetSyncTrigger.root.getVisibility() != fleetSyncVis) {
+            fleetSyncTrigger.root.setVisibility(fleetSyncVis);
         }
         hostsToggleLabel.setText(formatHostsToggleLabel(hostsExpanded));
         hostsToggleLabel.setTextColor(theme.textMuted);
@@ -1748,6 +1859,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         if (hostsExpandedScroll.getVisibility() != View.VISIBLE) {
             hostsExpandedScroll.setVisibility(View.VISIBLE);
         }
+        long renderNowEpochMs = System.currentTimeMillis();
         for (Map.Entry<String, List<ServerProfileStore.HostProfile>> entry :
                 lastGroupedHosts.entrySet()) {
             TextView osHeader = new TextView(getContext());
@@ -1762,7 +1874,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
             for (final ServerProfileStore.HostProfile profile : entry.getValue()) {
                 boolean active = activeProfile.profileId().equals(profile.profileId());
                 TextView hostRow = new TextView(getContext());
-                hostRow.setText(formatExpandedHostRowLabel(profile, active));
+                hostRow.setText(formatExpandedHostRowLabel(profile, active, renderNowEpochMs));
+                CaliberTerminalComponents.applyTabularZero(hostRow);
                 hostRow.setTextColor(active ? theme.textPrimary : theme.textMuted);
                 hostRow.setTypeface(Typeface.MONOSPACE, active ? Typeface.BOLD : Typeface.NORMAL);
                 hostRow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
@@ -1811,6 +1924,53 @@ public final class VerticalTabDrawerView extends FrameLayout {
         float cappedHeaderDp = TerminalUiKit.cappedTopBarBadgeTextDp(11f, fontScale, 11.5f);
         headerTitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, cappedHeaderDp);
         needsInputJumpChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, cappedHeaderDp);
+    }
+
+    private void bindSyncActionListener() {
+        syncActionController.setListener(
+                (snap, haptic) -> {
+                    headerRefreshTrigger.render(snap, haptic);
+                    fleetSyncTrigger.render(snap, null);
+                    pullToRefreshLayout.renderAsyncSnapshot(snap);
+                    if (snap.phase == CaliberAsyncAction.Phase.ERROR) {
+                        syncErrorBanner.showError(snap.redactedError);
+                    } else {
+                        syncErrorBanner.hide();
+                    }
+                    if (snap.freshnessText != null && !snap.freshnessText.isEmpty()) {
+                        syncFreshnessView.setText(snap.freshnessText);
+                        if (syncFreshnessView.getVisibility() != View.VISIBLE) {
+                            syncFreshnessView.setVisibility(View.VISIBLE);
+                        }
+                    }
+                });
+    }
+
+    public void triggerSessionsAndFleetSync() {
+        int measuredW =
+                Math.max(
+                        Math.max(headerRefreshTrigger.root.getWidth(), dp(48)),
+                        fleetSyncTrigger.root.getWidth());
+        final long token = syncActionController.tryStart(measuredW);
+        if (token == 0L) {
+            return;
+        }
+        callback.onRefreshSessionsAndFleetRequested(
+                () -> syncActionController.completeSuccess(token),
+                err -> syncActionController.completeError(token, err));
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        syncActionController.attach();
+        bindSyncActionListener();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        syncActionController.detach();
     }
 
     private int dp(int value) {

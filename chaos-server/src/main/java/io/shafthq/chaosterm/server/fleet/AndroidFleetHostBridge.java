@@ -123,8 +123,12 @@ public final class AndroidFleetHostBridge {
     private final AtomicBoolean adbRefreshInFlight = new AtomicBoolean(false);
     private volatile Map<String, TetheredAndroidDevice> localAdbDevicesByPeerId =
             Collections.emptyMap();
+    private static final int MAX_TRACKED_LAST_SEEN_PEERS = 256;
+
     private final AtomicInteger reservedSessions = new AtomicInteger(0);
     private final ConcurrentHashMap<String, SessionEntry> activeSessions =
+            new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> lastSeenEpochMsByPeerId =
             new ConcurrentHashMap<>();
 
     public AndroidFleetHostBridge() {
@@ -228,6 +232,7 @@ public final class AndroidFleetHostBridge {
             Collection<MultiDeviceAllowlistStore.PairedDevice> allowlistedDevices) {
         Map<String, PeerHost> merged = new HashMap<>();
         Set<String> liveSpkis = new HashSet<>();
+        long nowEpochMs = System.currentTimeMillis();
 
         if (meshPeers != null) {
             for (FleetMeshPeerHandoffFrame frame : meshPeers.values()) {
@@ -236,6 +241,14 @@ public final class AndroidFleetHostBridge {
                 }
                 TransportState transport = mapTransport(frame.transport());
                 boolean online = frame.transport().isActiveBright();
+                String normalizedId = FleetHostPeerContract.validatePeerId(frame.deviceId());
+                long lastSeenMs;
+                if (online) {
+                    recordPeerLastSeen(normalizedId, nowEpochMs);
+                    lastSeenMs = nowEpochMs;
+                } else {
+                    lastSeenMs = lastSeenEpochMsByPeerId.getOrDefault(normalizedId, 0L);
+                }
                 PeerHost peer = new PeerHost(
                         frame.deviceId(),
                         frame.nickname(),
@@ -245,7 +258,8 @@ public final class AndroidFleetHostBridge {
                         online,
                         false,
                         frame.streamFps(),
-                        frame.generationEpoch());
+                        frame.generationEpoch(),
+                        lastSeenMs);
                 merged.put(peer.peerId(), peer);
                 String leafSpki = frame.leafSpkiSha256();
                 if (leafSpki != null && leafSpki.length() >= 12) {
@@ -258,6 +272,13 @@ public final class AndroidFleetHostBridge {
         for (Map.Entry<String, TetheredAndroidDevice> entry : refreshedAdb.entrySet()) {
             String peerId = entry.getKey();
             TetheredAndroidDevice dev = entry.getValue();
+            long lastSeenMs;
+            if (dev.online()) {
+                recordPeerLastSeen(peerId, nowEpochMs);
+                lastSeenMs = nowEpochMs;
+            } else {
+                lastSeenMs = lastSeenEpochMsByPeerId.getOrDefault(peerId, 0L);
+            }
             PeerHost adbPeer = new PeerHost(
                     peerId,
                     dev.sanitizedModelLabel(),
@@ -267,7 +288,8 @@ public final class AndroidFleetHostBridge {
                     dev.online(),
                     dev.shizukuReady(),
                     0,
-                    0L);
+                    0L,
+                    lastSeenMs);
             merged.put(adbPeer.peerId(), adbPeer);
         }
 
@@ -288,6 +310,8 @@ public final class AndroidFleetHostBridge {
                 if (merged.containsKey(peerId)) {
                     continue;
                 }
+                long fallbackLastSeen = paired.addedAtEpochMs() > 0L ? paired.addedAtEpochMs() : 0L;
+                long lastSeenMs = lastSeenEpochMsByPeerId.getOrDefault(peerId, fallbackLastSeen);
                 PeerHost offlinePeer = new PeerHost(
                         peerId,
                         paired.label(),
@@ -297,7 +321,8 @@ public final class AndroidFleetHostBridge {
                         false,
                         false,
                         0,
-                        0L);
+                        0L,
+                        lastSeenMs);
                 merged.put(offlinePeer.peerId(), offlinePeer);
             }
         }
@@ -306,6 +331,27 @@ public final class AndroidFleetHostBridge {
         sorted.sort(Comparator.comparing(PeerHost::peerId)
                 .thenComparing(p -> p.hostKind().name()));
         return sorted.isEmpty() ? List.of() : Collections.unmodifiableList(sorted);
+    }
+
+    private void recordPeerLastSeen(String peerId, long epochMs) {
+        if (peerId == null || epochMs <= 0L) {
+            return;
+        }
+        if (lastSeenEpochMsByPeerId.size() >= MAX_TRACKED_LAST_SEEN_PEERS
+                && !lastSeenEpochMsByPeerId.containsKey(peerId)) {
+            String oldestKey = null;
+            long oldestTs = Long.MAX_VALUE;
+            for (Map.Entry<String, Long> e : lastSeenEpochMsByPeerId.entrySet()) {
+                if (e.getValue() < oldestTs) {
+                    oldestTs = e.getValue();
+                    oldestKey = e.getKey();
+                }
+            }
+            if (oldestKey != null) {
+                lastSeenEpochMsByPeerId.remove(oldestKey, oldestTs);
+            }
+        }
+        lastSeenEpochMsByPeerId.put(peerId, epochMs);
     }
 
     public List<String> resolveAdbShellCommand(

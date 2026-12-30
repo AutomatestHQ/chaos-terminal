@@ -145,4 +145,165 @@ final class CaliberTerminalKitTests: XCTestCase {
         XCTAssertEqual(localRunning.actions.map(\.kind), [.rename, .terminate, .cancel])
         XCTAssertEqual(localRunning.destructiveDividerIndex, 1)
     }
+
+    func testCaliberAsyncActionFourPhasePullToRefreshAndStalenessParity() {
+        var machine = CaliberAsyncActionStateMachine(reducedMotion: false)
+        XCTAssertEqual(machine.phase, .idle)
+        XCTAssertEqual(CaliberAsyncActionStateMachine.pressScale, 0.97, accuracy: 1e-9)
+        XCTAssertEqual(machine.effectiveIconSwapMs, 180)
+        XCTAssertEqual(machine.effectiveConfirmPulseMs, 220)
+        XCTAssertEqual(CaliberAsyncActionStateMachine.confirmHoldMs, 1200)
+        XCTAssertEqual(CaliberAsyncActionStateMachine.minHitTargetPt, 48.0, accuracy: 1e-9)
+
+        // Phase 1: Press ack
+        XCTAssertEqual(machine.notifyPressDown(), .pressLight)
+
+        // Phase 2: In-flight dedupe lock + fixed min-width CLS=0
+        let t1 = machine.tryStart(preLoadingWidthPt: 112.0)
+        XCTAssertGreaterThan(t1, 0)
+        XCTAssertEqual(machine.phase, .loading)
+        XCTAssertEqual(machine.lockedMinWidthPt, 112.0, accuracy: 1e-9)
+        XCTAssertEqual(machine.tryStart(preLoadingWidthPt: 64.0), 0)
+        XCTAssertEqual(machine.lockedMinWidthPt, 112.0, accuracy: 1e-9)
+
+        // Phase 3a: Success -> ConfirmPulse + CONFIRM haptic + tabular freshness + 1.2s reset
+        let nowMs: Int64 = 1_767_100_720_000
+        let utc = TimeZone(secondsFromGMT: 0)!
+        XCTAssertTrue(machine.completeSuccess(token: t1, nowEpochMs: nowMs, timeZone: utc))
+        XCTAssertEqual(machine.phase, .success)
+        XCTAssertEqual(machine.lastHaptic, .confirm)
+        XCTAssertTrue(machine.freshnessText.hasPrefix("Updated "))
+        XCTAssertTrue(machine.resetAfterConfirmHold(expectedGeneration: machine.generation))
+        XCTAssertEqual(machine.phase, .idle)
+
+        // Phase 3b: Error -> REJECT haptic + secret-redacted error + 1-tap Retry
+        let t2 = machine.tryStart(preLoadingWidthPt: 88.0)
+        XCTAssertTrue(
+            machine.completeError(
+                token: t2,
+                rawError: "https://user:pass99@example.com Bearer tok_secret1234567890 token=abc\nfail"
+            )
+        )
+        XCTAssertEqual(machine.phase, .error)
+        XCTAssertEqual(machine.lastHaptic, .reject)
+        XCTAssertFalse(machine.redactedError.contains("pass99"))
+        XCTAssertFalse(machine.redactedError.contains("tok_secret1234567890"))
+        XCTAssertFalse(machine.redactedError.contains("\n"))
+        XCTAssertTrue(machine.redactedError.contains("[REDACTED]"))
+
+        // Reduced-motion 0ms & lifecycle-safe reset invalidating stale token
+        machine.reducedMotion = true
+        XCTAssertEqual(machine.effectivePressMs, 0)
+        XCTAssertEqual(machine.effectiveIconSwapMs, 0)
+        XCTAssertEqual(machine.effectiveConfirmPulseMs, 0)
+        let t3 = machine.tryStart(preLoadingWidthPt: 90.0)
+        machine.resetLifecycleSafe()
+        XCTAssertEqual(machine.phase, .idle)
+        XCTAssertFalse(machine.completeSuccess(token: t3, nowEpochMs: nowMs, timeZone: utc))
+
+        // Pull-to-refresh Chaos palette (#162033 dark / #FFFFFF light)
+        XCTAssertEqual(CaliberPullToRefreshStyle.containerHex(isLight: false), "#162033")
+        XCTAssertEqual(CaliberPullToRefreshStyle.containerHex(isLight: true), "#FFFFFF")
+        XCTAssertEqual(CaliberPullToRefreshStyle.borderHex(isLight: false), "#64748B")
+        XCTAssertEqual(CaliberPullToRefreshStyle.borderHex(isLight: true), "#526378")
+        XCTAssertEqual(CaliberPullToRefreshStyle.reducedMotionMs, 0)
+
+        // Tabular relative staleness age ("Offline · 12m ago")
+        XCTAssertEqual(
+            CaliberRelativeStalenessFormatter.formatStatus(
+                statusBadge: "Offline",
+                lastSeenEpochMs: nowMs - 12 * 60_000,
+                nowEpochMs: nowMs
+            ),
+            "Offline \u{00B7} 12m ago"
+        )
+        XCTAssertEqual(
+            CaliberRelativeStalenessFormatter.formatAge(
+                lastSeenEpochMs: nowMs - 5_000,
+                nowEpochMs: nowMs
+            ),
+            "just now"
+        )
+        XCTAssertEqual(
+            CaliberRelativeStalenessFormatter.formatAge(
+                lastSeenEpochMs: nowMs - 2 * 3_600_000,
+                nowEpochMs: nowMs
+            ),
+            "2h ago"
+        )
+    }
+
+    func testDayNightContrastTypographyAndZero33BannedHexes() {
+        XCTAssertEqual(CaliberTerminalTokens.chromeTextPrimaryPt, 14.0, accuracy: 1e-9)
+        XCTAssertEqual(CaliberTerminalTokens.chromeTextSecondaryPt, 12.5, accuracy: 1e-9)
+        XCTAssertEqual(CaliberTerminalTokens.chromeTextMetaPt, 11.0, accuracy: 1e-9)
+        XCTAssertEqual(CaliberTerminalTokens.darkInteractiveBorderHex, "#64748B")
+        XCTAssertEqual(CaliberTerminalTokens.lightInteractiveBorderHex, "#526378")
+
+        func contrastRatio(_ hexA: String, _ hexB: String) -> Double {
+            func relLum(_ hex: String) -> Double {
+                let clean = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
+                let val = UInt32(clean, radix: 16) ?? 0
+                func lin(_ c: Double) -> Double {
+                    c <= 0.04045 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
+                }
+                let r = lin(Double((val >> 16) & 0xFF) / 255.0)
+                let g = lin(Double((val >> 8) & 0xFF) / 255.0)
+                let b = lin(Double(val & 0xFF) / 255.0)
+                return 0.2126 * r + 0.7152 * g + 0.0722 * b
+            }
+            let l1 = max(relLum(hexA), relLum(hexB))
+            let l2 = min(relLum(hexA), relLum(hexB))
+            return (l1 + 0.05) / (l2 + 0.05)
+        }
+
+        XCTAssertGreaterThanOrEqual(
+            contrastRatio(CaliberTerminalTokens.darkInteractiveBorderHex, CaliberTerminalTokens.darkL0CanvasHex),
+            3.0
+        )
+        XCTAssertGreaterThanOrEqual(
+            contrastRatio(CaliberTerminalTokens.darkInteractiveBorderHex, CaliberTerminalTokens.darkL1SurfaceHex),
+            3.0
+        )
+        XCTAssertGreaterThanOrEqual(
+            contrastRatio(CaliberTerminalTokens.lightInteractiveBorderHex, CaliberTerminalTokens.lightL0CanvasHex),
+            3.0
+        )
+        XCTAssertGreaterThanOrEqual(
+            contrastRatio(CaliberTerminalTokens.lightInteractiveBorderHex, CaliberTerminalTokens.lightL1SurfaceHex),
+            3.0
+        )
+
+        let banned33: [String] = [
+            "06" + "080D", "10" + "141C", "16" + "1C28", "F2" + "F7FF", "FF" + "3B4D",
+            "2F" + "7DFF", "61" + "D4FF", "1B" + "5FD6", "0A" + "6FBF", "00" + "60A8",
+            "00" + "6EC0", "01" + "62AB", "00" + "E5FF", "47" + "4747", "48" + "4848",
+            "08" + "3344", "06" + "B6D4", "0B" + "1220", "07" + "111F", "10" + "2A31",
+            "00" + "263F", "AF" + "0505", "FF" + "B547", "FF" + "C46B", "7F" + "D8C4",
+            "4C" + "C2FF", "8C" + "C8FF", "7C" + "C4FA", "F5" + "FDFF", "DF" + "F5F4",
+            "0E" + "A5E9", "14" + "B8A6", "00" + "5596"
+        ]
+        XCTAssertEqual(banned33.count, 33)
+        let activeTokens = [
+            CaliberTerminalTokens.lightL0CanvasHex,
+            CaliberTerminalTokens.lightL1SurfaceHex,
+            CaliberTerminalTokens.lightL2ElevatedHex,
+            CaliberTerminalTokens.lightBorderHex,
+            CaliberTerminalTokens.lightInteractiveBorderHex,
+            CaliberTerminalTokens.lightInkHex,
+            CaliberTerminalTokens.lightMutedHex,
+            CaliberTerminalTokens.lightCtaHex,
+            CaliberTerminalTokens.darkL0CanvasHex,
+            CaliberTerminalTokens.darkL1SurfaceHex,
+            CaliberTerminalTokens.darkL2ElevatedHex,
+            CaliberTerminalTokens.darkBorderHex,
+            CaliberTerminalTokens.darkInteractiveBorderHex,
+            CaliberTerminalTokens.darkInkHex,
+            CaliberTerminalTokens.darkMutedHex,
+            CaliberTerminalTokens.darkCtaHex
+        ].map { $0.uppercased() }
+        for bad in banned33 {
+            XCTAssertFalse(activeTokens.contains("#\(bad)"), "Banned legacy hex #\(bad) leaked")
+        }
+    }
 }

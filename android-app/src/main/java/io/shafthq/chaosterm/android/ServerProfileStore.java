@@ -62,7 +62,8 @@ public final class ServerProfileStore {
             FleetHostPeerContract.TransportState transportState,
             boolean online,
             boolean shizukuReady,
-            boolean ephemeralFleetPeer) {
+            boolean ephemeralFleetPeer,
+            long lastSeenEpochMs) {
 
         public HostProfile(
                 String profileId,
@@ -90,7 +91,41 @@ public final class ServerProfileStore {
                     FleetHostPeerContract.TransportState.LAN_MTLS_DIRECT,
                     true,
                     false,
-                    false);
+                    false,
+                    0L);
+        }
+
+        public HostProfile(
+                String profileId,
+                String displayName,
+                String osFamily,
+                String lanHost,
+                int lanPort,
+                String internetEndpoint,
+                String serverSpkiSha256Hex,
+                String nextServerSpkiSha256Hex,
+                long addedAtEpochMs,
+                FleetHostPeerContract.HostKind hostKind,
+                FleetHostPeerContract.TransportState transportState,
+                boolean online,
+                boolean shizukuReady,
+                boolean ephemeralFleetPeer) {
+            this(
+                    profileId,
+                    displayName,
+                    osFamily,
+                    lanHost,
+                    lanPort,
+                    internetEndpoint,
+                    serverSpkiSha256Hex,
+                    nextServerSpkiSha256Hex,
+                    addedAtEpochMs,
+                    hostKind,
+                    transportState,
+                    online,
+                    shizukuReady,
+                    ephemeralFleetPeer,
+                    0L);
         }
 
         public HostProfile {
@@ -127,6 +162,9 @@ public final class ServerProfileStore {
                         ephemeralFleetPeer
                                 ? FleetHostPeerContract.TransportState.OFFLINE
                                 : FleetHostPeerContract.TransportState.LAN_MTLS_DIRECT;
+            }
+            if (lastSeenEpochMs < 0L) {
+                lastSeenEpochMs = 0L;
             }
         }
     }
@@ -251,6 +289,7 @@ public final class ServerProfileStore {
     }
 
     public synchronized void mergeLiveFleetPeers(List<FleetHostPeerContract.PeerHost> peers) {
+        Map<String, HostProfile> previousPeers = new LinkedHashMap<>(liveFleetPeersById);
         liveFleetPeersById.clear();
         if (peers != null) {
             long now = System.currentTimeMillis();
@@ -260,6 +299,17 @@ public final class ServerProfileStore {
                 }
                 if (profilesById.containsKey(peer.peerId())) {
                     continue;
+                }
+                long lastSeenMs = peer.lastSeenEpochMs();
+                if (lastSeenMs <= 0L) {
+                    if (peer.online()) {
+                        lastSeenMs = now;
+                    } else {
+                        HostProfile prev = previousPeers.get(peer.peerId());
+                        if (prev != null && prev.lastSeenEpochMs() > 0L) {
+                            lastSeenMs = prev.lastSeenEpochMs();
+                        }
+                    }
                 }
                 HostProfile profile =
                         new HostProfile(
@@ -276,7 +326,8 @@ public final class ServerProfileStore {
                                 peer.transport(),
                                 peer.online(),
                                 peer.shizukuReady(),
-                                true);
+                                true,
+                                lastSeenMs);
                 liveFleetPeersById.put(profile.profileId(), profile);
             }
         }

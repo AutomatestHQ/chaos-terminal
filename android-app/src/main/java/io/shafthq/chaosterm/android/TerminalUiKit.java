@@ -44,6 +44,7 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import io.shafthq.chaosterm.android.caliber.CaliberAsyncAction;
 import io.shafthq.chaosterm.android.caliber.CaliberTerminalComponents;
 import io.shafthq.chaosterm.android.caliber.CaliberTerminalMotion;
 import io.shafthq.chaosterm.core.AgentQuestionBannerStabilizer;
@@ -1874,6 +1875,8 @@ final class TerminalUiKit {
         LinearLayout offlineBannerView;
         TextView offlineBannerText;
         TextView offlineRetryBtn;
+        CaliberAsyncAction.ExistingButtonBinding offlineRetryAction;
+        private long activeOfflineRetryToken = 0L;
         LinearLayout topHudHeaderSlot;
         LinearLayout partialReplayBannerView;
         TextView partialReplayLabel;
@@ -2363,9 +2366,43 @@ final class TerminalUiKit {
                             activity, "Retry Now", pal.jumpPillFill, pal.jumpPillText, 0);
             offlineRetryBtn.setBackground(roundedSurface(pal.jumpPillFill, d(12), 0, 0));
             offlineRetryBtn.setContentDescription("Retry mTLS tunnel connection immediately");
-            offlineRetryBtn.setOnClickListener(v -> actions.onRetryReconnectNow());
+            offlineRetryAction =
+                    new CaliberAsyncAction.ExistingButtonBinding(
+                            offlineRetryBtn, null, "Retry Now", "Retrying...");
+            offlineRetryBtn.setOnClickListener(
+                    v -> {
+                        long token = offlineRetryAction.tryStart();
+                        if (token == 0L) {
+                            return;
+                        }
+                        activeOfflineRetryToken = token;
+                        actions.onRetryReconnectNow();
+                    });
             offlineBannerView.addView(offlineRetryBtn);
             return offlineBannerView;
+        }
+
+        void completeOfflineRetrySuccess() {
+            if (offlineRetryAction != null && activeOfflineRetryToken != 0L) {
+                long token = activeOfflineRetryToken;
+                activeOfflineRetryToken = 0L;
+                offlineRetryAction.controller.completeSuccess(token);
+            }
+        }
+
+        void completeOfflineRetryError(String reason) {
+            if (offlineRetryAction != null && activeOfflineRetryToken != 0L) {
+                long token = activeOfflineRetryToken;
+                activeOfflineRetryToken = 0L;
+                offlineRetryAction.controller.completeError(token, reason);
+            }
+        }
+
+        void detachAsyncActions() {
+            activeOfflineRetryToken = 0L;
+            if (offlineRetryAction != null) {
+                offlineRetryAction.detach();
+            }
         }
 
         LinearLayout buildErrorBanner(ThemePalette pal) {

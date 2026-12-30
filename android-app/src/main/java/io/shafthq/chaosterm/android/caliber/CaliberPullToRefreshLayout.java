@@ -1,0 +1,287 @@
+package io.shafthq.chaosterm.android.caliber;
+
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+
+/**
+ * Zero-dependency Android pull-to-refresh container styled to the Caliber Chaos v2.1 palette
+ * ({@code #162033} dark / {@code #FFFFFF} light, SC 1.4.11 {@code #64748B}/{@code #526378}
+ * border), damped via {@link CaliberTerminalMotion.RubberBandBoundary}, and deduplicated through
+ * {@link CaliberAsyncAction.Controller} (#352).
+ */
+public final class CaliberPullToRefreshLayout extends FrameLayout {
+
+    public static final int DARK_CONTAINER_ARGB = CaliberTerminalComponents.DARK_L1_SURFACE; // #162033
+    public static final int LIGHT_CONTAINER_ARGB = CaliberTerminalComponents.LIGHT_L0_CANVAS; // #FFFFFF
+    public static final float TRIGGER_DISTANCE_DP = 64.0f;
+    public static final float MAX_PULL_DIMENSION_DP = 220.0f;
+    public static final long SNAP_DURATION_MS = 180L;
+
+    public interface OnRefreshListener {
+        void onRefreshRequested();
+    }
+
+    private final LinearLayout indicatorPill;
+    private final ProgressBar indicatorSpinner;
+    private final TextView indicatorLabel;
+    private final int touchSlopPx;
+    private final float triggerDistancePx;
+    private final float maxPullDimensionPx;
+    private View scrollableChild;
+    private OnRefreshListener onRefreshListener;
+    private boolean isLight = false;
+    private boolean refreshing = false;
+    private boolean trackingPull = false;
+    private float startY = 0f;
+    private float currentOffsetPx = 0f;
+
+    public CaliberPullToRefreshLayout(Context context) {
+        super(context);
+        float density = context.getResources().getDisplayMetrics().density;
+        this.touchSlopPx = ViewConfiguration.get(context).getScaledTouchSlop();
+        this.triggerDistancePx = TRIGGER_DISTANCE_DP * density;
+        this.maxPullDimensionPx = MAX_PULL_DIMENSION_DP * density;
+
+        indicatorPill = new LinearLayout(context);
+        indicatorPill.setOrientation(LinearLayout.HORIZONTAL);
+        indicatorPill.setGravity(Gravity.CENTER_VERTICAL);
+        indicatorPill.setPadding(
+                Math.round(12f * density),
+                Math.round(6f * density),
+                Math.round(12f * density),
+                Math.round(6f * density));
+        indicatorPill.setVisibility(View.GONE);
+
+        indicatorSpinner =
+                new ProgressBar(context, null, android.R.attr.progressBarStyleSmall);
+        indicatorSpinner.setIndeterminate(true);
+        int spSize = Math.round(14f * density);
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(spSize, spSize);
+        spLp.setMarginEnd(Math.round(6f * density));
+        indicatorPill.addView(indicatorSpinner, spLp);
+
+        indicatorLabel = new TextView(context);
+        indicatorLabel.setText("Pull to sync");
+        indicatorLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        indicatorLabel.setTextSize(
+                TypedValue.COMPLEX_UNIT_SP, CaliberTerminalComponents.CHROME_TEXT_META_SP);
+        indicatorLabel.setSingleLine(true);
+        CaliberTerminalComponents.applyTabularZero(indicatorLabel);
+        indicatorPill.addView(indicatorLabel);
+
+        LayoutParams pillLp =
+                new LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        pillLp.topMargin = Math.round(8f * density);
+        addView(indicatorPill, pillLp);
+        applyTheme(false);
+    }
+
+    /** Returns Caliber Chaos pull-to-refresh container fill (#162033 dark / #FFFFFF light). */
+    public static int containerBgArgb(boolean isLight) {
+        return isLight ? LIGHT_CONTAINER_ARGB : DARK_CONTAINER_ARGB;
+    }
+
+    /** Returns SC 1.4.11 interactive border color (#64748B dark / #526378 light). */
+    public static int borderArgb(boolean isLight) {
+        return CaliberTerminalComponents.interactiveBorderColor(isLight);
+    }
+
+    /** Damped pull offset using Caliber RubberBandBoundary (0.55 resistance). */
+    public static float computeDampedPullPx(float rawDeltaY, float maxDimensionPx) {
+        if (!Float.isFinite(rawDeltaY) || rawDeltaY <= 0f || maxDimensionPx <= 0f) {
+            return 0f;
+        }
+        return (float) CaliberTerminalMotion.RubberBandBoundary.compute(rawDeltaY, maxDimensionPx);
+    }
+
+    /** Returns true when a damped pull offset meets the trigger threshold and is not refreshing. */
+    public static boolean shouldTriggerRefresh(
+            float dampedOffsetPx, float triggerThresholdPx, boolean alreadyRefreshing) {
+        return !alreadyRefreshing && dampedOffsetPx >= triggerThresholdPx && triggerThresholdPx > 0f;
+    }
+
+    public static long resolveSnapDurationMs(boolean reducedMotion) {
+        return reducedMotion ? 0L : SNAP_DURATION_MS;
+    }
+
+    public void setScrollableContent(View content) {
+        if (scrollableChild != null && scrollableChild.getParent() == this) {
+            removeView(scrollableChild);
+        }
+        scrollableChild = content;
+        if (content != null) {
+            addView(
+                    content,
+                    0,
+                    new LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+    }
+
+    public void setOnRefreshListener(OnRefreshListener listener) {
+        this.onRefreshListener = listener;
+    }
+
+    public void applyTheme(boolean isLight) {
+        this.isLight = isLight;
+        float density = getResources().getDisplayMetrics().density;
+        int strokePx = Math.max(1, Math.round(1f * density));
+        indicatorPill.setBackground(
+                CaliberTerminalComponents.roundedSurface(
+                        containerBgArgb(isLight),
+                        Math.round(16f * density),
+                        strokePx,
+                        borderArgb(isLight)));
+        int ink = CaliberTerminalComponents.inkColor(isLight);
+        indicatorLabel.setTextColor(ink);
+        indicatorSpinner.setIndeterminateTintList(ColorStateList.valueOf(ink));
+    }
+
+    /** Updates the indicator pill state from a {@link CaliberAsyncAction.Snapshot}. */
+    public void renderAsyncSnapshot(CaliberAsyncAction.Snapshot snap) {
+        if (snap == null) {
+            return;
+        }
+        if (snap.phase == CaliberAsyncAction.Phase.LOADING) {
+            refreshing = true;
+            indicatorSpinner.setVisibility(View.VISIBLE);
+            indicatorLabel.setText("Syncing...");
+            indicatorLabel.setTextColor(CaliberTerminalComponents.inkColor(isLight));
+            indicatorPill.setVisibility(View.VISIBLE);
+            setContentOffset(triggerDistancePx * 0.72f, true, snap.reducedMotion);
+        } else if (snap.phase == CaliberAsyncAction.Phase.SUCCESS) {
+            refreshing = false;
+            indicatorSpinner.setVisibility(View.GONE);
+            indicatorLabel.setText(CaliberAsyncAction.UPDATED_LABEL);
+            indicatorLabel.setTextColor(CaliberTerminalComponents.statusConnectedColor(isLight));
+            indicatorPill.setVisibility(View.VISIBLE);
+            CaliberTerminalMotion.ConfirmPulse.apply(indicatorPill, snap.reducedMotion);
+            setContentOffset(triggerDistancePx * 0.72f, true, snap.reducedMotion);
+        } else {
+            refreshing = false;
+            indicatorSpinner.setVisibility(View.GONE);
+            indicatorPill.setVisibility(View.GONE);
+            setContentOffset(0f, true, snap.reducedMotion);
+        }
+    }
+
+    public boolean isRefreshing() {
+        return refreshing;
+    }
+
+    private boolean canChildScrollUp() {
+        return scrollableChild != null && scrollableChild.canScrollVertically(-1);
+    }
+
+    @Override
+    public boolean onInterceptTouchEvent(MotionEvent ev) {
+        if (refreshing || onRefreshListener == null || canChildScrollUp()) {
+            return false;
+        }
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            startY = ev.getY();
+            trackingPull = false;
+        } else if (action == MotionEvent.ACTION_MOVE) {
+            float dy = ev.getY() - startY;
+            if (dy > touchSlopPx && !canChildScrollUp()) {
+                trackingPull = true;
+                return true;
+            }
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            trackingPull = false;
+        }
+        return false;
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent ev) {
+        if (refreshing || onRefreshListener == null) {
+            return false;
+        }
+        boolean reduced = CaliberTerminalMotion.isReducedMotionEnabled(getContext());
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_MOVE) {
+            if (!trackingPull) {
+                startY = ev.getY();
+                trackingPull = true;
+            }
+            float rawDy = Math.max(0f, ev.getY() - startY);
+            float damped = computeDampedPullPx(rawDy, maxPullDimensionPx);
+            currentOffsetPx = damped;
+            indicatorPill.setVisibility(damped > 4f ? View.VISIBLE : View.GONE);
+            indicatorSpinner.setVisibility(View.GONE);
+            boolean ready = shouldTriggerRefresh(damped, triggerDistancePx, refreshing);
+            indicatorLabel.setText(ready ? "Release to sync" : "Pull to sync");
+            indicatorLabel.setTextColor(CaliberTerminalComponents.inkColor(isLight));
+            setContentOffset(damped, false, reduced);
+            return true;
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            trackingPull = false;
+            boolean trigger =
+                    action == MotionEvent.ACTION_UP
+                            && shouldTriggerRefresh(currentOffsetPx, triggerDistancePx, refreshing);
+            currentOffsetPx = 0f;
+            if (trigger) {
+                refreshing = true;
+                CaliberAsyncAction.performHaptic(this, CaliberAsyncAction.HapticKind.PRESS_LIGHT);
+                indicatorSpinner.setVisibility(View.VISIBLE);
+                indicatorLabel.setText("Syncing...");
+                indicatorPill.setVisibility(View.VISIBLE);
+                setContentOffset(triggerDistancePx * 0.72f, true, reduced);
+                onRefreshListener.onRefreshRequested();
+            } else {
+                indicatorPill.setVisibility(View.GONE);
+                setContentOffset(0f, true, reduced);
+            }
+            return true;
+        }
+        return super.onTouchEvent(ev);
+    }
+
+    private void setContentOffset(float offsetPx, boolean animate, boolean reducedMotion) {
+        if (scrollableChild == null) {
+            return;
+        }
+        scrollableChild.animate().cancel();
+        long duration = animate ? resolveSnapDurationMs(reducedMotion) : 0L;
+        if (duration <= 0L) {
+            scrollableChild.setTranslationY(offsetPx);
+        } else {
+            scrollableChild
+                    .animate()
+                    .translationY(offsetPx)
+                    .setDuration(duration)
+                    .setInterpolator(CaliberTerminalMotion.caliberEaseOut())
+                    .start();
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        if (scrollableChild != null) {
+            scrollableChild.animate().cancel();
+            scrollableChild.setTranslationY(0f);
+        }
+        indicatorPill.animate().cancel();
+        refreshing = false;
+        trackingPull = false;
+        currentOffsetPx = 0f;
+    }
+}

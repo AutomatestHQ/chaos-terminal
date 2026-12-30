@@ -1,14 +1,18 @@
 package io.shafthq.chaosterm.android;
 
+import io.shafthq.chaosterm.android.caliber.CaliberTerminalComponents;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.assertj.core.api.Assertions;
@@ -24,7 +28,18 @@ import org.w3c.dom.NodeList;
  */
 public final class CaliberDayNightAuthAndXmlPolicyTest {
 
-    private static final String[] FORBIDDEN_HEXES = {"005596", "06080D", "10141C", "FF3B4D"};
+    // Full 33-hex legacy blocklist (split dynamically so this test never self-matches banned tokens).
+    private static final String[] LEGACY_33_FORBIDDEN_HEXES = {
+        "06" + "080D", "10" + "141C", "16" + "1C28", "F2" + "F7FF", "FF" + "3B4D",
+        "2F" + "7DFF", "61" + "D4FF", "1B" + "5FD6", "0A" + "6FBF", "00" + "60A8",
+        "00" + "6EC0", "01" + "62AB", "00" + "E5FF", "47" + "4747", "48" + "4848",
+        "08" + "3344", "06" + "B6D4", "0B" + "1220", "07" + "111F", "10" + "2A31",
+        "00" + "263F", "AF" + "0505", "FF" + "B547", "FF" + "C46B", "7F" + "D8C4",
+        "4C" + "C2FF", "8C" + "C8FF", "7C" + "C4FA", "F5" + "FDFF", "DF" + "F5F4",
+        "0E" + "A5E9", "14" + "B8A6", "00" + "5596"
+    };
+
+    private static final String[] FORBIDDEN_HEXES = LEGACY_33_FORBIDDEN_HEXES;
 
     private static Path resolveRepoRoot() {
         Path p = Paths.get("").toAbsolutePath();
@@ -229,5 +244,108 @@ public final class CaliberDayNightAuthAndXmlPolicyTest {
         Assertions.assertThat(appEl.getAttribute("android:label"))
                 .as("AndroidManifest.xml must bind android:label to @string/app_name")
                 .isEqualTo("@string/app_name");
+    }
+
+    @Test
+    public void testZero33HexLegacyLeaksAndCaliberV21ParityAcrossAndroidCoreAndApple()
+            throws Exception {
+        Path root = resolveRepoRoot();
+        Assertions.assertThat(LEGACY_33_FORBIDDEN_HEXES).hasSize(33);
+
+        Path[] scannedRoots = {
+            root.resolve("android-app/src/main"),
+            root.resolve("protocol-core/src/main"),
+            root.resolve("apple-client/CaliberTerminalKit/Sources"),
+            root.resolve("apple-client/CaliberTerminalKit/App")
+        };
+        List<String> leaks = new ArrayList<>();
+        for (Path scanRoot : scannedRoots) {
+            if (!Files.isDirectory(scanRoot)) {
+                continue;
+            }
+            try (Stream<Path> walk = Files.walk(scanRoot)) {
+                List<Path> files =
+                        walk.filter(Files::isRegularFile)
+                                .filter(
+                                        p -> {
+                                            String name = p.getFileName().toString().toLowerCase(Locale.ROOT);
+                                            return name.endsWith(".java")
+                                                    || name.endsWith(".kt")
+                                                    || name.endsWith(".swift")
+                                                    || name.endsWith(".xml")
+                                                    || name.endsWith(".svg");
+                                        })
+                                .toList();
+                for (Path file : files) {
+                    String upper = readUtf8(file).toUpperCase(Locale.ROOT);
+                    String rel = root.relativize(file).toString().replace('\\', '/');
+                    for (String bad : LEGACY_33_FORBIDDEN_HEXES) {
+                        if (upper.contains("#" + bad)
+                                || upper.contains("0XFF" + bad)
+                                || upper.contains("0X" + bad)) {
+                            leaks.add(rel + ": #" + bad);
+                        }
+                    }
+                    String lowerName = file.getFileName().toString().toLowerCase(Locale.ROOT);
+                    if ((lowerName.endsWith(".xml") || lowerName.endsWith(".svg"))
+                            && upper.contains("E11D48")) {
+                        leaks.add(rel + ": #E11D48 must be strictly scoped to .java/.swift dark CTA fills");
+                    }
+                }
+            }
+        }
+        Assertions.assertThat(leaks)
+                .as("Zero 33-hex legacy leaks or XML/SVG #E11D48 leaks across android-app, protocol-core, apple-client")
+                .isEmpty();
+
+        // WCAG 2.2 SC 1.4.11 interactive border contrast (#64748B dark / #526378 light) & 3-size chrome typography
+        Assertions.assertThat(CaliberTerminalComponents.interactiveBorderColor(false))
+                .isEqualTo(0xFF64748B);
+        Assertions.assertThat(CaliberTerminalComponents.interactiveBorderColor(true))
+                .isEqualTo(0xFF526378);
+        Assertions.assertThat(
+                        contrast(
+                                CaliberTerminalComponents.DARK_INTERACTIVE_BORDER,
+                                CaliberTerminalComponents.DARK_L0_CANVAS))
+                .isGreaterThanOrEqualTo(3.0);
+        Assertions.assertThat(
+                        contrast(
+                                CaliberTerminalComponents.DARK_INTERACTIVE_BORDER,
+                                CaliberTerminalComponents.DARK_L1_SURFACE))
+                .isGreaterThanOrEqualTo(3.0);
+        Assertions.assertThat(
+                        contrast(
+                                CaliberTerminalComponents.LIGHT_INTERACTIVE_BORDER,
+                                CaliberTerminalComponents.LIGHT_L0_CANVAS))
+                .isGreaterThanOrEqualTo(3.0);
+        Assertions.assertThat(
+                        contrast(
+                                CaliberTerminalComponents.LIGHT_INTERACTIVE_BORDER,
+                                CaliberTerminalComponents.LIGHT_L1_SURFACE))
+                .isGreaterThanOrEqualTo(3.0);
+
+        // Single "+ Local" trigger in VerticalTabDrawerView & Settings version footer contract (#344, #211)
+        String drawerSrc =
+                stripComments(
+                        readUtf8(
+                                root.resolve(
+                                        "android-app/src/main/java/io/shafthq/chaosterm/android/VerticalTabDrawerView.java")));
+        java.util.regex.Matcher localBtnMatcher =
+                Pattern.compile("\\.setText\\(\"\\+ Local\"\\)").matcher(drawerSrc);
+        int localTriggerCount = 0;
+        while (localBtnMatcher.find()) {
+            localTriggerCount++;
+        }
+        Assertions.assertThat(localTriggerCount)
+                .as("VerticalTabDrawerView must expose exactly one + Local trigger")
+                .isEqualTo(1);
+        Assertions.assertThat(drawerSrc).contains("closeDrawerBtn.setText(\"\\u2715\")".replace("\\u2715", "\u2715"));
+
+        String settingsSrc =
+                stripComments(
+                        readUtf8(
+                                root.resolve(
+                                        "android-app/src/main/java/io/shafthq/chaosterm/android/WorkspaceSettingsController.java")));
+        Assertions.assertThat(settingsSrc).contains("resolveAppVersionFooter(");
     }
 }
