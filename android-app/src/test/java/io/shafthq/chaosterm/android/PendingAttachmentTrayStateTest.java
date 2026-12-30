@@ -447,6 +447,45 @@ public final class PendingAttachmentTrayStateTest {
         Assertions.assertThat(
                         state.rescueTimedOutCommit("fp_rem", "sess-5g", "/stage/r.png", "'/stage/r.png'", false))
                 .isNull();
+
+        // Disconnected or invalidated-after-disconnect timed-out cards must NOT be rescued.
+        PendingAttachmentTrayState.PendingAttachment disc =
+                state.addUploading("fp_disc", "sess-5g", "d.png", "image/png", 1024L, "content://d", false);
+        state.markFailed("fp_disc", "DISCONNECTED");
+        Assertions.assertThat(
+                        state.rescueTimedOutCommit("fp_disc", "sess-5g", "/stage/d.png", "'/stage/d.png'", false))
+                .isNull();
+        PendingAttachmentTrayState.PendingAttachment timedOutThenDisc =
+                state.addUploading("fp_td", "sess-5g", "td.png", "image/png", 1024L, "content://td", false);
+        state.markFailed("fp_td", "TIMEOUT");
+        Assertions.assertThat(state.invalidateTimedOutRescue()).isEqualTo(1);
+        Assertions.assertThat(state.findById(timedOutThenDisc.id()).errorCode()).isEqualTo("DISCONNECTED");
+        Assertions.assertThat(
+                        state.rescueTimedOutCommit("fp_td", "sess-5g", "/stage/td.png", "'/stage/td.png'", false))
+                .isNull();
+
+        // Retried card binds a new transferId; late commit for old transferId must NOT rescue.
+        PendingAttachmentTrayState.PendingAttachment retriedCard =
+                state.addUploading("fp_old_to", "sess-5g", "retry.png", "image/png", 1024L, "content://rt", false);
+        state.markFailed("fp_old_to", "TIMEOUT");
+        Assertions.assertThat(
+                        state.requeueFailedForRetry(retriedCard.id(), "fp_new_try", "retry.png", 1024L, "image/png", false))
+                .isNotNull();
+        Assertions.assertThat(
+                        state.rescueTimedOutCommit("fp_old_to", "sess-5g", "/stage/retry.png", "'/stage/retry.png'", false))
+                .isNull();
+
+        // STAGE_ONLY timed-out card rescues cleanly even with empty formattedShellArg.
+        PendingAttachmentTrayState.PendingAttachment stageOnlyCard =
+                state.addUploading("fp_so", "sess-5g", "stage.bin", "application/octet-stream", 2048L, "content://so", true);
+        state.markFailed("fp_so", "TIMEOUT");
+        PendingAttachmentTrayState.PendingAttachment rescuedStageOnly =
+                state.rescueTimedOutCommit("fp_so", "sess-5g", "/stage/stage.bin", "", true);
+        Assertions.assertThat(rescuedStageOnly).isNotNull();
+        Assertions.assertThat(rescuedStageOnly.status()).isEqualTo(PendingAttachmentTrayState.Status.READY);
+        Assertions.assertThat(rescuedStageOnly.stageOnly()).isTrue();
+        Assertions.assertThat(TerminalKeyDockController.attachmentStatusLabel(rescuedStageOnly))
+                .isEqualTo("\u2713 Staged");
     }
 
     @Test
@@ -516,5 +555,30 @@ public final class PendingAttachmentTrayStateTest {
         Assertions.assertThat(unblocked.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)).isTrue();
         Assertions.assertThat(readyOutcome.get()).isFalse();
         waiter.join(500L);
+
+        // 4. Idle-stall timeout when progressObserved == true and daemon stops ACKing returns false cleanly.
+        AndroidRichFilePasteController.ChunkFlowWindow stalled =
+                new AndroidRichFilePasteController.ChunkFlowWindow(3, 20L, 50L, 10L, 80L);
+        stalled.onReadyAck();
+        for (int seq = 0; seq < 3; seq++) {
+            Assertions.assertThat(stalled.awaitSendSlot()).isTrue();
+            stalled.recordChunkSent(seq);
+        }
+        stalled.onProgressAck(0);
+        Assertions.assertThat(stalled.awaitSendSlot()).isTrue();
+        stalled.recordChunkSent(3);
+        Assertions.assertThat(stalled.inFlightCount()).isEqualTo(3);
+        // No more PHASE_PROGRESS arrives -> awaitSendSlot must time out and return false.
+        Assertions.assertThat(stalled.awaitSendSlot()).isFalse();
+
+        // 5. Legacy pacing invariant: max 256 MiB file (4,096 x 64 KiB) never self-exceeds ACK_TIMEOUT_MAX_MS.
+        long maxFileChunks =
+                io.shafthq.chaosterm.core.FilePasteWireProtocol.MAX_SINGLE_FILE_BYTES
+                        / io.shafthq.chaosterm.core.FilePasteWireProtocol.DEFAULT_CHUNK_BYTES;
+        long worstLegacyPaceMs =
+                AndroidRichFilePasteController.PROGRESS_PROBE_TIMEOUT_MS
+                        + maxFileChunks * AndroidRichFilePasteController.LEGACY_CHUNK_PACE_MS;
+        Assertions.assertThat(worstLegacyPaceMs)
+                .isLessThan(AndroidRichFilePasteController.ACK_TIMEOUT_MAX_MS);
     }
 }

@@ -423,6 +423,37 @@ final class PendingAttachmentTrayState {
         return list == null ? 0 : failUploadingInList(list, safeErr);
     }
 
+    synchronized int invalidateTimedOutRescue() {
+        int changed = 0;
+        for (List<PendingAttachment> list : bySession.values()) {
+            for (int i = 0; i < list.size(); i++) {
+                PendingAttachment cur = list.get(i);
+                if (cur.status() == Status.FAILED && "TIMEOUT".equals(cur.errorCode())) {
+                    list.set(
+                            i,
+                            new PendingAttachment(
+                                    cur.id(),
+                                    cur.transferId(),
+                                    cur.sessionId(),
+                                    cur.displayName(),
+                                    cur.mimeType(),
+                                    cur.sizeBytes(),
+                                    cur.localUriString(),
+                                    Status.FAILED,
+                                    cur.progressPct(),
+                                    cur.remotePath(),
+                                    cur.formattedShellArg(),
+                                    cur.fellBackFromCwd(),
+                                    cur.stageOnly(),
+                                    "DISCONNECTED",
+                                    false));
+                    changed++;
+                }
+            }
+        }
+        return changed;
+    }
+
     private static int failUploadingInList(List<PendingAttachment> list, String errorCode) {
         int changed = 0;
         for (int i = 0; i < list.size(); i++) {

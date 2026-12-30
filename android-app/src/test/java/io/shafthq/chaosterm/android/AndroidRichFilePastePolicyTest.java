@@ -30,7 +30,8 @@ public final class AndroidRichFilePastePolicyTest {
       "MISSING_SHELL_ARG", "retryAttachment(", "requeueFailedForRetry",
       "PREF_IMAGE_QUALITY", "IMAGE_QUALITY_ORIGINAL", "IMAGE_QUALITY_CELLULAR_FAST",
       "maybeDownscaleForCellularFast", "ExifInterface", "isPermissionRevokedException",
-      "activeUploadBatchId", "MAX_INFLIGHT_CHUNKS", "PHASE_PROGRESS", "rescueTimedOutCommit"
+      "activeUploadBatchId", "MAX_INFLIGHT_CHUNKS", "PHASE_PROGRESS", "rescueTimedOutCommit",
+      "finishBatchIfNoPendingAcks", "invalidateTimedOutRescue"
     }) Assertions.assertThat(ctl.contains(tok)).as("%s", "Missing " + tok).isTrue();
     Assertions.assertThat(ctl.contains("canon.startsWith(\"/data\")")).as("%s", "Partial path traversal guard must include trailing slash").isFalse();
     String ed = read("src/main/java/io/shafthq/chaosterm/android/RawTerminalEditText.java");
