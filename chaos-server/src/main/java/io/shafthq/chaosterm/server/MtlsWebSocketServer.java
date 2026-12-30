@@ -3,6 +3,7 @@ package io.shafthq.chaosterm.server;
 import io.shafthq.chaosterm.core.AguiInterruptEnvelope;
 import io.shafthq.chaosterm.core.ClockSkewValidator;
 import io.shafthq.chaosterm.core.EmergencyStopFrames;
+import io.shafthq.chaosterm.core.FleetHostPeerContract;
 import io.shafthq.chaosterm.core.LockHashEngine;
 import io.shafthq.chaosterm.core.PinnedEcdhE2eeChannel;
 import io.shafthq.chaosterm.core.PinnedMtlsFactory;
@@ -10,6 +11,7 @@ import io.shafthq.chaosterm.core.SessionSummary;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import io.shafthq.chaosterm.core.WsEnvelope;
 import io.shafthq.chaosterm.core.WsEnvelopeCodec;
+import io.shafthq.chaosterm.server.fleet.AndroidFleetHostBridge;
 import io.shafthq.chaosterm.server.fleet.FleetMeshPeerHandoffFrame;
 import java.io.IOException;
 import java.io.InputStream;
@@ -27,6 +29,7 @@ import java.security.SecureRandom;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
@@ -105,6 +108,9 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     private final OidcTokenVerifier oidcVerifier;
     private final PtySessionManager ptyManager;
     private final ConcurrentHashMap<String, FleetMeshPeerHandoffFrame> fleetMeshPeers = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, AtomicLong> remoteSessionWatermarks = new ConcurrentHashMap<>();
+    private final ThreadLocal<Boolean> remoteExitHandledOnThread = new ThreadLocal<>();
+    private volatile AndroidFleetHostBridge androidFleetHostBridge = new AndroidFleetHostBridge();
     private final ServerRetrospectiveStore retroStore;
     private final EmergencyStopLane emergencyStopLane = new EmergencyStopLane();
     private final VoiceIpcForwarder voiceIpcForwarder;
@@ -207,6 +213,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         this.voiceIpcForwarder = createVoiceIpcForwarder();
         this.aguiIpcStore = createAguiIpcStore();
         this.filePasteStore = new RemoteFilePasteStore(this.ptyManager);
+        this.androidFleetHostBridge.setOnAdbRefreshComplete(this::broadcastFleetHostsSnapshot);
 
         this.authDeadlineMs = (runtimeConfig != null)
                 ? runtimeConfig.authDeadlineMs()
@@ -244,7 +251,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
 
         this.sessionListBroadcastHook = summaries -> {
             ClientConnection excluded = suppressListBroadcastForCaller.get();
-            WsEnvelope listFrame = attachHostSudoMetadata(WsEnvelope.sessionList(null, summaries));
+            WsEnvelope listFrame = attachHostSudoMetadata(
+                    WsEnvelope.sessionList(null, mergedSessionsList(summaries)));
             for (ClientConnection client : authenticatedClients) {
                 if (client != excluded) {
                     client.enqueueFrame(listFrame);
@@ -635,6 +643,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             String serverSpkiHex,
             String welcomeMessage) {
         List<SessionSummary> initialSessions = ptyManager.listSessions(true);
+        List<SessionSummary> mergedInitialSessions = mergedSessionsList(initialSessions);
         byte[] srvNonceBytes = new byte[16];
         secureRandom.nextBytes(srvNonceBytes);
         String serverNonceHex = LockHashEngine.encodeHex(srvNonceBytes);
@@ -647,7 +656,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
 
         clientConn.enqueueFrame(attachHostSudoMetadata(WsEnvelope.authOkWithServerTime(
                 firstFrame.requestId(),
-                initialSessions,
+                mergedInitialSessions,
                 welcomeMessage,
                 serverNonceHex,
                 hostMacProofHmacHex,
@@ -729,7 +738,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         }
 
         clientConn.enqueueCausalSessionControlFrame(
-                attachHostSudoMetadata(WsEnvelope.sessionList(firstFrame.requestId(), initialSessions)),
+                attachHostSudoMetadata(WsEnvelope.sessionList(firstFrame.requestId(), mergedInitialSessions)),
                 caughtUpAnyOfflineExited ? ClientConnection.CAUSAL_BARRIER_ALL_PRECEDING : null,
                 0L);
 
@@ -756,7 +765,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             }
         }
         if (anyMissed) {
-            clientConn.enqueueFrame(attachHostSudoMetadata(WsEnvelope.sessionList(null, postAddSessions)));
+            clientConn.enqueueFrame(attachHostSudoMetadata(
+                    WsEnvelope.sessionList(null, mergedSessionsList(postAddSessions))));
         }
         retroStore.recordInfo(
                 "AUTH",
@@ -918,13 +928,107 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         if (!config.matchesAllowedClientSpkiConstantTime(authenticatedPeerSpkiHex)) {
             throw new SecurityException("CTFM peer SPKI is not present in active allowlist");
         }
-        fleetMeshPeers.put(frame.deviceId(), frame);
+        synchronized (fleetMeshPeers) {
+            while (!fleetMeshPeers.containsKey(frame.deviceId())
+                    && fleetMeshPeers.size() >= FleetHostPeerContract.MAX_PEERS) {
+                String oldestKey = null;
+                long oldestEpoch = Long.MAX_VALUE;
+                for (Map.Entry<String, FleetMeshPeerHandoffFrame> entry : fleetMeshPeers.entrySet()) {
+                    long epoch = entry.getValue() != null ? entry.getValue().generationEpoch() : Long.MIN_VALUE;
+                    if (oldestKey == null || epoch < oldestEpoch) {
+                        oldestEpoch = epoch;
+                        oldestKey = entry.getKey();
+                    }
+                }
+                if (oldestKey == null) {
+                    break;
+                }
+                fleetMeshPeers.remove(oldestKey);
+            }
+            fleetMeshPeers.put(frame.deviceId(), frame);
+        }
         retroStore.recordInfo(
                 "FLEET",
                 "CTFM_HANDOFF",
                 "Ingested CTFM peer handoff deviceId=" + frame.deviceId()
                         + " transport=" + frame.transport().name());
+        broadcastFleetHostsSnapshot();
         return frame;
+    }
+
+    public void setAndroidFleetHostBridge(AndroidFleetHostBridge bridge) {
+        this.androidFleetHostBridge.setOnAdbRefreshComplete(null);
+        AndroidFleetHostBridge next = (bridge == null) ? new AndroidFleetHostBridge() : bridge;
+        next.setOnAdbRefreshComplete(this::broadcastFleetHostsSnapshot);
+        this.androidFleetHostBridge = next;
+    }
+
+    public List<FleetHostPeerContract.PeerHost> currentFleetHostPeersSnapshot() {
+        MultiDeviceAllowlistStore allowlist = config.deviceAllowlist();
+        List<MultiDeviceAllowlistStore.PairedDevice> pairedDevices =
+                (allowlist == null) ? List.of() : allowlist.listActive();
+        return androidFleetHostBridge.buildFleetHostPeers(fleetMeshPeers, pairedDevices);
+    }
+
+    public void broadcastFleetHostsSnapshot() {
+        String snapshotJson = FleetHostPeerContract.encodeSnapshot(currentFleetHostPeersSnapshot());
+        broadcastToAuthenticated(WsEnvelope.fleetHostsSnapshot(null, snapshotJson));
+    }
+
+    private List<SessionSummary> mergedSessionsList(List<SessionSummary> localSessions) {
+        List<SessionSummary> remoteSessions = androidFleetHostBridge.listActiveSessionSummaries();
+        if (remoteSessions.isEmpty()) {
+            return localSessions;
+        }
+        List<SessionSummary> merged = new ArrayList<>(
+                (localSessions == null ? 0 : localSessions.size()) + remoteSessions.size());
+        if (localSessions != null) {
+            merged.addAll(localSessions);
+        }
+        merged.addAll(remoteSessions);
+        return merged;
+    }
+
+    private void broadcastSessionList(List<SessionSummary> mergedNow) {
+        ClientConnection excluded = suppressListBroadcastForCaller.get();
+        broadcastSessionListExcluding(excluded, mergedNow);
+    }
+
+    private void broadcastSessionListExcluding(
+            ClientConnection excluded, List<SessionSummary> mergedNow) {
+        WsEnvelope listFrame = attachHostSudoMetadata(WsEnvelope.sessionList(null, mergedNow));
+        for (ClientConnection client : authenticatedClients) {
+            if (client != excluded) {
+                client.enqueueFrame(listFrame);
+            }
+        }
+    }
+
+    private void emitRemoteSessionOutput(String sid, byte[] bytes) {
+        if (bytes == null || bytes.length == 0 || sid == null || sid.isEmpty()) {
+            return;
+        }
+        AtomicLong wm = remoteSessionWatermarks.computeIfAbsent(sid, k -> new AtomicLong(0L));
+        synchronized (wm) {
+            long startOffset = wm.get();
+            long endOffset = startOffset + bytes.length;
+            wm.set(endOffset);
+            broadcastToAuthenticated(
+                    WsEnvelope.sessionOutputWatermarked(sid, bytes, false, false, startOffset, endOffset));
+        }
+    }
+
+    private void emitRemoteSessionExit(String sid, int exitCode) {
+        if (Boolean.FALSE.equals(remoteExitHandledOnThread.get())) {
+            remoteExitHandledOnThread.set(Boolean.TRUE);
+        }
+        AtomicLong wm = remoteSessionWatermarks.remove(sid);
+        long finalWatermark = (wm != null) ? wm.get() : 0L;
+        WsEnvelope exitFrame = WsEnvelope.sessionExited(sid, exitCode);
+        for (ClientConnection client : authenticatedClients) {
+            client.enqueueCausalSessionControlFrame(exitFrame, sid, finalWatermark);
+        }
+        broadcastSessionList(mergedSessionsList(ptyManager.listSessions()));
     }
 
     /**
@@ -1054,6 +1158,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         }
         heartbeatScheduler.shutdownNow();
         filePasteStore.abortAllTransfers();
+        androidFleetHostBridge.setOnAdbRefreshComplete(null);
+        androidFleetHostBridge.closeAllSessions();
         ptyManager.removeSessionListListener(sessionListBroadcastHook);
         ptyManager.removeNewSessionListener(newSessionAutoAttachHook);
         ptyManager.removeSessionExitListener(sessionExitBroadcastHook);
@@ -1610,7 +1716,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                         lastQuietDeliveredStateSignature.clear();
                         lastQuietDeliveredStateSignature.putAll(computeQuietStateSignature(currentSummaries));
                     }
-                    enqueueFrame(attachHostSudoMetadata(WsEnvelope.sessionList(frame.requestId(), currentSummaries)));
+                    enqueueFrame(attachHostSudoMetadata(WsEnvelope.sessionList(
+                            frame.requestId(), mergedSessionsList(currentSummaries))));
                     return;
                 }
 
@@ -1635,7 +1742,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                     lastQuietDeliveredStateSignature.clear();
                     lastQuietDeliveredStateSignature.putAll(computeQuietStateSignature(currentSummaries));
                 }
-                enqueueFrame(attachHostSudoMetadata(WsEnvelope.sessionList(frame.requestId(), currentSummaries)));
+                enqueueFrame(attachHostSudoMetadata(WsEnvelope.sessionList(
+                        frame.requestId(), mergedSessionsList(currentSummaries))));
                 return;
             }
 
@@ -1663,7 +1771,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             }
             if (!wasQuietOrGated) {
                 List<SessionSummary> freshSummaries = ptyManager.listSessions(false);
-                enqueueFrame(attachHostSudoMetadata(WsEnvelope.sessionList(frame.requestId(), freshSummaries)));
+                enqueueFrame(attachHostSudoMetadata(WsEnvelope.sessionList(
+                        frame.requestId(), mergedSessionsList(freshSummaries))));
                 return;
             }
 
@@ -1716,7 +1825,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             }
 
             List<SessionSummary> freshSummaries = ptyManager.listSessions(false);
-            enqueueFrame(attachHostSudoMetadata(WsEnvelope.sessionList(frame.requestId(), freshSummaries)));
+            enqueueFrame(attachHostSudoMetadata(WsEnvelope.sessionList(
+                    frame.requestId(), mergedSessionsList(freshSummaries))));
         }
 
         void shutdownWriter() {
@@ -2406,8 +2516,18 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             try {
                 switch (frame.type()) {
                     case WsEnvelope.TYPE_SESSION_LIST -> enqueueFrame(
-                            attachHostSudoMetadata(WsEnvelope.sessionList(frame.requestId(), ptyManager.listSessions())));
+                            attachHostSudoMetadata(WsEnvelope.sessionList(
+                                    frame.requestId(), mergedSessionsList(ptyManager.listSessions()))));
+                    case WsEnvelope.TYPE_FLEET_HOSTS_REQUEST -> enqueueFrame(
+                            WsEnvelope.fleetHostsSnapshot(
+                                    frame.requestId(),
+                                    FleetHostPeerContract.encodeSnapshot(currentFleetHostPeersSnapshot())));
                     case WsEnvelope.TYPE_SESSION_START -> {
+                        if (FleetHostPeerContract.BACKEND_ANDROID_ADB.equals(frame.backend())
+                                || FleetHostPeerContract.BACKEND_ANDROID_FLEET_PEER.equals(frame.backend())) {
+                            handleAndroidRemoteSessionStart(frame);
+                            break;
+                        }
                         int cols = (frame.cols() != null) ? frame.cols() : 80;
                         int rows = (frame.rows() != null) ? frame.rows() : 24;
                         Boolean effectiveHeaded = (frame.headed() != null) ? frame.headed() : Boolean.TRUE;
@@ -2426,7 +2546,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                             suppressListBroadcastForCaller.remove();
                         }
                         enqueueFrame(attachHostSudoMetadata(WsEnvelope.sessionList(
-                                frame.requestId(), ptyManager.listSessions(), started.sessionId())));
+                                frame.requestId(), mergedSessionsList(ptyManager.listSessions()), started.sessionId())));
                     }
                     case WsEnvelope.TYPE_SESSION_ATTACH -> handleSessionAttach(frame);
                     case WsEnvelope.TYPE_SESSION_RENAME -> {
@@ -2443,7 +2563,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                                     frame.requestId(), "NOT_FOUND", "Unknown session: " + targetSid));
                         } else {
                             enqueueFrame(attachHostSudoMetadata(
-                                    WsEnvelope.sessionList(frame.requestId(), ptyManager.listSessions())));
+                                    WsEnvelope.sessionList(
+                                            frame.requestId(), mergedSessionsList(ptyManager.listSessions()))));
                         }
                     }
                     case WsEnvelope.TYPE_SESSION_DETACH -> {
@@ -2459,8 +2580,12 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                             enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", "Missing sessionId"));
                             break;
                         }
-                        ptyManager.ensureLiveOutputSubscription(frame.sessionId(), this.outputListener);
                         byte[] inputBytes = frame.decodeDataBytes();
+                        if (androidFleetHostBridge.hasActiveSession(frame.sessionId())) {
+                            androidFleetHostBridge.sendInput(frame.sessionId(), inputBytes);
+                            break;
+                        }
+                        ptyManager.ensureLiveOutputSubscription(frame.sessionId(), this.outputListener);
                         ptyManager.sendInput(frame.sessionId(), inputBytes);
                     }
                     case WsEnvelope.TYPE_SESSION_RESIZE -> {
@@ -2470,6 +2595,10 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                         }
                         int cols = (frame.cols() != null) ? frame.cols() : 80;
                         int rows = (frame.rows() != null) ? frame.rows() : 24;
+                        if (androidFleetHostBridge.hasActiveSession(frame.sessionId())) {
+                            androidFleetHostBridge.resizeSession(frame.sessionId(), cols, rows);
+                            break;
+                        }
                         switchActiveMobileSizedSession(frame.sessionId());
                         if (ptyManager.resizeSessionFromClient(frame.sessionId(), cols, rows, Boolean.TRUE.equals(frame.forceRedraw()))) {
                             enqueueAuthSnapshot(frame.sessionId(), FORCE_REDRAW_COOLDOWN_NS, false);
@@ -2480,6 +2609,10 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                             enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", "Missing sessionId"));
                             break;
                         }
+                        if (androidFleetHostBridge.hasActiveSession(frame.sessionId())) {
+                            androidFleetHostBridge.sendSignal(frame.sessionId(), frame.signal());
+                            break;
+                        }
                         ptyManager.sendSignal(frame.sessionId(), frame.signal());
                     }
                     case WsEnvelope.TYPE_SESSION_STOP -> {
@@ -2488,6 +2621,25 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                             break;
                         }
                         boolean force = Boolean.TRUE.equals(frame.force());
+                        if (androidFleetHostBridge.hasActiveSession(frame.sessionId())) {
+                            suppressListBroadcastForCaller.set(this);
+                            remoteExitHandledOnThread.set(Boolean.FALSE);
+                            boolean exitedSync = false;
+                            try {
+                                androidFleetHostBridge.stopSession(frame.sessionId(), force);
+                                exitedSync = Boolean.TRUE.equals(remoteExitHandledOnThread.get());
+                            } finally {
+                                remoteExitHandledOnThread.remove();
+                                suppressListBroadcastForCaller.remove();
+                            }
+                            List<SessionSummary> mergedNow = mergedSessionsList(ptyManager.listSessions());
+                            enqueueFrame(attachHostSudoMetadata(
+                                    WsEnvelope.sessionList(frame.requestId(), mergedNow)));
+                            if (!exitedSync) {
+                                broadcastSessionListExcluding(this, mergedNow);
+                            }
+                            break;
+                        }
                         boolean stopped;
                         suppressListBroadcastForCaller.set(this);
                         try {
@@ -2500,7 +2652,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                                     frame.requestId(), "NOT_FOUND", "Unknown session: " + frame.sessionId()));
                         } else {
                             enqueueFrame(attachHostSudoMetadata(
-                                    WsEnvelope.sessionList(frame.requestId(), ptyManager.listSessions())));
+                                    WsEnvelope.sessionList(
+                                            frame.requestId(), mergedSessionsList(ptyManager.listSessions()))));
                         }
                     }
                     case WsEnvelope.TYPE_WATCH_MODE_SET -> handleWatchModeSet(frame);
@@ -2518,16 +2671,10 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                                     "allowSudo=" + snap.allowSudo()
                                             + " supported=" + snap.sudoSupported()
                                             + " hostOs=" + snap.hostOsFamily());
-                            List<SessionSummary> sessionsNow = ptyManager.listSessions();
+                            List<SessionSummary> sessionsNow = mergedSessionsList(ptyManager.listSessions());
                             enqueueFrame(attachHostSudoMetadata(
                                     WsEnvelope.sessionList(frame.requestId(), sessionsNow)));
-                            WsEnvelope broadcastFrame = attachHostSudoMetadata(
-                                    WsEnvelope.sessionList(null, sessionsNow));
-                            for (ClientConnection peer : authenticatedClients) {
-                                if (peer != this) {
-                                    peer.enqueueFrame(broadcastFrame);
-                                }
-                            }
+                            broadcastSessionListExcluding(this, sessionsNow);
                         }
                     }
                     case WsEnvelope.TYPE_SERVER_HEALTH_REQUEST -> enqueueFrame(
@@ -2550,11 +2697,13 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                                 .data(EmergencyStopFrames.encodeAck(ack))
                                 .build());
                         voiceIpcForwarder.clear();
+                        androidFleetHostBridge.closeAllSessions();
                         for (SessionSummary session : ptyManager.listSessions()) {
                             if (session != null && session.sessionId() != null) {
                                 ptyManager.stopSession(session.sessionId(), true);
                             }
                         }
+                        broadcastSessionListExcluding(null, mergedSessionsList(ptyManager.listSessions()));
                     }
                     case WsEnvelope.TYPE_VOICE_PTT -> {
                         if (frame.data() != null) {
@@ -2660,10 +2809,83 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             }
         }
 
+        private void handleAndroidRemoteSessionStart(WsEnvelope frame) {
+            final FleetHostPeerContract.TargetHostSpec target;
+            try {
+                target = FleetHostPeerContract.decodeTargetHostJson(frame.data());
+            } catch (IllegalArgumentException ex) {
+                enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", ex.getMessage()));
+                return;
+            }
+            if (target == null) {
+                enqueueFrame(WsEnvelope.error(
+                        frame.requestId(), "BAD_REQUEST", "Missing target host spec for remote Android session"));
+                return;
+            }
+            int cols = (frame.cols() != null) ? frame.cols() : 80;
+            int rows = (frame.rows() != null) ? frame.rows() : 24;
+            try {
+                SessionSummary started;
+                if (FleetHostPeerContract.BACKEND_ANDROID_ADB.equals(frame.backend())) {
+                    if (target.hostKind() != FleetHostPeerContract.HostKind.ANDROID_ADB) {
+                        enqueueFrame(WsEnvelope.error(
+                                frame.requestId(), "BAD_REQUEST", "Target hostKind must be ANDROID_ADB"));
+                        return;
+                    }
+                    started = androidFleetHostBridge.launchAdbSession(
+                            target.targetHostId(),
+                            cols,
+                            rows,
+                            frame.shell(),
+                            MtlsWebSocketServer.this::emitRemoteSessionOutput,
+                            (sid, exitCode) -> emitRemoteSessionExit(sid, exitCode.intValue()));
+                } else {
+                    if (target.hostKind() != FleetHostPeerContract.HostKind.ANDROID_FLEET_PEER) {
+                        enqueueFrame(WsEnvelope.error(
+                                frame.requestId(), "BAD_REQUEST", "Target hostKind must be ANDROID_FLEET_PEER"));
+                        return;
+                    }
+                    FleetMeshPeerHandoffFrame peerFrame =
+                            androidFleetHostBridge.validateRelayTarget(target.targetHostId(), fleetMeshPeers);
+                    if (!androidFleetHostBridge.hasRelaySessionLauncher()) {
+                        enqueueFrame(WsEnvelope.error(
+                                frame.requestId(),
+                                "UNAVAILABLE",
+                                "Android fleet peer relay hop not configured or offline"));
+                        return;
+                    }
+                    started = androidFleetHostBridge.launchRelayPeerSession(
+                            peerFrame,
+                            cols,
+                            rows,
+                            MtlsWebSocketServer.this::emitRemoteSessionOutput,
+                            (sid, exitCode) -> emitRemoteSessionExit(sid, exitCode.intValue()));
+                }
+                List<SessionSummary> mergedNow = mergedSessionsList(ptyManager.listSessions());
+                enqueueFrame(attachHostSudoMetadata(WsEnvelope.sessionList(
+                        frame.requestId(), mergedNow, started.sessionId())));
+                broadcastSessionListExcluding(this, mergedNow);
+            } catch (SecurityException ex) {
+                enqueueFrame(WsEnvelope.error(frame.requestId(), "FORBIDDEN", ex.getMessage()));
+            } catch (UnsupportedOperationException ex) {
+                enqueueFrame(WsEnvelope.error(frame.requestId(), "UNAVAILABLE", ex.getMessage()));
+            } catch (IllegalArgumentException ex) {
+                enqueueFrame(WsEnvelope.error(frame.requestId(), "BAD_REQUEST", ex.getMessage()));
+            } catch (IllegalStateException ex) {
+                enqueueFrame(WsEnvelope.error(frame.requestId(), "MAX_SESSIONS_REACHED", ex.getMessage()));
+            } catch (IOException ex) {
+                enqueueFrame(WsEnvelope.error(frame.requestId(), "IO_ERROR", ex.getMessage()));
+            }
+        }
+
         private void handleSessionAttach(WsEnvelope frame) {
             String sid = frame.sessionId();
             if (sid == null || sid.isBlank()) {
                 enqueueFrame(WsEnvelope.error(frame.requestId(), "NOT_FOUND", "Unknown session: " + sid));
+                return;
+            }
+            if (androidFleetHostBridge.hasActiveSession(sid)) {
+                enqueueReplayCompleteMarker(sid, false, 0L);
                 return;
             }
             Map<String, Long> wms = frame.resumeWatermarks();

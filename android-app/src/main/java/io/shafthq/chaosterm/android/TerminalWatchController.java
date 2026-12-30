@@ -21,6 +21,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import io.shafthq.chaosterm.core.FleetHostPeerContract;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import io.shafthq.chaosterm.core.WsEnvelope;
 import java.util.ArrayList;
@@ -139,6 +140,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         this.serverProfileStore = new ServerProfileStore(this.deviceGuard, this.lockConfig);
         this.diskCache = new TerminalSessionDiskCache(appContext);
         this.wsClient = new MtlsWsClient(this.lockConfig, this.deviceGuard, this.authManager, this);
+        this.wsClient.setApplicationContext(this.appContext);
         ServerProfileStore.HostProfile activeProf = this.serverProfileStore.activeProfile();
         if (activeProf != null) {
             this.wsClient.setActiveHostProfile(activeProf);
@@ -1931,6 +1933,15 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         MtlsWsClient.Listener ui = this.attachedUi;
         if (ui != null) {
             ui.onFilePasteResult(sessionId, controlJson);
+        }
+    }
+
+    @Override
+    public void onFleetHostsSnapshot(List<FleetHostPeerContract.PeerHost> peers) {
+        serverProfileStore.mergeLiveFleetPeers(peers);
+        MtlsWsClient.Listener ui = this.attachedUi;
+        if (ui != null) {
+            ui.onFleetHostsSnapshot(peers);
         }
     }
 }

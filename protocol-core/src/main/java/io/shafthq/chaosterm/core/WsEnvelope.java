@@ -57,6 +57,8 @@ public final class WsEnvelope {
     public static final String TYPE_COMPANION_HUD = "COMPANION_HUD";
     public static final String TYPE_OVERLAY_OP = "OVERLAY_OP";
     public static final String TYPE_FILE_PASTE = "FILE_PASTE";
+    public static final String TYPE_FLEET_HOSTS_REQUEST = "FLEET_HOSTS_REQUEST";
+    public static final String TYPE_FLEET_HOSTS_SNAPSHOT = "FLEET_HOSTS_SNAPSHOT";
 
     public static final String ALERT_NEEDS_INPUT = "NEEDS_INPUT";
     public static final String ALERT_TASK_FINISHED = "TASK_FINISHED";
@@ -1383,6 +1385,18 @@ public final class WsEnvelope {
             b.dataBase64(chunkBase64);
         }
         return b.build();
+    }
+
+    public static WsEnvelope fleetHostsRequest(String requestId) {
+        return builder(TYPE_FLEET_HOSTS_REQUEST).requestId(requestId).build();
+    }
+
+    public static WsEnvelope fleetHostsSnapshot(String requestId, String snapshotJson) {
+        String safeJson = snapshotJson == null ? "" : snapshotJson;
+        if (safeJson.length() > FleetHostPeerContract.MAX_SNAPSHOT_JSON_CHARS) {
+            throw new IllegalArgumentException("FLEET_HOSTS_SNAPSHOT payload exceeds cap");
+        }
+        return builder(TYPE_FLEET_HOSTS_SNAPSHOT).requestId(requestId).data(safeJson).build();
     }
 
     public static WsEnvelope sessionWatchState(String sessionId, boolean watched, long updatedAtMs) {

@@ -1,12 +1,14 @@
 package io.shafthq.chaosterm.android;
 
+import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Base64;
 import io.shafthq.chaosterm.core.CompanionHudAlerts;
-import io.shafthq.chaosterm.core.MobileOverlayInspectors;
 import io.shafthq.chaosterm.core.EncryptedRendezvousBeacon;
+import io.shafthq.chaosterm.core.FleetHostPeerContract;
+import io.shafthq.chaosterm.core.MobileOverlayInspectors;
 import io.shafthq.chaosterm.core.LockHashEngine;
 import io.shafthq.chaosterm.core.TransportRetryPolicy;
 import io.shafthq.chaosterm.core.PinnedEcdhE2eeChannel;
@@ -153,6 +155,8 @@ public final class MtlsWsClient implements AutoCloseable {
         default void onEmergencyStopAck(String ackJson) {}
 
         default void onFilePasteResult(String sessionId, String controlJson) {}
+
+        default void onFleetHostsSnapshot(List<FleetHostPeerContract.PeerHost> peers) {}
     }
 
     public record SessionAlertEvent(
@@ -194,6 +198,7 @@ public final class MtlsWsClient implements AutoCloseable {
     private final PhoneDeviceGuard deviceGuard;
     private final OidcPkceAuthManager authManager;
     private final Listener listener;
+    private volatile Context applicationContext;
     private volatile ServerProfileStore.HostProfile activeHostProfile;
     private final Handler mainHandler;
     private final Consumer<String> outboundFrameObserver;
@@ -476,6 +481,15 @@ public final class MtlsWsClient implements AutoCloseable {
         handleApplicationJson(connectionGeneration.get(), jsonText);
     }
 
+    public void setApplicationContext(Context context) {
+        if (context == null) {
+            this.applicationContext = null;
+            return;
+        }
+        Context app = context.getApplicationContext();
+        this.applicationContext = (app != null) ? app : context;
+    }
+
     public void setActiveHostProfile(ServerProfileStore.HostProfile profile) {
         this.activeHostProfile = profile;
     }
@@ -485,6 +499,17 @@ public final class MtlsWsClient implements AutoCloseable {
     }
 
     public void switchTargetHostProfile(ServerProfileStore.HostProfile profile) {
+        if (profile != null && profile.ephemeralFleetPeer()) {
+            // Ephemeral Android peer sessions route over the active workstation mTLS tunnel;
+            // keep activeHostProfile pinned to the paired workstation and its SPKI hash.
+            return;
+        }
+        if (profile != null
+                && ServerProfileStore.OS_ANDROID.equals(profile.osFamily())
+                && profile.lanHost().isEmpty()
+                && profile.internetEndpoint().isEmpty()) {
+            return;
+        }
         this.activeHostProfile = profile;
         if (profile != null) {
             if (!profile.lanHost().isEmpty()) {
@@ -1266,6 +1291,36 @@ public final class MtlsWsClient implements AutoCloseable {
                 WsEnvelope.serverHealthRequest("health-" + requestSeq.incrementAndGet()));
     }
 
+    public void requestFleetHosts() {
+        enqueueEnvelopeIfConnected(
+                WsEnvelope.fleetHostsRequest("fleet-" + requestSeq.incrementAndGet()));
+    }
+
+    public void startRemoteAndroidSession(
+            ServerProfileStore.HostProfile peer, String title, int cols, int rows) {
+        if (peer == null) {
+            return;
+        }
+        String backend =
+                (peer.hostKind() == FleetHostPeerContract.HostKind.ANDROID_ADB)
+                        ? FleetHostPeerContract.BACKEND_ANDROID_ADB
+                        : FleetHostPeerContract.BACKEND_ANDROID_FLEET_PEER;
+        String targetJson =
+                FleetHostPeerContract.encodeTargetHostJson(
+                        new FleetHostPeerContract.TargetHostSpec(
+                                peer.profileId(), peer.hostKind()));
+        WsEnvelope env =
+                WsEnvelope.builder(WsEnvelope.TYPE_SESSION_START)
+                        .requestId("start-" + requestSeq.incrementAndGet())
+                        .title(title == null ? "" : title)
+                        .backend(backend)
+                        .cols(ViewportMetricsCalculator.clampCols(cols))
+                        .rows(ViewportMetricsCalculator.clampRows(rows))
+                        .data(targetJson)
+                        .build();
+        enqueueEnvelope(env);
+    }
+
     public void sendSessionWatchState(String sessionId, boolean watched) {
         if (sessionId == null || sessionId.trim().isEmpty()) {
             return;
@@ -1365,43 +1420,97 @@ public final class MtlsWsClient implements AutoCloseable {
         enqueueEnvelope(env);
     }
 
+    static LocalDeviceShellSession createLocalSessionWithShizukuBridge(
+            String title,
+            String cwd,
+            int cols,
+            int rows,
+            LocalDeviceShellSession.OutputListener outputListener,
+            boolean shizukuReady,
+            BooleanSupplier shizukuAvailable,
+            java.util.function.Supplier<List<String>> shizukuCommandSupplier,
+            LocalDeviceShellSession.ProcessLauncher privilegedLauncher) {
+        if (shizukuReady
+                && shizukuAvailable != null
+                && shizukuCommandSupplier != null
+                && privilegedLauncher != null) {
+            LocalDeviceShellSession.ShizukuProbe probe =
+                    new LocalDeviceShellSession.ShizukuProbe() {
+                        @Override
+                        public boolean isShizukuShellAvailable() {
+                            return shizukuAvailable.getAsBoolean();
+                        }
+
+                        @Override
+                        public List<String> shizukuShellCommand() {
+                            return shizukuCommandSupplier.get();
+                        }
+                    };
+            return new LocalDeviceShellSession(
+                    title, cwd, cols, rows, outputListener, probe, privilegedLauncher);
+        }
+        return new LocalDeviceShellSession(title, cwd, cols, rows, outputListener);
+    }
+
     public LocalDeviceShellSession startLocalDeviceSession(
             String title, String cwd, int cols, int rows) throws IOException {
-        LocalDeviceShellSession local =
-                new LocalDeviceShellSession(
-                        title,
-                        cwd,
-                        cols,
-                        rows,
-                        new LocalDeviceShellSession.OutputListener() {
-                            @Override
-                            public void onOutput(String sid) {
-                                scheduleCoalescedTerminalFrame();
-                            }
+        LocalDeviceShellSession.OutputListener outputListener =
+                new LocalDeviceShellSession.OutputListener() {
+                    @Override
+                    public void onOutput(String sid) {
+                        scheduleCoalescedTerminalFrame();
+                    }
 
-                            @Override
-                            public void onExited(String sid, int exitCode) {
-                                boolean wasTracked = localSessionsById.containsKey(sid);
-                                if (!wasTracked
-                                        || shuttingDown.get()
-                                        || userStoppedLocalSessionIds.remove(sid)) {
-                                    return;
-                                }
-                                TerminalSessionModel model = sessionsById.get(sid);
-                                final String exitTitle =
-                                        (model != null) ? model.displayTitle() : sid;
-                                notifySessionsUpdated(null);
-                                scheduleCoalescedTerminalFrame();
-                                postToUi(
-                                        () -> {
-                                            if (listener != null
-                                                    && !shuttingDown.get()
-                                                    && !userStoppedLocalSessionIds.remove(sid)) {
-                                                listener.onSessionExited(sid, exitTitle, exitCode);
-                                            }
-                                        });
-                            }
-                        });
+                    @Override
+                    public void onExited(String sid, int exitCode) {
+                        boolean wasTracked = localSessionsById.containsKey(sid);
+                        if (!wasTracked
+                                || shuttingDown.get()
+                                || userStoppedLocalSessionIds.remove(sid)) {
+                            return;
+                        }
+                        TerminalSessionModel model = sessionsById.get(sid);
+                        final String exitTitle = (model != null) ? model.displayTitle() : sid;
+                        notifySessionsUpdated(null);
+                        scheduleCoalescedTerminalFrame();
+                        postToUi(
+                                () -> {
+                                    if (listener != null
+                                            && !shuttingDown.get()
+                                            && !userStoppedLocalSessionIds.remove(sid)) {
+                                        listener.onSessionExited(sid, exitTitle, exitCode);
+                                    }
+                                });
+                    }
+                };
+        LocalDeviceShellSession local;
+        Context appCtx = this.applicationContext;
+        if (appCtx != null) {
+            ShizukuPtyShellBridge bridge = new ShizukuPtyShellBridge(appCtx);
+            final ShizukuPtyShellBridge.ProbeResult cachedProbe = bridge.probe();
+            final boolean ready = cachedProbe.isReady();
+            local =
+                    createLocalSessionWithShizukuBridge(
+                            title,
+                            cwd,
+                            cols,
+                            rows,
+                            outputListener,
+                            ready,
+                            () -> ready,
+                            () ->
+                                    ShizukuPtyShellBridge.buildShellLaunchPlan(
+                                                    cols,
+                                                    rows,
+                                                    ShizukuPtyShellBridge.DEFAULT_SHELL_PATH,
+                                                    ShizukuPtyShellBridge.isScriptAppletAvailable())
+                                            .argv(),
+                            (argv, procCwd, procCols, procRows) ->
+                                    bridge.startPrivilegedProcess(
+                                            cachedProbe, argv, procCwd, procCols, procRows));
+        } else {
+            local = new LocalDeviceShellSession(title, cwd, cols, rows, outputListener);
+        }
         synchronized (sessionsById) {
             localSessionsById.put(local.sessionId(), local);
             sessionsById.put(local.sessionId(), local.model());
@@ -3148,6 +3257,24 @@ public final class MtlsWsClient implements AutoCloseable {
                         listener.onCompanionHud(snapshot);
                         listener.onMobileOverlay(overlay);
                     });
+                    break;
+                }
+                case WsEnvelope.TYPE_FLEET_HOSTS_SNAPSHOT: {
+                    final String snapJson = msg.data() != null ? msg.data() : "";
+                    if (!snapJson.isEmpty()) {
+                        try {
+                            final List<FleetHostPeerContract.PeerHost> peers =
+                                    FleetHostPeerContract.decodeSnapshot(snapJson);
+                            postToUi(
+                                    () -> {
+                                        if (listener != null) {
+                                            listener.onFleetHostsSnapshot(peers);
+                                        }
+                                    });
+                        } catch (IllegalArgumentException ignored) {
+                            postProtocolError("Malformed fleet hosts snapshot");
+                        }
+                    }
                     break;
                 }
                 default:

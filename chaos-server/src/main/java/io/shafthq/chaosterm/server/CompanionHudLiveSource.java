@@ -34,6 +34,7 @@ public final class CompanionHudLiveSource {
     public static final String ENV_CONTROL_STATUS_FILE = "CHAOS_CONTROL_HUD_STATUS_FILE";
     public static final String ENV_KEEPALIVE_URL = "CHAOSTERM_MCP_KEEPALIVE_URL";
     public static final String ENV_ACP_ERROR_CODE = "CHAOSTERM_ACP_ERROR_CODE";
+    public static final String ENV_MODEL_LIFECYCLE_JSON = "CHAOSTERM_MODEL_LIFECYCLE_JSON";
     public static final long LSP_HEAP_ALERT_BYTES = 1_536L * 1024L * 1024L;
     public static final int MAX_PROC_SCAN = 1_024;
     public static final long MAX_STATUS_FILE_BYTES = 4_096L;
@@ -140,6 +141,81 @@ public final class CompanionHudLiveSource {
         }
         String companionJson = readBoundedRawJson(resolveCompanionStatusPath(safeEnv));
         return companionJson == null ? "" : companionJson;
+    }
+
+    /**
+     * Reads optional model lifecycle JSON from {@link #ENV_MODEL_LIFECYCLE_JSON} or from the
+     * {@code model_lifecycle} object in the companion status file, validates it through
+     * {@link ModelLifecycleAndEvalDeltaFrame#buildHudFrameJson}, and returns the UTF-8 JSON string.
+     * Returns {@code null} when absent or invalid so callers fail safe.
+     */
+    public static String readModelLifecycleFrameJson(Map<String, String> env) {
+        Map<String, String> safeEnv = env == null ? Map.of() : env;
+        try {
+            Map<?, ?> obj = null;
+            String rawEnv = trimToEmpty(safeEnv.get(ENV_MODEL_LIFECYCLE_JSON));
+            if (!rawEnv.isEmpty()) {
+                obj =
+                        StrictJson.parseObjectRejectingDuplicateKeys(
+                                rawEnv, (int) MAX_STATUS_FILE_BYTES, StrictJson.DEFAULT_MAX_DEPTH);
+            } else {
+                String companionJson = readBoundedRawJson(resolveCompanionStatusPath(safeEnv));
+                if (companionJson != null) {
+                    Map<String, Object> root =
+                            StrictJson.parseObjectRejectingDuplicateKeys(
+                                    companionJson,
+                                    (int) MAX_STATUS_FILE_BYTES,
+                                    StrictJson.DEFAULT_MAX_DEPTH);
+                    Object nested = root.get("model_lifecycle");
+                    if (nested instanceof Map<?, ?> nestedMap) {
+                        obj = nestedMap;
+                    }
+                }
+            }
+            if (obj == null) {
+                return null;
+            }
+            String label = StrictJson.reqString(obj, "label");
+            ModelLifecycleAndEvalDeltaFrame.LifecycleStage stage =
+                    ModelLifecycleAndEvalDeltaFrame.LifecycleStage.valueOf(
+                            StrictJson.reqString(obj, "stage").trim().toUpperCase(Locale.ROOT));
+            ModelLifecycleAndEvalDeltaFrame.CostTier costTier =
+                    ModelLifecycleAndEvalDeltaFrame.CostTier.valueOf(
+                            StrictJson.reqString(obj, "costTier").trim().toUpperCase(Locale.ROOT));
+            String accentHex = StrictJson.reqString(obj, "accentHex");
+            Integer vramUsedMib = StrictJson.optInt(obj, "vramUsedMib");
+            if (vramUsedMib == null) {
+                return null;
+            }
+            double spentCredits = reqFiniteDouble(obj, "spentCredits");
+            double budgetCredits = reqFiniteDouble(obj, "budgetCredits");
+            double evalDelta = reqFiniteDouble(obj, "evalDelta");
+            byte[] frameBytes =
+                    ModelLifecycleAndEvalDeltaFrame.buildHudFrameJson(
+                            label,
+                            stage,
+                            costTier,
+                            accentHex,
+                            vramUsedMib.intValue(),
+                            spentCredits,
+                            budgetCredits,
+                            evalDelta);
+            return new String(frameBytes, StandardCharsets.UTF_8);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static double reqFiniteDouble(Map<?, ?> map, String key) {
+        Object v = map.get(key);
+        if (!(v instanceof Number n)) {
+            throw new IllegalArgumentException("Expected numeric field for " + key);
+        }
+        double d = n.doubleValue();
+        if (!Double.isFinite(d)) {
+            throw new IllegalArgumentException("Expected finite numeric field for " + key);
+        }
+        return d;
     }
 
     public static boolean pingKeepAlive(Map<String, String> env, TransportRetryPolicy policy, long nowMs) {
