@@ -29,9 +29,39 @@
 
 ---
 
+## Quickstart: 1-Line Install & Agentic Setup
+
+### 1. Single-Line Deterministic Command (Companion + Signed APK / iOS `xtool` IPA)
+
+Run the interactive zero-dependency installer (`[1] Companion Server`, `[2] Signed Android APK`, `[3] Signed iOS IPA`, `[4] Companion + APK`, `[5] All`; supports `--non-interactive` & `--dry-run`):
+
+**Linux / macOS / WSL2 (`bash`):**
+
+```bash
+git clone https://github.com/AutomatestHQ/chaos-terminal.git && bash chaos-terminal/scripts/install_companion_and_mobile.sh
+```
+
+**Windows (`PowerShell`):**
+
+```powershell
+git clone https://github.com/AutomatestHQ/chaos-terminal.git; if ($?) { .\chaos-terminal\scripts\install_companion_and_mobile.ps1 }
+```
+
+> **Direct Python 3 entry point (Linux / macOS / Windows):** `python3 scripts/install_and_sign.py` (or `--choice 5 --non-interactive --dry-run` to preview the exact plan with redacted `xtool auth status` and non-blocking `xtool devices --no-wait`). Prebuilt unsigned CalVer iOS `.ipa` releases install via `xtool auth && xtool install` with **no `Xcode.xip` required**.
+
+### 2. Single-Line Baby-Steps Agentic Prompt
+
+Paste this single line into your local AI coding agent (see full runbook in [docs/setup/AGENTIC-SETUP-PROMPT.md](docs/setup/AGENTIC-SETUP-PROMPT.md)):
+
+```text
+Clone or open https://github.com/AutomatestHQ/chaos-terminal and follow docs/setup/AGENTIC-SETUP-PROMPT.md in numbered baby steps to install the Chaos Terminal companion server and produce/install my signed Android APK and/or xtool iOS IPA, asking only the minimum required questions, previewing with `python3 scripts/install_and_sign.py --dry-run` first, and never committing secrets or keystores.
+```
+
+---
+
 ## Why Chaos Terminal
 
-**Chaos Terminal** (`chaos-terminal`, by **[Automatest](https://www.automatest.org/)**) pairs an Android smartphone directly to a developer workstation across **Linux, macOS, and Windows** over **SPKI-pinned TLS 1.3 mutual TLS** on local Wi-Fi and **pinned ECDH P-256 + AES-256-GCM end-to-end encryption** over untrusted WAN relays—with zero third-party Android AAR dependencies, zero cloud account databases, opt-in privilege isolation, and live 60 Hz `tmux` / POSIX PTY / Windows ConPTY multiplexing.
+**Chaos Terminal** (`chaos-terminal`, by **[Automatest](https://www.automatest.org/)**) pairs an Android or iOS smartphone directly to a developer workstation across **Linux, macOS, and Windows** over **SPKI-pinned TLS 1.3 mutual TLS** on local Wi-Fi and **pinned ECDH P-256 + AES-256-GCM end-to-end encryption** over untrusted WAN relays—with zero third-party Android AAR dependencies, zero cloud account databases, opt-in privilege isolation, and live 60 Hz `tmux` / POSIX PTY / Windows ConPTY multiplexing.
 
 | Capability Pillar | Engineering Guarantee | Core Implementation |
 | :--- | :--- | :--- |
@@ -53,6 +83,7 @@
 | **macOS** | Homebrew / `/usr/local` `tmux` + `posix_pty_bridge.py` | BSD `arp -an` (`MacNormalizer.java` single-digit hex octets) + `IOPlatformUUID` | `LaunchAgents` (`org.automatest.chaos-terminal.plist`, `Umask=63`) | **Supported** (default **OFF** via `0700` `PATH` + shell rc guard) |
 | **Windows** | PowerShell / `cmd.exe` PTY + `windows_desktop_attach.ps1` | `arp -a` IPv4 neighbor parser + `MachineGuid` registry anchor | `schtasks` (`ChaosTerminalDaemon`, `/SC ONLOGON /RL LIMITED`) | **Gracefully disabled** (`Not supported on connected host OS (Windows)`) |
 | **Android (API 29..35)** | Pure-Java zero-AAR client (`chaos-terminal-vX.Y.Z-android-release-signed.apk`) | Hardware-backed StrongBox / TEE Keystore + OIDC PKCE S256 | Foreground watch service (`TerminalWatchService.java`) | Frozen `package="io.shafthq.chaosterm.android"` & RSA-4096 cert for **zero-relogin** in-place upgrades |
+| **iOS (`xtool` + SwiftPM)** | Native SwiftUI `ChaosTerminalApp` on `CaliberTerminalKit` (`chaos-terminal-v<calver>-ios-unsigned.ipa`) | Apple Keychain (`AfterFirstUnlockThisDeviceOnly`) + Leaf SPKI TLS 1.3 | `BGAppRefreshTask` (`io.shafthq.chaosterm.apple.refresh`) | Zero-secret `macos-15` CI `.ipa` build; user installs via `xtool auth && xtool install` (no `Xcode.xip` needed) |
 
 ---
 

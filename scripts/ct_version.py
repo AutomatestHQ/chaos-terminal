@@ -13,6 +13,7 @@ from datetime import date, datetime, timezone
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import stat
 import subprocess
@@ -365,6 +366,106 @@ def embed_release_meta_in_jar(jar_path: Path, meta_path: Path) -> dict[str, Any]
     }
 
 
+def _plist_contains_xcode_macro(obj: Any) -> bool:
+    if isinstance(obj, str):
+        return "$(" in obj
+    if isinstance(obj, dict):
+        return any(_plist_contains_xcode_macro(k) or _plist_contains_xcode_macro(v) for k, v in obj.items())
+    if isinstance(obj, (list, tuple)):
+        return any(_plist_contains_xcode_macro(v) for v in obj)
+    return False
+
+
+def stamp_ios_plist(
+    repo_root: Path,
+    plist_path: Path,
+    meta_path: Path | None = None,
+) -> dict[str, Any]:
+    if meta_path is not None:
+        meta = verify_release_meta(meta_path)
+    else:
+        meta = derive_from_git(repo_root)
+    if plist_path.is_symlink():
+        raise ValueError(f"iOS Info.plist symlink rejected: {plist_path}")
+    open_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        fd = os.open(str(plist_path), open_flags)
+    except OSError as exc:
+        raise ValueError(f"iOS Info.plist missing or unreadable: {plist_path}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"iOS Info.plist is not a regular file: {plist_path}")
+        if st.st_size > MAX_META_BYTES:
+            raise ValueError(f"iOS Info.plist exceeds {MAX_META_BYTES} bytes: {plist_path}")
+        orig_mode = stat.S_IMODE(st.st_mode) & 0o777
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read(MAX_META_BYTES + 1)
+            if len(raw) > MAX_META_BYTES:
+                raise ValueError(f"iOS Info.plist exceeds {MAX_META_BYTES} bytes: {plist_path}")
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    plist = plistlib.loads(raw)
+    if not isinstance(plist, dict):
+        raise ValueError(f"iOS Info.plist root must be a dictionary: {plist_path}")
+    if _plist_contains_xcode_macro(plist):
+        raise ValueError(f"iOS Info.plist contains forbidden Xcode $(...) macros: {plist_path}")
+    if "CFBundleExecutable" in plist:
+        raise ValueError(f"iOS Info.plist must omit CFBundleExecutable (owned by xtool): {plist_path}")
+    if plist.get("DTPlatformName") != "iphoneos":
+        raise ValueError(
+            f"iOS Info.plist must declare DTPlatformName='iphoneos', got {plist.get('DTPlatformName')!r}"
+        )
+    if plist.get("CFBundleIdentifier") != "io.shafthq.chaosterm.ios":
+        raise ValueError(
+            f"iOS Info.plist must declare CFBundleIdentifier='io.shafthq.chaosterm.ios', got {plist.get('CFBundleIdentifier')!r}"
+        )
+    if plist.get("CFBundleDisplayName") != "Chaos Terminal":
+        raise ValueError(
+            f"iOS Info.plist must declare CFBundleDisplayName='Chaos Terminal', got {plist.get('CFBundleDisplayName')!r}"
+        )
+    version = str(meta["version"])
+    version_code = str(meta["android_version_code"])
+    plist["CFBundleShortVersionString"] = version
+    plist["CFBundleVersion"] = version_code
+    encoded = plistlib.dumps(plist, fmt=plistlib.FMT_XML, sort_keys=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=plist_path.parent,
+            delete=False,
+            prefix=".stamp-plist-",
+            suffix=".plist",
+        ) as tmp_fh:
+            tmp_path = Path(tmp_fh.name)
+            tmp_fh.write(encoded)
+            tmp_fh.flush()
+            if os.name != "nt":
+                os.fchmod(tmp_fh.fileno(), orig_mode)
+            os.fsync(tmp_fh.fileno())
+        os.replace(tmp_path, plist_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return {
+        "plist_path": str(plist_path),
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": version_code,
+        "DTPlatformName": "iphoneos",
+    }
+
+
 def check_derived(repo_root: Path) -> dict[str, Any]:
     meta = derive_from_git(repo_root)
     vc = int(meta["android_version_code"])
@@ -378,11 +479,13 @@ def check_derived(repo_root: Path) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="ChaosTerminal commit-derived CalVer helper.")
     p.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
+    p.add_argument("--meta", type=Path, default=None, help="Optional RELEASE_META.json path for --stamp-ios-plist.")
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--derive-from-git", action="store_true")
     mode.add_argument("--write-release-meta", type=Path)
     mode.add_argument("--verify-release-meta", type=Path)
     mode.add_argument("--embed-in-jar", nargs=2, metavar=("JAR", "META"))
+    mode.add_argument("--stamp-ios-plist", type=Path)
     mode.add_argument("--to-version-code", type=str)
     mode.add_argument("--from-version-code", type=int)
     mode.add_argument("--check", action="store_true")
@@ -397,6 +500,8 @@ def main(argv: list[str] | None = None) -> int:
             res = verify_release_meta(args.verify_release_meta)
         elif args.embed_in_jar:
             res = embed_release_meta_in_jar(Path(args.embed_in_jar[0]), Path(args.embed_in_jar[1]))
+        elif args.stamp_ios_plist:
+            res = stamp_ios_plist(repo_root, args.stamp_ios_plist, args.meta)
         elif args.to_version_code is not None:
             res = {"version": args.to_version_code, "android_version_code": version_to_android_code(args.to_version_code)}
         elif args.check:

@@ -1,0 +1,6 @@
+version: 1
+bundleID: io.shafthq.chaosterm.ios
+product: ChaosTerminalApp
+infoPath: Support/Info.xtool.plist
+iconPath: Support/AppIcon.png
+skipLSP: true

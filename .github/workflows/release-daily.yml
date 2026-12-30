@@ -19,9 +19,199 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prepare-version:
+    name: Derive CalVer & Check Existing Daily Release
+    if: github.event_name == 'schedule' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      target_sha: ${{ steps.ver.outputs.target_sha }}
+      version_code: ${{ steps.ver.outputs.version_code }}
+      already_exists: ${{ steps.check_existing.outputs.already_exists }}
+    steps:
+      - name: Checkout repository (full history)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Derive <MAJOR>.<YYYYMMDD>.<INDEX> Version
+        id: ver
+        run: |
+          set -euo pipefail
+          STAGE_META="$RUNNER_TEMP/daily-release/RELEASE_META.json"
+          rm -rf "$RUNNER_TEMP/daily-release"
+          mkdir -p "$RUNNER_TEMP/daily-release"
+          python3 scripts/ct_version.py --write-release-meta "$STAGE_META" > /dev/null
+          python3 scripts/ct_version.py --verify-release-meta "$STAGE_META" > /dev/null
+          VERSION="$(python3 -c 'import json, sys; fh = open(sys.argv[1], encoding="utf-8"); data = json.load(fh); fh.close(); print(data["version"])' "$STAGE_META")"
+          TARGET_SHA="$(python3 -c 'import json, sys; fh = open(sys.argv[1], encoding="utf-8"); data = json.load(fh); fh.close(); print(data["commit_sha"])' "$STAGE_META")"
+          VC="$(python3 -c 'import json, sys; fh = open(sys.argv[1], encoding="utf-8"); data = json.load(fh); fh.close(); print(data["android_version_code"])' "$STAGE_META")"
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "target_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VC}" >> "$GITHUB_OUTPUT"
+          echo "stage_meta=${STAGE_META}" >> "$GITHUB_OUTPUT"
+          python3 scripts/bump_version.py --verify-release-tag "$TAG" --allow-calver --match-head
+
+      - name: Check Existing Daily Release (Early Skip)
+        id: check_existing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if VIEW_ERR="$(gh release view "$TAG" 2>&1 >/dev/null)"; then
+            echo "already_exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release $TAG already exists; skipping heavy build and publish steps."
+            exit 0
+          elif ! printf '%s\n' "$VIEW_ERR" | grep -qi "release not found"; then
+            echo "Unexpected error checking existing release $TAG: $VIEW_ERR" >&2
+            exit 1
+          fi
+          echo "already_exists=false" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Canonical RELEASE_META.json for Cross-Job Stamping
+        if: steps.check_existing.outputs.already_exists != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaos-terminal-${{ steps.ver.outputs.tag }}-release-meta
+          path: ${{ steps.ver.outputs.stage_meta }}
+          if-no-files-found: error
+          retention-days: 7
+
+  build-ios-ipa:
+    name: Build Zero-Secret Unsigned CalVer iOS .ipa (xtool on macOS 15)
+    needs: prepare-version
+    if: needs.prepare-version.outputs.already_exists != 'true'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository at exact target SHA (full history)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare-version.outputs.target_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Download Canonical RELEASE_META.json
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: chaos-terminal-${{ needs.prepare-version.outputs.tag }}-release-meta
+          path: ${{ runner.temp }}/release-meta
+
+      - name: Stamp CalVer into Info.xtool.plist & Run SwiftPM Tests
+        run: |
+          set -euo pipefail
+          python3 scripts/ct_version.py \
+            --stamp-ios-plist apple-client/CaliberTerminalKit/Support/Info.xtool.plist \
+            --meta "$RUNNER_TEMP/release-meta/RELEASE_META.json"
+          python3 scripts/ci/check_xtool_ios_bundle.py
+          swift test --package-path apple-client/CaliberTerminalKit
+
+      - name: Install Pinned xtool 1.27.0 (SHA-256 Verified, Zero Secrets)
+        run: |
+          set -euo pipefail
+          XTOOL_ZIP="$RUNNER_TEMP/xtool.app.zip"
+          XTOOL_DIR="$RUNNER_TEMP/xtool-bin"
+          rm -rf "$XTOOL_DIR"
+          mkdir -p "$XTOOL_DIR"
+          curl -fsSL -o "$XTOOL_ZIP" "https://github.com/xtool-org/xtool/releases/download/1.27.0/xtool.app.zip"
+          printf '%s  %s\n' "cdb817bb7cb68dc625c077373ade66ba9e8b19bf42c511d82494a67de12091b3" "$XTOOL_ZIP" | shasum -a 256 -c -
+          ditto -xk "$XTOOL_ZIP" "$XTOOL_DIR"
+          XTOOL_BIN="$XTOOL_DIR/xtool.app/Contents/Resources/bin/xtool"
+          chmod +x "$XTOOL_BIN"
+          "$XTOOL_BIN" --version
+          echo "$XTOOL_DIR/xtool.app/Contents/Resources/bin" >> "$GITHUB_PATH"
+
+      - name: Build Unsigned CalVer iOS .ipa via xtool & Verify Bundle
+        env:
+          DERIVED_VERSION: ${{ needs.prepare-version.outputs.version }}
+          VERSION_CODE: ${{ needs.prepare-version.outputs.version_code }}
+          RELEASE_TAG: ${{ needs.prepare-version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          xcrun -sdk iphoneos -show-sdk-path
+          (
+            cd apple-client/CaliberTerminalKit
+            xtool dev build -c release --ipa
+          )
+          IPA_SRC="apple-client/CaliberTerminalKit/xtool/ChaosTerminalApp.ipa"
+          test -f "$IPA_SRC"
+          unzip -l "$IPA_SRC" | head -n 40
+          python3 - "$IPA_SRC" "$DERIVED_VERSION" "$VERSION_CODE" << 'EOF'
+          import plistlib, sys, zipfile
+          ipa_path, expected_ver, expected_vc = sys.argv[1], sys.argv[2], sys.argv[3]
+          def has_macro(obj):
+              if isinstance(obj, str):
+                  return "$(" in obj
+              if isinstance(obj, dict):
+                  return any(has_macro(k) or has_macro(v) for k, v in obj.items())
+              if isinstance(obj, (list, tuple)):
+                  return any(has_macro(v) for v in obj)
+              return False
+          with zipfile.ZipFile(ipa_path, "r") as zf:
+              names = set(zf.namelist())
+              plist_entry = "Payload/ChaosTerminalApp.app/Info.plist"
+              if plist_entry not in names:
+                  raise SystemExit(f"ERROR: Missing {plist_entry} in {ipa_path}")
+              info = plistlib.loads(zf.read(plist_entry))
+              if has_macro(info):
+                  raise SystemExit("ERROR: Xcode $(...) macro leaked into built IPA Info.plist")
+              if info.get("DTPlatformName") != "iphoneos":
+                  raise SystemExit(f"ERROR: Unexpected DTPlatformName={info.get('DTPlatformName')!r}")
+              if info.get("CFBundleSupportedPlatforms") != ["iPhoneOS"]:
+                  raise SystemExit(f"ERROR: Unexpected CFBundleSupportedPlatforms={info.get('CFBundleSupportedPlatforms')!r}")
+              if info.get("CFBundleIdentifier") != "io.shafthq.chaosterm.ios":
+                  raise SystemExit(f"ERROR: Unexpected CFBundleIdentifier={info.get('CFBundleIdentifier')!r}")
+              ats = info.get("NSAppTransportSecurity")
+              if not isinstance(ats, dict) or ats.get("NSAllowsArbitraryLoads") is not False:
+                  raise SystemExit(f"ERROR: Unexpected NSAppTransportSecurity={ats!r}")
+              exec_name = info.get("CFBundleExecutable")
+              if not exec_name or f"Payload/ChaosTerminalApp.app/{exec_name}" not in names:
+                  raise SystemExit(f"ERROR: Missing executable Payload/ChaosTerminalApp.app/{exec_name} in IPA")
+              if str(info.get("CFBundleShortVersionString")) != expected_ver:
+                  raise SystemExit(
+                      f"ERROR: CFBundleShortVersionString={info.get('CFBundleShortVersionString')!r} != {expected_ver!r}"
+                  )
+              if str(info.get("CFBundleVersion")) != expected_vc:
+                  raise SystemExit(
+                      f"ERROR: CFBundleVersion={info.get('CFBundleVersion')!r} != {expected_vc!r}"
+                  )
+              print(
+                  f"OK: Verified {ipa_path} ({info['CFBundleIdentifier']} "
+                  f"v{info['CFBundleShortVersionString']} ({info['CFBundleVersion']}), "
+                  f"DTPlatformName=iphoneos, executable={exec_name})"
+              )
+          EOF
+          mkdir -p dist-ios
+          cp "$IPA_SRC" "dist-ios/chaos-terminal-${RELEASE_TAG}-ios-unsigned.ipa"
+
+      - name: Upload Unsigned CalVer iOS .ipa Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaos-terminal-${{ needs.prepare-version.outputs.tag }}-ios-ipa
+          path: dist-ios/chaos-terminal-${{ needs.prepare-version.outputs.tag }}-ios-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+
   daily-release:
     name: Derive CalVer, Verify Gates & Publish Daily Release
-    if: github.event_name == 'schedule' || github.ref == 'refs/heads/main'
+    needs: [prepare-version, build-ios-ipa]
+    if: needs.prepare-version.outputs.already_exists != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -32,6 +222,7 @@ jobs:
       - name: Checkout repository (full history)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.prepare-version.outputs.target_sha }}
           persist-credentials: false
           fetch-depth: 0
 
@@ -46,6 +237,9 @@ jobs:
           distribution: "temurin"
           java-version: "17"
           cache: "maven"
+
+      - name: Set up Cached Android SDK Platform 35 & Build-Tools 35.0.0
+        uses: ./.github/actions/setup-android-sdk
 
       - name: Ensure tmux Runtime Is Available
         run: |
@@ -89,6 +283,13 @@ jobs:
           fi
           echo "already_exists=false" >> "$GITHUB_OUTPUT"
 
+      - name: Download Verified Unsigned iOS .ipa Artifact
+        if: steps.check_existing.outputs.already_exists != 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: chaos-terminal-${{ steps.ver.outputs.tag }}-ios-ipa
+          path: dist-ios
+
       - name: Run Governance Gate & Build Artifacts
         if: steps.check_existing.outputs.already_exists != 'true'
         env:
@@ -99,15 +300,19 @@ jobs:
           set -euo pipefail
           python3 scripts/test_ct_version_calver.py
           python3 scripts/test_bump_version.py
+          python3 scripts/ci/check_xtool_ios_bundle.py
           python3 scripts/ci_governance_gate.py --all
           bash scripts/mvn_retry.sh -B -ntp clean package
           bash scripts/mvn_retry.sh -B -ntp org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom \
             -DoutputFormat=json -DoutputName=chaos-terminal-sbom
+          bash android-app/build-apk.sh --run-jvm-tests --ephemeral-debug-keystore
           rm -rf dist
           mkdir -p dist
           cp "$STAGE_META" dist/RELEASE_META.json
           cp target/chaos-terminal-sbom.json "dist/chaos-terminal-${RELEASE_TAG}-sbom.cdx.json"
           cp chaos-server/target/chaos-terminal-daemon.jar "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar"
+          cp android-app/build/standalone/chaosterm-android-release-signed.apk "dist/chaos-terminal-${RELEASE_TAG}-android-template-debug-signed.apk"
+          cp "dist-ios/chaos-terminal-${RELEASE_TAG}-ios-unsigned.ipa" "dist/chaos-terminal-${RELEASE_TAG}-ios-unsigned.ipa"
           python3 scripts/ct_version.py --embed-in-jar "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar" "$STAGE_META"
           java -jar "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar" --version | grep -F "ChaosTerminal server v${DERIVED_VERSION} "
           python3 - "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar" << 'EOF'
@@ -126,11 +331,14 @@ jobs:
               if missing:
                   raise SystemExit(f"ERROR: Daily daemon JAR missing required entries: {missing}")
           EOF
-          python3 scripts/ci_governance_gate.py --check-archive "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar"
+          python3 scripts/ci_governance_gate.py \
+            --check-archive "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar" \
+            --check-archive "dist/chaos-terminal-${RELEASE_TAG}-android-template-debug-signed.apk" \
+            --check-archive "dist/chaos-terminal-${RELEASE_TAG}-ios-unsigned.ipa"
           (
             cd dist
             export LC_ALL=C
-            mapfile -t ASSETS < <(printf '%s\n' RELEASE_META.json "chaos-terminal-${RELEASE_TAG}-daemon.jar" "chaos-terminal-${RELEASE_TAG}-sbom.cdx.json" | sort)
+            mapfile -t ASSETS < <(printf '%s\n' RELEASE_META.json "chaos-terminal-${RELEASE_TAG}-android-template-debug-signed.apk" "chaos-terminal-${RELEASE_TAG}-daemon.jar" "chaos-terminal-${RELEASE_TAG}-ios-unsigned.ipa" "chaos-terminal-${RELEASE_TAG}-sbom.cdx.json" | sort)
             sha256sum "${ASSETS[@]}" > SHA256SUMS.txt
             sha256sum -c SHA256SUMS.txt
           )
