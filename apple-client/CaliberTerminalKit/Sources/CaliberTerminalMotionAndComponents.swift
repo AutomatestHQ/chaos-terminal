@@ -1349,7 +1349,8 @@ public struct CaliberAsyncActionStateMachine: Sendable, Equatable {
 
     /// Strips credentials, tokens, bearer secrets, control chars, and U+2014 em-dashes.
     public static func redactErrorMessage(_ raw: String) -> String {
-        var cleaned = raw.replacingOccurrences(of: "\u{2014}", with: "-")
+        let bounded = raw.count > 512 ? String(raw.prefix(512)) : raw
+        var cleaned = bounded.replacingOccurrences(of: "\u{2014}", with: "-")
         cleaned = cleaned.replacingOccurrences(
             of: "[\\x00-\\x1F\\x7F]+",
             with: " ",
@@ -1642,7 +1643,8 @@ public struct CaliberAsyncActionButton: View {
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .onPreferenceChange(CaliberMeasuredWidthKey.self) { measured in
-            if measured > ownLockedMinWidthPt {
+            let currentPhase = controller.machine.phase
+            if (currentPhase == .idle || currentPhase == .loading), measured > ownLockedMinWidthPt {
                 ownLockedMinWidthPt = measured
             }
         }

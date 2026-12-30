@@ -434,7 +434,8 @@ public final class CaliberAsyncAction {
         if (raw == null) {
             return DEFAULT_ERROR_MESSAGE;
         }
-        String singleLine = CONTROL_CHARS_PATTERN.matcher(raw).replaceAll(" ").trim();
+        String bounded = raw.length() > 512 ? raw.substring(0, 512) : raw;
+        String singleLine = CONTROL_CHARS_PATTERN.matcher(bounded).replaceAll(" ").trim();
         if (singleLine.isEmpty()) {
             return DEFAULT_ERROR_MESSAGE;
         }
@@ -813,17 +814,21 @@ public final class CaliberAsyncAction {
                 button.setText(loadingLabel);
                 CaliberTerminalMotion.OpticalIconSwap.apply(button, snap.reducedMotion);
             } else if (snap.phase == Phase.SUCCESS) {
+                button.animate().cancel();
+                button.setAlpha(1.0f);
                 button.setEnabled(true);
                 button.setText(UPDATED_LABEL);
                 CaliberTerminalMotion.ConfirmPulse.apply(button, snap.reducedMotion);
             } else if (snap.phase == Phase.ERROR) {
                 button.animate().cancel();
+                button.setAlpha(1.0f);
                 button.setScaleX(REST_SCALE);
                 button.setScaleY(REST_SCALE);
                 button.setEnabled(true);
                 button.setText(RETRY_LABEL);
             } else {
                 button.animate().cancel();
+                button.setAlpha(1.0f);
                 button.setEnabled(true);
                 button.setText(idleLabel);
                 button.setScaleX(REST_SCALE);

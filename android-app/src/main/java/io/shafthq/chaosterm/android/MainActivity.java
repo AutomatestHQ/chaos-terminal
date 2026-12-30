@@ -2973,6 +2973,11 @@ public final class MainActivity extends Activity
         clearTransientRemoteHudOverlays();
         DiagnosticRetrospectiveStore.recordEvent(this, "protocol_error", diagnosticMessage);
         chromeViews.completeOfflineRetryError(diagnosticMessage);
+        if (pendingDrawerSyncError != null) {
+            java.util.function.Consumer<String> errCb = pendingDrawerSyncError;
+            clearPendingDrawerSync();
+            errCb.accept(diagnosticMessage != null ? diagnosticMessage : "Protocol error. Tap Retry.");
+        }
         chromeViews.errorBannerText.setText("⚠ " + diagnosticMessage);
         transitionToState(UiState.ERROR);
     }

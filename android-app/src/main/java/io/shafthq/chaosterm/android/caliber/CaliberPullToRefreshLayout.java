@@ -42,6 +42,7 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
     private OnRefreshListener onRefreshListener;
     private boolean isLight = false;
     private boolean refreshing = false;
+    private boolean showingSuccess = false;
     private boolean trackingPull = false;
     private int activePointerId = MotionEvent.INVALID_POINTER_ID;
     private float startX = 0f;
@@ -161,6 +162,7 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
         }
         if (snap.phase == CaliberAsyncAction.Phase.LOADING) {
             refreshing = true;
+            showingSuccess = false;
             indicatorSpinner.setVisibility(View.VISIBLE);
             indicatorLabel.setText("Syncing...");
             indicatorLabel.setTextColor(CaliberTerminalComponents.inkColor(isLight));
@@ -168,6 +170,7 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
             setContentOffset(triggerDistancePx * 0.72f, true, snap.reducedMotion);
         } else if (snap.phase == CaliberAsyncAction.Phase.SUCCESS) {
             refreshing = false;
+            showingSuccess = true;
             indicatorSpinner.setVisibility(View.GONE);
             indicatorLabel.setText(CaliberAsyncAction.UPDATED_LABEL);
             indicatorLabel.setTextColor(CaliberTerminalComponents.statusConnectedColor(isLight));
@@ -176,6 +179,7 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
             setContentOffset(triggerDistancePx * 0.72f, true, snap.reducedMotion);
         } else {
             refreshing = false;
+            showingSuccess = false;
             indicatorSpinner.setVisibility(View.GONE);
             indicatorPill.setVisibility(View.GONE);
             setContentOffset(0f, true, snap.reducedMotion);
@@ -204,6 +208,14 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
             return false;
         }
         if (canChildScrollUp()) {
+            int ptrIdx =
+                    activePointerId != MotionEvent.INVALID_POINTER_ID
+                            ? ev.findPointerIndex(activePointerId)
+                            : 0;
+            if (ptrIdx >= 0) {
+                startX = ev.getX(ptrIdx);
+                startY = ev.getY(ptrIdx);
+            }
             trackingPull = false;
             return false;
         }
@@ -218,6 +230,8 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
             float dx = ev.getX(ptrIdx) - startX;
             float dy = ev.getY(ptrIdx) - startY;
             if (dy > touchSlopPx && Math.abs(dy) > Math.abs(dx) && !canChildScrollUp()) {
+                startX = ev.getX(ptrIdx);
+                startY = ev.getY(ptrIdx);
                 trackingPull = true;
                 return true;
             }
@@ -296,7 +310,7 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
             if (trigger) {
                 CaliberAsyncAction.performHaptic(this, CaliberAsyncAction.HapticKind.PRESS_LIGHT);
                 onRefreshListener.onRefreshRequested();
-                if (!refreshing) {
+                if (!refreshing && !showingSuccess) {
                     indicatorPill.setVisibility(View.GONE);
                     setContentOffset(0f, true, reduced);
                 }
@@ -340,6 +354,7 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
         indicatorPill.setAlpha(1.0f);
         indicatorPill.setVisibility(View.GONE);
         refreshing = false;
+        showingSuccess = false;
         trackingPull = false;
         activePointerId = MotionEvent.INVALID_POINTER_ID;
         currentOffsetPx = 0f;
