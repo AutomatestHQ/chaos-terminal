@@ -777,6 +777,162 @@ class AutostartUpgradeHardeningTests(unittest.TestCase):
             self.assertIn(f"ALLOWED_PHONE_DEVICE_HASH={derived_hash}", srv_props)
             self.assertIn(f"ALLOWED_PHONE_DEVICE_HASH={derived_hash}", and_props)
 
+            # Verify multi-phone allowlist sealing via repeated & --append-phone-diagnostic-code
+            diag_code_b = "A1B2-C3D4-E5F6-0123"
+            derived_hash_b = pal.derive_diagnostic_code_device_hash(
+                salt_hex=salt_hex, diagnostic_code=diag_code_b, iterations=210_000
+            )
+            fake_repo_multi = tmp / "sealed-multi-worktree"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc_multi = pal.main(
+                    [
+                        "--bundle",
+                        str(bundle_path),
+                        "--project-root",
+                        str(fake_repo_multi),
+                        "--secrets-dir",
+                        str(fake_secrets),
+                        "--phone-diagnostic-code",
+                        diag_code,
+                        "--append-phone-diagnostic-code",
+                        diag_code_b,
+                        "--skip-build",
+                    ]
+                )
+            self.assertEqual(rc_multi, 0)
+            expected_dual = f"{derived_hash},{derived_hash_b}"
+            srv_multi = (
+                fake_repo_multi / "chaos-server" / "src" / "main" / "resources" / "chaosterm-lock.properties"
+            ).read_text(encoding="utf-8")
+            and_multi = (
+                fake_repo_multi / "android-app" / "src" / "main" / "assets" / "chaosterm-lock.properties"
+            ).read_text(encoding="utf-8")
+            self.assertIn(f"ALLOWED_PHONE_DEVICE_HASH={expected_dual}", srv_multi)
+            self.assertIn(f"ALLOWED_PHONE_DEVICE_HASH={expected_dual}", and_multi)
+
+            # Repeated --phone-diagnostic-code flags + --append-phone-diagnostic-code on bundle hash + MAC CSV
+            bundle_dual_mac = dict(bundle)
+            second_mac_hash = cpf.pbkdf2_sha256_hex(salt_hex, "24:fc:e5:77:88:99", 210_000)
+            bundle_dual_mac["ALLOWED_PHONE_MAC_HASH"] = f"{bundle['ALLOWED_PHONE_MAC_HASH']},{second_mac_hash}"
+            bundle_dual_mac_path = tmp / "bundle-dual-mac.json"
+            cpf.write_private_file(bundle_dual_mac_path, json.dumps(bundle_dual_mac))
+
+            fake_repo_append = tmp / "sealed-append-worktree"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc_append = pal.main(
+                    [
+                        "--bundle",
+                        str(bundle_dual_mac_path),
+                        "--project-root",
+                        str(fake_repo_append),
+                        "--secrets-dir",
+                        str(fake_secrets),
+                        "--append-phone-diagnostic-code",
+                        diag_code_b,
+                        "--skip-build",
+                    ]
+                )
+            self.assertEqual(rc_append, 0)
+            srv_append = (
+                fake_repo_append / "chaos-server" / "src" / "main" / "resources" / "chaosterm-lock.properties"
+            ).read_text(encoding="utf-8")
+            self.assertIn(
+                f"ALLOWED_PHONE_DEVICE_HASH={bundle['ALLOWED_PHONE_DEVICE_HASH']},{derived_hash_b}",
+                srv_append,
+            )
+            self.assertIn(
+                f"ALLOWED_PHONE_MAC_HASH={bundle['ALLOWED_PHONE_MAC_HASH']},{second_mac_hash}",
+                srv_append,
+            )
+
+            # Repeated --phone-diagnostic-code produces identical dual allowlist
+            fake_repo_repeat = tmp / "sealed-repeat-worktree"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc_repeat = pal.main(
+                    [
+                        "--bundle",
+                        str(bundle_path),
+                        "--project-root",
+                        str(fake_repo_repeat),
+                        "--secrets-dir",
+                        str(fake_secrets),
+                        "--phone-diagnostic-code",
+                        diag_code,
+                        "--phone-diagnostic-code",
+                        diag_code_b,
+                        "--skip-build",
+                    ]
+                )
+            self.assertEqual(rc_repeat, 0)
+            self.assertIn(
+                f"ALLOWED_PHONE_DEVICE_HASH={expected_dual}",
+                (
+                    fake_repo_repeat / "android-app" / "src" / "main" / "assets" / "chaosterm-lock.properties"
+                ).read_text(encoding="utf-8"),
+            )
+
+            # main() exits 2 on malformed --append-phone-diagnostic-code and cites the right flag
+            err_bad = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err_bad):
+                rc_bad = pal.main(
+                    [
+                        "--bundle",
+                        str(bundle_path),
+                        "--project-root",
+                        str(fake_repo_repeat),
+                        "--secrets-dir",
+                        str(fake_secrets),
+                        "--append-phone-diagnostic-code",
+                        "BAD-CODE",
+                        "--skip-build",
+                    ]
+                )
+            self.assertEqual(rc_bad, 2)
+            self.assertIn("--append-phone-diagnostic-code", err_bad.getvalue())
+
+            # Comma-separated single flag + duplicate deduplication + merge at 16 with duplicate
+            csv_dedup = pal.derive_diagnostic_code_device_hashes(
+                salt_hex=salt_hex,
+                diagnostic_codes=[f"{diag_code},{diag_code_b},{diag_code}"],
+                iterations=210_000,
+            )
+            self.assertEqual(csv_dedup, expected_dual)
+            full_16 = ",".join(f"{i:02x}" * 32 for i in range(pal.MAX_ALLOWLIST_HASHES))
+            self.assertEqual(
+                pal.merge_allowed_hash_csv(full_16, ["00" * 32], "ALLOWED_PHONE_DEVICE_HASH"),
+                full_16,
+            )
+
+            # Malformed CSV allowlist entries, empty segments, and > MAX_ALLOWLIST_HASHES fail closed
+            with self.assertRaises(ValueError):
+                pal.validate_hex64_csv(f"{derived_hash},", "ALLOWED_PHONE_DEVICE_HASH")
+            with self.assertRaises(ValueError):
+                pal.validate_hex64_csv(f"{derived_hash},not-hex", "ALLOWED_PHONE_DEVICE_HASH")
+            with self.assertRaises(ValueError):
+                pal.validate_hex64_csv(
+                    ",".join(f"{i:02x}" * 32 for i in range(pal.MAX_ALLOWLIST_HASHES + 1)),
+                    "ALLOWED_PHONE_DEVICE_HASH",
+                )
+            with self.assertRaises(ValueError):
+                pal.merge_allowed_hash_csv(
+                    full_16,
+                    ["ff" * 32],
+                    "ALLOWED_PHONE_DEVICE_HASH",
+                )
+            with self.assertRaisesRegex(ValueError, "--append-phone-diagnostic-code"):
+                pal.derive_diagnostic_code_device_hashes(
+                    salt_hex=salt_hex,
+                    diagnostic_codes=[f"{diag_code},"],
+                    iterations=210_000,
+                    flag_name="--append-phone-diagnostic-code",
+                )
+            with self.assertRaises(ValueError):
+                pal.derive_diagnostic_code_device_hashes(
+                    salt_hex=salt_hex,
+                    diagnostic_codes=[f",{diag_code_b}"],
+                    iterations=210_000,
+                )
+
     def test_release_workflow_packages_wrapper_and_hook_cleanly(self) -> None:
         release_yml = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn("scripts/install-chaos-autostart.sh", release_yml)

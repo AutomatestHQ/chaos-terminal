@@ -264,11 +264,14 @@ public final class AndroidLockConfig {
                         "EXPECTED_DEVICE_MODEL_HASH",
                         "EXPECTED_DEVICE_MODEL_HASH",
                         EXPECTED_DEVICE_MODEL_HASH),
-                pick(
+                pickFirstNonBlank(
                         safeProps,
-                        "EXPECTED_PHONE_SEAL_HASH",
+                        EXPECTED_PHONE_SEAL_HASH,
+                        "allowedPhoneDeviceHash",
                         "ALLOWED_PHONE_DEVICE_HASH",
-                        EXPECTED_PHONE_SEAL_HASH),
+                        "EXPECTED_PHONE_SEAL_HASH",
+                        "ALLOWED_DEVICE_HASHES",
+                        "allowed_device_hashes"),
                 pick(
                         safeProps,
                         "EXPECTED_ANDROID_ID_HASH",
@@ -412,13 +415,15 @@ public final class AndroidLockConfig {
 
     private static String pick(
             Properties props, String primaryKey, String aliasKey, String fallback) {
-        String val = props.getProperty(primaryKey);
-        if (val != null && !val.trim().isEmpty()) {
-            return val.trim();
-        }
-        String alt = props.getProperty(aliasKey);
-        if (alt != null && !alt.trim().isEmpty()) {
-            return alt.trim();
+        return pickFirstNonBlank(props, fallback, primaryKey, aliasKey);
+    }
+
+    private static String pickFirstNonBlank(Properties props, String fallback, String... keys) {
+        for (String key : keys) {
+            String val = props.getProperty(key);
+            if (val != null && !val.trim().isEmpty()) {
+                return val.trim();
+            }
         }
         return fallback;
     }

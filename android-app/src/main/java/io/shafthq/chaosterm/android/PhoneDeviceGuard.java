@@ -223,6 +223,53 @@ public final class PhoneDeviceGuard {
         String manufacturerLower = safeLower(Build.MANUFACTURER);
         String model = Build.MODEL == null ? "" : Build.MODEL.trim();
         String androidId = readAndroidId(appContext);
+        String storedSeal =
+                !isBlank(config.expectedPhoneSealHash())
+                        ? getEncryptedString(KEY_PHONE_SEAL_TOKEN)
+                        : null;
+
+        IntegrityStatus pinStatus =
+                evaluateHardwareLockPins(
+                        config,
+                        manufacturerLower,
+                        model,
+                        androidId,
+                        diag,
+                        storedSeal,
+                        strongBoxActive,
+                        () -> removeEncryptedKey(KEY_PHONE_SEAL_TOKEN));
+        if (!pinStatus.allowed()) {
+            return pinStatus;
+        }
+
+        migrateLegacyEndpointIfNeeded();
+        return pinStatus;
+    }
+
+    /**
+     * Pure-JVM hardware pin evaluator supporting single-hash and comma-separated multi-device
+     * allowlists in constant time (fail-closed on missing, malformed, or unmatched hashes).
+     */
+    static IntegrityStatus evaluateHardwareLockPins(
+            AndroidLockConfig config,
+            String manufacturer,
+            String model,
+            String androidId,
+            String diagnosticCode,
+            String storedSeal,
+            boolean strongBoxActive,
+            Runnable onEvictStaleStoredSeal) {
+        String diag = diagnosticCode == null ? "" : diagnosticCode;
+        if (config == null) {
+            return new IntegrityStatus(
+                    false, strongBoxActive, "Missing AndroidLockConfig.", diag);
+        }
+        String manufacturerLower = safeLower(manufacturer);
+        String trimmedModel = model == null ? "" : model.trim();
+        String normalizedAndroidId =
+                (androidId == null || androidId.trim().isEmpty())
+                        ? "unknown"
+                        : androidId.trim().toLowerCase(Locale.ROOT);
         int iterations = config.pbkdf2Iterations();
 
         String expectedModelHash = config.expectedDeviceModelHash();
@@ -247,23 +294,24 @@ public final class PhoneDeviceGuard {
                     diag);
         }
 
-        // 3. Verify Android device model hash when configured.
+        // 3. Verify Android device model hash (single or comma-separated allowlist) when configured.
         if (!isBlank(expectedModelHash)) {
-            String modelCandidate = manufacturerLower + "|" + model;
-            if (!LockHashEngine.matchesConstantTime(
+            String modelCandidate = manufacturerLower + "|" + trimmedModel;
+            if (!LockHashEngine.matchesAnyConstantTime(
                     config.installationSaltHex(), modelCandidate, expectedModelHash, iterations)) {
                 return new IntegrityStatus(
                         false,
                         strongBoxActive,
-                        "Hardware model lock mismatch: device is not the enrolled Android phone.",
+                        "Hardware model lock mismatch: device is not an enrolled Android phone.",
                         diag);
             }
         }
 
-        // 4. Verify raw ANDROID_ID + manufacturer + model fingerprint when configured.
+        // 4. Verify raw ANDROID_ID + manufacturer + model fingerprint allowlist when configured.
         if (!isBlank(expectedAndroidIdHash)) {
-            String deviceFingerprint = androidId + "|" + manufacturerLower + "|" + model;
-            if (!LockHashEngine.matchesConstantTime(
+            String deviceFingerprint =
+                    normalizedAndroidId + "|" + manufacturerLower + "|" + trimmedModel;
+            if (!LockHashEngine.matchesAnyConstantTime(
                     config.installationSaltHex(),
                     deviceFingerprint,
                     expectedAndroidIdHash,
@@ -278,13 +326,12 @@ public final class PhoneDeviceGuard {
 
         // 5. Verify Enrollment Diagnostic Seal (XXXX-XXXX-XXXX-XXXX) or StrongBox provisioned seal.
         if (!isBlank(expectedSealHash)) {
-            String storedSeal = getEncryptedString(KEY_PHONE_SEAL_TOKEN);
             boolean matchedDiag =
-                    LockHashEngine.matchesConstantTime(
+                    LockHashEngine.matchesAnyConstantTime(
                             config.installationSaltHex(), diag, expectedSealHash, iterations);
             boolean matchedStored =
                     !isBlank(storedSeal)
-                            && LockHashEngine.matchesConstantTime(
+                            && LockHashEngine.matchesAnyConstantTime(
                                     config.installationSaltHex(),
                                     storedSeal,
                                     expectedSealHash,
@@ -296,13 +343,12 @@ public final class PhoneDeviceGuard {
                         "Phone hardware seal rejected: APK is locked exclusively to the owner's enrolled phone.",
                         diag);
             }
-            if (matchedDiag && !matchedStored && !isBlank(storedSeal)) {
+            if (matchedDiag && !matchedStored && !isBlank(storedSeal) && onEvictStaleStoredSeal != null) {
                 // Evict stale provisioned token from an earlier hardware-serial build so AUTH_HELLO stays aligned.
-                removeEncryptedKey(KEY_PHONE_SEAL_TOKEN);
+                onEvictStaleStoredSeal.run();
             }
         }
 
-        migrateLegacyEndpointIfNeeded();
         return new IntegrityStatus(true, strongBoxActive, "", diag);
     }
 
@@ -311,10 +357,25 @@ public final class PhoneDeviceGuard {
      * Never exposes raw ANDROID_ID, serial, or MAC identifiers.
      */
     public static String computeEnrollmentDiagnosticCode(Context context) {
-        String androidId = readAndroidId(context);
-        String manufacturer = safeLower(Build.MANUFACTURER);
-        String model = Build.MODEL == null ? "unknown" : Build.MODEL.trim();
-        String payload = "CHAOSTERM_DEVICE_ENROLL_V1|" + androidId + "|" + manufacturer + "|" + model;
+        return computeEnrollmentDiagnosticCodeForHardware(
+                readAndroidId(context), Build.MANUFACTURER, Build.MODEL);
+    }
+
+    static String computeEnrollmentDiagnosticCodeForHardware(
+            String androidId, String manufacturer, String model) {
+        String safeAndroidId =
+                (androidId == null || androidId.trim().isEmpty())
+                        ? "unknown"
+                        : androidId.trim().toLowerCase(Locale.ROOT);
+        String safeManufacturer = safeLower(manufacturer);
+        String safeModel = model == null ? "unknown" : model.trim();
+        String payload =
+                "CHAOSTERM_DEVICE_ENROLL_V1|"
+                        + safeAndroidId
+                        + "|"
+                        + safeManufacturer
+                        + "|"
+                        + safeModel;
         String digest = LockHashEngine.sha256Hex(payload).toUpperCase(Locale.ROOT);
         return digest.substring(0, 4)
                 + "-"
@@ -355,8 +416,13 @@ public final class PhoneDeviceGuard {
             String storedSeal) {
         String safeDiag = diagnosticCode == null ? "" : diagnosticCode;
         if (!isBlank(expectedSealHash)) {
+            try {
+                LockHashEngine.parseAllowedHashListStrict("expectedSealHash", expectedSealHash);
+            } catch (IllegalArgumentException malformedAllowlist) {
+                return "";
+            }
             String diagHash = LockHashEngine.computeSaltedHashHex(saltHex, safeDiag, iterations);
-            if (LockHashEngine.constantTimeEqualsHex(diagHash, expectedSealHash)) {
+            if (LockHashEngine.constantTimeEqualsAnyHex(diagHash, expectedSealHash)) {
                 return diagHash;
             }
             if (!isBlank(storedSeal)) {

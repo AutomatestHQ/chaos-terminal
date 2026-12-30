@@ -281,8 +281,8 @@ public final class BuildLockConfig {
         this.hostHardwareLockMaskHex = (hostHardwareLockMaskHex == null || hostHardwareLockMaskHex.isBlank())
                 ? FULL_256_MASK_HEX
                 : requireExactHexBytes("hostHardwareLockMaskHex", hostHardwareLockMaskHex, 32);
-        this.allowedPhoneMacHash = requireExactHexBytes("allowedPhoneMacHash", allowedPhoneMacHash, 32);
-        this.allowedPhoneDeviceHash = requireExactHexBytes("allowedPhoneDeviceHash", allowedPhoneDeviceHash, 32);
+        this.allowedPhoneMacHash = requireAllowedHashList("allowedPhoneMacHash", allowedPhoneMacHash);
+        this.allowedPhoneDeviceHash = requireAllowedHashList("allowedPhoneDeviceHash", allowedPhoneDeviceHash);
         this.allowedOidcIdentityHash = requireExactHexBytes("allowedOidcIdentityHash", allowedOidcIdentityHash, 32);
         this.oidcClientId = requireNonBlank("oidcClientId", oidcClientId);
         this.oidcIssuer = sanitizeOptionalUrlList(oidcIssuer);
@@ -510,7 +510,9 @@ public final class BuildLockConfig {
                 props,
                 "allowedPhoneDeviceHash",
                 "ALLOWED_PHONE_DEVICE_HASH",
-                "EXPECTED_PHONE_SEAL_HASH");
+                "EXPECTED_PHONE_SEAL_HASH",
+                "ALLOWED_DEVICE_HASHES",
+                "allowed_device_hashes");
         String oidcIdHash = pickPropWithSuffixFallback(
                 props,
                 new String[]{"allowedOidcIdentityHash", "ALLOWED_OIDC_IDENTITY_HASH", "OIDC_IDENTITY_HASH"},
@@ -599,8 +601,16 @@ public final class BuildLockConfig {
         return allowedPhoneMacHash;
     }
 
+    public List<String> allowedPhoneMacHashes() {
+        return LockHashEngine.parseAllowedHashListStrict("allowedPhoneMacHash", allowedPhoneMacHash);
+    }
+
     public String allowedPhoneDeviceHash() {
         return allowedPhoneDeviceHash;
+    }
+
+    public List<String> allowedPhoneDeviceHashes() {
+        return LockHashEngine.parseAllowedHashListStrict("allowedPhoneDeviceHash", allowedPhoneDeviceHash);
     }
 
     public String allowedOidcIdentityHash() {
@@ -665,7 +675,7 @@ public final class BuildLockConfig {
         }
         boolean scalarActive = !deviceAllowlist.isSpkiRevokedConstantTime(pinnedClientSpkiSha256Hex);
         boolean scalarMatch = scalarActive
-                && LockHashEngine.constantTimeEqualsHex(candidateSealHashHex, allowedPhoneDeviceHash);
+                && LockHashEngine.constantTimeEqualsAnyHex(candidateSealHashHex, allowedPhoneDeviceHash);
         boolean multiMatch = deviceAllowlist.matchesAnyActiveDeviceSealHashConstantTime(candidateSealHashHex);
         return scalarMatch || multiMatch;
     }
@@ -675,7 +685,7 @@ public final class BuildLockConfig {
             return false;
         }
         boolean scalarActive = !deviceAllowlist.isSpkiRevokedConstantTime(pinnedClientSpkiSha256Hex);
-        boolean scalarMatch = scalarActive && LockHashEngine.matchesConstantTime(
+        boolean scalarMatch = scalarActive && LockHashEngine.matchesAnyConstantTime(
                 installationSaltHex, rawSeal, allowedPhoneDeviceHash, pbkdf2Iterations);
         boolean multiMatch = deviceAllowlist.matchesAnyActiveDeviceSealRawConstantTime(
                 installationSaltHex, rawSeal, pbkdf2Iterations);
@@ -687,7 +697,7 @@ public final class BuildLockConfig {
             return false;
         }
         boolean scalarActive = !deviceAllowlist.isSpkiRevokedConstantTime(pinnedClientSpkiSha256Hex);
-        boolean scalarMatch = scalarActive && LockHashEngine.matchesConstantTime(
+        boolean scalarMatch = scalarActive && LockHashEngine.matchesAnyConstantTime(
                 installationSaltHex, normalizedMac, allowedPhoneMacHash, pbkdf2Iterations);
         boolean multiMatch = deviceAllowlist.matchesAnyActiveMacConstantTime(
                 installationSaltHex, normalizedMac, pbkdf2Iterations);
@@ -716,13 +726,13 @@ public final class BuildLockConfig {
         if (peerEntry.isPresent()) {
             String expectedSeal = peerEntry.get().deviceSealHashHex();
             if (!expectedSeal.isEmpty()) {
-                return LockHashEngine.constantTimeEqualsHex(candidateSealHashHex, expectedSeal);
+                return LockHashEngine.constantTimeEqualsAnyHex(candidateSealHashHex, expectedSeal);
             }
             return isScalarPeer
-                    && LockHashEngine.constantTimeEqualsHex(candidateSealHashHex, allowedPhoneDeviceHash);
+                    && LockHashEngine.constantTimeEqualsAnyHex(candidateSealHashHex, allowedPhoneDeviceHash);
         }
         return isScalarPeer
-                && LockHashEngine.constantTimeEqualsHex(candidateSealHashHex, allowedPhoneDeviceHash);
+                && LockHashEngine.constantTimeEqualsAnyHex(candidateSealHashHex, allowedPhoneDeviceHash);
     }
 
     /**
@@ -745,15 +755,15 @@ public final class BuildLockConfig {
         if (peerEntry.isPresent()) {
             String expectedSeal = peerEntry.get().deviceSealHashHex();
             if (!expectedSeal.isEmpty()) {
-                return LockHashEngine.matchesConstantTime(
+                return LockHashEngine.matchesAnyConstantTime(
                         installationSaltHex, rawSeal, expectedSeal, pbkdf2Iterations);
             }
             return isScalarPeer
-                    && LockHashEngine.matchesConstantTime(
+                    && LockHashEngine.matchesAnyConstantTime(
                             installationSaltHex, rawSeal, allowedPhoneDeviceHash, pbkdf2Iterations);
         }
         return isScalarPeer
-                && LockHashEngine.matchesConstantTime(
+                && LockHashEngine.matchesAnyConstantTime(
                         installationSaltHex, rawSeal, allowedPhoneDeviceHash, pbkdf2Iterations);
     }
 
@@ -778,15 +788,15 @@ public final class BuildLockConfig {
         if (peerEntry.isPresent()) {
             String expectedMac = peerEntry.get().macHashHex();
             if (!expectedMac.isEmpty()) {
-                return LockHashEngine.matchesConstantTime(
+                return LockHashEngine.matchesAnyConstantTime(
                         installationSaltHex, normalizedMac, expectedMac, pbkdf2Iterations);
             }
             return isScalarPeer
-                    && LockHashEngine.matchesConstantTime(
+                    && LockHashEngine.matchesAnyConstantTime(
                             installationSaltHex, normalizedMac, allowedPhoneMacHash, pbkdf2Iterations);
         }
         return isScalarPeer
-                && LockHashEngine.matchesConstantTime(
+                && LockHashEngine.matchesAnyConstantTime(
                         installationSaltHex, normalizedMac, allowedPhoneMacHash, pbkdf2Iterations);
     }
 
@@ -953,6 +963,10 @@ public final class BuildLockConfig {
 
     private static String requireExactHexBytes(String fieldName, String hex, int expectedBytes) {
         return requireHexBytes(fieldName, hex, expectedBytes, expectedBytes);
+    }
+
+    private static String requireAllowedHashList(String fieldName, String rawCsv) {
+        return String.join(",", LockHashEngine.parseAllowedHashListStrict(fieldName, rawCsv));
     }
 
     private static String optionalExactHexBytes(String fieldName, String hex, int expectedBytes) {
