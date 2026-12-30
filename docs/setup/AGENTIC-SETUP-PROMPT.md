@@ -1,6 +1,6 @@
 # Agentic Workstation, Android APK & iOS `xtool` Setup Prompt
 
-- **Parent Guide:** [../../README.md](../../README.md#one-line-agentic-setup-prompt) | **Documentation Index:** [../INDEX.md](../INDEX.md) | **Security Runbook:** [../../SECURITY.md](../../SECURITY.md)
+- **Parent Guide:** [../../README.md](../../README.md#agentic-1-liner) | **Documentation Index:** [../INDEX.md](../INDEX.md) | **Security Runbook:** [../../SECURITY.md](../../SECURITY.md)
 
 Copy and paste the prompt below into your local AI coding agent (`agy`, Claude Code, Codex, CLI Agent, Grok CLI, OpenCode, GitHub Copilot CLI, Cursor, Cline, or Windsurf) on the target workstation to execute end-to-end interactive pairing, OAuth client setup, cryptographic sealing, staged Android APK signing, optional iOS `xtool` `.ipa` installation, and user-level daemon autostart in clear baby steps.
 

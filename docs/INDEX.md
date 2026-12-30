@@ -28,3 +28,6 @@
   [symbol](brand/symbol-primary.svg), [symbol-d](brand/symbol-dark.svg),
   [symbol-l](brand/symbol-light.svg), [favicon](brand/favicon.svg),
   [favicon-d](brand/favicon-dark.svg)
+- Media: [hero-l](media/hero-light.gif), [hero-d](media/hero-dark.gif), [android-gif](media/android-demo.gif),
+  [android-png](media/android-preview.png), [ios-gif](media/ios-demo.gif), [ios-png](media/ios-preview.png),
+  [arch-svg](assets/chaos-terminal-architecture.svg), [hero-svg](assets/chaos-terminal-hero.svg)
