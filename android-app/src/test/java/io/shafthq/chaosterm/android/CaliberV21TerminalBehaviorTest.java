@@ -347,16 +347,26 @@ public final class CaliberV21TerminalBehaviorTest {
                     Assertions.assertThat(accepted.await(5L, TimeUnit.SECONDS)).isTrue();
                     Assertions.assertThat(srvErr.get()).isNull();
 
-                    // Matching SPKI passes post-handshake defense-in-depth verification
+                    // Matching SPKI + HTTPS endpoint identification passes post-handshake defense-in-depth verification
+                    Assertions.assertThat(clientSock.getSSLParameters().getEndpointIdentificationAlgorithm())
+                            .isEqualTo("HTTPS");
                     MtlsWsClient.verifyPostHandshakeServerSessionPin(clientSock, srvSpki);
 
-                    // Mismatched / null / non-SSLSocket fail closed with fatal SecurityAlertException (never retry)
+                    // Mismatched / null / non-SSLSocket / cleared endpoint identification fail closed with fatal SecurityAlertException
                     String wrongSpki = (srvSpki.charAt(0) == '0' ? "1" : "0") + srvSpki.substring(1);
                     Assertions.assertThatThrownBy(
                                     () -> MtlsWsClient.verifyPostHandshakeServerSessionPin(clientSock, wrongSpki))
                             .isInstanceOf(MtlsWsClient.SecurityAlertException.class);
                     Assertions.assertThatThrownBy(
                                     () -> MtlsWsClient.verifyPostHandshakeServerSessionPin(clientSock, null))
+                            .isInstanceOf(MtlsWsClient.SecurityAlertException.class);
+                    javax.net.ssl.SSLParameters strippedParams = clientSock.getSSLParameters();
+                    strippedParams.setEndpointIdentificationAlgorithm("");
+                    clientSock.setSSLParameters(strippedParams);
+                    Assertions.assertThat(clientSock.getSSLParameters().getEndpointIdentificationAlgorithm())
+                            .isEmpty();
+                    Assertions.assertThatThrownBy(
+                                    () -> MtlsWsClient.verifyPostHandshakeServerSessionPin(clientSock, srvSpki))
                             .isInstanceOf(MtlsWsClient.SecurityAlertException.class);
                     try (java.net.Socket plainSock = new java.net.Socket()) {
                         Assertions.assertThatThrownBy(

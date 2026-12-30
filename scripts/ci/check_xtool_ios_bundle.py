@@ -29,7 +29,11 @@ PAIRING_TEST_SWIFT = APPLE_ROOT / "Tests/CaliberTerminalKitTests/CaliberAppPairi
 EXPECTED_BUNDLE_ID = "io.shafthq.chaosterm.ios"
 EXPECTED_PRODUCT = "ChaosTerminalApp"
 EXPECTED_DISPLAY_NAME = "Chaos Terminal"
+EXPECTED_PLACEHOLDER_HOST = "192.0.2.10"
 FORBIDDEN_BG_MODES = frozenset({"location", "audio", "voip"})
+RFC1918_LITERAL_RE = re.compile(
+    r"\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b"
+)
 
 AUTOMATIC_APP_LIB_RE = re.compile(
     r'\.library\s*\(\s*name\s*:\s*"ChaosTerminalApp"\s*,\s*targets\s*:\s*\[\s*"ChaosTerminalApp"\s*\]\s*\)',
@@ -233,6 +237,28 @@ def validate(repo_root: pathlib.Path) -> list[str]:
         raw = (repo_root / swift_rel).read_text(encoding="utf-8")
         code = caliber_gate.strip_comments(raw)
         caliber_gate._check_banned_tokens(raw, code, swift_rel.as_posix(), errors, check_em_dash=True)
+
+    # 6. Validate RFC 5737 placeholder host (192.0.2.10) and zero RFC 1918 literals in App/ and Sources/
+    pairing_code = caliber_gate.strip_comments((repo_root / PAIRING_STATE_SWIFT).read_text(encoding="utf-8"))
+    if f'defaultPlaceholderHost = "{EXPECTED_PLACEHOLDER_HOST}"' not in pairing_code:
+        errors.append(
+            f'{PAIRING_STATE_SWIFT.as_posix()}: defaultPlaceholderHost must be "{EXPECTED_PLACEHOLDER_HOST}" (RFC 5737)'
+        )
+    if "CaliberPairingUriParser.defaultPlaceholderUri" not in app_code:
+        errors.append(
+            f"{APP_MAIN_SWIFT.as_posix()}: pairing field must use CaliberPairingUriParser.defaultPlaceholderUri"
+        )
+    for subdir in ("App", "Sources"):
+        base_dir = repo_root / APPLE_ROOT / subdir
+        if base_dir.is_dir():
+            for swift_path in sorted(base_dir.rglob("*.swift")):
+                swift_text = swift_path.read_text(encoding="utf-8")
+                hit = RFC1918_LITERAL_RE.search(swift_text)
+                if hit:
+                    rel_str = swift_path.relative_to(repo_root).as_posix()
+                    errors.append(
+                        f"{rel_str}: forbidden RFC 1918 IP literal {hit.group(0)!r} in production Swift UI/source (use RFC 5737 {EXPECTED_PLACEHOLDER_HOST})"
+                    )
 
     return errors
 

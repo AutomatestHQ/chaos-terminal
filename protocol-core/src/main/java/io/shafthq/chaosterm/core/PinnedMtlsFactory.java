@@ -25,6 +25,7 @@ import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManager;
@@ -299,6 +300,14 @@ public final class PinnedMtlsFactory {
             raw.setKeepAlive(true);
             raw.connect(new InetSocketAddress(host, port), connectTimeoutMs);
             sslSocket = (SSLSocket) sslContext.getSocketFactory().createSocket(raw, host, port, true);
+            // Set HTTPS endpoint identification directly at createSocket site (satisfies JSSE/CodeQL
+            // java/unsafe-cert-trust intraprocedurally; SpkiPinnedTrustManager enforces SPKI pinning).
+            SSLParameters sslParameters = sslSocket.getSSLParameters();
+            if (sslParameters == null) {
+                throw new IOException("SSLSocket returned null SSLParameters");
+            }
+            sslParameters.setEndpointIdentificationAlgorithm("HTTPS");
+            sslSocket.setSSLParameters(sslParameters);
             hardenClientSocket(sslSocket);
             int handshakeTimeout = readTimeoutMs > 0 ? readTimeoutMs : Math.max(connectTimeoutMs, 10_000);
             sslSocket.setSoTimeout(handshakeTimeout);
@@ -351,6 +360,12 @@ public final class PinnedMtlsFactory {
         requireProtocolSupported(clientSocket.getSupportedProtocols());
         clientSocket.setEnabledProtocols(new String[]{TLS_PROTOCOL});
         clientSocket.setEnabledCipherSuites(selectAeadCipherSuites(clientSocket.getSupportedCipherSuites()));
+        SSLParameters sslParameters = clientSocket.getSSLParameters();
+        if (sslParameters == null) {
+            throw new IllegalStateException("SSLSocket returned null SSLParameters");
+        }
+        sslParameters.setEndpointIdentificationAlgorithm("HTTPS");
+        clientSocket.setSSLParameters(sslParameters);
         try {
             clientSocket.setTcpNoDelay(true);
             clientSocket.setKeepAlive(true);
