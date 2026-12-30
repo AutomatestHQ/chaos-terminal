@@ -808,7 +808,7 @@ public final class FleetAndroidHostsE2ETest {
 
     private static void genEcP12(Path dest, String alias, String password) throws Exception {
         ProcessBuilder pb = new ProcessBuilder(
-                "keytool", "-genkeypair", "-alias", alias,
+                TestBinaryPaths.resolveKeytoolBinaryPath(), "-genkeypair", "-alias", alias,
                 "-keyalg", "EC", "-groupname", "secp256r1",
                 "-sigalg", "SHA256withECDSA",
                 "-validity", "30",
