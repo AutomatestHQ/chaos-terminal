@@ -29,6 +29,15 @@
 
 ---
 
+## Live Mobile Demos (Android + iOS)
+
+| Android (OnePlus 13) | iOS (iPhone Simulator · xtool) |
+| :---: | :---: |
+| ![Chaos Terminal Android Demo (OnePlus 13)](docs/media/android-demo.gif) | ![Chaos Terminal iOS Demo (iPhone Simulator · xtool)](docs/media/ios-demo.gif) |
+| Pure-Java zero-AAR API 29..35 · Live PTY, Fn tray, copy & settings ([Preview PNG](docs/media/android-preview.png)) | Native SwiftUI `CaliberTerminalKit` · Zero-secret `macos-15` Simulator ([Preview PNG](docs/media/ios-preview.png)) |
+
+---
+
 ## Quickstart: 1-Line Install & Agentic Setup
 
 ### 1. Single-Line Deterministic Command (Companion + Signed APK / iOS `xtool` IPA)
