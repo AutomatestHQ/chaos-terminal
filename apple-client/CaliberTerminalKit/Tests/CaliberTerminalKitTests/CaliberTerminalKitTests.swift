@@ -191,6 +191,24 @@ final class CaliberTerminalKitTests: XCTestCase {
         XCTAssertFalse(machine.redactedError.contains("\n"))
         XCTAssertTrue(machine.redactedError.contains("[REDACTED]"))
 
+        let authHeaderRedacted = CaliberAsyncActionStateMachine.redactErrorMessage(
+            "Authorization: Bearer secret_xyz12345 Authorization: Basic dXNlcjpwYXNz access_token=tok_abc123 client_secret=sec_987"
+        )
+        XCTAssertFalse(authHeaderRedacted.contains("secret_xyz12345"))
+        XCTAssertFalse(authHeaderRedacted.contains("dXNlcjpwYXNz"))
+        XCTAssertFalse(authHeaderRedacted.contains("tok_abc123"))
+        XCTAssertFalse(authHeaderRedacted.contains("sec_987"))
+        XCTAssertTrue(authHeaderRedacted.contains("[REDACTED]"))
+
+        let syntheticGh = "ghp" + "_1234567890abcdef"
+        let syntheticSk = "sk" + "-abcdef1234567890"
+        let userinfoUrlRedacted = CaliberAsyncActionStateMachine.redactErrorMessage(
+            "https://\(syntheticGh)@example.com/api \(syntheticSk)"
+        )
+        XCTAssertFalse(userinfoUrlRedacted.contains(syntheticGh))
+        XCTAssertFalse(userinfoUrlRedacted.contains(syntheticSk))
+        XCTAssertTrue(userinfoUrlRedacted.contains("[REDACTED]"))
+
         // Reduced-motion 0ms & lifecycle-safe reset invalidating stale token
         machine.reducedMotion = true
         XCTAssertEqual(machine.effectivePressMs, 0)

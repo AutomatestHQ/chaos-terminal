@@ -1489,6 +1489,8 @@ public final class MainActivity extends Activity
         sessionListChromeTracker.reset();
         chromeViews.dismissForegroundAlertHudChip();
         chromeViews.resetAgentQuestionBannerState();
+        chromeViews.resetOfflineRetry();
+        clearPendingDrawerSync();
         keyDockController.dismissCommandEchoChipImmediate();
         if (richFilePasteController != null) {
             richFilePasteController.onConnectionLostOrReset(true);
@@ -2035,7 +2037,15 @@ public final class MainActivity extends Activity
             wsClient.requestFleetHosts();
             return;
         }
-        if (!wsClient.snapshotSessions().isEmpty()) {
+        List<TerminalSessionModel> snapshot = wsClient.snapshotSessions();
+        boolean allLocalOnly = !snapshot.isEmpty();
+        for (int i = 0; i < snapshot.size(); i++) {
+            if (!LocalDeviceShellSession.isLocalSessionId(snapshot.get(i).sessionId())) {
+                allLocalOnly = false;
+                break;
+            }
+        }
+        if (allLocalOnly) {
             if (onSuccess != null) {
                 onSuccess.run();
             }
@@ -2962,6 +2972,7 @@ public final class MainActivity extends Activity
     public void onProtocolError(String diagnosticMessage) {
         clearTransientRemoteHudOverlays();
         DiagnosticRetrospectiveStore.recordEvent(this, "protocol_error", diagnosticMessage);
+        chromeViews.completeOfflineRetryError(diagnosticMessage);
         chromeViews.errorBannerText.setText("⚠ " + diagnosticMessage);
         transitionToState(UiState.ERROR);
     }

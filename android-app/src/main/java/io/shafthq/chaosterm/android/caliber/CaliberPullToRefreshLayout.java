@@ -43,6 +43,8 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
     private boolean isLight = false;
     private boolean refreshing = false;
     private boolean trackingPull = false;
+    private int activePointerId = MotionEvent.INVALID_POINTER_ID;
+    private float startX = 0f;
     private float startY = 0f;
     private float currentOffsetPx = 0f;
 
@@ -190,38 +192,91 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
 
     @Override
     public boolean onInterceptTouchEvent(MotionEvent ev) {
-        if (refreshing || onRefreshListener == null || canChildScrollUp()) {
+        if (refreshing || onRefreshListener == null) {
             return false;
         }
         int action = ev.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            activePointerId = ev.getPointerId(0);
+            startX = ev.getX();
             startY = ev.getY();
             trackingPull = false;
-        } else if (action == MotionEvent.ACTION_MOVE) {
-            float dy = ev.getY() - startY;
-            if (dy > touchSlopPx && !canChildScrollUp()) {
+            return false;
+        }
+        if (canChildScrollUp()) {
+            trackingPull = false;
+            return false;
+        }
+        if (action == MotionEvent.ACTION_MOVE) {
+            int ptrIdx =
+                    activePointerId != MotionEvent.INVALID_POINTER_ID
+                            ? ev.findPointerIndex(activePointerId)
+                            : 0;
+            if (ptrIdx < 0) {
+                return false;
+            }
+            float dx = ev.getX(ptrIdx) - startX;
+            float dy = ev.getY(ptrIdx) - startY;
+            if (dy > touchSlopPx && Math.abs(dy) > Math.abs(dx) && !canChildScrollUp()) {
                 trackingPull = true;
                 return true;
             }
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             trackingPull = false;
+            activePointerId = MotionEvent.INVALID_POINTER_ID;
         }
         return false;
     }
 
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
+        boolean reduced = CaliberTerminalMotion.isReducedMotionEnabled(getContext());
         if (refreshing || onRefreshListener == null) {
+            if (trackingPull || currentOffsetPx > 0f) {
+                trackingPull = false;
+                currentOffsetPx = 0f;
+                activePointerId = MotionEvent.INVALID_POINTER_ID;
+                if (!refreshing) {
+                    indicatorPill.setVisibility(View.GONE);
+                    setContentOffset(0f, true, reduced);
+                }
+            }
             return false;
         }
-        boolean reduced = CaliberTerminalMotion.isReducedMotionEnabled(getContext());
         int action = ev.getActionMasked();
-        if (action == MotionEvent.ACTION_MOVE) {
+        if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            int idx = ev.getActionIndex();
+            activePointerId = ev.getPointerId(idx);
+            startX = ev.getX(idx);
+            startY = ev.getY(idx) - currentOffsetPx;
+            return true;
+        } else if (action == MotionEvent.ACTION_POINTER_UP) {
+            int idx = ev.getActionIndex();
+            if (ev.getPointerId(idx) == activePointerId) {
+                int nextIdx = (idx == 0) ? 1 : 0;
+                if (nextIdx < ev.getPointerCount()) {
+                    activePointerId = ev.getPointerId(nextIdx);
+                    startX = ev.getX(nextIdx);
+                    startY = ev.getY(nextIdx) - currentOffsetPx;
+                } else {
+                    activePointerId = MotionEvent.INVALID_POINTER_ID;
+                }
+            }
+            return true;
+        } else if (action == MotionEvent.ACTION_MOVE) {
+            int ptrIdx =
+                    activePointerId != MotionEvent.INVALID_POINTER_ID
+                            ? ev.findPointerIndex(activePointerId)
+                            : 0;
+            if (ptrIdx < 0) {
+                return false;
+            }
             if (!trackingPull) {
-                startY = ev.getY();
+                startX = ev.getX(ptrIdx);
+                startY = ev.getY(ptrIdx);
                 trackingPull = true;
             }
-            float rawDy = Math.max(0f, ev.getY() - startY);
+            float rawDy = Math.max(0f, ev.getY(ptrIdx) - startY);
             float damped = computeDampedPullPx(rawDy, maxPullDimensionPx);
             currentOffsetPx = damped;
             indicatorPill.setVisibility(damped > 4f ? View.VISIBLE : View.GONE);
@@ -233,18 +288,18 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
             return true;
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             trackingPull = false;
+            activePointerId = MotionEvent.INVALID_POINTER_ID;
             boolean trigger =
                     action == MotionEvent.ACTION_UP
                             && shouldTriggerRefresh(currentOffsetPx, triggerDistancePx, refreshing);
             currentOffsetPx = 0f;
             if (trigger) {
-                refreshing = true;
                 CaliberAsyncAction.performHaptic(this, CaliberAsyncAction.HapticKind.PRESS_LIGHT);
-                indicatorSpinner.setVisibility(View.VISIBLE);
-                indicatorLabel.setText("Syncing...");
-                indicatorPill.setVisibility(View.VISIBLE);
-                setContentOffset(triggerDistancePx * 0.72f, true, reduced);
                 onRefreshListener.onRefreshRequested();
+                if (!refreshing) {
+                    indicatorPill.setVisibility(View.GONE);
+                    setContentOffset(0f, true, reduced);
+                }
             } else {
                 indicatorPill.setVisibility(View.GONE);
                 setContentOffset(0f, true, reduced);
@@ -280,8 +335,13 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
             scrollableChild.setTranslationY(0f);
         }
         indicatorPill.animate().cancel();
+        indicatorPill.setScaleX(1.0f);
+        indicatorPill.setScaleY(1.0f);
+        indicatorPill.setAlpha(1.0f);
+        indicatorPill.setVisibility(View.GONE);
         refreshing = false;
         trackingPull = false;
+        activePointerId = MotionEvent.INVALID_POINTER_ID;
         currentOffsetPx = 0f;
     }
 }

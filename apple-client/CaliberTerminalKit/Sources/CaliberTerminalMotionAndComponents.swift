@@ -1360,17 +1360,22 @@ public struct CaliberAsyncActionStateMachine: Sendable, Equatable {
             return defaultErrorMessage
         }
         cleaned = cleaned.replacingOccurrences(
-            of: "(?i)\\b([a-z][a-z0-9+.-]{1,12}://)([^\\s/@:]+):([^\\s/@]+)@",
+            of: "(?i)\\b([a-z][a-z0-9+.-]{1,12}://)([^\\s/@]+)@",
             with: "$1[REDACTED]@",
             options: .regularExpression
         )
         cleaned = cleaned.replacingOccurrences(
-            of: "(?i)\\b(bearer\\s+\\S+|token\\s*[:=]\\s*\\S+|api[_-]?key\\s*[:=]\\s*\\S+|password\\s*[:=]\\s*\\S+|secret\\s*[:=]\\s*\\S+|authorization\\s*[:=]\\s*\\S+)",
+            of: "(?i)\\b(?:authorization\\s*[:=]\\s*(?:(?:bearer|basic|digest|token)\\s+)?\\S+|(?:bearer|basic)\\s+[A-Za-z0-9._~+/=-]{6,})",
             with: "[REDACTED]",
             options: .regularExpression
         )
         cleaned = cleaned.replacingOccurrences(
-            of: "\\b(ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9]{12,}|AIza[A-Za-z0-9_-]{12,})\\b",
+            of: "(?i)[a-z0-9_.-]*(?:token|secret|password|passphrase|api[_-]?key)\\s*[:=]\\s*\\S+",
+            with: "[REDACTED]",
+            options: .regularExpression
+        )
+        cleaned = cleaned.replacingOccurrences(
+            of: "\\b(?:ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})\\b",
             with: "[REDACTED]",
             options: .regularExpression
         )
@@ -1387,18 +1392,35 @@ public struct CaliberAsyncActionStateMachine: Sendable, Equatable {
 }
 
 #if canImport(SwiftUI)
+private final class CaliberCancellableTaskHolder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+
+    func replace(with newTask: Task<Void, Never>?) {
+        lock.lock()
+        let old = task
+        task = newTask
+        lock.unlock()
+        old?.cancel()
+    }
+
+    func cancel() {
+        replace(with: nil)
+    }
+}
+
 @available(iOS 15, macOS 12, *)
 @MainActor
 public final class CaliberAsyncActionController: ObservableObject {
     @Published public private(set) var machine: CaliberAsyncActionStateMachine
-    private var confirmResetTask: Task<Void, Never>?
+    private let confirmResetTaskHolder = CaliberCancellableTaskHolder()
 
     public init(reducedMotion: Bool = false) {
         self.machine = CaliberAsyncActionStateMachine(reducedMotion: reducedMotion)
     }
 
     deinit {
-        confirmResetTask?.cancel()
+        confirmResetTaskHolder.cancel()
     }
 
     public func updateReducedMotion(_ reducedMotion: Bool) {
@@ -1421,21 +1443,21 @@ public final class CaliberAsyncActionController: ObservableObject {
         guard token != 0 else {
             return
         }
-        confirmResetTask?.cancel()
-        confirmResetTask = nil
+        confirmResetTaskHolder.cancel()
         do {
             try await operation()
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
             if machine.completeSuccess(token: token, nowEpochMs: nowMs) {
                 Self.emitPlatformHaptic(.confirm)
                 let expectedGen = machine.generation
-                confirmResetTask = Task { @MainActor [weak self] in
+                let resetTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(
                         nanoseconds: UInt64(CaliberAsyncActionStateMachine.confirmHoldMs) * 1_000_000
                     )
                     guard !Task.isCancelled else { return }
                     _ = self?.machine.resetAfterConfirmHold(expectedGeneration: expectedGen)
                 }
+                confirmResetTaskHolder.replace(with: resetTask)
             }
         } catch {
             if machine.completeError(token: token, rawError: error.localizedDescription) {
@@ -1445,8 +1467,7 @@ public final class CaliberAsyncActionController: ObservableObject {
     }
 
     public func cancelAndReset() {
-        confirmResetTask?.cancel()
-        confirmResetTask = nil
+        confirmResetTaskHolder.cancel()
         machine.resetLifecycleSafe()
     }
 
@@ -1468,11 +1489,19 @@ public final class CaliberAsyncActionController: ObservableObject {
 }
 
 @available(iOS 15, macOS 12, *)
+private struct CaliberMeasuredWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+@available(iOS 15, macOS 12, *)
 private struct CaliberAsyncPressButtonStyle: ButtonStyle {
     let reducedMotion: Bool
-    let isSuccess: Bool
+    let pulsePeakActive: Bool
     let pressDurationSec: Double
-    let confirmDurationSec: Double
+    let confirmHalfDurationSec: Double
     let onPressChanged: (Bool) -> Void
 
     func makeBody(configuration: Configuration) -> some View {
@@ -1483,7 +1512,7 @@ private struct CaliberAsyncPressButtonStyle: ButtonStyle {
             if configuration.isPressed {
                 return CaliberAsyncActionStateMachine.pressScale
             }
-            if isSuccess {
+            if pulsePeakActive {
                 return CaliberTerminalMotion.ConfirmPulse.scalePeak
             }
             return CaliberAsyncActionStateMachine.restScale
@@ -1493,8 +1522,12 @@ private struct CaliberAsyncPressButtonStyle: ButtonStyle {
             .animation(
                 reducedMotion
                     ? nil
-                    : .easeOut(duration: configuration.isPressed ? pressDurationSec : confirmDurationSec),
+                    : .easeOut(duration: configuration.isPressed ? pressDurationSec : confirmHalfDurationSec),
                 value: configuration.isPressed
+            )
+            .animation(
+                reducedMotion ? nil : .easeOut(duration: confirmHalfDurationSec),
+                value: pulsePeakActive
             )
             .onChange(of: configuration.isPressed) { pressed in
                 onPressChanged(pressed)
@@ -1510,23 +1543,28 @@ public struct CaliberAsyncActionButton: View {
     public let idleTitle: String
     public let loadingTitle: String
     public let variant: CaliberAsyncActionVariant
+    public let cancelOnDisappear: Bool
     @ObservedObject public var controller: CaliberAsyncActionController
     public let operation: @MainActor () async throws -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isPressed: Bool = false
+    @State private var pulsePeakActive: Bool = false
+    @State private var ownLockedMinWidthPt: CGFloat = CGFloat(CaliberAsyncActionStateMachine.minHitTargetPt)
 
     public init(
         idleTitle: String,
         loadingTitle: String = "Syncing...",
         variant: CaliberAsyncActionVariant = .quietSecondaryK03,
+        cancelOnDisappear: Bool = false,
         controller: CaliberAsyncActionController,
         operation: @escaping @MainActor () async throws -> Void
     ) {
         self.idleTitle = idleTitle
         self.loadingTitle = loadingTitle
         self.variant = variant
+        self.cancelOnDisappear = cancelOnDisappear
         self.controller = controller
         self.operation = operation
     }
@@ -1558,9 +1596,10 @@ public struct CaliberAsyncActionButton: View {
 
         Button {
             controller.updateReducedMotion(reduceMotion)
+            let preWidth = Double(ownLockedMinWidthPt)
             Task { @MainActor in
                 await controller.run(
-                    preLoadingWidthPt: controller.machine.lockedMinWidthPt,
+                    preLoadingWidthPt: preWidth,
                     operation: operation
                 )
             }
@@ -1591,17 +1630,28 @@ public struct CaliberAsyncActionButton: View {
             .foregroundStyle(fgColor)
             .padding(.horizontal, isQuiet ? 10 : 16)
             .frame(
-                minWidth: controller.machine.lockedMinWidthPt,
+                minWidth: ownLockedMinWidthPt,
                 minHeight: CaliberAsyncActionStateMachine.minHitTargetPt
             )
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(key: CaliberMeasuredWidthKey.self, value: geo.size.width)
+                }
+            )
             .background(bgColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .onPreferenceChange(CaliberMeasuredWidthKey.self) { measured in
+            if measured > ownLockedMinWidthPt {
+                ownLockedMinWidthPt = measured
+            }
         }
         .buttonStyle(
             CaliberAsyncPressButtonStyle(
                 reducedMotion: reduceMotion,
-                isSuccess: phase == .success,
+                pulsePeakActive: pulsePeakActive,
                 pressDurationSec: Double(controller.machine.effectivePressMs) / 1000.0,
-                confirmDurationSec: Double(controller.machine.effectiveConfirmPulseMs) / 1000.0,
+                confirmHalfDurationSec: Double(controller.machine.effectiveConfirmPulseMs) / 2000.0,
                 onPressChanged: { pressed in
                     isPressed = pressed
                     if pressed {
@@ -1612,14 +1662,23 @@ public struct CaliberAsyncActionButton: View {
             )
         )
         .disabled(phase == .loading)
-        .animation(
-            reduceMotion
-                ? nil
-                : .easeOut(duration: Double(controller.machine.effectiveConfirmPulseMs) / 1000.0),
-            value: phase
-        )
+        .onChange(of: phase) { nextPhase in
+            guard nextPhase == .success, !reduceMotion else {
+                pulsePeakActive = false
+                return
+            }
+            pulsePeakActive = true
+            let halfNs = UInt64(max(1, controller.machine.effectiveConfirmPulseMs / 2)) * 1_000_000
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: halfNs)
+                pulsePeakActive = false
+            }
+        }
         .onDisappear {
-            controller.cancelAndReset()
+            pulsePeakActive = false
+            if cancelOnDisappear {
+                controller.cancelAndReset()
+            }
         }
     }
 }

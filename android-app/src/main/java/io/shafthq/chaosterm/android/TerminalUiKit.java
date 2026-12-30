@@ -2398,6 +2398,13 @@ final class TerminalUiKit {
             }
         }
 
+        void resetOfflineRetry() {
+            activeOfflineRetryToken = 0L;
+            if (offlineRetryAction != null) {
+                offlineRetryAction.controller.reset();
+            }
+        }
+
         void detachAsyncActions() {
             activeOfflineRetryToken = 0L;
             if (offlineRetryAction != null) {

@@ -50,12 +50,19 @@ public final class CaliberAsyncAction {
     public static final String DEFAULT_ERROR_MESSAGE = "Sync failed. Tap Retry.";
 
     private static final Pattern URL_CREDENTIAL_PATTERN =
-            Pattern.compile("(?i)\\b([a-z][a-z0-9+.-]{1,12}://)([^\\s/@:]+):([^\\s/@]+)@");
+            Pattern.compile("(?i)\\b([a-z][a-z0-9+.-]{1,12}://)([^\\s/@]+)@");
+    private static final Pattern AUTH_HEADER_PATTERN =
+            Pattern.compile(
+                    "(?i)\\b(?:authorization\\s*[:=]\\s*(?:(?:bearer|basic|digest|token)\\s+)?\\S+"
+                            + "|(?:bearer|basic)\\s+[A-Za-z0-9._~+/=-]{6,})");
     private static final Pattern SECRET_KV_PATTERN =
             Pattern.compile(
-                    "(?i)\\b(bearer\\s+\\S+|token\\s*[:=]\\s*\\S+|api[_-]?key\\s*[:=]\\s*\\S+"
-                            + "|password\\s*[:=]\\s*\\S+|secret\\s*[:=]\\s*\\S+"
-                            + "|authorization\\s*[:=]\\s*\\S+)");
+                    "(?i)[a-z0-9_.-]*(?:token|secret|password|passphrase|api[_-]?key)\\s*[:=]\\s*\\S+");
+    private static final Pattern RAW_TOKEN_PATTERN =
+            Pattern.compile(
+                    "\\b(?:ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{12,}"
+                            + "|AIza[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
+                            + "|eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})\\b");
     private static final Pattern CONTROL_CHARS_PATTERN =
             Pattern.compile("[\\x00-\\x1F\\x7F]+");
 
@@ -182,6 +189,10 @@ public final class CaliberAsyncAction {
      * Pure-JVM testable 4-phase state machine implementing in-flight deduplication, fixed
      * min-width CLS=0 lock, 1.2s success confirm hold, secret-redacted error banners, and
      * lifecycle-safe generation invalidation.
+     *
+     * <p>Threading contract: callers that attach Android {@link View}-mutating listeners MUST
+     * invoke {@link #tryStart}, {@link #completeSuccess}, {@link #completeError}, and
+     * {@link #reset} on the Android UI thread (or marshal inside the listener).
      */
     public static final class Controller {
         private final Clock clock;
@@ -429,13 +440,19 @@ public final class CaliberAsyncAction {
         }
         String redacted = TerminalAgentStateDetector.redactSecretsIfPresent(singleLine);
         redacted = URL_CREDENTIAL_PATTERN.matcher(redacted).replaceAll("$1[REDACTED]@");
+        redacted = AUTH_HEADER_PATTERN.matcher(redacted).replaceAll("[REDACTED]");
         redacted = SECRET_KV_PATTERN.matcher(redacted).replaceAll("[REDACTED]");
+        redacted = RAW_TOKEN_PATTERN.matcher(redacted).replaceAll("[REDACTED]");
         redacted = redacted.replace('\u2014', '-').trim();
         if (redacted.isEmpty()) {
             return DEFAULT_ERROR_MESSAGE;
         }
         if (redacted.length() > MAX_ERROR_BANNER_CHARS) {
-            return redacted.substring(0, MAX_ERROR_BANNER_CHARS - 3).trim() + "...";
+            int cut = MAX_ERROR_BANNER_CHARS - 3;
+            if (cut > 0 && Character.isHighSurrogate(redacted.charAt(cut - 1))) {
+                cut--;
+            }
+            return redacted.substring(0, cut).trim() + "...";
         }
         return redacted;
     }
@@ -587,6 +604,7 @@ public final class CaliberAsyncAction {
         private final String idleLabel;
         private final String loadingLabel;
         private boolean isLight;
+        private int ownLockedMinWidthPx = 0;
 
         TriggerViewHolder(
                 LinearLayout root,
@@ -617,9 +635,14 @@ public final class CaliberAsyncAction {
             if (haptic != null) {
                 performHaptic(root, haptic);
             }
-            int lockedPx = snap.lockedMinWidthPx;
-            if (lockedPx > root.getMinimumWidth()) {
-                root.setMinimumWidth(lockedPx);
+            if (snap.phase == Phase.LOADING) {
+                int currentW = root.getWidth();
+                if (currentW > ownLockedMinWidthPx) {
+                    ownLockedMinWidthPx = currentW;
+                }
+                if (ownLockedMinWidthPx > root.getMinimumWidth()) {
+                    root.setMinimumWidth(ownLockedMinWidthPx);
+                }
             }
             int muted = CaliberTerminalComponents.mutedColor(isLight);
             int connected = CaliberTerminalComponents.statusConnectedColor(isLight);
@@ -663,6 +686,9 @@ public final class CaliberAsyncAction {
                 labelView.setTextColor(connected);
                 CaliberTerminalMotion.ConfirmPulse.apply(root, snap.reducedMotion);
             } else if (snap.phase == Phase.ERROR) {
+                root.animate().cancel();
+                root.setScaleX(REST_SCALE);
+                root.setScaleY(REST_SCALE);
                 root.setEnabled(true);
                 root.setClickable(true);
                 root.setBackground(null);
@@ -671,6 +697,9 @@ public final class CaliberAsyncAction {
                 labelView.setText(RETRY_LABEL);
                 labelView.setTextColor(error);
             } else {
+                root.animate().cancel();
+                root.setScaleX(REST_SCALE);
+                root.setScaleY(REST_SCALE);
                 root.setEnabled(true);
                 root.setClickable(true);
                 root.setBackground(null);
@@ -678,10 +707,6 @@ public final class CaliberAsyncAction {
                 labelView.setVisibility(View.VISIBLE);
                 labelView.setText(idleLabel);
                 labelView.setTextColor(muted);
-                if (snap.reducedMotion) {
-                    root.setScaleX(REST_SCALE);
-                    root.setScaleY(REST_SCALE);
-                }
             }
         }
     }
@@ -792,9 +817,13 @@ public final class CaliberAsyncAction {
                 button.setText(UPDATED_LABEL);
                 CaliberTerminalMotion.ConfirmPulse.apply(button, snap.reducedMotion);
             } else if (snap.phase == Phase.ERROR) {
+                button.animate().cancel();
+                button.setScaleX(REST_SCALE);
+                button.setScaleY(REST_SCALE);
                 button.setEnabled(true);
                 button.setText(RETRY_LABEL);
             } else {
+                button.animate().cancel();
                 button.setEnabled(true);
                 button.setText(idleLabel);
                 button.setScaleX(REST_SCALE);

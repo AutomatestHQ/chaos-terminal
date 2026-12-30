@@ -239,27 +239,33 @@ public final class AndroidFleetHostBridge {
                 if (frame == null) {
                     continue;
                 }
-                TransportState transport = mapTransport(frame.transport());
-                boolean online = frame.transport().isActiveBright();
-                String normalizedId = FleetHostPeerContract.validatePeerId(frame.deviceId());
-                long lastSeenMs;
-                if (online) {
-                    recordPeerLastSeen(normalizedId, nowEpochMs);
-                    lastSeenMs = nowEpochMs;
-                } else {
-                    lastSeenMs = lastSeenEpochMsByPeerId.getOrDefault(normalizedId, 0L);
+                final String normalizedId;
+                final PeerHost peer;
+                try {
+                    normalizedId = FleetHostPeerContract.validatePeerId(frame.deviceId());
+                    TransportState transport = mapTransport(frame.transport());
+                    boolean online = frame.transport().isActiveBright();
+                    long lastSeenMs;
+                    if (online) {
+                        recordPeerLastSeen(normalizedId, nowEpochMs);
+                        lastSeenMs = nowEpochMs;
+                    } else {
+                        lastSeenMs = lastSeenEpochMsByPeerId.getOrDefault(normalizedId, 0L);
+                    }
+                    peer = new PeerHost(
+                            normalizedId,
+                            frame.nickname(),
+                            FleetHostPeerContract.OS_ANDROID,
+                            HostKind.ANDROID_FLEET_PEER,
+                            transport,
+                            online,
+                            false,
+                            frame.streamFps(),
+                            frame.generationEpoch(),
+                            lastSeenMs);
+                } catch (IllegalArgumentException ignored) {
+                    continue;
                 }
-                PeerHost peer = new PeerHost(
-                        frame.deviceId(),
-                        frame.nickname(),
-                        FleetHostPeerContract.OS_ANDROID,
-                        HostKind.ANDROID_FLEET_PEER,
-                        transport,
-                        online,
-                        false,
-                        frame.streamFps(),
-                        frame.generationEpoch(),
-                        lastSeenMs);
                 merged.put(peer.peerId(), peer);
                 String leafSpki = frame.leafSpkiSha256();
                 if (leafSpki != null && leafSpki.length() >= 12) {

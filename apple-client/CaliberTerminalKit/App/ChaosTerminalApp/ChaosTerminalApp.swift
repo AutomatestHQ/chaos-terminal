@@ -104,12 +104,12 @@ final class ChaosTerminalAppModel: ObservableObject {
     }
 
     func formattedHostStaleness(_ profile: CaliberPersistedHostProfile) -> String {
+        if reconnectMachine.snapshot.state == .connected && profile.hostId == activeProfile?.hostId {
+            return "Online"
+        }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
-        let statusBadge = (reconnectMachine.snapshot.state == .connected && profile.hostId == activeProfile?.hostId)
-            ? "Online"
-            : "Offline"
         return CaliberRelativeStalenessFormatter.formatStatus(
-            statusBadge: statusBadge,
+            statusBadge: "Offline",
             lastSeenEpochMs: profile.updatedAtEpochMs,
             nowEpochMs: nowMs
         )
@@ -273,6 +273,7 @@ struct ChaosTerminalRootView: View {
             pal.l0Canvas.ignoresSafeArea()
             VStack(spacing: 10) {
                 topStatusBar(pal: pal)
+                RootSyncErrorBannerSlot(model: model, syncAction: model.fleetSyncAction)
                 if let toast = model.statusToastMessage {
                     CaliberToastBanner(
                         message: toast,
@@ -299,6 +300,10 @@ struct ChaosTerminalRootView: View {
         }
         .sheet(isPresented: $model.showFleetDrawerSheet) {
             fleetDrawerSheetView(pal: pal)
+        }
+        .onDisappear {
+            model.fleetSyncAction.cancelAndReset()
+            model.reconnectAction.cancelAndReset()
         }
     }
 
@@ -555,14 +560,7 @@ struct ChaosTerminalRootView: View {
                             .font(.system(size: 12))
                             .foregroundStyle(pal.muted)
 
-                        CaliberAsyncActionButton(
-                            idleTitle: "Reconnect Now",
-                            loadingTitle: "Reconnecting...",
-                            variant: .quietSecondaryK03,
-                            controller: model.reconnectAction
-                        ) {
-                            try await model.refreshFleetAndSessions()
-                        }
+                        SettingsReconnectSection(model: model, reconnectAction: model.reconnectAction)
                         Toggle("Obsidian Dark Theme", isOn: $model.preferDarkMode)
                             .foregroundStyle(pal.ink)
                             .frame(minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt)
@@ -634,6 +632,53 @@ struct ChaosTerminalRootView: View {
             .padding(16)
         }
         .preferredColorScheme(model.preferDarkMode ? .dark : .light)
+    }
+}
+
+@available(iOS 15, macOS 12, *)
+private struct RootSyncErrorBannerSlot: View {
+    @ObservedObject var model: ChaosTerminalAppModel
+    @ObservedObject var syncAction: CaliberAsyncActionController
+
+    var body: some View {
+        if syncAction.machine.phase == .error {
+            CaliberAsyncErrorRetryBanner(message: syncAction.machine.redactedError) {
+                Task { @MainActor in
+                    await syncAction.run {
+                        try await model.refreshFleetAndSessions()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@available(iOS 15, macOS 12, *)
+private struct SettingsReconnectSection: View {
+    @ObservedObject var model: ChaosTerminalAppModel
+    @ObservedObject var reconnectAction: CaliberAsyncActionController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CaliberAsyncActionButton(
+                idleTitle: "Reconnect Now",
+                loadingTitle: "Reconnecting...",
+                variant: .quietSecondaryK03,
+                cancelOnDisappear: true,
+                controller: reconnectAction
+            ) {
+                try await model.refreshFleetAndSessions()
+            }
+            if reconnectAction.machine.phase == .error {
+                CaliberAsyncErrorRetryBanner(message: reconnectAction.machine.redactedError) {
+                    Task { @MainActor in
+                        await reconnectAction.run {
+                            try await model.refreshFleetAndSessions()
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

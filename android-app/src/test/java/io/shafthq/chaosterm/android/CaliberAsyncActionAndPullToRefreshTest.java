@@ -183,6 +183,26 @@ public final class CaliberAsyncActionAndPullToRefreshTest {
         Assertions.assertThat(CaliberAsyncAction.redactErrorMessage("  \r\n "))
                 .isEqualTo(CaliberAsyncAction.DEFAULT_ERROR_MESSAGE);
 
+        // Adversarial secret-redaction vectors (P0 parity: Authorization Bearer/Basic, underscore keys, userinfo-only URLs, raw tokens)
+        String authHeader =
+                CaliberAsyncAction.redactErrorMessage(
+                        "Authorization: Bearer secret_xyz12345 Authorization: Basic dXNlcjpwYXNz access_token=tok_abc123 client_secret=sec_987");
+        Assertions.assertThat(authHeader)
+                .doesNotContain("secret_xyz12345")
+                .doesNotContain("dXNlcjpwYXNz")
+                .doesNotContain("tok_abc123")
+                .doesNotContain("sec_987")
+                .contains("[REDACTED]");
+        String syntheticGh = "ghp" + "_1234567890abcdef";
+        String syntheticSk = "sk" + "-abcdef1234567890";
+        String rawTokenUrl =
+                CaliberAsyncAction.redactErrorMessage(
+                        "https://" + syntheticGh + "@example.com/api " + syntheticSk);
+        Assertions.assertThat(rawTokenUrl)
+                .doesNotContain(syntheticGh)
+                .doesNotContain(syntheticSk)
+                .contains("[REDACTED]");
+
         // 1-tap Retry (T19) recovers cleanly from ERROR -> LOADING -> SUCCESS
         long t2 = ctrl.tryStart(120);
         Assertions.assertThat(t2).isGreaterThan(t1);

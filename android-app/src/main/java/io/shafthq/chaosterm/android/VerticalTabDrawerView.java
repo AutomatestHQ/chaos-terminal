@@ -1926,33 +1926,33 @@ public final class VerticalTabDrawerView extends FrameLayout {
         needsInputJumpChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, cappedHeaderDp);
     }
 
+    private void renderSyncSnapshot(
+            CaliberAsyncAction.Snapshot snap, CaliberAsyncAction.HapticKind haptic) {
+        headerRefreshTrigger.render(snap, haptic);
+        fleetSyncTrigger.render(snap, null);
+        pullToRefreshLayout.renderAsyncSnapshot(snap);
+        if (snap.phase == CaliberAsyncAction.Phase.ERROR) {
+            syncErrorBanner.showError(snap.redactedError);
+        } else {
+            syncErrorBanner.hide();
+        }
+        if (snap.freshnessText != null && !snap.freshnessText.isEmpty()) {
+            syncFreshnessView.setText(snap.freshnessText);
+            if (syncFreshnessView.getVisibility() != View.VISIBLE) {
+                syncFreshnessView.setVisibility(View.VISIBLE);
+            }
+        }
+    }
+
     private void bindSyncActionListener() {
-        syncActionController.setListener(
-                (snap, haptic) -> {
-                    headerRefreshTrigger.render(snap, haptic);
-                    fleetSyncTrigger.render(snap, null);
-                    pullToRefreshLayout.renderAsyncSnapshot(snap);
-                    if (snap.phase == CaliberAsyncAction.Phase.ERROR) {
-                        syncErrorBanner.showError(snap.redactedError);
-                    } else {
-                        syncErrorBanner.hide();
-                    }
-                    if (snap.freshnessText != null && !snap.freshnessText.isEmpty()) {
-                        syncFreshnessView.setText(snap.freshnessText);
-                        if (syncFreshnessView.getVisibility() != View.VISIBLE) {
-                            syncFreshnessView.setVisibility(View.VISIBLE);
-                        }
-                    }
-                });
+        syncActionController.setListener(this::renderSyncSnapshot);
+        renderSyncSnapshot(syncActionController.snapshot(), null);
     }
 
     public void triggerSessionsAndFleetSync() {
-        int measuredW =
-                Math.max(
-                        Math.max(headerRefreshTrigger.root.getWidth(), dp(48)),
-                        fleetSyncTrigger.root.getWidth());
-        final long token = syncActionController.tryStart(measuredW);
+        final long token = syncActionController.tryStart(dp(48));
         if (token == 0L) {
+            pullToRefreshLayout.renderAsyncSnapshot(syncActionController.snapshot());
             return;
         }
         callback.onRefreshSessionsAndFleetRequested(
