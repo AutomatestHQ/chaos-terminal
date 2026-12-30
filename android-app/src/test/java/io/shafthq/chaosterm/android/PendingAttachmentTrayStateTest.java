@@ -556,20 +556,31 @@ public final class PendingAttachmentTrayStateTest {
         Assertions.assertThat(readyOutcome.get()).isFalse();
         waiter.join(500L);
 
-        // 4. Idle-stall timeout when progressObserved == true and daemon stops ACKing returns false cleanly.
+        // 4. Atomic acquireSendSlot reports SLOT_ACQUIRED, SLOT_ACQUIRED_LEGACY, and SLOT_UNAVAILABLE cleanly.
         AndroidRichFilePasteController.ChunkFlowWindow stalled =
                 new AndroidRichFilePasteController.ChunkFlowWindow(3, 20L, 50L, 10L, 80L);
         stalled.onReadyAck();
         for (int seq = 0; seq < 3; seq++) {
-            Assertions.assertThat(stalled.awaitSendSlot()).isTrue();
-            stalled.recordChunkSent(seq);
+            Assertions.assertThat(stalled.acquireSendSlot(seq))
+                    .isEqualTo(AndroidRichFilePasteController.ChunkFlowWindow.SLOT_ACQUIRED);
         }
         stalled.onProgressAck(0);
-        Assertions.assertThat(stalled.awaitSendSlot()).isTrue();
-        stalled.recordChunkSent(3);
+        Assertions.assertThat(stalled.acquireSendSlot(3))
+                .isEqualTo(AndroidRichFilePasteController.ChunkFlowWindow.SLOT_ACQUIRED);
         Assertions.assertThat(stalled.inFlightCount()).isEqualTo(3);
-        // No more PHASE_PROGRESS arrives -> awaitSendSlot must time out and return false.
-        Assertions.assertThat(stalled.awaitSendSlot()).isFalse();
+        // No more PHASE_PROGRESS arrives -> acquireSendSlot must time out and return SLOT_UNAVAILABLE.
+        Assertions.assertThat(stalled.acquireSendSlot(4))
+                .isEqualTo(AndroidRichFilePasteController.ChunkFlowWindow.SLOT_UNAVAILABLE);
+
+        AndroidRichFilePasteController.ChunkFlowWindow legacyAtomic =
+                new AndroidRichFilePasteController.ChunkFlowWindow(3, 20L, 40L, 5L, 500L);
+        legacyAtomic.onReadyAck();
+        for (int seq = 0; seq < 3; seq++) {
+            Assertions.assertThat(legacyAtomic.acquireSendSlot(seq))
+                    .isEqualTo(AndroidRichFilePasteController.ChunkFlowWindow.SLOT_ACQUIRED);
+        }
+        Assertions.assertThat(legacyAtomic.acquireSendSlot(3))
+                .isEqualTo(AndroidRichFilePasteController.ChunkFlowWindow.SLOT_ACQUIRED_LEGACY);
 
         // 5. Legacy pacing invariant: max 256 MiB file (4,096 x 64 KiB) never self-exceeds ACK_TIMEOUT_MAX_MS.
         long maxFileChunks =

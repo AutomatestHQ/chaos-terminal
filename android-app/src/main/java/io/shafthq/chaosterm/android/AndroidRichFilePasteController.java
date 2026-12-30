@@ -72,6 +72,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Pure Android Framework (API 29–35, zero AndroidX) 5-surface rich image & file paste controller with CWE-610 firewall. */
 final class AndroidRichFilePasteController {
@@ -1120,15 +1122,7 @@ final class AndroidRichFilePasteController {
         while (!job.cancelled.get() && !job.isTransferCancelled(tid)) {
           int n = fill(in, buf);
           if (n <= 0) break;
-          if (!window.awaitSendSlot()) {
-            stalledWaitingWindow = true;
-            break;
-          }
-          if (job.cancelled.get() || job.isTransferCancelled(tid) || (trayMode && !trayState.containsTransferId(tid))) {
-            break;
-          }
-          sent += n;
-          if (sent > FilePasteWireProtocol.MAX_SINGLE_FILE_BYTES) {
+          if (sent + n > FilePasteWireProtocol.MAX_SINGLE_FILE_BYTES) {
             wsClient.sendFilePasteFrameSync("c-" + tid, job.sid, FilePasteWireProtocol.encodeCancel(tid, "cap"), null);
             pendingAcks.remove(tid, ack);
             window.cancel();
@@ -1136,8 +1130,16 @@ final class AndroidRichFilePasteController {
             postFail(job, "✕ File exceeds 256 MB cap");
             return;
           }
+          int slotOutcome = window.acquireSendSlot(seq);
+          if (slotOutcome == ChunkFlowWindow.SLOT_UNAVAILABLE) {
+            stalledWaitingWindow = true;
+            break;
+          }
+          if (job.cancelled.get() || job.isTransferCancelled(tid) || (trayMode && !trayState.containsTransferId(tid))) {
+            break;
+          }
+          sent += n;
           sha.update(buf, 0, n);
-          window.recordChunkSent(seq);
           if (!wsClient.sendFilePasteFrameSync("k-" + tid + "-" + seq, job.sid,
               FilePasteWireProtocol.encodeChunk(tid, seq, n), Base64.encodeToString(buf, 0, n, Base64.NO_WRAP))) {
             pendingAcks.remove(tid, ack);
@@ -1147,7 +1149,8 @@ final class AndroidRichFilePasteController {
             return;
           }
           seq++;
-          if (window.isLegacyFallbackActive() && (seq % LEGACY_TIMEOUT_REFRESH_CHUNK_STRIDE == 0)) {
+          if (slotOutcome == ChunkFlowWindow.SLOT_ACQUIRED_LEGACY
+              && (seq % LEGACY_TIMEOUT_REFRESH_CHUNK_STRIDE == 0)) {
             rescheduleBatchIdleTimeout(job.bid);
           }
           int pct;
@@ -2323,6 +2326,12 @@ final class AndroidRichFilePasteController {
   }
 
   static final class ChunkFlowWindow {
+    static final int SLOT_UNAVAILABLE = 0;
+    static final int SLOT_ACQUIRED = 1;
+    static final int SLOT_ACQUIRED_LEGACY = 2;
+
+    private final ReentrantLock lock = new ReentrantLock();
+    private final Condition stateChanged = lock.newCondition();
     private final int maxInFlight;
     private final long readyWaitTimeoutMs;
     private final long firstProgressProbeMs;
@@ -2348,37 +2357,62 @@ final class AndroidRichFilePasteController {
       this.maxStallWaitMs = Math.max(1L, maxStallWaitMs);
     }
 
-    synchronized boolean awaitReady() {
-      if (closed) return false;
-      if (readyReceived || readyWaitTimeoutMs <= 0L) return !closed;
-      long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(readyWaitTimeoutMs);
-      while (!closed && !readyReceived) {
-        long remMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
-        if (remMs <= 0L) break;
-        try {
-          wait(remMs);
-        } catch (InterruptedException ie) {
-          Thread.currentThread().interrupt();
-          closed = true;
-          return false;
+    boolean awaitReady() {
+      lock.lock();
+      try {
+        if (closed) return false;
+        if (readyReceived || readyWaitTimeoutMs <= 0L) return !closed;
+        long remainingNanos = TimeUnit.MILLISECONDS.toNanos(readyWaitTimeoutMs);
+        while (!closed && !readyReceived && remainingNanos > 0L) {
+          try {
+            remainingNanos = stateChanged.awaitNanos(remainingNanos);
+          } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            closed = true;
+            return false;
+          }
         }
+        return !closed;
+      } finally {
+        lock.unlock();
       }
-      return !closed;
     }
 
-    synchronized boolean awaitSendSlot() {
+    int acquireSendSlot(int seq) {
+      lock.lock();
+      try {
+        if (!awaitSendSlotLocked()) {
+          return SLOT_UNAVAILABLE;
+        }
+        if (seq + 1 > sentChunks) {
+          sentChunks = seq + 1;
+        }
+        return (legacyFallback && !progressObserved) ? SLOT_ACQUIRED_LEGACY : SLOT_ACQUIRED;
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    boolean awaitSendSlot() {
+      lock.lock();
+      try {
+        return awaitSendSlotLocked();
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    private boolean awaitSendSlotLocked() {
       if (closed) return false;
       if (sentChunks - ackedChunks < maxInFlight) {
         return true;
       }
       if (legacyFallback && !progressObserved) {
         if (legacyChunkPaceMs > 0L) {
-          long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(legacyChunkPaceMs);
-          while (!closed && !progressObserved) {
-            long remMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
-            if (remMs <= 0L) break;
+          long remainingNanos = TimeUnit.MILLISECONDS.toNanos(legacyChunkPaceMs);
+          while (!closed && !progressObserved && remainingNanos > 0L) {
             try {
-              wait(remMs);
+              remainingNanos = stateChanged.awaitNanos(remainingNanos);
             } catch (InterruptedException ie) {
               Thread.currentThread().interrupt();
               closed = true;
@@ -2393,17 +2427,16 @@ final class AndroidRichFilePasteController {
       }
 
       long waitBudgetMs = progressObserved ? maxStallWaitMs : firstProgressProbeMs;
-      long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitBudgetMs);
+      long remainingNanos = TimeUnit.MILLISECONDS.toNanos(waitBudgetMs);
       int lastSeenAcked = ackedChunks;
       while (!closed && (sentChunks - ackedChunks) >= maxInFlight) {
         if (!progressObserved) {
-          long remMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
-          if (remMs <= 0L) {
+          if (remainingNanos <= 0L) {
             legacyFallback = true;
             return !closed;
           }
           try {
-            wait(remMs);
+            remainingNanos = stateChanged.awaitNanos(remainingNanos);
           } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             closed = true;
@@ -2411,19 +2444,18 @@ final class AndroidRichFilePasteController {
           }
           if (progressObserved) {
             lastSeenAcked = ackedChunks;
-            deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxStallWaitMs);
+            remainingNanos = TimeUnit.MILLISECONDS.toNanos(maxStallWaitMs);
           }
         } else {
           if (ackedChunks > lastSeenAcked) {
             lastSeenAcked = ackedChunks;
-            deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxStallWaitMs);
+            remainingNanos = TimeUnit.MILLISECONDS.toNanos(maxStallWaitMs);
           }
-          long remMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
-          if (remMs <= 0L) {
+          if (remainingNanos <= 0L) {
             return false;
           }
           try {
-            wait(remMs);
+            remainingNanos = stateChanged.awaitNanos(remainingNanos);
           } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             closed = true;
@@ -2434,50 +2466,90 @@ final class AndroidRichFilePasteController {
       return !closed;
     }
 
-    synchronized void recordChunkSent(int seq) {
-      if (seq + 1 > sentChunks) {
-        sentChunks = seq + 1;
-      }
-    }
-
-    synchronized void onReadyAck() {
-      readyReceived = true;
-      notifyAll();
-    }
-
-    synchronized void onProgressAck(int chunkSeq) {
-      progressObserved = true;
-      legacyFallback = false;
-      if (chunkSeq >= 0) {
-        if (chunkSeq + 1 > ackedChunks) {
-          ackedChunks = chunkSeq + 1;
+    void recordChunkSent(int seq) {
+      lock.lock();
+      try {
+        if (seq + 1 > sentChunks) {
+          sentChunks = seq + 1;
         }
-      } else if (ackedChunks < sentChunks) {
-        ackedChunks++;
+      } finally {
+        lock.unlock();
       }
-      notifyAll();
     }
 
-    synchronized void onCommitted() {
-      closed = true;
-      notifyAll();
+    void onReadyAck() {
+      lock.lock();
+      try {
+        readyReceived = true;
+        stateChanged.signalAll();
+      } finally {
+        lock.unlock();
+      }
     }
 
-    synchronized void cancel() {
-      closed = true;
-      notifyAll();
+    void onProgressAck(int chunkSeq) {
+      lock.lock();
+      try {
+        progressObserved = true;
+        legacyFallback = false;
+        if (chunkSeq >= 0) {
+          if (chunkSeq + 1 > ackedChunks) {
+            ackedChunks = chunkSeq + 1;
+          }
+        } else if (ackedChunks < sentChunks) {
+          ackedChunks++;
+        }
+        stateChanged.signalAll();
+      } finally {
+        lock.unlock();
+      }
     }
 
-    synchronized int inFlightCount() {
-      return Math.max(0, sentChunks - ackedChunks);
+    void onCommitted() {
+      lock.lock();
+      try {
+        closed = true;
+        stateChanged.signalAll();
+      } finally {
+        lock.unlock();
+      }
     }
 
-    synchronized boolean isProgressObserved() {
-      return progressObserved;
+    void cancel() {
+      lock.lock();
+      try {
+        closed = true;
+        stateChanged.signalAll();
+      } finally {
+        lock.unlock();
+      }
     }
 
-    synchronized boolean isLegacyFallbackActive() {
-      return legacyFallback;
+    int inFlightCount() {
+      lock.lock();
+      try {
+        return Math.max(0, sentChunks - ackedChunks);
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    boolean isProgressObserved() {
+      lock.lock();
+      try {
+        return progressObserved;
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    boolean isLegacyFallbackActive() {
+      lock.lock();
+      try {
+        return legacyFallback;
+      } finally {
+        lock.unlock();
+      }
     }
   }
 
