@@ -198,7 +198,10 @@ class InstallAndSignTests(unittest.TestCase):
         self.assertEqual(recorded, [])
         payload = json.loads(buf.getvalue())
         apk_step = payload["plan"]["steps"][0]
-        self.assertEqual(apk_step["env_overrides"]["CHAOSTERM_RELEASE_STORE_FILE"], "/tmp/my-release.p12")
+        self.assertEqual(
+            Path(apk_step["env_overrides"]["CHAOSTERM_RELEASE_STORE_FILE"]),
+            Path("/tmp/my-release.p12"),
+        )
 
     def test_all_five_menu_choices_and_interactive_prompt(self) -> None:
         expected = {
