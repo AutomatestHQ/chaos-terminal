@@ -1,0 +1,303 @@
+name: iOS Simulator Demo Capture (macOS 15)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/ios-simulator-demo.yml"
+      - "apple-client/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-simulator-demo-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  capture-ios-simulator-demo:
+    name: Build & Capture Real iOS Simulator Demo GIF (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Verify Unmodified xtool iOS Bundle & Run SwiftPM Tests
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/check_xtool_ios_bundle.py
+          swift test --package-path apple-client/CaliberTerminalKit
+
+      - name: Ensure ffmpeg Is Available
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          set -euo pipefail
+          command -v ffmpeg >/dev/null 2>&1 || brew install ffmpeg
+          ffmpeg -version | head -n 2
+
+      - name: Build ChaosTerminalApp.app for iOS Simulator (Zero Secrets)
+        run: |
+          set -euo pipefail
+          WORK_DIR="$RUNNER_TEMP/ios-sim-demo"
+          BUILD_DIR="$WORK_DIR/build"
+          APP_DIR="$BUILD_DIR/ChaosTerminalApp.app"
+          rm -rf "$WORK_DIR"
+          mkdir -p "$BUILD_DIR" "$APP_DIR"
+
+          SIM_SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          ARCH="$(uname -m)"
+          TARGET="${ARCH}-apple-ios15.0-simulator"
+          echo "Using Simulator SDK: $SIM_SDK (target: $TARGET)"
+
+          xcrun --sdk iphonesimulator swiftc \
+            -swift-version 5 \
+            -sdk "$SIM_SDK" \
+            -target "$TARGET" \
+            -O \
+            -parse-as-library \
+            -emit-library -static \
+            -emit-module \
+            -emit-module-path "$BUILD_DIR/CaliberTerminalKit.swiftmodule" \
+            -module-name CaliberTerminalKit \
+            -o "$BUILD_DIR/libCaliberTerminalKit.a" \
+            apple-client/CaliberTerminalKit/Sources/CaliberAppPairingAndState.swift \
+            apple-client/CaliberTerminalKit/Sources/CaliberPersistenceAndReconnect.swift \
+            apple-client/CaliberTerminalKit/Sources/CaliberTerminalMotionAndComponents.swift
+
+          python3 - \
+            "apple-client/CaliberTerminalKit/App/ChaosTerminalApp/ChaosTerminalApp.swift" \
+            "$BUILD_DIR/ChaosTerminalApp.swift" \
+            "apple-client/CaliberTerminalKit/Support/Info.xtool.plist" \
+            "$APP_DIR/Info.plist" << 'EOF'
+          import pathlib, plistlib, sys
+
+          src_swift = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+          dst_swift = pathlib.Path(sys.argv[2])
+          src_plist = pathlib.Path(sys.argv[3])
+          dst_plist = pathlib.Path(sys.argv[4])
+
+          anchor = ".caliberSceneLifecycle(coordinator: model.sceneCoordinator)"
+          if anchor not in src_swift:
+              raise SystemExit(f"ERROR: Could not locate {anchor!r} in {sys.argv[1]}")
+
+          demo_tour_modifier = """.caliberSceneLifecycle(coordinator: model.sceneCoordinator)
+                  .task { @MainActor in
+                      guard ProcessInfo.processInfo.environment["CHAOS_DEMO_TOUR"] == "1" else { return }
+                      try? await Task.sleep(nanoseconds: 2_000_000_000)
+                      model.commandInput = "tmux ls && uname -sr"
+                      try? await Task.sleep(nanoseconds: 650_000_000)
+                      model.sendCommandLine()
+                      try? await Task.sleep(nanoseconds: 750_000_000)
+                      model.sendControlKey("TAB")
+                      try? await Task.sleep(nanoseconds: 700_000_000)
+                      model.showSettingsSheet = true
+                      try? await Task.sleep(nanoseconds: 1_100_000_000)
+                      model.applyEndpointPreference(index: 1)
+                      try? await Task.sleep(nanoseconds: 900_000_000)
+                      model.preferDarkMode = false
+                      try? await Task.sleep(nanoseconds: 1_100_000_000)
+                      model.preferDarkMode = true
+                      model.applyEndpointPreference(index: 0)
+                      try? await Task.sleep(nanoseconds: 700_000_000)
+                      model.showSettingsSheet = false
+                      try? await Task.sleep(nanoseconds: 650_000_000)
+                      model.showSessionActionsSheet = true
+                      try? await Task.sleep(nanoseconds: 1_300_000_000)
+                      model.showSessionActionsSheet = false
+                      try? await Task.sleep(nanoseconds: 550_000_000)
+                      model.showPairingSheet = true
+                      try? await Task.sleep(nanoseconds: 1_300_000_000)
+                      model.showPairingSheet = false
+                  }"""
+
+          dst_swift.write_text(src_swift.replace(anchor, demo_tour_modifier, 1), encoding="utf-8")
+
+          plist_obj = plistlib.loads(src_plist.read_bytes())
+          plist_obj["CFBundleExecutable"] = "ChaosTerminalApp"
+          plist_obj["DTPlatformName"] = "iphonesimulator"
+          plist_obj["CFBundleSupportedPlatforms"] = ["iPhoneSimulator"]
+          plist_obj["LSRequiresIPhoneOS"] = True
+          dst_plist.write_bytes(plistlib.dumps(plist_obj, fmt=plistlib.FMT_XML))
+          EOF
+
+          cp apple-client/CaliberTerminalKit/Support/AppIcon.png "$APP_DIR/AppIcon.png"
+
+          xcrun --sdk iphonesimulator swiftc \
+            -swift-version 5 \
+            -sdk "$SIM_SDK" \
+            -target "$TARGET" \
+            -O \
+            -parse-as-library \
+            -module-name ChaosTerminalApp \
+            -I "$BUILD_DIR" \
+            -L "$BUILD_DIR" \
+            -lCaliberTerminalKit \
+            -framework SwiftUI \
+            -framework UIKit \
+            -framework Security \
+            -framework Network \
+            -framework BackgroundTasks \
+            -framework CoreText \
+            -framework Foundation \
+            -o "$APP_DIR/ChaosTerminalApp" \
+            "$BUILD_DIR/ChaosTerminalApp.swift"
+
+          codesign --force --sign - "$APP_DIR"
+          file "$APP_DIR/ChaosTerminalApp"
+
+      - name: Boot iPhone Simulator, Launch App & Capture Demo Frames
+        run: |
+          set -euo pipefail
+          WORK_DIR="$RUNNER_TEMP/ios-sim-demo"
+          APP_DIR="$WORK_DIR/build/ChaosTerminalApp.app"
+          FRAMES_DIR="$WORK_DIR/frames"
+          OUT_DIR="$WORK_DIR/out"
+          mkdir -p "$FRAMES_DIR" "$OUT_DIR"
+
+          UDID="$(python3 - << 'EOF'
+          import json, re, subprocess, sys
+
+          raw = subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"],
+              text=True,
+          )
+          data = json.loads(raw)
+          devices_by_rt = data.get("devices") or {}
+
+          def rt_key(rt_id: str) -> tuple[int, ...]:
+              m = re.search(r"iOS-(\d+)-(\d+)", rt_id)
+              if not m:
+                  return (0, 0)
+              return (int(m.group(1)), int(m.group(2)))
+
+          preferred_names = [
+              "iPhone 16 Pro",
+              "iPhone 16",
+              "iPhone 15 Pro",
+              "iPhone 15",
+              "iPhone 14 Pro",
+              "iPhone 14",
+          ]
+
+          ios_runtimes = sorted(
+              [rt for rt in devices_by_rt if "SimRuntime.iOS-" in rt],
+              key=rt_key,
+              reverse=True,
+          )
+          for rt in ios_runtimes:
+              avail = [d for d in devices_by_rt[rt] if d.get("isAvailable", True)]
+              for pref in preferred_names:
+                  for d in avail:
+                      if d.get("name") == pref:
+                          print(d["udid"])
+                          sys.stderr.write(f"Selected simulator: {d['name']} ({rt}) [{d['udid']}]\n")
+                          raise SystemExit(0)
+              for d in avail:
+                  if str(d.get("name", "")).startswith("iPhone"):
+                      print(d["udid"])
+                      sys.stderr.write(f"Selected fallback simulator: {d['name']} ({rt}) [{d['udid']}]\n")
+                      raise SystemExit(0)
+          raise SystemExit("ERROR: No available iPhone Simulator runtime found.")
+          EOF
+          )"
+
+          cleanup() {
+            xcrun simctl terminate "$UDID" io.shafthq.chaosterm.ios >/dev/null 2>&1 || true
+            xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl ui "$UDID" appearance dark || true
+          xcrun simctl status_bar "$UDID" override \
+            --time "9:41" \
+            --dataNetwork wifi \
+            --wifiMode active \
+            --wifiBars 3 \
+            --cellularMode active \
+            --cellularBars 4 \
+            --batteryState charged \
+            --batteryLevel 100 || true
+
+          xcrun simctl install "$UDID" "$APP_DIR"
+          sleep 2
+          SIMCTL_CHILD_CHAOS_DEMO_TOUR=1 xcrun simctl launch "$UDID" io.shafthq.chaosterm.ios
+          sleep 0.9
+
+          python3 - "$UDID" "$FRAMES_DIR" << 'EOF'
+          import hashlib, pathlib, subprocess, sys, time
+
+          udid = sys.argv[1]
+          frames_dir = pathlib.Path(sys.argv[2])
+          total_frames = 48
+          cadence_sec = 0.25
+          start = time.monotonic()
+          digests = []
+
+          for idx in range(1, total_frames + 1):
+              target = start + (idx - 1) * cadence_sec
+              wait = target - time.monotonic()
+              if wait > 0:
+                  time.sleep(wait)
+              frame_path = frames_dir / f"frame_{idx:04d}.png"
+              subprocess.run(
+                  ["xcrun", "simctl", "io", udid, "screenshot", "--type=png", str(frame_path)],
+                  check=True,
+                  stdout=subprocess.DEVNULL,
+              )
+              raw = frame_path.read_bytes()
+              if len(raw) < 10_000:
+                  raise SystemExit(f"ERROR: Captured frame {frame_path.name} unexpectedly small ({len(raw)} bytes)")
+              digests.append(hashlib.sha256(raw).hexdigest())
+
+          unique_frames = len(set(digests))
+          print(f"Captured {total_frames} PNG frames ({unique_frames} unique visual states).")
+          if unique_frames < 5:
+              raise SystemExit(
+                  f"ERROR: Expected animated demo with >= 5 distinct visual states, got {unique_frames}"
+              )
+          EOF
+
+          ffmpeg -y -i "$FRAMES_DIR/frame_0002.png" \
+            -vf "scale=540:-1:flags=lanczos" \
+            -frames:v 1 "$OUT_DIR/ios-preview.png"
+
+          ffmpeg -y -framerate 4 -i "$FRAMES_DIR/frame_%04d.png" \
+            -vf "scale=360:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle" \
+            -loop 0 "$OUT_DIR/ios-demo.gif"
+
+          GIF_BYTES="$(wc -c < "$OUT_DIR/ios-demo.gif" | tr -d ' ')"
+          if [ "$GIF_BYTES" -gt 1572864 ]; then
+            echo "Initial GIF is ${GIF_BYTES} bytes (> 1.5 MiB); re-encoding compact variant..."
+            ffmpeg -y -framerate 4 -i "$FRAMES_DIR/frame_%04d.png" \
+              -vf "scale=320:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=96:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle" \
+              -loop 0 "$OUT_DIR/ios-demo.gif"
+            GIF_BYTES="$(wc -c < "$OUT_DIR/ios-demo.gif" | tr -d ' ')"
+          fi
+
+          ls -lh "$OUT_DIR/ios-demo.gif" "$OUT_DIR/ios-preview.png"
+          test "$GIF_BYTES" -le 1572864
+          test -s "$OUT_DIR/ios-preview.png"
+
+      - name: Upload iOS Simulator Demo Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaos-terminal-ios-simulator-demo
+          path: |
+            ${{ runner.temp }}/ios-sim-demo/out/ios-demo.gif
+            ${{ runner.temp }}/ios-sim-demo/out/ios-preview.png
+          if-no-files-found: error
+          retention-days: 7
