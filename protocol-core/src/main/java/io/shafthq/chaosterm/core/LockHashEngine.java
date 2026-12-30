@@ -5,7 +5,12 @@ import java.security.GeneralSecurityException;
 import java.security.InvalidKeyException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import javax.crypto.Mac;
 import javax.crypto.SecretKeyFactory;
@@ -23,6 +28,9 @@ public final class LockHashEngine {
     public static final int PBKDF2_MIN_ITERATIONS = 210_000;
     public static final int PBKDF2_MAX_ITERATIONS = 2_000_000;
     public static final int PBKDF2_KEY_BITS = 256;
+    public static final int MAX_ALLOWLIST_HASHES = 16;
+    private static final int MAX_ALLOWLIST_CSV_CHARS = 4096;
+    private static final int MAX_SINGLE_HEX_CHARS = 256;
     private static final String PBKDF2_ALGORITHM = "PBKDF2WithHmacSHA256";
     private static final String HMAC_SHA256_ALGORITHM = "HmacSHA256";
     private static final char[] HEX_LOWER = "0123456789abcdef".toCharArray();
@@ -238,6 +246,213 @@ public final class LockHashEngine {
             return MessageDigest.isEqual(decodeHex(leftHex.trim()), decodeHex(rightHex.trim()));
         } catch (IllegalArgumentException ex) {
             return false;
+        }
+    }
+
+    /**
+     * Strictly parses a single 64-hex (32-byte) hash or a comma-separated allowlist of up to
+     * {@link #MAX_ALLOWLIST_HASHES} hashes. Fails closed on null, blank, empty segments
+     * (e.g. trailing/leading/double commas), non-hex characters, or wrong digest length.
+     */
+    public static List<String> parseAllowedHashListStrict(String fieldName, String rawCsv) {
+        if (rawCsv == null || rawCsv.length() > MAX_ALLOWLIST_CSV_CHARS) {
+            throw new IllegalArgumentException(
+                    fieldName + " must be non-null and <= " + MAX_ALLOWLIST_CSV_CHARS + " chars");
+        }
+        String trimmedCsv = trimAsciiWhitespace(rawCsv);
+        if (trimmedCsv.isEmpty()) {
+            throw new IllegalArgumentException(fieldName + " must not be null or blank");
+        }
+        String[] tokens = rawCsv.split(",", MAX_ALLOWLIST_HASHES + 2);
+        if (tokens.length == 0 || tokens.length > MAX_ALLOWLIST_HASHES) {
+            throw new IllegalArgumentException(
+                    fieldName + " must contain [1.." + MAX_ALLOWLIST_HASHES + "] hashes, got " + tokens.length);
+        }
+        LinkedHashSet<String> unique = new LinkedHashSet<>(tokens.length);
+        int expectedBytes = PBKDF2_KEY_BITS / 8;
+        for (int i = 0; i < tokens.length; i++) {
+            String trimmed = trimAsciiWhitespace(tokens[i]).toLowerCase(Locale.ROOT);
+            if (trimmed.isEmpty()) {
+                throw new IllegalArgumentException(fieldName + " contains an empty hash entry at index " + i);
+            }
+            byte[] decoded = decodeHexExactStrict(fieldName + "[" + i + "]", trimmed, expectedBytes);
+            Arrays.fill(decoded, (byte) 0);
+            unique.add(trimmed);
+        }
+        return Collections.unmodifiableList(new ArrayList<>(unique));
+    }
+
+    /**
+     * Constant-time membership check of a 32-byte (64-hex) candidate digest against a single hash
+     * or comma-separated allowlist of 32-byte hashes. Fails closed if ANY allowlist entry is
+     * malformed, empty, wrong length, or exceeds {@link #MAX_ALLOWLIST_HASHES}. Never short-circuits.
+     */
+    public static boolean constantTimeEqualsAnyHex(String candidateHex, String allowedHashCsv) {
+        if (candidateHex == null
+                || allowedHashCsv == null
+                || candidateHex.length() > MAX_SINGLE_HEX_CHARS
+                || allowedHashCsv.length() > MAX_ALLOWLIST_CSV_CHARS) {
+            return false;
+        }
+        String trimmedCandidate = trimAsciiWhitespace(candidateHex);
+        if (trimmedCandidate.isEmpty() || trimAsciiWhitespace(allowedHashCsv).isEmpty()) {
+            return false;
+        }
+        List<byte[]> allowedBytes = parseAllowedHashBytesStrict(allowedHashCsv);
+        if (allowedBytes == null) {
+            return false;
+        }
+        final byte[] candidateBytes;
+        try {
+            candidateBytes = decodeHexExactStrict("candidateHex", trimmedCandidate, PBKDF2_KEY_BITS / 8);
+        } catch (IllegalArgumentException ex) {
+            zeroByteList(allowedBytes);
+            return false;
+        }
+        try {
+            boolean matched = false;
+            for (int i = 0; i < allowedBytes.size(); i++) {
+                matched |= MessageDigest.isEqual(candidateBytes, allowedBytes.get(i));
+            }
+            return matched;
+        } finally {
+            Arrays.fill(candidateBytes, (byte) 0);
+            zeroByteList(allowedBytes);
+        }
+    }
+
+    /**
+     * Derives PBKDF2-HMAC-SHA256 once for {@code candidatePayload} and compares in constant time
+     * against every entry of a single hash or comma-separated allowlist of 32-byte hashes without
+     * short-circuiting. Fails closed if ANY entry in {@code allowedHashCsv} is malformed/empty,
+     * wrong length, or exceeds {@link #MAX_ALLOWLIST_HASHES}.
+     */
+    public static boolean matchesAnyConstantTime(
+            String saltHex,
+            String candidatePayload,
+            String allowedHashCsv,
+            int iterations
+    ) {
+        validateIterations(iterations);
+        if (saltHex == null
+                || candidatePayload == null
+                || allowedHashCsv == null
+                || saltHex.length() > MAX_SINGLE_HEX_CHARS
+                || allowedHashCsv.length() > MAX_ALLOWLIST_CSV_CHARS) {
+            return false;
+        }
+        String trimmedSalt = trimAsciiWhitespace(saltHex);
+        if (trimmedSalt.isEmpty()
+                || trimAsciiWhitespace(allowedHashCsv).isEmpty()
+                || !isPureEvenHexNonEmpty(trimmedSalt)) {
+            return false;
+        }
+        List<byte[]> allowedBytes = parseAllowedHashBytesStrict(allowedHashCsv);
+        if (allowedBytes == null) {
+            return false;
+        }
+        final byte[] actualBytes;
+        try {
+            actualBytes = derivePbkdf2Bytes(trimmedSalt, candidatePayload, iterations);
+        } catch (IllegalArgumentException ex) {
+            zeroByteList(allowedBytes);
+            return false;
+        }
+        try {
+            boolean matched = false;
+            for (int i = 0; i < allowedBytes.size(); i++) {
+                matched |= MessageDigest.isEqual(actualBytes, allowedBytes.get(i));
+            }
+            return matched;
+        } finally {
+            Arrays.fill(actualBytes, (byte) 0);
+            zeroByteList(allowedBytes);
+        }
+    }
+
+    private static List<byte[]> parseAllowedHashBytesStrict(String allowedHashCsv) {
+        if (allowedHashCsv.length() > MAX_ALLOWLIST_CSV_CHARS) {
+            return null;
+        }
+        String[] tokens = allowedHashCsv.split(",", MAX_ALLOWLIST_HASHES + 2);
+        if (tokens.length == 0 || tokens.length > MAX_ALLOWLIST_HASHES) {
+            return null;
+        }
+        int expectedBytes = PBKDF2_KEY_BITS / 8;
+        List<byte[]> decodedList = new ArrayList<>(tokens.length);
+        for (int i = 0; i < tokens.length; i++) {
+            String trimmed = trimAsciiWhitespace(tokens[i]);
+            if (trimmed.isEmpty()) {
+                zeroByteList(decodedList);
+                return null;
+            }
+            final byte[] decoded;
+            try {
+                decoded = decodeHexExactStrict("allowedHash[" + i + "]", trimmed, expectedBytes);
+            } catch (IllegalArgumentException ex) {
+                zeroByteList(decodedList);
+                return null;
+            }
+            decodedList.add(decoded);
+        }
+        return decodedList;
+    }
+
+    private static boolean isPureEvenHexNonEmpty(String s) {
+        int len = s.length();
+        if (len == 0 || (len & 1) != 0) {
+            return false;
+        }
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static byte[] decodeHexExactStrict(String label, String hexNoTrim, int expectedBytes) {
+        int expectedChars = expectedBytes * 2;
+        if (hexNoTrim.length() != expectedChars) {
+            throw new IllegalArgumentException(
+                    label + " must be exactly " + expectedChars + " hex characters, got " + hexNoTrim.length());
+        }
+        byte[] out = new byte[expectedBytes];
+        for (int i = 0; i < expectedChars; i += 2) {
+            int hi = hexNibble(hexNoTrim.charAt(i), i);
+            int lo = hexNibble(hexNoTrim.charAt(i + 1), i + 1);
+            out[i / 2] = (byte) ((hi << 4) | lo);
+        }
+        return out;
+    }
+
+    private static String trimAsciiWhitespace(String raw) {
+        int start = 0;
+        int end = raw.length();
+        while (start < end && isStandardAsciiWhitespace(raw.charAt(start))) {
+            start++;
+        }
+        while (end > start && isStandardAsciiWhitespace(raw.charAt(end - 1))) {
+            end--;
+        }
+        return raw.substring(start, end);
+    }
+
+    private static boolean isStandardAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+    }
+
+    private static void zeroByteList(List<byte[]> list) {
+        if (list == null) {
+            return;
+        }
+        for (int i = 0; i < list.size(); i++) {
+            byte[] arr = list.get(i);
+            if (arr != null) {
+                Arrays.fill(arr, (byte) 0);
+            }
         }
     }
 

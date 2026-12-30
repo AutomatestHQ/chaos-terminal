@@ -264,6 +264,110 @@ public final class MultiDeviceAllowlistStoreTest {
         }
     }
 
+    @Test
+    public void buildLockConfigSupportsCommaSeparatedMultiPhoneDeviceAndMacHashesFailClosed() {
+        String macA = "aa:bb:cc:dd:ee:01";
+        String macB = "aa:bb:cc:dd:ee:02";
+        String macC = "aa:bb:cc:dd:ee:03";
+        String macHashA = LockHashEngine.computeSaltedHashHex(SALT_HEX, macA);
+        String macHashB = LockHashEngine.computeSaltedHashHex(SALT_HEX, macB);
+        String sealHashA = LockHashEngine.computeSaltedHashHex(SALT_HEX, "AAAA-1111-2222-3333");
+        String sealHashB = LockHashEngine.computeSaltedHashHex(SALT_HEX, "BBBB-4444-5555-6666");
+        String sealHashC = LockHashEngine.computeSaltedHashHex(SALT_HEX, "CCCC-7777-8888-9999");
+
+        Properties props = new Properties();
+        props.setProperty("INSTALLATION_SALT_HEX", SALT_HEX);
+        props.setProperty("CHAOS_HARDWARE_LOCK_HASH", "11".repeat(32));
+        props.setProperty("ALLOWED_PHONE_MAC_HASH", " " + macHashA + " , " + macHashB + "," + macHashA);
+        props.setProperty("ALLOWED_PHONE_DEVICE_HASH", sealHashA.toUpperCase() + " , " + sealHashB + "," + sealHashA);
+        props.setProperty("ALLOWED_OIDC_IDENTITY_HASH", "33".repeat(32));
+        props.setProperty("OIDC_CLIENT_ID", "client-123.apps.example.invalid");
+        props.setProperty("CLIENT_SPKI_SHA256_HEX", SPKI_A);
+        props.setProperty("SERVER_KEYSTORE_RESOURCE", "/certs/chaos-server-mtls.p12");
+        props.setProperty("SERVER_KEYSTORE_PASSWORD", "test-pass");
+
+        BuildLockConfig cfg = BuildLockConfig.fromLockedProperties(props);
+        Assertions.assertThat(cfg.allowedPhoneDeviceHashes()).containsExactly(sealHashA, sealHashB);
+        Assertions.assertThat(cfg.allowedPhoneMacHashes()).containsExactly(macHashA, macHashB);
+
+        // Both enrolled phones sharing the sealed APK client SPKI pass seal (hashed + raw) + MAC gates
+        Assertions.assertThat(cfg.matchesAllowedDeviceSealHashConstantTime(sealHashA)).isTrue();
+        Assertions.assertThat(cfg.matchesAllowedDeviceSealHashConstantTime(sealHashB)).isTrue();
+        Assertions.assertThat(cfg.matchesAllowedDeviceSealHashConstantTime(sealHashC)).isFalse();
+        Assertions.assertThat(cfg.matchesDeviceSealHashForPeerConstantTime(SPKI_A, sealHashA)).isTrue();
+        Assertions.assertThat(cfg.matchesDeviceSealHashForPeerConstantTime(SPKI_A, sealHashB)).isTrue();
+        Assertions.assertThat(cfg.matchesDeviceSealHashForPeerConstantTime(SPKI_A, sealHashC)).isFalse();
+        Assertions.assertThat(cfg.matchesDeviceSealHashForPeerConstantTime(SPKI_C, sealHashA)).isFalse();
+        Assertions.assertThat(cfg.matchesAllowedDeviceSealRawConstantTime("AAAA-1111-2222-3333")).isTrue();
+        Assertions.assertThat(cfg.matchesAllowedDeviceSealRawConstantTime("BBBB-4444-5555-6666")).isTrue();
+        Assertions.assertThat(cfg.matchesAllowedDeviceSealRawConstantTime("CCCC-7777-8888-9999")).isFalse();
+        Assertions.assertThat(cfg.matchesDeviceSealRawForPeerConstantTime(SPKI_A, "AAAA-1111-2222-3333")).isTrue();
+        Assertions.assertThat(cfg.matchesDeviceSealRawForPeerConstantTime(SPKI_A, "BBBB-4444-5555-6666")).isTrue();
+        Assertions.assertThat(cfg.matchesDeviceSealRawForPeerConstantTime(SPKI_A, "CCCC-7777-8888-9999")).isFalse();
+        Assertions.assertThat(cfg.matchesDeviceSealRawForPeerConstantTime(SPKI_C, "AAAA-1111-2222-3333")).isFalse();
+
+        // ALLOWED_DEVICE_HASHES / allowed_device_hashes aliases work when primary key is absent
+        for (String aliasKey : new String[] {"ALLOWED_DEVICE_HASHES", "allowed_device_hashes"}) {
+            Properties aliasProps = new Properties();
+            aliasProps.putAll(props);
+            aliasProps.remove("ALLOWED_PHONE_DEVICE_HASH");
+            aliasProps.setProperty(aliasKey, sealHashA + "," + sealHashB);
+            BuildLockConfig aliasCfg = BuildLockConfig.fromLockedProperties(aliasProps);
+            Assertions.assertThat(aliasCfg.allowedPhoneDeviceHashes()).containsExactly(sealHashA, sealHashB);
+        }
+
+        Assertions.assertThat(cfg.matchesAllowedPhoneMacConstantTime(macA)).isTrue();
+        Assertions.assertThat(cfg.matchesAllowedPhoneMacConstantTime(macB)).isTrue();
+        Assertions.assertThat(cfg.matchesAllowedPhoneMacConstantTime(macC)).isFalse();
+        Assertions.assertThat(cfg.matchesPhoneMacForPeerConstantTime(SPKI_A, macA)).isTrue();
+        Assertions.assertThat(cfg.matchesPhoneMacForPeerConstantTime(SPKI_A, macB)).isTrue();
+        Assertions.assertThat(cfg.matchesPhoneMacForPeerConstantTime(SPKI_A, macC)).isFalse();
+
+        // Malformed comma-separated hashes (corrupt, trailing/leading/double commas) & > MAX_ALLOWLIST_HASHES fail closed at load time
+        for (String badSeal : new String[] {sealHashA + ",not-a-valid-hash", "," + sealHashA, sealHashA + ",," + sealHashB}) {
+            Properties badSealProps = new Properties();
+            badSealProps.putAll(props);
+            badSealProps.setProperty("ALLOWED_PHONE_DEVICE_HASH", badSeal);
+            Assertions.assertThatThrownBy(() -> BuildLockConfig.fromLockedProperties(badSealProps))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        Properties badMacProps = new Properties();
+        badMacProps.putAll(props);
+        badMacProps.setProperty("ALLOWED_PHONE_MAC_HASH", macHashA + ",");
+        Assertions.assertThatThrownBy(() -> BuildLockConfig.fromLockedProperties(badMacProps))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        StringBuilder overLimit = new StringBuilder(sealHashA);
+        for (int i = 0; i < LockHashEngine.MAX_ALLOWLIST_HASHES; i++) {
+            overLimit.append(',').append(String.format("%02x", i + 1).repeat(32));
+        }
+        Properties overLimitProps = new Properties();
+        overLimitProps.putAll(props);
+        overLimitProps.setProperty("ALLOWED_PHONE_DEVICE_HASH", overLimit.toString());
+        Assertions.assertThatThrownBy(() -> BuildLockConfig.fromLockedProperties(overLimitProps))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // Revoking the primary SPKI blocks BOTH hashes in the scalar CSV allowlist
+        MultiDeviceAllowlistStore revokedPrimary = MultiDeviceAllowlistStore.inMemory(List.of(
+                new MultiDeviceAllowlistStore.PairedDevice(
+                        "dev-primary-revoked",
+                        "Primary Revoked",
+                        "android",
+                        SPKI_A,
+                        sealHashA,
+                        macHashA,
+                        1_700_000_000_000L,
+                        true)));
+        BuildLockConfig revokedCfg = BuildLockConfig.fromLockedProperties(props, revokedPrimary);
+        Assertions.assertThat(revokedCfg.matchesDeviceSealHashForPeerConstantTime(SPKI_A, sealHashA)).isFalse();
+        Assertions.assertThat(revokedCfg.matchesDeviceSealHashForPeerConstantTime(SPKI_A, sealHashB)).isFalse();
+        Assertions.assertThat(revokedCfg.matchesAllowedDeviceSealHashConstantTime(sealHashA)).isFalse();
+        Assertions.assertThat(revokedCfg.matchesAllowedDeviceSealHashConstantTime(sealHashB)).isFalse();
+        Assertions.assertThat(revokedCfg.matchesPhoneMacForPeerConstantTime(SPKI_A, macA)).isFalse();
+        Assertions.assertThat(revokedCfg.matchesPhoneMacForPeerConstantTime(SPKI_A, macB)).isFalse();
+    }
+
     private static void deleteRecursively(Path root) throws Exception {
         if (root == null || !Files.exists(root)) {
             return;

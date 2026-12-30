@@ -54,6 +54,7 @@ DEFAULT_SERVER_PORT = 9443
 EXPECTED_PBKDF2_ITERATIONS = 210_000
 PBKDF2_MIN_ITERATIONS = 210_000
 PBKDF2_MAX_ITERATIONS = 2_000_000
+MAX_ALLOWLIST_HASHES = 16
 
 SERVER_ALIAS = "chaos-server"
 CLIENT_ALIAS = "android-client"
@@ -381,6 +382,49 @@ def validate_hex64(value: object, field_name: str) -> str:
     return value.strip().lower()
 
 
+def validate_hex64_csv(value: object, field_name: str) -> str:
+    """Validate a single 64-hex hash or comma-separated allowlist of up to MAX_ALLOWLIST_HASHES unique hashes."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field_name} must be a non-empty 64-character hex string or comma-separated allowlist.")
+    tokens = value.split(",", MAX_ALLOWLIST_HASHES)
+    if not (1 <= len(tokens) <= MAX_ALLOWLIST_HASHES):
+        raise ValueError(
+            f"{field_name} must contain [1..{MAX_ALLOWLIST_HASHES}] hashes, got >={len(tokens)}."
+        )
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for idx, raw_token in enumerate(tokens):
+        trimmed = raw_token.strip()
+        if not trimmed:
+            raise ValueError(f"{field_name} contains an empty hash entry at index {idx}.")
+        norm = validate_hex64(trimmed, f"{field_name}[{idx}]")
+        if norm not in seen:
+            seen.add(norm)
+            deduped.append(norm)
+    return ",".join(deduped)
+
+
+def merge_allowed_hash_csv(existing_csv: str | None, additional_hashes: list[str], field_name: str) -> str:
+    """Append additional validated 64-hex hashes onto an existing allowlist preserving order and deduplicating."""
+    combined: list[str] = []
+    seen: set[str] = set()
+    if existing_csv is not None and existing_csv.strip():
+        for h in validate_hex64_csv(existing_csv, field_name).split(","):
+            if h not in seen:
+                seen.add(h)
+                combined.append(h)
+    for idx, raw in enumerate(additional_hashes):
+        h = validate_hex64(raw, f"{field_name}.add[{idx}]")
+        if h not in seen:
+            seen.add(h)
+            combined.append(h)
+    if not (1 <= len(combined) <= MAX_ALLOWLIST_HASHES):
+        raise ValueError(
+            f"{field_name} merged allowlist must contain [1..{MAX_ALLOWLIST_HASHES}] hashes, got {len(combined)}."
+        )
+    return ",".join(combined)
+
+
 def validate_pbkdf2_iterations(value: object) -> int:
     if isinstance(value, bool):
         raise ValueError("PBKDF2_ITERATIONS must be an integer, not boolean.")
@@ -395,14 +439,17 @@ def validate_pbkdf2_iterations(value: object) -> int:
     return iterations
 
 
-def validate_phone_diagnostic_code(raw_code: str) -> str:
+def validate_phone_diagnostic_code(
+    raw_code: str,
+    flag_name: str = "--phone-diagnostic-code",
+) -> str:
     """Validate the 4-4-4-4 uppercase hex enrollment diagnostic code from PhoneDeviceGuard."""
     if not isinstance(raw_code, str):
         raise ValueError("Diagnostic code must be a string in XXXX-XXXX-XXXX-XXXX uppercase hex format.")
     cleaned = raw_code.strip()
     if not _DIAGNOSTIC_CODE_RE.fullmatch(cleaned):
         raise ValueError(
-            f"Invalid --phone-diagnostic-code {raw_code!r}: expected 4-4-4-4 uppercase hexadecimal format "
+            f"Invalid {flag_name} {raw_code!r}: expected 4-4-4-4 uppercase hexadecimal format "
             "(e.g. A1B2-C3D4-E5F6-0123) from PhoneDeviceGuard's lock card."
         )
     return cleaned
@@ -412,13 +459,14 @@ def derive_diagnostic_code_device_hash(
     salt_hex: str,
     diagnostic_code: str,
     iterations: int = EXPECTED_PBKDF2_ITERATIONS,
+    flag_name: str = "--phone-diagnostic-code",
 ) -> str:
     """
     Derive ALLOWED_PHONE_DEVICE_HASH from PhoneDeviceGuard's 4-4-4-4 uppercase hex diagnostic code
     via PBKDF2-HMAC-SHA256(bytes.fromhex(salt_hex), code.encode('utf-8'), iterations).
     """
     clean_salt = validate_hex64(salt_hex, "INSTALLATION_SALT_HEX")
-    clean_code = validate_phone_diagnostic_code(diagnostic_code)
+    clean_code = validate_phone_diagnostic_code(diagnostic_code, flag_name=flag_name)
     checked_iters = validate_pbkdf2_iterations(iterations)
     dk = hashlib.pbkdf2_hmac(
         "sha256",
@@ -428,6 +476,42 @@ def derive_diagnostic_code_device_hash(
         dklen=32,
     )
     return dk.hex()
+
+
+def derive_diagnostic_code_device_hashes(
+    salt_hex: str,
+    diagnostic_codes: list[str],
+    iterations: int = EXPECTED_PBKDF2_ITERATIONS,
+    flag_name: str = "--phone-diagnostic-code",
+) -> str:
+    """Derive a validated comma-separated ALLOWED_PHONE_DEVICE_HASH allowlist from one or more diagnostic codes."""
+    expanded: list[str] = []
+    for raw_entry in diagnostic_codes:
+        if not isinstance(raw_entry, str) or not raw_entry.strip():
+            raise ValueError(f"Empty {flag_name} entry is forbidden.")
+        for part in raw_entry.split(",", MAX_ALLOWLIST_HASHES):
+            trimmed = part.strip()
+            if not trimmed:
+                raise ValueError(f"Empty comma-separated {flag_name} entry is forbidden.")
+            expanded.append(trimmed)
+            if len(expanded) > MAX_ALLOWLIST_HASHES:
+                raise ValueError(
+                    f"Expected [1..{MAX_ALLOWLIST_HASHES}] diagnostic codes for {flag_name}, got >{MAX_ALLOWLIST_HASHES}."
+                )
+    if not (1 <= len(expanded) <= MAX_ALLOWLIST_HASHES):
+        raise ValueError(
+            f"Expected [1..{MAX_ALLOWLIST_HASHES}] diagnostic codes for {flag_name}, got {len(expanded)}."
+        )
+    derived = [
+        derive_diagnostic_code_device_hash(
+            salt_hex=salt_hex,
+            diagnostic_code=code,
+            iterations=iterations,
+            flag_name=flag_name,
+        )
+        for code in expanded
+    ]
+    return merge_allowed_hash_csv(None, derived, "ALLOWED_PHONE_DEVICE_HASH")
 
 
 def parse_java_major_version(version_output: str) -> int:
@@ -1521,11 +1605,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--phone-diagnostic-code",
+        action="append",
         metavar="XXXX-XXXX-XXXX-XXXX",
         help=(
             "Override ALLOWED_PHONE_DEVICE_HASH by deriving PBKDF2-HMAC-SHA256 from PhoneDeviceGuard's "
-            "4-4-4-4 uppercase hex lock-card diagnostic code (avoids re-entering raw ADB fields after "
-            "a package or APK signing keystore transition)."
+            "4-4-4-4 uppercase hex lock-card diagnostic code. Repeat or pass comma-separated codes to "
+            "enroll multiple owner phones concurrently."
+        ),
+    )
+    parser.add_argument(
+        "--append-phone-diagnostic-code",
+        action="append",
+        metavar="XXXX-XXXX-XXXX-XXXX",
+        help=(
+            "Append one or more additional 4-4-4-4 uppercase hex diagnostic codes onto the input "
+            "bundle's ALLOWED_PHONE_DEVICE_HASH (or --phone-diagnostic-code) allowlist."
         ),
     )
     parser.add_argument(
@@ -1601,18 +1695,30 @@ def main(argv: list[str] | None = None) -> int:
 
             salt_hex = validate_hex64(bundle.get("INSTALLATION_SALT_HEX"), "INSTALLATION_SALT_HEX")
             host_hw_hash = validate_hex64(bundle.get("CHAOS_HARDWARE_LOCK_HASH"), "CHAOS_HARDWARE_LOCK_HASH")
-            phone_mac_hash = validate_hex64(bundle.get("ALLOWED_PHONE_MAC_HASH"), "ALLOWED_PHONE_MAC_HASH")
+            phone_mac_hash = validate_hex64_csv(bundle.get("ALLOWED_PHONE_MAC_HASH"), "ALLOWED_PHONE_MAC_HASH")
             oidc_id_hash = validate_hex64(bundle.get("ALLOWED_OIDC_IDENTITY_HASH"), "ALLOWED_OIDC_IDENTITY_HASH")
 
             iterations = validate_pbkdf2_iterations(bundle.get("PBKDF2_ITERATIONS", EXPECTED_PBKDF2_ITERATIONS))
             if args.phone_diagnostic_code:
-                phone_dev_hash = derive_diagnostic_code_device_hash(
+                phone_dev_hash = derive_diagnostic_code_device_hashes(
                     salt_hex=salt_hex,
-                    diagnostic_code=args.phone_diagnostic_code,
+                    diagnostic_codes=args.phone_diagnostic_code,
                     iterations=iterations,
                 )
             else:
-                phone_dev_hash = validate_hex64(bundle.get("ALLOWED_PHONE_DEVICE_HASH"), "ALLOWED_PHONE_DEVICE_HASH")
+                phone_dev_hash = validate_hex64_csv(
+                    bundle.get("ALLOWED_PHONE_DEVICE_HASH"), "ALLOWED_PHONE_DEVICE_HASH"
+                )
+            if args.append_phone_diagnostic_code:
+                extra_csv = derive_diagnostic_code_device_hashes(
+                    salt_hex=salt_hex,
+                    diagnostic_codes=args.append_phone_diagnostic_code,
+                    iterations=iterations,
+                    flag_name="--append-phone-diagnostic-code",
+                )
+                phone_dev_hash = merge_allowed_hash_csv(
+                    phone_dev_hash, extra_csv.split(","), "ALLOWED_PHONE_DEVICE_HASH"
+                )
 
             host_ip = str(ipaddress.IPv4Address((args.host_ip or str(bundle.get("CHAOS_LAN_IP", ""))).strip()))
             if not (1 <= args.port <= 65535):
