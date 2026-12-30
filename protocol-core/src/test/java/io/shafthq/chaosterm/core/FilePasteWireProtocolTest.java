@@ -45,4 +45,38 @@ public final class FilePasteWireProtocolTest {
     Assertions.assertThat(sanitized.endsWith(".")).isFalse();
     Assertions.assertThat(sanitized.endsWith(" ")).isFalse();
   }
+
+  @Test
+  public void defaultChunkIs64KiBAndProgressAckSupportsOptionalChunkSeq() {
+    Assertions.assertThat(FilePasteWireProtocol.DEFAULT_CHUNK_BYTES).isEqualTo(64 * 1024);
+    Assertions.assertThat(FilePasteWireProtocol.MAX_CHUNK_BYTES).isEqualTo(512 * 1024);
+    Assertions.assertThat(FilePasteWireProtocol.PHASE_PROGRESS).isEqualTo("PROGRESS");
+
+    String legacyAck = FilePasteWireProtocol.encodeAck(
+        "tx_9", "b9", FilePasteWireProtocol.PHASE_READY, "", "", 0L, "", false, false);
+    Assertions.assertThat(legacyAck).doesNotContain("chunkSeq");
+    Map<String, Object> decLegacy = FilePasteWireProtocol.decodeControl(legacyAck);
+    Assertions.assertThat(FilePasteWireProtocol.str(decLegacy, "phase"))
+        .isEqualTo(FilePasteWireProtocol.PHASE_READY);
+    Assertions.assertThat(FilePasteWireProtocol.num(decLegacy, "chunkSeq", -1)).isEqualTo(-1);
+
+    String progressAck = FilePasteWireProtocol.encodeAck(
+        "tx_9", "b9", FilePasteWireProtocol.PHASE_PROGRESS, "", "", 196_608L, "", false, true, 2);
+    WsEnvelope env = WsEnvelopeCodec.decode(
+        WsEnvelopeCodec.encode(WsEnvelope.filePaste("rk2", "s1", progressAck, null)));
+    Map<String, Object> decProg = FilePasteWireProtocol.decodeControl(env.data());
+    Assertions.assertThat(FilePasteWireProtocol.str(decProg, "phase"))
+        .isEqualTo(FilePasteWireProtocol.PHASE_PROGRESS);
+    Assertions.assertThat(FilePasteWireProtocol.lnum(decProg, "totalBytes", -1L)).isEqualTo(196_608L);
+    Assertions.assertThat(FilePasteWireProtocol.num(decProg, "chunkSeq", -1)).isEqualTo(2);
+    Assertions.assertThat(FilePasteWireProtocol.bool(decProg, "fellBackFromCwd")).isTrue();
+
+    String nullSeqAck = FilePasteWireProtocol.encodeAck(
+        "tx_9", "b9", FilePasteWireProtocol.PHASE_COMMITTED, "/tmp/x", "/tmp/x", 10L, "a".repeat(64), true, false, null);
+    Assertions.assertThat(nullSeqAck).doesNotContain("chunkSeq");
+
+    Assertions.assertThatIllegalArgumentException().isThrownBy(() ->
+        FilePasteWireProtocol.encodeAck(
+            "tx_9", "b9", FilePasteWireProtocol.PHASE_PROGRESS, "", "", 64L, "", false, false, -1));
+  }
 }

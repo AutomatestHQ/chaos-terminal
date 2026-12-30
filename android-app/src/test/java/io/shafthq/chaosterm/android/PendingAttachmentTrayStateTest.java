@@ -353,4 +353,168 @@ public final class PendingAttachmentTrayStateTest {
         Assertions.assertThat(AndroidRichFilePasteController.isPermissionRevokedException(
                         new java.io.IOException("Permission denied"))).isFalse();
     }
+
+    @Test
+    public void monotonicProgressVerifyingLabelParityAndLateTimeoutRescue() {
+        PendingAttachmentTrayState state = new PendingAttachmentTrayState();
+        long totalBytes = 530_944L; // 518.5 KiB screenshot
+        PendingAttachmentTrayState.PendingAttachment att =
+                state.addUploading("fp_340_0", "sess-5g", "Screenshot.png", "image/png", totalBytes, "content://media/340", false);
+
+        // Local-buffered progress is strictly capped <= 90% even if all bytes hit TCP buffer locally.
+        int local1 = AndroidRichFilePasteController.computeLocalBufferedPct(65_536L, totalBytes);
+        int localFull = AndroidRichFilePasteController.computeLocalBufferedPct(totalBytes, totalBytes);
+        Assertions.assertThat(local1).isBetween(1, 90);
+        Assertions.assertThat(localFull).isEqualTo(90);
+
+        Assertions.assertThat(state.advanceProgressMonotonic("fp_340_0", local1)).isTrue();
+        PendingAttachmentTrayState.PendingAttachment afterLocal1 = state.findById(att.id());
+        Assertions.assertThat(afterLocal1.progressPct()).isEqualTo(local1);
+        Assertions.assertThat(TerminalKeyDockController.attachmentStatusLabel(afterLocal1))
+                .isEqualTo("\u2191 " + local1 + "%");
+        Assertions.assertThat(
+                        AndroidRichFilePasteController.formatUploadPillLabel(
+                                "Screenshot.png", 1, 1, afterLocal1.progressPct(), 65_536L, totalBytes, afterLocal1.verifying()))
+                .contains(local1 + "%");
+
+        // Regression attempts must be ignored by advanceProgressMonotonic.
+        Assertions.assertThat(state.advanceProgressMonotonic("fp_340_0", local1 - 5)).isFalse();
+        Assertions.assertThat(state.findById(att.id()).progressPct()).isEqualTo(local1);
+
+        // Daemon-confirmed PHASE_PROGRESS advances monotonically up to 99%.
+        int daemonMid = AndroidRichFilePasteController.computeDaemonConfirmedPct(327_680L, totalBytes);
+        Assertions.assertThat(daemonMid).isGreaterThan(local1).isLessThan(99);
+        Assertions.assertThat(state.advanceProgressMonotonic("fp_340_0", daemonMid)).isTrue();
+        PendingAttachmentTrayState.PendingAttachment afterDaemonMid = state.findById(att.id());
+        Assertions.assertThat(TerminalKeyDockController.attachmentStatusLabel(afterDaemonMid))
+                .isEqualTo("\u2191 " + daemonMid + "%");
+        Assertions.assertThat(
+                        AndroidRichFilePasteController.formatUploadPillLabel(
+                                "Screenshot.png", 1, 1, afterDaemonMid.progressPct(), 327_680L, totalBytes, false))
+                .contains(daemonMid + "%");
+
+        // END transitions both card and top pill to Verifying... 99% until PHASE_COMMITTED.
+        Assertions.assertThat(state.markVerifying("fp_340_0")).isTrue();
+        Assertions.assertThat(state.advanceProgressMonotonic("fp_340_0", 95)).isFalse();
+        PendingAttachmentTrayState.PendingAttachment verifying = state.findById(att.id());
+        Assertions.assertThat(verifying.verifying()).isTrue();
+        Assertions.assertThat(verifying.progressPct()).isEqualTo(99);
+        Assertions.assertThat(TerminalKeyDockController.attachmentStatusLabel(verifying))
+                .isEqualTo("Verifying\u2026 99%");
+        Assertions.assertThat(
+                        AndroidRichFilePasteController.formatUploadPillLabel(
+                                "Screenshot.png", 1, 1, verifying.progressPct(), totalBytes, totalBytes, verifying.verifying()))
+                .contains("Verifying\u2026 99%");
+
+        // Transient TIMEOUT fails the card, but late PHASE_COMMITTED for same session rescues it to READY (100%).
+        Assertions.assertThat(state.markFailed("fp_340_0", "TIMEOUT")).isTrue();
+        Assertions.assertThat(TerminalKeyDockController.attachmentStatusLabel(state.findById(att.id())))
+                .isEqualTo("\u2715 Failed");
+        // Wrong session must NOT rescue.
+        Assertions.assertThat(
+                        state.rescueTimedOutCommit("fp_340_0", "other-session", "/stage/Screenshot.png", "'/stage/Screenshot.png'", false))
+                .isNull();
+        // Blank shell arg for non-stageOnly must NOT rescue.
+        Assertions.assertThat(
+                        state.rescueTimedOutCommit("fp_340_0", "sess-5g", "/stage/Screenshot.png", "   ", false))
+                .isNull();
+        // Matching session rescues cleanly to READY (100%).
+        PendingAttachmentTrayState.PendingAttachment rescued =
+                state.rescueTimedOutCommit("fp_340_0", "sess-5g", "/stage/Screenshot.png", "'/stage/Screenshot.png'", false);
+        Assertions.assertThat(rescued).isNotNull();
+        Assertions.assertThat(rescued.status()).isEqualTo(PendingAttachmentTrayState.Status.READY);
+        Assertions.assertThat(rescued.progressPct()).isEqualTo(100);
+        Assertions.assertThat(rescued.verifying()).isFalse();
+        Assertions.assertThat(rescued.errorCode()).isEmpty();
+        Assertions.assertThat(rescued.isSendable()).isTrue();
+        Assertions.assertThat(TerminalKeyDockController.attachmentStatusLabel(rescued))
+                .isEqualTo("\u2713 Ready");
+
+        // User-cancelled, disconnected, or removed cards must NEVER be rescued by late PHASE_COMMITTED.
+        PendingAttachmentTrayState.PendingAttachment cancelled =
+                state.addUploading("fp_cancel", "sess-5g", "c.png", "image/png", 1024L, "content://c", false);
+        state.markFailed("fp_cancel", "CANCELLED");
+        Assertions.assertThat(
+                        state.rescueTimedOutCommit("fp_cancel", "sess-5g", "/stage/c.png", "'/stage/c.png'", false))
+                .isNull();
+        Assertions.assertThat(state.findById(cancelled.id()).status())
+                .isEqualTo(PendingAttachmentTrayState.Status.FAILED);
+
+        PendingAttachmentTrayState.PendingAttachment removed =
+                state.addUploading("fp_rem", "sess-5g", "r.png", "image/png", 1024L, "content://r", false);
+        state.markFailed("fp_rem", "TIMEOUT");
+        state.removeById(removed.id());
+        Assertions.assertThat(
+                        state.rescueTimedOutCommit("fp_rem", "sess-5g", "/stage/r.png", "'/stage/r.png'", false))
+                .isNull();
+    }
+
+    @Test
+    public void slidingWindowBackpressureLegacyFallbackAndImmediateCancelWakeup() throws Exception {
+        // 1. Modern daemon: window strictly gates at MAX_INFLIGHT_CHUNKS = 3 until onProgressAck arrives.
+        AndroidRichFilePasteController.ChunkFlowWindow modern =
+                new AndroidRichFilePasteController.ChunkFlowWindow(
+                        AndroidRichFilePasteController.MAX_INFLIGHT_CHUNKS, 150L, 500L, 20L, 2_000L);
+        java.util.concurrent.CountDownLatch fourthAttempted = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch fourthGranted = new java.util.concurrent.CountDownLatch(1);
+        Thread sender = new Thread(() -> {
+            modern.awaitReady();
+            for (int seq = 0; seq < 3; seq++) {
+                Assertions.assertThat(modern.awaitSendSlot()).isTrue();
+                modern.recordChunkSent(seq);
+            }
+            fourthAttempted.countDown();
+            if (modern.awaitSendSlot()) {
+                modern.recordChunkSent(3);
+                fourthGranted.countDown();
+            }
+        });
+        sender.start();
+        modern.onReadyAck();
+        Assertions.assertThat(fourthAttempted.await(1, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        // While 3 chunks are un-ACKed, 4th chunk must stay blocked.
+        Assertions.assertThat(fourthGranted.await(120, java.util.concurrent.TimeUnit.MILLISECONDS)).isFalse();
+        Assertions.assertThat(modern.inFlightCount()).isEqualTo(3);
+
+        // Delivering PHASE_PROGRESS for chunk 0 releases slot and opens 4th chunk immediately.
+        modern.onProgressAck(0);
+        Assertions.assertThat(fourthGranted.await(1, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        Assertions.assertThat(modern.isProgressObserved()).isTrue();
+        Assertions.assertThat(modern.isLegacyFallbackActive()).isFalse();
+        sender.join(1_000L);
+
+        // 2. Legacy daemon (never emits PHASE_PROGRESS): falls back cleanly after probe timeout without deadlocking.
+        AndroidRichFilePasteController.ChunkFlowWindow legacy =
+                new AndroidRichFilePasteController.ChunkFlowWindow(3, 30L, 60L, 10L, 500L);
+        legacy.onReadyAck();
+        for (int seq = 0; seq < 6; seq++) {
+            Assertions.assertThat(legacy.awaitSendSlot()).isTrue();
+            legacy.recordChunkSent(seq);
+        }
+        Assertions.assertThat(legacy.isLegacyFallbackActive()).isTrue();
+        Assertions.assertThat(legacy.isProgressObserved()).isFalse();
+
+        // Late PHASE_PROGRESS during legacy fallback re-engages strict sliding-window mode.
+        legacy.onProgressAck(0);
+        Assertions.assertThat(legacy.isProgressObserved()).isTrue();
+        Assertions.assertThat(legacy.isLegacyFallbackActive()).isFalse();
+
+        // 3. Cancellation immediately unblocks any thread waiting on window.
+        AndroidRichFilePasteController.ChunkFlowWindow cancelled =
+                new AndroidRichFilePasteController.ChunkFlowWindow(3, 5_000L, 5_000L, 50L, 5_000L);
+        java.util.concurrent.atomic.AtomicBoolean readyOutcome = new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch unblocked = new java.util.concurrent.CountDownLatch(1);
+        Thread waiter = new Thread(() -> {
+            started.countDown();
+            readyOutcome.set(cancelled.awaitReady());
+            unblocked.countDown();
+        });
+        waiter.start();
+        Assertions.assertThat(started.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)).isTrue();
+        cancelled.cancel();
+        Assertions.assertThat(unblocked.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)).isTrue();
+        Assertions.assertThat(readyOutcome.get()).isFalse();
+        waiter.join(500L);
+    }
 }

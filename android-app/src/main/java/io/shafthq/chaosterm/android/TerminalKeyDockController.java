@@ -3247,11 +3247,14 @@ final class TerminalKeyDockController {
         return chip;
     }
 
-    private static String attachmentStatusLabel(PendingAttachmentTrayState.PendingAttachment att) {
+    static String attachmentStatusLabel(PendingAttachmentTrayState.PendingAttachment att) {
         return switch (att.status()) {
-            case UPLOADING -> "↑ " + att.progressPct() + "%";
-            case READY -> att.stageOnly() ? "✓ Staged" : "✓ Attached";
-            case FAILED -> "✕ Failed";
+            case UPLOADING -> (att.verifying()
+                            || att.progressPct() >= PendingAttachmentTrayState.VERIFYING_PROGRESS_PCT)
+                    ? "Verifying\u2026 99%"
+                    : "\u2191 " + att.progressPct() + "%";
+            case READY -> att.stageOnly() ? "\u2713 Staged" : "\u2713 Ready";
+            case FAILED -> "\u2715 Failed";
         };
     }
 

@@ -29,7 +29,8 @@ public final class AndroidRichFilePastePolicyTest {
       "if (ctx == null)", "if (rm == null && !trayState.containsTransferId(tid))",
       "MISSING_SHELL_ARG", "retryAttachment(", "requeueFailedForRetry",
       "PREF_IMAGE_QUALITY", "IMAGE_QUALITY_ORIGINAL", "IMAGE_QUALITY_CELLULAR_FAST",
-      "maybeDownscaleForCellularFast", "ExifInterface", "isPermissionRevokedException"
+      "maybeDownscaleForCellularFast", "ExifInterface", "isPermissionRevokedException",
+      "activeUploadBatchId", "MAX_INFLIGHT_CHUNKS", "PHASE_PROGRESS", "rescueTimedOutCommit"
     }) Assertions.assertThat(ctl.contains(tok)).as("%s", "Missing " + tok).isTrue();
     Assertions.assertThat(ctl.contains("canon.startsWith(\"/data\")")).as("%s", "Partial path traversal guard must include trailing slash").isFalse();
     String ed = read("src/main/java/io/shafthq/chaosterm/android/RawTerminalEditText.java");
@@ -47,7 +48,9 @@ public final class AndroidRichFilePastePolicyTest {
     Assertions.assertThat(dock.contains("\"Image Quality: Cellular Fast (>2 MB)\"")).isTrue();
     Assertions.assertThat(dock.contains("PREF_IMAGE_QUALITY")).isTrue();
     Assertions.assertThat(WsEnvelope.TYPE_FILE_PASTE).isEqualTo("FILE_PASTE");
-    Assertions.assertThat(FilePasteWireProtocol.DEFAULT_CHUNK_BYTES).isEqualTo(192 * 1024);
+    Assertions.assertThat(FilePasteWireProtocol.DEFAULT_CHUNK_BYTES).isEqualTo(64 * 1024);
+    Assertions.assertThat(FilePasteWireProtocol.MAX_CHUNK_BYTES).isEqualTo(512 * 1024);
+    Assertions.assertThat(FilePasteWireProtocol.PHASE_PROGRESS).isEqualTo("PROGRESS");
   }
 
   @Test

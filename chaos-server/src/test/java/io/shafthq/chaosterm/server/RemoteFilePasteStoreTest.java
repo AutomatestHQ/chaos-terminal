@@ -38,11 +38,25 @@ public final class RemoteFilePasteStoreTest {
         FilePasteWireProtocol.encodeBegin("tx1", "b01", 0, 1, "Screenshot.png", "image/png", -1L, FilePasteWireProtocol.TARGET_STAGE, true), null));
     Assertions.assertThat(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(rdy.data()), "phase")).isEqualTo(FilePasteWireProtocol.PHASE_READY);
     int seq = 0;
+    long expectedWritten = 0L;
     for (int off = 0; off < png.length; off += FilePasteWireProtocol.DEFAULT_CHUNK_BYTES) {
       byte[] sl = Arrays.copyOfRange(png, off, Math.min(png.length, off + FilePasteWireProtocol.DEFAULT_CHUNK_BYTES));
-      Assertions.assertThat(store.handleFrame("c1", WsEnvelope.filePaste("rc", "s1",
-          FilePasteWireProtocol.encodeChunk("tx1", seq++, sl.length), Base64.getEncoder().encodeToString(sl)))).isNull();
+      expectedWritten += sl.length;
+      int curSeq = seq++;
+      WsEnvelope prog = store.handleFrame("c1", WsEnvelope.filePaste("rc-" + curSeq, "s1",
+          FilePasteWireProtocol.encodeChunk("tx1", curSeq, sl.length), Base64.getEncoder().encodeToString(sl)));
+      Assertions.assertThat(prog).isNotNull();
+      Assertions.assertThat(prog.type()).isEqualTo(WsEnvelope.TYPE_FILE_PASTE);
+      Assertions.assertThat(prog.sessionId()).isEqualTo("s1");
+      Map<String, Object> progCtrl = FilePasteWireProtocol.decodeControl(prog.data());
+      Assertions.assertThat(FilePasteWireProtocol.str(progCtrl, "op")).isEqualTo(FilePasteWireProtocol.OP_ACK);
+      Assertions.assertThat(FilePasteWireProtocol.str(progCtrl, "phase")).isEqualTo(FilePasteWireProtocol.PHASE_PROGRESS);
+      Assertions.assertThat(FilePasteWireProtocol.str(progCtrl, "transferId")).isEqualTo("tx1");
+      Assertions.assertThat(FilePasteWireProtocol.str(progCtrl, "batchId")).isEqualTo("b01");
+      Assertions.assertThat(FilePasteWireProtocol.lnum(progCtrl, "totalBytes", -1L)).isEqualTo(expectedWritten);
+      Assertions.assertThat(FilePasteWireProtocol.num(progCtrl, "chunkSeq", -1)).isEqualTo(curSeq);
     }
+    Assertions.assertThat(seq).isEqualTo(7);
     WsEnvelope commit = store.handleFrame("c1", WsEnvelope.filePaste("re", "s1", FilePasteWireProtocol.encodeEnd("tx1", seq, png.length, sha), null));
     Map<String, Object> ack = FilePasteWireProtocol.decodeControl(commit.data());
     Assertions.assertThat(FilePasteWireProtocol.bool(ack, "injectedToPty")).isTrue();
@@ -97,8 +111,13 @@ public final class RemoteFilePasteStoreTest {
 
     // 2. Old connection disconnect (dev#conn-1) must not abort active dev#conn-2 transfer.
     store.abortClientTransfers("dev#conn-1");
-    Assertions.assertThat(store.handleFrame("dev#conn-2", WsEnvelope.filePaste("r2", "s1",
-        FilePasteWireProtocol.encodeChunk(longTid, 0, payload.length), Base64.getEncoder().encodeToString(payload)))).isNull();
+    WsEnvelope chunkAck = store.handleFrame("dev#conn-2", WsEnvelope.filePaste("r2", "s1",
+        FilePasteWireProtocol.encodeChunk(longTid, 0, payload.length), Base64.getEncoder().encodeToString(payload)));
+    Assertions.assertThat(chunkAck).isNotNull();
+    Map<String, Object> chunkCtrl = FilePasteWireProtocol.decodeControl(chunkAck.data());
+    Assertions.assertThat(FilePasteWireProtocol.str(chunkCtrl, "phase")).isEqualTo(FilePasteWireProtocol.PHASE_PROGRESS);
+    Assertions.assertThat(FilePasteWireProtocol.lnum(chunkCtrl, "totalBytes", -1L)).isEqualTo(payload.length);
+    Assertions.assertThat(FilePasteWireProtocol.num(chunkCtrl, "chunkSeq", -1)).isEqualTo(0);
     WsEnvelope end = store.handleFrame("dev#conn-2", WsEnvelope.filePaste("r3", "s1",
         FilePasteWireProtocol.encodeEnd(longTid, 1, payload.length, sha), null));
     Assertions.assertThat(FilePasteWireProtocol.str(FilePasteWireProtocol.decodeControl(end.data()), "phase")).isEqualTo(FilePasteWireProtocol.PHASE_COMMITTED);

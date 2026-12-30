@@ -157,21 +157,41 @@ public final class LocalShellAndHighRttTrayRegressionTest {
     }
 
     @Test
-    public void adaptiveAckTimeoutScalesForHighRttAndClampsWithinBounds() {
+    public void adaptiveAckTimeoutScalesForHighRttPayloadBytesAndClampsWithinBounds() {
+        // Legacy 2-arg overload delegates with totalBatchBytes = 0L and enforces 30s..180s bounds.
         Assertions.assertThat(AndroidRichFilePasteController.computeAdaptiveAckTimeoutMs(-50L, 1))
-                .isEqualTo(15_000L);
+                .isEqualTo(30_000L);
         Assertions.assertThat(AndroidRichFilePasteController.computeAdaptiveAckTimeoutMs(0L, 1))
-                .isEqualTo(15_000L);
+                .isEqualTo(30_000L);
         Assertions.assertThat(AndroidRichFilePasteController.computeAdaptiveAckTimeoutMs(500L, 1))
-                .isEqualTo(21_000L);
+                .isEqualTo(36_000L);
         Assertions.assertThat(AndroidRichFilePasteController.computeAdaptiveAckTimeoutMs(500L, 3))
-                .isEqualTo(27_000L);
+                .isEqualTo(42_000L);
         Assertions.assertThat(AndroidRichFilePasteController.computeAdaptiveAckTimeoutMs(5_000L, 5))
-                .isEqualTo(45_000L);
+                .isEqualTo(102_000L);
         Assertions.assertThat(
                         AndroidRichFilePasteController.computeAdaptiveAckTimeoutMs(
                                 Long.MAX_VALUE, Integer.MAX_VALUE))
-                .isEqualTo(45_000L);
+                .isEqualTo(180_000L);
+
+        // 3-arg payload-aware overload adds totalBatchBytes / 32_768L * 1_000L allowance.
+        Assertions.assertThat(
+                        AndroidRichFilePasteController.computeAdaptiveAckTimeoutMs(300L, 1, 518_500L))
+                .isEqualTo(48_600L);
+        Assertions.assertThat(
+                        AndroidRichFilePasteController.computeAdaptiveAckTimeoutMs(300L, 3, 2_000_000L))
+                .isEqualTo(100_600L);
+        Assertions.assertThat(
+                        AndroidRichFilePasteController.computeAdaptiveAckTimeoutMs(500L, 1, -1024L))
+                .isEqualTo(36_000L);
+        Assertions.assertThat(
+                        AndroidRichFilePasteController.computeAdaptiveAckTimeoutMs(
+                                500L, 2, 10_000_000L))
+                .isEqualTo(180_000L);
+        Assertions.assertThat(
+                        AndroidRichFilePasteController.computeAdaptiveAckTimeoutMs(
+                                Long.MAX_VALUE, Integer.MAX_VALUE, Long.MAX_VALUE))
+                .isEqualTo(180_000L);
     }
 
     @Test

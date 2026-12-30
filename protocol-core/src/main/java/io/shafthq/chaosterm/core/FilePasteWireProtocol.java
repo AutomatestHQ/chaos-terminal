@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
 
 /** Wire contract, basename sanitizer, and shell/agent path formatter for {@link WsEnvelope#TYPE_FILE_PASTE}. */
 public final class FilePasteWireProtocol {
-  public static final int DEFAULT_CHUNK_BYTES = 192 * 1024;
+  public static final int DEFAULT_CHUNK_BYTES = 64 * 1024;
   public static final int MAX_CHUNK_BYTES = 512 * 1024;
   public static final long MAX_SINGLE_FILE_BYTES = 256L * 1024L * 1024L;
   public static final long MAX_CONFIGURABLE_FILE_BYTES = 2_048L * 1024L * 1024L;
@@ -25,7 +25,7 @@ public final class FilePasteWireProtocol {
   public static final String OP_CANCEL = "CANCEL", OP_ACK = "ACK", OP_ERROR = "ERROR";
   public static final String TARGET_STAGE = "STAGE", TARGET_CWD = "CWD";
   public static final String FORMAT_SHELL_PATH = "SHELL", FORMAT_AGENT_AT_PATH = "AGENT_AT", FORMAT_STAGE_ONLY = "STAGE_ONLY";
-  public static final String PHASE_READY = "READY", PHASE_COMMITTED = "COMMITTED";
+  public static final String PHASE_READY = "READY", PHASE_PROGRESS = "PROGRESS", PHASE_COMMITTED = "COMMITTED";
 
   private static final Pattern SAFE_ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
   private static final Pattern SHA256_HEX = Pattern.compile("^[0-9a-f]{64}$");
@@ -98,6 +98,11 @@ public final class FilePasteWireProtocol {
 
   public static String encodeAck(String tid, String bid, String phase, String remotePath,
       String shellArg, long tot, String sha, boolean injected, boolean fellBack) {
+    return encodeAck(tid, bid, phase, remotePath, shellArg, tot, sha, injected, fellBack, null);
+  }
+
+  public static String encodeAck(String tid, String bid, String phase, String remotePath,
+      String shellArg, long tot, String sha, boolean injected, boolean fellBack, Integer chunkSeq) {
     Map<String, Object> m = base(OP_ACK, reqId(tid));
     m.put("batchId", bid == null ? "" : bid);
     m.put("phase", phase == null ? PHASE_COMMITTED : phase);
@@ -105,6 +110,10 @@ public final class FilePasteWireProtocol {
     m.put("formattedShellArg", shellArg == null ? "" : shellArg);
     m.put("totalBytes", tot); m.put("sha256Hex", sha == null ? "" : sha);
     m.put("injectedToPty", injected); m.put("fellBackFromCwd", fellBack);
+    if (chunkSeq != null) {
+      if (chunkSeq.intValue() < 0) throw new IllegalArgumentException("Bad ACK chunkSeq");
+      m.put("chunkSeq", chunkSeq);
+    }
     return toJson(m);
   }
 

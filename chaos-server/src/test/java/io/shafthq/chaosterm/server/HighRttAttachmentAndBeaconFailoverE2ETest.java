@@ -220,6 +220,9 @@ public final class HighRttAttachmentAndBeaconFailoverE2ETest {
                             "fp-c2", sid2,
                             FilePasteWireProtocol.encodeChunk(tid2, 0, payload.length),
                             Base64.getEncoder().encodeToString(payload)));
+                    WsEnvelope prog2 = c2.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 8_000L);
+                    Assertions.assertThat(prog2.data()).contains(FilePasteWireProtocol.PHASE_PROGRESS);
+                    Assertions.assertThat(prog2.data()).contains("\"chunkSeq\":0");
                     c2.sendEnvelope(WsEnvelope.filePaste(
                             "fp-e2", sid2,
                             FilePasteWireProtocol.encodeEnd(tid2, 1, payload.length, sha256),
@@ -286,6 +289,8 @@ public final class HighRttAttachmentAndBeaconFailoverE2ETest {
                         "ap-c", sid,
                         FilePasteWireProtocol.encodeChunk("aptx1", 0, attachBytes.length),
                         Base64.getEncoder().encodeToString(attachBytes)));
+                WsEnvelope prog = cli.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 6_000L);
+                Assertions.assertThat(prog.data()).contains(FilePasteWireProtocol.PHASE_PROGRESS);
                 cli.sendEnvelope(WsEnvelope.filePaste(
                         "ap-e", sid,
                         FilePasteWireProtocol.encodeEnd("aptx1", 1, attachBytes.length, attachSha),
@@ -309,6 +314,92 @@ public final class HighRttAttachmentAndBeaconFailoverE2ETest {
                 cli.sendEnvelope(WsEnvelope.ping("ap-bye"));
                 Assertions.assertThat(cli.awaitEnvelopeType(WsEnvelope.TYPE_PONG, 5_000L).requestId())
                         .isEqualTo("ap-bye");
+            }
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    @Test(groups = "posix-pty", timeOut = 30_000L)
+    public void test3_highRttMultiChunkSlidingWindowReceivesMonotonicProgressAcksAndCommits() throws Exception {
+        Path tmp = Files.createTempDirectory("ct-e2e-win-");
+        TestEnv env = buildEnv(tmp);
+        // 518.5 KiB payload (9 chunks at 64 KiB) matching the 5G + Quick Tunnel screenshot report (#340)
+        byte[] payload = new byte[530_944];
+        new java.util.Random(340L).nextBytes(payload);
+        String sha256 = sha256Hex(payload);
+        int chunkBytes = FilePasteWireProtocol.DEFAULT_CHUNK_BYTES;
+        int totalChunks = (payload.length + chunkBytes - 1) / chunkBytes;
+        Assertions.assertThat(chunkBytes).isEqualTo(64 * 1024);
+        Assertions.assertThat(totalChunks).isEqualTo(9);
+
+        try (LatencyProxy proxy = new LatencyProxy(60L);
+             PtySessionManager pty = new PtySessionManager(false, newIsolatedTmuxSocket());
+             MtlsWebSocketServer srv = newServer(env, pty)) {
+            srv.start();
+            proxy.setUpstreamPort(srv.boundPort());
+
+            try (MtlsWsTestClient cli = connectMtlsClient(env, proxy.port())) {
+                cli.authHello();
+                String sid = cli.startSession("win-s1", tmp.toString());
+                String tid = "tx_win_340";
+                String bid = "b_win_340";
+                cli.sendEnvelope(WsEnvelope.filePaste(
+                        "b-win", sid,
+                        FilePasteWireProtocol.encodeBegin(
+                                tid, bid, 0, 1, "Screenshot_518KB.png", "image/png",
+                                payload.length, FilePasteWireProtocol.TARGET_STAGE, false),
+                        null));
+                WsEnvelope ready = cli.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 8_000L);
+                Assertions.assertThat(FilePasteWireProtocol.str(
+                        FilePasteWireProtocol.decodeControl(ready.data()), "phase"))
+                        .isEqualTo(FilePasteWireProtocol.PHASE_READY);
+
+                int maxInFlight = 3;
+                int nextSend = 0;
+                int acked = 0;
+                long prevWritten = 0L;
+                int peakInFlight = 0;
+
+                while (acked < totalChunks) {
+                    while (nextSend < totalChunks && (nextSend - acked) < maxInFlight) {
+                        int off = nextSend * chunkBytes;
+                        int len = Math.min(chunkBytes, payload.length - off);
+                        byte[] slice = Arrays.copyOfRange(payload, off, off + len);
+                        cli.sendEnvelope(WsEnvelope.filePaste(
+                                "k-" + nextSend, sid,
+                                FilePasteWireProtocol.encodeChunk(tid, nextSend, len),
+                                Base64.getEncoder().encodeToString(slice)));
+                        nextSend++;
+                        peakInFlight = Math.max(peakInFlight, nextSend - acked);
+                        Assertions.assertThat(nextSend - acked).isLessThanOrEqualTo(maxInFlight);
+                    }
+                    WsEnvelope prog = cli.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 8_000L);
+                    java.util.Map<String, Object> ctrl = FilePasteWireProtocol.decodeControl(prog.data());
+                    Assertions.assertThat(FilePasteWireProtocol.str(ctrl, "phase"))
+                            .isEqualTo(FilePasteWireProtocol.PHASE_PROGRESS);
+                    int ackSeq = FilePasteWireProtocol.num(ctrl, "chunkSeq", -1);
+                    long written = FilePasteWireProtocol.lnum(ctrl, "totalBytes", -1L);
+                    Assertions.assertThat(ackSeq).isEqualTo(acked);
+                    Assertions.assertThat(written).isGreaterThan(prevWritten);
+                    prevWritten = written;
+                    acked++;
+                }
+
+                Assertions.assertThat(peakInFlight).isEqualTo(maxInFlight);
+                Assertions.assertThat(prevWritten).isEqualTo(payload.length);
+
+                cli.sendEnvelope(WsEnvelope.filePaste(
+                        "e-win", sid,
+                        FilePasteWireProtocol.encodeEnd(tid, totalChunks, payload.length, sha256),
+                        null));
+                WsEnvelope committed = cli.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 8_000L);
+                java.util.Map<String, Object> commitCtrl = FilePasteWireProtocol.decodeControl(committed.data());
+                Assertions.assertThat(FilePasteWireProtocol.str(commitCtrl, "phase"))
+                        .isEqualTo(FilePasteWireProtocol.PHASE_COMMITTED);
+                Assertions.assertThat(FilePasteWireProtocol.str(commitCtrl, "sha256Hex")).isEqualTo(sha256);
+                Path remoteFile = Path.of(FilePasteWireProtocol.str(commitCtrl, "remotePath"));
+                Assertions.assertThat(Files.readAllBytes(remoteFile)).isEqualTo(payload);
             }
         } finally {
             deleteTree(tmp);
