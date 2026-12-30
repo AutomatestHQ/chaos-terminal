@@ -9,9 +9,15 @@ let package = Package(
     ],
     products: [
         .library(name: "CaliberTerminalKit", targets: ["CaliberTerminalKit"]),
+        .library(name: "ChaosTerminalApp", targets: ["ChaosTerminalApp"]),
     ],
     targets: [
         .target(name: "CaliberTerminalKit", path: "Sources"),
+        .target(
+            name: "ChaosTerminalApp",
+            dependencies: ["CaliberTerminalKit"],
+            path: "App/ChaosTerminalApp"
+        ),
         .testTarget(
             name: "CaliberTerminalKitTests",
             dependencies: ["CaliberTerminalKit"],

@@ -93,8 +93,12 @@ jobs:
             scripts/terminal_micro_motion_and_a11y_gate.py \
             scripts/test_terminal_micro_motion_and_a11y_gate.py \
             scripts/ci/check_caliber_v21_terminal_ux.py \
-            scripts/test_check_caliber_v21_terminal_ux.py
-          bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh scripts/install-chaos-autostart.sh scripts/mvn_retry.sh
+            scripts/test_check_caliber_v21_terminal_ux.py \
+            scripts/ci/check_xtool_ios_bundle.py \
+            scripts/test_check_xtool_ios_bundle.py \
+            scripts/install_and_sign.py \
+            scripts/test_install_and_sign.py
+          bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh scripts/install-chaos-autostart.sh scripts/install_companion_and_mobile.sh scripts/mvn_retry.sh
           python scripts/test_retro_ledger.py
           python scripts/test_ci_governance_gate.py
           python scripts/test_install_autostart.py
@@ -115,6 +119,9 @@ jobs:
           python scripts/test_terminal_micro_motion_and_a11y_gate.py
           python scripts/test_check_caliber_v21_terminal_ux.py
           python scripts/ci/check_caliber_v21_terminal_ux.py
+          python scripts/test_check_xtool_ios_bundle.py
+          python scripts/ci/check_xtool_ios_bundle.py
+          python scripts/test_install_and_sign.py
           python scripts/ci_governance_gate.py --all
           python scripts/ci_neutrality_gate.py
 
@@ -214,6 +221,7 @@ jobs:
         run: |
           python scripts/test_provisioning_parity.py
           swift test --package-path apple-client/CaliberTerminalKit
+          swift build --package-path apple-client/CaliberTerminalKit --target ChaosTerminalApp
 
       - name: Publish CI & Security Proof Metrics to Job Summary
         run: |
@@ -369,9 +377,39 @@ jobs:
             /usr/bin/python3 scripts/test_terminal_micro_motion_and_a11y_gate.py
           fi
 
-      - name: Run Apple CaliberTerminalKit SwiftPM Tests on macOS
+      - name: Run Apple CaliberTerminalKit SwiftPM Tests & Advisory xtool .ipa Build on macOS
         run: |
+          python3 scripts/ci/check_xtool_ios_bundle.py
           swift test --package-path apple-client/CaliberTerminalKit
+          swift build --package-path apple-client/CaliberTerminalKit --target ChaosTerminalApp
+          xcrun -sdk iphoneos -show-sdk-path
+          XTOOL_ZIP="$RUNNER_TEMP/xtool.app.zip"
+          XTOOL_DIR="$RUNNER_TEMP/xtool-bin"
+          rm -rf "$XTOOL_DIR"
+          mkdir -p "$XTOOL_DIR"
+          curl -fsSL -o "$XTOOL_ZIP" "https://github.com/xtool-org/xtool/releases/download/1.27.0/xtool.app.zip"
+          printf '%s  %s\n' "cdb817bb7cb68dc625c077373ade66ba9e8b19bf42c511d82494a67de12091b3" "$XTOOL_ZIP" | shasum -a 256 -c -
+          ditto -xk "$XTOOL_ZIP" "$XTOOL_DIR"
+          XTOOL_BIN="$XTOOL_DIR/xtool.app/Contents/Resources/bin/xtool"
+          chmod +x "$XTOOL_BIN"
+          (
+            cd apple-client/CaliberTerminalKit
+            "$XTOOL_BIN" dev build -c release --ipa
+          )
+          IPA_SRC="apple-client/CaliberTerminalKit/xtool/ChaosTerminalApp.ipa"
+          test -f "$IPA_SRC"
+          python3 - "$IPA_SRC" << 'EOF'
+          import plistlib, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1], "r") as zf:
+              names = set(zf.namelist())
+              info = plistlib.loads(zf.read("Payload/ChaosTerminalApp.app/Info.plist"))
+              assert info.get("DTPlatformName") == "iphoneos", info.get("DTPlatformName")
+              assert info.get("CFBundleSupportedPlatforms") == ["iPhoneOS"], info.get("CFBundleSupportedPlatforms")
+              assert info.get("CFBundleIdentifier") == "io.shafthq.chaosterm.ios", info.get("CFBundleIdentifier")
+              exec_name = info.get("CFBundleExecutable")
+              assert exec_name and f"Payload/ChaosTerminalApp.app/{exec_name}" in names, exec_name
+          print("OK: Advisory macOS xtool .ipa verification passed")
+          EOF
 
       - name: Run Targeted macOS Server Regression Tests
         run: |

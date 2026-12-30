@@ -2,6 +2,12 @@
 target/
 build/
 dist/
+.build/
+.swiftpm/
+apple-client/CaliberTerminalKit/xtool/
+*.ipa
+*.xtoolsdk/
+Xcode*.xip
 .gradle/
 local.properties
 *.class

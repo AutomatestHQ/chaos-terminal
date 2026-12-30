@@ -374,6 +374,63 @@ class TestCtVersionCalver(unittest.TestCase):
         self.assertIn("python3 scripts/ct_version.py --embed-in-jar", wf_text)
         self.assertNotIn("jar uf ", wf_text)
         self.assertNotIn("jar-overlay", wf_text)
+        # Zero-secret macOS-15 xtool .ipa build job & CalVer plist stamping.
+        self.assertIn("build-ios-ipa:", wf_text)
+        self.assertIn("macos-15", wf_text)
+        self.assertIn("xtool dev build -c release --ipa", wf_text)
+        self.assertIn("--stamp-ios-plist", wf_text)
+
+    def test_stamp_ios_plist_calver_and_fail_closed_guards(self) -> None:
+        import plistlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plist_path = root / "Info.xtool.plist"
+            base_plist = {
+                "CFBundleDisplayName": "Chaos Terminal",
+                "CFBundleIdentifier": "io.shafthq.chaosterm.ios",
+                "CFBundleShortVersionString": "4.20260101.0",
+                "CFBundleVersion": "400000000",
+                "DTPlatformName": "iphoneos",
+            }
+            plist_path.write_bytes(plistlib.dumps(base_plist, fmt=plistlib.FMT_XML))
+
+            meta_path = root / "RELEASE_META.json"
+            meta_payload = {
+                "schema_version": 1,
+                "version": "4.20261230.2",
+                "release_tag": "v4.20261230.2",
+                "commit_sha": "a" * 40,
+                "commit_utc": "2026-12-30T12:00:00Z",
+                "android_version_code": ct_version.version_to_android_code("4.20261230.2"),
+            }
+            meta_path.write_text(json.dumps(meta_payload), encoding="utf-8")
+
+            res = ct_version.stamp_ios_plist(root, plist_path, meta_path)
+            self.assertEqual(res["CFBundleShortVersionString"], "4.20261230.2")
+            self.assertEqual(res["CFBundleVersion"], str(meta_payload["android_version_code"]))
+            loaded = plistlib.loads(plist_path.read_bytes())
+            self.assertEqual(loaded["CFBundleShortVersionString"], "4.20261230.2")
+            self.assertEqual(loaded["CFBundleVersion"], str(meta_payload["android_version_code"]))
+            self.assertEqual(loaded["DTPlatformName"], "iphoneos")
+
+            # Reject Xcode macro in plist
+            macro_plist = dict(base_plist, CFBundleShortVersionString="$(MARKETING_VERSION)")
+            plist_path.write_bytes(plistlib.dumps(macro_plist, fmt=plistlib.FMT_XML))
+            with self.assertRaisesRegex(ValueError, "Xcode"):
+                ct_version.stamp_ios_plist(root, plist_path, meta_path)
+
+            # Reject CFBundleExecutable in plist (owned by xtool)
+            exec_plist = dict(base_plist, CFBundleExecutable="ChaosTerminalApp")
+            plist_path.write_bytes(plistlib.dumps(exec_plist, fmt=plistlib.FMT_XML))
+            with self.assertRaisesRegex(ValueError, "CFBundleExecutable"):
+                ct_version.stamp_ios_plist(root, plist_path, meta_path)
+
+            # Reject missing or wrong DTPlatformName
+            wrong_plat = dict(base_plist, DTPlatformName="macosx")
+            plist_path.write_bytes(plistlib.dumps(wrong_plat, fmt=plistlib.FMT_XML))
+            with self.assertRaisesRegex(ValueError, "DTPlatformName"):
+                ct_version.stamp_ios_plist(root, plist_path, meta_path)
 
 
 if __name__ == "__main__":

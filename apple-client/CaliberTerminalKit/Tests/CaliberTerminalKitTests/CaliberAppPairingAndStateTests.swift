@@ -1,0 +1,122 @@
+import Foundation
+import XCTest
+@testable import CaliberTerminalKit
+
+final class CaliberAppPairingAndStateTests: XCTestCase {
+    private let sampleSpkiA = String(repeating: "a", count: 64)
+    private let sampleSpkiB = String(repeating: "b", count: 64)
+
+    func testPairingUriParserAcceptsValidLanAndRelayAndPersistsToKeychain() throws {
+        let uri = "chaosterm://pair?host=192.168.1.42&port=9443&spki=\(sampleSpkiA)&next_spki=\(sampleSpkiB)&relay=wss://relay.example.invalid/ws&name=DevBox&pref=auto"
+        let parsed = try CaliberPairingUriParser.parse(uri)
+        XCTAssertEqual(parsed.lanHost, "192.168.1.42")
+        XCTAssertEqual(parsed.lanPort, 9443)
+        XCTAssertEqual(parsed.currentSpkiSha256Hex, sampleSpkiA)
+        XCTAssertEqual(parsed.nextSpkiSha256Hex, sampleSpkiB)
+        XCTAssertEqual(parsed.internetEndpoint, "wss://relay.example.invalid/ws")
+        XCTAssertEqual(parsed.displayName, "DevBox")
+        XCTAssertEqual(parsed.endpointPreference, .auto)
+
+        let backend = CaliberInMemoryKeychainBackend()
+        let vault = CaliberKeychainVault(backend: backend)
+        XCTAssertEqual(vault.upsertProfile(parsed.toHostProfile(updatedAtEpochMs: 1234)), .saved)
+        if case .found(let profiles) = vault.loadProfiles() {
+            XCTAssertEqual(profiles.count, 1)
+            XCTAssertEqual(profiles[0].currentSpkiSha256Hex, sampleSpkiA)
+        } else {
+            XCTFail("Expected saved profile in Keychain vault")
+        }
+    }
+
+    func testPairingUriParserRejectsUnsafeAndPercentEncodedControlInputs() {
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse(""))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("https://pair?host=1.2.3.4&spki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4&port=99999&spki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4&port=+9443&spki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4&spki=deadbeef"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4&spki=\(sampleSpkiA)&relay=ws://insecure.invalid/ws"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4&spki=\(sampleSpkiA)&relay=wss://user:pass@example.com/ws"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4/evil&spki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4:8080&spki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=[::1]evil&spki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=a:b:c&spki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4&spki=\(sampleSpkiA)&name=%1B%5B31mFake"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4&spki=\(sampleSpkiA)&spki=\(sampleSpkiB)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4&spki&spki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4\n&spki=\(sampleSpkiA)"))
+        XCTAssertNoThrow(try CaliberPairingUriParser.parse("chaosterm://pair?host=[::1]&port=9443&spki=\(sampleSpkiA)"))
+    }
+
+    func testSudoGuardDefaultsOffAndDisablesOnWindows() {
+        var linux = CaliberSudoGuardPolicy(hostOs: .linux)
+        XCTAssertFalse(linux.allowSudo)
+        XCTAssertTrue(linux.isSupportedOnHost)
+        linux.setAllowSudo(true)
+        XCTAssertTrue(linux.allowSudo)
+
+        var windows = CaliberSudoGuardPolicy(hostOs: .windows, allowSudo: true)
+        XCTAssertFalse(windows.allowSudo)
+        XCTAssertFalse(windows.isSupportedOnHost)
+        windows.setAllowSudo(true)
+        XCTAssertFalse(windows.allowSudo)
+        XCTAssertTrue(windows.statusDescription.contains("Windows"))
+    }
+
+    func testCalVerVersionToCodeBijectionAndOverflowSafety() {
+        XCTAssertEqual(CaliberAppBundleVersion.versionToCode("4.20260101.0"), 400_000_000)
+        XCTAssertEqual(CaliberAppBundleVersion.versionToCode("4.20261230.1"), 400_363_001)
+        XCTAssertNil(CaliberAppBundleVersion.versionToCode("4.20260231.0"))
+        XCTAssertNil(CaliberAppBundleVersion.versionToCode("0.20261230.0"))
+        XCTAssertNil(CaliberAppBundleVersion.versionToCode("+4.20261230.0"))
+        XCTAssertNil(CaliberAppBundleVersion.versionToCode("04.20261230.0"))
+        XCTAssertNil(CaliberAppBundleVersion.versionToCode("4.20261230.01"))
+        XCTAssertNil(CaliberAppBundleVersion.versionToCode("999999999999.20261230.0"))
+
+        let ver = CaliberAppBundleVersion(versionName: "4.20261230.1", versionCode: "400363001")
+        XCTAssertEqual(ver.footerText, "Chaos Terminal v4.20261230.1 (400363001)")
+    }
+
+    func testSupportInfoXtoolPlistContractConsistency() throws {
+        let testFileUrl = URL(fileURLWithPath: #filePath)
+        let pkgRoot = testFileUrl
+            .deletingLastPathComponent() // CaliberTerminalKitTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // CaliberTerminalKit
+        let plistUrl = pkgRoot.appendingPathComponent("Support/Info.xtool.plist")
+        let data = try Data(contentsOf: plistUrl)
+        let rawText = String(decoding: data, as: UTF8.self)
+        XCTAssertFalse(rawText.contains("$("), "Info.xtool.plist must not contain Xcode $(...) macros")
+
+        let obj = try PropertyListSerialization.propertyList(from: data, format: nil)
+        guard let dict = obj as? [String: Any] else {
+            return XCTFail("Info.xtool.plist must decode to a dictionary")
+        }
+        XCTAssertEqual(dict["DTPlatformName"] as? String, "iphoneos")
+        XCTAssertEqual(dict["CFBundleSupportedPlatforms"] as? [String], ["iPhoneOS"])
+        XCTAssertEqual(dict["CFBundleDisplayName"] as? String, "Chaos Terminal")
+        XCTAssertEqual(dict["CFBundleIdentifier"] as? String, CaliberAppBundleVersion.iosBundleIdentifier)
+        XCTAssertNil(dict["CFBundleExecutable"], "CFBundleExecutable must be omitted so xtool sets it")
+
+        let ats = dict["NSAppTransportSecurity"] as? [String: Any]
+        XCTAssertEqual(ats?["NSAllowsArbitraryLoads"] as? Bool, false)
+        XCTAssertFalse((dict["NSCameraUsageDescription"] as? String ?? "").isEmpty)
+        XCTAssertFalse((dict["NSLocalNetworkUsageDescription"] as? String ?? "").isEmpty)
+
+        let shortVer = try XCTUnwrap(dict["CFBundleShortVersionString"] as? String)
+        let bundleVer = try XCTUnwrap(dict["CFBundleVersion"] as? String)
+        let expectedCode = try XCTUnwrap(CaliberAppBundleVersion.versionToCode(shortVer))
+        XCTAssertEqual(bundleVer, String(expectedCode))
+    }
+
+    func testBottomPinnedViewportBufferRespectsCap() {
+        var buf = CaliberTerminalViewportBuffer(maxLines: 50)
+        XCTAssertTrue(buf.isPinnedToBottom)
+        for i in 1...65 {
+            buf.append("line \(i)")
+        }
+        XCTAssertEqual(buf.lines.count, 50)
+        XCTAssertEqual(buf.lines.first?.text, "line 16")
+        XCTAssertEqual(buf.lines.last?.text, "line 65")
+        XCTAssertEqual(buf.latestLineId, 65)
+    }
+}
