@@ -1,6 +1,7 @@
 package io.shafthq.chaosterm.android;
 
 import io.shafthq.chaosterm.core.DeepLinkReviewUriValidator;
+import io.shafthq.chaosterm.core.FleetHostPeerContract;
 import io.shafthq.chaosterm.core.SingleQrPairingCodec;
 import io.shafthq.chaosterm.core.StrictJson;
 import java.net.InetAddress;
@@ -30,6 +31,7 @@ public final class ServerProfileStore {
     public static final String OS_LINUX = "linux";
     public static final String OS_MACOS = "macos";
     public static final String OS_WINDOWS = "windows";
+    public static final String OS_ANDROID = FleetHostPeerContract.OS_ANDROID;
     public static final String OS_LOCAL = "local";
 
     /** SHA-256 of empty bytes: the only compile-time unsealed placeholder SPKI value. */
@@ -55,7 +57,41 @@ public final class ServerProfileStore {
             String internetEndpoint,
             String serverSpkiSha256Hex,
             String nextServerSpkiSha256Hex,
-            long addedAtEpochMs) {
+            long addedAtEpochMs,
+            FleetHostPeerContract.HostKind hostKind,
+            FleetHostPeerContract.TransportState transportState,
+            boolean online,
+            boolean shizukuReady,
+            boolean ephemeralFleetPeer) {
+
+        public HostProfile(
+                String profileId,
+                String displayName,
+                String osFamily,
+                String lanHost,
+                int lanPort,
+                String internetEndpoint,
+                String serverSpkiSha256Hex,
+                String nextServerSpkiSha256Hex,
+                long addedAtEpochMs) {
+            this(
+                    profileId,
+                    displayName,
+                    osFamily,
+                    lanHost,
+                    lanPort,
+                    internetEndpoint,
+                    serverSpkiSha256Hex,
+                    nextServerSpkiSha256Hex,
+                    addedAtEpochMs,
+                    OS_ANDROID.equals(normalizeOsFamily(osFamily))
+                            ? FleetHostPeerContract.HostKind.ANDROID_FLEET_PEER
+                            : FleetHostPeerContract.HostKind.WORKSTATION,
+                    FleetHostPeerContract.TransportState.LAN_MTLS_DIRECT,
+                    true,
+                    false,
+                    false);
+        }
 
         public HostProfile {
             Objects.requireNonNull(profileId, "profileId");
@@ -80,6 +116,18 @@ public final class ServerProfileStore {
             if (addedAtEpochMs <= 0L) {
                 addedAtEpochMs = System.currentTimeMillis();
             }
+            if (hostKind == null) {
+                hostKind =
+                        OS_ANDROID.equals(osFamily)
+                                ? FleetHostPeerContract.HostKind.ANDROID_FLEET_PEER
+                                : FleetHostPeerContract.HostKind.WORKSTATION;
+            }
+            if (transportState == null) {
+                transportState =
+                        ephemeralFleetPeer
+                                ? FleetHostPeerContract.TransportState.OFFLINE
+                                : FleetHostPeerContract.TransportState.LAN_MTLS_DIRECT;
+            }
         }
     }
 
@@ -87,7 +135,9 @@ public final class ServerProfileStore {
     private final boolean lockedProductionBuild;
     private final String configuredDefaultSpkiHex;
     private final Map<String, HostProfile> profilesById = new LinkedHashMap<>();
+    private final Map<String, HostProfile> liveFleetPeersById = new LinkedHashMap<>();
     private String activeProfileId = "";
+    private String ephemeralActiveProfileId = "";
     private boolean profilesKeyReturnedNull = false;
     private boolean transientLockedStore = false;
 
@@ -200,9 +250,57 @@ public final class ServerProfileStore {
         }
     }
 
+    public synchronized void mergeLiveFleetPeers(List<FleetHostPeerContract.PeerHost> peers) {
+        liveFleetPeersById.clear();
+        if (peers != null) {
+            long now = System.currentTimeMillis();
+            for (FleetHostPeerContract.PeerHost peer : peers) {
+                if (peer == null) {
+                    continue;
+                }
+                if (profilesById.containsKey(peer.peerId())) {
+                    continue;
+                }
+                HostProfile profile =
+                        new HostProfile(
+                                peer.peerId(),
+                                peer.displayName(),
+                                OS_ANDROID,
+                                "",
+                                AndroidLockConfig.DEFAULT_CHAOS_PORT,
+                                "",
+                                "",
+                                "",
+                                now,
+                                peer.hostKind(),
+                                peer.transport(),
+                                peer.online(),
+                                peer.shizukuReady(),
+                                true);
+                liveFleetPeersById.put(profile.profileId(), profile);
+            }
+        }
+        if (!ephemeralActiveProfileId.isEmpty()
+                && !liveFleetPeersById.containsKey(ephemeralActiveProfileId)) {
+            ephemeralActiveProfileId = "";
+        }
+    }
+
+    private List<HostProfile> mergedProfilesLocked() {
+        List<HostProfile> merged =
+                new ArrayList<>(profilesById.size() + liveFleetPeersById.size());
+        merged.addAll(profilesById.values());
+        for (HostProfile peer : liveFleetPeersById.values()) {
+            if (!profilesById.containsKey(peer.profileId())) {
+                merged.add(peer);
+            }
+        }
+        return merged;
+    }
+
     public synchronized List<HostProfile> listProfiles() {
         ensureUnlockedForMutationLocked();
-        return Collections.unmodifiableList(new ArrayList<>(profilesById.values()));
+        return Collections.unmodifiableList(mergedProfilesLocked());
     }
 
     public synchronized Map<String, List<HostProfile>> listGroupedByOs() {
@@ -211,7 +309,8 @@ public final class ServerProfileStore {
         grouped.put("Linux", new ArrayList<>());
         grouped.put("macOS", new ArrayList<>());
         grouped.put("Windows", new ArrayList<>());
-        for (HostProfile p : profilesById.values()) {
+        grouped.put("Android", new ArrayList<>());
+        for (HostProfile p : mergedProfilesLocked()) {
             String bucket = osGroupLabel(p.osFamily());
             List<HostProfile> list = grouped.get(bucket);
             if (list == null) {
@@ -231,11 +330,18 @@ public final class ServerProfileStore {
 
     public synchronized HostProfile activeProfile() {
         ensureUnlockedForMutationLocked();
+        if (!ephemeralActiveProfileId.isEmpty()
+                && liveFleetPeersById.containsKey(ephemeralActiveProfileId)) {
+            return liveFleetPeersById.get(ephemeralActiveProfileId);
+        }
         if (!activeProfileId.isEmpty() && profilesById.containsKey(activeProfileId)) {
             return profilesById.get(activeProfileId);
         }
         if (!profilesById.isEmpty()) {
             return profilesById.values().iterator().next();
+        }
+        if (!liveFleetPeersById.isEmpty()) {
+            return liveFleetPeersById.values().iterator().next();
         }
         return null;
     }
@@ -249,12 +355,21 @@ public final class ServerProfileStore {
         if (!ensureUnlockedForMutationLocked()) {
             return false;
         }
-        if (profileId == null || !profilesById.containsKey(profileId.trim())) {
+        if (profileId == null) {
             return false;
         }
-        this.activeProfileId = profileId.trim();
-        persistLocked();
-        return true;
+        String key = profileId.trim();
+        if (profilesById.containsKey(key)) {
+            this.ephemeralActiveProfileId = "";
+            this.activeProfileId = key;
+            persistLocked();
+            return true;
+        }
+        if (liveFleetPeersById.containsKey(key)) {
+            this.ephemeralActiveProfileId = key;
+            return true;
+        }
+        return false;
     }
 
     public synchronized HostProfile findById(String profileId) {
@@ -262,7 +377,12 @@ public final class ServerProfileStore {
         if (profileId == null || profileId.trim().isEmpty()) {
             return null;
         }
-        return profilesById.get(profileId.trim());
+        String key = profileId.trim();
+        HostProfile persisted = profilesById.get(key);
+        if (persisted != null) {
+            return persisted;
+        }
+        return liveFleetPeersById.get(key);
     }
 
     public static String canonicalizeHost(String host) {
@@ -551,6 +671,7 @@ public final class ServerProfileStore {
             throw new IllegalStateException("Maximum paired host profile limit reached (" + MAX_PROFILES + ")");
         }
         profilesById.put(profile.profileId(), profile);
+        ephemeralActiveProfileId = "";
         activeProfileId = profile.profileId();
         persistLocked();
         return profile;
@@ -682,6 +803,7 @@ public final class ServerProfileStore {
         }
         String key = profileId.trim();
         profilesById.remove(key);
+        ephemeralActiveProfileId = "";
         if (key.equals(activeProfileId)) {
             activeProfileId =
                     profilesById.isEmpty() ? "" : profilesById.keySet().iterator().next();
@@ -719,17 +841,38 @@ public final class ServerProfileStore {
                 if (id.isEmpty()) {
                     continue;
                 }
+                String osFamily = normalizeOsFamily(asString(o.get("osFamily"), OS_LINUX));
+                boolean isAndroid = OS_ANDROID.equals(osFamily);
+                String rawKind = asString(o.get("hostKind"), "");
+                FleetHostPeerContract.HostKind hostKind =
+                        rawKind.isEmpty()
+                                ? (isAndroid
+                                        ? FleetHostPeerContract.HostKind.ANDROID_FLEET_PEER
+                                        : FleetHostPeerContract.HostKind.WORKSTATION)
+                                : FleetHostPeerContract.HostKind.fromWire(rawKind);
+                String rawTransport = asString(o.get("transportState"), "");
+                FleetHostPeerContract.TransportState transportState =
+                        rawTransport.isEmpty()
+                                ? FleetHostPeerContract.TransportState.LAN_MTLS_DIRECT
+                                : FleetHostPeerContract.TransportState.fromWire(rawTransport);
+                boolean online = asBoolean(o.get("online"), true);
+                boolean shizukuReady = asBoolean(o.get("shizukuReady"), false);
                 HostProfile profile =
                         new HostProfile(
                                 id,
                                 asString(o.get("displayName"), id),
-                                asString(o.get("osFamily"), OS_LINUX),
+                                osFamily,
                                 asString(o.get("lanHost"), ""),
                                 (int) asLong(o.get("lanPort"), AndroidLockConfig.DEFAULT_CHAOS_PORT),
                                 asString(o.get("internetEndpoint"), ""),
                                 asString(o.get("serverSpkiSha256Hex"), ""),
                                 asString(o.get("nextServerSpkiSha256Hex"), ""),
-                                asLong(o.get("addedAtEpochMs"), System.currentTimeMillis()));
+                                asLong(o.get("addedAtEpochMs"), System.currentTimeMillis()),
+                                hostKind,
+                                transportState,
+                                online,
+                                shizukuReady,
+                                false);
                 profilesById.put(profile.profileId(), profile);
             }
         } catch (IllegalArgumentException ignored) {
@@ -764,6 +907,12 @@ public final class ServerProfileStore {
             sb.append(",\"nextServerSpkiSha256Hex\":");
             StrictJson.appendEscapedString(sb, p.nextServerSpkiSha256Hex());
             sb.append(",\"addedAtEpochMs\":").append(p.addedAtEpochMs());
+            sb.append(",\"hostKind\":");
+            StrictJson.appendEscapedString(sb, p.hostKind().name());
+            sb.append(",\"transportState\":");
+            StrictJson.appendEscapedString(sb, p.transportState().name());
+            sb.append(",\"online\":").append(p.online());
+            sb.append(",\"shizukuReady\":").append(p.shizukuReady());
             sb.append('}');
         }
         sb.append("]}");
@@ -777,6 +926,10 @@ public final class ServerProfileStore {
 
     private static long asLong(Object v, long fallback) {
         return (v instanceof Number n) ? n.longValue() : fallback;
+    }
+
+    private static boolean asBoolean(Object v, boolean fallback) {
+        return (v instanceof Boolean b) ? b.booleanValue() : fallback;
     }
 
     public static String deriveProfileId(String host, String spkiHex) {
@@ -802,6 +955,9 @@ public final class ServerProfileStore {
         if (OS_WINDOWS.equals(norm)) {
             return "Windows";
         }
+        if (OS_ANDROID.equals(norm)) {
+            return "Android";
+        }
         if (OS_LOCAL.equals(norm)) {
             return "Local Device";
         }
@@ -810,6 +966,9 @@ public final class ServerProfileStore {
 
     public static String normalizeOsFamily(String raw) {
         String s = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+        if (OS_ANDROID.equals(s)) {
+            return OS_ANDROID;
+        }
         if ("macos".equals(s) || "darwin".equals(s) || "mac".equals(s)) {
             return OS_MACOS;
         }

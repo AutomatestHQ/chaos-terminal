@@ -1556,6 +1556,9 @@ public final class VerticalTabDrawerView extends FrameLayout {
         if (activeProfile == null) {
             return "LOCAL · This device";
         }
+        if (ServerProfileStore.OS_ANDROID.equals(activeProfile.osFamily())) {
+            return "ANDROID · " + activeProfile.displayName();
+        }
         return "LOCAL · " + activeProfile.displayName();
     }
 
@@ -1572,6 +1575,12 @@ public final class VerticalTabDrawerView extends FrameLayout {
             ServerProfileStore.HostProfile profile, boolean active) {
         if (profile == null) {
             return "";
+        }
+        if (profile.ephemeralFleetPeer()) {
+            String prefix = (active || profile.online()) ? "● " : "○ ";
+            String badge = profile.transportState().badgeLabel();
+            String shizukuSuffix = profile.shizukuReady() ? " · Shizuku" : "";
+            return prefix + profile.displayName() + " · " + badge + shizukuSuffix;
         }
         String prefix = active ? "● " : "○ ";
         return profile.lanHost().isEmpty()

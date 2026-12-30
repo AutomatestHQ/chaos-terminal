@@ -6,7 +6,9 @@ import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -14,7 +16,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.ActionMode;
+import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -26,6 +30,7 @@ import android.view.WindowInsets;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
@@ -33,6 +38,7 @@ import io.shafthq.chaosterm.android.TerminalSessionDiskCache.KeepaliveProfile;
 import io.shafthq.chaosterm.core.AguiInterruptEnvelope;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
 import io.shafthq.chaosterm.core.DeepLinkReviewUriValidator;
+import io.shafthq.chaosterm.core.FleetHostPeerContract;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import io.shafthq.chaosterm.core.Osc52ClipboardArbiter;
 import io.shafthq.chaosterm.core.TerminalHyperlinkSupport;
@@ -206,6 +212,11 @@ public final class MainActivity extends Activity
     private ActionMode activeActionMode = null;
     private Object backInvokedCallbackObj = null;
     private boolean backInvokedRegistered = false;
+    private long lastBackHandledElapsedMs = -1L;
+    private boolean exitBackArmed = false;
+    private long exitBackArmedElapsedMs = -1L;
+    private TextView floatingExitToastView = null;
+    private final Runnable hideFloatingExitToastRunnable = this::hideFloatingExitToast;
 
     private FrameLayout rootInsetsContainer;
     private View permissionDeniedView;
@@ -481,6 +492,7 @@ public final class MainActivity extends Activity
             setContentView(rootInsetsContainer);
             installWindowInsetsHandling();
             syncDynamicPredictiveBackRegistration();
+            publishProcessStateSummary();
 
             if (pendingLocalLink != null) {
                 DeepLinkReviewUriValidator.LocalLink launchLocal = pendingLocalLink;
@@ -1013,6 +1025,7 @@ public final class MainActivity extends Activity
         OverlayInspectorSheet.clearLive(overlayInspectorDialog);
         overlayInspectorDialog = null;
         activeActionMode = null;
+        mainHandler.removeCallbacks(hideFloatingExitToastRunnable);
         unregisterPredictiveBackIfRegistered();
         if (terminalAdapter != null) {
             terminalAdapter.attachListView(null);
@@ -1043,16 +1056,7 @@ public final class MainActivity extends Activity
     @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
-        if (verticalTabDrawer != null && verticalTabDrawer.isOverlayDrawerOpen()) {
-            verticalTabDrawer.closeDrawer();
-            return;
-        }
-        if (copySheetController != null && copySheetController.isFindInScrollbackOpen()) {
-            copySheetController.closeFindInScrollback();
-            syncDynamicPredictiveBackRegistration();
-            return;
-        }
-        super.onBackPressed();
+        handleUnifiedBackNavigation();
     }
 
     @Override
@@ -1060,25 +1064,147 @@ public final class MainActivity extends Activity
         syncDynamicPredictiveBackRegistration();
     }
 
+    private CaliberBackNavAndForensicsHelper.SurfaceState currentBackSurfaceState() {
+        if (activeModalDialog != null && activeModalDialog.isShowing()) {
+            return CaliberBackNavAndForensicsHelper.SurfaceState.MODAL_SHEET;
+        }
+        if (verticalTabDrawer != null && verticalTabDrawer.isOverlayDrawerOpen()) {
+            return CaliberBackNavAndForensicsHelper.SurfaceState.SESSION_DRAWER;
+        }
+        if (copySheetController != null && copySheetController.isFindInScrollbackOpen()) {
+            return CaliberBackNavAndForensicsHelper.SurfaceState.FIND_IN_SCROLLBACK;
+        }
+        return CaliberBackNavAndForensicsHelper.SurfaceState.TERMINAL_ROOT;
+    }
+
+    private void handleUnifiedBackNavigation() {
+        long nowMs = SystemClock.elapsedRealtime();
+        CaliberBackNavAndForensicsHelper.SurfaceState surface = currentBackSurfaceState();
+        CaliberBackNavAndForensicsHelper.BackDecision decision =
+                CaliberBackNavAndForensicsHelper.evaluateBackSwipe(
+                        surface,
+                        nowMs,
+                        lastBackHandledElapsedMs,
+                        exitBackArmed,
+                        exitBackArmedElapsedMs);
+        if (decision.action() == CaliberBackNavAndForensicsHelper.BackAction.IGNORED_DEDUP) {
+            return;
+        }
+        lastBackHandledElapsedMs = nowMs;
+        exitBackArmed = decision.nextExitArmed();
+        exitBackArmedElapsedMs = decision.nextExitArmedAtMs();
+        switch (decision.action()) {
+            case POP_MODAL_SHEET:
+                hideFloatingExitToast();
+                if (activeModalDialog != null) {
+                    try {
+                        activeModalDialog.dismiss();
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                break;
+            case CLOSE_SESSION_DRAWER:
+                hideFloatingExitToast();
+                if (verticalTabDrawer != null && verticalTabDrawer.isOverlayDrawerOpen()) {
+                    verticalTabDrawer.closeDrawer();
+                }
+                break;
+            case CLOSE_FIND_IN_SCROLLBACK:
+                hideFloatingExitToast();
+                if (copySheetController != null && copySheetController.isFindInScrollbackOpen()) {
+                    copySheetController.closeFindInScrollback();
+                }
+                break;
+            case SHOW_FLOATING_EXIT_TOAST:
+                showFloatingExitToast();
+                break;
+            case EXIT_APP:
+                hideFloatingExitToast();
+                finish();
+                break;
+            default:
+                break;
+        }
+        syncDynamicPredictiveBackRegistration();
+    }
+
+    private void showFloatingExitToast() {
+        if (floatingExitToastView == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        styleFloatingExitToast();
+        floatingExitToastView.setVisibility(View.VISIBLE);
+        floatingExitToastView.bringToFront();
+        mainHandler.removeCallbacks(hideFloatingExitToastRunnable);
+        mainHandler.postDelayed(
+                hideFloatingExitToastRunnable,
+                CaliberBackNavAndForensicsHelper.EXIT_CONFIRM_WINDOW_MS);
+    }
+
+    private void hideFloatingExitToast() {
+        mainHandler.removeCallbacks(hideFloatingExitToastRunnable);
+        if (floatingExitToastView != null) {
+            floatingExitToastView.setVisibility(View.GONE);
+        }
+    }
+
+    private void styleFloatingExitToast() {
+        if (floatingExitToastView == null) {
+            return;
+        }
+        boolean dark = !currentPalette().isLight;
+        float density = getResources().getDisplayMetrics().density;
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(
+                Color.parseColor(CaliberBackNavAndForensicsHelper.floatingExitToastSurfaceHex(dark)));
+        bg.setCornerRadius(Math.round(999f * density));
+        bg.setStroke(
+                Math.max(1, Math.round(density)),
+                Color.parseColor(CaliberBackNavAndForensicsHelper.floatingExitToastBorderHex(dark)));
+        floatingExitToastView.setBackground(bg);
+        floatingExitToastView.setTextColor(
+                Color.parseColor(CaliberBackNavAndForensicsHelper.floatingExitToastTextHex(dark)));
+        String dotHex = CaliberBackNavAndForensicsHelper.floatingExitToastDotHex(dark);
+        String msg = "● Swipe back again to exit";
+        android.text.SpannableString span = new android.text.SpannableString(msg);
+        span.setSpan(
+                new android.text.style.ForegroundColorSpan(Color.parseColor(dotHex)),
+                0,
+                1,
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        floatingExitToastView.setText(span);
+    }
+
+    private void publishProcessStateSummary() {
+        String sessionTag =
+                (activeSessionId != null && !activeSessionId.trim().isEmpty())
+                        ? (LocalDeviceShellSession.isLocalSessionId(activeSessionId)
+                                ? "local"
+                                : "remote")
+                        : "none";
+        String themeTag = (themeMode != null) ? themeMode.name() : "system";
+        int cols =
+                (viewportController != null && viewportController.isViewportMeasured())
+                        ? viewportController.basePhoneCols()
+                        : 80;
+        int rows =
+                (viewportController != null && viewportController.isViewportMeasured())
+                        ? viewportController.basePhoneRows()
+                        : 24;
+        CaliberBackNavAndForensicsHelper.publishProcessStateSummary(
+                this, sessionTag, themeTag, cols, rows);
+    }
+
     private void syncDynamicPredictiveBackRegistration() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             return;
         }
-        boolean shouldIntercept =
-                verticalTabDrawer != null && verticalTabDrawer.isOverlayDrawerOpen();
-        if (shouldIntercept && !backInvokedRegistered) {
-            OnBackInvokedCallback cb =
-                    () -> {
-                        if (verticalTabDrawer != null && verticalTabDrawer.isOverlayDrawerOpen()) {
-                            verticalTabDrawer.closeDrawer();
-                        }
-                    };
+        if (!backInvokedRegistered && !isFinishing() && !isDestroyed()) {
+            OnBackInvokedCallback cb = this::handleUnifiedBackNavigation;
             getOnBackInvokedDispatcher()
                     .registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
             this.backInvokedCallbackObj = cb;
             this.backInvokedRegistered = true;
-        } else if (!shouldIntercept && backInvokedRegistered) {
-            unregisterPredictiveBackIfRegistered();
         }
     }
 
@@ -1407,6 +1533,26 @@ public final class MainActivity extends Activity
                             }
                         });
         emergencyStopController.attach(workspaceOverlayRoot);
+        floatingExitToastView = new TextView(this);
+        floatingExitToastView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        floatingExitToastView.setSingleLine(true);
+        floatingExitToastView.setEllipsize(TextUtils.TruncateAt.END);
+        floatingExitToastView.setGravity(Gravity.CENTER);
+        floatingExitToastView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        float exitToastDensity = getResources().getDisplayMetrics().density;
+        int exitPadH = Math.round(16f * exitToastDensity);
+        int exitPadV = Math.round(10f * exitToastDensity);
+        floatingExitToastView.setPadding(exitPadH, exitPadV, exitPadH, exitPadV);
+        floatingExitToastView.setElevation(Math.round(8f * exitToastDensity));
+        floatingExitToastView.setVisibility(View.GONE);
+        styleFloatingExitToast();
+        FrameLayout.LayoutParams exitToastLp =
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        exitToastLp.bottomMargin = Math.round(88f * exitToastDensity);
+        workspaceOverlayRoot.addView(floatingExitToastView, exitToastLp);
         voicePttController =
                 new VoicePttController(
                         () ->
@@ -1912,6 +2058,7 @@ public final class MainActivity extends Activity
         resyncViewportSnapshotIfNeeded(selected, wsReadyForResync);
         keyDockController.ensureEditorFocusedForModifierChord();
         persistWorkspacePrefsAsync();
+        publishProcessStateSummary();
     }
 
     private void commitSessionBufferBeforeSwitch(TerminalSessionModel target) {
@@ -1995,6 +2142,55 @@ public final class MainActivity extends Activity
         if (profile == null || serverProfileStore == null || wsClient == null) {
             return;
         }
+        if (profile.ephemeralFleetPeer()) {
+            if (!wsClient.isAuthenticated()) {
+                if (verticalTabDrawer != null) {
+                    verticalTabDrawer.renderHostProfiles(
+                            serverProfileStore.listGroupedByOs(),
+                            serverProfileStore.activeProfileId());
+                }
+                Toast.makeText(
+                                this,
+                                "Connect to paired workstation before opening "
+                                        + profile.displayName(),
+                                Toast.LENGTH_SHORT)
+                        .show();
+                refreshActiveSessionViewport(true, true);
+                return;
+            }
+            if (!profile.online()) {
+                if (verticalTabDrawer != null) {
+                    verticalTabDrawer.renderHostProfiles(
+                            serverProfileStore.listGroupedByOs(),
+                            serverProfileStore.activeProfileId());
+                }
+                Toast.makeText(
+                                this,
+                                "Android host is currently offline",
+                                Toast.LENGTH_SHORT)
+                        .show();
+                refreshActiveSessionViewport(true, true);
+                return;
+            }
+            serverProfileStore.setActiveProfile(profile.profileId());
+            if (verticalTabDrawer != null) {
+                verticalTabDrawer.renderHostProfiles(
+                        serverProfileStore.listGroupedByOs(),
+                        serverProfileStore.activeProfileId());
+            }
+            refreshActiveSessionViewport(true, true);
+            int spawnCols =
+                    (viewportController != null && viewportController.isViewportMeasured())
+                            ? viewportController.basePhoneCols()
+                            : 80;
+            int spawnRows =
+                    (viewportController != null && viewportController.isViewportMeasured())
+                            ? viewportController.basePhoneRows()
+                            : 24;
+            wsClient.startRemoteAndroidSession(
+                    profile, "Android · " + profile.displayName(), spawnCols, spawnRows);
+            return;
+        }
         serverProfileStore.setActiveProfile(profile.profileId());
         wsClient.switchTargetHostProfile(profile);
         if (verticalTabDrawer != null) {
@@ -2003,6 +2199,18 @@ public final class MainActivity extends Activity
                     serverProfileStore.activeProfileId());
         }
         refreshActiveSessionViewport(true, true);
+    }
+
+    @Override
+    public void onFleetHostsSnapshot(List<FleetHostPeerContract.PeerHost> peers) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (serverProfileStore != null && verticalTabDrawer != null) {
+            verticalTabDrawer.renderHostProfiles(
+                    serverProfileStore.listGroupedByOs(),
+                    serverProfileStore.activeProfileId());
+        }
     }
 
     private void openLocalTerminalFromDeepLink(final DeepLinkReviewUriValidator.LocalLink link) {
@@ -2147,7 +2355,9 @@ public final class MainActivity extends Activity
         resyncActiveViewportSnapshotIfNeeded();
         if (wsClient != null) {
             wsClient.requestServerHealth();
+            wsClient.requestFleetHosts();
         }
+        publishProcessStateSummary();
         if (richFilePasteController != null) richFilePasteController.flushPendingSharedFilesIfConnected();
         keyDockController.ensureEditorFocusedForModifierChord();
         ListView lv = viewportController.terminalListView();
@@ -2888,6 +3098,9 @@ public final class MainActivity extends Activity
         }
         if (emergencyStopController != null) {
             emergencyStopController.applyPalette(pal);
+        }
+        if (floatingExitToastView != null) {
+            styleFloatingExitToast();
         }
         authScreensController.applyTheme(pal);
         viewportController.applyTheme(pal);

@@ -1072,6 +1072,14 @@ public final class ChaosDaemonMain {
         json =
                 MobileOverlayInspectors.includePublishedDiffState(
                         json, CompanionHudLiveSource.readPublishedOverlayJson(env));
+        String modelLifecycleJson = CompanionHudLiveSource.readModelLifecycleFrameJson(env);
+        if (modelLifecycleJson != null && json.endsWith("}")) {
+            json =
+                    json.substring(0, json.length() - 1)
+                            + ",\"model_lifecycle\":"
+                            + modelLifecycleJson
+                            + "}";
+        }
         String redacted = io.shafthq.chaosterm.core.SensitiveTokenRedactor.redact(json);
         out.println(redacted.equals(json) ? json : redacted);
         return exit;
