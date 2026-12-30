@@ -421,7 +421,7 @@ struct ChaosTerminalRootView: View {
     @ViewBuilder
     private func pairingUriField(pal: CaliberPalette) -> some View {
         let base = TextField(
-            "chaosterm://pair?host=192.168.1.10&port=9443&spki=...",
+            CaliberPairingUriParser.defaultPlaceholderUri,
             text: $model.pairingUriInput
         )
         .font(.system(size: 13, design: .monospaced))

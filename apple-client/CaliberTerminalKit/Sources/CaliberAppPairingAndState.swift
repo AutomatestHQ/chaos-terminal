@@ -54,6 +54,10 @@ public struct CaliberPairingUri: Sendable, Equatable {
 public enum CaliberPairingUriParser {
     public static let maxUriChars = 2048
     public static let defaultLanPort = 9443
+    /// RFC 5737 TEST-NET-1 documentation placeholder IP (never RFC 1918 LAN IP in UI prompts).
+    public static let defaultPlaceholderHost = "192.0.2.10"
+    public static let defaultPlaceholderUri =
+        "chaosterm://pair?host=\(defaultPlaceholderHost)&port=\(defaultLanPort)&spki=..."
 
     public enum ParseError: Error, Equatable, Sendable {
         case emptyOrTooLong

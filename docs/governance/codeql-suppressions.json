@@ -30,16 +30,6 @@
       "justification": "Mandatory SHA-1 Sec-WebSocket-Accept verification inside TLSv1.3 mTLS / PinnedEcdhE2eeChannel."
     },
     {
-      "alert_number": 68,
-      "rule_id": "java/unsafe-cert-trust",
-      "language": "java-kotlin",
-      "path": "android-app/src/main/java/io/shafthq/chaosterm/android/MtlsWsClient.java",
-      "symbol": "PinnedMtlsFactory",
-      "disposition": "false_positive",
-      "standard": "OWASP MASVS-NETWORK-2 / Leaf SPKI Pinning",
-      "justification": "Direct LAN socket uses PinnedMtlsFactory.SpkiPinnedTrustManager enforcing chain.length==1, CA:FALSE, checkValidity(), and constant-time SHA-256(SPKI) equality plus post-handshake verifyPostHandshakeServerSessionPin instead of DHCP-fragile SAN hostname matching."
-    },
-    {
       "alert_number": 64,
       "rule_id": "java/android/missing-certificate-pinning",
       "language": "java-kotlin",

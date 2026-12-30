@@ -8,6 +8,7 @@ on:
     paths:
       - ".github/workflows/ios-simulator-demo.yml"
       - "apple-client/**"
+      - "scripts/ci/verify_ios_demo_video.py"
 
 permissions:
   contents: read
@@ -157,11 +158,12 @@ jobs:
           codesign --force --sign - "$APP_DIR"
           file "$APP_DIR/ChaosTerminalApp"
 
-      - name: Boot iPhone Simulator, Launch App & Capture Demo Frames
+      - name: Boot iPhone Simulator, Launch App & Capture Demo Video
         run: |
           set -euo pipefail
           WORK_DIR="$RUNNER_TEMP/ios-sim-demo"
           APP_DIR="$WORK_DIR/build/ChaosTerminalApp.app"
+          RAW_MP4="$WORK_DIR/ios-demo-raw.mp4"
           FRAMES_DIR="$WORK_DIR/frames"
           OUT_DIR="$WORK_DIR/out"
           mkdir -p "$FRAMES_DIR" "$OUT_DIR"
@@ -234,62 +236,87 @@ jobs:
 
           xcrun simctl install "$UDID" "$APP_DIR"
           sleep 2
-          SIMCTL_CHILD_CHAOS_DEMO_TOUR=1 xcrun simctl launch "$UDID" io.shafthq.chaosterm.ios
-          sleep 0.9
 
-          python3 - "$UDID" "$FRAMES_DIR" << 'EOF'
-          import hashlib, pathlib, subprocess, sys, time
+          # Record continuous H.264 MP4 via simctl io recordVideo managed by Python so SIGINT is
+          # explicitly restored to SIG_DFL (non-interactive bash backgrounding sets SIG_IGN on SIGINT),
+          # preventing ignored SIGINT / truncated MP4s on macos-15.
+          python3 - "$UDID" "$RAW_MP4" << 'EOF'
+          import os, signal, subprocess, sys, time
 
           udid = sys.argv[1]
-          frames_dir = pathlib.Path(sys.argv[2])
-          total_frames = 48
-          cadence_sec = 0.25
-          start = time.monotonic()
-          digests = []
+          raw_mp4 = sys.argv[2]
+          simctl_bin = subprocess.check_output(["xcrun", "--find", "simctl"], text=True).strip()
 
-          for idx in range(1, total_frames + 1):
-              target = start + (idx - 1) * cadence_sec
-              wait = target - time.monotonic()
-              if wait > 0:
-                  time.sleep(wait)
-              frame_path = frames_dir / f"frame_{idx:04d}.png"
+          def _restore_sigint() -> None:
+              signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+          rec = subprocess.Popen(
+              [simctl_bin, "io", udid, "recordVideo", "--codec=h264", "--force", raw_mp4],
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+              text=True,
+              preexec_fn=_restore_sigint,
+          )
+          launch_ok = False
+          try:
+              time.sleep(1.0)
+              early_rc = rec.poll()
+              if early_rc is not None:
+                  out, err = rec.communicate(timeout=5)
+                  raise SystemExit(
+                      f"ERROR: simctl io recordVideo exited prematurely before app launch (rc={early_rc}): {(err or out).strip()}"
+                  )
+              env = os.environ.copy()
+              env["SIMCTL_CHILD_CHAOS_DEMO_TOUR"] = "1"
               subprocess.run(
-                  ["xcrun", "simctl", "io", udid, "screenshot", "--type=png", str(frame_path)],
+                  [simctl_bin, "launch", udid, "io.shafthq.chaosterm.ios"],
                   check=True,
-                  stdout=subprocess.DEVNULL,
+                  env=env,
               )
-              raw = frame_path.read_bytes()
-              if len(raw) < 10_000:
-                  raise SystemExit(f"ERROR: Captured frame {frame_path.name} unexpectedly small ({len(raw)} bytes)")
-              digests.append(hashlib.sha256(raw).hexdigest())
+              launch_ok = True
+              # Tour sleeps sum to ~11.7s after SwiftUI .task starts; 16s provides cold-launch headroom
+              # so the final pairing sheet (RFC 5737 192.0.2.10) is always captured.
+              time.sleep(16.0)
+          finally:
+              if rec.poll() is None:
+                  try:
+                      rec.send_signal(signal.SIGINT)
+                  except ProcessLookupError:
+                      pass
+                  try:
+                      out, err = rec.communicate(timeout=15)
+                  except subprocess.TimeoutExpired:
+                      rec.kill()
+                      rec.communicate(timeout=5)
+                      if launch_ok:
+                          raise SystemExit("ERROR: simctl io recordVideo did not finalize within 15s after SIGINT")
+              else:
+                  out, err = rec.communicate(timeout=5)
 
-          unique_frames = len(set(digests))
-          print(f"Captured {total_frames} PNG frames ({unique_frames} unique visual states).")
-          if unique_frames < 5:
+          rc = rec.returncode
+          if rc not in (0, -signal.SIGINT, 130):
               raise SystemExit(
-                  f"ERROR: Expected animated demo with >= 5 distinct visual states, got {unique_frames}"
+                  f"ERROR: simctl io recordVideo exited with unexpected status {rc}: {(err or out).strip()}"
               )
+          print(f"recordVideo finalized cleanly after SIGINT (status={rc})")
           EOF
 
-          ffmpeg -y -i "$FRAMES_DIR/frame_0002.png" \
-            -vf "scale=540:-1:flags=lanczos" \
-            -frames:v 1 "$OUT_DIR/ios-preview.png"
+          # Fail-closed validation: valid MP4 video stream, duration >= 4s, portrait simulator resolution,
+          # >= 5 distinct visual states, and bounded valid GIF + preview PNG.
+          python3 scripts/ci/verify_ios_demo_video.py \
+            --video "$RAW_MP4" \
+            --frames-dir "$FRAMES_DIR" \
+            --out-dir "$OUT_DIR" \
+            --min-duration 4.0 \
+            --min-width 300 \
+            --min-height 600 \
+            --min-unique-frames 5 \
+            --min-frame-bytes 10000 \
+            --fps 4 \
+            --max-gif-bytes 1572864
 
-          ffmpeg -y -framerate 4 -i "$FRAMES_DIR/frame_%04d.png" \
-            -vf "scale=360:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle" \
-            -loop 0 "$OUT_DIR/ios-demo.gif"
-
-          GIF_BYTES="$(wc -c < "$OUT_DIR/ios-demo.gif" | tr -d ' ')"
-          if [ "$GIF_BYTES" -gt 1572864 ]; then
-            echo "Initial GIF is ${GIF_BYTES} bytes (> 1.5 MiB); re-encoding compact variant..."
-            ffmpeg -y -framerate 4 -i "$FRAMES_DIR/frame_%04d.png" \
-              -vf "scale=320:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=96:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle" \
-              -loop 0 "$OUT_DIR/ios-demo.gif"
-            GIF_BYTES="$(wc -c < "$OUT_DIR/ios-demo.gif" | tr -d ' ')"
-          fi
-
-          ls -lh "$OUT_DIR/ios-demo.gif" "$OUT_DIR/ios-preview.png"
-          test "$GIF_BYTES" -le 1572864
+          ls -lh "$RAW_MP4" "$OUT_DIR/ios-demo.gif" "$OUT_DIR/ios-preview.png"
+          test -s "$OUT_DIR/ios-demo.gif"
           test -s "$OUT_DIR/ios-preview.png"
 
       - name: Upload iOS Simulator Demo Artifact

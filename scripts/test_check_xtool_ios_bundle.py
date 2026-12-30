@@ -80,6 +80,21 @@ class CheckXtoolIosBundleTests(unittest.TestCase):
             errs = gate.validate(root)
             self.assertTrue(any("CFBundleVersion" in e for e in errs), errs)
 
+    def test_rfc1918_placeholder_in_app_swift_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_apple_fixture(pathlib.Path(tmp))
+            app = root / gate.APP_MAIN_SWIFT
+            app.write_text(
+                app.read_text(encoding="utf-8").replace(
+                    "CaliberPairingUriParser.defaultPlaceholderUri",
+                    '"chaosterm://pair?host=192.168.1.10&port=9443&spki=..."',
+                ),
+                encoding="utf-8",
+            )
+            errs = gate.validate(root)
+            self.assertTrue(any("192.168.1.10" in e for e in errs), errs)
+            self.assertTrue(any("defaultPlaceholderUri" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()

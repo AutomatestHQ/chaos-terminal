@@ -28,6 +28,36 @@ final class CaliberAppPairingAndStateTests: XCTestCase {
         }
     }
 
+    func testDefaultPlaceholderHostUsesRfc5737AndAppContainsNoRfc1918Literals() throws {
+        XCTAssertEqual(CaliberPairingUriParser.defaultPlaceholderHost, "192.0.2.10")
+        XCTAssertEqual(
+            CaliberPairingUriParser.defaultPlaceholderUri,
+            "chaosterm://pair?host=192.0.2.10&port=9443&spki=..."
+        )
+        let samplePlaceholderUri =
+            "chaosterm://pair?host=\(CaliberPairingUriParser.defaultPlaceholderHost)&port=\(CaliberPairingUriParser.defaultLanPort)&spki=\(sampleSpkiA)"
+        let parsed = try CaliberPairingUriParser.parse(samplePlaceholderUri)
+        XCTAssertEqual(parsed.lanHost, "192.0.2.10")
+        XCTAssertEqual(parsed.lanPort, 9443)
+
+        let testFileUrl = URL(fileURLWithPath: #filePath)
+        let pkgRoot = testFileUrl
+            .deletingLastPathComponent() // CaliberTerminalKitTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // CaliberTerminalKit
+        let appSwiftUrl = pkgRoot.appendingPathComponent("App/ChaosTerminalApp/ChaosTerminalApp.swift")
+        let appSwiftText = try String(contentsOf: appSwiftUrl, encoding: .utf8)
+        XCTAssertTrue(
+            appSwiftText.contains("CaliberPairingUriParser.defaultPlaceholderUri"),
+            "ChaosTerminalApp.swift must use CaliberPairingUriParser.defaultPlaceholderUri"
+        )
+        let rfc1918Pattern = #"\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b"#
+        XCTAssertNil(
+            appSwiftText.range(of: rfc1918Pattern, options: .regularExpression),
+            "ChaosTerminalApp.swift must not contain RFC 1918 placeholder IP literals"
+        )
+    }
+
     func testPairingUriParserRejectsUnsafeAndPercentEncodedControlInputs() {
         XCTAssertThrowsError(try CaliberPairingUriParser.parse(""))
         XCTAssertThrowsError(try CaliberPairingUriParser.parse("https://pair?host=1.2.3.4&spki=\(sampleSpkiA)"))

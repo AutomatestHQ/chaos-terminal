@@ -523,7 +523,14 @@ public class PinnedMtlsTrustManagerTest {
 
             try (SSLSocket cliSock = PinnedMtlsFactory.connectPinnedTls13Socket(
                     cliCtx, "127.0.0.1", srvSock.getLocalPort(), 5_000, 5_000)) {
+                Assertions.assertThat(cliSock.getSSLParameters().getEndpointIdentificationAlgorithm())
+                        .isEqualTo("HTTPS");
                 Assertions.assertThat(cliSock.getSession().getProtocol()).isEqualTo(PinnedMtlsFactory.TLS_PROTOCOL);
+                Assertions.assertThat(cliSock.getSession().getCipherSuite())
+                        .isIn(
+                                "TLS_AES_256_GCM_SHA384",
+                                "TLS_CHACHA20_POLY1305_SHA256",
+                                "TLS_AES_128_GCM_SHA256");
                 cliSock.getOutputStream().write("PING".getBytes(StandardCharsets.US_ASCII));
                 cliSock.getOutputStream().flush();
                 byte[] pong = cliSock.getInputStream().readNBytes(4);

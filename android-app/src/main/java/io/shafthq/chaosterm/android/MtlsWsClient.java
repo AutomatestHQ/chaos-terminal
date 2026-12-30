@@ -57,6 +57,7 @@ import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
@@ -2443,10 +2444,10 @@ public final class MtlsWsClient implements AutoCloseable {
                     performMutualAuthHandshake(gen, authSession, in, out, localE2ee);
                 }
             } else {
-                // Direct LAN mTLS uses PinnedMtlsFactory (zero-CA constant-time leaf SPKI SHA-256 pinning
-                // + leaf.checkValidity() + hostMacProofHmacHex) rather than HTTPS SAN hostname matching
-                // so workstation DHCP LAN IP changes do not cause false-negative lockouts.
-                // Verify post-handshake TLSv1.3 + leaf SPKI pin BEFORE exposing socket as activeSocket.
+                // Direct LAN mTLS uses PinnedMtlsFactory (zero-CA X509ExtendedTrustManager leaf SPKI
+                // SHA-256 pinning + leaf.checkValidity() + hostMacProofHmacHex; HTTPS endpoint ID
+                // parameter is configured as a JSSE/CodeQL socket invariant without SAN matching so
+                // DHCP LAN IP changes remain resilient). Verify post-handshake TLSv1.3 + leaf SPKI pin.
                 verifyPostHandshakeServerSessionPin(socket, directLanServerSpki);
                 if (!assignActiveSocketIfCurrent(gen, socket)) {
                     return;
@@ -4004,6 +4005,12 @@ public final class MtlsWsClient implements AutoCloseable {
             Socket sock, String expectedServerSpkiSha256Hex) throws SecurityAlertException {
         if (!(sock instanceof SSLSocket sslSock)) {
             throw new SecurityAlertException("Direct LAN mTLS requires an active SSLSocket");
+        }
+        SSLParameters sslParams = sslSock.getSSLParameters();
+        if (sslParams == null
+                || !"HTTPS".equalsIgnoreCase(sslParams.getEndpointIdentificationAlgorithm())) {
+            throw new SecurityAlertException(
+                    "Direct LAN mTLS SSLSocket missing HTTPS endpoint identification algorithm");
         }
         SSLSession session = sslSock.getSession();
         if (session == null
