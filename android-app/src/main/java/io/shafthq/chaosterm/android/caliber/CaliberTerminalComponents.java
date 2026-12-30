@@ -27,6 +27,7 @@ public final class CaliberTerminalComponents {
     public static final int LIGHT_L1_SURFACE = 0xFFF8FAFC;
     public static final int LIGHT_L2_ELEVATED = 0xFFF1F5F9;
     public static final int LIGHT_BORDER = 0xFFCBD5E1;
+    public static final int LIGHT_INTERACTIVE_BORDER = 0xFF526378;
     public static final int LIGHT_INK = 0xFF181D27;
     public static final int LIGHT_MUTED = 0xFF475569;
     public static final int LIGHT_CTA = 0xFFC4162A;
@@ -37,11 +38,17 @@ public final class CaliberTerminalComponents {
     public static final int DARK_L1_SURFACE = 0xFF162033;
     public static final int DARK_L2_ELEVATED = 0xFF1E293B;
     public static final int DARK_BORDER = 0xFF64748B;
+    public static final int DARK_INTERACTIVE_BORDER = 0xFF64748B;
     public static final int DARK_INK = 0xFFFFFFFF;
     public static final int DARK_MUTED = 0xFF94A3B8;
     // Reserved strictly for dark CTA button fill.
     public static final int DARK_CTA = 0xFFE11D48;
     public static final int DARK_FOCUS_RING = 0xFFCBD5E1;
+
+    // Non-PTY 3-size chrome typography scale (Caliber v2.1: 14 / 12.5 / 11sp)
+    public static final float CHROME_TEXT_PRIMARY_SP = 14.0f;
+    public static final float CHROME_TEXT_SECONDARY_SP = 12.5f;
+    public static final float CHROME_TEXT_META_SP = 11.0f;
 
     // Semantic status dot & error text colors split by polarity (matches ThemePalette)
     public static final int STATUS_CONNECTED_LIGHT = 0xFF15803D;
@@ -188,6 +195,11 @@ public final class CaliberTerminalComponents {
 
     public static int borderColor(boolean isLight) {
         return isLight ? LIGHT_BORDER : DARK_BORDER;
+    }
+
+    /** WCAG 2.2 SC 1.4.11 >= 3.0:1 interactive control border (#64748B dark / #526378 light). */
+    public static int interactiveBorderColor(boolean isLight) {
+        return isLight ? LIGHT_INTERACTIVE_BORDER : DARK_INTERACTIVE_BORDER;
     }
 
     public static int inkColor(boolean isLight) {

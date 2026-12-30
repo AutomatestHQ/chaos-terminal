@@ -111,7 +111,31 @@ public final class FleetHostPeerContract {
             boolean online,
             boolean shizukuReady,
             int streamFps,
-            long generationEpoch) {
+            long generationEpoch,
+            long lastSeenEpochMs) {
+
+        public PeerHost(
+                String peerId,
+                String displayName,
+                String osFamily,
+                HostKind hostKind,
+                TransportState transport,
+                boolean online,
+                boolean shizukuReady,
+                int streamFps,
+                long generationEpoch) {
+            this(
+                    peerId,
+                    displayName,
+                    osFamily,
+                    hostKind,
+                    transport,
+                    online,
+                    shizukuReady,
+                    streamFps,
+                    generationEpoch,
+                    0L);
+        }
 
         public PeerHost {
             peerId = validatePeerId(peerId);
@@ -121,6 +145,7 @@ public final class FleetHostPeerContract {
             displayName = sanitizeDisplayName(displayName, peerId);
             streamFps = clampInt(streamFps, 0, MAX_STREAM_FPS);
             generationEpoch = generationEpoch < 0L ? 0L : generationEpoch;
+            lastSeenEpochMs = lastSeenEpochMs < 0L ? 0L : lastSeenEpochMs;
         }
     }
 
@@ -309,6 +334,7 @@ public final class FleetHostPeerContract {
             Boolean shizukuReady = StrictJson.optBool(m, "shizukuReady");
             int streamFps = StrictJson.optIntOrDefault(m, "streamFps", 0);
             long generationEpoch = StrictJson.optLongOrDefault(m, "generationEpoch", 0L);
+            long lastSeenEpochMs = StrictJson.optLongOrDefault(m, "lastSeenEpochMs", 0L);
             PeerHost peer = new PeerHost(
                     peerId,
                     displayName,
@@ -318,7 +344,8 @@ public final class FleetHostPeerContract {
                     Boolean.TRUE.equals(online),
                     Boolean.TRUE.equals(shizukuReady),
                     streamFps,
-                    generationEpoch);
+                    generationEpoch,
+                    lastSeenEpochMs);
             deduped.putIfAbsent(peer.peerId(), peer);
         }
         List<PeerHost> out = new ArrayList<PeerHost>(deduped.values());
@@ -342,6 +369,9 @@ public final class FleetHostPeerContract {
         sb.append(",\"shizukuReady\":").append(peer.shizukuReady());
         sb.append(",\"streamFps\":").append(peer.streamFps());
         sb.append(",\"generationEpoch\":").append(peer.generationEpoch());
+        if (peer.lastSeenEpochMs() > 0L) {
+            sb.append(",\"lastSeenEpochMs\":").append(peer.lastSeenEpochMs());
+        }
         sb.append('}');
         return sb.toString();
     }

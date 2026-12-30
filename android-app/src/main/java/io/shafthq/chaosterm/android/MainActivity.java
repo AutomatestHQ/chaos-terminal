@@ -217,6 +217,10 @@ public final class MainActivity extends Activity
     private long exitBackArmedElapsedMs = -1L;
     private TextView floatingExitToastView = null;
     private final Runnable hideFloatingExitToastRunnable = this::hideFloatingExitToast;
+    private static final long DRAWER_SYNC_TIMEOUT_MS = 5_000L;
+    private Runnable pendingDrawerSyncSuccess = null;
+    private java.util.function.Consumer<String> pendingDrawerSyncError = null;
+    private final Runnable drawerSyncTimeoutRunnable = this::onDrawerSyncTimedOut;
 
     private FrameLayout rootInsetsContainer;
     private View permissionDeniedView;
@@ -977,6 +981,10 @@ public final class MainActivity extends Activity
         if (keyDockController != null) {
             keyDockController.onDestroyCleanup();
         }
+        clearPendingDrawerSync();
+        if (chromeViews != null) {
+            chromeViews.detachAsyncActions();
+        }
         if (viewportController != null) {
             viewportController.onLifecycleCleanup();
         }
@@ -1481,6 +1489,8 @@ public final class MainActivity extends Activity
         sessionListChromeTracker.reset();
         chromeViews.dismissForegroundAlertHudChip();
         chromeViews.resetAgentQuestionBannerState();
+        chromeViews.resetOfflineRetry();
+        clearPendingDrawerSync();
         keyDockController.dismissCommandEchoChipImmediate();
         if (richFilePasteController != null) {
             richFilePasteController.onConnectionLostOrReset(true);
@@ -1994,6 +2004,81 @@ public final class MainActivity extends Activity
     }
 
     @Override
+    public void onRefreshSessionsAndFleetRequested(
+            Runnable onSuccess, java.util.function.Consumer<String> onError) {
+        clearPendingDrawerSync();
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (wsClient == null) {
+            if (onError != null) {
+                onError.accept("Terminal client unavailable. Tap Retry.");
+            }
+            return;
+        }
+        lastDrawerRenderUptimeMs = SystemClock.uptimeMillis();
+        if (verticalTabDrawer != null) {
+            verticalTabDrawer.renderSessions(
+                    wsClient.snapshotSessions(),
+                    activeSessionId,
+                    Collections.unmodifiableSet(unreadSessionIds),
+                    SessionNameStore.loadAll(this));
+            if (serverProfileStore != null) {
+                verticalTabDrawer.renderHostProfiles(
+                        serverProfileStore.listGroupedByOs(),
+                        serverProfileStore.activeProfileId());
+            }
+        }
+        if (wsClient.isAuthenticated()) {
+            pendingDrawerSyncSuccess = onSuccess;
+            pendingDrawerSyncError = onError;
+            mainHandler.postDelayed(drawerSyncTimeoutRunnable, DRAWER_SYNC_TIMEOUT_MS);
+            wsClient.requestServerHealth();
+            wsClient.requestFleetHosts();
+            return;
+        }
+        List<TerminalSessionModel> snapshot = wsClient.snapshotSessions();
+        boolean allLocalOnly = !snapshot.isEmpty();
+        for (int i = 0; i < snapshot.size(); i++) {
+            if (!LocalDeviceShellSession.isLocalSessionId(snapshot.get(i).sessionId())) {
+                allLocalOnly = false;
+                break;
+            }
+        }
+        if (allLocalOnly) {
+            if (onSuccess != null) {
+                onSuccess.run();
+            }
+            return;
+        }
+        if (onError != null) {
+            onError.accept("Workstation offline. Tap Retry.");
+        }
+    }
+
+    private void completePendingDrawerSyncSuccess() {
+        Runnable cb = pendingDrawerSyncSuccess;
+        clearPendingDrawerSync();
+        if (cb != null) {
+            cb.run();
+        }
+    }
+
+    private void onDrawerSyncTimedOut() {
+        java.util.function.Consumer<String> errCb = pendingDrawerSyncError;
+        clearPendingDrawerSync();
+        if (errCb != null && !isFinishing() && !isDestroyed()) {
+            errCb.accept("Fleet sync timed out. Tap Retry.");
+        }
+    }
+
+    private void clearPendingDrawerSync() {
+        mainHandler.removeCallbacks(drawerSyncTimeoutRunnable);
+        pendingDrawerSyncSuccess = null;
+        pendingDrawerSyncError = null;
+    }
+
+    @Override
     public void onRenameSessionRequested(TerminalSessionModel session) {
         if (session != null) {
             copySheetController.showRenameChatDialog(session);
@@ -2211,6 +2296,7 @@ public final class MainActivity extends Activity
                     serverProfileStore.listGroupedByOs(),
                     serverProfileStore.activeProfileId());
         }
+        completePendingDrawerSyncSuccess();
     }
 
     private void openLocalTerminalFromDeepLink(final DeepLinkReviewUriValidator.LocalLink link) {
@@ -2343,6 +2429,7 @@ public final class MainActivity extends Activity
             SessionNameStore.pruneStaleIds(this, liveIds);
         }
         chromeViews.errorBannerView.setVisibility(View.GONE);
+        chromeViews.completeOfflineRetrySuccess();
         if (watchController != null
                 && watchController.isIntegrityVerifiedAllowed()
                 && authManager != null
@@ -2865,6 +2952,12 @@ public final class MainActivity extends Activity
         String formattedDelay = String.format(Locale.US, "%.1fs", nextDelayMs / 1000.0);
         chromeViews.offlineBannerText.setText(
                 "Offline (" + reason + ") - reconnect #" + attempt + " in " + formattedDelay);
+        chromeViews.completeOfflineRetryError(reason);
+        if (pendingDrawerSyncError != null) {
+            java.util.function.Consumer<String> errCb = pendingDrawerSyncError;
+            clearPendingDrawerSync();
+            errCb.accept(reason != null ? reason : "Workstation offline. Tap Retry.");
+        }
         transitionToState(UiState.OFFLINE);
         if (!activityStarted) {
             pendingUiRefreshOnResume = true;
@@ -2879,6 +2972,12 @@ public final class MainActivity extends Activity
     public void onProtocolError(String diagnosticMessage) {
         clearTransientRemoteHudOverlays();
         DiagnosticRetrospectiveStore.recordEvent(this, "protocol_error", diagnosticMessage);
+        chromeViews.completeOfflineRetryError(diagnosticMessage);
+        if (pendingDrawerSyncError != null) {
+            java.util.function.Consumer<String> errCb = pendingDrawerSyncError;
+            clearPendingDrawerSync();
+            errCb.accept(diagnosticMessage != null ? diagnosticMessage : "Protocol error. Tap Retry.");
+        }
         chromeViews.errorBannerText.setText("⚠ " + diagnosticMessage);
         transitionToState(UiState.ERROR);
     }

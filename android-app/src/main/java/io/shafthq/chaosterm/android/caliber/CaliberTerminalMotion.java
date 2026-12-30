@@ -70,6 +70,7 @@ public final class CaliberTerminalMotion {
                 return;
             }
             long halfMs = DURATION_MS / 2L;
+            view.setAlpha(1.0f);
             view.animate()
                     .scaleX(SCALE_PEAK)
                     .scaleY(SCALE_PEAK)

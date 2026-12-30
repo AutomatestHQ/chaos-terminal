@@ -20,7 +20,10 @@ final class ChaosTerminalAppModel: ObservableObject {
     @Published var showPairingSheet: Bool = false
     @Published var showSettingsSheet: Bool = false
     @Published var showSessionActionsSheet: Bool = false
+    @Published var showFleetDrawerSheet: Bool = false
     @Published var terminateArmed: Bool = false
+    let fleetSyncAction = CaliberAsyncActionController()
+    let reconnectAction = CaliberAsyncActionController()
     @Published var sessionActionsModel = CaliberSessionActionsSheetModel(
         sessionId: "main",
         title: "Workstation Shell",
@@ -86,6 +89,30 @@ final class ChaosTerminalAppModel: ObservableObject {
 
     var statusLabel: String {
         reconnectMachine.statusChip()
+    }
+
+    func refreshFleetAndSessions() async throws {
+        loadPersistedProfiles()
+        if activeProfile == nil {
+            throw NSError(
+                domain: "CaliberFleetSync",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "No paired workstation yet. Tap Pair or Retry."]
+            )
+        }
+        _ = reconnectMachine.handleScenePhaseChange(.active)
+    }
+
+    func formattedHostStaleness(_ profile: CaliberPersistedHostProfile) -> String {
+        if reconnectMachine.snapshot.state == .connected && profile.hostId == activeProfile?.hostId {
+            return "Online"
+        }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        return CaliberRelativeStalenessFormatter.formatStatus(
+            statusBadge: "Offline",
+            lastSeenEpochMs: profile.updatedAtEpochMs,
+            nowEpochMs: nowMs
+        )
     }
 
     func applyEndpointPreference(index: Int) {
@@ -246,6 +273,7 @@ struct ChaosTerminalRootView: View {
             pal.l0Canvas.ignoresSafeArea()
             VStack(spacing: 10) {
                 topStatusBar(pal: pal)
+                RootSyncErrorBannerSlot(model: model, syncAction: model.fleetSyncAction)
                 if let toast = model.statusToastMessage {
                     CaliberToastBanner(
                         message: toast,
@@ -269,6 +297,13 @@ struct ChaosTerminalRootView: View {
         }
         .sheet(isPresented: $model.showSessionActionsSheet) {
             sessionActionsSheetView(pal: pal)
+        }
+        .sheet(isPresented: $model.showFleetDrawerSheet) {
+            fleetDrawerSheetView(pal: pal)
+        }
+        .onDisappear {
+            model.fleetSyncAction.cancelAndReset()
+            model.reconnectAction.cancelAndReset()
         }
     }
 
@@ -296,8 +331,17 @@ struct ChaosTerminalRootView: View {
             .truncationMode(.tail)
             .layoutPriority(1)
             Spacer(minLength: 4)
+            CaliberAsyncActionButton(
+                idleTitle: "\u{21BB}",
+                loadingTitle: "",
+                variant: .quietSecondaryK03,
+                controller: model.fleetSyncAction
+            ) {
+                try await model.refreshFleetAndSessions()
+            }
+            .accessibilityLabel("Refresh sessions and fleet hosts")
             Button {
-                model.showSessionActionsSheet = true
+                model.showFleetDrawerSheet = true
             } label: {
                 CaliberSquircleBadge(
                     label: model.shortHostBadgeLabel,
@@ -516,6 +560,7 @@ struct ChaosTerminalRootView: View {
                             .font(.system(size: 12))
                             .foregroundStyle(pal.muted)
 
+                        SettingsReconnectSection(model: model, reconnectAction: model.reconnectAction)
                         Toggle("Obsidian Dark Theme", isOn: $model.preferDarkMode)
                             .foregroundStyle(pal.ink)
                             .frame(minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt)
@@ -533,6 +578,14 @@ struct ChaosTerminalRootView: View {
             .padding(16)
         }
         .preferredColorScheme(model.preferDarkMode ? .dark : .light)
+    }
+
+    private func fleetDrawerSheetView(pal: CaliberPalette) -> some View {
+        FleetDrawerSheetContent(
+            model: model,
+            syncAction: model.fleetSyncAction,
+            pal: pal
+        )
     }
 
     private func sessionActionsSheetView(pal: CaliberPalette) -> some View {
@@ -575,6 +628,147 @@ struct ChaosTerminalRootView: View {
                     }
                 }
                 Spacer()
+            }
+            .padding(16)
+        }
+        .preferredColorScheme(model.preferDarkMode ? .dark : .light)
+    }
+}
+
+@available(iOS 15, macOS 12, *)
+private struct RootSyncErrorBannerSlot: View {
+    @ObservedObject var model: ChaosTerminalAppModel
+    @ObservedObject var syncAction: CaliberAsyncActionController
+
+    var body: some View {
+        if syncAction.machine.phase == .error {
+            CaliberAsyncErrorRetryBanner(message: syncAction.machine.redactedError) {
+                Task { @MainActor in
+                    await syncAction.run {
+                        try await model.refreshFleetAndSessions()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@available(iOS 15, macOS 12, *)
+private struct SettingsReconnectSection: View {
+    @ObservedObject var model: ChaosTerminalAppModel
+    @ObservedObject var reconnectAction: CaliberAsyncActionController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CaliberAsyncActionButton(
+                idleTitle: "Reconnect Now",
+                loadingTitle: "Reconnecting...",
+                variant: .quietSecondaryK03,
+                cancelOnDisappear: true,
+                controller: reconnectAction
+            ) {
+                try await model.refreshFleetAndSessions()
+            }
+            if reconnectAction.machine.phase == .error {
+                CaliberAsyncErrorRetryBanner(message: reconnectAction.machine.redactedError) {
+                    Task { @MainActor in
+                        await reconnectAction.run {
+                            try await model.refreshFleetAndSessions()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@available(iOS 15, macOS 12, *)
+private struct FleetDrawerSheetContent: View {
+    @ObservedObject var model: ChaosTerminalAppModel
+    @ObservedObject var syncAction: CaliberAsyncActionController
+    let pal: CaliberPalette
+
+    var body: some View {
+        ZStack {
+            pal.l0Canvas.ignoresSafeArea()
+            VStack(spacing: 12) {
+                CaliberSharedModalSheet(
+                    title: "Sessions & Fleet Hosts",
+                    containerPrimaryCtaCount: 0,
+                    state: syncAction.machine.phase == .error ? .error : .default,
+                    onDismiss: { model.showFleetDrawerSheet = false }
+                ) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            if !syncAction.machine.freshnessText.isEmpty {
+                                Text(syncAction.machine.freshnessText)
+                                    .font(.system(size: CaliberTerminalTokens.chromeTextMetaPt, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(pal.muted)
+                            } else {
+                                Text("Pull down to refresh hosts")
+                                    .font(.system(size: CaliberTerminalTokens.chromeTextMetaPt))
+                                    .foregroundStyle(pal.muted)
+                            }
+                            Spacer()
+                            CaliberAsyncActionButton(
+                                idleTitle: "\u{21BB} Sync",
+                                loadingTitle: "Sync",
+                                variant: .quietSecondaryK03,
+                                controller: syncAction
+                            ) {
+                                try await model.refreshFleetAndSessions()
+                            }
+                        }
+                        if syncAction.machine.phase == .error {
+                            CaliberAsyncErrorRetryBanner(message: syncAction.machine.redactedError) {
+                                Task { @MainActor in
+                                    await syncAction.run {
+                                        try await model.refreshFleetAndSessions()
+                                    }
+                                }
+                            }
+                        }
+                        List {
+                            ForEach(model.profiles, id: \.hostId) { profile in
+                                Button {
+                                    model.activeHostId = profile.hostId
+                                    model.showFleetDrawerSheet = false
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(profile.displayName)
+                                            .font(.system(size: CaliberTerminalTokens.chromeTextPrimaryPt, weight: .semibold))
+                                            .foregroundStyle(pal.ink)
+                                        Text(model.formattedHostStaleness(profile))
+                                            .font(.system(size: CaliberTerminalTokens.chromeTextMetaPt, design: .monospaced))
+                                            .monospacedDigit()
+                                            .foregroundStyle(pal.muted)
+                                    }
+                                    .frame(minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt, alignment: .leading)
+                                }
+                                .buttonStyle(.plain)
+                                .listRowBackground(model.preferDarkMode ? pal.l1Surface : pal.l0Canvas)
+                            }
+                            Button {
+                                model.showFleetDrawerSheet = false
+                                model.showSessionActionsSheet = true
+                            } label: {
+                                Text("Session Actions...")
+                                    .font(.system(size: CaliberTerminalTokens.chromeTextSecondaryPt, weight: .medium))
+                                    .foregroundStyle(pal.ink)
+                                    .frame(minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                            .listRowBackground(model.preferDarkMode ? pal.l1Surface : pal.l0Canvas)
+                        }
+                        .listStyle(.plain)
+                        .refreshable {
+                            await syncAction.run {
+                                try await model.refreshFleetAndSessions()
+                            }
+                        }
+                    }
+                }
             }
             .padding(16)
         }

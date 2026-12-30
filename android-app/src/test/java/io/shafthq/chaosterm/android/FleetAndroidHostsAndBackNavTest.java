@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -487,6 +488,7 @@ public final class FleetAndroidHostsAndBackNavTest {
                                         new ByteArrayInputStream(new byte[0]);
                                 private final ByteArrayInputStream err =
                                         new ByteArrayInputStream(new byte[0]);
+                                private final CountDownLatch exitLatch = new CountDownLatch(1);
                                 private volatile boolean alive = true;
 
                                 @Override
@@ -505,7 +507,8 @@ public final class FleetAndroidHostsAndBackNavTest {
                                 }
 
                                 @Override
-                                public int waitForExit() {
+                                public int waitForExit() throws InterruptedException {
+                                    exitLatch.await();
                                     alive = false;
                                     return 0;
                                 }
@@ -518,6 +521,7 @@ public final class FleetAndroidHostsAndBackNavTest {
                                 @Override
                                 public void destroy() {
                                     alive = false;
+                                    exitLatch.countDown();
                                 }
                             });
                 };

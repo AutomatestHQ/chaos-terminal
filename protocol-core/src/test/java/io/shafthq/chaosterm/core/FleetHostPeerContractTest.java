@@ -183,5 +183,40 @@ public class FleetHostPeerContractTest {
         Assertions.assertThat(decoded.get(1).displayName()).isEqualTo("First Entry");
         Assertions.assertThat(decoded.get(1).hostKind()).isEqualTo(FleetHostPeerContract.HostKind.ANDROID_FLEET_PEER);
         Assertions.assertThat(decoded.get(1).streamFps()).isEqualTo(60);
+        Assertions.assertThat(decoded.get(1).lastSeenEpochMs()).isEqualTo(0L);
+    }
+
+    @Test
+    public void testLastSeenEpochMsRoundTripsAndStaysBackwardCompatible() {
+        long seenTs = 1_767_100_000_000L;
+        FleetHostPeerContract.PeerHost withSeen = new FleetHostPeerContract.PeerHost(
+                "peer-stale-01",
+                "Offline Tablet",
+                FleetHostPeerContract.OS_ANDROID,
+                FleetHostPeerContract.HostKind.ANDROID_FLEET_PEER,
+                FleetHostPeerContract.TransportState.OFFLINE,
+                false,
+                false,
+                0,
+                3L,
+                seenTs);
+        FleetHostPeerContract.PeerHost legacyWithoutSeen = new FleetHostPeerContract.PeerHost(
+                "peer-legacy-02",
+                "Legacy Node",
+                FleetHostPeerContract.OS_ANDROID,
+                FleetHostPeerContract.HostKind.ANDROID_ADB,
+                FleetHostPeerContract.TransportState.ADB_USB,
+                true,
+                true,
+                0,
+                1L);
+        String encoded = FleetHostPeerContract.encodeSnapshot(List.of(withSeen, legacyWithoutSeen));
+        Assertions.assertThat(encoded).contains("\"lastSeenEpochMs\":" + seenTs);
+        List<FleetHostPeerContract.PeerHost> decoded = FleetHostPeerContract.decodeSnapshot(encoded);
+        Assertions.assertThat(decoded).hasSize(2);
+        Assertions.assertThat(decoded.get(0).peerId()).isEqualTo("peer-legacy-02");
+        Assertions.assertThat(decoded.get(0).lastSeenEpochMs()).isEqualTo(0L);
+        Assertions.assertThat(decoded.get(1).peerId()).isEqualTo("peer-stale-01");
+        Assertions.assertThat(decoded.get(1).lastSeenEpochMs()).isEqualTo(seenTs);
     }
 }

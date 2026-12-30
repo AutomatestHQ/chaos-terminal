@@ -32,6 +32,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import io.shafthq.chaosterm.android.TerminalSessionDiskCache.KeepaliveProfile;
 import io.shafthq.chaosterm.android.ViewportMetricsCalculator.ScalePolicy;
+import io.shafthq.chaosterm.android.caliber.CaliberAsyncAction;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -152,6 +153,10 @@ final class WorkspaceSettingsController {
         void onSignOutRequested();
 
         void showTrackedDialog(Dialog dialog);
+
+        default void showTrackedDialog(Dialog dialog, Runnable onDismiss) {
+            showTrackedDialog(dialog);
+        }
     }
 
     private static final int[] SCROLLBACK_CHOICES = {5_000, 20_000, 50_000};
@@ -961,10 +966,19 @@ final class WorkspaceSettingsController {
         saveReconnectBtn.setMinHeight(dp(48));
         saveReconnectBtn.setMinimumHeight(dp(48));
         saveReconnectBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
+        final CaliberAsyncAction.ExistingButtonBinding saveReconnectAction =
+                new CaliberAsyncAction.ExistingButtonBinding(
+                        saveReconnectBtn, null, "Save & Reconnect", "Reconnecting...");
         saveReconnectBtn.setOnClickListener(
                 v -> {
+                    long token = saveReconnectAction.tryStart();
+                    if (token == 0L) {
+                        return;
+                    }
                     AuthAndLockScreensController.saveDualEndpointsFromInputs(
                             deviceGuard, lockConfig, lanHostField, lanPortField, internetWssField);
+                    saveReconnectAction.controller.completeSuccess(token);
+                    saveReconnectAction.detach();
                     dialog.dismiss();
                     host.onSaveEndpointsAndReconnect();
                 });
@@ -1443,7 +1457,7 @@ final class WorkspaceSettingsController {
             wlp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
             win.setAttributes(wlp);
         }
-        host.showTrackedDialog(dialog);
+        host.showTrackedDialog(dialog, saveReconnectAction::detach);
     }
 
     void showDiagnosticsRetrospectiveDialog() {

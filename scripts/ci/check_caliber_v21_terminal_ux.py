@@ -15,6 +15,12 @@ ANDROID_MOTION = pathlib.PurePosixPath(
 ANDROID_COMPONENTS = pathlib.PurePosixPath(
     "android-app/src/main/java/io/shafthq/chaosterm/android/caliber/CaliberTerminalComponents.java"
 )
+ANDROID_ASYNC_ACTION = pathlib.PurePosixPath(
+    "android-app/src/main/java/io/shafthq/chaosterm/android/caliber/CaliberAsyncAction.java"
+)
+ANDROID_PULL_TO_REFRESH = pathlib.PurePosixPath(
+    "android-app/src/main/java/io/shafthq/chaosterm/android/caliber/CaliberPullToRefreshLayout.java"
+)
 ANDROID_UI_KIT = pathlib.PurePosixPath(
     "android-app/src/main/java/io/shafthq/chaosterm/android/TerminalUiKit.java"
 )
@@ -37,6 +43,8 @@ CORE_TEST = pathlib.PurePosixPath(
 AUTHORED_FILES: tuple[pathlib.PurePosixPath, ...] = (
     ANDROID_MOTION,
     ANDROID_COMPONENTS,
+    ANDROID_ASYNC_ACTION,
+    ANDROID_PULL_TO_REFRESH,
     ANDROID_UI_KIT,
     ANDROID_BEHAVIOR_TEST,
     ANDROID_STRINGS,
@@ -335,6 +343,8 @@ def validate(repo_root: pathlib.Path) -> list[str]:
 
     motion_raw = _read_required(repo_root, ANDROID_MOTION, errors)
     comp_raw = _read_required(repo_root, ANDROID_COMPONENTS, errors)
+    async_raw = _read_required(repo_root, ANDROID_ASYNC_ACTION, errors)
+    ptr_raw = _read_required(repo_root, ANDROID_PULL_TO_REFRESH, errors)
     uikit_raw = _read_required(repo_root, ANDROID_UI_KIT, errors)
     btest_raw = _read_required(repo_root, ANDROID_BEHAVIOR_TEST, errors)
     strings_raw = _read_required(repo_root, ANDROID_STRINGS, errors)
@@ -348,6 +358,8 @@ def validate(repo_root: pathlib.Path) -> list[str]:
 
     motion_code = strip_comments(motion_raw)
     comp_code = strip_comments(comp_raw)
+    async_code = strip_comments(async_raw)
+    ptr_code = strip_comments(ptr_raw)
     uikit_code = strip_comments(uikit_raw)
     btest_code = strip_comments(btest_raw)
     pkg_code = strip_comments(pkg_raw)
@@ -357,6 +369,8 @@ def validate(repo_root: pathlib.Path) -> list[str]:
 
     _check_banned_tokens(motion_raw, motion_code, ANDROID_MOTION.as_posix(), errors, check_em_dash=True)
     _check_banned_tokens(comp_raw, comp_code, ANDROID_COMPONENTS.as_posix(), errors, check_em_dash=True)
+    _check_banned_tokens(async_raw, async_code, ANDROID_ASYNC_ACTION.as_posix(), errors, check_em_dash=True)
+    _check_banned_tokens(ptr_raw, ptr_code, ANDROID_PULL_TO_REFRESH.as_posix(), errors, check_em_dash=True)
     _check_banned_tokens(uikit_raw, uikit_code, ANDROID_UI_KIT.as_posix(), errors, check_em_dash=True)
     _check_banned_tokens(btest_raw, btest_code, ANDROID_BEHAVIOR_TEST.as_posix(), errors, check_em_dash=True)
     _check_banned_tokens(swift_raw, swift_code, APPLE_SWIFT.as_posix(), errors, check_em_dash=True)
@@ -510,6 +524,39 @@ def validate(repo_root: pathlib.Path) -> list[str]:
             errors.append(f"{APPLE_SWIFT.as_posix()}: missing session actions parity symbol {sym}")
     if "testUnifiedSessionActionsSheetContractParity" not in swift_test_code:
         errors.append(f"{APPLE_SWIFT_TEST.as_posix()}: missing testUnifiedSessionActionsSheetContractParity")
+
+    # Interactive async action, pull-to-refresh & staleness cues parity (#352)
+    for sym in (
+        "PRESS_SCALE = 0.97f",
+        "CONFIRM_HOLD_MS = 1200L",
+        "formatRelativeStalenessAge(",
+        "redactErrorMessage(",
+        "createQuietSecondaryTrigger(",
+    ):
+        if sym not in async_code:
+            errors.append(f"{ANDROID_ASYNC_ACTION.as_posix()}: missing async action invariant {sym}")
+    for sym in (
+        "DARK_CONTAINER_ARGB",
+        "LIGHT_CONTAINER_ARGB",
+        "computeDampedPullPx(",
+        "shouldTriggerRefresh(",
+    ):
+        if sym not in ptr_code:
+            errors.append(f"{ANDROID_PULL_TO_REFRESH.as_posix()}: missing pull-to-refresh invariant {sym}")
+    for sym in (
+        "CaliberAsyncActionStateMachine",
+        "CaliberAsyncActionButton",
+        "CaliberPullToRefreshStyle",
+        "CaliberRelativeStalenessFormatter",
+        "pressScale: Double = 0.97",
+        "confirmHoldMs = 1200",
+    ):
+        if sym not in swift_code:
+            errors.append(f"{APPLE_SWIFT.as_posix()}: missing async action parity symbol {sym}")
+    if "testCaliberAsyncActionFourPhasePullToRefreshAndStalenessParity" not in swift_test_code:
+        errors.append(
+            f"{APPLE_SWIFT_TEST.as_posix()}: missing testCaliberAsyncActionFourPhasePullToRefreshAndStalenessParity"
+        )
 
     # TerminalUiKit live wiring check
     for sym in (
