@@ -104,7 +104,7 @@ final class ChaosTerminalAppModel: ObservableObject {
     }
 
     func formattedHostStaleness(_ profile: CaliberPersistedHostProfile) -> String {
-        if reconnectMachine.snapshot.state == .connected && profile.hostId == activeProfile?.hostId {
+        if case .connected = reconnectMachine.snapshot.state, profile.hostId == activeProfile?.hostId {
             return "Online"
         }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)

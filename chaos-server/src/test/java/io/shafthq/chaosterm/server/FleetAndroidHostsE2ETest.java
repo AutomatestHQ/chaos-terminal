@@ -571,6 +571,329 @@ public final class FleetAndroidHostsE2ETest {
         }
     }
 
+    @Test
+    public void verifyWakeOnReconnectBeaconDeliveryAndCrossHostLinuxAndroidIdentityOverMtls() throws Exception {
+        TestHarness h = createHarness(false);
+        AtomicReference<FleetHostPeerContract.WakeOnReconnectNotice> listenerCaptured =
+                new AtomicReference<>();
+
+        try (PtySessionManager ptyMgr = new PtySessionManager(false, "chaosterm-test-fleet-wake");
+             MtlsWebSocketServer server = new MtlsWebSocketServer(
+                     h.serverCfg, h.srvSsl, 0, InetAddress.getLoopbackAddress(),
+                     h.arpGate, h.oidcVerifier, ptyMgr)) {
+            server.setLocalServerSpkiHex(h.serverSpkiHex);
+            server.setWakeOnReconnectListener(listenerCaptured::set);
+            server.start();
+
+            long nowMs = System.currentTimeMillis();
+            // Register cross-host normalized descriptors (LINUX workstation + ANDROID mobile peer)
+            FleetHostPeerContract.NormalizedFleetHostDescriptor linuxWorkstation =
+                    new FleetHostPeerContract.NormalizedFleetHostDescriptor(
+                            "workstation-linux",
+                            "LINUX",
+                            h.serverSpkiHex,
+                            "4.20261231.0",
+                            FleetHostPeerContract.HostKind.WORKSTATION,
+                            FleetHostPeerContract.TransportState.LAN_MTLS_DIRECT,
+                            true,
+                            nowMs);
+            FleetHostPeerContract.NormalizedFleetHostDescriptor androidPeer =
+                    new FleetHostPeerContract.NormalizedFleetHostDescriptor(
+                            "mobile-field",
+                            "ANDROID",
+                            h.clientSpkiHex,
+                            "4.20261231.1",
+                            FleetHostPeerContract.HostKind.ANDROID_FLEET_PEER,
+                            FleetHostPeerContract.TransportState.E2EE_BLIND_RELAY,
+                            true,
+                            nowMs);
+            server.registerLocalWorkstationDescriptor(linuxWorkstation);
+            server.registerNormalizedFleetHostDescriptor(androidPeer, h.clientSpkiHex);
+
+            // Fail-closed: null/blank caller SPKI & cross-device SPKI impersonation MUST be rejected
+            Assertions.assertThatThrownBy(
+                            () -> server.registerNormalizedFleetHostDescriptor(androidPeer, null))
+                    .isInstanceOf(SecurityException.class);
+            Assertions.assertThatThrownBy(
+                            () -> server.registerNormalizedFleetHostDescriptor(androidPeer, "   "))
+                    .isInstanceOf(SecurityException.class);
+            Assertions.assertThatThrownBy(
+                            () -> server.registerNormalizedFleetHostDescriptor(linuxWorkstation, h.clientSpkiHex))
+                    .isInstanceOf(SecurityException.class);
+
+            try (SSLSocket sock1 = PinnedMtlsFactory.connectPinnedTls13Socket(
+                    h.cliSsl, "127.0.0.1", server.boundPort(), 5000, 5000);
+                 SSLSocket sock2 = PinnedMtlsFactory.connectPinnedTls13Socket(
+                         h.cliSsl, "127.0.0.1", server.boundPort(), 5000, 5000)) {
+                InputStream in1 = sock1.getInputStream();
+                OutputStream out1 = sock1.getOutputStream();
+                performUpgradeAndAuthWithNonce(h, in1, out1, "a1a2a3a4a5a6a7a8a9aaabacadaeafb0");
+                Assertions.assertThat(readEnvelope(in1).type()).isEqualTo(WsEnvelope.TYPE_AUTH_OK);
+                Assertions.assertThat(readEnvelope(in1).type()).isEqualTo(WsEnvelope.TYPE_SESSION_LIST);
+
+                InputStream in2 = sock2.getInputStream();
+                OutputStream out2 = sock2.getOutputStream();
+                performUpgradeAndAuthWithNonce(h, in2, out2, "b1b2b3b4b5b6b7b8b9babbbcbdbebfc0");
+                Assertions.assertThat(readEnvelope(in2).type()).isEqualTo(WsEnvelope.TYPE_AUTH_OK);
+                Assertions.assertThat(readEnvelope(in2).type()).isEqualTo(WsEnvelope.TYPE_SESSION_LIST);
+
+                // 1. Cross-host (LINUX + ANDROID) peer identity verification with zero raw SPKI leak
+                writeEnvelope(out1, WsEnvelope.fleetHostsRequest("fh-xhost-1"));
+                WsEnvelope snapEnv = awaitFrameWithRequestId(
+                        in1, WsEnvelope.TYPE_FLEET_HOSTS_SNAPSHOT, "fh-xhost-1");
+                Assertions.assertThat(snapEnv.data())
+                        .doesNotContain(h.serverSpkiHex)
+                        .doesNotContain(h.clientSpkiHex)
+                        .doesNotContain(h.offlinePeerSpkiHex);
+
+                List<FleetHostPeerContract.PeerHost> peers = FleetHostPeerContract.decodeSnapshot(snapEnv.data());
+                Assertions.assertThat(peers)
+                        .anySatisfy(p -> {
+                            Assertions.assertThat(p.displayName()).isEqualTo("workstation-linux");
+                            Assertions.assertThat(p.osFamily()).isEqualTo(FleetHostPeerContract.OS_LINUX);
+                            Assertions.assertThat(p.hostKind()).isEqualTo(FleetHostPeerContract.HostKind.WORKSTATION);
+                            Assertions.assertThat(p.calverVersion()).isEqualTo("4.20261231.0");
+                            Assertions.assertThat(p.online()).isTrue();
+                        })
+                        .anySatisfy(p -> {
+                            Assertions.assertThat(p.displayName()).isEqualTo("mobile-field");
+                            Assertions.assertThat(p.osFamily()).isEqualTo(FleetHostPeerContract.OS_ANDROID);
+                            Assertions.assertThat(p.hostKind()).isEqualTo(FleetHostPeerContract.HostKind.ANDROID_FLEET_PEER);
+                            Assertions.assertThat(p.calverVersion()).isEqualTo("4.20261231.1");
+                            Assertions.assertThat(p.online()).isTrue();
+                        });
+
+                // 2a. Workstation daemon dispatches local wake-on-reconnect beacon -> BOTH live mTLS clients receive it
+                long localWakeTs = System.currentTimeMillis();
+                FleetHostPeerContract.WakeOnReconnectTrigger localWakeTrigger =
+                        FleetHostPeerContract.signWakeTrigger(
+                                "workstation-linux",
+                                "LINUX",
+                                h.serverSpkiHex,
+                                "4.20261231.2",
+                                localWakeTs,
+                                "2122232425262728292a2b2c2d2e2f30",
+                                SALT_HEX);
+                FleetHostPeerContract.WakeOnReconnectNotice localNotice =
+                        server.dispatchLocalWorkstationWakeOnReconnect(
+                                FleetHostPeerContract.encodeWakeTriggerJson(localWakeTrigger),
+                                localWakeTs);
+                Assertions.assertThat(localNotice.spkiSha256Prefix())
+                        .isEqualTo(h.serverSpkiHex.substring(0, 16));
+                WsEnvelope pushedLocal1 = awaitFrameType(in1, WsEnvelope.TYPE_FLEET_WAKE_ON_RECONNECT);
+                WsEnvelope pushedLocal2 = awaitFrameType(in2, WsEnvelope.TYPE_FLEET_WAKE_ON_RECONNECT);
+                Assertions.assertThat(pushedLocal1.data()).doesNotContain(h.serverSpkiHex);
+                Assertions.assertThat(FleetHostPeerContract.decodeWakeNoticeJson(pushedLocal1.data()))
+                        .isEqualTo(localNotice);
+                Assertions.assertThat(FleetHostPeerContract.decodeWakeNoticeJson(pushedLocal2.data()))
+                        .isEqualTo(localNotice);
+
+                // 2b. Live authenticated peer wake-on-reconnect trigger bound to peer's own SPKI
+                long wakeTs = System.currentTimeMillis();
+                String wakeNonce = "3132333435363738393a3b3c3d3e3f40";
+                FleetHostPeerContract.WakeOnReconnectTrigger wakeTrigger =
+                        FleetHostPeerContract.signWakeTrigger(
+                                "mobile-field",
+                                "ANDROID",
+                                h.clientSpkiHex,
+                                "4.20261231.2",
+                                wakeTs,
+                                wakeNonce,
+                                SALT_HEX);
+                writeEnvelope(out1, WsEnvelope.fleetWakeOnReconnect(
+                        "wake-req-1", FleetHostPeerContract.encodeWakeTriggerJson(wakeTrigger)));
+
+                WsEnvelope wakeAck1 = awaitFrameWithRequestId(
+                        in1, WsEnvelope.TYPE_FLEET_WAKE_ON_RECONNECT, "wake-req-1");
+                Assertions.assertThat(wakeAck1.data()).doesNotContain(h.clientSpkiHex);
+                FleetHostPeerContract.WakeOnReconnectNotice decodedAck =
+                        FleetHostPeerContract.decodeWakeNoticeJson(wakeAck1.data());
+                Assertions.assertThat(decodedAck.deviceNickname()).isEqualTo("mobile-field");
+                Assertions.assertThat(decodedAck.osFamily()).isEqualTo(FleetHostPeerContract.OS_ANDROID);
+                Assertions.assertThat(decodedAck.spkiSha256Prefix())
+                        .isEqualTo(h.clientSpkiHex.substring(0, 16));
+                Assertions.assertThat(decodedAck.calverVersion()).isEqualTo("4.20261231.2");
+
+                // Second connected mTLS client receives live wake-on-reconnect beacon push
+                WsEnvelope pushedWake2 = awaitFrameType(in2, WsEnvelope.TYPE_FLEET_WAKE_ON_RECONNECT);
+                Assertions.assertThat(pushedWake2.requestId()).isNull();
+                Assertions.assertThat(pushedWake2.data()).doesNotContain(h.clientSpkiHex);
+                Assertions.assertThat(FleetHostPeerContract.decodeWakeNoticeJson(pushedWake2.data()))
+                        .isEqualTo(decodedAck);
+                Assertions.assertThat(listenerCaptured.get()).isEqualTo(decodedAck);
+                // Zero coupling of local shell/PTY logic
+                Assertions.assertThat(ptyMgr.activeSessionsCount()).isZero();
+
+                // 3. Fail-closed cross-device impersonation: peer MUST NOT wake serverSpkiHex or offlinePeerSpkiHex
+                FleetHostPeerContract.WakeOnReconnectTrigger spoofServerTrigger =
+                        FleetHostPeerContract.signWakeTrigger(
+                                "workstation-linux",
+                                "LINUX",
+                                h.serverSpkiHex,
+                                "4.20261231.2",
+                                System.currentTimeMillis(),
+                                "35363738393a3b3c3d3e3f4041424344",
+                                SALT_HEX);
+                writeEnvelope(out1, WsEnvelope.fleetWakeOnReconnect(
+                        "wake-spoof-srv", FleetHostPeerContract.encodeWakeTriggerJson(spoofServerTrigger)));
+                WsEnvelope spoofErr = awaitFrameWithRequestId(in1, WsEnvelope.TYPE_ERROR, "wake-spoof-srv");
+                Assertions.assertThat(spoofErr.code()).isEqualTo("FORBIDDEN");
+
+                // 4. Fail-closed replay rejection with same nonce (including across 120s..150s future-skew window!)
+                writeEnvelope(out1, WsEnvelope.fleetWakeOnReconnect(
+                        "wake-replay", FleetHostPeerContract.encodeWakeTriggerJson(wakeTrigger)));
+                WsEnvelope replayErr = awaitFrameWithRequestId(in1, WsEnvelope.TYPE_ERROR, "wake-replay");
+                Assertions.assertThat(replayErr.code()).isEqualTo("FORBIDDEN");
+
+                long futureSkewTs = localWakeTs + 25_000L;
+                FleetHostPeerContract.WakeOnReconnectTrigger futureSkewTrigger =
+                        FleetHostPeerContract.signWakeTrigger(
+                                "workstation-linux",
+                                "LINUX",
+                                h.serverSpkiHex,
+                                "4.20261231.3",
+                                futureSkewTs,
+                                "8182838485868788898a8b8c8d8e8f90",
+                                SALT_HEX);
+                String futureSkewJson = FleetHostPeerContract.encodeWakeTriggerJson(futureSkewTrigger);
+                server.dispatchLocalWorkstationWakeOnReconnect(futureSkewJson, localWakeTs);
+                // Replay at t = localWakeTs + 130s (past 120s MAX_WAKE_AGE_MS, still inside 150s future-skew span)
+                Assertions.assertThatThrownBy(() -> server.dispatchLocalWorkstationWakeOnReconnect(
+                                futureSkewJson, localWakeTs + 130_000L))
+                        .isInstanceOf(SecurityException.class);
+
+                // 5. Fail-closed null/blank caller SPKI on handleWakeOnReconnectTrigger
+                Assertions.assertThatThrownBy(() -> server.handleWakeOnReconnectTrigger(
+                                FleetHostPeerContract.encodeWakeTriggerJson(wakeTrigger), null, System.currentTimeMillis()))
+                        .isInstanceOf(SecurityException.class);
+
+                // 6. Fail-closed wrong HMAC rejection
+                FleetHostPeerContract.WakeOnReconnectTrigger badHmac =
+                        FleetHostPeerContract.signWakeTrigger(
+                                "mobile-field",
+                                "ANDROID",
+                                h.clientSpkiHex,
+                                "4.20261231.2",
+                                System.currentTimeMillis(),
+                                "4142434445464748494a4b4c4d4e4f50",
+                                "00".repeat(32));
+                writeEnvelope(out1, WsEnvelope.fleetWakeOnReconnect(
+                        "wake-bad-hmac", FleetHostPeerContract.encodeWakeTriggerJson(badHmac)));
+                WsEnvelope badHmacErr = awaitFrameWithRequestId(in1, WsEnvelope.TYPE_ERROR, "wake-bad-hmac");
+                Assertions.assertThat(badHmacErr.code()).isEqualTo("FORBIDDEN");
+
+                // 7. Fail-closed rogue SPKI rejection (frozen mTLS/SPKI contract preserved)
+                String rogueSpki = "99".repeat(32);
+                FleetHostPeerContract.WakeOnReconnectTrigger rogueTrigger =
+                        FleetHostPeerContract.signWakeTrigger(
+                                "rogue-box",
+                                "LINUX",
+                                rogueSpki,
+                                "4.20261231.2",
+                                System.currentTimeMillis(),
+                                "5152535455565758595a5b5c5d5e5f60",
+                                SALT_HEX);
+                writeEnvelope(out1, WsEnvelope.fleetWakeOnReconnect(
+                        "wake-rogue-spki", FleetHostPeerContract.encodeWakeTriggerJson(rogueTrigger)));
+                WsEnvelope rogueErr = awaitFrameWithRequestId(in1, WsEnvelope.TYPE_ERROR, "wake-rogue-spki");
+                Assertions.assertThat(rogueErr.code()).isEqualTo("FORBIDDEN");
+
+                // 8. Fail-closed expired timestamp rejection
+                FleetHostPeerContract.WakeOnReconnectTrigger staleTrigger =
+                        FleetHostPeerContract.signWakeTrigger(
+                                "mobile-field",
+                                "ANDROID",
+                                h.clientSpkiHex,
+                                "4.20261231.2",
+                                System.currentTimeMillis() - 600_000L,
+                                "6162636465666768696a6b6c6d6e6f70",
+                                SALT_HEX);
+                writeEnvelope(out1, WsEnvelope.fleetWakeOnReconnect(
+                        "wake-stale", FleetHostPeerContract.encodeWakeTriggerJson(staleTrigger)));
+                WsEnvelope staleErr = awaitFrameWithRequestId(in1, WsEnvelope.TYPE_ERROR, "wake-stale");
+                Assertions.assertThat(staleErr.code()).isEqualTo("FORBIDDEN");
+
+                // 9. Per-SPKI rate-limit guard blocks nonce-cache exhaustion floods (4 slots/10s:
+                //    wake-req-1 + wake-replay consumed 2 slots, next 2 succeed, 5th is rejected)
+                for (int r = 0; r < 2; r++) {
+                    String nHex = String.format(java.util.Locale.ROOT, "909192939495969798999a9b9c9d9e%02x", r);
+                    FleetHostPeerContract.WakeOnReconnectTrigger burst =
+                            FleetHostPeerContract.signWakeTrigger(
+                                    "mobile-field",
+                                    "ANDROID",
+                                    h.clientSpkiHex,
+                                    "4.20261231.2",
+                                    System.currentTimeMillis(),
+                                    nHex,
+                                    SALT_HEX);
+                    writeEnvelope(out1, WsEnvelope.fleetWakeOnReconnect(
+                            "wake-burst-" + r, FleetHostPeerContract.encodeWakeTriggerJson(burst)));
+                    awaitFrameWithRequestId(in1, WsEnvelope.TYPE_FLEET_WAKE_ON_RECONNECT, "wake-burst-" + r);
+                }
+                FleetHostPeerContract.WakeOnReconnectTrigger overLimit =
+                        FleetHostPeerContract.signWakeTrigger(
+                                "mobile-field",
+                                "ANDROID",
+                                h.clientSpkiHex,
+                                "4.20261231.2",
+                                System.currentTimeMillis(),
+                                "909192939495969798999a9b9c9d9eff",
+                                SALT_HEX);
+                writeEnvelope(out1, WsEnvelope.fleetWakeOnReconnect(
+                        "wake-over-limit", FleetHostPeerContract.encodeWakeTriggerJson(overLimit)));
+                WsEnvelope rateErr = awaitFrameWithRequestId(in1, WsEnvelope.TYPE_ERROR, "wake-over-limit");
+                Assertions.assertThat(rateErr.code()).isEqualTo("FORBIDDEN");
+
+                // 10. Dedicated wakeSigningKeyHex rejects shared installationSaltHex and accepts dedicated key
+                String dedicatedWakeKey = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+                server.setWakeSigningKeyHex(dedicatedWakeKey);
+                long dedicatedTs = System.currentTimeMillis();
+                FleetHostPeerContract.WakeOnReconnectTrigger signedWithSalt =
+                        FleetHostPeerContract.signWakeTrigger(
+                                "workstation-linux",
+                                "LINUX",
+                                h.serverSpkiHex,
+                                "4.20261231.3",
+                                dedicatedTs,
+                                "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+                                SALT_HEX);
+                Assertions.assertThatThrownBy(() -> server.dispatchLocalWorkstationWakeOnReconnect(
+                                FleetHostPeerContract.encodeWakeTriggerJson(signedWithSalt), dedicatedTs))
+                        .isInstanceOf(SecurityException.class);
+                FleetHostPeerContract.WakeOnReconnectTrigger signedWithDedicated =
+                        FleetHostPeerContract.signWakeTrigger(
+                                "workstation-linux",
+                                "LINUX",
+                                h.serverSpkiHex,
+                                "4.20261231.3",
+                                dedicatedTs,
+                                "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+                                dedicatedWakeKey);
+                FleetHostPeerContract.WakeOnReconnectNotice dedicatedNotice =
+                        server.dispatchLocalWorkstationWakeOnReconnect(
+                                FleetHostPeerContract.encodeWakeTriggerJson(signedWithDedicated), dedicatedTs);
+                Assertions.assertThat(dedicatedNotice.calverVersion()).isEqualTo("4.20261231.3");
+
+                // 11. Optional handler disabled fails closed
+                server.setWakeOnReconnectEnabled(false);
+                FleetHostPeerContract.WakeOnReconnectTrigger freshWhileDisabled =
+                        FleetHostPeerContract.signWakeTrigger(
+                                "mobile-field",
+                                "ANDROID",
+                                h.clientSpkiHex,
+                                "4.20261231.3",
+                                System.currentTimeMillis(),
+                                "7172737475767778797a7b7c7d7e7f80",
+                                SALT_HEX);
+                writeEnvelope(out1, WsEnvelope.fleetWakeOnReconnect(
+                        "wake-disabled", FleetHostPeerContract.encodeWakeTriggerJson(freshWhileDisabled)));
+                WsEnvelope disabledErr = awaitFrameWithRequestId(in1, WsEnvelope.TYPE_ERROR, "wake-disabled");
+                Assertions.assertThat(disabledErr.code()).isEqualTo("FORBIDDEN");
+                Assertions.assertThat(ptyMgr.activeSessionsCount()).isZero();
+            }
+        }
+    }
+
     private static final class FakeRemoteSessionHandle implements AndroidFleetHostBridge.RemoteSessionHandle {
         private final AndroidFleetHostBridge.LaunchRequest req;
         private final String prefix;

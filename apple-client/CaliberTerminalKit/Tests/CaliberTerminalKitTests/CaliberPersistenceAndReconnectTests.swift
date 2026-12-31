@@ -813,4 +813,21 @@ final class CaliberPersistenceAndReconnectTests: XCTestCase {
         let bgWake = sm.handleBackgroundRefreshWake()
         XCTAssertEqual(bgWake.state, .offline(errorCode: "NoNetwork"))
     }
+
+    func testConnectionStateIsConnectedAssociatedValueHelper() {
+        for path in CaliberReconnectStateMachine.TransportPath.allCases {
+            XCTAssertTrue(CaliberReconnectStateMachine.ConnectionState.connected(path: path).isConnected)
+        }
+        XCTAssertFalse(
+            CaliberReconnectStateMachine.ConnectionState.reconnecting(
+                path: .lanMtls,
+                attempt: 1,
+                nextDelayMs: 500
+            ).isConnected
+        )
+        XCTAssertFalse(CaliberReconnectStateMachine.ConnectionState.pausedBackground.isConnected)
+        XCTAssertFalse(
+            CaliberReconnectStateMachine.ConnectionState.offline(errorCode: "NoNetwork").isConnected
+        )
+    }
 }

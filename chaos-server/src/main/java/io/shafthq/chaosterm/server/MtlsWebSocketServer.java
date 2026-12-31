@@ -103,15 +103,25 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         }
     }
 
+    private static final int MAX_WAKE_TRIGGERS_PER_WINDOW = 4;
+    private static final long WAKE_RATE_LIMIT_WINDOW_MS = 10_000L;
+
     private final BuildLockConfig config;
     private final SSLServerSocket serverSocket;
     private final KernelArpMacGate arpMacGate;
     private final OidcTokenVerifier oidcVerifier;
     private final PtySessionManager ptyManager;
     private final ConcurrentHashMap<String, FleetMeshPeerHandoffFrame> fleetMeshPeers = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, FleetHostPeerContract.NormalizedFleetHostDescriptor>
+            normalizedFleetDescriptors = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, long[]> wakeRateWindowBySpki = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, AtomicLong> remoteSessionWatermarks = new ConcurrentHashMap<>();
     private final ThreadLocal<Boolean> remoteExitHandledOnThread = new ThreadLocal<>();
     private volatile AndroidFleetHostBridge androidFleetHostBridge = new AndroidFleetHostBridge();
+    private volatile boolean wakeOnReconnectEnabled = true;
+    private volatile Consumer<FleetHostPeerContract.WakeOnReconnectNotice> wakeOnReconnectListener = null;
+    private volatile String localServerSpkiHex = "";
+    private volatile String wakeSigningKeyHex = "";
     private final ServerRetrospectiveStore retroStore;
     private final EmergencyStopLane emergencyStopLane = new EmergencyStopLane();
     private final VoiceIpcForwarder voiceIpcForwarder;
@@ -136,6 +146,12 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             new ClockSkewValidator.NonceReplayCache(MAX_TRACKED_AUTH_NONCES, NONCE_REPLAY_WINDOW_MS);
     private final ClockSkewValidator.NonceReplayCache e2eeNonceCache =
             new ClockSkewValidator.NonceReplayCache(MAX_TRACKED_AUTH_NONCES, NONCE_REPLAY_WINDOW_MS);
+    private final ClockSkewValidator.NonceReplayCache wakeNonceCache =
+            new ClockSkewValidator.NonceReplayCache(
+                    MAX_TRACKED_AUTH_NONCES,
+                    FleetHostPeerContract.MAX_WAKE_AGE_MS
+                            + FleetHostPeerContract.MAX_WAKE_FUTURE_SKEW_MS
+                            + 1L);
     private final SecureRandom secureRandom = new SecureRandom();
     private final AtomicLong totalDroppedOutputBytes = new AtomicLong(0L);
     private final AtomicLong totalEvictedChunkCount = new AtomicLong(0L);
@@ -580,6 +596,9 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             if ((serverSpkiHex == null || serverSpkiHex.isBlank()) && serverIdentity != null) {
                 serverSpkiHex = serverIdentity.spkiSha256Hex();
             }
+            if (serverSpkiHex != null && !serverSpkiHex.isBlank()) {
+                this.localServerSpkiHex = serverSpkiHex.trim().toLowerCase(java.util.Locale.ROOT);
+            }
             final String healthSpkiHex = serverSpkiHex == null ? "" : serverSpkiHex;
 
             // Gate 3: Authenticated mTLS 1.3 GET /health OR RFC 6455 HTTP/1.1 WebSocket Upgrade within deadline
@@ -978,11 +997,281 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         this.androidFleetHostBridge = next;
     }
 
+    public void setWakeOnReconnectEnabled(boolean enabled) {
+        this.wakeOnReconnectEnabled = enabled;
+    }
+
+    public boolean isWakeOnReconnectEnabled() {
+        return wakeOnReconnectEnabled;
+    }
+
+    public void setWakeOnReconnectListener(
+            Consumer<FleetHostPeerContract.WakeOnReconnectNotice> listener) {
+        this.wakeOnReconnectListener = listener;
+    }
+
+    public void setLocalServerSpkiHex(String spkiSha256Hex) {
+        this.localServerSpkiHex = (spkiSha256Hex == null || spkiSha256Hex.isBlank())
+                ? ""
+                : FleetHostPeerContract.validateSpkiSha256(spkiSha256Hex);
+    }
+
+    /**
+     * Optional dedicated HMAC signing key (64-hex) for wake-on-reconnect triggers, isolating
+     * control-plane wakeup verification from the shared installation salt when configured.
+     */
+    public void setWakeSigningKeyHex(String signingKeyHex) {
+        this.wakeSigningKeyHex = (signingKeyHex == null || signingKeyHex.isBlank())
+                ? ""
+                : FleetHostPeerContract.validateSpkiSha256(signingKeyHex);
+    }
+
+    /**
+     * Registers or updates this daemon's own local workstation descriptor (bound in constant time
+     * to {@code localServerSpkiHex}). Not callable with remote peer credentials.
+     */
+    public FleetHostPeerContract.NormalizedFleetHostDescriptor registerLocalWorkstationDescriptor(
+            FleetHostPeerContract.NormalizedFleetHostDescriptor descriptor) {
+        Objects.requireNonNull(descriptor, "descriptor must not be null");
+        String srvSpki = resolvedLocalServerSpkiHex();
+        if (srvSpki.isEmpty() || !LockHashEngine.constantTimeEqualsHex(srvSpki, descriptor.spkiSha256())) {
+            throw new SecurityException("Local workstation descriptor SPKI does not match daemon leaf SPKI");
+        }
+        upsertNormalizedFleetDescriptorLocked(descriptor, System.currentTimeMillis());
+        broadcastFleetHostsSnapshot();
+        return descriptor;
+    }
+
+    /**
+     * Registers or updates a normalized Chaos Fleet peer descriptor aligned with Chaos Control
+     * {@code named_devices} ({@code device_nickname}, {@code os_family}, {@code spki_sha256},
+     * {@code calver_version}), strictly bound in constant time to the authenticated peer session's
+     * leaf SPKI (fail-closed on null/blank caller SPKI or cross-device impersonation).
+     */
+    public FleetHostPeerContract.NormalizedFleetHostDescriptor registerNormalizedFleetHostDescriptor(
+            FleetHostPeerContract.NormalizedFleetHostDescriptor descriptor,
+            String authenticatedPeerSpkiHex) {
+        Objects.requireNonNull(descriptor, "descriptor must not be null");
+        if (authenticatedPeerSpkiHex == null || authenticatedPeerSpkiHex.isBlank()) {
+            throw new SecurityException("Normalized fleet descriptor requires an authenticated peer leaf SPKI");
+        }
+        if (!config.matchesAllowedClientSpkiConstantTime(authenticatedPeerSpkiHex)) {
+            throw new SecurityException("Authenticated peer SPKI is not present in active allowlist");
+        }
+        if (!LockHashEngine.constantTimeEqualsHex(descriptor.spkiSha256(), authenticatedPeerSpkiHex)) {
+            throw new SecurityException("Descriptor SPKI does not match authenticated session leaf SPKI");
+        }
+        upsertNormalizedFleetDescriptorLocked(descriptor, System.currentTimeMillis());
+        broadcastFleetHostsSnapshot();
+        return descriptor;
+    }
+
+    /**
+     * Dispatches an authenticated local workstation wake-on-reconnect beacon (bound in constant
+     * time to this daemon's own {@code localServerSpkiHex}) to all connected mobile clients.
+     */
+    public FleetHostPeerContract.WakeOnReconnectNotice dispatchLocalWorkstationWakeOnReconnect(
+            String triggerJson, long nowMs) {
+        String srvSpki = resolvedLocalServerSpkiHex();
+        if (srvSpki.isEmpty()) {
+            throw new SecurityException("Local server leaf SPKI is not initialized");
+        }
+        return verifyAndDispatchWakeOnReconnect(triggerJson, srvSpki, true, nowMs, null);
+    }
+
+    /**
+     * Optional authenticated wake-on-reconnect trigger handler for paired peers over live pinned
+     * mTLS 1.3 sockets. Fails closed on null/blank caller SPKI, cross-device SPKI impersonation,
+     * bad HMAC, expired/future-skewed timestamp, replayed nonce, or per-SPKI rate-limit abuse.
+     */
+    public FleetHostPeerContract.WakeOnReconnectNotice handleWakeOnReconnectTrigger(
+            String triggerJson, String authenticatedPeerSpkiHex, long nowMs) {
+        return handleWakeOnReconnectTriggerInternal(
+                triggerJson, authenticatedPeerSpkiHex, nowMs, null);
+    }
+
+    private FleetHostPeerContract.WakeOnReconnectNotice handleWakeOnReconnectTriggerInternal(
+            String triggerJson,
+            String authenticatedPeerSpkiHex,
+            long nowMs,
+            ClientConnection excludedBroadcastClient) {
+        if (authenticatedPeerSpkiHex == null || authenticatedPeerSpkiHex.isBlank()) {
+            throw new SecurityException("Wake-on-reconnect requires an authenticated peer leaf SPKI");
+        }
+        if (!config.matchesAllowedClientSpkiConstantTime(authenticatedPeerSpkiHex)) {
+            throw new SecurityException("Wake-on-reconnect caller SPKI is not in active allowlist");
+        }
+        return verifyAndDispatchWakeOnReconnect(
+                triggerJson, authenticatedPeerSpkiHex, false, nowMs, excludedBroadcastClient);
+    }
+
+    private FleetHostPeerContract.WakeOnReconnectNotice verifyAndDispatchWakeOnReconnect(
+            String triggerJson,
+            String expectedSubjectSpkiHex,
+            boolean isLocalWorkstation,
+            long nowMs,
+            ClientConnection excludedBroadcastClient) {
+        if (!wakeOnReconnectEnabled) {
+            throw new SecurityException("Wake-on-reconnect trigger handler is disabled");
+        }
+        FleetHostPeerContract.WakeOnReconnectTrigger trigger =
+                FleetHostPeerContract.decodeWakeTriggerJson(triggerJson);
+        if (!ClockSkewValidator.isWithinWindow(
+                nowMs,
+                trigger.timestampMs(),
+                FleetHostPeerContract.MAX_WAKE_AGE_MS,
+                FleetHostPeerContract.MAX_WAKE_FUTURE_SKEW_MS)) {
+            throw new SecurityException("Wake-on-reconnect timestamp is expired or future-skewed");
+        }
+        if (!LockHashEngine.constantTimeEqualsHex(trigger.spkiSha256(), expectedSubjectSpkiHex)) {
+            throw new SecurityException("Wake-on-reconnect SPKI does not match authenticated subject leaf SPKI");
+        }
+        String effectiveSigningKey = !this.wakeSigningKeyHex.isEmpty()
+                ? this.wakeSigningKeyHex
+                : config.installationSaltHex();
+        if (!trigger.verifySignatureConstantTime(effectiveSigningKey)) {
+            throw new SecurityException("Wake-on-reconnect HMAC signature verification failed");
+        }
+        if (!isLocalWorkstation && !tryAcquireWakeRateLimitSlot(trigger.spkiSha256(), nowMs)) {
+            throw new SecurityException("Wake-on-reconnect rate limit exceeded for peer SPKI");
+        }
+        ClockSkewValidator.NonceReplayCache.Verdict wakeNonceVerdict =
+                wakeNonceCache.recordIfFresh(trigger.nonceHex(), nowMs, MIN_AUTH_NONCE_HEX_CHARS);
+        if (wakeNonceVerdict != ClockSkewValidator.NonceReplayCache.Verdict.ACCEPTED) {
+            throw new SecurityException("Rejected wake-on-reconnect nonce: " + wakeNonceVerdict.name());
+        }
+        FleetHostPeerContract.HostKind kind = FleetHostPeerContract.OS_ANDROID.equals(trigger.osFamily())
+                ? FleetHostPeerContract.HostKind.ANDROID_FLEET_PEER
+                : FleetHostPeerContract.HostKind.WORKSTATION;
+        FleetHostPeerContract.TransportState transport =
+                (excludedBroadcastClient != null && excludedBroadcastClient.e2eeChannel != null)
+                        ? FleetHostPeerContract.TransportState.E2EE_BLIND_RELAY
+                        : FleetHostPeerContract.TransportState.LAN_MTLS_DIRECT;
+        if (excludedBroadcastClient == null) {
+            FleetHostPeerContract.NormalizedFleetHostDescriptor prev =
+                    normalizedFleetDescriptors.get(trigger.spkiSha256());
+            if (prev != null && prev.transport() != FleetHostPeerContract.TransportState.OFFLINE) {
+                transport = prev.transport();
+            }
+        }
+        long clampedLastSeenMs = Math.min(trigger.timestampMs(), nowMs);
+        FleetHostPeerContract.NormalizedFleetHostDescriptor updated =
+                new FleetHostPeerContract.NormalizedFleetHostDescriptor(
+                        trigger.deviceNickname(),
+                        trigger.osFamily(),
+                        trigger.spkiSha256(),
+                        trigger.calverVersion(),
+                        kind,
+                        transport,
+                        true,
+                        clampedLastSeenMs);
+        upsertNormalizedFleetDescriptorLocked(updated, nowMs);
+        FleetHostPeerContract.WakeOnReconnectNotice notice = trigger.toZeroPiiNotice();
+        String noticeJson = FleetHostPeerContract.encodeWakeNoticeJson(notice);
+        retroStore.recordInfo(
+                "FLEET",
+                "WAKE_ON_RECONNECT",
+                "Accepted authenticated wake-on-reconnect trigger nickname=" + notice.deviceNickname()
+                        + " os=" + notice.osFamily());
+        Consumer<FleetHostPeerContract.WakeOnReconnectNotice> listener = this.wakeOnReconnectListener;
+        if (listener != null) {
+            listener.accept(notice);
+        }
+        WsEnvelope wakeFrame = WsEnvelope.fleetWakeOnReconnect(null, noticeJson);
+        for (ClientConnection client : authenticatedClients) {
+            if (client != excludedBroadcastClient) {
+                client.enqueueFrame(wakeFrame);
+            }
+        }
+        broadcastFleetHostsSnapshot();
+        return notice;
+    }
+
+    private String resolvedLocalServerSpkiHex() {
+        String srvSpki = this.localServerSpkiHex;
+        if ((srvSpki == null || srvSpki.isBlank()) && serverIdentity != null) {
+            srvSpki = serverIdentity.spkiSha256Hex();
+        }
+        return (srvSpki == null) ? "" : srvSpki.trim().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private boolean tryAcquireWakeRateLimitSlot(String spkiHex, long nowMs) {
+        synchronized (wakeRateWindowBySpki) {
+            if (wakeRateWindowBySpki.size() >= FleetHostPeerContract.MAX_PEERS * 4
+                    && !wakeRateWindowBySpki.containsKey(spkiHex)) {
+                wakeRateWindowBySpki.entrySet().removeIf(
+                        e -> (nowMs - e.getValue()[0]) >= WAKE_RATE_LIMIT_WINDOW_MS || nowMs < e.getValue()[0]);
+                if (wakeRateWindowBySpki.size() >= FleetHostPeerContract.MAX_PEERS * 4) {
+                    return false;
+                }
+            }
+            long[] bucket = wakeRateWindowBySpki.get(spkiHex);
+            if (bucket == null || (nowMs - bucket[0]) >= WAKE_RATE_LIMIT_WINDOW_MS || nowMs < bucket[0]) {
+                wakeRateWindowBySpki.put(spkiHex, new long[] {nowMs, 1L});
+                return true;
+            }
+            if (bucket[1] >= MAX_WAKE_TRIGGERS_PER_WINDOW) {
+                return false;
+            }
+            bucket[1]++;
+            return true;
+        }
+    }
+
+    private void upsertNormalizedFleetDescriptorLocked(
+            FleetHostPeerContract.NormalizedFleetHostDescriptor descriptor, long nowMs) {
+        // Key by spki_sha256 so each attested leaf SPKI owns at most one descriptor slot
+        // and cannot flood multiple nicknames to evict other fleet peers.
+        String key = descriptor.spkiSha256();
+        long clampedTs = descriptor.lastSeenEpochMs() > 0L
+                ? Math.min(descriptor.lastSeenEpochMs(), nowMs)
+                : nowMs;
+        FleetHostPeerContract.NormalizedFleetHostDescriptor clamped =
+                (clampedTs == descriptor.lastSeenEpochMs())
+                        ? descriptor
+                        : new FleetHostPeerContract.NormalizedFleetHostDescriptor(
+                                descriptor.deviceNickname(),
+                                descriptor.osFamily(),
+                                descriptor.spkiSha256(),
+                                descriptor.calverVersion(),
+                                descriptor.hostKind(),
+                                descriptor.transport(),
+                                descriptor.online(),
+                                clampedTs);
+        synchronized (normalizedFleetDescriptors) {
+            while (!normalizedFleetDescriptors.containsKey(key)
+                    && normalizedFleetDescriptors.size() >= FleetHostPeerContract.MAX_PEERS) {
+                String oldestKey = null;
+                long oldestTs = Long.MAX_VALUE;
+                for (Map.Entry<String, FleetHostPeerContract.NormalizedFleetHostDescriptor> entry :
+                        normalizedFleetDescriptors.entrySet()) {
+                    long ts = entry.getValue() != null ? entry.getValue().lastSeenEpochMs() : Long.MIN_VALUE;
+                    if (oldestKey == null || ts < oldestTs) {
+                        oldestTs = ts;
+                        oldestKey = entry.getKey();
+                    }
+                }
+                if (oldestKey == null) {
+                    break;
+                }
+                normalizedFleetDescriptors.remove(oldestKey);
+            }
+            normalizedFleetDescriptors.put(key, clamped);
+        }
+    }
+
+    public java.util.Map<String, FleetHostPeerContract.NormalizedFleetHostDescriptor>
+            normalizedFleetDescriptorsSnapshot() {
+        return java.util.Collections.unmodifiableMap(
+                new java.util.LinkedHashMap<>(normalizedFleetDescriptors));
+    }
+
     public List<FleetHostPeerContract.PeerHost> currentFleetHostPeersSnapshot() {
         MultiDeviceAllowlistStore allowlist = config.deviceAllowlist();
         List<MultiDeviceAllowlistStore.PairedDevice> pairedDevices =
                 (allowlist == null) ? List.of() : allowlist.listActive();
-        return androidFleetHostBridge.buildFleetHostPeers(fleetMeshPeers, pairedDevices);
+        return androidFleetHostBridge.buildFleetHostPeers(
+                fleetMeshPeers, pairedDevices, normalizedFleetDescriptors);
     }
 
     public void broadcastFleetHostsSnapshot() {
@@ -2549,6 +2838,25 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                             WsEnvelope.fleetHostsSnapshot(
                                     frame.requestId(),
                                     FleetHostPeerContract.encodeSnapshot(currentFleetHostPeersSnapshot())));
+                    case WsEnvelope.TYPE_FLEET_WAKE_ON_RECONNECT -> {
+                        try {
+                            FleetHostPeerContract.WakeOnReconnectNotice notice =
+                                    handleWakeOnReconnectTriggerInternal(
+                                            frame.data(),
+                                            this.authenticatedPeerSpkiHex,
+                                            System.currentTimeMillis(),
+                                            this);
+                            enqueueFrame(WsEnvelope.fleetWakeOnReconnect(
+                                    frame.requestId(),
+                                    FleetHostPeerContract.encodeWakeNoticeJson(notice)));
+                        } catch (SecurityException secEx) {
+                            enqueueFrame(WsEnvelope.error(
+                                    frame.requestId(), "FORBIDDEN", secEx.getMessage()));
+                        } catch (IllegalArgumentException badEx) {
+                            enqueueFrame(WsEnvelope.error(
+                                    frame.requestId(), "BAD_REQUEST", badEx.getMessage()));
+                        }
+                    }
                     case WsEnvelope.TYPE_SESSION_START -> {
                         if (FleetHostPeerContract.BACKEND_ANDROID_ADB.equals(frame.backend())
                                 || FleetHostPeerContract.BACKEND_ANDROID_FLEET_PEER.equals(frame.backend())) {

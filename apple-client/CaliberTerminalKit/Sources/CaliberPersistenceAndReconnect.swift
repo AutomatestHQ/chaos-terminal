@@ -333,7 +333,7 @@ public final class CaliberInMemoryKeychainBackend: CaliberKeychainBackend, @unch
 
 /// Persistent vault for paired host profiles, leaf SPKI SHA-256 pins, endpoint preferences,
 /// and custom session names. Never deletes stored credentials on transient Keychain lock.
-public final class CaliberKeychainVault: Sendable {
+public final class CaliberKeychainVault: @unchecked Sendable {
     public static let defaultService = "io.shafthq.chaosterm.apple.vault"
     public static let defaultAccount = "paired_hosts_v1"
     public static let requiredAccessibilityAttribute =
@@ -976,6 +976,13 @@ public struct CaliberReconnectStateMachine: Sendable, Equatable {
         case reconnecting(path: TransportPath, attempt: Int, nextDelayMs: Int64)
         case pausedBackground
         case offline(errorCode: String)
+
+        public var isConnected: Bool {
+            if case .connected = self {
+                return true
+            }
+            return false
+        }
     }
 
     public enum WakeTrigger: String, Sendable, Equatable {

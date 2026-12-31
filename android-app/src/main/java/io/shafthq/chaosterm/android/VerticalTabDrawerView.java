@@ -190,6 +190,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
     private final GradientDrawable newLocalBtnBg;
     private final LinearLayout hostsGroupContainer;
     private final LinearLayout hostsToggleRow;
+    private final View hostsStatusDotView;
+    private final GradientDrawable hostsStatusDotBg;
     private final TextView hostsSubtitleView;
     private final TextView hostsToggleLabel;
     private final ScrollView hostsExpandedScroll;
@@ -423,6 +425,15 @@ public final class VerticalTabDrawerView extends FrameLayout {
         hostsToggleRow.setOrientation(LinearLayout.HORIZONTAL);
         hostsToggleRow.setGravity(Gravity.CENTER_VERTICAL);
         hostsToggleRow.setPadding(dp(4), dp(2), dp(4), dp(2));
+
+        hostsStatusDotView = new View(context);
+        hostsStatusDotBg = new GradientDrawable();
+        hostsStatusDotBg.setShape(GradientDrawable.OVAL);
+        hostsStatusDotBg.setColor(resolveFleetStatusDotColor(null, theme));
+        hostsStatusDotView.setBackground(hostsStatusDotBg);
+        LinearLayout.LayoutParams statusDotLp = new LinearLayout.LayoutParams(dp(6), dp(6));
+        statusDotLp.setMarginEnd(dp(6));
+        hostsToggleRow.addView(hostsStatusDotView, statusDotLp);
 
         hostsSubtitleView = new TextView(context);
         hostsSubtitleView.setText(formatCollapsedHostSubtitle(null));
@@ -804,6 +815,9 @@ public final class VerticalTabDrawerView extends FrameLayout {
         newLocalBtnBg.setColor(next.bgElevated);
         newLocalBtnBg.setStroke(dp(1), next.border);
         hostsSubtitleView.setTextColor(next.textMuted);
+        hostsStatusDotBg.setColor(
+                resolveFleetStatusDotColor(
+                        resolveActiveHostProfile(lastGroupedHosts, lastActiveProfileId), next));
         hostsToggleLabel.setTextColor(next.textMuted);
         filterBarBg.setColor(next.bgElevated);
         filterBarBg.setStroke(dp(1), next.border);
@@ -1633,6 +1647,15 @@ public final class VerticalTabDrawerView extends FrameLayout {
         return "⚡ " + safe + " Input";
     }
 
+    static int resolveFleetStatusDotColor(
+            ServerProfileStore.HostProfile activeProfile, ThemePalette palette) {
+        ThemePalette pal = (palette != null) ? palette : ThemePalette.DARK;
+        if (activeProfile == null) {
+            return pal.statusRunningDot();
+        }
+        return activeProfile.online() ? pal.emerald : pal.textMuted;
+    }
+
     static String formatCollapsedHostSubtitle(ServerProfileStore.HostProfile activeProfile) {
         if (activeProfile == null) {
             return "LOCAL · This device";
@@ -1803,6 +1826,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         }
         hostsSubtitleView.setText(formatCollapsedHostSubtitle(activeProfile));
         hostsSubtitleView.setTextColor(theme.textMuted);
+        hostsStatusDotBg.setColor(resolveFleetStatusDotColor(activeProfile, theme));
         if (hostsExpandedList.getChildCount() > 0) {
             hostsExpandedList.removeAllViews();
         }

@@ -57,6 +57,7 @@
                                 <exclude>**/TerminalUiCoreVerificationTest.java</exclude>
                                 <exclude>**/DetectorLatencyBudgetTest.java</exclude>
                                 <exclude>**/CtMegaRemainingGapsTest.java</exclude>
+                                <exclude>**/ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest.java</exclude>
                             </excludes>
                         </configuration>
                     </execution>
@@ -71,6 +72,7 @@
                                 <include>**/TerminalUiCoreVerificationTest.java</include>
                                 <include>**/DetectorLatencyBudgetTest.java</include>
                                 <include>**/CtMegaRemainingGapsTest.java</include>
+                                <include>**/ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest.java</include>
                             </includes>
                         </configuration>
                     </execution>

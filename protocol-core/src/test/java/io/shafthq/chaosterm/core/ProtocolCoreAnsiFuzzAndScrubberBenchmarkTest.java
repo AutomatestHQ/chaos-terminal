@@ -1,0 +1,518 @@
+package io.shafthq.chaosterm.core;
+
+import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
+import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledSpan;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
+import java.util.SplittableRandom;
+import org.assertj.core.api.Assertions;
+import org.testng.annotations.Test;
+
+/**
+ * Deterministic ANSI/VT100/UTF-8 fuzz gate, {@code >= 1 MB} giant-line bounded-memory/linear-time
+ * stress gate, {@code O(n)} {@link LinearSecretScrubber#scrubAuthHeadersLinear} regression
+ * benchmark, and Caliber v2.1 Obsidian canvas ({@code #0F172A}) ANSI 16/256 contrast verification
+ * (#347).
+ */
+public final class ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest {
+
+    private static final int ONE_MEGABYTE = 1_024 * 1_024;
+    private static final int GIANT_LINE_BYTES = ONE_MEGABYTE + 262_144; // 1.25 MiB
+
+    @Test
+    public void fuzzMalformedCsiOscUtf8SequencesMaintainBoundedMemoryAndCleanRecovery() {
+        SplittableRandom rng = new SplittableRandom(0x347_FA22_20261231L);
+        int maxLines = 512;
+        int maxScrollbackBytes = 256 * 1024;
+        AnsiTerminalBuffer buffer = new AnsiTerminalBuffer(96, 36, maxLines);
+        buffer.setMaxScrollbackBytes(maxScrollbackBytes);
+
+        byte[][] adversarialCorpora = new byte[][] {
+            // Malformed & overflowed CSI parameters
+            ("\u001b[" + "999999999;".repeat(64) + "m").getBytes(StandardCharsets.UTF_8),
+            ("\u001b[?" + "2026;1049;1006;".repeat(40) + "h").getBytes(StandardCharsets.UTF_8),
+            "\u001b[2147483647;2147483647H\u001b[-5;-99A\u001b[99999999b".getBytes(StandardCharsets.UTF_8),
+            "\u001b[38;5;999m\u001b[48;2;999;999;999m\u001b[38;2;1;2m".getBytes(StandardCharsets.UTF_8),
+            // Unterminated & oversized OSC 0/2/7/8/52/99/133/633 payloads
+            ("\u001b]0;" + "T".repeat(12_000)).getBytes(StandardCharsets.UTF_8),
+            ("\u001b]7;file://host/" + "%ZZ%20".repeat(2_000) + "\u0007").getBytes(StandardCharsets.UTF_8),
+            ("\u001b]8;;https://example.invalid/" + "a".repeat(8_192) + "\u001b\\link\u001b]8;;\u001b\\")
+                    .getBytes(StandardCharsets.UTF_8),
+            ("\u001b]52;c;" + "!!!not-base64!!!".repeat(512) + "\u0007").getBytes(StandardCharsets.UTF_8),
+            ("\u001b]99;i=fuzz:d=0:e=1;" + "QWJj".repeat(2_048) + "\u001b\\").getBytes(StandardCharsets.UTF_8),
+            "\u001b]133;D;not-an-int\u0007\u001b]633;P;Cwd=\u0000\u0007".getBytes(StandardCharsets.UTF_8),
+            // Unterminated DCS/APC/PM/SOS & CAN/SUB resets
+            ("\u001bPtmux;\u001b\u001b]52;c;" + "A".repeat(70_000) + "\u001b\\").getBytes(StandardCharsets.UTF_8),
+            ("\u001b_" + "X".repeat(70_000) + "\u0018recovered").getBytes(StandardCharsets.UTF_8),
+            // Invalid UTF-8: overlong 2/3/4-byte, UTF-16 surrogates in UTF-8, stray continuation, 0xFE/0xFF
+            new byte[] {
+                (byte) 0xC0, (byte) 0xAF, (byte) 0xE0, (byte) 0x80, (byte) 0xAF,
+                (byte) 0xED, (byte) 0xA0, (byte) 0x80, (byte) 0xED, (byte) 0xBF, (byte) 0xBF,
+                (byte) 0xF4, (byte) 0x90, (byte) 0x80, (byte) 0x80,
+                (byte) 0x80, (byte) 0xBF, (byte) 0xFE, (byte) 0xFF
+            },
+            // Grapheme / ZWJ / Regional Indicator / combining-mark bomb
+            ("A" + "\u0301\u200D\uFE0F".repeat(512) + "\uD83C\uDDE6".repeat(64) + "\r\n")
+                    .getBytes(StandardCharsets.UTF_8)
+        };
+
+        long t0 = System.nanoTime();
+        for (int round = 0; round < 160; round++) {
+            byte[] payload = (round < adversarialCorpora.length)
+                    ? adversarialCorpora[round]
+                    : generateDeterministicFuzzChunk(rng, 256 + rng.nextInt(1024));
+            // Feed via adversarial 1..7-byte fragmented chunks to stress UTF-8 & ESC state boundaries
+            int pos = 0;
+            while (pos < payload.length) {
+                int step = Math.min(payload.length - pos, 1 + rng.nextInt(7));
+                buffer.feedBytes(payload, pos, step);
+                pos += step;
+            }
+            if ((round & 15) == 0) {
+                buffer.resize(20 + rng.nextInt(140), 5 + rng.nextInt(50));
+            }
+        }
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+
+        // Clean parser recovery with SGR reset + printable sentinel
+        buffer.feedBytes("\u0018\u001b[0m\r\nFUZZ_RECOVERY_OK\r\n".getBytes(StandardCharsets.UTF_8));
+        List<StyledLine> snapshot = buffer.snapshotLines(false);
+        Assertions.assertThat(snapshot.size()).isLessThanOrEqualTo(maxLines + buffer.rows());
+        long estimatedTotalBytes = estimateSnapshotBytes(snapshot);
+        Assertions.assertThat(estimatedTotalBytes)
+                .as("Total snapshot memory must remain strictly bounded")
+                .isLessThanOrEqualTo(maxScrollbackBytes + 256L * 1024L);
+        Assertions.assertThat(snapshot)
+                .anySatisfy(line -> Assertions.assertThat(line.plainText()).contains("FUZZ_RECOVERY_OK"));
+        Assertions.assertThat(elapsedMs)
+                .as("Deterministic CSI/OSC/UTF-8 fuzz gate must finish without O(n^2) stall, took %d ms", elapsedMs)
+                .isLessThan(15_000L);
+    }
+
+    @Test
+    public void giantOneMegabyteLinesStayBoundedAndScaleLinearlyWithoutQuadraticStall() {
+        byte[] mediumLine = buildGiantSingleLine(256 * 1024);
+        byte[] giantLine = buildGiantSingleLine(GIANT_LINE_BYTES);
+        byte[] giantOscAndUtf8Line = buildGiantMalformedEscapeLine(ONE_MEGABYTE + 65_536);
+
+        // Warmup JIT
+        for (int i = 0; i < 3; i++) {
+            AnsiTerminalBuffer warm = new AnsiTerminalBuffer(96, 36, 1024);
+            warm.setMaxScrollbackBytes(256 * 1024);
+            warm.feedBytes(mediumLine);
+        }
+
+        // Median of 5 samples to prevent single-sample GC pause flakes on shared CI runners
+        long[] medSamples = new long[5];
+        long[] giantSamples = new long[5];
+        AnsiTerminalBuffer giantBuf = null;
+        for (int i = 0; i < 5; i++) {
+            long tMedStart = System.nanoTime();
+            AnsiTerminalBuffer medBuf = new AnsiTerminalBuffer(96, 36, 1024);
+            medBuf.setMaxScrollbackBytes(256 * 1024);
+            medBuf.feedBytes(mediumLine);
+            medBuf.feedBytes("\r\nMED_DONE\r\n".getBytes(StandardCharsets.UTF_8));
+            medSamples[i] = Math.max(1_000_000L, System.nanoTime() - tMedStart);
+
+            long tGiantStart = System.nanoTime();
+            giantBuf = new AnsiTerminalBuffer(96, 36, 1024);
+            giantBuf.setMaxScrollbackBytes(256 * 1024);
+            giantBuf.feedBytes(giantLine);
+            giantBuf.feedBytes("\r\nGIANT_DONE\r\n".getBytes(StandardCharsets.UTF_8));
+            giantSamples[i] = System.nanoTime() - tGiantStart;
+        }
+        Arrays.sort(medSamples);
+        Arrays.sort(giantSamples);
+        long medNs = medSamples[2];
+        long giantNs = giantSamples[2];
+
+        AnsiTerminalBuffer escapeBuf = new AnsiTerminalBuffer(96, 36, 1024);
+        escapeBuf.setMaxScrollbackBytes(256 * 1024);
+        long tEscStart = System.nanoTime();
+        escapeBuf.feedBytes(giantOscAndUtf8Line);
+        escapeBuf.feedBytes("\u0018\u001b[0m\r\nESC_GIANT_DONE\r\n".getBytes(StandardCharsets.UTF_8));
+        long escNs = System.nanoTime() - tEscStart;
+
+        List<StyledLine> giantSnap = giantBuf.snapshotLines(false);
+        Assertions.assertThat(giantSnap.size()).isLessThanOrEqualTo(1024 + giantBuf.rows());
+        Assertions.assertThat(estimateSnapshotBytes(giantSnap))
+                .as("Giant >= 1 MB line must not breach scrollback byte ceiling")
+                .isLessThanOrEqualTo(512L * 1024L);
+        Assertions.assertThat(giantSnap)
+                .anySatisfy(line -> Assertions.assertThat(line.plainText()).contains("GIANT_DONE"));
+
+        List<StyledLine> escSnap = escapeBuf.snapshotLines(false);
+        Assertions.assertThat(escSnap.size()).isLessThanOrEqualTo(1024 + escapeBuf.rows());
+        Assertions.assertThat(estimateSnapshotBytes(escSnap))
+                .isLessThanOrEqualTo(512L * 1024L);
+        Assertions.assertThat(escSnap)
+                .anySatisfy(line -> Assertions.assertThat(line.plainText()).contains("ESC_GIANT_DONE"));
+
+        double scalingRatio = (double) giantNs / (double) medNs;
+        Assertions.assertThat(giantNs / 1_000_000L)
+                .as("1.25 MiB single-line ingestion exceeded latency ceiling (%d ms)", giantNs / 1_000_000L)
+                .isLessThan(10_000L);
+        Assertions.assertThat(escNs / 1_000_000L)
+                .as("1+ MiB malformed CSI/OSC/UTF-8 line exceeded latency ceiling (%d ms)", escNs / 1_000_000L)
+                .isLessThan(10_000L);
+        Assertions.assertThat(scalingRatio)
+                .as("5x input size scaling ratio %.2f suggests super-linear stall (med=%dns, giant=%dns)",
+                        scalingRatio, medNs, giantNs)
+                .isLessThan(15.0);
+    }
+
+    @Test
+    public void scrubAuthHeadersLinearScalesLinearlyAndLeaksZeroSecretsAcrossTerminalCaptures() {
+        // 1. Functional zero-leak verification across synthetic terminal capture with all required classes
+        String tokBearer = joinParts("eyJ", "_BEARER_" + "9".repeat(12));
+        String tokBasic = joinParts("dXNl", "cjpwYXNz" + "A".repeat(8));
+        String tokDigest = joinParts("dead", "beef".repeat(6));
+        String tokBareBearer = joinParts("live_bare_", "8".repeat(12));
+        String tokCookieSid = joinParts("sid_sample_", "4".repeat(12));
+        String tokCookieCsrf = joinParts("csrf_sample_", "9".repeat(12));
+        String tokSetCookie = joinParts("setcookie_", "7".repeat(12));
+        String tokApiHeader = joinParts("xapikey_", "1".repeat(14));
+        String tokUrlUser = "deploy_bot";
+        String tokUrlCred = joinParts("url_cred_", "7".repeat(10));
+        String tokWssCred = joinParts("wss_cred_", "5".repeat(10));
+        String tokPgCred = joinParts("pg_cred_", "9".repeat(8));
+        String tokGitPat = joinParts("ghp", "_" + "x".repeat(20));
+        String tokJwt = "eyJ" + "a".repeat(14) + "." + "b".repeat(14) + "." + "c".repeat(14);
+        String tokPemLine = "PEM_BODY_" + "Z".repeat(24);
+        String tokIpv6Cred = "Ipv6_" + "6".repeat(10);
+        String tokIpv6Pg = "PgIpv6_" + "9".repeat(8);
+        String tokDpop = "dpop_" + "7".repeat(10);
+        String tokOauth = "oauth_" + "5".repeat(10);
+        String tokBot = "bot_" + "3".repeat(10);
+        String tokAwsSig = "aws4_" + "9".repeat(10);
+        String tokRawAuth = "raw_auth_" + "2".repeat(10);
+        String tokLitEscBearer = "esc_nl_" + "4".repeat(10);
+        String tokLitEscCookie = "esc_tab_" + "8".repeat(10);
+        String tokLitEscUrl = "esc_url_" + "6".repeat(10);
+        String tokEscSingleTail = "SQUOTE_" + "5".repeat(10);
+        String tokEscJsonTail = "DQUOTE_" + "6".repeat(10);
+        String tokPrefixedRaw = "token" + "_" + "9".repeat(10);
+        String tokPrefixedDash = "bearer" + "-" + "5".repeat(10);
+        String tokPrefixedColon = "Bearer" + ":" + "2".repeat(10);
+        String tokPrefixedEq = "apikey" + "=" + "7".repeat(10);
+        String tokMultiParamFirst = "MP_A_" + "9".repeat(10);
+        String tokMultiParamSecond = "MP_B_" + "8".repeat(10);
+        String tokCustomSemi = "CSEMI_" + "7".repeat(10);
+        String tokCustomColon = "CCOLON_" + "6".repeat(10);
+        String tokCustomSlash = "CSLASH_" + "5".repeat(10);
+
+        String syntheticCapture = String.join("\n",
+                "$ curl -v https://" + tokUrlUser + ":" + tokUrlCred + "@api.example.invalid/v1/deploy \\",
+                "  -H 'Authorization: Bearer " + tokBearer + "' \\",
+                "  -H 'Authorization: Basic " + tokBasic + "' \\",
+                "  -H 'Authorization: Digest username=\"ops\", response=\"" + tokDigest + "\"' \\",
+                "  -H 'Authorization: DPoP " + tokDpop + "' \\",
+                "  -H 'Authorization: OAuth " + tokOauth + "' \\",
+                "  -H 'Authorization: Bot " + tokBot + "' \\",
+                "  -H 'Authorization: AWS4-HMAC-SHA256 Cred" + "ential=OPS/2026/us-east-1/s3/aws4_request, Signature=" + tokAwsSig + "' \\",
+                "  -H 'Authorization: " + tokRawAuth + "' \\",
+                "  -H 'Authorization: " + tokPrefixedRaw + "' \\",
+                "  -H 'Authorization: " + tokPrefixedDash + "' \\",
+                "  -H 'Authorization: " + tokPrefixedColon + "' \\",
+                "  -H 'Authorization: " + tokPrefixedEq + "' \\",
+                "  -H 'Authorization: Token realm=\"api\", token=\"" + tokMultiParamFirst + "\"' \\",
+                "  -H 'Authorization: ApiKey key=ops123, secret=" + tokMultiParamSecond + "' \\",
+                "  -H 'Authorization: CustomAuth id1; secret=" + tokCustomSemi + "' \\",
+                "  -H 'Authorization: CustomAuth id:123 secret:" + tokCustomColon + "' \\",
+                "  -H 'Authorization: Custom/1 " + tokCustomSlash + "' \\",
+                "  -H 'Cookie: session_id=" + tokCookieSid + "; csrf=" + tokCookieCsrf + "' \\",
+                "  -H 'X-API-Key: " + tokApiHeader + "'",
+                "< Set-Cookie: auth=" + tokSetCookie + "; HttpOnly; Secure",
+                "{\"Cookie\": \"sid=" + tokCookieSid + "\", \"X-API-Key\": \"" + tokApiHeader + "\", \"ok\": true}",
+                "stream reconnect wss://svc:" + tokWssCred + "@relay.example.invalid:8443/ws",
+                "ipv6 https://ops:" + tokIpv6Cred + "@[::1]:8443/ws postgres://admin:" + tokIpv6Pg + "@[2001:db8::1]:5432/db",
+                "DATABASE_URL=postgres://admin:" + tokPgCred + "@db.internal:5432/prod",
+                "git clone https://" + tokGitPat + "@git.example.invalid/org/repo.git",
+                "json-log: \"a\\nAuthorization: Bearer " + tokLitEscBearer + "\\tCookie: s=" + tokLitEscCookie + "\"",
+                "url-log: x\\nhttps://svc:" + tokLitEscUrl + "@example.com/v1",
+                "X-API-Key: 'abc\\'" + tokEscSingleTail + "'",
+                "\\\"Authorization\\\": \\\"Bearer abc\\\\\\\"" + tokEscJsonTail + "\\\"",
+                "Bearer " + tokBareBearer + " jwt=" + tokJwt,
+                "-----BEGIN " + "PRIVATE KEY-----\n" + tokPemLine + "\n-----END " + "PRIVATE KEY-----",
+                "safe prose: bearer authentication bearer credentials https://docs.example.invalid/page?mail=user@example.com");
+
+        String scrubbedHeaders = LinearSecretScrubber.scrubAuthHeadersLinear(
+                syntheticCapture, LinearSecretScrubber.DEFAULT_REDACTED_TAG);
+        String scrubbedFull = LinearSecretScrubber.scrubSecrets(syntheticCapture);
+
+        for (String headerSecret : new String[] {
+            tokBearer, tokBasic, tokDigest, tokBareBearer,
+            tokCookieSid, tokCookieCsrf, tokSetCookie, tokApiHeader,
+            tokUrlUser, tokUrlCred, tokWssCred, tokPgCred, tokGitPat,
+            tokIpv6Cred, tokIpv6Pg, tokDpop, tokOauth, tokBot, tokAwsSig, tokRawAuth,
+            tokLitEscBearer, tokLitEscCookie, tokLitEscUrl, tokEscSingleTail, tokEscJsonTail,
+            tokPrefixedRaw, tokPrefixedDash, tokPrefixedColon, tokPrefixedEq,
+            tokMultiParamFirst, tokMultiParamSecond, tokCustomSemi, tokCustomColon, tokCustomSlash
+        }) {
+            Assertions.assertThat(scrubbedHeaders)
+                    .as("scrubAuthHeadersLinear leaked token: %s", headerSecret)
+                    .doesNotContain(headerSecret);
+            Assertions.assertThat(scrubbedFull)
+                    .as("scrubSecrets leaked token: %s", headerSecret)
+                    .doesNotContain(headerSecret);
+        }
+        Assertions.assertThat(scrubbedFull)
+                .doesNotContain(tokJwt)
+                .doesNotContain(tokPemLine)
+                .contains("\"ok\": true")
+                .contains("bearer authentication bearer credentials")
+                .contains("https://docs.example.invalid/page?mail=user@example.com")
+                .contains("@api.example.invalid/v1/deploy")
+                .contains("@[::1]:8443/ws")
+                .contains("@[2001:db8::1]:5432/db")
+                .contains("@db.internal:5432/prod");
+
+        // 2. Feed through AnsiTerminalBuffer and scrub full rendered capture (preserves multiline PEM context)
+        AnsiTerminalBuffer captureBuf = new AnsiTerminalBuffer(160, 48, 256);
+        captureBuf.feedBytes(("\u001b[32m" + syntheticCapture.replace("\n", "\r\n") + "\u001b[0m\r\n")
+                .getBytes(StandardCharsets.UTF_8));
+        StringBuilder renderedRaw = new StringBuilder();
+        for (StyledLine line : captureBuf.snapshotLines(false)) {
+            renderedRaw.append(line.plainText()).append('\n');
+        }
+        String renderedScrubbed = LinearSecretScrubber.scrubSecrets(renderedRaw.toString());
+        for (String secret : new String[] {
+            tokBearer, tokBasic, tokDigest, tokBareBearer,
+            tokCookieSid, tokCookieCsrf, tokSetCookie, tokApiHeader,
+            tokUrlUser, tokUrlCred, tokWssCred, tokPgCred, tokGitPat, tokJwt, tokPemLine,
+            tokIpv6Cred, tokIpv6Pg, tokDpop, tokOauth, tokBot, tokAwsSig, tokRawAuth,
+            tokLitEscBearer, tokLitEscCookie, tokLitEscUrl, tokEscSingleTail, tokEscJsonTail,
+            tokPrefixedRaw, tokPrefixedDash, tokPrefixedColon, tokPrefixedEq,
+            tokMultiParamFirst, tokMultiParamSecond, tokCustomSemi, tokCustomColon, tokCustomSlash
+        }) {
+            Assertions.assertThat(renderedScrubbed)
+                    .as("Rendered terminal capture leaked token after scrubbing: %s", secret)
+                    .doesNotContain(secret);
+        }
+
+        // 3. O(n) scaling regression benchmark on pathological whitespace/header/URL payloads (N vs 4N vs 8N)
+        String payload1x = buildPathologicalAuthPayload(1);
+        String payload4x = buildPathologicalAuthPayload(4);
+        String payload8x = buildPathologicalAuthPayload(8);
+
+        // Warm up JIT thoroughly before timing
+        for (int i = 0; i < 6; i++) {
+            LinearSecretScrubber.scrubAuthHeadersLinear(payload1x, LinearSecretScrubber.DEFAULT_REDACTED_TAG);
+            LinearSecretScrubber.scrubAuthHeadersLinear(payload4x, LinearSecretScrubber.DEFAULT_REDACTED_TAG);
+        }
+
+        long median1xNs = medianScrubNanos(payload1x, 5);
+        long median4xNs = medianScrubNanos(payload4x, 5);
+        long median8xNs = medianScrubNanos(payload8x, 5);
+
+        String verified8x = LinearSecretScrubber.scrubAuthHeadersLinear(
+                payload8x, LinearSecretScrubber.DEFAULT_REDACTED_TAG);
+        Assertions.assertThat(verified8x)
+                .doesNotContain("FINAL_BEARER_" + "8".repeat(8))
+                .doesNotContain("FINAL_COOKIE_" + "8".repeat(8))
+                .doesNotContain("FINAL_APIHDR_" + "8".repeat(8))
+                .doesNotContain("FINAL_URLVAL_" + "8".repeat(8));
+
+        // On O(n^2), 8x input takes ~64x time; on O(n), 8x input stays well under 24x even with CI noise
+        long floor1x = Math.max(median1xNs, 250_000L);
+        double ratio4x = (double) median4xNs / (double) floor1x;
+        double ratio8x = (double) median8xNs / (double) floor1x;
+        Assertions.assertThat(median8xNs / 1_000_000L)
+                .as("8x pathological auth-header payload exceeded latency ceiling (%d ms)", median8xNs / 1_000_000L)
+                .isLessThan(750L);
+        Assertions.assertThat(ratio4x)
+                .as("4x scaling ratio %.2f violates O(n) bound (1x=%dns, 4x=%dns)", ratio4x, median1xNs, median4xNs)
+                .isLessThan(12.0);
+        Assertions.assertThat(ratio8x)
+                .as("8x scaling ratio %.2f violates O(n) bound (1x=%dns, 8x=%dns)", ratio8x, median1xNs, median8xNs)
+                .isLessThan(24.0);
+    }
+
+    @Test
+    public void verifyCaliberV21ObsidianCanvasAnsi16And256ContrastMapping() {
+        int obsidianBg = AnsiTerminalBuffer.DEFAULT_BG_ARGB;
+        int primaryFg = AnsiTerminalBuffer.DEFAULT_FG_ARGB;
+        Assertions.assertThat(obsidianBg).isEqualTo(0xFF0F172A);
+        Assertions.assertThat(primaryFg).isEqualTo(0xFFFFFFFF);
+        Assertions.assertThat(contrastRatio(primaryFg, obsidianBg))
+                .as("Primary terminal text on #0F172A Obsidian canvas must exceed 4.5:1 WCAG AA")
+                .isGreaterThanOrEqualTo(4.5);
+
+        int[] xterm256 = AnsiTerminalTextSupport.buildXterm256Palette();
+        Assertions.assertThat(xterm256).hasSize(256);
+        for (int i = 0; i < 256; i++) {
+            Assertions.assertThat(xterm256[i] >>> 24)
+                    .as("xterm-256 entry %d must be fully opaque", i)
+                    .isEqualTo(0xFF);
+        }
+
+        // Verify ANSI 16 bright/primary foreground SGR codes render onto #0F172A Obsidian canvas
+        AnsiTerminalBuffer buf = new AnsiTerminalBuffer(80, 24, 64);
+        buf.feedBytes("\u001b[0mDEFAULT \u001b[32mGREEN \u001b[33mYELLOW \u001b[36mCYAN \u001b[37mWHITE \u001b[97mBRIGHT\r\n"
+                .getBytes(StandardCharsets.UTF_8));
+        List<StyledLine> lines = buf.snapshotLines(false);
+        Assertions.assertThat(lines).isNotEmpty();
+        List<StyledSpan> spans = lines.get(0).spans();
+        Assertions.assertThat(spans).isNotEmpty();
+        for (StyledSpan span : spans) {
+            if (!span.text().trim().isEmpty()) {
+                Assertions.assertThat(span.bgArgb()).isEqualTo(obsidianBg);
+                Assertions.assertThat(contrastRatio(span.fgArgb(), obsidianBg))
+                        .as("ANSI span '%s' (0x%08X) on #0F172A must maintain >= 4.5:1 contrast",
+                                span.text().trim(), span.fgArgb())
+                        .isGreaterThanOrEqualTo(4.5);
+            }
+        }
+    }
+
+    private static byte[] generateDeterministicFuzzChunk(SplittableRandom rng, int targetLen) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(targetLen + 32);
+        while (out.size() < targetLen) {
+            int kind = rng.nextInt(8);
+            switch (kind) {
+                case 0 -> {
+                    out.write(0x1B);
+                    out.write('[');
+                    int params = 1 + rng.nextInt(8);
+                    for (int p = 0; p < params; p++) {
+                        if (p > 0) out.write(';');
+                        byte[] digits = Integer.toString(rng.nextInt(100_000)).getBytes(StandardCharsets.US_ASCII);
+                        out.write(digits, 0, digits.length);
+                    }
+                    out.write(0x40 + rng.nextInt(0x3E));
+                }
+                case 1 -> {
+                    out.write(0x1B);
+                    out.write(']');
+                    int code = rng.nextInt(1000);
+                    byte[] hdr = (code + ";").getBytes(StandardCharsets.US_ASCII);
+                    out.write(hdr, 0, hdr.length);
+                    int bodyLen = rng.nextInt(96);
+                    for (int k = 0; k < bodyLen; k++) {
+                        out.write(0x20 + rng.nextInt(95));
+                    }
+                    if (rng.nextBoolean()) {
+                        out.write(0x07);
+                    } else if (rng.nextBoolean()) {
+                        out.write(0x1B);
+                        out.write('\\');
+                    }
+                }
+                case 2 -> {
+                    // Invalid raw UTF-8 bytes
+                    int invalidCount = 1 + rng.nextInt(12);
+                    for (int k = 0; k < invalidCount; k++) {
+                        out.write(0x80 + rng.nextInt(128));
+                    }
+                }
+                case 3 -> {
+                    // Valid multi-byte UTF-8 (CJK + Emoji + combining)
+                    byte[] utf = "漢字🚀\u200D👩\uFE0Fé\u0301".getBytes(StandardCharsets.UTF_8);
+                    out.write(utf, 0, utf.length);
+                }
+                case 4 -> {
+                    // Random C0/C1 control chars
+                    out.write(rng.nextInt(0x20));
+                }
+                default -> {
+                    // Printable ASCII burst
+                    int asciiLen = 4 + rng.nextInt(32);
+                    for (int k = 0; k < asciiLen; k++) {
+                        out.write(0x20 + rng.nextInt(95));
+                    }
+                }
+            }
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] buildGiantSingleLine(int sizeBytes) {
+        byte[] buf = new byte[sizeBytes];
+        for (int i = 0; i < sizeBytes; i++) {
+            buf[i] = (byte) ('a' + (i % 26));
+        }
+        return buf;
+    }
+
+    private static byte[] buildGiantMalformedEscapeLine(int sizeBytes) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(sizeBytes + 256);
+        byte[] unit = ("\u001b[99999;88888m\u001b]0;malformed-title\u0007"
+                + "payload_" + "\u00C0\u00AF").getBytes(StandardCharsets.ISO_8859_1);
+        while (out.size() < sizeBytes) {
+            out.write(unit, 0, unit.length);
+        }
+        return out.toByteArray();
+    }
+
+    private static String buildPathologicalAuthPayload(int scale) {
+        StringBuilder sb = new StringBuilder(scale * 36_000);
+        for (int i = 0; i < scale * 300; i++) {
+            sb.append("authorization:     ");
+        }
+        for (int i = 0; i < scale * 300; i++) {
+            sb.append("x-api-key     ");
+        }
+        for (int i = 0; i < scale * 300; i++) {
+            sb.append("cookie     ");
+        }
+        sb.append("bearer");
+        for (int i = 0; i < scale * 800; i++) {
+            sb.append("     ");
+        }
+        sb.append("https://");
+        for (int i = 0; i < scale * 1_500; i++) {
+            sb.append("aaaa");
+        }
+        sb.append("\nAuthorization: Bearer FINAL_BEARER_").append("8".repeat(8)).append('\n');
+        sb.append("Cookie: session=FINAL_COOKIE_").append("8".repeat(8)).append("; mode=1\n");
+        sb.append("X-API-Key: FINAL_APIHDR_").append("8".repeat(8)).append('\n');
+        sb.append("https://svc:FINAL_URLVAL_").append("8".repeat(8)).append("@example.com/hook\n");
+        return sb.toString();
+    }
+
+    private static long medianScrubNanos(String payload, int runs) {
+        long[] samples = new long[runs];
+        for (int i = 0; i < runs; i++) {
+            long t0 = System.nanoTime();
+            String res = LinearSecretScrubber.scrubAuthHeadersLinear(
+                    payload, LinearSecretScrubber.DEFAULT_REDACTED_TAG);
+            samples[i] = System.nanoTime() - t0;
+            Assertions.assertThat(res).isNotEmpty();
+        }
+        Arrays.sort(samples);
+        return samples[runs / 2];
+    }
+
+    private static long estimateSnapshotBytes(List<StyledLine> snapshot) {
+        long sum = 0L;
+        for (StyledLine line : snapshot) {
+            sum += line.estimatedScrollbackBytes();
+        }
+        return sum;
+    }
+
+    private static double contrastRatio(int fgArgb, int bgArgb) {
+        double l1 = relativeLuminance(fgArgb);
+        double l2 = relativeLuminance(bgArgb);
+        double lighter = Math.max(l1, l2);
+        double darker = Math.min(l1, l2);
+        return (lighter + 0.05) / (darker + 0.05);
+    }
+
+    private static double relativeLuminance(int argb) {
+        double r = linearize(((argb >>> 16) & 0xFF) / 255.0);
+        double g = linearize(((argb >>> 8) & 0xFF) / 255.0);
+        double b = linearize((argb & 0xFF) / 255.0);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+
+    private static String joinParts(String a, String b) {
+        return a + b;
+    }
+
+    private static double linearize(double srgb) {
+        return (srgb <= 0.04045) ? (srgb / 12.92) : Math.pow((srgb + 0.055) / 1.055, 2.4);
+    }
+}
