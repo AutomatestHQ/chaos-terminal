@@ -43,6 +43,22 @@ public final class TerminalDrawerAnchorAndSigwinchGuardFrameTest {
         assert badColor.violations().contains("INVALID_FOUR_COLOR_STATUS_KEY");
         assert badColor.violations().contains("FORBIDDEN_LEGACY_BLUE_HEX");
 
-        System.out.println("TerminalDrawerAnchorAndSigwinchGuardFrameTest: 5/5 tests PASS");
+        // 6. NaN / negative values fail closed (never silently pass IEEE 754 comparisons)
+        GuardReport nanSample = TerminalDrawerAnchorAndSigwinchGuardFrame.verify(
+                new DrawerGestureSample(Double.NaN, 0.0, 0, 120, -1.0, Double.NaN, false, false, "ACTIVE", "#4ADE32"));
+        assert !nanSample.ok();
+        assert nanSample.violations().contains("HUD_OR_MODIFIER_ANCHOR_DRIFT");
+        assert nanSample.violations().contains("FRAME_BUDGET_EXCEEDED");
+        assert nanSample.violations().contains("DRAWER_SETTLE_OUT_OF_BOUNDS");
+
+        boolean threwNpe = false;
+        try {
+            TerminalDrawerAnchorAndSigwinchGuardFrame.verify(null);
+        } catch (NullPointerException expected) {
+            threwNpe = true;
+        }
+        assert threwNpe;
+
+        System.out.println("TerminalDrawerAnchorAndSigwinchGuardFrameTest: 6/6 tests PASS");
     }
 }

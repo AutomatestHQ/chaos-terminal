@@ -363,8 +363,48 @@ final class ViewportScrollAndZoomController {
     private boolean pendingFrameWasUnmeasured = false;
     private boolean pendingFrameWidthChanged = false;
     private boolean pendingFrameHeightOnlyChanged = false;
+    private static final long ZERO_SIGWINCH_LATCH_EXPIRY_MS = 250L;
     private boolean suppressZeroSigwinchHeaderResize = false;
+    private long zeroSigwinchLatchGeneration = 0L;
+    private Runnable pendingZeroSigwinchLatchExpiry = null;
     private ZeroSigwinchHeaderHeightProvider zeroSigwinchHeaderHeightProvider = null;
+
+    static final class ZeroSigwinchLatchPolicy {
+        private boolean armed;
+        private long generation;
+
+        long arm(boolean activityStartedAndFocused) {
+            generation++;
+            armed = activityStartedAndFocused;
+            return generation;
+        }
+
+        boolean consumeOnHeightOnlyLayout(boolean activityStartedAndFocused) {
+            if (!activityStartedAndFocused) {
+                armed = false;
+                return false;
+            }
+            if (armed) {
+                armed = false;
+                return true;
+            }
+            return false;
+        }
+
+        void clearOnNonHeightOrDetach() {
+            armed = false;
+        }
+
+        void expireIfGenerationMatches(long expectedGeneration) {
+            if (generation == expectedGeneration) {
+                armed = false;
+            }
+        }
+
+        boolean isArmed() {
+            return armed;
+        }
+    }
     private boolean heightSettleResizePending = false;
     private final Runnable settledHeightResizeRunnable =
             new Runnable() {
@@ -569,11 +609,29 @@ final class ViewportScrollAndZoomController {
         return p == null ? 0 : Math.max(0, p.heightPx());
     }
 
+    private void clearZeroSigwinchHeaderLatch() {
+        suppressZeroSigwinchHeaderResize = false;
+        zeroSigwinchLatchGeneration++;
+        if (pendingZeroSigwinchLatchExpiry != null) {
+            mainHandler.removeCallbacks(pendingZeroSigwinchLatchExpiry);
+            pendingZeroSigwinchLatchExpiry = null;
+        }
+    }
+
     void suppressNextHeaderHeightResizeForZeroSigwinchPill() {
+        clearZeroSigwinchHeaderLatch();
         if (host.isActivityStarted() && activity.hasWindowFocus()) {
             suppressZeroSigwinchHeaderResize = true;
-        } else {
-            suppressZeroSigwinchHeaderResize = false;
+            final long armedGen = zeroSigwinchLatchGeneration;
+            Runnable expiry =
+                    () -> {
+                        if (zeroSigwinchLatchGeneration == armedGen) {
+                            suppressZeroSigwinchHeaderResize = false;
+                            pendingZeroSigwinchLatchExpiry = null;
+                        }
+                    };
+            pendingZeroSigwinchLatchExpiry = expiry;
+            mainHandler.postDelayed(expiry, ZERO_SIGWINCH_LATCH_EXPIRY_MS);
         }
         cancelPendingHeightOnlyResize();
     }
@@ -1424,6 +1482,7 @@ final class ViewportScrollAndZoomController {
     private void executeCoalescedPostLayoutSync() {
         postLayoutCoalescedScheduled = false;
         if (activity.isFinishing() || activity.isDestroyed()) {
+            clearZeroSigwinchHeaderLatch();
             pendingTopHudSync = false;
             pendingBottomInsetsSync = false;
             pendingFrameGeometrySync = false;
@@ -1435,6 +1494,8 @@ final class ViewportScrollAndZoomController {
         if (isAnyBoundContainerInLayout()) {
             if (isViewportAttachedSafe()) {
                 scheduleCoalescedPostLayoutSync();
+            } else {
+                clearZeroSigwinchHeaderLatch();
             }
             return;
         }
@@ -1468,7 +1529,7 @@ final class ViewportScrollAndZoomController {
         pendingImeOnlyHeightChange = false;
         if (heightOnlyChange && !wasUnmeasured) {
             if (!host.isActivityStarted() || !activity.hasWindowFocus()) {
-                suppressZeroSigwinchHeaderResize = false;
+                clearZeroSigwinchHeaderLatch();
                 cancelPendingHeightOnlyResize();
                 return;
             }
@@ -1478,7 +1539,7 @@ final class ViewportScrollAndZoomController {
                             : (terminalListView != null ? terminalListView.getHeight() : 0);
             int headerH = currentZeroSigwinchHeaderHeightPx();
             if (suppressZeroSigwinchHeaderResize) {
-                suppressZeroSigwinchHeaderResize = false;
+                clearZeroSigwinchHeaderLatch();
                 stableNonImeFrameHeightPx =
                         updateStableHeightOnZeroSigwinchHeaderChange(
                                 imeCurrentlyVisible,
@@ -1517,7 +1578,7 @@ final class ViewportScrollAndZoomController {
         // #380: Clear any pending zero-SIGWINCH header latch when a non-height-only or
         // unmeasured layout arrives so a zero-delta pill toggle cannot suppress a later
         // real split-screen height resize.
-        suppressZeroSigwinchHeaderResize = false;
+        clearZeroSigwinchHeaderLatch();
         cancelPendingHeightOnlyResize();
         recalculateViewportAndArbitrate(false, false);
         if (wasUnmeasured && viewportMeasured) {
@@ -2337,7 +2398,7 @@ final class ViewportScrollAndZoomController {
     }
 
     void onLifecycleCleanup() {
-        suppressZeroSigwinchHeaderResize = false;
+        clearZeroSigwinchHeaderLatch();
         cancelAltScreenFling();
         recycleAltVelocityTracker();
         altScrollEngine.resetGesture();

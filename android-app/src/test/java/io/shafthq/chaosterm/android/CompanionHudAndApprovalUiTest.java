@@ -211,17 +211,39 @@ public final class CompanionHudAndApprovalUiTest {
         Assertions.assertThat(viewport.contains("void suppressNextHeaderHeightResizeForZeroSigwinchPill()")).isTrue();
         Assertions.assertThat(viewport.contains("suppressZeroSigwinchHeaderResize")).isTrue();
         Assertions.assertThat(viewport.contains("setZeroSigwinchHeaderHeightProvider(")).isTrue();
-        // #380: Non-height-only or unmeasured layout pass MUST clear suppressZeroSigwinchHeaderResize latch
+        // #380: Non-height-only, detach, or zero-delta expiry MUST clear suppressZeroSigwinchHeaderResize latch
         int postLayoutIdx = viewport.indexOf("private void executeCoalescedPostLayoutSync()");
         int nonHeightBranchIdx = viewport.indexOf("if (widthChanged)", postLayoutIdx);
-        int clearLatchIdx = viewport.indexOf("suppressZeroSigwinchHeaderResize = false;", nonHeightBranchIdx);
+        int clearLatchIdx = viewport.indexOf("clearZeroSigwinchHeaderLatch();", nonHeightBranchIdx);
         int cancelPendingIdx = viewport.indexOf("cancelPendingHeightOnlyResize();", nonHeightBranchIdx);
         Assertions.assertThat(postLayoutIdx).isGreaterThan(0);
         Assertions.assertThat(nonHeightBranchIdx).isGreaterThan(postLayoutIdx);
         Assertions.assertThat(clearLatchIdx)
-                .as("#380: executeCoalescedPostLayoutSync must clear suppressZeroSigwinchHeaderResize on !heightOnlyChange")
+                .as("#380: executeCoalescedPostLayoutSync must clear latch on !heightOnlyChange")
                 .isGreaterThan(nonHeightBranchIdx)
                 .isLessThan(cancelPendingIdx);
+        Assertions.assertThat(viewport).contains("ZERO_SIGWINCH_LATCH_EXPIRY_MS");
+
+        // Runtime latch state machine regression (#380)
+        ViewportScrollAndZoomController.ZeroSigwinchLatchPolicy latch =
+                new ViewportScrollAndZoomController.ZeroSigwinchLatchPolicy();
+        long g1 = latch.arm(true);
+        Assertions.assertThat(latch.isArmed()).isTrue();
+        // Zero-delta pill toggle followed by non-height-only layout clears latch before later split-screen resize
+        latch.clearOnNonHeightOrDetach();
+        Assertions.assertThat(latch.isArmed()).isFalse();
+        Assertions.assertThat(latch.consumeOnHeightOnlyLayout(true)).isFalse();
+        // Zero-delta pill toggle that produces no layout event expires via matching generation
+        long g2 = latch.arm(true);
+        Assertions.assertThat(g2).isGreaterThan(g1);
+        latch.expireIfGenerationMatches(g1); // stale timer must not clear newer latch
+        Assertions.assertThat(latch.isArmed()).isTrue();
+        latch.expireIfGenerationMatches(g2);
+        Assertions.assertThat(latch.isArmed()).isFalse();
+        // Active pill toggle with immediate height-only delta consumes once and disarms
+        latch.arm(true);
+        Assertions.assertThat(latch.consumeOnHeightOnlyLayout(true)).isTrue();
+        Assertions.assertThat(latch.consumeOnHeightOnlyLayout(true)).isFalse();
 
         // Pure-JVM verification of zero-SIGWINCH header-slot height accounting across pill toggle,
         // IME visible, and real window resize transitions.

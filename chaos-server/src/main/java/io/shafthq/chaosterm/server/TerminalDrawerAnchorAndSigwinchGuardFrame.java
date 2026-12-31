@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -39,21 +40,30 @@ public final class TerminalDrawerAnchorAndSigwinchGuardFrame {
     }
 
     public static GuardReport verify(DrawerGestureSample sample) {
+        Objects.requireNonNull(sample, "sample");
         List<String> violations = new ArrayList<>();
         double budget = frameBudgetMs(sample.refreshHz());
 
-        if (Math.abs(sample.headerDriftPx()) > 0.0 || Math.abs(sample.modifierRowDriftPx()) > 0.0) {
+        if (!Double.isFinite(sample.headerDriftPx())
+                || !Double.isFinite(sample.modifierRowDriftPx())
+                || Math.abs(sample.headerDriftPx()) > 0.0
+                || Math.abs(sample.modifierRowDriftPx()) > 0.0) {
             violations.add("HUD_OR_MODIFIER_ANCHOR_DRIFT");
         }
         if (sample.sigwinchCountDuringDrag() != 0) {
             violations.add("SIGWINCH_REFLOW_DURING_DRAWER_GESTURE");
         }
-        if (sample.worstFrameTimeMs() > budget + 0.05) {
+        if (!Double.isFinite(sample.worstFrameTimeMs())
+                || sample.worstFrameTimeMs() < 0.0
+                || sample.worstFrameTimeMs() > budget + 0.05) {
             violations.add("FRAME_BUDGET_EXCEEDED");
         }
-        if ((sample.hardwareKeyboardTrigger() || sample.reducedMotionEnabled()) && sample.settleDurationMs() != 0.0) {
+        if ((sample.hardwareKeyboardTrigger() || sample.reducedMotionEnabled())
+                && (!Double.isFinite(sample.settleDurationMs()) || sample.settleDurationMs() != 0.0)) {
             violations.add("INSTANT_ZERO_MS_SNAP_REQUIRED");
-        } else if (sample.settleDurationMs() < 0.0 || sample.settleDurationMs() > 320.0) {
+        } else if (!Double.isFinite(sample.settleDurationMs())
+                || sample.settleDurationMs() < 0.0
+                || sample.settleDurationMs() > 320.0) {
             violations.add("DRAWER_SETTLE_OUT_OF_BOUNDS");
         }
 

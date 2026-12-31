@@ -84,6 +84,14 @@ public final class BridgeSafetyRegressionTest {
     private record ProcessRunResult(int exitCode, String output) {
     }
 
+    private static void joinQuietly(Thread t, long timeoutMs) {
+        try {
+            t.join(timeoutMs);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private static ProcessRunResult runProcessDrainingOutput(
             ProcessBuilder pb, long timeoutSeconds, String timeoutFailureMsg) throws Exception {
         Process p = pb.redirectErrorStream(true).start();
@@ -105,13 +113,13 @@ public final class BridgeSafetyRegressionTest {
             finished = p.waitFor(timeoutSeconds, TimeUnit.SECONDS);
         } catch (InterruptedException ie) {
             p.destroyForcibly();
-            drainer.join(2_000L);
+            joinQuietly(drainer, 2_000L);
             Thread.currentThread().interrupt();
             throw ie;
         }
         if (!finished) {
             p.destroyForcibly();
-            drainer.join(2_000L);
+            joinQuietly(drainer, 2_000L);
             String partial = new String(captured.get(), StandardCharsets.UTF_8);
             Assertions.fail(timeoutFailureMsg + (partial.isEmpty() ? "" : ("\npartial output:\n" + partial)));
         }
@@ -120,6 +128,9 @@ public final class BridgeSafetyRegressionTest {
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             throw ie;
+        }
+        if (drainer.isAlive()) {
+            Assertions.fail("Subprocess stdout/stderr drain thread remained alive after exit (leaked pipe FD)");
         }
         if (readErr.get() != null) {
             throw readErr.get();
