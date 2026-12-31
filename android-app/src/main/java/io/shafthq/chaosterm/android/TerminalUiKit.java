@@ -2350,6 +2350,7 @@ final class TerminalUiKit {
             offlineBannerView.setBackgroundColor(pal.redTint);
             offlineBannerView.setPadding(d(12), d(4), d(8), d(4));
             offlineBannerView.setVisibility(View.GONE);
+            CaliberTerminalMotion.ConfirmPulse.disableClipping(offlineBannerView);
 
             offlineBannerText = new TextView(activity);
             offlineBannerText.setText("mTLS tunnel offline - reconnecting...");

@@ -4,7 +4,11 @@ import android.animation.TimeInterpolator;
 import android.content.Context;
 import android.provider.Settings;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.animation.PathInterpolator;
+import android.widget.HorizontalScrollView;
+import android.widget.ScrollView;
 
 /**
  * Caliber Design System v2.1 ({@code caliber-v1}) motion physics and UX law guards [11]..[20]
@@ -58,6 +62,38 @@ public final class CaliberTerminalMotion {
             return reducedMotion ? 0L : DURATION_MS;
         }
 
+        /**
+         * Disables child and padding clipping on a non-scrolling container hosting
+         * {@code ConfirmPulse} targets so the {@value #SCALE_PEAK}x border is never clipped.
+         */
+        public static void disableClipping(ViewGroup container) {
+            if (container == null) {
+                return;
+            }
+            container.setClipChildren(false);
+            container.setClipToPadding(false);
+        }
+
+        /**
+         * Ensures the immediate parent {@link ViewGroup} does not clip a pulsing target's
+         * {@value #SCALE_PEAK}x border while keeping scroll/pull-to-refresh viewports bounded.
+         */
+        public static void ensureUnclippedParent(View view) {
+            if (view == null) {
+                return;
+            }
+            ViewParent parent = view.getParent();
+            if (parent instanceof ViewGroup vg) {
+                if (vg instanceof CaliberPullToRefreshLayout
+                        || vg instanceof ScrollView
+                        || vg instanceof HorizontalScrollView) {
+                    vg.setClipToPadding(false);
+                    return;
+                }
+                disableClipping(vg);
+            }
+        }
+
         public static void apply(View view, boolean reducedMotion) {
             if (view == null) {
                 return;
@@ -69,6 +105,7 @@ public final class CaliberTerminalMotion {
                 view.setAlpha(1.0f);
                 return;
             }
+            ensureUnclippedParent(view);
             long halfMs = DURATION_MS / 2L;
             view.setAlpha(1.0f);
             view.animate()

@@ -33,6 +33,7 @@ import android.widget.Toast;
 import io.shafthq.chaosterm.android.TerminalSessionDiskCache.KeepaliveProfile;
 import io.shafthq.chaosterm.android.ViewportMetricsCalculator.ScalePolicy;
 import io.shafthq.chaosterm.android.caliber.CaliberAsyncAction;
+import io.shafthq.chaosterm.android.caliber.CaliberTerminalMotion;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -958,6 +959,7 @@ final class WorkspaceSettingsController {
 
         LinearLayout connActionRow = new LinearLayout(activity);
         connActionRow.setOrientation(LinearLayout.HORIZONTAL);
+        CaliberTerminalMotion.ConfirmPulse.disableClipping(connActionRow);
         final TextView saveReconnectBtn = new TextView(activity);
         saveReconnectBtn.setText("Save & Reconnect");
         saveReconnectBtn.setGravity(Gravity.CENTER);
@@ -984,7 +986,7 @@ final class WorkspaceSettingsController {
                 });
         connActionRow.addView(
                 saveReconnectBtn,
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f));
 
         final TextView signOutBtn = new TextView(activity);
         signOutBtn.setText("Sign Out");

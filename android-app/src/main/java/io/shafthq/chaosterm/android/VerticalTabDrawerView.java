@@ -27,6 +27,7 @@ import android.widget.TextView;
 import io.shafthq.chaosterm.android.caliber.CaliberAsyncAction;
 import io.shafthq.chaosterm.android.caliber.CaliberPullToRefreshLayout;
 import io.shafthq.chaosterm.android.caliber.CaliberTerminalComponents;
+import io.shafthq.chaosterm.android.caliber.CaliberTerminalMotion;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -260,6 +261,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
         headerRow.setPadding(dp(12), dp(8), dp(2), dp(6));
+        CaliberTerminalMotion.ConfirmPulse.disableClipping(headerRow);
 
         ImageView drawerBrandIcon = new ImageView(context);
         drawerBrandIcon.setImageResource(R.drawable.ic_brand_caliber_tile);
@@ -315,6 +317,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
                         context,
                         "\u21BB",
                         "",
+                        "\u2713",
+                        CaliberAsyncAction.RETRY_LABEL,
                         "Refresh sessions and fleet hosts",
                         theme.isLight,
                         syncActionController);
@@ -425,6 +429,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         hostsToggleRow.setOrientation(LinearLayout.HORIZONTAL);
         hostsToggleRow.setGravity(Gravity.CENTER_VERTICAL);
         hostsToggleRow.setPadding(dp(4), dp(2), dp(4), dp(2));
+        CaliberTerminalMotion.ConfirmPulse.disableClipping(hostsToggleRow);
 
         hostsStatusDotView = new View(context);
         hostsStatusDotBg = new GradientDrawable();
@@ -1948,6 +1953,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
         float cappedHeaderDp = TerminalUiKit.cappedTopBarBadgeTextDp(11f, fontScale, 11.5f);
         headerTitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, cappedHeaderDp);
         needsInputJumpChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, cappedHeaderDp);
+        headerRefreshTrigger.onFontScaleChanged(fontScale, cappedHeaderDp);
+        fleetSyncTrigger.onFontScaleChanged(fontScale);
     }
 
     private void renderSyncSnapshot(
@@ -1974,6 +1981,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
     }
 
     public void triggerSessionsAndFleetSync() {
+        syncActionController.setReducedMotion(
+                CaliberTerminalMotion.isReducedMotionEnabled(getContext()));
         final long token = syncActionController.tryStart(dp(48));
         if (token == 0L) {
             pullToRefreshLayout.renderAsyncSnapshot(syncActionController.snapshot());
@@ -1995,6 +2004,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         syncActionController.detach();
+        headerRefreshTrigger.detach();
+        fleetSyncTrigger.detach();
     }
 
     private int dp(int value) {

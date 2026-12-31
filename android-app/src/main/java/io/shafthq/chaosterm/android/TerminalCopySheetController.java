@@ -1940,6 +1940,7 @@ final class TerminalCopySheetController {
         final int padTop = dp(16);
         final int basePadBottom = dp(18);
         card.setPadding(padH, padTop, padH, basePadBottom);
+        CaliberTerminalMotion.ConfirmPulse.disableClipping(card);
         card.setBackground(
                 TerminalUiKit.roundedSurface(
                         SessionActionsSheetModel.surfaceColor(isLight),

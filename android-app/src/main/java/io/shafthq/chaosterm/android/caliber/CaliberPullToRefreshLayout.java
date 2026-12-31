@@ -56,9 +56,14 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
         this.triggerDistancePx = TRIGGER_DISTANCE_DP * density;
         this.maxPullDimensionPx = MAX_PULL_DIMENSION_DP * density;
 
+        // Keep clipChildren=true so translated pull content never spills past the bottom edge;
+        // indicatorPill sits inside an 8dp topMargin which exceeds the 1.035x ConfirmPulse border.
+        setClipToPadding(false);
+
         indicatorPill = new LinearLayout(context);
         indicatorPill.setOrientation(LinearLayout.HORIZONTAL);
-        indicatorPill.setGravity(Gravity.CENTER_VERTICAL);
+        indicatorPill.setGravity(Gravity.CENTER);
+        indicatorPill.setBaselineAligned(false);
         indicatorPill.setPadding(
                 Math.round(12f * density),
                 Math.round(6f * density),
@@ -71,6 +76,7 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
         indicatorSpinner.setIndeterminate(true);
         int spSize = Math.round(14f * density);
         LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(spSize, spSize);
+        spLp.gravity = Gravity.CENTER_VERTICAL;
         spLp.setMarginEnd(Math.round(6f * density));
         indicatorPill.addView(indicatorSpinner, spLp);
 
@@ -79,9 +85,16 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
         indicatorLabel.setTypeface(Typeface.DEFAULT_BOLD);
         indicatorLabel.setTextSize(
                 TypedValue.COMPLEX_UNIT_SP, CaliberTerminalComponents.CHROME_TEXT_META_SP);
+        indicatorLabel.setGravity(Gravity.CENTER);
+        indicatorLabel.setIncludeFontPadding(false);
         indicatorLabel.setSingleLine(true);
         CaliberTerminalComponents.applyTabularZero(indicatorLabel);
-        indicatorPill.addView(indicatorLabel);
+        LinearLayout.LayoutParams lblLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        lblLp.gravity = Gravity.CENTER_VERTICAL;
+        indicatorPill.addView(indicatorLabel, lblLp);
 
         LayoutParams pillLp =
                 new LayoutParams(
@@ -160,14 +173,21 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
         if (snap == null) {
             return;
         }
+        boolean reduced =
+                snap.reducedMotion
+                        || CaliberTerminalMotion.isReducedMotionEnabled(getContext());
         if (snap.phase == CaliberAsyncAction.Phase.LOADING) {
             refreshing = true;
             showingSuccess = false;
+            indicatorPill.animate().cancel();
+            indicatorPill.setScaleX(1.0f);
+            indicatorPill.setScaleY(1.0f);
+            indicatorPill.setAlpha(1.0f);
             indicatorSpinner.setVisibility(View.VISIBLE);
             indicatorLabel.setText("Syncing...");
             indicatorLabel.setTextColor(CaliberTerminalComponents.inkColor(isLight));
             indicatorPill.setVisibility(View.VISIBLE);
-            setContentOffset(triggerDistancePx * 0.72f, true, snap.reducedMotion);
+            setContentOffset(triggerDistancePx * 0.72f, true, reduced);
         } else if (snap.phase == CaliberAsyncAction.Phase.SUCCESS) {
             refreshing = false;
             showingSuccess = true;
@@ -175,14 +195,18 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
             indicatorLabel.setText(CaliberAsyncAction.UPDATED_LABEL);
             indicatorLabel.setTextColor(CaliberTerminalComponents.statusConnectedColor(isLight));
             indicatorPill.setVisibility(View.VISIBLE);
-            CaliberTerminalMotion.ConfirmPulse.apply(indicatorPill, snap.reducedMotion);
-            setContentOffset(triggerDistancePx * 0.72f, true, snap.reducedMotion);
+            CaliberTerminalMotion.ConfirmPulse.apply(indicatorPill, reduced);
+            setContentOffset(triggerDistancePx * 0.72f, true, reduced);
         } else {
             refreshing = false;
             showingSuccess = false;
+            indicatorPill.animate().cancel();
+            indicatorPill.setScaleX(1.0f);
+            indicatorPill.setScaleY(1.0f);
+            indicatorPill.setAlpha(1.0f);
             indicatorSpinner.setVisibility(View.GONE);
             indicatorPill.setVisibility(View.GONE);
-            setContentOffset(0f, true, snap.reducedMotion);
+            setContentOffset(0f, true, reduced);
         }
     }
 

@@ -2,11 +2,15 @@ package io.shafthq.chaosterm.android.caliber;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Layout;
+import android.text.TextPaint;
 import android.text.TextUtils;
+import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -45,9 +49,16 @@ public final class CaliberAsyncAction {
     public static final long CONFIRM_HOLD_MS = 1200L;
     public static final long REDUCED_MOTION_MS = 0L;
     public static final int MAX_ERROR_BANNER_CHARS = 96;
+    public static final float MAX_OPTICAL_ALIGNMENT_DRIFT_DP = 1.0f;
     public static final String UPDATED_LABEL = "\u2713 Updated";
     public static final String RETRY_LABEL = "Retry";
     public static final String DEFAULT_ERROR_MESSAGE = "Sync failed. Tap Retry.";
+
+    /** Pure-JVM injectable text width measurer for deterministic max-phase width reservation. */
+    @FunctionalInterface
+    public interface TextWidthMeasurer {
+        float measureTextPx(String text);
+    }
 
     private static final Pattern URL_CREDENTIAL_PATTERN =
             Pattern.compile("(?i)\\b([a-z][a-z0-9+.-]{1,12}://)([^\\s/@]+)@");
@@ -183,6 +194,129 @@ public final class CaliberAsyncAction {
             return REDUCED_MOTION_MS;
         }
         return Math.min(nominalMs, CaliberTerminalMotion.DohertyFlowBudget.MAX_SETTLE_MS);
+    }
+
+    /**
+     * Pure-JVM max-phase width computation ensuring {@code CLS = 0} across
+     * {@code IDLE -> LOADING -> SUCCESS -> ERROR -> IDLE}.
+     */
+    public static int computeMaxPhaseWidthPx(
+            String idleLabel,
+            String loadingLabel,
+            String successLabel,
+            String errorLabel,
+            int spinnerWidthPx,
+            int spinnerGapPx,
+            int horizontalPaddingPx,
+            int baseMinWidthPx,
+            TextWidthMeasurer measurer) {
+        int safeSpinnerW = Math.max(0, spinnerWidthPx);
+        int safePadH = Math.max(0, horizontalPaddingPx);
+        int safeBaseMin = Math.max(0, baseMinWidthPx);
+        if (measurer == null) {
+            return Math.max(safeBaseMin, safeSpinnerW + safePadH);
+        }
+        float idleW = measureSafe(measurer, idleLabel);
+        float loadingTextW = measureSafe(measurer, loadingLabel);
+        boolean hasLoadingText = loadingLabel != null && !loadingLabel.isEmpty();
+        float loadingW =
+                safeSpinnerW + (hasLoadingText ? Math.max(0, spinnerGapPx) + loadingTextW : 0f);
+        float successW = measureSafe(measurer, successLabel);
+        float errorW = measureSafe(measurer, errorLabel);
+
+        float maxContentW = Math.max(Math.max(idleW, loadingW), Math.max(successW, errorW));
+        int requiredPx = (int) Math.ceil(maxContentW) + safePadH;
+        return Math.max(safeBaseMin, requiredPx);
+    }
+
+    /** Pure-JVM overload for text-only buttons without an inline spinner view. */
+    public static int computeMaxPhaseWidthPx(
+            String idleLabel,
+            String loadingLabel,
+            String successLabel,
+            String errorLabel,
+            int horizontalPaddingPx,
+            int baseMinWidthPx,
+            TextWidthMeasurer measurer) {
+        return computeMaxPhaseWidthPx(
+                idleLabel,
+                loadingLabel,
+                successLabel,
+                errorLabel,
+                0,
+                0,
+                horizontalPaddingPx,
+                baseMinWidthPx,
+                measurer);
+    }
+
+    /**
+     * Pure-JVM helper computing optical center drift (in px) between a child box and its parent
+     * container along one axis.
+     */
+    public static float computeOpticalCenterDriftPx(
+            int containerStartPx, int containerSizePx, int childStartPx, int childSizePx) {
+        float containerCenter = containerStartPx + containerSizePx * 0.5f;
+        float childCenter = childStartPx + childSizePx * 0.5f;
+        return Math.abs(containerCenter - childCenter);
+    }
+
+    /** Returns true when optical center drift is within the Caliber {@value #MAX_OPTICAL_ALIGNMENT_DRIFT_DP}dp budget. */
+    public static boolean meetsOpticalAlignment(float driftPx, float density) {
+        if (!Float.isFinite(driftPx) || !Float.isFinite(density) || density <= 0f) {
+            return false;
+        }
+        return (driftPx / density) <= MAX_OPTICAL_ALIGNMENT_DRIFT_DP;
+    }
+
+    private static float measureSafe(TextWidthMeasurer measurer, String text) {
+        if (text == null || text.isEmpty()) {
+            return 0f;
+        }
+        float w = measurer.measureTextPx(text);
+        return Float.isFinite(w) && w > 0f ? w : 0f;
+    }
+
+    private static TextWidthMeasurer paintMeasurer(TextView textView) {
+        final TextPaint paint = textView.getPaint();
+        if (paint == null) {
+            return null;
+        }
+        return text -> {
+            float measured = paint.measureText(text);
+            float desired = Layout.getDesiredWidth(text, paint);
+            return Math.max(measured, desired);
+        };
+    }
+
+    private static float resolveFontScale(View view) {
+        if (view == null || view.getResources() == null) {
+            return 1.0f;
+        }
+        Configuration cfg = view.getResources().getConfiguration();
+        return (cfg != null && cfg.fontScale > 0f) ? cfg.fontScale : 1.0f;
+    }
+
+    private static float resolveTextSizeSp(TextView textView, DisplayMetrics dm, float fontScale) {
+        float textSizePx = textView.getTextSize();
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                float derived =
+                        TypedValue.deriveDimension(TypedValue.COMPLEX_UNIT_SP, textSizePx, dm);
+                if (Float.isFinite(derived) && derived > 0f) {
+                    return derived;
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        float spPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 1.0f, dm);
+        float scaledDensity = spPx > 0f ? spPx : (dm.density * fontScale);
+        return scaledDensity > 0f ? (textSizePx / scaledDensity) : 0f;
+    }
+
+    private static boolean resolveLiveReducedMotion(View view, boolean snapshotReducedMotion) {
+        return snapshotReducedMotion
+                || (view != null && CaliberTerminalMotion.isReducedMotionEnabled(view.getContext()));
     }
 
     /**
@@ -595,7 +729,8 @@ public final class CaliberAsyncAction {
 
     /**
      * Reusable Android quiet {@code K03} secondary trigger view (48dp floor, neutral borderless
-     * chrome, fixed min-width CLS=0 lock, OpticalIconSwap 180ms spinner, ConfirmPulse 220ms).
+     * chrome, pre-reserved max-phase min-width CLS=0, OpticalIconSwap 180ms spinner, ConfirmPulse
+     * 220ms).
      */
     public static final class TriggerViewHolder {
         public final LinearLayout root;
@@ -604,8 +739,17 @@ public final class CaliberAsyncAction {
         public final Controller controller;
         private final String idleLabel;
         private final String loadingLabel;
+        private final String successLabel;
+        private final String errorLabel;
+        private final int spinnerWidthPx;
+        private final int spinnerGapPx;
+        private final int baseMinWidthPx;
         private boolean isLight;
-        private int ownLockedMinWidthPx = 0;
+        private int reservedMinWidthPx = 0;
+        private float lastFontScale = 1.0f;
+        private float lastResourceFontScale = 1.0f;
+        private float cappedTextSizeDp = 0f;
+        private Phase lastRenderedPhase = null;
 
         TriggerViewHolder(
                 LinearLayout root,
@@ -614,19 +758,124 @@ public final class CaliberAsyncAction {
                 Controller controller,
                 String idleLabel,
                 String loadingLabel,
+                String successLabel,
+                String errorLabel,
+                int spinnerWidthPx,
+                int spinnerGapPx,
+                int baseMinWidthPx,
                 boolean isLight) {
             this.root = root;
             this.spinner = spinner;
             this.labelView = labelView;
             this.controller = controller;
-            this.idleLabel = idleLabel;
-            this.loadingLabel = loadingLabel;
+            this.idleLabel = idleLabel != null ? idleLabel : "";
+            this.loadingLabel = loadingLabel != null ? loadingLabel : "";
+            this.successLabel = successLabel != null ? successLabel : UPDATED_LABEL;
+            this.errorLabel = errorLabel != null ? errorLabel : RETRY_LABEL;
+            this.spinnerWidthPx = Math.max(0, spinnerWidthPx);
+            this.spinnerGapPx = Math.max(0, spinnerGapPx);
+            this.baseMinWidthPx = Math.max(0, baseMinWidthPx);
             this.isLight = isLight;
+            this.lastResourceFontScale = resolveFontScale(root);
+            reserveMaxPhaseWidth(this.lastResourceFontScale);
+        }
+
+        public int reservedMinWidthPx() {
+            return reservedMinWidthPx;
+        }
+
+        public float cappedTextSizeDp() {
+            return cappedTextSizeDp;
+        }
+
+        /** Pre-measures max width across all 4 phases using the current resource {@code fontScale}. */
+        public int reserveMaxPhaseWidth() {
+            return reserveMaxPhaseWidth(resolveFontScale(root));
+        }
+
+        /**
+         * Pre-measures max width across all 4 phases for {@code effectiveScale}, including both
+         * container padding and {@code labelView} compound padding.
+         */
+        public int reserveMaxPhaseWidth(float effectiveScale) {
+            lastFontScale = effectiveScale > 0f ? effectiveScale : resolveFontScale(root);
+            int padH =
+                    root.getPaddingLeft()
+                            + root.getPaddingRight()
+                            + labelView.getCompoundPaddingLeft()
+                            + labelView.getCompoundPaddingRight();
+            int reserved =
+                    computeMaxPhaseWidthPx(
+                            idleLabel,
+                            loadingLabel,
+                            successLabel,
+                            errorLabel,
+                            spinnerWidthPx,
+                            spinnerGapPx,
+                            padH,
+                            baseMinWidthPx,
+                            paintMeasurer(labelView));
+            reservedMinWidthPx = reserved;
+            if (root.getMinimumWidth() != reserved) {
+                root.setMinimumWidth(reserved);
+            }
+            return reserved;
+        }
+
+        /** Caps label text size in dp (e.g. compact drawer headers) and re-measures max-phase width. */
+        public void setCappedTextSizeDp(float maxDp) {
+            onFontScaleChanged(lastFontScale, maxDp);
+        }
+
+        /** Re-measures max-phase width when system {@code fontScale} changes. */
+        public void onFontScaleChanged(float fontScale) {
+            onFontScaleChanged(fontScale, this.cappedTextSizeDp);
+        }
+
+        /** Re-measures max-phase width for an explicit {@code fontScale} and optional dp cap. */
+        public void onFontScaleChanged(float fontScale, float newCappedDp) {
+            float effectiveScale = fontScale > 0f ? fontScale : resolveFontScale(root);
+            float normalizedCap = newCappedDp > 0f ? newCappedDp : 0f;
+            boolean scaleChanged = Math.abs(effectiveScale - lastFontScale) > 0.001f;
+            boolean capChanged = Math.abs(normalizedCap - cappedTextSizeDp) > 0.001f;
+            if (scaleChanged || capChanged) {
+                cappedTextSizeDp = normalizedCap;
+                if (cappedTextSizeDp > 0f) {
+                    labelView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, cappedTextSizeDp);
+                } else {
+                    labelView.setTextSize(
+                            TypedValue.COMPLEX_UNIT_SP,
+                            CaliberTerminalComponents.CHROME_TEXT_META_SP);
+                }
+                reserveMaxPhaseWidth(effectiveScale);
+            }
+        }
+
+        private void syncFromResourcesIfChanged() {
+            float resScale = resolveFontScale(root);
+            if (Math.abs(resScale - lastResourceFontScale) > 0.001f) {
+                lastResourceFontScale = resScale;
+                onFontScaleChanged(resScale, cappedTextSizeDp);
+            }
         }
 
         public void applyTheme(boolean isLight) {
             this.isLight = isLight;
+            syncFromResourcesIfChanged();
             render(controller.snapshot(), null);
+        }
+
+        /** Cancels pending trigger/spinner animations and resets transforms on view detach. */
+        public void detach() {
+            root.animate().cancel();
+            root.setScaleX(REST_SCALE);
+            root.setScaleY(REST_SCALE);
+            root.setAlpha(1.0f);
+            spinner.animate().cancel();
+            spinner.setScaleX(REST_SCALE);
+            spinner.setScaleY(REST_SCALE);
+            spinner.setAlpha(1.0f);
+            lastRenderedPhase = null;
         }
 
         public void render(Snapshot snap, HapticKind haptic) {
@@ -636,14 +885,13 @@ public final class CaliberAsyncAction {
             if (haptic != null) {
                 performHaptic(root, haptic);
             }
-            if (snap.phase == Phase.LOADING) {
-                int currentW = root.getWidth();
-                if (currentW > ownLockedMinWidthPx) {
-                    ownLockedMinWidthPx = currentW;
-                }
-                if (ownLockedMinWidthPx > root.getMinimumWidth()) {
-                    root.setMinimumWidth(ownLockedMinWidthPx);
-                }
+            syncFromResourcesIfChanged();
+            boolean reducedMotion = resolveLiveReducedMotion(root, snap.reducedMotion);
+            Phase previousPhase = lastRenderedPhase;
+            lastRenderedPhase = snap.phase;
+            int effectiveMinWidth = Math.max(reservedMinWidthPx, snap.lockedMinWidthPx);
+            if (root.getMinimumWidth() != effectiveMinWidth) {
+                root.setMinimumWidth(effectiveMinWidth);
             }
             int muted = CaliberTerminalComponents.mutedColor(isLight);
             int connected = CaliberTerminalComponents.statusConnectedColor(isLight);
@@ -652,6 +900,9 @@ public final class CaliberAsyncAction {
             int radiusPx = Math.round(10f * density);
 
             if (snap.phase == Phase.LOADING) {
+                root.animate().cancel();
+                root.setScaleX(REST_SCALE);
+                root.setScaleY(REST_SCALE);
                 root.setEnabled(false);
                 root.setClickable(false);
                 root.setBackground(
@@ -662,11 +913,11 @@ public final class CaliberAsyncAction {
                                 0));
                 if (spinner.getVisibility() != View.VISIBLE) {
                     spinner.setVisibility(View.VISIBLE);
-                    CaliberTerminalMotion.OpticalIconSwap.apply(spinner, snap.reducedMotion);
+                    CaliberTerminalMotion.OpticalIconSwap.apply(spinner, reducedMotion);
                 }
                 spinner.setIndeterminateTintList(ColorStateList.valueOf(muted));
                 labelView.setTextColor(muted);
-                if (loadingLabel != null && !loadingLabel.isEmpty()) {
+                if (!loadingLabel.isEmpty()) {
                     labelView.setText(loadingLabel);
                     labelView.setVisibility(View.VISIBLE);
                 } else {
@@ -681,11 +932,17 @@ public final class CaliberAsyncAction {
                                 radiusPx,
                                 0,
                                 0));
+                spinner.animate().cancel();
+                spinner.setScaleX(REST_SCALE);
+                spinner.setScaleY(REST_SCALE);
+                spinner.setAlpha(1.0f);
                 spinner.setVisibility(View.GONE);
                 labelView.setVisibility(View.VISIBLE);
-                labelView.setText(UPDATED_LABEL);
+                labelView.setText(successLabel);
                 labelView.setTextColor(connected);
-                CaliberTerminalMotion.ConfirmPulse.apply(root, snap.reducedMotion);
+                if (previousPhase != Phase.SUCCESS) {
+                    CaliberTerminalMotion.ConfirmPulse.apply(root, reducedMotion);
+                }
             } else if (snap.phase == Phase.ERROR) {
                 root.animate().cancel();
                 root.setScaleX(REST_SCALE);
@@ -693,9 +950,13 @@ public final class CaliberAsyncAction {
                 root.setEnabled(true);
                 root.setClickable(true);
                 root.setBackground(null);
+                spinner.animate().cancel();
+                spinner.setScaleX(REST_SCALE);
+                spinner.setScaleY(REST_SCALE);
+                spinner.setAlpha(1.0f);
                 spinner.setVisibility(View.GONE);
                 labelView.setVisibility(View.VISIBLE);
-                labelView.setText(RETRY_LABEL);
+                labelView.setText(errorLabel);
                 labelView.setTextColor(error);
             } else {
                 root.animate().cancel();
@@ -704,6 +965,10 @@ public final class CaliberAsyncAction {
                 root.setEnabled(true);
                 root.setClickable(true);
                 root.setBackground(null);
+                spinner.animate().cancel();
+                spinner.setScaleX(REST_SCALE);
+                spinner.setScaleY(REST_SCALE);
+                spinner.setAlpha(1.0f);
                 spinner.setVisibility(View.GONE);
                 labelView.setVisibility(View.VISIBLE);
                 labelView.setText(idleLabel);
@@ -714,7 +979,7 @@ public final class CaliberAsyncAction {
 
     /**
      * Builds a quiet {@code K03} secondary 48dp neutral/borderless trigger bound to a
-     * {@link Controller} (zero red CTA fill, fixed min-width CLS=0, tabular-nums).
+     * {@link Controller} (zero red CTA fill, pre-reserved max-phase min-width CLS=0, tabular-nums).
      */
     public static TriggerViewHolder createQuietSecondaryTrigger(
             Context context,
@@ -723,14 +988,53 @@ public final class CaliberAsyncAction {
             String contentDescription,
             boolean isLight,
             Controller controller) {
+        return createQuietSecondaryTrigger(
+                context,
+                idleLabel,
+                loadingLabel,
+                UPDATED_LABEL,
+                RETRY_LABEL,
+                contentDescription,
+                isLight,
+                controller);
+    }
+
+    /**
+     * Builds a quiet {@code K03} secondary 48dp trigger with custom success and error labels,
+     * pre-reserving {@code max(idle, spinner + loading, success, error)} width at construction.
+     */
+    public static TriggerViewHolder createQuietSecondaryTrigger(
+            Context context,
+            String idleLabel,
+            String loadingLabel,
+            String successLabel,
+            String errorLabel,
+            String contentDescription,
+            boolean isLight,
+            Controller controller) {
         float density = context.getResources().getDisplayMetrics().density;
         int minPx = Math.round(CaliberTerminalMotion.FittsHitTargetGuard.ANDROID_MIN_DP * density);
         int padH = Math.round(8f * density);
         int padV = Math.round(4f * density);
+        boolean hasLoadingText = loadingLabel != null && !loadingLabel.isEmpty();
+        int spSize = Math.round(14f * density);
+        int spGap = hasLoadingText ? Math.round(4f * density) : 0;
 
-        LinearLayout root = new LinearLayout(context);
+        final TriggerViewHolder[] holderRef = new TriggerViewHolder[1];
+        LinearLayout root =
+                new LinearLayout(context) {
+                    @Override
+                    protected void onConfigurationChanged(Configuration newConfig) {
+                        super.onConfigurationChanged(newConfig);
+                        TriggerViewHolder holder = holderRef[0];
+                        if (holder != null && newConfig != null) {
+                            holder.onFontScaleChanged(newConfig.fontScale);
+                        }
+                    }
+                };
         root.setOrientation(LinearLayout.HORIZONTAL);
         root.setGravity(Gravity.CENTER);
+        root.setBaselineAligned(false);
         root.setMinimumWidth(minPx);
         root.setMinimumHeight(minPx);
         root.setPadding(padH, padV, padH, padV);
@@ -740,10 +1044,10 @@ public final class CaliberAsyncAction {
 
         ProgressBar spinner = new ProgressBar(context, null, android.R.attr.progressBarStyleSmall);
         spinner.setIndeterminate(true);
-        int spSize = Math.round(14f * density);
         LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(spSize, spSize);
-        if (loadingLabel != null && !loadingLabel.isEmpty()) {
-            spLp.setMarginEnd(Math.round(4f * density));
+        spLp.gravity = Gravity.CENTER_VERTICAL;
+        if (spGap > 0) {
+            spLp.setMarginEnd(spGap);
         }
         spinner.setLayoutParams(spLp);
         spinner.setVisibility(View.GONE);
@@ -754,48 +1058,158 @@ public final class CaliberAsyncAction {
         labelTv.setTextColor(CaliberTerminalComponents.mutedColor(isLight));
         labelTv.setTypeface(Typeface.DEFAULT_BOLD);
         labelTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, CaliberTerminalComponents.CHROME_TEXT_META_SP);
+        labelTv.setGravity(Gravity.CENTER);
+        labelTv.setIncludeFontPadding(false);
         labelTv.setSingleLine(true);
         labelTv.setEllipsize(TextUtils.TruncateAt.END);
         CaliberTerminalComponents.applyTabularZero(labelTv);
-        root.addView(labelTv);
+        LinearLayout.LayoutParams labelLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        labelLp.gravity = Gravity.CENTER_VERTICAL;
+        root.addView(labelTv, labelLp);
 
         Controller ctrl = controller != null ? controller : new Controller();
         ctrl.setReducedMotion(CaliberTerminalMotion.isReducedMotionEnabled(context));
         attachPressFeedback(root, ctrl);
         TriggerViewHolder holder =
-                new TriggerViewHolder(root, spinner, labelTv, ctrl, idleLabel, loadingLabel, isLight);
+                new TriggerViewHolder(
+                        root,
+                        spinner,
+                        labelTv,
+                        ctrl,
+                        idleLabel,
+                        loadingLabel,
+                        successLabel,
+                        errorLabel,
+                        spSize,
+                        spGap,
+                        minPx,
+                        isLight);
+        holderRef[0] = holder;
         holder.render(ctrl.snapshot(), null);
         return holder;
     }
 
     /**
-     * Attaches 4-phase feedback (0.97 press + dedupe lock + fixed min-width CLS=0 + ConfirmPulse /
-     * Reject haptic) to an existing {@link TextView} button without altering its background stroke.
+     * Attaches 4-phase feedback (0.97 press + dedupe lock + pre-reserved max-phase min-width
+     * CLS=0 + ConfirmPulse / Reject haptic) to an existing {@link TextView} button without altering
+     * its background stroke.
      */
     public static final class ExistingButtonBinding {
         public final TextView button;
         public final Controller controller;
         private final String idleLabel;
         private final String loadingLabel;
+        private final String successLabel;
+        private final String errorLabel;
+        private final int baseMinWidthPx;
+        private final float baseTextSizeSp;
+        private int reservedMinWidthPx = 0;
+        private float lastFontScale = 1.0f;
+        private float lastResourceFontScale = 1.0f;
+        private Phase lastRenderedPhase = null;
 
         public ExistingButtonBinding(
                 TextView button,
                 Controller controller,
                 String idleLabel,
                 String loadingLabel) {
+            this(button, controller, idleLabel, loadingLabel, UPDATED_LABEL, RETRY_LABEL);
+        }
+
+        public ExistingButtonBinding(
+                TextView button,
+                Controller controller,
+                String idleLabel,
+                String loadingLabel,
+                String successLabel,
+                String errorLabel) {
             this.button = button;
             this.controller = controller != null ? controller : new Controller();
             this.idleLabel = idleLabel != null ? idleLabel : "";
             this.loadingLabel = loadingLabel != null ? loadingLabel : "...";
+            this.successLabel = successLabel != null ? successLabel : UPDATED_LABEL;
+            this.errorLabel = errorLabel != null ? errorLabel : RETRY_LABEL;
+            this.baseMinWidthPx =
+                    Math.max(
+                            Math.max(button.getMinimumWidth(), button.getMinWidth()),
+                            button.getWidth());
+            DisplayMetrics dm = button.getResources().getDisplayMetrics();
+            this.lastResourceFontScale = resolveFontScale(button);
+            this.baseTextSizeSp = resolveTextSizeSp(button, dm, this.lastResourceFontScale);
             this.controller.setReducedMotion(
                     CaliberTerminalMotion.isReducedMotionEnabled(button.getContext()));
+            button.setSingleLine(true);
+            button.setEllipsize(TextUtils.TruncateAt.END);
+            button.setGravity(Gravity.CENTER);
+            button.setIncludeFontPadding(false);
             CaliberTerminalComponents.applyTabularZero(button);
+            reserveMaxPhaseWidth(this.lastResourceFontScale);
             attachPressFeedback(button, this.controller);
             this.controller.setListener(this::render);
         }
 
+        public int reservedMinWidthPx() {
+            return reservedMinWidthPx;
+        }
+
+        /** Pre-measures max width across all 4 phases using the current resource {@code fontScale}. */
+        public int reserveMaxPhaseWidth() {
+            return reserveMaxPhaseWidth(resolveFontScale(button));
+        }
+
+        /** Pre-measures max width across all 4 phases for {@code effectiveScale}. */
+        public int reserveMaxPhaseWidth(float effectiveScale) {
+            lastFontScale = effectiveScale > 0f ? effectiveScale : resolveFontScale(button);
+            int padH = button.getCompoundPaddingLeft() + button.getCompoundPaddingRight();
+            int reserved =
+                    computeMaxPhaseWidthPx(
+                            idleLabel,
+                            loadingLabel,
+                            successLabel,
+                            errorLabel,
+                            padH,
+                            baseMinWidthPx,
+                            paintMeasurer(button));
+            reservedMinWidthPx = reserved;
+            if (button.getMinimumWidth() != reserved) {
+                button.setMinimumWidth(reserved);
+            }
+            if (button.getMinWidth() != reserved) {
+                button.setMinWidth(reserved);
+            }
+            return reserved;
+        }
+
+        /** Re-measures max-phase width for an explicit {@code fontScale} update. */
+        public void onFontScaleChanged(float fontScale) {
+            float effectiveScale = fontScale > 0f ? fontScale : resolveFontScale(button);
+            if (Math.abs(effectiveScale - lastFontScale) > 0.001f) {
+                if (baseTextSizeSp > 0f) {
+                    button.setTextSize(TypedValue.COMPLEX_UNIT_SP, baseTextSizeSp);
+                }
+                reserveMaxPhaseWidth(effectiveScale);
+            }
+        }
+
+        private void syncFromResourcesIfChanged() {
+            float resScale = resolveFontScale(button);
+            if (Math.abs(resScale - lastResourceFontScale) > 0.001f) {
+                lastResourceFontScale = resScale;
+                onFontScaleChanged(resScale);
+            }
+        }
+
         public long tryStart() {
-            int measured = Math.max(button.getWidth(), button.getMinimumWidth());
+            syncFromResourcesIfChanged();
+            controller.setReducedMotion(
+                    CaliberTerminalMotion.isReducedMotionEnabled(button.getContext()));
+            int measured =
+                    Math.max(
+                            reservedMinWidthPx,
+                            Math.max(button.getWidth(), button.getMinimumWidth()));
             return controller.tryStart(measured);
         }
 
@@ -806,26 +1220,36 @@ public final class CaliberAsyncAction {
             if (haptic != null) {
                 performHaptic(button, haptic);
             }
-            if (snap.lockedMinWidthPx > button.getMinimumWidth()) {
-                button.setMinimumWidth(snap.lockedMinWidthPx);
+            syncFromResourcesIfChanged();
+            boolean reducedMotion = resolveLiveReducedMotion(button, snap.reducedMotion);
+            Phase previousPhase = lastRenderedPhase;
+            lastRenderedPhase = snap.phase;
+            int effectiveMinWidth = Math.max(reservedMinWidthPx, snap.lockedMinWidthPx);
+            if (button.getMinimumWidth() != effectiveMinWidth) {
+                button.setMinimumWidth(effectiveMinWidth);
+            }
+            if (button.getMinWidth() != effectiveMinWidth) {
+                button.setMinWidth(effectiveMinWidth);
             }
             if (snap.phase == Phase.LOADING) {
                 button.setEnabled(false);
                 button.setText(loadingLabel);
-                CaliberTerminalMotion.OpticalIconSwap.apply(button, snap.reducedMotion);
+                CaliberTerminalMotion.OpticalIconSwap.apply(button, reducedMotion);
             } else if (snap.phase == Phase.SUCCESS) {
                 button.animate().cancel();
                 button.setAlpha(1.0f);
                 button.setEnabled(true);
-                button.setText(UPDATED_LABEL);
-                CaliberTerminalMotion.ConfirmPulse.apply(button, snap.reducedMotion);
+                button.setText(successLabel);
+                if (previousPhase != Phase.SUCCESS) {
+                    CaliberTerminalMotion.ConfirmPulse.apply(button, reducedMotion);
+                }
             } else if (snap.phase == Phase.ERROR) {
                 button.animate().cancel();
                 button.setAlpha(1.0f);
                 button.setScaleX(REST_SCALE);
                 button.setScaleY(REST_SCALE);
                 button.setEnabled(true);
-                button.setText(RETRY_LABEL);
+                button.setText(errorLabel);
             } else {
                 button.animate().cancel();
                 button.setAlpha(1.0f);
@@ -838,6 +1262,11 @@ public final class CaliberAsyncAction {
 
         public void detach() {
             controller.detach();
+            button.animate().cancel();
+            button.setScaleX(REST_SCALE);
+            button.setScaleY(REST_SCALE);
+            button.setAlpha(1.0f);
+            lastRenderedPhase = null;
         }
     }
 
