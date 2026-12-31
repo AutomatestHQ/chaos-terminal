@@ -1981,6 +1981,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
     }
 
     public void triggerSessionsAndFleetSync() {
+        syncActionController.setReducedMotion(
+                CaliberTerminalMotion.isReducedMotionEnabled(getContext()));
         final long token = syncActionController.tryStart(dp(48));
         if (token == 0L) {
             pullToRefreshLayout.renderAsyncSnapshot(syncActionController.snapshot());
@@ -2002,6 +2004,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         syncActionController.detach();
+        headerRefreshTrigger.detach();
+        fleetSyncTrigger.detach();
     }
 
     private int dp(int value) {

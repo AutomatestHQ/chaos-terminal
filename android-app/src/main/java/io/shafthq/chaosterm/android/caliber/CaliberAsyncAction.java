@@ -749,6 +749,7 @@ public final class CaliberAsyncAction {
         private float lastFontScale = 1.0f;
         private float lastResourceFontScale = 1.0f;
         private float cappedTextSizeDp = 0f;
+        private Phase lastRenderedPhase = null;
 
         TriggerViewHolder(
                 LinearLayout root,
@@ -864,6 +865,19 @@ public final class CaliberAsyncAction {
             render(controller.snapshot(), null);
         }
 
+        /** Cancels pending trigger/spinner animations and resets transforms on view detach. */
+        public void detach() {
+            root.animate().cancel();
+            root.setScaleX(REST_SCALE);
+            root.setScaleY(REST_SCALE);
+            root.setAlpha(1.0f);
+            spinner.animate().cancel();
+            spinner.setScaleX(REST_SCALE);
+            spinner.setScaleY(REST_SCALE);
+            spinner.setAlpha(1.0f);
+            lastRenderedPhase = null;
+        }
+
         public void render(Snapshot snap, HapticKind haptic) {
             if (snap == null) {
                 return;
@@ -873,6 +887,8 @@ public final class CaliberAsyncAction {
             }
             syncFromResourcesIfChanged();
             boolean reducedMotion = resolveLiveReducedMotion(root, snap.reducedMotion);
+            Phase previousPhase = lastRenderedPhase;
+            lastRenderedPhase = snap.phase;
             int effectiveMinWidth = Math.max(reservedMinWidthPx, snap.lockedMinWidthPx);
             if (root.getMinimumWidth() != effectiveMinWidth) {
                 root.setMinimumWidth(effectiveMinWidth);
@@ -916,11 +932,17 @@ public final class CaliberAsyncAction {
                                 radiusPx,
                                 0,
                                 0));
+                spinner.animate().cancel();
+                spinner.setScaleX(REST_SCALE);
+                spinner.setScaleY(REST_SCALE);
+                spinner.setAlpha(1.0f);
                 spinner.setVisibility(View.GONE);
                 labelView.setVisibility(View.VISIBLE);
                 labelView.setText(successLabel);
                 labelView.setTextColor(connected);
-                CaliberTerminalMotion.ConfirmPulse.apply(root, reducedMotion);
+                if (previousPhase != Phase.SUCCESS) {
+                    CaliberTerminalMotion.ConfirmPulse.apply(root, reducedMotion);
+                }
             } else if (snap.phase == Phase.ERROR) {
                 root.animate().cancel();
                 root.setScaleX(REST_SCALE);
@@ -928,6 +950,10 @@ public final class CaliberAsyncAction {
                 root.setEnabled(true);
                 root.setClickable(true);
                 root.setBackground(null);
+                spinner.animate().cancel();
+                spinner.setScaleX(REST_SCALE);
+                spinner.setScaleY(REST_SCALE);
+                spinner.setAlpha(1.0f);
                 spinner.setVisibility(View.GONE);
                 labelView.setVisibility(View.VISIBLE);
                 labelView.setText(errorLabel);
@@ -939,6 +965,10 @@ public final class CaliberAsyncAction {
                 root.setEnabled(true);
                 root.setClickable(true);
                 root.setBackground(null);
+                spinner.animate().cancel();
+                spinner.setScaleX(REST_SCALE);
+                spinner.setScaleY(REST_SCALE);
+                spinner.setAlpha(1.0f);
                 spinner.setVisibility(View.GONE);
                 labelView.setVisibility(View.VISIBLE);
                 labelView.setText(idleLabel);
@@ -1079,6 +1109,7 @@ public final class CaliberAsyncAction {
         private int reservedMinWidthPx = 0;
         private float lastFontScale = 1.0f;
         private float lastResourceFontScale = 1.0f;
+        private Phase lastRenderedPhase = null;
 
         public ExistingButtonBinding(
                 TextView button,
@@ -1191,6 +1222,8 @@ public final class CaliberAsyncAction {
             }
             syncFromResourcesIfChanged();
             boolean reducedMotion = resolveLiveReducedMotion(button, snap.reducedMotion);
+            Phase previousPhase = lastRenderedPhase;
+            lastRenderedPhase = snap.phase;
             int effectiveMinWidth = Math.max(reservedMinWidthPx, snap.lockedMinWidthPx);
             if (button.getMinimumWidth() != effectiveMinWidth) {
                 button.setMinimumWidth(effectiveMinWidth);
@@ -1207,7 +1240,9 @@ public final class CaliberAsyncAction {
                 button.setAlpha(1.0f);
                 button.setEnabled(true);
                 button.setText(successLabel);
-                CaliberTerminalMotion.ConfirmPulse.apply(button, reducedMotion);
+                if (previousPhase != Phase.SUCCESS) {
+                    CaliberTerminalMotion.ConfirmPulse.apply(button, reducedMotion);
+                }
             } else if (snap.phase == Phase.ERROR) {
                 button.animate().cancel();
                 button.setAlpha(1.0f);
@@ -1231,6 +1266,7 @@ public final class CaliberAsyncAction {
             button.setScaleX(REST_SCALE);
             button.setScaleY(REST_SCALE);
             button.setAlpha(1.0f);
+            lastRenderedPhase = null;
         }
     }
 

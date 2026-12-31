@@ -173,14 +173,21 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
         if (snap == null) {
             return;
         }
+        boolean reduced =
+                snap.reducedMotion
+                        || CaliberTerminalMotion.isReducedMotionEnabled(getContext());
         if (snap.phase == CaliberAsyncAction.Phase.LOADING) {
             refreshing = true;
             showingSuccess = false;
+            indicatorPill.animate().cancel();
+            indicatorPill.setScaleX(1.0f);
+            indicatorPill.setScaleY(1.0f);
+            indicatorPill.setAlpha(1.0f);
             indicatorSpinner.setVisibility(View.VISIBLE);
             indicatorLabel.setText("Syncing...");
             indicatorLabel.setTextColor(CaliberTerminalComponents.inkColor(isLight));
             indicatorPill.setVisibility(View.VISIBLE);
-            setContentOffset(triggerDistancePx * 0.72f, true, snap.reducedMotion);
+            setContentOffset(triggerDistancePx * 0.72f, true, reduced);
         } else if (snap.phase == CaliberAsyncAction.Phase.SUCCESS) {
             refreshing = false;
             showingSuccess = true;
@@ -188,14 +195,18 @@ public final class CaliberPullToRefreshLayout extends FrameLayout {
             indicatorLabel.setText(CaliberAsyncAction.UPDATED_LABEL);
             indicatorLabel.setTextColor(CaliberTerminalComponents.statusConnectedColor(isLight));
             indicatorPill.setVisibility(View.VISIBLE);
-            CaliberTerminalMotion.ConfirmPulse.apply(indicatorPill, snap.reducedMotion);
-            setContentOffset(triggerDistancePx * 0.72f, true, snap.reducedMotion);
+            CaliberTerminalMotion.ConfirmPulse.apply(indicatorPill, reduced);
+            setContentOffset(triggerDistancePx * 0.72f, true, reduced);
         } else {
             refreshing = false;
             showingSuccess = false;
+            indicatorPill.animate().cancel();
+            indicatorPill.setScaleX(1.0f);
+            indicatorPill.setScaleY(1.0f);
+            indicatorPill.setAlpha(1.0f);
             indicatorSpinner.setVisibility(View.GONE);
             indicatorPill.setVisibility(View.GONE);
-            setContentOffset(0f, true, snap.reducedMotion);
+            setContentOffset(0f, true, reduced);
         }
     }
 

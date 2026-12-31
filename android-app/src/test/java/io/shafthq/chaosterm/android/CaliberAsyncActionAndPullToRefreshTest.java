@@ -587,6 +587,9 @@ public final class CaliberAsyncActionAndPullToRefreshTest {
         Assertions.assertThat(asyncSrc).contains("button.setIncludeFontPadding(false);");
         Assertions.assertThat(asyncSrc).contains("button.setMinWidth(reserved);");
         Assertions.assertThat(asyncSrc).contains("button.setMinimumWidth(reserved);");
+        Assertions.assertThat(asyncSrc).contains("if (previousPhase != Phase.SUCCESS)");
+        Assertions.assertThat(asyncSrc).contains("spinner.animate().cancel();");
+        Assertions.assertThat(asyncSrc).contains("lastRenderedPhase = snap.phase;");
         // Fast-tap reset on LOADING + animation cleanup on detach()
         int loadingIdx = asyncSrc.indexOf("if (snap.phase == Phase.LOADING)");
         Assertions.assertThat(loadingIdx).isGreaterThan(0);
@@ -594,12 +597,23 @@ public final class CaliberAsyncActionAndPullToRefreshTest {
         Assertions.assertThat(loadingBlock).contains("root.animate().cancel();");
         Assertions.assertThat(loadingBlock).contains("root.setScaleX(REST_SCALE);");
         Assertions.assertThat(loadingBlock).contains("root.setScaleY(REST_SCALE);");
+        int triggerDetachIdx = asyncSrc.indexOf("public void detach()", asyncSrc.indexOf("TriggerViewHolder"));
+        Assertions.assertThat(triggerDetachIdx).isGreaterThan(0);
+        int triggerDetachEnd = asyncSrc.indexOf('}', triggerDetachIdx);
+        Assertions.assertThat(triggerDetachEnd).isGreaterThan(triggerDetachIdx);
+        String triggerDetachBlock = asyncSrc.substring(triggerDetachIdx, triggerDetachEnd + 1);
+        Assertions.assertThat(triggerDetachBlock).contains("root.animate().cancel();");
+        Assertions.assertThat(triggerDetachBlock).contains("spinner.animate().cancel();");
+        Assertions.assertThat(triggerDetachBlock).contains("lastRenderedPhase = null;");
         int detachIdx = asyncSrc.lastIndexOf("public void detach()");
         Assertions.assertThat(detachIdx).isGreaterThan(0);
-        String detachBlock = asyncSrc.substring(detachIdx, Math.min(asyncSrc.length(), detachIdx + 220));
+        int detachEnd = asyncSrc.indexOf('}', detachIdx);
+        Assertions.assertThat(detachEnd).isGreaterThan(detachIdx);
+        String detachBlock = asyncSrc.substring(detachIdx, detachEnd + 1);
         Assertions.assertThat(detachBlock).contains("button.animate().cancel();");
         Assertions.assertThat(detachBlock).contains("button.setScaleX(REST_SCALE);");
         Assertions.assertThat(detachBlock).contains("button.setScaleY(REST_SCALE);");
+        Assertions.assertThat(detachBlock).contains("lastRenderedPhase = null;");
 
         String motionSrc =
                 Files.readString(
@@ -625,6 +639,10 @@ public final class CaliberAsyncActionAndPullToRefreshTest {
         Assertions.assertThat(drawerSrc)
                 .contains("fleetSyncTrigger.onFontScaleChanged(fontScale);");
         Assertions.assertThat(drawerSrc).contains("\"\\u2713\",");
+        Assertions.assertThat(drawerSrc)
+                .contains("syncActionController.setReducedMotion(");
+        Assertions.assertThat(drawerSrc).contains("headerRefreshTrigger.detach();");
+        Assertions.assertThat(drawerSrc).contains("fleetSyncTrigger.detach();");
 
         String uiKitSrc =
                 Files.readString(
@@ -673,5 +691,10 @@ public final class CaliberAsyncActionAndPullToRefreshTest {
         Assertions.assertThat(ptrSrc).contains("setClipToPadding(false);");
         Assertions.assertThat(ptrSrc).contains("indicatorPill.setBaselineAligned(false);");
         Assertions.assertThat(ptrSrc).contains("indicatorLabel.setIncludeFontPadding(false);");
+        Assertions.assertThat(ptrSrc)
+                .contains("CaliberTerminalMotion.isReducedMotionEnabled(getContext());");
+        Assertions.assertThat(ptrSrc)
+                .contains("CaliberTerminalMotion.ConfirmPulse.apply(indicatorPill, reduced);");
+        Assertions.assertThat(ptrSrc).contains("indicatorPill.animate().cancel();");
     }
 }
