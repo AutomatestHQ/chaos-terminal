@@ -2,8 +2,10 @@ package io.shafthq.chaosterm.core;
 
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
 import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledSpan;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -112,9 +114,12 @@ public final class TerminalCopyFormatter {
     }
 
 
+    private record PendingHeredoc(String delimiter, boolean stripTabs) {}
+
     private record CleanedRow(
             String rawContent,
             boolean hadGutter,
+            boolean hadLeadingGutter,
             boolean hadTrailingGutter,
             boolean pureBoxBorder,
             boolean softWrapped,
@@ -252,9 +257,52 @@ public final class TerminalCopyFormatter {
         StringBuilder out = new StringBuilder(cleaned.size() * 64);
         boolean hasEmittedToken = false;
         char activeQuote = 0;
+        Deque<PendingHeredoc> pendingHeredocs =
+                (effectiveMode == Mode.SINGLE_LINE) ? new ArrayDeque<>() : null;
+        boolean inHeredocBody = false;
+        int heredocGutterMargin = 0;
+        int activeArithDepth = 0;
+        boolean openerAllLeftGuttered = true;
+        int openerMinGutterSpaces = Integer.MAX_VALUE;
 
         for (int i = 0; i < cleaned.size(); i++) {
             CleanedRow cur = cleaned.get(i);
+            if (inHeredocBody) {
+                String heredocLine = stripTrailingWhitespace(cur.rawContent);
+                if (heredocGutterMargin > 0 && cur.hadLeadingGutter) {
+                    heredocLine = stripLeadingSpacesUpTo(heredocLine, heredocGutterMargin);
+                }
+                out.append(heredocLine);
+                hasEmittedToken = true;
+                PendingHeredoc head = pendingHeredocs.peekFirst();
+                String candidate =
+                        (head != null && head.stripTabs)
+                                ? stripLeadingTabs(heredocLine)
+                                : heredocLine;
+                if (head != null && candidate.equals(head.delimiter)) {
+                    pendingHeredocs.pollFirst();
+                    if (pendingHeredocs.isEmpty()) {
+                        inHeredocBody = false;
+                        heredocGutterMargin = 0;
+                        openerAllLeftGuttered = true;
+                        openerMinGutterSpaces = Integer.MAX_VALUE;
+                        int nextNonEmpty = i + 1;
+                        while (nextNonEmpty < cleaned.size()
+                                && cleaned.get(nextNonEmpty).rawContent.trim().isEmpty()) {
+                            nextNonEmpty++;
+                        }
+                        if (nextNonEmpty < cleaned.size()) {
+                            out.append('\n');
+                            i = nextNonEmpty - 1;
+                        }
+                        continue;
+                    }
+                }
+                if (i + 1 < cleaned.size()) {
+                    out.append('\n');
+                }
+                continue;
+            }
             String curTrimmed = cur.rawContent.trim();
             if (curTrimmed.isEmpty()) {
                 if (effectiveMode == Mode.SMART_MULTILINE
@@ -283,9 +331,45 @@ public final class TerminalCopyFormatter {
                             ? stripUnescapedTrailingBackslash(cur.rawContent).trim()
                             : curTrimmed;
 
+            char prevActiveQuote = activeQuote;
             activeQuote = advanceShellQuoteState(activeQuote, piece);
+            if (pendingHeredocs != null) {
+                if (cur.hadLeadingGutter) {
+                    openerMinGutterSpaces =
+                            Math.min(openerMinGutterSpaces, countLeadingSpacesOnly(cur.rawContent));
+                } else {
+                    openerAllLeftGuttered = false;
+                }
+                activeArithDepth =
+                        enqueueHeredocOpeners(
+                                piece, prevActiveQuote, activeArithDepth, pendingHeredocs);
+            }
             out.append(piece);
             hasEmittedToken = true;
+
+            if (pendingHeredocs != null
+                    && !backslashCont
+                    && !cur.softWrapped
+                    && activeQuote == 0) {
+                activeArithDepth = 0;
+                if (!pendingHeredocs.isEmpty()) {
+                    if (i + 1 < cleaned.size()) {
+                        out.append('\n');
+                        inHeredocBody = true;
+                        heredocGutterMargin =
+                                openerAllLeftGuttered
+                                        ? computeHeredocGutterMargin(
+                                                cleaned,
+                                                i + 1,
+                                                pendingHeredocs,
+                                                openerMinGutterSpaces)
+                                        : 0;
+                    }
+                    continue;
+                }
+                openerAllLeftGuttered = true;
+                openerMinGutterSpaces = Integer.MAX_VALUE;
+            }
 
             if (!hasNext) {
                 continue;
@@ -589,8 +673,8 @@ public final class TerminalCopyFormatter {
             "sort", "uniq", "diff", "rg", "grep", "find", "awk", "sed", "jq", "tar", "ls", "rm",
             "cp", "mv", "mkdir", "rmdir", "ln", "touch", "chmod", "chown", "df", "du", "ps",
             "kill", "htop", "date", "uname", "timeout", "nice", "export", "env", "source",
-            "rclone", "adb", "tmux", "systemctl", "journalctl", "docker", "kubectl", "node",
-            "npx", "npm", "pnpm", "eslint", "tsc", "cargo", "go"
+            "rclone", "adb", "tmux", "systemctl", "journalctl", "docker", "podman", "kubectl",
+            "helm", "node", "npx", "npm", "pnpm", "yarn", "eslint", "tsc", "cargo", "go", "uv"
         };
         for (int i = 0; i < cmds.length; i++) {
             if (cmds[i].equals(first)) {
@@ -608,6 +692,8 @@ public final class TerminalCopyFormatter {
             if (q == 0) {
                 if (c == '\\') {
                     i++;
+                } else if (c == '#' && (i == 0 || Character.isWhitespace(segment.charAt(i - 1)))) {
+                    break;
                 } else if (c == '"' || c == '\'') {
                     q = c;
                 }
@@ -622,6 +708,253 @@ public final class TerminalCopyFormatter {
             }
         }
         return q;
+    }
+
+    private static int enqueueHeredocOpeners(
+            String line,
+            char initialQuote,
+            int initialArithDepth,
+            Deque<PendingHeredoc> pendingHeredocs) {
+        char q = initialQuote;
+        int arithDepth = initialArithDepth;
+        for (int i = 0, n = line.length(); i < n; i++) {
+            char c = line.charAt(i);
+            if (q == 0) {
+                if (c == '\\') {
+                    i++;
+                    continue;
+                }
+                if (c == '\'' || c == '"') {
+                    q = c;
+                    continue;
+                }
+                if (arithDepth > 0) {
+                    if (c == '(') {
+                        arithDepth++;
+                    } else if (c == ')') {
+                        arithDepth--;
+                    }
+                    continue;
+                }
+                if (c == '#' && (i == 0 || Character.isWhitespace(line.charAt(i - 1)))) {
+                    break;
+                }
+                if (c == '$'
+                        && i + 2 < n
+                        && line.charAt(i + 1) == '('
+                        && line.charAt(i + 2) == '(') {
+                    arithDepth = 2;
+                    i += 2;
+                    continue;
+                }
+                if (c == '('
+                        && i + 1 < n
+                        && line.charAt(i + 1) == '('
+                        && (i == 0
+                                || isArithOpenBoundary(line.charAt(i - 1))
+                                || isForKeywordBeforeParen(line, i))) {
+                    arithDepth = 2;
+                    i++;
+                    continue;
+                }
+                if (c == '<' && i + 1 < n && line.charAt(i + 1) == '<') {
+                    if (i + 2 < n && line.charAt(i + 2) == '<') {
+                        while (i + 1 < n && line.charAt(i + 1) == '<') {
+                            i++;
+                        }
+                        continue;
+                    }
+                    int p = i + 2;
+                    boolean stripTabs = false;
+                    if (p < n && line.charAt(p) == '-') {
+                        stripTabs = true;
+                        p++;
+                    }
+                    while (p < n && (line.charAt(p) == ' ' || line.charAt(p) == '\t')) {
+                        p++;
+                    }
+                    if (p >= n || line.charAt(p) == '#') {
+                        break;
+                    }
+                    StringBuilder delim = new StringBuilder();
+                    char wq = 0;
+                    boolean sawQuoteOrEscape = false;
+                    boolean validWord = true;
+                    while (p < n) {
+                        char wc = line.charAt(p);
+                        if (wq == 0) {
+                            if (isHeredocWordBoundary(wc)) {
+                                break;
+                            }
+                            if (wc == '\\') {
+                                if (p + 1 >= n) {
+                                    validWord = false;
+                                    break;
+                                }
+                                sawQuoteOrEscape = true;
+                                delim.append(line.charAt(++p));
+                                p++;
+                                continue;
+                            }
+                            if (wc == '\'' || wc == '"') {
+                                sawQuoteOrEscape = true;
+                                wq = wc;
+                                p++;
+                                continue;
+                            }
+                            if (isHeredocUnquotedChar(wc)) {
+                                delim.append(wc);
+                                p++;
+                                continue;
+                            }
+                            validWord = false;
+                            break;
+                        } else if (wq == '"') {
+                            if (wc == '\\' && p + 1 < n) {
+                                char nxt = line.charAt(p + 1);
+                                if (nxt == '"' || nxt == '\\' || nxt == '$' || nxt == '`') {
+                                    delim.append(nxt);
+                                    p += 2;
+                                    continue;
+                                }
+                            }
+                            if (wc == '"') {
+                                wq = 0;
+                                p++;
+                                continue;
+                            }
+                            delim.append(wc);
+                            p++;
+                        } else {
+                            if (wc == '\'') {
+                                wq = 0;
+                                p++;
+                                continue;
+                            }
+                            delim.append(wc);
+                            p++;
+                        }
+                    }
+                    if (validWord && wq == 0 && delim.length() > 0) {
+                        boolean accept = sawQuoteOrEscape || hasHeredocWordAnchor(delim);
+                        if (accept) {
+                            pendingHeredocs.addLast(new PendingHeredoc(delim.toString(), stripTabs));
+                            i = p - 1;
+                            continue;
+                        }
+                    }
+                    i++;
+                }
+            } else if (q == '"') {
+                if (c == '\\') {
+                    i++;
+                } else if (c == '"') {
+                    q = 0;
+                }
+            } else if (c == '\'') {
+                q = 0;
+            }
+        }
+        return arithDepth;
+    }
+
+    private static int computeHeredocGutterMargin(
+            List<CleanedRow> cleaned,
+            int bodyStartIdx,
+            Deque<PendingHeredoc> pendingHeredocs,
+            int openerMinMargin) {
+        Deque<PendingHeredoc> sim = new ArrayDeque<>(pendingHeredocs);
+        int minMargin = openerMinMargin;
+        for (int j = bodyStartIdx; j < cleaned.size() && !sim.isEmpty(); j++) {
+            CleanedRow r = cleaned.get(j);
+            String right = stripTrailingWhitespace(r.rawContent);
+            if (right.trim().isEmpty()) {
+                continue;
+            }
+            if (!r.hadLeadingGutter) {
+                return 0;
+            }
+            minMargin = Math.min(minMargin, countLeadingSpacesOnly(right));
+            PendingHeredoc head = sim.peekFirst();
+            String stripped =
+                    (minMargin > 0 && minMargin < Integer.MAX_VALUE)
+                            ? stripLeadingSpacesUpTo(right, minMargin)
+                            : right;
+            String candidate =
+                    (head != null && head.stripTabs) ? stripLeadingTabs(stripped) : stripped;
+            if (head != null && candidate.equals(head.delimiter)) {
+                sim.pollFirst();
+            }
+        }
+        return (minMargin < Integer.MAX_VALUE) ? minMargin : 0;
+    }
+
+    private static boolean isForKeywordBeforeParen(String line, int parenIdx) {
+        return parenIdx >= 3
+                && line.regionMatches(parenIdx - 3, "for", 0, 3)
+                && (parenIdx == 3 || isArithOpenBoundary(line.charAt(parenIdx - 4)));
+    }
+
+    private static boolean isArithOpenBoundary(char prev) {
+        return Character.isWhitespace(prev) || prev == ';' || prev == '&' || prev == '|';
+    }
+
+    private static boolean isHeredocUnquotedChar(char c) {
+        return (c >= 'A' && c <= 'Z')
+                || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9')
+                || c == '_'
+                || c == '.'
+                || c == '-'
+                || c == '#';
+    }
+
+    private static boolean hasHeredocWordAnchor(CharSequence delim) {
+        for (int i = 0, n = delim.length(); i < n; i++) {
+            char c = delim.charAt(i);
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isHeredocWordBoundary(char c) {
+        return Character.isWhitespace(c)
+                || c == ';'
+                || c == '&'
+                || c == '|'
+                || c == ')'
+                || c == '>'
+                || c == '<'
+                || c == '`';
+    }
+
+    private static String stripLeadingTabs(String s) {
+        int i = 0;
+        int n = s.length();
+        while (i < n && s.charAt(i) == '\t') {
+            i++;
+        }
+        return i == 0 ? s : s.substring(i);
+    }
+
+    private static int countLeadingSpacesOnly(String s) {
+        int i = 0;
+        int n = s.length();
+        while (i < n && s.charAt(i) == ' ') {
+            i++;
+        }
+        return i;
+    }
+
+    private static String stripLeadingSpacesUpTo(String s, int maxSpaces) {
+        int i = 0;
+        int n = s.length();
+        while (i < n && i < maxSpaces && s.charAt(i) == ' ') {
+            i++;
+        }
+        return i == 0 ? s : s.substring(i);
     }
 
     private static boolean looksLikeFreshPrompt(String trimmed) {
@@ -675,6 +1008,11 @@ public final class TerminalCopyFormatter {
     private static final Pattern IDENTIFIER_OR_PATH_TAIL_RE =
             Pattern.compile("^[A-Za-z0-9._/~:-]{2,}$");
 
+    private static final Pattern LOWERCASE_ALNUM_CONT_TAIL_RE =
+            Pattern.compile("^[a-z0-9][A-Za-z0-9._-]*$");
+
+    private static final Pattern SINGLE_ALNUM_CHAR_RE = Pattern.compile("^[A-Za-z0-9]$");
+
     private static boolean shouldSpliceMidTokenWithoutSpace(
             CleanedRow prev,
             CleanedRow next,
@@ -702,21 +1040,33 @@ public final class TerminalCopyFormatter {
                 return true;
             }
         }
+        if (prev.softWrapped && prevHadTrailingSpace) {
+            return false;
+        }
 
         int effectiveWrapCols =
                 (maxObservedRowWidth >= 28)
                         ? Math.min(minFullWidth, maxObservedRowWidth)
                         : minFullWidth;
         int prevWidth = displayColumnWidth(prevRight);
-        if (prevWidth < Math.max(20, effectiveWrapCols - 3)) {
-            return false;
-        }
-
         String lastTok = extractLastWhitespaceToken(prevRight);
         String firstTok = extractFirstWhitespaceToken(nextTrim);
         String cleanLastTok = stripLeadingWrapperPunct(lastTok);
         String cleanFirstTok = stripTrailingWrapperPunct(firstTok);
         String prevNoIndent = prevRight.trim();
+        int prevLeadSpaces = countLeadingSpaces(prev.rawContent);
+        boolean hangingPathWrap =
+                !prevHadTrailingSpace
+                        && prevWidth >= 20
+                        && nextLeadSpaces >= prevLeadSpaces + 2
+                        && isPathOrUrlToken(cleanLastTok)
+                        && isSingleCdPathLine(prevNoIndent)
+                        && !looksLikeIndentedCommandStart(nextTrim);
+        if (!prev.softWrapped
+                && !hangingPathWrap
+                && prevWidth < Math.max(20, effectiveWrapCols - 3)) {
+            return false;
+        }
         char lastCleanCh =
                 cleanLastTok.isEmpty() ? 0 : cleanLastTok.charAt(cleanLastTok.length() - 1);
         boolean endsWithSentenceStop =
@@ -741,7 +1091,8 @@ public final class TerminalCopyFormatter {
                                                 || containsAsciiDigit(cleanLastTok))));
         boolean strongWrapEvidence =
                 prev.softWrapped || prevWidth >= minFullWidth || flushBoxBorderWrap;
-        if (!isMidTokenContinuation(lastTok, firstTok, activeQuote, strongWrapEvidence)) {
+        if (!isMidTokenContinuation(
+                lastTok, firstTok, activeQuote, strongWrapEvidence, hangingPathWrap)) {
             return false;
         }
         // Without strong wrap evidence (soft-wrap, terminal wrap width, or flush right TUI
@@ -766,8 +1117,13 @@ public final class TerminalCopyFormatter {
                     return false;
                 }
                 if (isPathOrUrlToken(cleanLastTok)) {
+                    boolean extlessPathCont =
+                            !prevHadTrailingSpace
+                                    && isExtensionlessPathTailContinuation(
+                                            cleanLastTok, cleanFirstTok, hangingPathWrap);
                     if (!versionSegCont
                             && !hyphenDigitPathCont
+                            && !extlessPathCont
                             && (cleanFirstTok.indexOf('/') >= 0
                                     || !KNOWN_FILE_EXT_TOKEN_RE.matcher(cleanFirstTok).matches())) {
                         return false;
@@ -780,6 +1136,85 @@ public final class TerminalCopyFormatter {
             }
         }
         return true;
+    }
+
+    private static boolean isExtensionlessPathTailContinuation(
+            String cleanLastTok, String cleanFirstTok, boolean hangingPathWrap) {
+        if (!hangingPathWrap
+                || !LOWERCASE_ALNUM_CONT_TAIL_RE.matcher(cleanFirstTok).matches()
+                || startsWithKnownTopLevelCommand(cleanFirstTok)) {
+            return false;
+        }
+        int lastSlash = cleanLastTok.lastIndexOf('/');
+        String baseName = lastSlash >= 0 ? cleanLastTok.substring(lastSlash + 1) : cleanLastTok;
+        if (baseName.isEmpty() || KNOWN_FILE_EXT_TOKEN_RE.matcher(baseName).matches()) {
+            return false;
+        }
+        return Character.isLetterOrDigit(baseName.charAt(baseName.length() - 1));
+    }
+
+    private static boolean isSingleCdPathLine(String prevNoIndent) {
+        if (hasUnquotedShellChainOperator(prevNoIndent)) {
+            return false;
+        }
+        List<String> toks = tokenizeShellWords(prevNoIndent);
+        if (toks.size() < 2 || !"cd".equals(toks.get(0))) {
+            return false;
+        }
+        int idx = 1;
+        while (idx < toks.size()) {
+            String t = toks.get(idx);
+            if ("--".equals(t)) {
+                idx++;
+                break;
+            }
+            if (isCdOption(t)) {
+                idx++;
+                continue;
+            }
+            break;
+        }
+        return idx + 1 == toks.size() && !toks.get(idx).startsWith("-");
+    }
+
+    private static boolean isCdOption(String tok) {
+        if (tok.length() < 2 || tok.charAt(0) != '-' || tok.charAt(1) == '-') {
+            return false;
+        }
+        for (int i = 1; i < tok.length(); i++) {
+            char c = tok.charAt(i);
+            if (c != 'L' && c != 'P' && c != 'e' && c != '@') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean hasUnquotedShellChainOperator(String s) {
+        char q = 0;
+        for (int i = 0, n = s.length(); i < n; i++) {
+            char c = s.charAt(i);
+            if (q == 0) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == '#' && (i == 0 || Character.isWhitespace(s.charAt(i - 1)))) {
+                    break;
+                } else if (c == '\'' || c == '"') {
+                    q = c;
+                } else if (c == ';' || c == '&' || c == '|') {
+                    return true;
+                }
+            } else if (q == '"') {
+                if (c == '\\') {
+                    i++;
+                } else if (c == '"') {
+                    q = 0;
+                }
+            } else if (c == '\'') {
+                q = 0;
+            }
+        }
+        return false;
     }
 
     private static boolean isTrailingVersionPathWrap(String cleanLastTok, String cleanFirstTok) {
@@ -1090,7 +1525,8 @@ public final class TerminalCopyFormatter {
             String rawLastTok,
             String rawFirstTok,
             char activeQuote,
-            boolean strongWrapEvidence) {
+            boolean strongWrapEvidence,
+            boolean tightPathWrapEvidence) {
         if (rawLastTok == null || rawFirstTok == null) {
             return false;
         }
@@ -1154,10 +1590,13 @@ public final class TerminalCopyFormatter {
             return true;
         }
         if (lastIsPathOrUrl) {
-            return IDENTIFIER_OR_PATH_TAIL_RE.matcher(firstTok).matches();
+            return IDENTIFIER_OR_PATH_TAIL_RE.matcher(firstTok).matches()
+                    || ((strongWrapEvidence || tightPathWrapEvidence)
+                            && SINGLE_ALNUM_CHAR_RE.matcher(firstTok).matches());
         }
         if (lastTok.endsWith("=") || lastTok.endsWith(".")) {
-            return IDENTIFIER_OR_PATH_TAIL_RE.matcher(firstTok).matches();
+            return IDENTIFIER_OR_PATH_TAIL_RE.matcher(firstTok).matches()
+                    || (strongWrapEvidence && SINGLE_ALNUM_CHAR_RE.matcher(firstTok).matches());
         }
         if (firstHasSlash && IDENTIFIER_OR_PATH_TAIL_RE.matcher(lastTok).matches()) {
             return true;
@@ -1341,26 +1780,32 @@ public final class TerminalCopyFormatter {
     private static CleanedRow cleanSingleRow(
             String line, boolean softWrapped, boolean commandBubble) {
         if (line == null || line.isEmpty()) {
-            return new CleanedRow("", false, false, false, softWrapped, commandBubble);
+            return new CleanedRow("", false, false, false, false, softWrapped, commandBubble);
         }
         if (isPureUnicodeBoxBorderLine(line)) {
-            return new CleanedRow("", true, true, true, false, commandBubble);
+            return new CleanedRow("", true, true, true, true, false, commandBubble);
         }
-        boolean hadGutter = false;
+        boolean hadLeadingGutter = false;
         boolean hadTrailingGutter = false;
         String working = line;
         Matcher mLead = LEADING_GUTTER_RE.matcher(working);
         if (mLead.find()) {
-            hadGutter = true;
+            hadLeadingGutter = true;
             working = working.substring(mLead.end());
         }
         Matcher mTrail = TRAILING_GUTTER_RE.matcher(working);
         if (mTrail.find()) {
-            hadGutter = true;
             hadTrailingGutter = true;
             working = working.substring(0, mTrail.start());
         }
-        return new CleanedRow(working, hadGutter, hadTrailingGutter, false, softWrapped, commandBubble);
+        return new CleanedRow(
+                working,
+                hadLeadingGutter || hadTrailingGutter,
+                hadLeadingGutter,
+                hadTrailingGutter,
+                false,
+                softWrapped,
+                commandBubble);
     }
 
     public static boolean isPureUnicodeBoxBorderLine(String line) {
