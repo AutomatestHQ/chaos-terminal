@@ -1173,11 +1173,16 @@ public final class Pdca3ServerVerificationTest {
             Object managed = map.get(s.sessionId());
             Assertions.assertThat(managed).isNotNull();
 
-            // Wait for pumpStdoutLoop to exit completely (past both tmuxBootstrapLatch.countDown() calls
-            // in consumeInitialTmuxBootstrapIfPresent and pumpStdoutLoop.finally) before swapping the latch.
-            mgr.sendInput(s.sessionId(), "exit\n".getBytes(StandardCharsets.US_ASCII));
+            // Stop helper session cross-platform (POSIX & Windows ConPTY) and wait for its pump thread
+            // to exit completely (past both tmuxBootstrapLatch.countDown() calls in
+            // consumeInitialTmuxBootstrapIfPresent and pumpStdoutLoop.finally) before swapping the latch.
+            // Note: stopSession removes from sessionsById synchronously, so we await the pump thread itself.
+            String pumpThreadName = "chaosterm-pty-out-" + s.sessionId().substring(0, 8);
+            mgr.stopSession(s.sessionId(), true);
             TestWaitHelper.awaitConditionOrFail(
-                    () -> mgr.activeSessionsCount() == 0,
+                    () -> mgr.activeSessionsCount() == 0
+                            && Thread.getAllStackTraces().keySet().stream()
+                                    .noneMatch(t -> pumpThreadName.equals(t.getName()) && t.isAlive()),
                     5_000L,
                     20L,
                     "Helper session pumpStdoutLoop must exit before swapping tmuxBootstrapLatch");
