@@ -790,7 +790,7 @@ def _should_break_handshake_idle(handshake_buf, seq_2004h, seq_2004l, last_rx_at
     # a lone ?2004l during tty reset must wait for the quiet settle window in case ?2004h follows.
     if handshake_buf.rfind(seq_2004h) > handshake_buf.rfind(seq_2004l):
         return True
-    if last_rx_at is not None and (now_m - last_rx_at) >= 0.120:
+    if last_rx_at is not None and (now_m - last_rx_at) >= 0.250:
         return True
     return False
 

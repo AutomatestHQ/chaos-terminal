@@ -897,15 +897,15 @@ class PosixPtyBridgeSafetyTest(unittest.TestCase):
         seq_h = b"\x1b[?2004h"
         seq_l = b"\x1b[?2004l"
         self.assertFalse(idle_fn(bytearray(), seq_h, seq_l, 1.0, 2.0))
-        self.assertFalse(idle_fn(bytearray(b"partial"), seq_h, seq_l, 1.0, 1.080))
-        self.assertTrue(idle_fn(bytearray(b"partial"), seq_h, seq_l, 1.0, 1.125))
+        self.assertFalse(idle_fn(bytearray(b"partial"), seq_h, seq_l, 1.0, 1.200))
+        self.assertTrue(idle_fn(bytearray(b"partial"), seq_h, seq_l, 1.0, 1.255))
         self.assertTrue(idle_fn(bytearray(seq_h), seq_h, seq_l, 1.0, 1.010))
         self.assertTrue(idle_fn(bytearray(seq_l + seq_h), seq_h, seq_l, 1.0, 1.010))
-        # A lone ?2004l (or ?2004l after ?2004h) must wait for the quiet settle window.
-        self.assertFalse(idle_fn(bytearray(seq_l), seq_h, seq_l, 1.0, 1.010))
-        self.assertTrue(idle_fn(bytearray(seq_l), seq_h, seq_l, 1.0, 1.125))
-        self.assertFalse(idle_fn(bytearray(seq_h + seq_l), seq_h, seq_l, 1.0, 1.010))
-        self.assertTrue(idle_fn(bytearray(seq_h + seq_l), seq_h, seq_l, 1.0, 1.125))
+        # A lone ?2004l (or ?2004l after ?2004h) must wait for the 250ms quiet settle window.
+        self.assertFalse(idle_fn(bytearray(seq_l), seq_h, seq_l, 1.0, 1.150))
+        self.assertTrue(idle_fn(bytearray(seq_l), seq_h, seq_l, 1.0, 1.255))
+        self.assertFalse(idle_fn(bytearray(seq_h + seq_l), seq_h, seq_l, 1.0, 1.150))
+        self.assertTrue(idle_fn(bytearray(seq_h + seq_l), seq_h, seq_l, 1.0, 1.255))
 
     def test_tmux_handshake_da_replies_partial_writes_and_eagain(self) -> None:
         tree = _parse_ast(TMUX_BRIDGE_PATH)

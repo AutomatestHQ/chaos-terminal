@@ -1173,6 +1173,15 @@ public final class Pdca3ServerVerificationTest {
             Object managed = map.get(s.sessionId());
             Assertions.assertThat(managed).isNotNull();
 
+            // Wait for pumpStdoutLoop to exit completely (past both tmuxBootstrapLatch.countDown() calls
+            // in consumeInitialTmuxBootstrapIfPresent and pumpStdoutLoop.finally) before swapping the latch.
+            mgr.sendInput(s.sessionId(), "exit\n".getBytes(StandardCharsets.US_ASCII));
+            TestWaitHelper.awaitConditionOrFail(
+                    () -> mgr.activeSessionsCount() == 0,
+                    5_000L,
+                    20L,
+                    "Helper session pumpStdoutLoop must exit before swapping tmuxBootstrapLatch");
+
             Field latchF = managed.getClass().getDeclaredField("tmuxBootstrapLatch");
             latchF.setAccessible(true);
             CountDownLatch delayedLatch = new CountDownLatch(1);
