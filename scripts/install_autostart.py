@@ -41,9 +41,11 @@ import secrets
 import shlex
 import shutil
 import socket
+import ssl
 import stat
 import subprocess
 import sys
+import time
 from typing import Callable, Iterator
 import zipfile
 
@@ -417,21 +419,27 @@ def probe_daemon_readiness(
     probe_port: bool = False,
     probe_host: str = "127.0.0.1",
     timeout_seconds: float = 5.0,
+    expected_version: str | None = None,
+    expected_server_spki_sha256: str | None = None,
+    poll_interval_seconds: float = 0.15,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     socket_connector: Callable[..., object] = socket.create_connection,
 ) -> tuple[bool, str]:
-    """Probe `--status-json` (and optional loopback port readiness) within one bounded timeout."""
+    """Probe `--status-json` (and optional loopback port readiness) within one bounded timeout (CE-CMD-BOUND-001)."""
+    bounded_timeout = max(0.1, float(timeout_seconds))
+    deadline = time.monotonic() + bounded_timeout
     argv: list[str] = [str(java_bin), "-jar", str(daemon_jar), "--status-json"]
     if config_file is not None:
         argv.extend(["--config", str(config_file)])
     if daemon_props is not None:
         argv.extend(["--daemon-props", str(daemon_props)])
     try:
+        remaining = max(0.1, deadline - time.monotonic())
         proc = runner(
             argv,
             capture_output=True,
             text=True,
-            timeout=timeout_seconds,
+            timeout=remaining,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -458,16 +466,123 @@ def probe_daemon_readiness(
     ):
         return False, f"--status-json reported unhealthy state: {payload}"
 
+    if expected_version is not None:
+        actual_ver = str(payload.get("version", "")).strip()
+        if actual_ver != expected_version.strip():
+            return False, f"--status-json version mismatch: expected {expected_version!r}, got {actual_ver!r}"
+
+    if expected_server_spki_sha256 is not None:
+        norm_expected_spki = expected_server_spki_sha256.strip().lower()
+        actual_prefix = str(payload.get("serverSpkiPinPrefix", "")).strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{16,64}", actual_prefix):
+            return False, "missing or invalid serverSpkiPinPrefix in --status-json"
+        if not hmac.compare_digest(actual_prefix, norm_expected_spki[: len(actual_prefix)]):
+            return False, "serverSpkiPinPrefix mismatch in --status-json"
+
     if probe_port and port is not None:
-        try:
-            conn = socket_connector((probe_host, int(port)), timeout=timeout_seconds)
-            close_fn = getattr(conn, "close", None)
-            if callable(close_fn):
-                close_fn()
-        except OSError as exc:
-            return False, f"readiness port {probe_host}:{port} unreachable: {exc}"
+        last_err: OSError | None = None
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                return False, f"readiness port {probe_host}:{port} unreachable within {bounded_timeout:.2f}s: {last_err}"
+            try:
+                conn = socket_connector((probe_host, int(port)), timeout=min(rem, 1.0))
+                close_fn = getattr(conn, "close", None)
+                if callable(close_fn):
+                    close_fn()
+                break
+            except OSError as exc:
+                last_err = exc
+                if socket_connector is not socket.create_connection:
+                    return False, f"readiness port {probe_host}:{port} unreachable: {exc}"
+                rem_after = deadline - time.monotonic()
+                if rem_after <= 0.0:
+                    return False, f"readiness port {probe_host}:{port} unreachable: {exc}"
+                time.sleep(min(poll_interval_seconds, rem_after))
 
     return True, "ok"
+
+
+def probe_live_tls_server_spki_sha256(
+    host: str,
+    port: int,
+    *,
+    client_cert_pem: Path | None = None,
+    client_key_pem: Path | None = None,
+    timeout_seconds: float = 5.0,
+    poll_interval_seconds: float = 0.15,
+) -> str | None:
+    """Connect over TLS 1.3 mTLS to the daemon listener (bounded retry) and verify live peer SPKI + GET /health."""
+    if client_cert_pem is None or client_key_pem is None:
+        raise RuntimeError(
+            "Live mTLS SPKI probe requires paired --client-cert-pem and --client-key-pem "
+            "(daemon enforces setNeedClientAuth(true))."
+        )
+    if client_cert_pem.is_symlink() or not client_cert_pem.is_file():
+        raise RuntimeError(f"Client cert PEM must be a regular non-symlinked file: {client_cert_pem}")
+    if client_key_pem.is_symlink() or not client_key_pem.is_file():
+        raise RuntimeError(f"Client key PEM must be a regular non-symlinked file: {client_key_pem}")
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import provision_and_lock as pal  # noqa: PLC0415
+
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    if hasattr(ssl, "TLSVersion"):
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(certfile=str(client_cert_pem), keyfile=str(client_key_pem))
+    bounded = max(0.5, float(timeout_seconds))
+    deadline = time.monotonic() + bounded
+    last_exc: Exception | None = None
+    while True:
+        rem = deadline - time.monotonic()
+        if rem <= 0.0:
+            raise RuntimeError(f"Live mTLS /health probe timed out after {bounded:.2f}s: {last_exc}")
+        try:
+            with socket.create_connection((host, int(port)), timeout=min(rem, 2.0)) as raw_sock:
+                raw_sock.settimeout(min(rem, 2.0))
+                with ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock:
+                    cert_der = tls_sock.getpeercert(binary_form=True)
+                    if not cert_der:
+                        return None
+                    spki_der = pal.extract_x509_spki_der(cert_der)
+                    peer_spki = hashlib.sha256(spki_der).hexdigest()
+                    req = f"GET /health HTTP/1.1\r\nHost: {host}:{int(port)}\r\nConnection: close\r\n\r\n"
+                    tls_sock.sendall(req.encode("ascii"))
+                    chunks: list[bytes] = []
+                    while True:
+                        data = tls_sock.recv(4096)
+                        if not data:
+                            break
+                        chunks.append(data)
+                    resp = b"".join(chunks).decode("utf-8", errors="replace")
+                    if not resp.startswith("HTTP/1.1 200 OK") or "\r\n\r\n" not in resp:
+                        raise RuntimeError(f"Unexpected /health response: {resp[:120]!r}")
+                    body = json.loads(resp.split("\r\n\r\n", 1)[1])
+                    health_spki = str(body.get("spkiSha256Hex", "")).strip().lower()
+                    if not health_spki or not hmac.compare_digest(health_spki, peer_spki):
+                        raise RuntimeError("Live /health spkiSha256Hex mismatch against TLS 1.3 peer cert")
+                    return peer_spki
+        except OSError as exc:
+            last_exc = exc
+            rem_after = deadline - time.monotonic()
+            if rem_after <= 0.0:
+                raise RuntimeError(f"Live mTLS /health probe failed: {exc}") from exc
+            time.sleep(min(poll_interval_seconds, rem_after))
+
+
+def _load_spki_guard_helpers() -> tuple[
+    Callable[..., dict[str, object]],
+    Callable[..., tuple[bool, str]],
+]:
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import provision_and_lock as pal  # noqa: PLC0415
+
+    return pal.snapshot_daemon_spki_identity, pal.verify_spki_pin_preserved
 
 
 def supervised_upgrade_daemon_jar(
@@ -487,9 +602,14 @@ def supervised_upgrade_daemon_jar(
     pre_swap_callback: Callable[[Path], None] | None = None,
     restart_callback: Callable[[Path], None] | None = None,
     health_probe: Callable[[Path], tuple[bool, str]] | None = None,
+    verify_spki_pin: bool = True,
+    spki_snapshot_fn: Callable[[], dict[str, object]] | None = None,
+    live_spki_probe_fn: Callable[[Path], str | None] | None = None,
+    expected_version: str | None = None,
 ) -> dict[str, object]:
-    """Verify SHA-256/signature on a staged copy (TOCTOU-free), swap shaded JAR with backup,
-    probe health, and auto-rollback on failure.
+    """Verify SHA-256/signature on a staged copy (TOCTOU-free), snapshot SPKI pin pre-flight,
+    swap shaded JAR with backup, probe health + SPKI pin preservation within bounded timeout
+    (CE-CMD-BOUND-001), and auto-rollback on failure.
 
     Never modifies `chaosterm-lock.properties` (0600) or `.chaosterm-secrets/`.
     """
@@ -497,7 +617,24 @@ def supervised_upgrade_daemon_jar(
         raise RuntimeError(f"Candidate daemon JAR must be a regular non-symlinked file: {source_jar}")
     dest_jar = resolve_persistent_jar_path(target_os, home_dir=home_dir)
     ensure_private_dir(dest_jar.parent)
+
+    snapshot_fn = spki_snapshot_fn
+    verify_spki_fn: Callable[..., tuple[bool, str]] | None = None
+    if verify_spki_pin and config_file is not None and (config_file.is_symlink() or not config_file.is_file()):
+        raise RuntimeError(f"Configured lock file for SPKI pin guard does not exist or is symlinked: {config_file}")
+    if verify_spki_pin and (snapshot_fn is not None or config_file is not None):
+        default_snapshot_fn, verify_spki_fn = _load_spki_guard_helpers()
+        if snapshot_fn is None:
+            snapshot_fn = lambda: default_snapshot_fn(config_file=config_file)
+
+    before_spki_snapshot: dict[str, object] | None = None
+    spki_before: str | None = None
+    if snapshot_fn is not None:
+        before_spki_snapshot = snapshot_fn()
+        spki_before = str(before_spki_snapshot.get("server_spki_sha256") or "") or None
+
     staged_candidate = dest_jar.with_name(f".{dest_jar.name}.candidate.{secrets.token_hex(6)}")
+    idempotent_noop = False
     try:
         atomic_copy_file(source_jar, staged_candidate, mode=0o600)
         verified_sha256 = verify_daemon_jar_integrity(
@@ -507,13 +644,17 @@ def supervised_upgrade_daemon_jar(
             public_key_path=public_key_path,
         )
         backup_jar = dest_jar.with_name(dest_jar.name + ".prev")
+        if backup_jar.is_symlink():
+            raise RuntimeError(f"Refusing symlinked backup JAR: {backup_jar}")
         had_previous = dest_jar.is_file() and not dest_jar.is_symlink()
         previous_sha256: str | None = None
         if had_previous:
             previous_sha256 = compute_file_sha256(dest_jar)
-            atomic_copy_file(dest_jar, backup_jar, mode=0o600)
+            idempotent_noop = hmac.compare_digest(previous_sha256, verified_sha256)
+            if not idempotent_noop or not backup_jar.is_file():
+                atomic_copy_file(dest_jar, backup_jar, mode=0o600)
 
-        def _run_probe(jar_target: Path) -> tuple[bool, str]:
+        def _run_probe(jar_target: Path, *, check_expected_version: bool) -> tuple[bool, str]:
             if health_probe is not None:
                 return health_probe(jar_target)
             return probe_daemon_readiness(
@@ -524,7 +665,38 @@ def supervised_upgrade_daemon_jar(
                 port=port,
                 probe_port=probe_port,
                 timeout_seconds=probe_timeout_seconds,
+                expected_version=expected_version if check_expected_version else None,
+                expected_server_spki_sha256=spki_before,
             )
+
+        if idempotent_noop:
+            # Avoid unnecessary daemon stop/restart when the identical JAR is already active and healthy.
+            idem_ok, _ = _run_probe(dest_jar, check_expected_version=True)
+            if idem_ok:
+                spki_ok_idem = None if before_spki_snapshot is None else False
+                spki_after_idem = spki_before
+                if before_spki_snapshot is not None and snapshot_fn is not None and verify_spki_fn is not None:
+                    after_idem = snapshot_fn()
+                    spki_after_idem = str(after_idem.get("server_spki_sha256") or "") or None
+                    live_idem = live_spki_probe_fn(dest_jar) if live_spki_probe_fn is not None else None
+                    spki_ok_idem, _ = verify_spki_fn(
+                        before_spki_snapshot, after_idem, live_spki_sha256=live_idem
+                    )
+                if spki_ok_idem is not False:
+                    staged_candidate.unlink(missing_ok=True)
+                    return {
+                        "upgraded": True,
+                        "rolled_back": False,
+                        "restored_healthy": True,
+                        "idempotent_noop": True,
+                        "spki_pin_preserved": spki_ok_idem,
+                        "spki_sha256_before": spki_before,
+                        "spki_sha256_after": spki_after_idem,
+                        "active_jar": str(dest_jar),
+                        "active_sha256": verified_sha256,
+                        "backup_jar": str(backup_jar) if backup_jar.is_file() else None,
+                        "reason": "ok",
+                    }
 
         if pre_swap_callback is not None:
             pre_swap_callback(dest_jar)
@@ -535,12 +707,26 @@ def supervised_upgrade_daemon_jar(
         raise
 
     failure_reason: str | None = None
+    spki_preserved: bool | None = None if before_spki_snapshot is None else False
+    spki_after: str | None = None
     try:
         if restart_callback is not None:
             restart_callback(dest_jar)
-        ok, detail = _run_probe(dest_jar)
+        ok, detail = _run_probe(dest_jar, check_expected_version=True)
         if not ok:
             failure_reason = detail
+        elif before_spki_snapshot is not None and snapshot_fn is not None and verify_spki_fn is not None:
+            after_spki_snapshot = snapshot_fn()
+            spki_after = str(after_spki_snapshot.get("server_spki_sha256") or "") or None
+            live_spki = live_spki_probe_fn(dest_jar) if live_spki_probe_fn is not None else None
+            pin_ok, pin_detail = verify_spki_fn(
+                before_spki_snapshot,
+                after_spki_snapshot,
+                live_spki_sha256=live_spki,
+            )
+            spki_preserved = pin_ok
+            if not pin_ok:
+                failure_reason = f"SPKI pin preservation check failed: {pin_detail}"
     except Exception as exc:
         failure_reason = str(exc)
 
@@ -549,6 +735,10 @@ def supervised_upgrade_daemon_jar(
             "upgraded": True,
             "rolled_back": False,
             "restored_healthy": True,
+            "idempotent_noop": idempotent_noop,
+            "spki_pin_preserved": spki_preserved,
+            "spki_sha256_before": spki_before,
+            "spki_sha256_after": spki_after or spki_before,
             "active_jar": str(dest_jar),
             "active_sha256": verified_sha256,
             "backup_jar": str(backup_jar) if had_previous else None,
@@ -556,7 +746,14 @@ def supervised_upgrade_daemon_jar(
         }
 
     # Automatic rollback to previous known-good JAR without touching 0600 lock/secret files.
-    if had_previous and backup_jar.is_file() and not backup_jar.is_symlink():
+    backup_digest_matches = (
+        had_previous
+        and previous_sha256 is not None
+        and backup_jar.is_file()
+        and not backup_jar.is_symlink()
+        and hmac.compare_digest(compute_file_sha256(backup_jar), previous_sha256)
+    )
+    if backup_digest_matches:
         if pre_swap_callback is not None:
             pre_swap_callback(dest_jar)
         atomic_copy_file(backup_jar, dest_jar, mode=0o600)
@@ -564,29 +761,49 @@ def supervised_upgrade_daemon_jar(
         try:
             if restart_callback is not None:
                 restart_callback(dest_jar)
-            restored_ok, _ = _run_probe(dest_jar)
+            restored_ok, _ = _run_probe(dest_jar, check_expected_version=False)
+            if restored_ok and before_spki_snapshot is not None and snapshot_fn is not None and verify_spki_fn is not None:
+                after_rb_snapshot = snapshot_fn()
+                spki_after = str(after_rb_snapshot.get("server_spki_sha256") or "") or None
+                live_rb_spki = live_spki_probe_fn(dest_jar) if live_spki_probe_fn is not None else None
+                rb_pin_ok, _ = verify_spki_fn(
+                    before_spki_snapshot,
+                    after_rb_snapshot,
+                    live_spki_sha256=live_rb_spki,
+                )
+                spki_preserved = rb_pin_ok
+                restored_ok = restored_ok and rb_pin_ok
         except Exception:
             restored_ok = False
         return {
             "upgraded": False,
             "rolled_back": True,
             "restored_healthy": restored_ok,
+            "idempotent_noop": False,
+            "spki_pin_preserved": spki_preserved,
+            "spki_sha256_before": spki_before,
+            "spki_sha256_after": spki_after,
             "active_jar": str(dest_jar),
             "active_sha256": previous_sha256,
             "backup_jar": str(backup_jar),
             "reason": failure_reason,
         }
 
-    if pre_swap_callback is not None:
-        pre_swap_callback(dest_jar)
-    dest_jar.unlink(missing_ok=True)
+    if not had_previous:
+        if pre_swap_callback is not None:
+            pre_swap_callback(dest_jar)
+        dest_jar.unlink(missing_ok=True)
     return {
         "upgraded": False,
         "rolled_back": False,
         "restored_healthy": False,
+        "idempotent_noop": False,
+        "spki_pin_preserved": spki_preserved,
+        "spki_sha256_before": spki_before,
+        "spki_sha256_after": spki_after,
         "active_jar": str(dest_jar),
-        "active_sha256": None,
-        "backup_jar": None,
+        "active_sha256": None if not had_previous else compute_file_sha256(dest_jar) if dest_jar.is_file() else None,
+        "backup_jar": str(backup_jar) if backup_jar.is_file() and not backup_jar.is_symlink() else None,
         "reason": failure_reason,
     }
 
@@ -1545,16 +1762,47 @@ def verify_existing_lock_and_secrets(
     return discovered_win_appdata_cfg
 
 
-def _is_windows_schtask_running(schtasks_bin: str, task_name: str) -> bool:
-    proc = subprocess.run(
-        [schtasks_bin, "/Query", "/TN", task_name, "/FO", "LIST"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def _is_windows_schtask_running(
+    schtasks_bin: str, task_name: str, *, timeout_seconds: float = 10.0
+) -> bool:
+    try:
+        proc = subprocess.run(
+            [schtasks_bin, "/Query", "/TN", task_name, "/FO", "LIST"],
+            capture_output=True,
+            text=True,
+            timeout=max(0.5, float(timeout_seconds)),
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
     if proc.returncode != 0:
         return False
     return any("running" in line.lower() for line in proc.stdout.splitlines() if "status:" in line.lower())
+
+
+def _resolve_upgrade_probe_port(
+    cli_port: int | None,
+    daemon_props: Path | None,
+    config_file: Path | None,
+) -> int:
+    if cli_port is not None and int(cli_port) > 0:
+        return int(cli_port)
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import provision_and_lock as pal  # noqa: PLC0415
+
+    for props_file in (daemon_props, config_file):
+        if props_file is not None and props_file.is_file() and not props_file.is_symlink():
+            try:
+                parsed = pal._parse_java_properties_file(props_file)
+            except Exception:
+                continue
+            for key in ("CHAOS_SERVER_PORT", "port", "serverPort", "chaosterm.port"):
+                raw = parsed.get(key, "").strip()
+                if raw.isdigit() and 1 <= int(raw) <= 65535:
+                    return int(raw)
+    return 9443
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -1678,6 +1926,28 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--probe-port",
         action="store_true",
         help="Also probe loopback TCP readiness port during supervised upgrade.",
+    )
+    parser.add_argument(
+        "--expected-version",
+        default=None,
+        help="Optional expected CalVer daemon version asserted by post-upgrade readiness probe.",
+    )
+    parser.add_argument(
+        "--skip-spki-pin-guard",
+        action="store_true",
+        help="Skip pre/post SPKI pin-preservation verification during supervised upgrade (not recommended).",
+    )
+    parser.add_argument(
+        "--client-cert-pem",
+        type=Path,
+        default=None,
+        help="Optional paired client leaf cert PEM for live mTLS 1.3 GET /health SPKI verification.",
+    )
+    parser.add_argument(
+        "--client-key-pem",
+        type=Path,
+        default=None,
+        help="Optional paired client private key PEM paired with --client-cert-pem.",
     )
     parser.add_argument(
         "--json",
@@ -1862,6 +2132,19 @@ def main(argv: list[str] | None = None) -> int:
 
                 source_daemon_jar = raw_jar.resolve()
                 cfg_file = raw_cfg.resolve() if raw_cfg is not None else None
+                if cfg_file is None:
+                    install_paths_upg = resolve_install_paths(target_os, home_dir=args.home_dir)
+                    cand_locks = [Path(install_paths_upg["lock_properties"])]
+                    if target_os == "windows" and "windows_appdata_config_dir" in install_paths_upg:
+                        cand_locks.append(
+                            Path(install_paths_upg["windows_appdata_config_dir"]) / "chaosterm-lock.properties"
+                        )
+                    for cand_lock in cand_locks:
+                        if cand_lock.is_symlink() or cand_lock.parent.is_symlink():
+                            raise RuntimeError(f"Discovered lock config must not be a symlink: {cand_lock}")
+                        if cand_lock.is_file():
+                            cfg_file = cand_lock.resolve()
+                            break
                 props_file = raw_props.resolve() if raw_props is not None else None
                 sig_file = raw_sig.resolve() if raw_sig is not None else None
                 pub_file = raw_pub.resolve() if raw_pub is not None else None
@@ -1900,21 +2183,70 @@ def main(argv: list[str] | None = None) -> int:
                                 subprocess.run(
                                     [schtasks_bin_local, "/End", "/TN", task_name],
                                     capture_output=True,
+                                    timeout=30,
                                     check=False,
                                 )
+                                stop_deadline = time.monotonic() + 10.0
+                                while time.monotonic() < stop_deadline:
+                                    rem_stop = max(0.5, min(10.0, stop_deadline - time.monotonic()))
+                                    if not _is_windows_schtask_running(
+                                        schtasks_bin_local, task_name, timeout_seconds=rem_stop
+                                    ):
+                                        break
+                                    time.sleep(0.2)
 
                 def _restart_service(_jar_path: Path) -> None:
                     if args.no_activate:
                         return
                     if target_os == "linux" and shutil.which("systemctl"):
-                        subprocess.run(["systemctl", "--user", "restart", SYSTEMD_SERVICE_NAME], check=True)
+                        subprocess.run(
+                            ["systemctl", "--user", "restart", SYSTEMD_SERVICE_NAME],
+                            timeout=30,
+                            check=True,
+                        )
                     elif target_os == "darwin" and shutil.which("launchctl") and hasattr(os, "getuid"):
                         subprocess.run(
                             ["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{LAUNCHD_LABEL}"],
+                            timeout=30,
                             check=True,
                         )
                     elif target_os == "windows" and shutil.which("schtasks"):
-                        subprocess.run(["schtasks", "/Run", "/TN", WINDOWS_TASK_NAME], check=True)
+                        subprocess.run(
+                            ["schtasks", "/Run", "/TN", WINDOWS_TASK_NAME],
+                            timeout=30,
+                            check=True,
+                        )
+
+                effective_port = _resolve_upgrade_probe_port(args.port, props_file, cfg_file)
+                raw_client_cert = (
+                    normalize_cli_path(args.client_cert_pem).expanduser() if args.client_cert_pem else None
+                )
+                raw_client_key = (
+                    normalize_cli_path(args.client_key_pem).expanduser() if args.client_key_pem else None
+                )
+                if (raw_client_cert is None) != (raw_client_key is None):
+                    raise RuntimeError("Both --client-cert-pem and --client-key-pem must be provided together.")
+                for raw_pem, flag_name in (
+                    (raw_client_cert, "--client-cert-pem"),
+                    (raw_client_key, "--client-key-pem"),
+                ):
+                    if raw_pem is not None and raw_pem.is_symlink():
+                        raise RuntimeError(f"{flag_name} must be a regular non-symlinked file: {raw_pem}")
+                client_cert_pem = raw_client_cert.resolve() if raw_client_cert is not None else None
+                client_key_pem = raw_client_key.resolve() if raw_client_key is not None else None
+                live_spki_probe = (
+                    (
+                        lambda _jar_path: probe_live_tls_server_spki_sha256(
+                            "127.0.0.1",
+                            effective_port,
+                            client_cert_pem=client_cert_pem,
+                            client_key_pem=client_key_pem,
+                            timeout_seconds=args.health_probe_timeout,
+                        )
+                    )
+                    if (client_cert_pem is not None and client_key_pem is not None)
+                    else None
+                )
 
                 result = supervised_upgrade_daemon_jar(
                     source_jar=source_daemon_jar,
@@ -1926,11 +2258,14 @@ def main(argv: list[str] | None = None) -> int:
                     expected_sha256=args.expected_sha256,
                     signature_path=sig_file,
                     public_key_path=pub_file,
-                    port=args.port or 9443,
+                    port=effective_port,
                     probe_port=args.probe_port,
                     probe_timeout_seconds=args.health_probe_timeout,
                     pre_swap_callback=_pre_swap_stop_windows if not args.no_activate else None,
                     restart_callback=_restart_service if not args.no_activate else None,
+                    verify_spki_pin=not args.skip_spki_pin_guard,
+                    live_spki_probe_fn=live_spki_probe,
+                    expected_version=args.expected_version,
                 )
                 if args.json:
                     print(json.dumps(result, indent=2))

@@ -14,6 +14,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -48,6 +49,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import io.shafthq.chaosterm.android.caliber.CaliberTerminalMotion;
 import io.shafthq.chaosterm.core.FilePasteWireProtocol;
 import io.shafthq.chaosterm.core.ModifierStateMachine;
 import io.shafthq.chaosterm.core.PasteSanitizer;
@@ -58,8 +60,10 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Two-Zone Chained Modifier Remote Key Dock, 23-key {@code Fn} tray, {@code ⚡ Raw}/{@code ⏎ Line}
@@ -378,6 +382,7 @@ final class TerminalKeyDockController {
     // ADV2-KEY-02: Per-session monotonic FIFO wire scheduler + instant Ctrl+C abort queue
     private final Map<String, Long> nextWireSendUptimeBySession = new HashMap<>();
     private final Map<String, List<Runnable>> pendingWireTasksBySession = new HashMap<>();
+    private final Set<String> uploadingAttachmentIds = new HashSet<>();
 
     private final CommandHistoryNavigator historyNavigator = new CommandHistoryNavigator();
 
@@ -3076,13 +3081,33 @@ final class TerminalKeyDockController {
             syncComposerResponsiveLayout(lastComposerScreenWidthDp);
         }
         composerAttachmentTrayRow.removeAllViews();
+        if (count == 0) {
+            uploadingAttachmentIds.clear();
+        } else {
+            Set<String> activeIds = new HashSet<>(count);
+            for (PendingAttachmentTrayState.PendingAttachment att : items) {
+                activeIds.add(att.id());
+            }
+            uploadingAttachmentIds.retainAll(activeIds);
+        }
         if (rawInputMode || count == 0) {
+            if (rawInputMode && count > 0) {
+                for (PendingAttachmentTrayState.PendingAttachment att : items) {
+                    if (att.status() != PendingAttachmentTrayState.Status.UPLOADING) {
+                        uploadingAttachmentIds.remove(att.id());
+                    } else {
+                        uploadingAttachmentIds.add(att.id());
+                    }
+                }
+            }
             composerAttachmentTrayScroll.setVisibility(View.GONE);
             return;
         }
+        boolean reducedMotion = CaliberTerminalMotion.isReducedMotionEnabled(activity);
         composerAttachmentTrayScroll.setVisibility(View.VISIBLE);
         for (int i = 0; i < count; i++) {
             PendingAttachmentTrayState.PendingAttachment att = items.get(i);
+            boolean pulseReady = shouldTriggerAttachmentConfirmPulse(uploadingAttachmentIds, att);
             View chip = buildAttachmentChipView(att, pal);
             LinearLayout.LayoutParams lp =
                     new LinearLayout.LayoutParams(
@@ -3092,7 +3117,38 @@ final class TerminalKeyDockController {
                 lp.setMarginEnd(dp(6));
             }
             composerAttachmentTrayRow.addView(chip, lp);
+            if (pulseReady) {
+                CaliberTerminalMotion.ConfirmPulse.apply(chip, reducedMotion);
+            }
         }
+    }
+
+    static boolean shouldTriggerAttachmentConfirmPulse(
+            Set<String> trackedUploadingIds, PendingAttachmentTrayState.PendingAttachment att) {
+        if (trackedUploadingIds == null || att == null || att.id() == null || att.id().isEmpty()) {
+            return false;
+        }
+        if (att.status() == PendingAttachmentTrayState.Status.UPLOADING) {
+            trackedUploadingIds.add(att.id());
+            return false;
+        }
+        if (att.status() == PendingAttachmentTrayState.Status.READY) {
+            return trackedUploadingIds.remove(att.id());
+        }
+        trackedUploadingIds.remove(att.id());
+        return false;
+    }
+
+    private Drawable buildAttachmentChipBackground(ThemePalette pal) {
+        StateListDrawable sld = new StateListDrawable();
+        Drawable focusedSurface =
+                TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(2), pal.border);
+        Drawable defaultSurface =
+                TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.modOffBorder);
+        sld.addState(new int[] {android.R.attr.state_focused}, focusedSurface);
+        sld.addState(new int[] {android.R.attr.state_pressed}, focusedSurface);
+        sld.addState(new int[0], defaultSurface);
+        return sld;
     }
 
     private View buildAttachmentChipView(
@@ -3106,9 +3162,9 @@ final class TerminalKeyDockController {
         LinearLayout chip = new LinearLayout(activity);
         chip.setOrientation(LinearLayout.HORIZONTAL);
         chip.setGravity(Gravity.CENTER_VERTICAL);
+        chip.setMinimumHeight(dp(TerminalUiKit.MIN_TOUCH_TARGET_DP));
         chip.setPadding(dp(6), dp(4), dp(2), dp(4));
-        chip.setBackground(
-                TerminalUiKit.roundedSurface(pal.bgCarbon, dp(12), dp(1), pal.modOffBorder));
+        chip.setBackground(buildAttachmentChipBackground(pal));
         TerminalUiKit.applyPressedRipple(chip, pal, dp(12));
         chip.setClickable(true);
         chip.setFocusable(true);
@@ -3216,6 +3272,7 @@ final class TerminalKeyDockController {
         subView.setTextColor(pal.textMuted);
         subView.setTypeface(Typeface.MONOSPACE);
         subView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        TerminalUiKit.applyCaliberTabularZero(subView);
         subView.setSingleLine(true);
         subView.setEllipsize(TextUtils.TruncateAt.END);
         subView.setMaxWidth(dp(148));
@@ -3270,7 +3327,8 @@ final class TerminalKeyDockController {
         ScrollView sv = new ScrollView(activity);
         LinearLayout body = new LinearLayout(activity);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setBackgroundColor(pal.bgCarbon);
+        body.setBackground(
+                TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border));
         body.setPadding(dp(16), dp(12), dp(16), dp(12));
         sv.addView(body);
 
@@ -3353,7 +3411,7 @@ final class TerminalKeyDockController {
                                 dialogRef[0].dismiss();
                             }
                         });
-        header.setBackgroundColor(pal.bgCarbon);
+        header.setBackgroundColor(pal.bgElevated);
         header.setPadding(dp(20), dp(10), dp(8), dp(4));
         AlertDialog.Builder builder =
                 new AlertDialog.Builder(activity, dialogTheme)

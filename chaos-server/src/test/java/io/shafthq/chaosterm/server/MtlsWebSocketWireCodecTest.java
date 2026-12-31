@@ -398,6 +398,38 @@ public final class MtlsWebSocketWireCodecTest {
         return s.getBytes(StandardCharsets.UTF_8);
     }
 
+    @Test
+    public void performHttpUpgradeOrHealthServesJsonHealthAndPreservesWsUpgrade() throws Exception {
+        String healthReq = "GET /health HTTP/1.1\r\nHost: 127.0.0.1:9443\r\nConnection: close\r\n\r\n";
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        MtlsWebSocketWireCodec.HttpHandshakeOutcome outcome =
+                MtlsWebSocketWireCodec.performHttpUpgradeOrHealth(
+                        asciiStream(healthReq),
+                        out,
+                        4096,
+                        1024,
+                        MtlsWebSocketServer::computeSecWebSocketAccept,
+                        () -> "{\"status\":\"ok\",\"healthy\":true,\"version\":\"3.20261230.0\"}");
+        Assertions.assertThat(outcome).isEqualTo(MtlsWebSocketWireCodec.HttpHandshakeOutcome.HEALTH_RESPONDED);
+        String resp = out.toString(StandardCharsets.UTF_8);
+        Assertions.assertThat(resp).startsWith("HTTP/1.1 200 OK\r\n");
+        Assertions.assertThat(resp).contains("Content-Type: application/json; charset=utf-8\r\n");
+        Assertions.assertThat(resp).contains("Cache-Control: no-store\r\n");
+        Assertions.assertThat(resp).endsWith("{\"status\":\"ok\",\"healthy\":true,\"version\":\"3.20261230.0\"}");
+
+        // Non-health request without Upgrade header still fails with 400 Bad Request.
+        ByteArrayOutputStream badOut = new ByteArrayOutputStream();
+        Assertions.assertThatExceptionOfType(IOException.class)
+                .isThrownBy(() -> MtlsWebSocketWireCodec.performHttpUpgradeOrHealth(
+                        asciiStream("GET /not-health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+                        badOut,
+                        4096,
+                        1024,
+                        MtlsWebSocketServer::computeSecWebSocketAccept,
+                        () -> "{\"status\":\"ok\"}"));
+        Assertions.assertThat(badOut.toString(StandardCharsets.US_ASCII)).startsWith("HTTP/1.1 400 Bad Request\r\n");
+    }
+
     private static InputStream asciiStream(String s) {
         return new ByteArrayInputStream(s.getBytes(StandardCharsets.US_ASCII));
     }

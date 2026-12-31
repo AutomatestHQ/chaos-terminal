@@ -592,4 +592,150 @@ public final class PendingAttachmentTrayStateTest {
         Assertions.assertThat(worstLegacyPaceMs)
                 .isLessThan(AndroidRichFilePasteController.ACK_TIMEOUT_MAX_MS);
     }
+
+    @Test(timeOut = 15_000L)
+    public void chunkFlowWindowOutOfOrderAckAndMidFlightCancelStressNeverDeadlocks() throws Exception {
+        // Stress ReentrantLock atomic slot acquisition under out-of-order acks, duplicate acks, and mid-flight cancel.
+        final int totalChunks = 24;
+        AndroidRichFilePasteController.ChunkFlowWindow window =
+                new AndroidRichFilePasteController.ChunkFlowWindow(3, 2_000L, 2_000L, 10L, 4_000L);
+        window.onReadyAck();
+
+        java.util.concurrent.atomic.AtomicInteger sentCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicInteger maxObservedInFlight = new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicReference<Throwable> producerErr = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.CountDownLatch initialWindowFull = new java.util.concurrent.CountDownLatch(1);
+
+        Thread producer = new Thread(() -> {
+            try {
+                for (int seq = 0; seq < totalChunks; seq++) {
+                    int outcome = window.acquireSendSlot(seq);
+                    Assertions.assertThat(outcome)
+                            .isEqualTo(AndroidRichFilePasteController.ChunkFlowWindow.SLOT_ACQUIRED);
+                    int inFlight = window.inFlightCount();
+                    maxObservedInFlight.accumulateAndGet(inFlight, Math::max);
+                    Assertions.assertThat(inFlight).isLessThanOrEqualTo(3);
+                    if (sentCount.incrementAndGet() == 3) {
+                        initialWindowFull.countDown();
+                    }
+                }
+            } catch (Throwable t) {
+                producerErr.set(t);
+            }
+        }, "chunk-stress-producer");
+
+        // Deliberately deliver out-of-order & duplicate acks (e.g. ack 2 before 0, duplicate 1, etc.)
+        Thread acker = new Thread(() -> {
+            try {
+                initialWindowFull.await(2_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+                int[] schedule = {2, 0, 1, 1, 5, 3, 4, 8, 6, 7, 11, 9, 10, 14, 12, 13, 17, 15, 16, 20, 18, 19, 23, 21, 22};
+                for (int ackSeq : schedule) {
+                    long waitDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(1_000L);
+                    while (sentCount.get() < Math.min(totalChunks, ackSeq + 1) && System.nanoTime() < waitDeadline) {
+                        Thread.yield();
+                    }
+                    window.onProgressAck(ackSeq);
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+        }, "chunk-stress-acker");
+
+        producer.start();
+        acker.start();
+        producer.join(8_000L);
+        acker.join(8_000L);
+        Assertions.assertThat(producerErr.get()).isNull();
+        Assertions.assertThat(sentCount.get()).isEqualTo(totalChunks);
+        Assertions.assertThat(maxObservedInFlight.get()).isLessThanOrEqualTo(3);
+
+        // Concurrent cancel storm while multiple waiters block on full window
+        AndroidRichFilePasteController.ChunkFlowWindow cancelStress =
+                new AndroidRichFilePasteController.ChunkFlowWindow(2, 5_000L, 5_000L, 25L, 5_000L);
+        cancelStress.onReadyAck();
+        Assertions.assertThat(cancelStress.acquireSendSlot(0))
+                .isEqualTo(AndroidRichFilePasteController.ChunkFlowWindow.SLOT_ACQUIRED);
+        Assertions.assertThat(cancelStress.acquireSendSlot(1))
+                .isEqualTo(AndroidRichFilePasteController.ChunkFlowWindow.SLOT_ACQUIRED);
+
+        java.util.concurrent.CountDownLatch allStarted = new java.util.concurrent.CountDownLatch(3);
+        java.util.concurrent.CountDownLatch allExited = new java.util.concurrent.CountDownLatch(3);
+        java.util.concurrent.atomic.AtomicInteger unavailableCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        Thread[] waiters = new Thread[3];
+        for (int i = 0; i < 3; i++) {
+            final int seq = 2 + i;
+            waiters[i] = new Thread(() -> {
+                allStarted.countDown();
+                if (cancelStress.acquireSendSlot(seq)
+                        == AndroidRichFilePasteController.ChunkFlowWindow.SLOT_UNAVAILABLE) {
+                    unavailableCount.incrementAndGet();
+                }
+                allExited.countDown();
+            }, "chunk-cancel-waiter-" + i);
+            waiters[i].start();
+        }
+        Assertions.assertThat(allStarted.await(2_000L, java.util.concurrent.TimeUnit.MILLISECONDS)).isTrue();
+        long parkDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(2L);
+        while (System.nanoTime() < parkDeadline) {
+            boolean allParked = true;
+            for (Thread w : waiters) {
+                Thread.State st = w.getState();
+                if (st != Thread.State.WAITING && st != Thread.State.TIMED_WAITING && st != Thread.State.BLOCKED) {
+                    allParked = false;
+                    break;
+                }
+            }
+            if (allParked) {
+                break;
+            }
+            Thread.yield();
+        }
+        cancelStress.cancel();
+        Assertions.assertThat(allExited.await(2_000L, java.util.concurrent.TimeUnit.MILLISECONDS)).isTrue();
+        Assertions.assertThat(unavailableCount.get()).isEqualTo(3);
+        Assertions.assertThat(java.lang.management.ManagementFactory.getThreadMXBean().findDeadlockedThreads()).isNull();
+    }
+
+    @Test
+    public void multiAttachmentCancelSendWithOptionalTextConfirmPulseAndMatchedCalVerFooter() throws Exception {
+        PendingAttachmentTrayState tray = new PendingAttachmentTrayState();
+        PendingAttachmentTrayState.PendingAttachment a1 =
+                tray.addUploading("t1", "s1", "crash.log", "text/plain", 4096L, "content://doc/1", false);
+        PendingAttachmentTrayState.PendingAttachment a2 =
+                tray.addUploading("t2", "s1", "cancel_me.bin", "application/octet-stream", 8192L, "content://doc/2", false);
+        PendingAttachmentTrayState.PendingAttachment a3 =
+                tray.addUploading("t3", "s1", "screen.png", "image/png", 16384L, "content://doc/3", false);
+        Assertions.assertThat(tray.totalCountForSession("s1")).isEqualTo(3);
+
+        // ConfirmPulse transition tracking: UPLOADING -> READY pulses once; UPLOADING -> FAILED does not.
+        java.util.Set<String> trackedUploading = new java.util.HashSet<>();
+        Assertions.assertThat(TerminalKeyDockController.shouldTriggerAttachmentConfirmPulse(trackedUploading, a1)).isFalse();
+        Assertions.assertThat(TerminalKeyDockController.shouldTriggerAttachmentConfirmPulse(trackedUploading, a2)).isFalse();
+        Assertions.assertThat(TerminalKeyDockController.shouldTriggerAttachmentConfirmPulse(trackedUploading, a3)).isFalse();
+
+        // Mid-flight per-item 'x' cancel removes a2 without disturbing a1/a3
+        Assertions.assertThat(tray.removeById(a2.id())).isNotNull();
+        Assertions.assertThat(tray.totalCountForSession("s1")).isEqualTo(2);
+
+        tray.markCommitted("t1", "/tmp/crash.log", "'/tmp/crash.log'", false, false);
+        tray.markCommitted("t3", "/tmp/screen.png", "'/tmp/screen.png'", false, false);
+        PendingAttachmentTrayState.PendingAttachment ready1 = tray.findById(a1.id());
+        Assertions.assertThat(TerminalKeyDockController.shouldTriggerAttachmentConfirmPulse(trackedUploading, ready1)).isTrue();
+        Assertions.assertThat(TerminalKeyDockController.shouldTriggerAttachmentConfirmPulse(trackedUploading, ready1)).isFalse();
+
+        // Send-with-optional-text (empty prompt vs explicit user prompt)
+        Assertions.assertThat(tray.composeSubmissionDraft("s1", "")).isEqualTo("'/tmp/crash.log' '/tmp/screen.png'");
+        PendingAttachmentTrayState.SendBatch batch = tray.consumeReadyAttachmentsForSend("s1", "analyze logs");
+        Assertions.assertThat(batch.composedDraft()).isEqualTo("'/tmp/crash.log' '/tmp/screen.png' analyze logs");
+        Assertions.assertThat(batch.consumedItems()).hasSize(2);
+        Assertions.assertThat(tray.totalCountForSession("s1")).isEqualTo(0);
+
+        // Caliber v2.1 attachment chip & Settings matched CalVer footer contract verification
+        Assertions.assertThat(ThemePalette.DARK.bgElevated).isEqualTo(0xFF162033);
+        Assertions.assertThat(ThemePalette.DARK.border).isEqualTo(0xFF64748B);
+        Assertions.assertThat(DiagnosticRetrospectiveStore.formatMatchedVersionFooter("3.20261230.0", 300363000L, "3.20261230.0"))
+                .isEqualTo("Client 3.20261230.0 (300363000) \u00B7 Daemon v3.20261230.0");
+        Assertions.assertThat(DiagnosticRetrospectiveStore.formatMatchedVersionFooter("3.20261230.0", 300363000L, ""))
+                .isEqualTo("Client 3.20261230.0 (300363000) \u00B7 Daemon offline");
+    }
 }

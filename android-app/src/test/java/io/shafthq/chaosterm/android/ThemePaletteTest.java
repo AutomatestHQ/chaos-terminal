@@ -406,7 +406,9 @@ public final class ThemePaletteTest {
         Assertions.assertThat(echoBuild.contains(hudSurface)).isTrue();
         Assertions.assertThat(applyBlock.contains(hudSurface)).isTrue();
 
-        Assertions.assertThat(attachChip.contains("roundedSurface(pal.bgCarbon, dp(12), dp(1), pal.modOffBorder)")).isTrue();
+        Assertions.assertThat(attachChip.contains("chip.setBackground(buildAttachmentChipBackground(pal));")).isTrue();
+        Assertions.assertThat(dockSrc.contains("TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(2), pal.border)")).isTrue();
+        Assertions.assertThat(dockSrc.contains("TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.modOffBorder)")).isTrue();
         Assertions.assertThat(attachChip.contains("badge.setSingleLine(true);")).isTrue();
         Assertions.assertThat(attachChip.contains("badge.setEllipsize(TextUtils.TruncateAt.END);")).isTrue();
         Assertions.assertThat(attachChip.contains("badge.setIncludeFontPadding(false);")).isTrue();

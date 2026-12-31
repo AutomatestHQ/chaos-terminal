@@ -554,6 +554,47 @@ public final class DiagnosticRetrospectiveStore {
         return "ChaosTerminal " + formatAppVersionLabel(name, code);
     }
 
+    static String formatMatchedVersionFooter(
+            String clientVersionName, long clientVersionCode, String daemonVersion) {
+        return formatMatchedVersionFooter(clientVersionName, clientVersionCode, daemonVersion, false);
+    }
+
+    static String formatMatchedVersionFooter(
+            String clientVersionName,
+            long clientVersionCode,
+            String daemonVersion,
+            boolean daemonConnected) {
+        String clientLabel = formatAppVersionLabel(clientVersionName, clientVersionCode);
+        String rawDaemon = daemonVersion == null ? "" : sanitizeZeroPii(daemonVersion.trim());
+        if (rawDaemon.isEmpty()) {
+            return "Client "
+                    + clientLabel
+                    + (daemonConnected ? " \u00B7 Daemon connected" : " \u00B7 Daemon offline");
+        }
+        String normalizedDaemon =
+                (rawDaemon.startsWith("v") || rawDaemon.startsWith("V"))
+                        ? rawDaemon
+                        : ("v" + rawDaemon);
+        return "Client " + clientLabel + " \u00B7 Daemon " + normalizedDaemon;
+    }
+
+    static String resolveMatchedVersionFooter(
+            Context context, WsEnvelope.ServerHealthSnapshot health) {
+        return resolveMatchedVersionFooter(context, health, false);
+    }
+
+    static String resolveMatchedVersionFooter(
+            Context context, WsEnvelope.ServerHealthSnapshot health, boolean daemonConnected) {
+        android.content.pm.PackageInfo pi = readPackageInfo(context);
+        String name =
+                (pi != null && pi.versionName != null && !pi.versionName.trim().isEmpty())
+                        ? pi.versionName
+                        : FALLBACK_APP_VERSION_NAME;
+        long code = pi != null ? pi.getLongVersionCode() : 0L;
+        String daemonVer = health != null ? health.daemonVersion() : "";
+        return formatMatchedVersionFooter(name, code, daemonVer, daemonConnected);
+    }
+
     @SuppressWarnings("deprecation")
     private static android.content.pm.PackageInfo getPackageInfoCompat(
             android.content.pm.PackageManager pm, String packageName)

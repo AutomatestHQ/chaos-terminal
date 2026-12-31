@@ -98,6 +98,7 @@ jobs:
       - name: Checkout repository (full history)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.prepare-version.outputs.target_sha }}
           persist-credentials: false
           fetch-depth: 0
 
@@ -131,7 +132,7 @@ jobs:
           XTOOL_DIR="$RUNNER_TEMP/xtool-bin"
           rm -rf "$XTOOL_DIR"
           mkdir -p "$XTOOL_DIR"
-          curl -fsSL -o "$XTOOL_ZIP" "https://github.com/xtool-org/xtool/releases/download/1.27.0/xtool.app.zip"
+          curl -fsSL --connect-timeout 30 --max-time 180 -o "$XTOOL_ZIP" "https://github.com/xtool-org/xtool/releases/download/1.27.0/xtool.app.zip"
           printf '%s  %s\n' "cdb817bb7cb68dc625c077373ade66ba9e8b19bf42c511d82494a67de12091b3" "$XTOOL_ZIP" | shasum -a 256 -c -
           ditto -xk "$XTOOL_ZIP" "$XTOOL_DIR"
           XTOOL_BIN="$XTOOL_DIR/xtool.app/Contents/Resources/bin/xtool"
@@ -224,6 +225,7 @@ jobs:
       - name: Checkout repository (full history)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.prepare-version.outputs.target_sha }}
           persist-credentials: false
           fetch-depth: 0
 
@@ -247,19 +249,28 @@ jobs:
           which tmux || (sudo apt-get update -qq && sudo apt-get install -y -qq tmux)
           tmux -V
 
-      - name: Derive <MAJOR>.<YYYYMMDD>.<INDEX> Version & Stamp RELEASE_META.json
+      - name: Download Canonical RELEASE_META.json
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: chaos-terminal-${{ needs.prepare-version.outputs.tag }}-release-meta
+          path: ${{ runner.temp }}/daily-release
+
+      - name: Verify Canonical RELEASE_META.json & Pin Commit SHA
         id: ver
+        env:
+          EXPECTED_SHA: ${{ needs.prepare-version.outputs.target_sha }}
+          EXPECTED_TAG: ${{ needs.prepare-version.outputs.tag }}
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           STAGE_META="$RUNNER_TEMP/daily-release/RELEASE_META.json"
-          rm -rf "$RUNNER_TEMP/daily-release"
-          mkdir -p "$RUNNER_TEMP/daily-release"
-          python3 scripts/ct_version.py --write-release-meta "$STAGE_META" > /dev/null
           python3 scripts/ct_version.py --verify-release-meta "$STAGE_META" > /dev/null
           VERSION="$(python3 -c 'import json, sys; fh = open(sys.argv[1], encoding="utf-8"); data = json.load(fh); fh.close(); print(data["version"])' "$STAGE_META")"
           TARGET_SHA="$(python3 -c 'import json, sys; fh = open(sys.argv[1], encoding="utf-8"); data = json.load(fh); fh.close(); print(data["commit_sha"])' "$STAGE_META")"
           VC="$(python3 -c 'import json, sys; fh = open(sys.argv[1], encoding="utf-8"); data = json.load(fh); fh.close(); print(data["android_version_code"])' "$STAGE_META")"
           TAG="v${VERSION}"
+          test "$TARGET_SHA" = "$EXPECTED_SHA"
+          test "$TAG" = "$EXPECTED_TAG"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "target_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
@@ -316,6 +327,8 @@ jobs:
           cp "dist-ios/chaos-terminal-${RELEASE_TAG}-ios-unsigned.ipa" "dist/chaos-terminal-${RELEASE_TAG}-ios-unsigned.ipa"
           python3 scripts/ct_version.py --embed-in-jar "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar" "$STAGE_META"
           java -jar "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar" --version | grep -F "ChaosTerminal server v${DERIVED_VERSION} "
+          python3 scripts/test_daemon_upgrade_spki_guard.py \
+            --live-jar "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar"
           python3 - "dist/chaos-terminal-${RELEASE_TAG}-daemon.jar" << 'EOF'
           import pathlib, sys, zipfile
           jar_path = pathlib.Path(sys.argv[1])
