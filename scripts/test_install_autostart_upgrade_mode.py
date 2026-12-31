@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import sys
 import tempfile
 import unittest
@@ -62,8 +63,9 @@ class AutostartUpgradeModeTests(unittest.TestCase):
             p12_dst = home / ".config" / "chaos-terminal" / "chaos-server-mtls.p12"
             self.assertTrue(lock_dst.is_file())
             self.assertTrue(p12_dst.is_file())
-            self.assertEqual((lock_dst.stat().st_mode & 0o777), 0o600)
-            self.assertEqual((p12_dst.stat().st_mode & 0o777), 0o600)
+            if os.name != "nt":
+                self.assertEqual((lock_dst.stat().st_mode & 0o777), 0o600)
+                self.assertEqual((p12_dst.stat().st_mode & 0o777), 0o600)
             self.assertIn(f"SERVER_KEYSTORE_PATH={p12_dst}", lock_dst.read_text(encoding="utf-8"))
 
 

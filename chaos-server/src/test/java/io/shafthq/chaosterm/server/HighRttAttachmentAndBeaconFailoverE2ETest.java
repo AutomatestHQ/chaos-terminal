@@ -14,6 +14,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.management.ManagementFactory;
 import java.math.BigInteger;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -406,8 +407,293 @@ public final class HighRttAttachmentAndBeaconFailoverE2ETest {
         }
     }
 
+    @Test(groups = "posix-pty", timeOut = 45_000L)
+    public void test4_highRtt300To1200msConcurrentMultiFileCancelMidFlightAndSendWithOptionalText()
+            throws Exception {
+        Path tmp = Files.createTempDirectory("ct-e2e-multi345-");
+        TestEnv env = buildEnv(tmp);
+        int chunkBytes = FilePasteWireProtocol.DEFAULT_CHUNK_BYTES;
+        byte[] payloadA = new byte[chunkBytes * 2 + 12_345];
+        byte[] payloadB = new byte[chunkBytes * 2 + 7_777];
+        byte[] payloadC = new byte[chunkBytes + 4_321];
+        java.util.Random rng = new java.util.Random(345L);
+        rng.nextBytes(payloadA);
+        rng.nextBytes(payloadB);
+        rng.nextBytes(payloadC);
+        String shaA = sha256Hex(payloadA);
+        String shaC = sha256Hex(payloadC);
+
+        // Deterministic variable high-RTT proxy spanning 300ms..1200ms RTT (150ms..600ms one-way).
+        try (LatencyProxy proxy = new LatencyProxy(150L, 600L);
+             PtySessionManager pty = new PtySessionManager(false, newIsolatedTmuxSocket());
+             MtlsWebSocketServer srv = newServer(env, pty)) {
+            srv.start();
+            proxy.setUpstreamPort(srv.boundPort());
+
+            try (MtlsWsTestClient cli = connectMtlsClient(env, proxy.port())) {
+                cli.authHello();
+                String sid = cli.startSession("multi-345", tmp.toString());
+                String bid = "batch_345_multi";
+
+                // Start 2 concurrent transfers (A and B) under MAX_CONCURRENT_TRANSFERS_PER_CLIENT=2
+                String tidA = "tx_a_345";
+                String tidB = "tx_b_cancel_345";
+                String tidC = "tx_c_345";
+                cli.sendEnvelope(WsEnvelope.filePaste(
+                        "b-a", sid,
+                        FilePasteWireProtocol.encodeBegin(
+                                tidA, bid, 0, 3, "app.log", "text/plain",
+                                payloadA.length, FilePasteWireProtocol.TARGET_STAGE, false),
+                        null));
+                Assertions.assertThat(cli.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 10_000L).data())
+                        .contains(FilePasteWireProtocol.PHASE_READY);
+
+                cli.sendEnvelope(WsEnvelope.filePaste(
+                        "b-b", sid,
+                        FilePasteWireProtocol.encodeBegin(
+                                tidB, bid, 1, 3, "cancelled.bin", "application/octet-stream",
+                                payloadB.length, FilePasteWireProtocol.TARGET_STAGE, false),
+                        null));
+                Assertions.assertThat(cli.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 10_000L).data())
+                        .contains(FilePasteWireProtocol.PHASE_READY);
+
+                // Interleave first chunk of A and first chunk of B over 300..1200ms RTT proxy
+                cli.sendEnvelope(WsEnvelope.filePaste(
+                        "k-a-0", sid,
+                        FilePasteWireProtocol.encodeChunk(tidA, 0, chunkBytes),
+                        Base64.getEncoder().encodeToString(Arrays.copyOfRange(payloadA, 0, chunkBytes))));
+                cli.sendEnvelope(WsEnvelope.filePaste(
+                        "k-b-0", sid,
+                        FilePasteWireProtocol.encodeChunk(tidB, 0, chunkBytes),
+                        Base64.getEncoder().encodeToString(Arrays.copyOfRange(payloadB, 0, chunkBytes))));
+
+                WsEnvelope p1 = cli.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 10_000L);
+                WsEnvelope p2 = cli.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 10_000L);
+                Assertions.assertThat(p1.data() + p2.data())
+                        .contains(tidA)
+                        .contains(tidB)
+                        .contains(FilePasteWireProtocol.PHASE_PROGRESS);
+
+                // Per-item 'x' cancel of B mid-flight
+                cli.sendEnvelope(WsEnvelope.filePaste(
+                        "c-b", sid,
+                        FilePasteWireProtocol.encodeCancel(tidB, "user_removed"),
+                        null));
+                WsEnvelope cancelResp = cli.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 10_000L);
+                Assertions.assertThat(cancelResp.data()).contains(FilePasteWireProtocol.OP_ERROR);
+                Assertions.assertThat(cancelResp.data()).contains("CANCELLED");
+                Assertions.assertThat(cancelResp.data()).contains(tidB);
+
+                // Start file C in the freed slot and complete both A and C to byte-exact SHA-256
+                cli.sendEnvelope(WsEnvelope.filePaste(
+                        "b-c", sid,
+                        FilePasteWireProtocol.encodeBegin(
+                                tidC, bid, 2, 3, "shot.png", "image/png",
+                                payloadC.length, FilePasteWireProtocol.TARGET_STAGE, false),
+                        null));
+                Assertions.assertThat(cli.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 10_000L).data())
+                        .contains(FilePasteWireProtocol.PHASE_READY);
+
+                // Finish A (chunks 1 & 2)
+                for (int seq = 1; seq < 3; seq++) {
+                    int off = seq * chunkBytes;
+                    int len = Math.min(chunkBytes, payloadA.length - off);
+                    cli.sendEnvelope(WsEnvelope.filePaste(
+                            "k-a-" + seq, sid,
+                            FilePasteWireProtocol.encodeChunk(tidA, seq, len),
+                            Base64.getEncoder().encodeToString(Arrays.copyOfRange(payloadA, off, off + len))));
+                    Assertions.assertThat(cli.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 10_000L).data())
+                            .contains(FilePasteWireProtocol.PHASE_PROGRESS);
+                }
+                cli.sendEnvelope(WsEnvelope.filePaste(
+                        "e-a", sid,
+                        FilePasteWireProtocol.encodeEnd(tidA, 3, payloadA.length, shaA),
+                        null));
+                WsEnvelope commitA = cli.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 10_000L);
+                java.util.Map<String, Object> ctrlA = FilePasteWireProtocol.decodeControl(commitA.data());
+                Assertions.assertThat(FilePasteWireProtocol.str(ctrlA, "phase"))
+                        .isEqualTo(FilePasteWireProtocol.PHASE_COMMITTED);
+                Assertions.assertThat(FilePasteWireProtocol.str(ctrlA, "sha256Hex")).isEqualTo(shaA);
+                Path remoteA = Path.of(FilePasteWireProtocol.str(ctrlA, "remotePath"));
+                Assertions.assertThat(Files.readAllBytes(remoteA)).isEqualTo(payloadA);
+
+                // Finish C (chunks 0 & 1)
+                for (int seq = 0; seq < 2; seq++) {
+                    int off = seq * chunkBytes;
+                    int len = Math.min(chunkBytes, payloadC.length - off);
+                    cli.sendEnvelope(WsEnvelope.filePaste(
+                            "k-c-" + seq, sid,
+                            FilePasteWireProtocol.encodeChunk(tidC, seq, len),
+                            Base64.getEncoder().encodeToString(Arrays.copyOfRange(payloadC, off, off + len))));
+                    Assertions.assertThat(cli.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 10_000L).data())
+                            .contains(FilePasteWireProtocol.PHASE_PROGRESS);
+                }
+                cli.sendEnvelope(WsEnvelope.filePaste(
+                        "e-c", sid,
+                        FilePasteWireProtocol.encodeEnd(tidC, 2, payloadC.length, shaC),
+                        null));
+                WsEnvelope commitC = cli.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 10_000L);
+                java.util.Map<String, Object> ctrlC = FilePasteWireProtocol.decodeControl(commitC.data());
+                Assertions.assertThat(FilePasteWireProtocol.str(ctrlC, "phase"))
+                        .isEqualTo(FilePasteWireProtocol.PHASE_COMMITTED);
+                Assertions.assertThat(FilePasteWireProtocol.str(ctrlC, "sha256Hex")).isEqualTo(shaC);
+                Path remoteC = Path.of(FilePasteWireProtocol.str(ctrlC, "remotePath"));
+                Assertions.assertThat(Files.readAllBytes(remoteC)).isEqualTo(payloadC);
+
+                // Verify cancelled file B left zero orphan .part files in staging directory
+                Path batchStagingDir = remoteA.getParent();
+                try (var walk = Files.walk(batchStagingDir)) {
+                    List<Path> orphanParts = walk
+                            .filter(p -> p.getFileName().toString().endsWith(".part"))
+                            .toList();
+                    Assertions.assertThat(orphanParts).as("Cancelled transfer must clean up .part FD/file").isEmpty();
+                }
+
+                // Send-with-optional-text: dispatch committed shell args + optional prompt text to live PTY
+                String shellArgA = FilePasteWireProtocol.str(ctrlA, "formattedShellArg");
+                String shellArgC = FilePasteWireProtocol.str(ctrlC, "formattedShellArg");
+                cli.sendInput(sid, "echo MULTI_SENT " + shellArgA + " " + shellArgC + " optional_note_345\n");
+                Assertions.assertThat(cli.awaitSessionOutputContains(sid, "optional_note_345", 10_000L)).isTrue();
+                Assertions.assertThat(ManagementFactory.getThreadMXBean().findDeadlockedThreads()).isNull();
+            }
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    @Test(groups = "posix-pty", timeOut = 45_000L)
+    public void test5_beaconFailoverReconnectPreservesActivePtyScrollbackWithoutDuplicateChunks()
+            throws Exception {
+        Path tmp = Files.createTempDirectory("ct-e2e-scroll345-");
+        TestEnv env = buildEnv(tmp);
+        int chunkBytes = FilePasteWireProtocol.DEFAULT_CHUNK_BYTES;
+        byte[] payload = new byte[chunkBytes * 2 + 5_000];
+        new java.util.Random(34599L).nextBytes(payload);
+        String sha256 = sha256Hex(payload);
+        String sharedTmuxSocket = newIsolatedTmuxSocket();
+
+        try (LatencyProxy proxy = new LatencyProxy(150L);
+             PtySessionManager persistentPty = new PtySessionManager(false, sharedTmuxSocket)) {
+            final String survivingSessionId;
+            final String beaconV1;
+
+            try (MtlsWebSocketServer srv1 = newServer(env, persistentPty)) {
+                srv1.start();
+                proxy.setUpstreamPort(srv1.boundPort());
+                long t1 = System.currentTimeMillis();
+                beaconV1 = EncryptedRendezvousBeacon.sealBeaconWithPrefix(
+                        EncryptedRendezvousBeacon.BEACON_PREFIX_RTB1,
+                        "wss://primary-node.trycloudflare.com:" + srv1.boundPort(),
+                        t1,
+                        SALT_HEX,
+                        env.srvId,
+                        env.cliId.spkiSha256Hex());
+
+                try (MtlsWsTestClient c1 = connectMtlsClient(env, proxy.port())) {
+                    c1.authHello();
+                    survivingSessionId = c1.startSession("scrollback-345", tmp.toString());
+                    c1.sendInput(survivingSessionId, "echo SCROLLBACK_SURVIVES_FAILOVER_345\n");
+                    Assertions.assertThat(
+                            c1.awaitSessionOutputContains(survivingSessionId, "SCROLLBACK_SURVIVES_FAILOVER_345", 8_000L))
+                            .isTrue();
+
+                    // Begin chunked upload, transmit chunk 0, then inject hard socket drop mid-transfer
+                    String tid1 = "tx_partial_345";
+                    c1.sendEnvelope(WsEnvelope.filePaste(
+                            "b-p1", survivingSessionId,
+                            FilePasteWireProtocol.encodeBegin(
+                                    tid1, "batch_failover", 0, 1, "bundle.tar",
+                                    "application/x-tar", payload.length, FilePasteWireProtocol.TARGET_STAGE, false),
+                            null));
+                    Assertions.assertThat(c1.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 8_000L).data())
+                            .contains(FilePasteWireProtocol.PHASE_READY);
+                    c1.sendEnvelope(WsEnvelope.filePaste(
+                            "k-p1-0", survivingSessionId,
+                            FilePasteWireProtocol.encodeChunk(tid1, 0, chunkBytes),
+                            Base64.getEncoder().encodeToString(Arrays.copyOfRange(payload, 0, chunkBytes))));
+                    Assertions.assertThat(c1.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 8_000L).data())
+                            .contains(FilePasteWireProtocol.PHASE_PROGRESS);
+
+                    proxy.dropAllActiveLinks();
+                }
+            }
+
+            // Failover to fresh server instance sharing the surviving PtySessionManager (tmux scrollback preserved)
+            try (MtlsWebSocketServer srv2 = newServer(env, persistentPty)) {
+                srv2.start();
+                proxy.setUpstreamPort(srv2.boundPort());
+                long t2 = System.currentTimeMillis() + 500L;
+                String beaconV2 = EncryptedRendezvousBeacon.sealBeaconWithPrefix(
+                        EncryptedRendezvousBeacon.BEACON_PREFIX_CTB1,
+                        "wss://failover-node.trycloudflare.com:" + srv2.boundPort(),
+                        t2,
+                        SALT_HEX,
+                        env.srvId,
+                        env.cliId.spkiSha256Hex());
+
+                EncryptedRendezvousBeacon.VerifiedBeacon disc = discoverBeaconOverLoopbackFailoverHttps(
+                        env, beaconV1, beaconV2, t2 + 500L);
+                Assertions.assertThat(disc.wssUrl()).endsWith(":" + srv2.boundPort());
+
+                try (MtlsWsTestClient c2 = connectMtlsClient(env, proxy.port())) {
+                    c2.authHello();
+                    // Re-attach to the exact same surviving PTY session and assert scrollback replay preserved without duplication
+                    c2.sendEnvelope(WsEnvelope.sessionAttach("reattach-345", survivingSessionId));
+                    String replayed = c2.collectSessionOutputUntilContains(
+                            survivingSessionId, "SCROLLBACK_SURVIVES_FAILOVER_345", 8_000L);
+                    Assertions.assertThat(replayed).contains("SCROLLBACK_SURVIVES_FAILOVER_345");
+                    int markerCount = countOccurrences(replayed, "SCROLLBACK_SURVIVES_FAILOVER_345");
+                    Assertions.assertThat(markerCount)
+                            .as("Scrollback marker must be preserved without duplicate replay chunks (replayed=%s)", replayed)
+                            .isBetween(1, 2); // shell echo command + output line at most once
+
+                    // Retry full file cleanly and assert byte-exact SHA-256 with ZERO duplicated chunks
+                    String tid2 = "tx_retry_clean_345";
+                    c2.sendEnvelope(WsEnvelope.filePaste(
+                            "b-p2", survivingSessionId,
+                            FilePasteWireProtocol.encodeBegin(
+                                    tid2, "batch_failover_retry", 0, 1, "bundle.tar",
+                                    "application/x-tar", payload.length, FilePasteWireProtocol.TARGET_STAGE, false),
+                            null));
+                    Assertions.assertThat(c2.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 8_000L).data())
+                            .contains(FilePasteWireProtocol.PHASE_READY);
+
+                    int totalChunks = (payload.length + chunkBytes - 1) / chunkBytes;
+                    for (int seq = 0; seq < totalChunks; seq++) {
+                        int off = seq * chunkBytes;
+                        int len = Math.min(chunkBytes, payload.length - off);
+                        c2.sendEnvelope(WsEnvelope.filePaste(
+                                "k-p2-" + seq, survivingSessionId,
+                                FilePasteWireProtocol.encodeChunk(tid2, seq, len),
+                                Base64.getEncoder().encodeToString(Arrays.copyOfRange(payload, off, off + len))));
+                        Assertions.assertThat(c2.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 8_000L).data())
+                                .contains(FilePasteWireProtocol.PHASE_PROGRESS);
+                    }
+                    c2.sendEnvelope(WsEnvelope.filePaste(
+                            "e-p2", survivingSessionId,
+                            FilePasteWireProtocol.encodeEnd(tid2, totalChunks, payload.length, sha256),
+                            null));
+                    WsEnvelope committed = c2.awaitEnvelopeType(WsEnvelope.TYPE_FILE_PASTE, 8_000L);
+                    java.util.Map<String, Object> commitCtrl = FilePasteWireProtocol.decodeControl(committed.data());
+                    Assertions.assertThat(FilePasteWireProtocol.str(commitCtrl, "phase"))
+                            .isEqualTo(FilePasteWireProtocol.PHASE_COMMITTED);
+                    Assertions.assertThat(FilePasteWireProtocol.str(commitCtrl, "sha256Hex")).isEqualTo(sha256);
+                    Path remoteFile = Path.of(FilePasteWireProtocol.str(commitCtrl, "remotePath"));
+                    byte[] persisted = Files.readAllBytes(remoteFile);
+                    Assertions.assertThat(persisted).hasSize(payload.length);
+                    Assertions.assertThat(persisted).isEqualTo(payload);
+                    Assertions.assertThat(ManagementFactory.getThreadMXBean().findDeadlockedThreads()).isNull();
+                }
+            }
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
     private static final class LatencyProxy implements AutoCloseable {
-        private final long oneWayDelayMs;
+        private final long minOneWayDelayMs;
+        private final long maxOneWayDelayMs;
+        private final AtomicInteger packetCounter = new AtomicInteger();
         private final ServerSocket listener;
         private final ExecutorService pool = Executors.newCachedThreadPool();
         private final AtomicInteger upstreamPort = new AtomicInteger();
@@ -416,9 +702,23 @@ public final class HighRttAttachmentAndBeaconFailoverE2ETest {
         private volatile boolean closed;
 
         LatencyProxy(long oneWayDelayMs) throws IOException {
-            this.oneWayDelayMs = oneWayDelayMs;
+            this(oneWayDelayMs, oneWayDelayMs);
+        }
+
+        LatencyProxy(long minOneWayDelayMs, long maxOneWayDelayMs) throws IOException {
+            this.minOneWayDelayMs = Math.max(0L, minOneWayDelayMs);
+            this.maxOneWayDelayMs = Math.max(this.minOneWayDelayMs, maxOneWayDelayMs);
             this.listener = new ServerSocket(0, 16, InetAddress.getLoopbackAddress());
             pool.submit(this::acceptLoop);
+        }
+
+        private long nextDelayMs() {
+            if (maxOneWayDelayMs <= minOneWayDelayMs) {
+                return minOneWayDelayMs;
+            }
+            long span = maxOneWayDelayMs - minOneWayDelayMs + 1L;
+            int idx = packetCounter.getAndIncrement() & 0x7FFF_FFFF;
+            return minOneWayDelayMs + ((idx * 97L) % span);
         }
 
         int port() {
@@ -465,7 +765,8 @@ public final class HighRttAttachmentAndBeaconFailoverE2ETest {
             try (InputStream in = src.getInputStream(); OutputStream out = dst.getOutputStream()) {
                 int n;
                 while ((n = in.read(buf)) >= 0) {
-                    if (oneWayDelayMs > 0L && closedLatch.await(oneWayDelayMs, TimeUnit.MILLISECONDS)) {
+                    long delayMs = nextDelayMs();
+                    if (delayMs > 0L && closedLatch.await(delayMs, TimeUnit.MILLISECONDS)) {
                         return;
                     }
                     out.write(buf, 0, n);
@@ -750,6 +1051,10 @@ public final class HighRttAttachmentAndBeaconFailoverE2ETest {
         }
 
         boolean awaitSessionOutputContains(String sid, String needle, long timeoutMs) throws Exception {
+            return collectSessionOutputUntilContains(sid, needle, timeoutMs).contains(needle);
+        }
+
+        String collectSessionOutputUntilContains(String sid, String needle, long timeoutMs) throws Exception {
             long deadline = System.currentTimeMillis() + timeoutMs;
             StringBuilder acc = new StringBuilder();
             while (System.currentTimeMillis() < deadline) {
@@ -757,17 +1062,17 @@ public final class HighRttAttachmentAndBeaconFailoverE2ETest {
                 sslSocket.setSoTimeout(rem);
                 String raw = readUnmaskedText(in);
                 if (raw == null) {
-                    return false;
+                    return acc.toString();
                 }
                 WsEnvelope ev = WsEnvelopeCodec.decode(raw);
                 if (WsEnvelope.TYPE_SESSION_OUTPUT.equals(ev.type()) && sid.equals(ev.sessionId())) {
                     acc.append(new String(ev.decodeDataBytes(), StandardCharsets.UTF_8));
                     if (acc.indexOf(needle) >= 0) {
-                        return true;
+                        return acc.toString();
                     }
                 }
             }
-            return false;
+            return acc.toString();
         }
 
         @Override
@@ -864,6 +1169,9 @@ public final class HighRttAttachmentAndBeaconFailoverE2ETest {
                     len = (len << 8) | (in.read() & 0xFFL);
                 }
             }
+            if (len < 0 || len > 4 * 1024 * 1024) {
+                throw new IOException("Frame length exceeds test cap: " + len);
+            }
             byte[] buf = in.readNBytes((int) len);
             if (opcode == 0x8) {
                 return null;
@@ -890,17 +1198,29 @@ public final class HighRttAttachmentAndBeaconFailoverE2ETest {
     }
 
     private static void genEcP12(Path path, String alias, char[] pass) throws Exception {
-        Process p = new ProcessBuilder(
+        ProcessBuilder pb = new ProcessBuilder(
                 TestBinaryPaths.resolveKeytoolBinaryPath(), "-genkeypair", "-keystore", path.toString(),
-                "-storetype", "PKCS12", "-storepass", new String(pass), "-keypass", new String(pass),
+                "-storetype", "PKCS12", "-storepass:env", "CT_TEST_KS_PASS", "-keypass:env", "CT_TEST_KS_PASS",
                 "-alias", alias, "-keyalg", "EC", "-groupname", "secp256r1", "-sigalg", "SHA256withECDSA",
                 "-validity", "30", "-dname", "CN=" + alias + ", O=ExampleTest")
-                .redirectErrorStream(true)
-                .start();
+                .redirectErrorStream(true);
+        pb.environment().put("CT_TEST_KS_PASS", new String(pass));
+        Process p = pb.start();
         byte[] out = p.getInputStream().readAllBytes();
-        if (p.waitFor() != 0) {
+        if (!p.waitFor(20L, TimeUnit.SECONDS) || p.exitValue() != 0) {
+            p.destroyForcibly();
             throw new IllegalStateException("keytool failed: " + new String(out, StandardCharsets.UTF_8));
         }
+    }
+
+    private static int countOccurrences(String haystack, String needle) {
+        int count = 0;
+        int idx = 0;
+        while ((idx = haystack.indexOf(needle, idx)) >= 0) {
+            count++;
+            idx += needle.length();
+        }
+        return count;
     }
 
     private static KeyStore loadP12(Path path, char[] pass) throws Exception {

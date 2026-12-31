@@ -976,6 +976,7 @@ public final class ChaosDaemonMain {
         String status = "UNAVAILABLE";
         int exit = EX_UNAVAILABLE;
         int pinCount = 0;
+        String serverSpkiSha256Hex = "";
         boolean tmuxReady = false;
         int sessionCount = 0;
         String listener = "down";
@@ -987,6 +988,10 @@ public final class ChaosDaemonMain {
             runtimeConfig = rtBuilder.build();
             String clientPin = config.pinnedClientSpkiSha256Hex();
             pinCount = (clientPin == null || clientPin.isBlank() || config.isUnsealedTemplate()) ? 0 : 1;
+            serverSpkiSha256Hex = resolveServerSpkiSha256Quietly(config);
+            String serverSpkiPrefix =
+                    serverSpkiSha256Hex.length() >= 16 ? serverSpkiSha256Hex.substring(0, 16) : serverSpkiSha256Hex;
+            serverSpkiSha256Hex = serverSpkiPrefix;
             List<SessionSummary> sessions =
                     PtySessionManager.probeReadOnlyTmuxSessions(
                             runtimeConfig != null ? runtimeConfig.tmuxSocket() : null);
@@ -994,7 +999,7 @@ public final class ChaosDaemonMain {
             tmuxReady = PtySessionManager.probeTmuxAvailable();
             int effectivePort = runtimeConfig != null ? runtimeConfig.port() : options.port();
             listener = probeLocalMtlsListener(effectivePort) ? "up" : "down";
-            if (config.isUnsealedTemplate()) {
+            if (config.isUnsealedTemplate() || serverSpkiSha256Hex.isEmpty()) {
                 status = "CONFIG_ERROR";
                 exit = EX_CONFIG;
             } else {
@@ -1019,6 +1024,8 @@ public final class ChaosDaemonMain {
                         + status
                         + "\",\"version\":\""
                         + runtimeVersion(env)
+                        + "\",\"serverSpkiPinPrefix\":\""
+                        + serverSpkiSha256Hex
                         + "\",\"mtlsListener\":\""
                         + listener
                         + "\",\"pinnedClientSpkiCount\":"
@@ -1463,6 +1470,25 @@ public final class ChaosDaemonMain {
         }
     }
 
+    private static String resolveServerSpkiSha256Quietly(BuildLockConfig config) {
+        if (config == null || config.isUnsealedTemplate()) {
+            return "";
+        }
+        char[] ksPass = null;
+        try {
+            ksPass = config.serverKeystorePasswordChars();
+            KeyStore serverKs = loadServerKeyStore(config, ksPass);
+            X509Certificate leaf = firstLeafCertificate(serverKs);
+            return PinnedMtlsFactory.spkiSha256Hex(leaf);
+        } catch (Exception ignored) {
+            return "";
+        } finally {
+            if (ksPass != null) {
+                Arrays.fill(ksPass, '\0');
+            }
+        }
+    }
+
     private static X509Certificate firstLeafCertificate(KeyStore ks) throws GeneralSecurityException {
         Enumeration<String> aliases = ks.aliases();
         while (aliases.hasMoreElements()) {
@@ -1636,6 +1662,11 @@ public final class ChaosDaemonMain {
         } finally {
             Arrays.fill(ksPassword, '\0');
         }
+        String spkiPrefix = serverIdentity.spkiSha256Hex().length() >= 16
+                ? serverIdentity.spkiSha256Hex().substring(0, 16)
+                : serverIdentity.spkiSha256Hex();
+        out.println("[chaos-terminal] ChaosTerminal server v" + runtimeVersion()
+                + " startup self-check OK (mTLS 1.3, server SPKI=" + spkiPrefix + "...)");
 
         // 3. Boot hybrid Internet/LAN ARP gate, OIDC token verifier, PTY multiplexer, and server
         KernelArpMacGate arpGate = new KernelArpMacGate(config, runtimeConfig.lanOnly());

@@ -2406,19 +2406,25 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
 
     def test_ci_and_security_audit_macos_concurrency_and_swiftpm_hardening(self) -> None:
         ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        ci_apple_yml = (REPO_ROOT / ".github" / "workflows" / "ci-apple.yml").read_text(encoding="utf-8")
         sec_yml = (REPO_ROOT / ".github" / "workflows" / "security-audit.yml").read_text(encoding="utf-8")
+        readme_md = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         expected_cancel = "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
         self.assertIn(expected_cancel, ci_yml)
+        self.assertIn(expected_cancel, ci_apple_yml)
         self.assertIn(expected_cancel, sec_yml)
         self.assertNotIn("cancel-in-progress: true", ci_yml)
+        self.assertNotIn("cancel-in-progress: true", ci_apple_yml)
         self.assertNotIn("cancel-in-progress: true", sec_yml)
-        # Main push must spawn at most 1 non-PR macos-latest matrix job to avoid hosted runner starvation.
-        macos_matrix_entries = [
-            line for line in ci_yml.splitlines()
-            if "macos-latest" in line and ("fromJSON(" in line or "os:" in line)
-        ]
-        self.assertEqual(len(macos_matrix_entries), 1, macos_matrix_entries)
-        self.assertIn("swift test --package-path apple-client/CaliberTerminalKit", ci_yml)
+        # D3-B: README-badged ci.yml must contain zero starved macos-* runner dependencies.
+        self.assertNotIn("macos-", ci_yml)
+        self.assertIn("macos-latest", ci_apple_yml)
+        self.assertIn("swift test --package-path apple-client/CaliberTerminalKit", ci_apple_yml)
+        self.assertIn("xtool.app.zip", ci_apple_yml)
+        self.assertIn(
+            "https://img.shields.io/github/actions/workflow/status/AutomatestHQ/chaos-terminal/ci.yml?branch=main&style=flat-square&labelColor=0F172A&label=ci",
+            readme_md,
+        )
 
 
 if __name__ == "__main__":

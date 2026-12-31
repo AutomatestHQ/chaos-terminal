@@ -1032,6 +1032,7 @@ final class WorkspaceSettingsController {
         versionFooterTv.setGravity(Gravity.CENTER);
         versionFooterTv.setTypeface(Typeface.MONOSPACE);
         versionFooterTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        TerminalUiKit.applyCaliberTabularZero(versionFooterTv);
         versionFooterTv.setPadding(dp(8), dp(2), dp(8), 0);
         TerminalUiKit.addTopMarginView(card, versionFooterTv, dp(10));
 
@@ -1303,6 +1304,9 @@ final class WorkspaceSettingsController {
                     doneBtn.setBackground(
                             TerminalUiKit.roundedSurface(
                                     pal.bgElevated, dp(10), dp(1), pal.border));
+                    versionFooterTv.setText(
+                            DiagnosticRetrospectiveStore.resolveMatchedVersionFooter(
+                                    activity, DiagnosticRetrospectiveStore.latestServerHealth(), online));
                     versionFooterTv.setTextColor(pal.textMuted);
                 };
 
@@ -1456,6 +1460,9 @@ final class WorkspaceSettingsController {
             wlp.width = ViewGroup.LayoutParams.MATCH_PARENT;
             wlp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
             win.setAttributes(wlp);
+        }
+        if (wsClient != null && wsClient.isAuthenticated()) {
+            wsClient.requestServerHealth();
         }
         host.showTrackedDialog(dialog, saveReconnectAction::detach);
     }

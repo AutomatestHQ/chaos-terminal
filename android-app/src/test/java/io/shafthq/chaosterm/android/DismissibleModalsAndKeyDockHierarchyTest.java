@@ -218,7 +218,8 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
                 "dialogRef[0].dismiss();",
                 "pal.textMuted",
                 "TextUtils.TruncateAt.MIDDLE");
-        Assertions.assertThat(previewDlg.contains("header.setBackgroundColor(pal.bgCarbon);")).isTrue();
+        Assertions.assertThat(previewDlg.contains("header.setBackgroundColor(pal.bgElevated);")).isTrue();
+        Assertions.assertThat(previewDlg.contains("TerminalUiKit.roundedSurface(pal.bgElevated, dp(12), dp(1), pal.border)")).isTrue();
         Assertions.assertThat(previewDlg.contains("\"Retry Upload\"")).isTrue();
         Assertions.assertThat(previewDlg.contains("host.retryAttachmentUpload(att.id())")).isTrue();
         Assertions.assertThat(previewDlg.contains("\"Send Now\"")).isTrue();
@@ -227,7 +228,8 @@ public final class DismissibleModalsAndKeyDockHierarchyTest {
         String chipFn =
                 extractBracedBlockRegex(
                         dock, "private\\s+View\\s+buildAttachmentChipView\\s*\\([^)]*\\)");
-        Assertions.assertThat(chipFn.contains("TerminalUiKit.roundedSurface(pal.bgCarbon, dp(12), dp(1), pal.modOffBorder)")).isTrue();
+        Assertions.assertThat(chipFn.contains("chip.setBackground(buildAttachmentChipBackground(pal));")).isTrue();
+        Assertions.assertThat(dock.contains("CaliberTerminalMotion.ConfirmPulse.apply(chip, reducedMotion);")).isTrue();
         Assertions.assertThat(chipFn.contains("TerminalUiKit.applyPressedRipple(chip, pal, dp(12));")).isTrue();
         Assertions.assertThat(chipFn.contains("TerminalUiKit.applyPressedRipple(removeBtn, pal, dp(12));")).isTrue();
         Assertions.assertThat(chipFn.contains("removeBtn.setText(\"✕\");")).isTrue();

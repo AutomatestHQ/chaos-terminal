@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 /**
@@ -92,12 +93,28 @@ final class MtlsWebSocketWireCodec {
         sock.setSoTimeout((int) Math.min(Integer.MAX_VALUE, Math.max(1L, remainingMs)));
     }
 
+    enum HttpHandshakeOutcome {
+        WEBSOCKET_UPGRADED,
+        HEALTH_RESPONDED
+    }
+
     static void performHttpWebSocketUpgrade(
             InputStream in,
             OutputStream out,
             int maxHeaderBytes,
             int maxHeaderLineBytes,
             UnaryOperator<String> acceptKeyFn)
+            throws IOException {
+        performHttpUpgradeOrHealth(in, out, maxHeaderBytes, maxHeaderLineBytes, acceptKeyFn, null);
+    }
+
+    static HttpHandshakeOutcome performHttpUpgradeOrHealth(
+            InputStream in,
+            OutputStream out,
+            int maxHeaderBytes,
+            int maxHeaderLineBytes,
+            UnaryOperator<String> acceptKeyFn,
+            Supplier<String> healthJsonSupplier)
             throws IOException {
         byte[] rawHeaderBytes = readHttpHeadersBounded(in, maxHeaderBytes, maxHeaderLineBytes);
         String headerBlock = new String(rawHeaderBytes, StandardCharsets.US_ASCII);
@@ -126,7 +143,24 @@ final class MtlsWebSocketWireCodec {
             headers.merge(name, value, (a, b) -> a + ", " + b);
         }
 
+        String requestTarget = reqParts[1];
         String upgrade = headers.getOrDefault("upgrade", "");
+        if (healthJsonSupplier != null
+                && upgrade.isBlank()
+                && ("/health".equals(requestTarget) || requestTarget.startsWith("/health?"))) {
+            String body = healthJsonSupplier.get();
+            byte[] bodyBytes = (body == null ? "{}" : body).getBytes(StandardCharsets.UTF_8);
+            String resp = "HTTP/1.1 200 OK\r\n"
+                    + "Content-Type: application/json; charset=utf-8\r\n"
+                    + "Cache-Control: no-store\r\n"
+                    + "Connection: close\r\n"
+                    + "Content-Length: " + bodyBytes.length + "\r\n\r\n";
+            out.write(resp.getBytes(StandardCharsets.US_ASCII));
+            out.write(bodyBytes);
+            out.flush();
+            return HttpHandshakeOutcome.HEALTH_RESPONDED;
+        }
+
         String connection = headers.getOrDefault("connection", "");
         String wsVersion = headers.getOrDefault("sec-websocket-version", "");
         String wsKey = headers.get("sec-websocket-key");
@@ -150,6 +184,7 @@ final class MtlsWebSocketWireCodec {
                 + "Sec-WebSocket-Accept: " + acceptKey + "\r\n\r\n";
         out.write(response.getBytes(StandardCharsets.US_ASCII));
         out.flush();
+        return HttpHandshakeOutcome.WEBSOCKET_UPGRADED;
     }
 
     static boolean isValidSecWebSocketKey(String wsKey) {

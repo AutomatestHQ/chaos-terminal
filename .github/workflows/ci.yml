@@ -61,6 +61,7 @@ jobs:
             scripts/publish_surefire_metrics.py \
             scripts/install_autostart.py \
             scripts/test_install_autostart.py \
+            scripts/test_install_autostart_upgrade_mode.py \
             scripts/chaos_phone_fingerprint.py \
             scripts/provision_and_lock.py \
             scripts/test_provisioning_parity.py \
@@ -99,11 +100,14 @@ jobs:
             scripts/ci/verify_ios_demo_video.py \
             scripts/test_verify_ios_demo_video.py \
             scripts/install_and_sign.py \
-            scripts/test_install_and_sign.py
+            scripts/test_install_and_sign.py \
+            scripts/test_daemon_upgrade_spki_guard.py
           bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh scripts/install-chaos-autostart.sh scripts/install_companion_and_mobile.sh scripts/mvn_retry.sh
           python scripts/test_retro_ledger.py
           python scripts/test_ci_governance_gate.py
           python scripts/test_install_autostart.py
+          python scripts/test_install_autostart_upgrade_mode.py
+          python scripts/test_daemon_upgrade_spki_guard.py
           python scripts/test_verify_sealed_release.py
           python scripts/test_mvn_retry.py
           python scripts/test_bridge_safety.py
@@ -164,7 +168,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest","windows-latest"]') || fromJSON('["ubuntu-latest","macos-latest","windows-latest"]') }}
+        os: ["ubuntu-latest", "windows-latest"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -194,37 +198,20 @@ jobs:
           which tmux || (sudo apt-get update -qq && sudo apt-get install -y -qq tmux)
           tmux -V
 
-      - name: Ensure tmux & GNU bash Runtime Is Available on macOS
-        if: matrix.os == 'macos-latest'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: |
-          command -v tmux >/dev/null 2>&1 || brew install tmux
-          [ -x /opt/homebrew/bin/bash ] || [ -x /usr/local/bin/bash ] || brew install bash
-          tmux -V
-
       - name: Single-Pass Maven TestNG Suites, Shaded Daemon JAR & Archive Purity Gate
         env:
           RUNNER_MATRIX_OS: ${{ matrix.os }}
         run: |
           if [ "$RUNNER_MATRIX_OS" = "windows-latest" ]; then
             bash scripts/mvn_retry.sh -B -ntp clean package -DexcludedGroups=posix-pty
-          elif [ "$RUNNER_MATRIX_OS" = "macos-latest" ]; then
-            bash scripts/mvn_retry.sh -B -ntp clean package -DexcludedGroups=linux-n-tty
           else
             bash scripts/mvn_retry.sh -B -ntp clean package
           fi
           java -jar chaos-server/target/chaos-terminal-daemon.jar --version
           python scripts/ci_governance_gate.py \
             --check-archive chaos-server/target/chaos-terminal-daemon.jar
-
-      - name: Run macOS Provisioning Parity & Apple CaliberTerminalKit SwiftPM Tests
-        if: matrix.os == 'macos-latest'
-        run: |
-          python scripts/test_provisioning_parity.py
-          swift test --package-path apple-client/CaliberTerminalKit
-          swift build --package-path apple-client/CaliberTerminalKit --target ChaosTerminalApp
+          python scripts/test_daemon_upgrade_spki_guard.py \
+            --live-jar chaos-server/target/chaos-terminal-daemon.jar
 
       - name: Publish CI & Security Proof Metrics to Job Summary
         run: |
@@ -276,166 +263,3 @@ jobs:
           path: android-app/build/standalone/chaosterm-android-release-signed.apk
           if-no-files-found: error
           retention-days: 7
-
-  macos-pr-parity:
-    # Owner Directive #4: advisory non-blocking macOS PR parity check so queue delays never block merges.
-    name: Advisory macOS PR Parity Check (non-blocking)
-    if: github.event_name == 'pull_request'
-    runs-on: macos-latest
-    timeout-minutes: 20
-    continue-on-error: true
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.11"
-
-      - name: Set up Temurin JDK 17
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: "temurin"
-          java-version: "17"
-          cache: "maven"
-
-      - name: Ensure tmux Runtime Is Available on macOS
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: |
-          command -v tmux >/dev/null 2>&1 || brew install tmux
-          tmux -V
-
-      - name: Compile and Verify Bridge Safety on Setup Python and System Python 3.9
-        run: |
-          python3 -m py_compile \
-            scripts/test_bridge_safety.py \
-            scripts/_seqlock_probe_io.py \
-            scripts/test_seqlock_probe_io.py \
-            scripts/icm_pipeline_probe.py \
-            scripts/test_icm_pipeline_probe.py \
-            scripts/nvme_kv_mesh_probe.py \
-            scripts/test_nvme_kv_mesh_probe.py \
-            scripts/voice_dictation_and_dub_mesh_probe.py \
-            scripts/test_voice_dictation_and_dub_mesh_probe.py \
-            scripts/seg_review_and_security_hud_probe.py \
-            scripts/test_seg_review_and_security_hud_probe.py \
-            scripts/mobile_mic_voice_cleaner_probe.py \
-            scripts/test_mobile_mic_voice_cleaner_probe.py \
-            scripts/mobile_tap_task_reel_dispatcher.py \
-            scripts/test_mobile_tap_task_reel_dispatcher.py \
-            scripts/terminal_micro_motion_and_a11y_gate.py \
-            scripts/test_terminal_micro_motion_and_a11y_gate.py \
-            scripts/ci/check_caliber_v21_terminal_ux.py \
-            scripts/test_check_caliber_v21_terminal_ux.py \
-            chaos-server/src/main/resources/bridges/posix_desktop_attach.py \
-            chaos-server/src/main/resources/bridges/posix_pty_bridge.py \
-            chaos-server/src/main/resources/bridges/tmux_raw_bridge.py
-          python3 scripts/test_bridge_safety.py
-          python3 scripts/test_seqlock_probe_io.py
-          python3 scripts/test_icm_pipeline_probe.py
-          python3 scripts/test_nvme_kv_mesh_probe.py
-          python3 scripts/test_voice_dictation_and_dub_mesh_probe.py
-          python3 scripts/test_seg_review_and_security_hud_probe.py
-          python3 scripts/test_mobile_mic_voice_cleaner_probe.py
-          python3 scripts/test_mobile_tap_task_reel_dispatcher.py
-          python3 scripts/test_terminal_micro_motion_and_a11y_gate.py
-          if [ -x /usr/bin/python3 ]; then
-            /usr/bin/python3 -m py_compile \
-              scripts/test_bridge_safety.py \
-              scripts/_seqlock_probe_io.py \
-              scripts/test_seqlock_probe_io.py \
-              scripts/icm_pipeline_probe.py \
-              scripts/test_icm_pipeline_probe.py \
-              scripts/nvme_kv_mesh_probe.py \
-              scripts/test_nvme_kv_mesh_probe.py \
-              scripts/voice_dictation_and_dub_mesh_probe.py \
-              scripts/test_voice_dictation_and_dub_mesh_probe.py \
-              scripts/seg_review_and_security_hud_probe.py \
-              scripts/test_seg_review_and_security_hud_probe.py \
-              scripts/mobile_mic_voice_cleaner_probe.py \
-              scripts/test_mobile_mic_voice_cleaner_probe.py \
-              scripts/mobile_tap_task_reel_dispatcher.py \
-              scripts/test_mobile_tap_task_reel_dispatcher.py \
-              scripts/terminal_micro_motion_and_a11y_gate.py \
-              scripts/test_terminal_micro_motion_and_a11y_gate.py \
-              chaos-server/src/main/resources/bridges/posix_desktop_attach.py \
-              chaos-server/src/main/resources/bridges/posix_pty_bridge.py \
-              chaos-server/src/main/resources/bridges/tmux_raw_bridge.py
-            /usr/bin/python3 scripts/test_bridge_safety.py
-            /usr/bin/python3 scripts/test_seqlock_probe_io.py
-            /usr/bin/python3 scripts/test_icm_pipeline_probe.py
-            /usr/bin/python3 scripts/test_nvme_kv_mesh_probe.py
-            /usr/bin/python3 scripts/test_voice_dictation_and_dub_mesh_probe.py
-            /usr/bin/python3 scripts/test_seg_review_and_security_hud_probe.py
-            /usr/bin/python3 scripts/test_mobile_mic_voice_cleaner_probe.py
-            /usr/bin/python3 scripts/test_mobile_tap_task_reel_dispatcher.py
-            /usr/bin/python3 scripts/test_terminal_micro_motion_and_a11y_gate.py
-          fi
-
-      - name: Run Apple CaliberTerminalKit SwiftPM Tests & Advisory xtool .ipa Build on macOS
-        run: |
-          python3 scripts/ci/check_xtool_ios_bundle.py
-          swift test --package-path apple-client/CaliberTerminalKit
-          swift build --package-path apple-client/CaliberTerminalKit --target ChaosTerminalApp
-          xcrun -sdk iphoneos -show-sdk-path
-          XTOOL_ZIP="$RUNNER_TEMP/xtool.app.zip"
-          XTOOL_DIR="$RUNNER_TEMP/xtool-bin"
-          rm -rf "$XTOOL_DIR"
-          mkdir -p "$XTOOL_DIR"
-          curl -fsSL -o "$XTOOL_ZIP" "https://github.com/xtool-org/xtool/releases/download/1.27.0/xtool.app.zip"
-          printf '%s  %s\n' "cdb817bb7cb68dc625c077373ade66ba9e8b19bf42c511d82494a67de12091b3" "$XTOOL_ZIP" | shasum -a 256 -c -
-          ditto -xk "$XTOOL_ZIP" "$XTOOL_DIR"
-          XTOOL_BIN="$XTOOL_DIR/xtool.app/Contents/Resources/bin/xtool"
-          chmod +x "$XTOOL_BIN"
-          (
-            cd apple-client/CaliberTerminalKit
-            "$XTOOL_BIN" dev build -c release --ipa
-          )
-          IPA_SRC="apple-client/CaliberTerminalKit/xtool/ChaosTerminalApp.ipa"
-          test -f "$IPA_SRC"
-          python3 - "$IPA_SRC" << 'EOF'
-          import plistlib, sys, zipfile
-          with zipfile.ZipFile(sys.argv[1], "r") as zf:
-              names = set(zf.namelist())
-              info = plistlib.loads(zf.read("Payload/ChaosTerminalApp.app/Info.plist"))
-              assert info.get("DTPlatformName") == "iphoneos", info.get("DTPlatformName")
-              assert info.get("CFBundleSupportedPlatforms") == ["iPhoneOS"], info.get("CFBundleSupportedPlatforms")
-              assert info.get("CFBundleIdentifier") == "io.shafthq.chaosterm.ios", info.get("CFBundleIdentifier")
-              exec_name = info.get("CFBundleExecutable")
-              assert exec_name and f"Payload/ChaosTerminalApp.app/{exec_name}" in names, exec_name
-          print("OK: Advisory macOS xtool .ipa verification passed")
-          EOF
-
-      - name: Run Targeted macOS Server Regression Tests
-        run: |
-          bash scripts/mvn_retry.sh -B -ntp test -pl chaos-server -am \
-            -Dtest=BridgeSafetyRegressionTest,HostSudoSupportTest,Pdca3ServerVerificationTest \
-            -Dsurefire.failIfNoSpecifiedTests=false \
-            -DexcludedGroups=linux-n-tty
-          python3 - <<'PY'
-          import glob
-          import xml.etree.ElementTree as ET
-          names = {
-              "BridgeSafetyRegressionTest",
-              "HostSudoSupportTest",
-              "Pdca3ServerVerificationTest",
-          }
-          counts = {name: 0 for name in names}
-          for path in glob.glob("chaos-server/target/surefire-reports/TEST-*.xml"):
-              root = ET.parse(path).getroot()
-              cls = root.attrib.get("name", "").rsplit(".", 1)[-1]
-              if cls in names:
-                  counts[cls] += int(root.attrib.get("tests", "0"))
-          missing = sorted(name for name, count in counts.items() if count <= 0)
-          if missing:
-              raise SystemExit(f"macOS targeted tests missing or empty: {missing} counts={counts}")
-          print(f"macOS targeted Surefire tests executed: {sum(counts.values())}")
-          PY

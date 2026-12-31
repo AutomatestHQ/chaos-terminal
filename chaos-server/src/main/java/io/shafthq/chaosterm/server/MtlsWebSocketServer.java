@@ -7,6 +7,7 @@ import io.shafthq.chaosterm.core.FleetHostPeerContract;
 import io.shafthq.chaosterm.core.LockHashEngine;
 import io.shafthq.chaosterm.core.PinnedEcdhE2eeChannel;
 import io.shafthq.chaosterm.core.PinnedMtlsFactory;
+import io.shafthq.chaosterm.core.StrictJson;
 import io.shafthq.chaosterm.core.SessionSummary;
 import io.shafthq.chaosterm.core.TerminalAgentStateDetector;
 import io.shafthq.chaosterm.core.WsEnvelope;
@@ -575,10 +576,25 @@ public final class MtlsWebSocketServer implements AutoCloseable {
 
             InputStream in = sock.getInputStream();
             OutputStream out = sock.getOutputStream();
+            String serverSpkiHex = extractLocalServerSpkiHex(sock);
+            if ((serverSpkiHex == null || serverSpkiHex.isBlank()) && serverIdentity != null) {
+                serverSpkiHex = serverIdentity.spkiSha256Hex();
+            }
+            final String healthSpkiHex = serverSpkiHex == null ? "" : serverSpkiHex;
 
-            // Gate 3: RFC 6455 HTTP/1.1 WebSocket Upgrade within remaining deadline
+            // Gate 3: Authenticated mTLS 1.3 GET /health OR RFC 6455 HTTP/1.1 WebSocket Upgrade within deadline
             applyRemainingDeadlineTimeout(sock, authDeadlineNanos);
-            performHttpWebSocketUpgrade(in, out);
+            MtlsWebSocketWireCodec.HttpHandshakeOutcome handshakeOutcome =
+                    MtlsWebSocketWireCodec.performHttpUpgradeOrHealth(
+                            in,
+                            out,
+                            MAX_HTTP_HEADER_BYTES,
+                            MAX_HTTP_HEADER_LINE_BYTES,
+                            MtlsWebSocketServer::computeSecWebSocketAccept,
+                            () -> formatMtlsHealthJson(healthSpkiHex));
+            if (handshakeOutcome == MtlsWebSocketWireCodec.HttpHandshakeOutcome.HEALTH_RESPONDED) {
+                return;
+            }
 
             clientConn = new ClientConnection(sock, in, out);
             clientConn.setAuthenticatedPeerSpkiHex(peerLeafSpkiHex);
@@ -596,7 +612,6 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                 return;
             }
 
-            String serverSpkiHex = extractLocalServerSpkiHex(sock);
             if (!authenticateHello(clientConn, firstFrame, serverSpkiHex)) {
                 return;
             }
@@ -1131,6 +1146,18 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-1 unavailable", e);
         }
+    }
+
+    static String formatMtlsHealthJson(String serverSpkiHex) {
+        StringBuilder sb = new StringBuilder(256);
+        sb.append("{\"status\":\"ok\",\"healthy\":true,\"version\":");
+        StrictJson.appendEscapedString(sb, ChaosDaemonMain.runtimeVersion());
+        sb.append(",\"spkiSha256Hex\":");
+        StrictJson.appendEscapedString(sb, serverSpkiHex == null ? "" : serverSpkiHex);
+        sb.append(",\"protocol\":");
+        StrictJson.appendEscapedString(sb, PinnedMtlsFactory.TLS_PROTOCOL);
+        sb.append('}');
+        return sb.toString();
     }
 
     static byte[] readHttpHeadersBounded(InputStream in, int maxTotalBytes, int maxLineBytes) throws IOException {
