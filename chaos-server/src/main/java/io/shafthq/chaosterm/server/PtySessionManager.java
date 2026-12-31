@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -826,6 +827,28 @@ public final class PtySessionManager implements AutoCloseable {
 
     public void removeSessionActivityStateListener(SessionActivityStateListener listener) {
         sessionActivityStateListeners.remove(listener);
+    }
+
+    /**
+     * Returns root shell PIDs and extra tmux pane PIDs for currently live ChaosTerminal sessions.
+     */
+    public Set<Long> activeSessionRootPids() {
+        Set<Long> pids = new HashSet<>();
+        for (ManagedSession session : sessionsById.values()) {
+            if (!session.isAlive()) {
+                continue;
+            }
+            long rootPid = session.resolveRootShellPid();
+            if (rootPid > 0L) {
+                pids.add(rootPid);
+            }
+            for (Long panePid : session.extraPanePids) {
+                if (panePid != null && panePid > 0L) {
+                    pids.add(panePid);
+                }
+            }
+        }
+        return pids;
     }
 
     /**
