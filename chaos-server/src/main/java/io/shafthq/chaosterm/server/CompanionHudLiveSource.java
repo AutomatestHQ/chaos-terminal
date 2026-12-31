@@ -836,7 +836,13 @@ public final class CompanionHudLiveSource {
                     i++;
                     break;
                 }
-                if ("-u".equals(tok) || "-c".equals(tok) || "-S".equals(tok)) {
+                if ("-u".equals(tok)
+                        || "-C".equals(tok)
+                        || "-S".equals(tok)
+                        || "--unset".equals(tok)
+                        || "--chdir".equals(tok)
+                        || "--split-string".equals(tok)
+                        || isClusteredEnvArgFlag(tok)) {
                     i += 2;
                     continue;
                 }
@@ -848,6 +854,23 @@ public final class CompanionHudLiveSource {
             }
         }
         return i;
+    }
+
+    private static boolean isClusteredEnvArgFlag(String token) {
+        if (token == null || token.length() < 3 || token.charAt(0) != '-' || token.charAt(1) == '-') {
+            return false;
+        }
+        char last = token.charAt(token.length() - 1);
+        if (last != 'C' && last != 'u' && last != 'S') {
+            return false;
+        }
+        for (int i = 1; i < token.length() - 1; i++) {
+            char c = token.charAt(i);
+            if (c != 'i' && c != '0' && c != 'v') {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean isEnvAssignment(String token) {
@@ -882,20 +905,56 @@ public final class CompanionHudLiveSource {
         if (pathStart < 0) {
             return false;
         }
-        int at = lowerGitSpec.lastIndexOf('@');
-        if (at <= pathStart || at + 7 >= lowerGitSpec.length()) {
+        // Fail closed on query parameters (e.g. ?ref=main or ?branch=main) which can override refs.
+        if (lowerGitSpec.indexOf('?', pathStart) >= 0) {
             return false;
         }
-        int hex = 0;
-        for (int i = at + 1; i < lowerGitSpec.length(); i++) {
+        int end = lowerGitSpec.length();
+        int hashIdx = lowerGitSpec.indexOf('#', pathStart);
+        if (hashIdx >= 0) {
+            // Allow only pip/uvx metadata fragments (subdirectory=..., egg=...); reject bare #committish refs.
+            String fragment = lowerGitSpec.substring(hashIdx + 1);
+            if (!isSafeGitMetadataFragment(fragment)) {
+                return false;
+            }
+            end = hashIdx;
+        }
+        int at = lowerGitSpec.lastIndexOf('@', end - 1);
+        if (at <= pathStart) {
+            return false;
+        }
+        int refLen = end - (at + 1);
+        if (refLen < 7 || refLen > 40) {
+            return false;
+        }
+        for (int i = at + 1; i < end; i++) {
             char c = lowerGitSpec.charAt(i);
-            if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-                hex++;
-            } else {
-                break;
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+                return false;
             }
         }
-        return hex >= 7;
+        return true;
+    }
+
+    private static boolean isSafeGitMetadataFragment(String lowerFragment) {
+        if (lowerFragment == null || lowerFragment.isEmpty()) {
+            return false;
+        }
+        String[] parts = lowerFragment.split("&", -1);
+        for (String part : parts) {
+            if (part.isEmpty() || part.indexOf('#') >= 0) {
+                return false;
+            }
+            int eq = part.indexOf('=');
+            if (eq <= 0 || eq == part.length() - 1) {
+                return false;
+            }
+            String key = part.substring(0, eq);
+            if (!"subdirectory".equals(key) && !"egg".equals(key)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static long readPpid(Path statPath) {
