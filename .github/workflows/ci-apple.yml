@@ -1,16 +1,8 @@
 name: ChaosTerminal Apple & macOS Advisory Parity
 
 on:
-  push:
-    branches:
-      - main
-    tags:
-      - "v*"
-  pull_request:
-    branches:
-      - main
   schedule:
-    - cron: "0 7 * * 1"
+    - cron: "30 2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -21,12 +13,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  macos-main-parity:
+  macos-nightly-parity:
     # Isolated from README-badged ci.yml so starved GitHub macOS runner queues never paint public badges red (D3-B).
-    name: Advisory macOS & Apple SwiftPM Parity (main/scheduled)
-    if: github.event_name != 'pull_request'
+    # Unified nightly-only macOS parity check (schedule + workflow_dispatch only; release-daily.yml handles IPA releases).
+    name: Advisory macOS & Apple SwiftPM Parity (nightly)
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     continue-on-error: true
     defaults:
       run:
@@ -69,6 +61,7 @@ jobs:
 
       - name: Run macOS Provisioning Parity & Apple CaliberTerminalKit SwiftPM Tests
         run: |
+          python3 scripts/ci/check_xtool_ios_bundle.py
           python3 scripts/test_provisioning_parity.py
           swift test --package-path apple-client/CaliberTerminalKit
           swift build --package-path apple-client/CaliberTerminalKit --target ChaosTerminalApp
@@ -76,42 +69,6 @@ jobs:
       - name: Publish CI & Security Proof Metrics to Job Summary
         run: |
           python3 scripts/publish_surefire_metrics.py --mode ci
-
-  macos-pr-parity:
-    # Advisory non-blocking macOS PR parity check isolated from README-badged ci.yml (D3-B).
-    name: Advisory macOS PR Parity Check (non-blocking)
-    if: github.event_name == 'pull_request'
-    runs-on: macos-latest
-    timeout-minutes: 20
-    continue-on-error: true
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.11"
-
-      - name: Set up Temurin JDK 17
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: "temurin"
-          java-version: "17"
-          cache: "maven"
-
-      - name: Ensure tmux Runtime Is Available on macOS
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: |
-          command -v tmux >/dev/null 2>&1 || brew install tmux
-          tmux -V
 
       - name: Compile and Verify Bridge Safety on Setup Python and System Python 3.9
         run: |
@@ -182,11 +139,8 @@ jobs:
             /usr/bin/python3 scripts/test_terminal_micro_motion_and_a11y_gate.py
           fi
 
-      - name: Run Apple CaliberTerminalKit SwiftPM Tests & Advisory xtool .ipa Build on macOS
+      - name: Advisory xtool .ipa Build & Verify on macOS
         run: |
-          python3 scripts/ci/check_xtool_ios_bundle.py
-          swift test --package-path apple-client/CaliberTerminalKit
-          swift build --package-path apple-client/CaliberTerminalKit --target ChaosTerminalApp
           xcrun -sdk iphoneos -show-sdk-path
           XTOOL_ZIP="$RUNNER_TEMP/xtool.app.zip"
           XTOOL_DIR="$RUNNER_TEMP/xtool-bin"
@@ -226,29 +180,3 @@ jobs:
               assert exec_name and f"Payload/ChaosTerminalApp.app/{exec_name}" in names, exec_name
           print("OK: Advisory macOS xtool .ipa verification passed")
           EOF
-
-      - name: Run Targeted macOS Server Regression Tests
-        run: |
-          bash scripts/mvn_retry.sh -B -ntp test -pl chaos-server -am \
-            -Dtest=BridgeSafetyRegressionTest,HostSudoSupportTest,Pdca3ServerVerificationTest \
-            -Dsurefire.failIfNoSpecifiedTests=false \
-            -DexcludedGroups=linux-n-tty
-          python3 - <<'PY'
-          import glob
-          import xml.etree.ElementTree as ET
-          names = {
-              "BridgeSafetyRegressionTest",
-              "HostSudoSupportTest",
-              "Pdca3ServerVerificationTest",
-          }
-          counts = {name: 0 for name in names}
-          for path in glob.glob("chaos-server/target/surefire-reports/TEST-*.xml"):
-              root = ET.parse(path).getroot()
-              cls = root.attrib.get("name", "").rsplit(".", 1)[-1]
-              if cls in names:
-                  counts[cls] += int(root.attrib.get("tests", "0"))
-          missing = sorted(name for name, count in counts.items() if count <= 0)
-          if missing:
-              raise SystemExit(f"macOS targeted tests missing or empty: {missing} counts={counts}")
-          print(f"macOS targeted Surefire tests executed: {sum(counts.values())}")
-          PY

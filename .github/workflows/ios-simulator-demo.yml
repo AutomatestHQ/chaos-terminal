@@ -1,14 +1,9 @@
 name: iOS Simulator Demo Capture (macOS 15)
 
 on:
+  schedule:
+    - cron: "45 2 * * *"
   workflow_dispatch:
-  pull_request:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/ios-simulator-demo.yml"
-      - "apple-client/**"
-      - "scripts/ci/verify_ios_demo_video.py"
 
 permissions:
   contents: read
