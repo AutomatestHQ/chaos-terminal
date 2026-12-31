@@ -756,13 +756,20 @@ class PosixPtyBridgeSafetyTest(unittest.TestCase):
     def test_fifo_writer_hold_opens_before_dead_pane_watchdog(self):
         source = TMUX_BRIDGE_PATH.read_text(encoding="utf-8")
         hold_at = source.find("_fifo_writer_hold_box = [open_fifo_verified(")
+        close_def_at = source.find("def close_fifo_writer_hold():")
         watch_at = source.find("threading.Thread(target=dead_pane_watchdog")
         self.assertGreaterEqual(hold_at, 0, "FIFO writer hold open is missing")
+        self.assertGreaterEqual(close_def_at, 0, "close_fifo_writer_hold definition is missing")
         self.assertGreaterEqual(watch_at, 0, "dead_pane_watchdog thread start is missing")
         self.assertLess(
             hold_at,
             watch_at,
             "FIFO writer hold must open before dead_pane_watchdog starts",
+        )
+        self.assertLess(
+            close_def_at,
+            watch_at,
+            "close_fifo_writer_hold must be defined before dead_pane_watchdog starts",
         )
 
     @unittest.skipIf(os.name == "nt", "POSIX-only FIFO writer-hold runtime test")
@@ -999,7 +1006,7 @@ elif "attach-session" in args:
             buf.extend(chunk)
     if b"XTerm(388)" not in buf:
         sys.exit(9)
-    time.sleep(0.075)
+    time.sleep(0.060)
     os.write(1, b"\\x1b[?2004h")
     time.sleep(0.05)
 """,

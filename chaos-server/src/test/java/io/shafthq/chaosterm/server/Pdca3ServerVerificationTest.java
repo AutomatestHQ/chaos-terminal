@@ -1201,18 +1201,23 @@ public final class Pdca3ServerVerificationTest {
                 }
             });
             waiter.start();
-            Assertions.assertThat(waiterStarted.await(1, TimeUnit.SECONDS)).isTrue();
-            Assertions.assertThat(waiterDone.await(100, TimeUnit.MILLISECONDS))
-                    .as("Replay must wait while tmuxBootstrapLatch is still open")
-                    .isFalse();
+            try {
+                Assertions.assertThat(waiterStarted.await(1, TimeUnit.SECONDS)).isTrue();
+                Assertions.assertThat(waiterDone.await(100, TimeUnit.MILLISECONDS))
+                        .as("Replay must wait while tmuxBootstrapLatch is still open")
+                        .isFalse();
 
-            synchronized (outputLock) {
-                ring.append("\u001B[?2004hREADY".getBytes(StandardCharsets.US_ASCII));
+                synchronized (outputLock) {
+                    ring.append("\u001B[?2004hREADY".getBytes(StandardCharsets.US_ASCII));
+                }
+                delayedLatch.countDown();
+                Assertions.assertThat(waiterDone.await(2, TimeUnit.SECONDS))
+                        .as("Replay must unblock immediately once bootstrap latch releases")
+                        .isTrue();
+            } finally {
+                delayedLatch.countDown();
+                waiter.join(2_000L);
             }
-            delayedLatch.countDown();
-            Assertions.assertThat(waiterDone.await(2, TimeUnit.SECONDS))
-                    .as("Replay must unblock immediately once bootstrap latch releases")
-                    .isTrue();
         }
     }
 
