@@ -1017,14 +1017,16 @@ public final class ChaosDaemonMain {
         long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs);
         String mcpJson =
                 hud.mcpPolicyAlert() == null ? "null" : "\"" + hud.mcpPolicyAlert() + "\"";
-        String mcpPkgJson =
-                hud.mcpPolicyPackage().isEmpty()
-                        ? ""
-                        : ",\"mcp_policy_package\":\"" + hud.mcpPolicyPackage() + "\"";
-        String mcpScopeJson =
-                hud.mcpPolicyScope().isEmpty()
-                        ? ""
-                        : ",\"mcp_policy_scope\":\"" + hud.mcpPolicyScope() + "\"";
+        StringBuilder mcpMetaJson = new StringBuilder(128);
+        if (!hud.mcpPolicyPackage().isEmpty()) {
+            mcpMetaJson.append(",\"mcp_policy_package\":");
+            StrictJson.appendEscapedString(mcpMetaJson, hud.mcpPolicyPackage());
+        }
+        if (!hud.mcpPolicyScope().isEmpty()) {
+            mcpMetaJson.append(",\"mcp_policy_scope\":");
+            StrictJson.appendEscapedString(mcpMetaJson, hud.mcpPolicyScope());
+        }
+        String mcpPkgAndScopeJson = mcpMetaJson.toString();
         String stuckPattern = hud.stuckDetector().pattern() == null ? "" : hud.stuckDetector().pattern();
         String tier = hud.isolationTier() == null ? "" : hud.isolationTier();
         String json =
@@ -1044,8 +1046,7 @@ public final class ChaosDaemonMain {
                         + sessionCount
                         + ",\"mcp_policy_alert\":"
                         + mcpJson
-                        + mcpPkgJson
-                        + mcpScopeJson
+                        + mcpPkgAndScopeJson
                         + ",\"lsp_heap_alert\":"
                         + hud.lspHeapAlert()
                         + ",\"browser_guard\":{\"domain_blocks\":"

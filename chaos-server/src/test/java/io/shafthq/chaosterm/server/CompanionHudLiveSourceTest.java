@@ -354,11 +354,19 @@ public final class CompanionHudLiveSourceTest {
                 .isEqualTo("opt-pkg@latest");
         Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("npx -p opt-pkg@latest my-bin", java.util.Set.of()))
                 .isEqualTo("opt-pkg@latest");
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("npx --registry https://registry.npmjs.org reg-pkg@latest", java.util.Set.of()))
+                .isEqualTo("reg-pkg@latest");
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("uvx --python 3.12 --index-url https://pypi.org/simple py-mcp@latest", java.util.Set.of()))
+                .isEqualTo("py-mcp@latest");
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("npx -w app ws-mcp@latest", java.util.Set.of()))
+                .isEqualTo("ws-mcp@latest");
         // Hex-looking git userinfo must NOT be mistaken for a commit pin, and userinfo must be stripped
         Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("npx git+https://deadbeef@github.com/org/repo.git", java.util.Set.of()))
                 .isEqualTo("git+https://github.com/org/repo.git");
 
         // False positives that previously triggered MCP-UNPINNED must stay clean
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("npx foo@latest-next")).isFalse();
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("npx foo@latest2")).isFalse();
         Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("echo chrome-devtools-mcp@latest")).isFalse();
         Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("grep -rn @latest src/")).isFalse();
         Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("vim README.md @latest")).isFalse();
@@ -377,8 +385,9 @@ public final class CompanionHudLiveSourceTest {
         // Shell PID 100 (managed session root) -> child 101 (npx unpinned inside session)
         writeFakeProc(proc, 100, 1, "bash", "bash");
         writeFakeProc(proc, 101, 100, "npx", "npx\0-y\0session-mcp@latest\0");
-        // Unrelated host PID 200 -> child 201 (npx unpinned on host)
+        // Unrelated host PID 200 -> children 201 and 202 (deterministic lowest PID wins)
         writeFakeProc(proc, 200, 1, "ide", "ide");
+        writeFakeProc(proc, 202, 200, "npx", "npx\0-y\0zzz-host-mcp@latest\0");
         writeFakeProc(proc, 201, 200, "npx", "npx\0-y\0chrome-devtools-mcp@latest\0");
         // Noise process mentioning @latest (must be ignored)
         writeFakeProc(proc, 300, 1, "grep", "grep\0-rn\0@latest\0/home/secret\0");
@@ -389,30 +398,48 @@ public final class CompanionHudLiveSourceTest {
         Assertions.assertThat(sessionHit.pkg).isEqualTo("session-mcp@latest");
         Assertions.assertThat(sessionHit.scope).isEqualTo(CompanionHudAlerts.SCOPE_SESSION);
 
-        // Allowlisting session-mcp@latest leaves the host process surfaced with scope="host"
+        // By default (auditHost=false), allowlisting the session launcher suppresses unrelated host alerts
         java.util.Set<String> allowSession = CompanionHudLiveSource.parseMcpAllowlist("session-mcp@latest,*,/bad/path,--flag");
-        CompanionHudLiveSource.McpPolicyFinding hostHit =
+        CompanionHudLiveSource.McpPolicyFinding hostSuppressed =
                 CompanionHudLiveSource.scanMcpPolicy(proc, java.util.Set.of(100L), allowSession);
+        Assertions.assertThat(hostSuppressed.alert).isNull();
+        Assertions.assertThat(hostSuppressed.pkg).isEmpty();
+        Assertions.assertThat(hostSuppressed.scope).isEmpty();
+
+        // With opt-in auditHost=true, lowest matching host PID is selected deterministically
+        CompanionHudLiveSource.McpPolicyFinding hostHit =
+                CompanionHudLiveSource.scanMcpPolicy(proc, java.util.Set.of(100L), allowSession, true);
         Assertions.assertThat(hostHit.alert).isEqualTo(CompanionHudAlerts.ALERT_UNPINNED);
         Assertions.assertThat(hostHit.pkg).isEqualTo("chrome-devtools-mcp@latest");
         Assertions.assertThat(hostHit.scope).isEqualTo(CompanionHudAlerts.SCOPE_HOST);
 
-        // Bare package name in allowlist suppresses any @tag suffix
-        java.util.Set<String> allowBoth = CompanionHudLiveSource.parseMcpAllowlist("session-mcp,chrome-devtools-mcp");
+        // Bare package name in allowlist suppresses any @tag suffix even with auditHost=true
+        java.util.Set<String> allowAll =
+                CompanionHudLiveSource.parseMcpAllowlist("session-mcp,chrome-devtools-mcp,zzz-host-mcp");
         CompanionHudLiveSource.McpPolicyFinding clean =
-                CompanionHudLiveSource.scanMcpPolicy(proc, java.util.Set.of(100L), allowBoth);
+                CompanionHudLiveSource.scanMcpPolicy(proc, java.util.Set.of(100L), allowAll, true);
         Assertions.assertThat(clean.alert).isNull();
         Assertions.assertThat(clean.pkg).isEmpty();
         Assertions.assertThat(clean.scope).isEmpty();
 
-        // Filesystem path token flags unpinned with empty sanitized package (zero path leakage)
+        // Filesystem path token with auditHost=true flags unpinned with empty sanitized package (zero path leakage)
         Path pathProc = Files.createTempDirectory("chaosterm-path-proc");
         writeFakeProc(pathProc, 400, 1, "npx", "npx\0-y\0/home/alice/secret-mcp@latest\0");
         CompanionHudLiveSource.McpPolicyFinding pathHit =
-                CompanionHudLiveSource.scanMcpPolicy(pathProc, java.util.Set.of(), java.util.Set.of());
+                CompanionHudLiveSource.scanMcpPolicy(pathProc, java.util.Set.of(), java.util.Set.of(), true);
         Assertions.assertThat(pathHit.alert).isEqualTo(CompanionHudAlerts.ALERT_UNPINNED);
         Assertions.assertThat(pathHit.pkg).isEmpty();
         Assertions.assertThat(pathHit.scope).isEqualTo(CompanionHudAlerts.SCOPE_HOST);
+
+        // PPID cycles must terminate cleanly without hanging
+        Path cycleProc = Files.createTempDirectory("chaosterm-cycle-proc");
+        writeFakeProc(cycleProc, 500, 501, "bash", "bash");
+        writeFakeProc(cycleProc, 501, 500, "npx", "npx\0-y\0cycle-mcp@latest\0");
+        CompanionHudLiveSource.McpPolicyFinding cycleHit =
+                CompanionHudLiveSource.scanMcpPolicy(cycleProc, java.util.Set.of(500L), java.util.Set.of(), false);
+        Assertions.assertThat(cycleHit.alert).isEqualTo(CompanionHudAlerts.ALERT_UNPINNED);
+        Assertions.assertThat(cycleHit.pkg).isEqualTo("cycle-mcp@latest");
+        Assertions.assertThat(cycleHit.scope).isEqualTo(CompanionHudAlerts.SCOPE_SESSION);
     }
 
     @Test

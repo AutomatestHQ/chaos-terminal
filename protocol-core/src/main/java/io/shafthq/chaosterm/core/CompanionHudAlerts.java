@@ -461,14 +461,24 @@ public final class CompanionHudAlerts {
         if (snapshot == null || !ALERT_UNPINNED.equals(snapshot.mcpPolicyAlert())) {
             return "";
         }
-        StringBuilder sb = new StringBuilder(256);
-        sb.append(PILL_MCP_UNPINNED);
-        if (SCOPE_SESSION.equals(snapshot.mcpPolicyScope())) {
-            sb.append(" · Scope: session (inside ChaosTerminal)");
-        } else if (SCOPE_HOST.equals(snapshot.mcpPolicyScope())) {
-            sb.append(" · Scope: host (outside ChaosTerminal sessions)");
+        return PILL_MCP_UNPINNED + formatMcpUnpinnedScopeSuffix(snapshot)
+                + '\n' + formatMcpUnpinnedDetails(snapshot);
+    }
+
+    /**
+     * Body copy for inspector cards that already render {@link #PILL_MCP_UNPINNED} as the heading.
+     */
+    public static String formatMcpUnpinnedDetails(Snapshot snapshot) {
+        if (snapshot == null || !ALERT_UNPINNED.equals(snapshot.mcpPolicyAlert())) {
+            return "";
         }
-        sb.append('\n').append(formatMcpUnpinnedExplanation());
+        StringBuilder sb = new StringBuilder(256);
+        if (SCOPE_SESSION.equals(snapshot.mcpPolicyScope())) {
+            sb.append("Scope: session (inside ChaosTerminal)\n");
+        } else if (SCOPE_HOST.equals(snapshot.mcpPolicyScope())) {
+            sb.append("Scope: host (outside ChaosTerminal sessions)\n");
+        }
+        sb.append(formatMcpUnpinnedExplanation());
         if (!snapshot.mcpPolicyPackage().isEmpty()) {
             sb.append("\nPackage: ").append(snapshot.mcpPolicyPackage());
         }
@@ -476,11 +486,37 @@ public final class CompanionHudAlerts {
         return sb.toString();
     }
 
+    private static String formatMcpUnpinnedScopeSuffix(Snapshot snapshot) {
+        if (SCOPE_SESSION.equals(snapshot.mcpPolicyScope())) {
+            return " · Scope: session (inside ChaosTerminal)";
+        }
+        if (SCOPE_HOST.equals(snapshot.mcpPolicyScope())) {
+            return " · Scope: host (outside ChaosTerminal sessions)";
+        }
+        return "";
+    }
+
     public static String dismissKeyForMcpUnpinned(Snapshot snapshot) {
         if (snapshot == null || !ALERT_UNPINNED.equals(snapshot.mcpPolicyAlert())) {
             return "";
         }
         return PILL_MCP_UNPINNED + "|" + snapshot.mcpPolicyScope() + "|" + snapshot.mcpPolicyPackage();
+    }
+
+    /**
+     * Scopes dismissal globally for {@link #SCOPE_HOST} advisories (so tab switches never
+     * resurrect a dismissed host warning) and per session for {@link #SCOPE_SESSION} alerts.
+     */
+    public static String scopedDismissKeyForMcpUnpinned(String sessionId, Snapshot snapshot) {
+        String alertKey = dismissKeyForMcpUnpinned(snapshot);
+        if (alertKey.isEmpty()) {
+            return "";
+        }
+        if (SCOPE_HOST.equals(snapshot.mcpPolicyScope())) {
+            return SCOPE_HOST + "|" + alertKey;
+        }
+        String sid = (sessionId == null || sessionId.isEmpty()) ? "__global__" : sessionId;
+        return sid + "|" + alertKey;
     }
 
     public static Snapshot withoutMcpAlert(Snapshot snapshot) {

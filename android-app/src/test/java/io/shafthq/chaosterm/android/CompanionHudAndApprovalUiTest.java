@@ -210,21 +210,62 @@ public final class CompanionHudAndApprovalUiTest {
                         "src/main/java/io/shafthq/chaosterm/android/ViewportScrollAndZoomController.java");
         Assertions.assertThat(viewport.contains("void suppressNextHeaderHeightResizeForZeroSigwinchPill()")).isTrue();
         Assertions.assertThat(viewport.contains("suppressZeroSigwinchHeaderResize")).isTrue();
+        Assertions.assertThat(viewport.contains("setZeroSigwinchHeaderHeightProvider(")).isTrue();
+
+        // Pure-JVM verification of zero-SIGWINCH header-slot height accounting across pill toggle,
+        // IME visible, and real window resize transitions.
+        int stable = 1000;
+        int pillH = 96;
+        int threshold = 48;
+        // 1. Pill shows -> raw frame shrinks by pillH, compensated height stays 1000 (0 SIGWINCH)
+        Assertions.assertThat(
+                ViewportScrollAndZoomController.shouldTriggerDebouncedPtyHeightResize(
+                        false, false, 0, false, 1000 - pillH, pillH, stable, threshold)).isFalse();
+        Assertions.assertThat(
+                ViewportScrollAndZoomController.resolvePtyMeasurementFrameHeightPx(
+                        1000 - pillH, 0, false, pillH, stable, threshold)).isEqualTo(1000);
+        // 2. Pill hides -> raw frame returns to 1000, compensated stays 1000 (0 SIGWINCH)
+        Assertions.assertThat(
+                ViewportScrollAndZoomController.shouldTriggerDebouncedPtyHeightResize(
+                        false, false, 0, false, 1000, 0, stable, threshold)).isFalse();
+        Assertions.assertThat(
+                ViewportScrollAndZoomController.resolvePtyMeasurementFrameHeightPx(
+                        1000, 0, false, 0, stable, threshold)).isEqualTo(1000);
+        // 3. Pill toggles while IME is visible -> never poisons stableNonImeFrameHeightPx
+        Assertions.assertThat(
+                ViewportScrollAndZoomController.updateStableHeightOnZeroSigwinchHeaderChange(
+                        true, 400, 504, pillH, stable)).isEqualTo(1000);
+        Assertions.assertThat(
+                ViewportScrollAndZoomController.updateStableHeightOnZeroSigwinchHeaderChange(
+                        false, 0, 1000 - pillH, pillH, stable)).isEqualTo(1000);
+        Assertions.assertThat(
+                ViewportScrollAndZoomController.shouldTriggerDebouncedPtyHeightResize(
+                        false, true, 400, false, 504, pillH, stable, threshold)).isFalse();
+        // 4. Real window resize while pill is visible -> still triggers PTY resize and updates stable
+        Assertions.assertThat(
+                ViewportScrollAndZoomController.shouldTriggerDebouncedPtyHeightResize(
+                        false, false, 0, false, 700 - pillH, pillH, stable, threshold)).isTrue();
+        Assertions.assertThat(
+                ViewportScrollAndZoomController.resolvePtyMeasurementFrameHeightPx(
+                        700 - pillH, 0, false, pillH, stable, threshold)).isEqualTo(700);
 
         String inspector =
                 readAndroidSource("src/main/java/io/shafthq/chaosterm/android/OverlayInspectorSheet.java");
         Assertions.assertThat(inspector.contains("CompanionHudAlerts.formatMcpUnpinnedInspector")).isTrue();
+        Assertions.assertThat(inspector.contains("CompanionHudAlerts.formatMcpUnpinnedDetails")).isTrue();
         Assertions.assertThat(inspector.contains("\"Dismiss (this session)\"")).isTrue();
         Assertions.assertThat(inspector.contains("TerminalUiKit.MIN_TOUCH_TARGET_DP")).isTrue();
-        Assertions.assertThat(inspector.contains("liveOnDismissMcpUnpinned")).isTrue();
+        Assertions.assertThat(inspector.contains("capturedDismiss")).isTrue();
         Assertions.assertThat(inspector.contains("sheet.show()")).isFalse();
         Assertions.assertThat(OverlayInspectorSheet.emitsSigwinch()).isFalse();
 
         String main = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
         Assertions.assertThat(main.contains("statusPillOverlay.attachToHeaderSlot(")).isTrue();
+        Assertions.assertThat(main.contains("setZeroSigwinchHeaderHeightProvider(statusPillOverlay::headerSlotHeightPx)")).isTrue();
         Assertions.assertThat(main.contains("suppressNextHeaderHeightResizeForZeroSigwinchPill()")).isTrue();
         Assertions.assertThat(main.contains("dismissedMcpAlertsBySession")).isTrue();
-        Assertions.assertThat(main.contains("dismissMcpUnpinnedForCurrentSession")).isTrue();
+        Assertions.assertThat(main.contains("captureMcpDismissAction(")).isTrue();
+        Assertions.assertThat(main.contains("scopedDismissKeyForMcpUnpinned(")).isTrue();
         Assertions.assertThat(main.contains("CompanionHudAlerts.formatMcpUnpinnedInspector")).isTrue();
     }
 

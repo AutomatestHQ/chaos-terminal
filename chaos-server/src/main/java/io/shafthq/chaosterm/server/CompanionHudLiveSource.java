@@ -35,7 +35,34 @@ public final class CompanionHudLiveSource {
 
     public static final String ENV_MCP_ALERT = "CHAOSTERM_MCP_POLICY_ALERT";
     public static final String ENV_MCP_ALLOWLIST = "CHAOSTERM_MCP_POLICY_ALLOWLIST";
+    public static final String ENV_MCP_AUDIT_HOST = "CHAOSTERM_MCP_AUDIT_HOST";
     public static final String ENV_LSP_HEAP = "CHAOSTERM_LSP_HEAP_ALERT";
+    private static final int MAX_PROC_CMDLINE_BYTES = 2_048;
+    private static final int MAX_PROC_META_BYTES = 4_096;
+    private static final Set<String> VALUE_TAKING_LAUNCHER_FLAGS =
+            Set.of(
+                    "--registry",
+                    "--cache",
+                    "--index-url",
+                    "--extra-index-url",
+                    "--default-index",
+                    "--env-file",
+                    "--python",
+                    "-w",
+                    "--workspace",
+                    "--with-requirements",
+                    "--with-editable",
+                    "--find-links",
+                    "-f",
+                    "--config",
+                    "--script-shell",
+                    "--call",
+                    "-c",
+                    "--userconfig",
+                    "--prefix",
+                    "-C",
+                    "--dir",
+                    "--loglevel");
     public static final String ENV_BROWSER_GUARD = "CHAOSTERM_BROWSER_GUARD_JSON";
     public static final String ENV_STATUS_FILE = "CHAOSTERM_COMPANION_STATUS_FILE";
     public static final String ENV_STATUS_ROOT = "CHAOSTERM_COMPANION_STATUS_ROOT";
@@ -136,8 +163,9 @@ public final class CompanionHudLiveSource {
         }
         if (mcp == null) {
             Set<String> allowlist = parseMcpAllowlist(safeEnv.get(ENV_MCP_ALLOWLIST));
+            boolean auditHost = Boolean.TRUE.equals(parseBoolOverride(safeEnv.get(ENV_MCP_AUDIT_HOST)));
             McpPolicyFinding finding =
-                    scanMcpPolicy(Path.of("/proc"), managedSessionRootPids, allowlist);
+                    scanMcpPolicy(Path.of("/proc"), managedSessionRootPids, allowlist, auditHost);
             mcp = finding.alert;
             mcpPkg = finding.pkg;
             mcpScope = finding.scope;
@@ -309,11 +337,19 @@ public final class CompanionHudLiveSource {
     }
 
     static String scanMcpPolicyAlert() {
-        return scanMcpPolicy(Path.of("/proc"), Collections.emptySet(), Collections.emptySet()).alert;
+        return scanMcpPolicy(Path.of("/proc"), Collections.emptySet(), Collections.emptySet(), false).alert;
     }
 
     static McpPolicyFinding scanMcpPolicy(
             Path proc, Set<Long> managedSessionRootPids, Set<String> allowlist) {
+        return scanMcpPolicy(proc, managedSessionRootPids, allowlist, false);
+    }
+
+    static McpPolicyFinding scanMcpPolicy(
+            Path proc,
+            Set<Long> managedSessionRootPids,
+            Set<String> allowlist,
+            boolean auditHost) {
         if (proc == null || !Files.isDirectory(proc)) {
             return McpPolicyFinding.none();
         }
@@ -357,20 +393,30 @@ public final class CompanionHudLiveSource {
             }
         } catch (IOException ignored) {
             return resolveUnpinnedFinding(
-                    unpinnedPids, unpinnedPkgByPid, childrenByParent, managedSessionRootPids);
+                    unpinnedPids,
+                    unpinnedPkgByPid,
+                    childrenByParent,
+                    managedSessionRootPids,
+                    auditHost);
         }
         return resolveUnpinnedFinding(
-                unpinnedPids, unpinnedPkgByPid, childrenByParent, managedSessionRootPids);
+                unpinnedPids,
+                unpinnedPkgByPid,
+                childrenByParent,
+                managedSessionRootPids,
+                auditHost);
     }
 
     private static McpPolicyFinding resolveUnpinnedFinding(
             List<Long> unpinnedPids,
             Map<Long, String> unpinnedPkgByPid,
             Map<Long, List<Long>> childrenByParent,
-            Set<Long> managedSessionRootPids) {
+            Set<Long> managedSessionRootPids,
+            boolean auditHost) {
         if (unpinnedPids.isEmpty()) {
             return McpPolicyFinding.none();
         }
+        Collections.sort(unpinnedPids);
         Set<Long> sessionPids = computeSessionTreePids(managedSessionRootPids, childrenByParent);
         for (Long pid : unpinnedPids) {
             if (sessionPids.contains(pid)) {
@@ -379,6 +425,9 @@ public final class CompanionHudLiveSource {
                         unpinnedPkgByPid.getOrDefault(pid, ""),
                         CompanionHudAlerts.SCOPE_SESSION);
             }
+        }
+        if (!auditHost) {
+            return McpPolicyFinding.none();
         }
         Long hostPid = unpinnedPids.get(0);
         return new McpPolicyFinding(
@@ -688,12 +737,20 @@ public final class CompanionHudLiveSource {
                 }
                 if ("-p".equals(lowerFlag)
                         || "--package".equals(lowerFlag)
-                        || "--from".equals(lowerFlag)) {
+                        || "--from".equals(lowerFlag)
+                        || "--with".equals(lowerFlag)) {
                     if (i + 1 < tokens.size()) {
                         String hit = checkUnpinnedSpecToken(tokens.get(++i), allowlist);
                         if (hit != null) {
                             return hit;
                         }
+                    }
+                    continue;
+                }
+                if (VALUE_TAKING_LAUNCHER_FLAGS.contains(lowerFlag)
+                        || ("-C".equals(tok) || "-c".equals(tok) || "-w".equals(tok) || "-f".equals(tok))) {
+                    if (i + 1 < tokens.size()) {
+                        i++;
                     }
                     continue;
                 }
@@ -712,7 +769,7 @@ public final class CompanionHudLiveSource {
             return null;
         }
         String lower = rawSpec.toLowerCase(Locale.ROOT);
-        boolean unpinnedLatest = lower.contains("@latest");
+        boolean unpinnedLatest = hasLatestTag(lower);
         boolean unpinnedGit =
                 lower.startsWith("git+https://")
                         && !lower.contains("@sha256:")
@@ -725,6 +782,24 @@ public final class CompanionHudLiveSource {
             return null;
         }
         return sanitized;
+    }
+
+    private static boolean hasLatestTag(String lowerSpec) {
+        int tagAt = lowerSpec.indexOf('@', lowerSpec.startsWith("@") ? 1 : 0);
+        while (tagAt >= 0) {
+            int afterTag = tagAt + 7; // "@latest".length()
+            if (lowerSpec.startsWith("@latest", tagAt)) {
+                if (afterTag == lowerSpec.length()) {
+                    return true;
+                }
+                char next = lowerSpec.charAt(afterTag);
+                if (next == '/' || next == ':' || next == ',' || next == '#' || next == '?' || next == ';') {
+                    return true;
+                }
+            }
+            tagAt = lowerSpec.indexOf('@', tagAt + 1);
+        }
+        return false;
     }
 
     private static List<String> splitWhitespaceTokens(String cmdline) {
@@ -824,42 +899,39 @@ public final class CompanionHudLiveSource {
     }
 
     private static long readPpid(Path statPath) {
-        try {
-            if (!Files.isReadable(statPath)) {
-                return 0L;
-            }
-            String text = Files.readString(statPath, StandardCharsets.US_ASCII);
-            int closeParen = text.lastIndexOf(')');
-            if (closeParen < 0 || closeParen + 2 >= text.length()) {
-                return 0L;
-            }
-            // Format after ") ": "<state> <ppid> ..."
-            int i = closeParen + 1;
-            while (i < text.length() && text.charAt(i) == ' ') {
-                i++;
-            }
-            // Skip state char
-            while (i < text.length() && text.charAt(i) != ' ') {
-                i++;
-            }
-            while (i < text.length() && text.charAt(i) == ' ') {
-                i++;
-            }
-            long ppid = 0L;
-            int digits = 0;
-            while (i < text.length()) {
-                char c = text.charAt(i);
-                if (c < '0' || c > '9') {
-                    break;
-                }
-                ppid = ppid * 10L + (c - '0');
-                digits++;
-                i++;
-            }
-            return digits > 0 ? ppid : 0L;
-        } catch (IOException ignored) {
+        byte[] raw = readBoundedBytes(statPath, MAX_PROC_META_BYTES);
+        if (raw.length == 0) {
             return 0L;
         }
+        String text = new String(raw, StandardCharsets.US_ASCII);
+        int closeParen = text.lastIndexOf(')');
+        if (closeParen < 0 || closeParen + 2 >= text.length()) {
+            return 0L;
+        }
+        // Format after ") ": "<state> <ppid> ..."
+        int i = closeParen + 1;
+        while (i < text.length() && text.charAt(i) == ' ') {
+            i++;
+        }
+        // Skip state char
+        while (i < text.length() && text.charAt(i) != ' ') {
+            i++;
+        }
+        while (i < text.length() && text.charAt(i) == ' ') {
+            i++;
+        }
+        long ppid = 0L;
+        int digits = 0;
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            if (c < '0' || c > '9') {
+                break;
+            }
+            ppid = ppid * 10L + (c - '0');
+            digits++;
+            i++;
+        }
+        return digits > 0 ? ppid : 0L;
     }
 
     private static boolean looksLanguageServer(String cmdline) {
@@ -876,53 +948,54 @@ public final class CompanionHudLiveSource {
     }
 
     private static String readCmdline(Path path) {
-        try {
-            if (!Files.isReadable(path)) {
-                return "";
-            }
-            byte[] raw = Files.readAllBytes(path);
-            if (raw.length == 0) {
-                return "";
-            }
-            int cap = Math.min(raw.length, 2_048);
-            StringBuilder sb = new StringBuilder(cap);
-            for (int i = 0; i < cap; i++) {
-                byte b = raw[i];
-                sb.append(b == 0 ? ' ' : (char) (b & 0xff));
-            }
-            return sb.toString();
-        } catch (IOException ignored) {
+        byte[] raw = readBoundedBytes(path, MAX_PROC_CMDLINE_BYTES);
+        if (raw.length == 0) {
             return "";
         }
+        StringBuilder sb = new StringBuilder(raw.length);
+        for (int i = 0; i < raw.length; i++) {
+            byte b = raw[i];
+            sb.append(b == 0 ? ' ' : (char) (b & 0xff));
+        }
+        return sb.toString();
     }
 
     private static long readVmRssBytes(Path statusPath) {
-        try {
-            if (!Files.isReadable(statusPath)) {
-                return 0L;
-            }
-            byte[] raw = Files.readAllBytes(statusPath);
-            String text = new String(raw, StandardCharsets.US_ASCII);
-            int idx = text.indexOf("VmRSS:");
-            if (idx < 0) {
-                return 0L;
-            }
-            int i = idx + 6;
-            while (i < text.length() && (text.charAt(i) == ' ' || text.charAt(i) == '\t')) {
-                i++;
-            }
-            long kb = 0L;
-            while (i < text.length()) {
-                char c = text.charAt(i);
-                if (c < '0' || c > '9') {
-                    break;
-                }
-                kb = kb * 10L + (c - '0');
-                i++;
-            }
-            return kb * 1024L;
-        } catch (IOException ignored) {
+        byte[] raw = readBoundedBytes(statusPath, MAX_PROC_META_BYTES);
+        if (raw.length == 0) {
             return 0L;
+        }
+        String text = new String(raw, StandardCharsets.US_ASCII);
+        int idx = text.indexOf("VmRSS:");
+        if (idx < 0) {
+            return 0L;
+        }
+        int i = idx + 6;
+        while (i < text.length() && (text.charAt(i) == ' ' || text.charAt(i) == '\t')) {
+            i++;
+        }
+        long kb = 0L;
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            if (c < '0' || c > '9') {
+                break;
+            }
+            kb = kb * 10L + (c - '0');
+            i++;
+        }
+        return kb * 1024L;
+    }
+
+    private static byte[] readBoundedBytes(Path path, int maxBytes) {
+        try {
+            if (path == null || !Files.isReadable(path)) {
+                return new byte[0];
+            }
+            try (InputStream in = Files.newInputStream(path)) {
+                return in.readNBytes(maxBytes);
+            }
+        } catch (IOException ignored) {
+            return new byte[0];
         }
     }
 

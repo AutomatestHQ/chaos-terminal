@@ -206,7 +206,8 @@ public final class OverlayInspectorSheet {
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         title.setTextIsSelectable(false);
         box.addView(title);
-        mcpSection.setText(mcpBody);
+        String detailsBody = CompanionHudAlerts.formatMcpUnpinnedDetails(companionSnapshot);
+        mcpSection.setText(detailsBody.isEmpty() ? mcpBody : detailsBody);
         mcpSection.setTextColor(pal.textPrimary);
         mcpSection.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         int topGap = TerminalUiKit.dp(activity, 4);
@@ -216,7 +217,10 @@ public final class OverlayInspectorSheet {
         }
         box.addView(mcpSection);
         Button dismissMcp = new Button(activity);
-        dismissMcp.setText("Dismiss (this session)");
+        boolean isHostScope =
+                CompanionHudAlerts.SCOPE_HOST.equals(
+                        companionSnapshot == null ? "" : companionSnapshot.mcpPolicyScope());
+        dismissMcp.setText(isHostScope ? "Dismiss" : "Dismiss (this session)");
         dismissMcp.setAllCaps(false);
         dismissMcp.setTextColor(pal.textPrimary);
         dismissMcp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
@@ -229,14 +233,14 @@ public final class OverlayInspectorSheet {
         int minTouch = TerminalUiKit.dp(activity, TerminalUiKit.MIN_TOUCH_TARGET_DP);
         dismissMcp.setMinHeight(minTouch);
         dismissMcp.setMinimumHeight(minTouch);
+        final Runnable capturedDismiss = liveOnDismissMcpUnpinned;
+        final Dialog capturedSheet = liveSheet;
         dismissMcp.setOnClickListener(
                 v -> {
-                    Runnable action = liveOnDismissMcpUnpinned;
-                    Dialog sheet = liveSheet;
-                    if (action != null) {
-                        action.run();
-                    } else if (sheet != null && sheet.isShowing()) {
-                        sheet.dismiss();
+                    if (capturedDismiss != null) {
+                        capturedDismiss.run();
+                    } else if (capturedSheet != null && capturedSheet.isShowing()) {
+                        capturedSheet.dismiss();
                     }
                 });
         LinearLayout.LayoutParams btnLp =

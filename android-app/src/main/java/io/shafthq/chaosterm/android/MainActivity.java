@@ -1526,6 +1526,7 @@ public final class MainActivity extends Activity
         chromeViews.updateResponsiveRailPlacement(cfg, verticalTabDrawer);
         keyDockController.updatePrimaryKeyStripFlexWeights(cfg);
         statusPillOverlay = new StatusPillOverlay(this, currentPalette());
+        viewportController.setZeroSigwinchHeaderHeightProvider(statusPillOverlay::headerSlotHeightPx);
         statusPillOverlay.attachToHeaderSlot(
                 chromeViews.topHudHeaderSlot,
                 () -> {
@@ -2660,12 +2661,7 @@ public final class MainActivity extends Activity
     }
 
     private String currentMcpDismissalKey(CompanionHudAlerts.Snapshot snapshot) {
-        String alertKey = CompanionHudAlerts.dismissKeyForMcpUnpinned(snapshot);
-        if (alertKey.isEmpty()) {
-            return "";
-        }
-        String sid = (activeSessionId == null || activeSessionId.isEmpty()) ? "__global__" : activeSessionId;
-        return sid + "|" + alertKey;
+        return CompanionHudAlerts.scopedDismissKeyForMcpUnpinned(activeSessionId, snapshot);
     }
 
     private void recomputeCompanionHudForActiveSession() {
@@ -2676,12 +2672,20 @@ public final class MainActivity extends Activity
     }
 
     private void dismissMcpUnpinnedForCurrentSession() {
-        String key = currentMcpDismissalKey(lastCompanionSnapshot);
-        if (!key.isEmpty()) {
+        dismissMcpUnpinnedByKey(currentMcpDismissalKey(lastCompanionSnapshot));
+    }
+
+    private void dismissMcpUnpinnedByKey(String key) {
+        if (key != null && !key.isEmpty()) {
             dismissedMcpAlertsBySession.add(key);
         }
         recomputeCompanionHudForActiveSession();
         syncInspectorSheetIfShowing();
+    }
+
+    private Runnable captureMcpDismissAction(CompanionHudAlerts.Snapshot snapshot) {
+        final String capturedKey = currentMcpDismissalKey(snapshot);
+        return () -> dismissMcpUnpinnedByKey(capturedKey);
     }
 
     private void syncInspectorSheetIfShowing() {
@@ -2696,7 +2700,7 @@ public final class MainActivity extends Activity
                     lastOverlaySnapshot,
                     effective,
                     requestJson -> wsClient != null && wsClient.sendOverlayOp(requestJson),
-                    this::dismissMcpUnpinnedForCurrentSession);
+                    captureMcpDismissAction(effective));
         }
     }
 
@@ -2729,7 +2733,7 @@ public final class MainActivity extends Activity
                     lastOverlaySnapshot,
                     effective,
                     requestJson -> wsClient != null && wsClient.sendOverlayOp(requestJson),
-                    this::dismissMcpUnpinnedForCurrentSession);
+                    captureMcpDismissAction(effective));
         }
     }
 
@@ -2749,7 +2753,7 @@ public final class MainActivity extends Activity
                         lastOverlaySnapshot,
                         effective,
                         requestJson -> wsClient != null && wsClient.sendOverlayOp(requestJson),
-                        this::dismissMcpUnpinnedForCurrentSession);
+                        captureMcpDismissAction(effective));
         if (sheet != null) {
             overlayInspectorDialog = sheet;
             showTrackedDialog(

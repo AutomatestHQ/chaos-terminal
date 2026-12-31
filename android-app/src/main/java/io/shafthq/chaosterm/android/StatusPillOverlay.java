@@ -32,6 +32,7 @@ public final class StatusPillOverlay {
     private ThemePalette activePalette;
     private Runnable onVisibilityChanged;
     private boolean attached;
+    private boolean attachedToHeaderSlot;
 
     public StatusPillOverlay(Activity activity, ThemePalette palette) {
         this.activity = activity;
@@ -98,7 +99,27 @@ public final class StatusPillOverlay {
         lp.rightMargin = side;
         lp.bottomMargin = TerminalUiKit.dp(activity, 2);
         headerSlot.addView(pill, 0, lp);
+        attachedToHeaderSlot = true;
         attached = true;
+    }
+
+    /**
+     * Height (including vertical margins) occupied by the pill when docked in the non-occluding
+     * top HUD header slot, or {@code 0} when hidden or using the legacy floating overlay.
+     */
+    int headerSlotHeightPx() {
+        if (!attachedToHeaderSlot || pill.getVisibility() != TextView.VISIBLE) {
+            return 0;
+        }
+        int h = pill.getHeight();
+        if (h <= 0) {
+            return 0;
+        }
+        ViewGroup.LayoutParams rawLp = pill.getLayoutParams();
+        if (rawLp instanceof ViewGroup.MarginLayoutParams mlp) {
+            return h + Math.max(0, mlp.topMargin) + Math.max(0, mlp.bottomMargin);
+        }
+        return h;
     }
 
     public void show(String rawLabel) {

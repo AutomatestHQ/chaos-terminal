@@ -354,6 +354,18 @@ public final class CompanionHudAndLeaseSummaryTest {
 
         String key = CompanionHudAlerts.dismissKeyForMcpUnpinned(scoped);
         Assertions.assertThat(key).isEqualTo("MCP-UNPINNED|session|chrome-devtools-mcp@latest");
+        Assertions.assertThat(CompanionHudAlerts.scopedDismissKeyForMcpUnpinned("s-1", scoped))
+                .isEqualTo("s-1|MCP-UNPINNED|session|chrome-devtools-mcp@latest");
+        Assertions.assertThat(CompanionHudAlerts.scopedDismissKeyForMcpUnpinned("s-2", scoped))
+                .isEqualTo("s-2|MCP-UNPINNED|session|chrome-devtools-mcp@latest");
+        Assertions.assertThat(CompanionHudAlerts.scopedDismissKeyForMcpUnpinned("s-1", hostScoped))
+                .isEqualTo(CompanionHudAlerts.scopedDismissKeyForMcpUnpinned("s-2", hostScoped))
+                .startsWith("host|MCP-UNPINNED|host|");
+        Assertions.assertThat(CompanionHudAlerts.formatMcpUnpinnedDetails(scoped))
+                .doesNotStartWith("MCP-UNPINNED")
+                .contains("Scope: session (inside ChaosTerminal)")
+                .contains("chrome-devtools-mcp@latest")
+                .contains("Pin an explicit version or commit SHA");
         CompanionHudAlerts.Snapshot dismissed = CompanionHudAlerts.withoutMcpAlert(scoped);
         Assertions.assertThat(dismissed.mcpPolicyAlert()).isNull();
         Assertions.assertThat(dismissed.mcpPolicyPackage()).isEqualTo("");
