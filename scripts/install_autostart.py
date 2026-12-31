@@ -527,11 +527,10 @@ def probe_live_tls_server_spki_sha256(
         sys.path.insert(0, scripts_dir)
     import provision_and_lock as pal  # noqa: PLC0415
 
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    if hasattr(ssl, "TLSVersion"):
-        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_cert_chain(certfile=str(client_cert_pem), keyfile=str(client_key_pem))
     bounded = max(0.5, float(timeout_seconds))
     deadline = time.monotonic() + bounded
