@@ -27,6 +27,7 @@ strictly via `0600` file paths (`--config`, `--cloudflared-token-file`) — zero
 from __future__ import annotations
 
 import argparse
+import base64
 from contextlib import contextmanager
 import fnmatch
 import hashlib
@@ -503,6 +504,300 @@ def probe_daemon_readiness(
     return True, "ok"
 
 
+_PEM_CERT_BLOCK_RE = re.compile(
+    r"-----BEGIN CERTIFICATE-----\s*([A-Za-z0-9+/=\r\n]+?)\s*-----END CERTIFICATE-----"
+)
+
+
+def _read_asn1_der_tlv(buf: bytes, offset: int = 0) -> tuple[int, bytes, bytes, int]:
+    if offset >= len(buf):
+        raise ValueError("Truncated ASN.1 DER buffer while reading tag.")
+    tag = buf[offset]
+    pos = offset + 1
+    if pos >= len(buf):
+        raise ValueError("Truncated ASN.1 DER buffer while reading length.")
+    first_len = buf[pos]
+    pos += 1
+    if first_len < 0x80:
+        length = first_len
+    else:
+        num_octets = first_len & 0x7F
+        if num_octets == 0 or num_octets > 4 or pos + num_octets > len(buf):
+            raise ValueError("Unsupported or truncated ASN.1 DER length encoding.")
+        length = int.from_bytes(buf[pos : pos + num_octets], "big")
+        pos += num_octets
+    end = pos + length
+    if end > len(buf):
+        raise ValueError("Truncated ASN.1 DER value payload.")
+    return tag, buf[offset:end], buf[pos:end], end
+
+
+def _extract_x509_spki_der(cert_der: bytes) -> bytes:
+    outer_tag, _, cert_body, outer_end = _read_asn1_der_tlv(cert_der, 0)
+    if outer_tag != 0x30 or outer_end != len(cert_der):
+        raise ValueError("Malformed X.509 certificate: outer element is not a single SEQUENCE.")
+    tbs_tag, _, tbs_body, _ = _read_asn1_der_tlv(cert_body, 0)
+    if tbs_tag != 0x30:
+        raise ValueError("Malformed X.509 certificate: TBSCertificate is not a SEQUENCE.")
+    cursor = 0
+    fields: list[tuple[int, bytes]] = []
+    while cursor < len(tbs_body):
+        f_tag, f_raw, _, cursor = _read_asn1_der_tlv(tbs_body, cursor)
+        fields.append((f_tag, f_raw))
+    if not fields:
+        raise ValueError("Empty X.509 TBSCertificate.")
+    spki_index = 6 if fields[0][0] == 0xA0 else 5
+    if len(fields) <= spki_index:
+        raise ValueError(f"Malformed X.509 TBSCertificate: expected SPKI at index {spki_index}.")
+    spki_tag, spki_raw = fields[spki_index]
+    if spki_tag != 0x30:
+        raise ValueError(f"Expected SubjectPublicKeyInfo SEQUENCE (0x30), got 0x{spki_tag:02x}.")
+    return spki_raw
+
+
+def _parse_java_properties_file(props_path: Path) -> dict[str, str]:
+    if props_path.is_symlink() or not props_path.is_file():
+        raise RuntimeError(f"Properties file must be a regular non-symlinked file: {props_path}")
+    parsed: dict[str, str] = {}
+    escape_map = {"\\": "\\", ":": ":", "=": "=", "t": "\t", "n": "\n", "r": "\r", "f": "\f"}
+    for raw_line in props_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or line.startswith("!"):
+            continue
+        sep_idx = -1
+        for idx, ch in enumerate(line):
+            if ch in ("=", ":"):
+                bs_count = 0
+                j = idx - 1
+                while j >= 0 and line[j] == "\\":
+                    bs_count += 1
+                    j -= 1
+                if bs_count % 2 == 0:
+                    sep_idx = idx
+                    break
+        if sep_idx <= 0:
+            continue
+        key = line[:sep_idx].strip()
+        val_raw = line[sep_idx + 1 :].strip()
+        out_chars: list[str] = []
+        i = 0
+        while i < len(val_raw):
+            if val_raw[i] == "\\" and i + 1 < len(val_raw) and val_raw[i + 1] in escape_map:
+                out_chars.append(escape_map[val_raw[i + 1]])
+                i += 2
+                continue
+            out_chars.append(val_raw[i])
+            i += 1
+        parsed[key] = "".join(out_chars)
+    return parsed
+
+
+def _extract_pkcs12_leaf_spki_sha256(
+    keystore_path: Path,
+    password: str,
+    *,
+    alias: str | None = None,
+    timeout_seconds: float = 15.0,
+) -> str:
+    if keystore_path.is_symlink() or not keystore_path.is_file():
+        raise RuntimeError(f"PKCS12 keystore must be a regular non-symlinked file: {keystore_path}")
+    kt = shutil.which("keytool")
+    ossl = shutil.which("openssl")
+    cert_der: bytes | None = None
+    env = {**os.environ, "CHAOSTERM_KS_PASS": password}
+    if kt:
+        kt_cmd = [
+            kt,
+            "-list",
+            "-rfc",
+            "-keystore",
+            str(keystore_path),
+            "-storetype",
+            "PKCS12",
+            "-storepass:env",
+            "CHAOSTERM_KS_PASS",
+        ]
+        if alias and alias.strip():
+            kt_cmd.extend(["-alias", alias.strip()])
+        proc = subprocess.run(
+            kt_cmd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+        if proc.returncode == 0:
+            m = _PEM_CERT_BLOCK_RE.search(proc.stdout or "")
+            if m is not None:
+                cert_der = base64.b64decode("".join(m.group(1).split()))
+        elif alias and alias.strip():
+            raise RuntimeError(
+                f"Failed to locate alias {alias.strip()!r} in PKCS12 keystore via keytool (exit {proc.returncode})."
+            )
+        elif not ossl:
+            raise RuntimeError(f"Failed to read PKCS12 keystore via keytool (exit {proc.returncode}).")
+
+    if cert_der is None:
+        if alias and alias.strip():
+            raise RuntimeError(
+                f"Explicit keystore alias {alias.strip()!r} requires keytool certificate lookup."
+            )
+        if not ossl:
+            raise RuntimeError("Neither keytool nor openssl is available to extract PKCS12 SPKI pin.")
+        pem_proc = subprocess.run(
+            [
+                ossl,
+                "pkcs12",
+                "-in",
+                str(keystore_path),
+                "-passin",
+                "env:CHAOSTERM_KS_PASS",
+                "-nokeys",
+                "-clcerts",
+            ],
+            env=env,
+            capture_output=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+        if pem_proc.returncode != 0:
+            raise RuntimeError(f"Failed to read PKCS12 keystore via openssl (exit {pem_proc.returncode}).")
+        der_proc = subprocess.run(
+            [ossl, "x509", "-outform", "DER"],
+            input=pem_proc.stdout,
+            capture_output=True,
+            timeout=timeout_seconds,
+            check=True,
+        )
+        cert_der = der_proc.stdout
+
+    return hashlib.sha256(_extract_x509_spki_der(cert_der)).hexdigest()
+
+
+def snapshot_daemon_spki_identity(
+    *,
+    config_file: Path | None = None,
+    keystore_path: Path | None = None,
+    keystore_password: str | None = None,
+) -> dict[str, object]:
+    """Standalone SPKI pin & keystore/config SHA-256 snapshot (zero sibling imports, zero secrets)."""
+    config_sha256: str | None = None
+    client_spki_sha256: str | None = None
+    resolved_ks: Path | None = keystore_path
+    resolved_pw: str | None = keystore_password
+    resolved_alias: str | None = None
+    resolved_signing_ks: Path | None = None
+
+    if config_file is not None:
+        if config_file.is_symlink() or not config_file.is_file():
+            raise RuntimeError(f"Config file must be a regular non-symlinked file: {config_file}")
+        config_sha256 = compute_file_sha256(config_file)
+        props = _parse_java_properties_file(config_file)
+        raw_alias = (props.get("SERVER_KEY_ALIAS") or props.get("serverKeyAlias") or "").strip()
+        if raw_alias:
+            resolved_alias = raw_alias
+        raw_client_spki = (
+            props.get("CLIENT_SPKI_SHA256_HEX") or props.get("pinnedClientSpkiSha256Hex") or ""
+        ).strip().lower()
+        if _SHA256_HEX_RE.fullmatch(raw_client_spki):
+            client_spki_sha256 = raw_client_spki
+        if resolved_ks is None:
+            raw_ks = (props.get("SERVER_KEYSTORE_PATH") or props.get("serverKeystorePath") or "").strip()
+            if raw_ks:
+                cand = Path(raw_ks).expanduser()
+                if not cand.is_absolute():
+                    cand = config_file.parent / cand
+                if cand.is_symlink() or cand.parent.is_symlink():
+                    raise RuntimeError(f"Refusing symlinked server keystore path: {cand}")
+                resolved_ks = cand.resolve()
+        if resolved_pw is None:
+            pw_val = props.get("SERVER_KEYSTORE_PASSWORD") or props.get("serverKeystorePassword")
+            if pw_val is not None:
+                resolved_pw = pw_val
+        for cand_signing in (
+            config_file.parent / ".chaosterm-secrets" / "android-release-signing.p12",
+            config_file.parent / "android-release-signing.p12",
+        ):
+            if cand_signing.is_symlink() or cand_signing.parent.is_symlink():
+                raise RuntimeError(f"Refusing symlinked signing keystore path: {cand_signing}")
+            if cand_signing.is_file():
+                resolved_signing_ks = cand_signing
+                break
+
+    server_spki_sha256: str | None = None
+    keystore_sha256: str | None = None
+    if resolved_ks is not None:
+        if resolved_pw is None:
+            raise RuntimeError(
+                "Unable to snapshot server SPKI pin: server keystore password is required when keystore path is set."
+            )
+        if resolved_ks.is_symlink() or not resolved_ks.is_file():
+            raise RuntimeError(f"Server keystore must be a regular non-symlinked file: {resolved_ks}")
+        server_spki_sha256 = _extract_pkcs12_leaf_spki_sha256(
+            resolved_ks,
+            resolved_pw,
+            alias=resolved_alias,
+        )
+        keystore_sha256 = compute_file_sha256(resolved_ks)
+    elif config_file is None:
+        raise RuntimeError(
+            "Unable to snapshot server SPKI pin: either config_file or keystore_path+keystore_password is required."
+        )
+
+    signing_sha256: str | None = None
+    if resolved_signing_ks is not None and resolved_signing_ks.is_file() and not resolved_signing_ks.is_symlink():
+        signing_sha256 = compute_file_sha256(resolved_signing_ks)
+
+    return {
+        "server_spki_sha256": server_spki_sha256,
+        "client_spki_sha256": client_spki_sha256,
+        "keystore_path": str(resolved_ks) if resolved_ks is not None else None,
+        "keystore_sha256": keystore_sha256,
+        "config_path": str(config_file) if config_file is not None else None,
+        "config_sha256": config_sha256,
+        "signing_keystore_sha256": signing_sha256,
+    }
+
+
+def verify_spki_pin_preserved(
+    before_snapshot: dict[str, object],
+    after_snapshot: dict[str, object],
+    *,
+    live_spki_sha256: str | None = None,
+) -> tuple[bool, str]:
+    """Assert frozen SPKI pins and identity keystores survived upgrade unchanged (constant-time)."""
+    before_srv_raw = before_snapshot.get("server_spki_sha256")
+    after_srv_raw = after_snapshot.get("server_spki_sha256")
+    if before_srv_raw is not None:
+        before_srv = str(before_srv_raw).strip().lower()
+        after_srv = str(after_srv_raw or "").strip().lower()
+        if not _SHA256_HEX_RE.fullmatch(before_srv) or not _SHA256_HEX_RE.fullmatch(after_srv):
+            return False, "invalid SPKI SHA-256 snapshot format"
+        if not hmac.compare_digest(before_srv, after_srv):
+            return False, f"server SPKI pin drifted: before={before_srv[:16]}... after={after_srv[:16]}..."
+        if live_spki_sha256 is not None:
+            norm_live = live_spki_sha256.strip().lower()
+            if not _SHA256_HEX_RE.fullmatch(norm_live) or not hmac.compare_digest(before_srv, norm_live):
+                return False, "live mTLS/health server SPKI pin mismatch against pre-upgrade snapshot"
+    elif live_spki_sha256 is not None:
+        return False, "live SPKI verification requested but pre-upgrade snapshot had no server SPKI pin"
+
+    for field, label in (
+        ("client_spki_sha256", "pinned client SPKI"),
+        ("keystore_sha256", "server PKCS12 keystore"),
+        ("config_sha256", "chaosterm-lock.properties"),
+        ("signing_keystore_sha256", "RSA-4096 signing keystore"),
+    ):
+        b_val = before_snapshot.get(field)
+        a_val = after_snapshot.get(field)
+        if b_val is not None:
+            if not isinstance(a_val, str) or not hmac.compare_digest(str(b_val), a_val):
+                return False, f"{label} digest changed during daemon upgrade"
+
+    return True, "ok"
+
+
 def probe_live_tls_server_spki_sha256(
     host: str,
     port: int,
@@ -522,10 +817,6 @@ def probe_live_tls_server_spki_sha256(
         raise RuntimeError(f"Client cert PEM must be a regular non-symlinked file: {client_cert_pem}")
     if client_key_pem.is_symlink() or not client_key_pem.is_file():
         raise RuntimeError(f"Client key PEM must be a regular non-symlinked file: {client_key_pem}")
-    scripts_dir = str(Path(__file__).resolve().parent)
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    import provision_and_lock as pal  # noqa: PLC0415
 
     ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
     ctx.check_hostname = False
@@ -546,7 +837,7 @@ def probe_live_tls_server_spki_sha256(
                     cert_der = tls_sock.getpeercert(binary_form=True)
                     if not cert_der:
                         return None
-                    spki_der = pal.extract_x509_spki_der(cert_der)
+                    spki_der = _extract_x509_spki_der(cert_der)
                     peer_spki = hashlib.sha256(spki_der).hexdigest()
                     req = f"GET /health HTTP/1.1\r\nHost: {host}:{int(port)}\r\nConnection: close\r\n\r\n"
                     tls_sock.sendall(req.encode("ascii"))
@@ -576,12 +867,7 @@ def _load_spki_guard_helpers() -> tuple[
     Callable[..., dict[str, object]],
     Callable[..., tuple[bool, str]],
 ]:
-    scripts_dir = str(Path(__file__).resolve().parent)
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    import provision_and_lock as pal  # noqa: PLC0415
-
-    return pal.snapshot_daemon_spki_identity, pal.verify_spki_pin_preserved
+    return snapshot_daemon_spki_identity, verify_spki_pin_preserved
 
 
 def supervised_upgrade_daemon_jar(
@@ -1786,15 +2072,10 @@ def _resolve_upgrade_probe_port(
 ) -> int:
     if cli_port is not None and int(cli_port) > 0:
         return int(cli_port)
-    scripts_dir = str(Path(__file__).resolve().parent)
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    import provision_and_lock as pal  # noqa: PLC0415
-
     for props_file in (daemon_props, config_file):
         if props_file is not None and props_file.is_file() and not props_file.is_symlink():
             try:
-                parsed = pal._parse_java_properties_file(props_file)
+                parsed = _parse_java_properties_file(props_file)
             except Exception:
                 continue
             for key in ("CHAOS_SERVER_PORT", "port", "serverPort", "chaosterm.port"):
