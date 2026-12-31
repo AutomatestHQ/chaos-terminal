@@ -4,12 +4,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.regex.Pattern;
+import java.util.Set;
 
 /**
  * Clean-room pure-JDK 17 dictation frame guard for TinyASR streaming updates.
- * Enforces linear-time ANSI/control sanitization, zero-SIGWINCH preview isolation,
- * numeric legacy-blue RGB rejection, and manual-enter safety on high-impact commands.
+ * Enforces linear-time ANSI/control/format/surrogate sanitization, zero-SIGWINCH preview isolation,
+ * numeric legacy-blue RGB rejection, and fail-closed manual-enter safety on high-impact commands.
  */
 public final class TerminalTinyAsrVoiceDictationAndEouFrame {
 
@@ -23,9 +23,22 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
     private static final int FORBIDDEN_G = 0x55;
     private static final int FORBIDDEN_B = 0x96;
 
-    private static final Pattern DESTRUCTIVE_CMD_PATTERN = Pattern.compile(
-            "(?:^|[\\s;|&`(])(?:rm(?:\\s|$)|git\\s+push(?:\\s|$)|sudo(?:\\s|$)"
-                    + "|dd(?:\\s|$)|mkfs(?:[.\\s]|$)|chmod(?:\\s|$)|kubectl\\s+delete(?:\\s|$))");
+    private static final Set<String> SHELL_WRAPPERS = Set.of(
+            "env", "command", "builtin", "exec", "nohup", "time", "nice", "ionice", "timeout", "eval"
+    );
+
+    private static final Set<String> SUBSHELL_INTERPRETERS = Set.of(
+            "sh", "bash", "zsh", "dash", "ksh", "ash", "fish"
+    );
+
+    private static final Set<String> GIT_OPTS_WITH_VALUE = Set.of(
+            "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"
+    );
+
+    private static final Set<String> KUBECTL_OPTS_WITH_VALUE = Set.of(
+            "-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user",
+            "-s", "--server", "--as", "--as-group", "--as-uid", "--token", "--request-timeout"
+    );
 
     public record VoiceStreamEvent(
             String eventType,
@@ -60,7 +73,8 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
 
     /**
      * Strips 7-bit/C1 ANSI OSC/CSI/DCS/APC/PM/SOS escape sequences, C0/C1/DEL control chars,
-     * bidi override codepoints, and trailing synthetic TinyASR "..." ellipsis in O(n) time.
+     * Unicode format (Cf) chars, lone UTF-16 surrogates, em-dash (U+2014), and trailing
+     * synthetic TinyASR "..." ellipsis in strictly O(n) time.
      */
     public static String sanitizeTranscript(String raw) {
         if (raw == null || raw.isEmpty()) {
@@ -83,7 +97,24 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
                 i = skipStringSequenceBody(raw, i + 1, n, c == '\u009D');
                 continue;
             }
-            if (c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F) || isBidiControl(c)) {
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 < n && Character.isLowSurrogate(raw.charAt(i + 1))) {
+                    int cp = Character.toCodePoint(c, raw.charAt(i + 1));
+                    if (Character.getType(cp) != Character.FORMAT) {
+                        sb.append(c).append(raw.charAt(i + 1));
+                    }
+                    i += 2;
+                } else {
+                    i++;
+                }
+                continue;
+            }
+            if (Character.isLowSurrogate(c)) {
+                i++;
+                continue;
+            }
+            if (c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F)
+                    || c == '\u2014' || Character.getType(c) == Character.FORMAT) {
                 i++;
                 continue;
             }
@@ -91,11 +122,29 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
             i++;
         }
 
-        String result = sb.toString().stripTrailing();
-        while (result.endsWith("...")) {
-            result = result.substring(0, result.length() - 3).stripTrailing();
+        int start = 0;
+        int end = sb.length();
+        while (start < end && isTrimWhitespace(sb.charAt(start))) {
+            start++;
         }
-        return result.strip();
+        while (end > start) {
+            while (end > start && isTrimWhitespace(sb.charAt(end - 1))) {
+                end--;
+            }
+            if (end - start >= 3
+                    && sb.charAt(end - 1) == '.'
+                    && sb.charAt(end - 2) == '.'
+                    && sb.charAt(end - 3) == '.') {
+                end -= 3;
+                continue;
+            }
+            break;
+        }
+        return sb.substring(start, end);
+    }
+
+    private static boolean isTrimWhitespace(char c) {
+        return Character.isWhitespace(c) || Character.isSpaceChar(c);
     }
 
     private static int skipEscSequence(String s, int escIdx, int n) {
@@ -104,6 +153,9 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
             return n;
         }
         char cmd = s.charAt(next);
+        if (cmd == '\u001B') {
+            return next;
+        }
         if (cmd == '[') {
             return skipCsiBody(s, next + 1, n);
         }
@@ -156,20 +208,205 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
         return n;
     }
 
-    private static boolean isBidiControl(char c) {
-        return (c >= '\u202A' && c <= '\u202E')
-                || (c >= '\u2066' && c <= '\u2069')
-                || c == '\u200E'
-                || c == '\u200F'
-                || c == '\u061C';
-    }
-
     public static boolean requiresManualEnterGuard(String sanitizedCommand) {
         if (sanitizedCommand == null || sanitizedCommand.isBlank()) {
             return false;
         }
-        String normalized = sanitizedCommand.strip().toLowerCase(Locale.ROOT);
-        return DESTRUCTIVE_CMD_PATTERN.matcher(normalized).find();
+        String clean = sanitizeTranscript(sanitizedCommand);
+        if (clean.isEmpty()) {
+            return false;
+        }
+        return inspectShellPayload(clean, 0);
+    }
+
+    private static boolean inspectShellPayload(String payload, int depth) {
+        if (depth > 4 || payload.isBlank()) {
+            return false;
+        }
+        List<List<String>> segments = splitShellSegments(payload);
+        for (List<String> seg : segments) {
+            if (inspectCommandSegment(seg, depth)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<List<String>> splitShellSegments(String input) {
+        List<List<String>> segments = new ArrayList<>();
+        List<String> current = new ArrayList<>();
+        StringBuilder tok = new StringBuilder();
+        int n = input.length();
+        char quote = 0;
+        for (int i = 0; i < n; i++) {
+            char c = input.charAt(i);
+            if (quote != 0) {
+                if (c == quote) {
+                    quote = 0;
+                } else if (quote == '"' && c == '\\' && i + 1 < n) {
+                    tok.append(input.charAt(++i));
+                } else {
+                    tok.append(c);
+                }
+                continue;
+            }
+            if (c == '\\' && i + 1 < n) {
+                tok.append(input.charAt(++i));
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+                continue;
+            }
+            if (c == ';' || c == '|' || c == '&' || c == '(' || c == ')' || c == '`' || c == '<' || c == '>') {
+                if (tok.length() > 0) {
+                    current.add(tok.toString());
+                    tok.setLength(0);
+                }
+                if (!current.isEmpty()) {
+                    segments.add(current);
+                    current = new ArrayList<>();
+                }
+                continue;
+            }
+            if (c == '$' && i + 1 < n && input.charAt(i + 1) == '(') {
+                if (tok.length() > 0) {
+                    current.add(tok.toString());
+                    tok.setLength(0);
+                }
+                if (!current.isEmpty()) {
+                    segments.add(current);
+                    current = new ArrayList<>();
+                }
+                i++;
+                continue;
+            }
+            if (isTrimWhitespace(c)) {
+                if (tok.length() > 0) {
+                    current.add(tok.toString());
+                    tok.setLength(0);
+                }
+                continue;
+            }
+            tok.append(c);
+        }
+        if (tok.length() > 0) {
+            current.add(tok.toString());
+        }
+        if (!current.isEmpty()) {
+            segments.add(current);
+        }
+        return segments;
+    }
+
+    private static boolean inspectCommandSegment(List<String> tokens, int depth) {
+        int idx = 0;
+        int n = tokens.size();
+        while (idx < n) {
+            String rawTok = tokens.get(idx);
+            if (isEnvAssignment(rawTok)) {
+                idx++;
+                continue;
+            }
+            String cmd = basenameLower(rawTok);
+            if ("sudo".equals(cmd) || "rm".equals(cmd) || "dd".equals(cmd)
+                    || "chmod".equals(cmd) || "mkfs".equals(cmd) || cmd.startsWith("mkfs.")) {
+                return true;
+            }
+            if ("git".equals(cmd)) {
+                return hasSubcommandAfterOptions(tokens, idx + 1, "push", GIT_OPTS_WITH_VALUE);
+            }
+            if ("kubectl".equals(cmd)) {
+                return hasSubcommandAfterOptions(tokens, idx + 1, "delete", KUBECTL_OPTS_WITH_VALUE);
+            }
+            if (SHELL_WRAPPERS.contains(cmd)) {
+                idx++;
+                if ("eval".equals(cmd)) {
+                    String joined = String.join(" ", tokens.subList(idx, n));
+                    return inspectShellPayload(joined, depth + 1);
+                }
+                while (idx < n && tokens.get(idx).startsWith("-")) {
+                    String opt = tokens.get(idx);
+                    idx++;
+                    if (("-u".equals(opt) || "-C".equals(opt) || "-n".equals(opt)) && idx < n) {
+                        idx++;
+                    }
+                }
+                continue;
+            }
+            if (SUBSHELL_INTERPRETERS.contains(cmd)) {
+                for (int j = idx + 1; j < n; j++) {
+                    String arg = tokens.get(j);
+                    if (("-c".equals(arg) || "-lc".equals(arg) || "-ec".equals(arg)) && j + 1 < n) {
+                        if (inspectShellPayload(tokens.get(j + 1), depth + 1)) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+            // Non-destructive leading command; still inspect embedded subshell strings if present.
+            for (int j = idx + 1; j < n; j++) {
+                String arg = tokens.get(j);
+                if (arg.contains("$(") || arg.contains("`")) {
+                    if (inspectShellPayload(arg, depth + 1)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        return false;
+    }
+
+    private static boolean hasSubcommandAfterOptions(
+            List<String> tokens, int start, String targetSubcmd, Set<String> optsWithValue) {
+        int i = start;
+        int n = tokens.size();
+        while (i < n) {
+            String t = tokens.get(i).toLowerCase(Locale.ROOT);
+            if ("--".equals(t)) {
+                i++;
+                break;
+            }
+            if (t.startsWith("-")) {
+                if (optsWithValue.contains(t) && !t.contains("=")) {
+                    i += 2;
+                } else {
+                    i++;
+                }
+                continue;
+            }
+            return targetSubcmd.equals(t);
+        }
+        return i < n && targetSubcmd.equals(tokens.get(i).toLowerCase(Locale.ROOT));
+    }
+
+    private static boolean isEnvAssignment(String token) {
+        int eq = token.indexOf('=');
+        if (eq <= 0) {
+            return false;
+        }
+        char first = token.charAt(0);
+        if (!(Character.isLetter(first) || first == '_')) {
+            return false;
+        }
+        for (int i = 1; i < eq; i++) {
+            char c = token.charAt(i);
+            if (!(Character.isLetterOrDigit(c) || c == '_')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String basenameLower(String rawToken) {
+        String s = rawToken.strip();
+        int slash = s.lastIndexOf('/');
+        if (slash >= 0 && slash + 1 < s.length()) {
+            s = s.substring(slash + 1);
+        }
+        return s.toLowerCase(Locale.ROOT);
     }
 
     public static DictationDecision evaluateEvent(VoiceStreamEvent ev, String statusHexColor) {
@@ -190,12 +427,14 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
 
         String type = ev.eventType().strip().toLowerCase(Locale.ROOT);
         boolean isCommitType = "commit".equals(type) || "replace".equals(type);
-        boolean eouReady = Double.isFinite(ev.eouProbability()) && ev.eouProbability() > 0.5;
+        boolean eouReady = Double.isFinite(ev.eouProbability())
+                && ev.eouProbability() > 0.5
+                && ev.eouProbability() <= 1.0;
         boolean isPartialOrLowEou = "partial".equals(type) || !eouReady || !isCommitType;
 
         String hudState;
         String ptyCommittedBytes;
-        if (isPartialOrLowEou) {
+        if (isPartialOrLowEou || !violations.isEmpty()) {
             hudState = HUD_STATE_PREVIEW_DIMMED;
             ptyCommittedBytes = "";
         } else {
@@ -224,17 +463,33 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
         } else if (trimmed.startsWith("0x") || trimmed.startsWith("0X")) {
             trimmed = trimmed.substring(2);
         }
-        if (trimmed.length() != 6) {
-            return false;
+        if (trimmed.length() == 6) {
+            try {
+                int rgb = Integer.parseInt(trimmed, 16);
+                return matchesForbiddenRgb(rgb);
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
         }
-        try {
-            int rgb = Integer.parseInt(trimmed, 16);
-            int r = (rgb >> 16) & 0xFF;
-            int g = (rgb >> 8) & 0xFF;
-            int b = rgb & 0xFF;
-            return r == FORBIDDEN_R && g == FORBIDDEN_G && b == FORBIDDEN_B;
-        } catch (NumberFormatException ignored) {
-            return false;
+        if (trimmed.length() == 8) {
+            try {
+                long val = Long.parseLong(trimmed, 16);
+                int argbAlpha = (int) ((val >> 24) & 0xFF);
+                int rgbaAlpha = (int) (val & 0xFF);
+                boolean matchArgb = argbAlpha != 0 && matchesForbiddenRgb((int) (val & 0xFFFFFFL));
+                boolean matchRgba = rgbaAlpha != 0 && matchesForbiddenRgb((int) ((val >> 8) & 0xFFFFFFL));
+                return matchArgb || matchRgba;
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
         }
+        return false;
+    }
+
+    private static boolean matchesForbiddenRgb(int rgb) {
+        int r = (rgb >> 16) & 0xFF;
+        int g = (rgb >> 8) & 0xFF;
+        int b = rgb & 0xFF;
+        return r == FORBIDDEN_R && g == FORBIDDEN_G && b == FORBIDDEN_B;
     }
 }

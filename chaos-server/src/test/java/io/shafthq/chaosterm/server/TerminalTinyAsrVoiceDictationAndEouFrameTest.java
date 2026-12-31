@@ -8,7 +8,7 @@ import org.testng.annotations.Test;
  * Deterministic assertion-based and TestNG unit tests for TerminalTinyAsrVoiceDictationAndEouFrame.
  * Run via Maven TestNG or: java -ea io.shafthq.chaosterm.server.TerminalTinyAsrVoiceDictationAndEouFrameTest
  */
-// assert-justified: verifies zero-SIGWINCH voice preview isolation, linear ANSI/C1 sanitization, and EOU manual-enter guard
+// assert-justified: verifies zero-SIGWINCH voice preview isolation, linear ANSI/C1/Cf/surrogate sanitization, and EOU manual-enter guard
 public final class TerminalTinyAsrVoiceDictationAndEouFrameTest {
 
     public static void main(String[] args) {
@@ -17,7 +17,7 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrameTest {
         t.testPartialOrLowEouStaysDimmedWithZeroPtyWrites();
         t.testCommitHighEouWritesWithoutAutoNewline();
         t.testDestructiveCommandRequiresManualEnterGuard();
-        t.testSigwinchStormIsFlagged();
+        t.testSigwinchStormIsFlaggedAndFailsClosed();
         t.testForbiddenLegacyBlueRgbRejectedNumerically();
         System.out.println("PASS: TerminalTinyAsrVoiceDictationAndEouFrameTest (6/6 cases)");
     }
@@ -30,19 +30,29 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrameTest {
 
     @Test
     public void testSanitizeTranscriptStripsAnsiControlAndEllipsis() {
-        // assert-justified: verifies 7-bit/C1 CSI/OSC, BEL/NUL/CR/LF, bidi controls, and trailing ellipsis removal
-        String dirty = "\u001B[31mgit status\u001B[0m\u0007\u0000\n\r\u001B]0;title\u0007\u009B32m\u009D52;c;secret\u009C\u202E...";
+        // assert-justified: verifies O(n) stripping of 7-bit/C1 CSI/OSC/DCS/APC/PM/SOS, stacked ESC, Cf, lone surrogates, em-dash, and ellipsis
+        String dirty = "\u001B[31mgit status\u001B[0m\u0007\u0000\n\r\u001B]0;title\u0007"
+                + "\u009B32m\u009D52;c;secret\u009C\u001BPdcs\u001B\\\u001B_apc\u001B\\"
+                + "\u001B^pm\u001B\\\u001BXsos\u001B\\\u001B(B\u001B\u001B[33m"
+                + "\u202E\u200B\uFEFF\uD800\u2014...";
         String clean = TerminalTinyAsrVoiceDictationAndEouFrame.sanitizeTranscript(dirty);
         require("git status".equals(clean), "Expected 'git status', got: '" + clean + "'");
 
         String unterminated = "echo ok\u001B]52;c;leak";
         String cleanUnterm = TerminalTinyAsrVoiceDictationAndEouFrame.sanitizeTranscript(unterminated);
         require("echo ok".equals(cleanUnterm), "Unterminated OSC must be stripped: '" + cleanUnterm + "'");
+
+        String repeatedEllipsis = "ls " + "... ".repeat(8000);
+        long startNs = System.nanoTime();
+        String strippedEllipsis = TerminalTinyAsrVoiceDictationAndEouFrame.sanitizeTranscript(repeatedEllipsis);
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+        require("ls".equals(strippedEllipsis), "Expected 'ls', got: '" + strippedEllipsis + "'");
+        require(elapsedMs < 200L, "Expected O(n) ellipsis trimming (<200ms), took " + elapsedMs + "ms");
     }
 
     @Test
     public void testPartialOrLowEouStaysDimmedWithZeroPtyWrites() {
-        // assert-justified: verifies partial, eou<=0.5, and non-finite EOU hold in dimmed HUD with 0 PTY bytes
+        // assert-justified: verifies partial, out-of-range/non-finite EOU, and unknown eventType hold in dimmed HUD with 0 PTY bytes
         VoiceStreamEvent partialEv = new VoiceStreamEvent("partial", "pytest tests/...", 0.35, 0);
         DictationDecision d1 = TerminalTinyAsrVoiceDictationAndEouFrame.evaluateEvent(partialEv, "#00335C");
         require(TerminalTinyAsrVoiceDictationAndEouFrame.HUD_STATE_PREVIEW_DIMMED.equals(d1.hudState()), "Expected dimmed HUD");
@@ -51,13 +61,18 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrameTest {
         require(d1.zeroSigwinchVerified(), "Expected zero SIGWINCH");
         require(d1.violations().isEmpty(), "Expected no violations");
 
-        for (double badEou : new double[] {0.5, 0.0, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
+        for (double badEou : new double[] {0.5, 0.0, -0.1, 1.5, Double.MAX_VALUE, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
             VoiceStreamEvent lowEouCommit = new VoiceStreamEvent("commit", "ls -la...", badEou, 0);
             DictationDecision d2 = TerminalTinyAsrVoiceDictationAndEouFrame.evaluateEvent(lowEouCommit, "#00335C");
             require(TerminalTinyAsrVoiceDictationAndEouFrame.HUD_STATE_PREVIEW_DIMMED.equals(d2.hudState()),
                     "Expected dimmed HUD for eou=" + badEou);
-            require("".equals(d2.ptyCommittedBytes()), "Low/non-finite EOU must commit 0 PTY bytes");
+            require("".equals(d2.ptyCommittedBytes()), "Low/out-of-range EOU must commit 0 PTY bytes");
         }
+
+        VoiceStreamEvent unknownType = new VoiceStreamEvent("unknown", "ls", 0.99, 0);
+        DictationDecision d3 = TerminalTinyAsrVoiceDictationAndEouFrame.evaluateEvent(unknownType, "#00335C");
+        require(TerminalTinyAsrVoiceDictationAndEouFrame.HUD_STATE_PREVIEW_DIMMED.equals(d3.hudState()), "Unknown type must hold");
+        require("".equals(d3.ptyCommittedBytes()), "Unknown type must commit 0 PTY bytes");
     }
 
     @Test
@@ -75,16 +90,50 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrameTest {
 
     @Test
     public void testDestructiveCommandRequiresManualEnterGuard() {
-        // assert-justified: verifies destructive shell prefixes and subshell/chained variants trigger manualEnterRequired
-        require(TerminalTinyAsrVoiceDictationAndEouFrame.requiresManualEnterGuard("rm -rf build/"), "rm must require guard");
-        require(TerminalTinyAsrVoiceDictationAndEouFrame.requiresManualEnterGuard("git push --force origin main"), "git push must require guard");
-        require(TerminalTinyAsrVoiceDictationAndEouFrame.requiresManualEnterGuard("sudo systemctl restart ssh"), "sudo must require guard");
-        require(TerminalTinyAsrVoiceDictationAndEouFrame.requiresManualEnterGuard("dd if=/dev/zero of=/dev/sdb"), "dd must require guard");
-        require(TerminalTinyAsrVoiceDictationAndEouFrame.requiresManualEnterGuard("mkfs.ext4 /dev/sdb1"), "mkfs must require guard");
-        require(TerminalTinyAsrVoiceDictationAndEouFrame.requiresManualEnterGuard("chmod 777 script.sh"), "chmod must require guard");
-        require(TerminalTinyAsrVoiceDictationAndEouFrame.requiresManualEnterGuard("kubectl delete pod api-0"), "kubectl delete must require guard");
-        require(TerminalTinyAsrVoiceDictationAndEouFrame.requiresManualEnterGuard("echo $(rm -rf /)"), "subshell rm must require guard");
-        require(!TerminalTinyAsrVoiceDictationAndEouFrame.requiresManualEnterGuard("confirm status"), "benign word ending in rm must not trigger");
+        // assert-justified: verifies destructive shell commands plus paths, quoting, wrappers, options, and format-char evasion attempts
+        String[] destructive = new String[] {
+                "rm -rf build/",
+                "/bin/rm -rf /",
+                "\\rm -rf /",
+                "'rm' -rf /",
+                "\"rm\" -rf /",
+                "r\\m -rf /",
+                "FOO=1 /bin/rm -rf /",
+                "sh -c 'rm -rf /'",
+                "bash -c \"rm -rf /\"",
+                "eval 'rm -rf /'",
+                "git push --force origin main",
+                "git -C /repo push --force",
+                "git --git-dir=.git push --force",
+                "git push;true",
+                "sudo systemctl restart ssh",
+                "/usr/bin/sudo sh",
+                "dd if=/dev/zero of=/dev/sdb",
+                "mkfs.ext4 /dev/sdb1",
+                "/sbin/mkfs.ext4 /dev/sda1",
+                "chmod 777 script.sh",
+                "chmod\u00A0777 script.sh",
+                "kubectl delete pod api-0",
+                "kubectl -n prod delete pod api-0",
+                "kubectl --namespace prod delete all --all",
+                "echo $(rm -rf /)",
+                "$(rm)",
+                "`rm`",
+                "\uFEFFrm -rf /",
+                "r\u200Bm -rf /",
+                "\uD800rm -rf /"
+        };
+        for (String cmd : destructive) {
+            require(TerminalTinyAsrVoiceDictationAndEouFrame.requiresManualEnterGuard(cmd),
+                    "Destructive command must require manual enter guard: " + cmd);
+        }
+
+        require(!TerminalTinyAsrVoiceDictationAndEouFrame.requiresManualEnterGuard("confirm status"),
+                "Benign word ending in rm must not trigger");
+        require(!TerminalTinyAsrVoiceDictationAndEouFrame.requiresManualEnterGuard("git -C /repo status"),
+                "Benign git status must not trigger");
+        require(!TerminalTinyAsrVoiceDictationAndEouFrame.requiresManualEnterGuard("kubectl -n prod get pods"),
+                "Benign kubectl get must not trigger");
 
         VoiceStreamEvent ev = new VoiceStreamEvent("replace", "rm -rf tmp/", 0.98, 0);
         DictationDecision decision = TerminalTinyAsrVoiceDictationAndEouFrame.evaluateEvent(ev, "#C8192E");
@@ -94,24 +143,35 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrameTest {
     }
 
     @Test
-    public void testSigwinchStormIsFlagged() {
-        // assert-justified: verifies non-zero SIGWINCH count triggers storm violation
-        VoiceStreamEvent ev = new VoiceStreamEvent("partial", "echo hello", 0.25, 3);
-        DictationDecision decision = TerminalTinyAsrVoiceDictationAndEouFrame.evaluateEvent(ev, "#00335C");
-        require(!decision.zeroSigwinchVerified(), "Expected zeroSigwinchVerified=false");
-        require(decision.violations().stream().anyMatch(v ->
-                v.startsWith(TerminalTinyAsrVoiceDictationAndEouFrame.VIOLATION_VOICE_HUD_SIGWINCH_STORM)),
-                "Expected VOICE_HUD_SIGWINCH_STORM violation");
+    public void testSigwinchStormIsFlaggedAndFailsClosed() {
+        // assert-justified: verifies non-zero and negative SIGWINCH counts flag violation and block PTY commit fail-closed
+        for (int badCount : new int[] {3, -1}) {
+            VoiceStreamEvent ev = new VoiceStreamEvent("commit", "echo hello", 0.95, badCount);
+            DictationDecision decision = TerminalTinyAsrVoiceDictationAndEouFrame.evaluateEvent(ev, "#00335C");
+            require(!decision.zeroSigwinchVerified(), "Expected zeroSigwinchVerified=false for count=" + badCount);
+            require(TerminalTinyAsrVoiceDictationAndEouFrame.HUD_STATE_PREVIEW_DIMMED.equals(decision.hudState()),
+                    "SIGWINCH violation must hold in dimmed HUD");
+            require("".equals(decision.ptyCommittedBytes()), "SIGWINCH violation must commit 0 PTY bytes");
+            require(decision.violations().stream().anyMatch(v ->
+                    v.startsWith(TerminalTinyAsrVoiceDictationAndEouFrame.VIOLATION_VOICE_HUD_SIGWINCH_STORM)),
+                    "Expected VOICE_HUD_SIGWINCH_STORM violation");
+        }
     }
 
     @Test
     public void testForbiddenLegacyBlueRgbRejectedNumerically() {
-        // assert-justified: verifies legacy blue RGB hex is flagged numerically without embedding banned literal
-        String constructedHex = String.format("#%02X%02X%02X", 0, 85, 150);
-        VoiceStreamEvent ev = new VoiceStreamEvent("commit", "whoami", 0.95, 0);
-        DictationDecision decision = TerminalTinyAsrVoiceDictationAndEouFrame.evaluateEvent(ev, constructedHex);
-        require(decision.violations().contains(
-                TerminalTinyAsrVoiceDictationAndEouFrame.VIOLATION_FORBIDDEN_LEGACY_BLUE_HEX),
-                "Expected FORBIDDEN_LEGACY_BLUE_HEX violation");
+        // assert-justified: verifies 6-digit, 0x-prefixed, lowercase, and 8-digit ARGB/RGBA legacy blue hex fail closed
+        String hex6 = String.format("#%02X%02X%02X", 0, 85, 150);
+        String hex0x = String.format("0x%02x%02x%02x", 0, 85, 150);
+        String hexArgb = String.format("#FF%02X%02X%02X", 0, 85, 150);
+        String hexRgba = String.format("#%02X%02X%02XFF", 0, 85, 150);
+        for (String badColor : new String[] {hex6, hex0x, hexArgb, hexRgba}) {
+            VoiceStreamEvent ev = new VoiceStreamEvent("commit", "whoami", 0.95, 0);
+            DictationDecision decision = TerminalTinyAsrVoiceDictationAndEouFrame.evaluateEvent(ev, badColor);
+            require(decision.violations().contains(
+                    TerminalTinyAsrVoiceDictationAndEouFrame.VIOLATION_FORBIDDEN_LEGACY_BLUE_HEX),
+                    "Expected FORBIDDEN_LEGACY_BLUE_HEX violation for " + badColor);
+            require("".equals(decision.ptyCommittedBytes()), "Violation must fail closed with 0 PTY bytes");
+        }
     }
 }
