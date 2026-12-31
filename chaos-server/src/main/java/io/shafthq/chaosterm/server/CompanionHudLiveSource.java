@@ -16,6 +16,13 @@ import java.nio.file.LinkOption;
 import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -27,6 +34,7 @@ import java.util.Set;
 public final class CompanionHudLiveSource {
 
     public static final String ENV_MCP_ALERT = "CHAOSTERM_MCP_POLICY_ALERT";
+    public static final String ENV_MCP_ALLOWLIST = "CHAOSTERM_MCP_POLICY_ALLOWLIST";
     public static final String ENV_LSP_HEAP = "CHAOSTERM_LSP_HEAP_ALERT";
     public static final String ENV_BROWSER_GUARD = "CHAOSTERM_BROWSER_GUARD_JSON";
     public static final String ENV_STATUS_FILE = "CHAOSTERM_COMPANION_STATUS_FILE";
@@ -46,10 +54,33 @@ public final class CompanionHudLiveSource {
 
     private CompanionHudLiveSource() {}
 
+    static final class McpPolicyFinding {
+        final String alert;
+        final String pkg;
+        final String scope;
+
+        McpPolicyFinding(String alert, String pkg, String scope) {
+            this.alert = alert;
+            this.pkg = CompanionHudAlerts.sanitizeMcpPackage(pkg);
+            this.scope = CompanionHudAlerts.normalizeMcpScope(scope);
+        }
+
+        static McpPolicyFinding none() {
+            return new McpPolicyFinding(null, "", "");
+        }
+    }
+
     public static CompanionHudAlerts.Snapshot read(Map<String, String> env) {
+        return read(env, Collections.emptySet());
+    }
+
+    public static CompanionHudAlerts.Snapshot read(
+            Map<String, String> env, Set<Long> managedSessionRootPids) {
         Map<String, String> safeEnv = env == null ? Map.of() : env;
         CompanionHudAlerts.Snapshot fileSnap = readStatusFile(safeEnv);
         String mcp = CompanionHudAlerts.normalizeMcpAlert(trimToEmpty(safeEnv.get(ENV_MCP_ALERT)));
+        String mcpPkg = "";
+        String mcpScope = "";
         Boolean lspOverride = parseBoolOverride(safeEnv.get(ENV_LSP_HEAP));
         BrowserGuardPillMapper.GuardSnapshot guard = parseGuardOverride(safeEnv.get(ENV_BROWSER_GUARD));
         CompanionHudAlerts.KernelSandbox kernel = CompanionHudAlerts.KernelSandbox.empty();
@@ -62,6 +93,8 @@ public final class CompanionHudLiveSource {
         if (fileSnap != null) {
             if (mcp == null) {
                 mcp = fileSnap.mcpPolicyAlert();
+                mcpPkg = fileSnap.mcpPolicyPackage();
+                mcpScope = fileSnap.mcpPolicyScope();
             }
             if (lspOverride == null) {
                 lspOverride = Boolean.valueOf(fileSnap.lspHeapAlert());
@@ -102,7 +135,12 @@ public final class CompanionHudLiveSource {
             }
         }
         if (mcp == null) {
-            mcp = scanMcpPolicyAlert();
+            Set<String> allowlist = parseMcpAllowlist(safeEnv.get(ENV_MCP_ALLOWLIST));
+            McpPolicyFinding finding =
+                    scanMcpPolicy(Path.of("/proc"), managedSessionRootPids, allowlist);
+            mcp = finding.alert;
+            mcpPkg = finding.pkg;
+            mcpScope = finding.scope;
         }
         boolean lsp = lspOverride != null ? lspOverride.booleanValue() : scanLspHeapAlert();
         if (guard == null) {
@@ -112,7 +150,8 @@ public final class CompanionHudLiveSource {
         if (acpOverride != null) {
             budget = new CompanionHudAlerts.UsageBudget(budget.pct(), acpOverride.intValue());
         }
-        return new CompanionHudAlerts.Snapshot(mcp, lsp, guard, kernel, cwv, bridge, dq, budget, stuck, tier);
+        return new CompanionHudAlerts.Snapshot(
+                mcp, lsp, guard, kernel, cwv, bridge, dq, budget, stuck, tier, mcpPkg, mcpScope);
     }
 
     public static MobileOverlayInspectors.Snapshot readOverlay(Map<String, String> env) {
@@ -270,11 +309,17 @@ public final class CompanionHudLiveSource {
     }
 
     static String scanMcpPolicyAlert() {
-        Path proc = Path.of("/proc");
-        if (!Files.isDirectory(proc)) {
-            return null;
+        return scanMcpPolicy(Path.of("/proc"), Collections.emptySet(), Collections.emptySet()).alert;
+    }
+
+    static McpPolicyFinding scanMcpPolicy(
+            Path proc, Set<Long> managedSessionRootPids, Set<String> allowlist) {
+        if (proc == null || !Files.isDirectory(proc)) {
+            return McpPolicyFinding.none();
         }
-        boolean unpinned = false;
+        Map<Long, List<Long>> childrenByParent = new HashMap<>();
+        List<Long> unpinnedPids = new ArrayList<>();
+        Map<Long, String> unpinnedPkgByPid = new HashMap<>();
         int scanned = 0;
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(proc)) {
             for (Path pidDir : stream) {
@@ -286,22 +331,123 @@ public final class CompanionHudLiveSource {
                     continue;
                 }
                 scanned++;
+                long pid;
+                try {
+                    pid = Long.parseLong(name);
+                } catch (NumberFormatException ignored) {
+                    continue;
+                }
                 String cmdline = readCmdline(pidDir.resolve("cmdline"));
                 if (cmdline.isEmpty()) {
                     continue;
                 }
                 String lower = cmdline.toLowerCase(Locale.ROOT);
                 if (looksCopyleft(lower)) {
-                    return CompanionHudAlerts.ALERT_COPYLEFT;
+                    return new McpPolicyFinding(CompanionHudAlerts.ALERT_COPYLEFT, "", "");
                 }
-                if (looksUnpinned(lower)) {
-                    unpinned = true;
+                long ppid = readPpid(pidDir.resolve("stat"));
+                if (ppid > 0L) {
+                    childrenByParent.computeIfAbsent(ppid, k -> new ArrayList<>()).add(pid);
+                }
+                String offendingPkg = findUnpinnedMcpPackage(cmdline, allowlist);
+                if (offendingPkg != null) {
+                    unpinnedPids.add(pid);
+                    unpinnedPkgByPid.put(pid, offendingPkg);
                 }
             }
         } catch (IOException ignored) {
-            return unpinned ? CompanionHudAlerts.ALERT_UNPINNED : null;
+            return resolveUnpinnedFinding(
+                    unpinnedPids, unpinnedPkgByPid, childrenByParent, managedSessionRootPids);
         }
-        return unpinned ? CompanionHudAlerts.ALERT_UNPINNED : null;
+        return resolveUnpinnedFinding(
+                unpinnedPids, unpinnedPkgByPid, childrenByParent, managedSessionRootPids);
+    }
+
+    private static McpPolicyFinding resolveUnpinnedFinding(
+            List<Long> unpinnedPids,
+            Map<Long, String> unpinnedPkgByPid,
+            Map<Long, List<Long>> childrenByParent,
+            Set<Long> managedSessionRootPids) {
+        if (unpinnedPids.isEmpty()) {
+            return McpPolicyFinding.none();
+        }
+        Set<Long> sessionPids = computeSessionTreePids(managedSessionRootPids, childrenByParent);
+        for (Long pid : unpinnedPids) {
+            if (sessionPids.contains(pid)) {
+                return new McpPolicyFinding(
+                        CompanionHudAlerts.ALERT_UNPINNED,
+                        unpinnedPkgByPid.getOrDefault(pid, ""),
+                        CompanionHudAlerts.SCOPE_SESSION);
+            }
+        }
+        Long hostPid = unpinnedPids.get(0);
+        return new McpPolicyFinding(
+                CompanionHudAlerts.ALERT_UNPINNED,
+                unpinnedPkgByPid.getOrDefault(hostPid, ""),
+                CompanionHudAlerts.SCOPE_HOST);
+    }
+
+    private static Set<Long> computeSessionTreePids(
+            Set<Long> roots, Map<Long, List<Long>> childrenByParent) {
+        if (roots == null || roots.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Set<Long> visited = new HashSet<>();
+        Deque<Long> queue = new ArrayDeque<>();
+        for (Long root : roots) {
+            if (root != null && root > 0L && visited.add(root)) {
+                queue.add(root);
+            }
+        }
+        while (!queue.isEmpty()) {
+            Long current = queue.poll();
+            List<Long> children = childrenByParent.get(current);
+            if (children == null) {
+                continue;
+            }
+            for (Long child : children) {
+                if (visited.size() >= MAX_PROC_SCAN) {
+                    return visited;
+                }
+                if (visited.add(child)) {
+                    queue.add(child);
+                }
+            }
+        }
+        return visited;
+    }
+
+    static Set<String> parseMcpAllowlist(String raw) {
+        String trimmed = trimToEmpty(raw);
+        if (trimmed.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Set<String> out = new HashSet<>();
+        String[] parts = trimmed.split(",");
+        for (String part : parts) {
+            String clean = CompanionHudAlerts.sanitizeMcpPackage(part);
+            if (!clean.isEmpty()) {
+                out.add(clean.toLowerCase(Locale.ROOT));
+            }
+        }
+        return out;
+    }
+
+    static boolean isAllowlisted(String sanitizedPkg, Set<String> allowlist) {
+        if (sanitizedPkg == null || sanitizedPkg.isEmpty() || allowlist == null || allowlist.isEmpty()) {
+            return false;
+        }
+        String lower = sanitizedPkg.toLowerCase(Locale.ROOT);
+        if (allowlist.contains(lower)) {
+            return true;
+        }
+        // Bare package name in allowlist (e.g., "chrome-devtools-mcp" or "@scope/pkg")
+        // matches any version/tag suffix (e.g., "chrome-devtools-mcp@latest").
+        int tagAt = lower.indexOf('@', lower.startsWith("@") ? 1 : 0);
+        if (tagAt > 0 && !lower.startsWith("git+https://")) {
+            return allowlist.contains(lower.substring(0, tagAt));
+        }
+        return false;
     }
 
     static boolean scanLspHeapAlert() {
@@ -487,25 +633,187 @@ public final class CompanionHudLiveSource {
                 || cmdline.contains("agpl-3.0");
     }
 
-    private static boolean looksUnpinned(String cmdline) {
-        if (cmdline.contains("@latest")) {
-            return true;
-        }
-        if (cmdline.contains("git+https://") && !cmdline.contains("@sha256:") && !hasGitCommitPin(cmdline)) {
-            return true;
-        }
-        return (cmdline.contains("uvx ") || cmdline.contains("npx ") || cmdline.startsWith("uvx") || cmdline.startsWith("npx"))
-                && cmdline.contains("@latest");
+    static boolean looksUnpinned(String cmdline) {
+        return findUnpinnedMcpPackage(cmdline, Collections.emptySet()) != null;
     }
 
-    private static boolean hasGitCommitPin(String cmdline) {
-        int at = cmdline.lastIndexOf('@');
-        if (at < 0 || at + 8 >= cmdline.length()) {
+    /**
+     * Inspects an argv/cmdline string and returns a sanitized offending package specifier ONLY
+     * when it is an actual unpinned MCP/package launcher invocation ({@code npx}, {@code npm exec},
+     * {@code uvx}, {@code pnpm dlx}, or {@code bunx}) with {@code @latest} or an unpinned
+     * {@code git+https://} specifier. Returns {@code null} when clean or allowlisted.
+     */
+    static String findUnpinnedMcpPackage(String cmdline, Set<String> allowlist) {
+        if (cmdline == null || cmdline.isEmpty()) {
+            return null;
+        }
+        List<String> tokens = splitWhitespaceTokens(cmdline);
+        int idx = skipEnvPrefix(tokens);
+        if (idx >= tokens.size()) {
+            return null;
+        }
+        String exe = executableBasename(tokens.get(idx)).toLowerCase(Locale.ROOT);
+        int argStart;
+        if ("npx".equals(exe) || "uvx".equals(exe) || "bunx".equals(exe)) {
+            argStart = idx + 1;
+        } else if ("npm".equals(exe)
+                && idx + 1 < tokens.size()
+                && "exec".equals(tokens.get(idx + 1).toLowerCase(Locale.ROOT))) {
+            argStart = idx + 2;
+        } else if ("pnpm".equals(exe)
+                && idx + 1 < tokens.size()
+                && "dlx".equals(tokens.get(idx + 1).toLowerCase(Locale.ROOT))) {
+            argStart = idx + 2;
+        } else {
+            return null;
+        }
+
+        boolean afterDoubleDash = false;
+        boolean sawPositionalSpec = false;
+        for (int i = argStart; i < tokens.size(); i++) {
+            String tok = tokens.get(i);
+            if (!afterDoubleDash && "--".equals(tok)) {
+                afterDoubleDash = true;
+                continue;
+            }
+            if (!afterDoubleDash && tok.startsWith("-")) {
+                String lowerFlag = tok.toLowerCase(Locale.ROOT);
+                if (lowerFlag.startsWith("--package=") || lowerFlag.startsWith("--from=")) {
+                    String val = tok.substring(tok.indexOf('=') + 1);
+                    String hit = checkUnpinnedSpecToken(val, allowlist);
+                    if (hit != null) {
+                        return hit;
+                    }
+                    continue;
+                }
+                if ("-p".equals(lowerFlag)
+                        || "--package".equals(lowerFlag)
+                        || "--from".equals(lowerFlag)) {
+                    if (i + 1 < tokens.size()) {
+                        String hit = checkUnpinnedSpecToken(tokens.get(++i), allowlist);
+                        if (hit != null) {
+                            return hit;
+                        }
+                    }
+                    continue;
+                }
+                continue;
+            }
+            if (!sawPositionalSpec) {
+                sawPositionalSpec = true;
+                return checkUnpinnedSpecToken(tok, allowlist);
+            }
+        }
+        return null;
+    }
+
+    private static String checkUnpinnedSpecToken(String rawSpec, Set<String> allowlist) {
+        if (rawSpec == null || rawSpec.isEmpty()) {
+            return null;
+        }
+        String lower = rawSpec.toLowerCase(Locale.ROOT);
+        boolean unpinnedLatest = lower.contains("@latest");
+        boolean unpinnedGit =
+                lower.startsWith("git+https://")
+                        && !lower.contains("@sha256:")
+                        && !hasGitCommitPin(lower);
+        if (!unpinnedLatest && !unpinnedGit) {
+            return null;
+        }
+        String sanitized = CompanionHudAlerts.sanitizeMcpPackage(rawSpec);
+        if (!sanitized.isEmpty() && isAllowlisted(sanitized, allowlist)) {
+            return null;
+        }
+        return sanitized;
+    }
+
+    private static List<String> splitWhitespaceTokens(String cmdline) {
+        List<String> tokens = new ArrayList<>();
+        int n = cmdline.length();
+        int i = 0;
+        while (i < n) {
+            while (i < n && Character.isWhitespace(cmdline.charAt(i))) {
+                i++;
+            }
+            if (i >= n) {
+                break;
+            }
+            int start = i;
+            while (i < n && !Character.isWhitespace(cmdline.charAt(i))) {
+                i++;
+            }
+            tokens.add(cmdline.substring(start, i));
+        }
+        return tokens;
+    }
+
+    private static int skipEnvPrefix(List<String> tokens) {
+        int i = 0;
+        while (i < tokens.size()) {
+            String base = executableBasename(tokens.get(i)).toLowerCase(Locale.ROOT);
+            if (!"env".equals(base)) {
+                break;
+            }
+            i++;
+            while (i < tokens.size()) {
+                String tok = tokens.get(i);
+                if ("--".equals(tok)) {
+                    i++;
+                    break;
+                }
+                if ("-u".equals(tok) || "-c".equals(tok) || "-S".equals(tok)) {
+                    i += 2;
+                    continue;
+                }
+                if (tok.startsWith("-") || isEnvAssignment(tok)) {
+                    i++;
+                    continue;
+                }
+                break;
+            }
+        }
+        return i;
+    }
+
+    private static boolean isEnvAssignment(String token) {
+        int eq = token.indexOf('=');
+        if (eq <= 0) {
+            return false;
+        }
+        char first = token.charAt(0);
+        if (!Character.isLetter(first) && first != '_') {
+            return false;
+        }
+        for (int i = 1; i < eq; i++) {
+            char c = token.charAt(i);
+            if (!Character.isLetterOrDigit(c) && c != '_') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String executableBasename(String token) {
+        if (token == null || token.isEmpty()) {
+            return "";
+        }
+        int slash = Math.max(token.lastIndexOf('/'), token.lastIndexOf('\\'));
+        return slash >= 0 ? token.substring(slash + 1) : token;
+    }
+
+    private static boolean hasGitCommitPin(String lowerGitSpec) {
+        int schemeEnd = lowerGitSpec.indexOf("://");
+        int pathStart = schemeEnd >= 0 ? lowerGitSpec.indexOf('/', schemeEnd + 3) : 0;
+        if (pathStart < 0) {
+            return false;
+        }
+        int at = lowerGitSpec.lastIndexOf('@');
+        if (at <= pathStart || at + 7 >= lowerGitSpec.length()) {
             return false;
         }
         int hex = 0;
-        for (int i = at + 1; i < cmdline.length(); i++) {
-            char c = cmdline.charAt(i);
+        for (int i = at + 1; i < lowerGitSpec.length(); i++) {
+            char c = lowerGitSpec.charAt(i);
             if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
                 hex++;
             } else {
@@ -513,6 +821,45 @@ public final class CompanionHudLiveSource {
             }
         }
         return hex >= 7;
+    }
+
+    private static long readPpid(Path statPath) {
+        try {
+            if (!Files.isReadable(statPath)) {
+                return 0L;
+            }
+            String text = Files.readString(statPath, StandardCharsets.US_ASCII);
+            int closeParen = text.lastIndexOf(')');
+            if (closeParen < 0 || closeParen + 2 >= text.length()) {
+                return 0L;
+            }
+            // Format after ") ": "<state> <ppid> ..."
+            int i = closeParen + 1;
+            while (i < text.length() && text.charAt(i) == ' ') {
+                i++;
+            }
+            // Skip state char
+            while (i < text.length() && text.charAt(i) != ' ') {
+                i++;
+            }
+            while (i < text.length() && text.charAt(i) == ' ') {
+                i++;
+            }
+            long ppid = 0L;
+            int digits = 0;
+            while (i < text.length()) {
+                char c = text.charAt(i);
+                if (c < '0' || c > '9') {
+                    break;
+                }
+                ppid = ppid * 10L + (c - '0');
+                digits++;
+                i++;
+            }
+            return digits > 0 ? ppid : 0L;
+        } catch (IOException ignored) {
+            return 0L;
+        }
     }
 
     private static boolean looksLanguageServer(String cmdline) {

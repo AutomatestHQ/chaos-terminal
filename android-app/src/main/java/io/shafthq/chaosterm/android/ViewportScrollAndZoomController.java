@@ -309,6 +309,7 @@ final class ViewportScrollAndZoomController {
     private boolean pendingFrameWasUnmeasured = false;
     private boolean pendingFrameWidthChanged = false;
     private boolean pendingFrameHeightOnlyChanged = false;
+    private boolean suppressZeroSigwinchHeaderResize = false;
     private boolean heightSettleResizePending = false;
     private final Runnable settledHeightResizeRunnable =
             new Runnable() {
@@ -502,6 +503,11 @@ final class ViewportScrollAndZoomController {
         heightSettleResizePending = true;
         mainHandler.removeCallbacks(settledHeightResizeRunnable);
         mainHandler.postDelayed(settledHeightResizeRunnable, HEIGHT_ONLY_RESIZE_DEBOUNCE_MS);
+    }
+
+    void suppressNextHeaderHeightResizeForZeroSigwinchPill() {
+        suppressZeroSigwinchHeaderResize = true;
+        cancelPendingHeightOnlyResize();
     }
 
     void cancelPendingHeightOnlyResize() {
@@ -1401,6 +1407,15 @@ final class ViewportScrollAndZoomController {
                     (viewportFrame != null && viewportFrame.getHeight() > 0)
                             ? viewportFrame.getHeight()
                             : (terminalListView != null ? terminalListView.getHeight() : 0);
+            if (suppressZeroSigwinchHeaderResize) {
+                suppressZeroSigwinchHeaderResize = false;
+                if (rawFrameH > 0) {
+                    stableNonImeFrameHeightPx = rawFrameH;
+                }
+                cancelPendingHeightOnlyResize();
+                syncJumpPillUi();
+                return;
+            }
             boolean shouldResizePty =
                     shouldTriggerDebouncedPtyHeightResize(
                             false,

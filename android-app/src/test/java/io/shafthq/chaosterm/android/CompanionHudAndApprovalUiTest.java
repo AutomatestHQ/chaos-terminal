@@ -180,6 +180,54 @@ public final class CompanionHudAndApprovalUiTest {
         }
     }
 
+    @Test
+    public void mcpUnpinnedInspectorDismissAndNonOccludingHeaderDockPreserveZeroSigwinch()
+            throws Exception {
+        CompanionHudAlerts.Snapshot snap =
+                CompanionHudAlerts.parseStatusJson(
+                        "{\"mcp_policy_alert\":\"UNPINNED_GIT_OR_LATEST\","
+                                + "\"mcp_policy_package\":\"chrome-devtools-mcp@latest\","
+                                + "\"mcp_policy_scope\":\"host\"}");
+        String body = CompanionHudAlerts.formatMcpUnpinnedInspector(snap);
+        Assertions.assertThat(body).contains("MCP-UNPINNED");
+        Assertions.assertThat(body).contains("chrome-devtools-mcp@latest");
+        Assertions.assertThat(body).contains("outside ChaosTerminal sessions");
+        Assertions.assertThat(body).contains("unreviewed updates");
+        Assertions.assertThat(body).contains("Pin an explicit version or commit SHA");
+        Assertions.assertThat(CompanionHudAlerts.emitsSigwinch()).isFalse();
+
+        String pill =
+                readAndroidSource("src/main/java/io/shafthq/chaosterm/android/StatusPillOverlay.java");
+        Assertions.assertThat(pill.contains("public void attachToHeaderSlot(")).isTrue();
+        Assertions.assertThat(pill.contains("TerminalUiKit.MIN_TOUCH_TARGET_DP")).isTrue();
+        Assertions.assertThat(pill.contains("TypedValue.COMPLEX_UNIT_SP, 11f")).isTrue();
+        Assertions.assertThat(pill.contains("new InsetDrawable(pillBg")).isTrue();
+        Assertions.assertThat(pill.contains("emitsSigwinch()")).isTrue();
+        Assertions.assertThat(pill.contains("return false;")).isTrue();
+
+        String viewport =
+                readAndroidSource(
+                        "src/main/java/io/shafthq/chaosterm/android/ViewportScrollAndZoomController.java");
+        Assertions.assertThat(viewport.contains("void suppressNextHeaderHeightResizeForZeroSigwinchPill()")).isTrue();
+        Assertions.assertThat(viewport.contains("suppressZeroSigwinchHeaderResize")).isTrue();
+
+        String inspector =
+                readAndroidSource("src/main/java/io/shafthq/chaosterm/android/OverlayInspectorSheet.java");
+        Assertions.assertThat(inspector.contains("CompanionHudAlerts.formatMcpUnpinnedInspector")).isTrue();
+        Assertions.assertThat(inspector.contains("\"Dismiss (this session)\"")).isTrue();
+        Assertions.assertThat(inspector.contains("TerminalUiKit.MIN_TOUCH_TARGET_DP")).isTrue();
+        Assertions.assertThat(inspector.contains("liveOnDismissMcpUnpinned")).isTrue();
+        Assertions.assertThat(inspector.contains("sheet.show()")).isFalse();
+        Assertions.assertThat(OverlayInspectorSheet.emitsSigwinch()).isFalse();
+
+        String main = readAndroidSource("src/main/java/io/shafthq/chaosterm/android/MainActivity.java");
+        Assertions.assertThat(main.contains("statusPillOverlay.attachToHeaderSlot(")).isTrue();
+        Assertions.assertThat(main.contains("suppressNextHeaderHeightResizeForZeroSigwinchPill()")).isTrue();
+        Assertions.assertThat(main.contains("dismissedMcpAlertsBySession")).isTrue();
+        Assertions.assertThat(main.contains("dismissMcpUnpinnedForCurrentSession")).isTrue();
+        Assertions.assertThat(main.contains("CompanionHudAlerts.formatMcpUnpinnedInspector")).isTrue();
+    }
+
     private static double contrastRatio(int argb1, int argb2) {
         double l1 = relativeLuminance(argb1);
         double l2 = relativeLuminance(argb2);

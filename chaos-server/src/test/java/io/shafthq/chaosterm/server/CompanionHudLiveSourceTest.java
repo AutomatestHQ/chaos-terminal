@@ -334,6 +334,118 @@ public final class CompanionHudLiveSourceTest {
         Assertions.assertThat(preserved.usageBudget().quotaExhausted()).isTrue();
     }
 
+    @Test
+    public void looksUnpinnedMatchesOnlyActualMcpLaunchersAndEliminatesFalsePositives() {
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("npx -y chrome-devtools-mcp@latest --port 9222", java.util.Set.of()))
+                .isEqualTo("chrome-devtools-mcp@latest");
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("/usr/bin/npx --yes @modelcontextprotocol/server-filesystem@latest /tmp", java.util.Set.of()))
+                .isEqualTo("@modelcontextprotocol/server-filesystem@latest");
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("env FOO=bar npm exec -- @scope/mcp@latest", java.util.Set.of()))
+                .isEqualTo("@scope/mcp@latest");
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("uvx mcp-server@latest", java.util.Set.of()))
+                .isEqualTo("mcp-server@latest");
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("uvx --from git+https://github.com/org/repo.git my-mcp", java.util.Set.of()))
+                .isEqualTo("git+https://github.com/org/repo.git");
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("pnpm dlx foo-mcp@latest", java.util.Set.of()))
+                .isEqualTo("foo-mcp@latest");
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("bunx bar-mcp@latest", java.util.Set.of()))
+                .isEqualTo("bar-mcp@latest");
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("npx --package=opt-pkg@latest my-bin", java.util.Set.of()))
+                .isEqualTo("opt-pkg@latest");
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("npx -p opt-pkg@latest my-bin", java.util.Set.of()))
+                .isEqualTo("opt-pkg@latest");
+        // Hex-looking git userinfo must NOT be mistaken for a commit pin, and userinfo must be stripped
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("npx git+https://deadbeef@github.com/org/repo.git", java.util.Set.of()))
+                .isEqualTo("git+https://github.com/org/repo.git");
+
+        // False positives that previously triggered MCP-UNPINNED must stay clean
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("echo chrome-devtools-mcp@latest")).isFalse();
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("grep -rn @latest src/")).isFalse();
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("vim README.md @latest")).isFalse();
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("bash -c echo npx foo@latest")).isFalse();
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("npm install foo@latest")).isFalse();
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("pnpm add foo@latest")).isFalse();
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("npx -y chrome-devtools-mcp@1.2.3")).isFalse();
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("npx -y chrome-devtools-mcp@1.2.3 --docs foo@latest")).isFalse();
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("npx git+https://github.com/org/repo.git@abc1234")).isFalse();
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("uvx --from=git+https://github.com/org/repo.git@sha256:0123456789abcdef my-mcp")).isFalse();
+    }
+
+    @Test
+    public void scanMcpPolicyDistinguishesSessionVsHostAppliesAllowlistAndStripsPaths() throws Exception {
+        Path proc = Files.createTempDirectory("chaosterm-fake-proc");
+        // Shell PID 100 (managed session root) -> child 101 (npx unpinned inside session)
+        writeFakeProc(proc, 100, 1, "bash", "bash");
+        writeFakeProc(proc, 101, 100, "npx", "npx\0-y\0session-mcp@latest\0");
+        // Unrelated host PID 200 -> child 201 (npx unpinned on host)
+        writeFakeProc(proc, 200, 1, "ide", "ide");
+        writeFakeProc(proc, 201, 200, "npx", "npx\0-y\0chrome-devtools-mcp@latest\0");
+        // Noise process mentioning @latest (must be ignored)
+        writeFakeProc(proc, 300, 1, "grep", "grep\0-rn\0@latest\0/home/secret\0");
+
+        CompanionHudLiveSource.McpPolicyFinding sessionHit =
+                CompanionHudLiveSource.scanMcpPolicy(proc, java.util.Set.of(100L), java.util.Set.of());
+        Assertions.assertThat(sessionHit.alert).isEqualTo(CompanionHudAlerts.ALERT_UNPINNED);
+        Assertions.assertThat(sessionHit.pkg).isEqualTo("session-mcp@latest");
+        Assertions.assertThat(sessionHit.scope).isEqualTo(CompanionHudAlerts.SCOPE_SESSION);
+
+        // Allowlisting session-mcp@latest leaves the host process surfaced with scope="host"
+        java.util.Set<String> allowSession = CompanionHudLiveSource.parseMcpAllowlist("session-mcp@latest,*,/bad/path,--flag");
+        CompanionHudLiveSource.McpPolicyFinding hostHit =
+                CompanionHudLiveSource.scanMcpPolicy(proc, java.util.Set.of(100L), allowSession);
+        Assertions.assertThat(hostHit.alert).isEqualTo(CompanionHudAlerts.ALERT_UNPINNED);
+        Assertions.assertThat(hostHit.pkg).isEqualTo("chrome-devtools-mcp@latest");
+        Assertions.assertThat(hostHit.scope).isEqualTo(CompanionHudAlerts.SCOPE_HOST);
+
+        // Bare package name in allowlist suppresses any @tag suffix
+        java.util.Set<String> allowBoth = CompanionHudLiveSource.parseMcpAllowlist("session-mcp,chrome-devtools-mcp");
+        CompanionHudLiveSource.McpPolicyFinding clean =
+                CompanionHudLiveSource.scanMcpPolicy(proc, java.util.Set.of(100L), allowBoth);
+        Assertions.assertThat(clean.alert).isNull();
+        Assertions.assertThat(clean.pkg).isEmpty();
+        Assertions.assertThat(clean.scope).isEmpty();
+
+        // Filesystem path token flags unpinned with empty sanitized package (zero path leakage)
+        Path pathProc = Files.createTempDirectory("chaosterm-path-proc");
+        writeFakeProc(pathProc, 400, 1, "npx", "npx\0-y\0/home/alice/secret-mcp@latest\0");
+        CompanionHudLiveSource.McpPolicyFinding pathHit =
+                CompanionHudLiveSource.scanMcpPolicy(pathProc, java.util.Set.of(), java.util.Set.of());
+        Assertions.assertThat(pathHit.alert).isEqualTo(CompanionHudAlerts.ALERT_UNPINNED);
+        Assertions.assertThat(pathHit.pkg).isEmpty();
+        Assertions.assertThat(pathHit.scope).isEqualTo(CompanionHudAlerts.SCOPE_HOST);
+    }
+
+    @Test
+    public void statusFilePreservesMcpPackageAndScopeMetadata() throws Exception {
+        Path root = Files.createTempDirectory("chaosterm-mcp-meta-root");
+        Path inside = root.resolve("companion-status.json");
+        Files.writeString(
+                inside,
+                "{\"mcp_policy_alert\":\"UNPINNED_GIT_OR_LATEST\","
+                        + "\"mcp_policy_package\":\"chrome-devtools-mcp@latest\","
+                        + "\"mcp_policy_scope\":\"session\"}",
+                StandardCharsets.UTF_8);
+        CompanionHudAlerts.Snapshot snap =
+                CompanionHudLiveSource.read(
+                        isolated(
+                                CompanionHudLiveSource.ENV_STATUS_ROOT,
+                                root.toAbsolutePath().toString(),
+                                CompanionHudLiveSource.ENV_STATUS_FILE,
+                                inside.toAbsolutePath().toString()),
+                        java.util.Set.of());
+        Assertions.assertThat(snap.mcpPolicyAlert()).isEqualTo(CompanionHudAlerts.ALERT_UNPINNED);
+        Assertions.assertThat(snap.mcpPolicyPackage()).isEqualTo("chrome-devtools-mcp@latest");
+        Assertions.assertThat(snap.mcpPolicyScope()).isEqualTo(CompanionHudAlerts.SCOPE_SESSION);
+    }
+
+    private static void writeFakeProc(Path proc, int pid, int ppid, String comm, String cmdline)
+            throws Exception {
+        Path dir = proc.resolve(Integer.toString(pid));
+        Files.createDirectories(dir);
+        Files.writeString(dir.resolve("cmdline"), cmdline, StandardCharsets.US_ASCII);
+        Files.writeString(dir.resolve("stat"), pid + " (" + comm + ") S " + ppid + " 1 1 0\n", StandardCharsets.US_ASCII);
+    }
+
     private static Map<String, String> isolated(String... kv) {
         Map<String, String> env = new HashMap<String, String>();
         env.put(CompanionHudLiveSource.ENV_CONTROL_STATUS_FILE, "/no/such/chaosterm-control-hud.json");

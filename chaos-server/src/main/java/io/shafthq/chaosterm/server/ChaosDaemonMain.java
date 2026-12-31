@@ -1017,6 +1017,14 @@ public final class ChaosDaemonMain {
         long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs);
         String mcpJson =
                 hud.mcpPolicyAlert() == null ? "null" : "\"" + hud.mcpPolicyAlert() + "\"";
+        String mcpPkgJson =
+                hud.mcpPolicyPackage().isEmpty()
+                        ? ""
+                        : ",\"mcp_policy_package\":\"" + hud.mcpPolicyPackage() + "\"";
+        String mcpScopeJson =
+                hud.mcpPolicyScope().isEmpty()
+                        ? ""
+                        : ",\"mcp_policy_scope\":\"" + hud.mcpPolicyScope() + "\"";
         String stuckPattern = hud.stuckDetector().pattern() == null ? "" : hud.stuckDetector().pattern();
         String tier = hud.isolationTier() == null ? "" : hud.isolationTier();
         String json =
@@ -1036,6 +1044,8 @@ public final class ChaosDaemonMain {
                         + sessionCount
                         + ",\"mcp_policy_alert\":"
                         + mcpJson
+                        + mcpPkgJson
+                        + mcpScopeJson
                         + ",\"lsp_heap_alert\":"
                         + hud.lspHeapAlert()
                         + ",\"browser_guard\":{\"domain_blocks\":"
@@ -1757,7 +1767,7 @@ public final class ChaosDaemonMain {
             retroStore.recordInfo("DAEMON", "LISTENER_ACTIVE", "mTLS port=" + wsServer.boundPort());
             maybeHopControlRelay(serverIdentity, out, err);
             maybeStartStreamingLeaseHud(wsServer, stopping);
-            maybeStartCompanionHud(wsServer, stopping);
+            maybeStartCompanionHud(wsServer, ptyManager, stopping);
             maybeStartLiveCompanion(wsServer, stopping, liveBridge, err);
 
             final MtlsWebSocketServer serverRef = wsServer;
@@ -2645,7 +2655,7 @@ public final class ChaosDaemonMain {
     }
 
     private static void maybeStartCompanionHud(
-            MtlsWebSocketServer wsServer, AtomicBoolean stopping) {
+            MtlsWebSocketServer wsServer, PtySessionManager ptyManager, AtomicBoolean stopping) {
         final Map<String, String> env = System.getenv();
         Thread hud = new Thread(() -> {
             TransportRetryPolicy retry = new TransportRetryPolicy();
@@ -2653,7 +2663,9 @@ public final class ChaosDaemonMain {
             while (!stopping.get()) {
                 long now = System.currentTimeMillis();
                 CompanionHudLiveSource.pingKeepAlive(env, retry, now);
-                CompanionHudAlerts.Snapshot snap = CompanionHudLiveSource.read(env);
+                Set<Long> sessionRootPids =
+                        ptyManager == null ? Set.of() : ptyManager.activeSessionRootPids();
+                CompanionHudAlerts.Snapshot snap = CompanionHudLiveSource.read(env, sessionRootPids);
                 MobileOverlayInspectors.Snapshot overlay = CompanionHudLiveSource.readOverlay(env);
                 boolean visible = snap.visible() || overlay.visible();
                 if (visible || publishedVisible) {
