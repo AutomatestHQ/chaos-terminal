@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Zero-SIGWINCH companion HUD snapshot: MCP policy, LSP heap, and browser-guard pills.
@@ -27,9 +28,18 @@ public final class CompanionHudAlerts {
     public static final int ACP_QUOTA_ERROR_CODE = -32003;
     public static final String PILL_STUCK = "STUCK";
     public static final String PILL_TIER = "TIER";
+    public static final String SCOPE_SESSION = "session";
+    public static final String SCOPE_HOST = "host";
     public static final String TONE_RED = "red";
     public static final String TONE_GREEN = "green";
     public static final int MAX_JSON_CHARS = 4_096;
+    public static final int MAX_MCP_PACKAGE_CHARS = 80;
+    private static final Pattern MCP_PKG_SCOPED =
+            Pattern.compile("^@[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(?:@[A-Za-z0-9._:+-]+)?$");
+    private static final Pattern MCP_PKG_UNSCOPED =
+            Pattern.compile("^[A-Za-z0-9._-]+(?:@[A-Za-z0-9._:+-]+)?$");
+    private static final Pattern MCP_PKG_GIT_HTTPS =
+            Pattern.compile("^git\\+https://[A-Za-z0-9._-]+(?::[0-9]{1,5})?(?:/[A-Za-z0-9._-]+){1,3}(?:@[A-Za-z0-9._:+-]+)?$");
 
     public record KernelSandbox(boolean active, int violations, boolean usernsReady) {
         public KernelSandbox {
@@ -83,7 +93,9 @@ public final class CompanionHudAlerts {
             DurableQueue durableQueue,
             UsageBudget usageBudget,
             StuckDetector stuckDetector,
-            String isolationTier) {
+            String isolationTier,
+            String mcpPolicyPackage,
+            String mcpPolicyScope) {
         public Snapshot {
             mcpPolicyAlert = normalizeMcpAlert(mcpPolicyAlert);
             browserGuard =
@@ -97,19 +109,37 @@ public final class CompanionHudAlerts {
             usageBudget = usageBudget == null ? UsageBudget.empty() : usageBudget;
             stuckDetector = stuckDetector == null ? StuckDetector.empty() : stuckDetector;
             isolationTier = normalizeTier(isolationTier);
+            mcpPolicyPackage = sanitizeMcpPackage(mcpPolicyPackage);
+            mcpPolicyScope = normalizeMcpScope(mcpPolicyScope);
+        }
+
+        public Snapshot(
+                String mcpPolicyAlert,
+                boolean lspHeapAlert,
+                BrowserGuardPillMapper.GuardSnapshot browserGuard,
+                KernelSandbox kernelSandbox,
+                CwvLast cwvLast,
+                MobileBridge mobileBridge,
+                DurableQueue durableQueue,
+                UsageBudget usageBudget,
+                StuckDetector stuckDetector,
+                String isolationTier) {
+            this(mcpPolicyAlert, lspHeapAlert, browserGuard,
+                    kernelSandbox, cwvLast, mobileBridge,
+                    durableQueue, usageBudget, stuckDetector, isolationTier, "", "");
         }
 
         public Snapshot(String mcpPolicyAlert, boolean lspHeapAlert,
                 BrowserGuardPillMapper.GuardSnapshot browserGuard) {
             this(mcpPolicyAlert, lspHeapAlert, browserGuard,
                     KernelSandbox.empty(), CwvLast.empty(), MobileBridge.empty(),
-                    DurableQueue.empty(), UsageBudget.empty(), StuckDetector.empty(), "");
+                    DurableQueue.empty(), UsageBudget.empty(), StuckDetector.empty(), "", "", "");
         }
 
         public static Snapshot empty() {
             return new Snapshot(null, false, BrowserGuardPillMapper.GuardSnapshot.empty(),
                     KernelSandbox.empty(), CwvLast.empty(), MobileBridge.empty(),
-                    DurableQueue.empty(), UsageBudget.empty(), StuckDetector.empty(), "");
+                    DurableQueue.empty(), UsageBudget.empty(), StuckDetector.empty(), "", "", "");
         }
 
         public boolean visible() {
@@ -163,7 +193,9 @@ public final class CompanionHudAlerts {
         UsageBudget budget = parseBudget(map.get("usage_budget"), map);
         StuckDetector stuck = parseStuck(map.get("stuck_detector"));
         String tier = normalizeTier(stringField(map, "isolation_tier", "isolationTier"));
-        return new Snapshot(mcp, lsp, BrowserGuardPillMapper.parse(guard), kernel, cwv, bridge, dq, budget, stuck, tier);
+        String mcpPkg = sanitizeMcpPackage(stringField(map, "mcp_policy_package", "mcpPolicyPackage"));
+        String mcpScope = normalizeMcpScope(stringField(map, "mcp_policy_scope", "mcpPolicyScope"));
+        return new Snapshot(mcp, lsp, BrowserGuardPillMapper.parse(guard), kernel, cwv, bridge, dq, budget, stuck, tier, mcpPkg, mcpScope);
     }
 
     public static String toJson(Snapshot snapshot) {
@@ -203,6 +235,14 @@ public final class CompanionHudAlerts {
         sb.append("}");
         sb.append(",\"isolation_tier\":");
         appendJsonString(sb, snap.isolationTier());
+        if (!snap.mcpPolicyPackage().isEmpty()) {
+            sb.append(",\"mcp_policy_package\":");
+            appendJsonString(sb, snap.mcpPolicyPackage());
+        }
+        if (!snap.mcpPolicyScope().isEmpty()) {
+            sb.append(",\"mcp_policy_scope\":");
+            appendJsonString(sb, snap.mcpPolicyScope());
+        }
         sb.append("}");
         return sb.toString();
     }
@@ -319,6 +359,188 @@ public final class CompanionHudAlerts {
             return trimmed;
         }
         return null;
+    }
+
+    public static String normalizeMcpScope(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String trimmed = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        if (SCOPE_SESSION.equals(trimmed) || SCOPE_HOST.equals(trimmed)) {
+            return trimmed;
+        }
+        return "";
+    }
+
+    /**
+     * Strictly sanitizes an MCP package specifier for HUD/inspector display:
+     * allows only {@code [A-Za-z0-9@._/+:-]} bounded to {@value #MAX_MCP_PACKAGE_CHARS} chars,
+     * strips git URL userinfo/query/fragment, and rejects flags, filesystem paths, and secrets.
+     */
+    public static String sanitizeMcpPackage(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String candidate = raw.trim();
+        if (candidate.isEmpty() || candidate.charAt(0) == '-') {
+            return "";
+        }
+        String lower = candidate.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("git+https://")) {
+            candidate = stripGitUrlSecrets(candidate);
+            if (candidate.isEmpty()) {
+                return "";
+            }
+            if (candidate.length() > MAX_MCP_PACKAGE_CHARS
+                    || candidate.indexOf("..") >= 0
+                    || !MCP_PKG_GIT_HTTPS.matcher(candidate).matches()) {
+                return "";
+            }
+            String afterScheme = candidate.substring("git+https://".length());
+            String redactedTail = SensitiveTokenRedactor.redact(afterScheme);
+            return afterScheme.equals(redactedTail) ? candidate : "";
+        } else {
+            if (candidate.length() > MAX_MCP_PACKAGE_CHARS
+                    || candidate.indexOf("..") >= 0
+                    || candidate.indexOf("://") >= 0
+                    || candidate.indexOf('\\') >= 0
+                    || candidate.indexOf('?') >= 0
+                    || candidate.indexOf('#') >= 0
+                    || candidate.indexOf('=') >= 0
+                    || candidate.startsWith("/")
+                    || candidate.startsWith("./")
+                    || candidate.startsWith("~")) {
+                return "";
+            }
+            boolean matchesScoped = MCP_PKG_SCOPED.matcher(candidate).matches();
+            boolean matchesUnscoped = !matchesScoped && MCP_PKG_UNSCOPED.matcher(candidate).matches();
+            if (!matchesScoped && !matchesUnscoped) {
+                return "";
+            }
+        }
+        String redacted = SensitiveTokenRedactor.redact(candidate);
+        return candidate.equals(redacted) ? candidate : "";
+    }
+
+    private static String stripGitUrlSecrets(String raw) {
+        String prefix = raw.substring(0, "git+https://".length()).toLowerCase(java.util.Locale.ROOT);
+        String rest = raw.substring("git+https://".length());
+        int q = rest.indexOf('?');
+        if (q >= 0) {
+            rest = rest.substring(0, q);
+        }
+        int frag = rest.indexOf('#');
+        if (frag >= 0) {
+            rest = rest.substring(0, frag);
+        }
+        int firstSlash = rest.indexOf('/');
+        if (firstSlash <= 0) {
+            return "";
+        }
+        String authority = rest.substring(0, firstSlash);
+        int userAt = authority.lastIndexOf('@');
+        if (userAt >= 0) {
+            authority = authority.substring(userAt + 1);
+        }
+        if (authority.isEmpty()) {
+            return "";
+        }
+        return prefix + authority + rest.substring(firstSlash);
+    }
+
+    public static String formatMcpUnpinnedExplanation() {
+        return "An MCP server launcher is running with an unpinned @latest or unpinned git+https:// ref, "
+                + "which can silently pull unreviewed updates.";
+    }
+
+    public static String formatMcpUnpinnedRemediation() {
+        return "Pin an explicit version or commit SHA, or allowlist if host-managed.";
+    }
+
+    public static String formatMcpUnpinnedInspector(Snapshot snapshot) {
+        if (snapshot == null || !ALERT_UNPINNED.equals(snapshot.mcpPolicyAlert())) {
+            return "";
+        }
+        return PILL_MCP_UNPINNED + formatMcpUnpinnedScopeSuffix(snapshot)
+                + '\n' + formatMcpUnpinnedDetails(snapshot);
+    }
+
+    /**
+     * Body copy for inspector cards that already render {@link #PILL_MCP_UNPINNED} as the heading.
+     */
+    public static String formatMcpUnpinnedDetails(Snapshot snapshot) {
+        if (snapshot == null || !ALERT_UNPINNED.equals(snapshot.mcpPolicyAlert())) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(256);
+        if (SCOPE_SESSION.equals(snapshot.mcpPolicyScope())) {
+            sb.append("Scope: session (inside ChaosTerminal)\n");
+        } else if (SCOPE_HOST.equals(snapshot.mcpPolicyScope())) {
+            sb.append("Scope: host (outside ChaosTerminal sessions)\n");
+        }
+        sb.append(formatMcpUnpinnedExplanation());
+        if (!snapshot.mcpPolicyPackage().isEmpty()) {
+            sb.append("\nPackage: ").append(snapshot.mcpPolicyPackage());
+        }
+        sb.append("\nFix: ").append(formatMcpUnpinnedRemediation());
+        return sb.toString();
+    }
+
+    private static String formatMcpUnpinnedScopeSuffix(Snapshot snapshot) {
+        if (SCOPE_SESSION.equals(snapshot.mcpPolicyScope())) {
+            return " · Scope: session (inside ChaosTerminal)";
+        }
+        if (SCOPE_HOST.equals(snapshot.mcpPolicyScope())) {
+            return " · Scope: host (outside ChaosTerminal sessions)";
+        }
+        return "";
+    }
+
+    public static String dismissKeyForMcpUnpinned(Snapshot snapshot) {
+        if (snapshot == null || !ALERT_UNPINNED.equals(snapshot.mcpPolicyAlert())) {
+            return "";
+        }
+        return PILL_MCP_UNPINNED + "|" + snapshot.mcpPolicyScope() + "|" + snapshot.mcpPolicyPackage();
+    }
+
+    /**
+     * Scopes dismissal globally for {@link #SCOPE_HOST} advisories (so tab switches never
+     * resurrect a dismissed host warning) and per session for {@link #SCOPE_SESSION} alerts.
+     */
+    public static String scopedDismissKeyForMcpUnpinned(String sessionId, Snapshot snapshot) {
+        String alertKey = dismissKeyForMcpUnpinned(snapshot);
+        if (alertKey.isEmpty()) {
+            return "";
+        }
+        if (SCOPE_HOST.equals(snapshot.mcpPolicyScope())) {
+            return SCOPE_HOST + "|" + alertKey;
+        }
+        String sid = (sessionId == null || sessionId.isEmpty()) ? "__global__" : sessionId;
+        return sid + "|" + alertKey;
+    }
+
+    public static Snapshot withoutMcpAlert(Snapshot snapshot) {
+        if (snapshot == null) {
+            return Snapshot.empty();
+        }
+        if (snapshot.mcpPolicyAlert() == null
+                && snapshot.mcpPolicyPackage().isEmpty()
+                && snapshot.mcpPolicyScope().isEmpty()) {
+            return snapshot;
+        }
+        return new Snapshot(
+                null,
+                snapshot.lspHeapAlert(),
+                snapshot.browserGuard(),
+                snapshot.kernelSandbox(),
+                snapshot.cwvLast(),
+                snapshot.mobileBridge(),
+                snapshot.durableQueue(),
+                snapshot.usageBudget(),
+                snapshot.stuckDetector(),
+                snapshot.isolationTier(),
+                "",
+                "");
     }
 
     static String normalizeTier(String raw) {

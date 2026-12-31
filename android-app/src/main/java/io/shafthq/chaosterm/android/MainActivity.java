@@ -147,6 +147,8 @@ public final class MainActivity extends Activity
     private String lastCompanionPillLabel = "";
     private String lastCompanionHudLabel = "";
     private String lastOverlayPillLabel = "";
+    private CompanionHudAlerts.Snapshot lastCompanionSnapshot = CompanionHudAlerts.Snapshot.empty();
+    private final Set<String> dismissedMcpAlertsBySession = new HashSet<>();
     private MobileOverlayInspectors.Snapshot lastOverlaySnapshot = MobileOverlayInspectors.Snapshot.empty();
     private Dialog overlayInspectorDialog = null;
     private String lastCompanionTone = "";
@@ -1524,7 +1526,15 @@ public final class MainActivity extends Activity
         chromeViews.updateResponsiveRailPlacement(cfg, verticalTabDrawer);
         keyDockController.updatePrimaryKeyStripFlexWeights(cfg);
         statusPillOverlay = new StatusPillOverlay(this, currentPalette());
-        statusPillOverlay.attach(workspaceOverlayRoot);
+        viewportController.setZeroSigwinchHeaderHeightProvider(statusPillOverlay::headerSlotHeightPx);
+        statusPillOverlay.attachToHeaderSlot(
+                chromeViews.topHudHeaderSlot,
+                () -> {
+                    if (viewportController != null) {
+                        viewportController.suppressNextHeaderHeightResizeForZeroSigwinchPill();
+                    }
+                    chromeViews.syncHeaderSlotVisibility();
+                });
         statusPillOverlay.setOnClickListener(v -> {
             if (richFilePasteController != null && richFilePasteController.isUploadInFlight()) {
                 richFilePasteController.cancelActiveUpload();
@@ -1694,6 +1704,9 @@ public final class MainActivity extends Activity
         String prevActiveSid = activeSessionId;
         if (activeSessionId == null || wsClient.getSession(activeSessionId) == null) {
             activeSessionId = sessions.isEmpty() ? null : sessions.get(0).sessionId();
+            if (!java.util.Objects.equals(prevActiveSid, activeSessionId)) {
+                recomputeCompanionHudForActiveSession();
+            }
             if (activeSessionId != null
                     && prevActiveSid != null
                     && !activeSessionId.equals(prevActiveSid)) {
@@ -2113,6 +2126,7 @@ public final class MainActivity extends Activity
         String previousSessionId = activeSessionId;
         activeSessionId = sessionId;
         chromeViews.resetPartialBannerDismissed();
+        recomputeCompanionHudForActiveSession();
         if (previousSessionId != null && wsClient != null) {
             TerminalSessionModel previous = wsClient.getSession(previousSessionId);
             if (previous != null) {
@@ -2612,6 +2626,8 @@ public final class MainActivity extends Activity
         lastCompanionPillLabel = "";
         lastCompanionHudLabel = "";
         lastOverlayPillLabel = "";
+        lastCompanionSnapshot = CompanionHudAlerts.Snapshot.empty();
+        dismissedMcpAlertsBySession.clear();
         lastOverlaySnapshot = MobileOverlayInspectors.Snapshot.empty();
         lastCompanionTone = "";
         lastCompanionHudTone = "";
@@ -2630,9 +2646,62 @@ public final class MainActivity extends Activity
         if (statusPillOverlay == null) {
             return;
         }
-        lastCompanionHudLabel = CompanionHudAlerts.formatPillBar(snapshot);
-        lastCompanionHudTone = CompanionHudAlerts.dominantTone(snapshot);
+        lastCompanionSnapshot =
+                snapshot == null ? CompanionHudAlerts.Snapshot.empty() : snapshot;
+        recomputeCompanionHudForActiveSession();
+        syncInspectorSheetIfShowing();
+    }
+
+    private CompanionHudAlerts.Snapshot effectiveCompanionSnapshot() {
+        String key = currentMcpDismissalKey(lastCompanionSnapshot);
+        if (!key.isEmpty() && dismissedMcpAlertsBySession.contains(key)) {
+            return CompanionHudAlerts.withoutMcpAlert(lastCompanionSnapshot);
+        }
+        return lastCompanionSnapshot;
+    }
+
+    private String currentMcpDismissalKey(CompanionHudAlerts.Snapshot snapshot) {
+        return CompanionHudAlerts.scopedDismissKeyForMcpUnpinned(activeSessionId, snapshot);
+    }
+
+    private void recomputeCompanionHudForActiveSession() {
+        CompanionHudAlerts.Snapshot effective = effectiveCompanionSnapshot();
+        lastCompanionHudLabel = CompanionHudAlerts.formatPillBar(effective);
+        lastCompanionHudTone = CompanionHudAlerts.dominantTone(effective);
         rebuildCompanionOverlayLabel();
+    }
+
+    private void dismissMcpUnpinnedForCurrentSession() {
+        dismissMcpUnpinnedByKey(currentMcpDismissalKey(lastCompanionSnapshot));
+    }
+
+    private void dismissMcpUnpinnedByKey(String key) {
+        if (key != null && !key.isEmpty()) {
+            dismissedMcpAlertsBySession.add(key);
+        }
+        recomputeCompanionHudForActiveSession();
+        syncInspectorSheetIfShowing();
+    }
+
+    private Runnable captureMcpDismissAction(CompanionHudAlerts.Snapshot snapshot) {
+        final String capturedKey = currentMcpDismissalKey(snapshot);
+        return () -> dismissMcpUnpinnedByKey(capturedKey);
+    }
+
+    private void syncInspectorSheetIfShowing() {
+        CompanionHudAlerts.Snapshot effective = effectiveCompanionSnapshot();
+        boolean hasOverlay = !MobileOverlayInspectors.formatInspectorSheet(lastOverlaySnapshot).isEmpty();
+        boolean hasMcp = !CompanionHudAlerts.formatMcpUnpinnedInspector(effective).isEmpty();
+        if (!hasOverlay && !hasMcp) {
+            dismissOverlayInspectorIfShown();
+        } else if (overlayInspectorDialog != null && overlayInspectorDialog.isShowing()) {
+            OverlayInspectorSheet.refresh(
+                    overlayInspectorDialog,
+                    lastOverlaySnapshot,
+                    effective,
+                    requestJson -> wsClient != null && wsClient.sendOverlayOp(requestJson),
+                    captureMcpDismissAction(effective));
+        }
     }
 
     @Override
@@ -2654,13 +2723,17 @@ public final class MainActivity extends Activity
                 snapshot == null ? MobileOverlayInspectors.Snapshot.empty() : snapshot;
         lastOverlayPillLabel = MobileOverlayInspectors.formatPillBar(lastOverlaySnapshot);
         rebuildCompanionOverlayLabel();
-        if (MobileOverlayInspectors.formatInspectorSheet(lastOverlaySnapshot).isEmpty()) {
+        CompanionHudAlerts.Snapshot effective = effectiveCompanionSnapshot();
+        if (MobileOverlayInspectors.formatInspectorSheet(lastOverlaySnapshot).isEmpty()
+                && CompanionHudAlerts.formatMcpUnpinnedInspector(effective).isEmpty()) {
             dismissOverlayInspectorIfShown();
         } else if (overlayInspectorDialog != null && overlayInspectorDialog.isShowing()) {
             OverlayInspectorSheet.refresh(
                     overlayInspectorDialog,
                     lastOverlaySnapshot,
-                    requestJson -> wsClient != null && wsClient.sendOverlayOp(requestJson));
+                    effective,
+                    requestJson -> wsClient != null && wsClient.sendOverlayOp(requestJson),
+                    captureMcpDismissAction(effective));
         }
     }
 
@@ -2668,7 +2741,9 @@ public final class MainActivity extends Activity
         if (overlayInspectorDialog != null && overlayInspectorDialog.isShowing()) {
             return;
         }
-        if (MobileOverlayInspectors.formatInspectorSheet(lastOverlaySnapshot).isEmpty()) {
+        CompanionHudAlerts.Snapshot effective = effectiveCompanionSnapshot();
+        if (MobileOverlayInspectors.formatInspectorSheet(lastOverlaySnapshot).isEmpty()
+                && CompanionHudAlerts.formatMcpUnpinnedInspector(effective).isEmpty()) {
             return;
         }
         Dialog sheet =
@@ -2676,7 +2751,9 @@ public final class MainActivity extends Activity
                         this,
                         currentPalette(),
                         lastOverlaySnapshot,
-                        requestJson -> wsClient != null && wsClient.sendOverlayOp(requestJson));
+                        effective,
+                        requestJson -> wsClient != null && wsClient.sendOverlayOp(requestJson),
+                        captureMcpDismissAction(effective));
         if (sheet != null) {
             overlayInspectorDialog = sheet;
             showTrackedDialog(

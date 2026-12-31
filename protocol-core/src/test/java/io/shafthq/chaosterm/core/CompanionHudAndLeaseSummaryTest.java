@@ -301,4 +301,77 @@ public final class CompanionHudAndLeaseSummaryTest {
         LeaseStepSummaryFormatter.Summary splitBearerSummary = LeaseStepSummaryFormatter.fromInterrupt(splitBearerIntr);
         Assertions.assertThat(splitBearerSummary.fullArgv().contains("tok_secret_9")).as("%s", splitBearerSummary.fullArgv()).isFalse();
     }
+
+    @Test
+    public void mcpUnpinnedCarriesSanitizedPackageScopeInspectorAndDismissHelpers() {
+        CompanionHudAlerts.Snapshot legacy =
+                CompanionHudAlerts.parseStatusJson("{\"mcp_policy_alert\":\"UNPINNED_GIT_OR_LATEST\"}");
+        Assertions.assertThat(legacy.mcpPolicyAlert()).isEqualTo(CompanionHudAlerts.ALERT_UNPINNED);
+        Assertions.assertThat(legacy.mcpPolicyPackage()).isEqualTo("");
+        Assertions.assertThat(legacy.mcpPolicyScope()).isEqualTo("");
+
+        CompanionHudAlerts.Snapshot scoped =
+                CompanionHudAlerts.parseStatusJson(
+                        "{\"mcp_policy_alert\":\"UNPINNED_GIT_OR_LATEST\","
+                                + "\"lsp_heap_alert\":true,"
+                                + "\"mcp_policy_package\":\"chrome-devtools-mcp@latest\","
+                                + "\"mcp_policy_scope\":\"session\"}");
+        Assertions.assertThat(scoped.mcpPolicyPackage()).isEqualTo("chrome-devtools-mcp@latest");
+        Assertions.assertThat(scoped.mcpPolicyScope()).isEqualTo("session");
+        String json = CompanionHudAlerts.toJson(scoped);
+        Assertions.assertThat(json).contains("\"mcp_policy_package\":\"chrome-devtools-mcp@latest\"");
+        Assertions.assertThat(json).contains("\"mcp_policy_scope\":\"session\"");
+        CompanionHudAlerts.Snapshot rt = CompanionHudAlerts.parseStatusJson(json);
+        Assertions.assertThat(rt.mcpPolicyPackage()).isEqualTo("chrome-devtools-mcp@latest");
+        Assertions.assertThat(rt.mcpPolicyScope()).isEqualTo("session");
+
+        String body = CompanionHudAlerts.formatMcpUnpinnedInspector(scoped);
+        Assertions.assertThat(body).contains("MCP-UNPINNED");
+        Assertions.assertThat(body).contains("session");
+        Assertions.assertThat(body).contains("chrome-devtools-mcp@latest");
+        Assertions.assertThat(body).contains("unreviewed updates");
+        Assertions.assertThat(body).contains("Pin an explicit version or commit SHA");
+
+        CompanionHudAlerts.Snapshot hostScoped =
+                CompanionHudAlerts.parseStatusJson(
+                        "{\"mcp_policy_alert\":\"UNPINNED_GIT_OR_LATEST\","
+                                + "\"mcp_policy_package\":\"git+https://ghp_1234567890abcdef@github.com/org/repo.git?token=abc#main\","
+                                + "\"mcp_policy_scope\":\"HOST\"}");
+        Assertions.assertThat(hostScoped.mcpPolicyScope()).isEqualTo("host");
+        Assertions.assertThat(hostScoped.mcpPolicyPackage()).isEqualTo("git+https://github.com/org/repo.git");
+        Assertions.assertThat(hostScoped.mcpPolicyPackage()).doesNotContain("ghp_").doesNotContain("token=");
+        Assertions.assertThat(CompanionHudAlerts.formatMcpUnpinnedInspector(hostScoped)).contains("outside ChaosTerminal sessions");
+
+        Assertions.assertThat(CompanionHudAlerts.sanitizeMcpPackage("@modelcontextprotocol/server-filesystem@latest"))
+                .isEqualTo("@modelcontextprotocol/server-filesystem@latest");
+        Assertions.assertThat(CompanionHudAlerts.sanitizeMcpPackage("/home/user/evil@latest")).isEqualTo("");
+        Assertions.assertThat(CompanionHudAlerts.sanitizeMcpPackage("./local/pkg@latest")).isEqualTo("");
+        Assertions.assertThat(CompanionHudAlerts.sanitizeMcpPackage("dir/pkg@latest")).isEqualTo("");
+        Assertions.assertThat(CompanionHudAlerts.sanitizeMcpPackage("--package=foo@latest")).isEqualTo("");
+        Assertions.assertThat(CompanionHudAlerts.sanitizeMcpPackage("foo/../bar@latest")).isEqualTo("");
+        Assertions.assertThat(CompanionHudAlerts.sanitizeMcpPackage("a".repeat(81) + "@latest")).isEqualTo("");
+        Assertions.assertThat(CompanionHudAlerts.normalizeMcpScope("global")).isEqualTo("");
+
+        String key = CompanionHudAlerts.dismissKeyForMcpUnpinned(scoped);
+        Assertions.assertThat(key).isEqualTo("MCP-UNPINNED|session|chrome-devtools-mcp@latest");
+        Assertions.assertThat(CompanionHudAlerts.scopedDismissKeyForMcpUnpinned("s-1", scoped))
+                .isEqualTo("s-1|MCP-UNPINNED|session|chrome-devtools-mcp@latest");
+        Assertions.assertThat(CompanionHudAlerts.scopedDismissKeyForMcpUnpinned("s-2", scoped))
+                .isEqualTo("s-2|MCP-UNPINNED|session|chrome-devtools-mcp@latest");
+        Assertions.assertThat(CompanionHudAlerts.scopedDismissKeyForMcpUnpinned("s-1", hostScoped))
+                .isEqualTo(CompanionHudAlerts.scopedDismissKeyForMcpUnpinned("s-2", hostScoped))
+                .startsWith("host|MCP-UNPINNED|host|");
+        Assertions.assertThat(CompanionHudAlerts.formatMcpUnpinnedDetails(scoped))
+                .doesNotStartWith("MCP-UNPINNED")
+                .contains("Scope: session (inside ChaosTerminal)")
+                .contains("chrome-devtools-mcp@latest")
+                .contains("Pin an explicit version or commit SHA");
+        CompanionHudAlerts.Snapshot dismissed = CompanionHudAlerts.withoutMcpAlert(scoped);
+        Assertions.assertThat(dismissed.mcpPolicyAlert()).isNull();
+        Assertions.assertThat(dismissed.mcpPolicyPackage()).isEqualTo("");
+        Assertions.assertThat(dismissed.mcpPolicyScope()).isEqualTo("");
+        Assertions.assertThat(dismissed.lspHeapAlert()).isTrue();
+        Assertions.assertThat(CompanionHudAlerts.formatMcpUnpinnedInspector(dismissed)).isEqualTo("");
+        Assertions.assertThat(CompanionHudAlerts.emitsSigwinch()).isFalse();
+    }
 }
