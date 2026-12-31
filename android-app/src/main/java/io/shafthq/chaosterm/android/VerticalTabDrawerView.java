@@ -479,6 +479,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 fleetSyncTrigger.root,
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
+        applyHeaderChromeForFontScale(null);
 
         hostsGroupContainer.addView(
                 hostsToggleRow,
@@ -831,8 +832,12 @@ public final class VerticalTabDrawerView extends FrameLayout {
         filterClearBtn.setTextColor(next.textMuted);
         horizontalDivider.setBackgroundColor(next.divider);
         rightBorderView.setBackgroundColor(next.divider);
-        headerRefreshTrigger.applyTheme(next.isLight);
-        fleetSyncTrigger.applyTheme(next.isLight);
+        if (headerRefreshTrigger != null) {
+            headerRefreshTrigger.applyTheme(next.isLight);
+        }
+        if (fleetSyncTrigger != null) {
+            fleetSyncTrigger.applyTheme(next.isLight);
+        }
         syncFreshnessView.setTextColor(next.textMuted);
         syncErrorBanner.applyTheme(next.isLight);
         pullToRefreshLayout.applyTheme(next.isLight);
@@ -1941,33 +1946,85 @@ public final class VerticalTabDrawerView extends FrameLayout {
         }
     }
 
+    interface HeaderTriggerFontScaleTarget {
+        void onHeaderFontScaleChanged(float fontScale, float cappedHeaderDp);
+    }
+
+    interface FleetTriggerFontScaleTarget {
+        void onFleetFontScaleChanged(float fontScale);
+    }
+
+    static float normalizeFontScale(float rawFontScale) {
+        return rawFontScale > 0f && !Float.isNaN(rawFontScale) && !Float.isInfinite(rawFontScale)
+                ? rawFontScale
+                : 1.0f;
+    }
+
+    static float dispatchHeaderChromeFontScale(
+            float rawFontScale,
+            HeaderTriggerFontScaleTarget headerTarget,
+            FleetTriggerFontScaleTarget fleetTarget) {
+        float fontScale = normalizeFontScale(rawFontScale);
+        float cappedHeaderDp = TerminalUiKit.cappedTopBarBadgeTextDp(11f, fontScale, 11.5f);
+        if (headerTarget != null) {
+            headerTarget.onHeaderFontScaleChanged(fontScale, cappedHeaderDp);
+        }
+        if (fleetTarget != null) {
+            fleetTarget.onFleetFontScaleChanged(fontScale);
+        }
+        return cappedHeaderDp;
+    }
+
     void applyHeaderChromeForFontScale(Configuration cfg) {
         Configuration effectiveCfg =
                 cfg != null
                         ? cfg
                         : (getResources() != null ? getResources().getConfiguration() : null);
-        float fontScale =
-                effectiveCfg != null && effectiveCfg.fontScale > 0f
-                        ? effectiveCfg.fontScale
-                        : 1.0f;
-        float cappedHeaderDp = TerminalUiKit.cappedTopBarBadgeTextDp(11f, fontScale, 11.5f);
-        headerTitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, cappedHeaderDp);
-        needsInputJumpChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, cappedHeaderDp);
-        headerRefreshTrigger.onFontScaleChanged(fontScale, cappedHeaderDp);
-        fleetSyncTrigger.onFontScaleChanged(fontScale);
+        final float fontScale =
+                normalizeFontScale(effectiveCfg != null ? effectiveCfg.fontScale : 1.0f);
+        final float cappedHeaderDp =
+                TerminalUiKit.cappedTopBarBadgeTextDp(11f, fontScale, 11.5f);
+        dispatchHeaderChromeFontScale(
+                fontScale,
+                headerRefreshTrigger != null
+                        ? (scale, capDp) -> {
+                            headerRefreshTrigger.onFontScaleChanged(fontScale, cappedHeaderDp);
+                        }
+                        : null,
+                fleetSyncTrigger != null
+                        ? scale -> {
+                            fleetSyncTrigger.onFontScaleChanged(fontScale);
+                        }
+                        : null);
+        if (headerTitleView != null) {
+            headerTitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, cappedHeaderDp);
+        }
+        if (needsInputJumpChip != null) {
+            needsInputJumpChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, cappedHeaderDp);
+        }
     }
 
     private void renderSyncSnapshot(
             CaliberAsyncAction.Snapshot snap, CaliberAsyncAction.HapticKind haptic) {
-        headerRefreshTrigger.render(snap, haptic);
-        fleetSyncTrigger.render(snap, null);
-        pullToRefreshLayout.renderAsyncSnapshot(snap);
-        if (snap.phase == CaliberAsyncAction.Phase.ERROR) {
-            syncErrorBanner.showError(snap.redactedError);
-        } else {
-            syncErrorBanner.hide();
+        if (headerRefreshTrigger != null) {
+            headerRefreshTrigger.render(snap, haptic);
         }
-        if (snap.freshnessText != null && !snap.freshnessText.isEmpty()) {
+        if (fleetSyncTrigger != null) {
+            fleetSyncTrigger.render(snap, null);
+        }
+        if (pullToRefreshLayout != null) {
+            pullToRefreshLayout.renderAsyncSnapshot(snap);
+        }
+        if (syncErrorBanner != null) {
+            if (snap.phase == CaliberAsyncAction.Phase.ERROR) {
+                syncErrorBanner.showError(snap.redactedError);
+            } else {
+                syncErrorBanner.hide();
+            }
+        }
+        if (syncFreshnessView != null
+                && snap.freshnessText != null
+                && !snap.freshnessText.isEmpty()) {
             syncFreshnessView.setText(snap.freshnessText);
             if (syncFreshnessView.getVisibility() != View.VISIBLE) {
                 syncFreshnessView.setVisibility(View.VISIBLE);
@@ -2004,8 +2061,12 @@ public final class VerticalTabDrawerView extends FrameLayout {
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         syncActionController.detach();
-        headerRefreshTrigger.detach();
-        fleetSyncTrigger.detach();
+        if (headerRefreshTrigger != null) {
+            headerRefreshTrigger.detach();
+        }
+        if (fleetSyncTrigger != null) {
+            fleetSyncTrigger.detach();
+        }
     }
 
     private int dp(int value) {
