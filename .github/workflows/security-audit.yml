@@ -252,7 +252,7 @@ jobs:
           python3 scripts/test_bump_version.py
           python3 scripts/ci_governance_gate.py --all
           python3 scripts/test_provisioning_parity.py
-          bash scripts/mvn_retry.sh -B -ntp test "-Dtest=*SecurityProofVerificationTest"
+          bash scripts/mvn_retry.sh -B -ntp test -DfailIfNoTests=false "-Dtest=*SecurityProofVerificationTest,ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest,ForgeUndoDiffAndSwarmInspectorTest"
 
       - name: Generate CycloneDX Aggregate SBOM
         run: |

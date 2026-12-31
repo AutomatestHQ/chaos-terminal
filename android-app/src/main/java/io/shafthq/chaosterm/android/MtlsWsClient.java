@@ -158,6 +158,8 @@ public final class MtlsWsClient implements AutoCloseable {
         default void onFilePasteResult(String sessionId, String controlJson) {}
 
         default void onFleetHostsSnapshot(List<FleetHostPeerContract.PeerHost> peers) {}
+
+        default void onFleetWakeOnReconnect(FleetHostPeerContract.WakeOnReconnectNotice notice) {}
     }
 
     public record SessionAlertEvent(
@@ -3274,6 +3276,24 @@ public final class MtlsWsClient implements AutoCloseable {
                                     });
                         } catch (IllegalArgumentException ignored) {
                             postProtocolError("Malformed fleet hosts snapshot");
+                        }
+                    }
+                    break;
+                }
+                case WsEnvelope.TYPE_FLEET_WAKE_ON_RECONNECT: {
+                    final String wakeJson = msg.data() != null ? msg.data() : "";
+                    if (!wakeJson.isEmpty()) {
+                        try {
+                            final FleetHostPeerContract.WakeOnReconnectNotice notice =
+                                    FleetHostPeerContract.decodeWakeNoticeJson(wakeJson);
+                            postToUi(
+                                    () -> {
+                                        if (listener != null) {
+                                            listener.onFleetWakeOnReconnect(notice);
+                                        }
+                                    });
+                        } catch (IllegalArgumentException ignored) {
+                            postProtocolError("Malformed fleet wake-on-reconnect notice");
                         }
                     }
                     break;

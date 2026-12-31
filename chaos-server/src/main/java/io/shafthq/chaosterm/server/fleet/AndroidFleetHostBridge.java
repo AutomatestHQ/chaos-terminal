@@ -2,6 +2,7 @@ package io.shafthq.chaosterm.server.fleet;
 
 import io.shafthq.chaosterm.core.FleetHostPeerContract;
 import io.shafthq.chaosterm.core.FleetHostPeerContract.HostKind;
+import io.shafthq.chaosterm.core.FleetHostPeerContract.NormalizedFleetHostDescriptor;
 import io.shafthq.chaosterm.core.FleetHostPeerContract.PeerHost;
 import io.shafthq.chaosterm.core.FleetHostPeerContract.TransportState;
 import io.shafthq.chaosterm.core.SessionSummary;
@@ -230,9 +231,30 @@ public final class AndroidFleetHostBridge {
     public List<PeerHost> buildFleetHostPeers(
             Map<String, FleetMeshPeerHandoffFrame> meshPeers,
             Collection<MultiDeviceAllowlistStore.PairedDevice> allowlistedDevices) {
+        return buildFleetHostPeers(meshPeers, allowlistedDevices, null);
+    }
+
+    public List<PeerHost> buildFleetHostPeers(
+            Map<String, FleetMeshPeerHandoffFrame> meshPeers,
+            Collection<MultiDeviceAllowlistStore.PairedDevice> allowlistedDevices,
+            Map<String, NormalizedFleetHostDescriptor> normalizedDescriptors) {
         Map<String, PeerHost> merged = new HashMap<>();
         Set<String> liveSpkis = new HashSet<>();
         long nowEpochMs = System.currentTimeMillis();
+
+        Map<String, NormalizedFleetHostDescriptor> descriptorBySpki = new HashMap<>();
+        if (normalizedDescriptors != null) {
+            for (NormalizedFleetHostDescriptor desc : normalizedDescriptors.values()) {
+                if (desc != null) {
+                    NormalizedFleetHostDescriptor prev = descriptorBySpki.get(desc.spkiSha256());
+                    if (prev == null || desc.lastSeenEpochMs() > prev.lastSeenEpochMs()
+                            || (desc.lastSeenEpochMs() == prev.lastSeenEpochMs()
+                                    && desc.deviceNickname().compareTo(prev.deviceNickname()) < 0)) {
+                        descriptorBySpki.put(desc.spkiSha256(), desc);
+                    }
+                }
+            }
+        }
 
         if (meshPeers != null) {
             for (FleetMeshPeerHandoffFrame frame : meshPeers.values()) {
@@ -252,17 +274,30 @@ public final class AndroidFleetHostBridge {
                     } else {
                         lastSeenMs = lastSeenEpochMsByPeerId.getOrDefault(normalizedId, 0L);
                     }
+                    String leafSpki = frame.leafSpkiSha256();
+                    NormalizedFleetHostDescriptor matchedDesc =
+                            (leafSpki == null) ? null : descriptorBySpki.get(leafSpki.toLowerCase(Locale.ROOT));
+                    String resolvedOs = (matchedDesc != null)
+                            ? matchedDesc.osFamily()
+                            : FleetHostPeerContract.OS_ANDROID;
+                    HostKind resolvedKind = (matchedDesc != null)
+                            ? matchedDesc.hostKind()
+                            : HostKind.ANDROID_FLEET_PEER;
+                    String resolvedCalver = (matchedDesc != null)
+                            ? matchedDesc.calverVersion()
+                            : "";
                     peer = new PeerHost(
                             normalizedId,
                             frame.nickname(),
-                            FleetHostPeerContract.OS_ANDROID,
-                            HostKind.ANDROID_FLEET_PEER,
+                            resolvedOs,
+                            resolvedKind,
                             transport,
                             online,
                             false,
                             frame.streamFps(),
                             frame.generationEpoch(),
-                            lastSeenMs);
+                            lastSeenMs,
+                            resolvedCalver);
                 } catch (IllegalArgumentException ignored) {
                     continue;
                 }
@@ -271,6 +306,40 @@ public final class AndroidFleetHostBridge {
                 if (leafSpki != null && leafSpki.length() >= 12) {
                     liveSpkis.add(leafSpki.toLowerCase(Locale.ROOT));
                 }
+            }
+        }
+
+        if (normalizedDescriptors != null) {
+            for (NormalizedFleetHostDescriptor desc : descriptorBySpki.values()) {
+                if (liveSpkis.contains(desc.spkiSha256())) {
+                    continue;
+                }
+                String peerId = desc.deriveZeroPiiPeerId();
+                if (merged.containsKey(peerId)) {
+                    continue;
+                }
+                long lastSeenMs = desc.lastSeenEpochMs();
+                if (desc.online()) {
+                    long effective = lastSeenMs > 0L ? lastSeenMs : nowEpochMs;
+                    recordPeerLastSeen(peerId, effective);
+                    lastSeenMs = effective;
+                } else if (lastSeenMs <= 0L) {
+                    lastSeenMs = lastSeenEpochMsByPeerId.getOrDefault(peerId, 0L);
+                }
+                PeerHost normalizedPeer = new PeerHost(
+                        peerId,
+                        desc.deviceNickname(),
+                        desc.osFamily(),
+                        desc.hostKind(),
+                        desc.transport(),
+                        desc.online(),
+                        false,
+                        0,
+                        0L,
+                        lastSeenMs,
+                        desc.calverVersion());
+                merged.put(normalizedPeer.peerId(), normalizedPeer);
+                liveSpkis.add(desc.spkiSha256());
             }
         }
 
@@ -318,11 +387,15 @@ public final class AndroidFleetHostBridge {
                 }
                 long fallbackLastSeen = paired.addedAtEpochMs() > 0L ? paired.addedAtEpochMs() : 0L;
                 long lastSeenMs = lastSeenEpochMsByPeerId.getOrDefault(peerId, fallbackLastSeen);
+                String normalizedOs = FleetHostPeerContract.normalizeOsFamily(paired.osFamily());
+                HostKind pairedKind = FleetHostPeerContract.OS_ANDROID.equals(normalizedOs)
+                        ? HostKind.ANDROID_FLEET_PEER
+                        : HostKind.WORKSTATION;
                 PeerHost offlinePeer = new PeerHost(
                         peerId,
                         paired.label(),
-                        paired.osFamily(),
-                        HostKind.ANDROID_FLEET_PEER,
+                        normalizedOs,
+                        pairedKind,
                         TransportState.OFFLINE,
                         false,
                         false,

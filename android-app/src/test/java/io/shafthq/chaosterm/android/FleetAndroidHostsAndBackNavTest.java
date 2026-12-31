@@ -297,6 +297,8 @@ public final class FleetAndroidHostsAndBackNavTest {
     public void mtlsWsClientHandlesFleetSnapshotRequestStartAndNonDisruptiveSwitch() {
         List<String> sentFrames = new ArrayList<>();
         AtomicReference<List<PeerHost>> receivedPeers = new AtomicReference<>();
+        AtomicReference<FleetHostPeerContract.WakeOnReconnectNotice> receivedWake =
+                new AtomicReference<>();
         MtlsWsClient.Listener listener =
                 new MtlsWsClient.Listener() {
                     @Override
@@ -325,6 +327,12 @@ public final class FleetAndroidHostsAndBackNavTest {
                     @Override
                     public void onFleetHostsSnapshot(List<PeerHost> peers) {
                         receivedPeers.set(peers);
+                    }
+
+                    @Override
+                    public void onFleetWakeOnReconnect(
+                            FleetHostPeerContract.WakeOnReconnectNotice notice) {
+                        receivedWake.set(notice);
                     }
                 };
 
@@ -363,6 +371,21 @@ public final class FleetAndroidHostsAndBackNavTest {
                                             List.of(adbPeer, fleetPeer))));
             client.handleTextMessageForTest(snapshotWire);
             Assertions.assertThat(receivedPeers.get()).containsExactly(adbPeer, fleetPeer);
+
+            // Live TYPE_FLEET_WAKE_ON_RECONNECT decodes and forwards cleanly.
+            FleetHostPeerContract.WakeOnReconnectNotice wakeNotice =
+                    new FleetHostPeerContract.WakeOnReconnectNotice(
+                            "workstation-linux",
+                            FleetHostPeerContract.OS_LINUX,
+                            "0123456789abcdef",
+                            "4.20261231.0",
+                            1_767_200_500_000L);
+            String wakeWire =
+                    WsEnvelopeCodec.encode(
+                            WsEnvelope.fleetWakeOnReconnect(
+                                    null, FleetHostPeerContract.encodeWakeNoticeJson(wakeNotice)));
+            client.handleTextMessageForTest(wakeWire);
+            Assertions.assertThat(receivedWake.get()).isEqualTo(wakeNotice);
 
             // requestFleetHosts sends TYPE_FLEET_HOSTS_REQUEST.
             client.requestFleetHosts();
@@ -740,5 +763,164 @@ public final class FleetAndroidHostsAndBackNavTest {
                         CaliberBackNavAndForensicsHelper.publishProcessStateSummary(
                                 null, "remote", "DARK", 80, 24))
                 .isFalse();
+    }
+
+    @Test
+    public void serverProfileStoreNormalizesDescriptorsEnforcesSpkiPinAndResolvesWakePrefix() {
+        InMemoryBacking backing = new InMemoryBacking();
+        ServerProfileStore store = new ServerProfileStore(backing, null);
+        String linuxSpki = "11".repeat(32);
+        String rogueSpki = "99".repeat(32);
+        long seenTs = 1_767_200_000_000L;
+
+        FleetHostPeerContract.NormalizedFleetHostDescriptor linuxDesc =
+                new FleetHostPeerContract.NormalizedFleetHostDescriptor(
+                        "workstation-linux",
+                        "LINUX",
+                        linuxSpki,
+                        "4.20261231.0",
+                        HostKind.WORKSTATION,
+                        TransportState.LAN_MTLS_DIRECT,
+                        true,
+                        seenTs);
+        ServerProfileStore.HostProfile saved =
+                store.upsertFromNormalizedFleetDescriptor(linuxDesc, "192.168.100.25", 9443, "");
+        Assertions.assertThat(saved.osFamily()).isEqualTo(ServerProfileStore.OS_LINUX);
+        Assertions.assertThat(saved.serverSpkiSha256Hex()).isEqualTo(linuxSpki);
+        Assertions.assertThat(store.findBySpkiPrefix(linuxSpki.substring(0, 16))).isEqualTo(saved);
+
+        // Verify lastSeenEpochMs persists cleanly across store reload
+        ServerProfileStore reloaded = new ServerProfileStore(backing, null);
+        ServerProfileStore.HostProfile reloadedHost = reloaded.findBySpkiPrefix(linuxSpki.substring(0, 16));
+        Assertions.assertThat(reloadedHost).isNotNull();
+        Assertions.assertThat(reloadedHost.lastSeenEpochMs()).isEqualTo(seenTs);
+
+        // Verify dual-pin rotation promotion clears stale nextServerSpkiSha256Hex
+        String rotatedSpki = "33".repeat(32);
+        ServerProfileStore.HostProfile dualPinned =
+                new ServerProfileStore.HostProfile(
+                        saved.profileId(),
+                        saved.displayName(),
+                        saved.osFamily(),
+                        saved.lanHost(),
+                        saved.lanPort(),
+                        saved.internetEndpoint(),
+                        linuxSpki,
+                        rotatedSpki,
+                        saved.addedAtEpochMs(),
+                        saved.hostKind(),
+                        saved.transportState(),
+                        true,
+                        false,
+                        false,
+                        seenTs);
+        store.upsertProfile(dualPinned);
+        FleetHostPeerContract.NormalizedFleetHostDescriptor rotatedDesc =
+                new FleetHostPeerContract.NormalizedFleetHostDescriptor(
+                        "workstation-linux",
+                        "LINUX",
+                        rotatedSpki,
+                        "4.20261231.2",
+                        HostKind.WORKSTATION,
+                        TransportState.LAN_MTLS_DIRECT,
+                        true,
+                        seenTs + 5_000L);
+        ServerProfileStore.HostProfile promoted =
+                store.upsertFromNormalizedFleetDescriptor(rotatedDesc, "192.168.100.25", 9443, "");
+        Assertions.assertThat(promoted.serverSpkiSha256Hex()).isEqualTo(rotatedSpki);
+        Assertions.assertThat(promoted.nextServerSpkiSha256Hex()).isEmpty();
+        // Restore original linuxSpki profile for subsequent checks
+        store.upsertProfile(saved);
+
+        FleetHostPeerContract.NormalizedFleetHostDescriptor projected =
+                ServerProfileStore.toNormalizedFleetHostDescriptor(
+                        saved, "workstation-linux", "4.20261231.0");
+        Assertions.assertThat(projected.deviceNickname()).isEqualTo("workstation-linux");
+        Assertions.assertThat(projected.osFamily()).isEqualTo(FleetHostPeerContract.OS_LINUX);
+        Assertions.assertThat(projected.spkiSha256()).isEqualTo(linuxSpki);
+        Assertions.assertThat(projected.calverVersion()).isEqualTo("4.20261231.0");
+
+        // Frozen SPKI continuity: attempting to swap pin on existing host must fail closed!
+        FleetHostPeerContract.NormalizedFleetHostDescriptor rogueSwap =
+                new FleetHostPeerContract.NormalizedFleetHostDescriptor(
+                        "workstation-linux",
+                        "LINUX",
+                        rogueSpki,
+                        "4.20261231.1",
+                        HostKind.WORKSTATION,
+                        TransportState.LAN_MTLS_DIRECT,
+                        true,
+                        seenTs + 1000L);
+        Assertions.assertThatThrownBy(
+                        () ->
+                                store.upsertFromNormalizedFleetDescriptor(
+                                        rogueSwap, "192.168.100.25", 9443, ""))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // Cross-host mergeLiveFleetPeers preserves LINUX vs ANDROID OS families
+        PeerHost liveLinux =
+                new PeerHost(
+                        "fleet-buildbox-aaaaaaaaaaaa",
+                        "buildbox-linux",
+                        FleetHostPeerContract.OS_LINUX,
+                        HostKind.WORKSTATION,
+                        TransportState.LAN_MTLS_DIRECT,
+                        true,
+                        false,
+                        0,
+                        1L,
+                        seenTs,
+                        "4.20261231.0");
+        PeerHost liveAndroid =
+                new PeerHost(
+                        "dev-field1-bbbbbbbbbbbb",
+                        "field-android",
+                        FleetHostPeerContract.OS_ANDROID,
+                        HostKind.ANDROID_FLEET_PEER,
+                        TransportState.E2EE_BLIND_RELAY,
+                        true,
+                        false,
+                        60,
+                        2L,
+                        seenTs,
+                        "4.20261231.1");
+        store.mergeLiveFleetPeers(List.of(liveLinux, liveAndroid));
+        Map<String, List<ServerProfileStore.HostProfile>> grouped = store.listGroupedByOs();
+        Assertions.assertThat(grouped.get("Linux"))
+                .extracting(ServerProfileStore.HostProfile::profileId)
+                .contains("fleet-buildbox-aaaaaaaaaaaa");
+        Assertions.assertThat(grouped.get("Android"))
+                .extracting(ServerProfileStore.HostProfile::profileId)
+                .contains("dev-field1-bbbbbbbbbbbb");
+
+        // Caliber v2.1 Sessions Drawer header fleet subtitle (#94A3B8 muted + 6dp semantic dot)
+        Assertions.assertThat(ThemePalette.DARK.textMuted).isEqualTo(0xFF94A3B8);
+        Assertions.assertThat(
+                        VerticalTabDrawerView.resolveFleetStatusDotColor(saved, ThemePalette.DARK))
+                .isEqualTo(ThemePalette.DARK.emerald);
+        ServerProfileStore.HostProfile offlineHost =
+                new ServerProfileStore.HostProfile(
+                        "offline-1",
+                        "Dormant Box",
+                        ServerProfileStore.OS_LINUX,
+                        "192.168.100.99",
+                        9443,
+                        "",
+                        "22".repeat(32),
+                        "",
+                        1L,
+                        HostKind.WORKSTATION,
+                        TransportState.OFFLINE,
+                        false,
+                        false,
+                        false,
+                        seenTs);
+        Assertions.assertThat(
+                        VerticalTabDrawerView.resolveFleetStatusDotColor(
+                                offlineHost, ThemePalette.DARK))
+                .isEqualTo(ThemePalette.DARK.textMuted);
+        Assertions.assertThat(
+                        VerticalTabDrawerView.resolveFleetStatusDotColor(null, ThemePalette.DARK))
+                .isEqualTo(ThemePalette.DARK.statusRunningDot());
     }
 }

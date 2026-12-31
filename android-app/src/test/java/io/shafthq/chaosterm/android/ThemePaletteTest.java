@@ -167,6 +167,26 @@ public final class ThemePaletteTest {
             Assertions.assertThat(ratio >= 4.5).as("%s", "Dark mode ANSI palette[" + i + "] contrast " + ratio + " < 4.5").isTrue();
         }
 
+        // Verify all 256 xterm palette colors (16 system + 216 cube + 24 grayscale) maintain >= 4.5:1 on #0F172A Obsidian
+        int[] steps = {0, 95, 135, 175, 215, 255};
+        for (int i = 0; i < 216; i++) {
+            int rgb = 0xFF000000 | (steps[i / 36] << 16) | (steps[(i / 6) % 6] << 8) | steps[i % 6];
+            int mapped = ThemePalette.DARK.mapTerminalFg(rgb, AnsiTerminalBuffer.DEFAULT_BG_ARGB);
+            double ratio = contrastRatio(mapped, bg);
+            Assertions.assertThat(ratio >= 4.5)
+                    .as("Dark mode xterm-256 cube[%d] 0x%08X -> 0x%08X contrast %.2f < 4.5", i + 16, rgb, mapped, ratio)
+                    .isTrue();
+        }
+        for (int i = 0; i < 24; i++) {
+            int gray = 8 + i * 10;
+            int rgb = 0xFF000000 | (gray << 16) | (gray << 8) | gray;
+            int mapped = ThemePalette.DARK.mapTerminalFg(rgb, AnsiTerminalBuffer.DEFAULT_BG_ARGB);
+            double ratio = contrastRatio(mapped, bg);
+            Assertions.assertThat(ratio >= 4.5)
+                    .as("Dark mode xterm-256 gray[%d] 0x%08X -> 0x%08X contrast %.2f < 4.5", i + 232, rgb, mapped, ratio)
+                    .isTrue();
+        }
+
         int[] edges = {0xFF5C5CFF, 0xFF000080, 0xFF5500AA, 0xFF0000FF, 0xFF200040, 0xFFCD0000, 0xFF00001C};
         for (int edge : edges) {
             int mapped = ThemePalette.DARK.mapTerminalFg(edge, AnsiTerminalBuffer.DEFAULT_BG_ARGB);

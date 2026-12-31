@@ -59,6 +59,7 @@ public final class WsEnvelope {
     public static final String TYPE_FILE_PASTE = "FILE_PASTE";
     public static final String TYPE_FLEET_HOSTS_REQUEST = "FLEET_HOSTS_REQUEST";
     public static final String TYPE_FLEET_HOSTS_SNAPSHOT = "FLEET_HOSTS_SNAPSHOT";
+    public static final String TYPE_FLEET_WAKE_ON_RECONNECT = "FLEET_WAKE_ON_RECONNECT";
 
     public static final String ALERT_NEEDS_INPUT = "NEEDS_INPUT";
     public static final String ALERT_TASK_FINISHED = "TASK_FINISHED";
@@ -1397,6 +1398,14 @@ public final class WsEnvelope {
             throw new IllegalArgumentException("FLEET_HOSTS_SNAPSHOT payload exceeds cap");
         }
         return builder(TYPE_FLEET_HOSTS_SNAPSHOT).requestId(requestId).data(safeJson).build();
+    }
+
+    public static WsEnvelope fleetWakeOnReconnect(String requestId, String payloadJson) {
+        String safeJson = payloadJson == null ? "" : payloadJson;
+        if (safeJson.length() > FleetHostPeerContract.MAX_WAKE_JSON_CHARS) {
+            throw new IllegalArgumentException("FLEET_WAKE_ON_RECONNECT payload exceeds cap");
+        }
+        return builder(TYPE_FLEET_WAKE_ON_RECONNECT).requestId(requestId).data(safeJson).build();
     }
 
     public static WsEnvelope sessionWatchState(String sessionId, boolean watched, long updatedAtMs) {

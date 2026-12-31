@@ -311,11 +311,17 @@ public final class ServerProfileStore {
                         }
                     }
                 }
+                String resolvedOs = normalizeOsFamily(peer.osFamily());
+                if (OS_LOCAL.equals(resolvedOs)
+                        && (peer.hostKind() == FleetHostPeerContract.HostKind.ANDROID_ADB
+                                || peer.hostKind() == FleetHostPeerContract.HostKind.ANDROID_FLEET_PEER)) {
+                    resolvedOs = OS_ANDROID;
+                }
                 HostProfile profile =
                         new HostProfile(
                                 peer.peerId(),
                                 peer.displayName(),
-                                OS_ANDROID,
+                                resolvedOs,
                                 "",
                                 AndroidLockConfig.DEFAULT_CHAOS_PORT,
                                 "",
@@ -844,6 +850,131 @@ public final class ServerProfileStore {
         return upsertProfile(next);
     }
 
+    /**
+     * Resolves a paired profile matching a zero-PII 16-hex leaf SPKI prefix from a
+     * {@link FleetHostPeerContract.WakeOnReconnectNotice} so sleeping mobile clients re-establish
+     * pinned mTLS 1.3 sessions without exposing full SPKI digests on broadcast frames.
+     */
+    public synchronized HostProfile findBySpkiPrefix(String spkiPrefixHex) {
+        ensureUnlockedForMutationLocked();
+        String prefix = FleetHostPeerContract.validateSpkiPrefix16(spkiPrefixHex);
+        for (HostProfile p : profilesById.values()) {
+            if (p.serverSpkiSha256Hex().startsWith(prefix)
+                    || (!p.nextServerSpkiSha256Hex().isEmpty()
+                            && p.nextServerSpkiSha256Hex().startsWith(prefix))) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Projects a paired {@link HostProfile} into a Chaos Control {@code named_devices}-aligned
+     * {@link FleetHostPeerContract.NormalizedFleetHostDescriptor}.
+     */
+    public static FleetHostPeerContract.NormalizedFleetHostDescriptor toNormalizedFleetHostDescriptor(
+            HostProfile profile, String deviceNickname, String calverVersion) {
+        Objects.requireNonNull(profile, "profile");
+        String effectiveNickname = (deviceNickname != null && !deviceNickname.trim().isEmpty())
+                ? deviceNickname
+                : normalizeNicknameFallback(profile.displayName(), profile.profileId());
+        return new FleetHostPeerContract.NormalizedFleetHostDescriptor(
+                effectiveNickname,
+                profile.osFamily(),
+                profile.serverSpkiSha256Hex(),
+                calverVersion,
+                profile.hostKind(),
+                profile.transportState(),
+                profile.online(),
+                profile.lastSeenEpochMs() > 0L ? profile.lastSeenEpochMs() : profile.addedAtEpochMs());
+    }
+
+    /**
+     * Upserts a normalized Chaos Fleet descriptor ({@code device_nickname}, {@code os_family},
+     * {@code spki_sha256}, {@code calver_version}) while enforcing Chaos Terminal's frozen
+     * existing-host SPKI pin continuity invariant.
+     */
+    public synchronized HostProfile upsertFromNormalizedFleetDescriptor(
+            FleetHostPeerContract.NormalizedFleetHostDescriptor descriptor,
+            String lanHost,
+            int lanPort,
+            String internetEndpoint) {
+        Objects.requireNonNull(descriptor, "descriptor");
+        if (!ensureUnlockedForMutationLocked()) {
+            throw new IllegalStateException(
+                    "Host profile store is locked; unlock device before modifying paired hosts");
+        }
+        String cleanHost = lanHost == null ? "" : lanHost.trim();
+        HostProfile existingByHost = findByHostIgnoreCase(cleanHost);
+        if (existingByHost != null
+                && !preservesExistingHostPin(
+                        existingByHost,
+                        descriptor.spkiSha256(),
+                        configuredDefaultSpkiHex,
+                        lockedProductionBuild)) {
+            throw new IllegalArgumentException(
+                    "normalized fleet descriptor pin does not preserve the sealed server pin for existing host");
+        }
+        HostProfile existing = findMatchingHostOrPin(cleanHost, descriptor.spkiSha256());
+        if (existing != null
+                && !preservesExistingHostPin(
+                        existing,
+                        descriptor.spkiSha256(),
+                        configuredDefaultSpkiHex,
+                        lockedProductionBuild)) {
+            throw new IllegalArgumentException(
+                    "normalized fleet descriptor pin does not preserve the sealed server pin for existing host");
+        }
+        String id = existing != null
+                ? existing.profileId()
+                : deriveProfileId(
+                        cleanHost.isEmpty() ? descriptor.deviceNickname() : cleanHost,
+                        descriptor.spkiSha256());
+        int resolvedPort = (lanPort >= 1 && lanPort <= 65535)
+                ? lanPort
+                : (existing != null ? existing.lanPort() : AndroidLockConfig.DEFAULT_CHAOS_PORT);
+        String resolvedHost = cleanHost.isEmpty() && existing != null ? existing.lanHost() : cleanHost;
+        String cleanWss = internetEndpoint == null ? "" : internetEndpoint.trim();
+        String resolvedWss = cleanWss.isEmpty() && existing != null ? existing.internetEndpoint() : cleanWss;
+        String resolvedNextSpki = "";
+        if (existing != null && !existing.nextServerSpkiSha256Hex().isEmpty()
+                && !descriptor.spkiSha256().equalsIgnoreCase(existing.nextServerSpkiSha256Hex())) {
+            resolvedNextSpki = existing.nextServerSpkiSha256Hex();
+        }
+        HostProfile next =
+                new HostProfile(
+                        id,
+                        descriptor.deviceNickname(),
+                        descriptor.osFamily(),
+                        resolvedHost,
+                        resolvedPort,
+                        resolvedWss,
+                        descriptor.spkiSha256(),
+                        resolvedNextSpki,
+                        existing != null ? existing.addedAtEpochMs() : System.currentTimeMillis(),
+                        descriptor.hostKind(),
+                        descriptor.transport(),
+                        descriptor.online(),
+                        false,
+                        false,
+                        descriptor.lastSeenEpochMs());
+        return upsertProfile(next);
+    }
+
+    private static String normalizeNicknameFallback(String displayName, String profileId) {
+        String raw = (displayName != null && !displayName.trim().isEmpty()) ? displayName : profileId;
+        String slug = raw.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]+", "-");
+        slug = slug.replaceAll("^-+", "").replaceAll("-+$", "");
+        if (slug.length() > 32) {
+            slug = slug.substring(0, 32);
+        }
+        try {
+            return FleetHostPeerContract.validateDeviceNickname(slug);
+        } catch (IllegalArgumentException ignored) {
+            return "fleet-host";
+        }
+    }
+
     public synchronized boolean removeProfile(String profileId) {
         if (!ensureUnlockedForMutationLocked()) {
             throw new IllegalStateException(
@@ -908,6 +1039,7 @@ public final class ServerProfileStore {
                                 : FleetHostPeerContract.TransportState.fromWire(rawTransport);
                 boolean online = asBoolean(o.get("online"), true);
                 boolean shizukuReady = asBoolean(o.get("shizukuReady"), false);
+                long lastSeenEpochMs = Math.max(0L, asLong(o.get("lastSeenEpochMs"), 0L));
                 HostProfile profile =
                         new HostProfile(
                                 id,
@@ -923,7 +1055,8 @@ public final class ServerProfileStore {
                                 transportState,
                                 online,
                                 shizukuReady,
-                                false);
+                                false,
+                                lastSeenEpochMs);
                 profilesById.put(profile.profileId(), profile);
             }
         } catch (IllegalArgumentException ignored) {
@@ -964,6 +1097,9 @@ public final class ServerProfileStore {
             StrictJson.appendEscapedString(sb, p.transportState().name());
             sb.append(",\"online\":").append(p.online());
             sb.append(",\"shizukuReady\":").append(p.shizukuReady());
+            if (p.lastSeenEpochMs() > 0L) {
+                sb.append(",\"lastSeenEpochMs\":").append(p.lastSeenEpochMs());
+            }
             sb.append('}');
         }
         sb.append("]}");

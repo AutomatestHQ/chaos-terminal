@@ -219,4 +219,88 @@ public class FleetHostPeerContractTest {
         Assertions.assertThat(decoded.get(1).peerId()).isEqualTo("peer-stale-01");
         Assertions.assertThat(decoded.get(1).lastSeenEpochMs()).isEqualTo(seenTs);
     }
+
+    @Test
+    public void testNormalizedFleetHostDescriptorAlignmentAndFailClosedValidation() {
+        String spki = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        long nowMs = 1_767_200_000_000L;
+        FleetHostPeerContract.NormalizedFleetHostDescriptor linuxDesc =
+                new FleetHostPeerContract.NormalizedFleetHostDescriptor(
+                        "workstation-linux",
+                        "LINUX",
+                        spki.toUpperCase(java.util.Locale.ROOT),
+                        "4.20261231.0",
+                        FleetHostPeerContract.HostKind.WORKSTATION,
+                        FleetHostPeerContract.TransportState.LAN_MTLS_DIRECT,
+                        true,
+                        nowMs);
+        String json = FleetHostPeerContract.encodeNormalizedDescriptorJson(linuxDesc);
+        Assertions.assertThat(json)
+                .contains("\"device_nickname\":\"workstation-linux\"")
+                .contains("\"os_family\":\"linux\"")
+                .contains("\"spki_sha256\":\"" + spki + "\"")
+                .contains("\"calver_version\":\"4.20261231.0\"");
+
+        FleetHostPeerContract.NormalizedFleetHostDescriptor decoded =
+                FleetHostPeerContract.decodeNormalizedDescriptorJson(json);
+        Assertions.assertThat(decoded).isEqualTo(linuxDesc);
+        Assertions.assertThat(decoded.spkiSha256Prefix()).isEqualTo(spki.substring(0, 16));
+
+        FleetHostPeerContract.PeerHost zeroPii = decoded.toZeroPiiPeerHost(5L);
+        Assertions.assertThat(zeroPii.osFamily()).isEqualTo(FleetHostPeerContract.OS_LINUX);
+        Assertions.assertThat(zeroPii.calverVersion()).isEqualTo("4.20261231.0");
+        String snapJson = FleetHostPeerContract.encodeSnapshot(List.of(zeroPii));
+        Assertions.assertThat(snapJson).doesNotContain(spki);
+        Assertions.assertThat(FleetHostPeerContract.decodeSnapshot(snapJson).get(0).calverVersion())
+                .isEqualTo("4.20261231.0");
+
+        // Fail-closed reserved Chaos Control slots, handset codes, bad SPKI, bad CalVer
+        Assertions.assertThatThrownBy(() -> new FleetHostPeerContract.NormalizedFleetHostDescriptor(
+                        "desktop", "linux", spki, "4.20261231.0"))
+                .isInstanceOf(IllegalArgumentException.class);
+        Assertions.assertThatThrownBy(() -> new FleetHostPeerContract.NormalizedFleetHostDescriptor(
+                        "mobile", "android", spki, "4.20261231.0"))
+                .isInstanceOf(IllegalArgumentException.class);
+        Assertions.assertThatThrownBy(() -> new FleetHostPeerContract.NormalizedFleetHostDescriptor(
+                        "s25ultra", "android", spki, "4.20261231.0"))
+                .isInstanceOf(IllegalArgumentException.class);
+        Assertions.assertThatThrownBy(() -> new FleetHostPeerContract.NormalizedFleetHostDescriptor(
+                        "host-bad-spki", "linux", "not-64-hex", "4.20261231.0"))
+                .isInstanceOf(IllegalArgumentException.class);
+        Assertions.assertThatThrownBy(() -> new FleetHostPeerContract.NormalizedFleetHostDescriptor(
+                        "host-bad-ver", "linux", spki, "not-a-version"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    public void testWakeOnReconnectTriggerSigningVerificationAndEnvelopeRoundTrip() {
+        String saltHex = "ca22b3d518b72079bc59b7bda5c7724c9120ffce2fc1e225b7a77d2a903679c1";
+        String spki = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        String nonce = "0102030405060708090a0b0c0d0e0f10";
+        long ts = 1_767_200_100_000L;
+
+        FleetHostPeerContract.WakeOnReconnectTrigger signed = FleetHostPeerContract.signWakeTrigger(
+                "workstation-alpha", "LINUX", spki, "4.20261231.2", ts, nonce, saltHex);
+        Assertions.assertThat(signed.verifySignatureConstantTime(saltHex)).isTrue();
+        Assertions.assertThat(signed.verifySignatureConstantTime("00".repeat(32))).isFalse();
+
+        String trigJson = FleetHostPeerContract.encodeWakeTriggerJson(signed);
+        FleetHostPeerContract.WakeOnReconnectTrigger decodedTrig =
+                FleetHostPeerContract.decodeWakeTriggerJson(trigJson);
+        Assertions.assertThat(decodedTrig).isEqualTo(signed);
+        Assertions.assertThat(decodedTrig.verifySignatureConstantTime(saltHex)).isTrue();
+
+        FleetHostPeerContract.WakeOnReconnectNotice notice = signed.toZeroPiiNotice();
+        String noticeJson = FleetHostPeerContract.encodeWakeNoticeJson(notice);
+        Assertions.assertThat(noticeJson).doesNotContain(spki);
+        Assertions.assertThat(noticeJson).contains(spki.substring(0, 16));
+        Assertions.assertThat(FleetHostPeerContract.decodeWakeNoticeJson(noticeJson)).isEqualTo(notice);
+
+        WsEnvelope env = WsEnvelope.fleetWakeOnReconnect("wake-1", noticeJson);
+        WsEnvelope roundTripped = WsEnvelopeCodec.decode(WsEnvelopeCodec.encode(env));
+        Assertions.assertThat(roundTripped.type()).isEqualTo(WsEnvelope.TYPE_FLEET_WAKE_ON_RECONNECT);
+        Assertions.assertThat(roundTripped.requestId()).isEqualTo("wake-1");
+        Assertions.assertThat(FleetHostPeerContract.decodeWakeNoticeJson(roundTripped.data()))
+                .isEqualTo(notice);
+    }
 }
