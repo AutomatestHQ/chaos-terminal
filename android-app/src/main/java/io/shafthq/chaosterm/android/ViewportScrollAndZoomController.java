@@ -364,8 +364,8 @@ final class ViewportScrollAndZoomController {
     private boolean pendingFrameWidthChanged = false;
     private boolean pendingFrameHeightOnlyChanged = false;
     private static final long ZERO_SIGWINCH_LATCH_EXPIRY_MS = 250L;
-    private boolean suppressZeroSigwinchHeaderResize = false;
-    private long zeroSigwinchLatchGeneration = 0L;
+    private final ZeroSigwinchLatchPolicy suppressZeroSigwinchHeaderResize =
+            new ZeroSigwinchLatchPolicy();
     private Runnable pendingZeroSigwinchLatchExpiry = null;
     private ZeroSigwinchHeaderHeightProvider zeroSigwinchHeaderHeightProvider = null;
 
@@ -381,24 +381,27 @@ final class ViewportScrollAndZoomController {
 
         boolean consumeOnHeightOnlyLayout(boolean activityStartedAndFocused) {
             if (!activityStartedAndFocused) {
-                armed = false;
+                clearOnNonHeightOrDetach();
                 return false;
             }
             if (armed) {
-                armed = false;
+                clearOnNonHeightOrDetach();
                 return true;
             }
             return false;
         }
 
         void clearOnNonHeightOrDetach() {
+            generation++;
             armed = false;
         }
 
-        void expireIfGenerationMatches(long expectedGeneration) {
+        boolean expireIfGenerationMatches(long expectedGeneration) {
             if (generation == expectedGeneration) {
                 armed = false;
+                return true;
             }
+            return false;
         }
 
         boolean isArmed() {
@@ -610,8 +613,7 @@ final class ViewportScrollAndZoomController {
     }
 
     private void clearZeroSigwinchHeaderLatch() {
-        suppressZeroSigwinchHeaderResize = false;
-        zeroSigwinchLatchGeneration++;
+        suppressZeroSigwinchHeaderResize.clearOnNonHeightOrDetach();
         if (pendingZeroSigwinchLatchExpiry != null) {
             mainHandler.removeCallbacks(pendingZeroSigwinchLatchExpiry);
             pendingZeroSigwinchLatchExpiry = null;
@@ -620,13 +622,12 @@ final class ViewportScrollAndZoomController {
 
     void suppressNextHeaderHeightResizeForZeroSigwinchPill() {
         clearZeroSigwinchHeaderLatch();
-        if (host.isActivityStarted() && activity.hasWindowFocus()) {
-            suppressZeroSigwinchHeaderResize = true;
-            final long armedGen = zeroSigwinchLatchGeneration;
+        boolean focused = host.isActivityStarted() && activity.hasWindowFocus();
+        final long armedGen = suppressZeroSigwinchHeaderResize.arm(focused);
+        if (suppressZeroSigwinchHeaderResize.isArmed()) {
             Runnable expiry =
                     () -> {
-                        if (zeroSigwinchLatchGeneration == armedGen) {
-                            suppressZeroSigwinchHeaderResize = false;
+                        if (suppressZeroSigwinchHeaderResize.expireIfGenerationMatches(armedGen)) {
                             pendingZeroSigwinchLatchExpiry = null;
                         }
                     };
@@ -1538,8 +1539,11 @@ final class ViewportScrollAndZoomController {
                             ? viewportFrame.getHeight()
                             : (terminalListView != null ? terminalListView.getHeight() : 0);
             int headerH = currentZeroSigwinchHeaderHeightPx();
-            if (suppressZeroSigwinchHeaderResize) {
-                clearZeroSigwinchHeaderLatch();
+            if (suppressZeroSigwinchHeaderResize.consumeOnHeightOnlyLayout(true)) {
+                if (pendingZeroSigwinchLatchExpiry != null) {
+                    mainHandler.removeCallbacks(pendingZeroSigwinchLatchExpiry);
+                    pendingZeroSigwinchLatchExpiry = null;
+                }
                 stableNonImeFrameHeightPx =
                         updateStableHeightOnZeroSigwinchHeaderChange(
                                 imeCurrentlyVisible,

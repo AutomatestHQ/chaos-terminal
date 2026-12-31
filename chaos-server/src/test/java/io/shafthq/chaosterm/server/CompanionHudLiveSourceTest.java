@@ -386,13 +386,19 @@ public final class CompanionHudLiveSourceTest {
         Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("npx git+https://github.com/org/repo.git@abc123")).isTrue();
         Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("npx git+https://github.com/org/repo.git@deadbeef#main")).isTrue();
         Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("npx git+https://github.com/org/repo.git@deadbeef?ref=main")).isTrue();
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("uvx --from=git+https://github.com/org/repo.git@deadbeef#subdirectory=sub#main my-mcp")).isTrue();
         Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("uvx --from=git+https://github.com/org/repo.git@deadbeef#subdirectory=packages/mcp my-mcp")).isFalse();
 
-        // #379: GNU env -C / --chdir / clustered -iC flag parsing must skip directory argument and still inspect launcher
+        // #379: GNU env -C / --chdir / clustered -iC flag parsing must skip directory argument,
+        // while attached inline values (-uNODE_OPTIONS, -C/opt/SRC) must NOT skip the launcher!
         Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("env -C /tmp npx -y chdir-mcp@latest", java.util.Set.of()))
                 .isEqualTo("chdir-mcp@latest");
         Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("env -iC /tmp npx -y clustered-mcp@latest", java.util.Set.of()))
                 .isEqualTo("clustered-mcp@latest");
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("env -uNODE_OPTIONS npx -y attached-u-mcp@latest", java.util.Set.of()))
+                .isEqualTo("attached-u-mcp@latest");
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("env -C/opt/SRC npx -y attached-c-mcp@latest", java.util.Set.of()))
+                .isEqualTo("attached-c-mcp@latest");
         Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("env --chdir /tmp uvx chdir-py-mcp@latest", java.util.Set.of()))
                 .isEqualTo("chdir-py-mcp@latest");
         Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("env --chdir=/tmp npx -y eq-mcp@latest", java.util.Set.of()))

@@ -842,10 +842,7 @@ public final class CompanionHudLiveSource {
                         || "--unset".equals(tok)
                         || "--chdir".equals(tok)
                         || "--split-string".equals(tok)
-                        || (tok.startsWith("-")
-                                && !tok.startsWith("--")
-                                && tok.length() > 2
-                                && (tok.endsWith("C") || tok.endsWith("u") || tok.endsWith("S")))) {
+                        || isClusteredEnvArgFlag(tok)) {
                     i += 2;
                     continue;
                 }
@@ -857,6 +854,23 @@ public final class CompanionHudLiveSource {
             }
         }
         return i;
+    }
+
+    private static boolean isClusteredEnvArgFlag(String token) {
+        if (token == null || token.length() < 3 || token.charAt(0) != '-' || token.charAt(1) == '-') {
+            return false;
+        }
+        char last = token.charAt(token.length() - 1);
+        if (last != 'C' && last != 'u' && last != 'S') {
+            return false;
+        }
+        for (int i = 1; i < token.length() - 1; i++) {
+            char c = token.charAt(i);
+            if (c != 'i' && c != '0' && c != 'v') {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean isEnvAssignment(String token) {
@@ -928,7 +942,7 @@ public final class CompanionHudLiveSource {
         }
         String[] parts = lowerFragment.split("&", -1);
         for (String part : parts) {
-            if (part.isEmpty()) {
+            if (part.isEmpty() || part.indexOf('#') >= 0) {
                 return false;
             }
             int eq = part.indexOf('=');
