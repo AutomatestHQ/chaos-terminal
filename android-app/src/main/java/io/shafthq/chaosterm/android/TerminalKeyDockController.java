@@ -704,7 +704,7 @@ final class TerminalKeyDockController {
         composerAttachmentTrayScroll = new HorizontalScrollView(activity);
         composerAttachmentTrayScroll.setHorizontalScrollBarEnabled(false);
         composerAttachmentTrayScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
-        composerAttachmentTrayScroll.setPadding(dp(4), dp(4), dp(4), dp(4));
+        composerAttachmentTrayScroll.setPadding(dp(6), dp(4), dp(6), dp(4));
         composerAttachmentTrayScroll.setClipToPadding(false);
         composerAttachmentTrayScroll.setVisibility(View.GONE);
         composerAttachmentTrayRow = new LinearLayout(activity);

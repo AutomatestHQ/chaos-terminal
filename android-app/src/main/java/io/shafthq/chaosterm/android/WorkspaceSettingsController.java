@@ -986,7 +986,7 @@ final class WorkspaceSettingsController {
                 });
         connActionRow.addView(
                 saveReconnectBtn,
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f));
 
         final TextView signOutBtn = new TextView(activity);
         signOutBtn.setText("Sign Out");

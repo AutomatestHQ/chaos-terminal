@@ -210,21 +210,23 @@ public final class CaliberAsyncAction {
             int horizontalPaddingPx,
             int baseMinWidthPx,
             TextWidthMeasurer measurer) {
+        int safeSpinnerW = Math.max(0, spinnerWidthPx);
+        int safePadH = Math.max(0, horizontalPaddingPx);
+        int safeBaseMin = Math.max(0, baseMinWidthPx);
         if (measurer == null) {
-            return Math.max(0, baseMinWidthPx);
+            return Math.max(safeBaseMin, safeSpinnerW + safePadH);
         }
         float idleW = measureSafe(measurer, idleLabel);
         float loadingTextW = measureSafe(measurer, loadingLabel);
         boolean hasLoadingText = loadingLabel != null && !loadingLabel.isEmpty();
         float loadingW =
-                Math.max(0, spinnerWidthPx)
-                        + (hasLoadingText ? Math.max(0, spinnerGapPx) + loadingTextW : 0f);
+                safeSpinnerW + (hasLoadingText ? Math.max(0, spinnerGapPx) + loadingTextW : 0f);
         float successW = measureSafe(measurer, successLabel);
         float errorW = measureSafe(measurer, errorLabel);
 
         float maxContentW = Math.max(Math.max(idleW, loadingW), Math.max(successW, errorW));
-        int requiredPx = (int) Math.ceil(maxContentW) + Math.max(0, horizontalPaddingPx);
-        return Math.max(Math.max(0, baseMinWidthPx), requiredPx);
+        int requiredPx = (int) Math.ceil(maxContentW) + safePadH;
+        return Math.max(safeBaseMin, requiredPx);
     }
 
     /** Pure-JVM overload for text-only buttons without an inline spinner view. */
@@ -293,6 +295,28 @@ public final class CaliberAsyncAction {
         }
         Configuration cfg = view.getResources().getConfiguration();
         return (cfg != null && cfg.fontScale > 0f) ? cfg.fontScale : 1.0f;
+    }
+
+    private static float resolveTextSizeSp(TextView textView, DisplayMetrics dm, float fontScale) {
+        float textSizePx = textView.getTextSize();
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                float derived =
+                        TypedValue.deriveDimension(TypedValue.COMPLEX_UNIT_SP, textSizePx, dm);
+                if (Float.isFinite(derived) && derived > 0f) {
+                    return derived;
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        float spPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 1.0f, dm);
+        float scaledDensity = spPx > 0f ? spPx : (dm.density * fontScale);
+        return scaledDensity > 0f ? (textSizePx / scaledDensity) : 0f;
+    }
+
+    private static boolean resolveLiveReducedMotion(View view, boolean snapshotReducedMotion) {
+        return snapshotReducedMotion
+                || (view != null && CaliberTerminalMotion.isReducedMotionEnabled(view.getContext()));
     }
 
     /**
@@ -723,6 +747,8 @@ public final class CaliberAsyncAction {
         private boolean isLight;
         private int reservedMinWidthPx = 0;
         private float lastFontScale = 1.0f;
+        private float lastResourceFontScale = 1.0f;
+        private float cappedTextSizeDp = 0f;
 
         TriggerViewHolder(
                 LinearLayout root,
@@ -749,17 +775,34 @@ public final class CaliberAsyncAction {
             this.spinnerGapPx = Math.max(0, spinnerGapPx);
             this.baseMinWidthPx = Math.max(0, baseMinWidthPx);
             this.isLight = isLight;
-            reserveMaxPhaseWidth();
+            this.lastResourceFontScale = resolveFontScale(root);
+            reserveMaxPhaseWidth(this.lastResourceFontScale);
         }
 
         public int reservedMinWidthPx() {
             return reservedMinWidthPx;
         }
 
-        /** Pre-measures max width across all 4 phases and applies it as {@code root}'s minimum width. */
+        public float cappedTextSizeDp() {
+            return cappedTextSizeDp;
+        }
+
+        /** Pre-measures max width across all 4 phases using the current resource {@code fontScale}. */
         public int reserveMaxPhaseWidth() {
-            lastFontScale = resolveFontScale(root);
-            int padH = root.getPaddingLeft() + root.getPaddingRight();
+            return reserveMaxPhaseWidth(resolveFontScale(root));
+        }
+
+        /**
+         * Pre-measures max width across all 4 phases for {@code effectiveScale}, including both
+         * container padding and {@code labelView} compound padding.
+         */
+        public int reserveMaxPhaseWidth(float effectiveScale) {
+            lastFontScale = effectiveScale > 0f ? effectiveScale : resolveFontScale(root);
+            int padH =
+                    root.getPaddingLeft()
+                            + root.getPaddingRight()
+                            + labelView.getCompoundPaddingLeft()
+                            + labelView.getCompoundPaddingRight();
             int reserved =
                     computeMaxPhaseWidthPx(
                             idleLabel,
@@ -778,19 +821,46 @@ public final class CaliberAsyncAction {
             return reserved;
         }
 
+        /** Caps label text size in dp (e.g. compact drawer headers) and re-measures max-phase width. */
+        public void setCappedTextSizeDp(float maxDp) {
+            onFontScaleChanged(lastFontScale, maxDp);
+        }
+
         /** Re-measures max-phase width when system {@code fontScale} changes. */
         public void onFontScaleChanged(float fontScale) {
+            onFontScaleChanged(fontScale, this.cappedTextSizeDp);
+        }
+
+        /** Re-measures max-phase width for an explicit {@code fontScale} and optional dp cap. */
+        public void onFontScaleChanged(float fontScale, float newCappedDp) {
             float effectiveScale = fontScale > 0f ? fontScale : resolveFontScale(root);
-            if (Math.abs(effectiveScale - lastFontScale) > 0.001f) {
-                labelView.setTextSize(
-                        TypedValue.COMPLEX_UNIT_SP, CaliberTerminalComponents.CHROME_TEXT_META_SP);
-                reserveMaxPhaseWidth();
+            float normalizedCap = newCappedDp > 0f ? newCappedDp : 0f;
+            boolean scaleChanged = Math.abs(effectiveScale - lastFontScale) > 0.001f;
+            boolean capChanged = Math.abs(normalizedCap - cappedTextSizeDp) > 0.001f;
+            if (scaleChanged || capChanged) {
+                cappedTextSizeDp = normalizedCap;
+                if (cappedTextSizeDp > 0f) {
+                    labelView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, cappedTextSizeDp);
+                } else {
+                    labelView.setTextSize(
+                            TypedValue.COMPLEX_UNIT_SP,
+                            CaliberTerminalComponents.CHROME_TEXT_META_SP);
+                }
+                reserveMaxPhaseWidth(effectiveScale);
+            }
+        }
+
+        private void syncFromResourcesIfChanged() {
+            float resScale = resolveFontScale(root);
+            if (Math.abs(resScale - lastResourceFontScale) > 0.001f) {
+                lastResourceFontScale = resScale;
+                onFontScaleChanged(resScale, cappedTextSizeDp);
             }
         }
 
         public void applyTheme(boolean isLight) {
             this.isLight = isLight;
-            onFontScaleChanged(resolveFontScale(root));
+            syncFromResourcesIfChanged();
             render(controller.snapshot(), null);
         }
 
@@ -801,7 +871,8 @@ public final class CaliberAsyncAction {
             if (haptic != null) {
                 performHaptic(root, haptic);
             }
-            onFontScaleChanged(resolveFontScale(root));
+            syncFromResourcesIfChanged();
+            boolean reducedMotion = resolveLiveReducedMotion(root, snap.reducedMotion);
             int effectiveMinWidth = Math.max(reservedMinWidthPx, snap.lockedMinWidthPx);
             if (root.getMinimumWidth() != effectiveMinWidth) {
                 root.setMinimumWidth(effectiveMinWidth);
@@ -813,6 +884,9 @@ public final class CaliberAsyncAction {
             int radiusPx = Math.round(10f * density);
 
             if (snap.phase == Phase.LOADING) {
+                root.animate().cancel();
+                root.setScaleX(REST_SCALE);
+                root.setScaleY(REST_SCALE);
                 root.setEnabled(false);
                 root.setClickable(false);
                 root.setBackground(
@@ -823,7 +897,7 @@ public final class CaliberAsyncAction {
                                 0));
                 if (spinner.getVisibility() != View.VISIBLE) {
                     spinner.setVisibility(View.VISIBLE);
-                    CaliberTerminalMotion.OpticalIconSwap.apply(spinner, snap.reducedMotion);
+                    CaliberTerminalMotion.OpticalIconSwap.apply(spinner, reducedMotion);
                 }
                 spinner.setIndeterminateTintList(ColorStateList.valueOf(muted));
                 labelView.setTextColor(muted);
@@ -846,7 +920,7 @@ public final class CaliberAsyncAction {
                 labelView.setVisibility(View.VISIBLE);
                 labelView.setText(successLabel);
                 labelView.setTextColor(connected);
-                CaliberTerminalMotion.ConfirmPulse.apply(root, snap.reducedMotion);
+                CaliberTerminalMotion.ConfirmPulse.apply(root, reducedMotion);
             } else if (snap.phase == Phase.ERROR) {
                 root.animate().cancel();
                 root.setScaleX(REST_SCALE);
@@ -1004,6 +1078,7 @@ public final class CaliberAsyncAction {
         private final float baseTextSizeSp;
         private int reservedMinWidthPx = 0;
         private float lastFontScale = 1.0f;
+        private float lastResourceFontScale = 1.0f;
 
         public ExistingButtonBinding(
                 TextView button,
@@ -1031,10 +1106,8 @@ public final class CaliberAsyncAction {
                             Math.max(button.getMinimumWidth(), button.getMinWidth()),
                             button.getWidth());
             DisplayMetrics dm = button.getResources().getDisplayMetrics();
-            float initialScale = resolveFontScale(button);
-            float spPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 1.0f, dm);
-            float scaledDensity = spPx > 0f ? spPx : (dm.density * initialScale);
-            this.baseTextSizeSp = scaledDensity > 0f ? (button.getTextSize() / scaledDensity) : 0f;
+            this.lastResourceFontScale = resolveFontScale(button);
+            this.baseTextSizeSp = resolveTextSizeSp(button, dm, this.lastResourceFontScale);
             this.controller.setReducedMotion(
                     CaliberTerminalMotion.isReducedMotionEnabled(button.getContext()));
             button.setSingleLine(true);
@@ -1042,7 +1115,7 @@ public final class CaliberAsyncAction {
             button.setGravity(Gravity.CENTER);
             button.setIncludeFontPadding(false);
             CaliberTerminalComponents.applyTabularZero(button);
-            reserveMaxPhaseWidth();
+            reserveMaxPhaseWidth(this.lastResourceFontScale);
             attachPressFeedback(button, this.controller);
             this.controller.setListener(this::render);
         }
@@ -1051,9 +1124,14 @@ public final class CaliberAsyncAction {
             return reservedMinWidthPx;
         }
 
-        /** Pre-measures max width across all 4 phases and applies it as {@code button}'s minimum width. */
+        /** Pre-measures max width across all 4 phases using the current resource {@code fontScale}. */
         public int reserveMaxPhaseWidth() {
-            lastFontScale = resolveFontScale(button);
+            return reserveMaxPhaseWidth(resolveFontScale(button));
+        }
+
+        /** Pre-measures max width across all 4 phases for {@code effectiveScale}. */
+        public int reserveMaxPhaseWidth(float effectiveScale) {
+            lastFontScale = effectiveScale > 0f ? effectiveScale : resolveFontScale(button);
             int padH = button.getCompoundPaddingLeft() + button.getCompoundPaddingRight();
             int reserved =
                     computeMaxPhaseWidthPx(
@@ -1074,18 +1152,29 @@ public final class CaliberAsyncAction {
             return reserved;
         }
 
-        private void syncForFontScale() {
-            float currentScale = resolveFontScale(button);
-            if (Math.abs(currentScale - lastFontScale) > 0.001f) {
+        /** Re-measures max-phase width for an explicit {@code fontScale} update. */
+        public void onFontScaleChanged(float fontScale) {
+            float effectiveScale = fontScale > 0f ? fontScale : resolveFontScale(button);
+            if (Math.abs(effectiveScale - lastFontScale) > 0.001f) {
                 if (baseTextSizeSp > 0f) {
                     button.setTextSize(TypedValue.COMPLEX_UNIT_SP, baseTextSizeSp);
                 }
-                reserveMaxPhaseWidth();
+                reserveMaxPhaseWidth(effectiveScale);
+            }
+        }
+
+        private void syncFromResourcesIfChanged() {
+            float resScale = resolveFontScale(button);
+            if (Math.abs(resScale - lastResourceFontScale) > 0.001f) {
+                lastResourceFontScale = resScale;
+                onFontScaleChanged(resScale);
             }
         }
 
         public long tryStart() {
-            syncForFontScale();
+            syncFromResourcesIfChanged();
+            controller.setReducedMotion(
+                    CaliberTerminalMotion.isReducedMotionEnabled(button.getContext()));
             int measured =
                     Math.max(
                             reservedMinWidthPx,
@@ -1100,7 +1189,8 @@ public final class CaliberAsyncAction {
             if (haptic != null) {
                 performHaptic(button, haptic);
             }
-            syncForFontScale();
+            syncFromResourcesIfChanged();
+            boolean reducedMotion = resolveLiveReducedMotion(button, snap.reducedMotion);
             int effectiveMinWidth = Math.max(reservedMinWidthPx, snap.lockedMinWidthPx);
             if (button.getMinimumWidth() != effectiveMinWidth) {
                 button.setMinimumWidth(effectiveMinWidth);
@@ -1111,13 +1201,13 @@ public final class CaliberAsyncAction {
             if (snap.phase == Phase.LOADING) {
                 button.setEnabled(false);
                 button.setText(loadingLabel);
-                CaliberTerminalMotion.OpticalIconSwap.apply(button, snap.reducedMotion);
+                CaliberTerminalMotion.OpticalIconSwap.apply(button, reducedMotion);
             } else if (snap.phase == Phase.SUCCESS) {
                 button.animate().cancel();
                 button.setAlpha(1.0f);
                 button.setEnabled(true);
                 button.setText(successLabel);
-                CaliberTerminalMotion.ConfirmPulse.apply(button, snap.reducedMotion);
+                CaliberTerminalMotion.ConfirmPulse.apply(button, reducedMotion);
             } else if (snap.phase == Phase.ERROR) {
                 button.animate().cancel();
                 button.setAlpha(1.0f);
@@ -1137,6 +1227,10 @@ public final class CaliberAsyncAction {
 
         public void detach() {
             controller.detach();
+            button.animate().cancel();
+            button.setScaleX(REST_SCALE);
+            button.setScaleY(REST_SCALE);
+            button.setAlpha(1.0f);
         }
     }
 

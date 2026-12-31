@@ -493,11 +493,34 @@ public final class CaliberAsyncActionAndPullToRefreshTest {
                         t -> t.length() * 6.5f * density * 1.5f);
         Assertions.assertThat(headerAt15x).isGreaterThan(headerAt1x);
 
-        // Null measurer falls back cleanly to baseMinWidthPx
+        // Null measurer falls back cleanly to max(baseMinWidthPx, spinnerWidthPx + horizontalPaddingPx)
         Assertions.assertThat(
                         CaliberAsyncAction.computeMaxPhaseWidthPx(
                                 "A", "B", "C", "D", spinnerPx, gapPx, padHPx, baseMinPx, null))
                 .isEqualTo(baseMinPx);
+        Assertions.assertThat(
+                        CaliberAsyncAction.computeMaxPhaseWidthPx(
+                                "A", "B", "C", "D", spinnerPx, gapPx, padHPx, 10, null))
+                .isEqualTo(spinnerPx + padHPx);
+
+        // Compact drawer header budget at fontScale=1.5 with capped 11.5dp text & compact "✓" success label:
+        // headerRefreshTrigger must stay <= 68dp so headerTitleView + needsInputJumpChip are never crushed.
+        float cappedDp = TerminalUiKit.cappedTopBarBadgeTextDp(11f, 1.5f, 11.5f);
+        Assertions.assertThat(cappedDp).isEqualTo(11.5f);
+        float pxPerCharCapped = 6.5f * density * (cappedDp / 11.0f);
+        int compactHeaderReservedPx =
+                CaliberAsyncAction.computeMaxPhaseWidthPx(
+                        "\u21BB",
+                        "",
+                        "\u2713",
+                        CaliberAsyncAction.RETRY_LABEL,
+                        spinnerPx,
+                        0,
+                        padHPx,
+                        baseMinPx,
+                        t -> t.length() * pxPerCharCapped);
+        float compactHeaderReservedDp = compactHeaderReservedPx / density;
+        Assertions.assertThat(compactHeaderReservedDp).isLessThanOrEqualTo(68.0f);
     }
 
     @Test
@@ -551,8 +574,12 @@ public final class CaliberAsyncActionAndPullToRefreshTest {
                         StandardCharsets.UTF_8);
         // No lazy lock-on-click inside TriggerViewHolder.render
         Assertions.assertThat(asyncSrc).doesNotContain("ownLockedMinWidthPx");
-        Assertions.assertThat(asyncSrc).contains("reserveMaxPhaseWidth();");
-        Assertions.assertThat(asyncSrc).contains("onFontScaleChanged(");
+        Assertions.assertThat(asyncSrc).contains("reserveMaxPhaseWidth(this.lastResourceFontScale);");
+        Assertions.assertThat(asyncSrc).contains("reserveMaxPhaseWidth(effectiveScale);");
+        Assertions.assertThat(asyncSrc).contains("onFontScaleChanged(float fontScale, float newCappedDp)");
+        Assertions.assertThat(asyncSrc).contains("labelView.getCompoundPaddingLeft()");
+        Assertions.assertThat(asyncSrc).contains("TypedValue.deriveDimension(");
+        Assertions.assertThat(asyncSrc).contains("resolveLiveReducedMotion(");
         Assertions.assertThat(asyncSrc).contains("root.setBaselineAligned(false);");
         Assertions.assertThat(asyncSrc).contains("labelTv.setIncludeFontPadding(false);");
         Assertions.assertThat(asyncSrc).contains("button.setSingleLine(true);");
@@ -560,6 +587,19 @@ public final class CaliberAsyncActionAndPullToRefreshTest {
         Assertions.assertThat(asyncSrc).contains("button.setIncludeFontPadding(false);");
         Assertions.assertThat(asyncSrc).contains("button.setMinWidth(reserved);");
         Assertions.assertThat(asyncSrc).contains("button.setMinimumWidth(reserved);");
+        // Fast-tap reset on LOADING + animation cleanup on detach()
+        int loadingIdx = asyncSrc.indexOf("if (snap.phase == Phase.LOADING)");
+        Assertions.assertThat(loadingIdx).isGreaterThan(0);
+        String loadingBlock = asyncSrc.substring(loadingIdx, loadingIdx + 220);
+        Assertions.assertThat(loadingBlock).contains("root.animate().cancel();");
+        Assertions.assertThat(loadingBlock).contains("root.setScaleX(REST_SCALE);");
+        Assertions.assertThat(loadingBlock).contains("root.setScaleY(REST_SCALE);");
+        int detachIdx = asyncSrc.lastIndexOf("public void detach()");
+        Assertions.assertThat(detachIdx).isGreaterThan(0);
+        String detachBlock = asyncSrc.substring(detachIdx, Math.min(asyncSrc.length(), detachIdx + 220));
+        Assertions.assertThat(detachBlock).contains("button.animate().cancel();");
+        Assertions.assertThat(detachBlock).contains("button.setScaleX(REST_SCALE);");
+        Assertions.assertThat(detachBlock).contains("button.setScaleY(REST_SCALE);");
 
         String motionSrc =
                 Files.readString(
@@ -581,9 +621,10 @@ public final class CaliberAsyncActionAndPullToRefreshTest {
         Assertions.assertThat(drawerSrc)
                 .contains("CaliberTerminalMotion.ConfirmPulse.disableClipping(hostsToggleRow);");
         Assertions.assertThat(drawerSrc)
-                .contains("headerRefreshTrigger.onFontScaleChanged(fontScale);");
+                .contains("headerRefreshTrigger.onFontScaleChanged(fontScale, cappedHeaderDp);");
         Assertions.assertThat(drawerSrc)
                 .contains("fleetSyncTrigger.onFontScaleChanged(fontScale);");
+        Assertions.assertThat(drawerSrc).contains("\"\\u2713\",");
 
         String uiKitSrc =
                 Files.readString(
@@ -600,6 +641,8 @@ public final class CaliberAsyncActionAndPullToRefreshTest {
                         StandardCharsets.UTF_8);
         Assertions.assertThat(settingsSrc)
                 .contains("CaliberTerminalMotion.ConfirmPulse.disableClipping(connActionRow);");
+        Assertions.assertThat(settingsSrc)
+                .contains("new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f)");
 
         String copySheetSrc =
                 Files.readString(
@@ -617,6 +660,8 @@ public final class CaliberAsyncActionAndPullToRefreshTest {
         Assertions.assertThat(keyDockSrc)
                 .contains(
                         "CaliberTerminalMotion.ConfirmPulse.disableClipping(composerAttachmentTrayRow);");
+        Assertions.assertThat(keyDockSrc)
+                .contains("composerAttachmentTrayScroll.setPadding(dp(6), dp(4), dp(6), dp(4));");
         Assertions.assertThat(keyDockSrc)
                 .contains("composerAttachmentTrayScroll.setClipToPadding(false);");
 

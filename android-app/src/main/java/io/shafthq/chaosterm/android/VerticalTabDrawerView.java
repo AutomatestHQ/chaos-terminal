@@ -317,6 +317,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
                         context,
                         "\u21BB",
                         "",
+                        "\u2713",
+                        CaliberAsyncAction.RETRY_LABEL,
                         "Refresh sessions and fleet hosts",
                         theme.isLight,
                         syncActionController);
@@ -1951,7 +1953,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
         float cappedHeaderDp = TerminalUiKit.cappedTopBarBadgeTextDp(11f, fontScale, 11.5f);
         headerTitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, cappedHeaderDp);
         needsInputJumpChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, cappedHeaderDp);
-        headerRefreshTrigger.onFontScaleChanged(fontScale);
+        headerRefreshTrigger.onFontScaleChanged(fontScale, cappedHeaderDp);
         fleetSyncTrigger.onFontScaleChanged(fontScale);
     }
 
