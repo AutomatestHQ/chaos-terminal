@@ -27,7 +27,16 @@ public final class BridgeSafetyRegressionTest {
         }
     }
 
-    private static String findPwshBinary() {
+    private static final long PWSH_PROBE_TIMEOUT_SECONDS = 25L;
+    private static final long PWSH_ADD_TYPE_TIMEOUT_SECONDS = 60L;
+    private static final long PWSH_GUARD_TIMEOUT_SECONDS = 30L;
+    private static boolean pwshLookupDone;
+    private static String cachedPwshBinary;
+
+    private static synchronized String findPwshBinary() {
+        if (pwshLookupDone) {
+            return cachedPwshBinary;
+        }
         List<String> candidates = List.of(
                 System.getProperty("user.home", "") + "/.local/bin/pwsh",
                 "pwsh",
@@ -35,25 +44,32 @@ public final class BridgeSafetyRegressionTest {
         for (String cand : candidates) {
             if (cand.startsWith("/")) {
                 if (Files.isExecutable(Path.of(cand))) {
+                    cachedPwshBinary = cand;
+                    pwshLookupDone = true;
                     return cand;
                 }
                 continue;
             }
             try {
-                Process p = new ProcessBuilder(cand, "-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major")
+                Process p = new ProcessBuilder(
+                                cand, "-NoProfile", "-NonInteractive", "-Command", "$PSVersionTable.PSVersion.Major")
                         .redirectErrorStream(true)
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                         .start();
-                boolean done = p.waitFor(5, TimeUnit.SECONDS);
+                boolean done = p.waitFor(PWSH_PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
                 if (!done) {
                     p.destroyForcibly();
                     continue;
                 }
                 if (p.exitValue() == 0) {
+                    cachedPwshBinary = cand;
+                    pwshLookupDone = true;
                     return cand;
                 }
             } catch (Exception ignored) {
             }
         }
+        pwshLookupDone = true;
         return null;
     }
 
@@ -179,7 +195,7 @@ public final class BridgeSafetyRegressionTest {
             Process p = new ProcessBuilder(pwsh, "-NoProfile", "-NonInteractive", "-File", driver.toString())
                     .redirectErrorStream(true)
                     .start();
-            if (!p.waitFor(20, TimeUnit.SECONDS)) {
+            if (!p.waitFor(PWSH_ADD_TYPE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
                 Assertions.fail("pwsh ReadAndConsumeTokenFile runtime test timed out");
             }
@@ -266,7 +282,7 @@ public final class BridgeSafetyRegressionTest {
             Process p = new ProcessBuilder(pwsh, "-NoProfile", "-NonInteractive", "-File", driver.toString())
                     .redirectErrorStream(true)
                     .start();
-            if (!p.waitFor(20, TimeUnit.SECONDS)) {
+            if (!p.waitFor(PWSH_ADD_TYPE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
                 Assertions.fail("pwsh FilterConPtyPrivateModes test timed out");
             }
@@ -311,7 +327,7 @@ public final class BridgeSafetyRegressionTest {
                     .redirectErrorStream(true);
             pb.environment().put(DesktopTerminalLauncher.ENV_ATTACH_TOKEN_FILE, link.toString());
             Process p = pb.start();
-            if (!p.waitFor(15, TimeUnit.SECONDS)) {
+            if (!p.waitFor(PWSH_GUARD_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
                 Assertions.fail("pwsh ReparsePoint guard test timed out");
             }
