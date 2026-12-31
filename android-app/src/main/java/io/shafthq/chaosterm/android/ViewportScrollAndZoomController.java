@@ -126,14 +126,35 @@ final class ViewportScrollAndZoomController {
             int smoothDeltaPx,
             int durationMs) {}
 
+    interface ZeroSigwinchHeaderHeightProvider {
+        int heightPx();
+    }
+
     static int resolvePtyMeasurementFrameHeightPx(
             int rawFrameHeightPx,
             int extraImeBottomPx,
             boolean imeVisible,
             int previousStableNonImeHeightPx,
             int significantWindowDeltaThresholdPx) {
+        return resolvePtyMeasurementFrameHeightPx(
+                rawFrameHeightPx,
+                extraImeBottomPx,
+                imeVisible,
+                0,
+                previousStableNonImeHeightPx,
+                significantWindowDeltaThresholdPx);
+    }
+
+    static int resolvePtyMeasurementFrameHeightPx(
+            int rawFrameHeightPx,
+            int extraImeBottomPx,
+            boolean imeVisible,
+            int zeroSigwinchHeaderHeightPx,
+            int previousStableNonImeHeightPx,
+            int significantWindowDeltaThresholdPx) {
         int safeExtra = Math.max(0, extraImeBottomPx);
-        int reconstructed = rawFrameHeightPx + safeExtra;
+        int safeHeader = Math.max(0, zeroSigwinchHeaderHeightPx);
+        int reconstructed = rawFrameHeightPx + safeExtra + safeHeader;
         if (reconstructed <= 0) {
             return previousStableNonImeHeightPx;
         }
@@ -150,12 +171,44 @@ final class ViewportScrollAndZoomController {
         return previousStableNonImeHeightPx;
     }
 
+    static int updateStableHeightOnZeroSigwinchHeaderChange(
+            boolean imeVisible,
+            int extraImeBottomPx,
+            int rawFrameHeightPx,
+            int zeroSigwinchHeaderHeightPx,
+            int previousStableNonImeHeightPx) {
+        if (imeVisible || Math.max(0, extraImeBottomPx) > 0 || rawFrameHeightPx <= 0) {
+            return previousStableNonImeHeightPx;
+        }
+        return rawFrameHeightPx + Math.max(0, zeroSigwinchHeaderHeightPx);
+    }
+
     static boolean shouldTriggerDebouncedPtyHeightResize(
             boolean widthChanged,
             boolean imeVisible,
             int extraImeBottomPx,
             boolean wasImeTransition,
             int rawFrameHeightPx,
+            int previousStableNonImeHeightPx,
+            int significantWindowDeltaThresholdPx) {
+        return shouldTriggerDebouncedPtyHeightResize(
+                widthChanged,
+                imeVisible,
+                extraImeBottomPx,
+                wasImeTransition,
+                rawFrameHeightPx,
+                0,
+                previousStableNonImeHeightPx,
+                significantWindowDeltaThresholdPx);
+    }
+
+    static boolean shouldTriggerDebouncedPtyHeightResize(
+            boolean widthChanged,
+            boolean imeVisible,
+            int extraImeBottomPx,
+            boolean wasImeTransition,
+            int rawFrameHeightPx,
+            int zeroSigwinchHeaderHeightPx,
             int previousStableNonImeHeightPx,
             int significantWindowDeltaThresholdPx) {
         if (widthChanged) {
@@ -167,8 +220,9 @@ final class ViewportScrollAndZoomController {
         if (previousStableNonImeHeightPx <= 0 || rawFrameHeightPx <= 0) {
             return false;
         }
+        int compensated = rawFrameHeightPx + Math.max(0, zeroSigwinchHeaderHeightPx);
         int threshold = Math.max(1, significantWindowDeltaThresholdPx);
-        return Math.abs(rawFrameHeightPx - previousStableNonImeHeightPx) >= threshold;
+        return Math.abs(compensated - previousStableNonImeHeightPx) >= threshold;
     }
 
     static StickyResizeSelection computeStickyViewportResizeSelection(
@@ -309,6 +363,8 @@ final class ViewportScrollAndZoomController {
     private boolean pendingFrameWasUnmeasured = false;
     private boolean pendingFrameWidthChanged = false;
     private boolean pendingFrameHeightOnlyChanged = false;
+    private boolean suppressZeroSigwinchHeaderResize = false;
+    private ZeroSigwinchHeaderHeightProvider zeroSigwinchHeaderHeightProvider = null;
     private boolean heightSettleResizePending = false;
     private final Runnable settledHeightResizeRunnable =
             new Runnable() {
@@ -502,6 +558,24 @@ final class ViewportScrollAndZoomController {
         heightSettleResizePending = true;
         mainHandler.removeCallbacks(settledHeightResizeRunnable);
         mainHandler.postDelayed(settledHeightResizeRunnable, HEIGHT_ONLY_RESIZE_DEBOUNCE_MS);
+    }
+
+    void setZeroSigwinchHeaderHeightProvider(ZeroSigwinchHeaderHeightProvider provider) {
+        this.zeroSigwinchHeaderHeightProvider = provider;
+    }
+
+    private int currentZeroSigwinchHeaderHeightPx() {
+        ZeroSigwinchHeaderHeightProvider p = this.zeroSigwinchHeaderHeightProvider;
+        return p == null ? 0 : Math.max(0, p.heightPx());
+    }
+
+    void suppressNextHeaderHeightResizeForZeroSigwinchPill() {
+        if (host.isActivityStarted() && activity.hasWindowFocus()) {
+            suppressZeroSigwinchHeaderResize = true;
+        } else {
+            suppressZeroSigwinchHeaderResize = false;
+        }
+        cancelPendingHeightOnlyResize();
     }
 
     void cancelPendingHeightOnlyResize() {
@@ -1394,6 +1468,7 @@ final class ViewportScrollAndZoomController {
         pendingImeOnlyHeightChange = false;
         if (heightOnlyChange && !wasUnmeasured) {
             if (!host.isActivityStarted() || !activity.hasWindowFocus()) {
+                suppressZeroSigwinchHeaderResize = false;
                 cancelPendingHeightOnlyResize();
                 return;
             }
@@ -1401,6 +1476,20 @@ final class ViewportScrollAndZoomController {
                     (viewportFrame != null && viewportFrame.getHeight() > 0)
                             ? viewportFrame.getHeight()
                             : (terminalListView != null ? terminalListView.getHeight() : 0);
+            int headerH = currentZeroSigwinchHeaderHeightPx();
+            if (suppressZeroSigwinchHeaderResize) {
+                suppressZeroSigwinchHeaderResize = false;
+                stableNonImeFrameHeightPx =
+                        updateStableHeightOnZeroSigwinchHeaderChange(
+                                imeCurrentlyVisible,
+                                currentExtraImeBottomPx,
+                                rawFrameH,
+                                headerH,
+                                stableNonImeFrameHeightPx);
+                cancelPendingHeightOnlyResize();
+                syncJumpPillUi();
+                return;
+            }
             boolean shouldResizePty =
                     shouldTriggerDebouncedPtyHeightResize(
                             false,
@@ -1408,6 +1497,7 @@ final class ViewportScrollAndZoomController {
                             currentExtraImeBottomPx,
                             wasImeTransition,
                             rawFrameH,
+                            headerH,
                             stableNonImeFrameHeightPx,
                             dp(24));
             if (shouldResizePty) {
@@ -1702,6 +1792,7 @@ final class ViewportScrollAndZoomController {
                         rawFrameHeight,
                         currentExtraImeBottomPx,
                         imeCurrentlyVisible,
+                        currentZeroSigwinchHeaderHeightPx(),
                         stableNonImeFrameHeightPx,
                         dp(24));
         if (effectiveFrameHeight > 0) {
@@ -2242,6 +2333,7 @@ final class ViewportScrollAndZoomController {
     }
 
     void onLifecycleCleanup() {
+        suppressZeroSigwinchHeaderResize = false;
         cancelAltScreenFling();
         recycleAltVelocityTracker();
         altScrollEngine.resetGesture();
