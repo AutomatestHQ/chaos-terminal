@@ -19,10 +19,12 @@
 </p>
 
 <p align="center">
-  <a href="docs/media/hero-light.gif#gh-light-mode-only"><img src="docs/media/hero-light.gif#gh-light-mode-only" alt="Chaos Terminal live workflow demo" width="820" height="461"></a><a href="docs/media/hero-dark.gif#gh-dark-mode-only"><img src="docs/media/hero-dark.gif#gh-dark-mode-only" alt="Chaos Terminal live workflow demo" width="820" height="461"></a>
+  <a href="https://raw.githubusercontent.com/AutomatestHQ/.github/81038a2463cdfbf7af0df011f43d6778f7169019/profile/assets/heroes/chaos-terminal/hero-light.gif#gh-light-mode-only"><img src="https://raw.githubusercontent.com/AutomatestHQ/.github/81038a2463cdfbf7af0df011f43d6778f7169019/profile/assets/heroes/chaos-terminal/hero-light.gif#gh-light-mode-only" alt="Chaos Terminal live workflow demo" width="820" height="461"></a><a href="https://raw.githubusercontent.com/AutomatestHQ/.github/81038a2463cdfbf7af0df011f43d6778f7169019/profile/assets/heroes/chaos-terminal/hero-dark.gif#gh-dark-mode-only"><img src="https://raw.githubusercontent.com/AutomatestHQ/.github/81038a2463cdfbf7af0df011f43d6778f7169019/profile/assets/heroes/chaos-terminal/hero-dark.gif#gh-dark-mode-only" alt="Chaos Terminal live workflow demo" width="820" height="461"></a>
 </p>
 
 </div>
+
+**For AI Agents:** [llms.txt](llms.txt) · [AGENTS.md](AGENTS.md) · [Automatest Docs Portal](https://docs.automatest.org/llms.txt)
 
 ## Quickstart
 
