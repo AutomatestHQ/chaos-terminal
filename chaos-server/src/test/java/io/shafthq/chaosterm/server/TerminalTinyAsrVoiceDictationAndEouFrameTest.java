@@ -42,6 +42,10 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrameTest {
         String cleanUnterm = TerminalTinyAsrVoiceDictationAndEouFrame.sanitizeTranscript(unterminated);
         require("echo ok".equals(cleanUnterm), "Unterminated OSC must be stripped: '" + cleanUnterm + "'");
 
+        String embeddedC1 = "ok\u001B[31\u009D52;c;secret\u0007\u001B(\u001B[31m\u2028\u2029";
+        String cleanC1 = TerminalTinyAsrVoiceDictationAndEouFrame.sanitizeTranscript(embeddedC1);
+        require("ok".equals(cleanC1), "Embedded C1/intermediate ESC/line-sep must be stripped: '" + cleanC1 + "'");
+
         String repeatedEllipsis = "ls " + "... ".repeat(8000);
         long startNs = System.nanoTime();
         String strippedEllipsis = TerminalTinyAsrVoiceDictationAndEouFrame.sanitizeTranscript(repeatedEllipsis);
@@ -121,7 +125,21 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrameTest {
                 "`rm`",
                 "\uFEFFrm -rf /",
                 "r\u200Bm -rf /",
-                "\uD800rm -rf /"
+                "\uD800rm -rf /",
+                "eval eval eval eval eval eval sudo",
+                "git status \"$(sudo id)\"",
+                "kubectl get pods \"$(sudo id)\"",
+                "FOO=\"$(sudo id)\"",
+                "\"$(sudo id)\"",
+                "timeout 10 sudo id",
+                "ionice -c 3 sudo id",
+                "env --unset FOO sudo id",
+                "nice --adjustment 10 sudo id",
+                "env -S \"sudo id\"",
+                "sh -xc 'sudo id'",
+                "sh -c -- 'sudo id'",
+                "$'rm' -rf /",
+                "echo / | xargs rm -rf"
         };
         for (String cmd : destructive) {
             require(TerminalTinyAsrVoiceDictationAndEouFrame.requiresManualEnterGuard(cmd),

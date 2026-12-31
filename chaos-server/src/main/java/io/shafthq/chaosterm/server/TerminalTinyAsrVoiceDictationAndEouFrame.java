@@ -24,7 +24,7 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
     private static final int FORBIDDEN_B = 0x96;
 
     private static final Set<String> SHELL_WRAPPERS = Set.of(
-            "env", "command", "builtin", "exec", "nohup", "time", "nice", "ionice", "timeout", "eval"
+            "env", "command", "builtin", "exec", "nohup", "time", "nice", "ionice", "timeout", "eval", "xargs"
     );
 
     private static final Set<String> SUBSHELL_INTERPRETERS = Set.of(
@@ -32,12 +32,19 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
     );
 
     private static final Set<String> GIT_OPTS_WITH_VALUE = Set.of(
-            "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"
+            "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env",
+            "--attr-source", "--super-prefix"
     );
 
     private static final Set<String> KUBECTL_OPTS_WITH_VALUE = Set.of(
             "-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user",
-            "-s", "--server", "--as", "--as-group", "--as-uid", "--token", "--request-timeout"
+            "-s", "--server", "--as", "--as-group", "--as-uid", "--token", "--request-timeout",
+            "-v", "--v"
+    );
+
+    private static final Set<String> WRAPPER_OPTS_WITH_VALUE = Set.of(
+            "-u", "--unset", "-C", "--chdir", "-n", "--adjustment", "-c", "-p", "-k", "-s", "--signal",
+            "--kill-after", "-I", "-L", "-P", "-d", "--delimiter", "-a", "--arg-file"
     );
 
     public record VoiceStreamEvent(
@@ -114,7 +121,8 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
                 continue;
             }
             if (c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F)
-                    || c == '\u2014' || Character.getType(c) == Character.FORMAT) {
+                    || c == '\u2014' || c == '\u2028' || c == '\u2029'
+                    || Character.getType(c) == Character.FORMAT) {
                 i++;
                 continue;
             }
@@ -170,7 +178,10 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
             while (j < n && s.charAt(j) >= 0x20 && s.charAt(j) <= 0x2F) {
                 j++;
             }
-            return j < n ? j + 1 : n;
+            if (j < n && s.charAt(j) >= 0x30 && s.charAt(j) <= 0x7E) {
+                return j + 1;
+            }
+            return j;
         }
         return next + 1;
     }
@@ -182,7 +193,7 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
             if (ch >= 0x40 && ch <= 0x7E) {
                 return j + 1;
             }
-            if (ch < 0x20 || ch == 0x7F) {
+            if (ch < 0x20 || ch == 0x7F || (ch >= 0x80 && ch <= 0x9F)) {
                 return j;
             }
             j++;
@@ -220,7 +231,10 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
     }
 
     private static boolean inspectShellPayload(String payload, int depth) {
-        if (depth > 4 || payload.isBlank()) {
+        if (depth > 4) {
+            return true;
+        }
+        if (payload.isBlank()) {
             return false;
         }
         List<List<String>> segments = splitShellSegments(payload);
@@ -256,6 +270,11 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
             }
             if (c == '\'' || c == '"') {
                 quote = c;
+                continue;
+            }
+            if (c == '$' && i + 1 < n && input.charAt(i + 1) == '\'') {
+                quote = '\'';
+                i++;
                 continue;
             }
             if (c == ';' || c == '|' || c == '&' || c == '(' || c == ')' || c == '`' || c == '<' || c == '>') {
@@ -300,6 +319,13 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
     }
 
     private static boolean inspectCommandSegment(List<String> tokens, int depth) {
+        for (String tok : tokens) {
+            if (tok.contains("$(") || tok.contains("`")) {
+                if (inspectShellPayload(tok, depth + 1)) {
+                    return true;
+                }
+            }
+        }
         int idx = 0;
         int n = tokens.size();
         while (idx < n) {
@@ -327,34 +353,66 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
                 }
                 while (idx < n && tokens.get(idx).startsWith("-")) {
                     String opt = tokens.get(idx);
+                    if ("--".equals(opt)) {
+                        idx++;
+                        break;
+                    }
+                    if ("env".equals(cmd) && ("-S".equals(opt) || "--split-string".equals(opt)) && idx + 1 < n) {
+                        if (inspectShellPayload(tokens.get(idx + 1), depth + 1)) {
+                            return true;
+                        }
+                        idx += 2;
+                        continue;
+                    }
+                    if ("env".equals(cmd) && opt.startsWith("--split-string=")) {
+                        if (inspectShellPayload(opt.substring("--split-string=".length()), depth + 1)) {
+                            return true;
+                        }
+                        idx++;
+                        continue;
+                    }
                     idx++;
-                    if (("-u".equals(opt) || "-C".equals(opt) || "-n".equals(opt)) && idx < n) {
+                    if (WRAPPER_OPTS_WITH_VALUE.contains(opt) && !opt.contains("=") && idx < n) {
                         idx++;
                     }
+                }
+                if ("timeout".equals(cmd) && idx < n) {
+                    idx++; // Consume duration operand before wrapped command.
                 }
                 continue;
             }
             if (SUBSHELL_INTERPRETERS.contains(cmd)) {
                 for (int j = idx + 1; j < n; j++) {
                     String arg = tokens.get(j);
-                    if (("-c".equals(arg) || "-lc".equals(arg) || "-ec".equals(arg)) && j + 1 < n) {
-                        if (inspectShellPayload(tokens.get(j + 1), depth + 1)) {
+                    if (isShellCommandFlag(arg)) {
+                        int k = j + 1;
+                        if (k < n && "--".equals(tokens.get(k))) {
+                            k++;
+                        }
+                        if (k < n && inspectShellPayload(tokens.get(k), depth + 1)) {
                             return true;
                         }
                     }
                 }
                 return false;
             }
-            // Non-destructive leading command; still inspect embedded subshell strings if present.
-            for (int j = idx + 1; j < n; j++) {
-                String arg = tokens.get(j);
-                if (arg.contains("$(") || arg.contains("`")) {
-                    if (inspectShellPayload(arg, depth + 1)) {
-                        return true;
-                    }
-                }
-            }
             return false;
+        }
+        return false;
+    }
+
+    private static boolean isShellCommandFlag(String arg) {
+        if (arg == null || arg.length() < 2 || arg.charAt(0) != '-' || arg.startsWith("--")) {
+            return false;
+        }
+        for (int i = 1; i < arg.length(); i++) {
+            char ch = arg.charAt(i);
+            if (!Character.isLetter(ch)) {
+                return false;
+            }
+            if (ch == 'c') {
+                return true;
+            }
         }
         return false;
     }
